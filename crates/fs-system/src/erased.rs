@@ -28,6 +28,45 @@ impl<T: Any + fmt::Debug> DebugAny for T {
     }
 }
 
+/// Thread-safe counterpart of [`DebugAny`] for parallel wave execution.
+trait SyncDebugAny: Any + fmt::Debug + Send + Sync {
+    fn into_debug_any(self: Box<Self>) -> Box<dyn DebugAny>;
+}
+
+impl<T: Any + fmt::Debug + Send + Sync> SyncDebugAny for T {
+    fn into_debug_any(self: Box<Self>) -> Box<dyn DebugAny> {
+        self
+    }
+}
+
+/// Thread-safe erased component error returned across worker threads; converts
+/// losslessly into [`OwnerError`] so [`OwnerError::downcast_ref`] keeps working.
+pub(crate) struct SyncOwnerError(Box<dyn SyncDebugAny>);
+
+impl SyncOwnerError {
+    pub(crate) fn new<E: fmt::Debug + Send + Sync + 'static>(error: E) -> Self {
+        Self(Box::new(error))
+    }
+
+    pub(crate) fn state_type() -> Self {
+        Self(Box::new(StateTypeMismatch))
+    }
+
+    pub(crate) fn tangent_not_offered() -> Self {
+        Self(Box::new(TangentNotOffered))
+    }
+
+    pub(crate) fn into_owner_error(self) -> OwnerError {
+        OwnerError(self.0.into_debug_any())
+    }
+}
+
+impl From<SyncOwnerError> for OwnerError {
+    fn from(value: SyncOwnerError) -> Self {
+        value.into_owner_error()
+    }
+}
+
 /// A component's own refusal, carried unchanged.
 ///
 /// [`OwnerError::downcast_ref`] recovers the owner's error type.
@@ -725,4 +764,350 @@ where
             .map_err(OwnerError::new)
     }
     stage_residual_tier!();
+}
+
+/// Thread-safe object-safe view of a `Send + Sync` component for parallel
+/// execution of independent DAG waves on `fs-exec` worker pools.
+pub(crate) trait SyncNode: Node + Send + Sync {
+    fn clone_state_sync(
+        &self,
+        state: &(dyn Any + Send + Sync),
+    ) -> Result<Box<dyn Any + Send + Sync>, SyncOwnerError>;
+    fn decode_state_sync(&self, words: &[u64]) -> Option<Box<dyn Any + Send + Sync>>;
+    fn stored_energy_j_sync(&self, state: &(dyn Any + Send + Sync)) -> Result<f64, SyncOwnerError>;
+    fn stored_mass_kg_sync(
+        &self,
+        state: &(dyn Any + Send + Sync),
+    ) -> Result<Option<f64>, SyncOwnerError>;
+    fn stored_entropy_j_per_k_sync(
+        &self,
+        state: &(dyn Any + Send + Sync),
+    ) -> Result<Option<f64>, SyncOwnerError>;
+    fn stored_carried_quantity_sync(
+        &self,
+        state: &(dyn Any + Send + Sync),
+        carried: usize,
+    ) -> Result<Option<f64>, SyncOwnerError>;
+    fn propose_sync(
+        &self,
+        old: &(dyn Any + Send + Sync),
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut (dyn Any + Send + Sync),
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, SyncOwnerError>;
+    fn jvp_sync(
+        &self,
+        old: &(dyn Any + Send + Sync),
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), SyncOwnerError>;
+}
+
+fn state_of_sync<S: Send + Sync + 'static>(
+    state: &(dyn Any + Send + Sync),
+) -> Result<&S, SyncOwnerError> {
+    (state as &dyn Any)
+        .downcast_ref::<S>()
+        .ok_or_else(SyncOwnerError::state_type)
+}
+
+macro_rules! sync_mandatory_tier {
+    () => {
+        fn clone_state_sync(
+            &self,
+            state: &(dyn Any + Send + Sync),
+        ) -> Result<Box<dyn Any + Send + Sync>, SyncOwnerError> {
+            Ok(Box::new(state_of_sync::<C::State>(state)?.clone()))
+        }
+
+        fn decode_state_sync(&self, words: &[u64]) -> Option<Box<dyn Any + Send + Sync>> {
+            self.0
+                .decode_state(words)
+                .map(|state| Box::new(state) as Box<dyn Any + Send + Sync>)
+        }
+
+        fn stored_energy_j_sync(
+            &self,
+            state: &(dyn Any + Send + Sync),
+        ) -> Result<f64, SyncOwnerError> {
+            self.0
+                .stored_energy_j(state_of_sync::<C::State>(state)?)
+                .map_err(SyncOwnerError::new)
+        }
+
+        fn stored_mass_kg_sync(
+            &self,
+            state: &(dyn Any + Send + Sync),
+        ) -> Result<Option<f64>, SyncOwnerError> {
+            self.0
+                .stored_mass_kg(state_of_sync::<C::State>(state)?)
+                .map_err(SyncOwnerError::new)
+        }
+
+        fn stored_entropy_j_per_k_sync(
+            &self,
+            state: &(dyn Any + Send + Sync),
+        ) -> Result<Option<f64>, SyncOwnerError> {
+            self.0
+                .stored_entropy_j_per_k(state_of_sync::<C::State>(state)?)
+                .map_err(SyncOwnerError::new)
+        }
+
+        fn stored_carried_quantity_sync(
+            &self,
+            state: &(dyn Any + Send + Sync),
+            carried: usize,
+        ) -> Result<Option<f64>, SyncOwnerError> {
+            self.0
+                .stored_carried_quantity(state_of_sync::<C::State>(state)?, carried)
+                .map_err(SyncOwnerError::new)
+        }
+
+        fn propose_sync(
+            &self,
+            old: &(dyn Any + Send + Sync),
+            dt_s: f64,
+            inputs: &[f64],
+            new: &mut (dyn Any + Send + Sync),
+            outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<Proposal, SyncOwnerError> {
+            let old = state_of_sync::<C::State>(old)?;
+            let new = (new as &mut dyn Any)
+                .downcast_mut::<C::State>()
+                .ok_or_else(SyncOwnerError::state_type)?;
+            self.0
+                .propose(old, dt_s, inputs, new, outputs, cx)
+                .map_err(SyncOwnerError::new)
+        }
+    };
+}
+
+impl<C> SyncNode for Plain<C>
+where
+    C: Component + Send + Sync + 'static,
+    C::State: Send + Sync + 'static,
+    C::Error: Send + Sync + 'static,
+{
+    sync_mandatory_tier!();
+
+    fn jvp_sync(
+        &self,
+        _old: &(dyn Any + Send + Sync),
+        _dt_s: f64,
+        _inputs: &[f64],
+        _d_inputs: &[f64],
+        _d_outputs: &mut [f64],
+        _cx: &Cx<'_>,
+    ) -> Result<(), SyncOwnerError> {
+        Err(SyncOwnerError::tangent_not_offered())
+    }
+}
+
+impl<C> SyncNode for OnLine<C>
+where
+    C: LoadLine + Send + Sync + 'static,
+    C::State: Send + Sync + 'static,
+    C::Error: Send + Sync + 'static,
+{
+    sync_mandatory_tier!();
+
+    fn jvp_sync(
+        &self,
+        _old: &(dyn Any + Send + Sync),
+        _dt_s: f64,
+        _inputs: &[f64],
+        _d_inputs: &[f64],
+        _d_outputs: &mut [f64],
+        _cx: &Cx<'_>,
+    ) -> Result<(), SyncOwnerError> {
+        Err(SyncOwnerError::tangent_not_offered())
+    }
+}
+
+impl<C> SyncNode for Tangent<C>
+where
+    C: PortTangent + Send + Sync + 'static,
+    C::State: Send + Sync + 'static,
+    C::Error: Send + Sync + 'static,
+{
+    sync_mandatory_tier!();
+
+    fn jvp_sync(
+        &self,
+        old: &(dyn Any + Send + Sync),
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), SyncOwnerError> {
+        self.0
+            .jvp(
+                state_of_sync::<C::State>(old)?,
+                dt_s,
+                inputs,
+                d_inputs,
+                d_outputs,
+                cx,
+            )
+            .map_err(SyncOwnerError::new)
+    }
+}
+
+impl<C> SyncNode for Stage<C>
+where
+    C: StageResidual + Send + Sync + 'static,
+    C::State: Send + Sync + 'static,
+    C::Error: Send + Sync + 'static,
+{
+    sync_mandatory_tier!();
+
+    fn jvp_sync(
+        &self,
+        _old: &(dyn Any + Send + Sync),
+        _dt_s: f64,
+        _inputs: &[f64],
+        _d_inputs: &[f64],
+        _d_outputs: &mut [f64],
+        _cx: &Cx<'_>,
+    ) -> Result<(), SyncOwnerError> {
+        Err(SyncOwnerError::tangent_not_offered())
+    }
+}
+
+impl<C> SyncNode for TangentStage<C>
+where
+    C: PortTangent + StageResidual + Send + Sync + 'static,
+    C::State: Send + Sync + 'static,
+    C::Error: Send + Sync + 'static,
+{
+    sync_mandatory_tier!();
+
+    fn jvp_sync(
+        &self,
+        old: &(dyn Any + Send + Sync),
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), SyncOwnerError> {
+        self.0
+            .jvp(
+                state_of_sync::<C::State>(old)?,
+                dt_s,
+                inputs,
+                d_inputs,
+                d_outputs,
+                cx,
+            )
+            .map_err(SyncOwnerError::new)
+    }
+}
+
+/// Erased component slot preserving single-threaded compatibility for `!Send`
+/// test doubles while unlocking zero-`unsafe` parallel execution for `Send + Sync`
+/// components.
+pub(crate) enum NodeSlot {
+    Local(Box<dyn Node>),
+    Shared(Box<dyn SyncNode>),
+}
+
+impl NodeSlot {
+    pub(crate) fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
+    pub(crate) fn as_sync(&self) -> Option<&dyn SyncNode> {
+        match self {
+            Self::Shared(node) => Some(node.as_ref()),
+            Self::Local(_) => None,
+        }
+    }
+
+    pub(crate) fn clone_state_slot(&self, slot: &StateSlot) -> Result<StateSlot, OwnerError> {
+        match (self, slot) {
+            (Self::Shared(node), StateSlot::Shared(state)) => node
+                .clone_state_sync(state.as_ref())
+                .map(StateSlot::Shared)
+                .map_err(OwnerError::from),
+            _ => self.clone_state(slot.as_ref()).map(StateSlot::Local),
+        }
+    }
+
+    pub(crate) fn decode_state_slot(&self, words: &[u64]) -> Option<StateSlot> {
+        match self {
+            Self::Shared(node) => node.decode_state_sync(words).map(StateSlot::Shared),
+            Self::Local(node) => node.decode_state(words).map(StateSlot::Local),
+        }
+    }
+}
+
+impl core::ops::Deref for NodeSlot {
+    type Target = dyn Node;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Local(node) => node.as_ref(),
+            Self::Shared(node) => node.as_ref(),
+        }
+    }
+}
+
+/// Erased state slot paired with [`NodeSlot`].
+pub(crate) enum StateSlot {
+    Local(Box<dyn Any>),
+    Shared(Box<dyn Any + Send + Sync>),
+}
+
+impl StateSlot {
+    pub(crate) fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
+    pub(crate) fn as_sync(&self) -> Option<&(dyn Any + Send + Sync)> {
+        match self {
+            Self::Shared(state) => Some(state.as_ref()),
+            Self::Local(_) => None,
+        }
+    }
+
+    pub(crate) fn take_shared(&mut self) -> Option<Box<dyn Any + Send + Sync>> {
+        if !matches!(self, Self::Shared(_)) {
+            return None;
+        }
+        let dummy = Self::Shared(Box::new(()));
+        match core::mem::replace(self, dummy) {
+            Self::Shared(state) => Some(state),
+            Self::Local(_) => unreachable!(),
+        }
+    }
+
+    pub(crate) fn restore_shared(&mut self, state: Box<dyn Any + Send + Sync>) {
+        *self = Self::Shared(state);
+    }
+}
+
+impl AsRef<dyn Any> for StateSlot {
+    fn as_ref(&self) -> &dyn Any {
+        match self {
+            Self::Local(state) => state.as_ref(),
+            Self::Shared(state) => state.as_ref(),
+        }
+    }
+}
+
+impl AsMut<dyn Any> for StateSlot {
+    fn as_mut(&mut self) -> &mut dyn Any {
+        match self {
+            Self::Local(state) => state.as_mut(),
+            Self::Shared(state) => state.as_mut(),
+        }
+    }
 }

@@ -5789,3 +5789,98 @@ emit canonical `OrderVerdict::json_line` JSONL. No claim: an order row proves
 convergence only on the tested regime and reference; it does not certify
 untested material ranges, coupled assemblies, or spatial discretization beyond
 the cited test.
+
+## Parallel wave execution and account reduction (bead `3gc12.15.2`, Do 1)
+
+`ExecutionPlan` emits `wave_plans: Vec<WavePlan>`, `exec_mode: ExecMode`, and
+`parallel_workers: usize` in `explain()` and `to_canonical_json()`. Blocks in
+the same topological wave share zero components, zero ports, and zero
+inter-block dependency edges (`WavePlan::independent` is true when a wave holds
+more than one block). Components registered via `SystemBuilder::add_parallel*`
+(`Send + Sync` component, state, and error) mark acyclic blocks and
+tangent-equipped `InterfaceNewton` blocks without load lines or scalar plans as
+pool-eligible (`WavePlan::parallel_blocks`, `WavePlan::parallel_eligible`).
+
+When `System::parallel_workers() > 1` (via `System::step`) or an explicit
+`fs_exec::KernelRunner` with `workers() > 1` is passed to
+`System::step_with_runner` / `step_diagnosed_with_runner` (such as a reusable
+`fs_exec::ParkedTilePool`) and no `StepBudgets` limit is active, independent
+pool-eligible blocks in each wave execute concurrently as `fs-exec` tiles and
+scatter states, outputs, receipts, allowances, and diagnostics in ascending
+block order. Per-component audits execute on the same runner when all components
+are `Send + Sync`, folding `AccountStepReduction` (double-double totals) through
+`fs_exec::reduce::pairwise_fold` to match the sequential path bit for bit.
+
+In `ExecMode::Deterministic`, `ExecutionPlan::plan_hash` and every published
+state, port value, ledger account, diagnostic JSONL line, and
+`AccountStepReduction` word are bitwise independent of worker count across
+`w = 1, 2, 4, 8`. `ExecMode::Fast` is recorded explicitly in `ExecutionPlan`,
+its canonical JSON, `explain()`, and `plan_hash`, and propagated to
+`PoolConfig.mode`. No claim: `ExecMode::Fast` currently uses the same
+fixed-shape `pairwise_fold` tree as `ExecMode::Deterministic` (matching
+`fs-exec`); load-line, fixed-point, monolithic `StageResidual`, non-tangent
+differenced, `!Send`, and budget-limited blocks execute sequentially in wave
+order.
+
+## Temperature-dependent modulus and thermal expansion (bead `3gc12.13.2`)
+
+A lumped `spring-beam` part queries `young-modulus` when the primary card
+declares that canonical v3 name, falling back to `young_modulus` otherwise, and
+refuses non-Pa dimensions. On both lumped `rigid-body` and `spring-beam` parts,
+when an explicit expansion card (`materials[1]`, `layer = Some(1)`) or the
+primary card carries a dimensionless `linear-expansion-relative-to-293k` (or
+`linear_expansion_relative_to_293k`) claim bounded on `temperature` or `T`,
+lowering queries both `eps(T)` at the declared query point and `eps(293 K)` at
+the same guard axes and computes `lambda = (1 + eps(T)) / (1 + eps(293 K))`,
+recording `linear_expansion`, `linear_expansion_reference`, and
+`thermal_expansion_scale` with full `fs-matdb` receipts. Non-positive ratios,
+missing temperature axes, out-of-domain temperatures, and an explicit expansion
+card without `linear-expansion-relative-to-293k` refuse by name. At conserved
+reference mass `m = rho * V_ref`, rotational inertia scales by `lambda^2`
+(`I(T) = I_ref * lambda^2`), spiral-spring torsional stiffness scales by
+`lambda^3` (`k_theta(T) = E(T) * factor_ref * lambda^3`), and axial spring-beam
+stiffness scales by `lambda` (`k(T) = E(T) * (A_ref / L_ref) * lambda`). Cards
+without `linear-expansion-relative-to-293k` lower unchanged at reference
+geometry (`lambda = 1`). No claim: instantaneous room-temperature CTE scalars
+(`linear_thermal_expansion_coefficient`) are not extrapolated across
+temperature; no transient thermal-expansion coupling or anisotropic expansion.
+
+## Lumped lubricated shear film (bead `3gc12.13.2`)
+
+A `ShearFilm` whose endpoints are not two unconstrained 6-DOF `RigidBody` parts
+(for example a revolute balance staff against a ground plate, or a prismatic
+slider against a base) lowers to a lumped `Damper` in the endpoints' mechanical
+domain (`RotationalTorqueAngularVelocity` when a moving endpoint exposes
+`rotation`, with `J = A^2 / (2 pi)` and `c_theta = mu J / h`; otherwise
+`MechanicalForceVelocity` with `c = mu A / h`), routing dissipated heat
+through `route_dissipated_heat`. Fluid dynamic viscosity `mu` is queried from
+the third-body card's `dynamic_viscosity` (or `dynamic-viscosity`), or derived
+as `mu = density * kinematic_viscosity` when the card supplies both at the same
+resolved query point (recording receipts for both claims plus derived
+`dynamic_viscosity`). Free 6-DOF rigid-body pairs keep lowering through
+`owners::mbd` `ViscousNetwork` unchanged. Refused by name: two ground endpoints,
+mixed rotational/translational moving endpoints, non-positive gap, area, or
+viscosity, wrong dimensions, or fluid cards lacking both `dynamic_viscosity`
+and a matched `(density, kinematic_viscosity)` pair. No claim: squeeze-film
+damping, temperature feedback into `mu(T)` during a transient run, or
+non-Newtonian shear thinning.
+
+## An anchor escapement (bead `frankensim-rc-1109-root-3gc12.13.2`)
+
+`elements::Escapement` is a three-port (`escape` rotational `EffortIn`,
+`balance` rotational `FlowIn`, `heat` `EffortIn`) card-backed anchor /
+Swiss-lever escapement `Component` with `PortTangent`, `StageResidual`, and a
+five-word `STATE_CHARTER` codec. Each step integrates exact angular overlap of
+`[max(u_0, progress), u_1]` with the unlocking and impulse intervals so work
+per beat is independent of `dt` and monotonic `progress` prevents any tooth
+from delivering impulse twice on partial swings or stall. Inclined-plane
+efficiency `eta = (1 - mu tan(alpha)) / (1 + mu / tan(alpha))` and locking
+friction `mu` route all dissipation to `heat` with First- and Second-Law
+closure; `mu tan(alpha) >= 1` (self-locking) refuses by name. Owner lowering
+registers `(MechanicalContact, "anchor-escapement")`: side `b` binds a
+rotational `EffortIn` balance port, side `a` is ground (exposing port `escape`
+for a torque source) or a rotational `FlowIn` drive port, and pallet `mu` is
+queried from the bound `InterfaceSystemCard` at `:query-at`. No claim:
+escape-wheel rotational inertia, pallet-fork bounce/impact acoustics, banking
+pin compliance, live state-varying `mu(T, v)` during stepping, or smoothed
+unilateral disengagement when a compliant drive crosses `tau_e = 0` mid-impulse.

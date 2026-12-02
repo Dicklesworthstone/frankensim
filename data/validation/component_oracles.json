@@ -200,6 +200,15 @@
       "test_path": "crates/fs-system/tests/component_order_oracles.rs::ideal_switch_rc_discharge_order"
     },
     {
+      "component": "fs_system::elements::escapement::Escapement",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000183,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::escapement_harmonic_impulse_temporal_order"
+    },
+    {
       "component": "fs_system::elements::gap_field::GapField",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

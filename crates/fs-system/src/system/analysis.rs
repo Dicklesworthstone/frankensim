@@ -736,7 +736,7 @@ pub enum AnalysisOutcome {
 
 struct SystemInterfaceOp<'a> {
     system: &'a System,
-    old_states: &'a [Box<dyn core::any::Any>],
+    old_states: &'a [crate::erased::StateSlot],
     dt_s: f64,
     inputs: &'a [f64],
     outputs: &'a [f64],
@@ -745,7 +745,7 @@ struct SystemInterfaceOp<'a> {
 impl<'a> SystemInterfaceOp<'a> {
     const fn new(
         system: &'a System,
-        old_states: &'a [Box<dyn core::any::Any>],
+        old_states: &'a [crate::erased::StateSlot],
         dt_s: f64,
         inputs: &'a [f64],
         outputs: &'a [f64],
@@ -1091,7 +1091,7 @@ impl System {
         let Some(slot) = self.accepted.get_mut(node.0) else {
             return Err(CheckpointError::Image);
         };
-        let Some(typed) = slot.downcast_mut::<S>() else {
+        let Some(typed) = slot.as_mut().downcast_mut::<S>() else {
             return Err(CheckpointError::State {
                 node: self.names[node.0].clone(),
                 source: self.nodes[node.0]

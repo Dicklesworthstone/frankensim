@@ -1,7 +1,6 @@
 //! State-triggered events located by replaying the ordinary coupled step, plus
 //! audited atomic component resets and impact heat-impulse routing.
 
-use core::any::Any;
 use core::fmt;
 use std::collections::BTreeMap;
 
@@ -1277,7 +1276,8 @@ impl System {
         let sink_count = self.ledger.sinks.len();
         let boundary_count = self.boundaries.len();
 
-        let mut pending_states: Vec<Option<Box<dyn Any>>> = (0..node_count).map(|_| None).collect();
+        let mut pending_states: Vec<Option<crate::erased::StateSlot>> =
+            (0..node_count).map(|_| None).collect();
         let mut node_port_e = vec![0.0_f64; node_count];
         let mut node_stored_e = vec![0.0_f64; node_count];
         let mut node_diss_e = vec![0.0_f64; node_count];
@@ -1327,12 +1327,12 @@ impl System {
                     })?;
 
             let reset_inputs = self.resolve_reset_inputs(node);
-            let mut candidate = self.nodes[node].clone_state(old_state).map_err(|source| {
-                CheckpointError::State {
+            let mut candidate = self.nodes[node]
+                .clone_state_slot(&self.accepted[node])
+                .map_err(|source| CheckpointError::State {
                     node: self.names[node].clone(),
                     source,
-                }
-            })?;
+                })?;
             let receipt = self.nodes[node]
                 .apply_reset(
                     old_state,
@@ -1445,9 +1445,10 @@ impl System {
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
             let recv_node = recv_port.node;
             let total_q_in: f64 = deliveries.iter().map(|&(_, _, q)| q).sum();
-            let cur_state = pending_states[recv_node]
-                .as_deref()
-                .unwrap_or(self.accepted[recv_node].as_ref());
+            let cur_slot = pending_states[recv_node]
+                .as_ref()
+                .unwrap_or(&self.accepted[recv_node]);
+            let cur_state = cur_slot.as_ref();
             let old_e = self.nodes[recv_node]
                 .stored_energy_j(cur_state)
                 .map_err(|error| HybridStepError::Component {
@@ -1468,7 +1469,7 @@ impl System {
                 })?;
             let mut next_state =
                 self.nodes[recv_node]
-                    .clone_state(cur_state)
+                    .clone_state_slot(cur_slot)
                     .map_err(|source| CheckpointError::State {
                         node: self.names[recv_node].clone(),
                         source,

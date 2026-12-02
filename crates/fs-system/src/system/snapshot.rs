@@ -419,7 +419,7 @@ impl System {
             {
                 return Err(CheckpointError::Image);
             }
-            accepted.push(node.decode_state(&member.words).ok_or_else(|| {
+            accepted.push(node.decode_state_slot(&member.words).ok_or_else(|| {
                 CheckpointError::Decode {
                     node: self.names[index].clone(),
                 }
@@ -448,6 +448,7 @@ impl System {
         self.candidate_controller
             .copy_from(&self.accepted_controller);
         self.accepted_generation = self.accepted_generation.wrapping_add(1);
+        self.last_account_reduction = None;
         self.invalidate_caches();
         Ok(())
     }

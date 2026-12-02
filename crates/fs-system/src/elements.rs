@@ -99,6 +99,8 @@ pub mod kitchen;
 pub use dissipation::DissipationLaw;
 mod electrical;
 pub use electrical::{IdealDiode, IdealSwitch};
+mod escapement;
+pub use escapement::{Escapement, EscapementParams, EscapementState};
 mod events;
 pub use events::{
     BouncingBody, BouncingState, PhaseChangeCell, PhaseChangeState, PhaseMode, SwitchMode,

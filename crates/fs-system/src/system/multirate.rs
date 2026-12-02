@@ -1219,12 +1219,13 @@ impl System {
         entry: &Checkpoint,
     ) -> Result<(), MultirateError> {
         for &n in nodes {
-            self.accepted[n] = self.nodes[n]
-                .clone_state(entry.accepted[n].as_ref())
-                .map_err(|source| CheckpointError::State {
-                    node: self.names[n].clone(),
-                    source,
-                })?;
+            self.accepted[n] =
+                self.nodes[n]
+                    .clone_state_slot(&entry.accepted[n])
+                    .map_err(|source| CheckpointError::State {
+                        node: self.names[n].clone(),
+                        source,
+                    })?;
             let in_r = self.node_inputs(n);
             self.inputs[in_r.clone()].copy_from_slice(&entry.inputs[in_r]);
             let out_r = self.node_outputs(n);

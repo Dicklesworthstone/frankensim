@@ -3454,3 +3454,680 @@ fn nonmatching_fe_assembly_solves_monolithically_and_conserves_heat() {
         }
     });
 }
+
+fn curve_claim(
+    name: &str,
+    axis: &str,
+    knots: Vec<(f64, f64)>,
+    dims: Dims,
+    source: &str,
+) -> PropertyClaim {
+    let lo = knots.first().unwrap().0;
+    let hi = knots.last().unwrap().0;
+    PropertyClaim {
+        key: PropertyKey::new(name, dims),
+        value: PropertyValue::Curve {
+            abscissa: axis.to_owned(),
+            abscissa_dims: TEMPERATURE,
+            knots,
+            dims,
+        },
+        validity: ValidityDomain::unconstrained().with(axis, lo, hi),
+        uncertainty: UncertaintyModel::Unstated,
+        interpolation: InterpolationPolicy::LinearInside,
+        observations: Vec::new(),
+        provenance: prov(source),
+    }
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.13.2`: `young-modulus` (v3 canonical)
+/// and finite `linear-expansion-relative-to-293k` scaling on `SpiralSpring`
+/// (`lambda^3`), axial `SpringBeam` (`lambda^1`), `Gear` and revolute `Box`
+/// (`lambda^2` at conserved mass), plus named refusals.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
+    let eps_293 = 7.5e-7_f64;
+    let eps_275 = -2.75e-4_f64;
+    let lambda_want = (1.0 + eps_275) / (1.0 + eps_293);
+    let e_275 = 201.0e9_f64;
+    let rho_0 = 8250.0_f64;
+
+    let mut sp_claims = ClaimSet::new();
+    sp_claims
+        .insert_claim(curve_claim(
+            "young-modulus",
+            "temperature",
+            vec![(275.0, e_275), (293.0, 199.5e9)],
+            MODULUS,
+            "synth-v3-E",
+        ))
+        .unwrap();
+    sp_claims
+        .insert_claim(curve_claim(
+            "linear-expansion-relative-to-293k",
+            "temperature",
+            vec![(275.0, eps_275), (293.0, eps_293)],
+            Dims::NONE,
+            "synth-v3-eps",
+        ))
+        .unwrap();
+    let sp_card = MaterialCard::assemble(
+        MaterialStateId {
+            chemistry: "synth-spring".to_owned(),
+            phase: "solid".to_owned(),
+            process: "test".to_owned(),
+            revision: 0,
+        },
+        sp_claims,
+        Vec::new(),
+    )
+    .unwrap();
+
+    let mut rho_claims = ClaimSet::new();
+    rho_claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("density", DENSITY),
+            value: PropertyValue::Scalar {
+                value: rho_0,
+                dims: DENSITY,
+            },
+            validity: ValidityDomain::unconstrained().with("temperature", 293.15, 293.15),
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::ConstantWithinValidity,
+            observations: Vec::new(),
+            provenance: prov("synth-rho-293k"),
+        })
+        .unwrap();
+    let rho_card = MaterialCard::assemble(
+        MaterialStateId {
+            chemistry: "synth-rho".to_owned(),
+            phase: "solid".to_owned(),
+            process: "test".to_owned(),
+            revision: 0,
+        },
+        rho_claims,
+        Vec::new(),
+    )
+    .unwrap();
+
+    let mut cards = CardStore::new();
+    let sp_hash = cards.insert_material(sp_card);
+    let rho_hash = cards.insert_material(rho_card);
+    let steel_hash = cards.insert_material(steel_card());
+
+    let query_at_t = |card: ContentHash, t: f64, layer: Option<u32>| MaterialRef {
+        card,
+        query_point: vec![(
+            ParameterKey::new("temperature", TEMPERATURE),
+            QtyAny::new(t, TEMPERATURE),
+        )],
+        frame: FrameId(0),
+        layer,
+        unknown: Vec::new(),
+    };
+
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("thermal_scaling"))
+        .unwrap();
+    let balance = catalog
+        .declare(EntityDeclaration::part(root, "balance"))
+        .unwrap();
+    let hairspring = catalog
+        .declare(EntityDeclaration::part(root, "hairspring"))
+        .unwrap();
+    let rod = catalog
+        .declare(EntityDeclaration::part(root, "axial_rod"))
+        .unwrap();
+    let slider = catalog
+        .declare(EntityDeclaration::part(root, "slider"))
+        .unwrap();
+    let gear = catalog
+        .declare(EntityDeclaration::part(root, "gear"))
+        .unwrap();
+
+    let scenario = base_scenario("thermal_scaling");
+    let draft = DraftAssembly::admit(
+        DraftAssemblyInput {
+            name: "thermal_scaling".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(0.01, 1.0e-3),
+            parts: vec![
+                DraftPartDecl {
+                    name: "balance".to_owned(),
+                    entity: balance,
+                    kind: DraftPartKind::RigidBody,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(0.01, LENGTH),
+                        ly: QtyAny::new(0.01, LENGTH),
+                        lz: QtyAny::new(0.001, LENGTH),
+                    }),
+                    materials: vec![
+                        query_at_t(rho_hash, 293.15, None),
+                        query_at_t(sp_hash, 275.0, Some(1)),
+                    ],
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                },
+                DraftPartDecl {
+                    name: "hairspring".to_owned(),
+                    entity: hairspring,
+                    kind: DraftPartKind::SpringBeam,
+                    geometry: DraftGeometrySource::SpiralSpring(
+                        fs_scenario::assembly::draft::SpiralSpringGenerator {
+                            inner_radius: QtyAny::new(0.0005, LENGTH),
+                            outer_radius: QtyAny::new(0.0025, LENGTH),
+                            turns: 12.0,
+                            blade_thickness: QtyAny::new(5.0e-5, LENGTH),
+                            blade_height: QtyAny::new(3.0e-4, LENGTH),
+                        },
+                    ),
+                    materials: vec![query_at_t(sp_hash, 275.0, None)],
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                },
+                DraftPartDecl {
+                    name: "axial_rod".to_owned(),
+                    entity: rod,
+                    kind: DraftPartKind::SpringBeam,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(0.1, LENGTH),
+                        ly: QtyAny::new(0.01, LENGTH),
+                        lz: QtyAny::new(0.01, LENGTH),
+                    }),
+                    materials: vec![query_at_t(sp_hash, 275.0, None)],
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                },
+                DraftPartDecl {
+                    name: "slider".to_owned(),
+                    entity: slider,
+                    kind: DraftPartKind::RigidBody,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(0.02, LENGTH),
+                        ly: QtyAny::new(0.02, LENGTH),
+                        lz: QtyAny::new(0.02, LENGTH),
+                    }),
+                    materials: vec![query_at_t(rho_hash, 293.15, None)],
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                },
+                DraftPartDecl {
+                    name: "gear".to_owned(),
+                    entity: gear,
+                    kind: DraftPartKind::RigidBody,
+                    geometry: DraftGeometrySource::Gear(GearGenerator {
+                        teeth: 20,
+                        module: QtyAny::new(0.001, LENGTH),
+                        face_width: QtyAny::new(0.002, LENGTH),
+                        pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
+                        profile_shift: 0.0,
+                        bore_radius: QtyAny::new(0.002, LENGTH),
+                    }),
+                    materials: vec![
+                        query_at_t(rho_hash, 293.15, None),
+                        query_at_t(sp_hash, 275.0, Some(1)),
+                    ],
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                },
+            ],
+            joints: vec![
+                JointDecl {
+                    name: "staff".to_owned(),
+                    parent: root,
+                    child: balance,
+                    frame: FrameId(0),
+                    kind: JointKind::Revolute,
+                    axis: [0.0, 0.0, 1.0],
+                    pitch: None,
+                    limits: None,
+                    damping: None,
+                    stiffness: None,
+                    spring: Some(hairspring),
+                },
+                JointDecl {
+                    name: "slide".to_owned(),
+                    parent: root,
+                    child: slider,
+                    frame: FrameId(0),
+                    kind: JointKind::Prismatic,
+                    axis: [1.0, 0.0, 0.0],
+                    pitch: None,
+                    limits: None,
+                    damping: None,
+                    stiffness: None,
+                    spring: Some(rod),
+                },
+            ],
+            gear_meshes: Vec::new(),
+            interfaces: Vec::new(),
+            sources: vec![SourceDecl {
+                name: "gear_drive".to_owned(),
+                target: SourceTarget::Port {
+                    entity: gear,
+                    port: "rotation".to_owned(),
+                },
+                history: TimeHistory::Constant(QtyAny::new(0.0, Dims([2, 1, -2, 0, 0, 0]))),
+            }],
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        },
+        &scenario,
+    )
+    .unwrap();
+
+    let lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .expect("thermal expansion lowering succeeds");
+    lowered
+        .receipt
+        .verify_completeness()
+        .expect("all thermal expansion parameters have provenance");
+
+    let param = |part: &str, name: &str| -> f64 {
+        lowered
+            .receipt
+            .components
+            .iter()
+            .find(|c| c.part_name == part)
+            .unwrap()
+            .parameter_sources
+            .iter()
+            .find(|p| p.parameter == name)
+            .unwrap()
+            .value
+    };
+    let pi = std::f64::consts::PI;
+    let k_theta_want = e_275
+        * (3.0e-4 * 5.0e-5_f64.powi(3) / (12.0 * 2.0 * pi * 0.0015 * 12.0))
+        * lambda_want.powi(3);
+    let k_axial_want = e_275 * ((0.01 * 0.01) / 0.1) * lambda_want;
+    let m_bal_want = rho_0 * (0.01 * 0.01 * 0.001);
+    let i_bal_want = m_bal_want * (0.01 * 0.01 + 0.01 * 0.01) / 12.0 * lambda_want.powi(2);
+    let r_pitch = 20.0_f64 * 0.001 / 2.0;
+    let r_bore = 0.002_f64;
+    let i_gear_want =
+        rho_0 * 0.5 * pi * 0.002 * (r_pitch.powi(4) - r_bore.powi(4)) * lambda_want.powi(2);
+
+    assert!((param("hairspring", "thermal_expansion_scale") - lambda_want).abs() <= 1.0e-15);
+    assert!(
+        (param("hairspring", "torsional_stiffness") - k_theta_want).abs() <= 1.0e-14 * k_theta_want
+    );
+    assert!((param("axial_rod", "stiffness") - k_axial_want).abs() <= 1.0e-14 * k_axial_want);
+    assert!((param("balance", "mass") - m_bal_want).abs() <= 1.0e-15 * m_bal_want);
+    assert!((param("balance", "moment_of_inertia") - i_bal_want).abs() <= 1.0e-14 * i_bal_want);
+    assert!((param("gear", "moment_of_inertia") - i_gear_want).abs() <= 1.0e-14 * i_gear_want);
+
+    // Refusal 1: explicit layer-1 expansion card lacking `linear-expansion-relative-to-293k`.
+    let mut bad_input = draft.input().clone();
+    bad_input.parts = vec![bad_input.parts[0].clone()];
+    bad_input.parts[0].materials[1] = MaterialRef {
+        card: steel_hash,
+        query_point: vec![(
+            ParameterKey::new("T", TEMPERATURE),
+            QtyAny::new(275.0, TEMPERATURE),
+        )],
+        frame: FrameId(0),
+        layer: Some(1),
+        unknown: Vec::new(),
+    };
+    bad_input.joints.clear();
+    bad_input.sources.clear();
+    let bad_draft = DraftAssembly::admit(bad_input, &scenario).unwrap();
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&bad_draft, &cards)
+        .err()
+        .expect("explicit expansion card without relative-expansion claim must refuse");
+    assert!(
+        format!("{err}").contains("linear-expansion-relative-to-293k"),
+        "unexpected error: {err}"
+    );
+
+    // Refusal 2: non-positive thermal length ratio (1 + eps <= 0).
+    let mut nonpos_claims = ClaimSet::new();
+    nonpos_claims
+        .insert_claim(curve_claim(
+            "young-modulus",
+            "temperature",
+            vec![(275.0, 200.0e9), (293.0, 200.0e9)],
+            MODULUS,
+            "nonpos-E",
+        ))
+        .unwrap();
+    nonpos_claims
+        .insert_claim(curve_claim(
+            "linear-expansion-relative-to-293k",
+            "temperature",
+            vec![(275.0, -1.0), (293.0, 0.0)],
+            Dims::NONE,
+            "nonpos-eps",
+        ))
+        .unwrap();
+    let nonpos_hash = cards.insert_material(
+        MaterialCard::assemble(
+            MaterialStateId {
+                chemistry: "nonpos".to_owned(),
+                phase: "solid".to_owned(),
+                process: "test".to_owned(),
+                revision: 0,
+            },
+            nonpos_claims,
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let mut nonpos_input = draft.input().clone();
+    nonpos_input.parts = vec![nonpos_input.parts[2].clone()];
+    nonpos_input.parts[0].materials = vec![query_at_t(nonpos_hash, 275.0, None)];
+    nonpos_input.joints.clear();
+    nonpos_input.sources.clear();
+    let nonpos_draft = DraftAssembly::admit(nonpos_input, &scenario).unwrap();
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&nonpos_draft, &cards)
+        .err()
+        .expect("non-positive length ratio must refuse");
+    assert!(
+        format!("{err}").contains("non-positive length ratio"),
+        "unexpected error: {err}"
+    );
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.13.2`: lumped `ShearFilm` lowers
+/// rotational (`mu J / h`) and translational (`mu A / h`) dampers from both
+/// direct `dynamic_viscosity` and matched `(density, kinematic_viscosity)` oil
+/// cards, while refusing two ground endpoints, mixed domains, and missing density.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
+    let rho_oil = 876.0_f64;
+    let nu_oil = 2.23e-4_f64;
+    let mu_want = rho_oil * nu_oil;
+    let kin_dims = Dims([2, 0, -1, 0, 0, 0]);
+    let mut oil_claims = ClaimSet::new();
+    oil_claims
+        .insert_claim(scalar_claim("density", rho_oil, DENSITY, "oil-rho"))
+        .unwrap();
+    oil_claims
+        .insert_claim(scalar_claim(
+            "kinematic_viscosity",
+            nu_oil,
+            kin_dims,
+            "oil-nu",
+        ))
+        .unwrap();
+    let oil_card = MaterialCard::assemble(
+        MaterialStateId {
+            chemistry: "synth-oil".to_owned(),
+            phase: "liquid".to_owned(),
+            process: "test".to_owned(),
+            revision: 0,
+        },
+        oil_claims,
+        Vec::new(),
+    )
+    .unwrap();
+
+    let mut nu_only_claims = ClaimSet::new();
+    nu_only_claims
+        .insert_claim(scalar_claim(
+            "kinematic_viscosity",
+            nu_oil,
+            kin_dims,
+            "nu-only",
+        ))
+        .unwrap();
+    let nu_only_card = MaterialCard::assemble(
+        MaterialStateId {
+            chemistry: "nu-only".to_owned(),
+            phase: "liquid".to_owned(),
+            process: "test".to_owned(),
+            revision: 0,
+        },
+        nu_only_claims,
+        Vec::new(),
+    )
+    .unwrap();
+
+    let mut cards = CardStore::new();
+    let steel_hash = cards.insert_material(steel_card());
+    let oil_hash = cards.insert_material(oil_card);
+    let nu_only_hash = cards.insert_material(nu_only_card);
+
+    let area = 1.2e-5_f64;
+    let gap = 5.0e-6_f64;
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("lumped_oil"))
+        .unwrap();
+    let rotor = catalog
+        .declare(EntityDeclaration::part(root, "rotor"))
+        .unwrap();
+    let slider = catalog
+        .declare(EntityDeclaration::part(root, "slider"))
+        .unwrap();
+    let plate = catalog
+        .declare(EntityDeclaration::part(root, "plate"))
+        .unwrap();
+    let r_a = catalog
+        .declare(EntityDeclaration::surface(rotor, "r_a"))
+        .unwrap();
+    let p_r = catalog
+        .declare(EntityDeclaration::surface(plate, "p_r"))
+        .unwrap();
+    let s_a = catalog
+        .declare(EntityDeclaration::surface(slider, "s_a"))
+        .unwrap();
+    let p_s = catalog
+        .declare(EntityDeclaration::surface(plate, "p_s"))
+        .unwrap();
+    let if_rot = catalog
+        .declare(EntityDeclaration::interface(
+            root,
+            "pivot_oil",
+            InterfacePair::ordered(r_a, p_r),
+        ))
+        .unwrap();
+    let if_lin = catalog
+        .declare(EntityDeclaration::interface(
+            root,
+            "slide_oil",
+            InterfacePair::ordered(s_a, p_s),
+        ))
+        .unwrap();
+
+    let film = |card: ContentHash| DraftInterfaceKind::ShearFilm {
+        third_body: ThirdBodyDecl {
+            material_card: card,
+            film_thickness: QtyAny::new(gap, LENGTH),
+            query_point: vec![(
+                ParameterKey::new("T", TEMPERATURE),
+                QtyAny::new(273.15, TEMPERATURE),
+            )],
+        },
+        state: vec![(ParameterKey::new("area", AREA), QtyAny::new(area, AREA))],
+    };
+
+    let scenario = base_scenario("lumped_oil");
+    let draft = DraftAssembly::admit(
+        DraftAssemblyInput {
+            name: "lumped_oil".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(0.01, 1.0e-3),
+            parts: vec![
+                DraftPartDecl {
+                    name: "rotor".to_owned(),
+                    entity: rotor,
+                    kind: DraftPartKind::RigidBody,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(0.01, LENGTH),
+                        ly: QtyAny::new(0.01, LENGTH),
+                        lz: QtyAny::new(0.001, LENGTH),
+                    }),
+                    materials: vec![mat_ref(steel_hash)],
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                },
+                DraftPartDecl {
+                    name: "slider".to_owned(),
+                    entity: slider,
+                    kind: DraftPartKind::RigidBody,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(0.02, LENGTH),
+                        ly: QtyAny::new(0.02, LENGTH),
+                        lz: QtyAny::new(0.02, LENGTH),
+                    }),
+                    materials: vec![mat_ref(steel_hash)],
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                },
+                DraftPartDecl {
+                    name: "plate".to_owned(),
+                    entity: plate,
+                    kind: DraftPartKind::DrivenBody,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(0.05, LENGTH),
+                        ly: QtyAny::new(0.05, LENGTH),
+                        lz: QtyAny::new(0.002, LENGTH),
+                    }),
+                    materials: Vec::new(),
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                },
+            ],
+            joints: vec![
+                JointDecl {
+                    name: "staff".to_owned(),
+                    parent: root,
+                    child: rotor,
+                    frame: FrameId(0),
+                    kind: JointKind::Revolute,
+                    axis: [0.0, 0.0, 1.0],
+                    pitch: None,
+                    limits: None,
+                    damping: None,
+                    stiffness: None,
+                    spring: None,
+                },
+                JointDecl {
+                    name: "rail".to_owned(),
+                    parent: root,
+                    child: slider,
+                    frame: FrameId(0),
+                    kind: JointKind::Prismatic,
+                    axis: [1.0, 0.0, 0.0],
+                    pitch: None,
+                    limits: None,
+                    damping: None,
+                    stiffness: None,
+                    spring: None,
+                },
+            ],
+            gear_meshes: Vec::new(),
+            interfaces: vec![
+                DraftInterfaceDecl {
+                    name: "pivot_oil".to_owned(),
+                    entity: if_rot,
+                    feature_a: r_a,
+                    feature_b: p_r,
+                    kind: film(oil_hash),
+                },
+                DraftInterfaceDecl {
+                    name: "slide_oil".to_owned(),
+                    entity: if_lin,
+                    feature_a: s_a,
+                    feature_b: p_s,
+                    kind: film(oil_hash),
+                },
+            ],
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        },
+        &scenario,
+    )
+    .unwrap();
+
+    let lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .expect("lumped rotational and translational shear films lower");
+    lowered.receipt.verify_completeness().unwrap();
+
+    let if_param = |iface: &str, name: &str| -> f64 {
+        lowered
+            .receipt
+            .interfaces
+            .iter()
+            .find(|i| i.interface_name == iface)
+            .unwrap()
+            .parameter_sources
+            .iter()
+            .find(|p| p.parameter == name)
+            .unwrap()
+            .value
+    };
+    let j_want = area * area / (2.0 * std::f64::consts::PI);
+    let c_theta_want = mu_want * j_want / gap;
+    let c_lin_want = mu_want * area / gap;
+    assert!((if_param("pivot_oil", "dynamic_viscosity") - mu_want).abs() <= 1.0e-15);
+    assert!((if_param("pivot_oil", "torsional_damping") - c_theta_want).abs() <= 1.0e-15);
+    assert!((if_param("slide_oil", "damping") - c_lin_want).abs() <= 1.0e-15);
+
+    // Refusal 1: kinematic_viscosity card without density.
+    let mut bad1 = draft.input().clone();
+    bad1.interfaces[0].kind = film(nu_only_hash);
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&DraftAssembly::admit(bad1, &scenario).unwrap(), &cards)
+        .err()
+        .expect("kinematic_viscosity without density must refuse");
+    assert!(format!("{err}").contains("without `density`"), "{err}");
+
+    // Refusal 2: mixing rotational and translational moving bodies.
+    let mut bad2 = draft.input().clone();
+    let if_mix = bad2
+        .catalog
+        .declare(EntityDeclaration::interface(
+            root,
+            "mixed_oil",
+            InterfacePair::ordered(r_a, s_a),
+        ))
+        .unwrap();
+    bad2.interfaces = vec![DraftInterfaceDecl {
+        name: "mixed_oil".to_owned(),
+        entity: if_mix,
+        feature_a: r_a,
+        feature_b: s_a,
+        kind: film(oil_hash),
+    }];
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&DraftAssembly::admit(bad2, &scenario).unwrap(), &cards)
+        .err()
+        .expect("mixed rotational/translational shear-film must refuse");
+    assert!(
+        format!("{err}").contains("cannot mix a turning body with a translating body"),
+        "{err}"
+    );
+}

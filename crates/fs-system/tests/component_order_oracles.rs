@@ -34,9 +34,10 @@ use fs_scenario::assembly::{MaterialRef, ReferenceState};
 use fs_scenario::{EntityCatalog, EntityDeclaration, Environment, FrameId, Scenario};
 use fs_system::elements::{
     Admittance, Conductance, ConductanceMatrix, ControlledSource, ControllerState, Damper,
-    FlowSource, Force, GapField, GapFieldState, GasVolume, HeatCapacity, HeatNode, Heater,
-    IdealSwitch, LookupSignal, Mass, Motion, MultiportInertia, Pose, PoseGap, Restriction,
-    SampledController, SignalLimiter, Slider, Slip, SourceAccount, Spring, Storage, Waveform,
+    Escapement, EscapementParams, EscapementState, FlowSource, Force, GapField, GapFieldState,
+    GasVolume, HeatCapacity, HeatNode, Heater, IdealSwitch, LookupSignal, Mass, Motion,
+    MultiportInertia, Pose, PoseGap, Restriction, SampledController, SignalLimiter, Slider, Slip,
+    SourceAccount, Spring, Storage, Waveform,
 };
 use fs_system::{
     CardStore, ComponentOracleRow, ComponentOracleTable, LoweredPartOutput, LoweringError,
@@ -1820,4 +1821,80 @@ fn tracked_oracle_table_completeness_and_registry_enforcement() {
         })
         .expect_err("observed order outside tolerance must be refused");
     assert!(matches!(tol_err, LoweringError::MissingOracleRow { .. }));
+}
+
+#[test]
+fn escapement_harmonic_impulse_temporal_order() {
+    let name = canonical_component_name::<Escapement>();
+    assert_eq!(name, "fs_system::elements::escapement::Escapement");
+    let params = EscapementParams {
+        unlock_start_rad: -0.15,
+        unlock_end_rad: -0.05,
+        impulse_start_rad: -0.05,
+        impulse_end_rad: 0.25,
+        pallet_lift_angle_rad: 0.45,
+        draw_angle_rad: 0.15,
+        gear_ratio: 0.5,
+        friction_coeff: 0.24,
+    };
+    let comp = Escapement::new(params).expect("escapement");
+    let init = EscapementState::new(0.0, 0.0, 0.0, 1, 0, &params).expect("init state");
+    let v0 = 1.5;
+    let amp = 0.6;
+    let omega = 2.0 * PI * 3.0;
+    let tau_e = 1.0e-5;
+    let horizon = 0.1;
+
+    // Inside the smooth impulse interval [0, 0.18 rad] < impulse_end_rad (0.25),
+    // theta_b(t) = v0 * t + (amp / omega) * sin(omega * t) and theta_e(t) = G * theta_b(t).
+    let exact = |t: f64| -> (f64, f64) {
+        let theta_b = v0 * t + (amp / omega) * (omega * t).sin();
+        (theta_b, params.gear_ratio * theta_b)
+    };
+
+    let report = with_cx(301, |cx| {
+        check_temporal_order(
+            &comp,
+            "escapement-harmonic-impulse",
+            &init,
+            horizon,
+            &[16, 32, 64, 128],
+            2.0,
+            |t, dt, inputs| {
+                inputs[0] = tau_e;
+                inputs[1] = v0 + amp * (omega * (t + 0.5 * dt)).cos();
+                inputs[2] = 293.15;
+            },
+            |state, t| {
+                let (tb, te) = exact(t);
+                (state.balance_angle_rad() - tb).hypot(state.escape_angle_rad() - te)
+            },
+            cx,
+        )
+    })
+    .expect("escapement midpoint impulse quadrature must converge at 2nd order");
+    log_temporal(&name, "escapement-harmonic-impulse", &report.verdict);
+
+    // Negative control: order-3 gate must refuse the 2nd-order quadrature.
+    let neg = with_cx(302, |cx| {
+        check_temporal_order(
+            &comp,
+            "escapement-harmonic-impulse-neg-order3",
+            &init,
+            horizon,
+            &[16, 32, 64, 128],
+            3.0,
+            |t, dt, inputs| {
+                inputs[0] = tau_e;
+                inputs[1] = v0 + amp * (omega * (t + 0.5 * dt)).cos();
+                inputs[2] = 293.15;
+            },
+            |state, t| {
+                let (tb, te) = exact(t);
+                (state.balance_angle_rad() - tb).hypot(state.escape_angle_rad() - te)
+            },
+            cx,
+        )
+    });
+    assert!(neg.is_err(), "order-3 gate must refuse a 2nd-order rule");
 }

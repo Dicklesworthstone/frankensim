@@ -9,10 +9,12 @@
 
 use core::fmt::{self, Write as _};
 
+use fs_exec::ExecMode;
 use fs_ports::component::Class;
 
 use super::System;
 use super::line::{Line, LineTear};
+use super::parallel::WavePlan;
 use crate::diagnostics::{BlockSolveMode, BlockSolverPolicy, FixedPointMethod};
 use crate::wiring::Driver;
 
@@ -259,6 +261,12 @@ pub struct ExecutionPlan {
     pub block_count: usize,
     /// Number of blocks containing an algebraic loop.
     pub loop_count: usize,
+    /// Active execution mode (`Deterministic` or `Fast`), recorded explicitly in
+    /// the plan, canonical JSON, explanation, and [`Self::plan_hash`].
+    pub exec_mode: ExecMode,
+    /// Configured parallel worker count on the [`System`] (does not perturb
+    /// [`Self::plan_hash`] in [`ExecMode::Deterministic`]).
+    pub parallel_workers: usize,
     /// Whether all hot-path step workspaces are pre-allocated statically at seal.
     pub static_zero_alloc_workspaces: bool,
     /// Probe horizon used when querying `limit_dt_s` for time-scale grouping [s].
@@ -268,6 +276,8 @@ pub struct ExecutionPlan {
     /// Parallel execution waves: each wave lists independent block indices that
     /// have zero inter-block dependency edges between them.
     pub waves: Vec<Vec<usize>>,
+    /// Per-wave independence and parallel-dispatch eligibility metadata.
+    pub wave_plans: Vec<WavePlan>,
     /// Blocks grouped by relative time scale at `probe_dt_s`.
     pub time_scale_groups: Vec<TimeScaleGroup>,
     /// Sum of `estimated_evals_per_step` across all blocks.
@@ -318,7 +328,9 @@ impl ExecutionPlan {
         );
         let _ = writeln!(
             out,
-            "  runtime:    static_zero_alloc_workspaces={}, est_evals/step={}, est_flops/step={}, workspace={} B",
+            "  runtime:    exec_mode={}, parallel_workers={}, static_zero_alloc_workspaces={}, est_evals/step={}, est_flops/step={}, workspace={} B",
+            self.exec_mode.name(),
+            self.parallel_workers,
             self.static_zero_alloc_workspaces,
             self.total_estimated_evals_per_step,
             self.total_estimated_flops_per_step,
@@ -326,13 +338,18 @@ impl ExecutionPlan {
         );
 
         let _ = writeln!(out, "Waves (topological Tarjan DAG):");
-        for (w, members) in self.waves.iter().enumerate() {
-            let note = if members.len() > 1 {
-                " [parallel-independent]"
+        for wp in &self.wave_plans {
+            let note = if wp.parallel_eligible {
+                format!(
+                    " [parallel-independent, pool-eligible {:?}]",
+                    wp.parallel_blocks
+                )
+            } else if wp.independent {
+                " [parallel-independent]".to_owned()
             } else {
-                ""
+                String::new()
             };
-            let _ = writeln!(out, "  wave {w}: blocks {members:?}{note}");
+            let _ = writeln!(out, "  wave {}: blocks {:?}{note}", wp.index, wp.blocks);
         }
 
         let _ = writeln!(out, "Blocks:");
@@ -423,9 +440,11 @@ impl ExecutionPlan {
         push_json_kv_str(&mut out, "schema", EXECUTION_PLAN_SCHEMA, true);
         push_json_kv_str(&mut out, "plan_hash", &self.plan_hash_hex(), false);
         push_json_kv_str(&mut out, "problem_id", &self.problem_id_hex(), false);
+        push_json_kv_str(&mut out, "exec_mode", self.exec_mode.name(), false);
         let _ = write!(
             out,
-            ",\"node_count\":{},\"connection_count\":{},\"boundary_count\":{},\"block_count\":{},\"loop_count\":{},\"static_zero_alloc_workspaces\":{},\"probe_dt_s\":",
+            ",\"parallel_workers\":{},\"node_count\":{},\"connection_count\":{},\"boundary_count\":{},\"block_count\":{},\"loop_count\":{},\"static_zero_alloc_workspaces\":{},\"probe_dt_s\":",
+            self.parallel_workers,
             self.node_count,
             self.connection_count,
             self.boundary_count,
@@ -446,6 +465,25 @@ impl ExecutionPlan {
                 out.push(',');
             }
             push_json_usize_array(&mut out, wave);
+        }
+        out.push_str("],\"wave_plans\":[");
+        for (wi, wp) in self.wave_plans.iter().enumerate() {
+            if wi > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{{\"index\":{},\"blocks\":", wp.index);
+            push_json_usize_array(&mut out, &wp.blocks);
+            let _ = write!(
+                out,
+                ",\"independent\":{},\"parallel_blocks\":",
+                wp.independent
+            );
+            push_json_usize_array(&mut out, &wp.parallel_blocks);
+            let _ = write!(
+                out,
+                ",\"parallel_eligible\":{},\"looped_count\":{},\"acyclic_count\":{}}}",
+                wp.parallel_eligible, wp.looped_count, wp.acyclic_count,
+            );
         }
         out.push_str("],\"blocks\":[");
         for (bi, b) in self.blocks.iter().enumerate() {
@@ -971,8 +1009,37 @@ impl System {
             .map(|b| b.cost.preallocated_workspace_bytes)
             .sum();
 
+        let wave_plans: Vec<WavePlan> = waves
+            .iter()
+            .enumerate()
+            .map(|(index, members)| {
+                let parallel_blocks: Vec<usize> = members
+                    .iter()
+                    .copied()
+                    .filter(|&b| self.block_is_parallel_eligible(b))
+                    .collect();
+                let looped_count = members.iter().filter(|&&b| self.blocks[b].looped()).count();
+                let acyclic_count = members.len() - looped_count;
+                WavePlan {
+                    index,
+                    blocks: members.clone(),
+                    independent: members.len() > 1,
+                    parallel_eligible: parallel_blocks.len() > 1,
+                    parallel_blocks,
+                    looped_count,
+                    acyclic_count,
+                }
+            })
+            .collect();
+
         let problem_id = *self.problem_id().as_bytes();
-        let plan_hash = compute_plan_hash(&problem_id, self.solver_policy, &waves, &block_plans);
+        let plan_hash = compute_plan_hash(
+            &problem_id,
+            self.exec_mode,
+            self.solver_policy,
+            &wave_plans,
+            &block_plans,
+        );
 
         ExecutionPlan {
             plan_hash,
@@ -982,10 +1049,13 @@ impl System {
             boundary_count: self.boundaries.len(),
             block_count,
             loop_count,
+            exec_mode: self.exec_mode,
+            parallel_workers: self.parallel_workers,
             static_zero_alloc_workspaces: true,
             probe_dt_s: probe_dt,
             blocks: block_plans,
             waves,
+            wave_plans,
             time_scale_groups,
             total_estimated_evals_per_step,
             total_estimated_flops_per_step,
@@ -1327,17 +1397,25 @@ fn push_u64(preimage: &mut Vec<u8>, value: u64) {
 
 fn compute_plan_hash(
     problem_id: &[u8; 32],
+    exec_mode: ExecMode,
     policy: BlockSolverPolicy,
-    waves: &[Vec<usize>],
+    wave_plans: &[WavePlan],
     blocks: &[BlockPlan],
 ) -> [u8; 32] {
     let mut preimage = Vec::new();
     push_field(&mut preimage, problem_id);
+    push_field(&mut preimage, exec_mode.name().as_bytes());
     encode_policy(&mut preimage, policy);
-    push_u64(&mut preimage, waves.len() as u64);
-    for wave in waves {
-        push_u64(&mut preimage, wave.len() as u64);
-        for &b in wave {
+    push_u64(&mut preimage, wave_plans.len() as u64);
+    for wp in wave_plans {
+        push_u64(&mut preimage, wp.blocks.len() as u64);
+        for &b in &wp.blocks {
+            push_u64(&mut preimage, b as u64);
+        }
+        push_field(&mut preimage, &[u8::from(wp.independent)]);
+        push_field(&mut preimage, &[u8::from(wp.parallel_eligible)]);
+        push_u64(&mut preimage, wp.parallel_blocks.len() as u64);
+        for &b in &wp.parallel_blocks {
             push_u64(&mut preimage, b as u64);
         }
     }

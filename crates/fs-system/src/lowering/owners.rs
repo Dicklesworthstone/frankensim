@@ -21,7 +21,7 @@ use fs_mbd::{Pose, UnitQuaternion, Vec3};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftAssemblyInput, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind,
-    DraftPartDecl, ThirdBodyDecl,
+    DraftPartDecl, DraftPartKind, ThirdBodyDecl,
 };
 use fs_scenario::assembly::{MaterialRef, ParameterKey};
 use fs_scenario::entity::{Entity, EntityId};
@@ -36,6 +36,8 @@ use crate::{HeatSink, PortRef, RouteTemperature, heat_sink};
 #[cfg(feature = "conduction-slices")]
 pub mod conduction;
 pub mod contact;
+pub mod escapement;
+pub use escapement::ANCHOR_ESCAPEMENT_FAMILY;
 pub mod gas;
 pub mod latch;
 pub mod mbd;
@@ -103,6 +105,7 @@ pub fn try_register_owners(
         "fs_dcontact::component::ContactInterface",
         "fs_system::elements::pose_gap::PoseGap",
         "fs_system::elements::electrical::IdealSwitch",
+        "fs_system::elements::escapement::Escapement",
     ] {
         registry.oracle_table().require_validated(required)?;
     }
@@ -134,6 +137,7 @@ pub fn try_register_owners(
     contact::register(registry)?;
     rope::register(registry)?;
     latch::register(registry)?;
+    escapement::register(registry)?;
     #[cfg(feature = "plate-slices")]
     plate::register(registry)?;
     registry.register_group_verified(LOSS_ROUTES, &[], select_loss_routes, lower_loss_routes)?;
@@ -359,12 +363,34 @@ pub(crate) fn route_state(iface: &DraftInterfaceDecl) -> Option<State<'_>> {
     }
 }
 
-/// Whether `iface` is a bushing: a `viscous-bushing` or `relaxation-bushing`
-/// card, or a shear film.
-pub(crate) fn is_bushing(cards: &CardStore, iface: &DraftInterfaceDecl) -> bool {
-    matches!(iface.kind, DraftInterfaceKind::ShearFilm { .. })
-        || family_entry(cards, iface, VISCOUS_BUSHING_FAMILY).is_some()
+/// Whether `iface` is a 6-DOF bushing owned by `owners::mbd`: a
+/// `viscous-bushing` or `relaxation-bushing` card, or a `ShearFilm` joining two
+/// unconstrained `RigidBody` parts (not constrained by any declared joint).
+pub(crate) fn is_bushing(
+    input: &DraftAssemblyInput,
+    cards: &CardStore,
+    iface: &DraftInterfaceDecl,
+) -> bool {
+    if family_entry(cards, iface, VISCOUS_BUSHING_FAMILY).is_some()
         || family_entry(cards, iface, RELAXATION_BUSHING_FAMILY).is_some()
+    {
+        return true;
+    }
+    let DraftInterfaceKind::ShearFilm { .. } = iface.kind else {
+        return false;
+    };
+    let is_free_rigid = |end| {
+        let Some(idx) = owning_part(input, end) else {
+            return false;
+        };
+        let part = &input.parts[idx];
+        part.kind == DraftPartKind::RigidBody
+            && !input
+                .joints
+                .iter()
+                .any(|j| j.parent == part.entity || j.child == part.entity)
+    };
+    is_free_rigid(iface.feature_a) && is_free_rigid(iface.feature_b)
 }
 
 /// The bushing a loss route draws from: the one bushing that joins the part
@@ -379,7 +405,7 @@ pub(crate) fn route_bushing<'a>(
     let mut joined = input
         .interfaces
         .iter()
-        .filter(|b| (on_part(b.feature_a) || on_part(b.feature_b)) && is_bushing(cards, b));
+        .filter(|b| (on_part(b.feature_a) || on_part(b.feature_b)) && is_bushing(input, cards, b));
     let bushing = joined.next()?;
     joined.next().is_none().then_some(bushing)
 }

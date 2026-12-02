@@ -162,7 +162,7 @@ pub(crate) fn select(
     let input = draft.input();
     let mut selection = GroupSelection::default();
     let bushings = input.interfaces.iter().enumerate();
-    let bushings = bushings.filter(|(_, iface)| is_bushing(cards, iface));
+    let bushings = bushings.filter(|(_, iface)| is_bushing(input, cards, iface));
     selection.interfaces = bushings.map(|(index, _)| index).collect();
     for &index in &selection.interfaces {
         let iface = &input.interfaces[index];

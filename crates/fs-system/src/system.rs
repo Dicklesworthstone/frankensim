@@ -5,8 +5,8 @@ use core::fmt;
 use core::ops::Range;
 use std::rc::Rc;
 
-use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::SnapshotV2Error;
+use fs_exec::{Cx, ExecMode, KernelRunner, PoolConfig, TilePool};
 use fs_ports::StableId;
 use fs_ports::component::{
     CarriedStepAudit, Carrier, Class, Component, ContractViolation, EndOfStep, EntropyStepAudit,
@@ -22,7 +22,9 @@ use crate::diagnostics::{
     BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, BudgetKind, PartialStepOutcome,
     ReceiptDiagnostic, StepBudgets, StepDiagnostic, StepVerdict,
 };
-use crate::erased::{Node, OnLine, OwnerError, Plain, Stage, Tangent, TangentStage};
+use crate::erased::{
+    Node, NodeSlot, OnLine, OwnerError, Plain, Stage, StateSlot, SyncNode, Tangent, TangentStage,
+};
 use crate::ledger::{
     Account, BoundaryAccount, ConnectionAccount, Ledger, NodeAccount, SinkAccount, Sum,
 };
@@ -37,6 +39,7 @@ mod events;
 mod line;
 mod modes;
 mod multirate;
+mod parallel;
 mod plan;
 mod scalar;
 mod snapshot;
@@ -59,6 +62,7 @@ pub use multirate::{
     MultirateError, MultirateEventReport, MultiratePlan, MultirateStepReport, RateGroup,
     SlowInterpolation,
 };
+pub use parallel::{AccountStepReduction, WavePlan};
 pub use plan::{
     AlgebraicLoopAudit, BlockClass, BlockCostEstimate, BlockPlan, CAUSALIZATION_AUDIT_SCHEMA,
     CausalDetermination, CausalMatchingEntry, CausalizationAudit, EXECUTION_PLAN_SCHEMA,
@@ -529,11 +533,12 @@ impl std::error::Error for CheckpointError {}
 /// requires the same boundary responses and pure component proposals.
 pub struct Checkpoint {
     identity: Rc<()>,
-    accepted: Vec<Box<dyn Any>>,
+    accepted: Vec<StateSlot>,
     inputs: Vec<f64>,
     outputs: Vec<f64>,
     allowance: Vec<f64>,
     receipts: Vec<Receipt>,
+    last_account_reduction: Option<AccountStepReduction>,
     time: Sum,
     steps: u64,
     ledger: Ledger,
@@ -569,7 +574,7 @@ impl Checkpoint {
     /// Use the node identifier from the originating system.
     #[must_use]
     pub fn state<S: 'static>(&self, node: NodeId) -> Option<&S> {
-        self.accepted.get(node.0)?.downcast_ref::<S>()
+        self.accepted.get(node.0)?.as_ref().downcast_ref::<S>()
     }
 
     /// The complete window ledger, including each sum's compensation.
@@ -632,10 +637,10 @@ pub struct StepReport {
 #[derive(Default)]
 pub struct SystemBuilder {
     names: Vec<String>,
-    nodes: Vec<Box<dyn Node>>,
+    nodes: Vec<NodeSlot>,
     layouts: Vec<PortLayout>,
-    accepted: Vec<Box<dyn Any>>,
-    candidate: Vec<Box<dyn Any>>,
+    accepted: Vec<StateSlot>,
+    candidate: Vec<StateSlot>,
     used: Vec<Vec<bool>>,
     /// Ports that receive heat from a heat route; another route may add to
     /// them.
@@ -656,9 +661,9 @@ impl SystemBuilder {
     fn insert(
         &mut self,
         name: &str,
-        node: Box<dyn Node>,
-        accepted: Box<dyn Any>,
-        candidate: Box<dyn Any>,
+        node: NodeSlot,
+        accepted: StateSlot,
+        candidate: StateSlot,
     ) -> Result<NodeId, AdmissionError> {
         if self.names.iter().any(|known| known == name) {
             return Err(AdmissionError::DuplicateNode {
@@ -679,6 +684,38 @@ impl SystemBuilder {
         Ok(NodeId(self.names.len() - 1))
     }
 
+    #[allow(clippy::result_large_err)]
+    fn insert_local(
+        &mut self,
+        name: &str,
+        node: Box<dyn Node>,
+        accepted: Box<dyn Any>,
+        candidate: Box<dyn Any>,
+    ) -> Result<NodeId, AdmissionError> {
+        self.insert(
+            name,
+            NodeSlot::Local(node),
+            StateSlot::Local(accepted),
+            StateSlot::Local(candidate),
+        )
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn insert_shared(
+        &mut self,
+        name: &str,
+        node: Box<dyn SyncNode>,
+        accepted: Box<dyn Any + Send + Sync>,
+        candidate: Box<dyn Any + Send + Sync>,
+    ) -> Result<NodeId, AdmissionError> {
+        self.insert(
+            name,
+            NodeSlot::Shared(node),
+            StateSlot::Shared(accepted),
+            StateSlot::Shared(candidate),
+        )
+    }
+
     /// Add a component with its initial state.
     ///
     /// # Errors
@@ -694,7 +731,7 @@ impl SystemBuilder {
         C::State: 'static,
     {
         let candidate = Box::new(state.clone());
-        self.insert(name, Box::new(Plain(component)), Box::new(state), candidate)
+        self.insert_local(name, Box::new(Plain(component)), Box::new(state), candidate)
     }
 
     /// Add a component that offers the tangent of its port map.
@@ -712,7 +749,7 @@ impl SystemBuilder {
         C::State: 'static,
     {
         let candidate = Box::new(state.clone());
-        self.insert(
+        self.insert_local(
             name,
             Box::new(Tangent(component)),
             Box::new(state),
@@ -759,7 +796,7 @@ impl SystemBuilder {
             });
         }
         let candidate = Box::new(state.clone());
-        self.insert(
+        self.insert_local(
             name,
             Box::new(OnLine(component)),
             Box::new(state),
@@ -787,7 +824,7 @@ impl SystemBuilder {
         C::State: 'static,
     {
         let candidate = Box::new(state.clone());
-        self.insert(name, Box::new(Stage(component)), Box::new(state), candidate)
+        self.insert_local(name, Box::new(Stage(component)), Box::new(state), candidate)
     }
 
     /// Add a component offering both [`PortTangent`] and [`StageResidual`],
@@ -808,7 +845,139 @@ impl SystemBuilder {
         C::State: 'static,
     {
         let candidate = Box::new(state.clone());
-        self.insert(
+        self.insert_local(
+            name,
+            Box::new(TangentStage(component)),
+            Box::new(state),
+            candidate,
+        )
+    }
+
+    /// Add a thread-safe (`Send + Sync`) component eligible for parallel
+    /// independent-wave execution on `fs-exec` worker pools.
+    ///
+    /// # Errors
+    /// A repeated name or an invalid port list.
+    #[allow(clippy::result_large_err)]
+    pub fn add_parallel<C>(
+        &mut self,
+        name: &str,
+        component: C,
+        state: C::State,
+    ) -> Result<NodeId, AdmissionError>
+    where
+        C: Component + Send + Sync + 'static,
+        C::State: Send + Sync + 'static,
+        C::Error: Send + Sync + 'static,
+    {
+        let candidate = Box::new(state.clone());
+        self.insert_shared(name, Box::new(Plain(component)), Box::new(state), candidate)
+    }
+
+    /// Add a thread-safe (`Send + Sync`) component offering [`PortTangent`],
+    /// eligible for parallel independent-wave execution (both acyclic and
+    /// looped `InterfaceNewton` blocks) on `fs-exec` worker pools.
+    ///
+    /// # Errors
+    /// A repeated name or an invalid port list.
+    #[allow(clippy::result_large_err)]
+    pub fn add_parallel_with_tangent<C>(
+        &mut self,
+        name: &str,
+        component: C,
+        state: C::State,
+    ) -> Result<NodeId, AdmissionError>
+    where
+        C: PortTangent + Send + Sync + 'static,
+        C::State: Send + Sync + 'static,
+        C::Error: Send + Sync + 'static,
+    {
+        let candidate = Box::new(state.clone());
+        self.insert_shared(
+            name,
+            Box::new(Tangent(component)),
+            Box::new(state),
+            candidate,
+        )
+    }
+
+    /// Add a thread-safe (`Send + Sync`) component on a [`LoadLine`].
+    ///
+    /// # Errors
+    /// A repeated name, an invalid port list, or invalid load-line ports.
+    #[allow(clippy::result_large_err)]
+    pub fn add_parallel_on_line<C>(
+        &mut self,
+        name: &str,
+        component: C,
+        state: C::State,
+    ) -> Result<NodeId, AdmissionError>
+    where
+        C: LoadLine + Send + Sync + 'static,
+        C::State: Send + Sync + 'static,
+        C::Error: Send + Sync + 'static,
+    {
+        let ports = component.ports();
+        let line = component.line_ports();
+        let increasing = line.windows(2).all(|pair| pair[0] < pair[1]);
+        let receive_flow = line.iter().all(|&port| {
+            ports.get(port).is_some_and(|spec| {
+                matches!(spec.carrier(), Carrier::Power(_)) && spec.role() == PortRole::FlowIn
+            })
+        });
+        if line.is_empty() || !increasing || !receive_flow {
+            return Err(AdmissionError::LinePorts {
+                node: name.to_owned(),
+            });
+        }
+        let candidate = Box::new(state.clone());
+        self.insert_shared(
+            name,
+            Box::new(OnLine(component)),
+            Box::new(state),
+            candidate,
+        )
+    }
+
+    /// Add a thread-safe (`Send + Sync`) component offering [`StageResidual`].
+    ///
+    /// # Errors
+    /// A repeated name or an invalid port list.
+    #[allow(clippy::result_large_err)]
+    pub fn add_parallel_with_stage_residual<C>(
+        &mut self,
+        name: &str,
+        component: C,
+        state: C::State,
+    ) -> Result<NodeId, AdmissionError>
+    where
+        C: StageResidual + Send + Sync + 'static,
+        C::State: Send + Sync + 'static,
+        C::Error: Send + Sync + 'static,
+    {
+        let candidate = Box::new(state.clone());
+        self.insert_shared(name, Box::new(Stage(component)), Box::new(state), candidate)
+    }
+
+    /// Add a thread-safe (`Send + Sync`) component offering both
+    /// [`PortTangent`] and [`StageResidual`].
+    ///
+    /// # Errors
+    /// A repeated name or an invalid port list.
+    #[allow(clippy::result_large_err)]
+    pub fn add_parallel_with_tangent_and_stage_residual<C>(
+        &mut self,
+        name: &str,
+        component: C,
+        state: C::State,
+    ) -> Result<NodeId, AdmissionError>
+    where
+        C: PortTangent + StageResidual + Send + Sync + 'static,
+        C::State: Send + Sync + 'static,
+        C::Error: Send + Sync + 'static,
+    {
+        let candidate = Box::new(state.clone());
+        self.insert_shared(
             name,
             Box::new(TangentStage(component)),
             Box::new(state),
@@ -2330,6 +2499,7 @@ impl SystemBuilder {
         };
         let candidate_controller = accepted_controller.clone();
         let block_count = blocks.len();
+        let waves = parallel::compute_waves(&blocks, &drivers, &input_owner, &output_start, count);
         let boundary_bias: Vec<Vec<f64>> = boundary_values
             .iter()
             .map(|vals| vec![0.0; vals.len()])
@@ -2349,6 +2519,7 @@ impl SystemBuilder {
             boundary_bias,
             drivers,
             blocks,
+            waves,
             block_work,
             lines,
             line_of,
@@ -2392,6 +2563,10 @@ impl SystemBuilder {
             solver_policy: BlockSolverPolicy::default(),
             budgets: StepBudgets::default(),
             step_tracker: StepTracker::with_capacity(block_count),
+            exec_mode: ExecMode::Deterministic,
+            parallel_workers: 1,
+            parallel_pool: None,
+            last_account_reduction: None,
         })
     }
 }
@@ -2407,6 +2582,7 @@ struct StepScratch {
     defects: Vec<f64>,
     mass_audits: Vec<Option<MassStepAudit>>,
     entropy_audits: Vec<Option<EntropyStepAudit>>,
+    account_leaves: Vec<AccountStepReduction>,
     members: Vec<PortRef>,
     group_members: Vec<PortRef>,
     connection_rows: Vec<(f64, f64, f64)>,
@@ -2939,10 +3115,10 @@ pub struct System {
     /// checkpoint exists. Equal graph descriptions still get distinct tokens.
     identity: Rc<()>,
     names: Vec<String>,
-    nodes: Vec<Box<dyn Node>>,
+    nodes: Vec<NodeSlot>,
     layouts: Vec<PortLayout>,
-    accepted: Vec<Box<dyn Any>>,
-    candidate: Vec<Box<dyn Any>>,
+    accepted: Vec<StateSlot>,
+    candidate: Vec<StateSlot>,
     connections: Vec<Connection>,
     /// Per connection, the connections audited in its row (itself, plus the
     /// heat routes that share a receiver with it); empty if an earlier
@@ -2954,6 +3130,8 @@ pub struct System {
     boundary_bias: Vec<Vec<f64>>,
     drivers: Vec<Driver>,
     blocks: Vec<Block>,
+    /// Static topological waves of independent blocks computed at seal.
+    waves: Vec<Vec<usize>>,
     /// Per block, what its solve keeps between steps.
     block_work: Vec<BlockWork>,
     /// Per block, its components on load lines whose flows are solved
@@ -3022,6 +3200,16 @@ pub struct System {
     budgets: StepBudgets,
     /// Pre-allocated per-step evaluation/work/diagnostic tracker.
     step_tracker: StepTracker,
+    /// Active execution mode (`Deterministic` or `Fast`), recorded explicitly in
+    /// [`ExecutionPlan`].
+    exec_mode: ExecMode,
+    /// Worker count used by [`Self::step`] for parallel independent waves (`1` = sequential).
+    parallel_workers: usize,
+    /// Lazily constructed `fs-exec` pool used by [`Self::step`] when
+    /// `parallel_workers > 1`.
+    parallel_pool: Option<TilePool>,
+    /// Fixed-shape double-double account reduction of the last published step.
+    last_account_reduction: Option<AccountStepReduction>,
 }
 
 impl System {
@@ -3040,6 +3228,7 @@ impl System {
             outputs: self.accepted_outputs.clone(),
             allowance: self.accepted_allowance.clone(),
             receipts: self.accepted_receipts.clone(),
+            last_account_reduction: self.last_account_reduction,
             time: self.time,
             steps: self.steps,
             ledger: self.ledger.clone(),
@@ -3074,6 +3263,7 @@ impl System {
         self.accepted_outputs = outputs;
         self.accepted_allowance = allowance;
         self.accepted_receipts = receipts;
+        self.last_account_reduction = checkpoint.last_account_reduction;
         self.inputs.copy_from_slice(&self.accepted_inputs);
         self.outputs.copy_from_slice(&self.accepted_outputs);
         self.time = checkpoint.time;
@@ -3088,13 +3278,13 @@ impl System {
         Ok(())
     }
 
-    fn clone_states(&self, states: &[Box<dyn Any>]) -> Result<Vec<Box<dyn Any>>, CheckpointError> {
+    fn clone_states(&self, states: &[StateSlot]) -> Result<Vec<StateSlot>, CheckpointError> {
         self.nodes
             .iter()
             .zip(states)
             .enumerate()
             .map(|(index, (node, state))| {
-                node.clone_state(state.as_ref())
+                node.clone_state_slot(state)
                     .map_err(|source| CheckpointError::State {
                         node: self.names[index].clone(),
                         source,
@@ -3128,6 +3318,52 @@ impl System {
     #[must_use]
     pub fn budgets(&self) -> StepBudgets {
         self.budgets
+    }
+
+    /// Active execution mode (`Deterministic` or `Fast`), recorded explicitly in
+    /// [`ExecutionPlan`].
+    #[must_use]
+    pub fn exec_mode(&self) -> ExecMode {
+        self.exec_mode
+    }
+
+    /// Set the execution mode (`Deterministic` or `Fast`).
+    ///
+    /// Recorded explicitly in [`ExecutionPlan`], its canonical JSON,
+    /// `explain()`, and [`ExecutionPlan::plan_hash`], and propagated to the
+    /// `fs-exec` worker pool used by [`Self::step`].
+    pub fn set_exec_mode(&mut self, mode: ExecMode) {
+        if self.exec_mode != mode {
+            self.exec_mode = mode;
+            self.parallel_pool = None;
+        }
+    }
+
+    /// Worker count configured for [`Self::step`] (`1` = sequential).
+    #[must_use]
+    pub fn parallel_workers(&self) -> usize {
+        self.parallel_workers
+    }
+
+    /// Configure the worker count for parallel independent-wave execution in
+    /// [`Self::step`]. Values `< 1` are clamped to `1`.
+    ///
+    /// In [`ExecMode::Deterministic`], changing the worker count does not alter
+    /// [`ExecutionPlan::plan_hash`] or any published result bit. For repeated
+    /// stepping without per-step thread creation overhead, supply a reusable
+    /// `fs_exec::ParkedTilePool` via [`Self::step_with_runner`].
+    pub fn set_parallel_workers(&mut self, workers: usize) {
+        let clamped = workers.max(1);
+        if self.parallel_workers != clamped {
+            self.parallel_workers = clamped;
+            self.parallel_pool = None;
+        }
+    }
+
+    /// Fixed-shape double-double account reduction of the last published step.
+    #[must_use]
+    pub fn last_account_reduction(&self) -> Option<AccountStepReduction> {
+        self.last_account_reduction
     }
 
     /// Adaptive step-size controller memory retained in the accepted generation [s].
@@ -3310,7 +3546,34 @@ impl System {
         dt_max_s: f64,
         cx: &Cx<'_>,
     ) -> Result<(StepReport, StepDiagnostic), (SystemError, StepDiagnostic)> {
-        match self.step(dt_max_s, cx) {
+        let outcome = self.step(dt_max_s, cx);
+        self.finalize_step_diagnosed(dt_max_s, outcome)
+    }
+
+    /// Like [`Self::step_diagnosed`], executing parallel-eligible waves and
+    /// component audits on `runner` (such as an `fs_exec::ParkedTilePool`).
+    ///
+    /// # Errors
+    /// Returns `(SystemError, StepDiagnostic)` on refusal, budget exhaustion,
+    /// or cancellation; accepted state remains bitwise untouched.
+    #[allow(clippy::result_large_err)]
+    pub fn step_diagnosed_with_runner<R: KernelRunner>(
+        &mut self,
+        dt_max_s: f64,
+        cx: &Cx<'_>,
+        runner: &R,
+    ) -> Result<(StepReport, StepDiagnostic), (SystemError, StepDiagnostic)> {
+        let outcome = self.step_with_runner(dt_max_s, cx, runner);
+        self.finalize_step_diagnosed(dt_max_s, outcome)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn finalize_step_diagnosed(
+        &self,
+        dt_max_s: f64,
+        outcome: Result<StepReport, SystemError>,
+    ) -> Result<(StepReport, StepDiagnostic), (SystemError, StepDiagnostic)> {
+        match outcome {
             Ok(report) => {
                 let diag = self.build_step_diagnostic(
                     report.dt_s,
@@ -3461,7 +3724,7 @@ impl System {
     /// The accepted state of `node`, if it has type `S`.
     #[must_use]
     pub fn state<S: 'static>(&self, node: NodeId) -> Option<&S> {
-        self.accepted.get(node.0)?.downcast_ref::<S>()
+        self.accepted.get(node.0)?.as_ref().downcast_ref::<S>()
     }
 
     /// The port of `node` with identifier `id`.
@@ -4876,8 +5139,88 @@ impl System {
         }
     }
 
-    /// Fill every candidate for a step of `dt_s`.
-    fn trial(&mut self, dt_s: f64, cx: &Cx<'_>) -> Result<Trial, SystemError> {
+    /// Execute one block sequentially, returning `Ok(Ok(iterations))`,
+    /// `Ok(Err(shorter_dt_s))`, or `Err`.
+    fn run_block_sequential(
+        &mut self,
+        block: usize,
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<Result<u32, f64>, SystemError> {
+        cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+        let block_start = self
+            .step_tracker
+            .block_timing_enabled
+            .then(std::time::Instant::now);
+        // Inputs that come from earlier blocks, boundaries and constants.
+        for position in 0..self.blocks[block].known.len() {
+            let index = self.blocks[block].known[position];
+            self.inputs[index] = self.drivers[index].value(&self.outputs, &self.boundary_values);
+        }
+        let outcome = if self.blocks[block].looped() {
+            self.solve_block(block, dt_s, cx)
+        } else {
+            let eval_start = self.step_tracker.evaluations;
+            let mut shortened = None;
+            let mut err_out = None;
+            for position in 0..self.blocks[block].nodes.len() {
+                let node = self.blocks[block].nodes[position];
+                if let Err(err) = self.charge_eval(
+                    self.node_inputs(node).len().max(1) as u64,
+                    block,
+                    BlockSolveMode::OrderedSweep,
+                    0,
+                    0.0,
+                ) {
+                    err_out = Some(err);
+                    break;
+                }
+                match self.propose(node, dt_s, cx) {
+                    Ok(Some(shorter)) => {
+                        shortened = Some(shorter);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        err_out = Some(err);
+                        break;
+                    }
+                }
+            }
+            if let Some(err) = err_out {
+                Err(err)
+            } else if let Some(shorter) = shortened {
+                Ok(Err(shorter))
+            } else {
+                self.record_block_diag(BlockStepDiagnostic {
+                    block,
+                    mode: BlockSolveMode::OrderedSweep,
+                    iterations: 0,
+                    evaluations: self.step_tracker.evaluations - eval_start,
+                    residual_l2: 0.0,
+                    residual_linf: 0.0,
+                });
+                Ok(Ok(0))
+            }
+        };
+        if let Some(start) = block_start {
+            let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            if let Some(slot) = self.step_tracker.block_timings_ns.get_mut(block) {
+                *slot = slot.saturating_add(elapsed);
+            }
+        }
+        outcome
+    }
+
+    /// Fill every candidate for a step of `dt_s`, executing independent
+    /// parallel-eligible blocks in each topological wave on `runner` when
+    /// available and multi-worker.
+    fn trial_with_optional_runner<R: KernelRunner>(
+        &mut self,
+        dt_s: f64,
+        cx: &Cx<'_>,
+        runner: Option<&R>,
+    ) -> Result<Trial, SystemError> {
         self.input_allowance.fill(0.0);
         self.step_tracker.blocks.clear();
         let t0 = self.time.value();
@@ -4895,81 +5238,79 @@ impl System {
             }
         }
         let mut iterations = 0_u32;
-        for block in 0..self.blocks.len() {
+        let use_parallel_waves =
+            !self.has_active_budgets() && runner.is_some_and(|r| r.workers() > 1);
+        if self.has_active_budgets() {
+            for block in 0..self.blocks.len() {
+                match self.run_block_sequential(block, dt_s, cx)? {
+                    Ok(spent) => iterations = iterations.saturating_add(spent),
+                    Err(shorter) => return Ok(Trial::Shorten { dt_s: shorter }),
+                }
+            }
+            return Ok(Trial::Done { iterations });
+        }
+
+        for wave_idx in 0..self.waves.len() {
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
-            let block_start = self
-                .step_tracker
-                .block_timing_enabled
-                .then(std::time::Instant::now);
-            // Inputs that come from earlier blocks, boundaries and constants.
-            for position in 0..self.blocks[block].known.len() {
-                let index = self.blocks[block].known[position];
-                self.inputs[index] =
-                    self.drivers[index].value(&self.outputs, &self.boundary_values);
-            }
-            let block_outcome: Result<Option<f64>, SystemError> = if self.blocks[block].looped() {
-                match self.solve_block(block, dt_s, cx) {
-                    Ok(Ok(spent)) => {
-                        iterations += spent;
-                        Ok(None)
+            if use_parallel_waves && let Some(pool) = runner {
+                let mut par_blocks = Vec::new();
+                let mut seq_blocks = Vec::new();
+                for pos in 0..self.waves[wave_idx].len() {
+                    let b = self.waves[wave_idx][pos];
+                    if self.block_is_parallel_eligible(b) {
+                        par_blocks.push(b);
+                    } else {
+                        seq_blocks.push(b);
                     }
-                    Ok(Err(shorter)) => Ok(Some(shorter)),
-                    Err(err) => Err(err),
                 }
-            } else {
-                let eval_start = self.step_tracker.evaluations;
-                let mut shortened = None;
-                let mut err_out = None;
-                for position in 0..self.blocks[block].nodes.len() {
-                    let node = self.blocks[block].nodes[position];
-                    if let Err(err) = self.charge_eval(
-                        self.node_inputs(node).len().max(1) as u64,
-                        block,
-                        BlockSolveMode::OrderedSweep,
-                        0,
-                        0.0,
-                    ) {
-                        err_out = Some(err);
-                        break;
-                    }
-                    match self.propose(node, dt_s, cx) {
-                        Ok(Some(shorter)) => {
-                            shortened = Some(shorter);
-                            break;
+                if par_blocks.len() >= 2 {
+                    match self.run_parallel_wave_blocks(&par_blocks, dt_s, cx, pool)? {
+                        parallel::ParallelWaveResult::Done { iterations: spent } => {
+                            iterations = iterations.saturating_add(spent);
+                            for b in seq_blocks {
+                                match self.run_block_sequential(b, dt_s, cx)? {
+                                    Ok(spent) => iterations = iterations.saturating_add(spent),
+                                    Err(shorter) => return Ok(Trial::Shorten { dt_s: shorter }),
+                                }
+                            }
                         }
-                        Ok(None) => {}
-                        Err(err) => {
-                            err_out = Some(err);
-                            break;
+                        parallel::ParallelWaveResult::Shorten {
+                            block: fail_block,
+                            dt_s: shorter,
+                        } => {
+                            for b in seq_blocks.into_iter().filter(|&b| b < fail_block) {
+                                match self.run_block_sequential(b, dt_s, cx)? {
+                                    Ok(_) => {}
+                                    Err(earlier) => return Ok(Trial::Shorten { dt_s: earlier }),
+                                }
+                            }
+                            return Ok(Trial::Shorten { dt_s: shorter });
+                        }
+                        parallel::ParallelWaveResult::Error {
+                            block: fail_block,
+                            error,
+                        } => {
+                            for b in seq_blocks.into_iter().filter(|&b| b < fail_block) {
+                                match self.run_block_sequential(b, dt_s, cx)? {
+                                    Ok(_) => {}
+                                    Err(earlier) => return Ok(Trial::Shorten { dt_s: earlier }),
+                                }
+                            }
+                            return Err(error);
                         }
                     }
-                }
-                if let Some(err) = err_out {
-                    Err(err)
-                } else if let Some(shorter) = shortened {
-                    Ok(Some(shorter))
-                } else {
-                    self.record_block_diag(BlockStepDiagnostic {
-                        block,
-                        mode: BlockSolveMode::OrderedSweep,
-                        iterations: 0,
-                        evaluations: self.step_tracker.evaluations - eval_start,
-                        residual_l2: 0.0,
-                        residual_linf: 0.0,
-                    });
-                    Ok(None)
-                }
-            };
-            if let Some(start) = block_start {
-                let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                if let Some(slot) = self.step_tracker.block_timings_ns.get_mut(block) {
-                    *slot = slot.saturating_add(elapsed);
+                    continue;
                 }
             }
-            if let Some(shorter) = block_outcome? {
-                return Ok(Trial::Shorten { dt_s: shorter });
+            for pos in 0..self.waves[wave_idx].len() {
+                let block = self.waves[wave_idx][pos];
+                match self.run_block_sequential(block, dt_s, cx)? {
+                    Ok(spent) => iterations = iterations.saturating_add(spent),
+                    Err(shorter) => return Ok(Trial::Shorten { dt_s: shorter }),
+                }
             }
         }
+        self.step_tracker.blocks.sort_unstable_by_key(|d| d.block);
         Ok(Trial::Done { iterations })
     }
 
@@ -5008,16 +5349,33 @@ impl System {
         })
     }
 
-    /// Audit every candidate and fill the per-port energies.
+    /// Audit every candidate and fill the per-port energies, returning the
+    /// fixed-shape double-double [`AccountStepReduction`] folded in ascending
+    /// component order via `fs_exec::reduce::pairwise_fold`.
     // `node` indexes six parallel per-component tables, not only `defects`.
-    #[allow(clippy::needless_range_loop)]
-    fn audit(
+    #[allow(
+        clippy::needless_range_loop,
+        clippy::too_many_arguments,
+        clippy::too_many_lines
+    )]
+    fn audit_with_optional_runner<R: KernelRunner>(
         &mut self,
         dt_s: f64,
         defects: &mut [f64],
         mass_audits: &mut [Option<MassStepAudit>],
         entropy_audits: &mut [Option<EntropyStepAudit>],
-    ) -> Result<(), SystemError> {
+        account_leaves: &mut Vec<AccountStepReduction>,
+        cx: &Cx<'_>,
+        runner: Option<&R>,
+    ) -> Result<AccountStepReduction, SystemError> {
+        if let Some(pool) = runner
+            && pool.workers() > 1
+            && self.nodes.len() >= 2
+            && self.all_nodes_parallel_shared()
+        {
+            return self.audit_parallel(dt_s, defects, mass_audits, entropy_audits, cx, pool);
+        }
+        account_leaves.clear();
         for node in 0..self.nodes.len() {
             let measure = |state: &dyn Any| {
                 self.nodes[node]
@@ -5047,13 +5405,16 @@ impl System {
                 violation,
             })?;
             defects[node] = audit.balance_defect_j;
+            let mut node_port_energy_sum = 0.0_f64;
             for (port, spec) in ports.iter().enumerate() {
                 let input =
                     &self.inputs[inputs.start..inputs.end][self.layouts[node].input_range(port)];
                 let output = &self.outputs[outputs.start..outputs.end]
                     [self.layouts[node].output_range(port)];
                 let global = self.port_start[node] + port;
-                self.port_energy[global] = spec.energy_in_j(dt_s, input, output);
+                let pe = spec.energy_in_j(dt_s, input, output);
+                node_port_energy_sum += pe;
+                self.port_energy[global] = pe;
                 self.port_entropy[global] = spec.entropy_in_j_per_k(dt_s, input, output);
                 self.port_mass[global] = spec.mass_in_kg(dt_s, input, output);
                 for (carried, value) in self.port_carried[global].iter_mut().enumerate() {
@@ -5114,8 +5475,13 @@ impl System {
                     violation,
                 })?;
             }
+            account_leaves.push(AccountStepReduction::single_node(
+                node_port_energy_sum,
+                &self.receipts[node],
+                audit.balance_defect_j,
+            ));
         }
-        Ok(())
+        Ok(parallel::reduce_accounts_fixed_shape(account_leaves))
     }
 
     /// Take one step of at most `dt_max_s` toward the absolute time `end_s`.
@@ -5164,12 +5530,50 @@ impl System {
     /// The step respects every component's `limit_dt_s` and `next_event_s`
     /// and every scheduled boundary event, shortened further if a component
     /// asks during the trial. All candidates are audited and admitted before
-    /// any is published.
+    /// any is published. When [`Self::parallel_workers`] is greater than `1`,
+    /// independent parallel-eligible blocks in each wave and component audits
+    /// run on an `fs-exec` [`TilePool`] configured with [`Self::exec_mode`].
     ///
     /// # Errors
     /// Any [`SystemError`]; the system is unchanged when a step fails.
-    #[allow(clippy::too_many_lines)]
     pub fn step(&mut self, dt_max_s: f64, cx: &Cx<'_>) -> Result<StepReport, SystemError> {
+        if self.parallel_workers <= 1 {
+            return self.step_with_optional_runner::<TilePool>(dt_max_s, cx, None);
+        }
+        if self.parallel_pool.is_none() {
+            let mut cfg = PoolConfig::for_host(self.parallel_workers, 0xF5_5157_E152);
+            cfg.mode = self.exec_mode;
+            self.parallel_pool = Some(TilePool::new(cfg));
+        }
+        let pool = self.parallel_pool.take();
+        let outcome = self.step_with_optional_runner(dt_max_s, cx, pool.as_ref());
+        self.parallel_pool = pool;
+        outcome
+    }
+
+    /// Advance by at most `dt_max_s`, executing independent parallel-eligible
+    /// waves and component audits on an explicit `fs-exec` [`KernelRunner`]
+    /// (such as a reusable `fs_exec::ParkedTilePool` to avoid per-step thread
+    /// creation overhead).
+    ///
+    /// # Errors
+    /// Any [`SystemError`]; the system is unchanged when a step fails.
+    pub fn step_with_runner<R: KernelRunner>(
+        &mut self,
+        dt_max_s: f64,
+        cx: &Cx<'_>,
+        runner: &R,
+    ) -> Result<StepReport, SystemError> {
+        self.step_with_optional_runner(dt_max_s, cx, Some(runner))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn step_with_optional_runner<R: KernelRunner>(
+        &mut self,
+        dt_max_s: f64,
+        cx: &Cx<'_>,
+        runner: Option<&R>,
+    ) -> Result<StepReport, SystemError> {
         if !(dt_max_s.is_finite() && dt_max_s > 0.0) {
             return Err(SystemError::Step { dt_s: dt_max_s });
         }
@@ -5238,7 +5642,7 @@ impl System {
         let iterations = loop {
             self.candidate_controller
                 .copy_from(&self.accepted_controller);
-            match self.trial(dt_s, cx)? {
+            match self.trial_with_optional_runner(dt_s, cx, runner)? {
                 Trial::Done { iterations } => break iterations,
                 // `shorter` was checked against `dt_s` where it was asked for.
                 Trial::Shorten { dt_s: shorter } => {
@@ -5258,6 +5662,7 @@ impl System {
             mut defects,
             mut mass_audits,
             mut entropy_audits,
+            mut account_leaves,
             mut members,
             mut group_members,
             mut connection_rows,
@@ -5269,7 +5674,15 @@ impl System {
         mass_audits.resize(self.nodes.len(), None);
         entropy_audits.clear();
         entropy_audits.resize(self.nodes.len(), None);
-        self.audit(dt_s, &mut defects, &mut mass_audits, &mut entropy_audits)?;
+        let account_reduction = self.audit_with_optional_runner(
+            dt_s,
+            &mut defects,
+            &mut mass_audits,
+            &mut entropy_audits,
+            &mut account_leaves,
+            cx,
+            runner,
+        )?;
 
         // Connection and boundary rows of this step.
         members.clear();
@@ -5495,6 +5908,7 @@ impl System {
         self.accepted_allowance
             .copy_from_slice(&self.input_allowance);
         self.accepted_receipts.copy_from_slice(&self.receipts);
+        self.last_account_reduction = Some(account_reduction);
         self.accepted_generation = self.accepted_generation.wrapping_add(1);
         self.time.add(dt_s);
         self.steps += 1;
@@ -5578,6 +5992,7 @@ impl System {
             defects,
             mass_audits,
             entropy_audits,
+            account_leaves,
             members,
             group_members,
             connection_rows,

@@ -4532,6 +4532,11 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
         lower_viscous_damper_interface,
     )?;
     registry.register_interface_verified(
+        InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, SHEAR_FILM_FAMILY),
+        &[DAMPER],
+        lower_lumped_shear_film_interface,
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, "kelvin-voigt"),
         &[SPRING, DAMPER],
         lower_kelvin_voigt_interface,
@@ -4696,12 +4701,155 @@ fn revolute_axis(
 }
 
 /// The rotational `Mass` `rho n^T J n` of a revolute child of density and volume
+const EXPANSION_RELATIVE_293K_PROPS: [&str; 2] = [
+    "linear-expansion-relative-to-293k",
+    "linear_expansion_relative_to_293k",
+];
+const YOUNG_MODULUS_PROPS: [&str; 2] = ["young-modulus", "young_modulus"];
+const EXPANSION_REFERENCE_TEMP_K: f64 = 293.0;
+
+fn resolve_card_property<'a>(card: &MaterialCard, names: &'a [&'a str]) -> Option<&'a str> {
+    names
+        .iter()
+        .copied()
+        .find(|name| !card.claims().claims_for(name).is_empty())
+}
+
+fn expansion_temperature_axis(card: &MaterialCard, prop: &str) -> Option<&'static str> {
+    let list = card.claims().claims_for(prop);
+    if list
+        .iter()
+        .any(|(_, c)| c.validity.bound("temperature").is_some())
+    {
+        Some("temperature")
+    } else if list.iter().any(|(_, c)| c.validity.bound("T").is_some()) {
+        Some("T")
+    } else {
+        None
+    }
+}
+
+fn expansion_ref_at_293k(exp_ref: &MaterialRef, temp_axis: &str) -> MaterialRef {
+    let mut ref_mat = exp_ref.clone();
+    let ref_qty = fs_qty::QtyAny::new(EXPANSION_REFERENCE_TEMP_K, TEMPERATURE_DIMS);
+    if let Some((_, q)) = ref_mat
+        .query_point
+        .iter_mut()
+        .find(|(k, _)| k.name == temp_axis)
+    {
+        *q = ref_qty;
+    } else {
+        ref_mat.query_point.push((
+            fs_scenario::assembly::ParameterKey::new(temp_axis, TEMPERATURE_DIMS),
+            ref_qty,
+        ));
+    }
+    ref_mat
+}
+
+/// Resolves the isotropic thermal length scale `lambda = (1 + eps(T)) / (1 + eps(293 K))`
+/// from an explicit expansion material reference (`materials[1]`, `layer = Some(1)`) or from
+/// `materials[0]` when its card carries a `linear-expansion-relative-to-293k` claim.
+fn resolve_linear_expansion_scale(
+    ctx: &PartLoweringContext<'_>,
+    recorder: &mut ProvenanceRecorder,
+    scope: &str,
+    gen_label: &str,
+) -> Result<Option<f64>, LoweringError> {
+    let inv = |detail: String| LoweringError::Invalid {
+        item: scope.to_owned(),
+        detail,
+    };
+    let (exp_ref, explicit) = match ctx.part.materials.as_slice() {
+        [] => return Ok(None),
+        [primary] => (primary, false),
+        [_, exp] if exp.layer == Some(1) => (exp, true),
+        [_, exp] => {
+            return Err(inv(format!(
+                "secondary material reference must declare expansion layer 1, got {:?}",
+                exp.layer
+            )));
+        }
+        other => {
+            return Err(inv(format!(
+                "lumped part accepts at most two material references (primary and expansion), \
+                 got {}",
+                other.len()
+            )));
+        }
+    };
+    let card = ctx
+        .cards
+        .material(&exp_ref.card)
+        .ok_or(LoweringError::MissingCard {
+            item: scope.to_owned(),
+            card_kind: "material",
+            card_hash: exp_ref.card,
+        })?;
+    let Some(prop) = resolve_card_property(card, &EXPANSION_RELATIVE_293K_PROPS) else {
+        if explicit {
+            return Err(inv("declared :expansion-material card carries no finite \
+                 `linear-expansion-relative-to-293k` claim"
+                .to_owned()));
+        }
+        return Ok(None);
+    };
+    let temp_axis = expansion_temperature_axis(card, prop).ok_or_else(|| {
+        inv(format!(
+            "`{prop}` claim must declare a `temperature` or `T` validity axis"
+        ))
+    })?;
+    let (eps_t, _) = recorder.query_material_property(
+        scope,
+        ctx.cards,
+        exp_ref,
+        prop,
+        "linear_expansion",
+        ctx.query_env(),
+    )?;
+    let ref_mat = expansion_ref_at_293k(exp_ref, temp_axis);
+    let mut ref_env = ctx.query_env();
+    ref_env.ambient_temp_k = EXPANSION_REFERENCE_TEMP_K;
+    let (eps_ref, _) = recorder.query_material_property(
+        scope,
+        ctx.cards,
+        &ref_mat,
+        prop,
+        "linear_expansion_reference",
+        ref_env,
+    )?;
+    if eps_t.dims != Dims::NONE || eps_ref.dims != Dims::NONE {
+        return Err(inv(format!(
+            "`{prop}` must be dimensionless, got {:?} and {:?}",
+            eps_t.dims.0, eps_ref.dims.0
+        )));
+    }
+    let (num, den) = (1.0 + eps_t.value, 1.0 + eps_ref.value);
+    if !num.is_finite() || !den.is_finite() || num <= 0.0 || den <= 0.0 {
+        return Err(inv(format!(
+            "`{prop}` yields non-positive length ratio (1 + {}) / (1 + {})",
+            eps_t.value, eps_ref.value
+        )));
+    }
+    let lambda = num / den;
+    recorder.record_geometry_derived(
+        "thermal_expansion_scale",
+        lambda,
+        Dims::NONE,
+        ctx.geometry_fingerprint,
+        gen_label,
+        "lambda = (1 + linear_expansion(T)) / (1 + linear_expansion(293 K))",
+    );
+    Ok(Some(lambda))
+}
+
 /// `[rho, vol]` about the unit axis `n` of its joint `joint`: a box, whose inertia
 /// `J` about its centroid, its pivot, is closed-form along its body axes.
 fn revolute_mass(
     ctx: &PartLoweringContext<'_>,
     [rho, vol]: [f64; 2],
     n: [f64; 3],
+    scale: Option<f64>,
     joint: &str,
     scope: &str,
     recorder: &mut ProvenanceRecorder,
@@ -4721,14 +4869,24 @@ fn revolute_mass(
     }
     let [x, y, z] = [lx.value, ly.value, lz.value].map(|l| l * l);
     let j = [y + z, x + z, x + y].map(|s| vol * s / 12.0);
-    let inertia = rho * j.iter().zip(n).map(|(j, n)| j * n * n).sum::<f64>();
+    let base_inertia = rho * j.iter().zip(n).map(|(j, n)| j * n * n).sum::<f64>();
+    let (inertia, inertia_formula) = match scale {
+        Some(lambda) => (
+            base_inertia * lambda * lambda,
+            "I = lambda^2 * density * n^T J n, J = V diag(ly^2 + lz^2, lx^2 + lz^2, lx^2 + ly^2) / 12",
+        ),
+        None => (
+            base_inertia,
+            "I = density * n^T J n, J = V diag(ly^2 + lz^2, lx^2 + lz^2, lx^2 + ly^2) / 12",
+        ),
+    };
     recorder.record_geometry_derived(
         "moment_of_inertia",
         inertia,
         INERTIA_DIMS,
         ctx.geometry_fingerprint,
         geometry_generator_label(&ctx.part.geometry),
-        "I = density * n^T J n, J = V diag(ly^2 + lz^2, lx^2 + lz^2, lx^2 + ly^2) / 12",
+        inertia_formula,
     );
     Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, inertia).map_err(|source| {
         LoweringError::Element {
@@ -4816,6 +4974,42 @@ fn lumped_initial_temp(
     t
 }
 
+fn gear_mass(
+    ctx: &PartLoweringContext<'_>,
+    rho: f64,
+    scale: Option<f64>,
+    scope: &str,
+    gen_label: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<Mass, LoweringError> {
+    let (i_over_rho, formula) =
+        geometry_polar_inertia_over_rho(&ctx.part.geometry).ok_or_else(|| {
+            LoweringError::Invalid {
+                item: scope.to_owned(),
+                detail: "cannot compute rotational inertia for gear geometry".to_owned(),
+            }
+        })?;
+    let base = rho * i_over_rho;
+    let (inertia, inertia_formula) = scale.map_or_else(
+        || (base, formula.to_owned()),
+        |lambda| (base * lambda * lambda, format!("({formula}) * lambda^2")),
+    );
+    recorder.record_geometry_derived(
+        "moment_of_inertia",
+        inertia,
+        INERTIA_DIMS,
+        ctx.geometry_fingerprint,
+        gen_label,
+        inertia_formula,
+    );
+    Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, inertia).map_err(|source| {
+        LoweringError::Element {
+            item: scope.to_owned(),
+            source,
+        }
+    })
+}
+
 fn lower_lumped_rigid_body(
     ctx: &PartLoweringContext<'_>,
     graph: &mut LoweringGraph,
@@ -4824,72 +5018,63 @@ fn lower_lumped_rigid_body(
     let mut recorder = ProvenanceRecorder::default();
     let (rho, _) = ctx.query_material(&mut recorder, 0, "density", "density")?;
     let gen_label = geometry_generator_label(&ctx.part.geometry);
+    let scale = resolve_linear_expansion_scale(ctx, &mut recorder, &scope, &gen_label)?;
 
     let mut turn_axis = None;
-    let (component, node_name, port_name) =
-        if let DraftGeometrySource::Gear(_) = &ctx.part.geometry {
-            let (i_over_rho, formula) = geometry_polar_inertia_over_rho(&ctx.part.geometry)
-                .ok_or_else(|| LoweringError::Invalid {
-                    item: scope.clone(),
-                    detail: "cannot compute rotational inertia for gear geometry".to_owned(),
-                })?;
-            let inertia = rho.value * i_over_rho;
-            recorder.record_geometry_derived(
-                "moment_of_inertia",
-                inertia,
-                INERTIA_DIMS,
-                ctx.geometry_fingerprint,
-                &gen_label,
-                formula,
-            );
-            let comp = Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, inertia)
-                .map_err(|source| LoweringError::Element {
-                    item: scope.clone(),
-                    source,
-                })?;
+    let (component, node_name, port_name) = if let DraftGeometrySource::Gear(_) = &ctx.part.geometry
+    {
+        let comp = gear_mass(ctx, rho.value, scale, &scope, &gen_label, &mut recorder)?;
+        (comp, ctx.part.name.clone(), "rotation")
+    } else {
+        let (vol, vol_formula) =
+            geometry_volume_m3(&ctx.part.geometry).ok_or_else(|| LoweringError::Invalid {
+                item: scope.clone(),
+                detail: "lumped rigid body requires closed-form volume geometry".to_owned(),
+            })?;
+        let mass_kg = rho.value * vol;
+        recorder.record_geometry_derived(
+            "volume",
+            vol,
+            VOLUME_DIMS,
+            ctx.geometry_fingerprint,
+            &gen_label,
+            vol_formula,
+        );
+        let revolute = revolute_axis(ctx, &scope)?;
+        let mass_formula = if revolute.is_some() {
+            "mass = density * volume; it turns only, its parent does not carry it"
+        } else {
+            "mass = density * volume"
+        };
+        recorder.record_geometry_derived(
+            "mass",
+            mass_kg,
+            MASS_DIMS,
+            ctx.geometry_fingerprint,
+            &gen_label,
+            mass_formula,
+        );
+        if let Some((n, joint)) = revolute {
+            let comp = revolute_mass(
+                ctx,
+                [rho.value, vol],
+                n,
+                scale,
+                &joint,
+                &scope,
+                &mut recorder,
+            )?;
+            turn_axis = Some(n);
             (comp, ctx.part.name.clone(), "rotation")
         } else {
-            let (vol, vol_formula) =
-                geometry_volume_m3(&ctx.part.geometry).ok_or_else(|| LoweringError::Invalid {
-                    item: scope.clone(),
-                    detail: "lumped rigid body requires closed-form volume geometry".to_owned(),
-                })?;
-            let mass_kg = rho.value * vol;
-            recorder.record_geometry_derived(
-                "volume",
-                vol,
-                VOLUME_DIMS,
-                ctx.geometry_fingerprint,
-                &gen_label,
-                vol_formula,
-            );
-            let revolute = revolute_axis(ctx, &scope)?;
-            let mass_formula = if revolute.is_some() {
-                "mass = density * volume; it turns only, its parent does not carry it"
-            } else {
-                "mass = density * volume"
-            };
-            recorder.record_geometry_derived(
-                "mass",
-                mass_kg,
-                MASS_DIMS,
-                ctx.geometry_fingerprint,
-                &gen_label,
-                mass_formula,
-            );
-            if let Some((n, joint)) = revolute {
-                let comp = revolute_mass(ctx, [rho.value, vol], n, &joint, &scope, &mut recorder)?;
-                turn_axis = Some(n);
-                (comp, ctx.part.name.clone(), "rotation")
-            } else {
-                graph.record_mass(ctx, mass_kg);
-                let comp = Mass::new(mass_kg).map_err(|source| LoweringError::Element {
-                    item: scope.clone(),
-                    source,
-                })?;
-                (comp, ctx.part.name.clone(), "mechanics")
-            }
-        };
+            graph.record_mass(ctx, mass_kg);
+            let comp = Mass::new(mass_kg).map_err(|source| LoweringError::Element {
+                item: scope.clone(),
+                source,
+            })?;
+            (comp, ctx.part.name.clone(), "mechanics")
+        }
+    };
 
     let init = match (turn_axis, &ctx.part.initial) {
         (Some(n), Some(init)) => revolute_initial_motion(init, &scope, n, &mut recorder)?,
@@ -5132,19 +5317,46 @@ fn lower_lumped_spring_beam(
 ) -> Result<LoweredPartOutput, LoweringError> {
     let scope = format!("part:{}", ctx.part.name);
     let mut recorder = ProvenanceRecorder::default();
-    let (modulus, _) = ctx.query_material(&mut recorder, 0, "young_modulus", "young_modulus")?;
+    let young_prop = ctx
+        .part
+        .materials
+        .first()
+        .and_then(|m| ctx.cards.material(&m.card))
+        .and_then(|c| resolve_card_property(c, &YOUNG_MODULUS_PROPS))
+        .unwrap_or("young_modulus");
+    let (modulus, _) = ctx.query_material(&mut recorder, 0, young_prop, "young_modulus")?;
+    if modulus.dims != PRESSURE_DIMS {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "`{young_prop}` requires Pa (kg/(m*s^2)), got {:?}",
+                modulus.dims.0
+            ),
+        });
+    }
     let gen_label = geometry_generator_label(&ctx.part.geometry);
+    let scale = resolve_linear_expansion_scale(ctx, &mut recorder, &scope, &gen_label)?;
 
     let spring = if let DraftGeometrySource::SpiralSpring(s) = &ctx.part.geometry {
         let factor = spiral_spring_stiffness_factor_m3(s);
-        let k_theta = modulus.value * factor;
+        let (k_theta, formula) = match scale {
+            Some(lambda) => (
+                modulus.value * factor * lambda.powi(3),
+                "k_theta = E * lambda^3 * blade_height * blade_thickness^3 / \
+                 (12 * 2 * pi * r_mean * turns)",
+            ),
+            None => (
+                modulus.value * factor,
+                "k_theta = E * blade_height * blade_thickness^3 / (12 * 2 * pi * r_mean * turns)",
+            ),
+        };
         recorder.record_geometry_derived(
             "torsional_stiffness",
             k_theta,
             TORSIONAL_STIFFNESS_DIMS,
             ctx.geometry_fingerprint,
             &gen_label,
-            "k_theta = E * blade_height * blade_thickness^3 / (12 * 2 * pi * r_mean * turns)",
+            formula,
         );
         Spring::in_domain(PortKind::RotationalTorqueAngularVelocity, k_theta, 0.0).map_err(
             |source| LoweringError::Element {
@@ -5159,14 +5371,20 @@ fn lower_lumped_spring_beam(
                 detail: "lumped spring_beam requires Box, Cylinder, Tube, or SpiralSpring geometry"
                     .to_owned(),
             })?;
-        let k = modulus.value * area_over_len;
+        let (k, k_formula) = match scale {
+            Some(lambda) => (
+                modulus.value * area_over_len * lambda,
+                format!("({formula}) * lambda"),
+            ),
+            None => (modulus.value * area_over_len, formula.to_owned()),
+        };
         recorder.record_geometry_derived(
             "stiffness",
             k,
             STIFFNESS_DIMS,
             ctx.geometry_fingerprint,
             &gen_label,
-            formula,
+            k_formula,
         );
         Spring::new(k, 0.0).map_err(|source| LoweringError::Element {
             item: scope.clone(),
@@ -6016,6 +6234,221 @@ fn lower_viscous_damper_interface(
     })
 }
 
+const DYNAMIC_VISCOSITY_PROPS: [&str; 2] = ["dynamic_viscosity", "dynamic-viscosity"];
+const KINEMATIC_VISCOSITY_PROPS: [&str; 2] = ["kinematic_viscosity", "kinematic-viscosity"];
+const DENSITY_DIMS: Dims = Dims([-3, 1, 0, 0, 0, 0]);
+const DYNAMIC_VISCOSITY_DIMS: Dims = Dims([-1, 1, -1, 0, 0, 0]);
+const KINEMATIC_VISCOSITY_DIMS: Dims = Dims([2, 0, -1, 0, 0, 0]);
+const POLAR_MOMENT_DIMS: Dims = Dims([4, 0, 0, 0, 0, 0]);
+
+fn resolve_fluid_dynamic_viscosity(
+    ctx: &InterfaceLoweringContext<'_>,
+    third_body: &ThirdBodyDecl,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<f64, LoweringError> {
+    let inv = |detail: String| LoweringError::Invalid {
+        item: scope.to_owned(),
+        detail,
+    };
+    let card = ctx
+        .cards
+        .material(&third_body.material_card)
+        .ok_or(LoweringError::MissingCard {
+            item: scope.to_owned(),
+            card_kind: "material",
+            card_hash: third_body.material_card,
+        })?;
+    if let Some(prop) = resolve_card_property(card, &DYNAMIC_VISCOSITY_PROPS) {
+        let (mu, _) = recorder.query_third_body_property(
+            scope,
+            ctx.cards,
+            third_body,
+            prop,
+            "dynamic_viscosity",
+            ctx.query_env(),
+        )?;
+        if mu.dims != DYNAMIC_VISCOSITY_DIMS {
+            return Err(inv(format!("`{prop}` requires Pa*s, got {:?}", mu.dims.0)));
+        }
+        if !mu.value.is_finite() || mu.value <= 0.0 {
+            return Err(inv(format!("`{prop}` must be positive, got {}", mu.value)));
+        }
+        return Ok(mu.value);
+    }
+    let Some(nu_prop) = resolve_card_property(card, &KINEMATIC_VISCOSITY_PROPS) else {
+        return Err(inv(
+            "shear-film fluid card must declare `dynamic_viscosity` or both \
+             `density` and `kinematic_viscosity`"
+                .to_owned(),
+        ));
+    };
+    if card.claims().claims_for("density").is_empty() {
+        return Err(inv(format!(
+            "shear-film fluid card carries `{nu_prop}` without `density` at the same query point"
+        )));
+    }
+    let (rho, _) = recorder.query_third_body_property(
+        scope,
+        ctx.cards,
+        third_body,
+        "density",
+        "fluid_density",
+        ctx.query_env(),
+    )?;
+    let (nu, _) = recorder.query_third_body_property(
+        scope,
+        ctx.cards,
+        third_body,
+        nu_prop,
+        "fluid_kinematic_viscosity",
+        ctx.query_env(),
+    )?;
+    if rho.dims != DENSITY_DIMS || nu.dims != KINEMATIC_VISCOSITY_DIMS {
+        return Err(inv(format!(
+            "`density` and `{nu_prop}` require kg/m^3 and m^2/s, got {:?} and {:?}",
+            rho.dims.0, nu.dims.0
+        )));
+    }
+    let mu = rho.value * nu.value;
+    if !mu.is_finite() || mu <= 0.0 {
+        return Err(inv(format!(
+            "derived dynamic viscosity density * {nu_prop} must be positive, got {mu}"
+        )));
+    }
+    recorder.record_declared_field(
+        "dynamic_viscosity",
+        mu,
+        DYNAMIC_VISCOSITY_DIMS,
+        scope,
+        "mu = density * kinematic_viscosity at the resolved fluid query point",
+    );
+    Ok(mu)
+}
+
+fn shear_film_damping_coeff(
+    mu: f64,
+    area: f64,
+    gap: f64,
+    rotational: bool,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> (PortKind, f64) {
+    if rotational {
+        let j = area * area / (2.0 * std::f64::consts::PI);
+        let c_theta = mu * j / gap;
+        recorder.record_declared_field(
+            "polar_moment",
+            j,
+            POLAR_MOMENT_DIMS,
+            scope,
+            "disk: J = A^2 / (2 pi)",
+        );
+        recorder.record_declared_field(
+            "torsional_damping",
+            c_theta,
+            TORSIONAL_DAMPING_DIMS,
+            scope,
+            "mu J / h",
+        );
+        (PortKind::RotationalTorqueAngularVelocity, c_theta)
+    } else {
+        let c_lin = mu * area / gap;
+        recorder.record_declared_field("damping", c_lin, DAMPING_DIMS, scope, "mu A / h");
+        (PortKind::MechanicalForceVelocity, c_lin)
+    }
+}
+
+fn lower_lumped_shear_film_interface(
+    ctx: &InterfaceLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredInterfaceOutput, LoweringError> {
+    let scope = format!("interface:{}", ctx.interface.name);
+    let inv = |detail: &str| LoweringError::Invalid {
+        item: scope.clone(),
+        detail: detail.to_owned(),
+    };
+    let DraftInterfaceKind::ShearFilm { third_body, state } = &ctx.interface.kind else {
+        return Err(inv("shear-film constructor requires ShearFilm interface"));
+    };
+    let mut recorder = ProvenanceRecorder::default();
+    let mu = resolve_fluid_dynamic_viscosity(ctx, third_body, &scope, &mut recorder)?;
+    for (key, q) in &third_body.query_point {
+        let held = (q.dims == TEMPERATURE_DIMS)
+            .then_some("held: mu does not follow the film's temperature (one-way)");
+        let why = held.unwrap_or(&key.name);
+        recorder.record_declared_field(&key.name, q.value, q.dims, &scope, why);
+    }
+    let h = third_body.film_thickness;
+    if h.dims != LENGTH_DIMS || !h.value.is_finite() || h.value <= 0.0 {
+        return Err(inv("shear-film `film_thickness` must be a positive length"));
+    }
+    recorder.record_declared_field(
+        "film_thickness",
+        h.value,
+        h.dims,
+        &scope,
+        "third_body.film_thickness",
+    );
+    let wetted = fs_scenario::assembly::ParameterKey::new("area", AREA_DIMS);
+    let area = state
+        .iter()
+        .find(|(k, _)| *k == wetted)
+        .map(|&(_, q)| q)
+        .ok_or_else(|| inv("shear-film requires positive wetted `area`"))?;
+    if !area.value.is_finite() || area.value <= 0.0 {
+        return Err(inv("shear-film `area` must be positive"));
+    }
+    recorder.record_declared_field("area", area.value, area.dims, &scope, "state.area");
+
+    let catalog = &ctx.draft.input().catalog;
+    let root = ctx.draft.input().root;
+    let ground_a = graph.is_ground_feature(catalog, ctx.interface.feature_a, root);
+    let ground_b = graph.is_ground_feature(catalog, ctx.interface.feature_b, root);
+    if ground_a && ground_b {
+        return Err(inv("shear-film requires at least one moving part"));
+    }
+    let rot_a = graph.resolve_entity_port(catalog, ctx.interface.feature_a, "rotation");
+    let rot_b = graph.resolve_entity_port(catalog, ctx.interface.feature_b, "rotation");
+    let rotational = rot_a.is_some() || rot_b.is_some();
+    if rotational && ((!ground_a && rot_a.is_none()) || (!ground_b && rot_b.is_none())) {
+        return Err(inv(
+            "rotational shear-film cannot mix a turning body with a translating body",
+        ));
+    }
+    let (domain, c) =
+        shear_film_damping_coeff(mu, area.value, h.value, rotational, &scope, &mut recorder);
+    let damper = Damper::in_domain(domain, c).map_err(|source| LoweringError::Element {
+        item: scope.clone(),
+        source,
+    })?;
+    let node_name = format!("interface.{}", ctx.interface.name);
+    let node =
+        graph.add_with_tangent_and_residual(&node_name, Some(ctx.interface.entity), damper, ())?;
+    let pa = graph.port(node, "a")?;
+    let pb = graph.port(node, "b")?;
+    let heat = graph.port(node, "heat")?;
+    attach_mech_endpoint(graph, catalog, ctx.interface.feature_a, root, pa, &scope)?;
+    attach_mech_endpoint(graph, catalog, ctx.interface.feature_b, root, pb, &scope)?;
+    route_dissipated_heat(
+        graph,
+        catalog,
+        root,
+        heat,
+        ctx.interface.feature_a,
+        Some(ctx.interface.feature_b),
+        ctx.ambient_temperature_k(),
+        &scope,
+        &mut recorder,
+    )?;
+    let (property_receipts, parameter_sources) = recorder.finish();
+    Ok(LoweredInterfaceOutput {
+        created_nodes: vec![node_name],
+        property_receipts,
+        parameter_sources,
+    })
+}
+
 fn lower_kelvin_voigt_interface(
     ctx: &InterfaceLoweringContext<'_>,
     graph: &mut LoweringGraph,
@@ -6814,7 +7247,7 @@ fn ambient_heat_sink(scope: &str, kelvin: f64) -> Result<HeatSink, LoweringError
 }
 
 #[allow(clippy::too_many_arguments)]
-fn route_dissipated_heat(
+pub(crate) fn route_dissipated_heat(
     graph: &mut LoweringGraph,
     catalog: &EntityCatalog,
     root: EntityId,
