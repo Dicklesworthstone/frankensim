@@ -141,8 +141,8 @@ compose_attack() {
   } > "$file"
 }
 
-# At most 8 renders at once (lane budget on the shared ts1 host).
-MAX_JOBS=8
+# At most MAX_JOBS renders at once (default 6, obeying RULE 1.1 <= 8 cores).
+MAX_JOBS=${MAX_JOBS:-6}
 render() {
   local name=$1
   while [ "$(jobs -rp | wc -l)" -ge "$MAX_JOBS" ]; do wait -n || true; done

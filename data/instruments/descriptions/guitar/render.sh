@@ -20,7 +20,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 repo="$(cd "$here/../../../.." && pwd -P)"
 materials="$repo/crates/fs-couple/examples/material_strings"
 geometry="$repo/data/instruments/geometry/guitar-esteso-1964-zimmer2024"
-mkdir "$out" "$out/packs"
+mkdir -p "$out" "$out/packs"
 for pack in nylon-g3 nylon-b3 nylon-e4 wound-basses; do
     cp "$here/$pack.tsv" "$here/$pack-manifest.tsv" "$out/packs/"
     (cd "$repo" && "$xtask" matdb-pack --manifest "$out/packs/$pack-manifest.tsv" --out "$out/packs/$pack.fsmatpk")
@@ -38,6 +38,8 @@ for note in ${NOTES:-G3 B3 E4 Gb4 F5 E2 Ab2}; do
         Ab2-fret-stop) card=esteso-ab2-fret-stop; string=e2; pack=wound-basses; extra=(--stop-profile "$here/esteso-ab2-fret-stop.stops") ;;
         *) echo "unsupported note: $note" >&2; exit 2 ;;
     esac
+    obs_dist="1 m"
+    if [ "$note" = "Ab2" ]; then obs_dist="1.524 m"; fi
     python3 "$repo/apps/instrument-lab/tools/render_material_strings.py" \
         --renderer "$bin" --out "$out/$note" \
         --performance "$here/$card.material-strings" \
@@ -45,6 +47,6 @@ for note in ${NOTES:-G3 B3 E4 Gb4 F5 E2 Ab2}; do
         --shell-table "$geometry/shell-assembly-h12-bridge.tsv" \
         --assembly-options "$here/esteso-h12-$string.assembly" \
         --family guitar --note "$note" \
-        --observer "material shell-volume and cavity pressure at 1 m; compact receiver approximation" \
+        --observer "material shell-volume and cavity pressure at $obs_dist; compact receiver approximation" \
         --recipe data/instruments/descriptions/guitar/render.sh ${extra[@]+"${extra[@]}"} "$@"
 done

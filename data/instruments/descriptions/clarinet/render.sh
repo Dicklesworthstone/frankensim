@@ -22,6 +22,7 @@ if [ -d "$PACKS" ]; then
   GAS+=(--gas-water H2O --gas-phase frozen)
 fi
 
+MAX_JOBS=${MAX_JOBS:-6}
 mkdir -p "$OUT"
 cd "$SNAP"
 for note in $NOTES; do
@@ -30,6 +31,7 @@ for note in $NOTES; do
   else
     card="$PERF/BbClar.mf.$note.performance"
   fi
+  while [ "$(jobs -rp | wc -l)" -ge "$MAX_JOBS" ]; do wait -n || true; done
   nohup nice -n 10 "$BIN" wind "$card" "$OUT/BbClar.mf.$note.wav" ${GAS[@]+"${GAS[@]}"} \
     >"$OUT/BbClar.mf.$note.log" 2>&1 &
 done
