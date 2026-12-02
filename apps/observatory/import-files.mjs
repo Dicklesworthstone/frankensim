@@ -23,55 +23,69 @@ const systemUnits = new Map(Object.entries({
   energy_j:'J', charge_c:'C', flux_wb:'Wb', volume_m3:'m³', flow_m3_s:'m³/s',
 }));
 
-async function selectedChannel(names, chooseChannel) {
-  if (!names.length) fail('This result contains no recorded channels.');
-  if (names.length === 1) return names[0];
-  if (!chooseChannel) fail('Choose a recorded channel to inspect.');
-  const name = await chooseChannel(names);
-  if (name == null) return null;
-  if (!names.includes(name)) fail('The selected channel does not occur in this result.');
-  return name;
-}
-
-async function systemSignal(report, title, chooseChannel) {
+async function systemSignal(report, title, chooseChannels) {
   const rows = report.samples;
   if (!Array.isArray(rows) || rows.length < 2 || rows.length > MAX_POINTS)
     fail(`Import a system result with 2–${MAX_POINTS} recorded samples. Set sample_every_s in the scene before running it.`);
-  const names = new Set();
+  const channels = new Map();
   let previousTime = -1;
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     if (!Number.isFinite(row?.time_s) || row.time_s < 0 || row.time_s <= previousTime)
       fail('System sample times must be finite, nonnegative and strictly increasing.');
     previousTime = row.time_s;
     if (!row.values || typeof row.values !== 'object' || Array.isArray(row.values))
       fail('A system sample is missing its values object.');
-    for (const name of Object.keys(row.values)) names.add(name);
-  }
-  const name = await selectedChannel([...names], chooseChannel);
-  if (name === null) return null;
-  const time = [], values = [];
-  let ended = false;
-  for (const row of rows) {
-    const value = Object.hasOwn(row.values, name) ? row.values[name] : null;
-    // At time zero the native driver has no last-step port efforts or flows.
-    // Keep the actual interval on which this particular channel was reported.
-    if (value === null) {
-      if (values.length) ended = true;
-      continue;
+    for (const [name, value] of Object.entries(row.values)) {
+      if (!channels.has(name)) channels.set(name, {name,
+        unit:systemUnits.get(name.split('.').at(-1)) ?? 'unspecified',
+        first:-1, last:-1, count:0, issue:!name.trim() || name.length > 100 ? 'Invalid channel label.' : null});
+      const channel = channels.get(name);
+      // Initial port values and absent trailing values have no implied samples.
+      if (value === null) continue;
+      if (channel.count && channel.last !== index - 1)
+        channel.issue ??= `Channel ${name} has an internal gap. A continuous trace cannot represent it.`;
+      if (!Number.isFinite(value) || Math.abs(value) > 1e100)
+        channel.issue ??= `Channel ${name} must contain finite numbers (magnitude <= 1e100).`;
+      if (!channel.count) channel.first = index;
+      channel.last = index;
+      channel.count++;
     }
-    if (ended) fail(`Channel ${name} has an internal gap. A continuous trace cannot represent it.`);
-    time.push(row.time_s);
-    values.push(value);
   }
-  if (values.length < 2) fail(`Channel ${name} needs at least two reported values.`);
-  const notes = [`Recorded ${name} at ${values.length} of ${rows.length} accepted sample times.`];
+  if (!channels.size) fail('This result contains no recorded channels.');
+  for (const channel of channels.values()) {
+    if (channel.count < 2) channel.issue ??= `Channel ${channel.name} needs at least two reported values.`;
+  }
+  if (channels.size > 1 && !chooseChannels) fail('Choose recorded channels to inspect.');
+  const names = channels.size === 1 ? [...channels.keys()] : await chooseChannels(
+    [...channels.values()].map(({name, unit, first, last, count, issue}) => ({
+      name, unit, start_s:rows[first]?.time_s ?? null, end_s:rows[last]?.time_s ?? null,
+      sample_count:count, issue,
+    })));
+  if (names == null) return null;
+  if (!Array.isArray(names) || !names.length || names.length > 12)
+    fail('Select 1–12 recorded channels.');
+  if (new Set(names).size !== names.length) fail('Select each recorded channel only once.');
+  const selected = names.map(name => {
+    const channel = channels.get(name);
+    if (!channel) fail('A selected channel does not occur in this result.');
+    if (channel.issue) fail(channel.issue);
+    return channel;
+  });
+  const {first, last, count} = selected[0];
+  if (selected.some(channel => channel.first !== first || channel.last !== last))
+    fail('Selected channels have different recorded intervals. Import them separately; no samples are trimmed or filled.');
+  const recorded = rows.slice(first, last + 1);
+  const notes = [`Recorded ${names.join(', ')} at ${count} of ${rows.length} accepted sample times. No samples trimmed, filled or interpolated.`,
+    `Selected ${selected.length} of ${channels.size} channels in the original report.`];
   if (report.no_claim) notes.push(report.no_claim);
   return validateSignalSnapshot({schema:SCHEMA, title, source:{
     model:'FrankenSim system scene', material:'See the original scene and its material cards.', notes,
-  }, traces:{time_s:time, series:[{label:name, unit:systemUnits.get(name.split('.').at(-1)) ?? 'unspecified', values}]}});
+  }, traces:{time_s:recorded.map(row => row.time_s), series:selected.map(channel => ({
+    label:channel.name, unit:channel.unit, values:recorded.map(row => row.values[channel.name]),
+  }))}});
 }
 
-export async function readImport(files, {lengthUnit,timeUnit,chooseChannel}={}) {
+export async function readImport(files, {lengthUnit,timeUnit,chooseChannels}={}) {
   const selected=Array.from(files),kind=importKind(selected);
   if (selected.length>MESH_LIMITS.frames+1) fail('Select at most one PVD collection and 512 frame files.');
   const paths=new Map(); let bytes=0;
@@ -103,7 +117,7 @@ export async function readImport(files, {lengthUnit,timeUnit,chooseChannel}={}) 
     const raw=JSON.parse(text);
     if (raw.schema===MESH_SCHEMA) return validateMeshSnapshot(raw);
     if (file.size>MAX_BYTES || new TextEncoder().encode(text).length>MAX_BYTES) fail('Signal snapshots remain limited to 8 MiB.');
-    if (raw.schema === 'frankensim.system.result.v0') return systemSignal(raw, title, chooseChannel);
+    if (raw.schema === 'frankensim.system.result.v0') return systemSignal(raw, title, chooseChannels);
     return validateSignalSnapshot(raw);
   }
   const scales={s:1,ms:.001,us:.000001};

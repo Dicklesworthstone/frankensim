@@ -53,20 +53,78 @@ test('system reports retain step times, units and only the recorded part of a ch
     samples:[{time_s:0, values:{'body.temperature_k':300,'link.heat_w':null}},
       {time_s:.01, values:{'body.temperature_k':302,'link.heat_w':-8}},
       {time_s:.013, values:{'body.temperature_k':301,'link.heat_w':2}}]};
-  const imported = async chooseChannel => readImport(
-    [file('scene.json',JSON.stringify(report))], {chooseChannel});
-  const result = await imported(names => {
-    assert.deepEqual(names, ['body.temperature_k','link.heat_w']); return 'link.heat_w';
+  const imported = async chooseChannels => readImport(
+    [file('scene.json',JSON.stringify(report))], {chooseChannels});
+  const result = await imported(channels => {
+    assert.deepEqual(channels, [
+      {name:'body.temperature_k',unit:'K',start_s:0,end_s:.013,sample_count:3,issue:null},
+      {name:'link.heat_w',unit:'W',start_s:.01,end_s:.013,sample_count:2,issue:null},
+    ]); return ['link.heat_w'];
   });
   assert.deepEqual(result.traces.time_s,[.01,.013]);
   assert.deepEqual(result.traces.series[0],{id:'s0',label:'link.heat_w',unit:'W',values:[-8,2]});
   assert.ok(result.source.notes.includes(report.no_claim));
   assert.equal(await imported(() => null),null);
-  await assert.rejects(imported(() => 'missing'),/selected channel/);
+  await assert.rejects(imported(() => ['missing']),/selected channel/);
   report.samples[1].values['body.temperature_k'] = null;
-  await assert.rejects(imported(() => 'body.temperature_k'),/internal gap/);
+  await assert.rejects(imported(() => ['body.temperature_k']),/internal gap/);
   report.samples[1].time_s = .015;
-  await assert.rejects(imported(() => 'link.heat_w'),/strictly increasing/);
+  await assert.rejects(imported(() => ['link.heat_w']),/strictly increasing/);
+});
+test('system channels import together with exact irregular times, values, units and selection order',async()=>{
+  const input = {schema:'frankensim.system.result.v0',no_claim:'Synthetic integration fixture only.',
+    samples:[0,.01,.013,.04].map((time_s,i) => ({time_s,values:{
+      'hot.temperature_k':300+i, 'cold.temperature_k':280-i,
+      'link.heat_w':i === 0 || i === 3 ? null : -i,
+      'link.current_a':i === 0 || i === 3 ? null : i/10,
+    }}))};
+  const imported = names => readImport([file('coupled.json',JSON.stringify(input))],{chooseChannels:()=>names});
+  const all = await imported(['cold.temperature_k','hot.temperature_k']);
+  assert.deepEqual(all.traces.time_s,[0,.01,.013,.04]);
+  assert.deepEqual(all.traces.series.map(c=>[c.label,c.unit,c.values]),[
+    ['cold.temperature_k','K',[280,279,278,277]],['hot.temperature_k','K',[300,301,302,303]],
+  ]);
+  const ports = await imported(['link.heat_w','link.current_a']);
+  assert.deepEqual(ports.traces.time_s,[.01,.013]);
+  assert.deepEqual(ports.traces.series.map(c=>[c.unit,c.values]),[['W',[-1,-2]],['A',[.1,.2]]]);
+  assert.equal(ports.schema,'frankensim.observatory/v1');
+  assert.equal(ports.source.model,'FrankenSim system scene');
+  assert.ok(ports.source.notes.includes(input.no_claim));
+  assert.ok(ports.source.notes.some(n=>n.includes('Selected 2 of 4 channels')));
+  await assert.rejects(imported(['hot.temperature_k','link.heat_w']),/different recorded intervals/);
+  assert.equal(await imported(null),null);
+});
+test('system selection is bounded at twelve distinct known channels',async()=>{
+  const names = Array.from({length:13},(_,i)=>`body${i}.temperature_k`);
+  const input = {schema:'frankensim.system.result.v0',samples:[0,1].map(time_s =>
+    ({time_s,values:Object.fromEntries(names.map((name,i)=>[name,300+i+time_s]))}))};
+  const imported = selected => readImport([file('many.json',JSON.stringify(input))],{chooseChannels:()=>selected});
+  assert.equal((await imported(names.slice(0,12))).traces.series.length,12);
+  await assert.rejects(imported(names),/1–12/);
+  await assert.rejects(imported([]),/1–12/);
+  await assert.rejects(imported(names[0]),/1–12/);
+  await assert.rejects(imported([names[0],names[0]]),/only once/);
+  await assert.rejects(imported(['missing']),/selected channel/);
+  await assert.rejects(readImport([file('many.json',JSON.stringify(input))]),/Choose recorded channels/);
+});
+test('unavailable system channels expose their reason without concealing usable channels',async()=>{
+  const input = {schema:'frankensim.system.result.v0',samples:[0,1,2].map(time_s => ({time_s,values:{
+    valid:time_s, gap:time_s===1?null:time_s, absent:null, bad:time_s===1?'bad':0,
+  }}))};
+  const imported = chooseChannels => readImport([file('partial.json',JSON.stringify(input))],{chooseChannels});
+  const snapshot = await imported(channels => {
+    assert.equal(channels.length,4);
+    assert.equal(channels[0].issue,null);
+    assert.match(channels[1].issue,/internal gap/);
+    assert.match(channels[2].issue,/at least two/);
+    assert.equal(channels[2].start_s,null);
+    assert.match(channels[3].issue,/finite numbers/);
+    return ['valid'];
+  });
+  assert.deepEqual(snapshot.traces.series[0].values,[0,1,2]);
+  await assert.rejects(imported(()=>['valid','gap']),/internal gap/);
+  await assert.rejects(imported(()=>['bad']),/finite numbers/);
+  await assert.rejects(imported(()=>['absent']),/at least two/);
 });
 test('unknown system coordinates remain separately labelled and unsampled runs refuse',async()=>{
   const input = {schema:'frankensim.system.result.v0',samples:[0,1].map(time_s =>

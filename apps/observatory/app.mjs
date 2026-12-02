@@ -344,7 +344,7 @@ async function importSelected(files) {
     const units = kind === 'signal' ? {} : await coordinateUnits(kind === 'collection');
     if (units == null) return;
     notify(kind === 'collection' ? 'Reading the recorded collection…' : 'Reading the selected result…');
-    const snapshot = await readImport(selected, {...units, chooseChannel});
+    const snapshot = await readImport(selected, {...units, chooseChannels});
     if (snapshot == null) return;
     if (job) throw new Error('An experiment started during import. Cancel it before importing.');
     addRun(snapshot, 'Imported'); notify(`Imported ${snapshot.title}. Source claims remain unverified.`);
@@ -354,21 +354,72 @@ async function importSelected(files) {
     $('run').disabled = !engine.ready || !!job;
   }
 }
-function chooseChannel(names) {
+function chooseChannels(channels) {
   return new Promise(resolve => {
-    const box = modal('Choose a recorded channel');
-    const label = element('label', 'Channel'); label.htmlFor = 'import-channel';
-    const select = element('select'); select.id = 'import-channel';
-    for (const name of names) select.append(new Option(name, name));
-    const button = element('button', 'Import channel', 'button primary');
+    const box = modal('Choose recorded channels');
+    box.append(element('p', 'Compare up to 12 channels from the same recorded interval. Different intervals are imported separately, so no samples are trimmed, filled or interpolated. Units keep separate plot tabs.'));
+    const intervals = new Map();
+    for (const channel of channels.filter(c => !c.issue)) {
+      const key = JSON.stringify([channel.start_s, channel.end_s, channel.sample_count]);
+      if (!intervals.has(key)) intervals.set(key, []);
+      intervals.get(key).push(channel);
+    }
+    const label = element('label', 'Recorded interval'); label.htmlFor = 'import-interval';
+    const select = element('select'); select.id = 'import-interval';
+    for (const [key, group] of intervals) {
+      const {start_s, end_s, sample_count} = group[0];
+      select.append(new Option(`${start_s}–${end_s} s · ${sample_count} samples · ${group.length} channels`, key));
+    }
+    const list = element('div'); list.id = 'import-channels';
+    const count = element('p'); count.setAttribute('role', 'status');
+    const button = element('button', 'Import channels', 'button primary'); button.id = 'confirm-signal-import';
+    let chosen = new Set(), toggles = [];
+    const refresh = () => {
+      for (const {name, toggle, mark} of toggles) {
+        const selected = chosen.has(name);
+        toggle.setAttribute('aria-pressed', String(selected));
+        toggle.disabled = !selected && chosen.size >= 12;
+        mark.textContent = selected ? 'Selected ✓' : 'Select';
+      }
+      count.textContent = `${chosen.size} of ${toggles.length} channels selected in this interval (maximum 12).`;
+      button.disabled = chosen.size === 0;
+    };
+    const showInterval = () => {
+      const group = intervals.get(select.value) ?? [];
+      chosen = new Set(group.length <= 12 ? group.map(c => c.name) : []);
+      list.replaceChildren(); toggles = [];
+      for (const {name, unit} of group) {
+        const toggle = element('button', null, 'command-item');
+        const mark = element('span');
+        toggle.append(element('span', `${name} (${unit})`), mark);
+        toggle.addEventListener('click', () => {
+          if (chosen.has(name)) chosen.delete(name); else chosen.add(name);
+          refresh();
+        });
+        toggles.push({name, toggle, mark}); list.append(toggle);
+      }
+      refresh();
+    };
+    select.addEventListener('change', showInterval);
     const close = () => resolve(null);
     $('dialog').addEventListener('close', close, {once:true});
     button.addEventListener('click', () => {
       $('dialog').removeEventListener('close', close);
-      resolve(select.value);
+      resolve((intervals.get(select.value) ?? []).filter(c => chosen.has(c.name)).map(c => c.name));
       $('dialog').close();
     });
-    box.append(label, select, button); select.focus();
+    box.append(label, select, list, count, button);
+    const unavailable = channels.filter(c => c.issue);
+    if (unavailable.length) {
+      const details = element('details'); details.append(element('summary', `${unavailable.length} unavailable ${unavailable.length === 1 ? 'channel' : 'channels'}`));
+      for (const channel of unavailable) details.append(element('p', `${channel.name}: ${channel.issue}`));
+      box.append(details);
+    }
+    if (!intervals.size) {
+      select.disabled = true;
+      box.append(element('p', 'No channel has two or more continuous finite samples. See the unavailable channels for the recorded problems.'));
+    }
+    showInterval(); select.focus();
   });
 }
 function coordinateUnits(collection = false) {
