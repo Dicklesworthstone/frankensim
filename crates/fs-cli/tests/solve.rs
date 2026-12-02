@@ -805,7 +805,11 @@ fn import_multi_region_contact(ledger: &Ledger, spec: &ProjectSpec) {
 fn decode(spec: &ProjectSpec) -> DecodedProject {
     let source = print_sexpr(spec).expect("fixture renders canonically");
     let decoded = fs_project::parse_sexpr(&source).expect("fixture re-parses strictly");
-    assert!(decoded.findings().is_empty(), "fixture validates cleanly");
+    assert!(
+        decoded.findings().is_empty(),
+        "fixture validates cleanly: {:?}",
+        decoded.findings()
+    );
     decoded
 }
 

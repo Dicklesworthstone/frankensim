@@ -232,7 +232,8 @@ fn g1_fsim_natural_radiation_adaptive_slab_keeps_both_heat_signs_and_replays() {
 fn g0_tracked_natural_radiation_adaptive_project_is_admitted() {
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
         "/../../data/reference-project/cooling-natural-radiation.fsim"));
-    let decoded = fs_project::parse_sexpr(source).unwrap();
+    // Admitted as the CLI admits it: through the receipted envelope migration.
+    let decoded = fs_project::parse_sexpr_migrating(source).unwrap().decoded;
     assert!(decoded.findings().is_empty(), "{:?}", decoded.findings());
     assert!(source.contains("natural-convection") && source.contains(":radiation"));
     assert!(source.contains(":fidelity \"adaptive\""));

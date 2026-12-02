@@ -658,9 +658,12 @@ fn g1_native_mixed_enthalpy_keeps_signed_natural_heat_and_radiation_out_of_air()
 
 #[test]
 fn g1_native_mixed_enthalpy_example_runs_with_committed_material_and_surface_cards() {
-    let decoded = fs_project::parse_sexpr(include_str!(
+    // Read as the CLI reads the shipped file: through the receipted migration.
+    let decoded = fs_project::parse_sexpr_migrating(include_str!(
         "../../../../data/reference-project/cooling-enthalpy-airflow.fsim"
-    )).unwrap();
+    ))
+    .unwrap()
+    .decoded;
     assert!(decoded.findings().is_empty(), "{:?}", decoded.findings());
     let cards = CardPackSet::admit(vec![
         raw_pack(

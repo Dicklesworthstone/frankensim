@@ -492,10 +492,13 @@ fn g1_native_enthalpy_workload_switches_deliver_exact_pulse_energy() {
 
 #[test]
 fn g1_native_enthalpy_shipped_example_runs_through_the_existing_report_stage() {
-    let decoded = fs_project::parse_sexpr(include_str!(
+    // The shipped file is read as the CLI reads it: through the receipted
+    // migration to the current envelope version.
+    let decoded = fs_project::parse_sexpr_migrating(include_str!(
         "../../../../data/reference-project/cooling-enthalpy.fsim"
     ))
-    .unwrap();
+    .unwrap()
+    .decoded;
     assert!(decoded.findings().is_empty(), "{:?}", decoded.findings());
     let ledger = Ledger::open(":memory:").unwrap();
     import_fixture(
