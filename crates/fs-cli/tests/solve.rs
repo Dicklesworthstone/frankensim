@@ -1144,7 +1144,7 @@ fn solve_publication_counts(ledger: &Ledger) -> SolvePublicationCounts {
 #[test]
 fn g0_run_identity_is_deterministic_and_input_sensitive() {
     assert_eq!(
-        SOLVE_DRIVER_VERSION, 137,
+        SOLVE_DRIVER_VERSION, 138,
         "authority-semantic changes must deliberately advance this identity-bearing version"
     );
 
@@ -4200,6 +4200,10 @@ fn g1_contact_adaptive_refines_and_retains_the_last_probed_contact_field() {
     let mut spec = contact_refinement_project("adaptive");
     spec.budgets.as_mut().unwrap().accuracy_rel = 1e-10;
     spec.budgets.as_mut().unwrap().memory_bytes = 64 * 1024 * 1024;
+    // The adaptive deadline is real elapsed time, not benign_clock(). Five
+    // solved meshes took about two minutes in an unoptimized test build, past
+    // the fixture's 60 s; refusal at the deadline has its own unit test.
+    spec.budgets.as_mut().unwrap().solve_time.value = 600.0;
     // Admit the enriched operator's verified inverse as well as its mesh;
     // the separate low-memory test covers refusal and retained-field behavior.
     let receipt = contact_refinement_receipt(&spec, &contact_cards());
@@ -5587,10 +5591,13 @@ fn g1_ladder_fidelity_refines_three_rungs_and_measures_the_discretization_term()
 
 #[test]
 fn g1_maximum_goal_corrects_a_loose_physical_solve_before_publication() {
-    let bytes = tetra_stl();
+    // A sparse mesh, not tetra_stl(): one tetrahedron gives a dense 4x4
+    // system whose ILU(0) is its exact LU, so one PCG step solves it to
+    // roundoff and no residual rule is loose there. On this cube's mesh the
+    // loose rule (Krylov tolerance tolerance_rel * 1e-2) accepts a field
+    // whose regional maximum is still too inaccurate for the requested QoI.
+    let bytes = std::fs::read(format!("{REFERENCE_DATA}/multi-region-cold-body.stl")).unwrap();
     let mut spec = conduction_fixture_project(7, &bytes);
-    // The uniform initial field can satisfy this loose residual rule while
-    // its regional maximum is still too inaccurate for the requested QoI.
     spec.solver.as_mut().unwrap().tolerance_rel = 0.1;
     spec.budgets.as_mut().unwrap().accuracy_rel = 1e-5;
     let decoded = decode(&spec);
@@ -5625,9 +5632,12 @@ fn g1_maximum_goal_corrects_a_loose_physical_solve_before_publication() {
 #[test]
 fn g1_adaptive_balances_both_solver_errors_against_the_current_discretization_term() {
     let mut spec = contact_refinement_project("adaptive");
-    // The starting physical tolerance leaves room for the measured comparison
-    // to demand extra algebraic work on this nontrivial contact system.
-    spec.solver.as_mut().unwrap().tolerance_rel = 0.1;
+    // The starting physical tolerance must leave room for the measured
+    // comparison to demand extra algebraic work on this contact system.
+    // Adaptive fidelity tightens the declared value before solving (nonlinear
+    // stop 5e-3 and Krylov 1e-3 of it), so 0.1 already met the one-tenth
+    // discretization allowance with no correction round; 10 does not.
+    spec.solver.as_mut().unwrap().tolerance_rel = 10.0;
     spec.budgets.as_mut().unwrap().accuracy_rel = 0.75;
     let decoded = decode(&spec);
     let ledger = Ledger::open(":memory:").unwrap();

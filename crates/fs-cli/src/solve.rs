@@ -352,7 +352,9 @@ pub const SOLVE_RUN_IDENTITY_DOMAIN: &str = "org.frankensim.fs-cli.solve-run.v1"
 /// complete native capacity and total-enthalpy trajectories on physical traces.
 /// Version 137 admits coated temperature-trajectory adjoints with complete
 /// storage history and a capacity control that scales only volume storage.
-pub const SOLVE_DRIVER_VERSION: u32 = 137;
+/// Version 138 retains the paired radiation-on/off comparison for transient
+/// projects, solving the radiation-off endpoint as its own trajectory pair.
+pub const SOLVE_DRIVER_VERSION: u32 = 138;
 
 const SOLVE_STAGE_SCHEMA: &str = "frankensim.cli.solve-stage.v1";
 const SOLVE_RUN_RECEIPT_SCHEMA: &str = "frankensim.cli.solve-run-receipt.v1";
@@ -7972,6 +7974,38 @@ fn conduction_receipt(
     // fine trajectory. Steady perturbation re-solves and their certificates
     // describe a different equation and cannot enter this final-time budget.
     if transient::requested(spec) {
+        // A finite-time capacity model still has an ordinary radiation-off
+        // endpoint: the same transient without radiation, solved as its own
+        // coarse/fine pair (docs/NATIVE_RADIATION_ONLY.md). A base-fidelity
+        // nominal is already the radiation-on side; a ladder nominal is
+        // compared at base fidelity, so measure_sensitivity re-solves it.
+        let radiates = spec
+            .cooling
+            .as_ref()
+            .and_then(|cooling| cooling.conduction.as_ref())
+            .is_some_and(|setup| setup.radiation.is_some() || setup.enclosure_radiation.is_some());
+        if radiates {
+            let base_mesh = spec.solver.as_ref().is_none_or(|solver| {
+                solver.fidelity != SOLVER_FIDELITY_LADDER
+                    && solver.fidelity != SOLVER_FIDELITY_ADAPTIVE
+            });
+            let radiation_on_k = match temperature_maximum_region(spec) {
+                Some(region) if base_mesh => region_maximum(&product.qoi_inputs, region, work)?,
+                _ => None,
+            };
+            attach_radiation_sensitivity(
+                &mut product,
+                ledger,
+                spec,
+                cards,
+                context,
+                run,
+                work,
+                resume,
+                available_wall_s,
+                radiation_on_k,
+            )?;
+        }
         return Ok(product);
     }
     if let Some(propagation) =
@@ -8000,9 +8034,51 @@ fn conduction_receipt(
         product.receipt.push_str(&roundoff.json()?);
         product.receipt.push('}');
     }
+    let radiation_on_k = product
+        .qoi_inputs
+        .propagation
+        .as_ref()
+        .map(|propagation| propagation.nominal_k);
+    attach_radiation_sensitivity(
+        &mut product,
+        ledger,
+        spec,
+        cards,
+        context,
+        run,
+        work,
+        resume,
+        available_wall_s,
+        radiation_on_k,
+    )?;
+    Ok(product)
+}
+
+/// Retain the paired radiation-on/off comparison, when the project radiates,
+/// in the conduction receipt and the QoI stage inputs.
+#[allow(clippy::too_many_arguments)]
+fn attach_radiation_sensitivity(
+    product: &mut ConductionStageProduct,
+    ledger: &Ledger,
+    spec: &ProjectSpec,
+    cards: &CardPackSet,
+    context: &StageContext,
+    run: SolveRunId,
+    work: EvidenceWork<'_>,
+    resume: bool,
+    available_wall_s: f64,
+    radiation_on_k: Option<f64>,
+) -> Result<(), SolveRefusal> {
     if let Some(sensitivity) = radiation::measure_sensitivity(
-        ledger, spec, cards, context, run, work, resume, available_wall_s,
-        product.qoi_inputs.propagation.as_ref().map(|propagation| propagation.nominal_k),
+        ledger,
+        spec,
+        cards,
+        context,
+        run,
+        work,
+        resume,
+        available_wall_s,
+        radiation_on_k,
     )? {
         product.receipt.pop();
         product.receipt.push_str(&format!(
@@ -8010,7 +8086,7 @@ fn conduction_receipt(
         ));
         product.qoi_inputs.radiation_sensitivity = Some(sensitivity);
     }
-    Ok(product)
+    Ok(())
 }
 
 fn assignment_receipt(

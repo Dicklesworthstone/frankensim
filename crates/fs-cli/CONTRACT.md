@@ -1139,6 +1139,21 @@ from BDF2 momentum. Executable CLI regressions heat a sealed solid/package/fluid
 assembly through a capacity breakpoint, verify its independently integrated
 energy, and reject malformed, competing and out-of-domain laws.
 
+## Transient radiation-off comparison — driver 138
+
+A transient conduction project that declares ambient or enclosure radiation
+now retains `model_form_sensitivity.radiation` in its conduction and QoI
+receipts, as steady projects already did. The radiation-off side is the same
+declared transient with radiation removed, solved as its own coarse/fine
+trajectory pair outside the nominal's step cap; a radiation-only body keeps a
+unique endpoint because its capacity stores the heat. A base-fidelity nominal
+supplies the radiation-on value from its own published final field; a ladder
+nominal is re-solved at base fidelity. Steady perturbation re-solves (input
+propagation) stay excluded from transient runs. The comparison is a final-time
+paired-model difference, not a bound on model-form error, and it does not
+enter the uncertainty budget. A refused off-model solve is published as
+`no-data` with its reason. Driver 138 invalidates earlier cached runs.
+
 ## Native coating heat storage and trajectory adjoints — drivers 135, 137
 
 Schema-v17 constant-capacity transient projects may add uniform, explicitly
