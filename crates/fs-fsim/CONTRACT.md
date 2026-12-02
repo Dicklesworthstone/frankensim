@@ -46,6 +46,15 @@
   `fs-cli` and `fs-runtime`. `J` is an accepted energy label alongside `N*m`;
   dimension-only display retains `N*m`, while a physical internal-energy probe
   selects `J` explicitly. Equal dimensions do not select the quantity kind.
+- Uncertainty envelopes (`(envelope geometry|boundary-conditions|measurement|
+  model-form ...)`): geometry envelopes accept `GEOM_AXES` (`lx`, `ly`, `lz` on
+  `box`; `radius`, `height` on `cylinder`) with strict shape matching and
+  `half-width < nominal`; boundary-condition envelopes accept constant/harmonic
+  sources as well as `environment.ambient-pressure` (`[Pa]`, `< nominal`) and
+  `environment.ambient-temp` (`[K]`, `< nominal`); measurement and model-form
+  envelopes accept declared probes and built-in analysis probes
+  (`modal.frequency_hz`, `modal.natural_rad_s`, `modal.damping_ratio`,
+  `harmonic.transfer_magnitude`, `stationary.state.<name>`).
 
 ## Invariants
 - Pure Rust, zero filesystem, zero `fs-ledger`/SQLite dependencies; compiles natively and for `wasm32-unknown-unknown`.
