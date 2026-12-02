@@ -162,6 +162,30 @@ for hold in $HOLDS; do
   compose_attack "$OUT/$name.performance" "$HOLD_SECONDS" "$tension" "$attack" "$sustain"
   render "$name"
 done
+# Full-stack Bach 180S37 holds (Pass 3 wins on G3, Bb3, E4, F4): uses the same full physics stack
+# as trumpet-v2-a5.head (modal_baffle, breath bore_gas, observer_gas, constriction_noise, q=1.4,
+# inelastic rim stop, 5.83 mm ML bore, 61.12 mm #37 bell) with open (0.49500 m), 2nd-valve
+# (0.57936 m), or 1+2-valve (0.76340 m) cylinder length and a crisp 25 ms tongued brass attack.
+# Format: "note:cyl-len:pre-stress:attack-Pa:sustain-Pa"
+FULL_STACK_HOLDS=${FULL_STACK_HOLDS-"G3:7.6340000e-01:7.8e-1:1e4:4.802e3 Bb3:4.9500000e-01:9.2e-1:1.1e4:5.71e3 E4:5.7936000e-01:1.27e0:1.3e4:8.08e3 F4:4.9500000e-01:1.39e0:1.4e4:8.56e3"}
+compose_full_stack() {
+  local file=$1 cyl=$2 tension=$3 attack=$4 sustain=$5
+  {
+    printf 'frankensim-lip-performance-v1\naudio %d %d\n' "$RATE" $((RATE * 7 / 2))
+    sed "s/cylinder 5\.8300000e-03 5\.7936000e-01/cylinder 5.8300000e-03 ${cyl}/" "$DIR/trumpet-v2-a5.head"
+    printf 'schedule\nfrankensim-gesture-schedule-v1\ncontrol_rate_hz\t700\ntracks\t2\n'
+    printf 'track\tblow\tblowing-pressure\ninitial\tpressure-pa\t0e0\nevents\t2\n'
+    printf 'event\t0e0\t2.5e-2\tpressure-pa\t%s\n' "$attack"
+    printf 'event\t1.5e-1\t1.5e-1\tpressure-pa\t%s\n' "$sustain"
+    printf 'track\tlip\tpre-stress\ninitial\tmultiplier\t%s\nevents\t0\n' "$tension"
+  } > "$file"
+}
+for fhold in $FULL_STACK_HOLDS; do
+  IFS=: read -r fnote fcyl ftension fattack fsustain <<< "$fhold"
+  fname="hold-full-${fnote}"
+  compose_full_stack "$OUT/$fname.performance" "$fcyl" "$ftension" "$fattack" "$fsustain"
+  render "$fname"
+done
 # Second-valve A5 (8th partial, 880 Hz): uses trumpet-v2-a5.head (1.5031 m, passive p8 = 838.0 Hz)
 # with pre-stress 3.58 (f_lip = 848.5 Hz, just above p8) and F&T sustain 21.56 kPa (25 kPa attack).
 compose_v2_a5() {

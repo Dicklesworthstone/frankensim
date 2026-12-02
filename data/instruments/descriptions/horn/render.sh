@@ -101,15 +101,16 @@ fi
 if [ "$STAGE" = hand ]; then
   # Cupped hand-in-bell + authored horn lip (24 kHz resolves up to 4800 Hz on the 55 mm cupped exit):
   # - Lower register uses realistic Stone (1874) / Stevenson (2009) horn pressures (2.0-2.6 kPa) and Bromage q.
-  # - High register Db5 uses the 2nd-valve bore (horn-bb-hand-v2-db5.head, 3.0557 m); open D5 uses horn-bb-hand-open.head (2.9107 m).
+  # - Because the Dell cupped hand-in-bell lowers the open Bb horn ~1 semitone, open horn-bb-hand-open.head (2.9107 m)
+  #   puts p10 directly on Db5 (554 Hz), while 2nd-valve horn-bb-hand-v2-db5.head (3.0557 m) puts p10 on C5 / p11 on D5.
   HAND_RATE=${HAND_RATE:-24000}
   for entry in \
     "hand-F3:horn-bb-hand-open.head:6.3e-1:3.5e3:2.32e3:1.600" \
     "hand-Bb3:horn-bb-hand-open.head:8.8e-1:3.5e3:2.32e3:1.725" \
     "hand-D4:horn-bb-hand-open.head:1.24e0:3.5e3:2e3:1.825" \
     "hand-F4:horn-bb-hand-open.head:1.5e0:4.5e3:2.6e3:1.900" \
-    "hand-Db5:horn-bb-hand-v2-db5.head:2.32e0:2e4:1.5e4:-" \
-    "hand-D5:horn-bb-hand-open.head:2.4e0:2.2e4:1.6e4:-"; do
+    "hand-Db5:horn-bb-hand-open.head:2.3e0:2e4:1.5e4:-" \
+    "hand-v2-D5:horn-bb-hand-v2-db5.head:2.35e0:2.2e4:1.6e4:-"; do
     IFS=: read -r name head tension atk sus lip_q <<< "$entry"
     {
       printf 'frankensim-lip-performance-v1\naudio %d %d\n' "$HAND_RATE" $((HAND_RATE * 3))
