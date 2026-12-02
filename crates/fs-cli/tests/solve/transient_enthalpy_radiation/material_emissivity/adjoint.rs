@@ -354,7 +354,14 @@ fn g1_shared_original_emissivity_sums_physical_faces_but_keeps_bath_controls_ind
     let mut shared_bath = 0.0;
     for (index, surface) in surfaces.iter().enumerate() {
         let actual = n(surface, BATH_DERIVATIVE);
-        assert!(actual > 0.0);
+        // Face `index` lies opposite regular-tetra vertex `index` (its normal
+        // is that vertex). A warmer bath on a face holding the active vertex
+        // warms it. The opposite face reaches it only through the discrete
+        // operator (negative in this fixture); the finite difference below
+        // checks that value and the sum checks all four.
+        if index != vertex {
+            assert!(actual > 0.0, "face {index}: {actual}");
+        }
         shared_bath += actual;
         assert_eq!(
             surface.str_field("target"),

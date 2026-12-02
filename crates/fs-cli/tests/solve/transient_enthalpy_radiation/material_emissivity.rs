@@ -438,8 +438,12 @@ fn g0_local_emissivity_refuses_runtime_source_support_without_shrinking_storage_
     // 200..450 K support and neither project nor caloric ranges are narrowed.
     let refusal = refused_before_solution(&spec, &narrow.cards);
     assert!(refusal.what.contains("emissivity"), "{refusal:?}");
+    // As in transient_enclosure's twin, the fs-matdb query refuses first:
+    // no claim's domain holds the 330 K state (the 300 K sample is not it).
     assert!(
-        refusal.what.contains("does not cover") || refusal.what.contains("extrapolat"),
+        refusal.what.contains("does not cover")
+            || refusal.what.contains("extrapolat")
+            || (refusal.what.contains("NoClaimInDomain") && refusal.what.contains("T = 330 K")),
         "{refusal:?}"
     );
 }
