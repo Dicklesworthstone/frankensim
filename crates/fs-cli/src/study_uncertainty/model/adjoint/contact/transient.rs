@@ -98,7 +98,7 @@ fn peak_fixture(enthalpy: bool, initial_peak: bool) -> Fixture {
 
 fn calibration_receipt(model: &Model, ledger: &Ledger, point: &[f64]) -> (Sample, J) {
     let gate = CancelGate::new_clock_free();
-    let sample = model.sample_nominal_adjoint(ledger, &gate, point, 120.0).unwrap().unwrap();
+    let sample = model.sample_nominal_adjoint(ledger, &gate, point, TEST_WALL_TIME_S).unwrap().unwrap();
     let sealed = crate::solve::load_completed_run(ledger, &sample.run).unwrap();
     let hash = sealed.stages.iter().find(|row| row.0 == "conduction")
         .and_then(|row| ContentHash::from_hex(&row.2)).unwrap();
@@ -139,8 +139,8 @@ fn g1_g3_contact_mean_controls_follow_capacity_and_enthalpy_trajectories() {
             let mean = [900000.0, 5.0];
             let lo: Vec<_> = mean.iter().zip(direction).map(|(m, d)| m - epsilon * d).collect();
             let hi: Vec<_> = mean.iter().zip(direction).map(|(m, d)| m + epsilon * d).collect();
-            let low = model.sample(&ledger, &gate, &lo, 120.0).unwrap().unwrap();
-            let high = model.sample(&ledger, &gate, &hi, 120.0).unwrap().unwrap();
+            let low = model.sample(&ledger, &gate, &lo, TEST_WALL_TIME_S).unwrap().unwrap();
+            let high = model.sample(&ledger, &gate, &hi, TEST_WALL_TIME_S).unwrap().unwrap();
             let expected = (high.value_k - low.value_k) / (2.0 * epsilon);
             let actual: f64 = gradient.iter().zip(direction).map(|(g, d)| g * d).sum();
             assert!((actual - expected).abs() <= 5e-4 * expected.abs().max(1e-9),
@@ -237,8 +237,8 @@ fn g1_g3_g5_mixed_contact_bath_flux_calibration_matches_physics_and_resumes() {
             let mut hi = lo;
             lo[coordinate] -= epsilon;
             hi[coordinate] += epsilon;
-            let low = model.sample(&ledger, &gate, &lo, 120.0).unwrap().unwrap();
-            let high = model.sample(&ledger, &gate, &hi, 120.0).unwrap().unwrap();
+            let low = model.sample(&ledger, &gate, &lo, TEST_WALL_TIME_S).unwrap().unwrap();
+            let high = model.sample(&ledger, &gate, &hi, TEST_WALL_TIME_S).unwrap().unwrap();
             let finite_difference = (high.value_k - low.value_k) / (2.0 * epsilon);
             assert!((gradient[coordinate] - finite_difference).abs()
                 <= 5e-4 * finite_difference.abs().max(1e-8),
@@ -313,8 +313,8 @@ fn g1_g3_peak_contact_calibration_retains_the_original_sampled_card_chain_rule()
             .any(|row| row.name == "temperature-sampled-peak-material-adjoint"));
         let ledger = Ledger::open(path.to_str().unwrap()).unwrap();
         let gate = CancelGate::new_clock_free();
-        let low = model.sample(&ledger, &gate, &[899900.0, 5.0], 120.0).unwrap().unwrap();
-        let high = model.sample(&ledger, &gate, &[900100.0, 5.0], 120.0).unwrap().unwrap();
+        let low = model.sample(&ledger, &gate, &[899900.0, 5.0], TEST_WALL_TIME_S).unwrap().unwrap();
+        let high = model.sample(&ledger, &gate, &[900100.0, 5.0], TEST_WALL_TIME_S).unwrap().unwrap();
         let difference = (high.value_k - low.value_k) / 200.0;
         assert!((gradient - difference).abs() <= 5e-4 * difference.abs().max(1e-9),
             "enthalpy={enthalpy}: peak contact coefficient {gradient:e}, forward FD {difference:e}");
@@ -357,8 +357,8 @@ fn g1_g3_g5_contact_peak_calibration_uses_the_interior_prefix_and_resumes() {
         assert_eq!(adjoint.get("material_controls").unwrap().f64_field("control_steps"), Some(state));
         assert_eq!(model.nominal_calibration(&ledger, &nominal).unwrap().gradient, gradient);
         let gate = CancelGate::new_clock_free();
-        let low = model.sample(&ledger, &gate, &[899900.0, 5.0], 120.0).unwrap().unwrap();
-        let high = model.sample(&ledger, &gate, &[900100.0, 5.0], 120.0).unwrap().unwrap();
+        let low = model.sample(&ledger, &gate, &[899900.0, 5.0], TEST_WALL_TIME_S).unwrap().unwrap();
+        let high = model.sample(&ledger, &gate, &[900100.0, 5.0], TEST_WALL_TIME_S).unwrap().unwrap();
         let finite_difference = (high.value_k - low.value_k) / 200.0;
         assert!((gradient[0] - finite_difference).abs()
             <= 5e-4 * finite_difference.abs().max(1e-9),

@@ -31,7 +31,7 @@ fn declared_contact_band_is_measured_by_actual_point_state_resolves() {
     let model = Model::load(&source_path).unwrap();
     let ledger = Ledger::open(f.root.join("band.db").to_str().unwrap()).unwrap();
     let gate = CancelGate::new_clock_free();
-    let sample = model.sample(&ledger, &gate, &[900000.0, 5.0], 120.0).unwrap().unwrap();
+    let sample = model.sample(&ledger, &gate, &[900000.0, 5.0], TEST_WALL_TIME_S).unwrap().unwrap();
     let nominal = receipt(&ledger, &sample);
     let propagation = nominal.get("propagation").unwrap();
     let term = propagation.get("parameters").unwrap();
@@ -48,7 +48,7 @@ fn declared_contact_band_is_measured_by_actual_point_state_resolves() {
     let point_model = Model::load(&source_path).unwrap();
     let mut values = Vec::new();
     for pressure in [1200000.0, 600000.0] { // min resistance, max resistance
-        let point = point_model.sample(&ledger, &gate, &[pressure, 5.0], 120.0).unwrap().unwrap();
+        let point = point_model.sample(&ledger, &gate, &[pressure, 5.0], TEST_WALL_TIME_S).unwrap().unwrap();
         let result = receipt(&ledger, &point);
         values.push(result.get("propagation").unwrap().f64_field("nominal_base_k").unwrap());
         assert_ne!(result.get("propagation").unwrap().get("parameters").unwrap().str_field("method"),

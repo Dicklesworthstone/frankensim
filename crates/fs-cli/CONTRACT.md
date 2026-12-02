@@ -4515,12 +4515,16 @@ Request schema `frankensim.discovery.v1` requires these fields:
   at least one property or model is required.
 
 `discover_paths` accepts an actual `LawRegistry` for embedders. The binary
-registers the native version-1 hyperelastic factories of
-`fs_material::hyper::cards::register_hyperelastic_laws`: `neo-hookean-log`,
-`mooney-rivlin-decoupled`, `gent-decoupled`, `ogden-decoupled` and
-`hgo-dispersed`. A model requirement of any other law or version retains its
-`UnknownLaw` implementation gap; merely loading model data never enables a
-law. Model membership, source selection, card and node
+registers all 16 native version-1 standard constitutive factories of
+`fs_material::graph::register_standard_laws`: `neo-hookean-log`,
+`mooney-rivlin-decoupled`, `gent-decoupled`, `ogden-decoupled`,
+`hgo-dispersed`, `isotropic-linear-elastic`, `prony-viscoelastic-1d`,
+`fourier-thermal-conduction`, `sensible-heat-capacity`, `vft-viscosity`,
+`stribeck-friction`, `thermal-contact-conductance`,
+`linear-ohmic-resistivity`, `langevin-magnetization`, `ideal-gas-eos`, and
+`enthalpy-phase-change`. A model requirement of any other law or version
+retains its `UnknownLaw` implementation gap; merely loading model data never
+enables a law. Model membership, source selection, card and node
 domains, and factory admission use the existing store implementation. A
 successful report does not initialize state or bind a connected solver graph.
 

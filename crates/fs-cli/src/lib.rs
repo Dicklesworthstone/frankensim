@@ -361,7 +361,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::Validate(path) => validate_path(&path, mode),
         Command::Discover { request, packs } => {
             let mut registry = fs_material::graph::LawRegistry::new();
-            fs_material::hyper::cards::register_hyperelastic_laws(&mut registry);
+            fs_material::graph::register_standard_laws(&mut registry);
             discover_paths(&request, &packs, mode == OutputMode::Json, &registry)
         }
         Command::Import(command) => import_path(&command, mode),

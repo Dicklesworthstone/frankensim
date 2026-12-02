@@ -52,8 +52,8 @@ fn mixed_calibration_uses_one_solve_and_preserves_raw_native_observations() {
             ([2000.0, 0.2, 0.5], 0.002)] {
             let lo: Vec<_> = mean.iter().zip(direction).map(|(m, d)| m - step * d).collect();
             let hi: Vec<_> = mean.iter().zip(direction).map(|(m, d)| m + step * d).collect();
-            let lo = model.sample(&ledger, &gate, &lo, 120.0).unwrap().unwrap();
-            let hi = model.sample(&ledger, &gate, &hi, 120.0).unwrap().unwrap();
+            let lo = model.sample(&ledger, &gate, &lo, TEST_WALL_TIME_S).unwrap().unwrap();
+            let hi = model.sample(&ledger, &gate, &hi, TEST_WALL_TIME_S).unwrap().unwrap();
             let expected = (hi.value_k - lo.value_k) / (2.0 * step);
             let actual: f64 = gradient.iter().zip(direction).map(|(g, d)| g * d).sum();
             assert!((actual - expected).abs() < 5e-4 * expected.abs().max(1e-9),

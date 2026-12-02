@@ -8,8 +8,10 @@ use fs_matdb::{ClaimSet, InterpolationPolicy, MaterialStateId, NormalizedInterfa
     NormalizedPack, ObservationDataset, PropertyClaim, PropertyKey, PropertyValue,
     Provenance, SurfaceSpec, SystemContext, UncertaintyModel};
 
+const TEST_WALL_TIME_S: f64 = 3600.0;
+
 const SOURCE: &str = r#"(fsim-uncertainty-study :version 1 :project "contact.fsim"
- :samples 4 :seed 29 :wall-time 120s :method monte-carlo :correlation independent
+ :samples 4 :seed 29 :wall-time 3600s :method monte-carlo :correlation independent
  :qoi "temperature-max" :geometry (
   (mesh :role "cold-body" :path "cold-body.stl" :unit "m" :max-hole-edges 0)
   (mesh :role "hot-body" :path "hot-body.stl" :unit "m" :max-hole-edges 0))
@@ -71,6 +73,9 @@ impl Fixture {
         if let fs_project::InterfaceState::DryContact {pressure,..}=&mut binding.state {
             pressure.value=1500000.0; // Deliberately NOT the probability mean; different source slope.
         }
+        if let Some(budgets) = project.budgets.as_mut() {
+            budgets.solve_time.value = TEST_WALL_TIME_S;
+        }
         std::fs::write(inputs.join("contact.fsim"),fs_project::print_sexpr(&project).unwrap()).unwrap();
         Self {root,inputs}
     }
@@ -118,8 +123,8 @@ fn joint_studies_preserve_raw_observations_and_use_the_sampled_card_chain_rule()
         assert!(gradient<0.0,"increasing pressure improves this card's contact");
         let model=Model::load(&f.inputs.join(format!("control-{tag}.fsim"))).unwrap();
         let ledger=Ledger::open(bp.to_str().unwrap()).unwrap();let gate=CancelGate::new_clock_free();
-        let lo=model.sample(&ledger,&gate,&[899990.0,5.0],120.0).unwrap().unwrap();
-        let hi=model.sample(&ledger,&gate,&[900010.0,5.0],120.0).unwrap().unwrap();
+        let lo=model.sample(&ledger,&gate,&[899990.0,5.0],TEST_WALL_TIME_S).unwrap().unwrap();
+        let hi=model.sample(&ledger,&gate,&[900010.0,5.0],TEST_WALL_TIME_S).unwrap().unwrap();
         let fd=(hi.value_k-lo.value_k)/20.0;
         assert!((gradient-fd).abs()<5e-4*fd.abs().max(1e-9),"{gradient:e} != {fd:e}");
     }

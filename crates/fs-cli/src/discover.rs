@@ -31,8 +31,10 @@ const MAX_ITEMS: usize = 64;
 const NO_CLAIM: &str = "declared scalar data/model coverage only; no specimen inference, solver initialization, trajectory prediction or physical validation";
 
 /// Discover through canonical pack files and an explicit executable registry.
-/// The command-line binary supplies the native version-1 hyperelastic
-/// factories (`fs_material::hyper::cards::register_hyperelastic_laws`);
+/// The command-line binary supplies the native version-1 standard constitutive
+/// factories (`fs_material::graph::register_standard_laws`, covering all 16
+/// standard laws across hyperelastic, elastic/viscoelastic, thermal, fluid,
+/// friction, contact, electrical, magnetic, gas, and phase-change families);
 /// embedders may supply their actual factories. Any other law keeps its
 /// `UnknownLaw` gap. The request and packs are read with fixed byte caps,
 /// then ingested transactionally into a temporary in-memory store. No input
