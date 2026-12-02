@@ -17,6 +17,15 @@
 
 ## New sections (newest first)
 
+### Uniform valve gap condensation
+
+The uniform modal opening and independent paired blades share one gap solve
+in `bernoulli_aperture::uniform`. The shared solve owns the free trial,
+bracket expansion, endpoint and midpoint acceptance order, and evaluation
+count. Each mechanical reduction retains its pressure projection,
+floating-point summation order, and documented refusal messages. The
+profiled paired interface continues to solve the spatial blade equations.
+
 ### Reed–bore port graph
 
 `PortGraphBuilder` namespaces owner-local port IDs in declaration order and

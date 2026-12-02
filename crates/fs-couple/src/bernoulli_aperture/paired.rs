@@ -369,7 +369,12 @@ impl Storage for ZeroStorage {
     fn gradient(&self, _: &[f64], out: &mut [f64]) { out.fill(0.0); }
 }
 #[derive(Clone, Copy)]
-struct Trial { velocity: [f64; 2], dp: f64, residual: f64, scale: f64 }
+pub(super) struct Trial {
+    pub(super) velocity: [f64; 2],
+    pub(super) dp: f64,
+    pub(super) residual: f64,
+    pub(super) scale: f64,
+}
 
 // Complete immutable candidate. Public observations remain Copy, but material
 // histories cannot be accidentally discarded when a network accepts a frame.
@@ -747,62 +752,9 @@ impl PairedAperture {
         let trial = if let Some(closure) = &self.closure {
             self.solve_profiled(drive, free, mobility, closure)?
         } else {
-            let pressure_mobility = (0..2).map(|i| mobility[i]*b[i].pressure_area_m2*b[i].pressure_area_m2).sum::<f64>();
-            let denominator = 1.0 + z*pressure_mobility;
-            if !denominator.is_finite() { return Err(invalid("paired swept-flow compliance overflowed")); }
-            let mut evaluations = 0;
-            let mut evaluate = |velocity: f64| -> Result<Trial, AcousticRealizeError> {
-                evaluations += 1;
-                if evaluations > self.spec.limits.max_evaluations { return Err(invalid("paired aperture nonlinear work budget exhausted")); }
-                let next_gap = gap + dt*velocity;
-                let force = contact.response(next_gap, velocity).map_err(nonlinear)?.force;
-                let base = [free[0]+mobility[0]*force, free[1]+mobility[1]*force];
-                let moving = drive.body_flow_m3_s - b[0].pressure_area_m2*base[0] - b[1].pressure_area_m2*base[1];
-                let source = (drive.upstream_pressure_pa - 2.0*drive.incoming_pressure_pa - z*moving)/denominator;
-                let opening = f64::midpoint(gap, next_gap).max(0.0);
-                // Eliminate the independent pressure/swept-motion response first.
-                // This is the ORIGINAL continuous Bernoulli junction at its reduced
-                // impedance, not an extra source or a fixed-opening approximation.
-                let dp = match self.viscous_slit {
-                    Some(law) => law.fixed_opening_pressure_drop(self.spec.width_m, opening,
-                        self.spec.density_kg_m3, z/denominator, source)?,
-                    None => super::moving::fixed_opening_pressure_drop(self.spec.width_m, opening,
-                        self.spec.density_kg_m3, z/denominator, source)?,
-                };
-                let velocities = [base[0]-mobility[0]*b[0].pressure_area_m2*dp,
-                    base[1]-mobility[1]*b[1].pressure_area_m2*dp];
-                let residual = velocity - velocities[0] - velocities[1];
-                let scale = velocity.abs() + velocities[0].abs() + velocities[1].abs()
-                    + free[0].abs() + free[1].abs();
-                if ![velocity, next_gap, dp, residual, scale].iter().all(|x| x.is_finite()) {
-                    return Err(invalid("paired aperture trial left the finite physical domain"));
-                }
-                Ok(Trial { velocity: velocities, dp, residual, scale })
-            };
-            let resolved = |t: Trial| t.residual.abs() <= self.spec.limits.velocity_tolerance_m_s
-                + self.spec.limits.relative_tolerance*t.scale;
-            let initial = evaluate(free[0]+free[1])?;
-            let trial = if resolved(initial) { initial } else {
-                let mut span = (free[0].abs()+free[1].abs()).max(0.01);
-                let (mut lo, mut hi) = (-span, span);
-                let (mut left, mut right) = (evaluate(lo)?, evaluate(hi)?);
-                while left.residual > 0.0 || right.residual < 0.0 {
-                    span *= 2.0;
-                    if !span.is_finite() { return Err(invalid("paired aperture root has no finite bracket")); }
-                    if left.residual > 0.0 { lo = -span; left = evaluate(lo)?; }
-                    if right.residual < 0.0 { hi = span; right = evaluate(hi)?; }
-                }
-                loop {
-                    if resolved(left) { break left; }
-                    if resolved(right) { break right; }
-                    let mid = f64::midpoint(lo,hi);
-                    if mid == lo || mid == hi { return Err(invalid("paired aperture unresolved gap momentum balance")); }
-                    let next = evaluate(mid)?;
-                    if resolved(next) { break next; }
-                    if next.residual < 0.0 { lo=mid; left=next; } else { hi=mid; right=next; }
-                }
-            };
-            trial
+            super::uniform::solve_paired(
+                &self.spec, free, mobility, gap, z, drive, &contact, self.viscous_slit,
+            )?
         };
         let after = [old[0].displacement_m+dt*trial.velocity[0], old[1].displacement_m+dt*trial.velocity[1]];
         let next_gap = self.spec.rest_opening_m + after[0] + after[1];

@@ -2,7 +2,7 @@
 //! Pressure and swept volume use the same signed projection. Gap/contact use
 //! their own projection: modes that hardly move the slit can still sweep fluid.
 use super::dynamic::ApertureDrive;
-use super::paired::PairedApertureLimits;
+use super::paired::{PairedApertureLimits, PairedApertureSpec, Trial};
 use super::viscous::StapleRecovery;
 use crate::acoustic_realize::AcousticRealizeError;
 use crate::unilateral_contact::distributed::ApertureContactStep;
@@ -22,6 +22,95 @@ pub(super) struct UniformTrial {
 }
 fn invalid(what: &'static str) -> AcousticRealizeError {
     AcousticRealizeError::InvalidDescription { what }
+}
+
+struct GapRefusals {
+    budget: &'static str,
+    bracket: &'static str,
+    momentum: &'static str,
+}
+
+const MODAL_REFUSALS: GapRefusals = GapRefusals {
+    budget: "uniform aperture nonlinear work budget exhausted",
+    bracket: "uniform aperture root has no finite bracket",
+    momentum: "uniform aperture has unresolved gap momentum",
+};
+
+const PAIRED_REFUSALS: GapRefusals = GapRefusals {
+    budget: "paired aperture nonlinear work budget exhausted",
+    bracket: "paired aperture root has no finite bracket",
+    momentum: "paired aperture unresolved gap momentum balance",
+};
+
+/// Application-specific projections supply their own residual and scale.
+/// Preserve the free trial, negative/positive endpoint order, expansion of
+/// only the offending endpoint and the original midpoint acceptance order.
+fn solve_gap<T>(
+    initial: f64,
+    initial_span: impl FnOnce() -> f64,
+    mut trial: impl FnMut(f64) -> Result<T, AcousticRealizeError>,
+    balance: impl Fn(&T) -> (f64, f64),
+    limits: PairedApertureLimits,
+    refusals: GapRefusals,
+) -> Result<(T, usize), AcousticRealizeError> {
+    let mut evaluations = 0;
+    let mut evaluate = |velocity| {
+        evaluations += 1;
+        if evaluations > limits.max_evaluations {
+            return Err(invalid(refusals.budget));
+        }
+        trial(velocity)
+    };
+    let residual = |trial: &T| balance(trial).0;
+    let resolved = |trial: &T| {
+        let (residual, scale) = balance(trial);
+        residual.abs() <= limits.velocity_tolerance_m_s + limits.relative_tolerance * scale
+    };
+    let initial = evaluate(initial)?;
+    if resolved(&initial) {
+        return Ok((initial, evaluations));
+    }
+
+    let mut span = initial_span();
+    let (mut lo, mut hi) = (-span, span);
+    let (mut left, mut right) = (evaluate(lo)?, evaluate(hi)?);
+    while residual(&left) > 0.0 || residual(&right) < 0.0 {
+        span *= 2.0;
+        if !span.is_finite() {
+            return Err(invalid(refusals.bracket));
+        }
+        if residual(&left) > 0.0 {
+            lo = -span;
+            left = evaluate(lo)?;
+        }
+        if residual(&right) < 0.0 {
+            hi = span;
+            right = evaluate(hi)?;
+        }
+    }
+    loop {
+        if resolved(&left) {
+            return Ok((left, evaluations));
+        }
+        if resolved(&right) {
+            return Ok((right, evaluations));
+        }
+        let mid = f64::midpoint(lo, hi);
+        if mid == lo || mid == hi {
+            return Err(invalid(refusals.momentum));
+        }
+        let next = evaluate(mid)?;
+        if resolved(&next) {
+            return Ok((next, evaluations));
+        }
+        if residual(&next) < 0.0 {
+            lo = mid;
+            left = next;
+        } else {
+            hi = mid;
+            right = next;
+        }
+    }
 }
 
 /// Condense v = free + mobility*(gap_shape*contact - pressure_area*dp).
@@ -88,12 +177,7 @@ pub(super) fn solve_response(
         || !denominator.is_finite() || denominator <= 0.0 {
         return Err(invalid("uniform aperture swept-flow response overflowed"));
     }
-    let evaluations = std::cell::Cell::new(0);
     let evaluate = |velocity: f64| -> Result<UniformTrial, AcousticRealizeError> {
-        evaluations.set(evaluations.get() + 1);
-        if evaluations.get() > limits.max_evaluations {
-            return Err(invalid("uniform aperture nonlinear work budget exhausted"));
-        }
         let next_gap = gap + dt*velocity;
         let force = contact.response(next_gap, velocity)
             .map_err(|e| AcousticRealizeError::Nonlinear(e.to_string()))?.force;
@@ -137,43 +221,60 @@ pub(super) fn solve_response(
             blade_dp,
             residual,
             scale,
-            evaluations: evaluations.get(),
+            evaluations: 0,
         })
     };
-    let resolved = |t: UniformTrial| t.residual.abs() <= limits.velocity_tolerance_m_s
-        + limits.relative_tolerance*t.scale;
-    let finished = |mut t: UniformTrial| {
-        t.evaluations = evaluations.get();
-        t
-    };
     let initial_velocity = free.iter().zip(gap_shape).map(|(v,g)| v*g).sum();
-    let initial = evaluate(initial_velocity)?;
-    if resolved(initial) {
-        return Ok(finished(initial));
-    }
-    let mut span = free.iter().zip(gap_shape).map(|(v,g)| (v*g).abs()).sum::<f64>().max(0.01);
-    let (mut lo, mut hi) = (-span, span);
-    let (mut left, mut right) = (evaluate(lo)?, evaluate(hi)?);
-    while left.residual > 0.0 || right.residual < 0.0 {
-        span *= 2.0;
-        if !span.is_finite() { return Err(invalid("uniform aperture root has no finite bracket")); }
-        if left.residual > 0.0 { lo = -span; left = evaluate(lo)?; }
-        if right.residual < 0.0 { hi = span; right = evaluate(hi)?; }
-    }
-    loop {
-        if resolved(left) {
-            return Ok(finished(left));
+    let (mut accepted, evaluations) = solve_gap(
+        initial_velocity,
+        || free.iter().zip(gap_shape).map(|(v,g)| (v*g).abs()).sum::<f64>().max(0.01),
+        evaluate, |t| (t.residual, t.scale), limits, MODAL_REFUSALS,
+    )?;
+    accepted.evaluations = evaluations;
+    Ok(accepted)
+}
+
+/// Uniform opening with the original independent-blade reductions. Keeping
+/// their multiplication and summation order also preserves the tolerance
+/// scale, which determines the exact bisection trial accepted by this owner.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn solve_paired(
+    spec: &PairedApertureSpec, free: [f64; 2], mobility: [f64; 2],
+    gap: f64, z: f64, drive: ApertureDrive, contact: &ApertureContactStep<'_>,
+    viscous_slit: Option<super::viscous::ViscousSlit>,
+) -> Result<Trial, AcousticRealizeError> {
+    let b = spec.blades;
+    let dt = spec.time_step_s;
+    let pressure_mobility = (0..2).map(|i| mobility[i]*b[i].pressure_area_m2*b[i].pressure_area_m2).sum::<f64>();
+    let denominator = 1.0 + z*pressure_mobility;
+    if !denominator.is_finite() { return Err(invalid("paired swept-flow compliance overflowed")); }
+    let evaluate = |velocity: f64| -> Result<Trial, AcousticRealizeError> {
+        let next_gap = gap + dt*velocity;
+        let force = contact.response(next_gap, velocity)
+            .map_err(|error| AcousticRealizeError::Nonlinear(error.to_string()))?.force;
+        let base = [free[0]+mobility[0]*force, free[1]+mobility[1]*force];
+        let moving = drive.body_flow_m3_s - b[0].pressure_area_m2*base[0] - b[1].pressure_area_m2*base[1];
+        let source = (drive.upstream_pressure_pa - 2.0*drive.incoming_pressure_pa - z*moving)/denominator;
+        let opening = f64::midpoint(gap, next_gap).max(0.0);
+        let dp = match viscous_slit {
+            Some(law) => law.fixed_opening_pressure_drop(spec.width_m, opening,
+                spec.density_kg_m3, z/denominator, source)?,
+            None => super::moving::fixed_opening_pressure_drop(spec.width_m, opening,
+                spec.density_kg_m3, z/denominator, source)?,
+        };
+        let velocities = [base[0]-mobility[0]*b[0].pressure_area_m2*dp,
+            base[1]-mobility[1]*b[1].pressure_area_m2*dp];
+        let residual = velocity - velocities[0] - velocities[1];
+        let scale = velocity.abs() + velocities[0].abs() + velocities[1].abs()
+            + free[0].abs() + free[1].abs();
+        if ![velocity, next_gap, dp, residual, scale].iter().all(|x| x.is_finite()) {
+            return Err(invalid("paired aperture trial left the finite physical domain"));
         }
-        if resolved(right) {
-            return Ok(finished(right));
-        }
-        let mid = f64::midpoint(lo, hi);
-        if mid == lo || mid == hi { return Err(invalid("uniform aperture has unresolved gap momentum")); }
-        let next = evaluate(mid)?;
-        if resolved(next) {
-            return Ok(finished(next));
-        }
-        if next.residual < 0.0 { lo = mid; left = next; }
-        else { hi = mid; right = next; }
-    }
+        Ok(Trial { velocity: velocities, dp, residual, scale })
+    };
+    let (accepted, _) = solve_gap(
+        free[0]+free[1], || (free[0].abs()+free[1].abs()).max(0.01),
+        evaluate, |t| (t.residual, t.scale), spec.limits, PAIRED_REFUSALS,
+    )?;
+    Ok(accepted)
 }
