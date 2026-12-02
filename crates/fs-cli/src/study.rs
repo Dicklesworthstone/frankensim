@@ -7,15 +7,19 @@ use std::path::Path;
 
 use crate::{CommandOutput, OutputMode};
 
+#[path = "study_assembly/mod.rs"]
+mod assembly;
 #[path = "study_elasticity.rs"]
 mod elasticity;
 #[path = "study_thermal.rs"]
 mod thermal;
 #[path = "study_uncertainty.rs"]
 mod uncertainty;
-pub(crate) use uncertainty::{PreparedStudy, StudyPins};
+pub(crate) use uncertainty::{PreparedStudy, StudyPins, read_input_snapshot};
 
+#[allow(clippy::large_enum_variant)]
 enum StudyFileModel {
+    Assembly(Box<assembly::PreparedStudy>),
     Thermal(thermal::PreparedStudy),
     Elasticity(elasticity::PreparedStudy),
 }
@@ -41,7 +45,12 @@ impl PreparedStudyFile {
         let bytes = uncertainty::read_input_snapshot(path, input_limit.min(crate::MAX_PROJECT_BYTES))?;
         let source_hash = fs_blake3::hash_bytes(&bytes);
         let source = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-        let model = if elasticity::looks_like_source(source) {
+        let model = if assembly::looks_like_source(source) {
+            StudyFileModel::Assembly(Box::new(assembly::PreparedStudy::load_path(
+                path,
+                input_limit,
+            )?))
+        } else if elasticity::looks_like_source(source) {
             StudyFileModel::Elasticity(elasticity::PreparedStudy::parse(source)?)
         } else {
             StudyFileModel::Thermal(thermal::PreparedStudy::parse(source)?)
@@ -58,6 +67,7 @@ impl PreparedStudyFile {
     /// Retained canonical input bytes, not a peak-RSS or decoded-state bound.
     pub(crate) fn input_bytes(&self) -> u64 {
         match &self.model {
+            StudyFileModel::Assembly(study) => study.source().len() as u64,
             StudyFileModel::Thermal(study) => study.source().len() as u64,
             StudyFileModel::Elasticity(study) => study.source().len() as u64,
         }
@@ -65,6 +75,7 @@ impl PreparedStudyFile {
 
     pub(crate) fn seed(&self) -> u64 {
         match &self.model {
+            StudyFileModel::Assembly(study) => study.seed(),
             StudyFileModel::Thermal(study) => study.seed(),
             StudyFileModel::Elasticity(study) => study.seed(),
         }
@@ -72,6 +83,7 @@ impl PreparedStudyFile {
 
     pub(crate) fn check_budget(&self, text: Option<&str>) -> Result<(), String> {
         match &self.model {
+            StudyFileModel::Assembly(_) => assembly::PreparedStudy::check_budget(text),
             StudyFileModel::Thermal(study) => study.check_budget(text),
             StudyFileModel::Elasticity(study) => study.check_budget(text),
         }
@@ -81,6 +93,7 @@ impl PreparedStudyFile {
         &self, ledger_path: &Path, override_text: Option<&str>, mode: OutputMode,
     ) -> CommandOutput {
         match &self.model {
+            StudyFileModel::Assembly(study) => study.run(ledger_path, override_text, mode),
             StudyFileModel::Thermal(study) => study.run(ledger_path, override_text, mode),
             StudyFileModel::Elasticity(study) => study.run(ledger_path, override_text, mode),
         }
@@ -204,7 +217,9 @@ pub(crate) fn study_path(
     override_text: Option<&str>,
     mode: OutputMode,
 ) -> CommandOutput {
-    if uncertainty::looks_like(path) {
+    if assembly::looks_like(path) {
+        assembly::study_path(path, ledger_path, override_text, mode)
+    } else if uncertainty::looks_like(path) {
         uncertainty::study_path(path, ledger_path, override_text, mode)
     } else if elasticity::looks_like(path) {
         elasticity::study_path(path, ledger_path, override_text, mode)
@@ -219,7 +234,9 @@ pub(crate) fn resume_path(
     override_text: Option<&str>,
     mode: OutputMode,
 ) -> CommandOutput {
-    if uncertainty::owns_run(pointer, path) {
+    if assembly::owns_run(pointer, path) {
+        assembly::resume_path(pointer, path, override_text, mode)
+    } else if uncertainty::owns_run(pointer, path) {
         uncertainty::resume_path(pointer, path, override_text, mode)
     } else if elasticity::owns_run(pointer, path) {
         elasticity::resume_path(pointer, path, override_text, mode)
@@ -234,7 +251,9 @@ pub(crate) fn export(
     path: Option<&Path>,
     mode: OutputMode,
 ) -> CommandOutput {
-    if path.is_some_and(|ledger| uncertainty::owns_run(pointer, ledger)) {
+    if path.is_some_and(|ledger| assembly::owns_run(pointer, ledger)) {
+        assembly::export(command, pointer, path, mode)
+    } else if path.is_some_and(|ledger| uncertainty::owns_run(pointer, ledger)) {
         uncertainty::export(command, pointer, path, mode)
     } else if path.is_some_and(|ledger| elasticity::owns_run(pointer, ledger)) {
         elasticity::export(command, pointer, path, mode)

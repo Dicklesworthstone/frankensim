@@ -1,5 +1,38 @@
 # CONTRACT: fs-cli
 
+## Assembly design and uncertainty studies (`3gc12.11.12`)
+
+`frankensim study <study.fsim> <ledger.db>` (plus `--resume`, `report`,
+`package`, and FrankenScript `study.run`) admits `(assembly-study "<name>" ...)`
+targeting any `.fsim` assembly through `study_assembly` (`driver =
+"assembly-study-v1"`, sharing `STUDY_RUN_RECEIPT_SCHEMA`). Design variables
+address named constant sources, primitive/spring/disk geometry dimensions,
+joint stiffness/damping, initial states, and discrete material-card packs;
+objectives and inequality constraints read declared probe QoIs (`final`, `max`,
+`min`, `beat-frequency`, `peak-to-peak`).
+
+Gradients come from `System::trajectory_adjoint` (transient, using
+boundary-backed constant sources via `with_boundary_backed_sources`) or
+`System::step_sensitivity_adjoint` + exact conductance pullback (stationary),
+and MUST pass `fs_adjoint::verify::verify_gradient` against the unmodified
+forward evaluator before any projected augmented-Lagrangian step runs (reporting
+projected KKT stationarity residuals and stop reasons). Under `:method auto`,
+missing `PortTangent`, non-smooth probes, discrete card swaps, or unbacked
+geometry parameters record their refusal reason and route to `fs-dfo`
+`NelderMeadState`; `:method adjoint` refuses instead. Completed design studies
+run `assembly_run`'s eight-term QoI uncertainty budget at the optimum.
+
+Uncertainty studies (`(kind uncertainty)`) propagate continuous variable boxes
+and admitted `fs-matdb` card uncertainties (`:propagate-cards true`) via `fs-uq`
+`LhsExecution`, `QmcExecution`, `estimate_probability_anytime`
+(`GaussianMixtureCs` anytime-valid stopping), or verified-adjoint `tangent`
+propagation. Worked files live in `examples/studies/`
+(`forced_oscillator_adjoint`, `srm1453_slab_adjoint`, `hairspring_rate_study`,
+`srm1453_slab_uq`); coverage is in `tests/assembly_study.rs`. No-claim: optimum
+estimates remain Estimated unless all eight optimum QoI budget terms are
+bounded; STL heatsink and clarinet tone-hole worked studies remain deferred
+until those assemblies lower through `fs-system`.
+
 ## `--version` / `--version --json` binary pinning identity (WI-FS-086)
 
 `frankensim --version --json` (or `--json --version`, and `-V --json`) prints one
@@ -908,6 +941,20 @@ cross-category terms; positive `:half-width` + non-empty `:source` on
 `model-form`), and fixes third-body (`ShearFilm` / TIM) material-card auditing and
 corner remapping (`frankensim-0h46c`) plus `Surface2D` claim perturbation. Stage 2b-1 adds `dim() == 0` stationary solves reporting the port solver's own residual norm (`StepDiagnostic.residual_l2`), lowers `(Solid, [Thermal], (one-d-field 1))` to `Conductance` along box `x` (`G = k*(ly*lz)/lx`) with `Observed::HeatRate` (refusing `cells != 1`, non-box geometry, and non-stationary analyses by name), adds part-level `:query-at` sharing the `:fluid-at` pair parser (refusing `:query-at` with `:query-temp`), evaluates stationary `heat_rate` (`W`) probes, and tracks `examples/assemblies/srm1453_slab.fsim` + `examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk` (verified to `<= 1e-12` relative). Stage 2b-2 enables stationary eight-term QoI budgets (`W` probe dims, stationary port-residual + `8*eps*|Q|` roundoff, exact 1-D steady-conductance negligible discretization, tightened solver, and parameter/geometry/BC corner sweeps), adds strictly domain-gated `(envelope model-form :probe "..." :covered-by-source "<citation>")` (proving stationary analysis, `(one-d-field 1)` conductance on `eps-nist-srm1453-2013`, single-board thickness `lx` in `[12.86, 13.88] mm` per SP 260-175 Table 2, face `dT = 20 K` matching `mean-temperature`, `mean-temperature`/`bulk-density` in bounds, and all three certificate flags = `1`, refusing any miss by name), and yields the gallery's first determinate `pass` on `srm1453_slab.fsim` (`lx = 13.43 mm`, SP 260-175 Table 8) against its `3.35 W` declared design limit (with declared apparatus tolerances, not measured) alongside `fail` and `indeterminate` drills. Stage 3 adds optional `:analysis` scoping on `(requirement ...)`, derives built-in `stationary.state.*` and `harmonic.transfer_magnitude` units from component `state_dimensions()` / `PortSpec::input_dimensions()` (refusing requirements on untyped `"SI"` probes by name), extends eight-term QoI budgets to `modal`, `harmonic`, `dim > 0` `stationary`, and owner-group `roundoff` (`mass * specific_heat_capacity`, `inertia_{x,y,z}`), and populates verdict tables on every gallery run (`shear_film_pair`, `fo_modal`, `fo_harmonic`, `fo_stationary`). The CLI lineage/replay-audit verbs landed separately (`frankensim-dhqf7`,
 ed1876af96; see the section above).
+
+Stage 4 (`frankensim-rc-1109-root-3gc12.11.8`) extends geometry tolerance
+corners to `cylinder` (`radius`, `height`) via `fs_fsim::GEOM_AXES`, extends
+boundary-condition corners to `environment.ambient-pressure` and
+`environment.ambient-temp`, permits `model-form` and `measurement` envelopes
+on built-in analysis probes (`modal.*`, `harmonic.transfer_magnitude`,
+`stationary.state.*`), adds `"rad"` unit support and `torsional_stiffness`
+roundoff conversion for rotational spring probes, and adds verified Wilkinson
+eigenpair roundoff bounds (`modal_wilkinson_roundoff`, returning `NO-DATA` on
+repeated/defective eigenvalues or `dim > 64`). Every gallery assembly under
+`examples/assemblies/` carries a declared-limit requirement and eight-term
+verdict table asserted in `scripts/e2e/assemblies.sh`, and `assembly_run`
+proves a gas-piston modal frequency requirement with all eight terms populated
+(determinate `pass`/`fail`) plus `NO-DATA` when card uncertainty is unstated.
 
 ## Durable assembly pipeline (`admit -> lower -> plan -> run -> probe -> report`, bead `frankensim-rc-1109-root-3gc12.11.7`, Stage 2)
 

@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 fs-acnet = { path = "../fs-acnet" }
+fs-adjoint = { path = "../fs-adjoint" }
 fs-alloc = { path = "../fs-alloc" }
 fs-ascent = { path = "../fs-ascent", optional = true }
 fs-airflow = { path = "../fs-airflow" }
@@ -30,6 +31,7 @@ fs-convection = { path = "../fs-convection" }
 fs-couple = { path = "../fs-couple" }
 fs-cutfem = { path = "../fs-cutfem", optional = true }
 fs-dcontact = { path = "../fs-dcontact", features = ["component"] }
+fs-dfo = { path = "../fs-dfo" }
 fs-eproc = { path = "../fs-eproc" }
 fs-euler-disc-e2e = { path = "../fs-euler-disc-e2e", default-features = false }
 fs-evidence = { path = "../fs-evidence" }

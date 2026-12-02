@@ -5,9 +5,9 @@
 #![allow(clippy::result_large_err)]
 
 mod adaptive;
-mod budget;
+pub(crate) mod budget;
 pub(crate) mod cli;
-mod report;
+pub(crate) mod report;
 
 use adaptive::AdaptiveRun;
 use budget::{
@@ -115,8 +115,20 @@ const ASSEMBLY_SCHEMA: PipelineSchema = PipelineSchema {
 /// The registry every assembly lowers through: the kernel defaults, then the
 /// owner groups (viscous networks, the thermal timeline, loss routes), which
 /// lower only drafts that name their card families or caloric laws.
-fn lowering_registry() -> LoweringRegistry {
+pub(crate) fn lowering_registry() -> LoweringRegistry {
     let mut registry = LoweringRegistry::with_kernel_defaults();
+    fs_system::lowering::owners::register_owner_defaults(&mut registry);
+    registry
+}
+
+/// Same registry as [`lowering_registry`], additionally lowering named constant
+/// effort/heat sources onto boundary-backed `ControlledSource` / `Heater::commanded`
+/// nodes so `System::trajectory_adjoint` and `System::step_sensitivity_adjoint`
+/// expose exact reverse-mode sensitivities with respect to their levels.
+pub(crate) fn lowering_registry_with_boundary_sources(
+    names: std::collections::BTreeSet<String>,
+) -> LoweringRegistry {
+    let mut registry = LoweringRegistry::with_kernel_defaults().with_boundary_backed_sources(names);
     fs_system::lowering::owners::register_owner_defaults(&mut registry);
     registry
 }
@@ -1841,4 +1853,153 @@ fn turns(sys: &System, n: NodeId) -> bool {
     let rotational = Carrier::Power(PortKind::RotationalTorqueAngularVelocity);
     let spec = sys.port(n, "p").and_then(|p| sys.port_spec(p));
     spec.is_some_and(|s| s.carrier() == rotational)
+}
+
+/// Single-point evaluation output reused by `study_assembly` (`3gc12.11.12`).
+pub(crate) struct StudyEvalOutcome {
+    pub(crate) trace: RunTrace,
+    pub(crate) probes: Vec<EvaluatedProbe>,
+    pub(crate) energy_residual_j: Option<f64>,
+    pub(crate) largest_energy_defect_j: Option<f64>,
+    pub(crate) steps: usize,
+    pub(crate) plan_hash: String,
+    pub(crate) receipt: fs_system::LoweringReceipt,
+}
+
+/// Lower, run, and evaluate all declared probes on an already-admitted assembly
+/// using the exact same `AssemblyPipeline` stepping and probe logic as `frankensim run`.
+pub(crate) fn evaluate_admitted_assembly(
+    admitted: &AdmittedAssembly,
+    analysis: AssemblyAnalysisMode,
+) -> Result<StudyEvalOutcome, SolveRefusal> {
+    let mut lowered = lowering_registry()
+        .lower(&admitted.draft, &admitted.card_store)
+        .map_err(|e| {
+            staged_refusal(
+                "cli-assembly-lower",
+                "lower",
+                format!("lowering failed: {e}"),
+                "check assembly cards and domains",
+            )
+        })?;
+    lowered.receipt.verify_completeness().map_err(|e| {
+        staged_refusal(
+            "cli-assembly-lower",
+            "lower",
+            format!("lowering receipt incomplete: {e}"),
+            "verify every lowered parameter carries a card or declaration receipt",
+        )
+    })?;
+    let empty_packs = CardPackSet::empty();
+    let pipe = AssemblyPipeline {
+        admitted,
+        packs: &empty_packs,
+        analysis,
+        run: SolveRunId::parse_hex(&admitted.source_hash.to_hex())
+            .expect("content hash is valid 64-hex run id"),
+        gate: CancelGate::new_clock_free(),
+        cancel_plan: AssemblyCancelPlan::default(),
+    };
+    let (trace, energy_residual_j, largest_energy_defect_j) =
+        if analysis == AssemblyAnalysisMode::Transient {
+            let (tr, _exp) = pipe.run_transient(&mut lowered)?;
+            let defect = lowered.system.ledger().energy_residual_j();
+            let largest = lowered.system.ledger().largest_absolute_energy_defect_j();
+            (tr, Some(defect), Some(largest))
+        } else {
+            let tr = pipe.run_non_transient_with(&mut lowered, 1.0, false)?;
+            (tr, None, None)
+        };
+    let dt = plan_step_s(&admitted.draft.input().time_plan);
+    let (_, _, probes) = evaluate_probes(
+        &admitted.draft.input().probes,
+        &admitted.entity_names,
+        &trace,
+        dt,
+    )?;
+    let steps = trace.times_s.len().saturating_sub(1);
+    let plan_hash = lowered.plan.plan_hash_hex();
+    Ok(StudyEvalOutcome {
+        trace,
+        probes,
+        energy_residual_j,
+        largest_energy_defect_j,
+        steps,
+        plan_hash,
+        receipt: lowered.receipt,
+    })
+}
+
+/// Evaluate the full eight-term QoI uncertainty budget and verdict table on an
+/// admitted assembly (e.g. at the optimum of a design study).
+pub(crate) fn assess_admitted_optimum_budget(
+    admitted: &AdmittedAssembly,
+    analysis: AssemblyAnalysisMode,
+    eval: &StudyEvalOutcome,
+    consumed_wall_s: f64,
+) -> Result<Option<(budget::EvaluatedQoiBudget, String)>, SolveRefusal> {
+    let active_reqs: Vec<_> = admitted
+        .requirements
+        .iter()
+        .filter(|r| match r.analysis {
+            Some(m) => m == analysis,
+            None => {
+                analysis == AssemblyAnalysisMode::Transient
+                    || eval.probes.iter().any(|p| p.name == r.probe)
+            }
+        })
+        .collect();
+    if active_reqs.is_empty() {
+        return Ok(None);
+    }
+    let empty_packs = CardPackSet::empty();
+    let pipe = AssemblyPipeline {
+        admitted,
+        packs: &empty_packs,
+        analysis,
+        run: SolveRunId::parse_hex(&admitted.source_hash.to_hex())
+            .expect("content hash is valid 64-hex run id"),
+        gate: CancelGate::new_clock_free(),
+        cancel_plan: AssemblyCancelPlan::default(),
+    };
+    let defect = eval
+        .energy_residual_j
+        .map(f64::abs)
+        .into_iter()
+        .chain(eval.largest_energy_defect_j.map(f64::abs))
+        .reduce(f64::max);
+    let mode = match analysis {
+        AssemblyAnalysisMode::Transient => BudgetMode::Transient {
+            energy_defect_j: defect,
+        },
+        AssemblyAnalysisMode::Stationary => BudgetMode::Stationary {
+            residual_norm: eval.trace.stationary_norm,
+        },
+        AssemblyAnalysisMode::Modal => BudgetMode::Modal {
+            roundoff: eval.trace.modal_roundoff,
+        },
+        AssemblyAnalysisMode::Harmonic => BudgetMode::Harmonic,
+    };
+    let (qb, qs, bm) = evaluate_qoi_budgets(
+        admitted,
+        &active_reqs,
+        &eval.probes,
+        Some(&eval.receipt),
+        mode,
+        consumed_wall_s,
+        |ls, run| match (analysis, run) {
+            (AssemblyAnalysisMode::Transient, BudgetRun::HalfStep(d)) => pipe
+                .run_transient_with(ls, d.map(|dt| (dt, eval.trace.times_s.as_slice())))
+                .map(|(t, _)| t),
+            (AssemblyAnalysisMode::Transient, _) => {
+                pipe.run_transient_with(ls, None).map(|(t, _)| t)
+            }
+            (_, BudgetRun::HalfStep(_)) => pipe.run_non_transient_with(ls, 0.5, false),
+            (_, BudgetRun::TightSolver) => pipe.run_non_transient_with(ls, 1.0, true),
+            (_, BudgetRun::Nominal) => pipe.run_non_transient_with(ls, 1.0, false),
+        },
+    )?;
+    let raw = String::from_utf8(qs.bytes).unwrap_or_default();
+    let json = attach_wall_metrics(&raw, &bm);
+    Ok(Some((qb, json)))
 }

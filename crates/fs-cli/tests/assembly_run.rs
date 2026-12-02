@@ -1438,18 +1438,22 @@ fn stage3_mode_budgets_si_refusal_and_modal_param_sweep() {
             .unwrap()
     };
     let fo = include_bytes!("../../../examples/assemblies/forced_oscillator.fsim");
-    for (mode, id, unit) in [
-        (Am::Modal, "mode1_freq", "Hz"),
-        (Am::Harmonic, "harm_peak", "s"),
-        (Am::Stationary, "eq_extension", "m"),
+    for (mode, id, unit, ro_state) in [
+        (Am::Modal, "mode1_freq", "Hz", "measured"),
+        (Am::Harmonic, "harm_peak", "s", "no-data"),
+        (Am::Stationary, "eq_extension", "m", "no-data"),
     ] {
         let qb = qb_of(fo, &steel, mode);
-        let (a, b) = (format!("\"id\":\"{id}\""), format!("\"unit\":\"{unit}\""));
+        let (a, b, ro) = (
+            format!("\"id\":\"{id}\""),
+            format!("\"unit\":\"{unit}\""),
+            format!("\"kind\":\"roundoff\",\"state\":\"{ro_state}\""),
+        );
         for k in [
             a.as_str(),
             b.as_str(),
             "\"outcome\":\"indeterminate\"",
-            "\"kind\":\"roundoff\",\"state\":\"no-data\"",
+            ro.as_str(),
             "\"kind\":\"solver-algebraic\",\"state\":\"measured\"",
             "\"kind\":\"discretization\",\"state\":\"measured\"",
         ] {
@@ -2544,4 +2548,206 @@ fn nasa_steel316_heated_bar_runs_from_its_published_material_pack() {
     let hot = source.replace(":temperature 290K", ":temperature 401K");
     let refusal = run(&hot).unwrap_err();
     assert!(refusal.what.contains("thermal_conductivity"), "{}", refusal.what);
+}
+
+fn clone_pack_with_rel_uncertainty(bytes: &[u8], tag: &str, frac: f64) -> RawCardPack {
+    let orig = NormalizedMaterialCardPack::from_bytes(bytes).expect("decode seed pack");
+    let mut cs = ClaimSet::new();
+    for oid in orig.claims_pack().claims().observation_ids() {
+        if let Some(obs) = orig.claims_pack().claims().observation(oid) {
+            cs.register_observation(obs.clone()).unwrap();
+        }
+    }
+    for (_, cl) in orig.claims_pack().claims().claims_ordered() {
+        let mut next = cl.clone();
+        next.uncertainty = UncertaintyModel::RelativeHalfWidth {
+            fraction: frac,
+            confidence: 0.95,
+        };
+        cs.insert_claim(next).unwrap();
+    }
+    let norm = NormalizedPack::new(
+        format!("{tag}-unc"),
+        "fs-cli-test-compiler-v1",
+        hash_bytes(tag.as_bytes()),
+        "CC-BY-4.0",
+        cs,
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    let state = orig.card().id().clone();
+    let pack = match orig.model_pack() {
+        Some(mp) => NormalizedMaterialCardPack::new_with_models(state, norm, mp.clone()).unwrap(),
+        None => NormalizedMaterialCardPack::new(state, norm).unwrap(),
+    };
+    RawCardPack {
+        kind: CardPackKind::Material,
+        source: format!("{tag}-unc.fsmcdpk"),
+        bytes: pack.to_bytes(),
+        expect: None,
+    }
+}
+
+fn json_term_val(qb: &str, kind: &str) -> f64 {
+    let needle = format!("\"kind\":\"{kind}\",\"state\":\"measured\",\"value\":");
+    let tail = qb
+        .split(&needle)
+        .nth(1)
+        .unwrap_or_else(|| panic!("missing measured `{kind}` in {qb}"));
+    tail.split(',').next().unwrap().parse::<f64>().unwrap()
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.11.8` Stage 4:
+/// Gas-piston modal Rüchardt frequency requirement with all 8 terms populated
+/// (Wilkinson eigenpair roundoff, tightened solver, step-halving, cylinder
+/// `radius`/`height` geometry, stated steel + N2 card uncertainty, ambient
+/// pressure/temperature BC, model-form, measurement) produces determinate
+/// `pass` and `fail`, with geometry/parameter/BC half-widths matching the
+/// closed-form Rüchardt sensitivity; swapping back to unstated gallery cards
+/// flips `parameters` to `NO-DATA` (`indeterminate`).
+#[test]
+fn stage4_gas_piston_frequency_all_eight_terms() {
+    let steel_bytes = include_bytes!(
+        "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+    );
+    let n2_bytes = include_bytes!(
+        "../../../examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk"
+    );
+    let unc_packs = CardPackSet::admit(vec![
+        clone_pack_with_rel_uncertainty(steel_bytes, "steel", 0.01),
+        clone_pack_with_rel_uncertainty(n2_bytes, "n2", 0.002),
+    ])
+    .unwrap();
+    let gallery_packs = CardPackSet::admit(vec![
+        RawCardPack {
+            kind: CardPackKind::Material,
+            source: "steel".into(),
+            bytes: steel_bytes.to_vec(),
+            expect: None,
+        },
+        RawCardPack {
+            kind: CardPackKind::Material,
+            source: "n2".into(),
+            bytes: n2_bytes.to_vec(),
+            expect: None,
+        },
+    ])
+    .unwrap();
+
+    // Omit :query-at (pressure ...) on gas so p0 follows environment.ambient-pressure
+    // directly under BC corner sweeps (no hidden query override).
+    let gp_base = include_str!("../../../examples/assemblies/gas_piston.fsim")
+        .replace(":query-at (pressure 90000Pa)\n    ", "")
+        .replace(
+            "(requirement \"ruchardt_freq\" :analysis modal :probe \"modal.frequency_hz\" :stat max :relation at-least :limit 11.5Hz)",
+            "(envelope geometry :part \"gas\" :axis radius :half-width 0.0005m :source \"ISO 2768-m bore\")\n  \
+             (envelope geometry :part \"gas\" :axis height :half-width 0.001m :source \"ISO 2768-m stroke\")\n  \
+             (envelope boundary-conditions :target \"environment.ambient-pressure\" :half-width 500Pa :source \"barometer\")\n  \
+             (envelope boundary-conditions :target \"environment.ambient-temp\" :half-width 1K :source \"PRT\")\n  \
+             (envelope model-form :probe \"modal.frequency_hz\" :half-width 0.05Hz :source \"ideal-gas-adiabatic\")\n  \
+             (envelope measurement :probe \"modal.frequency_hz\" :half-width 0.02Hz :source \"counter\")\n  \
+             (requirement \"ruchardt_freq\" :analysis modal :probe \"modal.frequency_hz\" :stat max :relation at-least :limit 11.5Hz)",
+        );
+
+    let ledger = Ledger::open(":memory:").unwrap();
+    let run_modal = |src: &str, packs: &CardPackSet| -> String {
+        let out = run_assembly(
+            &ledger,
+            src.as_bytes(),
+            packs,
+            AssemblyAnalysisMode::Modal,
+            &mut step_clock(0.1),
+            AssemblyCancelPlan::default(),
+        )
+        .unwrap()
+        .0;
+        let id = SolveRunId::parse_hex(&out.run).unwrap();
+        explain_assembly_run(&ledger, id)
+            .unwrap()
+            .qoi_budget_json
+            .unwrap()
+    };
+
+    // 1. All 8 terms populated -> determinate PASS with empty unmeasured_terms.
+    let qb_pass = run_modal(&gp_base, &unc_packs);
+    assert!(
+        qb_pass.contains("\"outcome\":\"pass\"") && qb_pass.contains("\"unmeasured_terms\":[]"),
+        "expected 8/8 determinate pass: {qb_pass}"
+    );
+    let ro = json_term_val(&qb_pass, "roundoff");
+    let geom = json_term_val(&qb_pass, "geometry");
+    let par = json_term_val(&qb_pass, "parameters");
+    let bc = json_term_val(&qb_pass, "boundary-conditions");
+    let mf = json_term_val(&qb_pass, "model-form");
+    let meas = json_term_val(&qb_pass, "measurement");
+    let _sol = json_term_val(&qb_pass, "solver-algebraic");
+    let _disc = json_term_val(&qb_pass, "discretization");
+    // Analytical Rüchardt sensitivity check: f = sqrt(gamma*p0*pi*r^2/(m*h)) / (2*pi)
+    // at ambient p0 = 90000 Pa (steel rho = 7800 kg/m^3) -> nominal f ~ 12.024 Hz;
+    // dr/r = 0.0005/0.15 = 0.333%, dh/h = 0.001/0.20 = 0.5% ->
+    // worst geometry corner df/f ~ (1 + 0.00333)/sqrt(1 - 0.005) - 1 ~ 0.00585 -> ~0.0703 Hz;
+    // parameter corner (1% steel density): 1/sqrt(0.99) - 1 ~ 0.00504 -> ~0.0606 Hz;
+    // BC corner (500 Pa / 90000 Pa = 0.556%): sqrt(1.00556) - 1 ~ 0.00277 -> ~0.0334 Hz.
+    assert!(ro > 0.0 && ro < 1.0e-5, "unexpected modal roundoff {ro}");
+    assert!((geom - 0.0703).abs() < 0.003, "geom={geom}");
+    assert!((par - 0.0606).abs() < 0.003, "par={par}");
+    assert!((bc - 0.0334).abs() < 0.003, "bc={bc}");
+    assert!((mf - 0.05).abs() < 1.0e-12 && (meas - 0.02).abs() < 1.0e-12);
+
+    // 2. Raising limit above nominal + total half-width yields determinate FAIL.
+    let gp_fail = gp_base.replace(":limit 11.5Hz", ":limit 12.5Hz");
+    let qb_fail = run_modal(&gp_fail, &unc_packs);
+    assert!(
+        qb_fail.contains("\"outcome\":\"fail\"") && qb_fail.contains("\"unmeasured_terms\":[]"),
+        "expected 8/8 determinate fail: {qb_fail}"
+    );
+
+    // 3. Unstated card uncertainty flips `parameters` to NO-DATA -> indeterminate.
+    let qb_nodata = run_modal(&gp_base, &gallery_packs);
+    assert!(
+        qb_nodata.contains("\"outcome\":\"indeterminate\"")
+            && qb_nodata.contains("\"unmeasured_terms\":[\"parameters\"]")
+            && qb_nodata.contains("\"kind\":\"parameters\",\"state\":\"no-data\""),
+        "expected parameters-only NO-DATA: {qb_nodata}"
+    );
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.11.8` Stage 4: hairspring `"rad"`
+/// requirement populates `roundoff` via mounted spiral-spring `torsional_stiffness`.
+#[test]
+fn stage4_hairspring_rad_requirement_populates_torsional_roundoff() {
+    let steel_bytes = include_bytes!(
+        "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+    );
+    let ledger = Ledger::open(":memory:").unwrap();
+    let hs_src = include_str!("../../../examples/assemblies/balance_hairspring.fsim");
+    let hs_packs = CardPackSet::admit(vec![RawCardPack {
+        kind: CardPackKind::Material,
+        source: "steel".into(),
+        bytes: steel_bytes.to_vec(),
+        expect: None,
+    }])
+    .unwrap();
+    let hs_out = run_assembly(
+        &ledger,
+        hs_src.as_bytes(),
+        &hs_packs,
+        AssemblyAnalysisMode::Transient,
+        &mut step_clock(0.1),
+        AssemblyCancelPlan::default(),
+    )
+    .unwrap()
+    .0;
+    let hs_id = SolveRunId::parse_hex(&hs_out.run).unwrap();
+    let hs_qb = explain_assembly_run(&ledger, hs_id)
+        .unwrap()
+        .qoi_budget_json
+        .unwrap();
+    assert!(
+        hs_qb.contains("\"id\":\"swing_cap\"")
+            && hs_qb.contains("\"unit\":\"rad\"")
+            && hs_qb.contains("\"kind\":\"roundoff\",\"state\":\"measured\""),
+        "expected measured rad roundoff on balance_hairspring: {hs_qb}"
+    );
 }
