@@ -42,6 +42,10 @@ def build_parser():
 
 
 def prepare(args):
+    if args.acceptance_policy is not None and args.cost_policy is not None:
+        raise ValueError("--acceptance-policy already declares costs; do not combine it with --cost-policy")
+    cost_policy = (acceptance.load_cost_policy(args.cost_policy, args.repeats)
+                   if args.cost_policy is not None else None)
     matched = None
     if args.matched_cases is not None:
         if args.reference_root or args.reference_manifest != bench.SCREENED_REFERENCES or args.acceptance_policy:
@@ -75,6 +79,7 @@ def prepare(args):
                              / take["wav"]["sample_rate_hz"] for take in spec["takes"]]
                 case.analysis_duration = min(2.0, case.duration - 0.25, *available)
         bench.validate_args(case, allow_existing_out=True)
+        case.cost_policy_document = cost_policy
         if matched is not None:
             case.resolved_onsets = [None, None, *[take["onset_ms"] for take in spec["takes"]]]
             case.velocity_basis = "caller_declared_matched_recording_hammer_speed"
@@ -107,6 +112,9 @@ def prepare(args):
                                              ("piano_bench.py", "piano_radiation.py", "verisim.py")}, cases=[])
     if policy is not None:
         identity["acceptance_policy"] = policy
+        identity["measurement_code_sha256"]["piano_acceptance.py"] = bench.digest(Path(acceptance.__file__))
+    if cost_policy is not None:
+        identity["cost_policy"] = cost_policy
         identity["measurement_code_sha256"]["piano_acceptance.py"] = bench.digest(Path(acceptance.__file__))
     if matched is not None:
         identity["matched_takes_manifest"] = {key: matched[key] for key in ("sha256", "document")}
@@ -193,6 +201,8 @@ def completed_report(out, row, case, references, renderer_sha):
                 "analysis_band_hz": [0.0, case.analysis_top_hz], "performance_sha256": hashlib.sha256(score).hexdigest()}
     if not case.check_range:
         expected["reference_verdict"] = "not_evaluated"
+    if case.cost_policy_document is not None:
+        expected["cost_policy"] = case.cost_policy_document
     runs = [(repeat, variant) for repeat in range(1, case.repeats + 1)
             for variant in (list(bench.VARIANTS) if repeat % 2 else list(reversed(bench.VARIANTS)))]
     if (any(report.get(key) != value for key, value in expected.items())
@@ -211,6 +221,7 @@ def completed_report(out, row, case, references, renderer_sha):
 
 def save_campaign(out, report):
     policy = report["identity"].get("acceptance_policy")
+    cost_policy = report["identity"].get("cost_policy")
     matched = report["identity"].get("matched_takes_manifest")
     report["reference_verdict"] = "not_evaluated"
     report["reference_verdict_by_variant"] = dict.fromkeys(bench.VARIANTS, "not_evaluated")
@@ -224,6 +235,13 @@ def save_campaign(out, report):
                               for row in report["cases"]) else "fail") for variant in bench.VARIANTS}
         report["reference_verdict"] = report["reference_verdict_by_variant"]["candidate"]
     report["comparative_verdict"] = "not_evaluated"
+    report["cost_verdict"] = "not_evaluated"
+    if cost_policy is not None and report["status"] != "running":
+        for row in report["cases"]:
+            if row["status"] != "complete" or "cost_acceptance" not in row:
+                row["cost_acceptance"] = acceptance.evaluate_cost({}, cost_policy["policy"])
+        report["cost_verdict"] = ("pass" if report["status"] == "complete" and report["cases"]
+            and all(row["cost_acceptance"]["verdict"] == "pass" for row in report["cases"]) else "fail")
     if policy is not None and report["status"] != "running":
         for row in report["cases"]:
             if row["status"] != "complete" or "comparative_acceptance" not in row:
@@ -235,7 +253,7 @@ def save_campaign(out, report):
     temporary.replace(out / "campaign.json")
     identity = report["identity"]
     acoustic = report["reference_verdict"].replace("_", " ")
-    lines = ["# Piano matched-render campaign", "", f"Status: **{report['status']}**. Comparative gate: **{report['comparative_verdict']}**. Acoustic acceptance: **{acoustic}**.", "",
+    lines = ["# Piano matched-render campaign", "", f"Status: **{report['status']}**. Comparative gate: **{report['comparative_verdict']}**. Cost gate: **{report['cost_verdict']}**. Acoustic acceptance: **{acoustic}**.", "",
              f"Common interval: {identity['analysis_duration_seconds']:g} s after onset; common band: 0–{identity['analysis_band_hz'][1]:g} Hz.",
              ("Matched-take empirical ranges grade each microphone and summed power, for every case and repeat. Matching conditions are the caller's declaration."
               if matched is not None else "Screened recordings are population diagnostics. Nominal hammer speeds are not measurements of recorded strikes."),
@@ -246,13 +264,15 @@ def save_campaign(out, report):
                   f"Matched-takes manifest SHA-256: {matched['sha256']}. Pedal up; held notes; ordered microphone coordinates in metres: {setup['microphones_m']}.",
                   "A range pass is scoped to these declared takes and descriptors; it does not establish listening equivalence or mesh/high-band convergence.",
                   "Reference medians below are diagnostic only. Acceptance uses the extrema of all supported matched takes, separately for each channel.", ""]
-    if policy is not None:
-        limits = policy["policy"]["cost_limits"]
-        lines += [f"Policy SHA-256: `{policy['sha256']}`. Its complete rules are frozen in campaign.json.",
-                  "The comparative gate checks summed-power distance to the same population recording for every paired repeat; table medians do not decide it.",
+    if policy is not None or cost_policy is not None:
+        selected_policy = policy or cost_policy
+        limits = selected_policy["policy"]["cost_limits"]
+        lines += [f"Policy SHA-256: `{selected_policy['sha256']}`. Its complete rules are frozen in campaign.json.",
+                  ("The comparative gate checks summed-power distance to the same population recording for every paired repeat; table medians do not decide it."
+                   if policy is not None else "The cost gate checks every paired repeat independently of acoustic acceptance; table medians do not decide it."),
                   f"Per-repeat candidate cost limits: wall/control ≤ {limits['max_wall_ratio']:g}; wall/audio ≤ {limits['max_wall_seconds_per_audio_second']:g} s/s; peak RSS ≤ {limits['max_peak_rss_bytes']} bytes.", ""]
-    lines += ["| Case | State | Comparative gate | Control range | Candidate range | Control wall (s) | Candidate wall (s) | Latest attempt |",
-              "|---|---|---|---|---|---:|---:|---|"]
+    lines += ["| Case | State | Comparative gate | Cost gate | Control range | Candidate range | Control wall (s) | Candidate wall (s) | Latest attempt |",
+              "|---|---|---|---|---|---|---:|---:|---|"]
     def formatted(value):
         return "unavailable" if value is None else f"{value:.6g}"
     for row in report["cases"]:
@@ -261,8 +281,9 @@ def save_campaign(out, report):
         attempt = row["attempts"][-1] if row["attempts"] else None
         link = f"[{attempt['directory']}]({attempt['directory']}/report.md)" if attempt and attempt.get("report_sha256") else "not completed"
         verdict = row.get("comparative_acceptance", {}).get("verdict", "not_evaluated")
+        cost_verdict = row.get("cost_acceptance", {}).get("verdict", "not_evaluated")
         ranges = row.get("acoustic_acceptance", {}).get("verdict_by_variant", {})
-        lines.append(f"| {row['id']} | {row['status']} | {verdict} | {ranges.get('control', 'not_evaluated')} | {ranges.get('candidate', 'not_evaluated')} | {' | '.join(costs)} | {link} |")
+        lines.append(f"| {row['id']} | {row['status']} | {verdict} | {cost_verdict} | {ranges.get('control', 'not_evaluated')} | {ranges.get('candidate', 'not_evaluated')} | {' | '.join(costs)} | {link} |")
     for row in report["cases"]:
         summary = row["summary"]
         speed_basis = "declared matched" if matched is not None else "nominal"
@@ -284,9 +305,10 @@ def save_campaign(out, report):
             lines.append(f"| {key} | " + " | ".join(cells) + " |")
         if row["attempts"] and row["attempts"][-1].get("error"):
             lines += ["", row["attempts"][-1]["error"]]
-        failed = row.get("comparative_acceptance", {}).get("failures", [])
+        failed = (row.get("comparative_acceptance", {}).get("failures", [])
+                  + row.get("cost_acceptance", {}).get("failures", []))
         if failed:
-            lines += ["", "### Comparative failures", "", "| Repeat | Requirement | Observed | Required | Detail |",
+            lines += ["", "### Comparative failures" if policy is not None else "### Cost failures", "", "| Repeat | Requirement | Observed | Required | Detail |",
                       "|---:|---|---:|---:|---|"]
             for check in failed:
                 if check["kind"] == "metric":
@@ -328,6 +350,7 @@ def main(argv=None):
             raise ValueError("--out already exists; use --resume or a fresh directory")
         cases, references, identity = prepare(args)
         policy = identity.get("acceptance_policy")
+        cost_policy = identity.get("cost_policy")
         if args.resume:
             if report.get("format") != FORMAT or report.get("identity") != identity:
                 raise ValueError("campaign experiment changed; use a fresh output directory")
@@ -341,6 +364,8 @@ def main(argv=None):
                         row["acoustic_acceptance"] = acoustic_results(prior, refs)
                     if policy is not None:
                         row["comparative_acceptance"] = acceptance.evaluate_case(prior, row["id"], policy["policy"])
+                    if cost_policy is not None:
+                        row["cost_acceptance"] = acceptance.evaluate_cost(prior, cost_policy["policy"])
         else:
             report = {"format": FORMAT, "identity": identity, "reference_verdict": "not_evaluated", "cases": []}
             for spec, case, refs in zip(identity["cases"], cases, references):
@@ -391,6 +416,8 @@ def main(argv=None):
                     row["acoustic_acceptance"] = acoustic_results(native, refs)
                 if policy is not None:
                     row["comparative_acceptance"] = acceptance.evaluate_case(native, row["id"], policy["policy"])
+                if cost_policy is not None:
+                    row["cost_acceptance"] = acceptance.evaluate_cost(native, cost_policy["policy"])
                 errors = [error for run in native["runs"] for error in run["errors"]]
                 if errors:
                     attempt["error"] = "; ".join(errors)
@@ -407,9 +434,9 @@ def main(argv=None):
     report["status"] = "interrupted" if interrupted else ("complete" if all(r["status"] == "complete" for r in report["cases"]) else "incomplete")
     report["invocation_wall_seconds"] = time.monotonic() - started
     save_campaign(out, report)
-    print(f"{report['status']}; comparative gate {report['comparative_verdict']}; acoustic acceptance {report['reference_verdict']}; {out / 'campaign.md'}")
+    print(f"{report['status']}; comparative gate {report['comparative_verdict']}; cost gate {report['cost_verdict']}; acoustic acceptance {report['reference_verdict']}; {out / 'campaign.md'}")
     return 130 if interrupted else int(report["status"] != "complete" or report["comparative_verdict"] == "fail"
-                                      or report["reference_verdict"] == "fail")
+                                      or report["reference_verdict"] == "fail" or report["cost_verdict"] == "fail")
 
 
 if __name__ == "__main__":

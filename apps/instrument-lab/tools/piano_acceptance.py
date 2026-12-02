@@ -1,8 +1,8 @@
-"""Comparative decisions for piano_campaign's already validated paired renders.
+"""Comparative and cost decisions for already validated paired piano renders.
 
-This development-only gate measures distance to population recordings. It does
-not establish acoustic equivalence, source-slice convergence, or a default
-renderer configuration. Tolerances and cost budgets must be declared in advance.
+Comparative checks measure distance to population recordings; cost checks need
+no acoustic reference. Neither establishes acoustic equivalence, source-slice
+convergence, or a default renderer configuration. Declare budgets in advance.
 """
 import hashlib
 import json
@@ -14,6 +14,7 @@ from piano_radiation import OCTAVES
 
 
 FORMAT = "piano-comparative-policy-v1"
+COST_FORMAT = "piano-cost-policy-v1"
 CORE_METRICS = tuple(f"centroid_{ms}ms_hz" for ms in (10, 50, 200)) + tuple(
     f"fraction_above_{hz}_{window}"
     for window in ("10ms", "50ms", "200ms", "total") for hz in (2000, 5000))
@@ -49,6 +50,34 @@ def _keys(value, expected, label):
         raise ValueError(f"{label}: expected exactly {', '.join(sorted(expected))}")
 
 
+def _check_repeats(policy, repeats):
+    minimum = policy["minimum_repeats"]
+    if type(minimum) is not int or not 2 <= minimum <= 10:
+        raise ValueError("minimum_repeats must be an integer in [2,10] for both A/B and B/A")
+    if type(repeats) is not int or not minimum <= repeats <= 10:
+        raise ValueError(f"acceptance policy requires --repeats in [{minimum},10]")
+
+
+def _check_cost_limits(limits):
+    _keys(limits, COST_KEYS, "cost_limits")
+    if any(not finite(value) or value <= 0 for value in limits.values()):
+        raise ValueError("cost limits must be finite and positive")
+    if type(limits["max_peak_rss_bytes"]) is not int or limits["max_peak_rss_bytes"] > 16 * 1024**3:
+        raise ValueError("max_peak_rss_bytes must be an integer of at most 16 GiB")
+
+
+def load_cost_policy(path, repeats):
+    """Pin declared cost budgets for any paired workload, without an acoustic target."""
+    data = Path(path).read_bytes()
+    policy = json.loads(data, object_pairs_hook=_object, parse_constant=_constant)
+    _keys(policy, ("format", "minimum_repeats", "cost_limits"), "cost policy")
+    if policy["format"] != COST_FORMAT:
+        raise ValueError(f"cost policy format must be {COST_FORMAT}")
+    _check_repeats(policy, repeats)
+    _check_cost_limits(policy["cost_limits"])
+    return {"sha256": hashlib.sha256(data).hexdigest(), "policy": policy}
+
+
 def load_policy(path, case_ids, repeats):
     """Freeze a complete policy before any render; never infer targets from results."""
     data = Path(path).read_bytes()
@@ -56,11 +85,7 @@ def load_policy(path, case_ids, repeats):
     _keys(policy, ("format", "minimum_repeats", "cases", "cost_limits"), "acceptance policy")
     if policy["format"] != FORMAT:
         raise ValueError(f"acceptance policy format must be {FORMAT}")
-    minimum = policy["minimum_repeats"]
-    if type(minimum) is not int or not 2 <= minimum <= 10:
-        raise ValueError("minimum_repeats must be an integer in [2,10] for both A/B and B/A")
-    if type(repeats) is not int or not minimum <= repeats <= 10:
-        raise ValueError(f"acceptance policy requires --repeats in [{minimum},10]")
+    _check_repeats(policy, repeats)
     cases = policy["cases"]
     if (not isinstance(cases, dict) or not cases or set(cases) != set(case_ids)
             or len(case_ids) != len(set(case_ids))):
@@ -83,13 +108,72 @@ def load_policy(path, case_ids, repeats):
         improvements += len(gains)
     if not improvements:
         raise ValueError("acceptance policy must require at least one strictly positive improvement")
-    limits = policy["cost_limits"]
-    _keys(limits, COST_KEYS, "cost_limits")
-    if any(not finite(value) or value <= 0 for value in limits.values()):
-        raise ValueError("cost limits must be finite and positive")
-    if type(limits["max_peak_rss_bytes"]) is not int or limits["max_peak_rss_bytes"] > 16 * 1024**3:
-        raise ValueError("max_peak_rss_bytes must be an integer of at most 16 GiB")
+    _check_cost_limits(policy["cost_limits"])
     return {"sha256": hashlib.sha256(data).hexdigest(), "policy": policy}
+
+
+def _decision(checks):
+    failures = [check for check in checks if not check["passed"]]
+    return {"verdict": "fail" if failures else "pass", "checks": checks, "failures": failures}
+
+
+def _paired_runs(report, minimum):
+    repeats = report.get("repeats") if isinstance(report, dict) else None
+    if (type(repeats) is not int or not minimum <= repeats <= 10
+            or report.get("status") != "complete"):
+        raise ValueError("need a completed case with every requested paired repeat")
+    rows, pairs = report.get("runs", []), {}
+    expected = {(repeat, variant) for repeat in range(1, repeats + 1) for variant in ("control", "candidate")}
+    if not isinstance(rows, list):
+        raise ValueError("failed, duplicate or unexpected paired run")
+    for row in rows:
+        if (not isinstance(row, dict) or type(row.get("repeat")) is not int
+                or row.get("variant") not in ("control", "candidate")):
+            raise ValueError("failed, duplicate or unexpected paired run")
+        key = (row["repeat"], row["variant"])
+        if (key not in expected or key in pairs or row.get("errors") != []
+                or type(row.get("returncode")) is not int or row["returncode"] != 0):
+            raise ValueError("failed, duplicate or unexpected paired run")
+        pairs[key] = row
+    if set(pairs) != expected:
+        raise ValueError("missing paired run")
+    return pairs
+
+
+def _cost_checks(control, candidate, duration, limits, repeat):
+    def ratio(numerator, denominator):
+        if not all(finite(value) and value > 0 for value in (numerator, denominator)):
+            return None
+        value = numerator / denominator
+        return value if finite(value) else None
+
+    wall = candidate.get("wall_seconds")
+    costs = (("wall_ratio", ratio(wall, control.get("wall_seconds")), limits["max_wall_ratio"]),
+             ("wall_seconds_per_audio_second", ratio(wall, duration), limits["max_wall_seconds_per_audio_second"]),
+             ("peak_rss_bytes", candidate.get("peak_rss_bytes"), limits["max_peak_rss_bytes"]))
+    checks = []
+    for metric, value, maximum in costs:
+        valid = finite(value) and value > 0 and (metric != "peak_rss_bytes" or type(value) is int)
+        check = {"kind": "cost", "repeat": repeat, "metric": metric,
+                 "value": value if valid else None, "maximum": maximum,
+                 "passed": valid and value <= maximum}
+        if not valid:
+            check["reason"] = "missing, nonfinite or nonpositive measured cost"
+        checks.append(check)
+    return checks
+
+
+def evaluate_cost(report, policy):
+    """Require every admitted paired run to meet all costs; no reference is needed."""
+    try:
+        pairs = _paired_runs(report, policy["minimum_repeats"])
+    except ValueError as error:
+        return _decision([{"kind": "evidence", "reason": str(error), "passed": False}])
+    checks = []
+    for repeat in range(1, report["repeats"] + 1):
+        checks.extend(_cost_checks(pairs[repeat, "control"], pairs[repeat, "candidate"],
+                                   report.get("render_duration_seconds"), policy["cost_limits"], repeat))
+    return _decision(checks)
 
 
 def evaluate_case(report, case_id, policy):
@@ -102,8 +186,7 @@ measurements and refuses incomplete or unsupported comparative evidence.
     checks = []
 
     def result():
-        failures = [check for check in checks if not check["passed"]]
-        return {"verdict": "fail" if failures else "pass", "checks": checks, "failures": failures}
+        return _decision(checks)
 
     def refuse(reason):
         checks.append({"kind": "evidence", "reason": reason, "passed": False})
@@ -120,18 +203,10 @@ measurements and refuses incomplete or unsupported comparative evidence.
     if (len(references) != 1
             or references[0].get("provenance", {}).get("clip", {}).get("id") != case_id):
         return refuse("need the same selected screened recording for both variants")
-    rows = report.get("runs", [])
-    expected = {(repeat, variant) for repeat in range(1, repeats + 1) for variant in ("control", "candidate")}
-    pairs = {}
-    for row in rows:
-        key = (row.get("repeat"), row.get("variant"))
-        if (type(key[0]) is not int or key not in expected or key in pairs
-                or row.get("errors") != [] or type(row.get("returncode")) is not int
-                or row["returncode"] != 0):
-            return refuse("failed, duplicate or unexpected paired run")
-        pairs[key] = row
-    if set(pairs) != expected:
-        return refuse("missing paired run")
+    try:
+        pairs = _paired_runs(report, policy["minimum_repeats"])
+    except ValueError as error:
+        return refuse(str(error))
 
     rules, limits = policy["cases"][case_id], policy["cost_limits"]
     reference = references[0]
@@ -160,23 +235,5 @@ measurements and refuses incomplete or unsupported comparative evidence.
                 check["reason"] = "nonfinite error reduction"
             checks.append(check)
 
-        wall, baseline, duration = candidate.get("wall_seconds"), control.get("wall_seconds"), report.get("render_duration_seconds")
-
-        def ratio(numerator, denominator):
-            if not all(finite(value) and value > 0 for value in (numerator, denominator)):
-                return None
-            value = numerator / denominator
-            return value if finite(value) else None
-
-        costs = (("wall_ratio", ratio(wall, baseline), limits["max_wall_ratio"]),
-                 ("wall_seconds_per_audio_second", ratio(wall, duration), limits["max_wall_seconds_per_audio_second"]),
-                 ("peak_rss_bytes", candidate.get("peak_rss_bytes"), limits["max_peak_rss_bytes"]))
-        for metric, value, maximum in costs:
-            valid = finite(value) and value > 0 and (metric != "peak_rss_bytes" or type(value) is int)
-            check = {"kind": "cost", "repeat": repeat, "metric": metric,
-                     "value": value if valid else None, "maximum": maximum,
-                     "passed": valid and value <= maximum}
-            if not valid:
-                check["reason"] = "missing, nonfinite or nonpositive measured cost"
-            checks.append(check)
+        checks.extend(_cost_checks(control, candidate, report.get("render_duration_seconds"), limits, repeat))
     return result()

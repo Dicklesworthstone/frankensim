@@ -362,6 +362,52 @@ and 2 means invalid inputs. A control failure remains visible even when the
 candidate passes. This bounded descriptor comparison is not a listening
 equivalence or mesh-convergence claim.
 
+### Cost qualification for scores and matched acoustic cases
+
+`--cost-policy` applies the existing per-repeat cost checks independently of
+recording agreement. It works with `piano_bench.py --performance`, generated
+held notes, and `piano_campaign.py --matched-cases`. A matched acoustic
+campaign must pass both its reference ranges and the requested cost gate.
+The comparative population policy already includes costs, so supplying both
+`--acceptance-policy` and `--cost-policy` is refused.
+
+Declare the budgets before running. These numbers illustrate the format;
+choose limits for the actual experiment and target machine:
+
+```json
+{
+  "format": "piano-cost-policy-v1",
+  "minimum_repeats": 2,
+  "cost_limits": {
+    "max_wall_ratio": 2.0,
+    "max_wall_seconds_per_audio_second": 10.0,
+    "max_peak_rss_bytes": 4294967296
+  }
+}
+```
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_bench.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-music-cost --performance /scores/passage.csv \
+  --duration 20 --analysis-duration 18 --repeats 2 \
+  --cost-policy /experiments/piano-cost.json
+```
+
+Both A/B and B/A order are required. Every pair must satisfy the
+candidate/control complete-process wall ratio, candidate wall seconds per
+rendered audio second, and measured candidate peak resident host memory.
+Preparation and output are included; the native audio-loop timer remains a
+separate diagnostic. RSS does not measure GPU memory. Execution safety caps
+remain one hour, eight CPU workers and 16 GiB; a policy cannot raise them.
+
+Reports expose `cost_verdict` separately from `reference_verdict` and
+`comparative_verdict` (campaigns). A completed, over-budget experiment exits 1;
+missing or invalid policy inputs exit 2. Without recordings, a music cost
+pass leaves acoustic acceptance `not_evaluated`. Campaign resume freezes the
+policy and evaluator identity and regrades retained complete measurements;
+it cannot turn an earlier failure into a pass by relaxing the saved verdict.
+
 ### Acoustic acceptance across matched notes and dynamics
 
 Use `piano_campaign.py --matched-cases` to apply that acoustic gate to a
@@ -430,6 +476,8 @@ with screened-reference options or `--acceptance-policy`: the latter defines
 distances to individual population recordings, whereas this gate checks the
 empirical ranges of matched takes. Existing wall-time, CPU and host-memory
 execution limits still apply, and both variants' costs remain in the report.
+Add `--cost-policy /experiments/piano-cost.json --repeats 2` to require the
+independent cost gate as well as acoustic acceptance.
 
 `reference_verdict: pass` requires a complete campaign with every candidate
 repeat inside every supported required range, separately for left, right and

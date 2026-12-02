@@ -120,6 +120,41 @@ class PianoMatchedCampaignTests(unittest.TestCase):
         self.assertEqual(self.snapshot(first), before)
         self.assertEqual(len(self.calls()), 4)
 
+    def test_matched_acoustic_pass_also_requires_every_cost_budget_and_regrades_resume(self):
+        policy = self.root / "cost.json"
+        document = {"format": "piano-cost-policy-v1", "minimum_repeats": 2,
+                    "cost_limits": {"max_wall_ratio": 10, "max_wall_seconds_per_audio_second": 10,
+                                    "max_peak_rss_bytes": 1024**3}}
+        policy.write_text(json.dumps(document))
+        flags = ["--cost-policy", str(policy), "--repeats", "2"]
+        code, report = self.invoke(extra=flags)
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual((report["reference_verdict"], report["cost_verdict"]), ("pass", "pass"))
+        self.assertEqual(len(self.calls()), 8)
+        document["cost_limits"]["max_wall_seconds_per_audio_second"] = 1e-12
+        policy.write_text(json.dumps(document))
+        code, report = self.invoke("slow", extra=flags)
+        self.assertEqual(code, 1, self.stderr)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual((report["reference_verdict"], report["cost_verdict"]), ("pass", "fail"))
+        directory = self.attempt(report, name="slow")
+        before = self.snapshot(directory)
+        report["cost_verdict"] = "pass"
+        for row in report["cases"]:
+            row["cost_acceptance"] = {"verdict": "pass", "checks": [], "failures": []}
+        (self.root / "slow" / "campaign.json").write_text(json.dumps(report))
+        code, resumed = self.invoke("slow", extra=[*flags, "--resume"])
+        self.assertEqual(code, 1, self.stderr)
+        self.assertEqual(resumed["cost_verdict"], "fail")
+        self.assertTrue(all(row["cost_acceptance"]["failures"] for row in resumed["cases"]))
+        self.assertEqual(self.snapshot(directory), before)
+        self.assertEqual(len(self.calls()), 16)
+        document["cost_limits"]["max_wall_seconds_per_audio_second"] = 10
+        policy.write_text(json.dumps(document))
+        code, _ = self.invoke("slow", extra=[*flags, "--resume"])
+        self.assertEqual(code, 2, self.stderr)
+        self.assertEqual(len(self.calls()), 16)
+
     def test_one_dull_case_fails_the_complete_campaign_and_cannot_resume_as_a_pass(self):
         self.document["cases"][-1]["takes"] = [self.reference(f"dull-{i}", 0.7, high, decay)
             for i, (high, decay) in enumerate(((0.18, 7.5), (0.22, 8.5)))]

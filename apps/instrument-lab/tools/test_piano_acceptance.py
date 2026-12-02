@@ -30,6 +30,13 @@ def policy():
     }
 
 
+def cost_policy():
+    document = policy()
+    document.pop("cases")
+    document["format"] = "piano-cost-policy-v1"
+    return document
+
+
 def report():
     reference = {key: (1000.0 if key.startswith("centroid") else 0.4) for key in CORE}
     reference[DECAY] = -10.0
@@ -74,6 +81,18 @@ class PianoAcceptanceTests(unittest.TestCase):
         self.assertEqual(result["verdict"], expected, result)
         self.assertEqual(bool(result["failures"]), expected == "fail")
         # Missing/nonfinite observations must still yield a writable failed receipt.
+        json.dumps(result, allow_nan=False)
+        return result
+
+    def load_cost(self, document, repeats=2):
+        path = self.root / "cost-policy.json"
+        path.write_text(json.dumps(document))
+        return acceptance.load_cost_policy(path, repeats)
+
+    def evaluate_cost(self, data, expected="pass", rules=None):
+        result = acceptance.evaluate_cost(data, cost_policy() if rules is None else rules)
+        self.assertEqual(result["verdict"], expected, result)
+        self.assertEqual(bool(result["failures"]), expected == "fail")
         json.dumps(result, allow_nan=False)
         return result
 
@@ -218,6 +237,108 @@ class PianoAcceptanceTests(unittest.TestCase):
                 data = report()
                 change(data)
                 self.evaluate(data, expected="fail")
+
+    def test_cost_policy_pins_exact_bytes_and_requires_complete_strict_budgets(self):
+        document = cost_policy()
+        loaded = self.load_cost(document)
+        self.assertEqual(loaded["policy"], document)
+        self.assertEqual(loaded["sha256"], hashlib.sha256((self.root / "cost-policy.json").read_bytes()).hexdigest())
+        changes = [lambda p: p.update(format="piano-comparative-policy-v1"),
+                   lambda p: p.update(cases={}), lambda p: p.pop("cost_limits"),
+                   lambda p: p["cost_limits"].pop("max_wall_ratio"),
+                   lambda p: p["cost_limits"].update(unknown=1)]
+        for change in changes:
+            document = cost_policy()
+            change(document)
+            with self.assertRaises(ValueError):
+                self.load_cost(document)
+        for value in (True, 1, 11, 2.5, None):
+            with self.subTest(minimum=value), self.assertRaises(ValueError):
+                self.load_cost({**cost_policy(), "minimum_repeats": value})
+        for repeats in (True, 1, 11, 2.5):
+            with self.subTest(repeats=repeats), self.assertRaises(ValueError):
+                self.load_cost(cost_policy(), repeats)
+        self.load_cost({**cost_policy(), "minimum_repeats": 10}, repeats=10)
+        for key in acceptance.COST_KEYS:
+            for value in (True, 0, -1, None, float("nan"), float("inf"), 10**1000):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    document = cost_policy()
+                    document["cost_limits"][key] = value
+                    self.load_cost(document)
+        for value in (4096.0, 16 * 1024**3 + 1):
+            document = cost_policy()
+            document["cost_limits"]["max_peak_rss_bytes"] = value
+            with self.assertRaises(ValueError):
+                self.load_cost(document)
+        path = self.root / "duplicate-cost.json"
+        path.write_text(json.dumps(cost_policy()).replace('"max_wall_ratio": 1.5',
+                                                         '"max_wall_ratio": 9, "max_wall_ratio": 1.5'))
+        with self.assertRaises(ValueError):
+            acceptance.load_cost_policy(path, 2)
+
+    def test_cost_gate_accepts_reference_free_music_and_held_notes_at_exact_boundaries(self):
+        comparative = self.evaluate()
+        expected = [check for check in comparative["checks"] if check["kind"] == "cost"]
+        for kind in ("isolated_held_note", "excerpt_total_ratios"):
+            with self.subTest(kind=kind):
+                data = report()
+                data["analysis_kind"] = kind
+                data.pop("references")
+                for row in data["runs"]:
+                    row.pop("measurement")
+                result = self.evaluate_cost(data)
+                self.assertEqual(result["checks"], expected)
+                self.assertEqual(len(result["checks"]), 6)
+
+    def test_cost_gate_enforces_all_budgets_per_repeat_without_averaging(self):
+        for metric, value in (("max_wall_ratio", 1.49),
+                              ("max_wall_seconds_per_audio_second", 2.99),
+                              ("max_peak_rss_bytes", 4095)):
+            with self.subTest(metric=metric):
+                rules = cost_policy()
+                rules["cost_limits"][metric] = value
+                result = self.evaluate_cost(report(), expected="fail", rules=rules)
+                self.assertEqual({check["metric"] for check in result["failures"]}, {metric.removeprefix("max_")})
+                self.assertEqual({check["repeat"] for check in result["failures"]}, {1, 2})
+        data = report()
+        run_for(data, "candidate", 1)["wall_seconds"] = 1.0
+        run_for(data, "candidate", 2)["wall_seconds"] = 4.0
+        result = self.evaluate_cost(data, expected="fail")
+        self.assertEqual({check["repeat"] for check in result["failures"]}, {2})
+
+    def test_cost_gate_refuses_nonfinite_missing_and_nonpositive_measurements(self):
+        locations = [("control", "wall_seconds"), ("candidate", "wall_seconds"),
+                     ("candidate", "peak_rss_bytes"), (None, "render_duration_seconds")]
+        for variant, key in locations:
+            for value in (None, True, 0, -1, float("nan"), float("inf"), 10**1000):
+                with self.subTest(variant=variant, key=key, value=value):
+                    data = report()
+                    target = data if variant is None else run_for(data, variant, 2)
+                    target[key] = value
+                    self.evaluate_cost(data, expected="fail")
+        data = report()
+        run_for(data, "candidate")["peak_rss_bytes"] = 4096.0
+        self.evaluate_cost(data, expected="fail")
+
+    def test_cost_gate_requires_complete_exact_successful_pairs(self):
+        changes = [lambda r: r.update(status="incomplete"), lambda r: r.update(repeats=1),
+                   lambda r: r.update(repeats=True), lambda r: r.update(repeats=11),
+                   lambda r: r["runs"].pop(), lambda r: r["runs"].append(r["runs"][0]),
+                   lambda r: r["runs"][0].update(repeat=True), lambda r: r["runs"][0].update(repeat=3),
+                   lambda r: r["runs"][0].update(variant=[]), lambda r: r["runs"][0].update(variant="other"),
+                   lambda r: r["runs"][0].update(returncode=1), lambda r: r["runs"][0].update(returncode=False),
+                   lambda r: r["runs"][0].update(errors=["native receipt missing"]),
+                   lambda r: r["runs"][0].pop("errors"), lambda r: r["runs"].append(None),
+                   lambda r: r.update(runs=None)]
+        for index, change in enumerate(changes):
+            with self.subTest(change=index):
+                data = report()
+                change(data)
+                result = self.evaluate_cost(data, expected="fail")
+                self.assertEqual(result["failures"][0]["kind"], "evidence")
+        for data in (None, [], {}, "bad report"):
+            self.evaluate_cost(data, expected="fail")
+        self.evaluate_cost(report(), expected="fail", rules={**cost_policy(), "minimum_repeats": 3})
 
 
 if __name__ == "__main__":
