@@ -58,8 +58,23 @@ fn simple_fixture() -> (ProjectSpec, CardPackSet, Vec<u8>) {
     spec.power.as_mut().unwrap()[0].duty = 1.0;
     spec.solver.as_mut().unwrap().tolerance_rel = 1e-12;
     // Unequal fine steps prevent an accidental extra or omitted dt from hiding.
-    spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
-        .transient.as_mut().unwrap().horizon.value = 0.7;
+    // A static load gets a uniform grid, so the same 4 W is declared as a
+    // schedule switching at 0.2 s: steps of 0.1, 0.1, 0.25 and 0.25 s.
+    let region = spec.power.as_ref().unwrap()[0].region.clone();
+    let policy = spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
+        .transient.as_mut().unwrap();
+    policy.horizon.value = 0.7;
+    policy.power_schedules = vec![fs_project::TransientRegionPower {
+        region,
+        source: "the static 4 W load, split at 0.2 s so the time steps differ".into(),
+        steps: [0.2, 0.7]
+            .into_iter()
+            .map(|until| fs_project::TransientPowerStep {
+                until: QtyAny::new(until, dims::TIME),
+                watts: QtyAny::new(4.0, dims::POWER),
+            })
+            .collect(),
+    }];
     (spec, cards, bytes)
 }
 

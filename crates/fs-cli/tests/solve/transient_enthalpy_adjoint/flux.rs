@@ -83,6 +83,20 @@ fn partially_prescribed(enthalpy: bool) -> (ProjectSpec, Vec<u8>, CardPackSet) {
     time(&mut spec).horizon.value = 0.7;
     spec.power.as_mut().unwrap()[0].watts.value = 4.0;
     spec.power.as_mut().unwrap()[0].duty = 1.0;
+    // A static load gets a uniform grid. The same 4 W as a schedule switching
+    // at 0.2 s makes the steps unequal: 0.1, 0.1, 0.25 and 0.25 s.
+    let region = spec.power.as_ref().unwrap()[0].region.clone();
+    time(&mut spec).power_schedules = vec![fs_project::TransientRegionPower {
+        region,
+        source: "the static 4 W load, split at 0.2 s so the time steps differ".into(),
+        steps: [0.2, 0.7]
+            .into_iter()
+            .map(|until| fs_project::TransientPowerStep {
+                until: QtyAny::new(until, dims::TIME),
+                watts: QtyAny::new(4.0, dims::POWER),
+            })
+            .collect(),
+    }];
     spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap().boundaries[0].condition =
         ThermalBoundaryCondition::FixedTemperature {
             temperature: QtyAny::new(295.0, dims::TEMPERATURE),
