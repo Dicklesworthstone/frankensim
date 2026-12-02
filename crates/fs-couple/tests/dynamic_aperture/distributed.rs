@@ -1,5 +1,6 @@
 //! Independent manufactured momentum/work checks for spatially distinct contacts.
 use super::*;
+use fs_couple::{ModuleWindowAudit, PortedModule};
 fn distributed() -> Obstacle {
     Obstacle::new(vec![-0.4,-1.0,-1.7,0.3],4,1,
         vec![-2e-5,2e-5,1e-5,-1e-5],vec![0.1,0.2,0.3,0.4],1e8,2.0,
@@ -72,6 +73,10 @@ fn multiple_lay_points_solve_actual_momentum_pressure_and_contact_work_together(
         assert!((f.dissipated_energy_j-expected_loss).abs() < 1e-9*expected_loss.max(1e-20),"{propagator:?}");
         let scale = f.stored_energy_j+f.storage_change_j.abs()+f.dissipated_energy_j+f.pressure_work_j.abs();
         assert!(f.balance_residual_j().abs() <= 1e-10*scale,"{propagator:?}");
+        let ModuleWindowAudit::Available(report) = valve.audit_last_window().unwrap() else {
+            panic!("accepted {propagator:?} step has no port audit");
+        };
+        assert!(report.violations().is_empty(), "{propagator:?}: {:?}", report.violations());
     }
     }
 }

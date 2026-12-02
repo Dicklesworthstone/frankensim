@@ -17,6 +17,18 @@
 
 ## New sections (newest first)
 
+### Dynamic aperture accepted-step port audit
+
+`DynamicAperture` publishes its accepted storage change, slit and structural
+dissipation, and separately integrated pressure and mechanical work through
+`PortedModule`. The first-law limit is `1e-10` times the sum of the magnitudes
+of final storage, storage change, dissipation, differential pressure work,
+and mechanical work. A binary64 allowance of `16 ε` times the sum of the
+absolute pressure-port transfers covers their separate rounding. The
+manufactured distributed-contact fixture checks the ledger with both
+midpoint and exact-ZOH mechanics. The audit does not change stepping and
+does not certify downstream bore or plate storage.
+
 ### Instrument preset cards and provenance classification (`glottis`, `turbulence_noise`, `tract`, `examples/grand_piano`)
 
 - Hardcoded numeric physical preset tables and scalar constants for the Steinway Model D piano scale/hammer/damping/board-damping (`examples/grand_piano/steinway_scale.rs`, `steinway_d.rs`) and voice vocal-fold, turbulence-curve, and 10-tube vowel models (`src/glottis.rs`, `src/turbulence_noise.rs`, `src/tract.rs`) are loaded via `OnceLock` / `LazyLock` from `frankensim.instrument-preset.v1` TSV cards under `data/instruments/descriptions/` (`piano/steinway-d-rt0425.preset.tsv`, `voice/ishizaka-flanagan-1972.preset.tsv`, `voice/stevens-shadle-1985.preset.tsv`, `voice/assaneo-2011-vowels.preset.tsv`).

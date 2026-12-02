@@ -377,7 +377,7 @@ fn window_audit_closes_per_module() {
     receipt("DoubleActingGasPiston", &d, true);
     let mut a = dynamic();
     let f = a.step_with_force(drive(), 0.001).unwrap();
-    receipt("DynamicAperture", &a, false);
+    receipt("DynamicAperture", &a, true);
     let work: f64 = a
         .last_window_transfers()
         .unwrap()

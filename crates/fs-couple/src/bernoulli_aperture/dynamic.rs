@@ -176,6 +176,8 @@ fn invalid(what: &'static str) -> AcousticRealizeError {
 
 // Ordinals remain exactly representable in the floating-point time projection.
 const MAX_EXACT_STEPS: u64 = 1_u64 << 53;
+// Relative work-balance limit of the manufactured distributed-contact test.
+const WINDOW_ENERGY_REL_TOL: f64 = 1.0e-10;
 
 struct ZeroStorage;
 impl Storage for ZeroStorage {
@@ -723,10 +725,22 @@ impl DynamicAperture {
             crate::port_adoption::PortTransfer::work(-bore * volume, true),
             crate::port_adoption::PortTransfer::work(frame.mechanical_work_j, true),
         ];
+        let balance_tolerance_j = [
+            frame.stored_energy_j, frame.storage_change_j, frame.dissipated_energy_j,
+            frame.pressure_work_j, frame.mechanical_work_j,
+        ]
+        .into_iter()
+        .map(|energy| WINDOW_ENERGY_REL_TOL * energy.abs())
+        .sum::<f64>();
+        // The audit receives two separately rounded pressure/volume
+        // products. Account for cancellation of common-mode pressure.
+        let pressure_roundoff_j = 16.0 * f64::EPSILON * transfers[0].energy_j.abs()
+            + 16.0 * f64::EPSILON * transfers[1].energy_j.abs();
         Ok(ApertureTrial {
             frame,
             memory,
             transfers,
+            energy_tolerance_j: balance_tolerance_j + pressure_roundoff_j,
         })
     }
 
@@ -735,8 +749,8 @@ impl DynamicAperture {
         self.ports.accept(crate::port_adoption::StepAccount {
             tick:trial.frame.step,duration_s:self.spec.time_step_s,
             storage_change_j:Some(trial.frame.storage_change_j),loss_j:Some(trial.frame.dissipated_energy_j),
-            included_work_j:0.0,entropy_change_j_k:0.0,tolerance_j:None,
-            unavailable:Some("DynamicAperture owner reports an energy residual but has no declared energy tolerance [J]"),
+            included_work_j:0.0,entropy_change_j_k:0.0,
+            tolerance_j:Some(trial.energy_tolerance_j),unavailable:None,
         },trial.transfers);
         if let (Some(memory),Some(next))=(&mut self.relaxation,trial.memory) {memory.accept(next);}
         self.state = trial.frame.state;
@@ -808,6 +822,7 @@ pub(super) struct ApertureTrial {
     pub(super) frame: ApertureFrame,
     memory: Option<MemoryTrial>,
     transfers: [crate::port_adoption::PortTransfer; 3],
+    energy_tolerance_j: f64,
 }
 
 crate::port_adoption::impl_ported_module!(DynamicAperture, ports);
