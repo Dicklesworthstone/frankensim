@@ -495,6 +495,44 @@ impl ReedBoreVoice {
             })
     }
 
+    /// Build a regional reed with the configured nonlinear tone-hole shunts.
+    /// Their feedback and the primary bore use the same bell termination,
+    /// inlet state, sampling grid, and priming wave.
+    ///
+    /// # Errors
+    /// Refuses invalid regional line, material-wall or shunt realizations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_regional_shunts(
+        regional: &crate::driving_point::regional::RegionalDuct,
+        reed: BeatingReed,
+        termination: Termination,
+        plates: PlateBank,
+        listener_m: f64,
+        sample_rate_hz: u32,
+        line_samples: usize,
+        wall: fs_duct::WallModel<'_>,
+    ) -> Result<Self, AcousticRealizeError> {
+        use crate::driving_point::regional::outlet::OutletError;
+
+        regional.admit_register_hole_wall_band(wall, termination)
+            .map_err(crate::acoustic_realize::map_drive)?;
+        let mut voice = Self::new_with_regional_wall(
+            regional, reed, termination, plates, listener_m, sample_rate_hz, line_samples, wall,
+        )?;
+        let grid = voice.line.history().len();
+        let single = regional.register_hole_shunt_line_for(sample_rate_hz, grid, wall, termination)
+            .map_err(AcousticRealizeError::DuctObserver)?;
+        if let Some(mut shunt) = regional
+            .select_register_hole_shunt_for(single, sample_rate_hz, grid, wall, termination)
+            .map_err(AcousticRealizeError::DuctObserver)?
+        {
+            shunt.prime(voice.p_plus_prev)
+                .map_err(|error| AcousticRealizeError::DuctObserver(OutletError::Transfer(error)))?;
+            voice.set_register_shunt(shunt);
+        }
+        Ok(voice)
+    }
+
     /// Render the same reed mechanics against a prescribed continuous
     /// temperature/composition field. Local NASA-9 and material transport
     /// evaluations feed the existing regional characteristic line; the exact

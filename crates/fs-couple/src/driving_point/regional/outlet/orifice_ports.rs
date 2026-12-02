@@ -554,17 +554,31 @@ impl RegionalDuct {
         fft_samples: usize,
         wall: WallModel<'_>,
     ) -> Result<Option<RegisterHoleShunt>, OutletError> {
+        self.select_register_hole_shunt_for(single, sample_rate_hz, fft_samples, wall, Termination::FlangedOpen)
+    }
+
+    pub(crate) fn select_register_hole_shunt_for(
+        &self,
+        single: Option<RegisterHoleShuntLine>,
+        sample_rate_hz: u32,
+        fft_samples: usize,
+        wall: WallModel<'_>,
+        termination: Termination,
+    ) -> Result<Option<RegisterHoleShunt>, OutletError> {
         let wanted = self.open_hole_orifice_ports();
         let ports = wanted.min(self.open_hole_sites().len());
         if ports < 2 {
             return Ok(single.map(RegisterHoleShunt::Single));
         }
-        let kernels = self.realize_orifice_ports(sample_rate_hz, fft_samples, wall, ports)?;
+        let kernels = self.realize_orifice_ports_with_load(
+            sample_rate_hz, fft_samples, wall, ports, PassivityRule::Exact, termination,
+        )?;
         let line = RegisterHoleOrificePorts::from_realized(&kernels, 1.0 / f64::from(sample_rate_hz))?;
         Ok(Some(RegisterHoleShunt::Ports(line)))
     }
 
     /// Frequency sweep, realization and passivity treatment of the `ports`-hole network (any `1..=MAX_ORIFICE_PORTS`).
+    #[cfg(test)]
     pub(crate) fn realize_orifice_ports(
         &self,
         sample_rate_hz: u32,
@@ -577,6 +591,7 @@ impl RegionalDuct {
 
     /// As [`Self::realize_orifice_ports`] with the passivity rule named (the tests compare the
     /// phase-aware rule with the former triangle bound).
+    #[cfg(test)]
     pub(crate) fn realize_orifice_ports_with(
         &self,
         sample_rate_hz: u32,
@@ -584,6 +599,18 @@ impl RegionalDuct {
         wall: WallModel<'_>,
         ports: usize,
         rule: PassivityRule,
+    ) -> Result<RealizedPorts, OutletError> {
+        self.realize_orifice_ports_with_load(sample_rate_hz, n, wall, ports, rule, Termination::FlangedOpen)
+    }
+
+    fn realize_orifice_ports_with_load(
+        &self,
+        sample_rate_hz: u32,
+        n: usize,
+        wall: WallModel<'_>,
+        ports: usize,
+        rule: PassivityRule,
+        termination: Termination,
     ) -> Result<RealizedPorts, OutletError> {
         let sites = self.open_hole_sites();
         let m = ports;
@@ -605,7 +632,7 @@ impl RegionalDuct {
         for k in 1..=half {
             let theta = core::f64::consts::TAU * k as f64 / n as f64;
             let (response, flows, y) = self
-                .response_with_wall_holes_and_ports(theta * rate, LossModel::Bessel, Termination::FlangedOpen, wall, m)
+                .response_with_wall_holes_and_ports(theta * rate, LossModel::Bessel, termination, wall, m)
                 .map_err(|e| OutletError::Transfer(DrivingPointError::Duct(e)))?;
             if flows.len() != sites.len() || y.len() != m * m {
                 return Err(invalid("orifice-port transfer count mismatch across frequencies").into());
@@ -634,7 +661,7 @@ impl RegionalDuct {
         }
         // DC bins from a near-DC evaluation, as the first-hole line does.
         if let Ok((r0, flows0, y0)) = self.response_with_wall_holes_and_ports(
-            1.0e-3, LossModel::Bessel, Termination::FlangedOpen, wall, m,
+            1.0e-3, LossModel::Bessel, termination, wall, m,
         ) {
             let denom0 = C64::new(r0.impedance.re + zc, r0.impedance.im);
             let zc_over_denom0 = denom0.recip().scale(zc);

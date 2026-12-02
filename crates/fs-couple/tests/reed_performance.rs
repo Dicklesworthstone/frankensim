@@ -1,12 +1,13 @@
 //! Authored pressure phrases use the existing reed/TMM solver, not a fixture envelope.
 use std::io::Cursor;
+use fs_couple::driving_point::regional::RegionalDuct;
 use fs_couple::pcm_wav::{encode_pcm16_wav, decimate::Decimator};
 use fs_couple::pcm_wav::observation::{DecimatedRenderer, PressureRenderer};
 use fs_couple::pcm_wav::stream::{Pcm16WavStream, ScheduledWavProgress, render_pressure_pcm16};
 use fs_couple::render::{ReedBoreVoice, ReedObserverParts};
 use fs_couple::render::schedule::reed::{ReedPerformance, MAX_REED_PERFORMANCE_BYTES};
 use fs_couple::thin_plate::PlateBank;
-use fs_duct::{Duct, HoleState, Segment, Termination};
+use fs_duct::{Duct, HoleState, Segment, Termination, WallModel};
 use fs_exec::CancelGate;
 use fs_material::gas::GasState;
 use fs_scenario::{BeatingReed, gesture::{GestureEvent, GestureSchedule, GestureTarget, GestureTrack, GestureValue}};
@@ -31,8 +32,11 @@ fn reference(rate: u32, samples: usize, duct: &Duct, temp: f64, mass: f64, stiff
     let reed = BeatingReed { rest_opening_m: 0.0004, width_m: 0.013,
         closing_pressure_pa: 6000.0, mass_kg: mass, stiffness_n_m: stiffness,
         damping_ratio: 0.35, blowing_pressure_pa: 0.0, attack_s: 0.0 };
-    let mut voice = ReedBoreVoice::new(duct, &air, reed, Termination::UnflangedOpen,
+    let voice = ReedBoreVoice::new(duct, &air, reed, Termination::UnflangedOpen,
         PlateBank::default(), 1.0, rate, samples, None).unwrap();
+    reference_samples(voice, rate, samples)
+}
+fn reference_samples(mut voice: ReedBoreVoice, rate: u32, samples: usize) -> Vec<ReedObserverParts> {
     let gesture = schedule();
     let mut out = Vec::with_capacity(samples);
     // Independent sample-by-sample application, not the adapter's compiler or
@@ -96,11 +100,30 @@ fn supplied_segmented_bore_and_moist_air_owner_control_the_actual_trajectory() {
     let input = INPUT.replace("segments 1\ncylinder 0.0022 0.5",
         "segments 3\ncylinder 0.0022 0.2\nhole 0.0005 0.001 0.0022 0.5\ncone 0.0022 0.00225 0.3")
         .replace("ambient 293.15", "ambient 303.15");
-    let source = ReedPerformance::from_bytes(input.as_bytes(), 37).unwrap();
-    assert_eq!(source.info().segments, 3); assert_eq!(source.info().tone_holes, 1);
-    let expected = observed(&input, reference(48_000, 4801, &duct, 303.15, 0.0, 0.0));
-    assert_eq!(bits(&render(&input, 37)), bits(&expected));
-    assert_ne!(bits(&expected), bits(&render(INPUT, 37)));
+    for (termination, text, humidity) in [
+        (Termination::UnflangedOpen, input.clone(), 0.0),
+        (Termination::FlangedOpen, input.replace("termination unflanged", "termination flanged")
+            .replace("ambient 303.15 101325 0", "ambient 303.15 101325 0.4"), 0.4),
+    ] {
+        let source = ReedPerformance::from_bytes(text.as_bytes(), 37).unwrap();
+        assert_eq!(source.info().segments, 3);
+        assert_eq!(source.info().tone_holes, 1);
+        let air = GasState::try_new_moist_air(303.15, 101_325.0, humidity).unwrap();
+        assert_eq!(*source.ambient_gas(), air);
+        let regional = RegionalDuct::new(&duct, &[air; 3]).unwrap();
+        let reed = BeatingReed { rest_opening_m: 0.0004, width_m: 0.013, closing_pressure_pa: 6000.0,
+            mass_kg: 0.0, stiffness_n_m: 0.0, damping_ratio: 0.35, blowing_pressure_pa: 0.0, attack_s: 0.0 };
+        let voice = ReedBoreVoice::new_with_regional_shunts(&regional, reed, termination,
+            PlateBank::default(), 1.0, 48_000, 4801, WallModel::from_pin(None)).unwrap();
+        let linear = ReedBoreVoice::new_with_regional(&regional, reed, termination,
+            PlateBank::default(), 1.0, 48_000, 4801, None).unwrap();
+        let expected = bits(&observed(&text, reference_samples(voice, 48_000, 4801)));
+        for partition in [1, 37, 512] {
+            assert_eq!(bits(&render(&text, partition)), expected, "{termination:?}, block {partition}");
+        }
+        assert_ne!(expected, bits(&observed(&text, reference_samples(linear, 48_000, 4801))));
+        assert_ne!(expected, bits(&render(INPUT, 37)));
+    }
 }
 
 #[test]

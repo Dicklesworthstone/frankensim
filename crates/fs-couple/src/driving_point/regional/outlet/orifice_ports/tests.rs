@@ -204,6 +204,36 @@ fn the_dispatch_keeps_the_first_hole_line_for_one_port_and_for_a_single_open_hol
 }
 
 #[test]
+fn bell_load_changes_both_nonlinear_shunt_realizations() {
+    for ports in [1, 2] {
+        let duct = three_hole_duct(ports);
+        let legacy_single = duct.register_hole_shunt_line(RATE, 1024, WALLS).unwrap();
+        let mut legacy = duct.select_register_hole_shunt(legacy_single, RATE, 1024, WALLS)
+            .unwrap().unwrap();
+        let with_load = |termination| {
+            let single = duct.register_hole_shunt_line_for(RATE, 1024, WALLS, termination).unwrap();
+            duct.select_register_hole_shunt_for(single, RATE, 1024, WALLS, termination)
+                .unwrap().unwrap()
+        };
+        let mut flanged = with_load(Termination::FlangedOpen);
+        let mut ideal = with_load(Termination::IdealOpen);
+        legacy.prime(0.0).unwrap();
+        flanged.prime(0.0).unwrap();
+        ideal.prime(0.0).unwrap();
+        let mut altered_feedback = false;
+        for sample in 0..400 {
+            let pressure = 900.0 * (0.07 * f64::from(sample)).sin();
+            let expected_flow = legacy.step(pressure).unwrap();
+            assert_eq!(flanged.step(pressure).unwrap().to_bits(), expected_flow.to_bits());
+            assert_eq!(flanged.s12_history().to_bits(), legacy.s12_history().to_bits());
+            ideal.step(pressure).unwrap();
+            altered_feedback |= ideal.s12_history().to_bits() != flanged.s12_history().to_bits();
+        }
+        assert!(altered_feedback, "{ports} nonlinear ports must see the authored bell load");
+    }
+}
+
+#[test]
 fn one_realized_port_follows_the_first_hole_line_through_a_strongly_nonlinear_drive() {
     let duct = three_hole_duct(1);
     let walls = WALLS;

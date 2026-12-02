@@ -228,25 +228,13 @@ impl ObservationInput {
         declared_law: Option<&DeclaredObserverLaw>, records: &[GasRecord], wall: fs_duct::WallModel<'_>)
         -> Result<(ReedBoreVoice, Option<TerminalObservation>), ReedPerformanceError> {
         if let Self::Legacy(distance) = self {
-            admit_material_shunt(&regional, wall)?;
-            let mut voice = ReedBoreVoice::with_line(duct, regional.inlet_gas(), reed,
-                PlateBank::default(), distance, rate, |_| {
-                    regional.characteristic_line_with_wall_realized(termination, rate, samples, wall, None)
-                        .map_err(map_drive)
-                }).map_err(ReedPerformanceError::Model)?;
-            let grid = voice.line.history().len();
-            let single = regional
-                .register_hole_shunt_line(rate, grid, wall)
-                .map_err(ReedPerformanceError::Outlet)?;
-            if let Some(mut shunt) = regional
-                .select_register_hole_shunt(single, rate, grid, wall)
-                .map_err(ReedPerformanceError::Outlet)?
-            {
-                shunt
-                    .prime(voice.p_plus_prev)
-                    .map_err(|error| ReedPerformanceError::Outlet(OutletError::Transfer(error)))?;
-                voice.set_register_shunt(shunt);
-            }
+            let voice = ReedBoreVoice::new_with_regional_shunts(
+                &regional, reed, termination, PlateBank::default(), distance, rate, samples, wall,
+            ).map_err(|error| match error {
+                crate::acoustic_realize::AcousticRealizeError::DuctObserver(error) =>
+                    ReedPerformanceError::Outlet(error),
+                error => ReedPerformanceError::Model(error),
+            })?;
             return Ok((voice, None));
         }
         let Self::Baffled { receiver, exterior } = self else { unreachable!("legacy returned above") };
@@ -255,7 +243,8 @@ impl ObservationInput {
                 .map_err(|error| ReedPerformanceError::Model(map_drive(DrivingPointError::Duct(error))))?,
             None => regional,
         };
-        admit_material_shunt(&regional, wall)?;
+        regional.admit_register_hole_wall_band(wall, termination)
+            .map_err(|error| ReedPerformanceError::Model(map_drive(error)))?;
         // The same exterior law acts over each opening's actual path. Its
         // receiver consumes that filter's own delay allocation, so dispersive
         // propagation is counted exactly once before the pressures are summed.
@@ -322,26 +311,6 @@ impl ObservationInput {
             }),
         ))
     }
-}
-
-// The original single-hole and multiport realizations use this near-DC
-// response to set their static bins. Their legacy optional probe must not
-// hide a material wall's unsupported source band or constitutive refusal.
-fn admit_material_shunt(regional: &RegionalDuct, wall: fs_duct::WallModel<'_>)
-    -> Result<(), ReedPerformanceError>
-{
-    if !matches!(wall, fs_duct::WallModel::Law(_)) { return Ok(()); }
-    let ports = regional.open_hole_orifice_ports().min(regional.open_hole_sites().len());
-    let probe = if ports > 1 {
-        regional.response_with_wall_holes_and_ports(1.0e-3, fs_duct::LossModel::Bessel,
-            Termination::FlangedOpen, wall, ports).map(|_| ())
-    } else if ports == 1 {
-        regional.response_with_wall_and_holes(1.0e-3, fs_duct::LossModel::Bessel,
-            Termination::FlangedOpen, wall).map(|_| ())
-    } else {
-        return Ok(());
-    };
-    probe.map_err(|error| ReedPerformanceError::Model(map_drive(DrivingPointError::Duct(error))))
 }
 
 #[cfg(test)]

@@ -508,13 +508,25 @@ impl RegionalDuct {
 
     /// Build the time-domain WDF 2-port nonlinear orifice shunt line at the
     /// first open tone hole (if any) on the `fft_samples` grid without building
-    /// baffled spatial Rayleigh receivers (used by the legacy observer path so
-    /// in-loop reed/bore state stays bitwise identical to the baffled path).
+    /// baffled spatial Rayleigh receivers. Uses the flanged terminal load.
     pub fn register_hole_shunt_line(
         &self,
         sample_rate_hz: u32,
         fft_samples: usize,
         wall: WallModel<'_>,
+    ) -> Result<Option<RegisterHoleShuntLine>, OutletError> {
+        self.register_hole_shunt_line_for(sample_rate_hz, fft_samples, wall, Termination::FlangedOpen)
+    }
+
+    /// Build the first-hole nonlinear shunt with the same bell termination as
+    /// its primary regional characteristic line. The hole mouth keeps its
+    /// original local radiation law.
+    pub(crate) fn register_hole_shunt_line_for(
+        &self,
+        sample_rate_hz: u32,
+        fft_samples: usize,
+        wall: WallModel<'_>,
+        termination: Termination,
     ) -> Result<Option<RegisterHoleShuntLine>, OutletError> {
         let sites = self.open_hole_sites();
         if sites.is_empty() {
@@ -534,12 +546,31 @@ impl RegionalDuct {
                 self.response_with_wall_and_holes(
                     omega,
                     LossModel::Bessel,
-                    Termination::FlangedOpen,
+                    termination,
                     wall,
                 )
             },
         )?;
         Ok(shunt_line)
+    }
+
+    // The optional near-DC probes in the FIR builders must not hide a refusal
+    // from an authored material wall at that frequency.
+    pub(crate) fn admit_register_hole_wall_band(
+        &self,
+        wall: WallModel<'_>,
+        termination: Termination,
+    ) -> Result<(), DrivingPointError> {
+        if !matches!(wall, WallModel::Law(_)) {
+            return Ok(());
+        }
+        match self.open_hole_orifice_ports().min(self.open_hole_sites().len()) {
+            0 => Ok(()),
+            1 => self.response_with_wall_and_holes(1.0e-3, LossModel::Bessel, termination, wall)
+                .map(|_| ()).map_err(DrivingPointError::Duct),
+            ports => self.response_with_wall_holes_and_ports(1.0e-3, LossModel::Bessel, termination, wall, ports)
+                .map(|_| ()).map_err(DrivingPointError::Duct),
+        }
     }
 
     /// [`Self::baffled_outlet_and_open_holes_and_shunt_delayed_at`] with the
