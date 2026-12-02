@@ -127,8 +127,9 @@ impl ConductanceLaw for CardContact {
     }
 }
 
-/// Scalars keep the original Conductance arithmetic and identity. A curve
-/// keeps its selected claim and reference query, changing only T at runtime.
+/// Scalars, and curves over a coordinate other than T, keep the original
+/// Conductance arithmetic and identity. A curve over T keeps its selected
+/// claim and reference query, changing only T at runtime.
 pub(super) fn bind(
     ctx: &InterfaceLoweringContext<'_>,
     entry: &InterfaceCardEntry,
@@ -156,9 +157,7 @@ pub(super) fn bind(
         ..
     } = &claim.value
     else {
-        return Err(invalid(
-            "thermal contact requires a scalar or a curve over T [K]",
-        ));
+        return Err(invalid("thermal contact requires a scalar or a curve"));
     };
     // Curves indexed over a static state axis (e.g., clamping pressure P [Pa]
     // in Atkins 1964 / Barzelay 1955 contact resistance packs) are already

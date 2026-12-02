@@ -548,7 +548,9 @@ The kernel lowering of `thermal-conductance` and
 heat-port temperatures; other query coordinates remain at their declared
 reference values. Every proposal and tangent queries the originally selected
 claim, refusing both validity-domain and knot-span exits even at equilibrium.
-Scalars keep the original constant element and its identity.
+Scalars keep the original constant element and its identity, and so does a
+curve over a coordinate other than T (Atkins 1964's resistance over declared
+normal pressure): it is evaluated once at its declared reference.
 
 The existing `ConductanceMatrix` supplies the conservative heat and entropy
 accounts and both tangent and stage-residual tiers. For conductance cards,

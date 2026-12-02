@@ -325,7 +325,7 @@ fn pressure_indexed_contact_curve_lowers_at_declared_clamping_pressure() {
         ParameterKey::new("P", pressure_dims),
         QtyAny::new(300_000.0, pressure_dims),
     ));
-    let lowered = LoweringRegistry::with_kernel_defaults()
+    let mut lowered = LoweringRegistry::with_kernel_defaults()
         .lower(&admit(input), &cards)
         .expect("pressure-indexed R''(P) contact curve must lower at declared clamping pressure");
     lowered.receipt.verify_completeness().unwrap();
@@ -337,4 +337,40 @@ fn pressure_indexed_contact_curve_lowers_at_declared_clamping_pressure() {
         .unwrap()
         .value;
     assert!((g - (0.2 / 3.0e-4)).abs() < 1.0e-9, "got G={g}");
+    // No live sample: the element stays that constant G while T moves.
+    assert!(
+        !lowered.receipt.interfaces[0]
+            .parameter_sources
+            .iter()
+            .any(|p| p.parameter.ends_with(".reference"))
+    );
+    lowered
+        .system
+        .set_solver_policy(BlockSolverPolicy::InterfaceNewton);
+    let g = 0.2 / 3.0e-4;
+    let nodes = [lowered.node_map["hot"], lowered.node_map["cold"]];
+    let mut expected = [500.0_f64, 300.0];
+    let gate = CancelGate::new_clock_free();
+    with_cx(&gate, |cx| {
+        for _ in 0..20 {
+            // Implicit midpoint with constant G in closed form (C = 10, 20 J/K):
+            // Q = dt G (T_a - T_b - Q/20 - Q/40).
+            let q =
+                0.1 * g * (expected[0] - expected[1]) / (1.0 + 0.1 * g * (1.0 / 20.0 + 1.0 / 40.0));
+            expected[0] -= q / 10.0;
+            expected[1] += q / 20.0;
+            lowered.system.step(0.1, cx).unwrap();
+            for (node, temperature) in nodes.into_iter().zip(expected) {
+                let actual = lowered.system.state::<f64>(node).unwrap();
+                assert!(
+                    (actual - temperature).abs() < 1.0e-7,
+                    "{actual} vs {temperature}"
+                );
+            }
+        }
+    });
+    let energy = 10.0 * lowered.system.state::<f64>(nodes[0]).unwrap()
+        + 20.0 * lowered.system.state::<f64>(nodes[1]).unwrap();
+    assert!((energy - 11_000.0).abs() < 1.0e-8);
+    assert!(lowered.system.ledger().energy_residual_j().abs() < 1.0e-8);
 }
