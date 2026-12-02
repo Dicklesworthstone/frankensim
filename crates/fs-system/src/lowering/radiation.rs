@@ -271,6 +271,23 @@ pub(super) fn lower(
     let node = graph.add_with_tangent_and_residual(&name, Some(ctx.interface.entity), law, ())?;
     let ports = [graph.port(node, "a")?, graph.port(node, "b")?];
     wire_thermal_ends(ctx, graph, &mut recorder, ports, &scope)?;
+    // Seed each radiating surface's initial temperature guess from its owning
+    // part's declared initial temperature (rather than ambient) so live
+    // emissivity curves evaluate inside the active physical regime on step 1
+    // even when reference/ambient emissivity is tiny or out-of-span.
+    let input = ctx.draft.input();
+    for (feature, port) in [
+        (ctx.interface.feature_a, ports[0]),
+        (ctx.interface.feature_b, ports[1]),
+    ] {
+        if let Some(temp) = super::owning_part_decl(input, feature)
+            .and_then(|part| part.initial.as_ref())
+            .and_then(|init| init.temperature)
+            .filter(|t| t.dims == TEMPERATURE_DIMS && t.value.is_finite() && t.value > 0.0)
+        {
+            graph.set_initial_guess(port, vec![temp.value]);
+        }
+    }
     let (property_receipts, parameter_sources) = recorder.finish();
     Ok(LoweredInterfaceOutput {
         created_nodes: vec![name],
