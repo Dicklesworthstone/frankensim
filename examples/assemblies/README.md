@@ -123,6 +123,31 @@ cargo run -p xtask -- matdb-pack \
 cargo run -p xtask -- matdb-pack \
   --manifest data/matdb/seed-v1/rouleau-2015-self-adhesive-rubber-shear-interface/manifest.tsv \
   --out examples/assemblies/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/stainless-304-nist-cryogenic/manifest.tsv \
+  --material-state "stainless-304-nist-cryogenic" "solid" "304 stainless steel UNS S30400, NIST cryogenic thermal, elastic and expansion fits" 0 \
+  --out examples/assemblies/packs/stainless-304-nist-cryogenic.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/invar-fe36ni-nist-thermal-reference/manifest.tsv \
+  --material-state "invar-fe36ni-nist-thermal-reference" "solid" "Invar Fe-36Ni UNS K93600, NIST thermal, elastic and expansion fits" 0 \
+  --out examples/assemblies/packs/invar-fe36ni-nist-thermal-reference.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/beryllium-copper-c17200-ngk-reference/manifest.tsv \
+  --material-state "beryllium-copper-c17200-ngk-reference" "solid" "UNS C17200 beryllium copper, NGK Metals physical-property reference at 293.15 K" 0 \
+  --out examples/assemblies/packs/beryllium-copper-c17200-ngk-reference.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/beryllium-copper-nist-thermal-reference/manifest.tsv \
+  --material-state "beryllium-copper-nist-thermal-reference" "solid" "beryllium copper, NIST cryogenic thermal and relative-expansion fits" 0 \
+  --out examples/assemblies/packs/beryllium-copper-nist-thermal-reference.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/shell-heat-transfer-oil-s2-2011/manifest.tsv \
+  --material-state "shell-heat-transfer-oil-s2-2011" "liquid" "Shell Heat Transfer Oil S2, May 2011 TDS typical physical properties 0..200 C" 0 \
+  --out examples/assemblies/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk
 ```
 
 The third pack has the second one's claims plus the `sensible-heat` model, so

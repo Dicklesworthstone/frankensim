@@ -138,29 +138,41 @@ run() {
   export CARGO_TARGET_DIR="${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_test"
 
   local -a prony_command lowering_command hyperelastic_command active_command modal_command plate_command
-  local -a plate_filters=()
+  local -a plate_filters=() prony_filters=() lowering_filters=() hyperelastic_filters=() active_filters=()
   for test in "${PLATE_DAMPING_TESTS[@]}"; do
     plate_filters+=("${PLATE_DAMPING_MODULE}::${test}")
   done
+  for test in "${PRONY_TENSOR_TESTS[@]}"; do
+    prony_filters+=("prony_tensor::${test}")
+  done
+  for test in "${PRONY_TENSOR_LOWERING_TESTS[@]}"; do
+    lowering_filters+=("prony_tensor_lowering::${test}")
+  done
+  for test in "${HYPERELASTIC_TESTS[@]}"; do
+    hyperelastic_filters+=("hyperelastic_ogden_hgo::${test}")
+  done
+  for test in "${ACTIVE_TISSUE_TESTS[@]}"; do
+    active_filters+=("active_tissue::${test}")
+  done
   if [[ -n "${IRP_S0_PRONY_TENSOR_BIN:-}" ]]; then
-    prony_command=("$IRP_S0_PRONY_TENSOR_BIN" --exact --test-threads=1 --show-output "${PRONY_TENSOR_TESTS[@]}")
+    prony_command=("$IRP_S0_PRONY_TENSOR_BIN" --exact --test-threads=1 --show-output "${prony_filters[@]}")
   else
-    prony_command=("$cargo_bin" test --locked -j 12 -p fs-material --test prony_tensor -- --exact --test-threads=1 --show-output "${PRONY_TENSOR_TESTS[@]}")
+    prony_command=("$cargo_bin" test --locked -j 12 -p fs-material --test viscoelasticity -- --exact --test-threads=1 --show-output "${prony_filters[@]}")
   fi
   if [[ -n "${IRP_S0_PRONY_TENSOR_LOWERING_BIN:-}" ]]; then
-    lowering_command=("$IRP_S0_PRONY_TENSOR_LOWERING_BIN" --exact --test-threads=1 --show-output "${PRONY_TENSOR_LOWERING_TESTS[@]}")
+    lowering_command=("$IRP_S0_PRONY_TENSOR_LOWERING_BIN" --exact --test-threads=1 --show-output "${lowering_filters[@]}")
   else
-    lowering_command=("$cargo_bin" test --locked -j 12 -p fs-material --test prony_tensor_lowering -- --exact --test-threads=1 --show-output "${PRONY_TENSOR_LOWERING_TESTS[@]}")
+    lowering_command=("$cargo_bin" test --locked -j 12 -p fs-material --test viscoelasticity -- --exact --test-threads=1 --show-output "${lowering_filters[@]}")
   fi
   if [[ -n "${IRP_S0_HYPERELASTIC_BIN:-}" ]]; then
-    hyperelastic_command=("$IRP_S0_HYPERELASTIC_BIN" --exact --test-threads=1 --show-output "${HYPERELASTIC_TESTS[@]}")
+    hyperelastic_command=("$IRP_S0_HYPERELASTIC_BIN" --exact --test-threads=1 --show-output "${hyperelastic_filters[@]}")
   else
-    hyperelastic_command=("$cargo_bin" test --locked -j 12 -p fs-material --test hyperelastic_ogden_hgo -- --exact --test-threads=1 --show-output "${HYPERELASTIC_TESTS[@]}")
+    hyperelastic_command=("$cargo_bin" test --locked -j 12 -p fs-material --test hyperelasticity_soft -- --exact --test-threads=1 --show-output "${hyperelastic_filters[@]}")
   fi
   if [[ -n "${IRP_S0_ACTIVE_TISSUE_BIN:-}" ]]; then
-    active_command=("$IRP_S0_ACTIVE_TISSUE_BIN" --exact --test-threads=1 --show-output "${ACTIVE_TISSUE_TESTS[@]}")
+    active_command=("$IRP_S0_ACTIVE_TISSUE_BIN" --exact --test-threads=1 --show-output "${active_filters[@]}")
   else
-    active_command=("$cargo_bin" test --locked -j 12 -p fs-material --test active_tissue -- --exact --test-threads=1 --show-output "${ACTIVE_TISSUE_TESTS[@]}")
+    active_command=("$cargo_bin" test --locked -j 12 -p fs-material --test hyperelasticity_soft -- --exact --test-threads=1 --show-output "${active_filters[@]}")
   fi
   if [[ -n "${IRP_S0_MODAL_DAMPING_BIN:-}" ]]; then
     modal_command=("$IRP_S0_MODAL_DAMPING_BIN" --exact --test-threads=1 --show-output "${MODAL_DAMPING_TESTS[@]}")
@@ -210,8 +222,8 @@ run() {
   if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
   set -e
 
-  for test in "${PRONY_TENSOR_TESTS[@]}" "${PRONY_TENSOR_LOWERING_TESTS[@]}" "${HYPERELASTIC_TESTS[@]}" \
-    "${ACTIVE_TISSUE_TESTS[@]}" "${MODAL_DAMPING_TESTS[@]}" "${plate_filters[@]}"; do
+  for test in "${prony_filters[@]}" "${lowering_filters[@]}" "${hyperelastic_filters[@]}" \
+    "${active_filters[@]}" "${MODAL_DAMPING_TESTS[@]}" "${plate_filters[@]}"; do
     if ! grep -Fqx "test ${test} ... ok" "${output_dir}/stdout.log" "${output_dir}/stderr.log"; then
       printf 'missing or failed: %s\n' "$test" >&2
       missing=1

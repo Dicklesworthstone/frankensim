@@ -325,7 +325,7 @@ fn fixed_stack_has_zero_curvature_and_refusals_preserve_source_identity() {
         }),
         Err(LaminateShearThermoelasticError::Cancelled)
     ));
-    let alien = crate::source(vec![
+    let alien = self::source(vec![
         input(0, 0.02, 0.0, false, false),
         input(1, 0.01, 0.3, false, false),
     ]);

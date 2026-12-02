@@ -218,7 +218,7 @@ fn complete_bundle_failure_is_atomic_and_card_or_coordinate_changes_refuse() {
     let joint =
         ResolvedLinearInterface::new(initial.clone(), "stiffness", "viscosity", 1e-4).unwrap();
     assert!(joint.at_query_point(&card, &unsupported).is_err());
-    let foreign = crate::card(fixture_claims(), "different surface history");
+    let foreign = self::card(fixture_claims(), "different surface history");
     assert!(
         initial
             .at_query_point(&foreign, &point(310.0, 150_000.0))

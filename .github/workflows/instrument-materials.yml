@@ -233,7 +233,9 @@ jobs:
           cargo test -p fs-couple --lib thin_plate:: -- --test-threads=1
       - name: Source-bound rotary inertia and torsional shear loss
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-material --no-fail-fast --test torsional_section --test linear_interface -- --test-threads=1
+        run: |
+          cargo test -p fs-material --no-fail-fast --test laminate_sections torsional_section:: -- --test-threads=1
+          cargo test -p fs-material --no-fail-fast --test surfaces_interfaces_governance linear_interface:: -- --test-threads=1
       - name: Material torsion in surface bow contact and scheduled pressure
         if: ${{ !cancelled() }}
         run: cargo test -p fs-couple --test material_string_torsion -- --test-threads=1
@@ -278,7 +280,7 @@ jobs:
           cargo test -p fs-solid --lib reduce:: -- --test-threads=1
       - name: Anisotropic and heterogeneous material specimens
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-solid --test valve_material_field -- --test-threads=1
+        run: cargo test -p fs-solid --test frames_rods_shells valve_material_field:: -- --test-threads=1
       - name: Material-to-acoustic integration in an explicit gas
         if: ${{ !cancelled() }}
         run: cargo test -p fs-couple --test material_valve_assembly -- --test-threads=1

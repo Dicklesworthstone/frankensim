@@ -6,6 +6,7 @@ license-file.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Constitutive-law and identifiability-authority kernel with consistent tangents, material cards, multi-case source closure, and evidence-bound assessments."
+autotests = false
 
 [package.metadata.frankensim]
 layer = "L3"
@@ -45,3 +46,53 @@ component = ["dep:fs-ports", "dep:fs-exec"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "component_owners"
+path = "tests/component_owners/main.rs"
+required-features = ["component"]
+
+[[test]]
+name = "creep_damage_fracture"
+path = "tests/creep_damage_fracture/main.rs"
+
+[[test]]
+name = "dielectric_hysteresis_exp"
+path = "tests/dielectric_hysteresis_exp/main.rs"
+required-features = ["experimental-dielectric-hysteresis"]
+
+[[test]]
+name = "em_piezo_optics"
+path = "tests/em_piezo_optics/main.rs"
+
+[[test]]
+name = "fluids_porous_transport"
+path = "tests/fluids_porous_transport/main.rs"
+
+[[test]]
+name = "hyperelasticity_soft"
+path = "tests/hyperelasticity_soft/main.rs"
+
+[[test]]
+name = "instrument_packs"
+path = "tests/instrument_packs/main.rs"
+
+[[test]]
+name = "laminate_sections"
+path = "tests/laminate_sections/main.rs"
+
+[[test]]
+name = "plasticity"
+path = "tests/plasticity/main.rs"
+
+[[test]]
+name = "surfaces_interfaces_governance"
+path = "tests/surfaces_interfaces_governance/main.rs"
+
+[[test]]
+name = "thermal_phase"
+path = "tests/thermal_phase/main.rs"
+
+[[test]]
+name = "viscoelasticity"
+path = "tests/viscoelasticity/main.rs"

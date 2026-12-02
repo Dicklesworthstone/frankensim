@@ -84,11 +84,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test -p fs-solid --test thermal_prestress 2>&1 | tee "$RUNNER_TEMP/material-prestress.log"
+          cargo test -p fs-solid --test solid_core_thermal thermal_prestress:: 2>&1 | tee "$RUNNER_TEMP/material-prestress.log"
       - name: Material frame inertia, viscosity and native vibration
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p fs-solid --test frame2d_material --test frame2d_viscosity -- --test-threads=1
+          cargo test -p fs-solid --test frames_rods_shells -- frame2d_material:: frame2d_viscosity:: --test-threads=1
           cargo test -p fs-couple --test frame_vibration --test frame_vibration_material --test frame_vibration_thermal --test coupled_damping_update --test coupled_coefficient_update -- --test-threads=1
           cargo build -p fs-couple --example frame_vibration
       - name: Source-bound normal contact through the original finite-patch law
