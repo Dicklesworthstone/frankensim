@@ -295,7 +295,7 @@ def check_budget(e, req_id, min_disc=0.0, roundoff_measured=True):
   assert any(x["label"] == "step_halving" and x["wall_s"] >= 0.0 for x in qb["extra_runs"]), qb["extra_runs"]
   return {"id": req_id, "outcome": r["outcome"], "solver_state": byk["solver-algebraic"]["state"], "unmeasured_terms": r["unmeasured_terms"]}
 bv_ft, bv_tb, bv_sl = check_budget(e_ft, "pos_limit", fo_ex), check_budget(e_tb, "hot_limit", tb_eh), check_budget(e_sl, "temp_limit")
-bv_fm = check_budget(e_fm, "mode1_freq", roundoff_measured=False)
+bv_fm = check_budget(e_fm, "mode1_freq", roundoff_measured=True)
 bv_fh = check_budget(e_fh, "harm_peak", roundoff_measured=False)
 bv_fs = check_budget(e_fs, "eq_extension", roundoff_measured=False)
 
@@ -372,6 +372,10 @@ tm_ratio = (tm_full[0] / tm_half[0], tm_full[1] / tm_half[1])
 # Second order: the error against the exact modal superposition falls by 4 when dt halves
 assert tm_full[2] == 1001 and tm_half[2] == 2001 and max(tm_full[:2]) <= 5e-6 and all(3.9 <= r <= 4.1 for r in tm_ratio), (tm_full, tm_half, tm_ratio)
 assert wres(e_tt) <= 1e-12 and wres(e_th) <= 1e-12, (wres(e_tt), wres(e_th))
+bv_tm_m = check_budget(e_tm, "mode2_freq", roundoff_measured=True)
+bv_tm_s = check_budget(e_ts, "outer_eq_ext", roundoff_measured=False)
+bv_tm_t = check_budget(e_tt, "outer_pos_limit", roundoff_measured=True)
+bv_tm_h = check_budget(e_th, "outer_pos_limit", roundoff_measured=True)
 
 # 9. Gas piston (N2 NASA-9 McBride 2002 + Lemmon 2004, r=0.15 m, h=0.20 m, T0=300 K, p0=90 kPa; steel 0.1 m cube m=7.8 kg)
 gp_r, gp_h, gp_t0, gp_p0, gp_mp = 0.15, 0.20, 300.0, 90000.0, 7800.0 * 0.1**3
@@ -390,7 +394,7 @@ gp_ad_idx = next(i for i, f in enumerate(pgpm["modal.frequency_hz"]) if f > 1.0)
 gp_fad_rel = abs(pgpm["modal.frequency_hz"][gp_ad_idx] - gp_fad) / gp_fad
 gp_z_ad = abs(pgpm["modal.damping_ratio"][gp_ad_idx])
 assert gp_fad_rel <= 1e-6 and gp_z_ad <= 1e-6, (gp_fad_rel, gp_z_ad, pgpm)
-bv_gpm = check_budget(e_gpm, "ruchardt_freq", roundoff_measured=False)
+bv_gpm = check_budget(e_gpm, "ruchardt_freq", roundoff_measured=True)
 bv_gpt = check_budget(e_gpt, "gas_temp_max", roundoff_measured=False)
 bv_gpc = check_budget(e_gpc, "gas_temp_max", roundoff_measured=False)
 gp_eq_v = max(abs(v) for v in pgpt["piston_vel"]); gp_eq_t = max(abs(t - gp_t0) for t in pgpt["gas_temp"])
@@ -484,7 +488,8 @@ for T in (288.15, 298.0):
   assert len(p["moving_v"]) == 3 and err <= rb_tol and plant >= 100 * rb_tol and led <= 1e-8 and cell <= 1.0, (tag, err, plant, led, cell)
   assert tot["sink_heat_j"] == 0.0 and drift <= rb_tol and wres(e) <= 1e-18, (tag, drift, tot)
   rb[tag] = {"a_t": float(rb_aT(T)), "vel_rel": err, "smallest_plant_rel": plant, "ledger_rel": led,
-             "cell_heat_over_2ulp_floor": cell, "a_t_drift_rel": drift, "energy_residual_j": wres(e)}
+             "cell_heat_over_2ulp_floor": cell, "a_t_drift_rel": drift, "energy_residual_j": wres(e),
+             "verdict": check_budget(e, "chamber_temp_limit", roundoff_measured=True)}
 
 # 11. PID servo (7.8 kg steel cube, -12 N push, PID position law sampled at 16 Hz, held over four 1/64 s steps)
 sv_m, sv_T, sv_dt, sv_push = 7800.0 * 0.1**3, 1.0 / 16.0, 1.0 / 64.0, -12.0
@@ -501,6 +506,7 @@ sv_ex = max(abs(a - b) for a, b in zip(psv["mass_pos"], sv_xs)); sv_ev = max(abs
 sv_off = abs(psv["mass_pos"][-1] - sv_r)
 assert len(psv["mass_pos"]) == len(sv_xs) == 769 and sv_ex <= 1e-12 and sv_ev <= 1e-12, (sv_ex, sv_ev, len(psv["mass_pos"]))
 assert sv_off <= 1e-4 and wres(e_sv) <= 1e-12, (sv_off, wres(e_sv))
+bv_sv = check_budget(e_sv, "setpoint_final_cap", roundoff_measured=False)
 
 # 12. PI thermostat (the two_body pair; PI on "hot" at 16 Hz, its command clamped at 0 W and held over four 1/64 s steps)
 e_th = ld("thermostat.explain.json"); pth = probes(e_th); rb_th = e_th["lowering_receipt"]["body"]
@@ -523,6 +529,7 @@ th_en = abs(th_Ch * (Th8[-1] - th_T0) + th_Cc * (Tc8[-1] - th_T0) - th_w)
 assert len(Th8) == len(th_hs) == 3841 and th_cut > 0 and th_eh <= 1e-9 and th_ec <= 1e-9, (th_eh, th_ec, th_cut, len(Th8))
 assert th_en <= 1e-6 and abs(Th8[-1] - th_r) <= 0.02 and wres(e_th) <= 1e-9, (th_en, Th8[-1], wres(e_th))
 assert 289.35 <= min(Tc8) and max(Th8) <= 305.85, (min(Tc8), max(Th8))
+bv_th = check_budget(e_th, "hot_atkins_window", roundoff_measured=True)
 
 # 13. Drum strike (2 Mylar heads + N2 cavity + hickory stick + baffled-pressure mics mb/mr at (0.08, 0.05, 0.35) m)
 import struct
@@ -544,6 +551,7 @@ assert abs(dr_ib - dr_tof) <= 2.0 and dr_ir > dr_ib and dmb[dr_ib] < 0.0 and dmr
 dr_f32 = lambda x: struct.unpack("<I", struct.pack("<f", x))[0]
 assert abs(dmb[238] - (-18.529363842422068)) <= 1e-10 and abs(dmr[238] - (-12.80474246230435)) <= 1e-10, (dmb[238], dmr[238])
 assert dr_f32(dmb[115]) == 0x41de6933 and wres(e_dr) <= 1e-10, (hex(dr_f32(dmb[115])), wres(e_dr))
+bv_dr = check_budget(e_dr, "batter_mic_peak", roundoff_measured=False)
 
 # 14. Two pure-Al FE slabs on non-matching cross grids (4x2x2 vs 6x3x3) through Atkins 1964 contact (Bi=14.23, Slice E)
 e_nm = ld("nonmatching.explain.json"); pnm = probes(e_nm); rb_nm = e_nm["lowering_receipt"]["body"]
@@ -579,6 +587,7 @@ nm_enth, nm_ent = abs(nm_Qh - nm_Qc), e_nm["window_ledger"]["totals"]["entropy_g
 assert nm_fe_rel <= 1.2e-2 and nm_lump_rel >= 0.40, (nm_fe_rel, nm_lump_rel)
 assert nm_enth <= 1e-9 and wres(e_nm) <= 1e-12 and nm_ent > 0.01, (nm_enth, wres(e_nm), nm_ent)
 assert all(nd["entropy_generated_j_per_k"] > 0.0 for nd in e_nm["window_ledger"]["nodes"])
+bv_nm = check_budget(e_nm, "hot_temp_window", roundoff_measured=False)
 
 # 15. Balance on a hairspring (Heptonstall music wire: E = 2.12e11 Pa, rho = 7800 kg/m^3; 10 x 10 x 1 mm balance,
 # 12-turn spiral from 0.5 to 2.5 mm, blade 50 um x 0.3 mm). k = E*h*t^3/(12*L), L = 2*pi*r_mean*turns, and
@@ -597,6 +606,7 @@ hs_err = max(hs_dev); hs_ret = next(n for n, a in enumerate(phs) if a < 0.0)
 assert len(phs) == 1001 and all(d <= 64 * 2.0**-52 * (n + 1) * hs_A for n, d in enumerate(hs_dev)), (len(phs), hs_err)
 assert hs_ret == math.ceil(math.pi / hs_phi) == 149, (hs_ret, math.pi / hs_phi)
 assert wres(e_hs) <= 1e-12, wres(e_hs)
+bv_hs = check_budget(e_hs, "swing_cap", roundoff_measured=True)
 
 # 16. Double-acting adiabatic N2 gas piston (pure-data file, zero Rust changes; opposing piston-face :sign +1/-1)
 # Static chamber pressures cancel identically (+p0*A - p0*A = 0), modal frequency is exactly sqrt(2)*f_single,
@@ -608,7 +618,7 @@ dp_ad_idx = next(i for i, f in enumerate(pdpm["modal.frequency_hz"]) if f > 1.0)
 dp_fad_rel = abs(pdpm["modal.frequency_hz"][dp_ad_idx] - dp_fad) / dp_fad
 dp_z_ad = abs(pdpm["modal.damping_ratio"][dp_ad_idx])
 assert dp_fad_rel <= 1e-6 and dp_z_ad <= 1e-6, (dp_fad_rel, dp_z_ad, pdpm)
-bv_dpm = check_budget(e_dpm, "double_ruchardt_freq", roundoff_measured=False)
+bv_dpm = check_budget(e_dpm, "double_ruchardt_freq", roundoff_measured=True)
 bv_dpt = check_budget(e_dpt, "gas_right_temp_max", roundoff_measured=False)
 dp_eq_v = max(abs(v) for v in pdpe["piston_vel"])
 dp_eq_tl = max(abs(t - gp_t0) for t in pdpe["gas_left_temp"])
@@ -637,6 +647,16 @@ dp_tl_min, dp_tr_max = min(pdpt["gas_left_temp"]), max(pdpt["gas_right_temp"])
 assert len(pdpt["gas_right_temp"]) == 41 and dp_tl_min < 296.0 and dp_tr_max > 304.0 and (dp_tr_max - gp_t0) > (gp_t0 - dp_tl_min), (dp_tl_min, dp_tr_max)
 assert dp_ex <= 5e-6 and dp_ev <= 2.5e-4 and dp_etl <= 2e-3 and dp_etr <= 2e-3 and wres(e_dpt) <= 1e-9, (dp_ex, dp_ev, dp_etl, dp_etr, wres(e_dpt))
 
+# Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
+all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
+assert len(all_explains) >= 28, f"expected >= 28 gallery explains, got {len(all_explains)}"
+for exp_p in all_explains:
+  exp_j = json.loads(exp_p.read_text())
+  qb_j = exp_j.get("qoi_budget")
+  assert qb_j and qb_j.get("requirements"), f"{exp_p.name} missing qoi_budget verdict table"
+  for req_j in qb_j["requirements"]:
+    assert [t["kind"] for t in req_j["terms"]] == CANON_TERMS, (exp_p.name, req_j)
+
 receipt = {
   "schema": "frankensim.e2e.assemblies-summary.v1",
   "authority": "Estimate-only",
@@ -658,6 +678,7 @@ receipt = {
       "verdict": {"id": r_pass["id"], "outcome": r_pass["outcome"], "fail_drill": r_fail["outcome"], "indeterminate_drill": r_ind["outcome"], "unmeasured_terms": r_pass["unmeasured_terms"]},
       "errors": {"heat_rate_rel": srm_rel, "stationary_residual_norm": psrm["stationary.residual_norm"][0]}},
     "two_mass_chain": {"runs": {m: ld(f"tmc_{m}.run.json")["run"] for m in ("modal", "stationary", "transient", "half")}, "added_as_file_only": True,
+      "mode_verdicts": {"modal": bv_tm_m, "stationary": bv_tm_s, "transient": bv_tm_t, "half": bv_tm_h},
       "errors": {"modal_max": tm_err_modal, "stationary_max": tm_err_stat, "transient_x_m": max(tm_full[:2]), "half_step_x_m": max(tm_half[:2]),
                  "half_step_error_ratio": list(tm_ratio), "energy_residual_j": wres(e_tt)}},
     "gas_piston": {"runs": {m: ld(f"gp_{m}.run.json")["run"] for m in ("modal", "transient", "comp")},
@@ -668,20 +689,20 @@ receipt = {
       "errors": {"max_period_s": bob_T_err, "work_per_cycle_rel": bob_W_rel, "ambient_heat_rel": bob_amb_rel,
                  "peak_slip_speed_m_s": bob_vslip_pk, "energy_residual_j": wres(e_bob)}},
     "rubber_mount_creep": {"runs": {t: ld(f"rubber_{t}.run.json")["run"] for t in ("288k", "298k")}, "errors": rb},
-    "servo_mass": {"run": ld("servo.run.json")["run"],
+    "servo_mass": {"run": ld("servo.run.json")["run"], "verdict": bv_sv,
       "errors": {"pos_m": sv_ex, "vel_m_s": sv_ev, "final_offset_m": sv_off, "energy_residual_j": wres(e_sv)}},
-    "thermostat_pair": {"run": ld("thermostat.run.json")["run"], "clamped_samples": th_cut,
+    "thermostat_pair": {"run": ld("thermostat.run.json")["run"], "clamped_samples": th_cut, "verdict": bv_th,
       "errors": {"hot_temp_k": th_eh, "cold_temp_k": th_ec, "heat_j": th_en, "final_offset_k": abs(Th8[-1] - th_r),
                  "energy_residual_j": wres(e_th)}},
-    "drum_strike": {"run": ld("drum.run.json")["run"],
+    "drum_strike": {"run": ld("drum.run.json")["run"], "verdict": bv_dr,
       "exterior_air": {"sound_speed_m_s": dr_c, "density_kg_m3": dr_rho},
       "arrival_samples": {"batter": dr_ib, "resonant": dr_ir, "expected_tof": dr_tof},
       "errors": {"batter_peak_pa": dr_pkb, "resonant_peak_pa": dr_pkr, "energy_residual_j": wres(e_dr)}},
-    "nonmatching_thermal_pair": {"run": ld("nonmatching.run.json")["run"],
+    "nonmatching_thermal_pair": {"run": ld("nonmatching.run.json")["run"], "verdict": bv_nm,
       "biot_number": nm_Bi, "trace_vertices": [9, 16], "overlap_quadrature_points": 144,
       "errors": {"fe_crossed_heat_rel": nm_fe_rel, "lumped_crossed_heat_rel": nm_lump_rel,
                  "enthalpy_j": nm_enth, "entropy_generated_j_per_k": nm_ent, "energy_residual_j": wres(e_nm)}},
-    "balance_hairspring": {"run": ld("hairspring.run.json")["run"],
+    "balance_hairspring": {"run": ld("hairspring.run.json")["run"], "verdict": bv_hs,
       "beat_hz": hs_om / (2.0 * math.pi), "amplitude_rad": hs_A, "first_return_step": hs_ret,
       "errors": {"turn_rad": hs_err, "energy_residual_j": wres(e_hs)}},
     "gas_piston_double_acting": {"runs": {m: ld(f"dp_{m}.run.json")["run"] for m in ("modal", "transient", "eq")},
