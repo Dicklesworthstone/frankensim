@@ -56,3 +56,15 @@ pub use model::{PoleTerm, RationalModel, StateSpace};
 pub use vf::{
     FitOptions, FitOutcome, FitReport, VfError, WeightPreset, vector_fit, vector_fit_transfer,
 };
+
+/// Bit-semantics surface version for `fs-vfit`'s fit + discretize +
+/// filter-step pipeline (`golden-couplings.json` surface
+/// `fs-vfit:fit-filter-bits`).
+///
+/// Version 1: initial cross-ISA golden freeze (`0xd00d_69e2_b740_e56b`,
+/// 2026-08-23, bead `frankensim-music-v8-root-3ez8g.13.4`) under single-FMA
+/// `fs_math::c64::C64::mul`.
+/// Version 2: Kahan compensated `C64::mul` (`cdad81deeb`, `sum_products`,
+/// Jeannerod Algorithm A3) in `fs-math` (`0x729d_a3b9_b427_503c`, bead
+/// `frankensim-hb7ui`).
+pub const VFIT_BIT_SEMANTICS_VERSION: u32 = 2;

@@ -53,9 +53,12 @@ fn log_grid(lo: f64, hi: f64, n: usize) -> Vec<f64> {
         .collect()
 }
 
-/// Verified bit-identical aarch64-apple and x86_64-linux (debug) on
-/// 2026-08-23, bead frankensim-music-v8-root-3ez8g.13.4.
-const GOLDEN_HASH: u64 = 0xd00d_69e2_b740_e56b;
+/// Re-frozen 2026-11-30 for `fs-vfit:fit-filter-bits` v2 (`frankensim-hb7ui`):
+/// `cdad81deeb` replaced single-FMA `fs_math::c64::C64::mul` with Kahan
+/// compensated `sum_products` (Jeannerod Algorithm A3). Bit-identical in debug
+/// and release on aarch64-apple; x86_64-linux two-mode re-run pending central
+/// execution. (v1 was `0xd00d_69e2_b740_e56b`, 2026-08-23.)
+const GOLDEN_HASH: u64 = 0x729d_a3b9_b427_503c;
 
 #[test]
 fn fit_and_filter_step_digest_is_cross_isa_golden() {
