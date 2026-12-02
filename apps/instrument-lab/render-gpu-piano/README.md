@@ -362,6 +362,96 @@ and 2 means invalid inputs. A control failure remains visible even when the
 candidate passes. This bounded descriptor comparison is not a listening
 equivalence or mesh-convergence claim.
 
+### Acoustic acceptance across matched notes and dynamics
+
+Use `piano_campaign.py --matched-cases` to apply that acoustic gate to a
+declared set of notes and strike levels. Every case uses its own held-note
+score and at least two independently acquired stereo takes. All recordings
+are validated and measured before any native process starts; one unsupported
+case refuses the campaign before rendering. This is the campaign input for
+matched real-grand recordings. The screened population corpus remains the
+input for the separate comparative-improvement policy above.
+
+Create a manifest with this structure. Replace the paths, SHA-256 strings,
+onsets, instrument/recording notes and playing conditions with the actual
+experiment; the numbers below illustrate the format. Repeat the case object
+for each selected pitch and dynamic, using unique case IDs and globally
+unique take IDs and audio hashes. A dynamic label does not determine hammer
+speed: `hammer_velocity_m_s` explicitly sets the corresponding rendered strike.
+
+```json
+{
+  "format": "piano-matched-takes-v1",
+  "setup": {
+    "instrument": "Identify the real grand and specimen here",
+    "recording_notes": "Document acquisition, gain, coordinate frame and strike-speed measurement here",
+    "pedal": "up",
+    "held_notes": true,
+    "microphones_m": [[0.2, 0.8, 1.0], [1.2, 0.8, 1.0]]
+  },
+  "cases": [
+    {
+      "id": "A3-mf-held",
+      "note_midi": 57,
+      "hammer_velocity_m_s": 2.0,
+      "dynamic": "mf",
+      "takes": [
+        {"id": "A3-mf-1", "path": "a3-mf-take1.wav", "sha256": "REPLACE_WITH_FIRST_FILE_SHA256", "onset_ms": 50.0},
+        {"id": "A3-mf-2", "path": "a3-mf-take2.wav", "sha256": "REPLACE_WITH_SECOND_FILE_SHA256", "onset_ms": 65.0}
+      ]
+    }
+  ]
+}
+```
+
+Paths are relative to the manifest or absolute. Hashes must be the full
+lowercase SHA-256 of each file. Onsets are explicit milliseconds on each
+recording's native clock; no resampling or automatic recording-onset
+substitution occurs. The two ordered receiver positions must match the
+renderer, with pedal up and held notes. The loader checks those declarations,
+stereo layout, native sample rate, complete WAV payload, audio hashes and
+available post-onset intervals. File hashes establish byte identity;
+independent acquisition, pitch, strike speed and physical receiver placement
+remain the caller's documented responsibility.
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_campaign.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-matched-campaign \
+  --matched-cases /recordings/matched-cases.json \
+  --duration 6 --analysis-duration 2 --repeats 2
+```
+
+An explicit analysis interval must fit every recording. If omitted, the
+campaign uses the shortest supported interval across cases, capped at two
+seconds and the render horizon. All cases use one common spectral ceiling
+supported by every recording's native rate. Do not combine `--matched-cases`
+with screened-reference options or `--acceptance-policy`: the latter defines
+distances to individual population recordings, whereas this gate checks the
+empirical ranges of matched takes. Existing wall-time, CPU and host-memory
+execution limits still apply, and both variants' costs remain in the report.
+
+`reference_verdict: pass` requires a complete campaign with every candidate
+repeat inside every supported required range, separately for left, right and
+summed microphone power. The control receives its own visible verdict; a
+control failure does not prevent candidate acceptance. Missing required
+metrics, an out-of-range candidate, an unfinished case or an interrupted run
+cannot pass. Exit 0 requires completed candidate acceptance, exit 1 reports
+failed or incomplete evidence, invalid inputs return 2, and interruption
+returns 130. `comparative_verdict` stays `not_evaluated` in this mode.
+
+`campaign.json` retains the exact manifest and its SHA-256, all take identities,
+the renderer and measurement-code identities, and each per-repeat range check.
+`campaign.md` shows the control/candidate verdicts and every failed
+channel/metric/range. Its reference medians and absolute-error reductions are
+diagnostics; acceptance uses the full observed ranges, not the medians.
+Resume with the same command plus `--resume`. Completed evidence is verified
+and regraded, including cases whose measurements completed but failed the
+acoustic gate. Changed audio, declarations, onsets, scores or measurement code
+require a new output directory. A campaign pass applies only to the declared
+cases and descriptor ranges; it does not establish listening equivalence,
+mesh convergence or qualification of untested notes and dynamics.
+
 Focused protocol/metric tests, requiring no renderer or GPU:
 
 ```sh
