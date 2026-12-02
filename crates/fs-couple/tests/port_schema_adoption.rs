@@ -4,7 +4,7 @@ use fs_couple::bernoulli_aperture::{
     BernoulliAperture,
     dynamic::{ApertureDrive, ApertureState, DynamicAperture, DynamicApertureSpec},
     modal::{ApertureMode, ModalAperture, ModalApertureSpec},
-    paired::{BladeState, PairedApertureLimits},
+    paired::{BladePropagator, BladeState, PairedApertureLimits},
 };
 use fs_couple::cavity_modal::shared::{CavitySurface, SharedCavity};
 use fs_couple::cavity_modal::{CavityNeckLoss, HelmholtzModalCavity};
@@ -394,6 +394,30 @@ fn window_audit_closes_per_module() {
     let mut r = reed();
     r.step_block(&mut [0.; 2]).unwrap();
     receipt("ReedBoreVoice", &r, false);
+}
+
+#[test]
+fn dynamic_aperture_audits_both_propagators_and_retains_the_window_on_refusal() {
+    let template = dynamic();
+    for propagator in [BladePropagator::Midpoint, BladePropagator::ExactZoh] {
+        let mut aperture = DynamicAperture::new_with_propagator(
+            *template.spec(),
+            template.state(),
+            template.contact_law().clone(),
+            propagator,
+        )
+        .unwrap();
+        aperture.step_with_force(drive(), 0.001).unwrap();
+        let accepted = aperture.audit_last_window().unwrap();
+        let ModuleWindowAudit::Available(report) = &accepted else {
+            panic!("accepted {propagator:?} step has no energy audit");
+        };
+        assert!(report.violations().is_empty(), "{propagator:?}: {:?}", report.violations());
+        assert!(report.spec().tolerances().energy().value() > 0.0);
+        let invalid = ApertureDrive { body_flow_m3_s: f64::NAN, ..drive() };
+        assert!(aperture.step(invalid).is_err());
+        assert_eq!(aperture.audit_last_window().unwrap(), accepted);
+    }
 }
 
 #[test]
