@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, writeFile, rm, access} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {isAbsolute, join} from 'node:path';
+import {isAbsolute, join, dirname} from 'node:path';
 import {createObservatory} from '../server.mjs';
 import {readImport} from '../import-files.mjs';
 import {SYSTEM_BUILD, SYSTEM_LIMITS, readSystemScene, readSystemReport} from '../system-scene.mjs';
@@ -147,7 +147,10 @@ test('system endpoint requires local authorization and reports a missing binary 
 });
 
 test('system launch uses fixed arguments, a private canonical scene and exact stdout (transport fixture)', nativeOnly, async t => {
-  const child = await fixture(t, '  process.stdout.write(output);');
+  const child = await fixture(t, `
+    for(let i=0;i<64;i++) writeFileSync('temporary-output-'+i, 'synthetic transport data');
+    process.stdout.write(output);
+  `);
   const app = await start(t, {cli:child.path});
   assert.equal(app.status.system_ready, true);
   assert.equal(app.status.ready, false);
@@ -183,7 +186,11 @@ test('system launch uses fixed arguments, a private canonical scene and exact st
   assert.deepEqual(JSON.parse(received.source), {...scene, materials:{}});
   assert.equal((received.source.match(/"materials":/g) || []).length, 1);
   assert.doesNotMatch(received.source, /private\/card/);
+  await assert.rejects(access(dirname(received.args[2])), {code:'ENOENT'});
   assert.equal((await app.statusNow()).busy, false);
+  const followUp = await app.run();
+  assert.equal(followUp.status, 200, await followUp.clone().text());
+  assert.deepEqual(await followUp.json(), {report:output});
 });
 
 test('invalid and oversized scene requests never start the configured executable', nativeOnly, async t => {

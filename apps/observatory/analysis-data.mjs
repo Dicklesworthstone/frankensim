@@ -1,6 +1,7 @@
 // Native assembly probe exports have their own axes and scalar quantities.
 // They never acquire a synthetic clock by entering the Observatory.
 import {MAX_BYTES, MAX_POINTS} from './protocol.mjs';
+import {readRequirementBudget} from './requirement-data.mjs';
 
 export const ANALYSIS_SCHEMA = 'frankensim.observatory/analysis-v1';
 export const PROBE_SCHEMA = 'frankensim.cli.assembly-probe-series.v1';
@@ -101,7 +102,7 @@ export function readAnalysisReport(report, title = 'Imported assembly analysis')
     }
     return {name, kind, unit, count:probe.count, final, peak, values};
   });
-  return {
+  const snapshot = {
     schema:ANALYSIS_SCHEMA, title, report,
     source:{
       model:'FrankenSim assembly analysis',
@@ -111,6 +112,18 @@ export function readAnalysisReport(report, title = 'Imported assembly analysis')
     analysis:{kind:series.analysis, probes},
     ...(metadata && Object.keys(metadata).length ? {metadata} : {}),
   };
+  // The optional assessment cannot make otherwise valid recorded probes
+  // disappear. Unsupported or malformed budgets remain in the original report
+  // and have a visible reason instead of a manufactured pass/fail assessment.
+  try {
+    snapshot.budget = readRequirementBudget(raw.schema === 'frankensim.cli.result.v1' ? raw.qoi_budget : null);
+    if (snapshot.budget?.requirements.length) snapshot.source.notes.push(
+      'Requirement outcomes are imported native assessments with Estimate authority. A reported pass is not independent verification or experimental validation.');
+  } catch (error) {
+    snapshot.budget = null; snapshot.budgetIssue = error.message;
+    snapshot.source.notes.push('Requirement assessment unavailable: ' + error.message);
+  }
+  return snapshot;
 }
 
 export function validateAnalysisSnapshot(raw) {

@@ -2,6 +2,7 @@
 // time, excitation frequency, physical mode correspondence or spatial geometry.
 import {analysisCSV, matchAnalysisProbes} from './analysis-data.mjs';
 import {drawPlot, palette} from './visuals.mjs';
+import {RequirementResults} from './requirement-ui.mjs';
 const $ = id => document.getElementById(id);
 const node = (tag, text, className) => {const e = document.createElement(tag); if (text != null) e.textContent = text; if (className) e.className = className; return e;};
 const PAGE = 48;
@@ -29,7 +30,7 @@ export class AnalysisWorkspace {
     const panel = node('section', null, 'panel'); panel.id = 'analysis-workspace'; panel.setAttribute('aria-labelledby', 'analysis-title');
     panel.innerHTML = `<header class="analysis-heading"><div><p class="eyebrow" id="analysis-origin"></p><h2 id="analysis-title"></h2></div>
       <div class="analysis-actions"><button id="analysis-csv" class="small-button">All probes CSV ↗</button><button id="analysis-png" class="small-button">Chart PNG ↗</button></div></header>
-      <p id="analysis-boundary" class="analysis-boundary"></p><dl id="analysis-metadata" class="analysis-metadata"></dl>
+      <p id="analysis-boundary" class="analysis-boundary"></p><dl id="analysis-metadata" class="analysis-metadata"></dl><div id="analysis-requirements"></div>
       <section id="analysis-stationary"><h3>Reported quantities</h3><div class="analysis-table-scroll"><table id="analysis-stationary-table"></table></div></section>
       <h3 id="analysis-probe-heading"></h3><p id="analysis-probe-summary" class="small muted"></p>
       <div id="analysis-plot-wrap" class="analysis-plot-wrap"><canvas id="analysis-plot" tabindex="0" aria-label="Reported values by recorded index. Left and right arrow keys inspect source rows."></canvas></div>
@@ -41,6 +42,11 @@ export class AnalysisWorkspace {
       <section id="analysis-baseline-table-section" class="analysis-table-section"><div class="analysis-table-heading"><h3>Baseline source values</h3><div class="analysis-pagination"><button id="analysis-baseline-prev" class="small-button" aria-label="Previous baseline rows">‹</button><span id="analysis-baseline-page"></span><button id="analysis-baseline-next" class="small-button" aria-label="Next baseline rows">›</button></div></div>
         <p id="analysis-baseline-label" class="small muted"></p><div class="analysis-table-scroll"><table id="analysis-baseline-table"></table></div></section>`;
     document.querySelector('.stage-column').append(panel);
+    this.requirements = new RequirementResults({container: $('analysis-requirements'), download, notify, onProbe: name => {
+      const matches = this.probes.map((probe, index) => ({probe, index})).filter(p => p.probe.name === name);
+      if (matches.length !== 1) return notify('This requirement has no uniquely named probe in the recorded values.', true);
+      this.selectProbe(matches[0].index); $('analysis-probe-heading').scrollIntoView({block: 'center'}); $('analysis-probe').focus({preventScroll: true});
+    }});
     const link = node('link'); link.rel = 'stylesheet'; link.href = '/analysis.css'; document.head.append(link);
     $('analysis-unit').addEventListener('change', () => this.selectProbe(this.probes.findIndex((p, i) => groupKey(p, i) === $('analysis-unit').value)));
     $('analysis-probe').addEventListener('change', () => this.selectProbe(Number($('analysis-probe').value)));
@@ -107,6 +113,7 @@ export class AnalysisWorkspace {
     $('analysis-kind').textContent = `${kind[0].toUpperCase() + kind.slice(1)} analysis`;
     $('analysis-origin').textContent = `${this.run.origin.toUpperCase()} · ${s.source.model}`;
     $('analysis-title').textContent = s.title; $('analysis-boundary').textContent = boundaries[kind];
+    this.requirements.render(this.run);
     $('analysis-source').textContent = s.source.material;
     $('analysis-notes').replaceChildren(...s.source.notes.map(text => node('p', text)));
     const groups = new Map(); this.probes.forEach((probe, i) => {const key = groupKey(probe, i); if (!groups.has(key)) groups.set(key, key.startsWith('probe:') ? `${probe.unit} · ${probe.name}` : probe.unit);});

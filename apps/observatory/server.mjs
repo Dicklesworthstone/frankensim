@@ -16,7 +16,8 @@ const assets = {'/': 'index.html', '/index.html': 'index.html', '/styles.css': '
   '/mesh-data.mjs': 'mesh-data.mjs', '/import-vtu.mjs': 'import-vtu.mjs', '/import-files.mjs': 'import-files.mjs',
   '/mesh-ui.mjs': 'mesh-ui.mjs', '/mesh-view.mjs': 'mesh-view.mjs', '/mesh.css': 'mesh.css', '/mesh-raster.mjs': 'mesh-raster.mjs',
   '/mesh-section.mjs': 'mesh-section.mjs', '/system-scene.mjs': 'system-scene.mjs',
-  '/analysis-data.mjs': 'analysis-data.mjs', '/analysis-ui.mjs': 'analysis-ui.mjs', '/analysis.css': 'analysis.css'};
+  '/analysis-data.mjs': 'analysis-data.mjs', '/analysis-ui.mjs': 'analysis-ui.mjs', '/analysis.css': 'analysis.css',
+  '/requirement-data.mjs': 'requirement-data.mjs', '/requirement-ui.mjs': 'requirement-ui.mjs'};
 const types = {html: 'text/html', css: 'text/css', mjs: 'text/javascript'};
 async function ready(engine) { try { await access(engine, constants.X_OK); return (await stat(engine)).isFile(); } catch { return false; } }
 async function body(req, limit=4096) {
@@ -92,7 +93,7 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000} 
       if (!await ready(system?cli:engine)) return send(503, {error: `Native engine is unavailable. Run: ${system?SYSTEM_BUILD:BUILD}`});
       if (active) return send(409, {error: 'Another experiment started while this request was being admitted.'});
       active = true;
-      let dir;
+      let dir, completed;
       try {
         dir = await mkdtemp(join(tmpdir(), 'frankensim-observatory-'));
         if (res.destroyed) return;
@@ -104,21 +105,26 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000} 
           const result=await execute(cli,['--json','system',scene],dir,res,MAX_BYTES);
           if(res.destroyed)return;
           readSystemReport(result.stdout);
-          return send(200,{report:result.stdout});
+          completed={report:result.stdout};
+        } else {
+          const output = join(dir, 'result');
+          const args = packs ? ['--packs', ...packs, String(input.voltage), String(input.duration), '1', output]
+            : ['--demo', String(input.resistivity), String(input.voltage), String(input.duration), '1', output];
+          if (input.support === 'strain') args.push('--fixed-strain', String(input.strain), String(input.limit));
+          const result=await execute(engine,args,dir,res,256*1024),log=result.stdout+'\n'+result.stderr;
+          if (res.destroyed) return;
+          if ((await stat(output + '.csv')).size > MAX_BYTES) throw new Error('Native trace exceeds 8 MiB.');
+          const snapshot = parseNative(await readFile(output + '.csv', 'utf8'), log, input, Boolean(packs));
+          completed={snapshot};
         }
-        const output = join(dir, 'result');
-        const args = packs ? ['--packs', ...packs, String(input.voltage), String(input.duration), '1', output]
-          : ['--demo', String(input.resistivity), String(input.voltage), String(input.duration), '1', output];
-        if (input.support === 'strain') args.push('--fixed-strain', String(input.strain), String(input.limit));
-        const result=await execute(engine,args,dir,res,256*1024),log=result.stdout+'\n'+result.stderr;
-        if (res.destroyed) return;
-        if ((await stat(output + '.csv')).size > MAX_BYTES) throw new Error('Native trace exceeds 8 MiB.');
-        const snapshot = parseNative(await readFile(output + '.csv', 'utf8'), log, input, Boolean(packs));
-        send(200, {snapshot});
       } finally {
         try { if (dir) await rm(dir, {recursive: true, force: true}); } // Only our uniquely created scratch directory.
         finally { active = false; }
       }
+      // Completion means the child has exited and its job slot is available.
+      // Publish after cleanup so an immediate follow-up cannot see a stale busy
+      // flag, and an old request can never clear a newer request's active flag.
+      send(200,completed);
     } catch (error) { send(error.status || 400, {error: error.message || 'Experiment failed.'}); }
   });
   server.headersTimeout = 10000; server.requestTimeout = 15000;

@@ -138,6 +138,39 @@ library and 3 MiB browser-storage budget also apply. Export large analyses to ke
 them durably. Opening an explanation does not execute the assembly in JavaScript
 or start a native process.
 
+### Design requirements and uncertainty
+
+When an explanation includes `frankensim.cli.assembly-qoi-budget.v1`, the analysis
+workspace also shows the native solver's numerical requirement assessments. Each
+row identifies the requirement, probe statistic, declared unit, nominal value,
+limit, nominal margin and recorded **pass**, **fail** or **indeterminate** outcome.
+Select a requirement to inspect its reported decision headroom and all eight
+uncertainty contributions: roundoff, solver algebra, discretization, geometry,
+parameters, boundary conditions, model form and measurement.
+
+The viewer preserves these assessments rather than recalculating them. A positive
+nominal margin can coexist with an indeterminate outcome. Missing contributions
+remain **no-data** with null values and their native reasons; they are never
+replaced with zero. A negligible contribution is separately identified as the
+reported zero allowance. Numeric contributions keep the requirement's unit. No
+total uncertainty or confidence level is inferred from the table.
+
+Supporting reruns expose their numerical settings and recorded success, refusal
+or exhausted-budget status. A refused supporting run does not erase a usable
+nominal result. Likewise, `explain` returning `status: "ok"` only means that the
+lookup succeeded; it does not mean that every requirement passed or that every
+execution stage completed. All requirement outcomes retain **Estimate** authority
+and the result's imported/restored origin. Even a reported pass is not experimental
+validation or an authenticated certificate.
+
+Absent or empty requirement budgets do not imply a pass. An unsupported or
+malformed optional budget shows an explicit unavailable reason while the valid
+probe values remain inspectable. **Requirements CSV** exports one row per
+requirement and uncertainty term, including the native outcome, values, missing
+data states, reasons and owners. The full source report remains available unchanged.
+The viewer admits up to 256 requirements and 1,024 supporting rerun records within
+the existing source-report byte limit.
+
 ## Boundaries
 
 The adapter consumes the example's existing CSV and structured diagnostic fields.

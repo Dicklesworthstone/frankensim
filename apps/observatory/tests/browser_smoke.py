@@ -40,9 +40,11 @@ def module(path):
     text = path.read_text()
     for name in re.findall(r"from\s+['\"]\./([^'\"]+)['\"]", text):
         text = text.replace("'./" + name + "'", repr(module(path.parent / name)))
-    if path.name == 'mesh-ui.mjs':
-        css = base64.b64encode((ROOT / 'mesh.css').read_bytes()).decode()
-        text = text.replace("link.href='/mesh.css'", "link.href='data:text/css;base64," + css + "'")
+    stylesheet = {'mesh-ui.mjs': 'mesh.css', 'analysis-ui.mjs': 'analysis.css'}.get(path.name)
+    if stylesheet:
+        css = base64.b64encode((ROOT / stylesheet).read_bytes()).decode()
+        text = re.sub(r"link\.href\s*=\s*['\"]/" + re.escape(stylesheet) + r"['\"]",
+            lambda _: "link.href='data:text/css;base64," + css + "'", text)
     return 'data:text/javascript;base64,' + base64.b64encode(text.encode()).decode()
 
 with sync_playwright() as playwright:
@@ -174,6 +176,83 @@ with sync_playwright() as playwright:
     if not options.in_memory:
         page.reload()
         expect(page.locator('.run-card').first).to_contain_text('RESTORED')
+
+    # Synthetic assembly transport fixtures; these do not establish native physics.
+    def analysis_probe(name, values, unit, kind):
+        return {'name': name, 'kind': kind, 'unit': unit, 'count': len(values),
+            'final': values[-1], 'peak': max(values), 'values': values}
+
+    modal = {'schema': 'frankensim.cli.assembly-probe-series.v1', 'analysis': 'modal', 'probes': [
+        analysis_probe('modal.frequency_hz', [12.345678901234567, 20], 'Hz', 'modal-spectrum'),
+        analysis_probe('modal.natural_rad_s', [77.6, 125.6], 'rad/s', 'modal-spectrum'),
+        analysis_probe('modal.damping_ratio', [.02, .03], '1', 'modal-spectrum')]}
+    load(modal, 'synthetic-modal.json')
+    expect(page.locator('#analysis-workspace')).to_be_visible()
+    expect(page.locator('#analysis-kind')).to_have_text('Modal analysis')
+    expect(page.locator('#analysis-boundary')).to_contain_text('recorded mode order, not time')
+    expect(page.locator('#analysis-index-label')).to_have_text('Mode order')
+    expect(page.locator('#analysis-values-table thead th')).to_have_text([
+        'Mode order', 'modal.frequency_hz (Hz)', 'modal.natural_rad_s (rad/s)', 'modal.damping_ratio (1)'])
+    expect(page.locator('#analysis-values-table tbody tr').first.locator('td')).to_have_text([
+        '1', '12.345678901234567', '77.6', '0.02'])
+    page.locator('#analysis-plot').focus()
+    page.keyboard.press('ArrowRight')
+    expect(page.locator('#analysis-inspected')).to_have_text('Mode order 2: 20 Hz')
+
+    transient = {'schema': modal['schema'], 'analysis': 'transient', 'probes': [
+        analysis_probe('hot.temperature', [300, 301, 300], 'K', 'temperature')]}
+    load(transient, 'synthetic-transient.json')
+    expect(page.locator('#analysis-index-label')).to_have_text('Recorded row')
+    expect(page.locator('#analysis-boundary')).to_contain_text('does not supply sample times')
+    expect(page.locator('#analysis-values-table thead th')).to_have_text(['Recorded row', 'hot.temperature (K)'])
+    expect(page.locator('#analysis-values-table tbody tr')).to_have_count(3)
+    expect(page.locator('#analysis-inspected')).to_have_text('Recorded row 1: 300 K')
+    expect(page.locator('#analysis-requirements [data-part=summary]')).to_have_text('No requirement assessment supplied in this report.')
+
+    kinds = ['roundoff', 'solver-algebraic', 'discretization', 'geometry',
+        'parameters', 'boundary-conditions', 'model-form', 'measurement']
+    terms = [{'kind': kind, 'state': 'negligible' if i == 0 else 'no-data' if i == 4 else 'measured',
+        'value': 0 if i == 0 else None if i == 4 else .5,
+        'reason': 'Synthetic: material range unavailable' if i == 4 else 'Synthetic numeric bound',
+        'owner': 'synthetic-owner'} for i, kind in enumerate(kinds)]
+    requirement = {'id': 'temperature.limit', 'probe': 'hot.temperature', 'stat': 'max',
+        'qoi': 'hot.temperature.max', 'unit': 'K', 'relation': 'at-most', 'limit': 310,
+        'nominal': 301, 'nominal_margin': 9, 'outcome': 'indeterminate',
+        'budget_hash': 'synthetic-unverified-hash', 'decision_headroom': 5.5,
+        'unmeasured_terms': ['parameters'], 'terms': terms}
+    explanation = {'schema': 'frankensim.cli.result.v1', 'command': 'explain', 'status': 'ok',
+        'run': 'synthetic-run', 'probe_series': transient, 'qoi_budget': {
+            'schema': 'frankensim.cli.assembly-qoi-budget.v1', 'wall_budget_s': 5,
+            'requirements': [requirement], 'extra_runs': []}}
+    original_report = '\n' + json.dumps(explanation, indent=2) + '\n'
+    load(original_report, 'synthetic-explain.json')
+    requirements = page.locator('#analysis-requirements')
+    expect(requirements.locator('[data-part=summary]')).to_contain_text('1 indeterminate')
+    expect(requirements.locator('.outcome-indeterminate')).to_have_text('INDETERMINATE')
+    requirements.get_by_role('button', name='temperature.limit', exact=True).click()
+    expect(requirements.locator('[data-part=facts] dd')).to_have_text([
+        'hot.temperature.max', 'INDETERMINATE', '9 K', '5.5 K'])
+    expect(requirements.locator('[data-part=terms] tbody tr')).to_have_count(8)
+    expect(requirements.locator('[data-part=terms] tbody tr').nth(4).locator('td')).to_have_text([
+        'parameters', 'no-data', 'No data', 'Synthetic: material range unavailable', 'synthetic-owner'])
+    expect(requirements.locator('[data-part=trust]')).to_contain_text('Source claims are unverified')
+    with page.expect_download() as exported:
+        page.locator('#export-native-report').click()
+    assert Path(exported.value.path()).read_bytes() == original_report.encode()
+
+    malformed = copy.deepcopy(explanation)
+    malformed['qoi_budget']['requirements'][0]['terms'] = []
+    load(malformed, 'synthetic-malformed-budget.json')
+    expect(requirements.locator('[data-part=summary]')).to_contain_text('Requirement results unavailable:')
+    expect(requirements.locator('[data-part=summary]')).to_contain_text('Recorded probes remain available')
+    expect(page.locator('#analysis-values-table tbody tr')).to_have_count(3)
+    expect(page.locator('#analysis-inspected')).to_have_text('Recorded row 1: 300 K')
+    expect(requirements.locator('[data-part=csv]')).to_be_disabled()
+    load('time_s,temperature_k\n0,300\n1,301\n', 'returned-signal.csv')
+    expect(page.locator('#analysis-workspace')).to_be_hidden()
+    expect(page.locator('#trace')).to_be_visible()
+    expect(page.locator('#scene-state')).to_contain_text('SIGNALS ONLY · NO GEOMETRY')
+    expect(page.locator('#plot-tabs button')).to_have_count(1)
     assert not errors, errors
     browser.close()
 print('Browser interaction checks passed (' + ('in-memory assets; HTTP/CSP and persistence not covered' if options.in_memory else 'served assets') + '). API fixture is not a Rust execution.')
