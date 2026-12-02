@@ -1,0 +1,18 @@
+# Provenance for official BLAKE3 test vectors (WI-FS-129)
+#
+# Verbatim copy of `test_vectors/test_vectors.json` from the upstream
+# BLAKE3-team/BLAKE3 specification repository. Do not edit `test_vectors.json`.
+# Expected outputs are compared on their first 32 bytes (64 lowercase hex
+# characters), which is the standard 32-byte default output of BLAKE3.
+
+source_repo=https://github.com/BLAKE3-team/BLAKE3
+source_path=test_vectors/test_vectors.json
+upstream_commit=ae3e8e6b3a5ae3190ca5d62820789b17886a0038
+upstream_commit_date=2020-09-29T14:51:49Z
+source_url=https://raw.githubusercontent.com/BLAKE3-team/BLAKE3/ae3e8e6b3a5ae3190ca5d62820789b17886a0038/test_vectors/test_vectors.json
+retrieved_utc=2026-12-01
+file=test_vectors.json
+file_bytes=31922
+cases=35
+sha256=dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624
+blake3=5ac7b61bc38c202ef7a8405f0e4a9ef7579f0d5ef50035ee6574c87fa3228ab7
