@@ -28,6 +28,98 @@ pub struct ApertureForceProgram {
     /// May be unsorted. Equal-time assignments retain input order (last write wins).
     pub events: Vec<ApertureForceEvent>,
 }
+
+/// Attach specimen-bound physical force programs to a valve performance.
+///
+/// Blade slots follow the original mechanics owner. A single-coordinate source
+/// has only slot 0. The host retains its clock, physical footprint, shared
+/// control limits and refusal rules.
+pub trait PlateForceHost: attachment::ForceAttachmentHost {
+    /// Compile and install one physical force program before the first sample.
+    ///
+    /// # Errors
+    /// Refuses invalid or already-bound blades, missing source plates, late
+    /// attachment, or a program outside the host's admissible shape and budget.
+    fn with_plate_forces(
+        mut self,
+        blade: usize,
+        program: ApertureForceProgram,
+    ) -> Result<Self, GestureCompileError> {
+        self.prepare_plate_force_attachment(blade)?.bind(program)?;
+        Ok(self)
+    }
+}
+
+impl<T: attachment::ForceAttachmentHost> PlateForceHost for T {}
+
+mod attachment {
+    use super::{ApertureForceProgram, ForceSchedule, GestureCompileError, PlateApertureReduction};
+
+    pub trait ForceAttachmentHost: Sized {
+        fn prepare_plate_force_attachment(
+            &mut self,
+            blade: usize,
+        ) -> Result<PlateForceAttachment<'_>, GestureCompileError>;
+    }
+
+    pub struct PlateForceAttachment<'a> {
+        plate: &'a PlateApertureReduction,
+        destination: &'a mut Option<ForceSchedule>,
+        samples: u64,
+        budgets: (usize, u64),
+    }
+
+    impl<'a> PlateForceAttachment<'a> {
+        pub(in crate::bernoulli_aperture) fn new(
+            plate: &'a PlateApertureReduction,
+            destination: &'a mut Option<ForceSchedule>,
+            samples: u64,
+            budgets: (usize, u64),
+        ) -> Self {
+            Self { plate, destination, samples, budgets }
+        }
+
+        pub(super) fn bind(self, program: ApertureForceProgram) -> Result<(), GestureCompileError> {
+            let (events, work) = self.budgets;
+            let schedule = ForceSchedule::compile(self.plate, program, self.samples, events, work)?;
+            *self.destination = Some(schedule);
+            Ok(())
+        }
+    }
+}
+pub(in crate::bernoulli_aperture) use attachment::{ForceAttachmentHost, PlateForceAttachment};
+
+#[cfg(feature = "resolved-spatial")]
+pub(in crate::bernoulli_aperture) fn retained_force_plate(
+    source: &crate::bernoulli_aperture::two_sided::LoadedAperture,
+    blade: usize,
+) -> Result<&PlateApertureReduction, GestureCompileError> {
+    use crate::bernoulli_aperture::two_sided::LoadedAperture;
+    match source {
+        LoadedAperture::Single(aperture) if blade == 0 => aperture.plate_reduction(),
+        LoadedAperture::Paired(aperture) => aperture.plates().and_then(|plates| plates.get(blade)),
+        _ => None,
+    }
+    .ok_or_else(|| invalid("physical force footprints require this blade's retained source plate"))
+}
+
+impl ForceAttachmentHost for AperturePerformance {
+    fn prepare_plate_force_attachment(
+        &mut self,
+        blade: usize,
+    ) -> Result<PlateForceAttachment<'_>, GestureCompileError> {
+        if blade != 0 || self.poisoned || self.system.aperture().accepted_steps() != 0
+            || self.forces.is_some()
+        {
+            return Err(invalid("mechanical forces must bind once before performance playback"));
+        }
+        let budgets = self.remaining_control_budgets()?;
+        let plate = self.system.aperture().plate_reduction()
+            .ok_or_else(|| invalid("physical force footprints require a retained plate specimen"))?;
+        Ok(PlateForceAttachment::new(plate, &mut self.forces, self.config.samples, budgets))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Group { sample: u64, force_n: f64, end: usize }
 pub(in crate::bernoulli_aperture) struct ForceSchedule {
@@ -142,18 +234,10 @@ impl AperturePerformance {
     /// # Errors
     /// Missing plate, advanced/poisoned/already-bound performance, invalid site,
     /// event/clock/force, exhausted budget, or failed storage allocation.
-    pub fn with_plate_forces(mut self, program: ApertureForceProgram)
+    pub fn with_plate_forces(self, program: ApertureForceProgram)
         -> Result<Self, GestureCompileError>
     {
-        if self.poisoned || self.system.aperture().accepted_steps() != 0 || self.forces.is_some() {
-            return Err(invalid("mechanical forces must bind once before performance playback"));
-        }
-        let (assignments, work) = self.remaining_control_budgets()?;
-        let plate = self.system.aperture().plate_reduction()
-            .ok_or_else(|| invalid("physical force footprints require a retained plate specimen"))?;
-        self.forces = Some(ForceSchedule::compile(plate, program, self.config.samples,
-            assignments, work)?);
-        Ok(self)
+        PlateForceHost::with_plate_forces(self, 0, program)
     }
     /// Specimen-derived work-conjugate ports; empty for pressure-only playback.
     #[must_use]

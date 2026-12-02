@@ -17,6 +17,14 @@
 
 ## New sections (newest first)
 
+### Physical force program attachment
+
+The scalar, paired, two-sided and loaded DG performance owners implement
+`PlateForceHost`. Each admits a blade's original plate, mechanical clock
+and remaining control budget. The common attachment compiles the force
+program and publishes its complete schedule in one operation. Existing
+builder methods call the same attachment.
+
 ### Paired valve port account
 
 The paired aperture publishes two fluid pressure/flux ports and independent

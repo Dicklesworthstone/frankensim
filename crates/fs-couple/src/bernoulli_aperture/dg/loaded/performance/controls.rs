@@ -1,11 +1,26 @@
 //! Reuse the original source-mesh force and pressure compilers.
 use super::{ForceSchedule, GestureCompileError, LoadedDgPerformance, PressureSchedule, invalid};
 use crate::bernoulli_aperture::dynamic::force::PlateForcePort;
-use crate::bernoulli_aperture::performance::force::{ApertureForceEvent, ApertureForceProgram};
+use crate::bernoulli_aperture::performance::force::{
+    ApertureForceEvent, ApertureForceProgram, ForceAttachmentHost, PlateForceAttachment, PlateForceHost,
+    retained_force_plate,
+};
 use crate::bernoulli_aperture::two_sided::LoadedAperture;
 use crate::bernoulli_aperture::two_sided::observer::schedule::spatial_pressures::MaterialPressureEvent;
 use crate::render::RenderError;
 use crate::render::schedule::reed::TongueContactInput;
+
+impl ForceAttachmentHost for LoadedDgPerformance {
+    fn prepare_plate_force_attachment(
+        &mut self,
+        blade: usize,
+    ) -> Result<PlateForceAttachment<'_>, GestureCompileError> {
+        self.admit_force_attachment(blade)?;
+        let plate = retained_force_plate(self.system.aperture(), blade)?;
+        let budgets = self.remaining_control_budgets()?;
+        Ok(PlateForceAttachment::new(plate, &mut self.plate_forces[blade], self.config.samples, budgets))
+    }
+}
 
 impl LoadedDgPerformance {
     fn admit_force_attachment(&self, blade: usize) -> Result<(), GestureCompileError> {
@@ -115,19 +130,9 @@ impl LoadedDgPerformance {
     /// source plate. Material-modal sources instead use their complete force port
     /// through with_material_plate_force_controls; no modal column is discarded.
     pub fn with_plate_forces(
-        mut self, blade: usize, program: ApertureForceProgram,
+        self, blade: usize, program: ApertureForceProgram,
     ) -> Result<Self, GestureCompileError> {
-        self.admit_force_attachment(blade)?;
-        let plate = match self.system.aperture() {
-            LoadedAperture::Single(a) if blade == 0 => a.plate_reduction(),
-            LoadedAperture::Paired(a) => a.plates().map(|p| &p[blade]),
-            _ => None,
-        }.ok_or_else(|| invalid("physical force footprints require this blade's retained source plate"))?;
-        let (assignments, work) = self.remaining_control_budgets()?;
-        self.plate_forces[blade] = Some(ForceSchedule::compile(
-            plate, program, self.config.samples, assignments, work,
-        )?);
-        Ok(self)
+        PlateForceHost::with_plate_forces(self, blade, program)
     }
 
     /// Signed pressure amplitude [Pa] on one previously bound material pressure

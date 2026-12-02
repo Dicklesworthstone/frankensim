@@ -1,7 +1,7 @@
 use super::*;
 use fs_couple::bernoulli_aperture::dynamic::force::PlateForceFootprint;
 use fs_couple::bernoulli_aperture::performance::{AperturePerformance, CoupledAperture};
-use fs_couple::bernoulli_aperture::performance::force::{ApertureForceEvent as Event, ApertureForceProgram};
+use fs_couple::bernoulli_aperture::performance::force::{ApertureForceEvent as Event, ApertureForceProgram, PlateForceHost};
 use fs_couple::bernoulli_aperture::network::ApertureNetwork;
 use fs_couple::pcm_wav::observation::DecimatedRenderer;
 use fs_couple::pcm_wav::stream::{Pcm16WavStream, ScheduledWavProgress, render_pressure_pcm16};
@@ -40,6 +40,19 @@ fn trace(mut r: AperturePerformance, block: usize) -> (Vec<f64>,AperturePerforma
     let mut out=vec![0.0;r.config().samples as usize];
     for part in out.chunks_mut(block) {r.block(part).unwrap();}
     (out,r)
+}
+
+#[test]
+fn common_plate_force_entry_matches_scalar_builder_and_refuses_a_second_blade() {
+    let mut common = PlateForceHost::with_plate_forces(runtime(INPUT, 37), 0, program()).unwrap();
+    let mut legacy = runtime(INPUT, 37).with_plate_forces(program()).unwrap();
+    let mut actual = [0.0; 37];
+    let mut expected = [0.0; 37];
+    common.block(&mut actual).unwrap();
+    legacy.block(&mut expected).unwrap();
+    assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+    assert_eq!(common.applied_force_controls(), legacy.applied_force_controls());
+    assert!(PlateForceHost::with_plate_forces(runtime(INPUT, 37), 1, program()).is_err());
 }
 
 #[test]

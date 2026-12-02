@@ -5,7 +5,7 @@ use fs_couple::bernoulli_aperture::{dynamic::{ApertureState, DynamicAperture},
     dynamic::force::{PlateForceFootprint, PlateForcePort},
     network::{NetworkNode, TubeNetworkSpec, TubeSection},
     paired::{BladeState, PairedAperture, PairedApertureLimits},
-    performance::{AperturePerformanceConfig, force::{ApertureForceEvent, ApertureForceProgram}},
+    performance::{AperturePerformanceConfig, force::{ApertureForceEvent, ApertureForceProgram, PlateForceHost}},
     two_sided::{ApertureDuctSpec, LoadedAperture, TwoSidedAperture, TwoSidedDrive,
         TwoSidedLimits, ValveSide, combined_inlet_state,
         observer::{TwoSidedPressure, schedule::ScheduledTwoSidedPressure}}};
@@ -180,7 +180,8 @@ fn physical_plate_loads_on_single_and_independent_blades_match_direct_substep_ph
 fn bad_attachments_missing_geometry_and_combined_budgets_refuse_cold() {
     let plates = plates();let a = program(&plates[0],1.0);let b = program(&plates[1],1.0);
     assert!(player(&plates,false,config()).with_plate_forces(1,b.clone()).is_err());
-    assert!(player(&plates,true,config()).with_plate_forces(2,b.clone()).is_err());
+    assert!(PlateForceHost::with_plate_forces(player(&plates, true, config()), 1, b.clone()).is_ok());
+    assert!(PlateForceHost::with_plate_forces(player(&plates, true, config()), 2, b.clone()).is_err());
     assert!(player(&plates,true,config()).with_plate_forces(0,a.clone()).unwrap()
         .with_plate_forces(0,a.clone()).is_err());
     let mut p = player(&plates,true,config());p.set_blade_forces([1e-5,0.0]).unwrap();
