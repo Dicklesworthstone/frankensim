@@ -5,6 +5,8 @@ import {MESH_SCHEMA, MESH_LIMITS, fail, validateMeshSnapshot} from './mesh-data.
 import {parseVTK, parsePVD, localVTKPath} from './import-vtu.mjs';
 import {ANALYSIS_SCHEMA, PROBE_SCHEMA, readAnalysisReport, validateAnalysisSnapshot} from './analysis-data.mjs';
 
+import {isSystemResultSchema, readSystemReport} from './system-scene.mjs';
+
 export function importKind(files) {
   const selected=Array.from(files);
   if (!selected.length) fail('Select a result file.');
@@ -28,7 +30,7 @@ const systemUnits = new Map(Object.entries({
 async function systemSignal(report, title, chooseChannels) {
   const rows = report.samples;
   if (!Array.isArray(rows) || rows.length < 2 || rows.length > MAX_POINTS)
-    fail(`Import a system result with 2–${MAX_POINTS} recorded samples. Set sample_every_s in the scene before running it.`);
+    fail(`Import a system result with 2–${MAX_POINTS} recorded samples. Set the scene’s sample interval before running it.`);
   const channels = new Map();
   let previousTime = -1;
   for (const [index, row] of rows.entries()) {
@@ -87,7 +89,7 @@ async function systemSignal(report, title, chooseChannels) {
   }))}});
 }
 
-export async function readImport(files, {lengthUnit,timeUnit,chooseChannels}={}) {
+export async function readImport(files, {lengthUnit,timeUnit,chooseChannels,onSystemReport}={}) {
   const selected=Array.from(files),kind=importKind(selected);
   if (selected.length>MESH_LIMITS.frames+1) fail('Select at most one PVD collection and 512 frame files.');
   const paths=new Map(); let bytes=0;
@@ -124,7 +126,11 @@ export async function readImport(files, {lengthUnit,timeUnit,chooseChannels}={})
     if (raw.schema === ANALYSIS_SCHEMA) return validateAnalysisSnapshot(raw);
     if (file.size>MAX_BYTES || new TextEncoder().encode(text).length>MAX_BYTES) fail('Signal and analysis JSON files remain limited to 8 MiB.');
     if (raw.schema === PROBE_SCHEMA || raw.schema === 'frankensim.cli.result.v1') return readAnalysisReport(text, title);
-    if (raw.schema === 'frankensim.system.result.v0') return systemSignal(raw, title, chooseChannels);
+    if (isSystemResultSchema(raw.schema)) {
+      const snapshot = await systemSignal(readSystemReport(text), title, chooseChannels);
+      if (snapshot) onSystemReport?.(text);
+      return snapshot;
+    }
     return validateSignalSnapshot(raw);
   }
   const scales={s:1,ms:.001,us:.000001};

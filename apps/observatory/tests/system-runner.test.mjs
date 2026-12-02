@@ -74,7 +74,7 @@ async function fixture(t, body) {
     '  assert.ok(isAbsolute(args[2])); assert.equal(dirname(args[2]), process.cwd());',
     "  const source = readFileSync(args[2], 'utf8');",
     '  const scene = JSON.parse(source);',
-    '  assert.equal(source.trim(), JSON.stringify(scene));',
+    "  if (scene.schema === 'frankensim.system.v0') assert.equal(source.trim(), JSON.stringify(scene));",
     '  writeFileSync(receipt, JSON.stringify({args, source, pid:process.pid}));',
     body,
     '} else {',
@@ -131,6 +131,75 @@ test('native report admission preserves exact recorded times and refuses another
   assert.deepEqual(readSystemReport(output), report);
   assert.throws(() => readSystemReport(JSON.stringify({...report, schema:'frankensim.cli.result.v1'})));
   assert.throws(() => readSystemReport('not JSON'));
+});
+
+
+const sceneV1 = {
+  schema:'frankensim.system.v1', units:{system:'SI'},
+  duration:'100 ms', step:{value:10,unit:'ms'}, sample_every:'0.05 s',
+  elements:[{id:'body',kind:'heat_capacity',capacity:'50 J/K',temperature:'293.15 K'},
+    {id:'heater',kind:'heater',power:'30 W'}],
+  connections:scene.connections,
+};
+const reportV1 = {...report, schema:'frankensim.system.result.v1',
+  scene_schema:sceneV1.schema, scene_digest:'a'.repeat(64), element_ids:['body','heater']};
+
+test('v1 retains authored quantities and budgets both supported element representations in SI', () => {
+  const byId = Object.fromEntries(sceneV1.elements.map(e => [e.id, e]));
+  for (const elements of [sceneV1.elements, byId]) {
+    const authored = {...sceneV1, elements};
+    const result = readSystemScene(JSON.stringify(authored));
+    assert.deepEqual(result.scene, authored);
+    assert.deepEqual(result.summary, readSystemScene(JSON.stringify(scene)).summary);
+  }
+  for (const [duration, seconds] of [['1 min',60], ['1 h',3600], ['1e6 us',1], ['1e6 µs',1], ['1e9 ns',1]]) {
+    const clock = readSystemScene(JSON.stringify({...sceneV1, duration, step:duration, sample_every:duration}));
+    assert.equal(clock.summary.duration_s, seconds);
+  }
+  for (const unit of ['K', '', 'm/s']) {
+    assert.throws(() => readSystemScene(JSON.stringify({...sceneV1, step:{value:1, unit}})));
+  }
+  for (const step of [0.01, '0.01', '-1 ms', '1e999 s', '1e-9 ms']) {
+    assert.throws(() => readSystemScene(JSON.stringify({...sceneV1, step})));
+  }
+  assert.throws(() => readSystemScene(JSON.stringify({...sceneV1, sample_every:'0.0001 ms'})));
+  for (const catalog of [{packs:['example.fsmcdpk']}, {stores:['catalog.db']}]) {
+    assert.throws(() => readSystemScene(JSON.stringify({...sceneV1, card_catalog:catalog})));
+  }
+  assert.throws(() => readSystemScene(JSON.stringify({...sceneV1, elements:[sceneV1.elements[0], sceneV1.elements[0]]})));
+  assert.throws(() => readSystemScene(JSON.stringify({...sceneV1, elements:{wheel:sceneV1.elements[0]}})));
+  const duplicate = JSON.stringify(sceneV1).replace('"power":', '"power":"10 W","power":');
+  assert.throws(() => readSystemScene(duplicate), /Repeated JSON member/);
+  const escaped = JSON.stringify(sceneV1).replace('"power":', '"po\\u0077er":"10 W","power":');
+  assert.throws(() => readSystemScene(escaped), /Repeated JSON member/);
+});
+
+test('v1 report identity and native channels survive admission and import', async () => {
+  const original = JSON.stringify(reportV1);
+  assert.deepEqual(readSystemReport(original,sceneV1), reportV1);
+  assert.throws(() => readSystemReport(original,scene));
+  assert.throws(() => readSystemReport(output,sceneV1));
+  for (const wrong of [{scene_digest:'unknown'}, {scene_schema:scene.schema}, {element_ids:[]}, {element_ids:['','heater']}, {element_ids:['body','body']}, {element_ids:['body','other']}]) {
+    assert.throws(() => readSystemReport(JSON.stringify({...reportV1,...wrong}),sceneV1));
+  }
+  const file = {name:'v1-report.json',size:new TextEncoder().encode(original).length,text:async () => original};
+  let retained;
+  const snapshot = await readImport([file], {chooseChannels:rows => rows.map(r => r.name), onSystemReport:text => {retained=text;}});
+  assert.equal(retained, original);
+  assert.deepEqual(snapshot.traces.time_s, [0,0.05,0.1]);
+  assert.deepEqual(snapshot.traces.series.map(s => [s.label,s.unit,s.values]),
+    [['body.temperature_k','K',[293.15,293.18,293.21]], ['heater.energy_in_j','J',[0,1.5,3]]]);
+});
+
+test('v1 native transport retains the exact submitted scene and report bytes', nativeOnly, async t => {
+  const nativeOutput = JSON.stringify(reportV1, null, 2) + '\n';
+  const child = await fixture(t, '  process.stdout.write(' + JSON.stringify(nativeOutput) + ');');
+  const app = await start(t, {cli:child.path});
+  const source = '\n' + JSON.stringify(sceneV1,null,2) + '\n';
+  const response = await app.run(source);
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(await response.json(), {report:nativeOutput});
+  assert.equal(JSON.parse(await readFile(child.receipt,'utf8')).source, source);
 });
 
 test('system endpoint requires local authorization and reports a missing binary without launching', async t => {
