@@ -68,13 +68,29 @@ fn resolved_cli_keeps_original_pressure_decimation_and_physical_source_receipts(
             }
             assert!(metadata.contains(&format!("\"nsf_dt_s\":{dt:e}")));
             if case == 2 {
-                assert!(metadata.contains("\"reservoir_observation\":{\"kind\":\"original-tile-continuum-flow-Rayleigh\""));
-                assert!(metadata.contains("\"grid_cells\":[[5,2,1]]"));
-                assert!(metadata.contains("\"bore_observation_scope\":"));
-                assert!(metadata.contains("\"reservoir_aperture\":{\"kind\":\"prescribed-exterior-ghost-state\""));
-                assert!(metadata.contains("\"cell_count\":1"));
-                assert!(metadata.contains("\"mass_account\":{\"field\":\"reservoir_mass_out_kg\",\"unit\":\"kg\",\"positive\":\"out of resolved fluid\"}"));
-                assert!(metadata.contains("\"energy_account\":{\"field\":\"flow.open_energy_j\",\"unit\":\"J\",\"positive\":\"into resolved fluid\"}"));
+                let receipt = json::JsonValue::parse(&metadata).unwrap();
+                let resolved = receipt.get("resolved_input").unwrap();
+                let observation = resolved.get("reservoir_observation").unwrap();
+                assert_eq!(observation.f64_field("aperture"), Some(0.0));
+                assert_eq!(observation.str_field("kind"), Some("original-tile-continuum-flow-Rayleigh"));
+                let grid_cells = json::JsonValue::parse("[[5,2,1]]").unwrap();
+                assert_eq!(observation.get("grid_cells"), Some(&grid_cells));
+                assert!(resolved.get("bore_observation_scope").is_some());
+                let [aperture] = resolved.get("reservoir_apertures").unwrap().as_array().unwrap() else {
+                    panic!("the side aperture fixture declares exactly one reservoir");
+                };
+                assert_eq!(aperture.f64_field("aperture"), Some(0.0));
+                assert_eq!(aperture.str_field("kind"), Some("prescribed-exterior-ghost-state"));
+                assert_eq!(aperture.f64_field("cell_count"), Some(1.0));
+                for (key, field, unit) in [
+                    ("mass_account", "reservoir_exchanges[aperture].mass_out_kg", "kg"),
+                    ("energy_account", "reservoir_exchanges[aperture].total_energy_out_j", "J"),
+                ] {
+                    let account = aperture.get(key).unwrap();
+                    assert_eq!(account.str_field("field"), Some(field));
+                    assert_eq!(account.str_field("unit"), Some(unit));
+                    assert_eq!(account.str_field("positive"), Some("out of resolved fluid"));
+                }
             }
         }
     }
@@ -116,16 +132,17 @@ fn both_aperture_roles_survive_native_render_and_sidecar_on_either_face() {
         let source = ResolvedDgFilePerformance::from_bytes(text.as_bytes(), 4,
             Arc::new(CancelGate::new_clock_free())).unwrap();
         assert_eq!(source.renderer().system().coupled_face_is_high(), high);
-        let mut renderer = source.into_renderer();
-        let mut pressure = [0.0; 4];
+        let info = source.info();
+        let mut renderer = DecimatedRenderer::new(source.into_renderer(), info.sample_rate_hz, 48_000, 4).unwrap();
+        let mut pressure = vec![0.0; renderer.output_samples_for(info.samples).unwrap() as usize];
         renderer.block(&mut pressure).unwrap();
-        let expected = encode_pcm16_wav(&pressure, 96000, 20.0).unwrap().0;
+        let expected = encode_pcm16_wav(&pressure, 48_000, info.full_scale_pa).unwrap().0;
         let input = dir.join(format!("two-apertures-{high}.performance"));
         let output = dir.join(format!("two-apertures-{high}.wav"));
         std::fs::write(&input, text).unwrap();
         success(Command::new(env!("CARGO_BIN_EXE_music_render"))
             .arg("resolved").arg(&input).arg(&output)
-            .args(["--block", "3", "--self-contained"]).output().unwrap());
+            .args(["--block", "3", "--decimate", "--self-contained"]).output().unwrap());
         assert_eq!(std::fs::read(&output).unwrap(), expected);
         let metadata = std::fs::read_to_string(output.with_extension("provenance.json")).unwrap();
         let coupled = metadata.split("\"coupled_patch\":{").nth(1).unwrap()
