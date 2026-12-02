@@ -1,0 +1,31 @@
+(assembly "gas_piston_double_acting"
+  (version 1) (units "SI") (seed 0x44)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 300K :ambient-pressure 90000Pa)
+  (time-plan :horizon 0.02s :dt 0.0005s :sample-rate 2000Hz)
+  (part "piston" :kind rigid-body :geometry (box 0.1m 0.1m 0.1m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped)
+  (part "gas_left" :kind cavity :geometry (cylinder 0.15m 0.20m)
+    :material "N2" :query-at (pressure 90000Pa)
+    :physics (fluid) :fidelity lumped)
+  (part "gas_right" :kind cavity :geometry (cylinder 0.15m 0.20m)
+    :material "N2" :query-at (pressure 90000Pa)
+    :physics (fluid) :fidelity lumped)
+  ; Opposing adiabatic chambers on one rigid piston: static equilibrium pressures cancel (+p0*A - p0*A = 0).
+  (interface "face_left" :kind piston-face :a "piston" :b "gas_left" :sign 1)
+  (interface "face_right" :kind piston-face :a "piston" :b "gas_right" :sign -1)
+  ; Applied +500 N drive compresses gas_right while expanding gas_left in exact antiphase.
+  (source "drive" :part "piston" :port "mechanics" :history (constant 500N))
+  (probe "piston_pos" :kind field-quantity :target "piston" :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 2000Hz)
+  (probe "piston_vel" :kind field-quantity :target "piston" :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 2000Hz)
+  (probe "gas_left_temp" :kind field-quantity :target "gas_left" :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 2000Hz)
+  (probe "gas_right_temp" :kind field-quantity :target "gas_right" :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 2000Hz)
+  (analysis-options :modal-max 4)
+  ; Declared illustrative limits on double-acting adiabatic Ruchardt frequency (sqrt(2)*f_single) and compressed-chamber temperature.
+  (requirement "double_ruchardt_freq" :analysis modal :probe "modal.frequency_hz" :stat max :relation at-least :limit 16.0Hz)
+  (requirement "gas_right_temp_max" :analysis transient :probe "gas_right_temp" :stat max :relation at-most :limit 310K)
+)
