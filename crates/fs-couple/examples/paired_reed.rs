@@ -2,7 +2,9 @@
 //! Usage: paired_reed INPUT.paired NEW_OUTPUT.wav FULL_SCALE_PA
 //! Input sections are explicitly authored numerical data, not measured cane.
 use fs_couple::bernoulli_aperture::network::{NetworkNode, TubeNetworkSpec, TubeSection};
-use fs_couple::bernoulli_aperture::paired::{BladeState, PairedAperture, PairedApertureLimits};
+use fs_couple::bernoulli_aperture::paired::{
+    BladePropagator, BladeState, PairedAperture, PairedApertureLimits,
+};
 use fs_couple::bernoulli_aperture::paired_network::PairedApertureNetwork;
 use fs_couple::bernoulli_aperture::plate::{PlateApertureOptions, PlateApertureReduction};
 use fs_couple::bernoulli_aperture::radiation::BaffledRadiationLoad;
@@ -130,10 +132,10 @@ fn build(input: &Input, gate: &CancelGate) -> Result<PairedApertureNetwork,Strin
     let contact=Obstacle::new(vec![-1.0],1,1,vec![0.0],vec![1.0],1e8,2.0,
         "authored shared blade contact; not a measured cane interface".into())
         .and_then(|c|c.with_internal_loss(0.5)).map_err(|e|e.to_string())?;
-    let pair=PairedAperture::from_plates(plates,gas,z,dt,input.samples,
+    let pair=PairedAperture::from_plates_with_propagator(plates,gas,z,dt,input.samples,
         PairedApertureLimits {maximum_abs_displacement_m:0.001,maximum_abs_velocity_m_s:10.0,
             maximum_energy_j:1.0,max_evaluations:256,velocity_tolerance_m_s:1e-15,relative_tolerance:1e-13},
-        [BladeState::default();2],contact).map_err(|e|e.to_string())?;
+        [BladeState::default();2],contact,BladePropagator::ExactZoh).map_err(|e|e.to_string())?;
     PairedApertureNetwork::new(pair,graph,vec![gas],gate).map_err(|e|e.to_string())
 }
 

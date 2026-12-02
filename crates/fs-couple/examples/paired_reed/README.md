@@ -19,6 +19,9 @@ Only the second blade's density differs. Both files retain the same elasticity,
 thickness, loss ratio, atmosphere, geometry and blowing-pressure program. Mass
 and natural frequencies are derived by the original plate eigensolver; the
 shared slit, both pressure faces and bore react to that change during stepping.
+The example uses exact zero-order-hold propagation for each blade's linear
+motion at the authored clock. The coupled fluid and contact solve and the
+example's time-resolution check still run on that clock.
 The explicit loss ratio is unchanged, so its dimensional viscous coefficient
 also changes consistently with mass. No stiffness or pressure is retuned to
 hide the substitution. The second file is a **synthetic property experiment**,
