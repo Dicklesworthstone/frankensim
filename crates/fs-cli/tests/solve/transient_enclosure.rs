@@ -166,7 +166,9 @@ fn run(spec: &ProjectSpec, cards: &CardPackSet) -> Solved {
         - n(energy, "neumann_out_w") - n(energy, "robin_out_w");
     close(net_w, n(last, "net_input_w"), 2e-8);
     close(n(energy, "storage_w"), n(last, "stored_energy_change_j") / n(last, "dt_s"), 2e-8);
-    close(n(energy, "closure_w"), n(last, "energy_residual_j") / n(last, "dt_s"), 2e-8);
+    // The endpoint reports closure as input minus storage, the trajectory
+    // its residual as storage minus input: the same defect, opposite signs.
+    close(n(energy, "closure_w"), -n(last, "energy_residual_j") / n(last, "dt_s"), 2e-8);
     let receipts = stage_receipt_hashes(&ledger, &run);
     let report = String::from_utf8(artifact_bytes(&ledger, &receipts[6])).unwrap();
     let html = String::from_utf8(artifact_bytes(&ledger,

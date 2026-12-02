@@ -516,8 +516,11 @@ fn g0_local_enclosure_refuses_foreign_source_owners_and_uncovered_initial_states
         let narrow = material(&[(295.0, 0.4), (450.0, 0.8)], "uncovered-initial-source");
         let refusal = refused_before_solution(&fixture(&narrow, open), &narrow.cards);
         assert!(refusal.what.contains("emissivity"), "{refusal:?}");
+        // The fs-matdb query now refuses first: no claim's domain holds 293.15 K.
         assert!(
-            refusal.what.contains("does not cover") || refusal.what.contains("extrapolat"),
+            refusal.what.contains("does not cover")
+                || refusal.what.contains("extrapolat")
+                || refusal.what.contains("NoClaimInDomain"),
             "{refusal:?}"
         );
     }
