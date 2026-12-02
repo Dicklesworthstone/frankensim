@@ -2751,3 +2751,826 @@ fn stage4_hairspring_rad_requirement_populates_torsional_roundoff() {
         "expected measured rad roundoff on balance_hairspring: {hs_qb}"
     );
 }
+
+fn balance_temp_fsim(
+    name: &str,
+    bal_exp_clause: &str,
+    spring_mat: &str,
+    spring_query_at: &str,
+    w0: f64,
+) -> String {
+    format!(
+        r#"(assembly "{name}" (version 1) (units "SI") (seed 0x48)
+  (versions (constellation "2026-07") (workspace "test-v1")) (budget (wall 600s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 600s :ops (assembly.*)) (reference-state unloaded)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1.0s :dt 0.001s :sample-rate 1000Hz)
+  (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m)
+    :material "beryllium-copper-c17200-ngk-reference"
+    :query-at (temperature 293.15K source-temper-known 0 source-pressure-known 0)
+    {bal_exp_clause}
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s {w0:?}rad/s)))
+  (part "hairspring" :kind spring-beam :geometry (spiral-spring :inner-radius 0.0005m
+    :outer-radius 0.0025m :turns 12 :blade-thickness 0.00005m :blade-height 0.0003m)
+    :material "{spring_mat}" :query-at ({spring_query_at})
+    :physics (mechanics) :fidelity lumped)
+  (joint "staff" :kind revolute :parent root :child "balance" :axis (0.0 0.0 1.0)
+    :spring "hairspring")
+  (probe "turn" :kind field-quantity :target "balance" :sample-rate 1000Hz
+    :quantity "angle" :dims (0 0 0 0 0 0)))"#
+    )
+}
+
+fn becu_exp_clause(temp_k: f64) -> String {
+    format!(
+        ":expansion-material \"beryllium-copper-nist-thermal-reference\" \
+         :expansion-query-at (temperature {temp_k}K engineering-reference-model 1 \
+         source-family-nist-beryllium-copper 1 source-processing-known 0 \
+         source-pressure-known 0 source-specimens-matched 0 source-orientation-known 0 \
+         source-product-form-known 0 source-temper-known 0)"
+    )
+}
+
+fn invar_query_at(temp_k: f64) -> String {
+    format!(
+        "temperature {temp_k}K engineering-reference-model 1 \
+         source-family-nist-invar-fe36ni 1 source-processing-known 0 \
+         source-pressure-known 0 source-specimens-matched 0 source-orientation-known 0 \
+         source-product-form-known 0 source-temper-known 0"
+    )
+}
+
+/// Recovers the discrete midpoint frequency `omega` from a sine turn series
+/// `theta_n = (w0 / omega) sin(n phi)`, `phi = 2 atan(omega dt / 2)`, verifying
+/// every sample against the closed form.
+fn verify_midpoint_beat_and_omega(
+    turn: &[f64],
+    k_theta: f64,
+    inertia: f64,
+    w0: f64,
+    dt: f64,
+) -> f64 {
+    assert_eq!(turn.len(), 1001);
+    let omega = (k_theta / inertia).sqrt();
+    let phi = 2.0 * (0.5 * omega * dt).atan();
+    let amplitude = w0 / omega;
+    for (n, &got) in (0_u32..).zip(turn) {
+        let nf = f64::from(n);
+        let want = amplitude * (nf * phi).sin();
+        let tol = 64.0 * f64::EPSILON * (nf + 1.0) * amplitude;
+        assert!(
+            (got - want).abs() <= tol,
+            "step {n}: turn {got}, closed form {want}"
+        );
+    }
+    // Extract discrete phase increment directly from the probed turn series
+    // via `2 cos(phi) = (theta_{n+1} + theta_{n-1}) / theta_n` at peak swing.
+    let peak = (1..turn.len() - 1)
+        .max_by(|&a, &b| turn[a].abs().total_cmp(&turn[b].abs()))
+        .unwrap();
+    let cos_phi = 0.5 * (turn[peak + 1] + turn[peak - 1]) / turn[peak];
+    let phi_obs = cos_phi.clamp(-1.0, 1.0).acos();
+    2.0 * (0.5 * phi_obs).tan() / dt
+}
+
+/// Synthetic Elinvar-condition hairspring test fixture (explicitly labeled as a
+/// test fixture, not a measured alloy card) satisfying Guillaume's thermal
+/// compensation condition `(1/E)dE/dT + 3*alpha_s - 2*alpha_b = 0` against the
+/// real NIST BeCu balance expansion over `275..293 K`.
+fn synthetic_elinvar_pack(alpha_b: f64) -> RawCardPack {
+    let mut claims = ClaimSet::new();
+    let obs = reg_obs(&mut claims, "synthetic-elinvar-fixture");
+    let alpha_s = 6.0e-6_f64;
+    let e_293 = 185.0e9_f64;
+    // Exact secant compensation: E(275) * lambda_s(275)^3 / lambda_b(275)^2 = E(293).
+    let dt = -18.0_f64;
+    let lambda_s_275 = 1.0 + alpha_s * dt;
+    let lambda_b_275 = 1.0 + alpha_b * dt;
+    let e_275 = e_293 * lambda_b_275.powi(2) / lambda_s_275.powi(3);
+    let temp = Dims([0, 0, 0, 1, 0, 0]);
+    claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("young-modulus", MODULUS),
+            value: PropertyValue::Curve {
+                abscissa: "temperature".to_owned(),
+                abscissa_dims: temp,
+                knots: vec![(275.0, e_275), (293.0, e_293)],
+                dims: MODULUS,
+            },
+            validity: ValidityDomain::unconstrained().with("temperature", 275.0, 293.0),
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::LinearInside,
+            observations: vec![obs],
+            provenance: prov("synthetic-elinvar-fixture-E"),
+        })
+        .unwrap();
+    claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("linear-expansion-relative-to-293k", Dims::NONE),
+            value: PropertyValue::Curve {
+                abscissa: "temperature".to_owned(),
+                abscissa_dims: temp,
+                knots: vec![(275.0, alpha_s * dt), (293.0, 0.0)],
+                dims: Dims::NONE,
+            },
+            validity: ValidityDomain::unconstrained().with("temperature", 275.0, 293.0),
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::LinearInside,
+            observations: vec![obs],
+            provenance: prov("synthetic-elinvar-fixture-eps"),
+        })
+        .unwrap();
+    pack_from_claims("synthetic-elinvar-fixture", claims)
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.13.2`: pocket-watch temperature error
+/// (`s/day/K`) emerges from unmodified NIST `E(T)` and `linear-expansion-relative-to-293k`
+/// cards + NGK BeCu density through a `.fsim` assembly:
+/// 1. Uncompensated NIST 304 stainless hairspring + BeCu balance (`275 K -> 293 K`):
+///    `-19.118 s/day/K`; removing the balance expansion card shifts rate by `+1.496 s/day/K`.
+/// 2. NIST Invar Fe-36Ni hairspring + BeCu balance (`273.15 K -> 293.15 K -> 298 K`):
+///    Guillaume's positive `dE/dT` flips rate error to `+24.243` and `+19.808 s/day/K`.
+/// 3. Synthetic Elinvar-condition hairspring + real NIST BeCu balance: cancels drift to
+///    `< 0.05 s/day/K`, and removing the balance expansion card breaks compensation by `+1.496 s/day/K`.
+/// 4. Out-of-domain temperatures, missing guard axes, and expansion cards without
+///    `linear-expansion-relative-to-293k` refuse by name.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn balance_hairspring_rate_per_kelvin_emerges_from_nist_e_and_expansion_cards() {
+    let load = |file: &str, bytes: &[u8]| RawCardPack {
+        kind: CardPackKind::Material,
+        source: file.to_owned(),
+        bytes: bytes.to_vec(),
+        expect: None,
+    };
+    let s304 = load(
+        "stainless-304-nist-cryogenic.fsmcdpk",
+        include_bytes!("../../../examples/assemblies/packs/stainless-304-nist-cryogenic.fsmcdpk"),
+    );
+    let invar = load(
+        "invar-fe36ni-nist-thermal-reference.fsmcdpk",
+        include_bytes!(
+            "../../../examples/assemblies/packs/invar-fe36ni-nist-thermal-reference.fsmcdpk"
+        ),
+    );
+    let becu_rho = load(
+        "beryllium-copper-c17200-ngk-reference.fsmcdpk",
+        include_bytes!(
+            "../../../examples/assemblies/packs/beryllium-copper-c17200-ngk-reference.fsmcdpk"
+        ),
+    );
+    let becu_exp = load(
+        "beryllium-copper-nist-thermal-reference.fsmcdpk",
+        include_bytes!(
+            "../../../examples/assemblies/packs/beryllium-copper-nist-thermal-reference.fsmcdpk"
+        ),
+    );
+
+    // Exact NIST BeCu mean linear expansion over 275..293 K for the Elinvar fixture.
+    let eps_becu_293 = -5.896_362_812_3e-7_f64;
+    let eps_becu_275 = -0.000_318_483_809_204_655_6_f64
+        + (275.0 - 274.7) / (277.0 - 274.7)
+            * (-0.000_279_176_004_028_43 - -0.000_318_483_809_204_655_6);
+    let lambda_becu_275 = (1.0 + eps_becu_275) / (1.0 + eps_becu_293);
+    let alpha_becu_18k = (1.0 - lambda_becu_275) / 18.0;
+    let elinvar = synthetic_elinvar_pack(alpha_becu_18k);
+
+    let packs = CardPackSet::admit(vec![s304, invar, becu_rho, becu_exp, elinvar]).unwrap();
+    let ledger = Ledger::open(":memory:").unwrap();
+
+    let (w0, dt) = (1.0_f64, 1.0e-3_f64);
+    let pi = std::f64::consts::PI;
+    let f0 = 0.0003 * 0.000_05_f64.powi(3) / (12.0 * 2.0 * pi * 0.0015 * 12.0);
+    let rho_becu = 8_248.611_603_640_53_f64;
+    let i0_becu = rho_becu * (0.01 * 0.01 * 0.001) * (0.01 * 0.01 + 0.01 * 0.01) / 12.0;
+
+    let run_pair = |name: &str, bal_exp: &str, sp_mat: &str, sp_q: &str| {
+        let src = balance_temp_fsim(name, bal_exp, sp_mat, sp_q, w0);
+        let id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src).unwrap()).unwrap();
+        let exp = explain_assembly_run(&ledger, id).unwrap();
+        let turn = extract_probe_values(exp.probe_series_json.as_deref(), "turn");
+        (turn, exp.lowering_receipt_json.unwrap())
+    };
+
+    // 1. NIST 304 stainless steel hairspring + NGK/NIST BeCu balance: 275 K vs 293 K.
+    let e_304_275 = 201.173_298_046_875e9_f64;
+    let e_304_293 = 199.533_626_924_585e9_f64;
+    let lambda_304_275: f64 = (1.0 - 0.000_275_188_253_906_25) / (1.0 + 7.464_619_172_7e-7);
+
+    let (turn_304_275, rcpt_304_275) = run_pair(
+        "s304_275k",
+        &becu_exp_clause(275.0),
+        "stainless-304-nist-cryogenic",
+        "temperature 275K source-pressure-known 0",
+    );
+    let (turn_304_293, _) = run_pair(
+        "s304_293k",
+        &becu_exp_clause(293.0),
+        "stainless-304-nist-cryogenic",
+        "temperature 293K source-pressure-known 0",
+    );
+    let w_304_275 = verify_midpoint_beat_and_omega(
+        &turn_304_275,
+        e_304_275 * f0 * lambda_304_275.powi(3),
+        i0_becu * lambda_becu_275.powi(2),
+        w0,
+        dt,
+    );
+    let w_304_293 = verify_midpoint_beat_and_omega(&turn_304_293, e_304_293 * f0, i0_becu, w0, dt);
+    let rate_304 = 86_400.0 * (w_304_293 / w_304_275 - 1.0) / 18.0;
+    let want_304 = 86_400.0
+        * (((e_304_293 / (e_304_275 * lambda_304_275.powi(3))) * lambda_becu_275.powi(2)).sqrt()
+            - 1.0)
+        / 18.0;
+    assert!(
+        (rate_304 - want_304).abs() <= 1.0e-7,
+        "{rate_304} vs {want_304}"
+    );
+    assert!(
+        (-21.0..=-17.0).contains(&rate_304),
+        "expected uncompensated 304 SS rate in [-21, -17] s/day/K, got {rate_304}"
+    );
+    assert!(rcpt_304_275.contains("young-modulus"));
+    assert!(rcpt_304_275.contains("linear-expansion-relative-to-293k"));
+    assert!(rcpt_304_275.contains("thermal_expansion_scale"));
+
+    // Card-removal counterfactual: removing BeCu balance expansion shifts rate by +1.496 s/day/K.
+    let (turn_304_nobal_275, _) = run_pair(
+        "s304_nobal_275k",
+        "",
+        "stainless-304-nist-cryogenic",
+        "temperature 275K source-pressure-known 0",
+    );
+    let w_304_nobal_275 = verify_midpoint_beat_and_omega(
+        &turn_304_nobal_275,
+        e_304_275 * f0 * lambda_304_275.powi(3),
+        i0_becu,
+        w0,
+        dt,
+    );
+    let rate_304_nobal = 86_400.0 * (w_304_293 / w_304_nobal_275 - 1.0) / 18.0;
+    let bal_shift = rate_304_nobal - rate_304;
+    assert!(
+        (bal_shift - 1.496).abs() < 0.01,
+        "removing BeCu expansion should shift rate by +1.496 s/day/K, got {bal_shift}"
+    );
+
+    // 2. NIST Invar Fe-36Ni hairspring + BeCu balance (273.15 K -> 293.15 K -> 298 K):
+    //    positive dE/dT flips the sign of rate error (+24.24 and +19.81 s/day/K).
+    let eps_inv_293 = 3.695_206_439_94e-8_f64;
+    let lambda_inv_273 = (1.0 - 0.000_021_734_397_478_472_65) / (1.0 + eps_inv_293);
+    let lambda_inv_293p15 = (1.0 + 1.770_931_524_654_729e-7) / (1.0 + eps_inv_293);
+    let lambda_inv_298 = (1.0 + 0.000_004_499_990_515_830_4) / (1.0 + eps_inv_293);
+    let lambda_becu_273 = (1.0 - 0.000_344_874_593_814_467_1) / (1.0 + eps_becu_293);
+    let lambda_becu_293p15 = (1.0 + 0.000_002_066_959_166_874_812) / (1.0 + eps_becu_293);
+    let eps_becu_298 = 0.000_083_071_870_747_333_96
+        + (298.0 - 297.7) / (300.0 - 297.7) * (0.000_124_337 - 0.000_083_071_870_747_333_96);
+    let lambda_becu_298 = (1.0 + eps_becu_298) / (1.0 + eps_becu_293);
+
+    let (t_inv_273, _) = run_pair(
+        "invar_273k",
+        &becu_exp_clause(273.15),
+        "invar-fe36ni-nist-thermal-reference",
+        &invar_query_at(273.15),
+    );
+    let (t_inv_293, _) = run_pair(
+        "invar_293k",
+        &becu_exp_clause(293.15),
+        "invar-fe36ni-nist-thermal-reference",
+        &invar_query_at(293.15),
+    );
+    let (t_inv_298, _) = run_pair(
+        "invar_298k",
+        &becu_exp_clause(298.0),
+        "invar-fe36ni-nist-thermal-reference",
+        &invar_query_at(298.0),
+    );
+    let w_inv_273 = verify_midpoint_beat_and_omega(
+        &t_inv_273,
+        150_142_230_205.226_8 * f0 * lambda_inv_273.powi(3),
+        i0_becu * lambda_becu_273.powi(2),
+        w0,
+        dt,
+    );
+    let w_inv_293 = verify_midpoint_beat_and_omega(
+        &t_inv_293,
+        151_927_492_715.763_5 * f0 * lambda_inv_293p15.powi(3),
+        i0_becu * lambda_becu_293p15.powi(2),
+        w0,
+        dt,
+    );
+    let w_inv_298 = verify_midpoint_beat_and_omega(
+        &t_inv_298,
+        152_289_880_435.872 * f0 * lambda_inv_298.powi(3),
+        i0_becu * lambda_becu_298.powi(2),
+        w0,
+        dt,
+    );
+    let rate_inv_cold = 86_400.0 * (w_inv_293 / w_inv_273 - 1.0) / 20.0;
+    let rate_inv_warm = 86_400.0 * (w_inv_298 / w_inv_293 - 1.0) / (298.0 - 293.15);
+    assert!(
+        (rate_inv_cold - 24.243).abs() < 0.01 && (rate_inv_warm - 19.808).abs() < 0.01,
+        "Invar positive rate error: cold={rate_inv_cold}, warm={rate_inv_warm}"
+    );
+    assert!(rate_inv_cold > 0.0 && rate_304 < 0.0);
+
+    // 3. Synthetic Elinvar-condition hairspring + real NIST BeCu balance: cancels drift.
+    let (t_el_275, _) = run_pair(
+        "elinvar_275k",
+        &becu_exp_clause(275.0),
+        "synthetic-elinvar-fixture",
+        "temperature 275K",
+    );
+    let (t_el_293, _) = run_pair(
+        "elinvar_293k",
+        &becu_exp_clause(293.0),
+        "synthetic-elinvar-fixture",
+        "temperature 293K",
+    );
+    let w_el_275 = verify_midpoint_beat_and_omega(
+        &t_el_275,
+        185.0e9 * f0 * lambda_becu_275.powi(2),
+        i0_becu * lambda_becu_275.powi(2),
+        w0,
+        dt,
+    );
+    let w_el_293 = verify_midpoint_beat_and_omega(&t_el_293, 185.0e9 * f0, i0_becu, w0, dt);
+    let rate_elinvar = 86_400.0 * (w_el_293 / w_el_275 - 1.0) / 18.0;
+    assert!(
+        rate_elinvar.abs() < 1.0e-6,
+        "compensated Elinvar-condition pair should cancel thermal drift, got {rate_elinvar} s/day/K"
+    );
+
+    // 4. Refusals: out-of-domain E(T) at 300 K, missing guard axis, density-only expansion card.
+    for (bad, label) in [
+        (
+            balance_temp_fsim(
+                "s304_ood",
+                &becu_exp_clause(300.0),
+                "stainless-304-nist-cryogenic",
+                "temperature 300K source-pressure-known 0",
+                w0,
+            ),
+            "300 K exceeds 304 SS young-modulus [77, 293] K",
+        ),
+        (
+            balance_temp_fsim(
+                "s304_noguard",
+                &becu_exp_clause(275.0),
+                "stainless-304-nist-cryogenic",
+                "temperature 275K",
+                w0,
+            ),
+            "missing source-pressure-known guard",
+        ),
+        (
+            balance_temp_fsim(
+                "bad_exp_card",
+                ":expansion-material \"beryllium-copper-c17200-ngk-reference\" \
+                 :expansion-query-at (temperature 293.15K source-temper-known 0 \
+                 source-pressure-known 0)",
+                "stainless-304-nist-cryogenic",
+                "temperature 275K source-pressure-known 0",
+                w0,
+            ),
+            "expansion card without linear-expansion-relative-to-293k",
+        ),
+    ] {
+        assert!(
+            run_dry_fsim(&ledger, &packs, &bad).is_err(),
+            "expected refusal for {label}"
+        );
+    }
+}
+
+fn damped_balance_closed_form(t: f64, w0: f64, k_theta: f64, inertia: f64, c_theta: f64) -> f64 {
+    let gamma = c_theta / (2.0 * inertia);
+    let omega0_sq = k_theta / inertia;
+    let disc = omega0_sq - gamma * gamma;
+    if disc > 0.0 {
+        let wd = disc.sqrt();
+        (w0 / wd) * (-gamma * t).exp() * (wd * t).sin()
+    } else {
+        let beta = (-disc).sqrt();
+        (w0 / (2.0 * beta)) * (((beta - gamma) * t).exp() - (-(beta + gamma) * t).exp())
+    }
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.13.2`: balance-hairspring stopping when
+/// pivot oil viscosity rises at low temperature, driven by the unmodified Shell
+/// Heat Transfer Oil S2 pack (`mu = rho(T) * nu(T)` via lumped `shear-film`):
+/// - At `373.15 K` (`100 C`, `mu = 3.81 mPa*s`, `zeta = 0.032`): oscillates freely
+///   across >= 6 zero crossings, matching the underdamped closed form.
+/// - At `313.15 K` (`40 C`, `mu = 21.25 mPa*s`, `zeta = 0.177`): underdamped
+///   oscillation across >= 4 zero crossings, matching the underdamped closed form.
+/// - At `273.15 K` (`0 C`, `mu = 195.35 mPa*s`, `zeta = 1.623 > 1`): overdamped
+///   with zero crossings == 0 (the watch stops cold), matching the overdamped
+///   closed form with First-Law energy residual `<= 1e-12 J` and positive entropy.
+/// - Removing the oil film restores undamped beats; out-of-domain temperature
+///   (`260 K`) and missing guard axes refuse by name.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn balance_hairspring_stops_when_shell_oil_viscosity_rises_at_low_temperature() {
+    let load = |file: &str, bytes: &[u8]| RawCardPack {
+        kind: CardPackKind::Material,
+        source: file.to_owned(),
+        bytes: bytes.to_vec(),
+        expect: None,
+    };
+    let steel = load(
+        "steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk",
+        include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        ),
+    );
+    let oil = load(
+        "shell-heat-transfer-oil-s2-2011.fsmcdpk",
+        include_bytes!(
+            "../../../examples/assemblies/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk"
+        ),
+    );
+    let packs = CardPackSet::admit(vec![steel, oil]).unwrap();
+    let ledger = Ledger::open(":memory:").unwrap();
+
+    let (w0, dt) = (80.0_f64, 1.0e-3_f64);
+    let (area, gap) = (1.2e-5_f64, 5.0e-6_f64);
+    let pi = std::f64::consts::PI;
+    let k_theta = 212.0e9 * (3.0e-4 * 5.0e-5_f64.powi(3) / (12.0 * 2.0 * pi * 0.0015 * 12.0));
+    let inertia = 7800.0 * (0.01 * 0.01 * 0.001) * (0.01 * 0.01 + 0.01 * 0.01) / 12.0;
+    let j_disk = area * area / (2.0 * pi);
+
+    let make_src = |name: &str, oil_clause: &str| {
+        format!(
+            r#"(assembly "{name}" (version 1) (units "SI") (seed 0x52)
+  (versions (constellation "2026-07") (workspace "test-v1")) (budget (wall 600s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 600s :ops (assembly.*)) (reference-state unloaded)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1.0s :dt 0.001s :sample-rate 1000Hz)
+  (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s {w0:?}rad/s)))
+  (part "hairspring" :kind spring-beam :geometry (spiral-spring :inner-radius 0.0005m
+    :outer-radius 0.0025m :turns 12 :blade-thickness 0.00005m :blade-height 0.0003m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped)
+  (part "plate" :kind driven-body :geometry (box 0.02m 0.02m 0.001m)
+    :physics (mechanics) :fidelity lumped)
+  (joint "staff" :kind revolute :parent root :child "balance" :axis (0.0 0.0 1.0)
+    :spring "hairspring")
+  {oil_clause}
+  (probe "turn" :kind field-quantity :target "balance" :sample-rate 1000Hz
+    :quantity "angle" :dims (0 0 0 0 0 0)))"#
+        )
+    };
+    let oil_at = |temp_k: f64| {
+        format!(
+            "(interface \"pivot_oil\" :kind shear-film :a \"balance\" :b \"plate\" \
+             :fluid \"shell-heat-transfer-oil-s2-2011\" :gap 0.000005m :area 0.000012m^2 \
+             :fluid-at (temperature {temp_k}K source-formulation-shell-s2-2011 1 \
+             phase-liquid 1 source-pressure-known 0 aged-oil 0))"
+        )
+    };
+    let zero_crossings = |vals: &[f64]| -> usize {
+        vals.windows(2)
+            .skip(1)
+            .filter(|w| (w[0] > 0.0 && w[1] <= 0.0) || (w[0] < 0.0 && w[1] >= 0.0))
+            .count()
+    };
+
+    let ledger_field = |json: &str, key: &str| -> f64 {
+        let needle = format!("\"{key}\":");
+        json.split(&needle)
+            .nth(1)
+            .unwrap()
+            .split([',', '}'])
+            .next()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+
+    // Shell S2 exact knots: (T [K], rho [kg/m^3], nu [m^2/s], min_crossings, max_crossings).
+    for (label, temp_k, rho, nu, min_zc, max_zc) in [
+        ("oil_hot_100c", 373.15, 811.0, 4.7e-6, 6_usize, 8_usize),
+        ("oil_warm_40c", 313.15, 850.0, 2.5e-5, 4_usize, 8_usize),
+        ("oil_cold_0c", 273.15, 876.0, 2.23e-4, 0_usize, 0_usize),
+    ] {
+        let src = make_src(label, &oil_at(temp_k));
+        let id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src).unwrap()).unwrap();
+        let exp = explain_assembly_run(&ledger, id).unwrap();
+        let turn = extract_probe_values(exp.probe_series_json.as_deref(), "turn");
+        assert_eq!(turn.len(), 1001);
+
+        let c_theta = (rho * nu) * j_disk / gap;
+        let max_err = (0_u32..)
+            .zip(&turn)
+            .map(|(n, &got)| {
+                let want =
+                    damped_balance_closed_form(f64::from(n) * dt, w0, k_theta, inertia, c_theta);
+                (got - want).abs()
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_err < 2.0e-3,
+            "{label}: max midpoint vs analytic error {max_err:.3e} rad"
+        );
+        let zc = zero_crossings(&turn);
+        assert!(
+            (min_zc..=max_zc).contains(&zc),
+            "{label}: expected {min_zc}..={max_zc} zero crossings, got {zc}"
+        );
+        let rcpt = exp.lowering_receipt_json.as_deref().unwrap();
+        assert!(rcpt.contains("fluid_density") && rcpt.contains("fluid_kinematic_viscosity"));
+        assert!(rcpt.contains("torsional_damping"));
+        let wj = exp.window_ledger_json.as_deref().unwrap();
+        assert!(ledger_field(wj, "energy_residual_j").abs() <= 1.0e-12);
+        assert!(ledger_field(wj, "entropy_generated_j_per_k") > 0.0);
+        if max_zc == 0 {
+            // Overdamped watch at 0 C: never crosses zero and decays near rest by t = 1 s.
+            assert!(turn[1..].iter().all(|&a| a > 0.0));
+            assert!(turn[1000] < 0.05 * turn.iter().copied().fold(0.0_f64, f64::max));
+        }
+    }
+
+    // Removing the oil film restores undamped oscillation (6 zero crossings, constant amplitude).
+    let dry_src = make_src("dry_balance", "");
+    let dry_id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &dry_src).unwrap()).unwrap();
+    let dry_exp = explain_assembly_run(&ledger, dry_id).unwrap();
+    let dry_turn = extract_probe_values(dry_exp.probe_series_json.as_deref(), "turn");
+    assert_eq!(zero_crossings(&dry_turn), 6);
+    let dry_wj = dry_exp.window_ledger_json.as_deref().unwrap();
+    assert!(ledger_field(dry_wj, "entropy_generated_j_per_k").abs() <= 1.0e-15);
+
+    // Refusals: out-of-domain temperature (260 K < 273.15 K) and missing aged-oil guard.
+    assert!(run_dry_fsim(&ledger, &packs, &make_src("oil_ood", &oil_at(260.0))).is_err());
+    let missing_guard = make_src(
+        "oil_noguard",
+        "(interface \"pivot_oil\" :kind shear-film :a \"balance\" :b \"plate\" \
+         :fluid \"shell-heat-transfer-oil-s2-2011\" :gap 0.000005m :area 0.000012m^2 \
+         :fluid-at (temperature 273.15K source-formulation-shell-s2-2011 1 \
+         phase-liquid 1 source-pressure-known 0))",
+    );
+    assert!(run_dry_fsim(&ledger, &packs, &missing_guard).is_err());
+}
+
+/// A card-backed anchor / Swiss-lever escapement lowered from `.fsim`
+/// (bead `frankensim-rc-1109-root-3gc12.13.2` Part 3):
+/// - Real tracked `steel-music-wire-ligo-p1400229.fsmcdpk` for the balance +
+///   spiral hairspring (`3.38 Hz` natural rate from geometry + `E`).
+/// - Bougoffa 2024 (100Cr6 bearing steel on CuZn37Pb2 leaded brass in
+///   Neutral-100 oil) two-point friction card (`mu = 0.24` at `323.15 K`,
+///   `mu = 0.39` at `473.15 K`, no interpolation) plus a frictionless
+///   counterfactual card (`mu = 0.0`).
+/// - Proves emergent steady-state balance amplitude matches the exact
+///   impulse-minus-unlocking vs viscous-damping balance, shifts downward when
+///   card friction rises at `473.15 K`, rises on friction removal, and refuses
+///   uninterpolated temperatures, self-locking pallet angles, and missing
+///   geometry fields by name.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn anchor_escapement_fsim_emerges_amplitude_from_card_and_geometry() {
+    let steel_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk");
+    let steel_bytes = std::fs::read(&steel_path).expect("read music-wire pack");
+    let steel = RawCardPack {
+        kind: CardPackKind::Material,
+        source: "steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk".to_string(),
+        bytes: steel_bytes,
+        expect: None,
+    };
+
+    let make_oil_card = |name: &str, points: &[(f64, f64)]| -> (RawCardPack, String) {
+        let mut claims = ClaimSet::new();
+        let obs = reg_obs(&mut claims, name);
+        for &(t_k, mu) in points {
+            let mut val = ValidityDomain::unconstrained().with("T", t_k, t_k);
+            val = val
+                .with("normal_force", 50.0, 50.0)
+                .with("sliding_speed", 0.40, 0.40)
+                .with("test_duration", 1800.0, 1800.0);
+            claims
+                .insert_claim(PropertyClaim {
+                    key: PropertyKey::new("kinetic-friction-coefficient", Dims::NONE),
+                    value: PropertyValue::Scalar {
+                        value: mu,
+                        dims: Dims::NONE,
+                    },
+                    validity: val,
+                    uncertainty: UncertaintyModel::Unstated,
+                    interpolation: InterpolationPolicy::ConstantWithinValidity,
+                    observations: vec![obs],
+                    provenance: prov("Bougoffa 2024 100Cr6/CuZn37Pb2 Neutral-100 oil"),
+                })
+                .unwrap();
+        }
+        let mk_surf = |chem: &str, tex: &str| SurfaceSpec {
+            material: MaterialStateId {
+                chemistry: chem.to_string(),
+                phase: "wrought".to_string(),
+                process: "hardened".to_string(),
+                revision: 0,
+            },
+            texture_frame: tex.to_string(),
+        };
+        let pack = NormalizedInterfacePack::new(
+            mk_surf("100Cr6 chrome bearing steel", "240 mm disc Ra 0.1 um"),
+            mk_surf("CuZn37Pb2 leaded brass", "15 mm pin"),
+            SystemContext {
+                medium: name.to_string(),
+                third_body: Some("Neutral-100 mineral oil".to_string()),
+                environment: "oil-bath".to_string(),
+                history: "Bougoffa 2024 Figure 5 endpoints".to_string(),
+            },
+            NormalizedPack::new(
+                name,
+                "fs-cli-test-compiler-v1",
+                hash_bytes(name.as_bytes()),
+                "CC-BY-4.0",
+                claims,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let hex = pack.card().content_hash().to_hex();
+        (
+            RawCardPack {
+                kind: CardPackKind::Interface,
+                source: format!("{name}.fsintpk"),
+                bytes: pack.to_bytes(),
+                expect: None,
+            },
+            hex,
+        )
+    };
+
+    let (bougoffa, bougoffa_hex) = make_oil_card(
+        "bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil",
+        &[(323.15, 0.24), (473.15, 0.39)],
+    );
+    let (frictionless, frictionless_hex) =
+        make_oil_card("frictionless-counterfactual", &[(323.15, 0.0)]);
+    let packs = CardPackSet::admit(vec![steel, bougoffa, frictionless]).unwrap();
+
+    // Exact balance & hairspring parameters from steel-music-wire-ligo-p1400229:
+    // rho = 7850 kg/m^3, E = 200 GPa -> I = 1.308333e-8 kg*m^2, k = 5.90127e-6 N*m/rad,
+    // omega0 = 21.238 rad/s (3.38 Hz).
+    let pi = std::f64::consts::PI;
+    let rho = 7850.0_f64;
+    let e_mod = 200.0e9_f64;
+    let inertia = rho * (0.01 * 0.01 * 0.001) * (0.01 * 0.01 + 0.01 * 0.01) / 12.0;
+    let k_hair = e_mod * 0.0003 * 0.000_05_f64.powi(3) / (12.0 * 2.0 * pi * 0.0015 * 12.0);
+    let omega0 = (k_hair / inertia).sqrt();
+    let c_pivot = 2.0 * 0.04 * inertia * omega0; // zeta = 0.04 -> settles cleanly in 12 s
+    let tau_e = 2.5e-5_f64;
+    let (u0, u1, i0, i1, alpha, draw, ratio) = (
+        -0.15_f64, -0.05_f64, -0.05_f64, 0.25_f64, 0.45_f64, 0.15_f64, 0.5_f64,
+    );
+
+    let pred_amp = |mu: f64| -> f64 {
+        let tan_a = alpha.tan();
+        let eta = (1.0 - mu * tan_a) / (1.0 + mu / tan_a);
+        let w_net = ratio * tau_e * (eta * (i1 - i0) - (mu + draw.tan()) * (u1 - u0));
+        (2.0 * w_net / (pi * c_pivot * omega0)).sqrt()
+    };
+
+    let build_fsim = |card: &str, temp_k: f64, lift_rad: f64, w_init: f64| -> String {
+        format!(
+            r#"(assembly "watch_escapement" (version 1) (units "SI") (seed 0x48)
+  (versions (constellation "2026-07") (workspace "test-v1"))
+  (budget (wall 600s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 600s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 12.0s :dt 0.001s :sample-rate 1000Hz)
+  (part "frame" :kind driven-body :geometry (box 0.02m 0.02m 0.002m)
+    :physics (mechanics) :fidelity lumped)
+  (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s {w_init:?}rad/s)))
+  (part "hairspring" :kind spring-beam :geometry (spiral-spring :inner-radius 0.0005m
+    :outer-radius 0.0025m :turns 12 :blade-thickness 0.00005m :blade-height 0.0003m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped)
+  (joint "staff" :kind revolute :parent root :child "balance" :axis (0.0 0.0 1.0)
+    :spring "hairspring" :damping {c_pivot:?}N*m*s)
+  (interface "escapement" :kind mechanical-contact :a "frame" :b "balance"
+    :card "{card}" :family "anchor-escapement"
+    :query-at (T {temp_k:?}K normal_force 50N sliding_speed 0.40m/s test_duration 1800s)
+    :unlock-start {u0:?}rad :unlock-end {u1:?}rad
+    :impulse-start {i0:?}rad :impulse-end {i1:?}rad
+    :pallet-lift-angle {lift_rad:?}rad :draw-angle {draw:?}rad :gear-ratio {ratio:?})
+  (source "mainspring" :interface "escapement" :port "escape" :history (constant {tau_e:?}N*m))
+  (probe "turn" :kind field-quantity :target "balance" :sample-rate 1000Hz
+    :quantity "angle" :dims (0 0 0 0 0 0)))"#
+        )
+    };
+
+    let measure_tail_amp = |turn: &[f64]| -> f64 {
+        let mut peaks = Vec::new();
+        for w in turn.windows(3) {
+            if (w[1] > w[0] && w[1] >= w[2]) || (w[1] < w[0] && w[1] <= w[2]) {
+                peaks.push(w[1].abs());
+            }
+        }
+        assert!(peaks.len() >= 12, "too few oscillations: {}", peaks.len());
+        peaks[peaks.len() - 8..].iter().sum::<f64>() / 8.0
+    };
+
+    let ledger = Ledger::open(":memory:").unwrap();
+
+    // 1. Bougoffa 2024 oil card at 323.15 K (mu = 0.24): starts from a smaller kick
+    //    and builds up to the emergent steady amplitude A*(0.24).
+    let a_star_24 = pred_amp(0.24);
+    let src_24 = build_fsim(&bougoffa_hex, 323.15, alpha, 0.5 * a_star_24 * omega0);
+    let id_24 = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src_24).unwrap()).unwrap();
+    let exp_24 = explain_assembly_run(&ledger, id_24).unwrap();
+    let turn_24 = extract_probe_values(exp_24.probe_series_json.as_deref(), "turn");
+    let got_24 = measure_tail_amp(&turn_24);
+    assert!(
+        (got_24 - a_star_24).abs() / a_star_24 < 0.02,
+        "323.15 K emergent amplitude {got_24} vs closed form {a_star_24}"
+    );
+    let rcpt = exp_24.lowering_receipt_json.as_deref().unwrap();
+    assert!(rcpt.contains("pallet-friction-coefficient.held"));
+    assert!(rcpt.contains("impulse_efficiency"));
+
+    // 2. Same Bougoffa card at 473.15 K (mu = 0.39): higher friction lowers amplitude.
+    let a_star_39 = pred_amp(0.39);
+    let src_39 = build_fsim(&bougoffa_hex, 473.15, alpha, a_star_39 * omega0);
+    let id_39 = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src_39).unwrap()).unwrap();
+    let exp_39 = explain_assembly_run(&ledger, id_39).unwrap();
+    let got_39 = measure_tail_amp(&extract_probe_values(
+        exp_39.probe_series_json.as_deref(),
+        "turn",
+    ));
+    assert!(
+        (got_39 - a_star_39).abs() / a_star_39 < 0.02,
+        "473.15 K emergent amplitude {got_39} vs closed form {a_star_39}"
+    );
+
+    // 3. Frictionless counterfactual (mu = 0.0): removing friction raises amplitude.
+    let a_star_0 = pred_amp(0.0);
+    let src_0 = build_fsim(&frictionless_hex, 323.15, alpha, a_star_0 * omega0);
+    let id_0 = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src_0).unwrap()).unwrap();
+    let exp_0 = explain_assembly_run(&ledger, id_0).unwrap();
+    let got_0 = measure_tail_amp(&extract_probe_values(
+        exp_0.probe_series_json.as_deref(),
+        "turn",
+    ));
+    assert!(
+        (got_0 - a_star_0).abs() / a_star_0 < 0.02 && got_0 > got_24 && got_24 > got_39,
+        "expected got_0 ({got_0}) > got_24 ({got_24}) > got_39 ({got_39})"
+    );
+
+    // 4. Named refusals: uninterpolated OOD temperature, self-locking lift angle,
+    //    missing impulse-end, and unpaired unlock-start.
+    let src_ood = build_fsim(&bougoffa_hex, 350.0, alpha, a_star_24 * omega0);
+    assert!(
+        run_dry_fsim(&ledger, &packs, &src_ood).is_err(),
+        "350 K between 323.15 K and 473.15 K endpoints must refuse without interpolation"
+    );
+
+    let src_self_lock = build_fsim(
+        &bougoffa_hex,
+        323.15,
+        1.40, // 0.24 * tan(1.40) = 1.39 > 1 -> self-locking
+        a_star_24 * omega0,
+    );
+    let lock_err = run_dry_fsim(&ledger, &packs, &src_self_lock).unwrap_err();
+    assert!(
+        lock_err.contains("friction_coeff"),
+        "expected self-locking friction_coeff refusal, got: {lock_err}"
+    );
+
+    let src_no_imp_end = src_24.replace(&format!(" :impulse-end {i1:?}rad"), "");
+    let imp_err = run_dry_fsim(&ledger, &packs, &src_no_imp_end).unwrap_err();
+    assert!(
+        imp_err.contains(":impulse-end"),
+        "expected missing :impulse-end refusal, got: {imp_err}"
+    );
+
+    let src_half_unlock = src_24.replace(&format!(" :unlock-end {u1:?}rad"), "");
+    let unl_err = run_dry_fsim(&ledger, &packs, &src_half_unlock).unwrap_err();
+    assert!(
+        unl_err.contains(":unlock-start and :unlock-end"),
+        "expected paired unlock refusal, got: {unl_err}"
+    );
+
+    let src_bad_part = src_24.replace(
+        &format!(":gear-ratio {ratio:?})"),
+        &format!(":gear-ratio {ratio:?} :heat-partition-a 0.5)"),
+    );
+    let part_err = run_dry_fsim(&ledger, &packs, &src_bad_part).unwrap_err();
+    assert!(
+        part_err.contains(":heat-partition-a"),
+        "expected unsupported :heat-partition-a refusal, got: {part_err}"
+    );
+}

@@ -42,7 +42,7 @@ test("forced_oscillator.fsim wasm matches native Rust bit-for-bit", () => {
     const snap50 = new Float64Array(rt.snapshot_len());
     assert.equal(rt.read_probes(snap50), rt.snapshot_len());
     assert.equal(f64Bits(snap50, pos.offset), 0x3f78d8c356036c4cn);
-    assert.equal(f64Bits(snap50, vel.offset), 0x3fcde0a297440181n);
+    assert.equal(f64Bits(snap50, vel.offset), 0x3fcde0a297440182n);
 
     // Mid-run live load reversal + bit-for-bit parity + closed kernel ledger.
     rt.set_input_by_name("load", -5.0);
@@ -51,8 +51,8 @@ test("forced_oscillator.fsim wasm matches native Rust bit-for-bit", () => {
     }
     const snap75 = new Float64Array(rt.snapshot_len());
     rt.read_probes(snap75);
-    assert.equal(f64Bits(snap75, pos.offset), 0x3f85f471fa9d6701n);
-    assert.equal(f64Bits(snap75, vel.offset), 0x3fc1a15bdf0f7a33n);
+    assert.equal(f64Bits(snap75, pos.offset), 0x3f85f471fa9d6702n);
+    assert.equal(f64Bits(snap75, vel.offset), 0x3fc1a15bdf0f7a34n);
 
     // AudioWorklet render_f32 bit-for-bit parity.
     const block = new Float32Array(8);

@@ -6,7 +6,7 @@
 //! attribution of the cavity model-form difference, planted physical-error teeth, and independent
 //! physical sign oracles on both batter (`:sign +1`) and resonant (`:sign -1`) heads.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_couple::modal_acoustic_time::{ModalAcousticState, ModalAcousticTimeBudget};
@@ -37,15 +37,88 @@ fn pv(s: &[ParameterProvenance], n: &str) -> f64 {
     s.iter().find(|p| p.parameter == n).unwrap().value
 }
 
-fn couple_mic(s: &RadiatingModalSurface, mr: u32, gas: &GasState) -> BaffledPressure {
-    // engine.rs:429 downward coords: flip -1 against our +z-up outward_sign on both heads.
+fn bessel_j0(x: f64) -> f64 {
+    let (mut term, mut sum, z) = (1.0, 1.0, -0.25 * x * x);
+    for k in 1..=14 {
+        term *= z / f64::from(k * k);
+        sum += term;
+    }
+    sum
+}
+
+/// Independent check of `owners::plate::radiating_surface` built strictly from the declared
+/// tensioned-disk geometry (`a, h, rho, nr, na`) and outward normal sign (`+1` batter, `-1`
+/// resonant), without calling `fs-plate` or trusting `surf.outward_sign`.
+fn check_plate_geometry(
+    tag: &str,
+    s: &RadiatingModalSurface,
+    (a, h, rho): (f64, f64, f64),
+    (nr, na): (usize, usize),
+    expected_outward: f64,
+) {
+    assert_eq!(
+        s.outward_sign.to_bits(),
+        expected_outward.to_bits(),
+        "{tag}: outward_sign mismatch"
+    );
+    let dth = TAU / (na as f64);
+    let r1 = a * ((nr - 1) as f64) / (nr as f64);
+    let a_poly = 0.5 * (na as f64) * a * a * dth.sin();
+    let a_rim = (na as f64) * ((2.0 * a + r1) / 3.0) * 0.5 * (a - r1) * dth.sin();
+    let a_int_exact = a_poly - a_rim;
+    let a_int_got: f64 = s.samples.iter().map(|p| p.area_m2).sum();
+    let a_int_rel = (a_int_got - a_int_exact).abs() / a_int_exact;
+    let a_poly_rel = ((a_int_got + a_rim) - PI * a * a).abs() / (PI * a * a);
+
+    let ctr = s
+        .samples
+        .iter()
+        .find(|p| p.xy_m[0] == 0.0 && p.xy_m[1] == 0.0)
+        .expect("center patch");
+    let c0 = ctr.shapes[0];
+    let j01 = 2.404_825_557_695_773;
+    let j1_j01 = 0.519_147_497_289_466_8;
+    let max_j0_err = s
+        .samples
+        .iter()
+        .map(|p| {
+            let r = p.xy_m[0].hypot(p.xy_m[1]);
+            (p.shapes[0] / c0 - bessel_j0(j01 * r / a)).abs()
+        })
+        .fold(0.0_f64, f64::max);
+    let c0_cont = 1.0 / ((rho * h * PI * a * a).sqrt() * j1_j01);
+    let c0_rel = (c0.abs() - c0_cont).abs() / c0_cont;
+    let lump_norm: f64 = s
+        .samples
+        .iter()
+        .map(|p| rho * h * p.area_m2 * p.shapes[0] * p.shapes[0])
+        .sum();
+    eprintln!(
+        "PLATE GEOM {tag:8}: a_int_rel={a_int_rel:.2e} a_poly_vs_pia2={a_poly_rel:.4} max_j0_err={max_j0_err:.4} c0_rel={c0_rel:.4} lump_norm={lump_norm:.4} c0={c0:+.3}"
+    );
+    assert!(a_int_rel <= 1.0e-12, "{tag}: interior area rel {a_int_rel}");
+    assert!(a_poly_rel <= 0.015, "{tag}: polygon vs pi*a^2 {a_poly_rel}");
+    assert!(max_j0_err <= 0.02, "{tag}: (0,1) J0 error {max_j0_err}");
+    assert!(c0_rel <= 0.02, "{tag}: center amplitude rel {c0_rel}");
+    assert!((lump_norm - 1.0).abs() <= 0.01, "{tag}: norm {lump_norm}");
+}
+
+fn couple_mic(
+    s: &RadiatingModalSurface,
+    expected_outward: f64,
+    mr: u32,
+    gas: &GasState,
+) -> BaffledPressure {
+    // engine.rs:429 downward coords: recover unsigned phi = shapes / outward_sign and apply the
+    // independently declared -expected_outward so an owners::plate sign bug breaks rel parity too.
+    let scale = -expected_outward / s.outward_sign;
     let surf: Vec<_> = s
         .samples
         .iter()
         .map(|p| SurfaceSample {
             position_m: [p.xy_m[0], p.xy_m[1], 0.0],
             area_m2: p.area_m2,
-            mode_shape: p.shapes.iter().map(|v| -v).collect(),
+            mode_shape: p.shapes.iter().map(|v| scale * v).collect(),
         })
         .collect();
     BaffledPressure::new_multirate(
@@ -280,9 +353,9 @@ fn run_case(
             },
             reference_area_m2: ref_a,
         });
-        ed_mr = Some(couple_mic(sr, mr, gas));
+        ed_mr = Some(couple_mic(sr, -1.0, mr, gas));
     }
-    let mut ed_mb = couple_mic(sb, mr, gas);
+    let mut ed_mb = couple_mic(sb, 1.0, mr, gas);
     let gate = CancelGate::new_clock_free();
     let mut ed =
         LinearImpactSystem::new_with_dampers(bodies, vec![obs], vols, vec![], ed_cfg(mr), &gate)
@@ -386,25 +459,62 @@ fn fsim_two_head_drum_matches_engine_drum_mechanics_and_both_microphones() {
     let d1 = run_case(&packs, &gas, 1, 2.0, true, (1.0, 1.0));
     let d2 = run_case(&packs, &gas, 2, 2.0, true, (1.0, 1.0));
     let d4 = run_case(&packs, &gas, 4, 2.0, true, (1.0, 1.0));
-    let d_small = run_case(&packs, &gas, 1, 0.2, true, (1.0, 1.0));
+    let d_s1 = run_case(&packs, &gas, 1, 0.2, true, (1.0, 1.0));
+    let d_s2 = run_case(&packs, &gas, 2, 0.2, true, (1.0, 1.0));
+    let d_s4 = run_case(&packs, &gas, 4, 0.2, true, (1.0, 1.0));
     let pred = |d: &Case| 0.5 * (d.gamma + 1.0) * d.max_dv;
     let bound = 1.25 * pred(&d1);
-    for (tag, d) in [("1x", &d1), ("2x", &d2), ("4x", &d4), ("0.2m/s", &d_small)] {
+    for (tag, d) in [
+        ("2m/s 1x", &d1),
+        ("2m/s 2x", &d2),
+        ("2m/s 4x", &d4),
+        ("0.2 1x", &d_s1),
+        ("0.2 2x", &d_s2),
+        ("0.2 4x", &d_s4),
+    ] {
         eprintln!(
-            "DRUM {tag:6}: rel_b={:.3e} rel_r={:.3e} pred_nl={:.3e} (max|dV/V0|={:.3e})",
+            "DRUM {tag:8}: rel_b={:.3e} rel_r={:.3e} pred_nl={:.3e} (max|dV/V0|={:.3e})",
             d.rel_b,
             d.rel_r,
             pred(d),
             d.max_dv
         );
     }
+    // Independent geometry check of owners::plate (patch areas -> pi*a^2, Bessel J0, outward sign).
+    {
+        let a = admit_assembly_source(drum_src(1, 2.0, true, 1.0, 1.0).as_bytes(), &packs).unwrap();
+        let mut r = LoweringRegistry::with_kernel_defaults();
+        register_owner_defaults(&mut r);
+        let l = r.lower(&a.draft, &a.card_store).unwrap();
+        let rho = pv(&l.receipt.components[1].parameter_sources, "density");
+        let sb = &l.radiating_surfaces[&a.draft.input().parts[1].entity];
+        let sr = &l.radiating_surfaces[&a.draft.input().parts[2].entity];
+        check_plate_geometry("batter", sb, (0.1778, 0.00025, rho), (6, 24), 1.0);
+        check_plate_geometry("resonant", sr, (0.1778, 0.00025, rho), (6, 24), -1.0);
+        let c_of = |s: &RadiatingModalSurface| {
+            s.samples
+                .iter()
+                .find(|p| p.xy_m[0] == 0.0 && p.xy_m[1] == 0.0)
+                .unwrap()
+                .shapes[0]
+        };
+        assert!(c_of(sb) * c_of(sr) < 0.0);
+    }
     eprintln!("DRUM BOUND: 1.25 * pred_nl(1x) = {bound:.3e}");
     assert!(bound < 2.0e-3 && d1.pk_b > 1.0 && d1.pk_r > 0.1);
     for d in [&d1, &d2, &d4] {
         assert!(d.rel_b <= bound && d.rel_r <= bound && d.e_res < 1.0e-10);
     }
-    // Scaling proof: 10x gentler strike -> smaller |dV/V0| -> residual drops well below full strike.
-    assert!(d_small.max_dv < 0.2 * d1.max_dv && d_small.rel_b < 0.3 * d1.rel_b);
+    // Scaling + O(dt^2) attribution at 0.2 m/s: the 1x rel_r=3.42e-4 excess over pred_nl=9.77e-5
+    // is O(dt^2) discrete cavity-midpoint error that drops >4x at 4x (7.39e-5), matching exact
+    // 10x amplitude scaling against 2 m/s 4x (7.40e-4 -> 7.39e-5, ratio 0.100) on BOTH heads.
+    assert!(d_s4.rel_b <= pred(&d_s4) && d_s4.rel_r <= pred(&d_s4));
+    assert!(d_s4.rel_r < 0.25 * d_s1.rel_r);
+    assert!(
+        d_s4.max_dv < 0.15 * d4.max_dv
+            && d_s4.rel_b < 0.15 * d4.rel_b
+            && d_s4.rel_r < 0.15 * d4.rel_r
+    );
     // Independent physical sign oracles: downward strike pushes batter away (<0), resonant toward (>0).
     assert!(d1.bat_v < 0.0 && d1.res_v > 0.0);
 

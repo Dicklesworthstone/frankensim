@@ -1666,3 +1666,35 @@ fn drum_strike_matches_cli_registry_and_audio_block_parity() {
     assert!((mr_s[238] - (-12.804_742_462_304_35)).abs() <= 1.0e-10);
     assert_eq!(blk[15].to_bits(), 0x41de_6933);
 }
+
+#[test]
+fn forced_oscillator_native_bits_match_wasm_pins() {
+    let mut rt = AssemblyRuntime::load(FORCED_FSIM, &[STEEL_PACK], None).unwrap();
+    let desc = rt.probes();
+    let pos = desc.probes.iter().find(|p| p.name == "mass_pos").unwrap();
+    let vel = desc.probes.iter().find(|p| p.name == "mass_vel").unwrap();
+    let (pos_off, pos_idx, vel_off) = (pos.offset, pos.index, vel.offset);
+
+    for _ in 0..50 {
+        rt.step(1.0e-3).unwrap();
+    }
+    let mut snap50 = vec![0.0; rt.snapshot_len()];
+    rt.read_probes(&mut snap50).unwrap();
+
+    rt.set_input_by_name("load", -5.0).unwrap();
+    for _ in 0..25 {
+        rt.step(1.0e-3).unwrap();
+    }
+    let mut snap75 = vec![0.0; rt.snapshot_len()];
+    rt.read_probes(&mut snap75).unwrap();
+
+    let mut block = [0.0_f32; 8];
+    assert_eq!(rt.render_f32(pos_idx, 1.0e-3, 1, &mut block), 8);
+    assert!(rt.ledger().energy_residual_j().abs() < 1.0e-12);
+
+    assert_eq!(snap50[pos_off].to_bits(), 0x3f78_d8c3_5603_6c4c, "pos50");
+    assert_eq!(snap50[vel_off].to_bits(), 0x3fcd_e0a2_9744_0182, "vel50");
+    assert_eq!(snap75[pos_off].to_bits(), 0x3f85_f471_fa9d_6702, "pos75");
+    assert_eq!(snap75[vel_off].to_bits(), 0x3fc1_a15b_df0f_7a34, "vel75");
+    assert_eq!(block[7].to_bits(), 0x3c3f_9dbb, "f32_7");
+}
