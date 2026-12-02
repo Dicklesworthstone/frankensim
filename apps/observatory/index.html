@@ -27,7 +27,7 @@
     <main id="workspace" tabindex="-1">
       <section class="page-heading"><div><p class="eyebrow">THE LOCAL PHYSICS WORKSPACE</p><h1>Make the invisible visible<span>.</span></h1>
         <p class="lede">Explore a specimen. Follow the energy. Hear the difference.</p></div>
-        <div class="import-actions"><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
+        <div class="import-actions"><button id="run-system" class="button secondary">▶ Run system scene</button><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
       <div class="workspace-grid">
         <aside class="panel inspector" aria-labelledby="experiment-heading">
           <div class="panel-heading"><span class="eyebrow">01 / EXPERIMENT</span><span class="tag">NATIVE RUST</span></div>
@@ -97,6 +97,7 @@
           <div id="run-list" class="run-list"><p class="empty-library">Your experiments live here.<br><span>Import a file or run the model to begin.</span></p></div>
           <div class="baseline-box"><span class="eyebrow">PINNED COMPARISON</span><p id="baseline-label">No baseline selected</p><button id="pin-baseline" class="small-button" disabled>Pin current run</button><button id="clear-baseline" class="text-button" hidden>Clear baseline</button></div>
           <button id="export-json" class="button secondary" disabled>↧ Export snapshot</button>
+          <button id="export-native-report" class="button secondary" disabled>↧ Export native report</button>
           <div class="selection-card"><span class="eyebrow">SELECTED LAYER</span><h3 id="selected-layer">Core</h3><dl id="layer-details"><dt>Outer radius</dt><dd>0.250 mm</dd><dt>Material basis</dt><dd>Preview only</dd></dl></div>
           <button id="show-evidence" class="evidence-button"><span>↗</span><div><strong>Inspect the evidence</strong><small>Inputs, origin & model limits</small></div></button>
           <p class="storage-note">Up to 8 runs stay in this browser when storage is available. Export snapshots for durable retention. Imported data is never promoted to a native result.</p>

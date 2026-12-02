@@ -1,14 +1,16 @@
 # FrankenSim Observatory
 
-A local browser workspace for physical results. The native experiment adapter runs
-`fs-couple`'s existing `heated_section_sound` executable; there is no JavaScript
-physics surrogate. JSON/CSV visualization also works without a Rust toolchain.
+A local browser workspace for physical results. Native experiments run `fs-couple`'s
+existing `heated_section_sound` executable or self-contained `fs-cli` system scenes;
+there is no JavaScript physics surrogate. JSON/CSV visualization also works without
+a Rust toolchain.
 
 ## Where each part comes from
 
 | Part | Origin | Where |
 |---|---|---|
 | Layer temperatures and stresses, the receiver pressure | core solve: fs-couple's `heated_section_sound` example, run as one native child process | `server.mjs` (runs it), `protocol.mjs` (parses its output) |
+| Native system channels and full report | core solve: `fs-cli` executes the authored system scene; the report is retained unchanged while selected channels are plotted | `server.mjs`, `system-scene.mjs`, `import-files.mjs` |
 | Imported mesh fields | ASCII VTU/VTR values and explicitly timed PVD collections, displayed as recorded | `import-vtu.mjs`, `import-files.mjs`, `MESH_FIELDS.md` |
 | Cutaway, traces, spectrum, listening | display and signal analysis only. The cutaway's cross-section is exaggerated and each layer shows one uniform value | `app.mjs`, `visuals.mjs` |
 | Test fixtures | test doubles, not physics evidence | `tests/` |
@@ -37,6 +39,51 @@ For your own material data, start with both `--core-pack PATH --sleeve-pack PATH
 These are canonical packs already accepted by the example, not invented presets.
 Both need expansion data for fixed-end mode. Resistivity scaling is disabled for
 packs; material substitution stays data-only.
+
+## Run system scenes
+
+Build the native system engine with the normal repository setup:
+
+```sh
+cargo build --release -p fs-cli --bin frankensim
+```
+
+Choose **Run system scene** above the workspace or in the command palette. Open a
+local JSON file or paste and edit a `frankensim.system.v0` scene, then run it locally.
+The dialog shows the build command when the executable is unavailable; refresh its
+status after building. The server normally uses `target/release/frankensim`;
+`--cli /absolute/path/to/frankensim` selects an existing native executable at startup.
+
+The editor starts blank. Its authored JSON stays intact when the dialog closes, and
+the viewer never changes scene parameters, solver settings or sample times. Set
+`sample_every_s` to request recorded channels. The browser and companion validate
+the scene before the native kernel checks and solves the physical model. Native
+execution shares the existing single-job slot, cancellation and 60-second limit.
+Errors and cancellation preserve the previous accepted result and the scene draft.
+
+This route supports small self-contained mechanical, electrical, thermal, control
+and scalar hydraulic models. Examples include `examples/system/dc_motor.json`,
+`parallel_rlc.json`, `heated_body.json`, `feedback_position.json` and
+`driven_oscillator.json`. Canonical `.fsim` assemblies, external material packs and
+rigid networks use the native CLI separately. Admission is bounded to a 1 MiB scene,
+64 elements, 256 connections, 100,000 planned steps, 32,768 samples and a conservative
+200,000 recorded-value forecast. The complete native report is limited to 8 MiB.
+
+After execution, choose up to twelve channels sharing the same recorded interval.
+The resulting run is labeled **Local engine**. Channel values and source times are
+preserved exactly, with separate unit tabs and no trimming, filling or interpolation.
+System signal results supply no section geometry; the reference diagram is labeled
+accordingly.
+
+**Export native report** saves the complete original report, including its ledger,
+final states and channels outside the current plot. Snapshot and CSV exports contain
+the selected channels only. Dismissing channel selection retains the completed
+report: reopen **Run system scene** to select again or export it. Editing or running
+another draft does not replace this report unless execution completes successfully.
+The completed report and draft remain available for the page session. Accepted runs
+also retain their full report within the existing 3 MiB browser-storage budget;
+restored reports are validated and remain labeled **Restored**, not authenticated
+native results. Export the full report for durable retention.
 
 ## Boundaries
 

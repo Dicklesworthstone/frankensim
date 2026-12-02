@@ -20,7 +20,8 @@ const systemUnits = new Map(Object.entries({
   position_m:'m', displacement_m:'m', extension_m:'m', gap_m:'m', velocity_m_s:'m/s',
   angle_rad:'rad', angular_velocity_rad_s:'rad/s', force_n:'N', torque_nm:'N·m',
   temperature_k:'K', pressure_pa:'Pa', heat_w:'W', current_a:'A', voltage_v:'V',
-  energy_j:'J', charge_c:'C', flux_wb:'Wb', volume_m3:'m³', flow_m3_s:'m³/s',
+  energy_j:'J', energy_in_j:'J', heat_rate_w:'W', charge_c:'C', flux_wb:'Wb', volume_m3:'m³', flow_m3_s:'m³/s',
+  time_s:'s', sample_count:'1', ratio:'1', torque_n_m:'N·m', twist_rad:'rad',
 }));
 
 async function systemSignal(report, title, chooseChannels) {
