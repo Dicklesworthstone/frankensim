@@ -1590,6 +1590,9 @@ pub fn admit_assembly_source(
                         "material",
                         "query-temp",
                         "query-at",
+                        "expansion-material",
+                        "expansion-query-temp",
+                        "expansion-query-at",
                         "physics",
                         "fidelity",
                         "initial",
@@ -1606,6 +1609,20 @@ pub fn admit_assembly_source(
                     if !kw.contains_key("material") {
                         return Err(err(format!("{scope}: :query-at requires :material")));
                     }
+                }
+                let has_exp_q = kw.contains_key("expansion-query-at")
+                    || kw.contains_key("expansion-query-temp");
+                if kw.contains_key("expansion-query-at") && kw.contains_key("expansion-query-temp")
+                {
+                    return Err(err(format!(
+                        "{scope}: use :expansion-query-at or :expansion-query-temp, not both"
+                    )));
+                }
+                if has_exp_q && !kw.contains_key("expansion-material") {
+                    return Err(err(format!(
+                        "{scope}: :expansion-query-at and :expansion-query-temp require \
+                         :expansion-material"
+                    )));
                 }
                 let entity = catalog
                     .declare(EntityDeclaration::part(root, &pname))
@@ -1644,6 +1661,45 @@ pub fn admit_assembly_source(
                         query_point,
                         frame: FrameId(0),
                         layer: None,
+                        unknown: Vec::new(),
+                    });
+                }
+                if let Some(en) = kw.get("expansion-material") {
+                    if materials.is_empty() {
+                        return Err(err(format!(
+                            "{scope}: :expansion-material requires :material"
+                        )));
+                    }
+                    if !matches!(kind, DraftPartKind::RigidBody | DraftPartKind::SpringBeam) {
+                        return Err(err(format!(
+                            "{scope}: :expansion-material is supported on rigid-body and \
+                             spring-beam parts only"
+                        )));
+                    }
+                    let exp_card = resolve_card(
+                        packs,
+                        CardPackKind::Material,
+                        as_str(en, "expansion-material")?,
+                        &scope,
+                    )?;
+                    let exp_query = if let Some(at) = kw.get("expansion-query-at") {
+                        parse_query_pairs(at, &scope, "expansion-query-at")?
+                    } else if let Some(qt) = kw.get("expansion-query-temp") {
+                        vec![(
+                            ParameterKey::new("T", TEMPERATURE),
+                            as_qty_d(qt, TEMPERATURE, "expansion-query-temp")?,
+                        )]
+                    } else {
+                        return Err(err(format!(
+                            "{scope}: :expansion-material requires :expansion-query-at or \
+                             :expansion-query-temp"
+                        )));
+                    };
+                    materials.push(MaterialRef {
+                        card: exp_card,
+                        query_point: exp_query,
+                        frame: FrameId(0),
+                        layer: Some(1),
                         unknown: Vec::new(),
                     });
                 }
@@ -1800,6 +1856,13 @@ pub fn admit_assembly_source(
                         "length",
                         "material",
                         "query-temp",
+                        "unlock-start",
+                        "unlock-end",
+                        "impulse-start",
+                        "impulse-end",
+                        "pallet-lift-angle",
+                        "draw-angle",
+                        "gear-ratio",
                     ],
                     &scope,
                 )?;
@@ -1865,10 +1928,26 @@ pub fn admit_assembly_source(
                     ("sign", "sign"),
                     ("heat-partition-a", "heat_partition_a"),
                     ("heat-partition-effusivity", "heat_partition_effusivity"),
+                    ("gear-ratio", "gear_ratio"),
                 ] {
                     if let Some(n) = kw.get(flag) {
                         let val = QtyAny::dimensionless(as_f64(n, flag)?);
                         state.push((ParameterKey::new(key, Dims::NONE), val));
+                    }
+                }
+                for (flag, key) in [
+                    ("unlock-start", "unlock_start"),
+                    ("unlock-end", "unlock_end"),
+                    ("impulse-start", "impulse_start"),
+                    ("impulse-end", "impulse_end"),
+                    ("pallet-lift-angle", "pallet_lift_angle"),
+                    ("draw-angle", "draw_angle"),
+                ] {
+                    if let Some(n) = kw.get(flag) {
+                        state.push((
+                            ParameterKey::new(key, Dims::NONE),
+                            as_qty_d(n, Dims::NONE, flag)?,
+                        ));
                     }
                 }
                 if let Some(n) = kw.get("memory") {
@@ -2027,6 +2106,13 @@ pub fn admit_assembly_source(
                     "heat-partition-effusivity",
                     "initial-slip",
                     "query-at",
+                    "unlock-start",
+                    "unlock-end",
+                    "impulse-start",
+                    "impulse-end",
+                    "pallet-lift-angle",
+                    "draw-angle",
+                    "gear-ratio",
                 ] {
                     if kw.contains_key(flag) && !contact {
                         return Err(err(format!("{scope}: :{flag} needs a mechanical contact")));
@@ -3588,5 +3674,241 @@ mod tests {
             "{}",
             refusal.what
         );
+    }
+
+    #[test]
+    fn part_expansion_material_admits_layer_one_and_refuses_misuse() {
+        let steel: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        );
+        let packs = PackCatalog::from_raw_bytes(&[steel]).unwrap();
+        let make = |kind: &str, mat_clause: &str| {
+            format!(
+                "(assembly \"watch\" (version 1) (units \"SI\") (seed 0x1) \
+                 (versions (constellation \"2026-07\") (workspace \"sp1\")) \
+                 (budget (wall 60s) (mem 64MiB)) \
+                 (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+                 (reference-state unloaded) (environment earth-lab-air) \
+                 (time-plan :horizon 0.05s :dt 0.001s :sample-rate 1000Hz) \
+                 (part \"balance\" :kind {kind} :geometry (box 0.01m 0.01m 0.001m) \
+                 {mat_clause} :physics (mechanics) :fidelity lumped))"
+            )
+        };
+        let with_at = make(
+            "rigid-body",
+            ":material \"steel-music-wire-ligo-p1400229\" :query-temp 293.15K \
+             :expansion-material \"steel-music-wire-ligo-p1400229\" \
+             :expansion-query-at (temperature 275K source-pressure-known 0)",
+        );
+        let a = admit_assembly_source(with_at.as_bytes(), &packs).expect("expansion-query-at");
+        assert_eq!(a.draft.input().parts[0].materials.len(), 2);
+        assert_eq!(a.draft.input().parts[0].materials[1].layer, Some(1));
+        assert_eq!(a.draft.input().parts[0].materials[1].query_point.len(), 2);
+        let rt = admit_assembly_source(&a.canonical_source, &packs).unwrap();
+        assert_eq!(
+            rt.draft.input().parts[0].materials,
+            a.draft.input().parts[0].materials
+        );
+        let with_temp = make(
+            "rigid-body",
+            ":material \"steel-music-wire-ligo-p1400229\" :query-temp 293.15K \
+             :expansion-material \"steel-music-wire-ligo-p1400229\" \
+             :expansion-query-temp 275K",
+        );
+        let b = admit_assembly_source(with_temp.as_bytes(), &packs).expect("expansion-query-temp");
+        assert_eq!(b.draft.input().parts[0].materials[1].layer, Some(1));
+        assert_eq!(
+            b.draft.input().parts[0].materials[1].query_point,
+            vec![(
+                ParameterKey::new("T", TEMPERATURE),
+                QtyAny::new(275.0, TEMPERATURE),
+            )]
+        );
+        let bad_cases = [
+            (
+                make(
+                    "rigid-body",
+                    ":material \"steel-music-wire-ligo-p1400229\" :query-temp 293.15K \
+                     :expansion-material \"steel-music-wire-ligo-p1400229\"",
+                ),
+                "requires :expansion-query-at or :expansion-query-temp",
+            ),
+            (
+                make(
+                    "rigid-body",
+                    ":material \"steel-music-wire-ligo-p1400229\" :query-temp 293.15K \
+                     :expansion-material \"steel-music-wire-ligo-p1400229\" \
+                     :expansion-query-at (temperature 275K) :expansion-query-temp 275K",
+                ),
+                "use :expansion-query-at or :expansion-query-temp, not both",
+            ),
+            (
+                make(
+                    "rigid-body",
+                    ":material \"steel-music-wire-ligo-p1400229\" :query-temp 293.15K \
+                     :expansion-query-temp 275K",
+                ),
+                "require :expansion-material",
+            ),
+            (
+                make(
+                    "rigid-body",
+                    ":expansion-material \"steel-music-wire-ligo-p1400229\" \
+                     :expansion-query-temp 275K",
+                ),
+                ":expansion-material requires :material",
+            ),
+            (
+                make(
+                    "solid",
+                    ":material \"steel-music-wire-ligo-p1400229\" :query-temp 293.15K \
+                     :expansion-material \"steel-music-wire-ligo-p1400229\" \
+                     :expansion-query-temp 275K",
+                ),
+                "rigid-body and spring-beam parts only",
+            ),
+        ];
+        for (src, want) in bad_cases {
+            let Err(refusal) = admit_assembly_source(src.as_bytes(), &packs) else {
+                panic!("{want}: admitted");
+            };
+            assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn anchor_escapement_interface_admits_roundtrips_and_refuses_non_contact() {
+        use fs_blake3::hash_bytes;
+        use fs_evidence::ValidityDomain;
+        use fs_matdb::{
+            ClaimSet, InterpolationPolicy, MaterialStateId, NormalizedInterfacePack,
+            NormalizedPack, ObservationDataset, PropertyClaim, PropertyKey, PropertyValue,
+            Provenance, SurfaceSpec, SystemContext, UncertaintyModel,
+        };
+
+        let mut claims = ClaimSet::new();
+        let obs = claims
+            .register_observation(ObservationDataset {
+                specimen: "bougoffa-pin".into(),
+                method: "pin-on-disc".into(),
+                artifact: hash_bytes(b"bougoffa-obs"),
+                caveats: "test".into(),
+                provenance: Provenance {
+                    source: "test".into(),
+                    license: "CC-BY-4.0".into(),
+                    artifact: None,
+                },
+            })
+            .unwrap();
+        claims
+            .insert_claim(PropertyClaim {
+                key: PropertyKey::new("kinetic-friction-coefficient", Dims::NONE),
+                value: PropertyValue::Scalar {
+                    value: 0.24,
+                    dims: Dims::NONE,
+                },
+                validity: ValidityDomain::unconstrained().with("T", 323.15, 323.15),
+                uncertainty: UncertaintyModel::Unstated,
+                interpolation: InterpolationPolicy::ConstantWithinValidity,
+                observations: vec![obs],
+                provenance: Provenance {
+                    source: "test".into(),
+                    license: "CC-BY-4.0".into(),
+                    artifact: None,
+                },
+            })
+            .unwrap();
+        let surf = |chem: &str| SurfaceSpec {
+            material: MaterialStateId {
+                chemistry: chem.into(),
+                phase: "wrought".into(),
+                process: "hardened".into(),
+                revision: 0,
+            },
+            texture_frame: "disc".into(),
+        };
+        let pack = NormalizedInterfacePack::new(
+            surf("100Cr6"),
+            surf("CuZn37Pb2"),
+            SystemContext {
+                medium: "oil".into(),
+                third_body: Some("neutral-100".into()),
+                environment: "oil-bath".into(),
+                history: "run-in".into(),
+            },
+            NormalizedPack::new(
+                "steel-brass-oil",
+                "test-compiler",
+                hash_bytes(b"steel-brass-oil"),
+                "CC-BY-4.0",
+                claims,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let card_hex = pack.card().content_hash().to_hex();
+        let raw_bytes = pack.to_bytes();
+        let packs = PackCatalog::from_raw_bytes(&[raw_bytes.as_slice()]).unwrap();
+        let src = format!(
+            r#"(assembly "esc_codec" (version 1) (units "SI") (seed 0x48)
+  (versions (constellation "2026-07") (workspace "test-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.1s :dt 0.001s :sample-rate 1000Hz)
+  (part "frame" :kind driven-body :geometry (box 0.02m 0.02m 0.002m)
+    :physics (mechanics) :fidelity lumped)
+  (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m)
+    :physics (mechanics) :fidelity lumped)
+  (interface "esc" :kind mechanical-contact :a "frame" :b "balance"
+    :card "{card_hex}" :family "anchor-escapement"
+    :query-at (T 323.15K)
+    :unlock-start -0.15rad :unlock-end -0.05rad
+    :impulse-start -0.05rad :impulse-end 0.25rad
+    :pallet-lift-angle 0.45rad :draw-angle 0.15rad :gear-ratio 0.5)
+  (source "mainspring" :interface "esc" :port "escape" :history (constant 1.0e-5N*m)))"#
+        );
+        let a = admit_assembly_source(src.as_bytes(), &packs).expect("escapement admits");
+        let again = admit_assembly_source(&a.canonical_source, &packs).unwrap();
+        let ast = crate::sexpr::parse(std::str::from_utf8(&a.canonical_source).unwrap()).unwrap();
+        let json = crate::json::print_checked(&ast).unwrap();
+        let from_json = admit_assembly_source(json.as_bytes(), &packs).unwrap();
+        for b in [again, from_json] {
+            assert_eq!(b.draft.input().interfaces, a.draft.input().interfaces);
+        }
+        for flag in [
+            ":unlock-start -0.15rad",
+            ":unlock-end -0.05rad",
+            ":impulse-start -0.05rad",
+            ":impulse-end 0.25rad",
+            ":pallet-lift-angle 0.45rad",
+            ":draw-angle 0.15rad",
+            ":gear-ratio 0.5",
+        ] {
+            let bad = format!(
+                r#"(assembly "bad" (version 1) (units "SI") (seed 0x1)
+  (versions (constellation "2026-07") (workspace "test-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.1s :dt 0.001s :sample-rate 1000Hz)
+  (part "frame" :kind driven-body :geometry (box 0.02m 0.02m 0.002m)
+    :physics (mechanics) :fidelity lumped)
+  (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m)
+    :physics (mechanics) :fidelity lumped)
+  (interface "hr" :kind heat-route :a "frame" :b "balance" :fraction 0.5 {flag}))"#
+            );
+            let err = admit_assembly_source(bad.as_bytes(), &packs)
+                .err()
+                .expect("expected refusal");
+            assert!(
+                err.what.contains("needs a mechanical contact"),
+                "expected refusal for {flag}, got: {}",
+                err.what
+            );
+        }
     }
 }

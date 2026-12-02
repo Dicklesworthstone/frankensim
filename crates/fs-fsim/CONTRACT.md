@@ -32,6 +32,13 @@
   its reaction into the one dry-friction mechanical contact on part `:a` as that
   friction's normal force. `:reference-normal-force <N>` on a mechanical contact
   (and on no other kind) is the force its card is read at.
+- Optional part expansion card: on a `rigid-body` or `spring-beam` part that
+  declares `:material`, `:expansion-material "<card>"` together with exactly one
+  of `:expansion-query-at (<k> <v> ...)` or `:expansion-query-temp <K>` appends
+  a second `MaterialRef` with `layer: Some(1)` for finite linear thermal
+  expansion lowering (`3gc12.13.2`). Missing `:material`, missing or duplicate
+  expansion query keys, unknown cards, and unsupported part kinds refuse by
+  name.
 - A time plan admits either fixed `:dt <s>` or all five adaptive controls:
   `:dt-initial <s> :dt-min <s> :dt-max <s> :relative-tol <number> :order <integer>`.
   Fixed and adaptive controls cannot be combined. Adaptive bounds satisfy
@@ -83,3 +90,14 @@ None.
 
 ## No-claim boundaries
 Syntax parsing, card-pack decoding, and structural admission do not mint scientific authority or run physics stepping; those belong to `fs-matdb` cards and `fs-system`.
+
+## Anchor escapement clauses (bead `frankensim-rc-1109-root-3gc12.13.2`)
+
+A `mechanical-contact` interface accepts optional escapement geometry keys:
+`:unlock-start <rad>`, `:unlock-end <rad>`, `:impulse-start <rad>`,
+`:impulse-end <rad>`, `:pallet-lift-angle <rad>`, `:draw-angle <rad>`, and
+dimensionless `:gear-ratio <number>`. Each angle admits dimensionless angle
+quantities (`rad`/`deg`); all seven keys refuse by name on any non-contact
+interface kind. Admission parses and round-trips these clauses only;
+self-locking, interval ordering, card friction validity, and dynamics belong
+to `fs-system`.
