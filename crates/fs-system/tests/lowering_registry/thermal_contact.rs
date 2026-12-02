@@ -283,3 +283,58 @@ fn contact_domain_exit_refuses_without_publishing_heat_or_state() {
     assert_eq!(lowered.system.steps(), 0);
     assert_eq!(lowered.system.ledger().energy_residual_j(), 0.0);
 }
+
+#[test]
+fn pressure_indexed_contact_curve_lowers_at_declared_clamping_pressure() {
+    let (mut input, mut cards) = fixture(true, 650.0);
+    let rpp_dims = Dims([0, -1, 3, 1, 0, 0]);
+    let pressure_dims = Dims([-1, 1, -2, 0, 0, 0]);
+    let mut claims = ClaimSet::new();
+    claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("area-specific-thermal-contact-resistance", rpp_dims),
+            value: PropertyValue::Curve {
+                abscissa: "P".into(),
+                abscissa_dims: pressure_dims,
+                knots: vec![(100_000.0, 4.0e-4), (500_000.0, 2.0e-4)],
+                dims: rpp_dims,
+            },
+            validity: ValidityDomain::unconstrained()
+                .with("P", 100_000.0, 500_000.0)
+                .with("T", 250.0, 650.0),
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::LinearInside,
+            observations: Vec::new(),
+            provenance: prov("analytic pressure-indexed thermal contact fixture"),
+        })
+        .unwrap();
+    let p_card = cards
+        .insert_interface(
+            "thermal-contact-resistance",
+            interface_card(claims, "synthetic-pressure-contact"),
+        )
+        .unwrap();
+    let DraftInterfaceKind::ThermalContact {
+        law_card, state, ..
+    } = &mut input.interfaces[0].kind
+    else {
+        unreachable!()
+    };
+    *law_card = p_card;
+    state.push((
+        ParameterKey::new("P", pressure_dims),
+        QtyAny::new(300_000.0, pressure_dims),
+    ));
+    let lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&admit(input), &cards)
+        .expect("pressure-indexed R''(P) contact curve must lower at declared clamping pressure");
+    lowered.receipt.verify_completeness().unwrap();
+    // At P = 300 kPa midpoint: R'' = 3.0e-4 m^2*K/W, area = 0.2 m^2 -> G = 0.2 / 3e-4.
+    let g = lowered.receipt.interfaces[0]
+        .parameter_sources
+        .iter()
+        .find(|p| p.parameter == "thermal_conductance")
+        .unwrap()
+        .value;
+    assert!((g - (0.2 / 3.0e-4)).abs() < 1.0e-9, "got G={g}");
+}

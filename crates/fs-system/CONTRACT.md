@@ -5696,3 +5696,22 @@ the cut, then the pair's centre of mass falling free and the stretch on the
 two slides' discrete oscillator until the rope goes slack. No claim: the
 latch's mass, compliance, release impulse or partial release; a latch on a pin
 (a brake).
+
+## Hybrid event bisection and atomic resets (`3gc12.5.8`)
+
+`System::step_hybrid` and `System::step_hybrid_toward` locate component-declared
+state guards by checkpoint-replayed bisection to `time_tolerance_s` and apply
+triggered `Component::apply_reset` transitions atomically at the located time.
+When no component declares guards, `step_hybrid` delegates directly to
+`System::step`. Every reset is audited by `audit_reset` (enforcing that stored
+energy never increases across an impact or mode switch), mass and optional
+stored-entropy conservation, and second-law closure; impact dissipation
+declared on a `heat_port` is routed across its `HeatRoute`, heat `CommonEffort`
+bond, or boundary into thermal receivers (`HeatCapacity::receive_heat_impulse`
+using exact logarithmic-mean delivery temperature) and named `HeatSink`s,
+closing the window ledger. Any refusal, energy increase, or cancellation rolls
+back accepted state, clock, and ledger atomically. Three reusable elements
+(`BouncingBody` with `InterfaceSystemCard` restitution, `PhaseChangeCell`, and
+`ThresholdSwitch`) share this path in `tests/event_guards_and_resets.rs`. No
+claim: Zeno accumulation past `settle_velocity_m_s`, simultaneous multi-body
+oblique impulse complementarity, or hidden multiple zeros inside one trial step.

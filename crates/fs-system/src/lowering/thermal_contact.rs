@@ -160,8 +160,14 @@ pub(super) fn bind(
             "thermal contact requires a scalar or a curve over T [K]",
         ));
     };
-    if abscissa != "T"
-        || *abscissa_dims != TEMPERATURE_DIMS
+    // Curves indexed over a static state axis (e.g., clamping pressure P [Pa]
+    // in Atkins 1964 / Barzelay 1955 contact resistance packs) are already
+    // resolved at the declared interface state by `query_thermal_conductance`
+    // and do not vary with live surface temperature T.
+    if abscissa != "T" {
+        return Ok(None);
+    }
+    if *abscissa_dims != TEMPERATURE_DIMS
         || claim.interpolation != InterpolationPolicy::LinearInside
     {
         return Err(invalid(

@@ -76,8 +76,8 @@ use std::sync::Arc;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_exec::{Cancelled, Cx};
 use fs_ports::component::{
-    Carrier, Class, Component, ContractViolation, PortRole, PortSpec, PortTangent, Proposal,
-    Receipt, StageResidual,
+    Carrier, Class, Component, ContractViolation, HeatImpulseReceipt, PortRole, PortSpec,
+    PortTangent, Proposal, Receipt, StageResidual,
 };
 use fs_ports::{PortKind, StableId};
 use fs_qty::Dims;
@@ -94,11 +94,16 @@ mod controlled_source;
 pub use controlled_source::ControlledSource;
 mod dirac;
 pub use dirac::{DiracError, DiracJunction};
-pub mod kitchen;
 mod dissipation;
+pub mod kitchen;
 pub use dissipation::DissipationLaw;
 mod electrical;
 pub use electrical::{IdealDiode, IdealSwitch};
+mod events;
+pub use events::{
+    BouncingBody, BouncingState, PhaseChangeCell, PhaseChangeState, PhaseMode, SwitchMode,
+    ThresholdSwitch, ThresholdSwitchState,
+};
 mod gap_field;
 pub use gap_field::{GapField, GapFieldState};
 mod lookup_signal;
@@ -2613,6 +2618,39 @@ impl Component for HeatCapacity {
         }
         let scale = self.capacity_j_k * (old.abs() + next.abs());
         Ok(Proposal::Step(Receipt::lossless(heat_j, roundoff(scale))))
+    }
+
+    fn receive_heat_impulse(
+        &self,
+        old: &f64,
+        port: usize,
+        heat_j: f64,
+        new: &mut f64,
+        cx: &Cx<'_>,
+    ) -> Result<Option<HeatImpulseReceipt>, ElementError> {
+        cx.checkpoint()?;
+        if port != 0 {
+            return Ok(None);
+        }
+        nonnegative("heat impulse [J]", heat_j)?;
+        let old_k = temperature(*old)?;
+        let delta_k = finite(
+            "heat impulse temperature rise [K]",
+            heat_j / self.capacity_j_k,
+        )?;
+        let next_k = temperature(old_k + delta_k)?;
+        *new = next_k;
+        let ratio = delta_k / old_k;
+        let rep_k = if ratio == 0.0 {
+            old_k
+        } else {
+            delta_k / ratio.ln_1p()
+        };
+        let scale = self.capacity_j_k * (old_k.abs() + next_k.abs()) + heat_j;
+        Ok(Some(HeatImpulseReceipt {
+            receipt: Receipt::lossless(heat_j, roundoff(scale)),
+            temperature_k: rep_k,
+        }))
     }
 }
 

@@ -12,7 +12,8 @@ use core::fmt;
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_ports::component::{
-    Class, Component, EndOfStep, LoadLine, PortSpec, PortTangent, Proposal, Receipt, StageResidual,
+    Class, Component, EndOfStep, GuardDirection, HeatImpulseReceipt, LoadLine, PortSpec,
+    PortTangent, Proposal, Receipt, ResetReceipt, StageResidual,
 };
 use fs_qty::Dims;
 
@@ -112,6 +113,25 @@ pub(crate) trait Node {
     ) -> Result<Option<f64>, OwnerError>;
     fn limit_dt_s(&self, state: &dyn Any, proposed_s: f64) -> Result<f64, OwnerError>;
     fn next_event_s(&self, state: &dyn Any) -> Option<f64>;
+    fn guard_count(&self) -> usize;
+    fn guard_direction(&self, index: usize) -> GuardDirection;
+    fn eval_guards(&self, state: &dyn Any, out: &mut [f64]) -> Result<(), OwnerError>;
+    fn apply_reset(
+        &self,
+        old: &dyn Any,
+        inputs: &[f64],
+        triggered: &[usize],
+        new: &mut dyn Any,
+        cx: &Cx<'_>,
+    ) -> Result<ResetReceipt, OwnerError>;
+    fn receive_heat_impulse(
+        &self,
+        old: &dyn Any,
+        port: usize,
+        heat_j: f64,
+        new: &mut dyn Any,
+        cx: &Cx<'_>,
+    ) -> Result<Option<HeatImpulseReceipt>, OwnerError>;
     fn propose(
         &self,
         old: &dyn Any,
@@ -331,6 +351,54 @@ macro_rules! mandatory_tier {
             state
                 .downcast_ref::<C::State>()
                 .and_then(|state| self.0.next_event_s(state))
+        }
+
+        fn guard_count(&self) -> usize {
+            self.0.guard_count()
+        }
+
+        fn guard_direction(&self, index: usize) -> GuardDirection {
+            self.0.guard_direction(index)
+        }
+
+        fn eval_guards(&self, state: &dyn Any, out: &mut [f64]) -> Result<(), OwnerError> {
+            self.0
+                .eval_guards(state_of::<C::State>(state)?, out)
+                .map_err(OwnerError::new)
+        }
+
+        fn apply_reset(
+            &self,
+            old: &dyn Any,
+            inputs: &[f64],
+            triggered: &[usize],
+            new: &mut dyn Any,
+            cx: &Cx<'_>,
+        ) -> Result<ResetReceipt, OwnerError> {
+            let old = state_of::<C::State>(old)?;
+            let new = new
+                .downcast_mut::<C::State>()
+                .ok_or_else(OwnerError::state_type)?;
+            self.0
+                .apply_reset(old, inputs, triggered, new, cx)
+                .map_err(OwnerError::new)
+        }
+
+        fn receive_heat_impulse(
+            &self,
+            old: &dyn Any,
+            port: usize,
+            heat_j: f64,
+            new: &mut dyn Any,
+            cx: &Cx<'_>,
+        ) -> Result<Option<HeatImpulseReceipt>, OwnerError> {
+            let old = state_of::<C::State>(old)?;
+            let new = new
+                .downcast_mut::<C::State>()
+                .ok_or_else(OwnerError::state_type)?;
+            self.0
+                .receive_heat_impulse(old, port, heat_j, new, cx)
+                .map_err(OwnerError::new)
         }
 
         fn propose(

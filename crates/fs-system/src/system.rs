@@ -50,8 +50,9 @@ pub use analysis::{
     TrajectoryAdjointResult, TrajectoryStepPartials,
 };
 pub use events::{
-    EventBracket, EventConfig, EventDirection, EventError, EventReport, EventSetConfig,
-    EventSetError, EventSetReport, EventSetStatus, EventStatus, LocatedEvent,
+    AppliedReset, ComponentEvent, EventBracket, EventConfig, EventDirection, EventError,
+    EventReport, EventSetConfig, EventSetError, EventSetReport, EventSetStatus, EventStatus,
+    HybridStepError, HybridStepReport, HybridStepStatus, LocatedEvent,
 };
 pub use multirate::{
     CrossRateChannel, MAX_CROSS_RATE_ITERATIONS, MAX_MULTIRATE_SUBSTEPS, MultirateConfig,
