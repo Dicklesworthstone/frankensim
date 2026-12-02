@@ -16,6 +16,8 @@ use fs_qty::semantic::Composition;
 
 mod conductivity;
 pub use conductivity::NsfSourceConductivityControl;
+mod state_cache;
+use state_cache::GasStateCache;
 
 /// Original named species and composition of a frozen near-ambient mixture.
 ///
@@ -133,6 +135,7 @@ pub struct ThermochemicalNsfGas {
     energy_reference_j_kg: f64,
     sensible_reference_j_kg: f64,
     source_conductivity: Option<NsfSourceConductivityControl>,
+    state_cache: GasStateCache,
 }
 
 impl ThermochemicalNsfGas {
@@ -175,6 +178,7 @@ impl ThermochemicalNsfGas {
             energy_reference_j_kg,
             sensible_reference_j_kg,
             source_conductivity: None,
+            state_cache: GasStateCache::default(),
         })
     }
 
@@ -243,13 +247,18 @@ impl ThermochemicalNsfGas {
         self.model.evaluate(&point).map_err(gas_error)
     }
 
+    fn gas_state(&self, temperature_k: f64, pressure_pa: f64) -> Result<GasState, NsfError> {
+        self.state_cache.resolve(temperature_k, pressure_pa, || {
+            Ok(*self.at(temperature_k, pressure_pa)?.state())
+        })
+    }
+
     fn cell(
         &self,
         law: &NsfLaw,
         density_lattice: f64,
-        resolved: &ResolvedThermochemicalGasState,
+        state: GasState,
     ) -> Result<NsfCellMaterial, NsfError> {
-        let state = *resolved.state();
         let mu_lattice = state.dynamic_viscosity * law.transport_scale();
         // The relaxation rate depends on local kinematic viscosity, including
         // pressure/density changes, not only on the reference transport table.
@@ -300,7 +309,7 @@ impl ThermochemicalNsfGas {
                 || false,
             )
             .map_err(gas_error)?;
-        let material = self.cell(law, density_lattice, solved.state())?;
+        let material = self.cell(law, density_lattice, *solved.state().state())?;
         Ok((law.theta_of_kelvin(material.state.temperature), material))
     }
 
@@ -386,7 +395,7 @@ impl NsfGasMedium {
                 GasState::try_new(gas, temperature_k, pressure_pa).map_err(gas_error)
             }
             Self::NamedMixture(source) => source.at(temperature_k, pressure_pa),
-            Self::Thermochemical(source) => Ok(*source.at(temperature_k, pressure_pa)?.state()),
+            Self::Thermochemical(source) => source.gas_state(temperature_k, pressure_pa),
         }
     }
 
@@ -415,8 +424,8 @@ impl NsfGasMedium {
             Self::Thermochemical(source) => {
                 let temperature = law.kelvin_of_theta(theta);
                 let pressure = law.pressure_pa(density_lattice, theta);
-                let resolved = source.at(temperature, pressure)?;
-                source.cell(law, density_lattice, &resolved).map(Some)
+                let state = source.gas_state(temperature, pressure)?;
+                source.cell(law, density_lattice, state).map(Some)
             }
         }
     }
@@ -450,8 +459,8 @@ impl NsfGasMedium {
                 Ok(state.thermal_conductivity * law.transport_scale() / law.gas_constant)
             }
             Self::Thermochemical(source) => {
-                let state = source.at(law.kelvin_of_theta(theta), pressure_pa)?;
-                Ok(state.state().thermal_conductivity * law.transport_scale() / law.gas_constant)
+                let state = source.gas_state(law.kelvin_of_theta(theta), pressure_pa)?;
+                Ok(state.thermal_conductivity * law.transport_scale() / law.gas_constant)
             }
         }
     }
