@@ -3,6 +3,7 @@
 import {MAX_BYTES, MAX_POINTS, SCHEMA, validateSnapshot as validateSignalSnapshot, parseCSV} from './protocol.mjs';
 import {MESH_SCHEMA, MESH_LIMITS, fail, validateMeshSnapshot} from './mesh-data.mjs';
 import {parseVTK, parsePVD, localVTKPath} from './import-vtu.mjs';
+import {ANALYSIS_SCHEMA, PROBE_SCHEMA, readAnalysisReport, validateAnalysisSnapshot} from './analysis-data.mjs';
 
 export function importKind(files) {
   const selected=Array.from(files);
@@ -117,7 +118,12 @@ export async function readImport(files, {lengthUnit,timeUnit,chooseChannels}={})
     }
     const raw=JSON.parse(text);
     if (raw.schema===MESH_SCHEMA) return validateMeshSnapshot(raw);
-    if (file.size>MAX_BYTES || new TextEncoder().encode(text).length>MAX_BYTES) fail('Signal snapshots remain limited to 8 MiB.');
+    // Analysis snapshots retain the original JSON text; its escaped wrapper can
+    // exceed 8 MiB. The aggregate limit still applies, and the inner report has
+    // its own 8 MiB admission boundary.
+    if (raw.schema === ANALYSIS_SCHEMA) return validateAnalysisSnapshot(raw);
+    if (file.size>MAX_BYTES || new TextEncoder().encode(text).length>MAX_BYTES) fail('Signal and analysis JSON files remain limited to 8 MiB.');
+    if (raw.schema === PROBE_SCHEMA || raw.schema === 'frankensim.cli.result.v1') return readAnalysisReport(text, title);
     if (raw.schema === 'frankensim.system.result.v0') return systemSignal(raw, title, chooseChannels);
     return validateSignalSnapshot(raw);
   }

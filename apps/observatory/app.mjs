@@ -4,7 +4,10 @@ import {MESH_SCHEMA, validateMeshSnapshot} from './mesh-data.mjs';
 import {importKind, readImport} from './import-files.mjs';
 import {MeshWorkspace} from './mesh-ui.mjs';
 import {SYSTEM_BUILD, SYSTEM_LIMITS, SYSTEM_KINDS, readSystemScene, readSystemReport} from './system-scene.mjs';
-const validateSnapshot = raw => raw?.schema === MESH_SCHEMA ? validateMeshSnapshot(raw) : validateSignalSnapshot(raw);
+import {ANALYSIS_SCHEMA, validateAnalysisSnapshot} from './analysis-data.mjs';
+import {AnalysisWorkspace} from './analysis-ui.mjs';
+const validateSnapshot = raw => raw?.schema === MESH_SCHEMA ? validateMeshSnapshot(raw)
+  : raw?.schema === ANALYSIS_SCHEMA ? validateAnalysisSnapshot(raw) : validateSignalSnapshot(raw);
 const $ = id => document.getElementById(id);
 const element = (tag, text, className) => {const n = document.createElement(tag); if (text != null) n.textContent = text; if (className) n.className = className; return n;};
 const BUILD = 'cargo build --release -p fs-couple --example heated_section_sound';
@@ -18,8 +21,9 @@ let audio = null, audioSource = null, audioGeneration = 0, noticeTimer, renderin
 const fftCache = new WeakMap();
 const scene = new SectionView($('scene'), selected => {layer = selected; updateView();});
 const meshWorkspace = new MeshWorkspace({notify, onBack: () => {current = null; updateView();}});
+const analysisWorkspace = new AnalysisWorkspace({notify, download, onBack: () => {current = null; updateView();}});
 const activeView = () => meshWorkspace.active ? meshWorkspace.view : scene;
-$('drop-zone').querySelector('span').textContent = 'VTU/VTR, mesh JSON, or PVD + frame files · 32 MiB total / signal CSV or JSON · 8 MiB';
+$('drop-zone').querySelector('span').textContent = 'VTU/VTR, mesh JSON, or PVD + frames · 32 MiB / signal or assembly analysis JSON · 8 MiB';
 function notify(message, error = false) {
   clearTimeout(noticeTimer); $('notification').textContent = message; $('notification').hidden = false;
   $('notification').classList.toggle('error', error); $('activity').textContent = message;
@@ -76,11 +80,14 @@ function syncRunControls() {
   for (const id of ['import', 'import-folder', 'import-nav', 'file-input', 'folder-input']) $(id).disabled = blocked;
   refreshSystemDialog();
 }
+// Analysis data is derived from its retained report at every import/restore.
+// Store that source once instead of duplicating every probe value in JSON.
+const retainedSnapshot = s => s.analysis ? {schema: s.schema, title: s.title, report: s.report} : s;
 function persist() {
   try {
     const saved = []; let bytes = 2;
     for (const r of runs) {
-      const json = JSON.stringify({snapshot: r.snapshot, added: r.added, ...(r.systemReport ? {systemReport: r.systemReport} : {})});
+      const json = JSON.stringify({snapshot: retainedSnapshot(r.snapshot), added: r.added, ...(r.systemReport ? {systemReport: r.systemReport} : {})});
       if (bytes + json.length + 1 > 3 * 1024 * 1024) continue;
       saved.push(json); bytes += json.length + 1;
     }
@@ -112,7 +119,7 @@ function addRun(snapshot, origin, systemReport) {
 function selectRun(run) {
   if (job) return notify('Cancel the running experiment before switching runs.');
   stopAudio(); current = run; hidden = new Set(); cursorIndex = 0; $('cursor').value = 0; $('zoom').value = '1';
-  group = run.snapshot.traces ? keyFor(run.snapshot.traces.series[0]) : 'mesh'; setInputs(run.snapshot.inputs); updateView();
+  group = run.snapshot.traces ? keyFor(run.snapshot.traces.series[0]) : run.snapshot.analysis ? 'analysis' : 'mesh'; setInputs(run.snapshot.inputs); updateView();
 }
 function library() {
   const list = $('run-list'); if (!runs.length) return;
@@ -121,7 +128,7 @@ function library() {
     const b = element('button', null, 'run-card' + (r === current ? ' active' : ''));
     b.setAttribute('aria-pressed', String(r === current)); b.disabled = !!job;
     b.append(element('strong', r.snapshot.title), element('span', `${r.origin.toUpperCase()} · ${r.added}`),
-      element('span', r.snapshot.inputs ? `${r.snapshot.inputs.voltage} V · ${r.snapshot.inputs.duration} s · ${r.snapshot.inputs.support === 'strain' ? 'fixed ends' : '10 N'}` : r.snapshot.mesh ? `${r.snapshot.mesh.cell_count} cells · ${r.snapshot.mesh.time_s.length} recorded frames` : `${r.snapshot.traces.series.length} channels · ${r.origin === 'Local engine' ? 'native signals' : 'recorded values'}`, 'run-kind'));
+      element('span', r.snapshot.inputs ? `${r.snapshot.inputs.voltage} V · ${r.snapshot.inputs.duration} s · ${r.snapshot.inputs.support === 'strain' ? 'fixed ends' : '10 N'}` : r.snapshot.mesh ? `${r.snapshot.mesh.cell_count} cells · ${r.snapshot.mesh.time_s.length} recorded frames` : r.snapshot.analysis ? `${r.snapshot.analysis.kind} · ${r.snapshot.analysis.probes.length} assembly probes` : `${r.snapshot.traces.series.length} channels · ${r.origin === 'Local engine' ? 'native signals' : 'recorded values'}`, 'run-kind'));
     b.addEventListener('click', () => selectRun(r)); list.append(b);
   }
   $('baseline-label').textContent = baseline ? baseline.snapshot.title : 'No baseline selected';
@@ -132,7 +139,15 @@ function metric(id, value, unit) {
 }
 function updateView() {
   const s = current?.snapshot, sec = s?.section, m = s?.metrics;
-  $('export-native-report').disabled = !current?.systemReport;
+  $('export-native-report').disabled = !current?.systemReport && !s?.analysis;
+  $('export-native-report').textContent = s?.analysis ? '↧ Export source report' : '↧ Export native report';
+  if (s?.analysis) {
+    meshWorkspace.exit(); analysisWorkspace.enter(current, baseline);
+    $('export-json').disabled = false; $('export-csv').disabled = false;
+    $('listen-cold').disabled = true; $('listen-hot').disabled = true;
+    library(); return;
+  }
+  analysisWorkspace.exit();
   if (s?.mesh) {meshWorkspace.enter(current, baseline); library(); return;}
   meshWorkspace.exit();
   $('cold').classList.toggle('selected', state === 'cold'); $('cold').setAttribute('aria-pressed', String(state === 'cold'));
@@ -192,6 +207,7 @@ function spectra(s) {
   return fftCache.get(s);
 }
 function charts() {
+  if (analysisWorkspace.active) {analysisWorkspace.invalidate(); return;}
   if (meshWorkspace.active) {meshWorkspace.drawProbe(); return;}
   const s = current?.snapshot, colors = palette(), box = $('channels'); box.replaceChildren();
   if (!s) {drawPlot($('trace'), []); drawPlot($('spectrum'), [], {xunit:'Hz', positive:true}); return;}
@@ -236,7 +252,7 @@ function charts() {
 async function runExperiment(e) {
   e?.preventDefault(); if (job) return;
   if (importing || systemLoading) return notify('Finish reading or selecting the current file before starting an experiment.');
-  if (meshWorkspace.active) return notify('Choose “New native experiment” to return to the solver controls.');
+  if (meshWorkspace.active || analysisWorkspace.active) return notify('Choose “New native experiment” to return to the solver controls.');
   if (!$('experiment-form').reportValidity()) return;
   let input; try {input = values();} catch (error) {return notify(error.message, true);}
   await status(); if (!engine.ready) return notify('Build the native example, then click the engine indicator to refresh.', true);
@@ -397,6 +413,7 @@ function downloadSystemReport(report, title) {
   download(report, 'application/json', name + '.native-report.json');
 }
 function exportNativeReport() {
+  if (current?.snapshot.analysis) return download(current.snapshot.report, 'application/json', nameFor('source-report.json'));
   if (!current?.systemReport) return notify('Select a run with a retained native system report first.');
   downloadSystemReport(current.systemReport, current.snapshot.title);
 }
@@ -432,6 +449,7 @@ function help() {
   box.append(element('h3', 'Enable the native experiment'), element('code', BUILD), element('p', 'Use the normal repository setup with pinned sibling crates. Then refresh the engine indicator. Parameters marked as edited are drafts, not new simulation results.'));
   box.append(element('h3', 'Run a system scene'), element('code', SYSTEM_BUILD), element('p', 'Choose Run system scene to open or edit self-contained system JSON. A completed native report can supply up to twelve plotted channels and remains downloadable in full, including its ledger and final states. Closing channel selection keeps the report available in that dialog.'));
   box.append(element('h3', 'Bring your own data'), element('p', 'Drop a snapshot JSON or numeric CSV up to 8 MiB. CSV starts with time_s followed by 1–12 unique channel names; suffixes such as _pa, _k and _n declare units. Times must strictly increase. Missing values and non-finite data are rejected, never filled in.'));
+  box.append(element('h3', 'Inspect generic assembly results'), element('p', 'Import the JSON from frankensim --json explain <run-id> <ledger>, or an assembly-probe-series report. The analysis workspace shows modal frequencies and damping, stationary quantities, and exact probe values. Plots use recorded indices: transient reports omit timestamps, and harmonic reports omit frequencies and phase. Index comparisons do not establish time, frequency or physical mode alignment. Export source report preserves the complete original input.'));
   box.append(element('h3', 'Explore mesh fields'), element('p', 'Import ASCII VTU from fs-viz, VTR from cooling runs, or recorded mesh JSON. Select a PVD collection with its frame files, or use Import folder for nested paths. The total input limit is 32 MiB. VTK requires coordinate units; PVD also requires recorded time units. Pick points or cells, inspect vector components, and replay recorded frames. Color limits span the whole record; no intermediate physics is synthesized. Use Shift-drag to pan the mesh and the frame controls to inspect time.'));
   box.append(element('h3', 'Move quickly'));
   const table = element('table', null, 'evidence-table');
@@ -446,6 +464,7 @@ function appendOriginTable(box) {
   for (const [part, origin] of [
     ['Temperatures, stress & receiver pressure', 'Core solve — fs-couple heated_section_sound run as a local native process (server.mjs, protocol.mjs)'],
     ['Native system channels & full report', 'Core solve — fs-cli system scene executed locally. The viewer selects recorded channels; the complete native report is retained unchanged (server.mjs, system-scene.mjs, import-files.mjs)'],
+    ['Assembly analysis probes', 'Imported fs-cli assembly-probe-series or explain output. Values, units and row order are preserved; missing coordinates and mode shapes are not inferred (analysis-data.mjs, analysis-ui.mjs)'],
     ['Imported mesh fields', 'Data from fs-viz VTU writer, displayed verbatim without inventing values (import-vtu.mjs)'],
     ['Cutaway, traces, spectrum & listening', 'Display and signal analysis only; cutaway transverse scale is exaggerated and each layer is uniform (app.mjs, visuals.mjs)'],
     ['Test fixtures', 'Test doubles, not physics evidence (tests/)'],
@@ -470,15 +489,15 @@ function evidence() {
   box.append(element('h3', 'Model boundaries'));
   s.source.notes.forEach(note => box.append(element('p', note)));
   if (current.systemReport) box.append(element('p', 'Export native report retains the complete original system report, including channels outside this plot, ledger and final states. Snapshot and CSV exports contain only the selected channels.'));
-  box.append(element('p', s.mesh ? `${s.mesh.positions_m.length} source points, ${s.mesh.cell_count} source cells, ${s.mesh.time_s.length} recorded frames. Mesh exports retain all source values. Probe CSV contains the selected entity and component. Display interpolation never changes source samples.` : `${s.traces.time_s.length} original samples per channel. Chart envelopes retain pixel-bin extrema; CSV/JSON exports retain every sample. Spectra use the complete record, not the zoomed view.`));
+  box.append(element('p', s.mesh ? `${s.mesh.positions_m.length} source points, ${s.mesh.cell_count} source cells, ${s.mesh.time_s.length} recorded frames. Mesh exports retain all source values. Probe CSV contains the selected entity and component. Display interpolation never changes source samples.` : s.analysis ? `${s.analysis.probes.length} reported probes. CSV retains every value and its one-based source index. Snapshot JSON retains the original report for validated restoration; Export source report reproduces that report unchanged, including any ledger, stage and budget details. Those fields are source claims, not independently verified evidence.` : `${s.traces.time_s.length} original samples per channel. Chart envelopes retain pixel-bin extrema; CSV/JSON exports retain every sample. Spectra use the complete record, not the zoomed view.`));
   appendOriginTable(box);
 }
 function commands() {
   const box = modal('Jump to an action'), input = element('input'), list = element('div');
   input.placeholder = 'Search actions…'; input.setAttribute('aria-label', 'Search workspace actions'); box.append(input, list);
   const actions = [['Run experiment', 'R', () => $('experiment-form').requestSubmit()], ['Run system scene', '', systemSceneDialog], ['Import a run or PVD collection', 'I', () => $('file-input').click()], ['Import a results folder', '', () => $('folder-input').click()],
-    ['Inspect evidence', '', evidence], ['Export current snapshot', '', exportJSON], ['Export native report', '', exportNativeReport], ['Pin current run as baseline', '', pin],
-    ['Reset camera', '0', () => activeView().reset()], ['Switch color theme', '', theme], ['Help and shortcuts', '?', help]];
+    ['Inspect evidence', '', evidence], ['Export current snapshot', '', exportJSON], [current?.snapshot.analysis ? 'Export original assembly report' : 'Export native report', '', exportNativeReport], ['Pin current run as baseline', '', pin],
+    [analysisWorkspace.active ? 'Reset analysis view' : 'Reset camera', '0', () => analysisWorkspace.active ? analysisWorkspace.reset() : activeView().reset()], ['Switch color theme', '', theme], ['Help and shortcuts', '?', help]];
   function populate() {
     list.replaceChildren();
     for (const [label, key, action] of actions.filter(a => a[0].toLowerCase().includes(input.value.toLowerCase()))) {
@@ -495,13 +514,14 @@ function commands() {
 function theme() {
   const value = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = value;
   try {localStorage.setItem('frankensim.observatory.theme', value);} catch {}
-  activeView().invalidate(); scheduleCharts();
+  if (analysisWorkspace.active) analysisWorkspace.invalidate(); else activeView().invalidate();
+  scheduleCharts();
 }
 function exportJSON() {
   if (!current) return notify('Load a run before exporting.');
-  download(JSON.stringify(current.snapshot, null, 2) + '\n', 'application/json', nameFor('json'));
+  download(JSON.stringify(retainedSnapshot(current.snapshot), null, 2) + '\n', 'application/json', nameFor('json'));
 }
-function pin() {if (!current) return notify('Load a run before pinning a baseline.'); baseline = current; updateView(); notify('Baseline pinned. Matching channel names and declared units compare with dashed lines; mesh probes require matching source geometry.');}
+function pin() {if (!current) return notify('Load a run before pinning a baseline.'); baseline = current; updateView(); notify(current.snapshot.analysis ? 'Baseline pinned. Matching assembly probes compare by recorded index; time, frequency and physical mode alignment are not established.' : 'Baseline pinned. Matching channel names and declared units compare with dashed lines; mesh probes require matching source geometry.');}
 async function importSelected(files) {
   const selected = Array.from(files); if (!selected.length) return;
   if (job) return notify('Cancel the experiment before importing another run.');
@@ -645,21 +665,21 @@ for (const id of ['cold', 'hot']) $(id).addEventListener('click', () => {state =
 for (const [id, index] of [['core', 0], ['sleeve', 1]]) $(id).addEventListener('click', () => {layer = index; updateView();});
 $('zoom-in').addEventListener('click', () => activeView().zoomBy(1.15)); $('zoom-out').addEventListener('click', () => activeView().zoomBy(1 / 1.15));
 $('reset-view').addEventListener('click', () => activeView().reset());
-$('snapshot-image').addEventListener('click', () => {if (meshWorkspace.active) return meshWorkspace.screenshot(download, nameFor('png')); scene.draw(); $('scene').toBlob(blob => {if (blob) download(blob, 'image/png', nameFor('png'));});});
+$('snapshot-image').addEventListener('click', () => {if (analysisWorkspace.active) return analysisWorkspace.screenshot(download, nameFor('png')); if (meshWorkspace.active) return meshWorkspace.screenshot(download, nameFor('png')); scene.draw(); $('scene').toBlob(blob => {if (blob) download(blob, 'image/png', nameFor('png'));});});
 $('export-json').addEventListener('click', exportJSON); $('export-native-report').addEventListener('click', exportNativeReport);
-$('export-csv').addEventListener('click', () => {if (current) download(toCSV(meshWorkspace.active ? {traces: meshWorkspace.trace()} : current.snapshot), 'text/csv', nameFor('csv'));});
+$('export-csv').addEventListener('click', () => {if (current) download(analysisWorkspace.active ? analysisWorkspace.csv() : toCSV(meshWorkspace.active ? {traces: meshWorkspace.trace()} : current.snapshot), 'text/csv', nameFor('csv'));});
 $('pin-baseline').addEventListener('click', pin); $('clear-baseline').addEventListener('click', () => {baseline = null; updateView();});
 $('listen-cold').addEventListener('click', () => listen(0)); $('listen-hot').addEventListener('click', () => listen(1)); $('stop-audio').addEventListener('click', stopAudio);
 $('zoom').addEventListener('change', scheduleCharts);
 function cursorTo(time) {
-  if (!current) return;
+  if (!current || analysisWorkspace.active) return;
   if (meshWorkspace.active) return meshWorkspace.cursor(time);
   const t = current.snapshot.traces.time_s; cursorIndex = nearest(t, time);
   $('cursor').value = String((t[cursorIndex] - t[0]) / (t.at(-1) - t[0]) * 1000); scheduleCharts();
 }
-$('cursor').addEventListener('input', () => {if (current && !meshWorkspace.active) {const t = current.snapshot.traces.time_s; cursorTo(t[0] + Number($('cursor').value) / 1000 * (t.at(-1) - t[0]));}});
+$('cursor').addEventListener('input', () => {if (current?.snapshot.traces && !meshWorkspace.active) {const t = current.snapshot.traces.time_s; cursorTo(t[0] + Number($('cursor').value) / 1000 * (t.at(-1) - t[0]));}});
 $('trace').addEventListener('pointerdown', e => {const plot = meshWorkspace.active ? meshWorkspace.plot : plotLayout; if (plot) {const x = e.clientX - $('trace').getBoundingClientRect().left; cursorTo(plot.range[0] + (x - plot.start) / plot.width * (plot.range[1] - plot.range[0]));}});
-$('trace').addEventListener('keydown', e => {if (current && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {e.preventDefault(); if (meshWorkspace.active) return meshWorkspace.step(e.key === 'ArrowLeft' ? -1 : 1); cursorIndex = Math.max(0, Math.min(current.snapshot.traces.time_s.length - 1, cursorIndex + (e.key === 'ArrowLeft' ? -1 : 1))); cursorTo(current.snapshot.traces.time_s[cursorIndex]);}});
+$('trace').addEventListener('keydown', e => {if (current && !analysisWorkspace.active && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {e.preventDefault(); if (meshWorkspace.active) return meshWorkspace.step(e.key === 'ArrowLeft' ? -1 : 1); cursorIndex = Math.max(0, Math.min(current.snapshot.traces.time_s.length - 1, cursorIndex + (e.key === 'ArrowLeft' ? -1 : 1))); cursorTo(current.snapshot.traces.time_s[cursorIndex]);}});
 new ResizeObserver(scheduleCharts).observe($('trace')); new ResizeObserver(scheduleCharts).observe($('spectrum'));
 document.addEventListener('visibilitychange', () => {if (!document.hidden) {activeView().invalidate(); scheduleCharts();}});
 document.addEventListener('keydown', e => {

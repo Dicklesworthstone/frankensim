@@ -11,6 +11,7 @@ a Rust toolchain.
 |---|---|---|
 | Layer temperatures and stresses, the receiver pressure | core solve: fs-couple's `heated_section_sound` example, run as one native child process | `server.mjs` (runs it), `protocol.mjs` (parses its output) |
 | Native system channels and full report | core solve: `fs-cli` executes the authored system scene; the report is retained unchanged while selected channels are plotted | `server.mjs`, `system-scene.mjs`, `import-files.mjs` |
+| Generic assembly analysis | imported native `explain` or probe-series output, preserving every probe value and the original report | `analysis-data.mjs`, `analysis-ui.mjs` |
 | Imported mesh fields | ASCII VTU/VTR values and explicitly timed PVD collections, displayed as recorded | `import-vtu.mjs`, `import-files.mjs`, `MESH_FIELDS.md` |
 | Cutaway, traces, spectrum, listening | display and signal analysis only. The cutaway's cross-section is exaggerated and each layer shows one uniform value | `app.mjs`, `visuals.mjs` |
 | Test fixtures | test doubles, not physics evidence | `tests/` |
@@ -84,6 +85,58 @@ The completed report and draft remain available for the page session. Accepted r
 also retain their full report within the existing 3 MiB browser-storage budget;
 restored reports are validated and remain labeled **Restored**, not authenticated
 native results. Export the full report for durable retention.
+
+## Inspect canonical assembly analyses
+
+The generic `.fsim` path can produce transient, modal, harmonic and stationary
+analyses. After running an assembly with the native CLI, save its explanation:
+
+```sh
+frankensim --json run examples/assemblies/forced_oscillator.fsim assembly.db
+frankensim --json explain RUN_ID assembly.db > assembly-analysis.json
+```
+
+Replace `RUN_ID` with the ID returned by the first command and use an assembly file appropriate to
+your model. **Import a run** opens the explanation in a dedicated analysis
+workspace. A direct `frankensim.cli.assembly-probe-series.v1` JSON artifact also
+works. The completion metadata returned by `run` does not contain probe values;
+importing it gives instructions to obtain the explanation instead.
+
+The workspace keeps each probe's name, kind, declared unit and original value
+order. Choose a probe, inspect an exact source value, or page through the full
+record. Empty probes remain explicitly empty. Reported `peak` is the algebraic
+maximum, which can be negative; it is not an absolute amplitude. Units declared
+as `SI` remain unspecified in dimension and are never guessed from a name.
+
+| Analysis | What can be inspected from the current native report |
+|---|---|
+| Modal | Recorded angular frequencies, frequencies in Hz and damping ratios, together by their original mode order when the canonical arrays agree in length. Mode shapes and physical mode identity are not supplied. |
+| Stationary | Named equilibrium quantities and the reported residual, with the exact declared units. A residual alone does not certify physical accuracy. |
+| Transient | Every probe value by its one-based recorded sample index. The current probe-series schema supplies no timestamps, so time, sampling rate, spectra and audio are not inferred. |
+| Harmonic | Reported transfer magnitudes by their one-based recorded point index. The current probe-series schema supplies no frequencies or phase, so a Bode plot cannot be reconstructed. |
+
+Pin one analysis and open another to inspect matching probes. Matching requires
+the same analysis type and an exact, unique probe name, kind and declared unit;
+`SI`, unknown and unspecified units do not establish correspondence. Each curve
+keeps its own recorded indices and values. Equal indices do not establish equal
+times, frequencies or physical modes, and the viewer does not compute aligned
+differences from them.
+
+**CSV** exports every value from every probe in a long table with `analysis`,
+`probe`, `kind`, `unit`, `sample_index` and `value` columns. These analysis tables
+are distinct from the time-series CSV import format. **Export snapshot** retains
+the title and original report for reopening; parsed probe values are derived again
+when it is imported or restored. **Export source report** saves the original input
+text unchanged, including any ledger, stage, uncertainty-budget and other fields
+that are outside the plots. Source claims and hashes are not authenticated by the
+viewer, and imported or restored analyses retain those origin labels.
+
+Admission allows an 8 MiB source report, 256 probes, 32,768 values per probe and
+200,000 values in total. A snapshot's JSON-escaped report wrapper can be larger;
+the existing 32 MiB aggregate import budget still applies. The existing eight-run
+library and 3 MiB browser-storage budget also apply. Export large analyses to keep
+them durably. Opening an explanation does not execute the assembly in JavaScript
+or start a native process.
 
 ## Boundaries
 
