@@ -265,7 +265,7 @@ fn g0_native_transient_mixed_failures_publish_no_partial_endpoint() {
                 }
                 "cli-solve-conduction-airflow-card-domain"
             }
-            _ => {
+            "radiation-work" => {
                 // `declare` pins the envelope to 293.15 K; keep project()'s.
                 let envelope = spec.envelope.clone();
                 radiation_product::declare(&mut spec, &card, "natural-wall", RADIATION_K);
@@ -274,6 +274,7 @@ fn g0_native_transient_mixed_failures_publish_no_partial_endpoint() {
                     .radiation.as_mut().unwrap().max_iterations = 1;
                 "cli-solve-conduction-transient"
             }
+            _ => unreachable!("{failure}"),
         };
         let ledger = Ledger::open(":memory:").unwrap();
         import_fixture(&ledger, &spec, bytes.clone());

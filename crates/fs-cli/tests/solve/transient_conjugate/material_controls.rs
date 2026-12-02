@@ -62,8 +62,11 @@ fn mixed_fixture(scale: f64) -> (ProjectSpec, CardPackSet, Vec<u8>) {
     let (mut spec, bytes) = mixed_adjoint_project(&radiation_card);
     rebind_to(&mut spec, &cards);
     // This card is valid over [280, 360] K only: the binding and the envelope
-    // (the 293.15 K inlet and the 350 K natural reservoir, with the 1 K margin
-    // `cover_declared_ambients` leaves) must stay inside it.
+    // must stay inside it. `cover_declared_ambients` gave mixed_adjoint_project
+    // [235.15, 351.15] K about its 293.15 K midpoint, and no range about that
+    // midpoint reaches the 350 K natural reservoir inside the card. So the
+    // envelope holds the 293.15 K inlet and that reservoir with 1 K to spare,
+    // and its midpoint moves to 321.575 K, the same at every scale.
     let binding = &mut spec.materials.as_mut().unwrap()[0];
     binding.temp_lo.value = 280.0;
     binding.temp_hi.value = 360.0;
