@@ -24,7 +24,8 @@ OUT="${3:-/data/tmp/wa-inst/renders/timpani/${DATA_SHA12}-${SHA12}}"
 D="${SNAP}/data/instruments/descriptions/timpani"
 mkdir -p "${OUT}"
 cd "${OUT}"
-cp "${D}/timpani-2b.fsk" .
+python3 "${SNAP}/apps/instrument-lab/tools/kettle_instrument_description.py" \
+  "${D}/description.tsv" --config timpani-2b > timpani-2b.fsk
 PACK=head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk
 cp "${SNAP}/crates/fs-vkplate/packs/${PACK}" .
 # --wav FULL_SCALE_PA MIN_HZ MAX_HZ INTERVALS ORDER X_M Y_M Z_M (receiver in the kettle's frame,

@@ -340,7 +340,9 @@ def main(argv=None) -> int:
     parser._negative_number_matcher = re.compile(r"^-(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
 
     parser.add_argument("--renderer", help="path to material_strings; required for rendering or harmonic analysis")
-    parser.add_argument("--performance", type=Path, required=True)
+    parser.add_argument("--performance", type=Path, help="path to .material-strings card (or use --instrument with --note)")
+    parser.add_argument("--instrument", type=Path, help="unified frankensim.string-instrument-description.v1 file (requires --note)")
+    parser.add_argument("--compiled-pack-dir", type=Path, help="directory containing compiled .fsmatpk packs referenced by --instrument")
     parser.add_argument("--out", type=Path, required=True, help="new directory for staged sources, native output and log")
     parser.add_argument("--pack-root", type=Path)
     parser.add_argument("--pack", action="append", default=[], metavar="REFERENCED_PATH=SOURCE_PACK")
@@ -384,6 +386,48 @@ def main(argv=None) -> int:
     parser.add_argument("--observer", help="actual receiver description, required when exporting to the lab")
     parser.add_argument("--recipe", default=str(Path(__file__).resolve()))
     args = parser.parse_args(argv)
+    instrument_plan = None
+    if args.instrument is None and args.performance is None:
+        parser.error("supply --performance or --instrument with --note")
+    if args.instrument is not None:
+        if not args.note:
+            parser.error("--instrument requires --note")
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from string_instrument_description import StringInstrumentDescription
+        try:
+            desc = StringInstrumentDescription.load(args.instrument)
+            resolved_inst = args.instrument.resolve()
+            repo_root = HERE.parents[2]
+            for parent in resolved_inst.parents:
+                if (parent / "Cargo.toml").is_file() and (parent / "data").is_dir():
+                    repo_root = parent
+                    break
+            instrument_plan = desc.resolve_note_plan(
+                args.note, repo_root, compiled_pack_dir=args.compiled_pack_dir
+            )
+        except (OSError, ValueError, KeyError) as error:
+            parser.error(str(error))
+        if instrument_plan.mode == "per_note_string" and args.performance is not None:
+            parser.error("per_note_string --instrument cannot be combined with --performance")
+        if not args.family:
+            args.family = instrument_plan.family
+        if args.pack_root is None and instrument_plan.pack_root is not None:
+            args.pack_root = instrument_plan.pack_root
+        if not args.shell_table and not args.body_profile and instrument_plan.shell_table is not None:
+            args.shell_table = instrument_plan.shell_table
+        if not args.assembly_options and not args.body_profile and instrument_plan.assembly_options is not None:
+            args.assembly_options = instrument_plan.assembly_options
+        if not args.observer and instrument_plan.observer:
+            args.observer = instrument_plan.observer
+        if args.stop_profile is None and instrument_plan.stop_profile is not None:
+            args.stop_profile = instrument_plan.stop_profile
+        if args.recipe == str(Path(__file__).resolve()) and instrument_plan.recipe:
+            args.recipe = instrument_plan.recipe
+        explicit_packs = {b.partition("=")[0] for b in (*args.pack, *args.pack_manifest)}
+        for binding in instrument_plan.packs:
+            if binding.partition("=")[0] not in explicit_packs:
+                args.pack.append(binding)
     if bool(args.pack_manifest) != bool(args.pack_compiler):
         parser.error("--pack-manifest and --pack-compiler must be supplied together")
     try:
@@ -432,9 +476,31 @@ def main(argv=None) -> int:
     for label in (args.family, args.note, args.variant):
         if label and (Path(label).name != label or label in (".", "..")):
             parser.error("family, note and variant must be single path components")
-    text = args.performance.read_text()
-    if args.bow_card:
-        text = bow_schedule(text, args.bow_card.read_text(), args.string_index, args.bow_distance_from_bridge)
+    if instrument_plan is not None:
+        if instrument_plan.mode == "per_note_string":
+            text = instrument_plan.performance_text
+        else:
+            perf_path = args.performance if args.performance is not None else instrument_plan.performance_path
+            if perf_path is None:
+                parser.error("--instrument bowed mode requires `instrument.performance` or --performance")
+            text = perf_path.read_text()
+            str_idx = args.string_index if args.string_index is not None else instrument_plan.string_index
+            bow_dist = (
+                args.bow_distance_from_bridge
+                if args.bow_distance_from_bridge is not None
+                else instrument_plan.bow_distance_from_bridge
+            )
+            if args.bow_card:
+                bow_text = args.bow_card.read_text()
+            elif instrument_plan.bow_card_text is not None:
+                bow_text = instrument_plan.bow_card_text
+            else:
+                parser.error("--instrument bowed mode produced no bow card and no --bow-card was supplied")
+            text = bow_schedule(text, bow_text, str_idx, bow_dist)
+    else:
+        text = args.performance.read_text()
+        if args.bow_card:
+            text = bow_schedule(text, args.bow_card.read_text(), args.string_index, args.bow_distance_from_bridge)
     try:
         text = gas_records(text, args.gas_record, args.cavity_gas_record)
     except ValueError as error:
@@ -480,8 +546,9 @@ def main(argv=None) -> int:
     # Thermal cells refer to the SAME assembly packs. Do not introduce an
     # independent thermal pack loader or bypass the native card-identity check.
     material_inputs = {} if export_experiment else None
+    pack_root_dir = args.pack_root or (args.performance.parent if args.performance else args.instrument.parent)
     attachments += stage_packs([text, profile, assembly, (stop_profile or b"").decode("utf-8")],
-                              args.pack_root or args.performance.parent, args.pack, output,
+                              pack_root_dir, args.pack, output,
                               args.pack_manifest, compiler, args.pack_material_state, material_inputs)
     source = output / "performance.material-strings"
     source.write_text(text)

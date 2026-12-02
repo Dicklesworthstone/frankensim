@@ -1,0 +1,28 @@
+{
+  "schema": "frankensim.instrument-status.v1",
+  "family": "guitar-steel",
+  "title": "Steel-string guitar",
+  "reference_instrument": "FreePats FlameStudios Seagull steel-string acoustic guitar (Seagull S6 Cedar Original 2008 body proxy)",
+  "summary": "Unblocked 2026-12-01: complete 3D dreadnought geometry (guitar-steel-seagull-2008.obj and shell-assembly-dreadnought.tsv) built directly from Seagull's published 2008 S6 Cedar Original specifications (body length 502.92 mm, upper bout 289.05 mm, waist 267.72 mm, lower bout 403.10 mm, depth 124.46 mm, 24.84 in = 0.630936 m scale) with authored-estimate smooth dreadnought outline, compound 25 ft cedar top arch (2.75 mm equivalent thickness after Inta 2007), 15 ft wild-cherry back arch (2.40 mm back, 2.20 mm ribs in Carcagno et al. 2018 range), scalloped Sitka spruce X-bracing, rosewood belly bridge, 100 mm soundhole, and computed interior cavity volume. Material packs combine FPL-GTR-282 Western Red Cedar top, a derived 3-ply [0/90/0] Classical Lamination Theory Wild Cherry back/sides pack (guitar-cherry-wild-3ply-fpl-gtr282-shell.fsmatpk), Sitka spruce braces, rosewood bridge, and D'Addario EJ16 Light Phosphor Bronze (.012-.053) strings at 24.84 in scale (total tension 689.58 N). All six open strings (E2, A2, D3, G3, B3, E4) have cards, assembly options, description.tsv, and render.sh, verified live through material_strings.",
+  "physics_present": [
+    "Complete 3D Seagull S6 Cedar Original dreadnought shell model (shell-assembly-dreadnought.tsv and guitar-steel-seagull-2008.obj; verified by crates/fs-couple/examples/guitar_body_modes/check_assembly.py with worst director 0.991 and largest tie gap 1.278e-9 m, and by material_strings assemble-shell with body-length 0.50296 m, body-width 0.40328 m, bridge-snap 0.004 m, net cavity 16.405 L, soundhole radius 0.05 m): compound-arched Western Red Cedar top (R = 7.62 m, 2.75 mm equivalent thickness, 100 mm soundhole), arched 3-ply Wild Cherry laminate back (R = 4.572 m, 2.40 mm) and tapered ribs (94.55 mm heel edge to 119.23 mm tail edge, reaching 124.78 mm peak top-to-back arched midsurface depth, 2.20 mm wall), scalloped Sitka spruce X-braces, upper transverse brace, four back ladder bars, and Indian rosewood belly bridge",
+    "Live material_strings audio verification (2026-12-01): E2 (RMS 0.431, 82.4 Hz harmonic series), G3 (RMS 0.477, 196.0 Hz harmonic series), and E4 (RMS 0.151, H2 = 659.09 Hz -> f0 = 329.55 Hz, -0.4 cents vs 329.63 Hz) all render cleanly with zero refusals",
+    "Derived 3-ply Wild Cherry cross-ply laminate pack (guitar-cherry-wild-3ply-fpl-gtr282-shell.fsmatpk): [0/90/0] Classical Lamination Theory homogenization from FPL-GTR-282 Black Cherry (E1 = 10.06 GPa, E2 = 3.63 GPa, G12 = 1.67 GPa, rho = 582.4 kg/m3) with Bremaud et al. (2011) hardwood-median loss (+10% adhesive damping)",
+    "Six D'Addario EJ16 Phosphor Bronze Light (.012-.053) strings (ej16-strings.tsv) at the Seagull 24.84 in (0.630936 m) speaking length with exact SI tensions (98.3 to 128.8 N, total 689.58 N), two polarizations, exact static-Green residual flexibility, and steel-core bending stiffness EI",
+    "Enclosed dreadnought Helmholtz air cavity (computed net volume from closed 3D shell) with 100 mm soundhole neck coupled to the vibrating shell and string bridge",
+    "Native coupled 6-string cards (seagull-s6-six-string.assembly, seagull-s6-strum-open.material-strings, seagull-s6-arpeggio-open.material-strings): all six EJ16 strings coupled simultaneously through the 110-mode cedar top, rosewood belly bridge, and 16.4 L soundhole cavity"
+  ],
+  "physics_missing": [
+    "Direct laser/CT scan of a physical Seagull S6 Cedar specimen (current outline, brace scallop profile, and bridge dimensions are authored-estimate constrained to Seagull's published 2008 dimensions)",
+    "Direct DMA measurement of 3-ply Wild Cherry veneer laminate (current pack is CLT-derived from FPL-GTR-282 solid Black Cherry)",
+    "Direct plectrum/finger flesh contact compliance and BEM exterior radiation skin"
+  ],
+  "blocked": null,
+  "beads": [
+    "pexfp.204",
+    "pexfp.287",
+    "pexfp.288",
+    "pexfp.289",
+    "pexfp.290"
+  ]
+}

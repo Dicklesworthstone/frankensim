@@ -16,15 +16,20 @@
 set -euo pipefail
 BIN=${1:?path to the music_render binary}
 OUT=${2:?output directory}
-mkdir -p "$OUT"
-for d in a-Ds3 e-Ds3 i-Ds3 o-Ds3 a-A3 a-D4 a-Ds3-wall u-Ds3 u-Ds3-r1 a-Ds3-r1 \
-         a-C3 e-C3 i-C3 o-C3 u-C3 u-C3-r1 a-C4 e-C4 i-C4 o-C4 u-C4 u-C4-r1 a-F4 e-F4 o-F4 \
-         a-C3-flanagan e-C3-flanagan i-C3-flanagan o-C3-flanagan u-C3-flanagan \
-         a-C4-flanagan e-C4-flanagan i-C4-flanagan o-C4-flanagan u-C4-flanagan a-F4-flanagan o-F4-flanagan \
-         e-C3-flanagan-r4 i-C3-flanagan-r4 o-C3-flanagan-r4 u-C3-flanagan-r4 \
-         e-C4-flanagan-r4 i-C4-flanagan-r4 o-C4-flanagan-r4 u-C4-flanagan-r4 o-F4-flanagan-r4; do
-  "$BIN" voice "data/instruments/descriptions/voice/story2008-$d.performance" "$OUT/story2008-$d.wav"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+repo="$(cd "$here/../../../.." && pwd -P)"
+desc="$here/description.tsv"
+desc_tool="$repo/apps/instrument-lab/tools/voice_instrument_description.py"
+mkdir -p "$OUT" "$OUT/_lowered"
+python3 "$desc_tool" "$desc" --lower "$OUT/_lowered" >/dev/null
+if [ -n "${CONFIGS:-}" ]; then
+  read -r -a configs <<< "$CONFIGS"
+else
+  configs=()
+  while IFS= read -r cfg; do
+    [ -n "$cfg" ] && configs+=("$cfg")
+  done < <(python3 "$desc_tool" "$desc" --default-configs)
+fi
+for cfg in "${configs[@]}"; do
+  "$BIN" voice "$OUT/_lowered/$cfg.performance" "$OUT/$cfg.wav"
 done
-# /a/ at C3 with the spoken tract of the trained singer of Tom, Titze, Hoffman and Story (1999) (bead pexfp.325.2): only the
-# tract differs from story2008-a-C3-flanagan. His sung (falsetto) and spoken tracts at C4 and F4 graded lower and are not kept.
-"$BIN" voice data/instruments/descriptions/voice/tom1999-a-C3-speech-comf-flanagan.performance "$OUT/tom1999-a-C3-speech-comf-flanagan.wav"

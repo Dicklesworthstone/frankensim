@@ -17,11 +17,48 @@ OUT_DIR/jobs.txt: `<mode> <out.wav> <args...>` per render; OUT_DIR/plan.json: ho
 import json
 import math
 import os
+import pathlib
 import re
 import sys
 from decimal import Decimal
 
+_LAB_TOOLS = pathlib.Path(__file__).resolve().parents[3] / "instrument-lab/tools"
+if str(_LAB_TOOLS) not in sys.path:
+    sys.path.insert(0, str(_LAB_TOOLS))
+
+from flue_instrument_description import FlueInstrumentDescription
+from string_instrument_description import StringInstrumentDescription
+from voice_instrument_description import VoiceInstrumentDescription
+
 SRC, OUT = sys.argv[1], sys.argv[2]
+_STRING_DESCS: dict[str, StringInstrumentDescription] = {}
+_FLUE_DESCS: dict[str, FlueInstrumentDescription] = {}
+_VOICE_DESC: VoiceInstrumentDescription | None = None
+
+
+def _string_desc(fam: str) -> StringInstrumentDescription:
+    if fam not in _STRING_DESCS:
+        _STRING_DESCS[fam] = StringInstrumentDescription.load(
+            pathlib.Path(SRC) / fam / "description.tsv"
+        )
+    return _STRING_DESCS[fam]
+
+
+def _flue_desc(fam: str) -> FlueInstrumentDescription:
+    if fam not in _FLUE_DESCS:
+        _FLUE_DESCS[fam] = FlueInstrumentDescription.load(
+            pathlib.Path(SRC) / fam / "description.tsv"
+        )
+    return _FLUE_DESCS[fam]
+
+
+def _voice_desc() -> VoiceInstrumentDescription:
+    global _VOICE_DESC
+    if _VOICE_DESC is None:
+        _VOICE_DESC = VoiceInstrumentDescription.load(
+            pathlib.Path(SRC) / "voice" / "description.tsv"
+        )
+    return _VOICE_DESC
 NOTE = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5, "F#": 6, "Gb": 6, "G": 7,
         "G#": 8, "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11}
 
@@ -111,26 +148,21 @@ RAMP = 0.08  # bow speed reaches its value in 80 ms (the committed cards use 150
 # median. Bass A 0.2 (A1 280, B1 60, C2 40 ms at 18.16 N; 0.1 gives 440, 60, 40); bass E keeps 0.2 (G1 200 ms). The
 # rule finds no share for the cello C and G strings, whose stopped D2 and C3 sound their octave (D2 at 0.1 settles
 # brighter instead) at every share, so they keep 0.1 and 0.7.
-SET_DOWN = {"violin": (1, 1, 1, 1), "viola": (1, 1, 1, 1), "cello": (0.1, 0.7, 0.35, 1), "double-bass": (0.2, 0.2, 0.5, 0.2)}
-# Those lock times came from the audio, which cannot tell Helmholtz motion from a steady multiple slip. The solver's
-# own slip traces (one slip per period, slip time beta of the period) show the cello D string at 0.35 in multiple
-# slip for 0.9 s (D3 locks at 1.0 s), and the bass D and G strings out of Helmholtz motion for 0.3-0.5 s (bass F#2,
-# G2, A2, B2). The card's own onset is the gesture its force was derived for: the force constant from rest and the
-# bow speed ramped at the card's 1 m/s^2 (its sources.tsv bow_acceleration, from Guettler 2002). Summed over those
-# strings' double-stop notes it leaves less time out of Helmholtz motion: D3 0.25 s, F#2, G2 and A2 0.15 s, B2 0.2 s
-# (E3 alone is longer, 0.5 s against 0.4 s, and bass D2 is 0.3 s either way). Strings listed here keep the card's
-# initial and first event as written; the others keep SET_DOWN and RAMP.
-CARD_ONSET = {"cello": (2,), "double-bass": (2, 3)}
+# Per-string phrase set-down fractions and card-onset flags live in each bowed family's unified
+# `description.tsv` (`note.<NOTE>.phrase_set_down_fraction` and `note.<NOTE>.phrase_card_onset`)
+# so no instrument-specific physics or swept tuning table is hardcoded in Python (bead 3gc12.12.2).
 
 
 def bow_card(fam, si, off, dur):
     f = BOWED[fam]
-    base = read(f"{SRC}/{fam}/arco-open-{f['strings'][si]}.performance")
+    note_name = f["strings"][si]
+    desc = _string_desc(fam)
+    base = desc.lower_note_card(note_name).splitlines()
+    set_down, card_onset = desc.phrase_onset_params(note_name)
     out, ratio = [], 2 ** (-off / 12)
     n_audio = round((dur + TAIL) * 48000)
     init = next(l for l in base if l.startswith("initial"))
     _, _, _, force, beta = init.split("\t")
-    card_onset = si in CARD_ONSET.get(fam, ())
     ramp = next(l for l in base if l.startswith("event\t0e0\t")).split("\t")[2] if card_onset else e(RAMP)
     for l in base:
         if l.startswith("audio "):
@@ -143,10 +175,10 @@ def bow_card(fam, si, off, dur):
         elif l.startswith("damping "):
             d = l.split()
             # The committed cards damp every mode alike; a per-mode list would have to be resampled, not copied.
-            assert len(set(d[1:])) == 1, f"{fam} {f['strings'][si]}: per-mode damping"
+            assert len(set(d[1:])) == 1, f"{fam} {note_name}: per-mode damping"
             out.append(" ".join(["damping"] + [d[1]] * modes))
         elif l.startswith("initial"):
-            out.append(l if card_onset else f"initial\tbow\t0e0\t{e(SET_DOWN[fam][si] * float(force))}\t{beta}")
+            out.append(l if card_onset else f"initial\tbow\t0e0\t{e(set_down * float(force))}\t{beta}")
         elif l.startswith("events"):
             out.append("events\t2")
         elif l.startswith("event\t"):
@@ -216,7 +248,7 @@ for fam, f in BOWED.items():
 # cited player rise (Ernoult and Fabre 2017, recorder players, by analogy), the pan pipes' an authored ramp the card's
 # unknowns declare. Only the note's length and release move.
 def wind_note(fam, stem, dur):
-    base = read(f"{SRC}/{fam}/{stem}.performance")
+    base = _flue_desc(fam).lower_card(stem).splitlines()
     out = []
     n_audio = round((dur + 0.3) * 48000)
     for l in base:
@@ -288,7 +320,7 @@ VOICE_HOW = ("Each vowel is its own render (tract shape and fold settings are fi
 
 
 def voice_note(stem, dur):
-    base = read(f"{SRC}/voice/{stem}.performance")
+    base = _voice_desc().lower_card(stem).splitlines()
     out, done = [], False
     pressure = max((l.split()[2] for l in base if l.startswith("subglottal ")), key=float)
     # the card's own rise: when its schedule first reaches the plateau (150 ms, Fant and Kruckenberg 2005; d5a4816a0)
