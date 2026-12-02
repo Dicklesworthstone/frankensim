@@ -3,7 +3,10 @@
 //! State and equation units are independent: an acoustic pressure, a mechanical
 //! displacement and an electrical current must not share a numerical tolerance.
 
-use super::{HbAnchor, HbBudget, HbOrbit, OrbitError, OrbitProblem, Packing, det};
+use super::{
+    FallibleOrbitError, FallibleOrbitProblem, HbAnchor, HbBudget, HbOrbit, OrbitError,
+    OrbitProblem, Packing, det,
+};
 
 /// Characteristic physical magnitudes for a harmonic-balance solve.
 ///
@@ -69,6 +72,25 @@ pub fn solve_hb_scaled_seeded<P: OrbitProblem>(
 ) -> Result<ScaledHbOrbit, OrbitError> {
     let admitted = AdmittedScales::new(problem.dim(), anchor, &seed, budget, scales)?;
     super::solve_hb_seeded_impl(problem, anchor, seed, budget, Some(&admitted), None)
+}
+
+/// Fallible counterpart of [`solve_hb_scaled_seeded`] that propagates concrete
+/// owner refusals and cooperative cancellation directly through `Result`
+/// without `NaN` encoding or `RefCell` latches.
+///
+/// # Errors
+/// Returns [`FallibleOrbitError::Problem`] immediately if `problem.try_island`
+/// returns `Err`, or [`FallibleOrbitError::Orbit`] on numerical/parameter
+/// refusals from harmonic balance.
+pub fn solve_hb_fallible_scaled_seeded<P: FallibleOrbitProblem>(
+    problem: &mut P,
+    anchor: HbAnchor,
+    seed: Vec<f64>,
+    budget: &HbBudget,
+    scales: &HbScales,
+) -> Result<ScaledHbOrbit, FallibleOrbitError<P::Error>> {
+    let admitted = AdmittedScales::new(problem.dim(), anchor, &seed, budget, scales)?;
+    super::solve_hb_seeded_fallible_impl(problem, anchor, seed, budget, Some(&admitted), None)
 }
 
 pub(super) struct AdmittedScales {

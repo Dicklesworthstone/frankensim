@@ -50,14 +50,15 @@ pub use adaptive::{
 };
 
 mod scaling;
-pub use scaling::{HbScales, ScaledHbOrbit, solve_hb_scaled_seeded};
+pub use scaling::{
+    HbScales, ScaledHbOrbit, solve_hb_fallible_scaled_seeded, solve_hb_scaled_seeded,
+};
 
 mod backbone;
 pub use backbone::{
     AdaptiveBackboneOrbit, BackboneBranch, BackboneContinuationBudget, BackboneContinuationError,
     BackboneContinuationPoint, BackboneRefinementControls, continue_backbone_branch,
-    solve_backbone_adaptive,
-    solve_hb_backbone_coordinate_adaptive_scaled_seeded,
+    solve_backbone_adaptive, solve_hb_backbone_coordinate_adaptive_scaled_seeded,
     solve_hb_backbone_coordinate_scaled_seeded,
 };
 
@@ -316,6 +317,93 @@ pub trait OrbitProblem {
     /// Whether the problem is autonomous (the period is then an
     /// unknown and a phase anchor closes the system).
     fn autonomous(&self) -> bool;
+}
+
+/// Fallible island-plus-linear-port problem shape carrying concrete owner
+/// refusals and cooperative cancellation without `NaN` encoding or `RefCell`
+/// side latches.
+pub trait FallibleOrbitProblem {
+    /// Concrete owner refusal or cancellation error type.
+    type Error;
+
+    /// State dimension `d`.
+    fn dim(&self) -> usize;
+
+    /// Evaluate the nonlinear island `g(t, x)` into `out`.
+    ///
+    /// # Errors
+    /// Propagates any owner refusal or cancellation directly.
+    fn try_island(&mut self, t: f64, x: &[f64], out: &mut [f64]) -> Result<(), Self::Error>;
+
+    /// The linear port at Laplace argument `s = i n omega`, row-major `d x d`.
+    /// Defaults to `s I`.
+    fn port(&self, s: C64) -> Vec<C64> {
+        let d = self.dim();
+        let mut m = vec![C64::new(0.0, 0.0); d * d];
+        for i in 0..d {
+            m[i * d + i] = s;
+        }
+        m
+    }
+
+    /// Whether the problem is autonomous.
+    fn autonomous(&self) -> bool;
+}
+
+/// Failure returned by [`solve_hb_fallible_scaled_seeded`].
+#[derive(Debug)]
+pub enum FallibleOrbitError<E> {
+    /// Numerical or parameter refusal from harmonic balance itself.
+    Orbit(OrbitError),
+    /// Concrete owner refusal or cancellation returned by `try_island`.
+    Problem(E),
+}
+
+impl<E: core::fmt::Display> core::fmt::Display for FallibleOrbitError<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Orbit(err) => write!(f, "{err}"),
+            Self::Problem(err) => write!(f, "orbit problem refused: {err}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for FallibleOrbitError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Orbit(err) => Some(err),
+            Self::Problem(err) => Some(err),
+        }
+    }
+}
+
+impl<E> From<OrbitError> for FallibleOrbitError<E> {
+    fn from(err: OrbitError) -> Self {
+        Self::Orbit(err)
+    }
+}
+
+struct InfallibleOrbitAdapter<'a, P: OrbitProblem>(&'a P);
+
+impl<P: OrbitProblem> FallibleOrbitProblem for InfallibleOrbitAdapter<'_, P> {
+    type Error = core::convert::Infallible;
+
+    fn dim(&self) -> usize {
+        self.0.dim()
+    }
+
+    fn try_island(&mut self, t: f64, x: &[f64], out: &mut [f64]) -> Result<(), Self::Error> {
+        self.0.island(t, x, out);
+        Ok(())
+    }
+
+    fn port(&self, s: C64) -> Vec<C64> {
+        self.0.port(s)
+    }
+
+    fn autonomous(&self) -> bool {
+        self.0.autonomous()
+    }
 }
 
 /// How the phase/frequency degrees of freedom are closed.
@@ -620,22 +708,26 @@ impl AftWorkspace {
     }
 }
 
-/// The HB residual: for each harmonic n, P(i n omega) X_n - G_n.
-/// Basis tables and sample buffers are reused across Newton/Jacobian calls.
-fn hb_residual<P: OrbitProblem>(
-    problem: &P,
+/// Fallible HB residual: for each harmonic n, P(i n omega) X_n - G_n.
+/// Propagates `try_island` refusals immediately without `NaN` smuggling.
+fn try_hb_residual<P: FallibleOrbitProblem>(
+    problem: &mut P,
     pack: &Packing,
     u: &[f64],
     omega_fixed: f64,
     aft: &mut AftWorkspace,
     out: &mut [f64],
-) {
+) -> Result<(), P::Error> {
     let d = pack.d;
     let n_harm = pack.n_harm;
     let omega = pack.omega_slot.map_or(omega_fixed, |s| u[s]);
     let m = aft.samples;
     transform::reconstruct(
-        &aft.basis, aft.transform.as_mut(), m, d, n_harm,
+        &aft.basis,
+        aft.transform.as_mut(),
+        m,
+        d,
+        n_harm,
         |k, n| C64::new(u[pack.re_index(n, k)], u[pack.im_index(n, k)]),
         |j, k, ac| aft.xs[j * d + k] = u[pack.re_index(0, k)] + ac,
     );
@@ -643,7 +735,7 @@ fn hb_residual<P: OrbitProblem>(
     aft.island.fill(0.0);
     for j in 0..m {
         let t = period * j as f64 / m as f64;
-        problem.island(t, &aft.xs[j * d..(j + 1) * d], &mut aft.island);
+        problem.try_island(t, &aft.xs[j * d..(j + 1) * d], &mut aft.island)?;
         aft.gs[j * d..(j + 1) * d].copy_from_slice(&aft.island);
     }
     aft.center_island(d);
@@ -672,20 +764,36 @@ fn hb_residual<P: OrbitProblem>(
             out[pack.im_index(n, k)] = px.im - gn.im;
         }
     }
+    Ok(())
+}
+
+/// The HB residual: for each harmonic n, P(i n omega) X_n - G_n.
+/// Basis tables and sample buffers are reused across Newton/Jacobian calls.
+fn hb_residual<P: OrbitProblem>(
+    problem: &P,
+    pack: &Packing,
+    u: &[f64],
+    omega_fixed: f64,
+    aft: &mut AftWorkspace,
+    out: &mut [f64],
+) {
+    let mut adapter = InfallibleOrbitAdapter(problem);
+    let Ok(()) = try_hb_residual(&mut adapter, pack, u, omega_fixed, aft, out);
 }
 
 /// Compare the retained balance with a separately sampled, finer quadrature.
-fn check_sampling<P: OrbitProblem>(
-    problem: &P,
+fn try_check_sampling<P: FallibleOrbitProblem>(
+    problem: &mut P,
     pack: &Packing,
     u: &[f64],
     omega_fixed: f64,
     aft: &AftWorkspace,
     residual: &[f64],
-) -> Result<(AftWorkspace, Vec<f64>, f64), OrbitError> {
+) -> Result<(AftWorkspace, Vec<f64>, f64), FallibleOrbitError<P::Error>> {
     let mut finer = aft.finer(pack)?;
     let mut checked = vec![0.0; pack.coeff_len()];
-    hb_residual(problem, pack, u, omega_fixed, &mut finer, &mut checked);
+    try_hb_residual(problem, pack, u, omega_fixed, &mut finer, &mut checked)
+        .map_err(FallibleOrbitError::Problem)?;
     let defect = det::sqrt(
         checked
             .iter()
@@ -694,6 +802,22 @@ fn check_sampling<P: OrbitProblem>(
             .sum::<f64>(),
     );
     Ok((finer, checked, defect))
+}
+
+fn check_sampling<P: OrbitProblem>(
+    problem: &P,
+    pack: &Packing,
+    u: &[f64],
+    omega_fixed: f64,
+    aft: &AftWorkspace,
+    residual: &[f64],
+) -> Result<(AftWorkspace, Vec<f64>, f64), OrbitError> {
+    let mut adapter = InfallibleOrbitAdapter(problem);
+    match try_check_sampling(&mut adapter, pack, u, omega_fixed, aft, residual) {
+        Ok(res) => Ok(res),
+        Err(FallibleOrbitError::Orbit(err)) => Err(err),
+        Err(FallibleOrbitError::Problem(never)) => match never {},
+    }
 }
 
 fn norm(v: &[f64]) -> f64 {
@@ -814,26 +938,91 @@ pub fn solve_hb_seeded<P: OrbitProblem>(
     solve_hb_seeded_impl(problem, anchor, u, budget, None, None).map(|result| result.orbit)
 }
 
-#[allow(clippy::too_many_lines)] // the same Newton owner serves both physical charts
 fn solve_hb_seeded_impl<P: OrbitProblem>(
     problem: &P,
+    anchor: HbAnchor,
+    u: Vec<f64>,
+    budget: &HbBudget,
+    scales: Option<&scaling::AdmittedScales>,
+    phase: Option<&phase::PhaseCondition>,
+) -> Result<ScaledHbOrbit, OrbitError> {
+    let state_jacobian = problem.island_state_jacobian();
+    let mut adapter = InfallibleOrbitAdapter(problem);
+    let mut prepare = |workspace: &mut tangent::Workspace,
+                       pack: &Packing,
+                       omega: f64,
+                       aft: &AftWorkspace|
+     -> Result<(), OrbitError> {
+        if let Some(callback) = state_jacobian {
+            workspace.prepare(problem, callback, pack, omega, aft)?;
+        }
+        Ok(())
+    };
+    match solve_hb_seeded_core(
+        &mut adapter,
+        anchor,
+        u,
+        budget,
+        scales,
+        phase,
+        state_jacobian.is_some(),
+        &mut prepare,
+    ) {
+        Ok(sol) => Ok(sol),
+        Err(FallibleOrbitError::Orbit(err)) => Err(err),
+        Err(FallibleOrbitError::Problem(never)) => match never {},
+    }
+}
+
+fn solve_hb_seeded_fallible_impl<P: FallibleOrbitProblem>(
+    problem: &mut P,
+    anchor: HbAnchor,
+    u: Vec<f64>,
+    budget: &HbBudget,
+    scales: Option<&scaling::AdmittedScales>,
+    phase: Option<&phase::PhaseCondition>,
+) -> Result<ScaledHbOrbit, FallibleOrbitError<P::Error>> {
+    let mut no_tangent = |_: &mut tangent::Workspace, _: &Packing, _: f64, _: &AftWorkspace| Ok(());
+    solve_hb_seeded_core(
+        problem,
+        anchor,
+        u,
+        budget,
+        scales,
+        phase,
+        false,
+        &mut no_tangent,
+    )
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // the same Newton owner serves infallible & fallible charts
+fn solve_hb_seeded_core<P, F>(
+    problem: &mut P,
     anchor: HbAnchor,
     mut u: Vec<f64>,
     budget: &HbBudget,
     scales: Option<&scaling::AdmittedScales>,
     phase: Option<&phase::PhaseCondition>,
-) -> Result<ScaledHbOrbit, OrbitError> {
+    has_state_jacobian: bool,
+    prepare_tangent: &mut F,
+) -> Result<ScaledHbOrbit, FallibleOrbitError<P::Error>>
+where
+    P: FallibleOrbitProblem,
+    F: FnMut(&mut tangent::Workspace, &Packing, f64, &AftWorkspace) -> Result<(), OrbitError>,
+{
     let amplitude_row = admitted_backbone_amplitude(anchor, budget.tolerance)?;
     let d = problem.dim();
     if d == 0 {
         return Err(OrbitError::BadParameter {
             what: "state dimension must be positive",
-        });
+        }
+        .into());
     }
     if budget.harmonics == 0 {
         return Err(OrbitError::BadParameter {
             what: "harmonic count must be positive",
-        });
+        }
+        .into());
     }
     let pack = Packing {
         d,
@@ -846,7 +1035,8 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
     if u.len() != pack.len() {
         return Err(OrbitError::BadParameter {
             what: "seed length does not match the packing",
-        });
+        }
+        .into());
     }
     let omega_fixed = match anchor {
         HbAnchor::Forced { omega } => omega,
@@ -875,14 +1065,16 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
     if free.len() != kept.len() + extra {
         return Err(OrbitError::BadParameter {
             what: "anchor produced a non-square system",
-        });
+        }
+        .into());
     }
     let nn = free.len();
     let mut aft = AftWorkspace::new(&pack)?;
-    let state_jacobian = problem.island_state_jacobian();
-    let mut tangent_workspace = state_jacobian
-        .map(|_| tangent::Workspace::new(&pack))
-        .transpose()?;
+    let mut tangent_workspace = if has_state_jacobian {
+        Some(tangent::Workspace::new(&pack)?)
+    } else {
+        None
+    };
     let mut res = vec![0.0f64; pack.coeff_len()];
     let mut trace = Vec::new();
     let oscillatory_norm = |u: &[f64]| {
@@ -919,7 +1111,8 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
         )
     };
     for iter in 0..budget.max_newton {
-        hb_residual(problem, &pack, &u, omega_fixed, &mut aft, &mut res);
+        try_hb_residual(problem, &pack, &u, omega_fixed, &mut aft, &mut res)
+            .map_err(FallibleOrbitError::Problem)?;
         let mut r: Vec<f64> = kept.iter().map(|&i| res[i]).collect();
         if extra != 0 {
             r.push(constraint_residual(&u));
@@ -933,7 +1126,8 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
         if scales.is_some() && !measured.is_finite() {
             return Err(OrbitError::BadParameter {
                 what: "scaled harmonic residual must be finite",
-            });
+            }
+            .into());
         }
         trace.push(rn);
         // Scale over the COEFFICIENTS only: the omega slot is in
@@ -956,7 +1150,7 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
             amplitude_row.map_or(0.0, |a| 2.0 * (constraint_residual(&u) / a).abs());
         if measured < budget.tolerance * scale && relative_amplitude_error < budget.tolerance {
             let (finer, checked, sampling_defect) =
-                check_sampling(problem, &pack, &u, omega_fixed, &aft, &res)?;
+                try_check_sampling(problem, &pack, &u, omega_fixed, &aft, &res)?;
             let sampling_defect = scales.map_or(sampling_defect, |_| {
                 scaling::length(checked.iter().zip(&res).map(|(a, b)| a - b))
             });
@@ -992,7 +1186,8 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
                         samples: finer.samples,
                         residual: checked_norm,
                         defect: sampling_defect,
-                    });
+                    }
+                    .into());
                 }
                 aft = finer;
                 continue;
@@ -1004,7 +1199,7 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
             // excludes equilibrium. An absolute state-unit floor would reject
             // correctly resolved nanometre-scale conservative motion.
             if matches!(anchor, HbAnchor::Autonomous { .. }) && oscillatory_norm(&u) < 1.0e-9 {
-                return Err(OrbitError::TrivialCollapse);
+                return Err(OrbitError::TrivialCollapse.into());
             }
             let (coeffs, omega_u) = pack.unpack(&u);
             let omega = if pack.omega_slot.is_some() {
@@ -1060,9 +1255,9 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
             scales
         });
         let m0 = deflate(&u);
-        if let (Some(callback), Some(workspace)) = (state_jacobian, tangent_workspace.as_mut()) {
+        if let Some(workspace) = tangent_workspace.as_mut() {
             let omega = pack.omega_slot.map_or(omega_fixed, |slot| u[slot]);
-            workspace.prepare(problem, callback, &pack, omega, &aft)?;
+            prepare_tangent(workspace, &pack, omega, &aft)?;
         }
         let ac_norm = oscillatory_norm(&u);
         for (col, &ui) in free.iter().enumerate() {
@@ -1129,13 +1324,15 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
                 if !u[ui].is_finite() || !actual.is_finite() || actual <= 0.0 {
                     return Err(OrbitError::BadParameter {
                         what: "scaled harmonic perturbation must be representable",
-                    });
+                    }
+                    .into());
                 }
                 actual
             } else {
                 h
             };
-            hb_residual(problem, &pack, &u, omega_fixed, &mut aft, &mut res2);
+            try_hb_residual(problem, &pack, &u, omega_fixed, &mut aft, &mut res2)
+                .map_err(FallibleOrbitError::Problem)?;
             let m1 = deflate(&u);
             u[ui] = saved;
             for (row, &ri) in kept.iter().enumerate() {
@@ -1148,10 +1345,11 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
                 );
             }
         }
-        if (scales.is_some() || state_jacobian.is_some()) && jac.iter().any(|v| !v.is_finite()) {
+        if (scales.is_some() || has_state_jacobian) && jac.iter().any(|v| !v.is_finite()) {
             return Err(OrbitError::BadParameter {
                 what: "scaled or exact harmonic Jacobian must be finite",
-            });
+            }
+            .into());
         }
         // Conservative families carry a parity nullspace; a fixed
         // Tikhonov jitter keeps the step deterministic and the
@@ -1166,7 +1364,7 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
             }
             match lu(&jac, nn) {
                 Ok(f) => f,
-                Err(_) => return Err(OrbitError::SingularJacobian),
+                Err(_) => return Err(OrbitError::SingularJacobian.into()),
             }
         };
         let m_now = deflate(&u);
@@ -1212,7 +1410,8 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
                 alpha *= 0.5;
                 continue;
             }
-            hb_residual(problem, &pack, &u_try, omega_fixed, &mut aft, &mut trial);
+            try_hb_residual(problem, &pack, &u_try, omega_fixed, &mut aft, &mut trial)
+                .map_err(FallibleOrbitError::Problem)?;
             let physical_sq: f64 = kept.iter().map(|&i| trial[i] * trial[i]).sum();
             let physical_norm = det::sqrt(physical_sq) * deflate(&u_try);
             let tn = if let Some(scales) = scales {
@@ -1244,7 +1443,8 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
                 residual: rn,
                 iterations: trace.len(),
                 trace,
-            });
+            }
+            .into());
         }
         for (col, &ui) in free.iter().enumerate() {
             u[ui] -= best_alpha * step[col];
@@ -1255,7 +1455,8 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
         residual: *trace.last().unwrap_or(&f64::NAN),
         iterations: budget.max_newton,
         trace,
-    })
+    }
+    .into())
 }
 
 // ---------------------------------------------------------------------
@@ -1653,3 +1854,74 @@ fn pack_orbit(orbit: &HbOrbit, anchor: &HbAnchor) -> Vec<f64> {
 
 /// Crate version, re-exported for provenance stamping.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod fallible_hb_tests {
+    use super::*;
+
+    struct LinearForcedOscillator {
+        fail_on: Option<usize>,
+        calls: usize,
+    }
+
+    impl FallibleOrbitProblem for LinearForcedOscillator {
+        type Error = &'static str;
+
+        fn dim(&self) -> usize {
+            2
+        }
+
+        fn try_island(&mut self, t: f64, x: &[f64], out: &mut [f64]) -> Result<(), Self::Error> {
+            let call = self.calls;
+            self.calls += 1;
+            if self.fail_on == Some(call) {
+                return Err("island refused mid-HB");
+            }
+            // x' = v, v' = -4 x - 0.5 v + cos(1.5 t)
+            out[0] = x[1];
+            out[1] = -4.0 * x[0] - 0.5 * x[1] + det::cos(1.5 * t);
+            Ok(())
+        }
+
+        fn autonomous(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn fallible_hb_converges_and_propagates_owner_refusal_without_nan() {
+        let anchor = HbAnchor::Forced { omega: 1.5 };
+        let budget = HbBudget {
+            harmonics: 2,
+            max_newton: 10,
+            tolerance: 1.0e-10,
+            deflate_equilibrium: false,
+        };
+        let scales = HbScales {
+            states: vec![1.0, 1.0],
+            equations: vec![1.0, 1.0],
+            angular_frequency: 1.5,
+        };
+        let seed = vec![0.0; 2 * (2 * 2 + 1)];
+
+        let mut ok_prob = LinearForcedOscillator {
+            fail_on: None,
+            calls: 0,
+        };
+        let sol =
+            solve_hb_fallible_scaled_seeded(&mut ok_prob, anchor, seed.clone(), &budget, &scales)
+                .expect("fallible HB converges");
+        assert!(sol.scaled_residual < 1.0e-10);
+
+        let mut fail_prob = LinearForcedOscillator {
+            fail_on: Some(5),
+            calls: 0,
+        };
+        let err = solve_hb_fallible_scaled_seeded(&mut fail_prob, anchor, seed, &budget, &scales)
+            .expect_err("mid-HB owner refusal must propagate verbatim");
+        assert!(matches!(
+            err,
+            FallibleOrbitError::Problem("island refused mid-HB")
+        ));
+    }
+}
