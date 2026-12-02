@@ -79,6 +79,31 @@ fn public_step_uses_the_supplied_contact_law_and_preserves_its_identity() {
         .and_then(|mut m| m.step(ApertureDrive::default())).is_err());
 }
 
+#[test]
+fn rigid_stop_accounts_for_closure_work_and_landing_loss() {
+    let mut s = spec(2);
+    s.time_step_s = 3e-6;
+    let initial = ApertureState { opening_m: 1e-6, opening_velocity_m_s: -0.5 };
+    let drive = ApertureDrive { upstream_pressure_pa: 8_000.0, ..ApertureDrive::default() };
+    let face = s.stiffness_n_m * s.aperture.rest_opening_m / s.aperture.closing_pressure_pa;
+    for propagator in [BladePropagator::Midpoint, BladePropagator::ExactZoh] {
+        let mut valve = DynamicAperture::new_with_propagator(s, initial, lay(1e8), propagator).unwrap();
+        let impact = valve.step(drive).unwrap();
+        assert_eq!(impact.state, ApertureState { opening_m: 0.0, opening_velocity_m_s: 0.0 });
+        assert!((impact.swept_flow_m3_s - face * initial.opening_m / s.time_step_s).abs() < 1e-19);
+        assert!(impact.flow_residual_m3_s.abs() < 1e-18, "{propagator:?}: {impact:?}");
+        assert!(impact.dissipated_energy_j > 0.0, "{propagator:?}: {impact:?}");
+        let scale = impact.stored_energy_j + impact.storage_change_j.abs()
+            + impact.dissipated_energy_j + impact.pressure_work_j.abs();
+        assert!(impact.balance_residual_j().abs() <= 2e-10 * scale, "{propagator:?}: {impact:?}");
+
+        let held = valve.step(drive).unwrap();
+        assert_eq!(held.state, impact.state);
+        assert_eq!(held.bore_flow_m3_s, 0.0);
+        assert!(held.dissipated_energy_j < 1e-21, "{propagator:?}: {held:?}");
+    }
+}
+
 /// Checks one free-opening step against an independently manufactured frame:
 /// the caller supplies the end velocity and the pressure-face force that the
 /// propagator must have held to reach `next_y`. The jet uses the

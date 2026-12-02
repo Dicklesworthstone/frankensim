@@ -21,7 +21,7 @@ use relaxation::{ApertureRelaxation, MemoryTrial};
 use super::{BernoulliAperture, plate::{PlateApertureReduction, closure::{PlateClosure, PlateClosureSpec}}};
 use super::viscous::ViscousSlit;
 use crate::acoustic_realize::AcousticRealizeError;
-use crate::reed_bore::{FastSolveStats, ReedSolverMode, reed_pressure_face, reed_structural};
+use crate::reed_bore::{OpeningPropagator, reed_pressure_face, reed_structural};
 use crate::unilateral_contact::distributed::ApertureContactStep;
 use fs_dcontact::{ContactStorage, Obstacle};
 use fs_exec::CancelGate;
@@ -595,18 +595,23 @@ impl DynamicAperture {
         let has_memory=self.relaxation.as_ref().is_some_and(|m|!m.branches().is_empty());
         // Accepted arm memories enter the exact block as its own states.
         let arm_memory: &[f64] = self.relaxation.as_ref().map_or(&[], |m| m.memory_sqrt_j());
-        let (outgoing, opening, velocity) = if let Some(law) = self.viscous_slit {
-            let propagator = match &self.exact {
-                Some(blade) => crate::reed_bore::OpeningPropagator::Exact {
-                    blade, external_n: force_n, memory: arm_memory,
-                },
-                None => crate::reed_bore::OpeningPropagator::Midpoint,
+        let propagator = match &self.exact {
+            Some(blade) => OpeningPropagator::Exact {
+                blade, external_n: force_n, memory: arm_memory,
+            },
+            None => OpeningPropagator::Midpoint,
+        };
+        let material_force: Option<&dyn Fn(f64) -> Result<f64, AcousticRealizeError>> =
+            if self.exact.is_none() && (has_memory || force_n != 0.0) {
+                Some(&material_force)
+            } else {
+                None
             };
-            propagator.step_with_junction(self.reed, self.spec.density_kg_m3,
+        let step = if let Some(law) = self.viscous_slit {
+            propagator.step_with_junction_account(self.reed, self.spec.density_kg_m3,
                 self.load_impedance_pa_s_m3(), drive.incoming_pressure_pa, drive.upstream_pressure_pa,
                 old.opening_m, old.opening_velocity_m_s, dt, drive.body_flow_m3_s, &self.lay,
-                |opening| Ok(opening),
-                if self.exact.is_none() && (has_memory || force_n != 0.0) { Some(&material_force) } else { None },
+                |opening| Ok(opening), material_force,
                 |opening, moving| match &self.closure {
                     Some(closure) => super::viscous::profiled_characteristic_pressure(
                         self.load_impedance_pa_s_m3(), drive.incoming_pressure_pa, drive.upstream_pressure_pa, moving,
@@ -615,28 +620,13 @@ impl DynamicAperture {
                         self.spec.density_kg_m3, self.load_impedance_pa_s_m3(),
                         drive.incoming_pressure_pa, drive.upstream_pressure_pa, moving),
                 })?
-        } else if let Some(blade) = &self.exact {
-            // The prescribed force is held with the contact and pressure forces.
-            crate::reed_bore::step_profiled_aperture(self.reed,self.spec.density_kg_m3,
-                self.load_impedance_pa_s_m3(),drive.incoming_pressure_pa,drive.upstream_pressure_pa,
-                old.opening_m,old.opening_velocity_m_s,dt,drive.body_flow_m3_s,&self.lay,
-                |opening| self.flow_opening(opening), None,
-                crate::reed_bore::OpeningPropagator::Exact { blade, external_n: force_n, memory: arm_memory })?
-        } else if self.closure.is_some() || has_memory || force_n != 0.0 {
-            crate::reed_bore::step_profiled_aperture(self.reed,self.spec.density_kg_m3,
-                self.load_impedance_pa_s_m3(),drive.incoming_pressure_pa,drive.upstream_pressure_pa,
-                old.opening_m,old.opening_velocity_m_s,dt,drive.body_flow_m3_s,&self.lay,
-                |opening| self.flow_opening(opening),
-                if has_memory || force_n != 0.0 {Some(&material_force)} else {None},
-                crate::reed_bore::OpeningPropagator::Midpoint)?
         } else {
-            crate::reed_bore::step_massive_reed(
-                self.reed, self.spec.density_kg_m3, self.load_impedance_pa_s_m3(),
-                drive.incoming_pressure_pa, drive.upstream_pressure_pa,
-                old.opening_m, old.opening_velocity_m_s, dt, drive.body_flow_m3_s,
-                Some(&self.lay), ReedSolverMode::Strict, &mut FastSolveStats::default(),
-            )?
+            crate::reed_bore::step_with_opening_account(self.reed,self.spec.density_kg_m3,
+                self.load_impedance_pa_s_m3(),drive.incoming_pressure_pa,drive.upstream_pressure_pa,
+                old.opening_m,old.opening_velocity_m_s,dt,drive.body_flow_m3_s,&self.lay,
+                |opening| self.flow_opening(opening), material_force, propagator)?
         };
+        let (outgoing, opening, velocity) = (step.outgoing, step.opening, step.velocity);
         let state = ApertureState { opening_m: opening, opening_velocity_m_s: velocity };
         if let Some(plate) = &self.plate {
             // The admissible one-mode opening interval is convex, so checking
@@ -646,7 +636,9 @@ impl DynamicAperture {
         if let Some(closure) = &self.closure { closure.validate_opening(opening)?; }
         let midpoint_opening_m = self.flow_opening(f64::midpoint(old.opening_m, opening))?;
         // Step-mean velocity: dy/dt for the exact block; midpoint's own average.
-        let vm = if self.exact.is_some() {
+        let vm = if step.stop.is_some() {
+            step.mean_velocity
+        } else if self.exact.is_some() {
             (opening - old.opening_m) / dt
         } else {
             f64::midpoint(old.opening_velocity_m_s, velocity)
@@ -674,8 +666,12 @@ impl DynamicAperture {
             displacement_m: old.opening_m - self.reed.rest_opening_m,
             velocity_m_s: old.opening_velocity_m_s,
         };
-        // The force the exact block held: prescribed, contact and pressure.
-        let held = force_n + contact.force - reed_pressure_face(self.reed) * dp;
+        // The constrained block holds the stop reaction as well as the
+        // prescribed, contact, and pressure forces.
+        let held = step.stop.map_or_else(
+            || force_n + contact.force - reed_pressure_face(self.reed) * dp,
+            |stop| stop.held_force_n,
+        );
         let memory = match (&self.exact, self.relaxation.as_ref()) {
             (Some(blade), Some(m)) => Some(m.exact_trial(
                 blade.end_memory(start, held, arm_memory),
@@ -689,6 +685,12 @@ impl DynamicAperture {
         let relaxation_energy_j=memory.as_ref().map_or(0.0,|m|m.energy);
         let relaxation_loss_j=memory.as_ref().map_or(0.0,|m|m.loss);
         let energy = self.energy_at(state)+relaxation_energy_j;
+        let dissipation = match &self.exact {
+            // The exact block integrates c*v^2 along its own trajectory.
+            Some(blade) => dt * (dp * jet + contact.dissipated_power) + relaxation_loss_j
+                + blade.viscous_loss_j(start, held, arm_memory),
+            None => dt * (dp * jet + damping * vm * vm + contact.dissipated_power) + relaxation_loss_j,
+        };
         let frame = ApertureFrame {
             step: self.accepted_steps + 1,
             time_s: (self.accepted_steps + 1) as f64 * dt,
@@ -702,12 +704,7 @@ impl DynamicAperture {
             flow_residual_m3_s: jet + swept + drive.body_flow_m3_s - wave,
             stored_energy_j: energy,
             storage_change_j: energy - self.stored_energy_j(),
-            dissipated_energy_j: match &self.exact {
-                // The exact block integrates c*v^2 along its own trajectory.
-                Some(blade) => dt * (dp * jet + contact.dissipated_power) + relaxation_loss_j
-                    + blade.viscous_loss_j(start, held, arm_memory),
-                None => dt * (dp * jet + damping * vm * vm + contact.dissipated_power) + relaxation_loss_j,
-            },
+            dissipated_energy_j: step.stop.map_or(dissipation, |stop| dissipation + stop.loss_j),
             pressure_work_j: dt * dp * (wave - drive.body_flow_m3_s),
             mechanical_work_j: if force_n == 0.0 { 0.0 } else { dt * force_n * vm },
             relaxation_energy_j, relaxation_loss_j,

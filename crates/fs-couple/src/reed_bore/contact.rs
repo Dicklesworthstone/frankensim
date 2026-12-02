@@ -62,17 +62,44 @@ impl OpeningPropagator<'_> {
         material_force: Option<&dyn Fn(f64) -> Result<f64, AcousticRealizeError>>,
         junction_pressure: impl Fn(f64, f64) -> Result<J, AcousticRealizeError>,
     ) -> Result<(f64, f64, f64), AcousticRealizeError> {
+        self.step_with_junction_account(reed, rho, zc, p_minus, p_m, y, v, dt, u_body, lay,
+            flow_opening, material_force, junction_pressure).map(OpeningStep::endpoint)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_with_junction_account<J: Into<JunctionPressure>>(
+        self, reed: BeatingReed, rho: f64, zc: f64, p_minus: f64, p_m: f64,
+        y: f64, v: f64, dt: f64, u_body: f64, lay: &Obstacle,
+        flow_opening: impl Fn(f64) -> Result<f64, AcousticRealizeError>,
+        material_force: Option<&dyn Fn(f64) -> Result<f64, AcousticRealizeError>>,
+        junction_pressure: impl Fn(f64, f64) -> Result<J, AcousticRealizeError>,
+    ) -> Result<OpeningStep, AcousticRealizeError> {
         step_with_opening_and_junction(reed, rho, zc, p_minus, p_m, y, v, dt, u_body,
             lay, flow_opening, material_force, self, junction_pressure)
     }
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct OpeningStep {
-    pub(super) outgoing: f64,
-    pub(super) opening: f64,
-    pub(super) velocity: f64,
-    pub(super) mean_velocity: f64,
+pub(crate) struct OpeningStep {
+    pub(crate) outgoing: f64,
+    pub(crate) opening: f64,
+    pub(crate) velocity: f64,
+    pub(crate) mean_velocity: f64,
+    pub(crate) stop: Option<ClosureStop>,
+}
+
+impl OpeningStep {
+    fn endpoint(self) -> (f64, f64, f64) {
+        (self.outgoing, self.opening, self.velocity)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ClosureStop {
+    /// Total held force in the exact block on the constrained step.
+    pub(crate) held_force_n: f64,
+    /// Work absorbed during closure plus kinetic energy removed at landing.
+    pub(crate) loss_j: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +110,7 @@ struct Trial {
     /// difference of junction pressures, so its error follows their
     /// magnitudes, not the (possibly cancelled) difference.
     floor: f64,
+    held_force_n: f64,
     state: OpeningStep,
 }
 
@@ -148,6 +176,18 @@ pub(crate) fn step_with_opening(
     material_force: Option<&dyn Fn(f64) -> Result<f64, AcousticRealizeError>>,
     propagator: OpeningPropagator<'_>,
 ) -> Result<(f64, f64, f64), AcousticRealizeError> {
+    step_with_opening_account(reed, rho, zc, p_minus, p_m, y, v, dt, u_body, lay,
+        flow_opening, material_force, propagator).map(OpeningStep::endpoint)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_with_opening_account(
+    reed: BeatingReed, rho: f64, zc: f64, p_minus: f64, p_m: f64,
+    y: f64, v: f64, dt: f64, u_body: f64, lay: &Obstacle,
+    flow_opening: impl Fn(f64) -> Result<f64, AcousticRealizeError>,
+    material_force: Option<&dyn Fn(f64) -> Result<f64, AcousticRealizeError>>,
+    propagator: OpeningPropagator<'_>,
+) -> Result<OpeningStep, AcousticRealizeError> {
     step_with_opening_and_junction(reed, rho, zc, p_minus, p_m, y, v, dt, u_body,
         lay, flow_opening, material_force, propagator,
         |opening, moving| solve_moving_aperture_wave(reed.width_m, opening, rho,
@@ -164,14 +204,13 @@ fn step_with_opening_and_junction<J: Into<JunctionPressure>>(
     material_force: Option<&dyn Fn(f64) -> Result<f64, AcousticRealizeError>>,
     propagator: OpeningPropagator<'_>,
     junction_pressure: impl Fn(f64, f64) -> Result<J, AcousticRealizeError>,
-) -> Result<(f64, f64, f64), AcousticRealizeError> {
+) -> Result<OpeningStep, AcousticRealizeError> {
     let contact = ApertureContactStep::new(lay, y)
         .map_err(|error| AcousticRealizeError::Nonlinear(error.to_string()))?;
     step_with_contact_response(reed, rho, zc, p_minus, p_m, y, v, dt, u_body,
         flow_opening, material_force, propagator, junction_pressure,
         |after, velocity| contact.response(after, velocity)
             .map_err(|error| AcousticRealizeError::Nonlinear(error.to_string())))
-        .map(|step| (step.outgoing, step.opening, step.velocity))
 }
 
 /// Reuse the same mechanics and scalar root with an already admitted contact
@@ -312,10 +351,11 @@ pub(super) fn step_with_contact_response_and_stop<J: Into<JunctionPressure>>(
             scale += impulse.abs();
             floor += 8.0 * f64::EPSILON * impulse.abs();
         }
-        let next_v = match propagator {
-            OpeningPropagator::Midpoint | OpeningPropagator::MidpointFree => 2.0 * velocity - v,
+        let (next_v, held_force_n) = match propagator {
+            OpeningPropagator::Midpoint | OpeningPropagator::MidpointFree => (2.0 * velocity - v, 0.0),
             OpeningPropagator::Exact { blade, external_n, memory } => {
-                blade.end_velocity(start, external_n + force - face * blade_drop, memory)
+                let held = external_n + force - face * blade_drop;
+                (blade.end_velocity(start, held, memory), held)
             }
         };
         if ![residual, scale, floor, outgoing, blade_drop, next_y, next_v]
@@ -330,8 +370,9 @@ pub(super) fn step_with_contact_response_and_stop<J: Into<JunctionPressure>>(
             residual,
             scale,
             floor,
+            held_force_n,
             state: OpeningStep { outgoing, opening: next_y, velocity: next_v,
-                mean_velocity: velocity },
+                mean_velocity: velocity, stop: None },
         })
     };
     // The original solve, unchanged, as one closure so the closure stop can follow it.
@@ -440,11 +481,26 @@ pub(super) fn step_with_contact_response_and_stop<J: Into<JunctionPressure>>(
             what: "closure stop would pull the reed shut (non-monotone momentum balance)",
         });
     }
+    // The residual is the half-step impulse of the stop. Its opening-positive
+    // force absorbs work over the closing displacement. The endpoint projection
+    // then removes the kinetic energy left in that same constrained step.
+    let stop_force_n = trial.residual.max(0.0) / half_dt;
+    let held_force_n = trial.held_force_n + stop_force_n;
+    let impact_velocity = match propagator {
+        OpeningPropagator::Exact { blade, memory, .. } => {
+            blade.end_velocity(start, held_force_n, memory)
+        }
+        _ => trial.state.velocity,
+    };
     Ok(OpeningStep {
         outgoing: trial.state.outgoing,
         opening: 0.0,
         velocity: 0.0,
         mean_velocity: landing,
+        stop: Some(ClosureStop {
+            held_force_n,
+            loss_j: stop_force_n * y + 0.5 * reed.mass_kg * impact_velocity * impact_velocity,
+        }),
     })
 }
 

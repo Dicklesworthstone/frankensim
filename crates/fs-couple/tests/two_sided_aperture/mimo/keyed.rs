@@ -191,7 +191,7 @@ fn supplied(plate: &PlateApertureReduction, steps: u64) -> TwoSidedAperture {
         for (section, gas) in duct.graph.sections.iter_mut().zip(&duct.gases) {
             section.length_m += 0.25 * gas.sound_speed * DT;
         }
-        duct.viscothermal = vec![ViscothermalSectionSpec { section: 2, cells: 2,
+        duct.viscothermal = vec![ViscothermalSectionSpec { section: 2, cells: 3,
             minimum_frequency_hz: 200.0, maximum_frequency_hz: 400.0 }];
     }
     let channel = SlitChannel::from_gas(&gas(), SlitChannelSpec { length_m: 0.015,

@@ -17,6 +17,15 @@
 
 ## New sections (newest first)
 
+### Rigid closure work and loss
+
+When the opening coordinate lands at its rigid stop, the contact solve
+returns the landing mean velocity and the force implied by the residual
+impulse. The dynamic aperture uses this velocity for swept flow and actuator
+work. The exact block uses the constrained held force for Maxwell memory and
+viscous loss. The step dissipates the work absorbed by the stop during closure
+and the kinetic energy removed when the endpoint is brought to rest.
+
 ### Physical force program attachment
 
 The scalar, paired, two-sided and loaded DG performance owners implement

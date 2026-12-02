@@ -19,7 +19,10 @@ const WIDTH: f64 = 0.013;
 const RHO: f64 = 1.2;
 const Z: f64 = 1e6;
 // Direct-owner captures from committed 243bedd667, locked nightly-2026-07-06.
-const SINGLE: &str = "47e466c06ccedc625426dcca452845a85ca1265cc8390adb5391be8e8a1c4910";
+// The single owner now uses the actual landing velocity and loss. Against the
+// original 47e466c06cce trace, only the two stopped landings changed numerically.
+// The other changed records are signed zeros in swept flow and mechanical work.
+const SINGLE: &str = "f22ffa615d59f661a66603176e6e2907822a4e7e8ee57812e6899d40ad2e6352";
 const PAIRED: &str = "eb7db96c22ee7d0bf40f43c86f48f87555098d16768f88a88719e7bd268c231d";
 const MODAL: &str = "3d79b6c22a882417cd4e43715aeea41f53ed61445798a5e9edb10e12ce16ab15";
 

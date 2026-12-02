@@ -101,7 +101,8 @@ fn mechanical_press_and_release_drive_flow_contact_and_reciprocal_tube_work() {
     for n in 0..2048 {
         let f=model.step_with_force(TubeDrive::default(),if n<1024 {force} else {0.0}).unwrap();
         work+=f.aperture.mechanical_work_j;
-        contact |= f.aperture.state.opening_m < 0.0;
+        assert!(f.aperture.state.opening_m >= 0.0);
+        contact |= f.aperture.state.opening_m == 0.0;
         pressure=pressure.max(f.aperture.bore_pressure_pa.abs());
         let scale=f.stored_energy_j+f.storage_change_j.abs()+f.dissipated_energy_j+f.aperture.mechanical_work_j.abs();
         assert!(f.balance_residual_j().abs() < 1e-8*scale.max(1e-30));
