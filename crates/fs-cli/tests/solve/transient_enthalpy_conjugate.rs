@@ -406,7 +406,7 @@ fn g1_native_enthalpy_airflow_removes_latent_heat_and_counts_radiation_separatel
 
 #[test]
 fn g0_native_enthalpy_airflow_refuses_source_domains_and_exhausted_nested_work() {
-    for failure in ["air-card-domain", "enthalpy-domain", "radiation-work", "adjoint"] {
+    for failure in ["air-card-domain", "enthalpy-domain", "radiation-work"] {
         let (mut spec, bytes) = capacity_project(1.0);
         sensible_enthalpy(&mut spec);
         let (cards, card) = radiation_product::emissivity_cards(&fixture_cards(), EMISSIVITY);
@@ -424,16 +424,10 @@ fn g0_native_enthalpy_airflow_refuses_source_domains_and_exhausted_nested_work()
                     (-0.1, INITIAL_K - 0.01, 0.0),
                     (0.1, INITIAL_K + 0.01, 0.0),
                 ]);
-            } else if failure == "radiation-work" {
+            } else {
                 radiation_product::declare(&mut spec, &card, "air", INLET_K);
                 spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
                     .radiation.as_mut().unwrap().max_iterations = 1;
-            } else {
-                spec.outputs.as_mut().unwrap().push(OutputRequest {
-                    name: "temperature-final-adjoint".into(),
-                    kind: "report".into(),
-                    region: None,
-                });
             }
             "cli-solve-conduction-transient"
         };
@@ -444,13 +438,31 @@ fn g0_native_enthalpy_airflow_refuses_source_domains_and_exhausted_nested_work()
         let error = run_solve(
             &ledger, &CancelGate::new_clock_free(), &mut benign_clock(),
             &decoded, &cards, &mut Vec::new(),
-        ).unwrap_err();
+        ).expect_err(failure);
         assert_eq!(error.code, expected_code, "{failure}: {error:?}");
         assert_eq!(error.stage, Some("conduction"));
         assert_eq!(stage_receipt_hashes(&ledger, error.run.as_ref().unwrap()).len(), 4);
         assert_eq!(artifacts_of_kind(&ledger, "solve-conduction-solution"), 0,
             "{failure} must not publish an unaccepted enthalpy field");
     }
+    // This list once refused a final-temperature adjoint too. Driver 70
+    // (e0e8a21b63) admitted forced-air enthalpy adjoints; their values are
+    // checked against finite differences in transient_enthalpy_convection_adjoint.rs.
+    // The same airflow project now completes with an adjoint receipt.
+    let (mut spec, bytes) = capacity_project(1.0);
+    sensible_enthalpy(&mut spec);
+    spec.outputs.as_mut().unwrap().push(OutputRequest {
+        name: "temperature-final-adjoint".into(),
+        kind: "report".into(),
+        region: None,
+    });
+    let (cards, _) = radiation_product::emissivity_cards(&fixture_cards(), EMISSIVITY);
+    let solved = run(&spec, &cards, &bytes);
+    let adjoint = solved.transient().get("adjoint").unwrap();
+    assert_eq!(
+        adjoint.str_field("schema"),
+        Some("fs-cli-native-enthalpy-adjoint-v1")
+    );
 }
 
 const MIXED_INITIAL_H: f64 = 5000.0;
