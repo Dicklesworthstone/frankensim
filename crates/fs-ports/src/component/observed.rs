@@ -6,8 +6,8 @@ use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 
 use super::{
-    Class, Component, ContractViolation, EndOfStep, LoadLine, PortLayout, PortRole, PortSpec,
-    PortTangent, Proposal, Receipt, StageResidual,
+    Class, Component, ContractViolation, EndOfStep, GuardDirection, HeatImpulseReceipt, LoadLine,
+    PortLayout, PortRole, PortSpec, PortTangent, Proposal, Receipt, ResetReceipt, StageResidual,
 };
 
 /// A physical owner's refusal or a failure of its added state observations.
@@ -285,6 +285,42 @@ where
                 words.push(u64::from_le_bytes(word));
             }
         }
+    }
+    fn guard_count(&self) -> usize {
+        self.inner.guard_count()
+    }
+    fn guard_direction(&self, index: usize) -> GuardDirection {
+        self.inner.guard_direction(index)
+    }
+    fn eval_guards(&self, state: &Self::State, out: &mut [f64]) -> Result<(), Self::Error> {
+        self.inner
+            .eval_guards(state, out)
+            .map_err(ObservationError::Owner)
+    }
+    fn apply_reset(
+        &self,
+        old: &Self::State,
+        inputs: &[f64],
+        triggered: &[usize],
+        new: &mut Self::State,
+        cx: &Cx<'_>,
+    ) -> Result<ResetReceipt, Self::Error> {
+        self.length("inputs", self.inputs, inputs.len())?;
+        self.inner
+            .apply_reset(old, inputs, triggered, new, cx)
+            .map_err(ObservationError::Owner)
+    }
+    fn receive_heat_impulse(
+        &self,
+        old: &Self::State,
+        port: usize,
+        heat_j: f64,
+        new: &mut Self::State,
+        cx: &Cx<'_>,
+    ) -> Result<Option<HeatImpulseReceipt>, Self::Error> {
+        self.inner
+            .receive_heat_impulse(old, port, heat_j, new, cx)
+            .map_err(ObservationError::Owner)
     }
 }
 

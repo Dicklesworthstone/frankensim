@@ -1544,6 +1544,113 @@ pub enum EndOfStep {
     Untold,
 }
 
+/// Which sign change of a component's state-dependent guard triggers an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardDirection {
+    /// Either negative-to-nonnegative or positive-to-nonpositive.
+    Either,
+    /// Negative-to-nonnegative.
+    Rising,
+    /// Positive-to-nonpositive.
+    Falling,
+}
+
+impl GuardDirection {
+    /// Whether the endpoint values bracket a crossing in this direction.
+    #[must_use]
+    pub fn crosses(self, before: f64, after: f64) -> bool {
+        match self {
+            Self::Either => (before < 0.0 && after >= 0.0) || (before > 0.0 && after <= 0.0),
+            Self::Rising => before < 0.0 && after >= 0.0,
+            Self::Falling => before > 0.0 && after <= 0.0,
+        }
+    }
+
+    /// Whether a guard sitting exactly on zero on entry is moving into the
+    /// crossing side over a trial step.
+    #[must_use]
+    pub fn enters_from_zero(self, after: f64) -> bool {
+        match self {
+            Self::Either => after != 0.0,
+            Self::Rising => after > 0.0,
+            Self::Falling => after < 0.0,
+        }
+    }
+}
+
+/// A component's own account of one instantaneous (`dt = 0`) mode-change or
+/// impact reset at a located event.
+///
+/// The first law for an instantaneous reset is
+/// `stored_change_j + emitted_heat_j = 0` within `energy_tolerance_j`, where
+/// `emitted_heat_j` is `dissipated_j` when `heat_port` is `Some` and `0.0`
+/// otherwise. Passivity requires `stored_change_j <= energy_tolerance_j`
+/// (stored energy never increases across an impact or mode reset),
+/// `dissipated_j >= 0.0`, and `entropy_generated_j_per_k >= 0.0`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResetReceipt {
+    /// Change of stored energy across the reset [J]: `E_after - E_before`.
+    pub stored_change_j: f64,
+    /// Physical energy dissipated into heat during the reset [J]. Never negative.
+    pub dissipated_j: f64,
+    /// Optional index into [`Component::ports`] of a scalar [`Carrier::Heat`]
+    /// port with [`PortRole::EffortIn`] through which `dissipated_j` leaves
+    /// the component as an instantaneous heat impulse.
+    pub heat_port: Option<usize>,
+    /// Entropy generated inside the component across the reset [J/K]. Never negative.
+    pub entropy_generated_j_per_k: f64,
+    /// Absolute tolerance [J] for endpoint re-measurement and first-law audit.
+    pub energy_tolerance_j: f64,
+}
+
+impl ResetReceipt {
+    /// A lossless discrete mode transition with no energy jump and no emitted heat.
+    #[must_use]
+    pub fn mode_switch(energy_tolerance_j: f64) -> Self {
+        Self {
+            stored_change_j: 0.0,
+            dissipated_j: 0.0,
+            heat_port: None,
+            entropy_generated_j_per_k: 0.0,
+            energy_tolerance_j,
+        }
+    }
+
+    /// An impact or dissipative reset converting `dissipated_j >= 0` of stored
+    /// energy into an instantaneous heat impulse emitted through `heat_port`
+    /// at positive route temperature `temperature_k` [K].
+    #[must_use]
+    pub fn impact(
+        dissipated_j: f64,
+        heat_port: usize,
+        temperature_k: f64,
+        energy_tolerance_j: f64,
+    ) -> Self {
+        Self {
+            stored_change_j: -dissipated_j,
+            dissipated_j,
+            heat_port: Some(heat_port),
+            entropy_generated_j_per_k: if dissipated_j == 0.0 {
+                0.0
+            } else {
+                dissipated_j / temperature_k
+            },
+            energy_tolerance_j,
+        }
+    }
+}
+
+/// A thermal receiver's account of absorbing an instantaneous heat impulse [J]
+/// routed from a partner's impact or dissipative reset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeatImpulseReceipt {
+    /// Energy and entropy receipt for the instantaneous heat absorption.
+    pub receipt: Receipt,
+    /// Representative positive delivery temperature [K] at the receiving heat
+    /// port for entropy accounting (`port_entropy_in = heat_j / temperature_k`).
+    pub temperature_k: f64,
+}
+
 /// The mandatory tier: a pure step from an accepted state to a candidate.
 ///
 /// The system owns every state. `propose` reads the accepted state and writes
@@ -1719,6 +1826,66 @@ pub trait Component {
     /// state is not resumed into other physics under the same graph. The
     /// default appends nothing.
     fn identity_words(&self, _words: &mut Vec<u64>) {}
+
+    /// Number of continuous state-dependent event guards this component
+    /// exposes. The default is `0` (no state-triggered guards).
+    fn guard_count(&self) -> usize {
+        0
+    }
+
+    /// Crossing direction of guard `index` (`0..self.guard_count()`).
+    fn guard_direction(&self, _index: usize) -> GuardDirection {
+        GuardDirection::Either
+    }
+
+    /// Evaluate all declared state guards of `state` into `out` (length
+    /// `self.guard_count()`).
+    ///
+    /// Must be a pure, continuous function of accepted `state` alone, never
+    /// depending on last-step port means or solver diagnostics.
+    fn eval_guards(&self, _state: &Self::State, _out: &mut [f64]) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Apply an instantaneous (`dt = 0`) mode change or impact reset at a
+    /// located event.
+    ///
+    /// `inputs` holds the component's port inputs at the event instant in
+    /// [`PortLayout`] order (heat-source ports carry their route temperature
+    /// [K]). `triggered` lists the local guard indices (`0..self.guard_count()`)
+    /// that triggered on this component. Write the complete post-reset state
+    /// to `new` (read nothing from `new`). The call must be pure and poll
+    /// `cx`.
+    ///
+    /// The default is a lossless identity reset (`*new = old.clone()`).
+    fn apply_reset(
+        &self,
+        old: &Self::State,
+        _inputs: &[f64],
+        _triggered: &[usize],
+        new: &mut Self::State,
+        _cx: &Cx<'_>,
+    ) -> Result<ResetReceipt, Self::Error> {
+        *new = old.clone();
+        Ok(ResetReceipt::mode_switch(0.0))
+    }
+
+    /// Absorb an instantaneous heat impulse `heat_j >= 0` [J] arriving on
+    /// scalar [`Carrier::Heat`] ([`PortRole::FlowIn`]) port `port` from a
+    /// partner's impact or dissipative reset.
+    ///
+    /// Returns `Ok(None)` by default (this component does not accept
+    /// instantaneous heat impulses; the driver refuses routing one to it).
+    fn receive_heat_impulse(
+        &self,
+        _old: &Self::State,
+        _port: usize,
+        _heat_j: f64,
+        _new: &mut Self::State,
+        _cx: &Cx<'_>,
+    ) -> Result<Option<HeatImpulseReceipt>, Self::Error> {
+        Ok(None)
+    }
 }
 
 /// Optional tier: derivative of the port map of [`Component::propose`].
@@ -2214,6 +2381,27 @@ pub enum ContractViolation {
         /// Reported tolerance.
         tolerance: f64,
     },
+    /// An instantaneous mode or impact reset increased stored energy.
+    ResetEnergyIncrease {
+        /// Stored energy before the reset [J].
+        before_j: f64,
+        /// Stored energy after the reset [J].
+        after_j: f64,
+        /// Tolerance applied [J].
+        tolerance_j: f64,
+    },
+    /// A reset or heat-impulse named a port index that is not a compatible
+    /// scalar heat port.
+    ResetHeatPort {
+        /// The offending port index.
+        port: usize,
+    },
+    /// A heat-impulse receipt reported a non-positive or non-finite delivery
+    /// temperature.
+    HeatImpulseTemperature {
+        /// Rejected delivery temperature [K].
+        temperature_k: f64,
+    },
 }
 
 impl fmt::Display for ContractViolation {
@@ -2410,6 +2598,25 @@ impl fmt::Display for ContractViolation {
             } => write!(
                 f,
                 "residual {residual} exceeds the owner's tolerance {tolerance}"
+            ),
+            Self::ResetEnergyIncrease {
+                before_j,
+                after_j,
+                tolerance_j,
+            } => write!(
+                f,
+                "reset increased stored energy from {before_j} J to {after_j} J \
+                 (exceeding tolerance {tolerance_j} J)"
+            ),
+            Self::ResetHeatPort { port } => {
+                write!(
+                    f,
+                    "reset heat port index {port} is not a valid scalar heat port"
+                )
+            }
+            Self::HeatImpulseTemperature { temperature_k } => write!(
+                f,
+                "heat-impulse delivery temperature {temperature_k} K is not positive and finite"
             ),
         }
     }
@@ -3324,4 +3531,221 @@ pub fn audit_step(
         balance_defect_j,
         endpoint_defect_j,
     })
+}
+
+/// First-law and passivity summary of one instantaneous (`dt = 0`) reset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResetAudit {
+    /// Stored energy change reported by the reset receipt [J].
+    pub stored_change_j: f64,
+    /// Heat emitted through the reset's declared heat port [J] (`0.0` if none).
+    pub emitted_heat_j: f64,
+    /// `(-emitted_heat_j) - stored_change_j` [J].
+    pub balance_defect_j: f64,
+    /// Measured endpoint change minus the receipt's stored change [J].
+    pub endpoint_defect_j: f64,
+}
+
+/// Check one instantaneous mode-change or impact reset against the contract.
+///
+/// Enforces finiteness, non-negative dissipation and entropy production,
+/// scalar `Carrier::Heat` (`PortRole::EffortIn`) validity when `heat_port` is
+/// declared, passivity (stored energy never increases beyond roundoff),
+/// first-law closure (`stored_change_j + emitted_heat_j == 0`), and agreement
+/// with independently measured endpoint energies. Allocates nothing.
+///
+/// # Errors
+/// Returns the first [`ContractViolation`] found.
+pub fn audit_reset(
+    ports: &[PortSpec],
+    receipt: &ResetReceipt,
+    stored_old_j: f64,
+    stored_new_j: f64,
+) -> Result<ResetAudit, ContractViolation> {
+    let finite = [
+        ("stored_change_j", receipt.stored_change_j.is_finite()),
+        ("dissipated_j", receipt.dissipated_j.is_finite()),
+        (
+            "entropy_generated_j_per_k",
+            receipt.entropy_generated_j_per_k.is_finite(),
+        ),
+        (
+            "energy_tolerance_j",
+            receipt.energy_tolerance_j.is_finite() && receipt.energy_tolerance_j >= 0.0,
+        ),
+        (
+            "stored energy",
+            stored_old_j.is_finite() && stored_new_j.is_finite(),
+        ),
+    ];
+    for (quantity, ok) in finite {
+        if !ok {
+            return Err(ContractViolation::NonFinite { quantity });
+        }
+    }
+    if receipt.dissipated_j < 0.0 {
+        return Err(ContractViolation::NegativeProduction {
+            quantity: "dissipated_j",
+            value: receipt.dissipated_j,
+        });
+    }
+    if receipt.entropy_generated_j_per_k < 0.0 {
+        return Err(ContractViolation::NegativeProduction {
+            quantity: "entropy_generated_j_per_k",
+            value: receipt.entropy_generated_j_per_k,
+        });
+    }
+    let emitted_heat_j = match receipt.heat_port {
+        Some(port) => {
+            let valid = ports.get(port).is_some_and(|spec| {
+                spec.carrier() == Carrier::Heat
+                    && spec.role() == PortRole::EffortIn
+                    && spec.width() == 1
+            });
+            if !valid {
+                return Err(ContractViolation::ResetHeatPort { port });
+            }
+            receipt.dissipated_j
+        }
+        None => 0.0,
+    };
+    let measured_change_j = stored_new_j - stored_old_j;
+    let endpoint_tolerance_j = receipt.energy_tolerance_j
+        + 4.0 * f64::EPSILON * (stored_old_j.abs() + stored_new_j.abs())
+        + f64::MIN_POSITIVE;
+    // Passivity: stored energy must never increase across an impact or mode reset.
+    if !(measured_change_j <= endpoint_tolerance_j)
+        || !(receipt.stored_change_j <= receipt.energy_tolerance_j + f64::MIN_POSITIVE)
+    {
+        return Err(ContractViolation::ResetEnergyIncrease {
+            before_j: stored_old_j,
+            after_j: stored_new_j,
+            tolerance_j: endpoint_tolerance_j,
+        });
+    }
+    let endpoint_defect_j = measured_change_j - receipt.stored_change_j;
+    if !(endpoint_defect_j.abs() <= endpoint_tolerance_j) {
+        return Err(ContractViolation::EndpointEnergy {
+            measured_change_j,
+            stored_change_j: receipt.stored_change_j,
+            tolerance_j: endpoint_tolerance_j,
+        });
+    }
+    let balance_defect_j = -emitted_heat_j - receipt.stored_change_j;
+    if !(balance_defect_j.abs() <= receipt.energy_tolerance_j + f64::MIN_POSITIVE) {
+        return Err(ContractViolation::EnergyBalance {
+            port_energy_in_j: -emitted_heat_j,
+            stored_change_j: receipt.stored_change_j,
+            numerical_loss_j: 0.0,
+            tolerance_j: receipt.energy_tolerance_j,
+        });
+    }
+    Ok(ResetAudit {
+        stored_change_j: receipt.stored_change_j,
+        emitted_heat_j,
+        balance_defect_j,
+        endpoint_defect_j,
+    })
+}
+
+/// Check a thermal receiver's absorption of an instantaneous heat impulse
+/// `heat_j >= 0` [J] on scalar heat port `port`.
+///
+/// Returns the accepted first-law balance defect [J]. Allocates nothing.
+///
+/// # Errors
+/// Returns the first [`ContractViolation`] found.
+pub fn audit_heat_impulse(
+    ports: &[PortSpec],
+    port: usize,
+    heat_j: f64,
+    impulse: &HeatImpulseReceipt,
+    stored_old_j: f64,
+    stored_new_j: f64,
+) -> Result<f64, ContractViolation> {
+    let valid_port = ports.get(port).is_some_and(|spec| {
+        spec.carrier() == Carrier::Heat && spec.role() == PortRole::FlowIn && spec.width() == 1
+    });
+    if !valid_port {
+        return Err(ContractViolation::ResetHeatPort { port });
+    }
+    if !heat_j.is_finite() {
+        return Err(ContractViolation::NonFinite { quantity: "heat_j" });
+    }
+    if heat_j < 0.0 {
+        return Err(ContractViolation::NegativeProduction {
+            quantity: "heat_j",
+            value: heat_j,
+        });
+    }
+    if !(impulse.temperature_k.is_finite() && impulse.temperature_k > 0.0) {
+        return Err(ContractViolation::HeatImpulseTemperature {
+            temperature_k: impulse.temperature_k,
+        });
+    }
+    let receipt = &impulse.receipt;
+    let finite = [
+        ("stored_change_j", receipt.stored_change_j.is_finite()),
+        ("dissipated_j", receipt.dissipated_j.is_finite()),
+        ("numerical_loss_j", receipt.numerical_loss_j.is_finite()),
+        (
+            "entropy_generated_j_per_k",
+            receipt.entropy_generated_j_per_k.is_finite(),
+        ),
+        (
+            "energy_tolerance_j",
+            receipt.energy_tolerance_j.is_finite() && receipt.energy_tolerance_j >= 0.0,
+        ),
+        ("residual", receipt.residual.is_finite()),
+        ("tolerance", receipt.tolerance.is_finite()),
+        (
+            "stored energy",
+            stored_old_j.is_finite() && stored_new_j.is_finite(),
+        ),
+    ];
+    for (quantity, ok) in finite {
+        if !ok {
+            return Err(ContractViolation::NonFinite { quantity });
+        }
+    }
+    if receipt.residual > receipt.tolerance {
+        return Err(ContractViolation::Residual {
+            residual: receipt.residual,
+            tolerance: receipt.tolerance,
+        });
+    }
+    if receipt.dissipated_j < 0.0 {
+        return Err(ContractViolation::NegativeProduction {
+            quantity: "dissipated_j",
+            value: receipt.dissipated_j,
+        });
+    }
+    if receipt.entropy_generated_j_per_k < 0.0 {
+        return Err(ContractViolation::NegativeProduction {
+            quantity: "entropy_generated_j_per_k",
+            value: receipt.entropy_generated_j_per_k,
+        });
+    }
+    let balance_defect_j = heat_j - receipt.stored_change_j - receipt.numerical_loss_j;
+    if !(balance_defect_j.abs() <= receipt.energy_tolerance_j + f64::MIN_POSITIVE) {
+        return Err(ContractViolation::EnergyBalance {
+            port_energy_in_j: heat_j,
+            stored_change_j: receipt.stored_change_j,
+            numerical_loss_j: receipt.numerical_loss_j,
+            tolerance_j: receipt.energy_tolerance_j,
+        });
+    }
+    let measured_change_j = stored_new_j - stored_old_j;
+    let endpoint_tolerance_j = receipt.energy_tolerance_j
+        + 4.0 * f64::EPSILON * (stored_old_j.abs() + stored_new_j.abs())
+        + f64::MIN_POSITIVE;
+    let endpoint_defect_j = measured_change_j - receipt.stored_change_j;
+    if !(endpoint_defect_j.abs() <= endpoint_tolerance_j) {
+        return Err(ContractViolation::EndpointEnergy {
+            measured_change_j,
+            stored_change_j: receipt.stored_change_j,
+            tolerance_j: endpoint_tolerance_j,
+        });
+    }
+    Ok(balance_defect_j)
 }

@@ -592,3 +592,21 @@ perturbed probe point, and exact `vjp_z` transpose verification
 `tests/component_reference.rs` cover a clean `StageResidual` reference
 implementation plus three planted faults (non-root `z`, inverted `vjp_z` sign,
 and `residual` ignoring cancellation).
+
+## Event guards, atomic resets, and heat impulses
+
+`Component` exposes five optional default-no-op methods for hybrid events:
+`guard_count`, `guard_direction`, `eval_guards`, `apply_reset`, and
+`receive_heat_impulse`. Guards are pure continuous functions of accepted state
+only (`GuardDirection::Either | Rising | Falling`). An instantaneous (`dt = 0`)
+mode switch or impact returns a `ResetReceipt`, audited without allocation by
+`audit_reset` against finiteness, non-negative dissipation and entropy
+production, scalar `Carrier::Heat` (`PortRole::EffortIn`) port validity when
+`heat_port` is declared, passivity (stored energy never increases beyond
+roundoff, `ContractViolation::ResetEnergyIncrease`), endpoint energy agreement,
+and first-law closure (`stored_change_j + emitted_heat_j == 0`). Thermal
+receivers accepting instantaneous impact heat implement `receive_heat_impulse`,
+returning a `HeatImpulseReceipt` audited by `audit_heat_impulse`. `StateSignals`
+forwards all five hooks, and `conformance::check_reset` checks guard purity,
+reset purity, cancellation polling, and `audit_reset`. No claim: finite-duration
+impacts, non-scalar field heat impulses, or stream mass impulses.

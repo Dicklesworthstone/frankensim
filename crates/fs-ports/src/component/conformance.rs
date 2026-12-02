@@ -48,8 +48,8 @@ use fs_qty::{DIMENSION_COUNT, Dims, Energy, Mass, Power, Temperature, Time};
 
 use super::{
     Carrier, Class, Component, ContractViolation, LoadLine, PortLayout, PortRole, PortSpec,
-    PortTangent, Proposal, Receipt, StageResidual, StepAudit, audit_carried_step,
-    audit_entropy_step, audit_mass_step, audit_step,
+    PortTangent, Proposal, Receipt, ResetAudit, ResetReceipt, StageResidual, StepAudit,
+    audit_carried_step, audit_entropy_step, audit_mass_step, audit_reset, audit_step,
 };
 use crate::Entropy;
 
@@ -2099,4 +2099,102 @@ where
         ));
     }
     Ok(())
+}
+
+/// Check a component's declared guards and `apply_reset` purity, cancellation
+/// polling, passivity, and first-law energy conservation at one event state.
+///
+/// # Errors
+/// Returns the first [`Failure`] found.
+pub fn check_reset<C>(
+    component: &C,
+    state: &C::State,
+    stale: &C::State,
+    inputs: &[f64],
+    triggered: &[usize],
+    cx: &Cx<'_>,
+) -> Result<(ResetReceipt, ResetAudit), Failure<C::Error>>
+where
+    C: Component,
+    C::State: PartialEq + fmt::Debug,
+{
+    let ports = component.ports();
+    let layout = PortLayout::new(ports).map_err(Failure::Contract)?;
+    if inputs.len() != layout.input_len() {
+        return Err(Failure::Contract(ContractViolation::VectorLength {
+            vector: "inputs",
+            expected: layout.input_len(),
+            actual: inputs.len(),
+        }));
+    }
+    let guard_count = component.guard_count();
+    if guard_count > 0 {
+        let mut g1 = vec![f64::NAN; guard_count];
+        let mut g2 = vec![0.0; guard_count];
+        component
+            .eval_guards(state, &mut g1)
+            .map_err(Failure::Owner)?;
+        component
+            .eval_guards(state, &mut g2)
+            .map_err(Failure::Owner)?;
+        for (idx, (&a, &b)) in g1.iter().zip(&g2).enumerate() {
+            if !a.is_finite() {
+                return Err(law(
+                    "eval_guards writes finite values to every guard slot",
+                    format!("guard {idx} was {a}"),
+                ));
+            }
+            if a.to_bits() != b.to_bits() {
+                return Err(law(
+                    "eval_guards is pure and deterministic",
+                    format!("guard {idx} differed: {a} vs {b}"),
+                ));
+            }
+        }
+    }
+    let gate = CancelGate::new_clock_free();
+    gate.request();
+    let cancelled = Cx::new(&gate, cx.arena(), cx.stream_key(), cx.budget(), cx.mode());
+    let mut cancelled_state = stale.clone();
+    if let Ok(receipt) =
+        component.apply_reset(state, inputs, triggered, &mut cancelled_state, &cancelled)
+    {
+        return Err(law(
+            "apply_reset polls cx: a reset asked under a cancelled context is refused",
+            format!("cancelled context gave {receipt:?}"),
+        ));
+    }
+    let before = state.clone();
+    let mut first_state = state.clone();
+    let mut second_state = stale.clone();
+    let first = component
+        .apply_reset(state, inputs, triggered, &mut first_state, cx)
+        .map_err(Failure::Owner)?;
+    let second = component
+        .apply_reset(state, inputs, triggered, &mut second_state, cx)
+        .map_err(Failure::Owner)?;
+    if *state != before {
+        return Err(law(
+            "apply_reset does not change the accepted state",
+            format!("before {before:?}, after {state:?}"),
+        ));
+    }
+    if first_state != second_state {
+        return Err(law(
+            "apply_reset reads nothing from the candidate slot",
+            format!("clean slot gave {first_state:?}, stale slot gave {second_state:?}"),
+        ));
+    }
+    if first != second {
+        return Err(law(
+            "apply_reset is pure: equal arguments give equal receipts",
+            format!("first {first:?}, second {second:?}"),
+        ));
+    }
+    let stored_old = component.stored_energy_j(state).map_err(Failure::Owner)?;
+    let stored_new = component
+        .stored_energy_j(&first_state)
+        .map_err(Failure::Owner)?;
+    let audit = audit_reset(ports, &first, stored_old, stored_new).map_err(Failure::Contract)?;
+    Ok((first, audit))
 }
