@@ -134,3 +134,35 @@ export function requirementCSV(budget) {
   }
   return rows.join('\n') + '\n';
 }
+
+/** Compare source-reported decisions from two imported assembly snapshots. */
+export function compareRequirementBudgets(current, baseline) {
+  if (!current?.budget || !baseline?.budget)
+    return {reason:'Both runs need a readable requirement assessment.', rows:[]};
+  if (current.analysis?.kind !== baseline.analysis?.kind)
+    return {reason:'The runs use different analysis types.', rows:[]};
+
+  const groups = new Map();
+  for (const [side, requirements] of [['current', current.budget.requirements], ['baseline', baseline.budget.requirements]]) {
+    for (const requirement of requirements) {
+      if (!groups.has(requirement.id)) groups.set(requirement.id, {current:[], baseline:[]});
+      groups.get(requirement.id)[side].push(requirement);
+    }
+  }
+  const fields = ['probe', 'stat', 'qoi', 'unit', 'relation', 'limit'];
+  const rows = [];
+  for (const [id, group] of groups) {
+    const after = group.current.length === 1 ? group.current[0] : null;
+    const before = group.baseline.length === 1 ? group.baseline[0] : null;
+    const changedFields = before && after ? fields.filter(field => before[field] !== after[field]) : [];
+    let status = 'matched';
+    if (group.current.length > 1 || group.baseline.length > 1) status = 'ambiguous';
+    else if (!before) status = 'current-only';
+    else if (!after) status = 'baseline-only';
+    else if (changedFields.length) status = 'definition-changed';
+    else if (/^(si|unknown|unspecified)$/i.test(after.unit.trim())) status = 'unspecified-unit';
+    rows.push({id, before, after, status, changedFields,
+      marginChange:status === 'matched' ? after.nominal_margin - before.nominal_margin : null});
+  }
+  return {reason:null, rows};
+}

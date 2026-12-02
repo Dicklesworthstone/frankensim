@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {QOI_SCHEMA, readRequirementBudget, requirementCSV} from '../requirement-data.mjs';
+import {QOI_SCHEMA, readRequirementBudget, requirementCSV, compareRequirementBudgets} from '../requirement-data.mjs';
+import {RequirementResults} from '../requirement-ui.mjs';
 import {PROBE_SCHEMA, readAnalysisReport, validateAnalysisSnapshot} from '../analysis-data.mjs';
 
 // Synthetic wire-format fixtures follow assembly_run/budget.rs. They are not
@@ -169,4 +170,76 @@ test('requirement CSV quotes formulas and preserves precise scalars, unknown bla
   assert.equal(rows[1], '"\'=SUM(1,2)","\'+probe","final","N","at-least",0.12345678901234566,1.0000000000000002,0.8765432109876545,"indeterminate",1.234567890123456e-19,"roundoff","negligible",0,"quoted, ""reason""","\'@claimed-owner"');
   assert.ok(rows[5].includes('"parameters","no-data",,"\' -unknown"'));
   assert.ok(requirementCSV(budget()).includes('"pass",,"roundoff","negligible",0,'));
+});
+
+const assessment = (...requirements) =>
+  readAnalysisReport(JSON.stringify(envelope(budget(requirements))), 'Assembly');
+
+test('pinned requirement comparison retains verdicts and signed margin change under an identical limit', () => {
+  const previous = requirement('hot', 'pass');
+  const current = {...requirement('hot', 'indeterminate', true), nominal:304, nominal_margin:6};
+  const {rows, reason} = compareRequirementBudgets(assessment(current), assessment(previous));
+  assert.equal(reason, null);
+  assert.deepEqual(rows.map(r => [r.id, r.status, r.before.outcome, r.after.outcome, r.marginChange]),
+    [['hot', 'matched', 'pass', 'indeterminate', -4]]);
+  assert.equal(rows[0].after.terms.find(t => t.kind === 'parameters').value, null);
+  assert.equal(rows[0].before.terms.find(t => t.kind === 'parameters').value, .5);
+});
+
+test('changed definitions, one-sided requirements and repeated identifiers cannot contribute numerical differences', () => {
+  const previous = requirement('hot');
+  for (const [field, value] of Object.entries({probe:'cold', stat:'min', qoi:'other', unit:'degC', relation:'at-least', limit:305})) {
+    const {rows} = compareRequirementBudgets(assessment({...previous, [field]:value}, requirement('new')), assessment(requirement('old'), previous));
+    assert.deepEqual(rows.map(r => [r.id, r.status, r.marginChange]), [
+      ['hot', 'definition-changed', null], ['new', 'current-only', null], ['old', 'baseline-only', null]]);
+    assert.deepEqual(rows[0].changedFields, [field]);
+  }
+  for (const [a, b] of [[assessment(previous, previous), assessment(previous)], [assessment(previous), assessment(previous, previous)]]) {
+    const {rows} = compareRequirementBudgets(a, b);
+    assert.equal(rows[0].status, 'ambiguous');
+    assert.equal(rows[0].marginChange, null);
+  }
+  const unspecified = assessment({...previous, unit:'SI'});
+  assert.equal(compareRequirementBudgets(unspecified, unspecified).rows[0].status, 'unspecified-unit');
+});
+
+test('missing assessments and different analyses stay distinct from two empty assessments', () => {
+  const full = assessment(requirement('hot'));
+  for (const [a, b] of [[full, {...full, budget:null}], [{...full, budget:null}, full],
+    [full, {...full, analysis:{kind:'stationary'}}]]) {
+    const {reason, rows} = compareRequirementBudgets(a, b);
+    assert.ok(reason);
+    assert.deepEqual(rows, []);
+  }
+  assert.deepEqual(compareRequirementBudgets(assessment(), assessment()), {reason:null, rows:[]});
+});
+
+test('comparison table pages all requirements and clears previous results when the pin changes', () => {
+  const panel = Object.create(RequirementResults.prototype);
+  const parts = ['comparison', 'compare-summary', 'compare-table', 'compare-navigation',
+    'compare-page', 'compare-prev', 'compare-next'];
+  panel.parts = Object.fromEntries(parts.map(name => [name, {}]));
+  panel.makeTable = (table, headers, rows) => { table.rows = rows; };
+  panel.outcome = value => value;
+  const previous = Array.from({length:26}, (_, i) => requirement('limit.' + i, 'pass'));
+  const current = previous.map((r, i) => ({...r, nominal_margin:8,
+    outcome:'indeterminate', limit:i === 1 ? 307 : r.limit}));
+  panel.baseline = {snapshot:assessment(...previous)};
+  panel.comparison = compareRequirementBudgets(assessment(...current), panel.baseline.snapshot);
+  panel.comparePage = 0;
+  panel.renderComparison();
+  const table = panel.parts['compare-table'];
+  assert.equal(table.rows.length, 24);
+  assert.deepEqual(table.rows[0], ['limit.0', 'Same definition', 'pass', 'indeterminate', '-2 K']);
+  assert.deepEqual(table.rows[1], ['limit.1', 'limit: 310 → 307', 'pass', 'indeterminate', '—']);
+  panel.comparePage = 1;
+  panel.renderComparison();
+  assert.equal(table.rows.length, 2);
+  assert.equal(panel.parts['compare-next'].disabled, true);
+  panel.comparison = compareRequirementBudgets(assessment(), {budget:null});
+  panel.renderComparison();
+  assert.equal(table.hidden, true);
+  panel.comparison = null;
+  panel.renderComparison();
+  assert.equal(panel.parts.comparison.hidden, true);
 });

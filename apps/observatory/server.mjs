@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {MAX_BYTES, parseNative, validateInputs} from './protocol.mjs';
-import {SYSTEM_BUILD, SYSTEM_LIMITS, readSystemScene, readSystemReport} from './system-scene.mjs';
+import {SYSTEM_BUILD, SYSTEM_LIMITS, SYSTEM_V1, readSystemScene, readSystemReport} from './system-scene.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 export const BUILD = 'cargo build --release -p fs-couple --example heated_section_sound';
 const assets = {'/': 'index.html', '/index.html': 'index.html', '/styles.css': 'styles.css',
@@ -99,12 +99,13 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000} 
         if (res.destroyed) return;
         if(system){
           const scene=join(dir,'scene.json');
-          // Canonicalize the admitted object: different duplicate-key policies in
-          // the browser and Rust parser must not change which model was admitted.
-          await writeFile(scene,JSON.stringify(input),{flag:'wx'});
+          // v1 rejects duplicate keys before this point. Retain its exact source
+          // bytes because the native scene digest includes whitespace and order.
+          // Legacy v0 keeps its canonical serialization and duplicate-key policy.
+          await writeFile(scene,input.schema === SYSTEM_V1 ? raw.scene : JSON.stringify(input),{flag:'wx'});
           const result=await execute(cli,['--json','system',scene],dir,res,MAX_BYTES);
           if(res.destroyed)return;
-          readSystemReport(result.stdout);
+          readSystemReport(result.stdout, input);
           completed={report:result.stdout};
         } else {
           const output = join(dir, 'result');

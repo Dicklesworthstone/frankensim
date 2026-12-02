@@ -50,14 +50,20 @@ cargo build --release -p fs-cli --bin frankensim
 ```
 
 Choose **Run system scene** above the workspace or in the command palette. Open a
-local JSON file or paste and edit a `frankensim.system.v0` scene, then run it locally.
+local JSON file or paste and edit a `frankensim.system.v1` or `frankensim.system.v0` scene.
 The dialog shows the build command when the executable is unavailable; refresh its
 status after building. The server normally uses `target/release/frankensim`;
 `--cli /absolute/path/to/frankensim` selects an existing native executable at startup.
 
 The editor starts blank. Its authored JSON stays intact when the dialog closes, and
 the viewer never changes scene parameters, solver settings or sample times. Set
-`sample_every_s` to request recorded channels. The browser and companion validate
+the sample interval to request recorded channels. In v1, use `duration`, `step`
+and `sample_every` with explicit clocks such as `"100 ms"` or
+`{"value": 0.01, "unit": "s"}`. The local runner accepts native time symbols `s`, `min`, `h` and their SI-prefixed forms, including `ms`, `us` and `µs`, to bound the requested work. Physical parameters retain
+their authored units. Use an array of elements with unique `id` fields or an
+ID-keyed object. The v1 report carries the native digest of the submitted source
+text and the element IDs. In v0 the clock fields remain `duration_s`, `step_s`
+and `sample_every_s`. The browser and companion validate
 the scene before the native kernel checks and solves the physical model. Native
 execution shares the existing single-job slot, cancellation and 60-second limit.
 Errors and cancellation preserve the previous accepted result and the scene draft.
@@ -76,7 +82,7 @@ preserved exactly, with separate unit tabs and no trimming, filling or interpola
 System signal results supply no section geometry; the reference diagram is labeled
 accordingly.
 
-**Export native report** saves the complete original report, including its ledger,
+**Export native report** saves the complete original report from a local run or an imported system result, including its ledger,
 final states and channels outside the current plot. Snapshot and CSV exports contain
 the selected channels only. Dismissing channel selection retains the completed
 report: reopen **Run system scene** to select again or export it. Editing or running
@@ -147,6 +153,15 @@ limit, nominal margin and recorded **pass**, **fail** or **indeterminate** outco
 Select a requirement to inspect its reported decision headroom and all eight
 uncertainty contributions: roundoff, solver algebra, discretization, geometry,
 parameters, boundary conditions, model form and measurement.
+
+Pin an assembly run, then open another to compare their requirement assessments.
+The comparison shows both reported outcomes for each identifier. A change in
+nominal margin is available when the analysis, probe, statistic, quantity of
+interest, declared unit, comparison relation and limit agree. An edited limit
+appears with its old and new values. Selecting a comparable requirement also
+shows the pinned state and value for each of the eight uncertainty terms.
+Identifiers present on one side only, repeated identifiers, and unspecified
+units have their own rows.
 
 The viewer preserves these assessments rather than recalculating them. A positive
 nominal margin can coexist with an indeterminate outcome. Missing contributions
@@ -241,7 +256,7 @@ adjacent-sample inspection. Escape cancels an active experiment outside dialogs.
 
 ## Import format
 
-To inspect a component in a native system scene, enable `sample_every_s` in
+To inspect a component in a native system scene, set `sample_every` (v1) or `sample_every_s` (v0) in
 the scene and save the CLI result. For example:
 
 ```sh

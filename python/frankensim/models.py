@@ -8,6 +8,7 @@ bit-accurately without loss or laundering.
 """
 
 from __future__ import annotations
+import csv
 from dataclasses import dataclass, field
 from enum import Enum
 import json
@@ -405,6 +406,67 @@ class AssemblyExplanation:
     stages: List[AssemblyStage]
     exit_code: int
     diagnostics: List[Diagnostic]
+
+
+    def write_probe_csv(self, path: Union[str, Path]) -> int:
+        """Write one CSV row per retained probe value and return the sample count.
+
+        sample_index is zero-based within each probe. In the native v1 artifact
+        transient field and microphone samples have no retained timestamps, and
+        harmonic magnitudes have no retained drive frequencies. Their physical
+        coordinate columns stay empty. Timing probe values are crossing times
+        in seconds. Modal spectra share mode order with modal.frequency_hz.
+        Stationary outputs have neither a time nor a frequency coordinate.
+
+        An absent probe artifact raises ValueError without opening the path.
+        An empty retained series contributes zero rows.
+        """
+        series = self.probe_series
+        if series is None:
+            raise ValueError("This assembly run has no retained probe series")
+        if series.get("schema") != "frankensim.cli.assembly-probe-series.v1":
+            raise ValueError("Expected a native v1 assembly probe series")
+        analysis = series.get("analysis")
+        probes = series.get("probes")
+        if analysis not in ("transient", "harmonic", "modal", "stationary") or not isinstance(probes, list):
+            raise ValueError("Invalid analysis or probes in retained assembly probe series")
+
+        frequencies = None
+        for probe in probes:
+            if not isinstance(probe, dict) or not all(
+                isinstance(probe.get(field), str) for field in ("name", "kind", "unit")
+            ):
+                raise ValueError("Invalid retained probe identity or unit")
+            values = probe.get("values")
+            if (not isinstance(values, list) or probe.get("count") != len(values)
+                    or any(type(value) not in (int, float) or not isfinite(value) for value in values)):
+                raise ValueError(f"Invalid retained samples for probe {probe['name']!r}")
+            if (analysis == "modal" and probe["name"] == "modal.frequency_hz"
+                    and probe["kind"] == "modal-spectrum" and probe["unit"] == "Hz"):
+                if frequencies is not None:
+                    raise ValueError("Ambiguous modal frequency coordinates")
+                frequencies = values
+
+        if frequencies is not None and any(
+            len(probe["values"]) != len(frequencies) for probe in probes
+            if probe["kind"] == "modal-spectrum"
+        ):
+            raise ValueError("Retained modal spectra have different mode counts")
+
+        rows = 0
+        with Path(path).open("w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(("analysis", "probe", "kind", "sample_index", "time_s",
+                             "frequency_hz", "value", "unit"))
+            for probe in probes:
+                crossing = analysis == "transient" and probe["kind"] == "timing" and probe["unit"] == "s"
+                modal = frequencies is not None and probe["kind"] == "modal-spectrum"
+                for index, value in enumerate(probe["values"]):
+                    writer.writerow((analysis, probe["name"], probe["kind"], index,
+                                     value if crossing else None, frequencies[index] if modal else None,
+                                     value, probe["unit"]))
+                    rows += 1
+        return rows
 
 
 @dataclass(frozen=True)

@@ -304,7 +304,7 @@ function refreshSystemDialog() {
 function systemSceneDialog() {
   if (importing || systemLoading) return notify('Finish reading or selecting the current file first.');
   const box = modal('Run system scene');
-  box.append(element('p', 'Run a self-contained frankensim.system.v0 JSON scene with the local native kernel, then inspect its recorded channels.'));
+  box.append(element('p', 'Run a self-contained system scene with the native kernel. Version 1 accepts quantities with explicit units. Version 0 accepts SI numbers.'));
   const controls = element('div', null, 'system-file-row');
   const pick = element('button', 'Choose scene file…', 'button secondary'); pick.id = 'system-file-button';
   const file = element('input'); file.id = 'system-file-input'; file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true;
@@ -326,7 +326,7 @@ function systemSceneDialog() {
   const label = element('label', 'Scene JSON'); label.htmlFor = 'system-scene-text';
   const editor = element('textarea'); editor.id = 'system-scene-text'; editor.rows = 12; editor.spellcheck = false;
   editor.setAttribute('aria-describedby', 'system-notice');
-  editor.placeholder = 'Choose a local scene file or paste frankensim.system.v0 JSON here.';
+  editor.placeholder = 'Choose a scene file or paste frankensim.system.v1 or v0 JSON here.';
   editor.addEventListener('input', () => {
     systemDraft.text = editor.value; systemDraft.notice = 'Draft edited. Running validates the complete scene before execution.';
     systemDraft.error = false; refreshSystemDialog();
@@ -350,7 +350,7 @@ function systemSceneDialog() {
   const details = element('details', null, 'system-support'); details.append(element('summary', 'Supported scenes and local limits'),
     element('p', 'Use self-contained mechanical, electrical, thermal, control or scalar hydraulic elements. Canonical .fsim assemblies, external material packs and rigid networks use the native CLI separately.'),
     element('p', 'Repository examples: examples/system/dc_motor.json, parallel_rlc.json, heated_body.json, feedback_position.json and driven_oscillator.json.'),
-    element('p', `Limits: 1 MiB scene, ${SYSTEM_LIMITS.elements} elements, ${SYSTEM_LIMITS.connections} connections, ${SYSTEM_LIMITS.steps.toLocaleString()} planned steps, ${SYSTEM_LIMITS.samples.toLocaleString()} samples and ${SYSTEM_LIMITS.sampledValues.toLocaleString()} recorded values. Execution is limited to 60 seconds. Use sample_every_s to control recorded output.`),
+    element('p', `Limits: 1 MiB scene, ${SYSTEM_LIMITS.elements} elements, ${SYSTEM_LIMITS.connections} connections, ${SYSTEM_LIMITS.steps.toLocaleString()} planned steps, ${SYSTEM_LIMITS.samples.toLocaleString()} samples and ${SYSTEM_LIMITS.sampledValues.toLocaleString()} recorded values. Execution is limited to 60 seconds. Set sample_every in v1 or sample_every_s in v0 to control recorded output.`),
     element('p', 'Supported element kinds:'), element('code', SYSTEM_KINDS.join(', ')),
     element('p', 'The native kernel checks the physical model. Scene parameters and recorded times are never adjusted by the viewer. Drafts and unselected reports remain available for this page session.'));
   box.append(controls, label, editor, notice, engineState, setup, run, cancel, completed, details);
@@ -532,10 +532,11 @@ async function importSelected(files) {
     const units = kind === 'signal' ? {} : await coordinateUnits(kind === 'collection');
     if (units == null) return;
     notify(kind === 'collection' ? 'Reading the recorded collection…' : 'Reading the selected result…');
-    const snapshot = await readImport(selected, {...units, chooseChannels});
+    let systemReport;
+    const snapshot = await readImport(selected, {...units, chooseChannels, onSystemReport:text => {systemReport = text;}});
     if (snapshot == null) return;
     if (job) throw new Error('An experiment started during import. Cancel it before importing.');
-    addRun(snapshot, 'Imported'); notify(`Imported ${snapshot.title}. Source claims remain unverified.`);
+    addRun(snapshot, 'Imported', systemReport); notify(`Imported ${snapshot.title}. Source claims remain unverified.`);
   } catch (e) {notify(`Import refused: ${e.message} Previous result retained.`, true);}
   finally {importing = false; syncRunControls();}
 }

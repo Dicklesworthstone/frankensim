@@ -113,7 +113,7 @@ export class AnalysisWorkspace {
     $('analysis-kind').textContent = `${kind[0].toUpperCase() + kind.slice(1)} analysis`;
     $('analysis-origin').textContent = `${this.run.origin.toUpperCase()} · ${s.source.model}`;
     $('analysis-title').textContent = s.title; $('analysis-boundary').textContent = boundaries[kind];
-    this.requirements.render(this.run);
+    this.requirements.render(this.run, this.baseline);
     $('analysis-source').textContent = s.source.material;
     $('analysis-notes').replaceChildren(...s.source.notes.map(text => node('p', text)));
     const groups = new Map(); this.probes.forEach((probe, i) => {const key = groupKey(probe, i); if (!groups.has(key)) groups.set(key, key.startsWith('probe:') ? `${probe.unit} · ${probe.name}` : probe.unit);});

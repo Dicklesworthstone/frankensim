@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	iso1996-method-c-spur-20t-40t
+redistribution	permitted	One attributed engineering coefficient and an original geometry-specific calculation.
+citation	M. Otto, M. Fromberger and K. Stahl, Gear Mesh Resonance and Stiffness Validated in Calculation and Experiment, ICSV24 (2017), section 3.2, p. 4, reference 5 (ISO 6336:1996). https://portal.fis.tum.de/en/publications/gear-mesh-resonance-and-stiffness-validated-in-calculation-and-ex/
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	primary	interface.tsv	interface-tsv-v1
