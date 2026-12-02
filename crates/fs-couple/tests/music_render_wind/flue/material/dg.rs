@@ -237,7 +237,7 @@ fn rigid_is_exactly_the_original_path_and_invalid_sources_never_default_to_it() 
             .is_err()
     );
     for invalid in [
-        text.replace("0.00002 stress-free", "0.00006 stress-free"),
+        text.replace("0.00002 stress-free", "0 stress-free"),
         text.replace("stress-free 50 2000", "stress-free 100 2000"),
         text.replace("1e-11 256", "1e-11 54"),
         text.replace(
@@ -253,7 +253,8 @@ fn rigid_is_exactly_the_original_path_and_invalid_sources_never_default_to_it() 
                 None,
                 |_| Ok(material.clone())
             )
-            .is_err()
+            .is_err(),
+            "accepted invalid wall input:\n{invalid}"
         );
     }
     let missing = pack(1000.0, 1e6, Some("young_modulus"), 100_000.0);
@@ -287,6 +288,20 @@ fn rigid_is_exactly_the_original_path_and_invalid_sources_never_default_to_it() 
         )
         .is_err()
     );
+}
+
+#[test]
+fn thick_isotropic_dg_wall_uses_lame_cylinder_stiffness() {
+    let material = pack(1000.0, 1e6, None, 100_000.0);
+    let text = input("elastic").replace("0.00002 stress-free", "0.00006 stress-free");
+    let performance = loaded(&text, &material, 37);
+    let duct = performance.renderer().voice().dg().unwrap().load().duct();
+    let wall = duct.compliant_wall().unwrap();
+    let inner = 0.001_f64;
+    let outer = 0.00106_f64;
+    let compliance_times_young = inner
+        * ((outer.powi(2) + inner.powi(2)) / (outer.powi(2) - inner.powi(2)) + 0.3);
+    assert!((wall.stiffness_per_area / (1e6 / compliance_times_young) - 1.0).abs() < 1e-12);
 }
 
 #[path = "dg/regions.rs"]

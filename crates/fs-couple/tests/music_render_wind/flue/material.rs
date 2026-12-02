@@ -225,7 +225,7 @@ fn unsupported_walls_missing_sources_and_out_of_band_reaction_refuse_before_outp
     assert!(FlueFilePerformance::from_bytes(text.as_bytes(), 37, &gate).is_err());
     let material = pack(1000.0, 1e6, None, 100_000.0);
     for changed in [text.replace("wall.fsmcdpk", "../wall.fsmcdpk"),
-        text.replace("0.0002 stress-free", "0.001 stress-free"),
+        text.replace("0.0002 stress-free", "0 stress-free"),
         text.replace("walls 1 20 1000", "walls 65 20 1000"),
         text.replace("walls 1 20 1000", "walls 1 20 500"),
         text.replace("kelvin-voigt", "guess"),
@@ -250,6 +250,21 @@ fn unsupported_walls_missing_sources_and_out_of_band_reaction_refuse_before_outp
     let output = dir.join("refused.wav"); std::fs::write(&input, text).unwrap();
     assert!(!run(&input, &output, 37, false).status.success());
     assert!(!output.exists()); assert!(!output.with_extension("provenance.json").exists());
+}
+
+#[test]
+fn thick_isotropic_network_wall_uses_lame_cylinder_stiffness_and_loss() {
+    let text = source().replace("0.0002 stress-free", "0.001 stress-free");
+    let material = pack(1000.0, 1e6, None, 100_000.0);
+    let performance = loaded(&text, &material, 37);
+    let network = performance.renderer().voice().network().unwrap();
+    let wall = network.material_walls()[0].patch().wall;
+    let inner = 0.006_f64;
+    let outer = 0.007_f64;
+    let compliance_times_young = inner
+        * ((outer.powi(2) + inner.powi(2)) / (outer.powi(2) - inner.powi(2)) + 0.3);
+    assert!((wall.stiffness_per_area / (1e6 / compliance_times_young) - 1.0).abs() < 1e-12);
+    assert!((wall.resistance / (2.0 / compliance_times_young) - 1.0).abs() < 1e-12);
 }
 
 #[test]
