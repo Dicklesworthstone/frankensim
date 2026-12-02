@@ -135,6 +135,31 @@ fn check_hemispherical(card: &MaterialCard) {
     for temperature in [299.0, 301.0, 350.0, 400.0] {
         assert!(surface_emissivity(card, &at(temperature)).is_err());
     }
+    // The card entry points (bead tyllb) query with the claim's own
+    // absolute-temperature descriptor and select the same claim; before,
+    // their untyped coordinate was refused by every compiled pack.
+    let policy = SelectionPolicy::SingleClaimOnly;
+    let by_card =
+        |temperature| SurfaceEmissivity::from_card("bare metal surface", card, temperature, policy);
+    let pinned = SurfaceEmissivity::from_card_pinned(
+        "bare metal surface",
+        card,
+        NYMAN_TEMPERATURE_K,
+        found[0].0,
+    )
+    .unwrap();
+    for other in [by_card(NYMAN_TEMPERATURE_K).unwrap(), pinned] {
+        assert_eq!(other.value().to_bits(), emissivity.value().to_bits());
+        assert_eq!(other.card_identity(), emissivity.card_identity());
+        assert_eq!(
+            other.temperature_validity_k(),
+            emissivity.temperature_validity_k()
+        );
+        assert_eq!(other.uncertainty(), emissivity.uncertainty());
+    }
+    for temperature in [299.0, 301.0, 350.0] {
+        assert!(by_card(temperature).is_err());
+    }
 
     let patch = AmbientRadiationPatch::new("conductor surface", emissivity, AMBIENT_K).unwrap();
     let flux = patch.heat_flux_w_m2(NYMAN_TEMPERATURE_K).unwrap();

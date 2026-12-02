@@ -1126,6 +1126,92 @@ fn emissivity_query_uses_absolute_temperature_dimensions() {
     );
 }
 
+/// A card's emissivity claims at `validity`, one claim per entry.
+fn card_with_claims(claims_at: &[(f64, ValidityDomain)]) -> (MaterialCard, Vec<fs_matdb::ClaimId>) {
+    let mut claims = ClaimSet::new();
+    let ids = claims_at
+        .iter()
+        .map(|(value, validity)| {
+            claims
+                .insert_claim(PropertyClaim {
+                    key: PropertyKey::new(SURFACE_EMISSIVITY_PROPERTY, EMISSIVITY_DIMS),
+                    value: PropertyValue::Scalar {
+                        value: *value,
+                        dims: EMISSIVITY_DIMS,
+                    },
+                    validity: validity.clone(),
+                    uncertainty: UncertaintyModel::Unstated,
+                    interpolation: InterpolationPolicy::ConstantWithinValidity,
+                    observations: Vec::new(),
+                    provenance: Provenance {
+                        source: format!("typed-axis emissivity fixture {value}"),
+                        license: "internal-test-use".to_string(),
+                        artifact: None,
+                    },
+                })
+                .expect("emissivity claim inserts")
+        })
+        .collect();
+    let card = MaterialCard::assemble(
+        MaterialStateId {
+            chemistry: "fixture-alloy".to_string(),
+            phase: "solid".to_string(),
+            process: "typed-temperature-axis".to_string(),
+            revision: 0,
+        },
+        claims,
+        Vec::new(),
+    )
+    .expect("material card");
+    (card, ids)
+}
+
+/// Bead tyllb: a card whose emissivity claims type their temperature axis
+/// (as every compiled pack does, naming it `temperature`) is queried on
+/// that axis with that descriptor; before, `from_card` sent an untyped `T`
+/// and fs-matdb refused every such card. A card that mixes typed and
+/// untyped claims keeps the untyped `T` query, and with it the answer it
+/// gave before.
+#[test]
+fn emissivity_card_query_takes_the_claims_typed_temperature_axis() {
+    use fs_qty::QuantitySpec;
+    use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
+    let absolute = QuantitySpec::semantic(SemanticType::new(
+        QuantityKind::AbsoluteTemperature,
+        ValueForm::Static,
+    ));
+    let typed = |axis: &str, quantity| {
+        ValidityDomain::unconstrained().with_quantity(axis, quantity, 250.0, 500.0)
+    };
+    let untyped = ValidityDomain::unconstrained().with("T", 250.0, 500.0);
+    let policy = SelectionPolicy::SingleClaimOnly;
+
+    for (axis, quantity) in [
+        ("temperature", absolute),
+        ("surface_T", QuantitySpec::dimensional(TEMPERATURE_DIMS)),
+    ] {
+        let (card, ids) = card_with_claims(&[(0.4, typed(axis, quantity))]);
+        let by_policy = SurfaceEmissivity::from_card("typed", &card, 350.0, policy)
+            .unwrap_or_else(|error| panic!("{axis}: {error:?}"));
+        let pinned = SurfaceEmissivity::from_card_pinned("typed", &card, 350.0, ids[0]).unwrap();
+        for found in [&by_policy, &pinned] {
+            assert_eq!(found.value().to_bits(), 0.4_f64.to_bits());
+            assert_eq!(found.temperature_validity_k(), Some((250.0, 500.0)));
+            assert_eq!(found.card_identity(), card.content_hash());
+        }
+        assert!(
+            SurfaceEmissivity::from_card("typed", &card, 600.0, policy).is_err(),
+            "{axis}: outside the claim's validity"
+        );
+    }
+
+    let (mixed, ids) = card_with_claims(&[(0.4, typed("temperature", absolute)), (0.7, untyped)]);
+    let legacy = SurfaceEmissivity::from_card("mixed", &mixed, 350.0, policy).unwrap();
+    assert_eq!(legacy.value().to_bits(), 0.7_f64.to_bits());
+    let pinned = SurfaceEmissivity::from_card_pinned("mixed", &mixed, 350.0, ids[0]).unwrap();
+    assert_eq!(pinned.value().to_bits(), 0.4_f64.to_bits());
+}
+
 #[path = "radiation/material_assignment.rs"]
 mod material_assignment;
 

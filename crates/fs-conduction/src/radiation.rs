@@ -24,8 +24,12 @@ use std::collections::BTreeSet;
 
 use fs_blake3::{ContentHash, DomainHasher, hash_domain};
 use fs_exec::Cx;
-use fs_matdb::{ClaimId, ClaimSelection, MaterialCard, PropertyUsageReceipt, QueryPoint,
-    SelectionPolicy, UncertaintyModel};
+use fs_matdb::{
+    ClaimId, ClaimSelection, MaterialCard, PropertyClaim, PropertyUsageReceipt, QueryPoint,
+    SelectionPolicy, UncertaintyModel,
+};
+use fs_qty::QuantitySpec;
+use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 
 use crate::ConductionError;
 use crate::assemble::DofMap;
@@ -144,6 +148,50 @@ fn require_temperature(
     }
 }
 
+/// Where a card query puts the surface temperature: the axis and descriptor
+/// of the emissivity claims it can select (the pinned claim, or every claim
+/// of the property). When each of them types exactly one axis as absolute
+/// temperature (or kelvin) and they agree, the query uses that axis and
+/// descriptor. A compiled pack does this, naming the axis `temperature`;
+/// fs-matdb admits only claims whose axis descriptors match the
+/// coordinate's, so the untyped `T` coordinate used before was refused by
+/// every compiled pack (bead tyllb). Otherwise the coordinate is the legacy
+/// untyped [`TEMPERATURE_AXIS`], exactly as before, and fs-matdb judges it.
+fn emissivity_temperature_coordinate(
+    card: &MaterialCard,
+    selection: ClaimSelection,
+) -> (String, Option<QuantitySpec>) {
+    let absolute = QuantitySpec::semantic(SemanticType::new(
+        QuantityKind::AbsoluteTemperature,
+        ValueForm::Static,
+    ));
+    let kelvin = QuantitySpec::dimensional(crate::TEMPERATURE_DIMS);
+    let typed = |claim: &PropertyClaim| -> Vec<(String, QuantitySpec)> {
+        claim
+            .validity
+            .axis_quantities()
+            .iter()
+            .filter(|(_, quantity)| **quantity == absolute || **quantity == kelvin)
+            .map(|(axis, quantity)| (axis.clone(), *quantity))
+            .collect()
+    };
+    let claims: Vec<&PropertyClaim> = match selection {
+        ClaimSelection::Pinned(id) => card.claims().claim(id).into_iter().collect(),
+        ClaimSelection::Policy(_) => card
+            .claims_for(SURFACE_EMISSIVITY_PROPERTY)
+            .into_iter()
+            .map(|(_, claim)| claim)
+            .collect(),
+    };
+    let axes = claims.first().map(|claim| typed(claim)).unwrap_or_default();
+    match axes.as_slice() {
+        [(axis, quantity)] if claims.iter().all(|claim| typed(claim) == axes) => {
+            (axis.clone(), Some(*quantity))
+        }
+        _ => (TEMPERATURE_AXIS.to_owned(), None),
+    }
+}
+
 fn fourth_power(value: f64) -> f64 {
     let square = value * value;
     square * square
@@ -164,7 +212,10 @@ pub struct SurfaceEmissivity {
 impl SurfaceEmissivity {
     /// Resolve emissivity from an immutable as-manufactured material card.
     /// The material-state string, card identity, and exact selection receipt
-    /// travel with every downstream radiation report.
+    /// travel with every downstream radiation report. The temperature goes on
+    /// the one absolute-temperature axis the emissivity claims all declare,
+    /// with its descriptor (a compiled pack's typed `temperature`), and
+    /// otherwise on the legacy untyped `T` axis.
     ///
     /// # Errors
     /// A material-query refusal for missing, ambiguous, or out-of-domain data;
@@ -204,13 +255,18 @@ impl SurfaceEmissivity {
             ));
         }
         require_temperature(surface_name, "emissivity query temperature", temperature_k)?;
-        let point = QueryPoint::new()
-            .with(TEMPERATURE_AXIS, temperature_k)
-            .map_err(|error| ConductionError::MaterialQuery {
-                property: SURFACE_EMISSIVITY_PROPERTY.to_string(),
-                temperature: temperature_k,
-                upstream: error.to_string(),
-            })?;
+        let (axis, quantity) = emissivity_temperature_coordinate(card, selection);
+        let point = match quantity {
+            Some(quantity) => {
+                QueryPoint::new().with_quantity(axis.as_str(), quantity, temperature_k)
+            }
+            None => QueryPoint::new().with(axis.as_str(), temperature_k),
+        }
+        .map_err(|error| ConductionError::MaterialQuery {
+            property: SURFACE_EMISSIVITY_PROPERTY.to_string(),
+            temperature: temperature_k,
+            upstream: error.to_string(),
+        })?;
         let answer = match selection {
             ClaimSelection::Policy(policy) => card.claims().query(SURFACE_EMISSIVITY_PROPERTY, &point, policy),
             ClaimSelection::Pinned(pinned) => card.claims().query_pinned(SURFACE_EMISSIVITY_PROPERTY, &point, pinned),
@@ -244,7 +300,7 @@ impl SurfaceEmissivity {
             value: sample.value,
             uncertainty: sample.uncertainty.clone(),
             temperature_k,
-            temperature_validity_k: answer.evidence.model.validity.bound(TEMPERATURE_AXIS),
+            temperature_validity_k: answer.evidence.model.validity.bound(&axis),
             card_identity: card.content_hash(),
             material_state: card.id().to_string(),
             receipt: answer.receipt,
