@@ -307,8 +307,14 @@ fn dissolved_content_from_partial_pressure_at_absolute_total_pressure() {
             volume,
         )
         .unwrap();
-    assert_eq!(at_vapor.partial_pressure.value(), 0.0);
-    assert_eq!(at_vapor.amount.value(), 0.0);
+    // Bit-exact +0.0 claims: P_abs == p1*(T) yields exact +0.0 dry partial
+    // pressure (p1* - p1* = +0.0, y_i * +0.0 = +0.0), and the zero-pressure
+    // branch in equilibrium_aqueous_amount_from_log_k returns literal 0.0.
+    assert_eq!(
+        at_vapor.partial_pressure.value().to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(at_vapor.amount.value().to_bits(), 0.0_f64.to_bits());
 
     // Closed finite-headspace partition obeys exact component balance and
     // log-equilibrium identity on the shared partition law.
@@ -400,7 +406,12 @@ fn assert_pressure_drop_scenario(
         volume,
     )
     .unwrap();
-    assert_eq!(zero_drop.total_released_amount.value(), 0.0);
+    // Bit-exact +0.0 claim: identical initial/final pressures evaluate identical
+    // component amounts so each (n - n) = +0.0 and their deterministic sum is +0.0.
+    assert_eq!(
+        zero_drop.total_released_amount.value().to_bits(),
+        0.0_f64.to_bits()
+    );
 }
 
 #[test]
