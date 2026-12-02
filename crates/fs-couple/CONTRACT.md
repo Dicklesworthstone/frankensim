@@ -17,6 +17,15 @@
 
 ## New sections (newest first)
 
+### Shared valve wall transaction
+
+The uniform tube, aperture network, paired network, and two-sided valve
+hosts use the same `ValveWall` preview and accept interface. Each wall
+retains its typed provisional state and its original force projection.
+The connected acoustic host keeps its checks and commits the wall only
+after the acoustic candidate is accepted. The existing fixed-width
+two-sided controls adapt to the wall's ordered force slice.
+
 ### Uniform valve gap condensation
 
 The uniform modal opening and independent paired blades share one gap solve

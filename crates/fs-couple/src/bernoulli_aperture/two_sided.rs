@@ -34,6 +34,7 @@ use super::network::boundaries::{BoundaryApertures, BoundaryDrive, BoundaryNetwo
 use super::network::keyed as keyed_network;
 use super::fractional::{FractionalSection, FractionalTubePolicy};
 use super::paired::{BladePropagator, PairedAperture, PairedTrial};
+use super::valve_wall::ValveWall;
 use super::modal::{ModalAperture, ModalApertureFrame};
 use super::modal::pressure::MaterialPressureFrame;
 use super::radiation::environment::multiport::MimoEnvironment;
@@ -165,28 +166,59 @@ impl LoadedAperture {
     }
     /// Validate independent spatial pressure sources without changing controls.
     pub fn validate_pressures(&self, pressures_pa: [f64; 2]) -> Result<(), AcousticRealizeError> {
-        match self {
-            Self::Modal(a) => a.validate_pressures(pressures_pa),
-            _ if pressures_pa == [0.0; 2] => Ok(()),
-            _ => Err(invalid("spatial pressure inputs require original material modal ports")),
-        }
+        self.validate_wall_pressures(pressures_pa)
     }
     pub(super) fn preview(&self, drive: ApertureDrive, forces: [f64; 2], pressures_pa: [f64; 2]) -> Result<ValveTrial, AcousticRealizeError> {
-        self.validate_pressures(pressures_pa)?;
+        self.preview_wall(drive, &forces, pressures_pa)
+    }
+
+    pub(super) fn accept(&mut self, trial: ValveTrial) {
+        self.accept_wall(trial);
+    }
+}
+
+impl ValveWall for LoadedAperture {
+    type Trial = ValveTrial;
+
+    fn validate_wall_pressures(&self, pressures_pa: [f64; 2]) -> Result<(), AcousticRealizeError> {
         match self {
-            Self::Single(a) => {
-                if forces[1] != 0.0 { return Err(invalid("single-coordinate valve has no second force port")); }
-                a.preview_step_with_force(drive, forces[0]).map(ValveTrial::Single)
-            }
-            Self::Paired(a) => a.preview(drive, forces).map(ValveTrial::Paired),
-            Self::Modal(a) => a.preview_with_pressures(drive, forces, pressures_pa).map(ValveTrial::Modal),
+            Self::Single(a) => a.validate_wall_pressures(pressures_pa),
+            Self::Paired(a) => a.validate_wall_pressures(pressures_pa),
+            Self::Modal(a) => a.validate_wall_pressures(pressures_pa),
         }
     }
-    pub(super) fn accept(&mut self, trial: ValveTrial) {
+    fn preview_wall(
+        &self,
+        drive: ApertureDrive,
+        forces: &[f64],
+        pressures_pa: [f64; 2],
+    ) -> Result<ValveTrial, AcousticRealizeError> {
+        match self {
+            Self::Single(a) => {
+                let forces = match forces {
+                    [force, unused] if *unused == 0.0 => std::slice::from_ref(force),
+                    _ => forces,
+                };
+                a.preview_wall(drive, forces, pressures_pa).map(ValveTrial::Single)
+            }
+            Self::Paired(a) => a.preview_wall(drive, forces, pressures_pa).map(ValveTrial::Paired),
+            Self::Modal(a) => a.preview_wall(drive, forces, pressures_pa).map(ValveTrial::Modal),
+        }
+    }
+
+    fn wall_frame(trial: &ValveTrial) -> ApertureFrame {
+        match trial {
+            ValveTrial::Single(t) => DynamicAperture::wall_frame(t),
+            ValveTrial::Paired(t) => PairedAperture::wall_frame(t),
+            ValveTrial::Modal(t) => ModalAperture::wall_frame(t),
+        }
+    }
+
+    fn accept_wall(&mut self, trial: ValveTrial) {
         match (self, trial) {
-            (Self::Single(a), ValveTrial::Single(t)) => a.accept_frame(t),
-            (Self::Paired(a), ValveTrial::Paired(t)) => a.accept(t),
-            (Self::Modal(a), ValveTrial::Modal(t)) => a.accept(&t),
+            (Self::Single(a), ValveTrial::Single(t)) => a.accept_wall(t),
+            (Self::Paired(a), ValveTrial::Paired(t)) => a.accept_wall(t),
+            (Self::Modal(a), ValveTrial::Modal(t)) => a.accept_wall(t),
             _ => unreachable!("candidate belongs to the exclusively held valve"),
         }
     }
@@ -194,8 +226,7 @@ impl LoadedAperture {
 pub(super) enum ValveTrial { Single(ApertureTrial), Paired(PairedTrial), Modal(ModalApertureFrame) }
 impl ValveTrial {
     pub(super) fn frame(&self) -> ApertureFrame {
-        match self { Self::Single(t) => t.frame, Self::Paired(t) => t.frame.aperture,
-            Self::Modal(t) => t.aperture }
+        LoadedAperture::wall_frame(self)
     }
     pub(super) fn spatial_pressure(&self) -> [MaterialPressureFrame; 2] {
         match self {

@@ -14,6 +14,7 @@ use super::network::boundaries::{BoundaryAperture, BoundaryApertures, BoundaryDr
 use super::network::keyed;
 use super::paired::{PairedAperture, PairedApertureFrame};
 use super::tube::TubeDrive;
+use super::valve_wall::ValveWall;
 use super::viscothermal::{ViscothermalSection, ViscothermalSectionSpec, with_regional_viscothermal_sections};
 use crate::acoustic_realize::AcousticRealizeError;
 use crate::pcm_wav::baffled::{BaffledPressure, CircularOutletReceiver, RayleighMedium};
@@ -197,10 +198,10 @@ impl PairedApertureNetwork {
     {
         poll(gate)?;
         let before=self.stored_energy_j();
-        let trial=self.aperture.preview(ApertureDrive {
+        let trial=self.aperture.preview_wall(ApertureDrive {
             upstream_pressure_pa:drive.upstream_pressure_pa,
             incoming_pressure_pa:self.network.incoming_pressure_pa(),body_flow_m3_s:drive.body_flow_m3_s,
-        },forces)?;
+        }, &forces, [0.0; 2])?;
         let mechanics=trial.frame;
         poll(gate)?;
         let aperture=mechanics.aperture;
@@ -224,7 +225,7 @@ impl PairedApertureNetwork {
         // Original wave owner revalidates and commits; all blade checks are
         // already complete. Its failure leaves waves and both blades unchanged.
         keyed::accept(&mut self.network,self.boundaries.as_mut(),network_trial)?;
-        self.aperture.accept(trial);
+        self.aperture.accept_wall(trial);
         Ok(PairedNetworkFrame {mechanics,coupled})
     }
     /// Bounded caller-sized blocks with exact accepted-prefix cancellation and

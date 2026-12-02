@@ -29,6 +29,7 @@ pub mod paired;
 #[cfg(feature = "resolved-spatial")]
 pub mod modal;
 mod uniform;
+mod valve_wall;
 /// Independent blades coupled to regional tubes and physical outlets.
 pub mod paired_network;
 /// Same-sample material valve feedback from both upstream and downstream ducts.

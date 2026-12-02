@@ -9,6 +9,7 @@
 
 use super::dynamic::{ApertureDrive, ApertureFrame, ApertureProgress, ApertureTerminal, DynamicAperture};
 use super::tube::{TubeDrive, UniformTubeSpec};
+use super::valve_wall::ValveWall;
 use crate::acoustic_realize::AcousticRealizeError;
 use fs_exec::CancelGate;
 use fs_material::gas::GasState;
@@ -340,15 +341,15 @@ impl ApertureNetwork {
     pub fn step_with_boundaries(&mut self, drive: TubeDrive, force_n: f64,
         boundary_drives: &[BoundaryDrive]) -> Result<ApertureNetworkFrame, AcousticRealizeError>
     {
-        let trial = self.aperture.preview_step_with_force(ApertureDrive {
+        let trial = self.aperture.preview_wall(ApertureDrive {
             upstream_pressure_pa: drive.upstream_pressure_pa,
             incoming_pressure_pa: self.network.incoming_pressure_pa(),
             body_flow_m3_s: drive.body_flow_m3_s,
-        }, force_n)?;
-        let network_trial = keyed::preview(trial.frame, drive, self.aperture.spec().time_step_s,
+        }, &[force_n], [0.0; 2])?;
+        let network_trial = keyed::preview(DynamicAperture::wall_frame(&trial), drive, self.aperture.spec().time_step_s,
             &mut self.network, self.boundaries.as_ref(), boundary_drives)?;
         let frame = keyed::accept(&mut self.network, self.boundaries.as_mut(), network_trial)?;
-        self.aperture.accept_frame(trial);
+        self.aperture.accept_wall(trial);
         Ok(frame)
     }
 
