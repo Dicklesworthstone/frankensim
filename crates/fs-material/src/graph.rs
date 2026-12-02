@@ -25,8 +25,16 @@ use std::fmt;
 use fs_matdb::{ConstitutiveModelCard, LawId};
 use fs_qty::Dims;
 
+#[cfg(feature = "component")]
+pub mod component;
+#[cfg(feature = "component")]
+pub use component::CardViscousDamper;
 mod linearized;
 pub use linearized::{GraphAdjoint, GraphLinearization};
+pub mod parameter_block;
+pub use parameter_block::{ComponentParameterBlock, ResolvedParameter};
+pub mod standard_laws;
+pub use standard_laws::{STANDARD_LAW_IDS, register_standard_laws, standard_law_registry};
 
 /// The seven constitutive roles. The first two are structural anchors
 /// owned by other crates; nodes claiming them are declarable (so a

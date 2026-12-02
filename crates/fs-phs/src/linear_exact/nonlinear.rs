@@ -115,6 +115,7 @@ struct Model {
     q: Vec<f64>,
     exact: bool,
     dt: f64,
+    max_omega_rad_s: f64,
     flow: PreparedQuadraticFlow,
     power: Power,
     channels: Vec<PositiveHeat>,
@@ -255,6 +256,11 @@ impl PreparedNonlinearZoh {
             ).into());
         }
         let split = split_quadratic_with_block_dimension(&system, budget, dimension)?;
+        let max_omega_rad_s = split
+            .angular_frequencies_rad_s()
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max);
         let q = split.quadratic_matrix().to_vec();
         let exact = split.is_exact_quadratic();
         // This is the declared quadratic block, not a replacement physical
@@ -345,6 +351,7 @@ impl PreparedNonlinearZoh {
                 q,
                 exact,
                 dt,
+                max_omega_rad_s,
                 flow,
                 power,
                 channels,
@@ -387,6 +394,10 @@ impl PreparedNonlinearZoh {
     }
     pub fn duration(&self) -> f64 {
         self.model.dt
+    }
+    /// Largest oscillatory angular frequency of the admitted quadratic block [rad/s].
+    pub const fn max_linear_angular_frequency_rad_s(&self) -> f64 {
+        self.model.max_omega_rad_s
     }
 
     /// Bound nonlinear work; zero admits only an already resolved predictor.

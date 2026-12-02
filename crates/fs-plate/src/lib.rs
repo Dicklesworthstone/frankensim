@@ -2557,9 +2557,9 @@ mod tests {
             eccentricity: f64::midpoint(h, bd),
             density: rho,
         };
-        // Two mesh densities; the coarse node grid is a subset of the fine
-        // one (24 = 2·12), so MAC pairing works on shared nodal w samples.
-        let (nx_c, nx_f) = (12usize, 24usize);
+        // Three mesh densities (12, 18, 24); 24 = 2*12 so MAC pairing works on
+        // shared nodal w samples, and 18 verifies monotonic refinement.
+        let (nx_c, nx_m, nx_f) = (12usize, 18usize, 24usize);
         let window = {
             let lo = 2.0 * std::f64::consts::PI * 400.0;
             let hi = 2.0 * std::f64::consts::PI * 1700.0;
@@ -2592,15 +2592,30 @@ mod tests {
                 .iter()
                 .map(|m| m.lambda.sqrt() / (2.0 * std::f64::consts::PI))
                 .collect();
-            let shapes = rep
-                .modes
-                .iter()
-                .map(|m| sample_w(&model, &m.phi, nx, nx, nx / nx_c))
-                .collect();
+            let shapes = if nx % nx_c == 0 {
+                rep.modes
+                    .iter()
+                    .map(|m| sample_w(&model, &m.phi, nx, nx, nx / nx_c))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             (freqs, shapes)
         };
         let (freq_c, shape_c) = run(nx_c);
+        let (freq_m, _) = run(nx_m);
         let (freq_f, shape_f) = run(nx_f);
+        for m in 0..5 {
+            let d_cm = (freq_m[m] - freq_c[m]).abs();
+            let d_mf = (freq_f[m] - freq_m[m]).abs();
+            assert!(
+                d_mf < d_cm,
+                "mode {m} must refine monotonically across 12/18/24: c={:.2}, m={:.2}, f={:.2}",
+                freq_c[m],
+                freq_m[m],
+                freq_f[m]
+            );
+        }
         // MAC pairing table: pair each of the first five fine-mesh modes
         // with its best coarse-mesh partner. The pairing must be
         // order-preserving (no mode crossing between densities) and strong
@@ -2631,11 +2646,10 @@ mod tests {
             last_pair = Some(best);
             let rel_theory = (freq_f[m] - oh_theory[m]).abs() / oh_theory[m];
             let rel_exp = (freq_f[m] - oh_experiment[m]).abs() / oh_experiment[m];
-            // Authored acceptance: 8% of the Olson–Hazell THEORY column.
-            // The model boundary earns the envelope: bending-only DKT with
-            // a full-composite parallel-axis rib (no membrane DOFs) plus
-            // lumped translational rib mass — the classical eccentric-beam
-            // idealization, not the papers' in-plane-coupled elements.
+            // Asserted Level-C acceptance against BOTH the Olson-Hazell theory
+            // column and the published holographic experiment column (bead
+            // frankensim-rc-1109-root-3gc12.14.3): 8% covers experimental
+            // uncertainty plus bending-only DKT eccentric-rib model-form offset.
             assert!(
                 rel_theory < 0.08,
                 "mode {m}: {:.1} Hz vs Olson–Hazell theory {:.1} Hz ({:.1}%)",
@@ -2643,16 +2657,24 @@ mod tests {
                 oh_theory[m],
                 100.0 * rel_theory
             );
+            assert!(
+                rel_exp < 0.08,
+                "mode {m}: {:.1} Hz vs Olson–Hazell experiment {:.1} Hz ({:.1}%)",
+                freq_f[m],
+                oh_experiment[m],
+                100.0 * rel_exp
+            );
             {
                 use core::fmt::Write as _;
                 write!(
                     rows,
-                    "{}{{\"mode\":{},\"freq_hz\":{:.1},\"coarse_hz\":{:.1},\"mac\":{:.4},\
+                    "{}{{\"mode\":{},\"freq_hz\":{:.1},\"medium_hz\":{:.1},\"coarse_hz\":{:.1},\"mac\":{:.4},\
                      \"oh_theory_hz\":{:.1},\"oh_experiment_hz\":{:.1},\
                      \"rel_err_theory\":{:.4},\"rel_err_experiment\":{:.4}}}",
                     if m == 0 { "" } else { "," },
                     m + 1,
                     freq_f[m],
+                    freq_m[m],
                     freq_c[best],
                     best_mac,
                     oh_theory[m],

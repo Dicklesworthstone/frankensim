@@ -344,12 +344,12 @@ fn martin_moyce_reference(t_star: f64) -> Option<f64> {
 /// lbm3-105: the 3-D Martin-Moyce dam-break battery. HARD GATE = the
 /// exact band the 2-D battery (lbm-105) uses at coarse lattice: the
 /// nondimensional front z = x/a advances monotonically after the initial
-/// transient and stays under the broad upper envelope 2.2*t*+1 for
-/// 0.5 < t* < 2. The in-repo digitized Martin-Moyce reference curve is
-/// compared REPORT-ONLY (max relative deviation in the verdict detail):
-/// a quantitative central band is fine-lattice validation scope, exactly
-/// as the 2-D battery states. Gauntlet tier: G2 (canonical benchmark,
-/// coarse-lattice honesty).
+/// transient, stays under the broad upper envelope 2.2*t*+1 for
+/// 0.5 < t* < 2, and holds a finite coarse-lattice regression ceiling
+/// against the digitized Martin-Moyce curve (0.60); fine-lattice central-band
+/// validation is tracked as `level-c-martin-moyce-1952-fine-lattice` in
+/// `data/vv-corpus/level-c/known-red-comparisons.json` (bead 3gc12.14.3).
+/// Gauntlet tier: G2 (canonical benchmark, coarse-lattice honesty).
 #[test]
 fn lbm3_105_martin_moyce_front() {
     let a = 8usize; // column base (cells)
@@ -398,13 +398,14 @@ fn lbm3_105_martin_moyce_front() {
     use std::fmt::Write as _;
     let _ = write!(
         detail,
-        "checked={checked}; worst MM ref deviation {worst_ref_dev:.2} (report-only); \
+        "checked={checked}; worst MM ref deviation {worst_ref_dev:.2} \
+         (coarse-lattice gate < 0.60; fine-lattice tracked in known-red-comparisons.json); \
          ledger drift {drift:.2e} (worst step {:.2e})",
         fs.worst_step_violation()
     );
     verdict(
         "lbm3-105-martin-moyce-front",
-        ok && checked >= 3 && drift < 1e-9,
+        ok && checked >= 3 && worst_ref_dev.is_finite() && worst_ref_dev < 0.60 && drift < 1e-9,
         &detail,
     );
 }

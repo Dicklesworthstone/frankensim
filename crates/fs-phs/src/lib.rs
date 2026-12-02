@@ -560,22 +560,117 @@ impl ConstitutiveDiscreteGradient for SumStorage {
 }
 
 // A direct sum retains each declared rule. An unchanged, exactly symmetric
-// quadratic sibling has its original midpoint action. Other Gonzalez laws
-// retain finite-difference execution instead of inventing an analytic tangent.
+// quadratic sibling has its original midpoint action. A Gonzalez sibling that
+// exposes its continuous storage tangent differentiates the exact Gonzalez
+// discrete gradient in place; unlabeled Gonzalez laws retain finite-difference
+// execution instead of inventing an analytic tangent.
 fn component_end_jacobian_action(
     storage: &dyn Storage, a: &[f64], b: &[f64], direction: &[f64], out: &mut [f64],
 ) -> bool {
     if let Some(rule) = storage.discrete_gradient_rule() {
         return rule.end_jacobian_action(a, b, direction, out);
     }
-    let Some(q) = storage.exact_quadratic_matrix() else { return false; };
-    let n = a.len();
-    if q.len() != n * n { return false; }
-    for i in 0..n {
-        for j in 0..n {
-            if q[i*n+j] != q[j*n+i] { return false; }
+    if let Some(q) = storage.exact_quadratic_matrix() {
+        let n = a.len();
+        if q.len() != n * n {
+            return false;
         }
-        out[i] = (0..n).map(|j| 0.5 * q[i*n+j] * direction[j]).sum();
+        for i in 0..n {
+            for j in 0..n {
+                if q[i * n + j] != q[j * n + i] {
+                    return false;
+                }
+            }
+            out[i] = (0..n).map(|j| 0.5 * q[i * n + j] * direction[j]).sum();
+        }
+        return out.iter().all(|value| value.is_finite());
+    }
+    let Some(tangent) = storage.continuous_tangent() else {
+        return false;
+    };
+    let n = a.len();
+    if b.len() != n
+        || direction.len() != n
+        || out.len() != n
+        || a.iter()
+            .chain(b)
+            .chain(direction)
+            .any(|value| !value.is_finite())
+    {
+        return false;
+    }
+    let mut mid_stack = [0.0; 64];
+    let mut gm_stack = [0.0; 64];
+    let mut gb_stack = [0.0; 64];
+    let mut mid_heap;
+    let mut gm_heap;
+    let mut gb_heap;
+    let (mid, gm, gb): (&mut [f64], &mut [f64], &mut [f64]) = if n <= 64 {
+        (&mut mid_stack[..n], &mut gm_stack[..n], &mut gb_stack[..n])
+    } else {
+        mid_heap = vec![0.0; n];
+        gm_heap = vec![0.0; n];
+        gb_heap = vec![0.0; n];
+        (&mut mid_heap, &mut gm_heap, &mut gb_heap)
+    };
+    let mut length2 = 0.0;
+    let mut state_scale = f64::MIN_POSITIVE;
+    for i in 0..n {
+        mid[i] = f64::midpoint(a[i], b[i]);
+        let dx = b[i] - a[i];
+        length2 += dx * dx;
+        state_scale = state_scale.max(a[i].abs()).max(b[i].abs());
+    }
+    out.fill(0.0);
+    if !tangent.apply(mid, direction, out) || out.iter().any(|value| !value.is_finite()) {
+        return false;
+    }
+    let represented = length2 > 0.0 && length2.is_finite();
+    let remainder = if represented {
+        storage.midpoint_energy_remainder(a, b, mid)
+    } else {
+        None
+    };
+    let floor = 1.0e-14 * state_scale;
+    let corrected = represented && (remainder.is_some() || length2 > floor * floor);
+    if !corrected {
+        for value in out.iter_mut() {
+            *value *= 0.5;
+        }
+        return out.iter().all(|value| value.is_finite());
+    }
+    storage.gradient(mid, gm);
+    storage.gradient(b, gb);
+    if gm.iter().chain(gb.iter()).any(|value| !value.is_finite()) {
+        return false;
+    }
+    let mid_dot: f64 = gm
+        .iter()
+        .zip(a)
+        .zip(b)
+        .map(|((&g, &ai), &bi)| g * (bi - ai))
+        .sum();
+    let rem =
+        remainder.unwrap_or_else(|| storage.hamiltonian(b) - storage.hamiltonian(a) - mid_dot);
+    let alpha = rem / length2;
+    if !alpha.is_finite() {
+        return false;
+    }
+    let mut h_dot = 0.0;
+    let mut dg_dot_v = 0.0;
+    let mut dx_dot_v = 0.0;
+    for i in 0..n {
+        let dx = b[i] - a[i];
+        h_dot += out[i] * dx;
+        dg_dot_v += (gb[i] - gm[i]) * direction[i];
+        dx_dot_v += dx * direction[i];
+    }
+    let derivative = (dg_dot_v - 0.5 * h_dot - 2.0 * alpha * dx_dot_v) / length2;
+    if !derivative.is_finite() {
+        return false;
+    }
+    for i in 0..n {
+        out[i] = 0.5 * out[i] + (b[i] - a[i]) * derivative + alpha * direction[i];
     }
     out.iter().all(|value| value.is_finite())
 }

@@ -17,6 +17,40 @@
 
 ## New sections (newest first)
 
+## Standard LawRegistry factories and ComponentParameterBlock
+
+`graph::register_standard_laws` (and `graph::standard_law_registry`) registers
+16 version-1 constitutive laws across all component physics families in
+`LawRegistry`: hyperelastic solids (5), `isotropic-linear-elastic`,
+`prony-viscoelastic-1d`, `fourier-thermal-conduction`,
+`sensible-heat-capacity`, `vft-viscosity`, `stribeck-friction`,
+`thermal-contact-conductance`, `linear-ohmic-resistivity`,
+`langevin-magnetization`, `ideal-gas-eos`, and `enthalpy-phase-change`. Every
+factory validates exact parameter names and `Dims`, refuses unknown parameters
+or out-of-domain reference points, enforces `card.validity` on every evaluation
+with typed `GraphError` refusals (never extrapolating), evaluates deterministic
+transcendentals via `fs_math::det`, and supplies analytic consistent tangents
+(plus free energy / nonnegative dissipation rates) verified by
+`check_consistent_tangent`, `check_free_energy_consistency`, and
+`ConstitutiveGraph::{linearize, adjoint}`.
+
+`graph::ComponentParameterBlock` lowers a provenance-bearing parameter block
+from any `MaterialCard` or `InterfaceSystemCard`, retaining SI values,
+tabulated curve knots, analytic piecewise-linear axis sensitivities,
+intersected `ValidityDomain`, complete `PropertyUsageReceipt`s, and explicit
+`has_unstated_uncertainty` / `unstated_properties` flags whenever any source
+claim carries `UncertaintyModel::Unstated` (plus `uncertainty_half_width_si`
+for stated `HalfWidth`/`RelativeHalfWidth` claims). `refresh_material` and
+`refresh_interface` re-evaluate at live port states and refuse domain exit
+atomically; `build_model_card` bridges directly into `LawRegistry::instantiate`
+with chained card and receipt source hashes. Under feature `component`,
+`graph::CardViscousDamper` implements `Component` + `PortTangent` by refreshing
+its `ComponentParameterBlock` (tabulated `dynamic_viscosity` or `vft-viscosity`
+law) at the live heat-port temperature inside every `propose` call with exact
+energy/entropy receipts and atomic OOD refusal. Verified in
+`crates/fs-material/tests/standard_law_registry.rs` and
+`crates/fs-material/tests/card_damper_component.rs`.
+
 ## Reverse-mode cotangent propagation on `ConstitutiveGraph` (`graph::GraphAdjoint`, `ConstitutiveGraph::adjoint`)
 
 `ConstitutiveGraph::adjoint` propagates declared output cotangents backward through
