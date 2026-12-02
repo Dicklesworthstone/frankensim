@@ -13,13 +13,13 @@
 //! one BLAKE3 implementation exists in-tree. It has no dependencies, so
 //! solver-free distribution cones (fs-checker's) stay solver-free.
 //!
-//! Verified against oracle-generated official-pattern test vectors
-//! (fs-ledger's conformance suite `ledger_001` plus the unit tests here),
-//! including multi-chunk and multi-level tree inputs. Plain hashing and
-//! the standard derive-key construction (used by [`hash_domain`] for
-//! public identity namespaces) are implemented; general-purpose keyed
-//! hashing, a public KDF API, and extended (XOF) output are no-claim
-//! (CONTRACT.md).
+//! Verified against official BLAKE3 test vectors (including `tests/keyed_vectors.rs`,
+//! fs-ledger's conformance suite `ledger_001`, and the unit tests here), across
+//! single-chunk, multi-chunk, and multi-level tree boundaries. Plain hashing,
+//! standard keyed hashing ([`hash_keyed`], [`KeyedHasher`], [`Key`]), and the
+//! standard derive-key construction (used by [`hash_domain`] for public
+//! identity namespaces) are implemented for the fixed 32-byte default output;
+//! a public KDF API and extended (XOF) output remain no-claim (CONTRACT.md).
 //!
 //! Determinism class: pure function of the input bytes — bit-stable across
 //! runs, thread counts, and ISAs.
@@ -50,6 +50,7 @@ const CHUNK_START: u32 = 1 << 0;
 const CHUNK_END: u32 = 1 << 1;
 const PARENT: u32 = 1 << 2;
 const ROOT: u32 = 1 << 3;
+const KEYED_HASH: u32 = 1 << 4;
 const DERIVE_KEY_CONTEXT: u32 = 1 << 5;
 const DERIVE_KEY_MATERIAL: u32 = 1 << 6;
 
@@ -380,11 +381,172 @@ pub fn hash_bytes(bytes: &[u8]) -> ContentHash {
     hasher.finalize()
 }
 
+/// Little-endian words from a 32-byte key or chaining value.
+fn words_from_key(bytes: &[u8; 32]) -> [u32; 8] {
+    let mut words = [0u32; 8];
+    let (quads, _) = bytes.as_chunks::<4>();
+    for (word, quad) in words.iter_mut().zip(quads) {
+        *word = u32::from_le_bytes(*quad);
+    }
+    words
+}
+
+/// Error returned when constructing a [`Key`] from a byte slice whose length is
+/// not exactly [`Key::LEN`] (32 bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyLengthError {
+    actual: usize,
+}
+
+impl KeyLengthError {
+    /// Expected key length in bytes (always 32).
+    #[must_use]
+    pub const fn expected(self) -> usize {
+        Key::LEN
+    }
+
+    /// Actual slice length supplied by the caller.
+    #[must_use]
+    pub const fn actual(self) -> usize {
+        self.actual
+    }
+}
+
+impl fmt::Display for KeyLengthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid BLAKE3 key length: expected {} bytes, got {}",
+            Key::LEN,
+            self.actual
+        )
+    }
+}
+
+impl core::error::Error for KeyLengthError {}
+
+/// Exact 32-byte key for standard BLAKE3 keyed hashing ([`hash_keyed`] and
+/// [`KeyedHasher`]).
+///
+/// The inner byte array is private and every constructor enforces an exact
+/// 32-byte length; no other key length can be constructed. `Debug` output is
+/// redacted so key material is not accidentally logged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Key([u8; 32]);
+
+impl Key {
+    /// Required key length in bytes per the BLAKE3 specification.
+    pub const LEN: usize = 32;
+
+    /// Construct a key from an exact 32-byte array.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Construct a key from a byte slice, returning `None` unless
+    /// `bytes.len() == 32`.
+    #[must_use]
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        let arr: [u8; Self::LEN] = bytes.try_into().ok()?;
+        Some(Self(arr))
+    }
+
+    /// Borrow the raw 32 key bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; Self::LEN] {
+        &self.0
+    }
+}
+
+impl From<[u8; Key::LEN]> for Key {
+    fn from(bytes: [u8; Key::LEN]) -> Self {
+        Self::from_bytes(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for Key {
+    type Error = KeyLengthError;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        Self::from_slice(bytes).ok_or(KeyLengthError {
+            actual: bytes.len(),
+        })
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key([REDACTED])")
+    }
+}
+
+/// Streaming hasher for standard BLAKE3 keyed mode (fixed 32-byte output).
+///
+/// Implements the standard BLAKE3 `KEYED_HASH` mode using the 32-byte [`Key`]
+/// (eight little-endian `u32` words) as the initial chaining value across every
+/// chunk and parent compression. Chunk partitioning is nonsemantic and
+/// [`KeyedHasher::finalize`] matches [`hash_keyed`] over the concatenated input
+/// byte-for-byte.
+pub struct KeyedHasher {
+    inner: Blake3,
+}
+
+impl KeyedHasher {
+    /// Start a keyed BLAKE3 hasher initialized with `key`.
+    #[must_use]
+    pub fn new(key: &Key) -> Self {
+        Self {
+            inner: Blake3::new_internal(words_from_key(key.as_bytes()), KEYED_HASH),
+        }
+    }
+
+    /// Absorb one input chunk. Empty chunks are permitted and nonsemantic.
+    pub fn update(&mut self, chunk: &[u8]) {
+        self.inner.update(chunk);
+    }
+
+    /// Return the standard 32-byte keyed BLAKE3 digest of all absorbed bytes.
+    ///
+    /// Borrows immutably and may be called repeatedly or interleaved with
+    /// further [`KeyedHasher::update`] calls.
+    #[must_use]
+    pub fn finalize(&self) -> ContentHash {
+        self.inner.finalize()
+    }
+}
+
+impl fmt::Write for KeyedHasher {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        self.update(value.as_bytes());
+        Ok(())
+    }
+}
+
+impl fmt::Debug for KeyedHasher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyedHasher([REDACTED])")
+    }
+}
+
+/// Compute the standard 32-byte keyed BLAKE3 hash of `bytes` under `key`.
+///
+/// Uses BLAKE3's `KEYED_HASH` flag with the 32-byte key as the initial chaining
+/// value, producing the first 32 bytes (default output length) defined by the
+/// BLAKE3 specification. Mode flags cryptographically separate keyed digests
+/// from plain [`hash_bytes`] and derive-key [`hash_domain`] outputs.
+#[must_use]
+pub fn hash_keyed(key: &Key, bytes: &[u8]) -> ContentHash {
+    let mut hasher = KeyedHasher::new(key);
+    hasher.update(bytes);
+    hasher.finalize()
+}
+
 /// Streaming material hasher for one public BLAKE3 derive-key domain.
 ///
 /// This facade exposes only the standard domain-separated identity mode: the
 /// caller chooses a public protocol domain and may stream payload chunks, but
-/// cannot select raw BLAKE3 mode flags or secret-keyed hashing. Chunk
+/// cannot select raw BLAKE3 mode flags or switch to plain/keyed mode. Chunk
 /// partitioning is nonsemantic and [`DomainHasher::finalize`] matches
 /// [`hash_domain`] over the concatenated payload exactly.
 pub struct DomainHasher {
@@ -443,12 +605,7 @@ pub(crate) fn derive_key_hasher(domain: &str) -> Blake3 {
     let mut context_hasher = Blake3::new_internal(IV, DERIVE_KEY_CONTEXT);
     context_hasher.update(domain.as_bytes());
     let context_key = context_hasher.finalize();
-    let mut key_words = [0u32; 8];
-    let (words, _) = context_key.as_bytes().as_chunks::<4>();
-    for (word, bytes) in key_words.iter_mut().zip(words) {
-        *word = u32::from_le_bytes(*bytes);
-    }
-    Blake3::new_internal(key_words, DERIVE_KEY_MATERIAL)
+    Blake3::new_internal(words_from_key(context_key.as_bytes()), DERIVE_KEY_MATERIAL)
 }
 
 /// A 32-byte BLAKE3 content hash: the identity of every content-addressed
@@ -802,5 +959,86 @@ mod tests {
                 "derive-key oracle length {len}"
             );
         }
+    }
+
+    #[test]
+    fn key_enforces_exact_32_bytes_and_redacts_debug() {
+        let raw = *b"whats the Elvish word for friend";
+        let key = Key::from_bytes(raw);
+        assert_eq!(key.as_bytes(), &raw);
+        assert_eq!(Key::from(raw), key);
+        assert_eq!(Key::from_slice(&raw), Some(key.clone()));
+        assert_eq!(Key::try_from(raw.as_slice()), Ok(key.clone()));
+
+        for bad_len in [0usize, 1, 16, 31, 33, 64] {
+            let bytes = vec![0xABu8; bad_len];
+            assert_eq!(Key::from_slice(&bytes), None, "len {bad_len}");
+            let err = Key::try_from(bytes.as_slice()).unwrap_err();
+            assert_eq!(err.expected(), 32);
+            assert_eq!(err.actual(), bad_len);
+            assert!(err.to_string().contains("32"));
+        }
+
+        let key_dbg = format!("{key:?}");
+        assert_eq!(key_dbg, "Key([REDACTED])");
+        assert!(!key_dbg.contains("Elvish"));
+
+        let hasher_dbg = format!("{:?}", KeyedHasher::new(&key));
+        assert_eq!(hasher_dbg, "KeyedHasher([REDACTED])");
+    }
+
+    #[test]
+    fn keyed_hash_matches_official_vectors_and_streaming_parity() {
+        use core::fmt::Write as _;
+
+        let key = Key::from_bytes(*b"whats the Elvish word for friend");
+        // Official BLAKE3-team/BLAKE3 test_vectors.json (first 32 bytes).
+        for (len, expected) in [
+            (
+                0usize,
+                "92b2b75604ed3c761f9d6f62392c8a9227ad0ea3f09573e783f1498a4ed60d26",
+            ),
+            (
+                64,
+                "ba8ced36f327700d213f120b1a207a3b8c04330528586f414d09f2f7d9ccb7e6",
+            ),
+            (
+                1024,
+                "a180d5f6f95f971490a391e845c95344019939e859894323f5d028751853490e",
+            ),
+            (
+                1025,
+                "29524c28321b533c8b2886f6e9960944625e503b7301432524f3c07b9a6903f4",
+            ),
+            (
+                4097,
+                "c9e8d3fb787822c0314b21520a21465194650c01592684523c84a2a0a065645c",
+            ),
+        ] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let one_shot = hash_keyed(&key, &data);
+            assert_eq!(one_shot.to_hex(), expected, "keyed vector length {len}");
+            assert_ne!(one_shot, hash_bytes(&data));
+            assert_ne!(
+                one_shot,
+                hash_domain("whats the Elvish word for friend", &data)
+            );
+        }
+
+        let data: Vec<u8> = (0..4099usize).map(|i| (i % 251) as u8).collect();
+        let expected = hash_keyed(&key, &data);
+        for split in [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2048, 4098, 4099] {
+            let mut hasher = KeyedHasher::new(&key);
+            hasher.update(&data[..split]);
+            assert_eq!(hasher.finalize(), hash_keyed(&key, &data[..split]));
+            hasher.update(&[]);
+            hasher.update(&data[split..]);
+            assert_eq!(hasher.finalize(), expected, "split at {split}");
+            assert_eq!(hasher.finalize(), expected, "repeat finalize at {split}");
+        }
+
+        let mut writer = KeyedHasher::new(&key);
+        write!(writer, "prefix-{}-suffix", 42u64).unwrap();
+        assert_eq!(writer.finalize(), hash_keyed(&key, b"prefix-42-suffix"));
     }
 }

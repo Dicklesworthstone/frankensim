@@ -33,7 +33,8 @@ use crate::{
 /// Schema of the sealed ledger receipt for a composition-kernel run.
 pub const SYSTEM_RUN_RECEIPT_SCHEMA: &str = "frankensim.cli.system-run-receipt.v1";
 const SYSTEM_REPORT_JSON_SCHEMA: &str = "frankensim.cli.system-report.v1";
-const SYSTEM_SCENE_SCHEMA: &str = "frankensim.system.v0";
+const SYSTEM_SCENE_SCHEMA_V0: &str = "frankensim.system.v0";
+const SYSTEM_SCENE_SCHEMA_V1: &str = "frankensim.system.v1";
 const DRIVER: &str = "fs-system";
 const RECEIPT_KIND: &str = "system-run-receipt";
 const SOURCE_KIND: &str = "system-scene-source";
@@ -46,7 +47,8 @@ const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 const COMPARE_NO_CLAIM: &str = "this comparison projects retained ledger receipts of two completed composition-kernel runs without replaying physics and adds no physical, numerical, or validation authority; differences compare two Estimated discrete runs";
 
 /// Return `true` when `path` is a bounded regular `.json` file whose parsed
-/// top-level `"schema"` field equals `"frankensim.system.v0"`.
+/// top-level `"schema"` field equals `"frankensim.system.v0"` or
+/// `"frankensim.system.v1"`.
 pub(crate) fn looks_like_scene(path: &Path) -> bool {
     if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
         return false;
@@ -69,9 +71,12 @@ pub(crate) fn looks_like_scene(path: &Path) -> bool {
     {
         return false;
     }
-    JsonValue::parse(&text)
-        .ok()
-        .is_some_and(|value| value.str_field("schema") == Some(SYSTEM_SCENE_SCHEMA))
+    JsonValue::parse(&text).ok().is_some_and(|value| {
+        matches!(
+            value.str_field("schema"),
+            Some(SYSTEM_SCENE_SCHEMA_V0 | SYSTEM_SCENE_SCHEMA_V1)
+        )
+    })
 }
 
 struct Failure {
@@ -157,7 +162,7 @@ fn read_scene_bytes(path: &Path) -> Result<Vec<u8>, Failure> {
             exit::INPUT,
             "cli-system-scene-read",
             format!("cannot inspect scene `{}`: {error}", path.display()),
-            "supply a readable frankensim.system.v0 JSON file",
+            "supply a readable frankensim.system.v1 or frankensim.system.v0 JSON file",
         )
     })?;
     if !meta.is_file() || meta.len() > MAX_SCENE_BYTES {
@@ -176,7 +181,7 @@ fn read_scene_bytes(path: &Path) -> Result<Vec<u8>, Failure> {
             exit::INPUT,
             "cli-system-scene-read",
             format!("cannot open scene `{}`: {error}", path.display()),
-            "supply a readable frankensim.system.v0 JSON file",
+            "supply a readable frankensim.system.v1 or frankensim.system.v0 JSON file",
         )
     })?;
     let mut bytes = Vec::new();

@@ -40,6 +40,7 @@ mod surrogate_command;
 mod system_command;
 mod system_ledger;
 mod uq_command;
+pub mod version_info;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -102,7 +103,7 @@ const DIAGNOSTIC_SCHEMA: &str = "frankensim.cli.diagnostic.v1";
 const VALIDATION_AUTHORITY: &str = "structural-project-admission";
 const VALIDATION_NO_CLAIM: &str =
     "does not prove artifact existence, capability availability, solvability, or physical validity";
-const USAGE: &str = "frankensim [--json] validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
+const USAGE: &str = "frankensim [--json] --version | -V | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
 
 const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json>\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. These workflows retain their own numerical scope and do not produce ledger-backed .fsim runs; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
 
@@ -138,6 +139,7 @@ enum OutputMode {
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
     Help,
+    Version,
     CoolingCht(Vec<OsString>),
     Acnet(Vec<OsString>),
     Electrothermal(Vec<OsString>),
@@ -309,6 +311,7 @@ pub fn run_with_context(
 fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> CommandOutput {
     match command {
         Command::Help => help(mode),
+        Command::Version => version_info::run(mode == OutputMode::Json),
         Command::CoolingCht(arguments) => cht_command::run(&arguments, mode == OutputMode::Json),
         Command::Acnet(arguments) => acnet_command::run(&arguments, mode == OutputMode::Json),
         Command::Electrothermal(arguments) => {
@@ -619,6 +622,7 @@ fn parse_args(
     ))).collect::<Result<Vec<_>, _>>()?;
     let command = match positional.as_slice() {
         [flag] if flag == "--help" || flag == "help" => Command::Help,
+        [flag] if flag == "--version" || flag == "-V" => Command::Version,
         [verb, rest @ ..] if verb == "cinematic" => Command::Cinematic(rest.to_vec()),
         [verb, request, packs @ ..]
             if verb == "discover"

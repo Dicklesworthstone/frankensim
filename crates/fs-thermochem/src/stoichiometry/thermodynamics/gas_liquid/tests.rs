@@ -10,6 +10,7 @@ use fs_matdb::{
     ClaimSet, InterpolationPolicy, NormalizedPack, ObservationDataset, PropertyClaim, PropertyKey,
     PropertyValue, Provenance, QueryPoint, UncertaintyModel,
 };
+use fs_qty::Temperature;
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 
 const REFERENCE: &str = "source-elemental-reference-authored-partition-test";
@@ -398,4 +399,124 @@ fn scaled_ionic_reversed_and_source_phase_substitutions_refuse() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn partition_partial_pressure_and_pressure_drop_release_follow_shared_law() {
+    let m = model(-2.5);
+    let basis = Amount::new(55.5);
+    let p_init = IdealGasLiquidPartition::partial_pressure_from_total(
+        Pressure::new(400_000.0),
+        Dimensionless::new(0.21),
+    )
+    .unwrap();
+    let p_final = IdealGasLiquidPartition::partial_pressure_from_total(
+        Pressure::new(120_000.0),
+        Dimensionless::new(0.21),
+    )
+    .unwrap();
+    close(p_init.value(), 84_000.0);
+    close(p_final.value(), 25_200.0);
+
+    let release = m
+        .equilibrium_release_on_pressure_drop(p_init, p_final, basis)
+        .unwrap();
+    let expected_init = m.equilibrium_aqueous_amount(p_init, basis).unwrap();
+    let expected_final = m.equilibrium_aqueous_amount(p_final, basis).unwrap();
+    close(
+        release.initial_aqueous_amount.value(),
+        expected_init.value(),
+    );
+    close(release.final_aqueous_amount.value(), expected_final.value());
+    close(
+        release.released_amount.value(),
+        (expected_init - expected_final).value(),
+    );
+
+    let zero_drop = m
+        .equilibrium_release_on_pressure_drop(p_final, p_final, basis)
+        .unwrap();
+    assert_eq!(zero_drop.released_amount.value(), 0.0);
+
+    assert!(matches!(
+        m.equilibrium_release_on_pressure_drop(p_final, p_init, basis),
+        Err(GasLiquidError::Invalid(_))
+    ));
+    for bad_y in [-0.01, 1.01, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            IdealGasLiquidPartition::partial_pressure_from_total(
+                Pressure::new(101_325.0),
+                Dimensionless::new(bad_y),
+            ),
+            Err(GasLiquidError::Invalid(_))
+        ));
+    }
+}
+
+#[test]
+fn henry_solubility_point_matches_ideal_gas_liquid_partition_identically() {
+    let volume = Volume::new(0.75);
+    let gas_volume = Volume::new(0.25);
+    let total_amount = Amount::new(2.0e-2);
+    for species in DissolvedGasSpecies::ALL {
+        let henry =
+            HenrySolubilityPoint::at_temperature(species, Temperature::new(TEMPERATURE)).unwrap();
+        let (_, solvent_amount) = henry.solvent_mass_and_amount(volume).unwrap();
+        let partition = model(henry.log_mole_fraction_equilibrium_constant().value());
+
+        let p_init = henry
+            .partial_pressure(
+                Pressure::new(350_000.0),
+                Dimensionless::new(0.25),
+                GasHeadspaceBasis::WaterSaturatedDryGasMoleFraction,
+            )
+            .unwrap();
+        let p_final = henry
+            .partial_pressure(
+                Pressure::new(110_000.0),
+                Dimensionless::new(0.25),
+                GasHeadspaceBasis::WaterSaturatedDryGasMoleFraction,
+            )
+            .unwrap();
+
+        let h_state = henry.equilibrium_dissolved(p_init, volume).unwrap();
+        let p_amount = partition
+            .equilibrium_aqueous_amount(p_init, solvent_amount)
+            .unwrap();
+        close(h_state.amount.value(), p_amount.value());
+
+        let h_release = henry
+            .equilibrium_release_on_pressure_drop(
+                Pressure::new(350_000.0),
+                Pressure::new(110_000.0),
+                Dimensionless::new(0.25),
+                GasHeadspaceBasis::WaterSaturatedDryGasMoleFraction,
+                volume,
+            )
+            .unwrap();
+        let p_release = partition
+            .equilibrium_release_on_pressure_drop(p_init, p_final, solvent_amount)
+            .unwrap();
+        close(
+            h_release.released_amount.value(),
+            p_release.released_amount.value(),
+        );
+
+        let h_finite = henry
+            .finite_headspace_equilibrium(total_amount, volume, gas_volume)
+            .unwrap();
+        let p_finite = partition
+            .finite_equilibrium(total_amount, solvent_amount, gas_volume)
+            .unwrap();
+        close(h_finite.gas_amount.value(), p_finite.gas_amount.value());
+        close(
+            h_finite.aqueous_amount.value(),
+            p_finite.aqueous_amount.value(),
+        );
+        close(
+            h_finite.partial_pressure.value(),
+            p_finite.partial_pressure.value(),
+        );
+        assert!(h_finite.log_equilibrium_residual.unwrap().value().abs() < 1e-12);
+    }
 }

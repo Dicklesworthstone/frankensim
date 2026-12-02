@@ -1298,13 +1298,85 @@ is retained. Unrepresentable positive stocks or pressures refuse. This bounded
 algebra has no iterative work or persistent runtime state; numerical residuals
 are diagnostics, not interval certificates or propagated source uncertainty.
 
-The source temperature remains fixed. An ideal partial-pressure evaluation is
-not an experimentally validated pressure range. This owner supplies no measured
-Henry coefficient, solvent-density conversion, salinity/nonideal correction,
-dissolved chemical reaction, mass-transfer coefficient or transfer kinetics.
-Six focused test groups cover independent finite-partition and activity laws,
-extensive scaling, determinism, zero inventories, logarithmic trace stocks,
-source/phase/reference refusals and numerical range loss.
+The source temperature remains fixed for the formation-Gibbs route, which also
+exposes `partial_pressure_from_total` and `equilibrium_release_on_pressure_drop`
+on `IdealGasLiquidPartition`. An ideal partial-pressure evaluation is not an
+experimentally validated pressure range. The formation-Gibbs route supplies no
+measured Henry coefficient, solvent-density conversion, salinity/nonideal
+correction, dissolved chemical reaction, mass-transfer coefficient or transfer
+kinetics. Focused unit test groups in `gas_liquid/tests.rs` cover independent
+finite-partition and activity laws, extensive scaling, determinism, zero
+inventories, logarithmic trace stocks, pressure-drop release, exact parity with
+the temperature-bound Henry's-law path, source/phase/reference refusals and
+numerical range loss.
+
+### Temperature-bound dissolved-gas solubility (IAPWS G7-04)
+
+`stoichiometry::thermodynamics::gas_liquid::henry` (re-exported under
+`gas_liquid`) extends the same ideal gas/aqueous partition law to
+temperature-dependent Henry's-law solubility of air components (`N2`, `O2`,
+`Ar`, `CO2`) in pure liquid water without introducing a second partition law.
+`HenrySolubilityPoint::at_temperature` evaluates IAPWS Guideline G7-04
+(September 2004; Fernández-Prini, Alvarez & Harvey, *J. Phys. Chem. Ref. Data*
+32, 903–916, 2003) Eq. (3) and Table 2, reusing `crate::water::SaturatedWaterState`
+(IAPWS SR1-86(1992) / Wagner & Pruss 1993) for solvent vapor pressure `p1*(T)`
+and saturated liquid density `rho_l*(T)`, with IAPWS-95 ordinary-water molar
+mass `WATER_MOLAR_MASS_IAPWS95 = 0.018_015_268 kg/mol`.
+
+In the ideal-dilute limit `x_2 = n_aq / n_H2O`, Henry volatility `k_H(T)` [Pa]
+binds into the shared partition kernel with
+`ln K_x(T) = ln(p_ref / k_H(T))` and `n_ref = n_H2O = rho_l*(T) * V_l / M_H2O`,
+yielding typed `fs-qty` constants `HenryVolatilityConstant` (`Pa`),
+`HenrySolubilityConcentration` (`H^{cp}`, `mol m^-3 Pa^-1`),
+`HenrySolubilityMolality` (`H^{bp}`, `mol kg^-1 Pa^-1`), and `Molality`
+(`mol kg^-1`). Partial pressures from absolute total pressure require an
+explicit `GasHeadspaceBasis` (`TotalGasMoleFraction`: `y_i * P_abs` without
+checking `P_abs >= p1*(T)`, or `WaterSaturatedDryGasMoleFraction`:
+`y_i_dry * (P_abs - p1*(T))`, refusing `P_abs < p1*(T)`).
+`equilibrium_release_on_pressure_drop` (single-species and
+multi-component `dissolved_gas_mixture_release_on_pressure_drop`) computes the
+equilibrium released amount across `final <= initial` as the exact difference
+of the equilibrium dissolved inventories at the two pressures at the liquid
+temperature, and `finite_headspace_equilibrium` executes the same closed-total
+partition kernel as `IdealGasLiquidPartition::finite_equilibrium`.
+
+Inclusive temperature validity bounds follow IAPWS G7-04 Table 2 strictly:
+`N2` `[278.12, 636.46] K`, `O2` `[274.15, 616.52] K`, `Ar` `[273.19, 568.36] K`,
+and `CO2` `[274.19, 642.66] K`. Any non-finite temperature or temperature
+outside the species' inclusive interval refuses with
+`GasLiquidError::OutsideValidity` carrying `code == "outside_validity"`.
+Pressure rises (`final > initial`), wet-headspace pressures below `p1*(T)`,
+mole fractions outside `[0, 1]`, non-positive solvent volumes, empty mixtures,
+duplicate species, and mole-fraction sums exceeding unity refuse with
+`GasLiquidError::Invalid`.
+
+Conformance tests in `crates/fs-thermochem/tests/dissolved_gas.rs` verify all
+15 in-range IAPWS G7-04 Table 6 check values (`ln(k_H / 1 GPa)` at 300–600 K,
+plus `outside_validity` refusal of Table 6's italicized extrapolated `Ar` at
+600 K), a same-source `H^{cp}` conversion consistency check against Rolf
+Sander (2023, *Atmos. Chem. Phys.* 23, 10901–12440, v5.0.0) ref 2105
+(Fernández-Prini, Alvarez & Harvey 2003, the same primary source as IAPWS
+G7-04), independent ambient cross-checks (`283.15–313.15 K`) against Sander
+(2023) JPL-19 (ref 3500) for `N2`, `O2`, `CO2` and Wilhelm et al. (1977,
+ref 190) for `Ar`, partial-pressure and pressure-drop release identities,
+`outside_validity` refusals, compile-time and runtime `fs-qty` dimensional
+consistency, and planted negative controls.
+
+No-claim boundaries for the dissolved-gas Henry's-law path: pure ordinary
+liquid water along its saturation curve only (no salinity / Sechenov
+salting-out correction); per IAPWS G7-04 Section 4, wide-range Eqs. (3)/(5)
+do not reproduce high-precision low-temperature (near-ambient) experimental
+solubility data to within their experimental uncertainty; ideal gas fugacity
+and ideal-dilute liquid limit only (no Poynting pressure correction or
+nonideal gas-mixture EOS); `GasHeadspaceBasis::TotalGasMoleFraction` applies
+`y_i * P_abs` directly without refusing `P_abs < p1*(T)` or checking liquid
+boiling/cavitation stability (callers requiring vapor-pressure enforcement
+must select `WaterSaturatedDryGasMoleFraction` or enforce
+`P_abs >= point.water_vapor_pressure()` themselves); physical molecular
+dissolution only (aqueous CO2 hydration and carbonate acid-base speciation
+remain in `acid_base::gas_liquid`); and equilibrium inventories and
+isothermal equilibrium release differences only (no bubble nucleation,
+mass-transfer kinetics, or cavitation dynamics).
 
 ## Finite-headspace solubility coupled to aqueous pH
 

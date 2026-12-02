@@ -54,8 +54,8 @@ IOWA_CREDIT = "University of Iowa Electronic Music Studios, Musical Instrument S
 # the splice turns into thumps at every join and which the pitch search reads as the note.
 FLOOR_HZ = {"violin": 196.0, "viola": 130.81, "cello": 65.41, "double-bass": 41.2, "flute": 261.63,
             "clarinet": 146.83, "trumpet": 164.81, "trombone": 82.41, "oboe": 233.08, "bassoon": 58.27,
-            "horn": 61.74, "tuba": 36.71, "saxophone": 138.59, "guitar": 82.41, "recorder": 261.63,
-            "tin-whistle": 587.33, "pan-pipes": 98.0, "voice": 82.41}
+            "horn": 61.74, "tuba": 36.71, "saxophone": 138.59, "guitar": 82.41, "guitar-steel": 82.41,
+            "recorder": 261.63, "tin-whistle": 587.33, "pan-pipes": 98.0, "voice": 82.41}
 
 
 def hz_of(midi):
@@ -220,7 +220,7 @@ def reference_phrase(p, bank, screened):
     if p.get("real"):
         return None
     notes = p.get("notes") or []
-    if not notes or p["family"] not in set(IOWA) | {"recorder", "pan-pipes", "tin-whistle", "voice"}:
+    if not notes or p["family"] not in set(IOWA) | {"recorder", "pan-pipes", "tin-whistle", "voice", "guitar-steel"}:
         return None
     tracks, used, missing = [], [], []
     for i, n in enumerate(notes):

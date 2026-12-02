@@ -1,5 +1,58 @@
 # CONTRACT: fs-cli
 
+## `--version` / `--version --json` binary pinning identity (WI-FS-086)
+
+`frankensim --version --json` (or `--json --version`, and `-V --json`) prints one
+deterministic JSON object line (`schema: "frankensim.cli.version.v1"`) on stdout,
+writes nothing to stderr, and exits 0. Plain `frankensim --version` prints the
+deterministic single-line text form on stdout with empty stderr and exit 0. Extra
+arguments with `--version` are rejected as `cli-usage` (exit 2).
+
+Fields in the JSON object:
+- `schema`: `"frankensim.cli.version.v1"`
+- `package`, `version`: Cargo package name and version (`"fs-cli"`, `CARGO_PKG_VERSION`)
+- `commit`: 40- or 64-char lowercase hex git OID observed at build time, or `"unknown"`
+  when build-time git provenance is unavailable
+- `dirty`: `true` iff `git status --porcelain` was non-empty at build time, `false` if
+  clean, or `null` when git provenance is unavailable (never fabricated as `false`)
+- `source_provenance`: `"git"` (read from workspace `.git`), `"env"` (validated pair
+  `FRANKENSIM_BUILD_COMMIT` + `FRANKENSIM_BUILD_DIRTY` forwarded into remote builds where
+  `.git/` is excluded, e.g. RCH via `RCH_ENV_ALLOWLIST`), or `"unavailable"`
+- `toolchain`: exact `rustc --version` captured at build time; `toolchain_channel`:
+  pinned channel from `rust-toolchain.toml` or `null`
+- `target`, `profile`, `opt_level`: Cargo target triple, build profile, and optimization level
+- `features`: sorted, deduplicated list of enabled `fs-cli` capability features (excluding
+  the `default` alias); `--no-default-features` yields `[]`
+- `build_hash`: 64-char lowercase hex `fs_blake3::hash_domain("org.frankensim.fs-cli.version-build-hash.v1", preimage)`
+  over the `u32_le`-length-framed fields above excluding `source_provenance` (so the same
+  tree built from `.git` or forwarded env variables produces the same `build_hash`, with no
+  timestamps, hostnames, or paths).
+
+Build-time provenance rules:
+- Setting only one of `FRANKENSIM_BUILD_COMMIT` / `FRANKENSIM_BUILD_DIRTY`, or passing a
+  non-hex OID or non-boolean dirty flag, fails compilation in `build.rs`.
+- On local `.git` builds, `build.rs` removes inherited `GIT_DIR`/`GIT_WORK_TREE`/
+  `GIT_INDEX_FILE`, resolves `--git-common-dir` for linked worktrees, watches ref parent
+  directories and `packed-refs`, and forces a dirty-probe recheck so unstaged edits or
+  untracked files cannot serve a stale cached `dirty` flag (env-pinned builds remain cached
+  via `rerun-if-env-changed`).
+- Remote RCH builds whose transfer excludes `.git/` and do not forward
+  `FRANKENSIM_BUILD_COMMIT` and `FRANKENSIM_BUILD_DIRTY` honestly report
+  `commit: "unknown"`, `dirty: null`, `source_provenance: "unavailable"`. In
+  `tests/version_json.rs`, setting `FRANKENSIM_VERSION_REQUIRE_PROVENANCE=1` (forwarded via
+  `RCH_ENV_ALLOWLIST` by `version_json.sh --run`) fails if provenance is unavailable;
+  without that variable, unassisted `.git`-less test runs still assert consistent
+  `unknown`/`null`/`unavailable` reporting and fail closed if provenance is fabricated or
+  unverifiable.
+
+Tests: `crates/fs-cli/tests/version_json.rs` (unit tests with injected build inputs,
+independent BLAKE3 oracle vectors, binary subprocess determinism, empty stderr, and
+source-provenance enforcement) and `franken_plumbing/scripts/e2e/version_json.sh`.
+
+No claim: `build_hash` hashes the declared build metadata, not the ELF/Mach-O executable
+bytes on disk; binary byte hashes and lockfile enforcement live in downstream pinning
+consumers.
+
 ## `acnet` verb: FS-K3 `line` and `remote_return` elements (FE B-W1-LINE-01)
 
 `frankensim [--json] acnet <request.json> [--materials <card.fsmcdpk>]...`
@@ -2750,17 +2803,31 @@ is reported as zero, so the scene's entropy totals are a lower bound; every
 cell is born at the start; the owner's implicit conduction graphs, radiation,
 contact geometry and expansion are not offered.
 
-`frankensim [--json] system <scene.json>` reads a `frankensim.system.v0` scene
-(at most 1 MiB, 2,000 elements, 1e7 planned steps and twice that many
-kernel steps if the kernel shortens them, 1e5 samples; unknown fields
-refused), lowers it to an `fs_system::SystemBuilder` with the elements of
-`fs_system::elements`, steps the sealed system for `duration_s` with steps of
-at most `step_s`, and reports final states, optional samples every
-`sample_every_s`, the per-element ledger, boundaries, sinks and the window
-totals. Text mode prints the first-law identity
-`stored = boundary in - sink heat - numerical loss + connection defect +
-residual`. JSON mode emits `frankensim.system.result.v0`; refusals are
-`frankensim.system.diagnostic.v0` on stderr. Exit 3 for an unreadable or
+`frankensim [--json] system <scene.json> [--validate]` reads a
+`frankensim.system.v1` (preferred) or `frankensim.system.v0` (deprecated,
+compatibility-only; frozen to v0 SI fields and path packs) scene (at most
+1 MiB, 2,000 elements, 1e7 planned steps and twice that many kernel steps if
+the kernel shortens them, 1e5 samples; unknown fields and unknown schema
+versions refused). `frankensim.system.v1` adds explicit `card_catalog`
+(`packs` and sealed `fs-matdb-store` `stores`) with `matdb` / `card_hash`
+material references, `fs_qty`-checked unit-bearing quantities (refusing
+missing units and wrong dimensions with named diagnostics), explicit element
+IDs echoed in top-level `element_ids` and per-element `id`/`name` (refusing
+duplicate IDs at validation), `--validate` dry-run admission
+(`frankensim.system.validation.v1`), and `frankensim.system.result.v1` output
+carrying `scene_schema`, `scene_digest`, `element_ids`, and `card_references`
+(see `crates/fs-cli/SYSTEM_SCENE_V1.md` for the full v1 schema, `v0 -> v1`
+change table, and deprecation policy; `frankensim run` also routes both v0
+and v1 scenes through `system_ledger`). For `frankensim.system.v0`, lowering
+to `fs_system::SystemBuilder` with the elements of `fs_system::elements`,
+stepping the sealed system for `duration_s` with steps of at most `step_s`,
+and reporting final states, optional samples every `sample_every_s`, the
+per-element ledger, boundaries, sinks and the window totals remain unchanged.
+Text mode prints the first-law identity `stored = boundary in - sink heat -
+numerical loss + connection defect + residual`. JSON mode emits
+`frankensim.system.result.v1` (for v1) or `frankensim.system.result.v0` (for
+v0); refusals are `frankensim.system.diagnostic.v0` on stderr (including
+`"field"` for named v1 validation diagnostics). Exit 3 for an unreadable or
 malformed scene, 4 for a description the kernel refuses (unconnected port,
 wrong roles) or a step it refuses, 2 for usage. A `join` has exactly one mass
 or heat-capacity port (the node) and the ports that meet it; `route` is the

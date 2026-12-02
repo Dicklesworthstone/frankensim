@@ -3,7 +3,7 @@
 ## Purpose and layer
 
 Layer: **UTIL**. This crate is the single in-tree owner of both the BLAKE3
-hash function (plain and derive-key modes, fixed 32-byte output) and the
+hash function (plain, keyed, and derive-key modes, fixed 32-byte output) and the
 schema-typed canonical identity substrate. The hash implementation was
 extracted verbatim from `fs-ledger` (bead 7uq9), which re-exports the
 compatibility types unchanged. Zero dependencies and safe Rust are deliberate:
@@ -17,6 +17,16 @@ without gaining solver, geometry, FFI, or license surface.
   ContentHash`. `finalize` borrows immutably: it may be called
   repeatedly and interleaved with further `update`s.
 - `hash_bytes(&[u8]) -> ContentHash` — one-shot convenience.
+- `Key` and `KeyLengthError` — exact 32-byte key type for standard BLAKE3 keyed
+  hashing (`Key::LEN == 32`, `from_bytes`, `from_slice`, `TryFrom<&[u8]>`,
+  `as_bytes`). No other key length can be constructed; `Debug` is redacted.
+- `KeyedHasher` — streaming hasher for standard BLAKE3 keyed mode (`KEYED_HASH`
+  flag with the 32-byte key as the initial chaining value, fixed 32-byte default
+  output). `new(&Key)`, `update(&[u8])`, `finalize() -> ContentHash`, and
+  `core::fmt::Write`. `finalize` borrows immutably and may be called repeatedly
+  or interleaved with further `update`s; `Debug` is redacted.
+- `hash_keyed(&Key, &[u8]) -> ContentHash` — one-shot standard 32-byte keyed
+  BLAKE3 hash.
 - `hash_domain(domain: &str, payload: &[u8]) -> ContentHash` — the
   canonical domain-separation scheme for every typed 32-byte root in the
   workspace. It uses BLAKE3's standard derive-key construction:
@@ -25,8 +35,8 @@ without gaining solver, geometry, FFI, or license surface.
   artifacts as well as from other domains.
 - `DomainHasher` — the sealed streaming form of `hash_domain`. Callers choose
   a public protocol domain and feed payload chunks, but cannot select raw mode
-  flags or secret-keyed hashing. Its final root is byte-identical to hashing
-  the concatenated payload through `hash_domain`.
+  flags or switch to plain/keyed mode. Its final root is byte-identical to
+  hashing the concatenated payload through `hash_domain`.
 - `ContentHash(pub [u8; 32])` — Copy identity value. `as_bytes`,
   `to_hex` (64 lowercase hex chars), `from_hex` (either case, exactly
   64 chars, else `None`), `from_slice` (exactly 32 bytes, else
@@ -108,15 +118,18 @@ without gaining solver, geometry, FFI, or license surface.
 
 ## Invariants
 
-- Output is bit-identical to the official BLAKE3 specification for
-  plain-mode hashing (spec/oracle vectors in the unit tests and in
-  fs-ledger's `ledger_001` conformance suite).
-- Plain and domain-separated streaming each match their one-shot form for the
-  same byte sequence under every split pattern; empty chunks are nonsemantic.
+- Output is bit-identical to the official BLAKE3 specification for plain,
+  standard keyed (`KEYED_HASH`), and derive-key modes on the fixed 32-byte
+  default output (the first 32 bytes of each official vector's extended output;
+  verified in `tests/keyed_vectors.rs`, unit tests, and fs-ledger's
+  `ledger_001` conformance suite).
+- Plain, keyed, and domain-separated streaming each match their one-shot form
+  for the same byte sequence under every split pattern; empty chunks are
+  nonsemantic.
 - `hash_domain(d1, p1) == hash_domain(d2, p2)` implies (up to a BLAKE3
-  collision) `d1 == d2 && p1 == p2`; equality between a tagged hash and a
-  plain `hash_bytes` artifact likewise requires a cross-mode BLAKE3 collision
-  because the compression flags differ.
+  collision) `d1 == d2 && p1 == p2`; equality across plain (`hash_bytes`),
+  keyed (`hash_keyed`), and derive-key (`hash_domain`) modes likewise requires
+  a cross-mode BLAKE3 collision because the compression flags differ.
 - `from_hex(to_hex(h)) == Some(h)` for all `h`.
 - Canonical frame v1 binds its magic and version, identity role, exact-finite
   float policy, schema domain/name/ID/version/context, complete declared field
@@ -321,8 +334,9 @@ descriptor is stable.
 
 ## Cancellation behavior
 
-`Blake3`, `DomainHasher`, `hash_bytes`, and `hash_domain` remain synchronous and
-non-cancellable. Canonical construction takes an explicit `CancellationProbe`;
+`Blake3`, `KeyedHasher`, `DomainHasher`, `hash_bytes`, `hash_keyed`, and
+`hash_domain` remain synchronous and non-cancellable. Canonical construction
+takes an explicit `CancellationProbe`;
 `NeverCancel` is the deliberate opt-out. Encoding polls during initialization,
 schema validation and descriptor emission, header sizing and absorption,
 streamed chunks, long comparisons, payload absorption, and immediately before
@@ -360,11 +374,23 @@ None.
 ## Conformance tests
 
 Unit tests in `src/lib.rs`: official empty-input spec vector, oracle
-`abc` vector, hex round-trip and rejection, plain and domain-separated
-streaming-vs-one-shot across block/chunk edges, single- and multi-chunk
-derive-key oracle vectors, and raw/tagged namespace separation. The historical
-multi-chunk / multi-level tree vectors continue to run in fs-ledger's
-`ledger_001` conformance suite through the re-exported paths.
+`abc` vector, hex round-trip and rejection, exact 32-byte `Key` enforcement and
+redacted `Debug`, plain/keyed/domain-separated streaming-vs-one-shot across
+block/chunk edges, single- and multi-chunk keyed and derive-key official
+vectors, and cross-mode namespace separation. The historical multi-chunk /
+multi-level tree vectors continue to run in fs-ledger's `ledger_001`
+conformance suite through the re-exported paths.
+
+`tests/keyed_vectors.rs` verifies the committed verbatim upstream
+`BLAKE3-team/BLAKE3` `test_vectors/test_vectors.json` fixture against its
+pinned `PROVENANCE` digest; checks all 35 official `keyed_hash`, `hash`, and
+`derive_key` cases (lengths `0` through `102,400`, spanning block, chunk, and
+multi-level tree boundaries) on their first 32 bytes (64 hex chars); tests
+streaming `KeyedHasher` parity over arbitrary split points, prime strides,
+empty chunks, interleaved `finalize()`, and `fmt::Write`; checks exact 32-byte
+`Key` enforcement and cross-mode separation; executes planted negative controls
+for key, input, expected-digest, and fixture mutations; and verifies this
+contract's no-claim boundaries.
 
 `tests/identity.rs` covers independent manual frame/schema parity and mutation
 sensitivity; explicit tags and roles; field, schema, role, and child
@@ -463,11 +489,12 @@ cross-era authority, automatic migration, or completed public-version
 crosswalk is claimed until those domains and nominal types are versioned
 together.
 
-General-purpose keyed hashing, a public KDF API, and extended (XOF) output are
-NOT implemented. `hash_domain` uses the standard derive-key modes only for
-public, non-secret identity namespaces. No constant-time claim is made
-(content addressing, not secret handling). No SIMD or multithreaded throughput
-claim is made.
+A public KDF API and extended (XOF) output are NOT implemented (only the fixed
+32-byte default output is exposed across plain, keyed, and derive-key modes).
+`hash_domain` uses the standard derive-key modes only for public, non-secret
+identity namespaces. No constant-time, side-channel resistance, or guaranteed
+memory-zeroization claim is made (pure safe Rust without hardware hardening).
+No SIMD or multithreaded throughput claim is made.
 - Domain strings are caller-owned protocol identifiers. Callers must use
   hardcoded, globally unique, versioned contexts; this crate does not register
   or deduplicate names dynamically.

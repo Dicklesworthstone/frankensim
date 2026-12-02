@@ -1,8 +1,10 @@
 """The pitch detector of f0check.py as a library: f0(path) on the steady middle half, f0_samples(x, sr) on any span."""
 import math
+import os
 import re
 import struct
 import subprocess
+import tempfile
 
 import numpy as np
 
@@ -14,10 +16,17 @@ def resample(x, sr, to):
     24 kHz back into the band at full level."""
     if sr == to:
         return x
-    out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "-",
-                          "-af", f"aresample={to}:filter_size=64", "-f", "f32le", "-ac", "1", "-"],
-                         input=np.asarray(x, "<f4").tobytes(), capture_output=True, check=True).stdout
-    return np.frombuffer(out, "<f4").astype(float)
+    # Use temp files rather than stdin/stdout pipes to avoid macOS ffmpeg pipe deadlocks on multi-megabyte inputs.
+    with tempfile.TemporaryDirectory(prefix="pitchlib-resamp-") as tmp:
+        src = os.path.join(tmp, "in.f32")
+        dst = os.path.join(tmp, "out.f32")
+        np.asarray(x, "<f4").tofile(src)
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", src,
+             "-af", f"aresample={to}:filter_size=64", "-f", "f32le", "-ac", "1", dst],
+            stdin=subprocess.DEVNULL, capture_output=True, check=True,
+        )
+        return np.fromfile(dst, "<f4").astype(float)
 
 def read_wav(path):
     """Mono samples at full scale +-1 and the rate, from 16/24/32-bit PCM or 32/64-bit float WAV, plain or extensible

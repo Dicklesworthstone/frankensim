@@ -330,11 +330,26 @@ pub(super) fn load(root: &J, scene_path: &Path) -> Result<Materials, String> {
         total_bytes += bytes.len() as u64;
         let pack = NormalizedMaterialCardPack::from_bytes(&bytes)
             .map_err(|error| format!("{what}.pack: {error}"))?;
-        let mut material = prepare(declaration, &pack, &what)?;
-        material.report = report(name, declaration, &pack, &bytes, &material);
+        let material = prepare_from_pack(name, declaration, &pack, &bytes, &what)?;
         materials.insert(name.clone(), material);
     }
     Ok(materials)
+}
+
+/// Prepare one already-decoded material card pack and build its report JSON.
+/// Shared by both `frankensim.system.v0` path-based declarations and
+/// `frankensim.system.v1` explicit `matdb`/`card_hash` card references so both
+/// run through identical source-law preparation and receipt emission.
+pub(super) fn prepare_from_pack(
+    name: &str,
+    declaration: &J,
+    pack: &NormalizedMaterialCardPack,
+    bytes: &[u8],
+    what: &str,
+) -> Result<PreparedMaterial, String> {
+    let mut material = prepare(declaration, pack, what)?;
+    material.report = report(name, declaration, pack, bytes, &material);
+    Ok(material)
 }
 
 /// The declaration's `conductivity_property` under its `conductivity_kind`
