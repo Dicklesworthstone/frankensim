@@ -362,6 +362,221 @@ and 2 means invalid inputs. A control failure remains visible even when the
 candidate passes. This bounded descriptor comparison is not a listening
 equivalence or mesh-convergence claim.
 
+### Cost qualification for scores and matched acoustic cases
+
+`--cost-policy` applies the existing per-repeat cost checks independently of
+recording agreement. It works with `piano_bench.py --performance`, generated
+held notes, and `piano_campaign.py --matched-cases`. A matched acoustic
+campaign must pass both its reference ranges and the requested cost gate.
+The comparative population policy already includes costs, so supplying both
+`--acceptance-policy` and `--cost-policy` is refused.
+
+Declare the budgets before running. These numbers illustrate the format;
+choose limits for the actual experiment and target machine:
+
+```json
+{
+  "format": "piano-cost-policy-v1",
+  "minimum_repeats": 2,
+  "cost_limits": {
+    "max_wall_ratio": 2.0,
+    "max_wall_seconds_per_audio_second": 10.0,
+    "max_peak_rss_bytes": 4294967296
+  }
+}
+```
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_bench.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-music-cost --performance /scores/passage.csv \
+  --duration 20 --analysis-duration 18 --repeats 2 \
+  --cost-policy /experiments/piano-cost.json
+```
+
+Both A/B and B/A order are required. Every pair must satisfy the
+candidate/control complete-process wall ratio, candidate wall seconds per
+rendered audio second, and measured candidate peak resident host memory.
+Preparation and output are included; the native audio-loop timer remains a
+separate diagnostic. RSS does not measure GPU memory. Execution safety caps
+remain one hour, eight CPU workers and 16 GiB; a policy cannot raise them.
+
+Reports expose `cost_verdict` separately from `reference_verdict` and
+`comparative_verdict` (campaigns). A completed, over-budget experiment exits 1;
+missing or invalid policy inputs exit 2. Without recordings, a music cost
+pass leaves acoustic acceptance `not_evaluated`. Campaign resume freezes the
+policy and evaluator identity and regrades retained complete measurements;
+it cannot turn an earlier failure into a pass by relaxing the saved verdict.
+
+### Campaigns of musical performances
+
+`piano_campaign.py --performance-cases` runs an explicit set of musical scores
+through both configurations, under the same invocation wall budget. Each
+score owns its render duration, analysis interval and onset, so a short
+sympathetic-string control and a longer pedalled passage can share a campaign.
+Add `--cost-policy` to require every workload and every paired repeat to meet
+the declared budgets; without it the run is diagnostic only.
+
+The existing performance generator supplies a passage with bass, chords,
+melody and pedal changes, plus held-key, pedal and upper-register controls.
+This example creates a manifest for those actual scores:
+
+```sh
+mkdir -p bench-inputs/piano-scores
+python3 apps/instrument-lab/tools/piano_performances.py bench-inputs/piano-scores
+python3 - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+root = Path("bench-inputs/piano-scores")
+durations = {
+    "hero": float((root / "hero.dur").read_text()),
+    "silent-held": 4.0,
+    "silent-control": 4.0,
+    "silent-pedal": 4.0,
+    "octaves-high": 5.4,
+}
+cases = []
+for name, duration in durations.items():
+    score = root / f"{name}.csv"
+    cases.append({
+        "id": name,
+        "performance": score.name,
+        "sha256": hashlib.sha256(score.read_bytes()).hexdigest(),
+        "sample_rate_hz": 48000,
+        "duration_seconds": duration,
+        "analysis_duration_seconds": duration - 0.05,
+        "onset_ms": 50.0,
+    })
+(root / "campaign.json").write_text(json.dumps({
+    "format": "piano-performance-cases-v1", "cases": cases,
+}, indent=2) + "\n")
+PY
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_campaign.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-music-campaign \
+  --performance-cases bench-inputs/piano-scores/campaign.json \
+  --cost-policy /experiments/piano-cost.json --repeats 2
+```
+
+The manifest accepts relative or absolute score paths. It pins exact CSV bytes,
+requires the renderer's 48 kHz sample clock, and checks every event before
+rendering any case. Note velocities remain physical hammer speeds; sustain,
+sostenuto, una-corda, silent keys and authored event order remain intact.
+Every event must lie strictly before its render horizon, and each analysis
+window must fit the rendered frames. The generator's `a2-solo.csv` is authored
+at **24 kHz** and must not be included as a 48 kHz score. The declared clock is
+an author assertion; a plain CSV does not encode its sampling rate.
+
+Use the per-case durations in the manifest; shared `--duration` and
+`--analysis-duration` overrides are refused. Recording options and the
+population `--acceptance-policy` do not apply to this input mode. The report
+shows each score's exact identity, individual interval, both variants' costs,
+total-band diagnostics and failed cost bounds. Musical excerpts receive no
+isolated-strike attack or decay grades. `reference_verdict` and
+`comparative_verdict` remain `not_evaluated`, including when `cost_verdict`
+passes; a fast musical render does not establish acoustic or listening quality.
+
+Resume with the same command plus `--resume`. Completed workloads retain their
+original WAVs, logs, timings and frozen score, and their costs are regraded.
+An exhausted shared budget leaves unfinished workloads for a fresh attempt.
+Changed scores, durations, onsets, clocks, policy or measurement code require
+a fresh output directory. A score changed after preflight is refused before
+its renderer starts, preventing a different passage from inheriting acceptance.
+
+### Acoustic acceptance across matched notes and dynamics
+
+Use `piano_campaign.py --matched-cases` to apply that acoustic gate to a
+declared set of notes and strike levels. Every case uses its own held-note
+score and at least two independently acquired stereo takes. All recordings
+are validated and measured before any native process starts; one unsupported
+case refuses the campaign before rendering. This is the campaign input for
+matched real-grand recordings. The screened population corpus remains the
+input for the separate comparative-improvement policy above.
+
+Create a manifest with this structure. Replace the paths, SHA-256 strings,
+onsets, instrument/recording notes and playing conditions with the actual
+experiment; the numbers below illustrate the format. Repeat the case object
+for each selected pitch and dynamic, using unique case IDs and globally
+unique take IDs and audio hashes. A dynamic label does not determine hammer
+speed: `hammer_velocity_m_s` explicitly sets the corresponding rendered strike.
+
+```json
+{
+  "format": "piano-matched-takes-v1",
+  "setup": {
+    "instrument": "Identify the real grand and specimen here",
+    "recording_notes": "Document acquisition, gain, coordinate frame and strike-speed measurement here",
+    "pedal": "up",
+    "held_notes": true,
+    "microphones_m": [[0.2, 0.8, 1.0], [1.2, 0.8, 1.0]]
+  },
+  "cases": [
+    {
+      "id": "A3-mf-held",
+      "note_midi": 57,
+      "hammer_velocity_m_s": 2.0,
+      "dynamic": "mf",
+      "takes": [
+        {"id": "A3-mf-1", "path": "a3-mf-take1.wav", "sha256": "REPLACE_WITH_FIRST_FILE_SHA256", "onset_ms": 50.0},
+        {"id": "A3-mf-2", "path": "a3-mf-take2.wav", "sha256": "REPLACE_WITH_SECOND_FILE_SHA256", "onset_ms": 65.0}
+      ]
+    }
+  ]
+}
+```
+
+Paths are relative to the manifest or absolute. Hashes must be the full
+lowercase SHA-256 of each file. Onsets are explicit milliseconds on each
+recording's native clock; no resampling or automatic recording-onset
+substitution occurs. The two ordered receiver positions must match the
+renderer, with pedal up and held notes. The loader checks those declarations,
+stereo layout, native sample rate, complete WAV payload, audio hashes and
+available post-onset intervals. File hashes establish byte identity;
+independent acquisition, pitch, strike speed and physical receiver placement
+remain the caller's documented responsibility.
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_campaign.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-matched-campaign \
+  --matched-cases /recordings/matched-cases.json \
+  --duration 6 --analysis-duration 2 --repeats 2
+```
+
+An explicit analysis interval must fit every recording. If omitted, the
+campaign uses the shortest supported interval across cases, capped at two
+seconds and the render horizon. All cases use one common spectral ceiling
+supported by every recording's native rate. Do not combine `--matched-cases`
+with screened-reference options or `--acceptance-policy`: the latter defines
+distances to individual population recordings, whereas this gate checks the
+empirical ranges of matched takes. Existing wall-time, CPU and host-memory
+execution limits still apply, and both variants' costs remain in the report.
+Add `--cost-policy /experiments/piano-cost.json --repeats 2` to require the
+independent cost gate as well as acoustic acceptance.
+
+`reference_verdict: pass` requires a complete campaign with every candidate
+repeat inside every supported required range, separately for left, right and
+summed microphone power. The control receives its own visible verdict; a
+control failure does not prevent candidate acceptance. Missing required
+metrics, an out-of-range candidate, an unfinished case or an interrupted run
+cannot pass. Exit 0 requires completed candidate acceptance, exit 1 reports
+failed or incomplete evidence, invalid inputs return 2, and interruption
+returns 130. `comparative_verdict` stays `not_evaluated` in this mode.
+
+`campaign.json` retains the exact manifest and its SHA-256, all take identities,
+the renderer and measurement-code identities, and each per-repeat range check.
+`campaign.md` shows the control/candidate verdicts and every failed
+channel/metric/range. Its reference medians and absolute-error reductions are
+diagnostics; acceptance uses the full observed ranges, not the medians.
+Resume with the same command plus `--resume`. Completed evidence is verified
+and regraded, including cases whose measurements completed but failed the
+acoustic gate. Changed audio, declarations, onsets, scores or measurement code
+require a new output directory. A campaign pass applies only to the declared
+cases and descriptor ranges; it does not establish listening equivalence,
+mesh convergence or qualification of untested notes and dynamics.
+
 Focused protocol/metric tests, requiring no renderer or GPU:
 
 ```sh

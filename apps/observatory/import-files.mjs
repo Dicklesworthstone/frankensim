@@ -3,6 +3,7 @@
 import {MAX_BYTES, MAX_POINTS, SCHEMA, validateSnapshot as validateSignalSnapshot, parseCSV} from './protocol.mjs';
 import {MESH_SCHEMA, MESH_LIMITS, fail, validateMeshSnapshot} from './mesh-data.mjs';
 import {parseVTK, parsePVD, localVTKPath} from './import-vtu.mjs';
+import {ANALYSIS_SCHEMA, PROBE_SCHEMA, readAnalysisReport, validateAnalysisSnapshot} from './analysis-data.mjs';
 
 export function importKind(files) {
   const selected=Array.from(files);
@@ -20,7 +21,8 @@ const systemUnits = new Map(Object.entries({
   position_m:'m', displacement_m:'m', extension_m:'m', gap_m:'m', velocity_m_s:'m/s',
   angle_rad:'rad', angular_velocity_rad_s:'rad/s', force_n:'N', torque_nm:'N·m',
   temperature_k:'K', pressure_pa:'Pa', heat_w:'W', current_a:'A', voltage_v:'V',
-  energy_j:'J', charge_c:'C', flux_wb:'Wb', volume_m3:'m³', flow_m3_s:'m³/s',
+  energy_j:'J', energy_in_j:'J', heat_rate_w:'W', charge_c:'C', flux_wb:'Wb', volume_m3:'m³', flow_m3_s:'m³/s',
+  time_s:'s', sample_count:'1', ratio:'1', torque_n_m:'N·m', twist_rad:'rad',
 }));
 
 async function systemSignal(report, title, chooseChannels) {
@@ -116,7 +118,12 @@ export async function readImport(files, {lengthUnit,timeUnit,chooseChannels}={})
     }
     const raw=JSON.parse(text);
     if (raw.schema===MESH_SCHEMA) return validateMeshSnapshot(raw);
-    if (file.size>MAX_BYTES || new TextEncoder().encode(text).length>MAX_BYTES) fail('Signal snapshots remain limited to 8 MiB.');
+    // Analysis snapshots retain the original JSON text; its escaped wrapper can
+    // exceed 8 MiB. The aggregate limit still applies, and the inner report has
+    // its own 8 MiB admission boundary.
+    if (raw.schema === ANALYSIS_SCHEMA) return validateAnalysisSnapshot(raw);
+    if (file.size>MAX_BYTES || new TextEncoder().encode(text).length>MAX_BYTES) fail('Signal and analysis JSON files remain limited to 8 MiB.');
+    if (raw.schema === PROBE_SCHEMA || raw.schema === 'frankensim.cli.result.v1') return readAnalysisReport(text, title);
     if (raw.schema === 'frankensim.system.result.v0') return systemSignal(raw, title, chooseChannels);
     return validateSignalSnapshot(raw);
   }

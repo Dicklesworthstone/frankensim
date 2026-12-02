@@ -1,22 +1,29 @@
-import {validateSnapshot as validateSignalSnapshot, validateInputs, toCSV, audioRate} from './protocol.mjs';
+import {validateSnapshot as validateSignalSnapshot, validateInputs, toCSV, audioRate, matchChannels} from './protocol.mjs';
 import {SectionView, drawPlot, format, palette, nearest, spectrum} from './visuals.mjs';
 import {MESH_SCHEMA, validateMeshSnapshot} from './mesh-data.mjs';
 import {importKind, readImport} from './import-files.mjs';
 import {MeshWorkspace} from './mesh-ui.mjs';
-const validateSnapshot = raw => raw?.schema === MESH_SCHEMA ? validateMeshSnapshot(raw) : validateSignalSnapshot(raw);
+import {SYSTEM_BUILD, SYSTEM_LIMITS, SYSTEM_KINDS, readSystemScene, readSystemReport} from './system-scene.mjs';
+import {ANALYSIS_SCHEMA, validateAnalysisSnapshot} from './analysis-data.mjs';
+import {AnalysisWorkspace} from './analysis-ui.mjs';
+const validateSnapshot = raw => raw?.schema === MESH_SCHEMA ? validateMeshSnapshot(raw)
+  : raw?.schema === ANALYSIS_SCHEMA ? validateAnalysisSnapshot(raw) : validateSignalSnapshot(raw);
 const $ = id => document.getElementById(id);
 const element = (tag, text, className) => {const n = document.createElement(tag); if (text != null) n.textContent = text; if (className) n.className = className; return n;};
 const BUILD = 'cargo build --release -p fs-couple --example heated_section_sound';
 const STORE = 'frankensim.observatory.runs.v1';
 let engine = {ready: false, material: 'synthetic'}, job = null, runs = [], current = null, baseline = null;
 let importing = false;
+let systemLoading = false;
+const systemDraft = {text: '', name: 'Native system scene', completed: null, notice: '', error: false};
 let state = 'hot', layer = 0, group = 'Pa', hidden = new Set(), cursorIndex = 0, plotLayout = null;
 let audio = null, audioSource = null, audioGeneration = 0, noticeTimer, rendering = false;
 const fftCache = new WeakMap();
 const scene = new SectionView($('scene'), selected => {layer = selected; updateView();});
 const meshWorkspace = new MeshWorkspace({notify, onBack: () => {current = null; updateView();}});
+const analysisWorkspace = new AnalysisWorkspace({notify, download, onBack: () => {current = null; updateView();}});
 const activeView = () => meshWorkspace.active ? meshWorkspace.view : scene;
-$('drop-zone').querySelector('span').textContent = 'VTU/VTR, mesh JSON, or PVD + frame files · 32 MiB total / signal CSV or JSON · 8 MiB';
+$('drop-zone').querySelector('span').textContent = 'VTU/VTR, mesh JSON, or PVD + frames · 32 MiB / signal or assembly analysis JSON · 8 MiB';
 function notify(message, error = false) {
   clearTimeout(noticeTimer); $('notification').textContent = message; $('notification').hidden = false;
   $('notification').classList.toggle('error', error); $('activity').textContent = message;
@@ -51,25 +58,36 @@ async function status(announce = false) {
   try {
     const res = await fetch('/api/status'); if (!res.ok) throw new Error('Local companion is unavailable.');
     engine = await res.json();
-    $('engine-status').classList.toggle('ready', engine.ready);
-    $('engine-label').textContent = engine.ready ? 'Native engine ready' : 'Local viewer mode';
-    $('setup').hidden = engine.ready; $('run').disabled = !engine.ready || !!job || importing;
+    $('engine-status').classList.toggle('ready', engine.ready || engine.system_ready);
+    $('engine-label').textContent = engine.ready ? 'Native engine ready' : engine.system_ready ? 'System engine ready' : 'Local viewer mode';
+    $('setup').hidden = engine.ready;
     const packs = engine.material === 'packs';
     $('material-source').textContent = packs ? 'Your canonical material packs' : 'Synthetic demonstration cards';
     $('resistivity').disabled = packs; $('resistivity-range').disabled = packs;
     if (packs) {$('resistivity').value = '1'; $('resistivity-range').value = '1';}
-    if (announce) notify(engine.ready ? 'Native engine found. Ready to run.' : 'Viewer is ready. Build the native example to enable local experiments.');
+    if (announce) notify(engine.ready || engine.system_ready ? 'Native engine found. Available experiments are ready to run.' : 'Viewer is ready. Build a native engine to enable local experiments.');
   } catch (e) {
-    engine.ready = false; $('engine-label').textContent = 'Companion disconnected'; $('engine-status').classList.remove('ready');
-    $('setup').hidden = false; $('run').disabled = true; if (announce) notify(e.message, true);
+    engine.ready = false; engine.system_ready = false; $('engine-label').textContent = 'Companion disconnected'; $('engine-status').classList.remove('ready');
+    $('setup').hidden = false; if (announce) notify(e.message, true);
   }
-  draft();
+  syncRunControls(); draft();
 }
+function syncRunControls() {
+  const blocked = !!job || importing || systemLoading;
+  $('run').disabled = !engine.ready || blocked;
+  // The scene dialog remains reachable while a native job runs, including its cancel action.
+  $('run-system').disabled = importing || systemLoading;
+  for (const id of ['import', 'import-folder', 'import-nav', 'file-input', 'folder-input']) $(id).disabled = blocked;
+  refreshSystemDialog();
+}
+// Analysis data is derived from its retained report at every import/restore.
+// Store that source once instead of duplicating every probe value in JSON.
+const retainedSnapshot = s => s.analysis ? {schema: s.schema, title: s.title, report: s.report} : s;
 function persist() {
   try {
     const saved = []; let bytes = 2;
     for (const r of runs) {
-      const json = JSON.stringify({snapshot: r.snapshot, added: r.added});
+      const json = JSON.stringify({snapshot: retainedSnapshot(r.snapshot), added: r.added, ...(r.systemReport ? {systemReport: r.systemReport} : {})});
       if (bytes + json.length + 1 > 3 * 1024 * 1024) continue;
       saved.push(json); bytes += json.length + 1;
     }
@@ -82,20 +100,26 @@ function restore() {
     const raw = localStorage.getItem(STORE); if (!raw || raw.length > 4 * 1024 * 1024) return;
     const saved = JSON.parse(raw); if (!Array.isArray(saved)) return;
     for (const r of saved.slice(0, 8)) {
-      try {runs.push({id: crypto.randomUUID(), snapshot: validateSnapshot(r.snapshot), origin: 'Restored',
-        added: typeof r.added === 'string' ? r.added.slice(0, 50) : ''});} catch { /* A bad entry cannot poison valid runs. */ }
+      try {
+        if (r.systemReport != null) readSystemReport(r.systemReport);
+        runs.push({id: crypto.randomUUID(), snapshot: validateSnapshot(r.snapshot), origin: 'Restored',
+          ...(r.systemReport != null ? {systemReport: r.systemReport} : {}),
+          added: typeof r.added === 'string' ? r.added.slice(0, 50) : ''});
+      } catch { /* A bad entry cannot poison valid runs. */ }
     }
     if (runs.length) selectRun(runs[0]);
   } catch { /* Storage is optional; native runs and imports remain available. */ }
 }
-function addRun(snapshot, origin) {
-  const r = {id: crypto.randomUUID(), snapshot: validateSnapshot(snapshot), origin, added: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})};
+function addRun(snapshot, origin, systemReport) {
+  if (systemReport != null) readSystemReport(systemReport);
+  const r = {id: crypto.randomUUID(), snapshot: validateSnapshot(snapshot), origin,
+    ...(systemReport != null ? {systemReport} : {}), added: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})};
   runs.unshift(r); runs = runs.slice(0, 8); selectRun(r); persist();
 }
 function selectRun(run) {
   if (job) return notify('Cancel the running experiment before switching runs.');
   stopAudio(); current = run; hidden = new Set(); cursorIndex = 0; $('cursor').value = 0; $('zoom').value = '1';
-  group = run.snapshot.traces ? keyFor(run.snapshot.traces.series[0]) : 'mesh'; setInputs(run.snapshot.inputs); updateView();
+  group = run.snapshot.traces ? keyFor(run.snapshot.traces.series[0]) : run.snapshot.analysis ? 'analysis' : 'mesh'; setInputs(run.snapshot.inputs); updateView();
 }
 function library() {
   const list = $('run-list'); if (!runs.length) return;
@@ -104,7 +128,7 @@ function library() {
     const b = element('button', null, 'run-card' + (r === current ? ' active' : ''));
     b.setAttribute('aria-pressed', String(r === current)); b.disabled = !!job;
     b.append(element('strong', r.snapshot.title), element('span', `${r.origin.toUpperCase()} · ${r.added}`),
-      element('span', r.snapshot.inputs ? `${r.snapshot.inputs.voltage} V · ${r.snapshot.inputs.duration} s · ${r.snapshot.inputs.support === 'strain' ? 'fixed ends' : '10 N'}` : r.snapshot.mesh ? `${r.snapshot.mesh.cell_count} cells · ${r.snapshot.mesh.time_s.length} recorded frames` : `${r.snapshot.traces.series.length} channels · imported values`, 'run-kind'));
+      element('span', r.snapshot.inputs ? `${r.snapshot.inputs.voltage} V · ${r.snapshot.inputs.duration} s · ${r.snapshot.inputs.support === 'strain' ? 'fixed ends' : '10 N'}` : r.snapshot.mesh ? `${r.snapshot.mesh.cell_count} cells · ${r.snapshot.mesh.time_s.length} recorded frames` : r.snapshot.analysis ? `${r.snapshot.analysis.kind} · ${r.snapshot.analysis.probes.length} assembly probes` : `${r.snapshot.traces.series.length} channels · ${r.origin === 'Local engine' ? 'native signals' : 'recorded values'}`, 'run-kind'));
     b.addEventListener('click', () => selectRun(r)); list.append(b);
   }
   $('baseline-label').textContent = baseline ? baseline.snapshot.title : 'No baseline selected';
@@ -115,6 +139,15 @@ function metric(id, value, unit) {
 }
 function updateView() {
   const s = current?.snapshot, sec = s?.section, m = s?.metrics;
+  $('export-native-report').disabled = !current?.systemReport && !s?.analysis;
+  $('export-native-report').textContent = s?.analysis ? '↧ Export source report' : '↧ Export native report';
+  if (s?.analysis) {
+    meshWorkspace.exit(); analysisWorkspace.enter(current, baseline);
+    $('export-json').disabled = false; $('export-csv').disabled = false;
+    $('listen-cold').disabled = true; $('listen-hot').disabled = true;
+    library(); return;
+  }
+  analysisWorkspace.exit();
   if (s?.mesh) {meshWorkspace.enter(current, baseline); library(); return;}
   meshWorkspace.exit();
   $('cold').classList.toggle('selected', state === 'cold'); $('cold').setAttribute('aria-pressed', String(state === 'cold'));
@@ -124,12 +157,12 @@ function updateView() {
   const fieldValues = $('field').value === 'stress' ? stresses : temperatures, unit = $('field').value === 'stress' ? 'Pa' : 'K';
   $('core-value').textContent = fieldValues ? `${format(fieldValues[0], 5)} ${unit}` : '—';
   $('sleeve-value').textContent = fieldValues ? `${format(fieldValues[1], 5)} ${unit}` : '—';
-  $('scene-state').textContent = sec ? `${current.origin.toUpperCase()} · ${state.toUpperCase()} PHYSICAL STATE` : s ? 'SIGNAL-ONLY IMPORT · NO GEOMETRY' : 'GEOMETRY PREVIEW · NO RUN DATA';
+  $('scene-state').textContent = sec ? `${current.origin.toUpperCase()} · ${state.toUpperCase()} PHYSICAL STATE` : s ? `${current.origin.toUpperCase()} · SIGNALS ONLY · NO GEOMETRY` : 'GEOMETRY PREVIEW · NO RUN DATA';
   $('scene-heading').textContent = sec || !s ? 'Concentric section' : 'No section geometry supplied';
-  $('scene-caption').textContent = sec ? 'UNIFORM FIELD PER LAYER · LIGHTING IS VISUAL ONLY' : 'ONE SPECIMEN. TWO MATERIAL LAYERS.';
+  $('scene-caption').textContent = sec ? 'UNIFORM FIELD PER LAYER · LIGHTING IS VISUAL ONLY' : s ? 'SIGNALS ONLY · NO SPATIAL SOLUTION SUPPLIED' : 'ONE SPECIMEN. TWO MATERIAL LAYERS.';
   $('scene-subtitle').textContent = sec ? ($('field').value === 'stress' && !stresses ? 'Stress was not reported for this state. No values are inferred.' : 'Drag to orbit · click a layer to inspect · scroll to zoom')
-    : s ? 'The reference diagram is not a reconstruction of this imported signal.' : 'Run a native experiment or import a snapshot to reveal its state.';
-  scene.update({snapshot: s, state, field: $('field').value, selected: layer, origin: current?.origin, baseline: baseline?.snapshot});
+    : s ? 'This reference diagram does not describe the geometry of these signals.' : 'Run a native experiment or import a snapshot to reveal its state.';
+  scene.update({snapshot: s, state: s && !sec ? 'recorded' : state, field: $('field').value, selected: layer, origin: current?.origin, baseline: baseline?.snapshot});
   metric('metric-temperature', temperatures?.[0], 'K');
   metric('metric-tension', m?.[state + '_tension_n'], 'N');
   metric('metric-heat', m?.stored_heat_j, 'J'); metric('metric-residual', m?.thermal_residual_j, 'J');
@@ -174,6 +207,7 @@ function spectra(s) {
   return fftCache.get(s);
 }
 function charts() {
+  if (analysisWorkspace.active) {analysisWorkspace.invalidate(); return;}
   if (meshWorkspace.active) {meshWorkspace.drawProbe(); return;}
   const s = current?.snapshot, colors = palette(), box = $('channels'); box.replaceChildren();
   if (!s) {drawPlot($('trace'), []); drawPlot($('spectrum'), [], {xunit:'Hz', positive:true}); return;}
@@ -193,14 +227,20 @@ function charts() {
     lines.push({x: t, y: channel.values, color: colors[i % colors.length]});
     const sp = spectra(s)[i]; if (sp) frequencyLines.push({...sp, color: colors[i % colors.length]});
   });
-  if (baseline?.snapshot.traces && baseline !== current && group !== 'unspecified') {
-    const bs = baseline.snapshot, index = bs.traces.series.findLastIndex(ch => ch.unit === yunit && yunit !== 'unspecified');
-    if (index >= 0) {
-      const ch = bs.traces.series[index]; lines.push({x: bs.traces.time_s, y: ch.values, color: colors[2], dashed:true});
-      const sp = spectra(bs)[index]; if (sp) frequencyLines.push({...sp, color:colors[2], dashed:true});
+  if (baseline?.snapshot.traces && baseline !== current) {
+    const bs = baseline.snapshot;
+    const matches = matchChannels(s.traces.series, bs.traces.series)
+      .filter(({currentIndex}) => keyFor(s.traces.series[currentIndex]) === group && !hidden.has(currentIndex));
+    for (const {currentIndex, baselineIndex} of matches) {
+      const ch = bs.traces.series[baselineIndex], color = colors[currentIndex % colors.length];
+      lines.push({x: bs.traces.time_s, y: ch.values, color, dashed:true});
+      const sp = spectra(bs)[baselineIndex]; if (sp) frequencyLines.push({...sp, color, dashed:true});
       const covered = at >= bs.traces.time_s[0] && at <= bs.traces.time_s.at(-1);
-      box.append(element('span', `┄ Baseline: ${ch.label} · ${covered ? format(ch.values[nearest(bs.traces.time_s, at)], 5) + ' ' + ch.unit : 'outside recorded time range'}`, 'small muted'));
+      const index = nearest(bs.traces.time_s, at);
+      box.append(element('span', `┄ Baseline: ${ch.label} · ${covered ? `${format(ch.values[index], 5)} ${ch.unit} at ${format(bs.traces.time_s[index], 6)} s` : 'outside recorded time range'}`, 'small muted'));
     }
+    if (!matches.length && s.traces.series.some((ch,i) => keyFor(ch) === group && !hidden.has(i)))
+      box.append(element('span', 'No unique baseline channel has the same name and declared unit.', 'small muted'));
   }
   plotLayout = drawPlot($('trace'), lines, {range, cursor: at, xunit: t.at(-1) < 1 ? 'ms' : 's', yunit});
   $('cursor-value').textContent = `${format(at, 5)} s`;
@@ -211,14 +251,14 @@ function charts() {
 }
 async function runExperiment(e) {
   e?.preventDefault(); if (job) return;
-  if (importing) return notify('Finish or close the import dialog before starting an experiment.');
-  if (meshWorkspace.active) return notify('Choose “New native experiment” to return to the solver controls.');
+  if (importing || systemLoading) return notify('Finish reading or selecting the current file before starting an experiment.');
+  if (meshWorkspace.active || analysisWorkspace.active) return notify('Choose “New native experiment” to return to the solver controls.');
   if (!$('experiment-form').reportValidity()) return;
   let input; try {input = values();} catch (error) {return notify(error.message, true);}
   await status(); if (!engine.ready) return notify('Build the native example, then click the engine indicator to refresh.', true);
-  if (job || importing) return;
+  if (job || importing || systemLoading) return;
   stopAudio(); const controller = new AbortController(); job = controller;
-  $('run').disabled = true; $('cancel').hidden = false; $('parameters').disabled = true; document.body.classList.add('busy'); library();
+  syncRunControls(); $('cancel').hidden = false; $('parameters').disabled = true; document.body.classList.add('busy'); library();
   const start = performance.now(); const ticker = setInterval(() => {$('activity').textContent = `Native solver running · ${((performance.now() - start) / 1000).toFixed(1)} s elapsed · no partial result published`;}, 250);
   const timeout = setTimeout(() => controller.abort('client-timeout'), 65000);
   try {
@@ -232,6 +272,150 @@ async function runExperiment(e) {
     clearTimeout(timeout); clearInterval(ticker); job = null; $('cancel').hidden = true; $('parameters').disabled = false;
     document.body.classList.remove('busy'); await status(); library();
   }
+}
+function describeSystemDraft() {
+  try {
+    const {summary} = readSystemScene(systemDraft.text);
+    systemDraft.notice = `${summary.elements} elements · ${summary.connections} connections · duration ${summary.duration_s} s · step ${summary.step_s} s · sample interval ${summary.sample_every_s} s. Parameters are submitted as authored.`;
+    systemDraft.error = false; return true;
+  } catch (error) {
+    systemDraft.notice = error.message; systemDraft.error = true; return false;
+  }
+}
+function refreshSystemDialog() {
+  const editor = $('system-scene-text'); if (!editor) return;
+  const blocked = !!job || importing || systemLoading, completed = systemDraft.completed;
+  if (editor.value !== systemDraft.text) editor.value = systemDraft.text;
+  editor.disabled = blocked;
+  $('system-scene-name').textContent = systemDraft.name;
+  $('system-file-button').disabled = blocked; $('system-file-input').disabled = blocked;
+  $('system-run').disabled = blocked || !engine.system_ready || !systemDraft.text.trim();
+  $('system-cancel').hidden = !job;
+  $('system-engine-state').textContent = job ? 'A native experiment is running. You can close this dialog and return while it completes.'
+    : engine.system_ready ? 'Local system engine ready.' : 'Build the system engine to run scenes. You can prepare a draft now.';
+  $('system-setup').hidden = !!engine.system_ready;
+  $('system-notice').textContent = systemDraft.notice || 'Choose a scene file or paste its JSON. Your draft stays here when you close this dialog.';
+  $('system-notice').classList.toggle('error-text', systemDraft.error);
+  $('system-completed').hidden = !completed;
+  $('system-completed-name').textContent = completed ? `${completed.name} · ${completed.scene === systemDraft.text ? 'matches the current draft' : 'current draft differs from this result'}` : '';
+  $('system-select-channels').disabled = blocked || !completed;
+  $('system-export-report').disabled = !completed;
+}
+function systemSceneDialog() {
+  if (importing || systemLoading) return notify('Finish reading or selecting the current file first.');
+  const box = modal('Run system scene');
+  box.append(element('p', 'Run a self-contained frankensim.system.v0 JSON scene with the local native kernel, then inspect its recorded channels.'));
+  const controls = element('div', null, 'system-file-row');
+  const pick = element('button', 'Choose scene file…', 'button secondary'); pick.id = 'system-file-button';
+  const file = element('input'); file.id = 'system-file-input'; file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true;
+  const name = element('span', null, 'small'); name.id = 'system-scene-name';
+  pick.addEventListener('click', () => file.click());
+  file.addEventListener('change', async () => {
+    const selected = file.files[0]; file.value = ''; if (!selected || job || importing || systemLoading) return;
+    systemLoading = true; syncRunControls();
+    try {
+      if (selected.size > SYSTEM_LIMITS.bytes) throw new Error('System scenes must be UTF-8 JSON of at most 1 MiB.');
+      const text = await selected.text();
+      if (new TextEncoder().encode(text).length > SYSTEM_LIMITS.bytes) throw new Error('System scenes must be UTF-8 JSON of at most 1 MiB.');
+      systemDraft.text = text; systemDraft.name = selected.name.slice(0, 190) || 'Native system scene';
+      describeSystemDraft();
+    } catch (error) {systemDraft.notice = error.message; systemDraft.error = true; notify(error.message, true);}
+    finally {systemLoading = false; syncRunControls();}
+  });
+  controls.append(pick, name, file);
+  const label = element('label', 'Scene JSON'); label.htmlFor = 'system-scene-text';
+  const editor = element('textarea'); editor.id = 'system-scene-text'; editor.rows = 12; editor.spellcheck = false;
+  editor.setAttribute('aria-describedby', 'system-notice');
+  editor.placeholder = 'Choose a local scene file or paste frankensim.system.v0 JSON here.';
+  editor.addEventListener('input', () => {
+    systemDraft.text = editor.value; systemDraft.notice = 'Draft edited. Running validates the complete scene before execution.';
+    systemDraft.error = false; refreshSystemDialog();
+  });
+  editor.addEventListener('change', () => {if (systemDraft.text.trim()) describeSystemDraft(); refreshSystemDialog();});
+  const notice = element('p'); notice.id = 'system-notice'; notice.setAttribute('role', 'status');
+  const engineState = element('p'); engineState.id = 'system-engine-state'; engineState.setAttribute('role', 'status');
+  const setup = element('div', null, 'setup'); setup.id = 'system-setup';
+  const refresh = element('button', 'Refresh engine status', 'text-button'); refresh.addEventListener('click', () => status(true));
+  setup.append(element('strong', 'Enable native system scenes'), element('code', SYSTEM_BUILD), refresh);
+  const run = element('button', 'Run scene locally', 'button primary'); run.id = 'system-run'; run.addEventListener('click', runSystemScene);
+  const cancel = element('button', 'Cancel experiment', 'button danger'); cancel.id = 'system-cancel'; cancel.addEventListener('click', () => job?.abort());
+  const completed = element('section', null, 'system-completed'); completed.id = 'system-completed';
+  const completedName = element('p'); completedName.id = 'system-completed-name';
+  const select = element('button', 'Choose recorded channels', 'button secondary'); select.id = 'system-select-channels'; select.addEventListener('click', selectSystemChannels);
+  const exportReport = element('button', 'Export full native report', 'button secondary'); exportReport.id = 'system-export-report';
+  exportReport.addEventListener('click', () => {const result = systemDraft.completed; if (result) downloadSystemReport(result.report, result.name);});
+  const reportActions = element('div', null, 'system-file-row'); reportActions.append(select, exportReport);
+  completed.append(element('h3', 'Completed native report'), completedName,
+    element('p', 'The full report includes the native ledger, final states and every reported channel. It stays available here if you dismiss channel selection. Export it to keep a durable copy.'), reportActions);
+  const details = element('details', null, 'system-support'); details.append(element('summary', 'Supported scenes and local limits'),
+    element('p', 'Use self-contained mechanical, electrical, thermal, control or scalar hydraulic elements. Canonical .fsim assemblies, external material packs and rigid networks use the native CLI separately.'),
+    element('p', 'Repository examples: examples/system/dc_motor.json, parallel_rlc.json, heated_body.json, feedback_position.json and driven_oscillator.json.'),
+    element('p', `Limits: 1 MiB scene, ${SYSTEM_LIMITS.elements} elements, ${SYSTEM_LIMITS.connections} connections, ${SYSTEM_LIMITS.steps.toLocaleString()} planned steps, ${SYSTEM_LIMITS.samples.toLocaleString()} samples and ${SYSTEM_LIMITS.sampledValues.toLocaleString()} recorded values. Execution is limited to 60 seconds. Use sample_every_s to control recorded output.`),
+    element('p', 'Supported element kinds:'), element('code', SYSTEM_KINDS.join(', ')),
+    element('p', 'The native kernel checks the physical model. Scene parameters and recorded times are never adjusted by the viewer. Drafts and unselected reports remain available for this page session.'));
+  box.append(controls, label, editor, notice, engineState, setup, run, cancel, completed, details);
+  refreshSystemDialog(); void status();
+}
+async function runSystemScene() {
+  if (job || importing || systemLoading) return;
+  if (!describeSystemDraft()) {refreshSystemDialog(); return notify(systemDraft.notice, true);}
+  await status(); if (job || importing || systemLoading) return;
+  if (!engine.system_ready) {systemDraft.notice = 'Build the native system engine, then refresh its status.'; systemDraft.error = true; refreshSystemDialog(); return;}
+  // Keep the authored text intact; the companion validates and serializes its own input copy.
+  if (!describeSystemDraft()) {refreshSystemDialog(); return notify(systemDraft.notice, true);}
+  const sourceText = systemDraft.text, sourceName = systemDraft.name;
+  stopAudio(); const controller = new AbortController(); job = controller;
+  $('cancel').hidden = false; $('parameters').disabled = true; document.body.classList.add('busy'); syncRunControls(); library();
+  const start = performance.now(); let completed = false;
+  const ticker = setInterval(() => {$('activity').textContent = `Native system running · ${((performance.now() - start) / 1000).toFixed(1)} s elapsed · no partial result published`;}, 250);
+  const timeout = setTimeout(() => controller.abort('client-timeout'), 65000);
+  try {
+    const res = await fetch('/api/system/run', {method: 'POST', headers: {'Content-Type': 'application/json', 'x-observatory-token': engine.token},
+      body: JSON.stringify({scene: sourceText}), signal: controller.signal});
+    const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Native system execution failed.');
+    readSystemReport(data.report);
+    systemDraft.completed = {report: data.report, name: sourceName, scene: sourceText}; completed = true;
+    systemDraft.notice = `Native report completed in ${((performance.now() - start) / 1000).toFixed(2)} s wall time. Choose channels to inspect, or export the full report.`;
+    systemDraft.error = false;
+  } catch (error) {
+    systemDraft.notice = controller.signal.aborted ? (controller.signal.reason === 'client-timeout' ? 'Execution timed out. Previous results and draft retained.' : 'Experiment cancelled. Previous results and draft retained.')
+      : `${error.message} Previous results and draft retained.`;
+    systemDraft.error = true; notify(systemDraft.notice, true);
+  } finally {
+    clearTimeout(timeout); clearInterval(ticker); job = null; $('cancel').hidden = true; $('parameters').disabled = false;
+    document.body.classList.remove('busy'); await status(); library();
+  }
+  if (completed) await selectSystemChannels();
+}
+async function selectSystemChannels() {
+  const result = systemDraft.completed; if (!result || job || importing || systemLoading) return;
+  importing = true; syncRunControls();
+  try {
+    readSystemReport(result.report);
+    const file = {name: 'native-system-report.json', size: new TextEncoder().encode(result.report).length, text: async () => result.report};
+    const snapshot = await readImport([file], {chooseChannels: channels => chooseChannels(channels, {native: true})});
+    if (snapshot == null) {
+      systemDraft.notice = 'Completed report retained. Reopen Run system scene to choose channels or export the full native report.';
+      systemDraft.error = false; notify(systemDraft.notice); return;
+    }
+    snapshot.title = result.name;
+    snapshot.source.material = 'Authored parameters from the submitted system scene.';
+    addRun(snapshot, 'Local engine', result.report);
+    systemDraft.notice = 'Native channels accepted. The complete native report remains available for export or another channel selection.';
+    systemDraft.error = false; $('dialog').close(); notify(systemDraft.notice);
+  } catch (error) {
+    systemDraft.notice = `Signal view unavailable: ${error.message} The completed native report is retained; reopen Run system scene to export it.`;
+    systemDraft.error = true; notify(systemDraft.notice, true);
+  } finally {importing = false; syncRunControls();}
+}
+function downloadSystemReport(report, title) {
+  const name = (title || 'native-system').replace(/\.json$/i, '').replace(/[^a-z0-9_-]+/gi, '-').slice(0, 70);
+  download(report, 'application/json', name + '.native-report.json');
+}
+function exportNativeReport() {
+  if (current?.snapshot.analysis) return download(current.snapshot.report, 'application/json', nameFor('source-report.json'));
+  if (!current?.systemReport) return notify('Select a run with a retained native system report first.');
+  downloadSystemReport(current.systemReport, current.snapshot.title);
 }
 function stopAudio() {
   audioGeneration++;
@@ -261,9 +445,11 @@ function modal(title) {
 }
 function help() {
   const box = modal('Your local physics workspace');
-  box.append(element('p', 'Run the real heated-section example, or import existing results. Everything runs on this machine; no account, remote service or dependency download is needed to open the viewer.'));
+  box.append(element('p', 'Run the real heated-section example, execute a system scene, or import existing results. Everything runs on this machine; no account, remote service or dependency download is needed to open the viewer.'));
   box.append(element('h3', 'Enable the native experiment'), element('code', BUILD), element('p', 'Use the normal repository setup with pinned sibling crates. Then refresh the engine indicator. Parameters marked as edited are drafts, not new simulation results.'));
+  box.append(element('h3', 'Run a system scene'), element('code', SYSTEM_BUILD), element('p', 'Choose Run system scene to open or edit self-contained system JSON. A completed native report can supply up to twelve plotted channels and remains downloadable in full, including its ledger and final states. Closing channel selection keeps the report available in that dialog.'));
   box.append(element('h3', 'Bring your own data'), element('p', 'Drop a snapshot JSON or numeric CSV up to 8 MiB. CSV starts with time_s followed by 1–12 unique channel names; suffixes such as _pa, _k and _n declare units. Times must strictly increase. Missing values and non-finite data are rejected, never filled in.'));
+  box.append(element('h3', 'Inspect generic assembly results'), element('p', 'Import the JSON from frankensim --json explain <run-id> <ledger>, or an assembly-probe-series report. The analysis workspace shows modal frequencies and damping, stationary quantities, and exact probe values. Plots use recorded indices: transient reports omit timestamps, and harmonic reports omit frequencies and phase. Index comparisons do not establish time, frequency or physical mode alignment. Export source report preserves the complete original input.'));
   box.append(element('h3', 'Explore mesh fields'), element('p', 'Import ASCII VTU from fs-viz, VTR from cooling runs, or recorded mesh JSON. Select a PVD collection with its frame files, or use Import folder for nested paths. The total input limit is 32 MiB. VTK requires coordinate units; PVD also requires recorded time units. Pick points or cells, inspect vector components, and replay recorded frames. Color limits span the whole record; no intermediate physics is synthesized. Use Shift-drag to pan the mesh and the frame controls to inspect time.'));
   box.append(element('h3', 'Move quickly'));
   const table = element('table', null, 'evidence-table');
@@ -277,6 +463,8 @@ function appendOriginTable(box) {
   const t = element('table', null, 'evidence-table');
   for (const [part, origin] of [
     ['Temperatures, stress & receiver pressure', 'Core solve — fs-couple heated_section_sound run as a local native process (server.mjs, protocol.mjs)'],
+    ['Native system channels & full report', 'Core solve — fs-cli system scene executed locally. The viewer selects recorded channels; the complete native report is retained unchanged (server.mjs, system-scene.mjs, import-files.mjs)'],
+    ['Assembly analysis probes', 'Imported fs-cli assembly-probe-series or explain output. Values, units and row order are preserved; missing coordinates and mode shapes are not inferred (analysis-data.mjs, analysis-ui.mjs)'],
     ['Imported mesh fields', 'Data from fs-viz VTU writer, displayed verbatim without inventing values (import-vtu.mjs)'],
     ['Cutaway, traces, spectrum & listening', 'Display and signal analysis only; cutaway transverse scale is exaggerated and each layer is uniform (app.mjs, visuals.mjs)'],
     ['Test fixtures', 'Test doubles, not physics evidence (tests/)'],
@@ -300,15 +488,16 @@ function evidence() {
   }
   box.append(element('h3', 'Model boundaries'));
   s.source.notes.forEach(note => box.append(element('p', note)));
-  box.append(element('p', s.mesh ? `${s.mesh.positions_m.length} source points, ${s.mesh.cell_count} source cells, ${s.mesh.time_s.length} recorded frames. Mesh exports retain all source values. Probe CSV contains the selected entity and component. Display interpolation never changes source samples.` : `${s.traces.time_s.length} original samples per channel. Chart envelopes retain pixel-bin extrema; CSV/JSON exports retain every sample. Spectra use the complete record, not the zoomed view.`));
+  if (current.systemReport) box.append(element('p', 'Export native report retains the complete original system report, including channels outside this plot, ledger and final states. Snapshot and CSV exports contain only the selected channels.'));
+  box.append(element('p', s.mesh ? `${s.mesh.positions_m.length} source points, ${s.mesh.cell_count} source cells, ${s.mesh.time_s.length} recorded frames. Mesh exports retain all source values. Probe CSV contains the selected entity and component. Display interpolation never changes source samples.` : s.analysis ? `${s.analysis.probes.length} reported probes. CSV retains every value and its one-based source index. Snapshot JSON retains the original report for validated restoration; Export source report reproduces that report unchanged, including any ledger, stage and budget details. Those fields are source claims, not independently verified evidence.` : `${s.traces.time_s.length} original samples per channel. Chart envelopes retain pixel-bin extrema; CSV/JSON exports retain every sample. Spectra use the complete record, not the zoomed view.`));
   appendOriginTable(box);
 }
 function commands() {
   const box = modal('Jump to an action'), input = element('input'), list = element('div');
   input.placeholder = 'Search actions…'; input.setAttribute('aria-label', 'Search workspace actions'); box.append(input, list);
-  const actions = [['Run experiment', 'R', () => $('experiment-form').requestSubmit()], ['Import a run or PVD collection', 'I', () => $('file-input').click()], ['Import a results folder', '', () => $('folder-input').click()],
-    ['Inspect evidence', '', evidence], ['Export current snapshot', '', exportJSON], ['Pin current run as baseline', '', pin],
-    ['Reset camera', '0', () => activeView().reset()], ['Switch color theme', '', theme], ['Help and shortcuts', '?', help]];
+  const actions = [['Run experiment', 'R', () => $('experiment-form').requestSubmit()], ['Run system scene', '', systemSceneDialog], ['Import a run or PVD collection', 'I', () => $('file-input').click()], ['Import a results folder', '', () => $('folder-input').click()],
+    ['Inspect evidence', '', evidence], ['Export current snapshot', '', exportJSON], [current?.snapshot.analysis ? 'Export original assembly report' : 'Export native report', '', exportNativeReport], ['Pin current run as baseline', '', pin],
+    [analysisWorkspace.active ? 'Reset analysis view' : 'Reset camera', '0', () => analysisWorkspace.active ? analysisWorkspace.reset() : activeView().reset()], ['Switch color theme', '', theme], ['Help and shortcuts', '?', help]];
   function populate() {
     list.replaceChildren();
     for (const [label, key, action] of actions.filter(a => a[0].toLowerCase().includes(input.value.toLowerCase()))) {
@@ -325,20 +514,19 @@ function commands() {
 function theme() {
   const value = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = value;
   try {localStorage.setItem('frankensim.observatory.theme', value);} catch {}
-  activeView().invalidate(); scheduleCharts();
+  if (analysisWorkspace.active) analysisWorkspace.invalidate(); else activeView().invalidate();
+  scheduleCharts();
 }
 function exportJSON() {
   if (!current) return notify('Load a run before exporting.');
-  download(JSON.stringify(current.snapshot, null, 2) + '\n', 'application/json', nameFor('json'));
+  download(JSON.stringify(retainedSnapshot(current.snapshot), null, 2) + '\n', 'application/json', nameFor('json'));
 }
-function pin() {if (!current) return notify('Load a run before pinning a baseline.'); baseline = current; updateView(); notify('Baseline pinned. Select or run another experiment to overlay its matching-unit signal.');}
+function pin() {if (!current) return notify('Load a run before pinning a baseline.'); baseline = current; updateView(); notify(current.snapshot.analysis ? 'Baseline pinned. Matching assembly probes compare by recorded index; time, frequency and physical mode alignment are not established.' : 'Baseline pinned. Matching channel names and declared units compare with dashed lines; mesh probes require matching source geometry.');}
 async function importSelected(files) {
   const selected = Array.from(files); if (!selected.length) return;
   if (job) return notify('Cancel the experiment before importing another run.');
-  if (importing) return notify('Finish or close the current import before selecting another run.');
-  importing = true; $('run').disabled = true;
-  const controls = ['import', 'import-folder', 'import-nav', 'file-input', 'folder-input'];
-  controls.forEach(id => {$(id).disabled = true;});
+  if (importing || systemLoading) return notify('Finish reading or selecting the current file before selecting another run.');
+  importing = true; syncRunControls();
   try {
     const kind = importKind(selected);
     const units = kind === 'signal' ? {} : await coordinateUnits(kind === 'collection');
@@ -349,15 +537,13 @@ async function importSelected(files) {
     if (job) throw new Error('An experiment started during import. Cancel it before importing.');
     addRun(snapshot, 'Imported'); notify(`Imported ${snapshot.title}. Source claims remain unverified.`);
   } catch (e) {notify(`Import refused: ${e.message} Previous result retained.`, true);}
-  finally {
-    importing = false; controls.forEach(id => {$(id).disabled = false;});
-    $('run').disabled = !engine.ready || !!job;
-  }
+  finally {importing = false; syncRunControls();}
 }
-function chooseChannels(channels) {
+function chooseChannels(channels, {native = false} = {}) {
   return new Promise(resolve => {
-    const box = modal('Choose recorded channels');
-    box.append(element('p', 'Compare up to 12 channels from the same recorded interval. Different intervals are imported separately, so no samples are trimmed, filled or interpolated. Units keep separate plot tabs.'));
+    const box = modal(native ? 'Choose native recorded channels' : 'Choose recorded channels');
+    box.append(element('p', 'Compare up to 12 channels from the same recorded interval. Different intervals are viewed separately, so no samples are trimmed, filled or interpolated. Units keep separate plot tabs.'));
+    if (native) box.append(element('p', 'The full native report is kept separately. Close this dialog and reopen Run system scene whenever you want to select again or export every reported channel, ledger and final state.'));
     const intervals = new Map();
     for (const channel of channels.filter(c => !c.issue)) {
       const key = JSON.stringify([channel.start_s, channel.end_s, channel.sample_count]);
@@ -372,7 +558,7 @@ function chooseChannels(channels) {
     }
     const list = element('div'); list.id = 'import-channels';
     const count = element('p'); count.setAttribute('role', 'status');
-    const button = element('button', 'Import channels', 'button primary'); button.id = 'confirm-signal-import';
+    const button = element('button', native ? 'View native channels' : 'Import channels', 'button primary'); button.id = 'confirm-signal-import';
     let chosen = new Set(), toggles = [];
     const refresh = () => {
       for (const {name, toggle, mark} of toggles) {
@@ -460,6 +646,7 @@ for (const id of ['voltage', 'duration', 'resistivity']) {
 }
 for (const id of ['support', 'strain', 'limit']) $(id).addEventListener('input', draft);
 $('experiment-form').addEventListener('submit', runExperiment);
+$('run-system').addEventListener('click', systemSceneDialog);
 $('cancel').addEventListener('click', () => job?.abort());
 $('engine-status').addEventListener('click', () => status(true));
 for (const id of ['import', 'import-nav']) $(id).addEventListener('click', () => $('file-input').click());
@@ -478,20 +665,21 @@ for (const id of ['cold', 'hot']) $(id).addEventListener('click', () => {state =
 for (const [id, index] of [['core', 0], ['sleeve', 1]]) $(id).addEventListener('click', () => {layer = index; updateView();});
 $('zoom-in').addEventListener('click', () => activeView().zoomBy(1.15)); $('zoom-out').addEventListener('click', () => activeView().zoomBy(1 / 1.15));
 $('reset-view').addEventListener('click', () => activeView().reset());
-$('snapshot-image').addEventListener('click', () => {if (meshWorkspace.active) return meshWorkspace.screenshot(download, nameFor('png')); scene.draw(); $('scene').toBlob(blob => {if (blob) download(blob, 'image/png', nameFor('png'));});});
-$('export-json').addEventListener('click', exportJSON); $('export-csv').addEventListener('click', () => {if (current) download(toCSV(meshWorkspace.active ? {traces: meshWorkspace.trace()} : current.snapshot), 'text/csv', nameFor('csv'));});
+$('snapshot-image').addEventListener('click', () => {if (analysisWorkspace.active) return analysisWorkspace.screenshot(download, nameFor('png')); if (meshWorkspace.active) return meshWorkspace.screenshot(download, nameFor('png')); scene.draw(); $('scene').toBlob(blob => {if (blob) download(blob, 'image/png', nameFor('png'));});});
+$('export-json').addEventListener('click', exportJSON); $('export-native-report').addEventListener('click', exportNativeReport);
+$('export-csv').addEventListener('click', () => {if (current) download(analysisWorkspace.active ? analysisWorkspace.csv() : toCSV(meshWorkspace.active ? {traces: meshWorkspace.trace()} : current.snapshot), 'text/csv', nameFor('csv'));});
 $('pin-baseline').addEventListener('click', pin); $('clear-baseline').addEventListener('click', () => {baseline = null; updateView();});
 $('listen-cold').addEventListener('click', () => listen(0)); $('listen-hot').addEventListener('click', () => listen(1)); $('stop-audio').addEventListener('click', stopAudio);
 $('zoom').addEventListener('change', scheduleCharts);
 function cursorTo(time) {
-  if (!current) return;
+  if (!current || analysisWorkspace.active) return;
   if (meshWorkspace.active) return meshWorkspace.cursor(time);
   const t = current.snapshot.traces.time_s; cursorIndex = nearest(t, time);
   $('cursor').value = String((t[cursorIndex] - t[0]) / (t.at(-1) - t[0]) * 1000); scheduleCharts();
 }
-$('cursor').addEventListener('input', () => {if (current && !meshWorkspace.active) {const t = current.snapshot.traces.time_s; cursorTo(t[0] + Number($('cursor').value) / 1000 * (t.at(-1) - t[0]));}});
+$('cursor').addEventListener('input', () => {if (current?.snapshot.traces && !meshWorkspace.active) {const t = current.snapshot.traces.time_s; cursorTo(t[0] + Number($('cursor').value) / 1000 * (t.at(-1) - t[0]));}});
 $('trace').addEventListener('pointerdown', e => {const plot = meshWorkspace.active ? meshWorkspace.plot : plotLayout; if (plot) {const x = e.clientX - $('trace').getBoundingClientRect().left; cursorTo(plot.range[0] + (x - plot.start) / plot.width * (plot.range[1] - plot.range[0]));}});
-$('trace').addEventListener('keydown', e => {if (current && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {e.preventDefault(); if (meshWorkspace.active) return meshWorkspace.step(e.key === 'ArrowLeft' ? -1 : 1); cursorIndex = Math.max(0, Math.min(current.snapshot.traces.time_s.length - 1, cursorIndex + (e.key === 'ArrowLeft' ? -1 : 1))); cursorTo(current.snapshot.traces.time_s[cursorIndex]);}});
+$('trace').addEventListener('keydown', e => {if (current && !analysisWorkspace.active && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {e.preventDefault(); if (meshWorkspace.active) return meshWorkspace.step(e.key === 'ArrowLeft' ? -1 : 1); cursorIndex = Math.max(0, Math.min(current.snapshot.traces.time_s.length - 1, cursorIndex + (e.key === 'ArrowLeft' ? -1 : 1))); cursorTo(current.snapshot.traces.time_s[cursorIndex]);}});
 new ResizeObserver(scheduleCharts).observe($('trace')); new ResizeObserver(scheduleCharts).observe($('spectrum'));
 document.addEventListener('visibilitychange', () => {if (!document.hidden) {activeView().invalidate(); scheduleCharts();}});
 document.addEventListener('keydown', e => {

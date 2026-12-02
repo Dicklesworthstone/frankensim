@@ -70,6 +70,27 @@ export function validateSnapshot(raw) {
   }
   return result;
 }
+// Channel IDs and positions are local to each import. Only an exact, unambiguous
+// label and declared unit establish correspondence between two runs.
+export function matchChannels(currentSeries, baselineSeries) {
+  const index = series => {
+    const found = new Map();
+    series.forEach(({label, unit}, position) => {
+      if (typeof label !== 'string' || !label.trim() || typeof unit !== 'string'
+        || !unit.trim() || /^(unknown|unspecified)$/i.test(unit.trim())) return;
+      const key = JSON.stringify([label, unit]);
+      found.set(key, found.has(key) ? null : position);
+    });
+    return found;
+  };
+  const current = index(currentSeries), baseline = index(baselineSeries);
+  const pairs = [];
+  for (const [key, currentIndex] of current) {
+    const baselineIndex = baseline.get(key);
+    if (currentIndex != null && baselineIndex != null) pairs.push({currentIndex, baselineIndex});
+  }
+  return pairs;
+}
 // Numeric CSV, including quoted headers/CRLF/BOM. No guessing of missing samples.
 function rows(csv) {
   const out = []; let row = [], cell = '', quoted = false, closed = false;

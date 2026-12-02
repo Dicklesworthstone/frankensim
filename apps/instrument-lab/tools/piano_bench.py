@@ -22,6 +22,7 @@ import time
 
 import numpy as np
 
+import piano_acceptance as acceptance
 from piano_radiation import SR, compare, measure
 
 
@@ -323,11 +324,15 @@ def summarize(report):
 
 def save_report(out, report):
     summarize(report)
+    report["cost_verdict"] = "not_evaluated"
+    if report.get("cost_policy") is not None and report["status"] != "running":
+        report["cost_acceptance"] = acceptance.evaluate_cost(report, report["cost_policy"]["policy"])
+        report["cost_verdict"] = report["cost_acceptance"]["verdict"]
     partial = out / "report.json.partial"
     partial.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     partial.replace(out / "report.json")
     lines = ["# Piano matched-render benchmark", "", f"Case: `{report['case']}`",
-             f"Status: **{report['status']}**. Candidate reference verdict: **{report['reference_verdict']}**.", "",
+             f"Status: **{report['status']}**. Candidate reference verdict: **{report['reference_verdict']}**. Cost gate: **{report['cost_verdict']}**.", "",
              "A completed pair measures the configuration change. It does not establish real-grand fidelity,",
              "mesh convergence, or a validated 8 kHz acoustic response. No reference means no acoustic pass.", "",
              f"Analysis band: 0–{report['analysis_band_hz'][1]:g} Hz, shared across all inputs at their native rates.",
@@ -342,6 +347,12 @@ def save_report(out, report):
         lines.append(f"| {variant} | {row['completed_runs']} | {row['median_wall_seconds']:.3f} | "
                      f"{row['wall_seconds_per_audio_second']:.3f} | {row['median_preparation_seconds']:.3f} | "
                      f"{row['median_render_seconds']:.3f} | {row['maximum_peak_rss_bytes'] / 1024**2:.1f} |")
+    if report.get("cost_policy") is not None:
+        limits = report["cost_policy"]["policy"]["cost_limits"]
+        lines += ["", f"Cost policy SHA-256: `{report['cost_policy']['sha256']}`.",
+                  f"Every pair requires wall/control ≤ {limits['max_wall_ratio']:g}, wall/audio ≤ {limits['max_wall_seconds_per_audio_second']:g} s/s and candidate peak RSS ≤ {limits['max_peak_rss_bytes']} bytes."]
+        for check in report.get("cost_acceptance", {}).get("failures", []):
+            lines.append(f"- Repeat {check.get('repeat', '—')}, {check.get('metric', 'evidence')}: {check.get('value', 'unavailable')}; maximum {check.get('maximum', '—')}. {check.get('reason', '')}")
     for pair in report["comparisons"]:
         repeat = pair["repeat"]
         rows = {r["variant"]: r["measurement"]["metrics"]["power_sum"]
@@ -423,7 +434,7 @@ def reference_measurements(args):
     return references
 
 
-def run_benchmark(args, *, references=None, expected_renderer_sha=None):
+def run_benchmark(args, *, references=None, expected_renderer_sha=None, expected_performance_sha=None):
     started = time.monotonic()
     out, renderer = args.out.resolve(), args.renderer.resolve()
     frames = int(args.duration * SR + 0.5)
@@ -434,6 +445,8 @@ def run_benchmark(args, *, references=None, expected_renderer_sha=None):
         references = reference_measurements(args)
     score = (args.performance.read_bytes() if excerpt else
              f"sample,event,key,value\n2400,note_on,{args.note},{args.velocity:.17g}\n".encode())
+    if expected_performance_sha is not None and hashlib.sha256(score).hexdigest() != expected_performance_sha:
+        raise ValueError("performance changed since campaign preparation")
     renderer_sha = digest(renderer)
     if expected_renderer_sha is not None and renderer_sha != expected_renderer_sha:
         raise ValueError("renderer changed since campaign preparation")
@@ -465,6 +478,9 @@ def run_benchmark(args, *, references=None, expected_renderer_sha=None):
         "process_poll_seconds": POLL_SECONDS,
         "references": references, "runs": [],
     }
+    if args.cost_policy_document is not None:
+        report["cost_policy"] = args.cost_policy_document
+        report["cost_evaluator_sha256"] = digest(Path(acceptance.__file__))
     save_report(out, report)
     for repeat in range(1, args.repeats + 1):
         order = list(VARIANTS) if repeat % 2 else list(reversed(VARIANTS))
@@ -524,6 +540,7 @@ def add_render_arguments(parser):
     parser.add_argument("--timeout-seconds", type=float, default=3600, help="shared wall budget for this invocation, at most 3600")
     parser.add_argument("--threads", type=int, default=4, help="CPU worker budget, 1..8")
     parser.add_argument("--device", type=int, default=0, help="CUDA device index")
+    parser.add_argument("--cost-policy", type=Path, help="predeclared per-repeat wall/control, wall/audio and peak-RSS limits")
 
 
 def build_parser():
@@ -566,6 +583,8 @@ def validate_args(args, *, allow_existing_out=False):
         raise ValueError("require wall budget (0,3600], 1..8 threads, 1..10 repeats and nonnegative device")
     if args.check_range and (args.performance or len(args.reference) < 2 or not args.case or not args.case.strip()):
         raise ValueError("--check-range needs a named generated held-note case and at least two independent matched references")
+    args.cost_policy_document = (acceptance.load_cost_policy(args.cost_policy, args.repeats)
+                                 if args.cost_policy is not None else None)
 
 
 def main(argv=None):
@@ -576,8 +595,8 @@ def main(argv=None):
         report = run_benchmark(args)
     except (OSError, ValueError, AssertionError, struct.error, OverflowError) as error:
         parser.error(str(error))
-    print(f"{report['status']}; candidate reference: {report['reference_verdict']}; {args.out / 'report.md'}")
-    return int(report["status"] != "complete" or report["reference_verdict"] == "fail")
+    print(f"{report['status']}; candidate reference: {report['reference_verdict']}; cost gate: {report['cost_verdict']}; {args.out / 'report.md'}")
+    return int(report["status"] != "complete" or report["reference_verdict"] == "fail" or report["cost_verdict"] == "fail")
 
 
 if __name__ == "__main__":

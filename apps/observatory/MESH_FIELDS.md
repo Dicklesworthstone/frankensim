@@ -20,10 +20,11 @@ an attractive color, filename or model label.
 The reader supports the existing writer's single-piece `UnstructuredGrid` subset:
 triangles, planar convex quads, tetrahedra and convex planar-faced hexahedra.
 Point and cell fields remain separate. Scalar and three-component vector arrays
-retain their source entity indices and full-precision values. Volume meshes are
-shown through their **exterior faces**, with original cell connectivity retained;
-interior cell values remain available by entering their original probe index.
-This is not a cutting-plane or volume renderer. VTR supports one complete
+retain their source entity indices and full-precision values. Volume meshes can
+show their **exterior faces** or an **X, Y or Z section** through the original
+tetrahedral or hexahedral cells. Original cell connectivity is retained, and
+interior cell values also remain available by entering their original probe index.
+This is a surface and section viewer, not a volume renderer. VTR supports one complete
 rectilinear piece with nonuniform, strictly increasing coordinate axes; original
 point and cell indices retain VTK X-fastest ordering. Mixed volume/surface cells,
 nonplanar quads, binary/appended/compressed VTK, parallel pieces and XDMF are not supported.
@@ -36,6 +37,34 @@ surface element to probe an original entity: cell fields select its owning volum
 or surface cell; point fields select the nearest barycentric vertex. The readout
 shows the exact source sample, not an interpolated color value. Enter an original
 point/cell index to inspect interior values as well.
+
+### Inspect a volume section
+
+Choose **X section**, **Y section** or **Z section** under **Geometry view**.
+Set the plane's position in metres with the number field or slider. Its position
+must lie inside the original reference mesh bounds. An invalid position restores
+the previous view and controls with an explanation; a valid plane that intersects
+no cell area shows an explicit empty-section message. Surface-only meshes and
+snapshots without original volume connectivity keep their exterior view and explain
+why section controls are unavailable.
+
+The plane cuts reference coordinates. If displacement display is enabled, the
+existing recorded displacement is interpolated onto the cut vertices and applied
+afterward. The displayed section can therefore bend with the mesh; it is not a
+fixed laboratory-space plane through the deformed body. Moving the plane or scaling
+displacement changes no source coordinates, field values, probe histories or exports.
+
+Section colors interpolate point-field components along the original cell edges;
+vector magnitude is evaluated after that interpolation. Opposing vectors can cancel,
+so a point-vector magnitude section uses zero as its fixed lower color limit.
+Cell colors retain their original cell value without averaging across interfaces.
+Clicking a section selects its original cell for a cell field, or the original
+point with the largest contribution at the clicked location for a point field.
+The readout and CSV always contain that entity's exact source samples, not a new
+interpolated probe. The view caption and PNG identify the reference section and
+its position; **Exterior faces** restores the full exterior.
+
+### Camera, colors and deformation
 
 Orbit by dragging, pan with Shift-drag, zoom using the wheel or buttons, or focus
 the viewport and use the arrow keys, +/- and 0. The camera fits the reference mesh
@@ -110,13 +139,15 @@ for visual reading; playback and probe readouts always select source records.
 Mesh runs use the existing run library. JSON export retains every admitted source
 coordinate, original cell, frame and field value. CSV exports the selected
 entity/component's complete probe history. PNG includes the source classification,
-field, color limits, frame and displacement multiplier. Restored/imported results
+field, color limits, frame, displacement multiplier and any reference section.
+Restored/imported results
 remain labeled as such; source assertions are not authenticated certificates.
 
 Maximum import: **32 MiB total across selected files**, 50,000 points, 50,000 original cells, 100,000 exterior
 triangles, 512 frames, 24 fields and 2 million total numeric values. These are
 explicit browser working-set limits, not a claim of unbounded production-scale
 postprocessing. Signal CSV and signal JSON retain their original 8 MiB limit.
+Each displayed section is also bounded at 100,000 vertices and 100,000 triangles.
 Large runs stay available in memory even if they do not fit the optional 3 MiB
 browser storage budget; smaller runs are not evicted merely by importing a larger
 one. Export JSON for durable retention.

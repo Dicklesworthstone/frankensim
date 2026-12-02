@@ -1,14 +1,17 @@
 # FrankenSim Observatory
 
-A local browser workspace for physical results. The native experiment adapter runs
-`fs-couple`'s existing `heated_section_sound` executable; there is no JavaScript
-physics surrogate. JSON/CSV visualization also works without a Rust toolchain.
+A local browser workspace for physical results. Native experiments run `fs-couple`'s
+existing `heated_section_sound` executable or self-contained `fs-cli` system scenes;
+there is no JavaScript physics surrogate. JSON/CSV visualization also works without
+a Rust toolchain.
 
 ## Where each part comes from
 
 | Part | Origin | Where |
 |---|---|---|
 | Layer temperatures and stresses, the receiver pressure | core solve: fs-couple's `heated_section_sound` example, run as one native child process | `server.mjs` (runs it), `protocol.mjs` (parses its output) |
+| Native system channels and full report | core solve: `fs-cli` executes the authored system scene; the report is retained unchanged while selected channels are plotted | `server.mjs`, `system-scene.mjs`, `import-files.mjs` |
+| Generic assembly analysis | imported native `explain` or probe-series output, preserving every probe value and the original report | `analysis-data.mjs`, `analysis-ui.mjs` |
 | Imported mesh fields | ASCII VTU/VTR values and explicitly timed PVD collections, displayed as recorded | `import-vtu.mjs`, `import-files.mjs`, `MESH_FIELDS.md` |
 | Cutaway, traces, spectrum, listening | display and signal analysis only. The cutaway's cross-section is exaggerated and each layer shows one uniform value | `app.mjs`, `visuals.mjs` |
 | Test fixtures | test doubles, not physics evidence | `tests/` |
@@ -37,6 +40,136 @@ For your own material data, start with both `--core-pack PATH --sleeve-pack PATH
 These are canonical packs already accepted by the example, not invented presets.
 Both need expansion data for fixed-end mode. Resistivity scaling is disabled for
 packs; material substitution stays data-only.
+
+## Run system scenes
+
+Build the native system engine with the normal repository setup:
+
+```sh
+cargo build --release -p fs-cli --bin frankensim
+```
+
+Choose **Run system scene** above the workspace or in the command palette. Open a
+local JSON file or paste and edit a `frankensim.system.v0` scene, then run it locally.
+The dialog shows the build command when the executable is unavailable; refresh its
+status after building. The server normally uses `target/release/frankensim`;
+`--cli /absolute/path/to/frankensim` selects an existing native executable at startup.
+
+The editor starts blank. Its authored JSON stays intact when the dialog closes, and
+the viewer never changes scene parameters, solver settings or sample times. Set
+`sample_every_s` to request recorded channels. The browser and companion validate
+the scene before the native kernel checks and solves the physical model. Native
+execution shares the existing single-job slot, cancellation and 60-second limit.
+Errors and cancellation preserve the previous accepted result and the scene draft.
+
+This route supports small self-contained mechanical, electrical, thermal, control
+and scalar hydraulic models. Examples include `examples/system/dc_motor.json`,
+`parallel_rlc.json`, `heated_body.json`, `feedback_position.json` and
+`driven_oscillator.json`. Canonical `.fsim` assemblies, external material packs and
+rigid networks use the native CLI separately. Admission is bounded to a 1 MiB scene,
+64 elements, 256 connections, 100,000 planned steps, 32,768 samples and a conservative
+200,000 recorded-value forecast. The complete native report is limited to 8 MiB.
+
+After execution, choose up to twelve channels sharing the same recorded interval.
+The resulting run is labeled **Local engine**. Channel values and source times are
+preserved exactly, with separate unit tabs and no trimming, filling or interpolation.
+System signal results supply no section geometry; the reference diagram is labeled
+accordingly.
+
+**Export native report** saves the complete original report, including its ledger,
+final states and channels outside the current plot. Snapshot and CSV exports contain
+the selected channels only. Dismissing channel selection retains the completed
+report: reopen **Run system scene** to select again or export it. Editing or running
+another draft does not replace this report unless execution completes successfully.
+The completed report and draft remain available for the page session. Accepted runs
+also retain their full report within the existing 3 MiB browser-storage budget;
+restored reports are validated and remain labeled **Restored**, not authenticated
+native results. Export the full report for durable retention.
+
+## Inspect canonical assembly analyses
+
+The generic `.fsim` path can produce transient, modal, harmonic and stationary
+analyses. After running an assembly with the native CLI, save its explanation:
+
+```sh
+frankensim --json run examples/assemblies/forced_oscillator.fsim assembly.db
+frankensim --json explain RUN_ID assembly.db > assembly-analysis.json
+```
+
+Replace `RUN_ID` with the ID returned by the first command and use an assembly file appropriate to
+your model. **Import a run** opens the explanation in a dedicated analysis
+workspace. A direct `frankensim.cli.assembly-probe-series.v1` JSON artifact also
+works. The completion metadata returned by `run` does not contain probe values;
+importing it gives instructions to obtain the explanation instead.
+
+The workspace keeps each probe's name, kind, declared unit and original value
+order. Choose a probe, inspect an exact source value, or page through the full
+record. Empty probes remain explicitly empty. Reported `peak` is the algebraic
+maximum, which can be negative; it is not an absolute amplitude. Units declared
+as `SI` remain unspecified in dimension and are never guessed from a name.
+
+| Analysis | What can be inspected from the current native report |
+|---|---|
+| Modal | Recorded angular frequencies, frequencies in Hz and damping ratios, together by their original mode order when the canonical arrays agree in length. Mode shapes and physical mode identity are not supplied. |
+| Stationary | Named equilibrium quantities and the reported residual, with the exact declared units. A residual alone does not certify physical accuracy. |
+| Transient | Every probe value by its one-based recorded sample index. The current probe-series schema supplies no timestamps, so time, sampling rate, spectra and audio are not inferred. |
+| Harmonic | Reported transfer magnitudes by their one-based recorded point index. The current probe-series schema supplies no frequencies or phase, so a Bode plot cannot be reconstructed. |
+
+Pin one analysis and open another to inspect matching probes. Matching requires
+the same analysis type and an exact, unique probe name, kind and declared unit;
+`SI`, unknown and unspecified units do not establish correspondence. Each curve
+keeps its own recorded indices and values. Equal indices do not establish equal
+times, frequencies or physical modes, and the viewer does not compute aligned
+differences from them.
+
+**CSV** exports every value from every probe in a long table with `analysis`,
+`probe`, `kind`, `unit`, `sample_index` and `value` columns. These analysis tables
+are distinct from the time-series CSV import format. **Export snapshot** retains
+the title and original report for reopening; parsed probe values are derived again
+when it is imported or restored. **Export source report** saves the original input
+text unchanged, including any ledger, stage, uncertainty-budget and other fields
+that are outside the plots. Source claims and hashes are not authenticated by the
+viewer, and imported or restored analyses retain those origin labels.
+
+Admission allows an 8 MiB source report, 256 probes, 32,768 values per probe and
+200,000 values in total. A snapshot's JSON-escaped report wrapper can be larger;
+the existing 32 MiB aggregate import budget still applies. The existing eight-run
+library and 3 MiB browser-storage budget also apply. Export large analyses to keep
+them durably. Opening an explanation does not execute the assembly in JavaScript
+or start a native process.
+
+### Design requirements and uncertainty
+
+When an explanation includes `frankensim.cli.assembly-qoi-budget.v1`, the analysis
+workspace also shows the native solver's numerical requirement assessments. Each
+row identifies the requirement, probe statistic, declared unit, nominal value,
+limit, nominal margin and recorded **pass**, **fail** or **indeterminate** outcome.
+Select a requirement to inspect its reported decision headroom and all eight
+uncertainty contributions: roundoff, solver algebra, discretization, geometry,
+parameters, boundary conditions, model form and measurement.
+
+The viewer preserves these assessments rather than recalculating them. A positive
+nominal margin can coexist with an indeterminate outcome. Missing contributions
+remain **no-data** with null values and their native reasons; they are never
+replaced with zero. A negligible contribution is separately identified as the
+reported zero allowance. Numeric contributions keep the requirement's unit. No
+total uncertainty or confidence level is inferred from the table.
+
+Supporting reruns expose their numerical settings and recorded success, refusal
+or exhausted-budget status. A refused supporting run does not erase a usable
+nominal result. Likewise, `explain` returning `status: "ok"` only means that the
+lookup succeeded; it does not mean that every requirement passed or that every
+execution stage completed. All requirement outcomes retain **Estimate** authority
+and the result's imported/restored origin. Even a reported pass is not experimental
+validation or an authenticated certificate.
+
+Absent or empty requirement budgets do not imply a pass. An unsupported or
+malformed optional budget shows an explicit unavailable reason while the valid
+probe values remain inspectable. **Requirements CSV** exports one row per
+requirement and uncertainty term, including the native outcome, values, missing
+data states, reasons and owners. The full source report remains available unchanged.
+The viewer admits up to 256 requirements and 1,024 supporting rerun records within
+the existing source-report byte limit.
 
 ## Boundaries
 
@@ -80,9 +213,14 @@ simulation samples. Missing geometry remains a labeled reference diagram.
 
 Traces retain explicit units, separate incompatible-unit channels, and expose
 nearest-sample inspection and window zoom. Pixel-bin min/max envelopes keep narrow
-peaks visible without changing exported data. Pin a run to overlay its last
-matching-unit channel as a dashed baseline. There is no automatic time alignment,
-resampling, peak normalization or out-of-range baseline extrapolation.
+peaks visible without changing exported data. Pin a run, then select or execute
+another to compare every visible channel with its uniquely named counterpart.
+Names and declared units must match exactly in both runs; duplicate names within
+a unit and unspecified units do not establish a match. Baseline curves share the
+current channel's color and use dashed lines. Hiding a channel also hides its
+baseline. Cursor readouts identify the baseline's actual sample time. There is no
+automatic time alignment, resampling, peak normalization or out-of-range baseline
+extrapolation.
 
 Uniform audio-rate pressure data also receives a full-record, single-sided Hann
 amplitude spectrum. This is signal analysis, not a second physical model. The two

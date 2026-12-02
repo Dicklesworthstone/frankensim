@@ -109,6 +109,36 @@ class PianoBenchTests(unittest.TestCase):
         report = json.loads((out / "report.json").read_text()) if (out / "report.json").exists() else None
         return code, report
 
+    def test_cost_policy_qualifies_music_without_recordings(self):
+        binary = self.renderer()
+        score = self.root / "music.csv"
+        score.write_text("sample,event,key,value\n0,sustain,0,1\n2400,note_on,57,2\n6000,note_off,57,0\n12000,sustain,0,0\n")
+        policy = self.root / "cost.json"
+        # Protocol success must not depend on scheduling noise; unit tests cover exact cost bounds.
+        document = {"format": "piano-cost-policy-v1", "minimum_repeats": 2,
+                    "cost_limits": {"max_wall_ratio": 1000, "max_wall_seconds_per_audio_second": 1000,
+                                    "max_peak_rss_bytes": 1024**3}}
+        policy.write_text(json.dumps(document))
+        flags = ["--performance", str(score), "--cost-policy", str(policy), "--repeats", "2"]
+        code, report = self.invoke(binary, extra=flags)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["analysis_kind"], "excerpt_total_ratios")
+        self.assertEqual(report["cost_verdict"], "pass")
+        self.assertEqual(report["reference_verdict"], "not_evaluated")
+        self.assertEqual(len(report["cost_acceptance"]["checks"]), 6)
+        self.assertEqual((self.root / "out" / "performance.csv").read_bytes(), score.read_bytes())
+        document["cost_limits"]["max_wall_seconds_per_audio_second"] = 1e-12
+        policy.write_text(json.dumps(document))
+        code, report = self.invoke(binary, "slow", extra=flags)
+        self.assertEqual(code, 1, report)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["cost_verdict"], "fail")
+        self.assertEqual({row["repeat"] for row in report["cost_acceptance"]["failures"]}, {1, 2})
+        code, report = self.invoke(binary, "insufficient", extra=[*flags, "--repeats", "1"])
+        self.assertEqual(code, 2)
+        self.assertIsNone(report)
+        self.assertEqual(len(binary.with_suffix(".calls").read_text().splitlines()), 8)
+
     def corpus(self, name="corpus", changes=None):
         """A synthetic 44.1 kHz clip; its manifest is protocol input, not real-piano evidence."""
         root = self.root / name

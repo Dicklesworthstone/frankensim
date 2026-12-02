@@ -1,5 +1,6 @@
 // Mesh mode inside Observatory's existing run library, chart and export workflow.
 import {MeshView} from './mesh-view.mjs';
+import {canSection} from './mesh-section.mjs';
 import {fieldValue,frameAt,probe,boundsOf} from './mesh-data.mjs';
 import {format,drawPlot,palette} from './visuals.mjs';
 const $=id=>document.getElementById(id);
@@ -12,6 +13,9 @@ export class MeshWorkspace {
     inspector.innerHTML=`<div class="panel-heading"><span class="eyebrow">01 / FIELD EXPLORER</span><span class="tag">RECORDED DATA</span></div>
       <h2>Inspect the continuum</h2><p class="small muted">One mesh. Every physical field.</p>
       <div class="mesh-source-card"><span class="eyebrow">SOURCE MESH</span><strong id="mesh-size"></strong><p class="small muted">Surface geometry is displayed to scale. No solver runs in this view.</p></div>
+      <div id="mesh-section-box"><label for="mesh-section">Geometry view</label><select id="mesh-section"><option value="">Exterior faces</option><option value="0">X section</option><option value="1">Y section</option><option value="2">Z section</option></select>
+      <div id="mesh-section-position-box" hidden><label for="mesh-section-position">Reference plane position <span>m</span></label><input id="mesh-section-position" type="number" step="any" aria-describedby="mesh-section-hint"><label class="sr-only" for="mesh-section-slider">Move section plane in metres</label><input id="mesh-section-slider" type="range" step="any"></div>
+      <p id="mesh-section-hint" class="small muted" role="status"></p></div>
       <label for="mesh-field">Physical field</label><select id="mesh-field"></select>
       <div id="mesh-component-box"><label for="mesh-component">Vector display</label><select id="mesh-component"><option value="magnitude">Magnitude |v|</option><option value="0">X component</option><option value="1">Y component</option><option value="2">Z component</option></select></div>
       <label for="mesh-entity" id="mesh-entity-label">Probe entity (zero-based)</label><input id="mesh-entity" type="number" min="0" step="1" value="0">
@@ -37,6 +41,16 @@ export class MeshWorkspace {
     this.view=new MeshView(canvas,{onPick:hit=>{const f=this.mesh.fields[this.field];this.entity=f?.association==='cell'?hit.cell:hit.point;$('mesh-entity').value=this.entity;this.render();},onError:m=>notify(m,true)});
     $('mesh-field').addEventListener('change',()=>{this.field=Number($('mesh-field').value);this.entity=0;this.component='magnitude';$('mesh-component').value='magnitude';this.render();});
     $('mesh-component').addEventListener('change',()=>{this.component=$('mesh-component').value;this.render();});
+    $('mesh-section').addEventListener('change',()=>{
+      const value=$('mesh-section').value,axis=Number(value);
+      this.setSection(value===''?null:{axis,position:this.referenceBounds.center[axis]});
+    });
+    $('mesh-section-position').addEventListener('change',()=>{
+      if(this.section)this.setSection({...this.section,position:$('mesh-section-position').valueAsNumber});
+    });
+    $('mesh-section-slider').addEventListener('input',()=>{
+      if(this.section)this.setSection({...this.section,position:$('mesh-section-slider').valueAsNumber});
+    });
     $('mesh-entity').addEventListener('change',()=>{
       const id=Number($('mesh-entity').value),count=this.mesh.fields[this.field]?.association==='cell'?this.mesh.cell_count:this.mesh.positions_m.length;
       if(!Number.isSafeInteger(id)||id<0||id>=count){notify(`Entity must be an integer from 0 to ${count-1}.`,true);$('mesh-entity').value=this.entity;return;}
@@ -64,6 +78,7 @@ export class MeshWorkspace {
     this.setVisible(true);this.run=run;this.baseline=baseline;
     if(this.mesh!==run.snapshot.mesh){
       this.pause();this.mesh=run.snapshot.mesh;this.frame=0;this.field=0;this.entity=0;this.component='magnitude';this.deform=0;this.comparison=null;
+      this.section=null;this.referenceBounds=boundsOf(this.mesh.positions_m);
       this.displacement=this.mesh.displacement_field??null;
       $('mesh-displacement-field').replaceChildren();const reference=node('option','Reference geometry only');reference.value='';$('mesh-displacement-field').append(reference);
       this.mesh.fields.forEach((f,i)=>{if(f.association==='point'&&f.components===3&&f.unit==='m'){const option=node('option',f.label+' · m');option.value=i;$('mesh-displacement-field').append(option);}});
@@ -75,7 +90,37 @@ export class MeshWorkspace {
     this.render();
   }
   exit(){if(!this.active)return;this.pause();this.setVisible(false);this.view.set({mesh:null});for(const [el,text] of this.originalText)el.textContent=text;$('empty-chart').innerHTML=this.originalEmpty;}
-  updateGPU(){this.view.set({mesh:this.mesh,frame:this.frame,fieldIndex:this.field,component:this.component,deform:this.deform,displacementIndex:this.displacement,entity:this.entity,wire:$('mesh-wire').checked});}
+  updateGPU(){this.view.set({mesh:this.mesh,frame:this.frame,fieldIndex:this.field,component:this.component,deform:this.deform,displacementIndex:this.displacement,entity:this.entity,wire:$('mesh-wire').checked,section:this.section});}
+  setSection(section){
+    if(section&&(!canSection(this.mesh)||!Number.isInteger(section.axis)||section.axis<0||section.axis>2
+      ||!Number.isFinite(section.position)||section.position<this.referenceBounds.min[section.axis]||section.position>this.referenceBounds.max[section.axis])){
+      this.sectionControls(true);this.notify('Choose a finite section position within the reference mesh bounds. Sections require original volume cells.',true);return;
+    }
+    const previous=this.section;this.section=section;
+    try{this.updateGPU();}catch(e){
+      this.section=previous;this.updateGPU();this.sectionControls(true);this.notify(e.message,true);return;
+    }
+    this.sectionControls(true);this.render();
+  }
+  sectionLabel(){return this.section?`${'XYZ'[this.section.axis]} = ${format(this.section.position,7)} m · reference section`:'Exterior faces';}
+  sectionControls(restore=false){
+    const supported=canSection(this.mesh),section=this.section;
+    for(const option of $('mesh-section').options)option.disabled=option.value!==''&&!supported;
+    $('mesh-section').value=section?String(section.axis):'';
+    $('mesh-section-position-box').hidden=!section;
+    if(section){
+      for(const id of ['mesh-section-position','mesh-section-slider']){
+        const input=$(id);input.min=this.referenceBounds.min[section.axis];input.max=this.referenceBounds.max[section.axis];
+        // Playback must not overwrite a number the user is still typing.
+        if(restore||id==='mesh-section-slider'||input!==document.activeElement)input.value=section.position;
+      }
+      $('mesh-section-slider').setAttribute('aria-valuetext',`${section.position} m`);
+    }
+    $('mesh-section-hint').textContent=!supported?'Sections require original tetrahedral or hexahedral volume cells. This mesh remains available as an exterior view.'
+      :!section?'Choose an axis to inspect the volume interior. The plane is defined in the original reference coordinates.'
+      :this.view.geometry?.triangles.length===0?'This plane intersects no cell area. Choose another position. Original fields and probes remain available.'
+      :'The plane cuts the reference mesh. Displacement bends its display afterward. Colors interpolate only for display; probes retain original source samples.';
+  }
   trace(){return this.mesh?probe(this.mesh,this.field,this.entity,this.component):null;}
   baselineTrace(){
     const other=this.baseline?.snapshot?.mesh,field=this.mesh.fields[this.field];
@@ -90,15 +135,17 @@ export class MeshWorkspace {
   }
   render(){
     if(!this.active)return;
-    const m=this.mesh,f=m.fields[this.field],t=m.time_s[this.frame],bounds=boundsOf(m.positions_m);
+    const m=this.mesh,f=m.fields[this.field],t=m.time_s[this.frame],bounds=this.referenceBounds;
     try{this.updateGPU();}catch(e){
       // A valid recorded field may exceed an exaggerated display scale in a later frame.
       // Fall back to undeformed geometry; never lose the selected field or its values.
       this.pause();this.deform=0;$('mesh-deformation').value='0';this.updateGPU();this.notify(e.message,true);
     }
+    this.sectionControls();
     $('scene-heading').textContent='Recorded field explorer';$('scene-state').textContent=`${this.run.origin.toUpperCase()} · ${m.time_s.length>1?'RECORDED SEQUENCE':'STATIC SNAPSHOT'}`;
-    $('scene-caption').textContent=this.view.gl?'GEOMETRY TO SCALE · ORIGINAL SOURCE ENTITIES':'SOFTWARE VIEWPORT · GEOMETRY TO SCALE · SOURCE PROBES';
-    $('scene-subtitle').textContent=`Drag to orbit · Shift-drag to pan · click to probe${this.deform ? ` · displacement ×${this.deform} (visual only)` : ' · reference geometry'}`;
+    $('scene-caption').textContent=`${this.section?(this.view.geometry?.triangles.length===0?'EMPTY REFERENCE SECTION':'REFERENCE '+ 'XYZ'[this.section.axis]+' SECTION'):'GEOMETRY TO SCALE'} · ${this.view.gl?'ORIGINAL SOURCE PROBES':'SOFTWARE VIEWPORT · SOURCE PROBES'}`;
+    $('scene-subtitle').textContent=`Drag to orbit · Shift-drag to pan · click to probe · ${this.sectionLabel()}${this.deform ? ` · displacement ×${this.deform} (visual only)` : ' · reference geometry'}`;
+    $('mesh-scene').setAttribute('aria-label',`${this.sectionLabel()}. Drag to rotate, Shift-drag to pan, scroll to zoom. Click to probe original source entities; arrow keys rotate.`);
     $('mesh-size').textContent=`${m.positions_m.length.toLocaleString()} points / ${m.cell_count.toLocaleString()} cells`;
     $('mesh-field').disabled=!f;$('mesh-component-box').hidden=f?.components!==3;$('mesh-entity').disabled=!f;
     $('mesh-component').value=this.component;$('mesh-field').value=String(this.field);
@@ -119,7 +166,7 @@ export class MeshWorkspace {
     [...document.querySelectorAll('.metric')].forEach((card,i)=>{card.querySelector('span').textContent=names[i];const strong=card.querySelector('strong');strong.replaceChildren(node('span',format(metricValues[i],5)));if(metricValues[i]!=null)strong.append(node('em',i===3?'s':f.unit));card.querySelector('small').textContent=notes[i];});
     document.querySelector('.selection-card>.eyebrow').textContent='EXACT SOURCE PROBE';$('selected-layer').textContent=`${f?.association==='cell'?'Cell':'Point'} ${this.entity}`;
     const dl=$('layer-details');dl.replaceChildren();
-    const rows=[['Association',f?.association||'No field'],['Field',f?.label||'Not supplied'],['Value',f?`${format(metricValues[2],7)} ${f.unit}`:'—'],['Displayed triangles',String(m.triangles.length)],['Reference extent (m)',bounds.max.map((v,i)=>format(v-bounds.min[i],5)).join(' × ')]];
+    const rows=[['Association',f?.association||'No field'],['Field',f?.label||'Not supplied'],['Value',f?`${format(metricValues[2],7)} ${f.unit}`:'—'],['View',this.sectionLabel()],['Displayed triangles',String(this.view.geometry?.triangles.length??m.triangles.length)],['Reference extent (m)',bounds.max.map((v,i)=>format(v-bounds.min[i],5)).join(' × ')]];
     if(f?.association==='point')rows.splice(3,0,['Reference XYZ (m)',m.positions_m[this.entity].map(v=>format(v,7)).join(', ')]);
     if(f?.components===3)rows.splice(3,0,['Original XYZ components',f.values[this.frame].slice(this.entity*3,this.entity*3+3).map(v=>format(v,7)).join(', ')]);
     rows.push(['Source',this.run.snapshot.source.material]);for(const [k,v] of rows)dl.append(node('dt',k),node('dd',v));
@@ -154,12 +201,13 @@ export class MeshWorkspace {
   }
   pause(){this.playing=false;if(this.timer)cancelAnimationFrame(this.timer);this.timer=null;if($('mesh-play')){$('mesh-play').textContent='▶ Play';$('mesh-play').setAttribute('aria-label','Play recorded frames');}}
   screenshot(download,name){
-    this.view.draw();const source=this.view.canvas,canvas=document.createElement('canvas');canvas.width=source.width;canvas.height=source.height+100;
+    this.view.draw();const source=this.view.canvas,canvas=document.createElement('canvas');canvas.width=source.width;canvas.height=source.height+124;
     const c=canvas.getContext('2d'),css=getComputedStyle(document.documentElement);c.fillStyle=css.getPropertyValue('--panel');c.fillRect(0,0,canvas.width,canvas.height);c.drawImage(source,0,0);
     c.fillStyle=css.getPropertyValue('--text');c.font='14px monospace';const f=this.mesh.fields[this.field],range=this.view.range();
     c.fillText(`${this.run.origin} · ${this.run.snapshot.title}`.slice(0,100),16,source.height+24);
     c.fillText(f?`${f.label} (${f.unit}) · ${f.association} · full-history range ${format(range[0],5)} to ${format(range[1],5)}`:'Geometry only',16,source.height+49);
     c.fillText(`Frame ${this.frame+1}/${this.mesh.time_s.length} · ${this.mesh.time_s.length>1?this.mesh.time_s[this.frame]+' s':'static'} · displacement ×${this.deform} (display only)`,16,source.height+74);
+    c.fillText(`${this.sectionLabel()}${this.section&&this.view.geometry?.triangles.length===0?' · no cell area at this plane':''}`,16,source.height+99);
     canvas.toBlob(blob=>{if(blob)download(blob,'image/png',name);});
   }
 }

@@ -53,6 +53,17 @@ def module(name):
     return 'data:text/javascript;base64,'+base64.b64encode(text.encode()).decode()
 
 fixture=make_fixture()
+volume=copy.deepcopy(fixture)
+volume['title']='Tetrahedral section UI fixture · not native physics'
+volume['mesh']={'positions_m':[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],
+    'triangles':[[0,2,1],[0,1,3],[0,3,2],[1,2,3]],'triangle_cells':[0,0,0,0],
+    'cell_count':1,'source_cells':[[0,1,2,3]],'source_types':[10],
+    'time_s':[0,1],'displacement_field':2,'fields':[
+        {'label':'Temperature','unit':'K','association':'point','components':1,
+            'values':[[300,400,500,600],[310,410,510,610]]},
+        {'label':'Cell stress','unit':'Pa','association':'cell','components':1,'values':[[42],[43]]},
+        {'label':'Displacement','unit':'m','association':'point','components':3,
+            'values':[[0]*12,[v for _ in range(4) for v in [0,0,.05]]]}]}
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=args.browser,headless=True)
     page=browser.new_page(viewport={'width':1600,'height':1250},reduced_motion='reduce')
@@ -82,6 +93,8 @@ with sync_playwright() as p:
     expect(page.locator('#metric-temperature')).to_have_text('300K')
     expect(page.locator('#metric-tension')).to_have_text('365K')
     expect(page.locator('#mesh-max')).to_contain_text('401')
+    expect(page.locator('#mesh-section option[value="0"]')).to_be_disabled()
+    expect(page.locator('#mesh-section-hint')).to_contain_text('original tetrahedral or hexahedral volume cells')
     graphics=page.evaluate("document.getElementById('mesh-scene').getContext('webgl') ? 'WebGL' : 'software'")
     print('Renderer:',graphics)
     # Probe the original point on the final frame; colors keep the full-history range.
@@ -138,6 +151,48 @@ with sync_playwright() as p:
     expect(page.locator('#mesh-clock')).to_have_text('Static snapshot')
     expect(page.locator('#mesh-play')).to_be_disabled()
     expect(page.locator('#layer-details')).to_contain_text('1 × 1 × 0')
+    # Reference-volume sections change only display geometry and keep exact source probes.
+    load(volume)
+    expect(page.locator('#mesh-section')).to_have_value('')
+    expect(page.locator('#mesh-section-position-box')).not_to_be_visible()
+    page.locator('#mesh-section').select_option('0')
+    expect(page.locator('#mesh-section-position')).to_have_value('0.5')
+    expect(page.locator('#scene-caption')).to_contain_text('REFERENCE X SECTION')
+    page.locator('#mesh-section-position').fill('0.25')
+    page.locator('#mesh-section-position').dispatch_event('change')
+    expect(page.locator('#mesh-section-slider')).to_have_value('0.25')
+    page.locator('#mesh-section-position').fill('2')
+    page.locator('#mesh-section-position').dispatch_event('change')
+    expect(page.locator('#mesh-section-position')).to_have_value('0.25')
+    expect(page.locator('#notification')).to_contain_text('reference mesh bounds')
+    page.locator('#mesh-section-position').fill('')
+    page.locator('#mesh-section-position').dispatch_event('change')
+    expect(page.locator('#mesh-section-position')).to_have_value('0.25')
+    page.locator('#mesh-section').select_option('1')
+    page.locator('#mesh-section-slider').fill('0.75')
+    page.locator('#mesh-section-slider').dispatch_event('input')
+    expect(page.locator('#mesh-section-position')).to_have_value('0.75')
+    page.locator('#mesh-entity').fill('3');page.locator('#mesh-entity').dispatch_event('change')
+    expect(page.locator('#metric-heat')).to_have_text('600K')
+    page.locator('#mesh-frame').fill('1');page.locator('#mesh-frame').dispatch_event('input')
+    page.locator('#mesh-deformation').fill('2');page.locator('#mesh-deformation').dispatch_event('change')
+    expect(page.locator('#mesh-section-position')).to_have_value('0.75')
+    expect(page.locator('#scene-subtitle')).to_contain_text('displacement ×2')
+    with page.expect_download() as event:page.locator('#export-json').click()
+    assert json.loads(Path(event.value.path()).read_text())['mesh']==volume['mesh']
+    page.locator('#mesh-field').select_option('1')
+    expect(page.locator('#metric-heat')).to_have_text('43Pa')
+    page.locator('#mesh-section').select_option('2')
+    expect(page.locator('#scene-caption')).to_contain_text('REFERENCE Z SECTION')
+    with page.expect_download() as event:page.locator('#snapshot-image').click()
+    assert Path(event.value.path()).read_bytes().startswith(b'\x89PNG')
+    page.locator('#mesh-section').select_option('0')
+    page.locator('#mesh-section-position').fill('1');page.locator('#mesh-section-position').dispatch_event('change')
+    expect(page.locator('#mesh-section-hint')).to_contain_text('intersects no cell area')
+    expect(page.locator('#scene-caption')).to_contain_text('EMPTY REFERENCE SECTION')
+    page.locator('#mesh-section').select_option('')
+    expect(page.locator('#mesh-section-position-box')).not_to_be_visible()
+    expect(page.locator('#scene-subtitle')).to_contain_text('Exterior faces')
     # Signal/native and spatial data remain one library, not separate apps.
     load('time_s,pressure_pa\n0,1\n1,2','signal.csv')
     expect(page.locator('body')).not_to_have_class(re.compile('mesh-mode'))
