@@ -247,10 +247,32 @@ fn g0_native_capacity_material_report_requests_reject_ambiguous_selection() {
         request_air_adjoint(&mut spec, FINAL);
         if invalid == "duplicate" {
             request_air_adjoint(&mut spec, "temperature-final-adjoint");
+        } else if invalid == "scalar" {
+            spec.outputs.as_mut().unwrap().last_mut().unwrap().kind = "scalar".into();
         } else {
-            let output = spec.outputs.as_mut().unwrap().last_mut().unwrap();
-            if invalid == "scalar" { output.kind = "scalar".into(); }
-            else { output.region = Some("air".into()); }
+            // Project validation admits only a declared surface as an output
+            // region, so name a real one (x <= 1 holds the whole boundary of
+            // this +-1 tetrahedron): the solver must still refuse it.
+            spec.assembly.as_mut().unwrap().push(EntityDecl::Surface {
+                parent: "enclosure".into(),
+                name: "boundary".into(),
+                display: "boundary".into(),
+                expect_id: None,
+            });
+            spec.assignments.as_mut().unwrap()[0].allow_overlap = true;
+            spec.assignments.as_mut().unwrap().push(GeometryAssignment {
+                artifact: "enclosure".into(),
+                target: "boundary".into(),
+                length_unit: "m".into(),
+                selector: MeshSelector::HalfSpace {
+                    normal: [1.0, 0.0, 0.0],
+                    offset: 1.0,
+                    side: HalfSpaceSide::AtMost,
+                    tolerance: 0.0,
+                },
+                allow_overlap: true,
+            });
+            spec.outputs.as_mut().unwrap().last_mut().unwrap().region = Some("boundary".into());
         }
         let ledger = Ledger::open(":memory:").unwrap();
         import_fixture(&ledger, &spec, bytes);
@@ -258,7 +280,13 @@ fn g0_native_capacity_material_report_requests_reject_ambiguous_selection() {
             &ledger, &CancelGate::new_clock_free(), &mut benign_clock(),
             &decode(&spec), &fixture_cards(), &mut Vec::new(),
         );
-        assert!(result.is_err(), "{invalid} must not silently select an adjoint");
+        let error = result.expect_err(invalid);
+        assert!(
+            error
+                .what
+                .contains("select one transient adjoint report without an output region"),
+            "{invalid} must not silently select an adjoint: {error:?}"
+        );
         assert_eq!(artifacts_of_kind(&ledger, "solve-conduction-solution"), 0);
     }
 }
