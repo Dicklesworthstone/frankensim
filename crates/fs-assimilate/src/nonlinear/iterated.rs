@@ -382,6 +382,7 @@ struct Point {
     jacobian: Vec<Vec<f64>>,
     gradient: Vec<f64>,
     objective: f64,
+    objective_dd: (f64, f64),
     downweighted_rows: Vec<usize>,
 }
 
@@ -699,7 +700,8 @@ where
                 &mut hash,
                 &mut evaluations,
             )? {
-                if next.objective <= point.objective + ARMIJO * alpha * slope {
+                let delta_objective = dd_to_f64(dd_sub(next.objective_dd, point.objective_dd));
+                if delta_objective <= ARMIJO * alpha * slope {
                     accepted = Some((trial, next));
                     break;
                 }
@@ -801,6 +803,7 @@ where
         return Err(invalid("nonlinear prediction/Jacobian shape"));
     }
     let mut residual = Vec::with_capacity(predictions.len());
+    let mut residual_lo = Vec::with_capacity(predictions.len());
     let mut transformed = Vec::with_capacity(predictions.len());
     for (i, (&prediction, row)) in predictions.iter().zip(&jacobian).enumerate() {
         finite(prediction, "nonlinear model prediction")?;
@@ -811,10 +814,8 @@ where
             }
             hash_f64(hash, entry, progress)?;
         }
-        let r = finite(
-            measurements.rows.readings[i] - prediction,
-            "nonlinear measurement residual",
-        )?;
+        let (r_hi, r_lo) = two_sum(measurements.rows.readings[i], -prediction);
+        let r = finite(r_hi, "nonlinear measurement residual")?;
         let mut j = vec![0.0; n];
         for column in 0..n {
             for k in 0..=column {
@@ -826,53 +827,92 @@ where
             }
         }
         residual.push(r);
+        residual_lo.push(r_lo);
         transformed.push(j);
     }
-    whiten(measurements, &mut residual, &mut transformed, progress)?;
-    let mut gradient = z.to_vec();
-    let mut objective = 0.5 * dot(z, z, progress)?;
-    let mut downweighted_rows = Vec::new();
-    for (index, row) in transformed.iter_mut().enumerate() {
-        let r = residual[index];
-        let (loss_value, influence, root_weight) = if let Some(loss) = measurements.huber_loss {
-            if r.abs() > loss.transition() {
-                downweighted_rows.push(index);
-            }
-            progress.scalar("nonlinear Huber loss", 16)?;
-            loss.terms(r)?
-        } else {
-            (0.5 * r * r, r, 1.0)
-        };
-        objective = finite(objective + loss_value, "nonlinear objective")?;
-        for (component, entry) in row.iter_mut().enumerate() {
-            gradient[component] = finite(
-                gradient[component] - *entry * influence,
-                "nonlinear gradient",
-            )?;
-            progress.scalar("nonlinear gradient", 2)?;
-            if measurements.huber_loss.is_some() {
-                *entry = finite(*entry * root_weight, "nonlinear Huber weighted Jacobian")?;
-                progress.scalar("nonlinear Huber proposal", 1)?;
-            }
-        }
-        if measurements.huber_loss.is_some() {
-            residual[index] = finite(r * root_weight, "nonlinear Huber weighted residual")?;
-            progress.scalar("nonlinear Huber proposal", 1)?;
-        }
-    }
+    whiten(
+        measurements,
+        &mut residual,
+        &mut residual_lo,
+        &mut transformed,
+        progress,
+    )?;
+    let (gradient, objective, objective_dd, downweighted_rows) = accumulate_loss_and_gradient(
+        z,
+        measurements.huber_loss,
+        &mut residual,
+        &residual_lo,
+        &mut transformed,
+        progress,
+    )?;
     Ok(Some(Point {
         state,
         residual,
         jacobian: transformed,
         gradient,
         objective,
+        objective_dd,
         downweighted_rows,
     }))
+}
+
+type LossAccum = (Vec<f64>, f64, (f64, f64), Vec<usize>);
+
+fn accumulate_loss_and_gradient(
+    z: &[f64],
+    huber_loss: Option<HuberLoss>,
+    residual: &mut [f64],
+    residual_lo: &[f64],
+    transformed: &mut [Vec<f64>],
+    progress: &mut WorkProgress<'_, '_>,
+) -> Result<LossAccum, AssimError> {
+    let mut gradient = z.to_vec();
+    let mut objective_dd = (0.0_f64, 0.0_f64);
+    for &zk in z {
+        let term = dd_mul((0.5 * zk, 0.0), (zk, 0.0));
+        objective_dd = dd_add(objective_dd, term);
+        progress.scalar("nonlinear dot product", 1)?;
+    }
+    let mut downweighted_rows = Vec::new();
+    for (index, row) in transformed.iter_mut().enumerate() {
+        let r = residual[index];
+        let r_pair = (r, residual_lo[index]);
+        let (loss_dd, influence, root_weight) = if let Some(loss) = huber_loss {
+            if r.abs() > loss.transition() {
+                downweighted_rows.push(index);
+            }
+            progress.scalar("nonlinear Huber loss", 16)?;
+            loss.terms_compensated(r_pair)?
+        } else {
+            let term = dd_mul((0.5 * r, 0.5 * r_pair.1), r_pair);
+            (term, r, 1.0)
+        };
+        objective_dd = dd_add(objective_dd, loss_dd);
+        finite(dd_to_f64(objective_dd), "nonlinear objective")?;
+        for (component, entry) in row.iter_mut().enumerate() {
+            gradient[component] = finite(
+                gradient[component] - *entry * influence,
+                "nonlinear gradient",
+            )?;
+            progress.scalar("nonlinear gradient", 2)?;
+            if huber_loss.is_some() {
+                *entry = finite(*entry * root_weight, "nonlinear Huber weighted Jacobian")?;
+                progress.scalar("nonlinear Huber proposal", 1)?;
+            }
+        }
+        if huber_loss.is_some() {
+            residual[index] = finite(r * root_weight, "nonlinear Huber weighted residual")?;
+            progress.scalar("nonlinear Huber proposal", 1)?;
+        }
+    }
+    let objective = finite(dd_to_f64(objective_dd), "nonlinear objective")?;
+    Ok((gradient, objective, objective_dd, downweighted_rows))
 }
 
 fn whiten(
     measurements: &MeasurementModel<'_>,
     residual: &mut [f64],
+    residual_lo: &mut [f64],
     jacobian: &mut [Vec<f64>],
     progress: &mut WorkProgress<'_, '_>,
 ) -> Result<(), AssimError> {
@@ -880,7 +920,9 @@ fn whiten(
         Noise::Independent => {
             for (i, row) in jacobian.iter_mut().enumerate() {
                 let sigma = measurements.rows.variances[i].sqrt();
-                residual[i] = finite(residual[i] / sigma, "nonlinear standardized residual")?;
+                let (q_hi, q_lo) = dd_div_f64((residual[i], residual_lo[i]), sigma);
+                residual[i] = finite(q_hi, "nonlinear standardized residual")?;
+                residual_lo[i] = q_lo;
                 for value in row.iter_mut() {
                     *value = finite(*value / sigma, "nonlinear scaled Jacobian")?;
                     progress.scalar("nonlinear noise scaling", 1)?;
@@ -892,11 +934,11 @@ fn whiten(
                 progress.checkpoint("nonlinear correlated whitening")?;
                 let (previous_rows, current) = jacobian.split_at_mut(i);
                 let current = &mut current[0];
+                let mut acc = (residual[i], residual_lo[i]);
                 for (previous, &coefficient) in factor_row[..i].iter().enumerate() {
-                    residual[i] = finite(
-                        (-coefficient).mul_add(residual[previous], residual[i]),
-                        "nonlinear correlated residual",
-                    )?;
+                    let prev = (residual[previous], residual_lo[previous]);
+                    acc = dd_add(acc, dd_mul(prev, (-coefficient, 0.0)));
+                    finite(dd_to_f64(acc), "nonlinear correlated residual")?;
                     for (entry, &prior_entry) in current.iter_mut().zip(&previous_rows[previous]) {
                         *entry = finite(
                             (-coefficient).mul_add(prior_entry, *entry),
@@ -908,7 +950,9 @@ fn whiten(
                         (current.len() + 1) as u128,
                     )?;
                 }
-                residual[i] = finite(residual[i] / factor_row[i], "nonlinear correlated residual")?;
+                let (q_hi, q_lo) = dd_div_f64(acc, factor_row[i]);
+                residual[i] = finite(q_hi, "nonlinear correlated residual")?;
+                residual_lo[i] = q_lo;
                 for entry in current.iter_mut() {
                     *entry = finite(*entry / factor_row[i], "nonlinear correlated Jacobian")?;
                 }
@@ -986,6 +1030,47 @@ fn record(point: &Point, step_fraction: f64) -> IteratedRecord {
         step_fraction,
     }
 }
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    let e = (a - (s - v)) + (b - v);
+    (s, if e.is_finite() { e } else { 0.0 })
+}
+
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    let e = a.mul_add(b, -p);
+    (p, if e.is_finite() { e } else { 0.0 })
+}
+
+pub(super) fn dd_add(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (s, e) = two_sum(a.0, b.0);
+    let tail = e + a.1 + b.1;
+    two_sum(s, if tail.is_finite() { tail } else { 0.0 })
+}
+
+fn dd_sub(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    dd_add(a, (-b.0, -b.1))
+}
+
+pub(super) fn dd_mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (p, e) = two_prod(a.0, b.0);
+    let cross = a.0.mul_add(b.1, a.1 * b.0);
+    let tail = e + cross;
+    two_sum(p, if tail.is_finite() { tail } else { 0.0 })
+}
+
+fn dd_div_f64(a: (f64, f64), d: f64) -> (f64, f64) {
+    let q_hi = a.0 / d;
+    let rem = (-q_hi).mul_add(d, a.0) + a.1;
+    let q_lo = rem / d;
+    two_sum(q_hi, if q_lo.is_finite() { q_lo } else { 0.0 })
+}
+
+fn dd_to_f64(a: (f64, f64)) -> f64 {
+    a.0 + a.1
+}
+
 fn finite(value: f64, stage: &'static str) -> Result<f64, AssimError> {
     if value.is_finite() {
         Ok(canonicalize_zero(value))

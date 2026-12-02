@@ -13,7 +13,7 @@
 
 use crate::AssimError;
 
-use super::{finite, invalid};
+use super::{dd_add, dd_mul, finite, invalid};
 
 /// A caller-declared Huber transition in standardized residual units.
 ///
@@ -42,23 +42,51 @@ impl HuberLoss {
     }
 
     /// Actual loss, bounded score, and square root of the IRLS weight.
+    #[cfg(test)]
     pub(super) fn terms(self, residual: f64) -> Result<(f64, f64, f64), AssimError> {
-        let residual = finite(residual, "Huber standardized residual")?;
-        let magnitude = residual.abs();
+        let ((hi, lo), influence, sqrt_weight) = self.terms_compensated((residual, 0.0))?;
+        let objective = finite(hi + lo, "Huber objective")?;
+        Ok((objective, influence, sqrt_weight))
+    }
+
+    /// Compensated `(hi, lo)` loss, bounded score, and square root of the IRLS
+    /// weight for a compensated standardized residual `(hi, lo)`. Preserves
+    /// sub-ULP objective decreases when an outlying row adds a large linear
+    /// tail loss to the objective.
+    pub(super) fn terms_compensated(
+        self,
+        residual: (f64, f64),
+    ) -> Result<((f64, f64), f64, f64), AssimError> {
+        let r_hi = finite(residual.0, "Huber standardized residual")?;
+        let r_lo = if residual.1.is_finite() {
+            residual.1
+        } else {
+            0.0
+        };
+        let magnitude = r_hi.abs();
         let delta = self.transition;
         if magnitude <= delta {
             // Halve before multiplying: r² may overflow while r²/2 is finite.
-            let objective = finite((0.5 * magnitude) * magnitude, "Huber objective")?;
-            Ok((objective, residual, 1.0))
+            let half = (0.5 * r_hi, 0.5 * r_lo);
+            let obj = dd_mul(half, (r_hi, r_lo));
+            finite(obj.0 + obj.1, "Huber objective")?;
+            Ok((obj, r_hi, 1.0))
         } else {
             // Subtract before multiplying: delta*|r| may overflow while this
             // complete tail loss remains finite.
-            let objective = finite(delta * (magnitude - 0.5 * delta), "Huber objective")?;
-            let influence = delta.copysign(residual);
+            let abs_r = if r_hi >= 0.0 {
+                (r_hi, r_lo)
+            } else {
+                (-r_hi, -r_lo)
+            };
+            let shifted = dd_add(abs_r, (-0.5 * delta, 0.0));
+            let obj = dd_mul(shifted, (delta, 0.0));
+            finite(obj.0 + obj.1, "Huber objective")?;
+            let influence = delta.copysign(r_hi);
             // Never form delta/|r| first: it can underflow although its square
             // root, and the weighted physical Jacobian, remain representable.
             let sqrt_weight = finite(delta.sqrt() / magnitude.sqrt(), "Huber root weight")?;
-            Ok((objective, influence, sqrt_weight))
+            Ok((obj, influence, sqrt_weight))
         }
     }
 }

@@ -100,6 +100,16 @@ fn one_contaminated_reading_has_bounded_influence_on_the_location_fit() {
         assert!(gaussian.downweighted_rows().is_empty());
         assert!(gaussian.posterior().is_some());
         assert_ne!(robust.receipt_id(), gaussian.receipt_id());
+
+        // Even a 1e6 outlier leaves the exact optimum unchanged (9.0 / 4.01),
+        // exercising compensated objective differencing far below 1 ULP of J.
+        let extreme = measurements(vec![2.0, 2.0, 2.0, 2.0, 1.0e6], "location-v1");
+        let extreme_fit =
+            fit_huber_iterated(&prior, &extreme, loss, settings(), location, cx).unwrap();
+        assert_eq!(extreme_fit.outcome(), IteratedOutcome::Stationary);
+        close(extreme_fit.state()[0], optimum, 1e-8);
+        assert_eq!(extreme_fit.downweighted_rows(), &[4]);
+        assert!(extreme_fit.posterior().is_none());
     });
 }
 
