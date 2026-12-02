@@ -249,6 +249,47 @@ fn maximum_control_solves_the_actual_goal_instead_of_the_zero_weight_preparation
 }
 
 #[test]
+fn maximum_control_treats_a_candidate_outside_the_sampled_span_as_a_broken_trial() {
+    // The same constant k, declared once over a wide span and once over
+    // [299.99, 300.01] K. Both are linear operators. The fixture's single free
+    // vertex makes one CG step exact, and the exact solution is far above 300 K.
+    let curve = |low: f64, high: f64| {
+        let mut f = Fixture::new(2);
+        f.material = ConductivityModel::isotropic(
+            fs_conduction::material::ConductivityTable::declared_curve(
+                vec![(low, 2.0), (high, 2.0)]).unwrap());
+        f
+    };
+    let wide = curve(250.0, 400.0);
+    let narrow = curve(299.99, 300.01);
+    with_cx(|cx| {
+        let initial = wide.values();
+        let analyzer = LinearGoalAnalyzer::new_for_maximum(
+            cx, wide.problem(), None, linear(), &initial, policy(256)).unwrap();
+        let solved = analyzer.solve_maximum_to_goal(
+            cx, &initial, &wide.vertices(), solve_policy(1e-8, 32)).unwrap();
+        assert_eq!(solved.stop, LinearGoalStop::GoalTolerance);
+        assert_eq!(solved.primal_iterations, 1);
+        assert!(solved.temperature.iter().any(|&value| value > 300.01),
+            "the candidate leaves the narrow span");
+
+        let analyzer = LinearGoalAnalyzer::new_for_maximum(
+            cx, narrow.problem(), None, linear(), &initial, policy(256)).unwrap();
+        let before = analyzer.analyze_maximum(cx, &initial, &narrow.vertices()).unwrap();
+        let kept = analyzer.solve_maximum_to_goal(
+            cx, &initial, &narrow.vertices(), solve_policy(1e-8, 32)).unwrap();
+        // That candidate cannot be checked. It is discarded like a non-finite
+        // iterate: no completed check, no progress, the initial field survives.
+        assert_eq!(kept.stop, LinearGoalStop::NoProgress);
+        assert_eq!(kept.primal_iterations, 1);
+        assert_eq!(kept.defect_corrections, 0);
+        assert_eq!(kept.goal_checks, 1);
+        assert_eq!(kept.temperature, initial);
+        assert_eq!(kept.analysis, before);
+    });
+}
+
+#[test]
 fn maximum_control_preserves_the_best_field_under_one_shared_work_budget() {
     let f = Fixture::new(3);
     with_cx(|cx| {

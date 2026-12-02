@@ -2971,6 +2971,9 @@ The method shares the existing linear-goal defect-correction loop, its one
 primal iteration budget, bounded check cadence, best-field retention and
 post-observer cancellation gate. It returns `LinearMaximumSolve`, with an
 explicit missing-bound, exhausted-budget or no-progress outcome when needed.
+An inner iterate outside the material's sampled temperature span cannot be
+checked; like a non-finite iterate it ends that attempt as a broken trial, and
+the best checked field survives instead of the whole solve being refused.
 No dual or stability solve is repeated during correction. This is a
 stored-system goal solve, not a continuum accuracy or energy-balance claim;
 the returned field is not a `ConductionSolution`. The existing

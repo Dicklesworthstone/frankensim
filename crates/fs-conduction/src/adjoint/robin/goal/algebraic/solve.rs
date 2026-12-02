@@ -82,9 +82,11 @@ impl LinearGoalAnalyzer<'_> {
     /// iterate; retries share the original explicit iteration budget.
     ///
     /// # Errors
-    /// Invalid policy, field/assembly-domain failures, nonfinite arithmetic
-    /// and cancellation. Budget or numerical nonconvergence returns an explicit
-    /// non-success state with the best checked field, never a forged success.
+    /// Invalid policy, field/assembly-domain failures of the initial field,
+    /// nonfinite arithmetic and cancellation. Budget or numerical
+    /// nonconvergence, including an inner iterate outside the material's
+    /// sampled temperature span, returns an explicit non-success state with
+    /// the best checked field, never a forged success.
     pub fn solve_to_goal(
         &self,
         cx: &Cx<'_>,
@@ -124,7 +126,8 @@ impl LinearGoalAnalyzer<'_> {
     /// Reuses the cached operator and checked inverse from
     /// [`Self::new_for_maximum`], without another dual or stability solve.
     /// A missing inverse cannot admit success. The best checked field and an
-    /// explicit stop reason survive iteration exhaustion or lack of progress.
+    /// explicit stop reason survive iteration exhaustion, lack of progress, or
+    /// an inner iterate outside the material's sampled temperature span.
     /// This is not a continuum bound or a complete `ConductionSolution`.
     ///
     /// # Errors
@@ -248,7 +251,14 @@ impl LinearGoalAnalyzer<'_> {
                         if i % 512 == 0 { poll(cx, result.primal_iterations)?; }
                         candidate[vertex] = finite(scale.mul_add(state.x[i], base[i]))?;
                     }
-                    let checked = analyze(&candidate)?;
+                    let checked = match analyze(&candidate) {
+                        Ok(checked) => checked,
+                        // An inner iterate outside the material's sampled span
+                        // cannot be checked. Like a non-finite one, it is a
+                        // broken trial: the best checked field survives.
+                        Err(ConductionError::OutsideTemperatureSpan { .. }) => break,
+                        Err(error) => return Err(error),
+                    };
                     result.goal_checks = result.goal_checks.saturating_add(1);
                     observe(result.primal_iterations, &checked);
                     poll(cx, result.primal_iterations)?;
