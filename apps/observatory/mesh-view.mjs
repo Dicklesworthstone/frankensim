@@ -2,13 +2,14 @@
 // for picking/probes; normalized float buffers are rendering intermediates only.
 import {boundsOf,fieldValue,fieldRange} from './mesh-data.mjs';
 import {rasterize} from './mesh-raster.mjs';
+import {createSectioner,sectionValue,sectionSourcePoint} from './mesh-section.mjs';
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 export function projectPoint(p,{yaw,pitch,zoom,aspect,pan=[0,0]}) {
   const x=p[0]*Math.cos(yaw)+p[2]*Math.sin(yaw), z=-p[0]*Math.sin(yaw)+p[2]*Math.cos(yaw);
   return [x*zoom/aspect+pan[0],(p[1]*Math.cos(pitch)-z*Math.sin(pitch))*zoom+pan[1],
     p[1]*Math.sin(pitch)+z*Math.cos(pitch)];
 }
-export function pickTriangle(points,triangles,x,y) {
+export function pickTriangle(points,triangles,x,y,barycentric=false) {
   let hit=null, nearest=-Infinity;
   triangles.forEach((ids,triangle)=>{
     const [a,b,c]=ids.map(i=>points[i]);
@@ -17,7 +18,7 @@ export function pickTriangle(points,triangles,x,y) {
     const v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/det, w=1-u-v;
     if(Math.min(u,v,w)<-1e-8)return;
     const z=u*a[2]+v*b[2]+w*c[2];
-    if(z>=-25&&z<=25&&z>nearest){nearest=z;hit={triangle,point:ids[[u,v,w].indexOf(Math.max(u,v,w))]};}
+    if(z>=-25&&z<=25&&z>nearest){nearest=z;hit={triangle,point:ids[[u,v,w].indexOf(Math.max(u,v,w))]};if(barycentric)hit.weights=[u,v,w];}
   });
   return hit;
 }
@@ -115,39 +116,55 @@ export class MeshView {
   zoomBy(f){this.zoom=clamp(this.zoom*f,.1,8);this.invalidate();}
   set(options) {
     const changed=this.options.mesh!==options.mesh;this.options=options;this.visible=!!options.mesh;
-    if(changed){this.softwareKey=null;this.lastError=null;this.bounds=options.mesh?boundsOf(options.mesh.positions_m):null;this.key=null;this.reset();}
+    if(changed){this.softwareKey=null;this.lastError=null;this.sectioner=null;this.sectionGeometry=null;this.bounds=options.mesh?boundsOf(options.mesh.positions_m):null;this.key=null;this.reset();}
     if(this.visible){this.upload();this.invalidate();}
   }
   range() {
     const {mesh,fieldIndex,component='magnitude'}=this.options,field=mesh?.fields[fieldIndex];if(!field)return [0,1];
     let ranges=this.ranges.get(field);if(!ranges){ranges=new Map();this.ranges.set(field,ranges);}
-    if(!ranges.has(component))ranges.set(component,fieldRange(field,component));return ranges.get(component);
+    if(!ranges.has(component))ranges.set(component,fieldRange(field,component));
+    const range=ranges.get(component);
+    // Vector interpolation can cancel below every original nodal magnitude.
+    // A fixed zero lower bound remains valid for every section and frame.
+    return this.options.section&&field.association==='point'&&field.components===3&&component==='magnitude'?[0,range[1]]:range;
   }
   upload() {
-    const {mesh,frame=0,fieldIndex=0,component='magnitude',deform=0,entity=0,displacementIndex=null}=this.options;
+    const {mesh,frame=0,fieldIndex=0,component='magnitude',deform=0,entity=0,displacementIndex=null,section=null}=this.options;
     if(this.lost||!mesh)return;
-    const key=[frame,fieldIndex,component,deform,entity,displacementIndex].join(':');if(key===this.key)return;
+    const sectionKey=section?`${section.axis}:${section.position}`:'surface';
+    const key=[frame,fieldIndex,component,deform,entity,displacementIndex,sectionKey].join(':');if(key===this.key)return;
+    let geometry=mesh;
+    if(section){
+      this.sectioner??=createSectioner(mesh);
+      if(this.sectionGeometry?.key!==sectionKey)this.sectionGeometry={key:sectionKey,value:this.sectioner(section.axis,section.position)};
+      geometry=this.sectionGeometry.value;
+    }
     const field=mesh.fields[fieldIndex],displacement=displacementIndex!=null?mesh.fields[displacementIndex]:null;
     const {center,span}=this.bounds;
-    const points=mesh.positions_m.map((p,i)=>p.map((v,k)=>((v-center[k])/span+(displacement?displacement.values[frame][i*3+k]/span*deform:0))*1.6));
-    if(points.some(p=>p.some(v=>!Number.isFinite(v)||Math.abs(v)>20)))throw new Error('Deformation exceeds the viewport range. Reduce its display multiplier; source data is unchanged.');
-    const [min,max]=this.range(),data=new Float32Array(mesh.triangles.length*3*8);let at=0;
-    mesh.triangles.forEach((triangle,j)=>triangle.forEach((point,k)=>{
-      const source=field?.association==='cell'?mesh.triangle_cells[j]:point;
-      const value=field?fieldValue(field,frame,source,component):0;
-      data.set([...points[point],max===min?.5:(value-min)/(max-min),k===0?1:0,k===1?1:0,k===2?1:0,source===entity?1:0],at);at+=8;
+    const points=geometry.positions_m.map((p,i)=>p.map((v,k)=>{
+      const offset=displacement?(geometry.samples?sectionValue(displacement,frame,geometry.samples[i],String(k)):displacement.values[frame][i*3+k]):0;
+      return ((v-center[k])/span+offset/span*deform)*1.6;
     }));
-    this.points=points;this.key=key;this.vertices=data;
+    if(points.some(p=>p.some(v=>!Number.isFinite(v)||Math.abs(v)>20)))throw new Error('Deformation exceeds the viewport range. Reduce its display multiplier; source data is unchanged.');
+    const [min,max]=this.range(),data=new Float32Array(geometry.triangles.length*3*8);let at=0;
+    geometry.triangles.forEach((triangle,j)=>triangle.forEach((point,k)=>{
+      const sample=geometry.samples?.[point],cell=field?.association==='cell';
+      const source=cell?geometry.triangle_cells[j]:point;
+      const value=field?(sample&&!cell?sectionValue(field,frame,sample,component):fieldValue(field,frame,source,component)):0;
+      const selected=sample&&!cell?(sample.a===entity&&sample.t<1)||(sample.b===entity&&sample.t>0):source===entity;
+      data.set([...points[point],max===min?.5:(value-min)/(max-min),k===0?1:0,k===1?1:0,k===2?1:0,selected?1:0],at);at+=8;
+    }));
+    this.points=points;this.geometry=geometry;this.key=key;this.vertices=data;
     if(!this.gl)return;
     this.gl.bindBuffer(this.gl.ARRAY_BUFFER,this.buffer);this.gl.bufferData(this.gl.ARRAY_BUFFER,data,this.gl.DYNAMIC_DRAW);
   }
   camera(){return {yaw:this.yaw,pitch:this.pitch,zoom:this.zoom,pan:this.pan,aspect:Math.max(1,this.canvas.clientWidth)/Math.max(1,this.canvas.clientHeight)};}
   pick(event) {
-    const mesh=this.options.mesh;if(!mesh||!this.points)return;
+    const mesh=this.geometry;if(!this.options.mesh||!mesh||!this.points)return;
     const r=this.canvas.getBoundingClientRect(),camera=this.camera();
     const points=this.points.map(p=>projectPoint(p,camera));
-    const hit=pickTriangle(points,mesh.triangles,(event.clientX-r.left)/r.width*2-1,1-(event.clientY-r.top)/r.height*2);
-    if(hit)this.onPick({...hit,cell:mesh.triangle_cells[hit.triangle]});
+    const hit=pickTriangle(points,mesh.triangles,(event.clientX-r.left)/r.width*2-1,1-(event.clientY-r.top)/r.height*2,!!mesh.samples);
+    if(hit)this.onPick({...hit,point:mesh.samples?sectionSourcePoint(mesh,hit.triangle,hit.weights):hit.point,cell:mesh.triangle_cells[hit.triangle]});
   }
   invalidate(){if(this.pending||!this.visible||document.hidden)return;this.pending=requestAnimationFrame(()=>{this.pending=null;this.draw();});}
   drawSoftware(){
@@ -169,6 +186,6 @@ export class MeshView {
     gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(this.program);
     const u=this.uniforms;gl.uniform2f(u.angles,this.yaw,this.pitch);gl.uniform1f(u.zoom,this.zoom);gl.uniform1f(u.aspect,w/h);gl.uniform2fv(u.pan,this.pan);
     gl.uniform1i(u.wire,this.options.wire!==false);gl.uniform1i(u.hasField,!!this.options.mesh.fields[this.options.fieldIndex]);
-    gl.uniform1i(u.light,document.documentElement.dataset.theme==='light');gl.drawArrays(gl.TRIANGLES,0,this.options.mesh.triangles.length*3);
+    gl.uniform1i(u.light,document.documentElement.dataset.theme==='light');gl.drawArrays(gl.TRIANGLES,0,this.vertices.length/8);
   }
 }

@@ -5,7 +5,10 @@
 .mesh-mode .signal-tools>label{display:none!important}
 #mesh-inspector{min-width:0}.mesh-mode .inspector{display:block}
 #mesh-inspector h2{margin-bottom:7px}#mesh-inspector select{font-size:11px}
-#mesh-inspector>label,#mesh-component-box label,#mesh-deformation-box label{margin-top:20px}
+#mesh-inspector>label,#mesh-component-box label,#mesh-deformation-box label,#mesh-section-box label{margin-top:20px}
+#mesh-section-box{min-width:0;grid-column:1/-1}#mesh-section-box p{margin-top:9px;font-size:10px;line-height:1.6}
+#mesh-section-position-box input[type=range]{width:100%;margin-top:10px;accent-color:var(--accent)}
+#mesh-section-position-box .sr-only{margin:0}#mesh-section-position-box[hidden]{display:none}
 .mesh-source-card{border:1px solid var(--line-soft);border-radius:8px;background:var(--input);padding:13px;margin:20px 0}
 .mesh-source-card strong{font:12px var(--mono);display:block;margin:9px 0}.mesh-source-card p{font-size:10px}
 .mesh-hint{margin-top:9px;font-size:10px}#mesh-inspector .mesh-check{display:flex;gap:9px;justify-content:start;align-items:center}

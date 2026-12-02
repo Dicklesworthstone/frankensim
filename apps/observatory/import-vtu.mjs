@@ -147,7 +147,7 @@ export function parseVTU(text, {lengthUnit, time=null, title='Imported VTU field
   return validateMeshSnapshot({schema:MESH_SCHEMA,title,source:{model:'Imported ASCII VTU / fs-viz compatible',
     material:'Field values supplied by the imported file; source is not authenticated',notes:[
       `Coordinates explicitly interpreted as ${lengthUnit} and converted to metres. Field Unit attributes are retained without conversion.`,
-      'Volume cells are shown by their exterior faces; interior cells and their original field values remain available to the probe. No cutting plane or volume rendering.',
+      'Volume cells retain their original connectivity for exterior and cross-section views. Probes read original source entities; cut colors are display interpolations, not new solver samples.',
       'Quads use a fixed diagonal for display. Point fields are linearly interpolated only for coloring; cell fields are never averaged across material interfaces.',
       time===null?'Static snapshot: zero is a viewer reference, not an asserted solver time.':`Recorded snapshot time explicitly supplied by the caller: ${time} s.`]},
     mesh:{positions_m,...boundary,cell_count:nc,source_cells:cells,source_types:types,time_s:[time===null?0:scalar(time,'Snapshot time')],fields}});
@@ -212,7 +212,7 @@ function rectilinear(vtk,{lengthUnit,time,title}) {
     material:'Field values supplied by the imported file; source is not authenticated',notes:[
       `Coordinates explicitly interpreted as ${lengthUnit} and converted to metres. Field Unit attributes are retained without conversion.`,
       `WholeExtent ${e.join(' ')}. Point and cell indices retain VTK X-fastest ordering; no field resampling or material averaging.`,
-      'Hexahedral volumes are displayed by exterior faces. Planar grids retain their original quadrilateral cells. Missing field units remain unspecified.',
+      'Hexahedral volumes support exterior and cross-section views from their original cells. Planar grids retain their original quadrilateral cells. Missing field units remain unspecified.',
       time===null?'Static snapshot: zero is a viewer reference, not an asserted solver time.':`Recorded snapshot time explicitly supplied by the caller: ${time} s.`]},
     mesh:{positions_m,...boundary,cell_count:nc,source_cells:cells,source_types:types,time_s:[time===null?0:scalar(time,'Snapshot time')],fields}});
 }
