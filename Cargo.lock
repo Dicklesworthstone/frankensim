@@ -1198,6 +1198,7 @@ name = "fs-cli"
 version = "0.0.1"
 dependencies = [
  "fs-acnet",
+ "fs-adjoint",
  "fs-airflow",
  "fs-alloc",
  "fs-archive",
@@ -1211,6 +1212,7 @@ dependencies = [
  "fs-couple",
  "fs-cutfem",
  "fs-dcontact",
+ "fs-dfo",
  "fs-em",
  "fs-eproc",
  "fs-euler-disc-e2e",
