@@ -74,8 +74,16 @@ const MAX_CELLS: usize = 4096;
 const FACE_NAMES: [[&str; 2]; 3] = [["x_min", "x_max"], ["y_min", "y_max"], ["z_min", "z_max"]];
 
 /// Register the finite-element thermal conduction group.
-pub(crate) fn register(registry: &mut LoweringRegistry) {
-    registry.register_group(GROUP, select, lower);
+pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
+    registry.register_group_verified(
+        GROUP,
+        &[
+            "fs_conduction::component::ConductionBody",
+            "fs_system::elements::conductance_matrix::ConductanceMatrix",
+        ],
+        select,
+        lower,
+    )
 }
 
 fn is_fe_thermal_solid(part: &DraftPartDecl) -> bool {

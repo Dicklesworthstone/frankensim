@@ -312,14 +312,18 @@ fn sensible_heat(
 }
 
 /// Register the thermal-timeline group, resolving caloric laws in `laws`.
-pub(crate) fn register(registry: &mut LoweringRegistry, laws: CaloricLaws) {
+pub(crate) fn register(
+    registry: &mut LoweringRegistry,
+    laws: CaloricLaws,
+) -> Result<(), LoweringError> {
     let laws = Rc::new(laws);
     let selecting = Rc::clone(&laws);
-    registry.register_group(
+    registry.register_group_verified(
         GROUP,
+        &["fs_thermal::component::ThermalTimeline"],
         move |draft: &DraftAssembly, cards: &CardStore| select(&selecting, draft, cards),
         move |ctx: &GroupLoweringContext<'_>, graph: &mut LoweringGraph| lower(&laws, ctx, graph),
-    );
+    )
 }
 
 fn is_cell(laws: &CaloricLaws, cards: &CardStore, part: &DraftPartDecl) -> bool {

@@ -50,13 +50,17 @@ type Strike = (EntityId, [f64; 2]);
 type Ports<'a> = (&'a [EntityId], &'a [Strike], bool);
 
 /// Register `PartLoweringKey(Shell, {Mechanics}, Modal)`.
-pub(crate) fn register(registry: &mut LoweringRegistry) {
+pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
     let k = PartLoweringKey::new(
         DraftPartKind::Shell,
         [PhysicsDomain::Mechanics],
         FidelityRungKind::Modal,
     );
-    registry.register_part(k, lower_modal_plate);
+    registry.register_part_verified(
+        k,
+        &["fs_nlmodal::component::ModalStructure"],
+        lower_modal_plate,
+    )
 }
 
 fn is_part_face_power_port(

@@ -1,0 +1,320 @@
+{
+  "schema": "frankensim.component_oracles.v1",
+  "rows": [
+    {
+      "component": "fs_bem::helmholtz::ExteriorAcousticLoad",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.998638,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-bem/tests/observation_transfers.rs::cq_order_ladder"
+    },
+    {
+      "component": "fs_conduction::component::ConductionBody",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 1.0,
+      "observed_order": 0.926950,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::conduction_body_diffusion_decay_temporal_order"
+    },
+    {
+      "component": "fs_dcontact::component::ContactInterface",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000432,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::contact_interface_hertz_force_displacement_and_order"
+    },
+    {
+      "component": "fs_gas::component::GasCavity",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.001431,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::gas_cavity_isentropic_and_isothermal_limits_order"
+    },
+    {
+      "component": "fs_mbd::component::RigidBody",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.998940,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::rigid_body_torque_free_precession_temporal_order"
+    },
+    {
+      "component": "fs_mbd::component::network::ViscousNetwork",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000729,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::viscous_network_damped_harmonic_temporal_order"
+    },
+    {
+      "component": "fs_mbd::component::relaxation::RelaxationNetwork",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000183,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::relaxation_network_maxwell_harmonic_temporal_order"
+    },
+    {
+      "component": "fs_nlmodal::component::ModalStructure",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999909,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::modal_structure_damped_harmonic_temporal_order"
+    },
+    {
+      "component": "fs_runtime::live_source::LiveSource",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000490,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-runtime/src/live_source.rs::live_source_harmonic_work_temporal_order"
+    },
+    {
+      "component": "fs_system::elements::Admittance",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000192,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::electrical_rc_and_rlc_storage_admittance_order"
+    },
+    {
+      "component": "fs_system::elements::Conductance",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000144,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::thermal_conductance_two_body_relaxation_order"
+    },
+    {
+      "component": "fs_system::elements::Damper",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000145,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::damper_exponential_decay_and_heat_order"
+    },
+    {
+      "component": "fs_system::elements::FlowSource",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999636,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::flow_source_harmonic_storage_order"
+    },
+    {
+      "component": "fs_system::elements::Force",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000125,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::force_harmonic_drive_order"
+    },
+    {
+      "component": "fs_system::elements::HeatCapacity",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000595,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::heat_capacity_harmonic_heating_order"
+    },
+    {
+      "component": "fs_system::elements::Heater",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000012,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::heater_harmonic_thermal_drive_order"
+    },
+    {
+      "component": "fs_system::elements::Mass",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.001528,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::mass_harmonic_forcing_temporal_order"
+    },
+    {
+      "component": "fs_system::elements::Spring",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000302,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::spring_nonlinear_harmonic_temporal_order"
+    },
+    {
+      "component": "fs_system::elements::Storage",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999523,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::electrical_rc_and_rlc_storage_admittance_order"
+    },
+    {
+      "component": "fs_system::elements::conductance_matrix::ConductanceMatrix",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.003408,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::conductance_matrix_gray_radiation_order"
+    },
+    {
+      "component": "fs_system::elements::controlled_source::ControlledSource",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000263,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::controlled_source_harmonic_drive_order"
+    },
+    {
+      "component": "fs_system::elements::electrical::IdealSwitch",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000080,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::ideal_switch_rc_discharge_order"
+    },
+    {
+      "component": "fs_system::elements::gap_field::GapField",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000310,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::gap_field_harmonic_transducer_order"
+    },
+    {
+      "component": "fs_system::elements::lookup_signal::LookupSignal",
+      "oracle_kind": "law_point",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000000,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::lookup_signal_chord_interpolation_order"
+    },
+    {
+      "component": "fs_system::elements::multiport_inertia::MultiportInertia",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000658,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::multiport_inertia_coupled_harmonic_order"
+    },
+    {
+      "component": "fs_system::elements::node::HeatNode",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000096,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::heat_node_star_network_relaxation_order"
+    },
+    {
+      "component": "fs_system::elements::pose_gap::PoseGap",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000223,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::pose_gap_rotating_arm_temporal_order"
+    },
+    {
+      "component": "fs_system::elements::sampled_controller::SampledController",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 1.0,
+      "observed_order": 1.009478,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::sampled_controller_zoh_pi_tracking_order"
+    },
+    {
+      "component": "fs_system::elements::signal_limiter::SignalLimiter",
+      "oracle_kind": "law_point",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000194,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::signal_limiter_clamp_curve_and_work_order"
+    },
+    {
+      "component": "fs_system::elements::slider::Slider",
+      "oracle_kind": "law_point",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999716,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::slider_coulomb_friction_curve_and_order"
+    },
+    {
+      "component": "fs_system::elements::stream::GasVolume",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000576,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::gas_volume_isentropic_compression_order"
+    },
+    {
+      "component": "fs_system::elements::stream::Restriction",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000034,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::restriction_two_vessel_blowdown_order"
+    },
+    {
+      "component": "fs_system::self_consistency::ComponentConformanceAudit",
+      "oracle_kind": "self_consistency",
+      "counts_as_validation": false,
+      "expected_order": 0.0,
+      "observed_order": 0.0,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/elements.rs"
+    },
+    {
+      "component": "fs_system::self_consistency::WindowLedgerBalance",
+      "oracle_kind": "self_consistency",
+      "counts_as_validation": false,
+      "expected_order": 0.0,
+      "observed_order": 0.0,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/window_ledger_g0.rs"
+    },
+    {
+      "component": "fs_thermal::component::ThermalTimeline",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.004055,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::thermal_timeline_sdirk2_and_be_temporal_order"
+    }
+  ]
+}

@@ -14,9 +14,13 @@ use crate::lowering::{
 };
 
 /// Register the latch's constructor.
-pub(crate) fn register(registry: &mut LoweringRegistry) {
+pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
     let key = InterfaceLoweringKey::new(InterfaceKindTag::Latch, LATCH_FAMILY);
-    registry.register_interface(key, lower_latch);
+    registry.register_interface_verified(
+        key,
+        &["fs_system::elements::electrical::IdealSwitch"],
+        lower_latch,
+    )
 }
 
 /// Side `a`, the child of a root prismatic joint, held to the ground part `b` by a mechanical

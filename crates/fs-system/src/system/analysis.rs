@@ -12,16 +12,17 @@ use core::cell::{Cell, RefCell};
 use core::f64::consts::TAU;
 use core::fmt;
 
-use fs_adjoint::{AdjointReport, ift_gradient_matfree};
+use fs_adjoint::{AdjointReport, FallibleAdjointError, ift_gradient_matfree_fallible};
 use fs_exec::Cx;
 use fs_la::eigen_complex::{EigError, LuComplexError, eig_with_cancel, lu_complex_with_cancel};
 use fs_math::c64::C64;
 use fs_orbit::{
-    HbAnchor, HbBudget, HbScales, OrbitError, OrbitProblem, ScaledHbOrbit, solve_hb_scaled_seeded,
+    FallibleOrbitError, FallibleOrbitProblem, HbAnchor, HbBudget, HbScales, OrbitError,
+    ScaledHbOrbit, solve_hb_fallible_scaled_seeded,
 };
 use fs_solver::{
-    FallibleNewtonError, FallibleNonlinearProblem, GmresState, LinearOp, NewtonKrylovConfig,
-    solve_fallible_newton_krylov,
+    FallibleGmresError, FallibleLinearOp, FallibleNewtonError, FallibleNonlinearProblem,
+    NewtonKrylovConfig, solve_fallible_gmres, solve_fallible_newton_krylov,
 };
 
 use super::{Checkpoint, CheckpointError, Phase, System, SystemError};
@@ -733,25 +734,21 @@ pub enum AnalysisOutcome {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-struct SystemInterfaceOp<'a, 'cx> {
+struct SystemInterfaceOp<'a> {
     system: &'a System,
     old_states: &'a [Box<dyn core::any::Any>],
     dt_s: f64,
     inputs: &'a [f64],
     outputs: &'a [f64],
-    cx: &'a Cx<'cx>,
-    cancelled: Cell<bool>,
-    error: RefCell<Option<AnalysisError>>,
 }
 
-impl<'a, 'cx> SystemInterfaceOp<'a, 'cx> {
-    fn new(
+impl<'a> SystemInterfaceOp<'a> {
+    const fn new(
         system: &'a System,
         old_states: &'a [Box<dyn core::any::Any>],
         dt_s: f64,
         inputs: &'a [f64],
         outputs: &'a [f64],
-        cx: &'a Cx<'cx>,
     ) -> Self {
         Self {
             system,
@@ -759,42 +756,36 @@ impl<'a, 'cx> SystemInterfaceOp<'a, 'cx> {
             dt_s,
             inputs,
             outputs,
-            cx,
-            cancelled: Cell::new(false),
-            error: RefCell::new(None),
         }
     }
 
-    fn latch_refusal(&self, node: usize, error: crate::erased::OwnerError) {
-        if self.cx.is_cancel_requested() {
-            self.cancelled.set(true);
-        } else if self.error.borrow().is_none() {
-            *self.error.borrow_mut() = Some(AnalysisError::System(SystemError::Component {
+    fn map_node_error(
+        &self,
+        node: usize,
+        error: crate::erased::OwnerError,
+        cx: &Cx<'_>,
+    ) -> AnalysisError {
+        if cx.is_cancel_requested() {
+            AnalysisError::Cancelled
+        } else {
+            AnalysisError::System(SystemError::Component {
                 node: self.system.names[node].clone(),
                 phase: Phase::Propose,
                 error,
-            }));
+            })
         }
-    }
-
-    fn check_status(&self) -> Result<(), AnalysisError> {
-        if self.cancelled.get() || self.cx.is_cancel_requested() {
-            return Err(AnalysisError::Cancelled);
-        }
-        if let Some(err) = self.error.borrow_mut().take() {
-            return Err(err);
-        }
-        Ok(())
     }
 
     /// Evaluate `dy = (df / du) v` across all nodes using exact `PortTangent::jvp`.
-    fn forward_port_jvp(&self, v: &[f64], dy: &mut [f64]) -> Result<(), AnalysisError> {
+    fn forward_port_jvp(
+        &self,
+        v: &[f64],
+        dy: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), AnalysisError> {
         dy.fill(0.0);
         for node in 0..self.system.nodes.len() {
-            if self.cx.is_cancel_requested() {
-                self.cancelled.set(true);
-                return Err(AnalysisError::Cancelled);
-            }
+            cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
             let inp_r = self.system.node_inputs(node);
             let out_r = self.system.node_outputs(node);
             if inp_r.is_empty() || out_r.is_empty() {
@@ -807,31 +798,23 @@ impl<'a, 'cx> SystemInterfaceOp<'a, 'cx> {
                     &self.inputs[inp_r.clone()],
                     &v[inp_r],
                     &mut dy[out_r],
-                    self.cx,
+                    cx,
                 )
-                .map_err(|err| {
-                    if self.cx.is_cancel_requested() {
-                        AnalysisError::Cancelled
-                    } else {
-                        AnalysisError::System(SystemError::Component {
-                            node: self.system.names[node].clone(),
-                            phase: Phase::Propose,
-                            error: err,
-                        })
-                    }
-                })?;
+                .map_err(|err| self.map_node_error(node, err, cx))?;
         }
         Ok(())
     }
 
     /// Evaluate `bar_u = (df / du)^T bar_y` across all nodes using exact `PortTangent::vjp`.
-    fn reverse_port_vjp(&self, bar_y: &[f64], bar_u: &mut [f64]) -> Result<(), AnalysisError> {
+    fn reverse_port_vjp(
+        &self,
+        bar_y: &[f64],
+        bar_u: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), AnalysisError> {
         bar_u.fill(0.0);
         for node in 0..self.system.nodes.len() {
-            if self.cx.is_cancel_requested() {
-                self.cancelled.set(true);
-                return Err(AnalysisError::Cancelled);
-            }
+            cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
             let inp_r = self.system.node_inputs(node);
             let out_r = self.system.node_outputs(node);
             if inp_r.is_empty() || out_r.is_empty() {
@@ -844,19 +827,9 @@ impl<'a, 'cx> SystemInterfaceOp<'a, 'cx> {
                     &self.inputs[inp_r.clone()],
                     &bar_y[out_r],
                     &mut bar_u[inp_r],
-                    self.cx,
+                    cx,
                 )
-                .map_err(|err| {
-                    if self.cx.is_cancel_requested() {
-                        AnalysisError::Cancelled
-                    } else {
-                        AnalysisError::System(SystemError::Component {
-                            node: self.system.names[node].clone(),
-                            phase: Phase::Propose,
-                            error: err,
-                        })
-                    }
-                })?;
+                .map_err(|err| self.map_node_error(node, err, cx))?;
         }
         Ok(())
     }
@@ -876,41 +849,17 @@ impl<'a, 'cx> SystemInterfaceOp<'a, 'cx> {
     }
 }
 
-impl LinearOp for SystemInterfaceOp<'_, '_> {
+impl FallibleLinearOp for SystemInterfaceOp<'_> {
+    type Error = AnalysisError;
+
     fn n(&self) -> usize {
         self.inputs.len()
     }
 
-    fn apply(&self, x: &[f64], y: &mut [f64]) {
-        if self.cancelled.get() || self.cx.is_cancel_requested() {
-            self.cancelled.set(true);
-            y.fill(f64::NAN);
-            return;
-        }
-        if self.error.borrow().is_some() {
-            y.fill(f64::NAN);
-            return;
-        }
+    fn apply(&self, x: &[f64], y: &mut [f64], cx: &Cx<'_>) -> Result<(), Self::Error> {
+        cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
         let mut dy = vec![0.0_f64; self.outputs.len()];
-        for node in 0..self.system.nodes.len() {
-            let inp_r = self.system.node_inputs(node);
-            let out_r = self.system.node_outputs(node);
-            if inp_r.is_empty() || out_r.is_empty() {
-                continue;
-            }
-            if let Err(err) = self.system.nodes[node].jvp(
-                self.old_states[node].as_ref(),
-                self.dt_s,
-                &self.inputs[inp_r.clone()],
-                &x[inp_r],
-                &mut dy[out_r],
-                self.cx,
-            ) {
-                self.latch_refusal(node, err);
-                y.fill(f64::NAN);
-                return;
-            }
-        }
+        self.forward_port_jvp(x, &mut dy, cx)?;
         let mut grad = Vec::new();
         for i in 0..self.inputs.len() {
             self.system.drivers[i].gradient(self.outputs, &mut grad);
@@ -920,43 +869,19 @@ impl LinearOp for SystemInterfaceOp<'_, '_> {
             }
             y[i] = x[i] - d_target;
         }
+        Ok(())
     }
 
-    fn apply_transpose(&self, x: &[f64], y: &mut [f64]) {
-        if self.cancelled.get() || self.cx.is_cancel_requested() {
-            self.cancelled.set(true);
-            y.fill(f64::NAN);
-            return;
-        }
-        if self.error.borrow().is_some() {
-            y.fill(f64::NAN);
-            return;
-        }
+    fn apply_transpose(&self, x: &[f64], y: &mut [f64], cx: &Cx<'_>) -> Result<(), Self::Error> {
+        cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
         let mut bar_y = vec![0.0_f64; self.outputs.len()];
         self.scatter_driver_transpose(x, &mut bar_y);
         let mut bar_u = vec![0.0_f64; self.inputs.len()];
-        for node in 0..self.system.nodes.len() {
-            let inp_r = self.system.node_inputs(node);
-            let out_r = self.system.node_outputs(node);
-            if inp_r.is_empty() || out_r.is_empty() {
-                continue;
-            }
-            if let Err(err) = self.system.nodes[node].vjp(
-                self.old_states[node].as_ref(),
-                self.dt_s,
-                &self.inputs[inp_r.clone()],
-                &bar_y[out_r],
-                &mut bar_u[inp_r],
-                self.cx,
-            ) {
-                self.latch_refusal(node, err);
-                y.fill(f64::NAN);
-                return;
-            }
-        }
+        self.reverse_port_vjp(&bar_y, &mut bar_u, cx)?;
         for i in 0..self.inputs.len() {
             y[i] = x[i] - bar_u[i];
         }
+        Ok(())
     }
 }
 
@@ -1981,7 +1906,7 @@ impl System {
                     mat[r * n + c_idx] = diag - C64::from_re(lin.a[r * n + c_idx]);
                 }
             }
-            let lu_c = lu_complex_with_cancel(&mat, n, || cx.is_cancel_requested()).map_err(
+            let lu_c = lu_complex_with_cancel(&mat, n, cx.cancel_predicate()).map_err(
                 |err| match err {
                     LuComplexError::Cancelled => AnalysisError::Cancelled,
                     LuComplexError::Singular { .. } => AnalysisError::Singular {
@@ -1995,7 +1920,7 @@ impl System {
                 for r in 0..n {
                     rhs[r] = C64::from_re(lin.b[r * m + k]);
                 }
-                lu_c.solve_with_cancel(&mut rhs, || cx.is_cancel_requested())
+                lu_c.solve_with_cancel(&mut rhs, cx.cancel_predicate())
                     .map_err(|_| AnalysisError::Cancelled)?;
                 for out_i in 0..p {
                     let mut acc = C64::from_re(lin.d[out_i * m + k]);
@@ -2017,21 +1942,21 @@ impl System {
                 }
             }
             let lu_d =
-                lu_complex_with_cancel(&mat, n, || cx.is_cancel_requested()).map_err(|err| {
-                    match err {
+                lu_complex_with_cancel(&mat, n, cx.cancel_predicate()).map_err(
+                    |err| match err {
                         LuComplexError::Cancelled => AnalysisError::Cancelled,
                         LuComplexError::Singular { .. } => AnalysisError::Singular {
                             analysis: AnalysisKind::Harmonic,
                             what: "discrete resolvent (exp(i omega dt) I - M_d) is singular",
                         },
-                    }
-                })?;
+                    },
+                )?;
             let mut h_d = vec![C64::ZERO; p * m];
             for k in 0..m {
                 for r in 0..n {
                     rhs[r] = C64::from_re(lin.b_d[r * m + k]);
                 }
-                lu_d.solve_with_cancel(&mut rhs, || cx.is_cancel_requested())
+                lu_d.solve_with_cancel(&mut rhs, cx.cancel_predicate())
                     .map_err(|_| AnalysisError::Cancelled)?;
                 for out_i in 0..p {
                     let mut acc = C64::from_re(lin.d_d[out_i * m + k]);
@@ -2075,7 +2000,7 @@ impl System {
         )?;
         let n = lin.state_dim;
         let a_c64: Vec<C64> = lin.a.iter().map(|&v| C64::from_re(v)).collect();
-        let eigs = eig_with_cancel(&a_c64, n, config.max_qr_sweeps, || cx.is_cancel_requested())?;
+        let eigs = eig_with_cancel(&a_c64, n, config.max_qr_sweeps, cx.cancel_predicate())?;
         let mut modes: Vec<ModalMode> = eigs
             .into_iter()
             .map(|lambda| {
@@ -2308,9 +2233,8 @@ impl System {
             }
             let _ = x_end;
             let mono_c64: Vec<C64> = monodromy.iter().map(|&v| C64::from_re(v)).collect();
-            let mut floquet = eig_with_cancel(&mono_c64, n, config.max_qr_sweeps, || {
-                cx.is_cancel_requested()
-            })?;
+            let mut floquet =
+                eig_with_cancel(&mono_c64, n, config.max_qr_sweeps, cx.cancel_predicate())?;
             floquet.sort_by(|a, b| {
                 b.abs()
                     .total_cmp(&a.abs())
@@ -2385,31 +2309,29 @@ impl System {
         };
 
         struct SystemOrbitAdapter<'a, 'cx, S: StateMap + ?Sized> {
-            system: RefCell<&'a mut System>,
+            system: &'a mut System,
             checkpoint: &'a Checkpoint,
             state_map: &'a S,
             dim: usize,
             probe_dt_s: f64,
             autonomous: bool,
             cx: &'a Cx<'cx>,
-            error: RefCell<Option<AnalysisError>>,
         }
 
-        impl<S: StateMap + ?Sized> OrbitProblem for SystemOrbitAdapter<'_, '_, S> {
+        impl<S: StateMap + ?Sized> FallibleOrbitProblem for SystemOrbitAdapter<'_, '_, S> {
+            type Error = AnalysisError;
+
             fn dim(&self) -> usize {
                 self.dim
             }
 
-            fn island(&self, t: f64, x: &[f64], out: &mut [f64]) {
-                if self.cx.is_cancel_requested() {
-                    *self.error.borrow_mut() = Some(AnalysisError::Cancelled);
-                    out.fill(f64::NAN);
-                    return;
-                }
-                if self.error.borrow().is_some() {
-                    out.fill(f64::NAN);
-                    return;
-                }
+            fn try_island(
+                &mut self,
+                t: f64,
+                x: &[f64],
+                out: &mut [f64],
+            ) -> Result<(), Self::Error> {
+                self.cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
                 let eval_rate =
                     |sys: &mut System, dt: f64| -> Result<(Vec<f64>, f64), AnalysisError> {
                         sys.restore(self.checkpoint)?;
@@ -2425,33 +2347,21 @@ impl System {
                         }
                         Ok((x_next, rep.dt_s))
                     };
-                let mut sys = self.system.borrow_mut();
-                match eval_rate(&mut sys, self.probe_dt_s) {
-                    Ok((d_full, dt1)) => match eval_rate(&mut sys, 0.5 * dt1) {
-                        Ok((d_half, dt2)) => {
-                            let denom = dt1 - dt2;
-                            if denom > 0.0 {
-                                // General O(dt^2) Richardson extrapolation valid even if `limit_dt_s`
-                                // shortened `dt1` or `dt2` unevenly.
-                                let w_half = dt1 / denom;
-                                let w_full = dt2 / denom;
-                                for i in 0..self.dim {
-                                    out[i] = w_half * d_half[i] - w_full * d_full[i];
-                                }
-                            } else {
-                                out.copy_from_slice(&d_half);
-                            }
-                        }
-                        Err(e) => {
-                            *self.error.borrow_mut() = Some(e);
-                            out.fill(f64::NAN);
-                        }
-                    },
-                    Err(e) => {
-                        *self.error.borrow_mut() = Some(e);
-                        out.fill(f64::NAN);
+                let (d_full, dt1) = eval_rate(self.system, self.probe_dt_s)?;
+                let (d_half, dt2) = eval_rate(self.system, 0.5 * dt1)?;
+                let denom = dt1 - dt2;
+                if denom > 0.0 {
+                    // General O(dt^2) Richardson extrapolation valid even if `limit_dt_s`
+                    // shortened `dt1` or `dt2` unevenly.
+                    let w_half = dt1 / denom;
+                    let w_full = dt2 / denom;
+                    for i in 0..self.dim {
+                        out[i] = w_half * d_half[i] - w_full * d_full[i];
                     }
+                } else {
+                    out.copy_from_slice(&d_half);
                 }
+                Ok(())
             }
 
             fn autonomous(&self) -> bool {
@@ -2459,34 +2369,32 @@ impl System {
             }
         }
 
-        let adapter = SystemOrbitAdapter {
-            system: RefCell::new(self),
+        let mut adapter = SystemOrbitAdapter {
+            system: self,
             checkpoint: &checkpoint,
             state_map,
             dim: n,
             probe_dt_s: config.probe_dt_s,
             autonomous: matches!(config.anchor, HbAnchor::Autonomous { .. }),
             cx,
-            error: RefCell::new(None),
         };
-        let hb_res = solve_hb_scaled_seeded(
-            &adapter,
+        let hb_res = solve_hb_fallible_scaled_seeded(
+            &mut adapter,
             config.anchor,
             seed,
             &config.budget,
             &config.scales,
         );
-        let latched = adapter.error.borrow_mut().take();
-        drop(adapter);
 
         let _ = self.restore(&checkpoint);
         if cx.is_cancel_requested() {
             return Err(AnalysisError::Cancelled);
         }
-        if let Some(err) = latched {
-            return Err(err);
-        }
-        let orbit = hb_res?;
+        let orbit = match hb_res {
+            Ok(orbit) => orbit,
+            Err(FallibleOrbitError::Problem(err)) => return Err(err),
+            Err(FallibleOrbitError::Orbit(err)) => return Err(err.into()),
+        };
         Ok(PeriodicHbSolution {
             orbit,
             probe_dt_s: config.probe_dt_s,
@@ -2549,7 +2457,6 @@ impl System {
             report.dt_s,
             &self.accepted_inputs,
             &self.accepted_outputs,
-            cx,
         );
 
         let solve_res = (|| -> Result<StepTangentSensitivity, AnalysisError> {
@@ -2557,26 +2464,39 @@ impl System {
                 (vec![0.0_f64; n_in], 0, 0.0)
             } else {
                 let restart = n_in.clamp(1, 30);
-                let mut gmres = GmresState::new(&rhs, restart);
-                let rep = gmres.run(
+                let sol = solve_fallible_gmres(
                     &op,
                     &rhs,
+                    restart,
                     config.gmres_tolerance,
                     config.max_gmres_cycles,
                     false,
-                );
-                op.check_status()?;
-                if !rep.converged || !gmres.x.iter().all(|v| v.is_finite()) {
+                    cx,
+                )
+                .map_err(|err| match err {
+                    FallibleGmresError::Cancelled => AnalysisError::Cancelled,
+                    FallibleGmresError::Operator(owner) => owner,
+                    FallibleGmresError::NonFiniteOperator { .. }
+                    | FallibleGmresError::NonFiniteRhs { .. } => AnalysisError::Singular {
+                        analysis: AnalysisKind::TangentSensitivity,
+                        what: "tangent GMRES encountered non-finite operator or rhs",
+                    },
+                    FallibleGmresError::InvalidConfig(what) => AnalysisError::Invalid { what },
+                    FallibleGmresError::Dimension { .. } => AnalysisError::Invalid {
+                        what: "tangent GMRES dimension mismatch",
+                    },
+                })?;
+                if !sol.report.converged || !sol.x.iter().all(|v| v.is_finite()) {
                     return Err(AnalysisError::NotConverged {
                         analysis: AnalysisKind::TangentSensitivity,
-                        iterations: rep.iters,
-                        residual: rep.rel_residual,
+                        iterations: sol.report.iters,
+                        residual: sol.report.rel_residual,
                     });
                 }
-                (gmres.x, rep.iters, rep.rel_residual)
+                (sol.x, sol.report.iters, sol.report.rel_residual)
             };
             let mut d_outputs = vec![0.0_f64; self.outputs.len()];
-            op.forward_port_jvp(&d_inputs, &mut d_outputs)?;
+            op.forward_port_jvp(&d_inputs, &mut d_outputs, cx)?;
             Ok(StepTangentSensitivity {
                 dt_s: report.dt_s,
                 d_inputs,
@@ -2673,7 +2593,6 @@ impl System {
             report.dt_s,
             &self.accepted_inputs,
             &self.accepted_outputs,
-            cx,
         );
 
         let solve_res = (|| -> Result<StepAdjointSensitivity, AnalysisError> {
@@ -2681,7 +2600,7 @@ impl System {
             // rhs = dj_du + (df/du)^T dj_dy.
             let mut rhs = vec![0.0_f64; n_in];
             if !objective.dj_dy.is_empty() {
-                op.reverse_port_vjp(&objective.dj_dy, &mut rhs)?;
+                op.reverse_port_vjp(&objective.dj_dy, &mut rhs, cx)?;
             }
             if !objective.dj_du.is_empty() {
                 for i in 0..n_in {
@@ -2689,18 +2608,14 @@ impl System {
                 }
             }
 
-            // Capture solved lambda inside the pullback passed to `ift_gradient_matfree`
-            // so ONE transposed GMRES solve produces both `dJ/db` and `lambda` / `bar_y_total`.
-            let captured_lambda: RefCell<Vec<f64>> = RefCell::new(Vec::new());
             let dr_db_t = |lambda: &[f64]| -> Vec<f64> {
-                *captured_lambda.borrow_mut() = lambda.to_vec();
                 boundary_map
                     .iter()
                     .map(|&(_, _, inp_idx)| -lambda[inp_idx])
                     .collect()
             };
 
-            let (boundary_gradient, adj_report) = if n_in == 0 {
+            let (boundary_gradient, adjoint_inputs, adj_report) = if n_in == 0 {
                 let g = if objective.dj_db.is_empty() {
                     vec![0.0_f64; n_b]
                 } else {
@@ -2708,6 +2623,7 @@ impl System {
                 };
                 (
                     g,
+                    Vec::new(),
                     AdjointReport {
                         iters: 0,
                         adjoint_residual: 0.0,
@@ -2715,17 +2631,38 @@ impl System {
                     },
                 )
             } else {
-                ift_gradient_matfree(
+                let sol = ift_gradient_matfree_fallible(
                     &op,
                     &rhs,
                     &objective.dj_db,
                     &dr_db_t,
                     config.gmres_tolerance,
                     config.max_gmres_cycles,
+                    cx,
                 )
+                .map_err(|err| match err {
+                    FallibleAdjointError::Gmres(FallibleGmresError::Cancelled) => {
+                        AnalysisError::Cancelled
+                    }
+                    FallibleAdjointError::Gmres(FallibleGmresError::Operator(owner)) => owner,
+                    FallibleAdjointError::Gmres(
+                        FallibleGmresError::NonFiniteOperator { .. }
+                        | FallibleGmresError::NonFiniteRhs { .. },
+                    ) => AnalysisError::Singular {
+                        analysis: AnalysisKind::AdjointSensitivity,
+                        what: "adjoint GMRES encountered non-finite operator or rhs",
+                    },
+                    FallibleAdjointError::Gmres(FallibleGmresError::InvalidConfig(what)) => {
+                        AnalysisError::Invalid { what }
+                    }
+                    FallibleAdjointError::Gmres(FallibleGmresError::Dimension { .. })
+                    | FallibleAdjointError::DimensionMismatch { .. } => AnalysisError::Invalid {
+                        what: "adjoint IFT solve dimension mismatch",
+                    },
+                })?;
+                (sol.gradient, sol.lambda, sol.report)
             };
 
-            op.check_status()?;
             if !adj_report.converged || !boundary_gradient.iter().all(|v| v.is_finite()) {
                 return Err(AnalysisError::NotConverged {
                     analysis: AnalysisKind::AdjointSensitivity,
@@ -2734,7 +2671,6 @@ impl System {
                 });
             }
 
-            let adjoint_inputs = captured_lambda.into_inner();
             let mut adjoint_outputs = if objective.dj_dy.is_empty() {
                 vec![0.0_f64; n_out]
             } else {

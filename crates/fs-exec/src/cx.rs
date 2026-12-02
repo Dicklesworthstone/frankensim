@@ -688,6 +688,15 @@ impl<'s> Cx<'s> {
         self.gate.is_requested()
     }
 
+    /// Adapt this context to an unmigrated closure-based cancellation hook
+    /// (`&mut dyn FnMut() -> bool`).
+    ///
+    /// Kernel code and migrated Components must pass `&Cx` directly; use this
+    /// adapter only at the boundary of unmigrated solvers or legacy callers.
+    pub fn cancel_predicate(&self) -> impl FnMut() -> bool + '_ {
+        move || self.is_cancel_requested()
+    }
+
     /// Record a typed tile refusal, request sibling drain, and return the
     /// marker expected by [`crate::TileKernel::run`]'s `ControlFlow::Break`.
     ///

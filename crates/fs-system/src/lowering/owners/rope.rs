@@ -19,9 +19,16 @@ use crate::lowering::{
 };
 
 /// Register the rope's constructor.
-pub(crate) fn register(registry: &mut LoweringRegistry) {
+pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
     let key = InterfaceLoweringKey::new(InterfaceKindTag::Rope, ROPE_FAMILY);
-    registry.register_interface(key, lower_rope);
+    registry.register_interface_verified(
+        key,
+        &[
+            "fs_dcontact::component::ContactInterface",
+            "fs_system::elements::pose_gap::PoseGap",
+        ],
+        lower_rope,
+    )
 }
 
 /// Side `a`'s tie, for a rope along the world axis `e_m`: carried by its pin (side `a` the child

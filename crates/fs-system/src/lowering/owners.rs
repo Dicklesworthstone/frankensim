@@ -62,26 +62,94 @@ type State<'a> = &'a [(ParameterKey, QtyAny)];
 /// A bushing's interface entity, its heat port and its (cell, fraction) sinks.
 type Route = (EntityId, PortRef, Vec<(PortRef, f64)>);
 
+/// Register the owner groups with the product caloric laws, failing if any
+/// owner Component lacks a validated row in `registry.oracle_table()`.
+///
+/// # Errors
+/// Returns [`LoweringError::MissingOracleRow`] if any owner Component is
+/// missing from the tracked oracle table or marked non-validatable.
+pub fn try_register_owner_defaults(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
+    try_register_owners(registry, thermal::CaloricLaws::product())
+}
+
 /// Register the owner groups with the product caloric laws.
+///
+/// # Panics
+/// Panics if `registry.oracle_table()` is missing a validated row for any
+/// owner Component. Use [`try_register_owner_defaults`] to handle refusals
+/// fallibly.
 pub fn register_owner_defaults(registry: &mut LoweringRegistry) {
-    register_owners(registry, thermal::CaloricLaws::product());
+    try_register_owner_defaults(registry)
+        .expect("tracked component oracle table must cover all owner components");
+}
+
+/// Register the owner groups, resolving caloric laws through `caloric`, after
+/// verifying every owner Component against `registry.oracle_table()`.
+///
+/// # Errors
+/// Returns [`LoweringError::MissingOracleRow`] when any owner Component lacks
+/// a validated row in the oracle table.
+pub fn try_register_owners(
+    registry: &mut LoweringRegistry,
+    caloric: thermal::CaloricLaws,
+) -> Result<(), LoweringError> {
+    // Pre-check every owner Component before mutating `registry` so a refusal
+    // leaves the registry completely unchanged.
+    for required in [
+        "fs_mbd::component::network::ViscousNetwork",
+        "fs_mbd::component::relaxation::RelaxationNetwork",
+        "fs_thermal::component::ThermalTimeline",
+        "fs_gas::component::GasCavity",
+        "fs_dcontact::component::ContactInterface",
+        "fs_system::elements::pose_gap::PoseGap",
+        "fs_system::elements::electrical::IdealSwitch",
+    ] {
+        registry.oracle_table().require_validated(required)?;
+    }
+    #[cfg(feature = "conduction-slices")]
+    for required in [
+        "fs_conduction::component::ConductionBody",
+        "fs_system::elements::conductance_matrix::ConductanceMatrix",
+    ] {
+        registry.oracle_table().require_validated(required)?;
+    }
+    #[cfg(feature = "plate-slices")]
+    registry
+        .oracle_table()
+        .require_validated("fs_nlmodal::component::ModalStructure")?;
+
+    registry.register_group_verified(
+        mbd::GROUP,
+        &[
+            "fs_mbd::component::network::ViscousNetwork",
+            "fs_mbd::component::relaxation::RelaxationNetwork",
+        ],
+        mbd::select,
+        mbd::lower,
+    )?;
+    thermal::register(registry, caloric)?;
+    #[cfg(feature = "conduction-slices")]
+    conduction::register(registry)?;
+    gas::register(registry)?;
+    contact::register(registry)?;
+    rope::register(registry)?;
+    latch::register(registry)?;
+    #[cfg(feature = "plate-slices")]
+    plate::register(registry)?;
+    registry.register_group_verified(LOSS_ROUTES, &[], select_loss_routes, lower_loss_routes)?;
+    Ok(())
 }
 
 /// Register the owner groups, resolving caloric laws through `caloric`.
 /// They lower in this order: the viscous network, the thermal timeline, the
 /// loss routes (which join the first two).
+///
+/// # Panics
+/// Panics if `registry.oracle_table()` is missing a validated row for any
+/// owner Component. Use [`try_register_owners`] to handle refusals fallibly.
 pub fn register_owners(registry: &mut LoweringRegistry, caloric: thermal::CaloricLaws) {
-    registry.register_group(mbd::GROUP, mbd::select, mbd::lower);
-    thermal::register(registry, caloric);
-    #[cfg(feature = "conduction-slices")]
-    conduction::register(registry);
-    gas::register(registry);
-    contact::register(registry);
-    rope::register(registry);
-    latch::register(registry);
-    #[cfg(feature = "plate-slices")]
-    plate::register(registry);
-    registry.register_group(LOSS_ROUTES, select_loss_routes, lower_loss_routes);
+    try_register_owners(registry, caloric)
+        .expect("tracked component oracle table must cover all owner components");
 }
 
 /// The provenance of one draft item (`part:<name>`, `interface:<name>`).

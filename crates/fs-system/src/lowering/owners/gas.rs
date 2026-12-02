@@ -31,16 +31,19 @@ const NASA9_LAW: &str = "nasa9-standard-state";
 const MIN_TOL_J_KG: f64 = 1.0e-9;
 
 /// Register the gas-cavity part constructors and the piston-face interface constructor.
-pub(crate) fn register(registry: &mut LoweringRegistry) {
+pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
     let f = PhysicsDomain::Fluid;
     for (d, iso) in [(vec![f], true), (vec![f, PhysicsDomain::Thermal], false)] {
         let k = PartLoweringKey::new(DraftPartKind::Cavity, d, FidelityRungKind::Lumped);
-        registry.register_part(k, move |ctx, g| lower_cavity(ctx, g, iso));
+        registry.register_part_verified(k, &["fs_gas::component::GasCavity"], move |ctx, g| {
+            lower_cavity(ctx, g, iso)
+        })?;
     }
-    registry.register_interface(
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::PistonFace, PISTON_FACE_FAMILY),
+        &[],
         lower_piston_face,
-    );
+    )
 }
 
 fn lower_cavity(

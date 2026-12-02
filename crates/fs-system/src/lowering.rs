@@ -62,9 +62,17 @@ pub mod owners;
 /// Controllers from the description, lowered onto held sampled laws.
 mod control;
 
+/// Tracked Component oracle table and registration-time validation gate.
+pub mod oracle_table;
+
 /// Card-bound diffuse-gray surface exchange on the shared thermal ports.
 mod radiation;
 mod thermal_contact;
+
+pub use oracle_table::{
+    COMPONENT_ORACLE_SCHEMA, ComponentOracleRow, ComponentOracleTable, OracleKind,
+    TRACKED_COMPONENT_ORACLES_JSON, canonical_component_name, canonicalize_type_name,
+};
 
 /// Schema identifier for serialized [`LoweringReceipt`] payloads stored in
 /// `fs-ledger`.
@@ -1348,6 +1356,14 @@ pub enum LoweringError {
     /// Failure during kernel graph admission (`SystemBuilder::seal` or
     /// connection wiring).
     Admission(Box<AdmissionError>),
+    /// Component registration or lowering refused because the Component lacks
+    /// a validated (non-self-consistency) row in the tracked oracle table.
+    MissingOracleRow {
+        /// Canonical Component name that failed the oracle table gate.
+        component: String,
+        /// Teaching detail stating why the row is missing or not validatable.
+        detail: String,
+    },
     /// General structural or lowering validation refusal.
     Invalid {
         /// Offending item scope.
@@ -1440,6 +1456,10 @@ impl fmt::Display for LoweringError {
                 write!(f, "lowering element refusal for {item}: {source}")
             }
             Self::Admission(err) => write!(f, "lowering graph admission refusal: {err}"),
+            Self::MissingOracleRow { component, detail } => write!(
+                f,
+                "lowering oracle refusal for component '{component}': {detail}"
+            ),
             Self::Invalid { item, detail } => {
                 write!(f, "lowering refusal for {item}: {detail}")
             }
@@ -1676,6 +1696,7 @@ struct SealedLoweringGraph {
 /// automatically without knowing how many peers attach to that port.
 pub struct LoweringGraph {
     builder: SystemBuilder,
+    oracle_table: ComponentOracleTable,
     node_map: BTreeMap<String, NodeId>,
     entity_nodes: BTreeMap<EntityId, Vec<NodeId>>,
     entity_ports: BTreeMap<(EntityId, String), PortRef>,
@@ -1700,9 +1721,15 @@ pub struct LoweringGraph {
 }
 
 impl LoweringGraph {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::with_oracle_table(ComponentOracleTable::tracked_defaults())
+    }
+
+    fn with_oracle_table(oracle_table: ComponentOracleTable) -> Self {
         Self {
             builder: SystemBuilder::new(),
+            oracle_table,
             node_map: BTreeMap::new(),
             entity_nodes: BTreeMap::new(),
             entity_ports: BTreeMap::new(),
@@ -1759,7 +1786,7 @@ impl LoweringGraph {
     /// recording its node name in the lowering index.
     ///
     /// # Errors
-    /// Propagates [`AdmissionError`].
+    /// Propagates [`LoweringError::MissingOracleRow`] or [`AdmissionError`].
     pub fn add_with_tangent<C>(
         &mut self,
         name: &str,
@@ -1771,6 +1798,7 @@ impl LoweringGraph {
         C: fs_ports::component::PortTangent + 'static,
         C::State: 'static,
     {
+        self.oracle_table.require_validated_type::<C>()?;
         let specs: Vec<(Carrier, PortRole, usize)> = component
             .ports()
             .iter()
@@ -1787,7 +1815,7 @@ impl LoweringGraph {
     /// lowering index.
     ///
     /// # Errors
-    /// Propagates [`AdmissionError`].
+    /// Propagates [`LoweringError::MissingOracleRow`] or [`AdmissionError`].
     pub fn add_with_tangent_and_residual<C>(
         &mut self,
         name: &str,
@@ -1799,6 +1827,7 @@ impl LoweringGraph {
         C: fs_ports::component::PortTangent + fs_ports::component::StageResidual + 'static,
         C::State: 'static,
     {
+        self.oracle_table.require_validated_type::<C>()?;
         let specs: Vec<(Carrier, PortRole, usize)> = component
             .ports()
             .iter()
@@ -1815,7 +1844,7 @@ impl LoweringGraph {
     /// in the lowering index.
     ///
     /// # Errors
-    /// Propagates [`AdmissionError`].
+    /// Propagates [`LoweringError::MissingOracleRow`] or [`AdmissionError`].
     pub fn add<C>(
         &mut self,
         name: &str,
@@ -1827,6 +1856,7 @@ impl LoweringGraph {
         C: fs_ports::component::Component + 'static,
         C::State: 'static,
     {
+        self.oracle_table.require_validated_type::<C>()?;
         let specs: Vec<(Carrier, PortRole, usize)> = component
             .ports()
             .iter()
@@ -1841,7 +1871,7 @@ impl LoweringGraph {
     /// lowering graph, recording its node name and port metadata.
     ///
     /// # Errors
-    /// Propagates [`AdmissionError`].
+    /// Propagates [`LoweringError::MissingOracleRow`] or [`AdmissionError`].
     pub fn add_on_line<C>(
         &mut self,
         name: &str,
@@ -1853,6 +1883,7 @@ impl LoweringGraph {
         C: fs_ports::component::LoadLine + 'static,
         C::State: 'static,
     {
+        self.oracle_table.require_validated_type::<C>()?;
         let specs: Vec<(Carrier, PortRole, usize)> = component
             .ports()
             .iter()
@@ -2966,8 +2997,11 @@ pub struct LoweringRegistry {
     gear_meshes: BTreeMap<GearMeshLoweringKey, GearMeshConstructor>,
     acoustic_families: BTreeMap<AcousticFamilyKey, AcousticFamilyConstructor>,
     groups: Vec<GroupEntry>,
+    oracle_table: ComponentOracleTable,
+    declared_components: BTreeMap<String, Vec<String>>,
     fidelity_policy: FidelitySelectionPolicy,
     selection_policy: SelectionPolicy,
+    boundary_backed_sources: BTreeSet<String>,
 }
 
 impl Default for LoweringRegistry {
@@ -2977,7 +3011,9 @@ impl Default for LoweringRegistry {
 }
 
 impl LoweringRegistry {
-    /// Create an empty registry with no pre-registered constructors.
+    /// Create an empty registry with no pre-registered constructors and the
+    /// tracked Component oracle table loaded from
+    /// `data/validation/component_oracles.json`.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -2987,9 +3023,64 @@ impl LoweringRegistry {
             gear_meshes: BTreeMap::new(),
             acoustic_families: BTreeMap::new(),
             groups: Vec::new(),
+            oracle_table: ComponentOracleTable::tracked_defaults(),
+            declared_components: BTreeMap::new(),
             fidelity_policy: FidelitySelectionPolicy::FirstRegistered,
             selection_policy: SelectionPolicy::SingleClaimOnly,
+            boundary_backed_sources: BTreeSet::new(),
         }
+    }
+
+    /// Borrow the active [`ComponentOracleTable`] enforced at constructor
+    /// registration and graph lowering.
+    #[must_use]
+    pub fn oracle_table(&self) -> &ComponentOracleTable {
+        &self.oracle_table
+    }
+
+    /// Replace the active [`ComponentOracleTable`].
+    #[must_use]
+    pub fn with_oracle_table(mut self, oracle_table: ComponentOracleTable) -> Self {
+        self.oracle_table = oracle_table;
+        self
+    }
+
+    /// Register or update one [`ComponentOracleRow`] on this registry's table.
+    ///
+    /// # Errors
+    /// Refuses rows failing [`ComponentOracleRow::validate`] (for example
+    /// marking `self_consistency` as validation or exceeding `tolerance`).
+    pub fn register_oracle_row(&mut self, row: ComponentOracleRow) -> Result<(), LoweringError> {
+        self.oracle_table.insert(row)
+    }
+
+    /// Verify that every Component declared by verified registrations currently
+    /// has a validated (non-self-consistency) row in [`Self::oracle_table`].
+    ///
+    /// # Errors
+    /// Returns [`LoweringError::MissingOracleRow`] for the first missing or
+    /// non-validatable Component.
+    pub fn verify_registered_oracles(&self) -> Result<(), LoweringError> {
+        for components in self.declared_components.values() {
+            for component in components {
+                self.oracle_table.require_validated(component)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_and_record_components(
+        &mut self,
+        slot_key: String,
+        components: &[&str],
+    ) -> Result<(), LoweringError> {
+        let mut canonical = Vec::with_capacity(components.len());
+        for &component in components {
+            let row = self.oracle_table.require_validated(component)?;
+            canonical.push(row.component.clone());
+        }
+        self.declared_components.insert(slot_key, canonical);
+        Ok(())
     }
 
     /// Create a registry populated with the kernel's default lumped
@@ -3017,6 +3108,20 @@ impl LoweringRegistry {
     #[must_use]
     pub const fn with_selection_policy(mut self, policy: SelectionPolicy) -> Self {
         self.selection_policy = policy;
+        self
+    }
+
+    /// Lower named constant effort/heat sources onto `ControlledSource` /
+    /// `Heater::commanded()` with an explicit kernel `boundary` on port
+    /// `"command"` so [`System::trajectory_adjoint`] and
+    /// [`System::step_sensitivity_adjoint`] compute exact reverse-mode
+    /// sensitivities with respect to their levels.
+    #[must_use]
+    pub fn with_boundary_backed_sources<I: IntoIterator<Item = String>>(
+        mut self,
+        names: I,
+    ) -> Self {
+        self.boundary_backed_sources = names.into_iter().collect();
         self
     }
 
@@ -3111,6 +3216,155 @@ impl LoweringRegistry {
             .insert(AcousticFamilyKey::new(family), Box::new(constructor));
     }
 
+    /// Register an owner group after verifying that every Component in
+    /// `components` has a validated row in [`Self::oracle_table`].
+    ///
+    /// # Errors
+    /// Returns [`LoweringError::MissingOracleRow`] and leaves the registry
+    /// unchanged when any named Component lacks a validated oracle row.
+    pub fn register_group_verified<S, F>(
+        &mut self,
+        name: impl Into<String>,
+        components: &[&str],
+        selector: S,
+        constructor: F,
+    ) -> Result<(), LoweringError>
+    where
+        S: Fn(&DraftAssembly, &CardStore) -> Result<Vec<GroupSelection>, LoweringError> + 'static,
+        F: Fn(
+                &GroupLoweringContext<'_>,
+                &mut LoweringGraph,
+            ) -> Result<LoweredGroupOutput, LoweringError>
+            + 'static,
+    {
+        let name = name.into();
+        self.check_and_record_components(format!("group:{name}"), components)?;
+        self.register_group(name, selector, constructor);
+        Ok(())
+    }
+
+    /// Register a part constructor after verifying that every Component in
+    /// `components` has a validated row in [`Self::oracle_table`].
+    ///
+    /// # Errors
+    /// Returns [`LoweringError::MissingOracleRow`] and leaves the registry
+    /// unchanged when any named Component lacks a validated oracle row.
+    pub fn register_part_verified<F>(
+        &mut self,
+        key: PartLoweringKey,
+        components: &[&str],
+        constructor: F,
+    ) -> Result<(), LoweringError>
+    where
+        F: Fn(
+                &PartLoweringContext<'_>,
+                &mut LoweringGraph,
+            ) -> Result<LoweredPartOutput, LoweringError>
+            + 'static,
+    {
+        self.check_and_record_components(format!("part:{key}"), components)?;
+        self.register_part(key, constructor);
+        Ok(())
+    }
+
+    /// Register an interface constructor after verifying that every Component in
+    /// `components` has a validated row in [`Self::oracle_table`].
+    ///
+    /// # Errors
+    /// Returns [`LoweringError::MissingOracleRow`] and leaves the registry
+    /// unchanged when any named Component lacks a validated oracle row.
+    pub fn register_interface_verified<F>(
+        &mut self,
+        key: InterfaceLoweringKey,
+        components: &[&str],
+        constructor: F,
+    ) -> Result<(), LoweringError>
+    where
+        F: Fn(
+                &InterfaceLoweringContext<'_>,
+                &mut LoweringGraph,
+            ) -> Result<LoweredInterfaceOutput, LoweringError>
+            + 'static,
+    {
+        self.check_and_record_components(format!("interface:{key}"), components)?;
+        self.register_interface(key, constructor);
+        Ok(())
+    }
+
+    /// Register a kinematic joint constructor after verifying that every
+    /// Component in `components` has a validated row in [`Self::oracle_table`].
+    ///
+    /// # Errors
+    /// Returns [`LoweringError::MissingOracleRow`] and leaves the registry
+    /// unchanged when any named Component lacks a validated oracle row.
+    pub fn register_joint_verified<F>(
+        &mut self,
+        kind: JointKind,
+        components: &[&str],
+        constructor: F,
+    ) -> Result<(), LoweringError>
+    where
+        F: Fn(
+                &JointLoweringContext<'_>,
+                &mut LoweringGraph,
+            ) -> Result<LoweredJointOutput, LoweringError>
+            + 'static,
+    {
+        self.check_and_record_components(format!("joint:{}", JointLoweringKey(kind)), components)?;
+        self.register_joint(kind, constructor);
+        Ok(())
+    }
+
+    /// Register a gear-mesh constructor after verifying that every Component in
+    /// `components` has a validated row in [`Self::oracle_table`].
+    ///
+    /// # Errors
+    /// Returns [`LoweringError::MissingOracleRow`] and leaves the registry
+    /// unchanged when any named Component lacks a validated oracle row.
+    pub fn register_gear_mesh_verified<F>(
+        &mut self,
+        card_family: impl Into<String>,
+        components: &[&str],
+        constructor: F,
+    ) -> Result<(), LoweringError>
+    where
+        F: Fn(
+                &GearMeshLoweringContext<'_>,
+                &mut LoweringGraph,
+            ) -> Result<LoweredGearMeshOutput, LoweringError>
+            + 'static,
+    {
+        let card_family = card_family.into();
+        self.check_and_record_components(format!("gear_mesh:{card_family}"), components)?;
+        self.register_gear_mesh(card_family, constructor);
+        Ok(())
+    }
+
+    /// Register an acoustic family constructor after verifying that every
+    /// Component in `components` has a validated row in [`Self::oracle_table`].
+    ///
+    /// # Errors
+    /// Returns [`LoweringError::MissingOracleRow`] and leaves the registry
+    /// unchanged when any named Component lacks a validated oracle row.
+    pub fn register_acoustic_family_verified<F>(
+        &mut self,
+        family: impl Into<String>,
+        components: &[&str],
+        constructor: F,
+    ) -> Result<(), LoweringError>
+    where
+        F: Fn(
+                &AcousticFamilyContext<'_>,
+                &mut LoweringGraph,
+            ) -> Result<LoweredAcousticMemberOutput, LoweringError>
+            + 'static,
+    {
+        let family = family.into();
+        self.check_and_record_components(format!("acoustic_family:{family}"), components)?;
+        self.register_acoustic_family(family, constructor);
+        Ok(())
+    }
+
     /// List all registered part keys in canonical order.
     #[must_use]
     pub fn registered_part_keys(&self) -> Vec<&PartLoweringKey> {
@@ -3154,8 +3408,9 @@ impl LoweringRegistry {
         draft: &DraftAssembly,
         cards: &CardStore,
     ) -> Result<LoweredSystem, LoweringError> {
+        self.verify_registered_oracles()?;
         let input = draft.input();
-        let mut graph = LoweringGraph::new();
+        let mut graph = LoweringGraph::with_oracle_table(self.oracle_table.clone());
         let mut component_receipts = Vec::with_capacity(input.parts.len());
         let mut joint_receipts = Vec::with_capacity(input.joints.len());
         let mut gear_mesh_receipts = Vec::with_capacity(input.gear_meshes.len());
@@ -3477,7 +3732,8 @@ impl LoweringRegistry {
                 source_receipts.push(rec);
                 continue;
             }
-            let rec = lower_source(src, &input.catalog, &mut graph)?;
+            let boundary_backed = self.boundary_backed_sources.contains(&src.name);
+            let rec = lower_source(src, &input.catalog, &mut graph, boundary_backed)?;
             source_receipts.push(rec);
         }
         // 5b. Lower declared controllers onto held sampled laws and commanded
@@ -3587,7 +3843,8 @@ impl LoweringRegistry {
                 detail: "acoustic spec requires at least one member".to_owned(),
             });
         }
-        let mut graph = LoweringGraph::new();
+        self.verify_registered_oracles()?;
+        let mut graph = LoweringGraph::with_oracle_table(self.oracle_table.clone());
         let mut member_ports = BTreeMap::new();
         let mut acoustic_receipts = Vec::with_capacity(spec.members.len());
 
@@ -3728,6 +3985,7 @@ fn lower_source(
     src: &SourceDecl,
     catalog: &EntityCatalog,
     graph: &mut LoweringGraph,
+    boundary_backed: bool,
 ) -> Result<SourceLoweringReceipt, LoweringError> {
     let scope = format!("source:{}", src.name);
     let mut recorder = ProvenanceRecorder::default();
@@ -3812,6 +4070,31 @@ fn lower_source(
     }
 
     match (carrier, role) {
+        (Carrier::Power(kind), PortRole::EffortIn)
+            if boundary_backed && matches!(src.history, TimeHistory::Constant(_)) =>
+        {
+            let node_name = format!("source.{}", src.name);
+            let node = graph.add_with_tangent_and_residual(
+                &node_name,
+                None,
+                crate::elements::ControlledSource::effort(kind),
+                SourceAccount::default(),
+            )?;
+            let src_port = graph.port(node, "p")?;
+            let cmd_port = graph.port(node, "command")?;
+            let (boundary_fn, events) = time_history_to_boundary(&src.history);
+            graph
+                .builder_mut()
+                .scheduled_boundary(cmd_port, boundary_fn, events)?;
+            graph.attach_common_flow(target_port, src_port, 1.0);
+            let (_, parameter_sources) = recorder.finish();
+            Ok(SourceLoweringReceipt {
+                source_name: src.name.clone(),
+                target_description,
+                created_nodes: vec![node_name],
+                parameter_sources,
+            })
+        }
         (Carrier::Power(kind), PortRole::EffortIn) => {
             // Attach a Force (effort source) to the target's common_flow hub.
             let waveform = time_history_to_waveform(&scope, &src.history)?;
@@ -3824,6 +4107,31 @@ fn lower_source(
             )?;
             let src_port = graph.port(node, "p")?;
             graph.attach_common_flow(target_port, src_port, 1.0);
+            let (_, parameter_sources) = recorder.finish();
+            Ok(SourceLoweringReceipt {
+                source_name: src.name.clone(),
+                target_description,
+                created_nodes: vec![node_name],
+                parameter_sources,
+            })
+        }
+        (Carrier::Heat, PortRole::FlowIn)
+            if boundary_backed && matches!(src.history, TimeHistory::Constant(_)) =>
+        {
+            let node_name = format!("source.{}", src.name);
+            let node = graph.add_with_tangent_and_residual(
+                &node_name,
+                None,
+                Heater::commanded(),
+                SourceAccount::default(),
+            )?;
+            let src_port = graph.port(node, "heat")?;
+            let cmd_port = graph.port(node, "command")?;
+            let (boundary_fn, events) = time_history_to_boundary(&src.history);
+            graph
+                .builder_mut()
+                .scheduled_boundary(cmd_port, boundary_fn, events)?;
+            graph.attach_common_effort(target_port, src_port, 1.0);
             let (_, parameter_sources) = recorder.finish();
             Ok(SourceLoweringReceipt {
                 source_name: src.name.clone(),
@@ -4073,120 +4381,216 @@ fn evaluate_time_history(history: &TimeHistory, t_s: f64) -> f64 {
 // ============================================================================
 
 /// Populate `registry` with the composition kernel's default lumped constructors
-/// and acoustic family adapters.
-pub fn register_kernel_defaults(registry: &mut LoweringRegistry) {
+/// and acoustic family adapters, failing if any underlying Component lacks a
+/// validated row in `registry.oracle_table()`.
+///
+/// # Errors
+/// Returns [`LoweringError::MissingOracleRow`] if any default kernel Component
+/// is absent from the oracle table or marked non-validatable.
+#[allow(clippy::too_many_lines)] // Declarative table of default kernel constructors.
+pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
+    const MASS: &str = "fs_system::elements::Mass";
+    const HEAT_CAP: &str = "fs_system::elements::HeatCapacity";
+    const COND: &str = "fs_system::elements::Conductance";
+    const COND_MAT: &str = "fs_system::elements::conductance_matrix::ConductanceMatrix";
+    const SPRING: &str = "fs_system::elements::Spring";
+    const DAMPER: &str = "fs_system::elements::Damper";
+    const SLIDER: &str = "fs_system::elements::slider::Slider";
+    const FORCE: &str = "fs_system::elements::Force";
+    const HEATER: &str = "fs_system::elements::Heater";
+    const FLOW_SRC: &str = "fs_system::elements::FlowSource";
+    const STORAGE: &str = "fs_system::elements::Storage";
+    const CTRL: &str = "fs_system::elements::sampled_controller::SampledController";
+    const LIMITER: &str = "fs_system::elements::signal_limiter::SignalLimiter";
+    const LOOKUP: &str = "fs_system::elements::lookup_signal::LookupSignal";
+    const CTRL_SRC: &str = "fs_system::elements::controlled_source::ControlledSource";
+
+    // Pre-check all kernel Components before mutating `registry` so a refusal
+    // leaves the registry completely unchanged, and record direct builtins for
+    // subsequent `verify_registered_oracles()` audits.
+    for required in [
+        MASS, HEAT_CAP, COND, COND_MAT, SPRING, DAMPER, SLIDER, FORCE, HEATER, FLOW_SRC, STORAGE,
+        CTRL, LIMITER, LOOKUP, CTRL_SRC,
+    ] {
+        registry.oracle_table().require_validated(required)?;
+    }
+    registry.check_and_record_components(
+        "builtins:kernel".to_owned(),
+        &[FORCE, HEATER, FLOW_SRC, CTRL, LIMITER, LOOKUP, CTRL_SRC],
+    )?;
+
     // 1. RigidBody + {Mechanics} + Lumped (translational mass or gear inertia).
-    registry.register_part(
+    registry.register_part_verified(
         PartLoweringKey::new(
             DraftPartKind::RigidBody,
             [PhysicsDomain::Mechanics],
             FidelityRungKind::Lumped,
         ),
+        &[MASS],
         lower_lumped_rigid_body,
-    );
+    )?;
 
     // 2. RigidBody + {Mechanics, Thermal} + Lumped (coupled mass + heat capacity).
-    registry.register_part(
+    registry.register_part_verified(
         PartLoweringKey::new(
             DraftPartKind::RigidBody,
             [PhysicsDomain::Mechanics, PhysicsDomain::Thermal],
             FidelityRungKind::Lumped,
         ),
+        &[MASS, HEAT_CAP],
         lower_lumped_rigid_thermal_body,
-    );
+    )?;
 
     // 3. Solid + {Thermal} + Lumped (lumped thermal body).
-    registry.register_part(
+    registry.register_part_verified(
         PartLoweringKey::new(
             DraftPartKind::Solid,
             [PhysicsDomain::Thermal],
             FidelityRungKind::Lumped,
         ),
+        &[HEAT_CAP],
         lower_lumped_thermal_solid,
-    );
+    )?;
 
     // 3b. Solid + {Thermal} + OneDField (1-cell 1-D steady conductance).
-    registry.register_part(
+    registry.register_part_verified(
         PartLoweringKey::new(
             DraftPartKind::Solid,
             [PhysicsDomain::Thermal],
             FidelityRungKind::OneDField,
         ),
+        &[COND],
         lower_one_d_thermal_conductance,
-    );
+    )?;
 
     // 4. SpringBeam + {Mechanics} + Lumped (axial or spiral torsional spring).
-    registry.register_part(
+    registry.register_part_verified(
         PartLoweringKey::new(
             DraftPartKind::SpringBeam,
             [PhysicsDomain::Mechanics],
             FidelityRungKind::Lumped,
         ),
+        &[SPRING],
         lower_lumped_spring_beam,
-    );
+    )?;
 
-    // 4b. DrivenBody + {Mechanics} + Lumped (stationary chassis / ground anchor).
-    registry.register_part(
+    // 4b. DrivenBody + {Mechanics} + Lumped (stationary chassis or velocity-driven FlowSource).
+    registry.register_part_verified(
         PartLoweringKey::new(
             DraftPartKind::DrivenBody,
             [PhysicsDomain::Mechanics],
             FidelityRungKind::Lumped,
         ),
+        &[FLOW_SRC],
         lower_lumped_driven_frame,
-    );
+    )?;
 
     // 5. Joints: Prismatic, Revolute, Fixed.
-    registry.register_joint(JointKind::Prismatic, lower_prismatic_joint);
-    registry.register_joint(JointKind::Revolute, lower_revolute_joint);
-    registry.register_joint(JointKind::Fixed, lower_fixed_joint);
+    registry.register_joint_verified(
+        JointKind::Prismatic,
+        &[SPRING, DAMPER, FORCE],
+        lower_prismatic_joint,
+    )?;
+    registry.register_joint_verified(
+        JointKind::Revolute,
+        &[SPRING, DAMPER, FORCE],
+        lower_revolute_joint,
+    )?;
+    registry.register_joint_verified(
+        JointKind::Fixed,
+        &[SPRING, DAMPER, FORCE],
+        lower_fixed_joint,
+    )?;
 
     // 6. Gear mesh: involute-gear-mesh.
-    registry.register_gear_mesh("involute-gear-mesh", lower_involute_gear_mesh);
+    registry.register_gear_mesh_verified(
+        "involute-gear-mesh",
+        &[SPRING],
+        lower_involute_gear_mesh,
+    )?;
 
     // 7. Card-bound interfaces.
     let tc = InterfaceKindTag::ThermalContact;
-    registry.register_interface(
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(tc, "thermal-conductance"),
+        &[COND, COND_MAT],
         |c, g| lower_thermal_interface(c, g, false),
-    );
-    registry.register_interface(
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(tc, "thermal-contact-resistance"),
+        &[COND, COND_MAT],
         |c, g| lower_thermal_interface(c, g, true),
-    );
-    registry.register_interface(
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(tc, THERMAL_RADIATION_FAMILY),
+        &[COND_MAT],
         radiation::lower,
-    );
-    registry.register_interface(
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, "viscous-damper"),
+        &[DAMPER],
         lower_viscous_damper_interface,
-    );
-    registry.register_interface(
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, "kelvin-voigt"),
+        &[SPRING, DAMPER],
         lower_kelvin_voigt_interface,
-    );
-    registry.register_interface(
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, "dry-friction"),
+        &[SLIDER],
         lower_dry_friction_interface,
-    );
-    registry.register_interface(
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::Glue, "elastic-glue"),
+        &[SPRING],
         lower_elastic_glue_interface,
-    );
-    registry.register_interface(
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::PowerPort, "power-bond"),
+        &[],
         lower_power_bond_interface,
-    );
-    registry.register_interface(
+    )?;
+    registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::NormalLoad, NORMAL_LOAD_FAMILY),
+        &[],
         lower_normal_load,
-    );
+    )?;
 
     // 8. AcousticAssembly family entries (Do 5).
-    registry.register_acoustic_family("string", lower_acoustic_string_family);
-    registry.register_acoustic_family("plate", lower_acoustic_plate_family);
-    registry.register_acoustic_family("duct", lower_acoustic_duct_family);
-    registry.register_acoustic_family("cavity", lower_acoustic_cavity_family);
+    registry.register_acoustic_family_verified(
+        "string",
+        &[MASS, SPRING, DAMPER],
+        lower_acoustic_string_family,
+    )?;
+    registry.register_acoustic_family_verified(
+        "plate",
+        &[MASS, SPRING, DAMPER],
+        lower_acoustic_plate_family,
+    )?;
+    registry.register_acoustic_family_verified(
+        "duct",
+        &[MASS, DAMPER],
+        lower_acoustic_duct_family,
+    )?;
+    registry.register_acoustic_family_verified(
+        "cavity",
+        &[STORAGE],
+        lower_acoustic_cavity_family,
+    )?;
+    Ok(())
+}
+
+/// Populate `registry` with the composition kernel's default lumped constructors
+/// and acoustic family adapters.
+///
+/// # Panics
+/// Panics if `registry.oracle_table()` is missing a validated row for any
+/// default kernel Component. Use [`try_register_kernel_defaults`] to handle
+/// oracle refusals fallibly.
+pub fn register_kernel_defaults(registry: &mut LoweringRegistry) {
+    try_register_kernel_defaults(registry)
+        .expect("tracked component oracle table must cover all kernel default components");
 }
 
 fn lumped_initial_motion(
@@ -4964,9 +5368,11 @@ fn lower_1dof_joint(
             joint.axis.map(|a| a / length)
         };
         let axis = unit(ctx.joint);
-        for other in ctx.draft.input().joints.iter().filter(|joint| {
-            joint.child == ctx.joint.child && joint.kind == JointKind::Prismatic
-        }) {
+        for other in
+            ctx.draft.input().joints.iter().filter(|joint| {
+                joint.child == ctx.joint.child && joint.kind == JointKind::Prismatic
+            })
+        {
             if other.frame != ctx.joint.frame
                 || axis
                     .iter()
@@ -5396,12 +5802,7 @@ fn wire_thermal_ends(
     for (target, port) in [(pa, ports[0]), (pb, ports[1])] {
         if let Some((t, routed)) = target {
             if routed {
-                graph.add_heat_route(
-                    port,
-                    vec![(t, 1.0)],
-                    None,
-                    RouteTemperature::SinkEquivalent,
-                );
+                graph.add_heat_route(port, vec![(t, 1.0)], None, RouteTemperature::SinkEquivalent);
             } else {
                 graph.attach_common_effort(t, port, 1.0);
             }
@@ -7044,7 +7445,7 @@ mod source_admission_tests {
                 },
                 history: TimeHistory::Constant(QtyAny::new(0.5, dims)),
             };
-            let error = lower_source(&source, &catalog, &mut graph)
+            let error = lower_source(&source, &catalog, &mut graph, false)
                 .expect_err("scalar source cannot discard dimensions or invent a vector shape");
             assert!(
                 matches!(error, LoweringError::Invalid { ref item, ref detail }
@@ -7059,7 +7460,7 @@ mod source_admission_tests {
             },
             history: TimeHistory::Constant(QtyAny::dimensionless(0.5)),
         };
-        lower_source(&source, &catalog, &mut graph)
+        lower_source(&source, &catalog, &mut graph, false)
             .expect("dimensionless scalar signal remains supported");
     }
 }

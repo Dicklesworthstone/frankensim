@@ -131,5 +131,9 @@ required-features = ["phs"]
 name = "commutated_drive"
 required-features = ["phs"]
 
+[[test]]
+name = "owner_component_oracles"
+required-features = ["slices", "plate-slices", "conduction-slices"]
+
 [lints]
 workspace = true

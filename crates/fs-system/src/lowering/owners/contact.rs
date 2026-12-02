@@ -21,9 +21,16 @@ use crate::lowering::{
 };
 
 /// Register the card-less `HertzContact` interface constructor.
-pub(crate) fn register(registry: &mut LoweringRegistry) {
+pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
     let key = InterfaceLoweringKey::new(InterfaceKindTag::HertzContact, HERTZ_CONTACT_FAMILY);
-    registry.register_interface(key, lower_hertz_contact);
+    registry.register_interface_verified(
+        key,
+        &[
+            "fs_dcontact::component::ContactInterface",
+            "fs_system::elements::pose_gap::PoseGap",
+        ],
+        lower_hertz_contact,
+    )
 }
 
 fn inv(scope: &str, detail: impl Into<String>) -> LoweringError {

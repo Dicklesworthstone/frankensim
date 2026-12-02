@@ -1,5 +1,17 @@
 # CONTRACT: fs-system
 
+## Boundary-backed sources for adjoint studies (`3gc12.11.12`)
+
+`LoweringRegistry::with_boundary_backed_sources` lowers named constant power
+effort sources onto `ControlledSource::effort` and constant heat sources onto
+`Heater::commanded()`, driving port `"command"` with a `System::boundary` at
+the declared constant value. Omission preserves default `Force` / `Heater`
+lowering bit-for-bit. Exposing the constant level on a kernel boundary lets
+`System::trajectory_adjoint` and `System::step_sensitivity_adjoint` compute
+exact reverse-mode sensitivities with respect to source levels without adding
+custom pairings. No-claim: only constant effort/heat sources are lowered this
+way; time-varying waveforms retain their ordinary source path.
+
 ## Opt-in per-block wall timing (bead `frankensim-rc-1109-root-3gc12.15.4`)
 
 `System::set_block_timing_enabled(bool)`, `reset_block_timings()`, and
@@ -5726,3 +5738,54 @@ back accepted state, clock, and ledger atomically. Three reusable elements
 `ThresholdSwitch`) share this path in `tests/event_guards_and_resets.rs`. No
 claim: Zeno accumulation past `settle_velocity_m_s`, simultaneous multi-body
 oblique impulse complementarity, or hidden multiple zeros inside one trial step.
+
+## One cancellation idiom and one refusal path (3gc12.10.4)
+
+Kernel stepping and analysis drivers carry cooperative cancellation through
+`&fs_exec::Cx` only (`Cx::cancel_predicate` adapts `&Cx` at unmigrated closure
+boundaries such as `fs-la`). Component and interface refusals cross solver
+boundaries via `Result` (`FallibleNonlinearProblem`, `FallibleLinearOp` /
+`solve_fallible_gmres`, `ift_gradient_matfree_fallible`, and
+`FallibleOrbitProblem` / `solve_hb_fallible_scaled_seeded`), never via `NaN`
+encoding or `RefCell<Option<_>>` side latches. `cancellation_and_refusal.rs`
+verifies G4 cancellation storms with bit-identical checkpoint rollback and
+resumption, verbatim mid-solve owner error propagation across all driver modes
+and analysis entry points, and zero refusal latches in `crates/fs-system/src`.
+No claim: removing internal zero-allocation scratch `RefCell` buffers or
+migrating legacy `fs-couple` solvers.
+
+## Tracked Component Oracle Table (`frankensim-rc-1109-root-3gc12.14.1`)
+
+`data/validation/component_oracles.json` (schema
+`frankensim.component_oracles.v1`) records one row per canonical `Component`
+type path (generic parameters stripped): `component`, `oracle_kind`
+(`closed_form`, `manufactured`, `measured`, `law_point`, or
+`self_consistency`), `counts_as_validation`, `expected_order`, `observed_order`,
+`tolerance`, and `test_path`. `fs_system::ComponentOracleTable` embeds the
+tracked table and enforces two invariants at parse, insert, registration, and
+lowering time:
+
+- Rows with `oracle_kind = self_consistency` require
+  `counts_as_validation = false` and do not satisfy the lowering gate.
+- Validated rows (`counts_as_validation = true`) require finite orders,
+  positive tolerance, non-empty `test_path`, and
+  `|observed_order - expected_order| <= tolerance`.
+
+`LoweringRegistry::register_*_verified` checks every declared Component against
+the active table before inserting a constructor and refuses unregistered or
+`self_consistency`-only Components with `LoweringError::MissingOracleRow`.
+`LoweringRegistry::lower`, `LoweringRegistry::lower_acoustic_spec`, and every
+`LoweringGraph::add*` method enforce `require_validated_type::<C>()` at
+lowering time. `try_register_kernel_defaults`, `owners::try_register_owners`,
+and `fs_runtime::live_source::register_runtime_inputs` register through the
+verified API.
+
+`tests/component_order_oracles.rs`, `tests/owner_component_oracles.rs`
+(`--features slices,plate-slices,conduction-slices`),
+`crates/fs-runtime/src/live_source.rs`, and
+`crates/fs-bem/tests/observation_transfers.rs::cq_order_ladder` exercise every
+tracked Component through `check_temporal_order` or `fs_mms::OrderGate` and
+emit canonical `OrderVerdict::json_line` JSONL. No claim: an order row proves
+convergence only on the tested regime and reference; it does not certify
+untested material ranges, coupled assemblies, or spatial discretization beyond
+the cited test.
