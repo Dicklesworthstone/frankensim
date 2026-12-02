@@ -1,0 +1,97 @@
+{
+  "schema": "frankensim.known-red-comparisons.v1",
+  "bead": "frankensim-rc-1109-root-3gc12.14.3",
+  "policy": "Every non-asserted, report-only, or unmodeled experimental comparison in the workspace must either become an asserting gate or appear here with an explicit owner, tracking bead, and physical reason.",
+  "entries": [
+    {
+      "id": "level-c-markal-kul-2026-micro-pin-fin",
+      "file": "data/vv-corpus/level-c/markal-kul-2026/supplementary.zip",
+      "symbol": "markal-kul-2026-fin-distribution",
+      "dataset_id": "markal-kul-2026-fin-distribution",
+      "status": "known-red-model-gap",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.14.3",
+      "reason": "MH-0..MH-3 are 500 um square micro-pin-fin arrays in copper with water; single-channel CHT without the pin-fin wake array misses measured Nu by -11% (isothermal) to +30% (isoflux) and cooling-cht does not yet report channel pressure drop for friction factor f."
+    },
+    {
+      "id": "level-c-nunes-2023-two-phase-boiling",
+      "file": "data/vv-corpus/level-c/nunes-2023/digitized.tsv",
+      "symbol": "nunes-2023-micro-pin-fin",
+      "dataset_id": "nunes-2023-micro-pin-fin",
+      "status": "known-red-model-gap",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.14.3",
+      "reason": "HFE-7100 micro-pin-fin subcooled flow boiling spans superheats up to +5.0 K; FrankenSim has no two-phase boiling heat-transfer owner yet."
+    },
+    {
+      "id": "level-c-martin-moyce-1952-fine-lattice",
+      "file": "crates/fs-lbm/tests/d3q19_freesurface3.rs",
+      "symbol": "lbm3_105_martin_moyce_front",
+      "dataset_id": "martin-moyce-1952-square-column",
+      "status": "known-red-coarse-lattice",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.14.3",
+      "reason": "Coarse a=8 lattice asserts monotone advance, z <= 2.2*t*+1, and a finite coarse deviation ceiling; fine-lattice central-band validation against Martin-Moyce 1952 requires a > 8 free-surface mesh ladder and resolved digitization uncertainty."
+    },
+    {
+      "id": "gt-s1-carcagno-70-percent-damping-gate",
+      "file": "crates/fs-couple/tests/gt_s1_plate_radiation_q.rs",
+      "symbol": "authored_soundboard_radiation_q_meets_the_prediction_and_is_validated_against_carcagno",
+      "dataset_id": "acoustic-carcagno-2018-mode1",
+      "status": "known-red-model-gap",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.12.7",
+      "reason": "Baffled bare top plate plus material loss does not reach 70% of measured Carcagno 2018 guitar damping at every mode because ribs, back, braces, cavity/sound-hole, and joint losses are omitted; higher-ka (3,1)/(1,5)/(3,3) closed-form volume-source estimates omit modal cancellation."
+    },
+    {
+      "id": "clarinet-reed-21notes-loose-band-coverage",
+      "file": "data/instruments/grades/clarinet/reed-21notes-cf77507e0.json",
+      "symbol": "instruments.clarinet-reed",
+      "dataset_id": null,
+      "status": "known-red-model-gap",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.12.7",
+      "reason": "141 of 315 loose and 120 of 315 strict measures fall inside real-vs-real reference rulers; tracked under structural-loss and embouchure refinement."
+    },
+    {
+      "id": "fs-lbm-nsf3-coarse-rung-diagnostics",
+      "file": "crates/fs-lbm/tests/nsf3_qualification.rs",
+      "symbol": "nsf3_qualification",
+      "dataset_id": null,
+      "status": "diagnostic-tracked",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.14.3",
+      "reason": "Coarse 32-point rung and closed-box compression diagnostics in nsf3_qualification.rs and nsf3_battery.rs are resolution-diagnostic metrics outside the asserted asymptotic convergence gate."
+    },
+    {
+      "id": "fs-vfit-50us-causality-probe",
+      "file": "crates/fs-vfit/src/causality.rs",
+      "symbol": "causality",
+      "dataset_id": null,
+      "status": "diagnostic-tracked",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.14.3",
+      "reason": "The 50 us high-frequency probe beyond the fitted passivity band is diagnostic-only outside the verified passivity frequency range."
+    },
+    {
+      "id": "fs-couple-instrument-qualitative-diagnostics",
+      "file": "crates/fs-couple/tests/flue_gates.rs",
+      "symbol": "flue_gates",
+      "dataset_id": null,
+      "status": "diagnostic-tracked",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.12.7",
+      "reason": "Unmodeled lip-geometry/reed-cane/bar-strike/shell-alpha sensitivity prints in flue_gates.rs, flue_jet_phase.rs, cane_reed_card.rs, xylophone_bar.rs, and material_strings/body/shell/tests.rs are exploratory sensitivity logs tracked under .12.7."
+    },
+    {
+      "id": "fs-flyer-dragledger-bearer-diagnostic",
+      "file": "crates/fs-flyer/tests/dragledger_battery.rs",
+      "symbol": "dragledger_battery",
+      "dataset_id": null,
+      "status": "diagnostic-tracked",
+      "owner": "jemanuel",
+      "bead": "frankensim-rc-1109-root-3gc12.13.3",
+      "reason": "Secondary bearer breakdown prints in dragledger_battery.rs accompany the asserted total-drag closure gate and are tracked under .13.3."
+    }
+  ]
+}

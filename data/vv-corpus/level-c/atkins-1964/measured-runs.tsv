@@ -1,0 +1,10 @@
+run_id	branch	normal_pressure_pa	contact_conductance_w_m2_k	contact_resistance_m2_k_w	interface_temp_range_c	thermocouple_uncertainty_k	heat_flow_rel_uncertainty	source_locator
+run-23	ascending	70000	1556	6.4267e-4	24.0..32.7	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14
+run-24	ascending	313000	3164	3.1606e-4	16.2..20.0	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14
+run-25	ascending	1123000	4408	2.2686e-4	24.0..32.7	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14
+run-26	ascending	2191000	5419	1.8454e-4	24.0..32.7	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14
+run-27	ascending	5208000	15773	6.3400e-5	24.0..32.7	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14
+run-28	ascending	7696000	32314	3.0946e-5	24.0..32.7	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14
+run-29	descending-held-out	5649000	20408	4.9000e-5	24.0..32.7	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14
+run-30	descending-held-out	3761000	10235	9.7704e-5	24.0..32.7	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14
+run-31	descending-held-out	2886000	6055	1.6515e-4	24.0..32.7	0.3	0.025	NASA-TM-X-56300 Table II sample 13-14

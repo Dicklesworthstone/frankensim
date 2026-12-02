@@ -1,0 +1,6 @@
+mode	measured_frequency_hz	theory_frequency_hz	envelope_rtol	source_locator	notes
+1	689.0	718.1	0.08	Olson & Hazell 1977 via Srivastava 2004 Table 4 and Thinh 2013 Table 1	Clamped 203x203x1.37mm Al plate with 6.35x12.7mm central rib; two-source verified
+2	725.0	751.4	0.08	Olson & Hazell 1977 via Srivastava 2004 Table 4 and Thinh 2013 Table 1	Clamped 203x203x1.37mm Al plate with 6.35x12.7mm central rib; two-source verified
+3	961.0	997.4	0.08	Olson & Hazell 1977 via Srivastava 2004 Table 4 and Thinh 2013 Table 1	Clamped 203x203x1.37mm Al plate with 6.35x12.7mm central rib; two-source verified
+4	986.0	1007.1	0.08	Olson & Hazell 1977 via Srivastava 2004 Table 4 and Thinh 2013 Table 1	Clamped 203x203x1.37mm Al plate with 6.35x12.7mm central rib; two-source verified
+5	1376.0	1419.8	0.08	Olson & Hazell 1977 via Srivastava 2004 Table 4 and Thinh 2013 Table 1	Clamped 203x203x1.37mm Al plate with 6.35x12.7mm central rib; two-source verified
