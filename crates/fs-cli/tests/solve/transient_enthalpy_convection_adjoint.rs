@@ -127,6 +127,7 @@ fn uniform_project(input: Inputs, natural: bool) -> (ProjectSpec, Vec<u8>) {
     if natural {
         setup.boundaries[0].condition = natural_condition(INLET_K);
     }
+    cover_declared_ambients(&mut spec);
     (spec, bytes)
 }
 
@@ -572,7 +573,9 @@ fn g1_native_forced_air_enthalpy_controls_match_fresh_initial_power_and_density_
     close(n(peak_fan, "dtemperature_dspeed_ratio_k"), 0.0, 0.0);
 
     // The same physical operating point at a declared domain endpoint has
-    // no two-sided speed derivative. Keep its bank and explicit reason.
+    // no two-sided speed derivative. Keep its bank and explicit reason. The
+    // domain must still contain the nominal speed 1 (0 < low <= 1 <= high), so
+    // 1.2 can only be its upper end.
     let mut endpoint_spec = spec.clone();
     endpoint_spec
         .cooling
@@ -583,7 +586,7 @@ fn g1_native_forced_air_enthalpy_controls_match_fresh_initial_power_and_density_
         .unwrap()
         .banks[0]
         .speed_ratio_domain
-        .0 = speed;
+        .1 = speed;
     let endpoint = run(&endpoint_spec, &bytes, &cards, Some(FINAL));
     close(
         endpoint.final_temperature(),
@@ -754,6 +757,7 @@ fn mixed_project(input: Inputs, card: &str) -> (ProjectSpec, Vec<u8>) {
         condition: natural_condition(350.0),
     });
     radiation_product::declare(&mut spec, card, "natural-wall", 270.0);
+    cover_declared_ambients(&mut spec);
     let radiation = spec
         .cooling
         .as_mut()

@@ -138,6 +138,12 @@ fn g3_native_capacity_bath_keeps_nonlinear_air_natural_and_radiation_feedback() 
             correlation: "convection.churchill-chu-vertical-plate".into(),
         };
     radiation_product::declare(&mut spec, &radiation_card, "air-face-1", 280.0);
+    // `declare` pins the envelope to 293.15 K. It must hold the 315 K inlets and
+    // the 350 K natural reservoir inside the [280, 360] K conductivity card, and
+    // keep driven_air_project's 315 K midpoint.
+    let envelope = spec.envelope.as_mut().unwrap();
+    envelope.ambient_lo.value = 280.0;
+    envelope.ambient_hi.value = 350.0;
     let radiation = spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
         .radiation.as_mut().unwrap();
     radiation.max_iterations = 32;

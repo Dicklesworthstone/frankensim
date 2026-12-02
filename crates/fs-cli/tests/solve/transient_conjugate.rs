@@ -609,6 +609,7 @@ fn g3_native_capacity_air_adjoint_matches_implicit_trajectory_and_physical_contr
         if let Some(ambient) = reservoir {
             radiation_product::declare(&mut spec, &card, "air", ambient);
         }
+        cover_declared_ambients(&mut spec);
         let plain = run(&spec, &cards, &bytes);
         let mut requested = spec.clone();
         request_air_adjoint(&mut requested, "temperature-final-adjoint");
@@ -728,6 +729,7 @@ fn mixed_adjoint_project(card: &str) -> (ProjectSpec, Vec<u8>) {
     // Radiation on the downstream air port exercises its combined Robin
     // reference's off-diagonal response to the upstream wall.
     radiation_product::declare(&mut spec, card, "air", 270.0);
+    cover_declared_ambients(&mut spec);
     let radiation = spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
         .radiation.as_mut().unwrap();
     radiation.max_iterations = 24;

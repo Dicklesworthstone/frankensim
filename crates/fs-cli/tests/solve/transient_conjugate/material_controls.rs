@@ -61,6 +61,15 @@ fn mixed_fixture(scale: f64) -> (ProjectSpec, CardPackSet, Vec<u8>) {
     let (cards, radiation_card) = radiation_product::emissivity_cards(&base, EMISSIVITY);
     let (mut spec, bytes) = mixed_adjoint_project(&radiation_card);
     rebind_to(&mut spec, &cards);
+    // This card is valid over [280, 360] K only: the binding and the envelope
+    // (the 293.15 K inlet and the 350 K natural reservoir, with the 1 K margin
+    // `cover_declared_ambients` leaves) must stay inside it.
+    let binding = &mut spec.materials.as_mut().unwrap()[0];
+    binding.temp_lo.value = 280.0;
+    binding.temp_hi.value = 360.0;
+    let envelope = spec.envelope.as_mut().unwrap();
+    envelope.ambient_lo.value = INLET_K - 1.0;
+    envelope.ambient_hi.value = 351.0;
     (spec, cards, bytes)
 }
 

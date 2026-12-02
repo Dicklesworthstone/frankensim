@@ -526,6 +526,7 @@ fn mixed_plateau_project(card: &str) -> (ProjectSpec, Vec<u8>) {
             },
         });
     radiation_product::declare(&mut spec, card, "natural-wall", RADIATION_K);
+    cover_declared_ambients(&mut spec);
     let radiation = spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
         .radiation.as_mut().unwrap();
     radiation.relaxation = 1.0;

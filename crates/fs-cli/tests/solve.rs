@@ -4812,6 +4812,47 @@ fn rebind_to(spec: &mut ProjectSpec, cards: &CardPackSet) {
     binding.state = pack.identity().to_string();
 }
 
+/// Project validation requires every natural-convection ambient and airflow
+/// inlet to lie inside the envelope's ambient range. Widen that range about its
+/// midpoint, in whole kelvins with at least 1 K to spare, until it covers every
+/// one this spec declares, so finite-difference probes of them stay inside too.
+/// Call it after `radiation_product::declare`, which pins the range to 293.15 K.
+/// The midpoint (the flow network's air density, the steady initial guess) does
+/// not move.
+fn cover_declared_ambients(spec: &mut ProjectSpec) {
+    let setup = spec.cooling.as_ref().unwrap().conduction.as_ref().unwrap();
+    let reservoirs: Vec<f64> = setup
+        .boundaries
+        .iter()
+        .filter_map(|boundary| match &boundary.condition {
+            ThermalBoundaryCondition::NaturalConvection {
+                ambient_temperature: t,
+                ..
+            }
+            | ThermalBoundaryCondition::AirflowConvection {
+                inlet_temperature: t,
+                ..
+            } => Some(t.value),
+            _ => None,
+        })
+        .collect();
+    let envelope = spec.envelope.as_mut().unwrap();
+    // The same expression the solver uses for density and the initial guess.
+    let middle = (envelope.ambient_lo.value + envelope.ambient_hi.value) / 2.0;
+    let reach = reservoirs
+        .iter()
+        .chain([envelope.ambient_lo.value, envelope.ambient_hi.value].iter())
+        .map(|temperature| (temperature - middle).abs())
+        .fold(0.0_f64, f64::max);
+    let half = (reach + 1.0).ceil();
+    envelope.ambient_lo.value = middle - half;
+    envelope.ambient_hi.value = middle + half;
+    assert_eq!(
+        ((envelope.ambient_lo.value + envelope.ambient_hi.value) / 2.0).to_bits(),
+        middle.to_bits()
+    );
+}
+
 /// Run the conjugate fixture to completion with the given cards and return
 /// (run id, QoI receipt text, conduction receipt text, solution artifact text).
 fn run_conjugate_to_completion(

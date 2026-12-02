@@ -95,6 +95,7 @@ fn project(bytes: &[u8], ambient: f64) -> ProjectSpec {
     }
     spec.envelope.as_mut().unwrap().ambient_lo.value = INLET_K;
     spec.envelope.as_mut().unwrap().ambient_hi.value = INLET_K;
+    cover_declared_ambients(&mut spec);
     spec.solver.as_mut().unwrap().tolerance_rel = 1e-12;
     spec
 }
@@ -235,7 +236,11 @@ fn g1_native_transient_mixed_convection_composes_endpoint_conductivity_and_radia
         let (cards, card) = radiation_product::emissivity_cards(&base, EMISSIVITY);
         let mut spec = project(&bytes, 340.0);
         rebind_to(&mut spec, &base);
+        // `declare` pins the envelope to 293.15 K; keep project()'s, centred on
+        // the 315 K inlet.
+        let envelope = spec.envelope.clone();
         radiation_product::declare(&mut spec, &card, "natural-wall", RADIATION_K);
+        spec.envelope = envelope;
         let (_, receipt, field) = run(&spec, &cards, &bytes);
         final_temperatures.push(check_run(&receipt, &field, 340.0, kind == "nonlinear", true));
     }
@@ -246,7 +251,7 @@ fn g1_native_transient_mixed_convection_composes_endpoint_conductivity_and_radia
 #[test]
 fn g0_native_transient_mixed_failures_publish_no_partial_endpoint() {
     let bytes = tetra_stl();
-    for failure in ["air-card-domain", "radiation-work", "transient-adjoint"] {
+    for failure in ["air-card-domain", "radiation-work"] {
         let base = transient_product::transient_conductivity_cards("constant-scalar");
         let (cards, card) = radiation_product::emissivity_cards(&base, EMISSIVITY);
         let mut spec = project(&bytes, 340.0);
@@ -260,17 +265,13 @@ fn g0_native_transient_mixed_failures_publish_no_partial_endpoint() {
                 }
                 "cli-solve-conduction-airflow-card-domain"
             }
-            "radiation-work" => {
+            _ => {
+                // `declare` pins the envelope to 293.15 K; keep project()'s.
+                let envelope = spec.envelope.clone();
                 radiation_product::declare(&mut spec, &card, "natural-wall", RADIATION_K);
+                spec.envelope = envelope;
                 spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
                     .radiation.as_mut().unwrap().max_iterations = 1;
-                "cli-solve-conduction-transient"
-            }
-            _ => {
-                spec.outputs.as_mut().unwrap().push(OutputRequest {
-                    name: "temperature-final-adjoint".to_string(),
-                    kind: "report".to_string(), region: None,
-                });
                 "cli-solve-conduction-transient"
             }
         };
@@ -279,9 +280,29 @@ fn g0_native_transient_mixed_failures_publish_no_partial_endpoint() {
         let error = run_solve(
             &ledger, &CancelGate::new_clock_free(), &mut benign_clock(),
             &decode(&spec), &cards, &mut Vec::new(),
-        ).unwrap_err();
+        ).expect_err(failure);
         assert_eq!(error.code, expected, "{failure}: {error:?}");
         assert_eq!(artifacts_of_kind(&ledger, "solve-conduction-solution"), 0,
             "{failure} must preserve only the completed predecessor stages");
     }
+    // This list once refused a final-temperature adjoint too. Driver 78
+    // (4718a28bdb) admitted capacity-trajectory adjoints through natural and
+    // forced air; transient_conjugate.rs checks their values against fresh
+    // solves. The same mixed project now completes with an adjoint receipt.
+    let base = transient_product::transient_conductivity_cards("constant-scalar");
+    let (cards, _) = radiation_product::emissivity_cards(&base, EMISSIVITY);
+    let mut spec = project(&bytes, 340.0);
+    rebind_to(&mut spec, &base);
+    spec.outputs.as_mut().unwrap().push(OutputRequest {
+        name: "temperature-final-adjoint".to_string(),
+        kind: "report".to_string(),
+        region: None,
+    });
+    let (_, receipt, _) = run(&spec, &cards, &bytes);
+    assert_eq!(
+        receipt
+            .path(&["transient", "adjoint"])
+            .and_then(|adjoint| adjoint.str_field("schema")),
+        Some("fs-cli-native-transient-adjoint-v1")
+    );
 }

@@ -110,6 +110,7 @@ fn g1_mixed_adjoint_retains_the_primal_and_differentiates_both_heat_paths() {
             radiation.heat_tolerance.value = 1e-10;
             cards
         } else { base_cards };
+        cover_declared_ambients(&mut spec);
         spec.solver.as_mut().unwrap().tolerance_rel = 1e-11;
         let (baseline, baseline_field) = run(&spec, &bytes, &cards);
         let mut requested = spec.clone();

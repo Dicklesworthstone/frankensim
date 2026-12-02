@@ -621,6 +621,7 @@ fn g3_native_capacity_natural_adjoint_differentiates_hot_cold_and_radiative_hist
             if radiative {
                 radiation_product::declare(&mut spec, &card, "air", ADJOINT_RADIATION_RESERVOIR_K);
             }
+            cover_declared_ambients(&mut spec);
             let plain = run(&spec, &cards, &bytes);
             let mut requested = spec.clone();
             request_natural_adjoint(&mut requested, "temperature-final-adjoint");

@@ -162,6 +162,7 @@ fn g3_mixed_convection_keeps_radiation_out_of_both_convective_heat_accounts() {
     let (_, baseline) = run(&spec, &bytes, &fixture_cards());
     let (cards, card) = radiation_product::emissivity_cards(&fixture_cards(), 0.85);
     radiation_product::declare(&mut spec, &card, "natural-wall", 293.15);
+    cover_declared_ambients(&mut spec);
     let (receipt, field) = run(&spec, &bytes, &cards);
     let natural_heat = check_balance(&receipt, 300.0);
     assert_ne!(field.get("temperature"), baseline.get("temperature"));
@@ -284,6 +285,7 @@ fn g3_mixed_adaptive_radiation_keeps_reservoir_heat_out_of_air_transport() {
     for reservoir in [293.15, 310.0] {
         let mut spec = project(&bytes, 300.0);
         radiation_product::declare(&mut spec, &card, "natural-wall", reservoir);
+        cover_declared_ambients(&mut spec);
         adaptive_controls(&mut spec);
         let (receipt, _) = run(&spec, &bytes, &cards);
         check_adaptive_comparison(&receipt, true);
