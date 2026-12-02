@@ -15,10 +15,11 @@ dispatcher. All of it is compiled only for x86-64.
 - The bodies (`factor_body`, `solve_body` in `cancellable.rs`; `panel_body`,
   `upper_body`, `trailing_body` in `blocked.rs`) are ordinary safe Rust: slice indexing, `split_at_mut`, `f64::mul_add`, `C64` division and
   magnitude. No intrinsics, raw pointers, transmutes or inline assembly.
-- Bit identity: every complex product is `a.re.mul_add(b.re, -(a.im * b.im))`,
-  `a.re.mul_add(b.im, a.im * b.re)`, exactly `C64`'s `Mul`. `f64::mul_add` is one
-  correctly rounded IEEE-754 fused operation under both codegens (a library
-  call on baseline x86-64, `vfmadd` here), so each value is identical.
+- Bit identity: every complex product uses Kahan's compensated `sum_products`
+  (`a.re*b.re - a.im*b.im`, `a.re*b.im + a.im*b.re`), matching `fs_math::C64`'s
+  `Mul` (`cdad81deeb`). Each `f64::mul_add` is one correctly rounded IEEE-754
+  fused operation under both codegens (a library call on baseline x86-64,
+  `vfmadd` here), so each value is identical.
 
 ## Aliasing assumptions
 

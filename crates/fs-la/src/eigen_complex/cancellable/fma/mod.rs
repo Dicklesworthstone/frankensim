@@ -1,12 +1,12 @@
 //! x86 FMA-codegen capsule for the complex LU (WhiteAnchor mail 5404). Baseline
-//! x86-64 lowers every `f64::mul_add` (two per complex product) to a call of the
-//! libm/compiler-builtins `fma()`: a 2080-panel Burton-Miller sample spent about
-//! 700 s in this factorization on trj. This capsule recompiles the SAME
-//! `#[inline(always)]` factor and solve bodies under
-//! `#[target_feature(enable = "fma")]`, where `mul_add` is one native fused
-//! instruction. IEEE-754 fma is correctly rounded under both codegens, so the
-//! results are BIT-IDENTICAL to the portable path, pinned by the crate's tests
-//! against the frozen original operation graph. The blocked elimination's
+//! x86-64 lowers every `f64::mul_add` (four per Kahan-compensated complex
+//! product) to a call of the libm/compiler-builtins `fma()`: a 2080-panel
+//! Burton-Miller sample spent about 700 s in this factorization on trj. This
+//! capsule recompiles the SAME `#[inline(always)]` factor and solve bodies
+//! under `#[target_feature(enable = "fma")]`, where `mul_add` is one native
+//! fused instruction. IEEE-754 fma is correctly rounded under both codegens,
+//! so the results are BIT-IDENTICAL to the portable path, pinned by the crate's
+//! tests against the frozen original operation graph. The blocked elimination's
 //! panel, upper-block and trailing bodies are recompiled the same way.
 //! Registered capsule; SAFETY.md beside. aarch64 and x86-64 CPUs without FMA
 //! run the portable bodies.

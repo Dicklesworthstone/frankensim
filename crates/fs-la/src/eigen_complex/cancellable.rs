@@ -35,13 +35,33 @@ fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), LuComplexError> {
     if cancelled() { Err(LuComplexError::Cancelled) } else { Ok(()) }
 }
 
-/// The complex product exactly as `C64`'s `Mul` forms it (two fused
-/// multiply-adds, same operands and order). `C64`'s operator is not inlined
-/// across crates, so the FMA capsule would otherwise keep a per-product call.
+/// Kahan's compensated `a*b + c*d`, matching `fs_math::C64`'s `Mul`
+/// (Jeannerod et al., Algorithm A3; commit `cdad81deeb`) so the inlined FMA
+/// capsule stays bit-identical to `C64::mul`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // must inline INTO the fma capsule's target_feature fns
+fn sum_products(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let product = c * d;
+    let sum = a.mul_add(b, product);
+    let error = c.mul_add(d, -product);
+    if error.is_finite() && error != 0.0 {
+        sum + error
+    } else {
+        sum
+    }
+}
+
+/// The complex product exactly as `C64`'s `Mul` forms it (Kahan compensated
+/// `sum_products`, four fused multiply-adds, same operands and order).
+/// `C64`'s operator is not inlined across crates, so the FMA capsule would
+/// otherwise keep a per-product call.
 #[inline(always)]
 #[allow(clippy::inline_always)] // must inline INTO the fma capsule's target_feature fns
 fn product(a: C64, b: C64) -> C64 {
-    C64::new(a.re.mul_add(b.re, -(a.im * b.im)), a.re.mul_add(b.im, a.im * b.re))
+    C64::new(
+        sum_products(a.re, b.re, -a.im, b.im),
+        sum_products(a.re, b.im, a.im, b.re),
+    )
 }
 
 /// `C64`'s `Sub`, inlined for the same reason.

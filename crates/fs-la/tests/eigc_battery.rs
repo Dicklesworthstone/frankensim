@@ -179,8 +179,10 @@ fn chebyshev_companion_roots() {
     );
 }
 
-/// Recorded on aarch64-apple (M4 Pro); must match on x86-64 (trj).
-const GOLDEN_HASH: u64 = 0xf78c_fbae_5f12_b4d4;
+/// Recorded on aarch64-apple after `cdad81deeb` upgraded `fs_math::C64::mul`
+/// to Kahan's compensated `sum_products` (previous pin `0xf78c_fbae_5f12_b4d4`);
+/// must match on x86-64 (trj).
+const GOLDEN_HASH: u64 = 0xbd5c_f56b_9137_cc67;
 
 #[test]
 fn eigc_golden_hash() {
