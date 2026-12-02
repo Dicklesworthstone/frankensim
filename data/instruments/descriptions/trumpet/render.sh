@@ -166,13 +166,16 @@ done
 # as trumpet-v2-a5.head (modal_baffle, breath bore_gas, observer_gas, constriction_noise, q=1.4,
 # inelastic rim stop, 5.83 mm ML bore, 61.12 mm #37 bell) with open (0.49500 m), 2nd-valve
 # (0.57936 m), or 1+2-valve (0.76340 m) cylinder length and a crisp 25 ms tongued brass attack.
-# Format: "note:cyl-len:pre-stress:attack-Pa:sustain-Pa"
-FULL_STACK_HOLDS=${FULL_STACK_HOLDS-"G3:7.6340000e-01:7.8e-1:1e4:4.802e3 Bb3:4.9500000e-01:9.2e-1:1.1e4:5.71e3 E4:5.7936000e-01:1.27e0:1.3e4:8.08e3 F4:4.9500000e-01:1.39e0:1.4e4:8.56e3"}
+# Format: "note:cyl-len:valve-desc:pre-stress:attack-Pa:sustain-Pa"
+FULL_STACK_HOLDS=${FULL_STACK_HOLDS-"G3:7.6340000e-01:1+2-valve_+268.4mm_loop_(total_1.6871m):7.8e-1:1e4:4.802e3 Bb3:4.9500000e-01:open_valves_(total_1.4187m):9.2e-1:1.1e4:5.71e3 E4:5.7936000e-01:2nd-valve_+84.36mm_loop_(total_1.5031m):1.27e0:1.3e4:8.08e3 F4:4.9500000e-01:open_valves_(total_1.4187m):1.39e0:1.4e4:8.56e3"}
 compose_full_stack() {
-  local file=$1 cyl=$2 tension=$3 attack=$4 sustain=$5
+  local file=$1 cyl=$2 vdesc=$3 tension=$4 attack=$5 sustain=$6
+  local vlabel="${vdesc//_/ }"
   {
     printf 'frankensim-lip-performance-v1\naudio %d %d\n' "$RATE" $((RATE * 7 / 2))
-    sed "s/cylinder 5\.8300000e-03 5\.7936000e-01/cylinder 5.8300000e-03 ${cyl}/" "$DIR/trumpet-v2-a5.head"
+    sed -e "s/cylinder 5\.8300000e-03 5\.7936000e-01/cylinder 5.8300000e-03 ${cyl}/" \
+        -e "s/^bore_source .*/bore_source Tournemenne and Chabassier (2019) openwind Tr_co_MP baseline + Bach 180S37 ML 5.83 mm valve bore, ${vlabel}, + 61.12 mm (#37) bell rim/" \
+        "$DIR/trumpet-v2-a5.head"
     printf 'schedule\nfrankensim-gesture-schedule-v1\ncontrol_rate_hz\t700\ntracks\t2\n'
     printf 'track\tblow\tblowing-pressure\ninitial\tpressure-pa\t0e0\nevents\t2\n'
     printf 'event\t0e0\t2.5e-2\tpressure-pa\t%s\n' "$attack"
@@ -181,9 +184,9 @@ compose_full_stack() {
   } > "$file"
 }
 for fhold in $FULL_STACK_HOLDS; do
-  IFS=: read -r fnote fcyl ftension fattack fsustain <<< "$fhold"
+  IFS=: read -r fnote fcyl fvdesc ftension fattack fsustain <<< "$fhold"
   fname="hold-full-${fnote}"
-  compose_full_stack "$OUT/$fname.performance" "$fcyl" "$ftension" "$fattack" "$fsustain"
+  compose_full_stack "$OUT/$fname.performance" "$fcyl" "$fvdesc" "$ftension" "$fattack" "$fsustain"
   render "$fname"
 done
 # Second-valve A5 (8th partial, 880 Hz): uses trumpet-v2-a5.head (1.5031 m, passive p8 = 838.0 Hz)
