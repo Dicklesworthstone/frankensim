@@ -17,6 +17,18 @@
 
 ## New sections (newest first)
 
+### Resolved finite-reservoir inventory
+
+The resolved reservoir retains streamed mass and sensible energy with the
+existing double-double arithmetic. Its pressure and temperature still come
+from the original material law in binary64. The owner audits the rounded
+material endpoint against the conserved inventory using the declared mass
+and energy tolerances. Small transfers accumulate until the material state
+can respond, and the frame reports the conserved increments even when two
+rounded endpoints agree. The flow exchange and any subsequent heat or
+midpoint volume work remain private until the fluid, duct, and reservoir
+accept together.
+
 ### Rigid closure work and loss
 
 When the opening coordinate lands at its rigid stop, the contact solve

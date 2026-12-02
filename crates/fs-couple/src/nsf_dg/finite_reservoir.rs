@@ -10,6 +10,7 @@
 
 use super::*;
 use fs_lbm::nsf3::NsfReservoirExchange;
+use fs_math::dd::Dd;
 use fs_material::thermochemical_gas::energy::{
     GasEnergyError, parcel::{ClosedGasParcel, midpoint::GasHeatVolumeStep},
 };
@@ -103,6 +104,8 @@ pub struct NsfFiniteReservoirFrame {
     pub final_volume_m3: f64,
     pub initial_mass_kg: f64,
     pub final_mass_kg: f64,
+    /// Change in retained inventory, including increments below the spacing
+    /// of the binary64 material masses reported at the endpoints.
     pub mass_change_kg: f64,
     pub mass_residual_kg: f64,
     pub initial_pressure_pa: f64,
@@ -112,8 +115,8 @@ pub struct NsfFiniteReservoirFrame {
     /// Storage in the same fixed sensible chart as the NSF total energy.
     pub initial_sensible_energy_j: f64,
     pub final_sensible_energy_j: f64,
-    /// Original source internal-energy increment plus actual mass change times
-    /// original sensible specific energy; no absolute formation subtraction.
+    /// Change in retained sensible energy, including the bounded difference
+    /// between the conserved inventory and the rounded material state.
     pub sensible_energy_change_j: f64,
     /// Actual whole-source storage minus streamed energy, supplied heat and
     /// negative work by the gas: Delta U - (E_NSF + Q - W) [J].
@@ -132,12 +135,37 @@ pub struct NsfFiniteReservoirFrame {
 pub(super) struct FiniteReservoir {
     pub(super) aperture: usize,
     gas: Inventory,
+    storage: ConservedStorage,
     limits: NsfFiniteReservoirLimits,
 }
 
 pub(super) struct Candidate {
     gas: Inventory,
+    storage: ConservedStorage,
     frame: NsfFiniteReservoirFrame,
+}
+
+/// Conserved extensive quantities plus the original sensible chart at the
+/// rounded material temperature. The chart advances through direct caloric
+/// increments, so repeated projection cannot reintroduce formation-energy
+/// cancellation or discard sub-ULP thermal changes.
+#[derive(Clone, Copy)]
+struct ConservedStorage {
+    mass_kg: Dd,
+    sensible_energy_j: Dd,
+    specific_sensible_j_kg: Dd,
+}
+
+impl ConservedStorage {
+    fn new(gas: &Inventory) -> Self {
+        let mass_kg = Dd::from_f64(gas.mass_kg());
+        let specific_sensible_j_kg = Dd::from_f64(gas.sensible_specific_energy_j_kg());
+        Self {
+            mass_kg,
+            sensible_energy_j: mass_kg * specific_sensible_j_kg,
+            specific_sensible_j_kg,
+        }
+    }
 }
 
 fn material(error: GasEnergyError) -> NsfDgError {
@@ -185,7 +213,8 @@ impl FiniteReservoir {
             ));
         }
         poll(gate)?;
-        Ok(Self { aperture, gas, limits })
+        let storage = ConservedStorage::new(&gas);
+        Ok(Self { aperture, gas, storage, limits })
     }
 
     pub(super) fn thermochemical(&self) -> Option<&ClosedGasParcel> {
@@ -198,7 +227,7 @@ impl FiniteReservoir {
             volume_m3: self.gas.volume_m3(),
             mass_kg: self.gas.mass_kg(),
             gas: *self.gas.state(),
-            sensible_energy_j: self.gas.mass_kg() * self.gas.sensible_specific_energy_j_kg(),
+            sensible_energy_j: self.storage.sensible_energy_j.to_f64(),
             energy_reference_j_kg: self.gas.energy_reference_j_kg(),
             source_kind: self.gas.source_kind(),
         }
@@ -339,12 +368,13 @@ impl<L: Lattice3<27>> NsfDg<L> {
 /// All four energy/mass corners are checked; sensible energy may have either sign.
 fn admit_envelope(
     owner: &FiniteReservoir, exchange: &NsfReservoirExchange, gate: &CancelGate,
-) -> Result<(f64, f64), NsfDgError> {
+) -> Result<(), NsfDgError> {
     poll(gate)?;
     let old = &owner.gas;
-    let mass = old.mass_kg();
-    let sensible = old.sensible_specific_energy_j_kg();
-    let energy = mass * sensible;
+    let storage = owner.storage;
+    let mass = storage.mass_kg.to_f64();
+    let sensible = storage.specific_sensible_j_kg.to_f64();
+    let energy = storage.sensible_energy_j.to_f64();
     let dm = exchange.mass_out_kg;
     let de = exchange.total_energy_out_j;
     let mv = exchange.mass_exchange_variation_kg;
@@ -361,16 +391,16 @@ fn admit_envelope(
         ));
     }
     if mv == 0.0 && ev == 0.0 && dm == 0.0 && de == 0.0 {
-        return Ok((sensible, energy));
+        return Ok(());
     }
     // Outward rounding encloses signed-reduction roundoff as well as every
     // chronological prefix. These are whole original substep transfers.
-    let mass_variation = mv.max(dm.abs()).next_up();
-    let energy_variation = ev.max(de.abs()).next_up();
-    let low_mass = (mass - mass_variation).next_down();
-    let high_mass = (mass + mass_variation).next_up();
-    let low_energy = (energy - energy_variation).next_down();
-    let high_energy = (energy + energy_variation).next_up();
+    let mass_variation = Dd::from_f64(mv.max(dm.abs()).next_up());
+    let energy_variation = Dd::from_f64(ev.max(de.abs()).next_up());
+    let low_mass = (storage.mass_kg - mass_variation).to_f64().next_down();
+    let high_mass = (storage.mass_kg + mass_variation).to_f64().next_up();
+    let low_energy = (storage.sensible_energy_j - energy_variation).to_f64().next_down();
+    let high_energy = (storage.sensible_energy_j + energy_variation).to_f64().next_up();
     let temperature = old.state().temperature;
     let window = old.temperature_window_k();
     let lower_change = old.specific_energy_change(temperature, window[0],
@@ -396,8 +426,7 @@ fn admit_envelope(
         ));
     }
     old.admit_domain_envelope(low_mass, high_mass, low_energy, high_energy, gate)?;
-    poll(gate)?;
-    Ok((sensible, energy))
+    poll(gate)
 }
 
 /// Prepare only after the original fluid/acoustic solution is admitted.
@@ -421,60 +450,81 @@ pub(super) fn prepare<L: Lattice3<27>>(
     if exchange.aperture != owner.aperture {
         return Err(NsfDgError::Input("finite reservoir exchange changed its original owner"));
     }
-    let (sensible, energy) = admit_envelope(owner, &exchange, gate)?;
+    prepare_exchange(owner, exchange, drive, dt, gate, |gas| {
+        // A supported material state must also satisfy the original NSF
+        // viscosity, temperature-ratio and Mach admission at this opening.
+        fluid.grid().reservoir_aperture_state_for(owner.aperture, gas.pressure, gas.temperature)
+            .map(|_| ()).map_err(NsfDgError::Flow)
+    }).map(Some)
+}
+
+fn prepare_exchange(
+    owner: &FiniteReservoir,
+    exchange: NsfReservoirExchange,
+    drive: NsfDgDrive,
+    dt: f64,
+    gate: &CancelGate,
+    admit_state: impl Fn(&GasState) -> Result<(), NsfDgError>,
+) -> Result<Candidate, NsfDgError> {
+    admit_envelope(owner, &exchange, gate)?;
     let old = &owner.gas;
+    let before = owner.storage;
     let dm = exchange.mass_out_kg;
     let de = exchange.total_energy_out_j;
-    let target_mass = old.mass_kg() + dm;
-    if !target_mass.is_finite() || target_mass <= 0.0
-        || (dm != 0.0 && target_mass == old.mass_kg())
+    let target_mass = before.mass_kg + Dd::from_f64(dm);
+    let mass_change = (target_mass - before.mass_kg).to_f64();
+    let mass_residual = mass_change - dm;
+    let mass_allowance = owner.limits.mass_absolute_tolerance_kg
+        + owner.limits.relative_tolerance * (mass_change.abs() + dm.abs());
+    if !target_mass.hi.is_finite() || !target_mass.lo.is_finite() || target_mass.hi <= 0.0
+        || !mass_residual.is_finite() || !mass_allowance.is_finite()
+        || mass_residual.abs() > mass_allowance
+        || (dm != 0.0 && (mass_change == 0.0 || mass_change.is_sign_positive() != dm.is_sign_positive()))
     {
         return Err(NsfDgError::Input("finite reservoir cannot exhaust or lose a streamed mass increment"));
     }
-    let (mut gas, iterations) = if dm == 0.0 && de == 0.0 {
+    // Form the specific sensible-energy request from the conserved inventory.
+    // The NSF energy already contains pressure work, advection, and heat.
+    let flow_energy = before.sensible_energy_j + Dd::from_f64(de);
+    let thermal = flow_energy - target_mass * before.specific_sensible_j_kg;
+    let change = (thermal / target_mass).to_f64();
+    if !thermal.hi.is_finite() || !thermal.lo.is_finite() || !change.is_finite()
+        || (thermal != Dd::ZERO && change == 0.0)
+    {
+        return Err(NsfDgError::Input("finite reservoir thermal increment is unrepresentable"));
+    }
+    let projected_change = old.rounded_energy_increment(change)?;
+    let (mut gas, iterations) = if projected_change == 0.0 && target_mass.hi == before.mass_kg.hi {
         (old.clone(), 0)
     } else {
-        // Total FV energy already contains pressure/viscous work, advection and
-        // heat. Only the mass-dependent chart conversion belongs in this solve.
-        let thermal = de - dm * sensible;
-        let change = thermal / target_mass;
-        if !thermal.is_finite() || !change.is_finite()
-            || (thermal != 0.0 && change == 0.0)
-        {
-            return Err(NsfDgError::Input("finite reservoir thermal increment is unrepresentable"));
-        }
-        old.reconstruct_energy_change(target_mass, change, gate)?
+        old.reconstruct_energy_change(target_mass.hi, projected_change, gate)?
     };
     let audit = |gas: &Inventory, actuation: Option<NsfFiniteReservoirActuationFrame>| {
-        // Admit each source stage through the same NSF owner. Material support
-        // alone does not imply local viscosity, temperature-ratio or Mach
-        // admission at the new density, including the next actuated held ghost.
-        fluid.grid().reservoir_aperture_state_for(
-            owner.aperture, gas.state().pressure, gas.state().temperature,
-        ).map_err(NsfDgError::Flow)?;
+        admit_state(gas.state())?;
         let (heat, work) = actuation.map_or((0.0, 0.0), |receipt|
             (receipt.step.supplied_heat_j, receipt.step.work_by_gas_j));
-        let expected = if actuation.is_some() { de + heat - work } else { de };
-        let mass_change = gas.mass_kg() - old.mass_kg();
-        let mass_residual = mass_change - dm;
+        let expected_dd = Dd::from_f64(de) + Dd::from_f64(heat) - Dd::from_f64(work);
+        let expected = expected_dd.to_f64();
+        let sensible_energy_j = before.sensible_energy_j + expected_dd;
+        let stored_dd = sensible_energy_j - before.sensible_energy_j;
+        let stored = stored_dd.to_f64();
+        let energy_residual = (stored_dd - expected_dd).to_f64();
         let du = old.specific_energy_change(old.state().temperature, gas.state().temperature,
             "original caloric source refused the finite reservoir storage audit",
         )?;
-        let stored = gas.mass_kg() * du + mass_change * sensible;
-        let final_energy = gas.mass_kg() * (sensible + du);
-        let energy_residual = stored - expected;
-        let mass_allowance = owner.limits.mass_absolute_tolerance_kg
-            + owner.limits.relative_tolerance * (mass_change.abs() + dm.abs());
+        let specific_sensible_j_kg = before.specific_sensible_j_kg + Dd::from_f64(du);
+        let projected_mass = Dd::from_f64(gas.mass_kg());
+        let mass_projection = (projected_mass - target_mass).to_f64();
+        let energy_projection = (projected_mass * specific_sensible_j_kg - sensible_energy_j).to_f64();
         let energy_allowance = owner.limits.energy_absolute_tolerance_j
             + owner.limits.relative_tolerance
                 * (stored.abs() + de.abs() + heat.abs() + work.abs());
-        if ![heat, work, expected, mass_change, mass_residual, du, stored,
-            final_energy, energy_residual, mass_allowance, energy_allowance]
+        if ![heat, work, expected, du, stored, sensible_energy_j.hi, sensible_energy_j.lo,
+            energy_residual, energy_allowance, mass_projection, energy_projection]
             .into_iter().all(f64::is_finite)
-            || mass_residual.abs() > mass_allowance
+            || mass_projection.abs() > mass_allowance
+            || energy_projection.abs() > energy_allowance
             || energy_residual.abs() > energy_allowance
-            || (dm != 0.0 && (mass_change == 0.0
-                || mass_change.is_sign_positive() != dm.is_sign_positive()))
             || (expected != 0.0 && (stored == 0.0
                 || stored.is_sign_positive() != expected.is_sign_positive()))
         {
@@ -482,7 +532,8 @@ pub(super) fn prepare<L: Lattice3<27>>(
                 "finite reservoir actual source inventory failed mass or sensible-energy conservation",
             ));
         }
-        Ok(NsfFiniteReservoirFrame {
+        let storage = ConservedStorage { mass_kg: target_mass, sensible_energy_j, specific_sensible_j_kg };
+        let frame = NsfFiniteReservoirFrame {
             aperture: owner.aperture,
             volume_m3: old.volume_m3(),
             final_volume_m3: gas.volume_m3(),
@@ -494,19 +545,20 @@ pub(super) fn prepare<L: Lattice3<27>>(
             final_pressure_pa: gas.state().pressure,
             initial_temperature_k: old.state().temperature,
             final_temperature_k: gas.state().temperature,
-            initial_sensible_energy_j: energy,
-            final_sensible_energy_j: final_energy,
+            initial_sensible_energy_j: before.sensible_energy_j.to_f64(),
+            final_sensible_energy_j: sensible_energy_j.to_f64(),
             sensible_energy_change_j: stored,
             energy_residual_j: energy_residual,
             energy_reference_j_kg: old.energy_reference_j_kg(),
             source_exchange: exchange,
             actuation,
             caloric_iterations: iterations,
-        })
+        };
+        Ok((storage, frame))
     };
     // First certify the original flow exchange independently, so later heat or
     // work cannot conceal its loss. All candidates remain private throughout.
-    let mut frame = audit(&gas, None)?;
+    let (mut storage, mut frame) = audit(&gas, None)?;
     if let NsfDgDrive::FiniteReservoirActuation {
         aperture, volume_rate_m3_s, heat_power_w, maximum_relative_volume_change,
     } = drive {
@@ -540,9 +592,7 @@ pub(super) fn prepare<L: Lattice3<27>>(
         )?;
         // Work uses this actual conservative midpoint, so it must be a valid
         // original NSF source stage as well as a supported material state.
-        fluid.grid().reservoir_aperture_state_for(
-            owner.aperture, midpoint.pressure, midpoint.temperature,
-        ).map_err(NsfDgError::Flow)?;
+        admit_state(&midpoint)?;
         if next.mass_kg().to_bits() != gas.mass_kg().to_bits() {
             return Err(NsfDgError::Input(
                 "finite reservoir closed heat/volume work changed retained mass",
@@ -551,17 +601,18 @@ pub(super) fn prepare<L: Lattice3<27>>(
         let energy_movement = exchange.energy_exchange_variation_j
             + receipt.step.supplied_heat_j.abs() + receipt.step.work_by_gas_j.abs();
         if !energy_movement.is_finite()
-            || energy_movement > owner.limits.maximum_relative_energy_exchange * energy.abs()
+            || energy_movement > owner.limits.maximum_relative_energy_exchange
+                * before.sensible_energy_j.to_f64().abs()
         {
             return Err(NsfDgError::Input(
                 "finite reservoir exchange, heat and volume work exceed the combined sensible-energy movement bound",
             ));
         }
-        frame = audit(&next, Some(receipt))?;
+        (storage, frame) = audit(&next, Some(receipt))?;
         gas = next;
     }
     poll(gate)?;
-    Ok(Some(Candidate { gas, frame }))
+    Ok(Candidate { gas, storage, frame })
 }
 
 /// Infallible publication after the caller's final cancellation poll and audits.
@@ -569,7 +620,9 @@ pub(super) fn publish(
     owner: &mut Option<FiniteReservoir>, candidate: Option<Candidate>,
 ) -> Option<NsfFiniteReservoirFrame> {
     candidate.map(|candidate| {
-        owner.as_mut().expect("prepared finite reservoir owner").gas = candidate.gas;
+        let owner = owner.as_mut().expect("prepared finite reservoir owner");
+        owner.gas = candidate.gas;
+        owner.storage = candidate.storage;
         candidate.frame
     })
 }

@@ -163,6 +163,35 @@ impl Inventory {
         }
     }
 
+    /// Keep the present material temperature when the conserved energy request
+    /// lies closer to it than to the adjacent source-supported temperature.
+    /// The reservoir retains that request in its extensive energy account.
+    pub(super) fn rounded_energy_increment(&self, change: f64) -> Result<f64, NsfDgError> {
+        if change == 0.0 {
+            return Ok(change);
+        }
+        let state = self.state();
+        let temperature = state.temperature;
+        let adjacent = if change.is_sign_positive() { temperature.next_up() } else { temperature.next_down() };
+        let [low, high] = self.temperature_window_k();
+        if !(low..=high).contains(&adjacent) {
+            return Ok(change);
+        }
+        // The local Cv screens normal updates. Only candidates near a
+        // rounding boundary need the original caloric integral to decide.
+        let cv = state.specific_heat_cp - state.specific_gas_constant;
+        if change.abs() > cv * (adjacent - temperature).abs() {
+            return Ok(change);
+        }
+        let quantum = self.specific_energy_change(temperature, adjacent,
+            "finite reservoir cannot evaluate its adjacent material temperature")?;
+        if change.abs() <= 0.5 * quantum.abs() && quantum.signum() == change.signum() {
+            Ok(0.0)
+        } else {
+            Ok(change)
+        }
+    }
+
     pub(super) fn reconstruct_energy_change(
         &self, target_mass: f64, change: f64, gate: &CancelGate,
     ) -> Result<(Self, usize), NsfDgError> {
@@ -256,6 +285,8 @@ mod source;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::{ConservedStorage, FiniteReservoir, NsfDgDrive, prepare_exchange, publish};
+    use fs_lbm::nsf3::{NsfReservoirExchange, ThermochemicalNsfGas};
     use fs_material::gas_species::GasSpecies;
     use fs_qty::semantic::{Composition, CompositionBasis};
 
@@ -285,6 +316,129 @@ mod tests {
             energy_absolute_tolerance_j: 1e-10,
             relative_tolerance: 1e-8,
         }
+    }
+
+    fn thermochemical() -> Inventory {
+        let model = source::model(-8e8, 250000.0, 1.0);
+        let point = source::point(300.0, 100000.0);
+        let reference = *model.evaluate(&point).unwrap().state();
+        let controls = GasEnergySolve {
+            minimum_temperature_k: 290.0, maximum_temperature_k: 320.0,
+            energy_tolerance_j_kg: 1e-8, maximum_iterations: 64,
+        };
+        let source = ThermochemicalNsfGas::new(model, point, controls).unwrap();
+        Inventory::new(&source.into(), NsfOpenState {
+            density_kg_m3: reference.density, velocity_m_s: [0.0; 3], temperature_k: reference.temperature,
+        }, 1e-5, [290.0, 320.0], &CancelGate::new_clock_free()).unwrap()
+    }
+
+    fn transfer(mass: f64, energy: f64) -> NsfReservoirExchange {
+        NsfReservoirExchange {
+            mass_out_kg: mass,
+            total_energy_out_j: energy,
+            mass_exchange_variation_kg: mass.abs(),
+            energy_exchange_variation_j: energy.abs(),
+            ..NsfReservoirExchange::default()
+        }
+    }
+
+    #[test]
+    fn sub_ulp_transfers_accumulate_and_reach_the_original_material_state() {
+        let gate = CancelGate::new_clock_free();
+        let drive = NsfDgDrive::FiniteReservoir { aperture: 0 };
+        for gas in [named(0.0, 100000.0), thermochemical()] {
+            let initial_mass = gas.mass_kg();
+            let initial = *gas.state();
+            let mass_quantum = initial_mass.next_up() - initial_mass;
+            let temperature = initial.temperature;
+            let specific_quantum = gas.specific_energy_change(temperature, temperature.next_up(), "test chart").unwrap();
+            let dm = mass_quantum / 8.0;
+            let de = dm * gas.sensible_specific_energy_j_kg() + initial_mass * specific_quantum / 8.0;
+            let storage = ConservedStorage::new(&gas);
+            let mut owner = Some(FiniteReservoir { aperture: 0, gas, storage, limits: actuation_limits() });
+            let mut net_count = 0;
+            for (i, sign) in [1, -1, -1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1].into_iter().enumerate() {
+                let (dm, de) = (f64::from(sign) * dm, f64::from(sign) * de);
+                let trial = prepare_exchange(owner.as_ref().unwrap(), transfer(dm, de), drive, 1e-5, &gate, |_| Ok(())).unwrap();
+                let frame = publish(&mut owner, Some(trial)).unwrap();
+                let accepted = owner.as_ref().unwrap();
+                net_count += sign;
+                assert_eq!(frame.mass_change_kg, dm);
+                assert!((frame.sensible_energy_change_j - de).abs() <= 4.0 * f64::EPSILON * de.abs());
+                if i < 4 {
+                    assert_eq!(*accepted.gas.state(), initial);
+                    assert_eq!(frame.initial_mass_kg, frame.final_mass_kg);
+                }
+                let mass_change = (accepted.storage.mass_kg - storage.mass_kg).to_f64();
+                let energy_change = (accepted.storage.sensible_energy_j - storage.sensible_energy_j).to_f64();
+                assert_eq!(mass_change, f64::from(net_count) * dm.abs());
+                assert!((energy_change - f64::from(net_count) * de.abs()).abs()
+                    <= 4.0 * f64::EPSILON * 14.0 * de.abs());
+            }
+            let accepted = owner.unwrap();
+            assert!(accepted.storage.mass_kg.to_f64() > initial_mass);
+            assert!(accepted.gas.state().temperature > temperature);
+            assert!(accepted.gas.state().pressure > initial.pressure);
+        }
+    }
+
+    #[test]
+    fn late_actuation_refusal_keeps_accumulated_mass_and_energy_for_retry() {
+        let gate = CancelGate::new_clock_free();
+        let gas = thermochemical();
+        let storage = ConservedStorage::new(&gas);
+        let mass_quantum = gas.mass_kg().next_up() - gas.mass_kg();
+        let dm = mass_quantum / 8.0;
+        let de = dm * gas.sensible_specific_energy_j_kg();
+        let mut owner = Some(FiniteReservoir { aperture: 0, gas, storage, limits: actuation_limits() });
+        let passive = NsfDgDrive::FiniteReservoir { aperture: 0 };
+        let motion = NsfDgDrive::FiniteReservoirActuation {
+            aperture: 0, volume_rate_m3_s: -1e-5, heat_power_w: 0.02, maximum_relative_volume_change: 0.01,
+        };
+        let first = prepare_exchange(owner.as_ref().unwrap(), transfer(dm, de), passive, 1e-5, &gate, |_| Ok(())).unwrap();
+        publish(&mut owner, Some(first));
+        let before = owner.as_ref().unwrap();
+        let step = || prepare_exchange(before, transfer(dm, de), motion, 1e-5, &gate, |_| Ok(())).unwrap();
+        let planned = step();
+        let visits = core::cell::Cell::new(0);
+        let refused = prepare_exchange(before, transfer(dm, de), motion, 1e-5, &gate, |_| {
+            visits.set(visits.get() + 1);
+            if visits.get() == 3 { Err(NsfDgError::Input("test late material rejection")) } else { Ok(()) }
+        });
+        assert!(matches!(refused, Err(NsfDgError::Input("test late material rejection"))));
+        assert_eq!(visits.get(), 3);
+        let retry = step();
+        assert_eq!(retry.frame, planned.frame);
+        assert_eq!(retry.storage.mass_kg, planned.storage.mass_kg);
+        assert_eq!(retry.storage.sensible_energy_j, planned.storage.sensible_energy_j);
+        assert_eq!((retry.storage.mass_kg - storage.mass_kg).to_f64(), 2.0 * dm);
+        let midpoint = retry.frame.actuation.unwrap();
+        assert!(midpoint.step.work_by_gas_j < 0.0);
+        assert!((retry.frame.sensible_energy_change_j - de - midpoint.step.supplied_heat_j
+            + midpoint.step.work_by_gas_j).abs() <= f64::EPSILON * 1e-4);
+        assert!(matches!(prepare_exchange(before, transfer(-before.gas.mass_kg(), 0.0),
+            passive, 1e-5, &gate, |_| Ok(())), Err(NsfDgError::Input(_))));
+        gate.request();
+        assert!(matches!(prepare_exchange(before, transfer(dm, de), passive, 1e-5, &gate, |_| Ok(())),
+            Err(NsfDgError::Cancelled)));
+    }
+
+    #[test]
+    fn conserved_heat_still_requires_the_declared_material_projection_tolerance() {
+        let gas = named(0.0, 100000.0);
+        let temperature = gas.state().temperature;
+        let quantum = gas.specific_energy_change(temperature, temperature.next_up(), "test chart").unwrap();
+        let energy = gas.mass_kg() * quantum / 8.0;
+        let storage = ConservedStorage::new(&gas);
+        let limits = NsfFiniteReservoirLimits {
+            energy_absolute_tolerance_j: energy / 4.0,
+            ..actuation_limits()
+        };
+        let owner = FiniteReservoir { aperture: 0, gas, storage, limits };
+        let drive = NsfDgDrive::FiniteReservoir { aperture: 0 };
+        let gate = CancelGate::new_clock_free();
+        assert!(matches!(prepare_exchange(&owner, transfer(0.0, energy), drive, 1e-5, &gate, |_| Ok(())),
+            Err(NsfDgError::Input("finite reservoir actual source inventory failed mass or sensible-energy conservation"))));
     }
 
     #[test]
@@ -387,7 +541,6 @@ mod tests {
 
     #[test]
     fn nasa_actuation_reuses_original_midpoint_and_complete_receipt() {
-        use fs_lbm::nsf3::ThermochemicalNsfGas;
         let gate = CancelGate::new_clock_free();
         let controls = GasEnergySolve { minimum_temperature_k: 290.0, maximum_temperature_k: 320.0,
             energy_tolerance_j_kg: 1e-6, maximum_iterations: 64 };
