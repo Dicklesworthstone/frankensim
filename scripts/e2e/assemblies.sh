@@ -66,7 +66,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/rubber_mount_creep_288k.fsim" "$ASM_DIR/rubber_mount_creep_298k.fsim" "$RUBBER_PACK"
   "$ASM_DIR/servo_mass.fsim" "$ASM_DIR/thermostat_pair.fsim"
   "$ASM_DIR/drum_strike.fsim" "$MYLAR_PACK" "$HICKORY_PACK"
-  "$ASM_DIR/nonmatching_thermal_pair.fsim" "$ASM_DIR/balance_hairspring.fsim")
+  "$ASM_DIR/nonmatching_thermal_pair.fsim" "$ASM_DIR/balance_hairspring.fsim"
+  "$ASM_DIR/gas_piston_double_acting.fsim")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -155,6 +156,13 @@ run_case drum "$ASM_DIR/drum_strike.fsim" --materials "$MYLAR_PACK" --materials 
 run_case nonmatching "$ASM_DIR/nonmatching_thermal_pair.fsim" --materials "$ALUM_PACK" --interfaces "$ATKINS_PACK"
 # A steel balance on a spiral hairspring its staff mounts (.13.6): the beat from the blade and the card's modulus
 run_case hairspring "$ASM_DIR/balance_hairspring.fsim" --materials "$STEEL_PACK"
+# Double-acting adiabatic N2 gas piston (.11.10 item 2 & item 7 pure-data file): modal, +500 N drive, and 0 N equilibrium
+run_case dp_modal "$ASM_DIR/gas_piston_double_acting.fsim" --materials "$STEEL_PACK" --materials "$N2_PACK" --analysis modal
+run_case dp_transient "$ASM_DIR/gas_piston_double_acting.fsim" --materials "$STEEL_PACK" --materials "$N2_PACK"
+DP_EQ="$ARTIFACT_DIR/gas_piston_double_acting_eq.fsim"
+sed 's/constant 500N/constant 0N/' "$ASM_DIR/gas_piston_double_acting.fsim" > "$DP_EQ"
+grep -q "constant 0N" "$DP_EQ" || die "equilibrium copy of gas_piston_double_acting.fsim missing zero load"
+run_case dp_eq "$DP_EQ" --materials "$STEEL_PACK" --materials "$N2_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -546,7 +554,7 @@ assert nm_cm["slab_cold"]["cells_x"] == 6.0 and nm_cm["slab_cold"]["cells_y"] ==
 assert nm_im["trace_a_vertices"] == 9.0 and nm_im["trace_b_vertices"] == 16.0 and nm_im["overlap_quadrature_points"] == 144.0
 nm_L, nm_A = 0.048, 0.024 * 0.024
 nm_rc, nm_k = nm_cm["slab_hot"]["volumetric_heat_capacity.held"], nm_cm["slab_hot"]["thermal_conductivity.held"]
-nm_rpp, nm_G = nm_im["area-specific-thermal-contact-resistance"], nm_im["contact_conductance"]
+nm_rpp, nm_G = nm_im["area-specific-thermal-contact-resistance.reference"], nm_im["contact_conductance.reference"]
 assert abs(nm_G - nm_A / nm_rpp) <= 1e-9 * (nm_A / nm_rpp), (nm_G, nm_A / nm_rpp)
 nm_C, nm_t = nm_rc * nm_L * nm_A, 2.7
 nm_Fo, nm_Bi = nm_k * nm_t / (nm_rc * nm_L * nm_L), 2.0 * nm_L / (nm_k * nm_rpp)
@@ -589,6 +597,45 @@ hs_err = max(hs_dev); hs_ret = next(n for n, a in enumerate(phs) if a < 0.0)
 assert len(phs) == 1001 and all(d <= 64 * 2.0**-52 * (n + 1) * hs_A for n, d in enumerate(hs_dev)), (len(phs), hs_err)
 assert hs_ret == math.ceil(math.pi / hs_phi) == 149, (hs_ret, math.pi / hs_phi)
 assert wres(e_hs) <= 1e-12, wres(e_hs)
+
+# 16. Double-acting adiabatic N2 gas piston (pure-data file, zero Rust changes; opposing piston-face :sign +1/-1)
+# Static chamber pressures cancel identically (+p0*A - p0*A = 0), modal frequency is exactly sqrt(2)*f_single,
+# and a +500 N drive compresses gas_right while expanding gas_left in antiphase with exact nonlinear NASA-9 RK4 agreement.
+dp_fad = math.sqrt(2.0) * gp_fad
+e_dpm, e_dpt, e_dpe = ld("dp_modal.explain.json"), ld("dp_transient.explain.json"), ld("dp_eq.explain.json")
+pdpm, pdpt, pdpe = probes(e_dpm), probes(e_dpt), probes(e_dpe)
+dp_ad_idx = next(i for i, f in enumerate(pdpm["modal.frequency_hz"]) if f > 1.0)
+dp_fad_rel = abs(pdpm["modal.frequency_hz"][dp_ad_idx] - dp_fad) / dp_fad
+dp_z_ad = abs(pdpm["modal.damping_ratio"][dp_ad_idx])
+assert dp_fad_rel <= 1e-6 and dp_z_ad <= 1e-6, (dp_fad_rel, dp_z_ad, pdpm)
+bv_dpm = check_budget(e_dpm, "double_ruchardt_freq", roundoff_measured=False)
+bv_dpt = check_budget(e_dpt, "gas_right_temp_max", roundoff_measured=False)
+dp_eq_v = max(abs(v) for v in pdpe["piston_vel"])
+dp_eq_tl = max(abs(t - gp_t0) for t in pdpe["gas_left_temp"])
+dp_eq_tr = max(abs(t - gp_t0) for t in pdpe["gas_right_temp"])
+assert dp_eq_v <= 1e-11 and dp_eq_tl <= 1e-11 and dp_eq_tr <= 1e-11 and wres(e_dpe) <= 1e-12, (dp_eq_v, dp_eq_tl, dp_eq_tr, wres(e_dpe))
+dp_st = [0.0, 0.0, gp_V0, gp_t0, gp_V0, gp_t0]
+def dp_rhs(y):
+  pl = gp_mg * gp_R * y[3] / y[2]; pr = gp_mg * gp_R * y[5] / y[4]
+  cvl = (gp_cp_R(y[3]) - 1.0) * gp_R; cvr = (gp_cp_R(y[5]) - 1.0) * gp_R
+  return [y[1], (gp_A * (pl - pr) + 500.0) / gp_mp, gp_A * y[1], -(pl * gp_A * y[1]) / (gp_mg * cvl),
+          -gp_A * y[1], (pr * gp_A * y[1]) / (gp_mg * cvr)]
+dp_rk = [dp_st[:]]
+for _ in range(40):
+  for _ in range(50):
+    h4 = 1e-5; k1 = dp_rhs(dp_st)
+    k2 = dp_rhs([a + 0.5*h4*b for a, b in zip(dp_st, k1)])
+    k3 = dp_rhs([a + 0.5*h4*b for a, b in zip(dp_st, k2)])
+    k4 = dp_rhs([a + h4*b for a, b in zip(dp_st, k3)])
+    dp_st = [a + h4*(b1 + 2*b2 + 2*b3 + b4)/6.0 for a, b1, b2, b3, b4 in zip(dp_st, k1, k2, k3, k4)]
+  dp_rk.append(dp_st[:])
+dp_ex = max(abs(a - b[0]) for a, b in zip(pdpt["piston_pos"], dp_rk))
+dp_ev = max(abs(a - b[1]) for a, b in zip(pdpt["piston_vel"], dp_rk))
+dp_etl = max(abs(a - b[3]) for a, b in zip(pdpt["gas_left_temp"], dp_rk))
+dp_etr = max(abs(a - b[5]) for a, b in zip(pdpt["gas_right_temp"], dp_rk))
+dp_tl_min, dp_tr_max = min(pdpt["gas_left_temp"]), max(pdpt["gas_right_temp"])
+assert len(pdpt["gas_right_temp"]) == 41 and dp_tl_min < 296.0 and dp_tr_max > 304.0 and (dp_tr_max - gp_t0) > (gp_t0 - dp_tl_min), (dp_tl_min, dp_tr_max)
+assert dp_ex <= 5e-6 and dp_ev <= 2.5e-4 and dp_etl <= 2e-3 and dp_etr <= 2e-3 and wres(e_dpt) <= 1e-9, (dp_ex, dp_ev, dp_etl, dp_etr, wres(e_dpt))
 
 receipt = {
   "schema": "frankensim.e2e.assemblies-summary.v1",
@@ -637,6 +684,13 @@ receipt = {
     "balance_hairspring": {"run": ld("hairspring.run.json")["run"],
       "beat_hz": hs_om / (2.0 * math.pi), "amplitude_rad": hs_A, "first_return_step": hs_ret,
       "errors": {"turn_rad": hs_err, "energy_residual_j": wres(e_hs)}},
+    "gas_piston_double_acting": {"runs": {m: ld(f"dp_{m}.run.json")["run"] for m in ("modal", "transient", "eq")},
+      "added_as_file_only": True, "mode_verdicts": {"modal": bv_dpm, "transient": bv_dpt},
+      "antiphase_temp_k": {"left_min": dp_tl_min, "right_max": dp_tr_max},
+      "errors": {"double_ruchardt_freq_rel": dp_fad_rel, "adiabatic_zeta": dp_z_ad,
+                 "zero_load_eq_v_m_s": dp_eq_v, "zero_load_eq_t_k": max(dp_eq_tl, dp_eq_tr),
+                 "pos_m": dp_ex, "vel_m_s": dp_ev, "left_temp_k": dp_etl, "right_temp_k": dp_etr,
+                 "energy_residual_j": wres(e_dpt)}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n"]},
 }

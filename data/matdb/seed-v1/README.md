@@ -3497,6 +3497,76 @@ Two ordered CC BY 4.0 interface packs provide the first `coefficient-of-restitut
 | `chen-2022-tp316h-316h-steel-dry-impact-interface/` | `TP316H` steel tube / `316H` steel rod (dry) | `0.0897..0.1179` | `0.78, 0.75, 0.73, 0.68, 0.65` | Constant `3.50 mJ` energy branch; `impact_mass` co-varies `0.9..0.5 kg` |
 | `sandeep-2020-glass-brass-n2-air-impact-interface/` | Smooth glass sphere (2, 3, 4 mm) / Brass (N2) block (air) | `1.74..2.43` | 2 mm: `0.80..0.76`; 3 mm: `0.79..0.76`; 4 mm: `0.77..0.75` | `n=10` trials/point; global smooth-glass SD range `0.004..0.013` noted in observation |
 
+## Metal joints in ambient air: contact resistance against pressure (Barzelay 1955, NACA TN 3295)
+
+Seven ordered public-domain interface packs complement the `atkins-1964-*` vacuum packs with
+pressure-dependent `area-specific-thermal-contact-resistance` measured in ambient laboratory
+air across `75S-T6` aluminum alloy (modern `AA7075-T6`), `AISI Type 416` stainless steel, a
+`0.001 in` (`25.4 um`) brass-foil shim interface, and a dissimilar `SS416 -> Al 75S-T6` joint.
+Each cylinder pair is `3 in` (`76.2 mm`) in diameter by `~1 in` (`25.4 mm`) thick, Blanchard
+surface ground to `0.0002 in` (`5.08 um`) flatness, tested at `5, 90, 240, 425 psi`
+(`34.47..2930.27 kPa`):
+
+| Pack | Source test and pair | Specimens (Table I) | Finish [um RMS] | Mean interface T [K] | R'' at 34.47..2930.27 kPa [m^2 K/W] (366.48 K) |
+|---|---|---|---|---|---|
+| `barzelay-1955-al75st6-ground-0p25um-air-interface/` | Test 6, Table II(f): `75S-T6 / 75S-T6` | 15 and 16 | 0.254 (10 microin) | `366.48, 422.04, 477.59` | `1.0359e-4`..`2.7094e-5` |
+| `barzelay-1955-al75st6-ground-1p65um-air-interface/` | Test 7, Table II(g): `75S-T6 / 75S-T6` | 9 and 10 | 1.65 (65 microin) | `366.48, 422.04` | `2.7954e-4`..`6.5226e-5` |
+| `barzelay-1955-al75st6-ground-3p05um-air-interface/` | Test 5, Table II(e): `75S-T6 / 75S-T6` | 1 and 2 | 3.05 (120 microin) | `366.48, 422.04, 477.59` | `4.1931e-4`..`8.8055e-5` |
+| `barzelay-1955-ss416-ground-0p76um-air-interface/` | Test 12, Table II(l): `SS416 / SS416` | 48 and 49 | 0.76 (30 microin) | `366.48, 422.04, 477.59` | `1.5314e-4`..`1.0673e-4` |
+| `barzelay-1955-ss416-ground-2p54um-air-interface/` | Test 1, Table II(a): `SS416 / SS416` | 50 and 51 | 2.54 (100 microin) | `366.48, 422.04, 477.59` | `2.6285e-4`..`2.5159e-4` |
+| `barzelay-1955-ss416-brass-shim-25um-air-interface/` | Test 10, Table II(j): `SS416 / 25.4 um brass shim / SS416` | 50 and 51 | 2.54 (100 microin) | `366.48, 422.04, 477.59` | `4.6345e-4`..`1.8156e-4` |
+| `barzelay-1955-ss416-al75st6-air-interface/` | Test 21, Table II(u): `SS416 (hot) -> 75S-T6 (cold)` | 49 and 9 | 0.76 / 1.65 | `366.48, 422.04, 477.59` | `3.3228e-4`..`2.1218e-4` |
+
+- **Source and reading.** Tables I and II of Barzelay, Tong, and Holloway (May 1955), NACA TN
+  3295 (`NTRS 19930084169`, `GOV_PUBLIC_USE_PERMITTED`, `containsThirdPartyMaterial: false`).
+  All digits were read visually from 240 dpi upright renders of the scanned tables and
+  cross-checked against the printed `Q / dt` columns within 3% (matching NACA rounding); the
+  NTRS OCR text layer is not used.
+- **Units and curves.** Pressures convert via exact NIST SP 811 factors
+  (`1 psi = 6894.757293 Pa`), conductances via `1 Btu_IT/(hr ft^2 F) = 5.678263341 W/(m^2 K)`,
+  and nominal mean interface temperatures `200, 300, 400 F` via `T[K] = (t_m'[F] + 459.67)*5/9`
+  rounded to `0.01 K` (`366.48, 422.04, 477.59 K`). Each resistance knot `1/h_SI` is rounded to
+  the fewest significant figures (`>= 5`) that reproduce the printed integer `h` in
+  `Btu/(hr ft^2 F)`. Linear interpolation in `normal_pressure` is the pack's choice.
+- **Validity and boundaries.** Separate curves per nominal `t_m'` hold point validity on `T`
+  (no unverified temperature interpolation between `200 F`, `300 F`, and `400 F`). Test 10 adds
+  point validity `thickness = 25.4e-6 m` for the `0.001 in` brass shim. Where Table II prints
+  multiple sequential pressure sweeps (Tests 1, 5, 10, 12, 21), only the first low-cooling
+  ascending pressure cycle at each temperature is encoded. Test 21 encodes only heat flow from
+  `SS416` (hot) to `75S-T6` (cold); the source documents pronounced directional thermal
+  rectification when inverted (Test 24).
+- **Uncertainty.** Recorded as `unstated`. NACA TN 3295 p. 7 reports worst-case radial heat
+  loss `<= 5%`, `2S-0` heat-meter conductivity accuracy `+/- 2%`, and estimated total extreme
+  error `+/- 10%`, without per-run statistical intervals.
+
+Ambient-air contact-resistance references:
+
+- <https://ntrs.nasa.gov/citations/19930084169>
+- <https://ntrs.nasa.gov/api/citations/19930084169/downloads/19930084169.pdf>
+
+## Alumina-on-tool-steel dry sliding friction interfaces (Liu 2025)
+
+Two ordered CC BY 4.0 interface packs provide the first `Al2O3`-alumina-on-steel
+`kinetic-friction-coefficient` records with stated `+/-` dispersion in `seed-v1` (Liu et al.,
+*Materials* 18(17), 4125 (2025), DOI `10.3390/ma18174125`, Table 3):
+
+| Pack | Ordered sliding pair | ASTM G133-05 conditions | `kinetic-friction-coefficient` | Dispersion (`HalfWidth`, `p=0.68`) |
+|---|---|---|---|---|
+| `liu-2025-al2o3-m2-qt-steel-dry-air-interface/` | `9.5 mm Al2O3` ball / quenched-and-tempered `AISI M2` flat (`779 +/- 10 HV0.2`) | `298.15 K`, `200 N`, `10 mm` stroke, `5 Hz`, `200 s` | `0.42` | `+/- 0.03` |
+| `liu-2025-al2o3-m2-ar-steel-dry-air-interface/` | `9.5 mm Al2O3` ball / as-received annealed `AISI M2` flat (`360 +/- 3 HV0.2`) | `298.15 K`, `200 N`, `10 mm` stroke, `5 Hz`, `200 s` | `0.55` | `+/- 0.01` |
+
+- **Uncertainty and boundaries.** Section 2.5 does not state the exact replicate count or
+  whether the printed `+/-` dispersion in Table 3 is one standard deviation or a coverage
+  interval; each pack encodes the printed half-width at `confidence = 0.68` by convention
+  rather than as a traceable coverage interval. Only the conventional `QT M2` and as-received
+  `AR M2` states are packed (friction-stir-processed pass variants are omitted). Polycrystalline
+  `Al2O3` dry high-load (`200 N`) sliding carries no authority for lubricated watch-oil steel on
+  single-crystal ruby/sapphire or static friction.
+
+Alumina-on-steel friction reference:
+
+- <https://doi.org/10.3390/ma18174125>
+
 To compile the sources into canonical runtime packs:
 
 ```bash
@@ -3643,6 +3713,14 @@ cargo run -p xtask -- matdb-pack \
 cargo run -p xtask -- matdb-pack \
   --manifest data/matdb/seed-v1/atkins-1964-al6061t6-lathe-0p30um-vacuum-interface/manifest.tsv \
   --out /path/to/atkins-1964-al6061t6-lathe-0p30um-vacuum-interface.fsintpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/barzelay-1955-al75st6-ground-0p25um-air-interface/manifest.tsv \
+  --out /path/to/barzelay-1955-al75st6-ground-0p25um-air-interface.fsintpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/liu-2025-al2o3-m2-qt-steel-dry-air-interface/manifest.tsv \
+  --out /path/to/liu-2025-al2o3-m2-qt-steel-dry-air-interface.fsintpk
 ```
 
 ## No-claim boundary
@@ -4765,3 +4843,33 @@ and run `grinding_sump`. All 47 population-balance tests pass, including seven
 new independent sump regressions. The common drain law is explicitly
 source-bound or authored; no settling, pump/level model or plant calibration
 is inferred.
+
+## Multi-pressure electrical contact, NASA vacuum thermal joints, and elastomer/granite impact interfaces (Liu 2025, Smuda 1968, Sandeep 2020)
+
+Ten ordered primary-source interface packs expand `seed-v1` across three
+interface physics families:
+
+1. **Pressure-dependent electrical contact resistance (`Liu et al., Molecules 2025`, CC BY 4.0, `PMC12196416`, Table 2)** — the first multi-pressure `electrical_contact_resistance` curves (`0.15..1.65 MPa`, 11 knots, `1 cm x 1 cm` coupon, `1 mOhm*cm^2 = 1e-7 Ohm*m^2`, resolving directly through `resolve_electrical_interface_state`):
+
+| Pack | Ordered pair (`surface_a` / `surface_b`) | Pressure [MPa] | R'' endpoints [Ohm*m^2] | Uncertainty |
+|---|---|---|---|---|
+| `liu-2025-ss316-unpretreated-carbon-paper-electrical-contact-interface/` | Unpretreated 316SS / carbon paper | `0.15..1.65` | `2.748e-4..5.054e-5` | unstated (`n=3` selected) |
+| `liu-2025-ss316-hcl-pretreated-carbon-paper-electrical-contact-interface/` | HCl-pretreated 316SS / carbon paper | `0.15..1.65` | `3.28e-5..5.4e-7` | unstated (`n=3` selected) |
+| `liu-2025-ss316-graphite-coated-carbon-paper-electrical-contact-interface/` | Graphite-PS-Tween60 coated 316SS / carbon paper | `0.15..1.65` | `1.948e-4..8.54e-6` | unstated (`n=3` selected) |
+| `liu-2025-ss316-ito-mixed-coated-carbon-paper-electrical-contact-interface/` | ITO + graphite/ITO double-layer coated 316SS / carbon paper | `0.15..1.65` | `1.508e-4..1.4e-7` | unstated (`n=3` selected) |
+
+2. **NASA vacuum bare Al 2024 and interstitial thermal joints (`Smuda, Fletcher & Gyorog 1968`, NASA-CR-73122 / NTRS `19680013665`, and `Smuda & Gyorog 1968`, NASA-CR-73244 / NTRS `19680022199`, `GOV_PUBLIC_USE_PERMITTED`)** — digits read directly from 240 dpi renders of the scanned tables (`1 psi = 6894.757293168361 Pa`, `1 Btu/(hr ft^2 F) = 5.678263341113487 W/(m^2 K)`):
+
+| Pack | Joint & third body | Pressure [kPa] | T [K] | R'' endpoints [m^2 K/W] |
+|---|---|---|---|---|
+| `smuda-1968-al2024-lapped-vacuum-series2-loading-interface/` | Bare Al 2024 lapped (3-5 microin RMS), Series 2 ascending load (`5e-6 Torr`) | `813.6..6956.8` | `374.82..388.71` | `2.2236e-4..1.2402e-5` |
+| `smuda-1968-al2024-annealed-lapped-vacuum-series3-interface/` | Bare Al 2024 lapped (hot AN / cold UN), Series 3 (`5e-6 Torr`) | `786.0..7156.8` | `410.93..419.82` | `1.3867e-4..2.0289e-5` |
+| `smuda-1968-ss304-mica-vacuum-interface/` | SS304 / clear mica sheet (`86.36 um` warm, `71.12 um` cold) (`1e-5..1e-6 Torr`) | `172.4..2130.5` (warm); `193.1..2075.3` (cold) | `395.37..404.26`; `250.09..251.87` | `8.0416e-3..2.6887e-3`; `9.2204e-3..2.5123e-3` |
+| `smuda-1968-al2024-ss10-screen-vacuum-interface/` | Al 2024 (AN/AN) / 10-mesh SS wire screen (`0.635 mm` wire dia) (`1e-5..1e-6 Torr`) | `910.1..1923.6` (warm); `717.1..2061.5` (cold) | `360.93..362.04`; `196.48..197.59` | `1.0180e-2..7.3686e-3`; `2.3799e-2..1.3867e-2` |
+
+3. **Elastomer and granite normal impact restitution (`Sandeep, Luo & Senetakis, Materials 2020`, CC BY 4.0, `PMC7079616`, Table 2)** — primary-only 3 mm and 4 mm smooth-glass curves (strictly excluding `*`-marked 2 mm cells cited from prior work `[22]`):
+
+| Pack | Ordered impact pair | Velocity [m/s] | `coefficient-of-restitution` knots | Notes |
+|---|---|---|---|---|
+| `sandeep-2020-glass-rubber-air-impact-interface/` | Smooth glass sphere (3, 4 mm) / Rubber block (air) | `1.74..2.43` | 3 mm: `0.43, 0.43, 0.43`; 4 mm: `0.46, 0.45, 0.45` | `n=10` trials/point; 2 mm `*`-cited rows excluded |
+| `sandeep-2020-glass-granite-air-impact-interface/` | Smooth glass sphere (3, 4 mm) / Granite block (air) | `1.74..2.43` | 3 mm: `0.95, 0.95, 0.95`; 4 mm: `0.97, 0.97, 0.97` | `n=10` trials/point; 2 mm `*`-cited rows excluded |

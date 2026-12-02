@@ -1824,3 +1824,858 @@ fn g3_cli_compiles_committed_restitution_impact_interfaces() {
     );
     assert!(brass_decisions.contains("\"reason_code\":\"interface_context_admitted\""));
 }
+
+/// One Barzelay, Tong & Holloway (1955, NACA TN 3295) ambient-air thermal contact joint pack.
+struct BarzelayAirJoint {
+    pack_id: &'static str,
+    chemistry_a: &'static str,
+    chemistry_b: &'static str,
+    texture_frames: (&'static str, &'static str),
+    medium: &'static str,
+    third_body: Option<&'static str>,
+    thickness_m: Option<f64>,
+    /// Per-temperature sweeps: `(nominal_T_K, [h_btu at 5, 90, 240, 425 psi])`.
+    sweeps: &'static [(f64, [u32; 4])],
+}
+
+const BARZELAY_PRESSURES_PA: [f64; 4] = [34_473.8, 620_528.0, 1_654_742.0, 2_930_272.0];
+const BTU_HR_FT2_F_TO_W_M2_K: f64 = 5.678_263_341_113_488;
+const AL75ST6_CHEM: &str = "75S-T6 aluminum alloy (modern designation AA7075-T6)";
+const SS416_CHEM: &str = "AISI Type 416 stainless steel";
+
+const BARZELAY_1955_AMBIENT_AIR_JOINTS: [BarzelayAirJoint; 7] = [
+    BarzelayAirJoint {
+        pack_id: "barzelay-1955-al75st6-ground-0p25um-air-interface",
+        chemistry_a: AL75ST6_CHEM,
+        chemistry_b: AL75ST6_CHEM,
+        texture_frames: (
+            "barzelay-1955-specimen-15-face",
+            "barzelay-1955-specimen-16-face",
+        ),
+        medium: "air-interstitial-dry-contact",
+        third_body: None,
+        thickness_m: None,
+        sweeps: &[
+            (366.48, [1700, 3150, 5100, 6500]),
+            (422.04, [1750, 3650, 6350, 7800]),
+            (477.59, [1950, 4350, 7250, 9850]),
+        ],
+    },
+    BarzelayAirJoint {
+        pack_id: "barzelay-1955-al75st6-ground-1p65um-air-interface",
+        chemistry_a: AL75ST6_CHEM,
+        chemistry_b: AL75ST6_CHEM,
+        texture_frames: (
+            "barzelay-1955-specimen-9-face",
+            "barzelay-1955-specimen-10-face",
+        ),
+        medium: "air-interstitial-dry-contact",
+        third_body: None,
+        thickness_m: None,
+        sweeps: &[
+            (366.48, [630, 1150, 1750, 2700]),
+            (422.04, [740, 1500, 2450, 3050]),
+        ],
+    },
+    BarzelayAirJoint {
+        pack_id: "barzelay-1955-al75st6-ground-3p05um-air-interface",
+        chemistry_a: AL75ST6_CHEM,
+        chemistry_b: AL75ST6_CHEM,
+        texture_frames: (
+            "barzelay-1955-specimen-1-face",
+            "barzelay-1955-specimen-2-face",
+        ),
+        medium: "air-interstitial-dry-contact",
+        third_body: None,
+        thickness_m: None,
+        sweeps: &[
+            (366.48, [420, 990, 1650, 2000]),
+            (422.04, [490, 1550, 2700, 3150]),
+            (477.59, [660, 2500, 4200, 6250]),
+        ],
+    },
+    BarzelayAirJoint {
+        pack_id: "barzelay-1955-ss416-ground-0p76um-air-interface",
+        chemistry_a: SS416_CHEM,
+        chemistry_b: SS416_CHEM,
+        texture_frames: (
+            "barzelay-1955-specimen-48-face",
+            "barzelay-1955-specimen-49-face",
+        ),
+        medium: "air-interstitial-dry-contact",
+        third_body: None,
+        thickness_m: None,
+        sweeps: &[
+            (366.48, [1150, 1500, 1650, 1650]),
+            (422.04, [1400, 1800, 1950, 2200]),
+            (477.59, [1700, 2200, 2350, 2300]),
+        ],
+    },
+    BarzelayAirJoint {
+        pack_id: "barzelay-1955-ss416-ground-2p54um-air-interface",
+        chemistry_a: SS416_CHEM,
+        chemistry_b: SS416_CHEM,
+        texture_frames: (
+            "barzelay-1955-specimen-50-face",
+            "barzelay-1955-specimen-51-face",
+        ),
+        medium: "air-interstitial-dry-contact",
+        third_body: None,
+        thickness_m: None,
+        sweeps: &[
+            (366.48, [670, 720, 620, 700]),
+            (422.04, [550, 650, 730, 820]),
+            (477.59, [690, 780, 850, 890]),
+        ],
+    },
+    BarzelayAirJoint {
+        pack_id: "barzelay-1955-ss416-brass-shim-25um-air-interface",
+        chemistry_a: SS416_CHEM,
+        chemistry_b: SS416_CHEM,
+        texture_frames: (
+            "barzelay-1955-specimen-50-brass-shim-face",
+            "barzelay-1955-specimen-51-brass-shim-face",
+        ),
+        medium: "shim-interstitial-air-contact",
+        third_body: Some("brass-foil-shim-0.001-in-25.4-um-thick-alloy-grade-unstated"),
+        thickness_m: Some(25.4e-6),
+        sweeps: &[
+            (366.48, [380, 560, 820, 970]),
+            (422.04, [470, 690, 920, 990]),
+            (477.59, [510, 740, 890, 1000]),
+        ],
+    },
+    BarzelayAirJoint {
+        pack_id: "barzelay-1955-ss416-al75st6-air-interface",
+        chemistry_a: SS416_CHEM,
+        chemistry_b: AL75ST6_CHEM,
+        texture_frames: (
+            "barzelay-1955-specimen-49-ss416-hot-face",
+            "barzelay-1955-specimen-9-al75st6-cold-face",
+        ),
+        medium: "air-interstitial-dry-contact",
+        third_body: None,
+        thickness_m: None,
+        sweeps: &[
+            (366.48, [530, 660, 790, 830]),
+            (422.04, [490, 520, 590, 680]),
+            (477.59, [420, 450, 510, 570]),
+        ],
+    },
+];
+
+fn barzelay_query(
+    pack: &NormalizedInterfacePack,
+    kelvin: f64,
+    pascal: Option<f64>,
+    thickness_m: Option<f64>,
+) -> Result<MaterialAnswer, MatDbError> {
+    let mut point = QueryPoint::new().with("T", kelvin).expect("finite T");
+    if let Some(p) = pascal {
+        point = point.with("normal_pressure", p).expect("finite pressure");
+    }
+    if let Some(t) = thickness_m {
+        point = point.with("thickness", t).expect("finite thickness");
+    }
+    pack.card().claims().query(
+        CONTACT_RESISTANCE_PROPERTY,
+        &point,
+        SelectionPolicy::SingleClaimOnly,
+    )
+}
+
+fn assert_barzelay_sweep(
+    pack: &NormalizedInterfacePack,
+    joint: &BarzelayAirJoint,
+    resistance_req: &ScalarPropertyRequirement,
+    temp_k: f64,
+    printed_h: [u32; 4],
+) {
+    let claims = pack.card().claims_for(CONTACT_RESISTANCE_PROPERTY);
+    let claim = claims
+        .iter()
+        .find(|(_, c)| c.validity.bound("T") == Some((temp_k, temp_k)))
+        .unwrap_or_else(|| panic!("{}: missing claim at T = {temp_k} K", joint.pack_id))
+        .1;
+    let PropertyValue::Curve {
+        abscissa,
+        abscissa_dims,
+        knots,
+        dims,
+    } = &claim.value
+    else {
+        panic!("{}: resistance claim is not a curve", joint.pack_id);
+    };
+    assert_eq!(abscissa, "normal_pressure");
+    assert_eq!(*abscissa_dims, Dims([-1, 1, -2, 0, 0, 0]));
+    assert_eq!(*dims, Dims([0, -1, 3, 1, 0, 0]));
+    assert_eq!(claim.interpolation, InterpolationPolicy::LinearInside);
+    assert_eq!(claim.uncertainty, UncertaintyModel::Unstated);
+    assert_eq!(
+        claim.validity.bound("normal_pressure"),
+        Some((BARZELAY_PRESSURES_PA[0], BARZELAY_PRESSURES_PA[3]))
+    );
+    assert_eq!(claim.validity.bound("T"), Some((temp_k, temp_k)));
+    if let Some(thick) = joint.thickness_m {
+        assert_eq!(claim.validity.bound("thickness"), Some((thick, thick)));
+        assert_eq!(claim.validity.bounds().len(), 3);
+    } else {
+        assert_eq!(claim.validity.bounds().len(), 2);
+    }
+
+    assert_eq!(knots.len(), 4);
+    for ((&(p_pa, r_si), &expected_pa), &h_btu) in knots
+        .iter()
+        .zip(BARZELAY_PRESSURES_PA.iter())
+        .zip(printed_h.iter())
+    {
+        assert_eq!(p_pa.to_bits(), expected_pa.to_bits());
+        let inverse_si = 1.0 / (f64::from(h_btu) * BTU_HR_FT2_F_TO_W_M2_K);
+        let fewest_figures = (4..15)
+            .filter_map(|digits| format!("{inverse_si:.digits$e}").parse::<f64>().ok())
+            .find(|value| {
+                (1.0 / (value * BTU_HR_FT2_F_TO_W_M2_K)).round().to_bits()
+                    == f64::from(h_btu).to_bits()
+            })
+            .expect("precision gives back printed integer h_btu");
+        assert_eq!(
+            r_si.to_bits(),
+            fewest_figures.to_bits(),
+            "{} at {temp_k} K, {p_pa} Pa",
+            joint.pack_id
+        );
+
+        let answer =
+            barzelay_query(pack, temp_k, Some(p_pa), joint.thickness_m).unwrap_or_else(|error| {
+                panic!("{} at {temp_k} K, {p_pa} Pa: {error:?}", joint.pack_id)
+            });
+        assert_eq!(answer.evidence.value.value.to_bits(), r_si.to_bits());
+    }
+
+    let mut one_mpa_point = QueryPoint::new()
+        .with("T", temp_k)
+        .expect("finite T")
+        .with("normal_pressure", 1.0e6)
+        .expect("finite 1 MPa");
+    if let Some(thick) = joint.thickness_m {
+        one_mpa_point = one_mpa_point
+            .with("thickness", thick)
+            .expect("finite thickness");
+    }
+    let resolved = resolve_interface_state_point(
+        pack.card(),
+        &one_mpa_point,
+        std::slice::from_ref(resistance_req),
+        MaterialPropertySelection::SingleClaimOnly,
+    )
+    .unwrap_or_else(|error| panic!("{} 1 MPa at {temp_k} K: {error:?}", joint.pack_id));
+    let frac = (1.0e6 - knots[1].0) / (knots[2].0 - knots[1].0);
+    let expected_1mpa = knots[1].1 + frac * (knots[2].1 - knots[1].1);
+    let got_1mpa = resolved
+        .property(CONTACT_RESISTANCE_PROPERTY)
+        .expect("resolved resistance")
+        .value_si();
+    assert!(
+        (got_1mpa - expected_1mpa).abs() <= 1e-12 * expected_1mpa,
+        "{} at {temp_k} K, 1 MPa: expected {expected_1mpa}, got {got_1mpa}",
+        joint.pack_id
+    );
+}
+
+/// Barzelay, Tong & Holloway (1955, NACA TN 3295) ambient-air thermal contact resistance packs
+/// compile deterministically, round-trip every printed `h` in `Btu/(hr ft^2 F)` to the exact
+/// integer, resolve linear pressure interpolation at tested mean interface temperatures, and
+/// refuse uninterpolated temperatures, out-of-range pressures, and missing shim thickness.
+#[test]
+fn g3_cli_compiles_committed_barzelay_1955_ambient_air_thermal_joints() {
+    let resistance_req = ScalarPropertyRequirement::try_new(
+        CONTACT_RESISTANCE_PROPERTY,
+        Dims([0, -1, 3, 1, 0, 0]),
+        ScalarAdmissibility::StrictlyPositive,
+    )
+    .expect("valid thermal contact resistance requirement");
+
+    for joint in &BARZELAY_1955_AMBIENT_AIR_JOINTS {
+        let (pack, decisions) = compile_twice(&format!(
+            "data/matdb/seed-v1/{}/manifest.tsv",
+            joint.pack_id
+        ));
+
+        assert_eq!(pack.pack_id(), joint.pack_id);
+        assert_eq!(
+            pack.card().surface_a().material.chemistry,
+            joint.chemistry_a
+        );
+        assert_eq!(
+            pack.card().surface_b().material.chemistry,
+            joint.chemistry_b
+        );
+        assert_eq!(
+            (
+                pack.card().surface_a().texture_frame.as_str(),
+                pack.card().surface_b().texture_frame.as_str(),
+            ),
+            joint.texture_frames,
+            "{}: surface texture frames",
+            joint.pack_id
+        );
+        assert_ne!(
+            pack.card().surface_a().texture_frame,
+            pack.card().surface_b().texture_frame,
+            "{}: the two faces collapsed",
+            joint.pack_id
+        );
+        assert_eq!(pack.card().medium(), joint.medium);
+        assert_eq!(pack.card().third_body(), joint.third_body);
+        assert_eq!(
+            pack.card().environment(),
+            "ambient-laboratory-air-atmospheric-pressure-humidity-unstated"
+        );
+        assert_eq!(
+            pack.claims_pack().claims().claim_count(),
+            joint.sweeps.len(),
+            "{}: claim count matches tested temperatures",
+            joint.pack_id
+        );
+        assert_eq!(
+            pack.card().claims_for(CONTACT_RESISTANCE_PROPERTY).len(),
+            joint.sweeps.len()
+        );
+
+        for &(temp_k, printed_h) in joint.sweeps {
+            assert_barzelay_sweep(&pack, joint, &resistance_req, temp_k, printed_h);
+        }
+
+        let first_t = joint.sweeps[0].0;
+        for (kelvin, pascal, thick) in [
+            (
+                first_t,
+                Some(BARZELAY_PRESSURES_PA[0] - 1.0),
+                joint.thickness_m,
+            ),
+            (
+                first_t,
+                Some(BARZELAY_PRESSURES_PA[3] + 1.0),
+                joint.thickness_m,
+            ),
+            (400.0, Some(1.0e6), joint.thickness_m),
+            (first_t, None, joint.thickness_m),
+        ] {
+            assert!(
+                barzelay_query(&pack, kelvin, pascal, thick).is_err(),
+                "{}: resolved outside tested envelope at T={kelvin}, p={pascal:?}, t={thick:?}",
+                joint.pack_id
+            );
+        }
+        if let Some(thick) = joint.thickness_m {
+            for bad_thick in [None, Some(2.0 * thick)] {
+                assert!(
+                    barzelay_query(&pack, first_t, Some(1.0e6), bad_thick).is_err(),
+                    "{}: brass-shim pack resolved with wrong/missing thickness {bad_thick:?}",
+                    joint.pack_id
+                );
+            }
+        }
+        assert!(decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+    }
+}
+
+fn liu_query_point(temp_k: f64, load_n: f64, include_freq: bool) -> QueryPoint {
+    let mut point = QueryPoint::new()
+        .with("T", temp_k)
+        .expect("finite T")
+        .with("normal_force", load_n)
+        .expect("finite load")
+        .with("stroke_length", 0.010)
+        .expect("finite stroke")
+        .with("test_duration", 200.0)
+        .expect("finite duration")
+        .with("ball_diameter", 0.0095)
+        .expect("finite ball diameter");
+    if include_freq {
+        point = point
+            .with("oscillation_frequency", 5.0)
+            .expect("finite frequency");
+    }
+    point
+}
+
+/// Liu et al. (2025) dry reciprocating sliding of a 9.5 mm Al2O3 ceramic ball against AISI M2
+/// high-speed tool steel (QT M2 and AR M2) with printed +/- dispersion resolves through
+/// `resolve_interface_state_point` and refuses untested loads, temperatures, or missing axes.
+#[test]
+fn g3_cli_compiles_committed_liu_2025_al2o3_m2_steel_friction_interfaces() {
+    let friction_req = ScalarPropertyRequirement::try_new(
+        "kinetic-friction-coefficient",
+        Dims::NONE,
+        ScalarAdmissibility::NonNegative,
+    )
+    .expect("valid friction requirement");
+
+    for (pack_id, steel_frame, expected_cof, expected_sigma) in [
+        (
+            "liu-2025-al2o3-m2-qt-steel-dry-air-interface",
+            "liu-2025-m2-qt-polished-flat",
+            0.42_f64,
+            0.03_f64,
+        ),
+        (
+            "liu-2025-al2o3-m2-ar-steel-dry-air-interface",
+            "liu-2025-m2-ar-polished-flat",
+            0.55_f64,
+            0.01_f64,
+        ),
+    ] {
+        let (pack, decisions) =
+            compile_twice(&format!("data/matdb/seed-v1/{pack_id}/manifest.tsv"));
+        assert_eq!(pack.pack_id(), pack_id);
+        assert_eq!(
+            pack.card().surface_a().material.chemistry,
+            "Al2O3 alumina ceramic"
+        );
+        assert_eq!(
+            pack.card().surface_b().material.chemistry,
+            "AISI M2 high-speed tool steel"
+        );
+        assert_eq!(
+            pack.card().surface_a().texture_frame,
+            "liu-2025-al2o3-9p5mm-ball"
+        );
+        assert_eq!(pack.card().surface_b().texture_frame, steel_frame);
+        assert_eq!(pack.card().medium(), "dry-unlubricated-contact");
+        assert_eq!(pack.card().third_body(), None);
+        assert_eq!(pack.claims_pack().claims().claim_count(), 1);
+
+        let claim = pack.card().claims_for("kinetic-friction-coefficient")[0].1;
+        assert_eq!(
+            claim.uncertainty,
+            UncertaintyModel::HalfWidth {
+                half_width: expected_sigma,
+                confidence: 0.68,
+            },
+            "{pack_id}: uncertainty mismatch"
+        );
+
+        let valid_point = liu_query_point(298.15, 200.0, true);
+        let resolved = resolve_interface_state_point(
+            pack.card(),
+            &valid_point,
+            std::slice::from_ref(&friction_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .unwrap_or_else(|error| panic!("{pack_id} failed to resolve: {error:?}"));
+        let prop = resolved
+            .property("kinetic-friction-coefficient")
+            .expect("resolved friction");
+        assert_eq!(prop.value_si().to_bits(), expected_cof.to_bits());
+
+        for (label, bad_point) in [
+            ("wrong load", liu_query_point(298.15, 50.0, true)),
+            ("wrong temperature", liu_query_point(323.15, 200.0, true)),
+            ("missing frequency", liu_query_point(298.15, 200.0, false)),
+        ] {
+            assert!(
+                resolve_interface_state_point(
+                    pack.card(),
+                    &bad_point,
+                    std::slice::from_ref(&friction_req),
+                    MaterialPropertySelection::SingleClaimOnly,
+                )
+                .is_err(),
+                "{pack_id}: unexpectedly resolved with {label}"
+            );
+        }
+        assert!(decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+    }
+}
+
+const LIU_2025_PRESSURES_PA: [f64; 11] = [
+    150_000.0,
+    300_000.0,
+    450_000.0,
+    600_000.0,
+    750_000.0,
+    900_000.0,
+    1_050_000.0,
+    1_200_000.0,
+    1_350_000.0,
+    1_500_000.0,
+    1_650_000.0,
+];
+
+const LIU_2025_ELECTRICAL_CURVES: [(&str, [f64; 11]); 4] = [
+    (
+        "liu-2025-ss316-unpretreated-carbon-paper-electrical-contact-interface",
+        [
+            2.748e-4, 2.19e-4, 1.74e-4, 1.3268e-4, 1.1494e-4, 1.0176e-4, 7.468e-5, 6.746e-5,
+            5.618e-5, 5.364e-5, 5.054e-5,
+        ],
+    ),
+    (
+        "liu-2025-ss316-hcl-pretreated-carbon-paper-electrical-contact-interface",
+        [
+            3.28e-5, 2.9e-5, 2.6e-5, 2.068e-5, 1.094e-5, 9.76e-6, 6.68e-6, 5.46e-6, 4.18e-6,
+            3.64e-6, 5.4e-7,
+        ],
+    ),
+    (
+        "liu-2025-ss316-graphite-coated-carbon-paper-electrical-contact-interface",
+        [
+            1.948e-4, 1.45e-4, 1.14e-4, 8.068e-5, 5.094e-5, 4.976e-5, 4.868e-5, 4.746e-5, 3.618e-5,
+            1.364e-5, 8.54e-6,
+        ],
+    ),
+    (
+        "liu-2025-ss316-ito-mixed-coated-carbon-paper-electrical-contact-interface",
+        [
+            1.508e-4, 1.25e-4, 1.14e-4, 9.468e-5, 8.694e-5, 4.576e-5, 4.068e-5, 3.146e-5, 2.018e-5,
+            1.64e-6, 1.4e-7,
+        ],
+    ),
+];
+
+fn liu_electrical_point(pressure_pa: f64, area_m2: f64) -> QueryPoint {
+    QueryPoint::new()
+        .with("normal_pressure", pressure_pa)
+        .expect("finite pressure")
+        .with("contact_area", area_m2)
+        .expect("finite area")
+        .with("source_temperature_ambient_unstated", 1.0)
+        .expect("finite ambient flag")
+}
+
+/// Multi-pressure electrical contact resistance curves (Liu et al. 2025, 0.15..1.65 MPa) compile
+/// deterministically, roundtrip all 11 pressure knots, interpolate linearly inside the pressure
+/// band, and refuse off-pressure or wrong-area queries.
+#[test]
+fn g3_cli_compiles_committed_liu_2025_ss316_electrical_contact_curves() {
+    let mut compiled = Vec::with_capacity(LIU_2025_ELECTRICAL_CURVES.len());
+    for (pack_id, expected_r) in LIU_2025_ELECTRICAL_CURVES {
+        let (pack, decisions) =
+            compile_twice(&format!("data/matdb/seed-v1/{pack_id}/manifest.tsv"));
+        assert_eq!(pack.pack_id(), pack_id);
+        assert_eq!(pack.card().medium(), "dry-electrical-contact");
+        assert_eq!(pack.claims_pack().claims().claim_count(), 1);
+        for (&pressure, &resistance) in LIU_2025_PRESSURES_PA.iter().zip(&expected_r) {
+            let resolved = resolve_electrical_interface_state(
+                pack.card(),
+                &liu_electrical_point(pressure, 0.0001),
+                MaterialPropertySelection::SingleClaimOnly,
+            )
+            .unwrap_or_else(|err| panic!("{pack_id} at {pressure} Pa failed: {err:?}"));
+            assert_eq!(
+                resolved.resistance_ohm_m2().to_bits(),
+                resistance.to_bits(),
+                "{pack_id} knot at {pressure} Pa"
+            );
+        }
+        let mid = resolve_electrical_interface_state(
+            pack.card(),
+            &liu_electrical_point(525_000.0, 0.0001),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .expect("midpoint 0.525 MPa interpolates linearly")
+        .resistance_ohm_m2();
+        let expected_mid = 0.5 * (expected_r[2] + expected_r[3]);
+        assert!((mid - expected_mid).abs() <= 1e-12 * expected_mid);
+        for bad in [
+            liu_electrical_point(100_000.0, 0.0001),
+            liu_electrical_point(1_700_000.0, 0.0001),
+            liu_electrical_point(600_000.0, 0.0004),
+        ] {
+            assert!(
+                resolve_electrical_interface_state(
+                    pack.card(),
+                    &bad,
+                    MaterialPropertySelection::SingleClaimOnly,
+                )
+                .is_err(),
+                "{pack_id} resolved outside tested pressure or area"
+            );
+        }
+        assert!(decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+        compiled.push(pack);
+    }
+    // HCl oxide removal reduces contact resistance across the entire pressure sweep.
+    for &pressure in &LIU_2025_PRESSURES_PA {
+        let pt = liu_electrical_point(pressure, 0.0001);
+        let unpre = resolve_electrical_interface_state(
+            compiled[0].card(),
+            &pt,
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .expect("unpretreated")
+        .resistance_ohm_m2();
+        let pre = resolve_electrical_interface_state(
+            compiled[1].card(),
+            &pt,
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .expect("hcl pretreated")
+        .resistance_ohm_m2();
+        assert!(
+            unpre > pre,
+            "expected unpretreated > HCl-pretreated at {pressure} Pa"
+        );
+    }
+}
+
+fn verify_smuda_bare_pack(
+    pack_id: &str,
+    kelvin: (f64, f64),
+    knots: &[(f64, f64, f64)],
+) -> NormalizedInterfacePack {
+    const BTU_H_TO_SI: f64 = 5.678_263_341_113_487;
+    let (pack, decisions) = compile_twice(&format!("data/matdb/seed-v1/{pack_id}/manifest.tsv"));
+    assert_eq!(pack.pack_id(), pack_id);
+    assert_eq!(pack.card().medium(), "dry-contact");
+    assert_eq!(pack.card().environment(), "vacuum-5e-6-Torr");
+    let mid_k = 0.5 * (kelvin.0 + kelvin.1);
+    for &(pa, expected_r, printed_h_btu) in knots {
+        let ans = dry_contact_resistance(&pack, mid_k, Some(pa))
+            .unwrap_or_else(|err| panic!("{pack_id} at {pa} Pa: {err:?}"));
+        assert_eq!(ans.evidence.value.value.to_bits(), expected_r.to_bits());
+        let h_back = (1.0 / (ans.evidence.value.value * BTU_H_TO_SI)).round();
+        assert_eq!(h_back.to_bits(), printed_h_btu.to_bits());
+    }
+    let (p_lo, p_hi) = (knots[0].0, knots[knots.len() - 1].0);
+    for (t_k, pa) in [
+        (mid_k, Some(p_lo - 10.0)),
+        (mid_k, Some(p_hi + 10.0)),
+        (kelvin.0 - 1.0, Some(1_500_000.0)),
+        (kelvin.1 + 1.0, Some(1_500_000.0)),
+    ] {
+        assert!(dry_contact_resistance(&pack, t_k, pa).is_err());
+    }
+    assert!(decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+    pack
+}
+
+fn query_interstitial_r(
+    pack: &NormalizedInterfacePack,
+    kelvin: f64,
+    pa: f64,
+    extra_axis: (&str, f64),
+) -> Result<f64, MatDbError> {
+    let point = QueryPoint::new()
+        .with("T", kelvin)
+        .expect("finite T")
+        .with("normal_pressure", pa)
+        .expect("finite pressure")
+        .with(extra_axis.0, extra_axis.1)
+        .expect("finite geometry axis");
+    pack.card()
+        .claims()
+        .query(
+            CONTACT_RESISTANCE_PROPERTY,
+            &point,
+            SelectionPolicy::SingleClaimOnly,
+        )
+        .map(|ans| ans.evidence.value.value)
+}
+
+/// Smuda et al. (1968, NASA-CR-73122 & NASA-CR-73244) vacuum Al 2024 bare joints and SS304-mica
+/// / Al 2024 10-mesh SS-screen interstitial joints compile deterministically, roundtrip printed
+/// Btu/(hr ft^2 F) conductances, obey physical thermal-insulation ordering, and refuse OOD states.
+#[test]
+fn g3_cli_compiles_committed_smuda_1968_nasa_vacuum_thermal_joints() {
+    let s2 = verify_smuda_bare_pack(
+        "smuda-1968-al2024-lapped-vacuum-series2-loading-interface",
+        (374.82, 388.71),
+        &[
+            (813_581.0, 2.2236e-4, 792.0),
+            (1_730_584.0, 6.4746e-5, 2720.0),
+            (2_647_587.0, 3.7391e-5, 4710.0),
+            (3_716_274.0, 2.2292e-5, 7900.0),
+            (4_840_120.0, 1.8656e-5, 9440.0),
+            (5_750_228.0, 1.4531e-5, 12120.0),
+            (6_956_810.0, 1.2402e-5, 14200.0),
+        ],
+    );
+    let s3 = verify_smuda_bare_pack(
+        "smuda-1968-al2024-annealed-lapped-vacuum-series3-interface",
+        (410.93, 419.82),
+        &[
+            (786_002.0, 1.3867e-4, 1270.0),
+            (1_847_795.0, 8.0416e-5, 2190.0),
+            (2_882_009.0, 4.9609e-5, 3550.0),
+            (3_909_327.0, 3.3609e-5, 5240.0),
+            (5_046_962.0, 2.8451e-5, 6190.0),
+            (6_074_281.0, 2.4494e-5, 7190.0),
+            (7_156_758.0, 2.0289e-5, 8680.0),
+        ],
+    );
+    let (mica, mica_dec) =
+        compile_twice("data/matdb/seed-v1/smuda-1968-ss304-mica-vacuum-interface/manifest.tsv");
+    assert_eq!(mica.card().medium(), "interstitial-solid-contact");
+    assert!(mica.card().third_body().is_some());
+    assert_eq!(mica.claims_pack().claims().claim_count(), 2);
+    for &(pa, expected_r) in &[
+        (172_369.0_f64, 8.0416e-3_f64),
+        (393_001.0, 6.7735e-3),
+        (730_844.0, 5.4523e-3),
+        (2_130_480.0, 2.6887e-3),
+    ] {
+        let got = query_interstitial_r(&mica, 400.0, pa, ("thickness", 8.636e-5))
+            .expect("warm mica knot");
+        assert_eq!(got.to_bits(), expected_r.to_bits());
+    }
+    for &(pa, expected_r) in &[
+        (193_053.0_f64, 9.2204e-3_f64),
+        (689_476.0, 4.9331e-3),
+        (2_075_322.0, 2.5123e-3),
+    ] {
+        let got = query_interstitial_r(&mica, 251.0, pa, ("thickness", 7.112e-5))
+            .expect("cold mica knot");
+        assert_eq!(got.to_bits(), expected_r.to_bits());
+    }
+    // Crossed sheet thickness or gap temperature must refuse.
+    assert!(query_interstitial_r(&mica, 400.0, 730_844.0, ("thickness", 7.112e-5)).is_err());
+    assert!(query_interstitial_r(&mica, 320.0, 730_844.0, ("thickness", 8.636e-5)).is_err());
+    assert!(mica_dec.contains("\"reason_code\":\"interface_context_admitted\""));
+
+    let (ss10, ss10_dec) = compile_twice(
+        "data/matdb/seed-v1/smuda-1968-al2024-ss10-screen-vacuum-interface/manifest.tsv",
+    );
+    assert_eq!(ss10.claims_pack().claims().claim_count(), 2);
+    for &(pa, expected_r) in &[
+        (910_108.0_f64, 1.0180e-2_f64),
+        (1_323_793.0, 9.0313e-3),
+        (1_923_637.0, 7.3686e-3),
+    ] {
+        let got = query_interstitial_r(&ss10, 361.5, pa, ("wire_diameter", 6.35e-4))
+            .expect("warm ss10 knot");
+        assert_eq!(got.to_bits(), expected_r.to_bits());
+    }
+    for &(pa, expected_r) in &[(717_055.0_f64, 2.3799e-2_f64), (2_061_532.0, 1.3867e-2)] {
+        let got = query_interstitial_r(&ss10, 197.0, pa, ("wire_diameter", 6.35e-4))
+            .expect("cold ss10 knot");
+        assert_eq!(got.to_bits(), expected_r.to_bits());
+    }
+    assert!(query_interstitial_r(&ss10, 361.5, 1_323_793.0, ("wire_diameter", 1.0e-4)).is_err());
+    assert!(ss10_dec.contains("\"reason_code\":\"interface_context_admitted\""));
+
+    // Physical insulation ordering at 1.5 MPa: cryogenic screen > warm screen > warm mica >> bare Al2024.
+    let r_bare_s2 = dry_contact_resistance(&s2, 380.0, Some(1_500_000.0))
+        .expect("s2 at 1.5 MPa")
+        .evidence
+        .value
+        .value;
+    let r_bare_s3 = dry_contact_resistance(&s3, 415.0, Some(1_500_000.0))
+        .expect("s3 at 1.5 MPa")
+        .evidence
+        .value
+        .value;
+    let r_mica_warm =
+        query_interstitial_r(&mica, 400.0, 1_500_000.0, ("thickness", 8.636e-5)).expect("mica");
+    let r_ss10_warm =
+        query_interstitial_r(&ss10, 361.5, 1_500_000.0, ("wire_diameter", 6.35e-4)).expect("ss10w");
+    let r_ss10_cold =
+        query_interstitial_r(&ss10, 197.0, 1_500_000.0, ("wire_diameter", 6.35e-4)).expect("ss10c");
+    assert!(r_ss10_cold > r_ss10_warm);
+    assert!(r_ss10_warm > r_mica_warm);
+    assert!(r_mica_warm > 20.0 * r_bare_s2);
+    assert!(r_mica_warm > 20.0 * r_bare_s3);
+}
+
+/// Primary-only 3 mm and 4 mm smooth-glass impact restitution curves against rubber and granite
+/// blocks (Sandeep et al. 2020, Table 2) compile deterministically, interpolate linearly inside
+/// 1.74..2.43 m/s, and strictly refuse excluded 2 mm (prior-work [22]) and off-velocity queries.
+#[test]
+fn g3_cli_compiles_committed_sandeep_2020_glass_rubber_and_granite_impact() {
+    let cor_req = ScalarPropertyRequirement::try_new(
+        "coefficient-of-restitution",
+        Dims::NONE,
+        ScalarAdmissibility::OpenInterval {
+            lower: 0.0,
+            upper: 1.0,
+        },
+    )
+    .expect("valid restitution requirement");
+
+    let cases = [
+        (
+            "sandeep-2020-glass-rubber-air-impact-interface",
+            [(1.74_f64, 0.43_f64), (2.06, 0.43), (2.43, 0.43)],
+            [(1.74_f64, 0.46_f64), (2.06, 0.45), (2.43, 0.45)],
+            0.455_f64,
+        ),
+        (
+            "sandeep-2020-glass-granite-air-impact-interface",
+            [(1.74_f64, 0.95_f64), (2.06, 0.95), (2.43, 0.95)],
+            [(1.74_f64, 0.97_f64), (2.06, 0.97), (2.43, 0.97)],
+            0.97_f64,
+        ),
+    ];
+
+    for (pack_id, knots_3mm, knots_4mm, expected_4mm_mid) in cases {
+        let (pack, decisions) =
+            compile_twice(&format!("data/matdb/seed-v1/{pack_id}/manifest.tsv"));
+        assert_eq!(pack.pack_id(), pack_id);
+        assert_eq!(pack.card().medium(), "dry-normal-impact-contact");
+        assert_eq!(pack.claims_pack().claims().claim_count(), 2);
+        for (diam_m, knots) in [(0.003_f64, knots_3mm), (0.004_f64, knots_4mm)] {
+            for (vel, expected_cor) in knots {
+                let point = QueryPoint::new()
+                    .with("impact_velocity", vel)
+                    .expect("finite v")
+                    .with("grain_diameter", diam_m)
+                    .expect("finite d")
+                    .with("source_temperature_ambient_unstated", 1.0)
+                    .expect("finite flag");
+                let resolved = resolve_interface_state_point(
+                    pack.card(),
+                    &point,
+                    std::slice::from_ref(&cor_req),
+                    MaterialPropertySelection::SingleClaimOnly,
+                )
+                .unwrap_or_else(|err| panic!("{pack_id} d={diam_m} v={vel}: {err:?}"));
+                let got = resolved
+                    .property("coefficient-of-restitution")
+                    .expect("resolved cor")
+                    .value_si();
+                assert_eq!(got.to_bits(), expected_cor.to_bits());
+            }
+        }
+        let mid_4mm = QueryPoint::new()
+            .with("impact_velocity", 1.90)
+            .expect("finite v")
+            .with("grain_diameter", 0.004)
+            .expect("finite d")
+            .with("source_temperature_ambient_unstated", 1.0)
+            .expect("finite flag");
+        let got_mid = resolve_interface_state_point(
+            pack.card(),
+            &mid_4mm,
+            std::slice::from_ref(&cor_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .expect("4mm midpoint interpolates")
+        .property("coefficient-of-restitution")
+        .expect("resolved cor")
+        .value_si();
+        assert!((got_mid - expected_4mm_mid).abs() < 1e-12);
+
+        // 2 mm rows cite prior work [22] and are strictly excluded; 1.50 m/s is OOD.
+        for (vel, diam_m) in [(2.06, 0.002), (1.50, 0.003)] {
+            let bad = QueryPoint::new()
+                .with("impact_velocity", vel)
+                .expect("finite v")
+                .with("grain_diameter", diam_m)
+                .expect("finite d")
+                .with("source_temperature_ambient_unstated", 1.0)
+                .expect("finite flag");
+            assert!(
+                resolve_interface_state_point(
+                    pack.card(),
+                    &bad,
+                    std::slice::from_ref(&cor_req),
+                    MaterialPropertySelection::SingleClaimOnly,
+                )
+                .is_err(),
+                "{pack_id}: resolved excluded d={diam_m} or OOD v={vel}"
+            );
+        }
+        assert!(decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+    }
+}
