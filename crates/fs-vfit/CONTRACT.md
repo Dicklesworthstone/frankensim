@@ -322,6 +322,35 @@ independent quadrature, input work, driven phase/amplitude, and extremely
 narrow resonances. Source-model truncation and overall FIR passivity remain
 separate obligations.
 
+### Discrete storage for a plain FIR scattering port
+
+`DelayedFilter::last_fir_energy_window` inspects the last accepted incident
+and reflected pressure samples at a positive characteristic impedance (Z_c).
+It uses the accepted delay history, including any initial seed. For taps
+`h`, let `a[k] = sum_j h[j] h[j+k]` and
+`m = 1 - a[0] - 2 sum_(k>0) |a[k]|`. When `m` is positive after a
+coefficient-rounding allowance, it lower-bounds `1 - |H|²` at every
+frequency on the unit circle.
+
+There is a direct realization of the missing power. Its loss channels are
+`sqrt(m) x[n]` and `sqrt(|a[k]|) (x[n] - sign(a[k]) x[n-k])` for each
+nonzero lag. Their squared magnitudes plus the reflected channel's squared
+magnitude sum to one for every frequency. The combined map therefore
+preserves total squared signal norm. Storage at either clock endpoint is
+the sum of future squared outputs of these channels and the reflected
+channel with zero future input. Multiplying by `dt/Z_c` gives joules.
+Advancing one sample gives
+`storage_after - storage_before + loss = dt/Z_c (p_plus² - p_minus²)`.
+Both storage and loss come from squares of the represented wave state.
+The first-law tolerance comes from coefficient rounding and the history norm.
+
+The certificate is lazy and reused until taps change. Direct certification
+and window inspection are quadratic in the tap count, with a 16,384-tap
+limit. The advance path retains its original waveform arithmetic. This
+certificate covers plain FIRs with the stated sufficient margin. IIR,
+dispersion, and explicit compliance or resonance stages require their own
+storage accounts.
+
 ## Invariants
 
 1. Realization parity: partial-fraction evaluation and the state-space

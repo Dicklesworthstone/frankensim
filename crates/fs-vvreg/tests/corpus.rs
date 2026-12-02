@@ -691,7 +691,7 @@ fn published_electronics_thermal_level_c_rows_are_retained_and_fail_closed() {
             .lines()
             .filter(|line| line.starts_with("admit\t"))
             .count(),
-        3
+        5
     );
     assert_eq!(
         acquisition_log
@@ -745,7 +745,7 @@ fn audit_is_deterministic_and_warns_for_seed_gaps() {
     assert!(audit.is_clean());
     assert_eq!(
         audit.rows().len(),
-        5 + thermal_level_a_cases().len()
+        7 + thermal_level_a_cases().len()
             + fs_vvreg::thermal_level_b::thermal_level_b_cases().len()
             + fs_vvreg::wf_level_a::wf_level_a_cases().len()
     );
@@ -793,7 +793,7 @@ fn audit_is_deterministic_and_warns_for_seed_gaps() {
         ("friction-factor", 1),
         ("pressure-drop", 2),
         ("temperature-nonuniformity", 0),
-        ("thermal-interface-resistance", 0),
+        ("thermal-interface-resistance", 1),
     ] {
         let row = audit
             .axis_coverage()
@@ -817,11 +817,7 @@ fn audit_is_deterministic_and_warns_for_seed_gaps() {
                     == Some(expected_datasets)
         }));
     }
-    for qoi in [
-        "component-peak-temperature",
-        "temperature-nonuniformity",
-        "thermal-interface-resistance",
-    ] {
+    for qoi in ["component-peak-temperature", "temperature-nonuniformity"] {
         let row = audit
             .axis_coverage()
             .iter()
@@ -832,6 +828,12 @@ fn audit_is_deterministic_and_warns_for_seed_gaps() {
             "qoi_gap={qoi} evidence_axis=controlled-experimental-validation datasets=0"
         )));
     }
+    let tir_row = audit
+        .axis_coverage()
+        .iter()
+        .find(|row| row.qoi() == "thermal-interface-resistance")
+        .unwrap();
+    assert!(tir_row.is_covered(EvidenceAxis::ControlledExperimentalValidation));
     assert!(rendered.contains(
         "qoi | numerical-verification | cross-code-agreement | controlled-experimental-validation | blind-predictive-validation | field-monitoring | transferability-across-regimes | independent-reproduction"
     ));

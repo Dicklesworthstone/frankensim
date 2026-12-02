@@ -81,6 +81,21 @@ body.
 
 ## Public types and semantics
 
+- `level_c_receipts` (`3gc12.14.3`) parses and fail-closed validates committed
+  Level-C validation receipts (`data/vv-corpus/level-c/receipts-v1.jsonl`,
+  schema `frankensim.level-c-validation-receipt.v1`) and the workspace
+  known-red comparison list (`data/vv-corpus/level-c/known-red-comparisons.json`,
+  schema `frankensim.known-red-comparisons.v1`) using pure `std`. Every receipt
+  is cross-checked against `corpus()` (`EvidenceLevel::PublishedExperiment`),
+  must carry at least 2 refinement rungs, 64-hex `plan_or_run_hash` and
+  `machine_fingerprint.binary_sha256`, and must satisfy its declared acceptance
+  envelope on recomputation. `query_l4_receipt(dataset_id)` returns a passing
+  receipt or `None`. Seeded corpus Level-C rows include
+  `atkins-1964-al6061t6-vacuum-contact` and `olson-hazell-1977-stiffened-panel`
+  alongside Martin-Moyce, Pires-Fonseca, Nunes, and Markal-Kul. No claim:
+  receipt storage proves recorded test agreement inside the stated envelope and
+  regime only; raw calibration certificates remain absent where disclosed.
+
 - `RegistryEntry` — one row: id, tier (`RegistryTier::G1Analytic` /
   `G2Benchmark`), family, title, `Edition`, source, `LicenseState`,
   `DeckPin`, `OracleBinding`, QoIs (`Qoi` + `AcceptanceEnvelope`), notes.

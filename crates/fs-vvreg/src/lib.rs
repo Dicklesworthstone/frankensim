@@ -49,6 +49,10 @@ pub mod adversarial;
 /// and context-of-use queries.
 pub mod corpus;
 
+/// Retained Level-C published-experiment validation receipts and known-red
+/// comparison registry (bead `frankensim-rc-1109-root-3gc12.14.3`).
+pub mod level_c_receipts;
+
 /// Purpose-typed corpus access, transitive calibration taint, and versioned
 /// repartition receipts.
 pub mod partition;

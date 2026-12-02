@@ -521,3 +521,57 @@ fn g0_g3_uniform_channel_field_is_bitwise_original_and_invalid_updates_are_atomi
         assert_eq!(original.channel_viscosities_pa_s(), &[0.01; 3]);
     }
 }
+
+#[test]
+fn comoving_opposing_ports_retain_positive_dissipation_under_dot_cancellation() {
+    let gap = GapPort {
+        reference_m: 2e-4,
+        closure: vec![1.0 / 0.2_f64.sqrt(), -1.0 / 0.4_f64.sqrt()],
+    };
+    let law = ResistiveFilm::new(
+        vec![FilmCell {
+            area_m2: 1e-4,
+            gap: gap.clone(),
+        }],
+        vec![FilmChannel {
+            from: 0,
+            to: None,
+            width_m: 0.01,
+            length_m: 0.02,
+            gap,
+        }],
+        2,
+        0.01,
+        FilmLimits {
+            minimum_cell_gap_m: 1e-5,
+            maximum_gap_m: 5e-4,
+            maximum_pressure_pa: 10000.0,
+        },
+    )
+    .unwrap();
+    // Both masses co-move near 3.33e-4 m/s while their relative closing speed
+    // has decayed to ~1e-12 m/s: v.dot(f) cancels opposing ~1e-14 W terms down
+    // to ~1e-24 W, so the reciprocal balance check must scale by sum(|v_i*f_i|).
+    let v_common = 3.33e-4;
+    let v_rel = 1e-12;
+    let v = [
+        (v_common + v_rel) * 0.2_f64.sqrt(),
+        v_common * 0.4_f64.sqrt(),
+    ];
+    let mut force = [0.0; 2];
+    let mut pressure = [0.0; 1];
+    let report = law
+        .evaluate_into(&[0.0; 2], &v, &mut force, &mut pressure)
+        .unwrap();
+    let actual_closing = v[0] / 0.2_f64.sqrt() - v[1] / 0.4_f64.sqrt();
+    let expected_conductance = 0.01 * (2e-4_f64).powi(3) / (12.0 * 0.01 * 0.02);
+    let expected_pressure = 1e-4 * actual_closing / expected_conductance;
+    let expected_power = expected_conductance * expected_pressure * expected_pressure;
+    assert!(report.dissipated_power_w > 0.0);
+    assert!(
+        (report.dissipated_power_w - expected_power).abs() <= 1e-12 * expected_power,
+        "got {} expected {}",
+        report.dissipated_power_w,
+        expected_power
+    );
+}

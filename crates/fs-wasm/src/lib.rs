@@ -75,7 +75,10 @@ pub use dynamics::{ga_motor_orbit, lorenz_points, symplectic_vs_euler};
 pub use flagships::{run_frame, run_ornithoid, run_vessel};
 pub use geom::{marching_cubes, sdf_volume};
 pub use laminar_vessel::{LaminarVesselError, run_laminar_vessel};
-pub use pde::{fluid_frames, gray_scott_frames, topopt_frames, wave2d_frames};
+pub use pde::{
+    PDE_TEACHING_TOY_CLASSIFICATION, PDE_TEACHING_TOY_DISCLOSURES, fluid_frames, gray_scott_frames,
+    pde_teaching_toy_manifest_json, topopt_frames, wave2d_frames,
+};
 pub use philox_normals::{
     admit_philox_normals, philox_normals, philox_normals_admitted, philox_normals_envelope_json,
     PHILOX_NORMALS_MAX_COUNT,
@@ -1149,6 +1152,11 @@ mod wasm {
     #[wasm_bindgen]
     pub fn fluid_frames(n: usize, frames: usize) -> Vec<f64> {
         super::fluid_frames(n, frames)
+    }
+
+    #[wasm_bindgen]
+    pub fn pde_teaching_toy_manifest_json() -> String {
+        super::pde_teaching_toy_manifest_json()
     }
 
     /* ------------------------------------------------------------------- */

@@ -337,6 +337,15 @@ surface itself remains a build/smoke lane rather than a browser-E2E test suite.
   browser runner or WASM golden exists.
 - No browser performance claim without wasm32 benchmark artifacts.
 - No guarantee that every native crate feature is available in WASM.
+- Tier-2 PDE steppers in `pde.rs` (`topopt_frames`, `wave2d_frames`,
+  `gray_scott_frames`, and `fluid_frames`) are explicitly classified as
+  `teaching toy outside the FrankenSim claim` (`PDE_TEACHING_TOY_CLASSIFICATION`
+  / `PDE_TEACHING_TOY_DISCLOSURES` / `pde_teaching_toy_manifest_json`). While
+  they invoke real pure-Rust linear-algebra and FFT leaves (`fs-sparse`,
+  `fs-fft`), they advance local dimensionless/display constants (such as
+  `E = 1, nu = 0.3`, `buoyancy = 0.12`, `vx * 0.999`, `dens * 0.994`) with no
+  material cards, conservation ledger, or physical accuracy certificate.
+  Verified in `crates/fs-wasm/tests/pde_teaching_toys.rs`.
 
 ## Physical SI laminar vessel studies
 

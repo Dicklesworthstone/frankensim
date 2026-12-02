@@ -1,21 +1,84 @@
-//! pde.rs — Tier-2 PDE / FEM demos, all driven by the REAL kernels:
+//! pde.rs — Tier-2 illustrative PDE teaching toys (outside the certified
+//! FrankenSim simulation claim; bead `frankensim-rc-1109-root-3gc12.13.4` Do 3).
 //!
-//! * [`topopt_frames`]   — SIMP topology optimization (fs-sparse assembly +
-//!   Jacobi-preconditioned CG on `spmv` each iteration).
-//! * [`wave2d_frames`]   — a spectral 2D wave solve (fs-fft `Fft`, Laplacian in
-//!   Fourier space, leapfrog in time).
-//! * [`gray_scott_frames`] — Gray–Scott reaction–diffusion (fs-sparse periodic
-//!   Laplacian applied by `spmv`).
-//! * [`fluid_frames`]    — a 2D stable-fluids smoke sim whose pressure
-//!   projection is a real fs-sparse CG Poisson solve.
+//! Each entry point exercises real pure-Rust numerical leaves (`fs-sparse`,
+//! `fs-fft`, `fs-math`, `fs-rand`) for bounded browser illustrations, using
+//! local dimensionless/display constants (e.g. `E = 1, nu = 0.3`, `c = 1`,
+//! `Du = 0.16, Dv = 0.08`, `buoyancy = 0.12`, `dens * 0.994`) with no material
+//! cards, no conservation ledger, and no physical accuracy certificate:
+//!
+//! * [`topopt_frames`]   — unit-scale 2D SIMP cantilever teaching toy (`fs-sparse`
+//!   assembly + Jacobi-preconditioned CG on `spmv`).
+//! * [`wave2d_frames`]   — dimensionless 2π-periodic spectral 2D wave teaching
+//!   toy (`fs-fft` `Fft`, Fourier Laplacian, explicit leapfrog).
+//! * [`gray_scott_frames`] — dimensionless Gray–Scott reaction–diffusion
+//!   teaching toy (`fs-sparse` periodic Laplacian via `spmv`).
+//! * [`fluid_frames`]    — dimensionless 2D stable-fluids smoke teaching toy
+//!   (`fs-sparse` CG pressure projection plus local display damping).
 //!
 //! Every input is clamped and every loop is capped: nothing here can trap.
+//! Browser callers should surface [`PDE_TEACHING_TOY_CLASSIFICATION`] /
+//! [`pde_teaching_toy_manifest_json`] alongside any rendered output.
 
 use crate::{cg, dot, laplacian_5pt};
 use fs_fft::{C64, Fft};
 use fs_math::det;
 use fs_rand::StreamKey;
 use fs_sparse::{Coo, Csr};
+
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead
+/// `frankensim-rc-1109-root-3gc12.13.4` (Do 3): these Tier-2 PDE steppers are
+/// illustrative teaching toys outside the certified FrankenSim simulation claim.
+pub const PDE_TEACHING_TOY_CLASSIFICATION: &str = "teaching toy outside the FrankenSim claim";
+
+/// Per-function disclosure registry for the four Tier-2 PDE teaching toys in
+/// `pde.rs`: `(export_name, classification, honest_scope_note)`.
+pub const PDE_TEACHING_TOY_DISCLOSURES: [(&str, &str, &str); 4] = [
+    (
+        "topopt_frames",
+        PDE_TEACHING_TOY_CLASSIFICATION,
+        "unit-scale 2D SIMP cantilever toy with local constants (E=1, nu=0.3, penal=3); exercises fs-sparse PCG with no material card or certified elasticity claim",
+    ),
+    (
+        "wave2d_frames",
+        PDE_TEACHING_TOY_CLASSIFICATION,
+        "dimensionless 2pi-periodic spectral leapfrog wave toy (c=1, sigma=0.55); exercises fs-fft with no physical medium or certified acoustic claim",
+    ),
+    (
+        "gray_scott_frames",
+        PDE_TEACHING_TOY_CLASSIFICATION,
+        "dimensionless Gray-Scott pattern-formation toy (Du=0.16, Dv=0.08, clamped [0,1.5]); exercises fs-sparse Laplacian with no chemical kinetics or certified reaction-diffusion claim",
+    ),
+    (
+        "fluid_frames",
+        PDE_TEACHING_TOY_CLASSIFICATION,
+        "dimensionless 2D stable-fluids smoke toy with local display constants (buoyancy=0.12, velocity*0.999, density*0.994); exercises fs-sparse CG projection with no conservation ledger or certified CFD claim",
+    ),
+];
+
+/// Deterministic JSON disclosure manifest for browser UIs calling any Tier-2
+/// PDE teaching toy in `pde.rs`.
+#[must_use]
+pub fn pde_teaching_toy_manifest_json() -> String {
+    let mut out =
+        String::from("{\"schema\":\"frankensim.fs-wasm.pde-disclosures.v1\",\"classification\":\"");
+    out.push_str(PDE_TEACHING_TOY_CLASSIFICATION);
+    out.push_str("\",\"entries\":[");
+    for (idx, (name, class, note)) in PDE_TEACHING_TOY_DISCLOSURES.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"export\":\"");
+        out.push_str(name);
+        out.push_str("\",\"classification\":\"");
+        out.push_str(class);
+        out.push_str("\",\"note\":\"");
+        out.push_str(note);
+        out.push_str("\"}");
+    }
+    out.push_str("]}");
+    out
+}
 
 /* ----------------------------------------------------------------------- */
 /*  Shared helpers                                                          */

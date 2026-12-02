@@ -634,11 +634,20 @@ impl ResistiveFilm {
             power += loss;
         }
         let work = dot(velocity, &candidate[..self.ports]);
+        let work_magnitude: f64 = velocity
+            .iter()
+            .zip(&candidate[..self.ports])
+            .map(|(v, f)| (v * f).abs())
+            .sum();
+        let balance_tolerance = (1e-9 * (work.abs() + power.abs()).max(1e-30))
+            .max(64.0 * f64::EPSILON * (self.ports as f64) * work_magnitude);
         if candidate[..self.ports].iter().any(|x| !x.is_finite())
             || !power.is_finite()
             || power < 0.0
             || !work.is_finite()
-            || (work - power).abs() > 1e-9 * (work.abs() + power.abs()).max(1e-30)
+            || !work_magnitude.is_finite()
+            || !balance_tolerance.is_finite()
+            || (work - power).abs() > balance_tolerance
         {
             return fail("film pressure solve failed reciprocal work balance");
         }

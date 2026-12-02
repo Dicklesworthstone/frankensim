@@ -19,6 +19,10 @@ use crate::model::{PoleTerm, RationalModel};
 use fs_math::c64::C64;
 use fs_math::det;
 
+#[path = "discretize_fir_ledger.rs"]
+mod fir_ledger;
+pub use fir_ledger::{FirEnergyError, FirEnergyWindow};
+
 #[path = "discretize_scattering.rs"]
 mod scattering;
 
@@ -458,6 +462,8 @@ pub struct DelayedFilter {
     state: DigitalFilterState,
     /// Residual (or full) impulse response. Empty means the IIR bank.
     fir: Vec<f64>,
+    fir_steps: u64,
+    fir_certificate: std::sync::OnceLock<Result<fir_ledger::FirCertificate, FirEnergyError>>,
     last: f64,
     /// Dispersion stage: shared first-order allpass coefficient
     /// (empty state vectors = stage inert).
@@ -508,6 +514,8 @@ impl DelayedFilter {
             state: filter.zero_state(),
             filter,
             fir: Vec::new(),
+            fir_steps: 0,
+            fir_certificate: Default::default(),
             last: 0.0,
             disp_a: 0.0,
             disp_x1: Vec::new(),
@@ -595,6 +603,9 @@ impl DelayedFilter {
                 free_anchor: C64::ZERO,
                 free_steps: 0,
             });
+        }
+        if self.compliance_gain != 0.0 || !self.exact_poles.is_empty() {
+            self.fir_steps = 0;
         }
         self.compliance_gain = compliance_gain;
         self.compliance_state = 0.0;
@@ -797,6 +808,8 @@ impl DelayedFilter {
             state: filter.zero_state(),
             filter,
             fir: ir,
+            fir_steps: 0,
+            fir_certificate: Default::default(),
             last: 0.0,
             disp_a: 0.0,
             disp_x1: Vec::new(),
@@ -971,6 +984,7 @@ impl DelayedFilter {
             self.write = (self.write + 1) % n;
             let dispersed = self.commit_dispersion(acc);
             self.last = dispersed;
+            self.fir_steps = self.fir_steps.wrapping_add(1);
             return Ok(dispersed);
         }
         let i1 = (self.write + n - self.delay_int) % n;
@@ -1016,6 +1030,7 @@ impl DelayedFilter {
                 *sample *= gain;
             }
             self.last = 0.0;
+            self.invalidate_fir_energy();
             return;
         }
         let h = self.filter.eval(omega).abs();
@@ -1095,6 +1110,7 @@ impl DelayedFilter {
                 *sample *= gain;
             }
             self.last = 0.0;
+            self.invalidate_fir_energy();
             return;
         }
         let peak = self.filter.enforce_abs_bound(omegas, 1.0);
