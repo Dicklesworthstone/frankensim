@@ -39,7 +39,10 @@ pub mod verify;
 
 pub use hadamard::{compliance_shape_gradient, volume_shape_gradient};
 pub use hessian::density_misfit_hvp;
-pub use ift::{AdjointReport, DensityOp, DensityPoisson, ift_gradient_matfree};
+pub use ift::{
+    AdjointReport, DensityOp, DensityPoisson, FallibleAdjointError, FallibleAdjointSolution,
+    ift_gradient_matfree, ift_gradient_matfree_fallible,
+};
 pub use sobolev::sobolev_smooth;
 pub use timedep::{HeatAdjoint, heat_initial_gradient};
 pub use verify::{GradientVerdict, verify_gradient};

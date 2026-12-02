@@ -10,9 +10,12 @@
 /// Checked mesh-based scalar goals with bounded primal and adjoint solves.
 pub mod goal;
 
+use core::fmt;
+
+use fs_exec::Cx;
 use fs_feec::ElementGeometry;
 use fs_rep_mesh::TetComplex;
-use fs_solver::{GmresState, LinearOp};
+use fs_solver::{FallibleGmresError, FallibleLinearOp, GmresState, LinearOp, solve_fallible_gmres};
 
 /// Evidence attached to a matrix-free IFT gradient.
 #[derive(Debug, Clone)]
@@ -85,6 +88,113 @@ pub fn ift_gradient_matfree<A: LinearOp>(
             converged: rep.converged,
         },
     )
+}
+
+/// Failure returned by [`ift_gradient_matfree_fallible`].
+#[derive(Debug)]
+pub enum FallibleAdjointError<E> {
+    /// Adjoint linear solve refused, cancelled, or hit operator/domain error.
+    Gmres(FallibleGmresError<E>),
+    /// Right-hand side or pullback length did not match the problem dimension.
+    DimensionMismatch {
+        /// Which vector mismatched (`"djdu"` or `"pullback"`).
+        what: &'static str,
+        /// Expected length.
+        expected: usize,
+        /// Supplied length.
+        actual: usize,
+    },
+}
+
+impl<E: fmt::Display> fmt::Display for FallibleAdjointError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Gmres(err) => write!(f, "fallible IFT adjoint solve failed: {err}"),
+            Self::DimensionMismatch {
+                what,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "fallible IFT adjoint {what} length mismatch: expected {expected}, got {actual}"
+            ),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for FallibleAdjointError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Gmres(err) => Some(err),
+            Self::DimensionMismatch { .. } => None,
+        }
+    }
+}
+
+/// Result of [`ift_gradient_matfree_fallible`], returning the total gradient,
+/// solved adjoint multiplier `lambda`, and adjoint GMRES evidence.
+#[derive(Debug, Clone)]
+pub struct FallibleAdjointSolution {
+    /// Total parameter gradient `dJ/dp = djdp - (dR/dp)^T lambda`.
+    pub gradient: Vec<f64>,
+    /// Solved adjoint multiplier `(dR/du)^T lambda = djdu`.
+    pub lambda: Vec<f64>,
+    /// Transposed GMRES convergence evidence.
+    pub report: AdjointReport,
+}
+
+/// Fallible matrix-free IFT adjoint carrying `Result` and cooperative [`Cx`]
+/// cancellation end-to-end without `RefCell` latches or `NaN` refusal encoding.
+///
+/// # Errors
+/// Propagates [`FallibleGmresError::Operator`] verbatim for owner refusals,
+/// [`FallibleGmresError::Cancelled`] on cooperative cancellation, or
+/// [`FallibleAdjointError::DimensionMismatch`] on mismatched slice lengths.
+pub fn ift_gradient_matfree_fallible<A: FallibleLinearOp>(
+    jacobian: &A,
+    djdu: &[f64],
+    djdp: &[f64],
+    drdp_t: &dyn Fn(&[f64]) -> Vec<f64>,
+    tol: f64,
+    max_cycles: usize,
+    cx: &Cx<'_>,
+) -> Result<FallibleAdjointSolution, FallibleAdjointError<A::Error>> {
+    let n = jacobian.n();
+    if djdu.len() != n {
+        return Err(FallibleAdjointError::DimensionMismatch {
+            what: "djdu",
+            expected: n,
+            actual: djdu.len(),
+        });
+    }
+    let restart = n.clamp(1, 30);
+    let sol = solve_fallible_gmres(jacobian, djdu, restart, tol, max_cycles, true, cx)
+        .map_err(FallibleAdjointError::Gmres)?;
+    let pullback = drdp_t(&sol.x);
+    let mut gradient = if djdp.is_empty() {
+        vec![0.0_f64; pullback.len()]
+    } else {
+        if djdp.len() != pullback.len() {
+            return Err(FallibleAdjointError::DimensionMismatch {
+                what: "pullback",
+                expected: djdp.len(),
+                actual: pullback.len(),
+            });
+        }
+        djdp.to_vec()
+    };
+    for (gi, pi) in gradient.iter_mut().zip(&pullback) {
+        *gi -= pi;
+    }
+    Ok(FallibleAdjointSolution {
+        gradient,
+        lambda: sol.x,
+        report: AdjointReport {
+            iters: sol.report.iters,
+            adjoint_residual: sol.report.rel_residual,
+            converged: sol.report.converged,
+        },
+    })
 }
 
 /// Density-parameterized Poisson on a tet complex (the SIMP chain-rule
@@ -215,5 +325,135 @@ impl LinearOp for DensityOp<'_, '_> {
     // K(ρ) is symmetric (see the type's doc).
     fn apply_transpose(&self, x: &[f64], y: &mut [f64]) {
         self.apply(x, y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+    use fs_solver::{FallibleGmresError, FallibleLinearOp, InfallibleLinearOp, LinearOp};
+
+    use super::*;
+
+    struct SmallNonsym;
+
+    impl LinearOp for SmallNonsym {
+        fn n(&self) -> usize {
+            2
+        }
+        fn apply(&self, x: &[f64], y: &mut [f64]) {
+            y[0] = 3.0 * x[0] + 1.0 * x[1];
+            y[1] = -2.0 * x[0] + 4.0 * x[1];
+        }
+        fn apply_transpose(&self, x: &[f64], y: &mut [f64]) {
+            y[0] = 3.0 * x[0] - 2.0 * x[1];
+            y[1] = 1.0 * x[0] + 4.0 * x[1];
+        }
+    }
+
+    #[test]
+    fn fallible_ift_matches_legacy_and_propagates_refusal_and_cancellation() {
+        let pool = ArenaPool::new(ArenaConfig::default());
+        let gate = CancelGate::new_clock_free();
+        let key = StreamKey {
+            seed: 104,
+            kernel_id: 204,
+            tile: 0,
+            iteration: 0,
+        };
+        let djdu = [1.5, -0.5];
+        let djdp = [0.25, -1.0];
+        let drdp_t = |lam: &[f64]| vec![2.0 * lam[0], -3.0 * lam[1]];
+
+        let (legacy_g, legacy_rep) =
+            ift_gradient_matfree(&SmallNonsym, &djdu, &djdp, &drdp_t, 1.0e-12, 4);
+        assert!(legacy_rep.converged);
+
+        let sol = pool.scope(|a| {
+            let cx = Cx::new(&gate, a, key, Budget::INFINITE, ExecMode::Deterministic);
+            ift_gradient_matfree_fallible(
+                &InfallibleLinearOp(SmallNonsym),
+                &djdu,
+                &djdp,
+                &drdp_t,
+                1.0e-12,
+                4,
+                &cx,
+            )
+            .expect("fallible IFT converges")
+        });
+        assert!(sol.report.converged);
+        assert_eq!(sol.lambda.len(), 2);
+        for (a, b) in sol.gradient.iter().zip(&legacy_g) {
+            assert!((a - b).abs() < 1.0e-12);
+        }
+
+        // Mid-transpose owner refusal propagates verbatim (never NaN).
+        #[derive(Debug, PartialEq, Eq)]
+        struct AdjointOwnerRefusal(u32);
+        struct FailingTranspose(Cell<usize>);
+        impl FallibleLinearOp for FailingTranspose {
+            type Error = AdjointOwnerRefusal;
+            fn n(&self) -> usize {
+                2
+            }
+            fn apply(&self, x: &[f64], y: &mut [f64], _cx: &Cx<'_>) -> Result<(), Self::Error> {
+                SmallNonsym.apply(x, y);
+                Ok(())
+            }
+            fn apply_transpose(
+                &self,
+                x: &[f64],
+                y: &mut [f64],
+                _cx: &Cx<'_>,
+            ) -> Result<(), Self::Error> {
+                let c = self.0.get();
+                self.0.set(c + 1);
+                if c == 1 {
+                    return Err(AdjointOwnerRefusal(17));
+                }
+                SmallNonsym.apply_transpose(x, y);
+                Ok(())
+            }
+        }
+        let err = pool.scope(|a| {
+            let cx = Cx::new(&gate, a, key, Budget::INFINITE, ExecMode::Deterministic);
+            ift_gradient_matfree_fallible(
+                &FailingTranspose(Cell::new(0)),
+                &djdu,
+                &djdp,
+                &drdp_t,
+                1.0e-12,
+                4,
+                &cx,
+            )
+            .expect_err("must propagate owner refusal")
+        });
+        assert!(matches!(
+            err,
+            FallibleAdjointError::Gmres(FallibleGmresError::Operator(AdjointOwnerRefusal(17)))
+        ));
+
+        gate.request();
+        let err_c = pool.scope(|a| {
+            let cx = Cx::new(&gate, a, key, Budget::INFINITE, ExecMode::Deterministic);
+            ift_gradient_matfree_fallible(
+                &InfallibleLinearOp(SmallNonsym),
+                &djdu,
+                &djdp,
+                &drdp_t,
+                1.0e-12,
+                4,
+                &cx,
+            )
+            .expect_err("cancelled Cx must abort")
+        });
+        assert!(matches!(
+            err_c,
+            FallibleAdjointError::Gmres(FallibleGmresError::Cancelled)
+        ));
     }
 }
