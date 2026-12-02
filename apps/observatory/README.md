@@ -148,6 +148,15 @@ Select a requirement to inspect its reported decision headroom and all eight
 uncertainty contributions: roundoff, solver algebra, discretization, geometry,
 parameters, boundary conditions, model form and measurement.
 
+Pin an assembly run, then open another to compare their requirement assessments.
+The comparison shows both reported outcomes for each identifier. A change in
+nominal margin is available when the analysis, probe, statistic, quantity of
+interest, declared unit, comparison relation and limit agree. An edited limit
+appears with its old and new values. Selecting a comparable requirement also
+shows the pinned state and value for each of the eight uncertainty terms.
+Identifiers present on one side only, repeated identifiers, and unspecified
+units have their own rows.
+
 The viewer preserves these assessments rather than recalculating them. A positive
 nominal margin can coexist with an indeterminate outcome. Missing contributions
 remain **no-data** with null values and their native reasons; they are never

@@ -1,5 +1,5 @@
 // Display the native requirement decisions; do not recompute or certify them.
-import {requirementCSV} from './requirement-data.mjs';
+import {compareRequirementBudgets, requirementCSV} from './requirement-data.mjs';
 const node = (tag, text, className) => {const e = document.createElement(tag); if (text != null) e.textContent = text; if (className) e.className = className; return e;};
 const exact = value => value == null ? 'No data' : Object.is(value, -0) ? '-0' : String(value);
 const PAGE = 24, RUN_PAGE = 32;
@@ -10,6 +10,13 @@ export class RequirementResults {
     panel.innerHTML = `<div class="analysis-table-heading"><h3 id="requirement-heading">Requirement results</h3><button class="small-button" data-part="csv">Requirement terms CSV ↗</button></div>
       <p class="requirement-origin" data-part="origin"></p><p class="small muted" data-part="trust"></p>
       <p class="requirement-summary" data-part="summary" role="status"></p>
+      <section data-part="comparison" hidden><h4>Compared with pinned run</h4>
+        <p class="small muted" data-part="compare-summary" role="status"></p>
+        <div class="analysis-table-scroll"><table data-part="compare-table"></table></div>
+        <div class="analysis-pagination requirement-pagination" data-part="compare-navigation">
+          <button class="small-button" data-part="compare-prev" aria-label="Previous comparison rows">‹</button>
+          <span data-part="compare-page"></span><button class="small-button" data-part="compare-next" aria-label="Next comparison rows">›</button></div>
+      </section>
       <div data-part="results"><p class="small muted">Select a requirement to inspect its reported uncertainty terms. A positive nominal margin alone does not establish a pass.</p>
         <div class="analysis-table-scroll"><table data-part="table"></table></div>
         <div class="analysis-pagination requirement-pagination"><button class="small-button" data-part="prev" aria-label="Previous requirements">‹</button><span data-part="page"></span><button class="small-button" data-part="next" aria-label="Next requirements">›</button></div>
@@ -37,9 +44,22 @@ export class RequirementResults {
     for (const [part, delta] of [['rerun-prev', -1], ['rerun-next', 1]]) this.parts[part].addEventListener('click', () => {this.rerunPage += delta; this.renderReruns();});
     this.parts.probe.hidden = !onProbe;
     this.parts.probe.addEventListener('click', () => onProbe(this.budget.requirements[this.selected].probe));
+    for (const [part, delta] of [['compare-prev', -1], ['compare-next', 1]]) {
+      this.parts[part].addEventListener('click', () => {this.comparePage += delta; this.renderComparison();});
+    }
   }
-  render(run) {
-    if (this.run === run) return;
+  render(run, baseline = null) {
+    if (run === baseline) baseline = null;
+    if (this.run === run && this.baseline === baseline) return;
+    const changed = this.run !== run;
+    this.baseline = baseline;
+    this.comparison = baseline ? compareRequirementBudgets(run.snapshot, baseline.snapshot) : null;
+    this.comparePage = 0;
+    this.renderComparison();
+    if (!changed) {
+      if (this.budget?.requirements.length) this.renderDetail();
+      return;
+    }
     this.run = run; this.budget = run.snapshot.budget; this.page = 0; this.selected = 0; this.rerunPage = 0;
     const p = this.parts, issue = run.snapshot.budgetIssue, requirements = this.budget?.requirements ?? [];
     p.origin.textContent = `${run.origin.toUpperCase()} · ESTIMATE · SOURCE-REPORTED DECISIONS`;
@@ -54,6 +74,34 @@ export class RequirementResults {
     if (issue || !this.budget) return;
     if (requirements.length) {this.renderTable(); this.renderDetail();}
     this.renderReruns();
+  }
+  renderComparison() {
+    const p = this.parts, comparison = this.comparison;
+    p.comparison.hidden = !comparison;
+    if (!comparison) return;
+    const {reason, rows} = comparison;
+    const changed = rows.filter(r => r.status === 'matched' && r.before.outcome !== r.after.outcome).length;
+    const matched = rows.filter(r => r.status === 'matched').length;
+    const summary = reason || (rows.length
+      ? `${matched} comparable · ${changed} changed outcome · ${rows.length - matched} unmatched or changed definition`
+      : 'Both assessments contain zero requirements.');
+    p['compare-summary'].textContent = `${this.baseline.snapshot.title} · ${summary}`;
+    p['compare-table'].hidden = !rows.length;
+    p['compare-navigation'].hidden = rows.length <= PAGE;
+    if (!rows.length) return;
+    const labels = {'matched':'Same definition', 'ambiguous':'Repeated identifier',
+      'current-only':'Current only', 'baseline-only':'Baseline only', 'unspecified-unit':'Unspecified unit'};
+    const start = this.comparePage * PAGE, end = Math.min(rows.length, start + PAGE);
+    const cells = rows.slice(start, end).map(({id, before, after, status, changedFields, marginChange}) => {
+      const definition = status === 'definition-changed' ? changedFields.map(field =>
+        `${field}: ${before[field]} → ${after[field]}`).join(' · ') : labels[status];
+      return [id, definition, before ? this.outcome(before.outcome) : '—', after ? this.outcome(after.outcome) : '—',
+        marginChange === null ? '—' : `${exact(marginChange)} ${after.unit}`];
+    });
+    this.makeTable(p['compare-table'], ['Requirement', 'Comparison', 'Pinned outcome', 'Current outcome', 'Nominal margin change (current − pinned)'], cells);
+    p['compare-page'].textContent = `${start + 1}–${end} of ${rows.length}`;
+    p['compare-prev'].disabled = start === 0;
+    p['compare-next'].disabled = end >= rows.length;
   }
   makeTable(table, headers, rows) {
     const head = node('thead'), tr = node('tr'), body = node('tbody');
@@ -87,7 +135,16 @@ export class RequirementResults {
       ['Reported unknown-term decision headroom', r.decision_headroom == null ? 'No data' : `${exact(r.decision_headroom)} ${r.unit}`]];
     p.facts.replaceChildren(); for (const [label, value] of facts) p.facts.append(node('dt', label), node('dd', value));
     p.missing.textContent = r.unmeasured_terms.length ? `Unmeasured terms reported: ${r.unmeasured_terms.join(', ')}. Missing values remain no data.` : 'No unmeasured terms listed in the report.';
-    this.makeTable(p.terms, ['Term', 'Reported state', `Value (${r.unit})`, 'Reason', 'Owner'], r.terms.map(term => [term.kind, term.state, exact(term.value), term.reason, term.owner]));
+    const pair = this.comparison?.rows.find(row => row.id === r.id && row.status === 'matched');
+    const headers = ['Term', 'Reported state', `Value (${r.unit})`, 'Reason', 'Owner'];
+    if (pair) headers.push('Pinned state', `Pinned value (${r.unit})`);
+    const pinnedTerms = new Map(pair?.before.terms.map(t => [t.kind, t]));
+    this.makeTable(p.terms, headers, r.terms.map(term => {
+      const cells = [term.kind, term.state, exact(term.value), term.reason, term.owner];
+      const pinned = pinnedTerms.get(term.kind);
+      if (pinned) cells.push(pinned.state, exact(pinned.value));
+      return cells;
+    }));
   }
   renderReruns() {
     const runs = this.budget.extra_runs, p = this.parts; if (!runs.length) return;
