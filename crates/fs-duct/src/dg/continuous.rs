@@ -244,6 +244,50 @@ impl<M: DgMedium> DgContinuous<'_, M> {
     pub fn generator_per_s(&self) -> &[f64] {
         &self.duct.l_tilde
     }
+
+    /// Exact physical positive-square dissipation rows `W` (row-major `k x n`)
+    /// such that `W^T W = -sym(L)` for all boundary characteristic absorption,
+    /// viscothermal wall memory, compliant-wall, molecular, and porous losses.
+    /// Supplying these rows to `fs_phs::ResistanceWitness::try_from_source_rows`
+    /// certifies the exact zero nullspace of rank-deficient diffusion arms
+    /// without eigensolving `-sym(L)`.
+    #[must_use]
+    pub fn resistance_source_rows(&self) -> Vec<f64> {
+        let n = self.dimension();
+        let local = self.duct.mesh.order + 1;
+        let last = self.duct.elements.len() - 1;
+        let mut rows = Vec::new();
+        for (boundary, element, node, medium) in [
+            (self.duct.inlet, 0, 0, &self.duct.gas),
+            (self.duct.outlet, last, local - 1, &self.duct.outlet_gas),
+        ] {
+            let elem = &self.duct.elements[element];
+            let zc = medium.density_kg_m3() * medium.sound_speed_m_s() / elem.areas[node];
+            let Some((alpha, beta)) = boundary.characteristic_weights(zc) else {
+                continue;
+            };
+            let base = element * local;
+            if beta > 0.0 {
+                let root = det::sqrt(beta / zc);
+                let start = rows.len();
+                rows.resize(start + n, 0.0);
+                for j in 0..local {
+                    rows[start + base + j] = root * elem.mp_inv_sqrt[node * local + j];
+                }
+            }
+            if alpha > 0.0 {
+                let root = det::sqrt(alpha * zc);
+                let start = rows.len();
+                rows.resize(start + n, 0.0);
+                for j in 0..local {
+                    rows[start + self.duct.field_dofs + base + j] =
+                        root * elem.mq_inv_sqrt[node * local + j];
+                }
+            }
+        }
+        self.duct.push_wall_resistance_rows(n, &mut rows);
+        rows
+    }
     /// Original inflow columns; their transpose observes conjugate pressure.
     #[must_use]
     pub fn ports(&self) -> &[(PortId, Vec<f64>)] {

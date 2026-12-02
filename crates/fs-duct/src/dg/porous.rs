@@ -216,6 +216,37 @@ impl<M: DgMedium> DgDuct<M> {
         }
         (viscous, thermal)
     }
+
+    pub(in crate::dg) fn push_porous_resistance_rows(&self, n: usize, rows: &mut Vec<f64>) {
+        let Some(model) = self.gas.porous_diffusive_model() else {
+            return;
+        };
+        let m = self.field_dofs;
+        if model.series_drag_per_s() > 0.0 {
+            let root = det::sqrt(model.series_drag_per_s());
+            for i in 0..m {
+                let start = rows.len();
+                rows.resize(start + n, 0.0);
+                rows[start + m + i] = root;
+            }
+        }
+        for (branch, (offset, term)) in model
+            .series_terms()
+            .iter()
+            .map(|t| (m, t))
+            .chain(model.shunt_terms().iter().map(|t| (0, t)))
+            .enumerate()
+        {
+            let root_gain = det::sqrt(term.gain_per_s);
+            let root_rate = det::sqrt(term.rate_per_s);
+            for i in 0..m {
+                let start = rows.len();
+                rows.resize(start + n, 0.0);
+                rows[start + offset + i] = root_gain;
+                rows[start + 2 * m + branch * m + i] = -root_rate;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

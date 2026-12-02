@@ -319,3 +319,86 @@ fn harmonic_band_budget_cancellation_and_input_refusals_preserve_the_source() {
     assert_eq!(dg.operator_identity(), identity);
     assert_eq!(dg.continuous_operator().ports(), columns);
 }
+
+#[test]
+fn resistance_source_rows_reconstruct_symmetric_loss_and_witness() {
+    let bore = Duct {
+        segments: vec![Segment::Cylinder {
+            radius: 0.008,
+            length: 0.4,
+        }],
+    };
+    let gas = GasState::try_new(&GasSpec::dry_air_ussa1976(), 293.15, 101_325.0).unwrap();
+    let mesh = DgMesh {
+        elements: 2,
+        order: 2,
+    };
+    let cases = [
+        DgDuct::new(
+            &bore,
+            &gas,
+            mesh,
+            DgBoundary::Port(PortId(1)),
+            DgBoundary::Closed,
+        )
+        .unwrap(),
+        DgDuct::new(
+            &bore,
+            &gas,
+            mesh,
+            DgBoundary::Port(PortId(1)),
+            DgBoundary::Matched,
+        )
+        .unwrap(),
+        DgDuct::new(
+            &bore,
+            &gas,
+            mesh,
+            DgBoundary::Port(PortId(1)),
+            DgBoundary::resistive(1.5e6).unwrap(),
+        )
+        .unwrap(),
+        duct().with_viscothermal(16, [50.0, 2000.0], 0.01).unwrap(),
+        duct()
+            .with_viscothermal(16, [50.0, 2000.0], 0.01)
+            .unwrap()
+            .with_compliant_wall_relaxation(
+                WallPin {
+                    surface_density: 0.2,
+                    stiffness_per_area: 8e7,
+                    resistance: 30.0,
+                },
+                &GeneralizedMaxwell::new(2e9, vec![(8e8, 0.002)]).unwrap(),
+            )
+            .unwrap(),
+    ];
+    for dg in cases {
+        let view = dg.continuous_operator();
+        let n = view.dimension();
+        let a = view.generator_per_s();
+        let rows = view.resistance_source_rows();
+        assert_eq!(rows.len() % n, 0);
+        let mut gram = vec![0.0; n * n];
+        for row in rows.chunks_exact(n) {
+            for i in 0..n {
+                for j in 0..n {
+                    gram[i * n + j] += row[i] * row[j];
+                }
+            }
+        }
+        let scale = a.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+        let tol = 256.0 * f64::EPSILON * (n as f64) * scale + f64::MIN_POSITIVE;
+        for i in 0..n {
+            for j in 0..n {
+                let sym = -0.5 * (a[i * n + j] + a[j * n + i]);
+                assert!(
+                    (gram[i * n + j] - sym).abs() <= tol,
+                    "mismatch at ({i},{j}): gram={} sym={sym} tol={tol}",
+                    gram[i * n + j]
+                );
+            }
+        }
+        let _witness = fs_phs::ResistanceWitness::try_from_source_rows(n, gram, rows)
+            .expect("physical source rows must construct a valid ResistanceWitness");
+    }
+}

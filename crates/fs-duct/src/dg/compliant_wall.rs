@@ -661,6 +661,43 @@ impl<M: DgMedium> DgDuct<M> {
             loss
         })
     }
+
+    pub(in crate::dg) fn push_compliant_wall_resistance_rows(&self, n: usize, rows: &mut Vec<f64>) {
+        let Some(wall) = &self.compliant_wall else {
+            return;
+        };
+        let push_diag = |rows: &mut Vec<f64>, col: usize, root: f64| {
+            let start = rows.len();
+            rows.resize(start + n, 0.0);
+            rows[start + col] = root;
+        };
+        if let Some(pins) = &wall.regional_pins {
+            let local = self.mesh.order + 1;
+            for (e, pin) in pins.iter().enumerate() {
+                if pin.resistance > 0.0 {
+                    let root = det::sqrt(pin.resistance / pin.surface_density);
+                    let base = wall.start + self.field_dofs + e * local;
+                    for i in 0..local {
+                        push_diag(rows, base + i, root);
+                    }
+                }
+            }
+        } else if wall.pin.resistance > 0.0 {
+            let root = det::sqrt(wall.pin.resistance / wall.pin.surface_density);
+            let base = wall.start + self.field_dofs;
+            for i in 0..self.field_dofs {
+                push_diag(rows, base + i, root);
+            }
+        }
+        for branch in &wall.relaxation {
+            if branch.rate_per_s > 0.0 {
+                let root = det::sqrt(branch.rate_per_s);
+                for i in 0..branch.dofs {
+                    push_diag(rows, branch.start + i, root);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

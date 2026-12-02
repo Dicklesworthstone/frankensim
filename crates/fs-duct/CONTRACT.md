@@ -1,5 +1,17 @@
 # fs-duct — Contract
 
+## Physical resistance source rows on `DgContinuous`
+
+`DgContinuous::resistance_source_rows` exports the exact row-major physical
+positive-square dissipation rows `W` (`W^T W = -sym(L)`) covering boundary
+characteristic absorption, uniform and spatial viscothermal wall memory,
+compliant-wall viscous and Maxwell relaxation loss, molecular gas thermal and
+reservoir relaxation, and porous diffusive loss. Coupled PHS consumers pass
+these rows directly to `fs_phs::ResistanceWitness::try_from_source_rows` so
+rank-deficient diffusion arms retain their exact zero nullspace without
+eigensolving `-sym(L)`. Verified in
+`crates/fs-duct/src/dg/continuous/tests.rs`.
+
 ## Thermoviscous propagation through actual annular passages
 
 `fluid::annular::AnnularSection` retains the original concentric inner/outer

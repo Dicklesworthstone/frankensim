@@ -709,6 +709,75 @@ impl<M: DgMedium> DgDuct<M> {
         power += porous_viscous + porous_thermal;
         power
     }
+
+    /// Exact physical positive-square dissipation rows for all attached wall,
+    /// compliant-wall, molecular, and porous channels in energy coordinates.
+    pub(in crate::dg) fn push_wall_resistance_rows(&self, n: usize, rows: &mut Vec<f64>) {
+        self.push_compliant_wall_resistance_rows(n, rows);
+        match &self.viscothermal {
+            Some(ViscothermalMemory::Spatial(wall)) => {
+                for channel in &wall.channels {
+                    if self.molecular_replaces_thermal() && channel.field_start < self.field_dofs {
+                        continue;
+                    }
+                    if channel.drag_per_s > 0.0 {
+                        let root = det::sqrt(channel.drag_per_s);
+                        let start = rows.len();
+                        rows.resize(start + n, 0.0);
+                        for (i, &weight) in channel.projection.iter().enumerate() {
+                            rows[start + channel.field_start + i] = root * weight;
+                        }
+                    }
+                    for (arm, term) in channel.terms.iter().enumerate() {
+                        let root_gain = det::sqrt(term.gain_per_s);
+                        let root_rate = det::sqrt(term.rate_per_s);
+                        let start = rows.len();
+                        rows.resize(start + n, 0.0);
+                        for (i, &weight) in channel.projection.iter().enumerate() {
+                            rows[start + channel.field_start + i] = root_gain * weight;
+                        }
+                        rows[start + channel.memory_start + arm] = -root_rate;
+                    }
+                }
+            }
+            Some(ViscothermalMemory::Uniform(model)) => {
+                let m = self.field_dofs;
+                if model.series_drag_per_s() > 0.0 {
+                    let root = det::sqrt(model.series_drag_per_s());
+                    for i in 0..m {
+                        let start = rows.len();
+                        rows.resize(start + n, 0.0);
+                        rows[start + m + i] = root;
+                    }
+                }
+                for (branch, (offset, term)) in model
+                    .series_terms()
+                    .iter()
+                    .map(|t| (m, t))
+                    .chain(
+                        model
+                            .shunt_terms()
+                            .iter()
+                            .filter(|_| !self.molecular_replaces_thermal())
+                            .map(|t| (0, t)),
+                    )
+                    .enumerate()
+                {
+                    let root_gain = det::sqrt(term.gain_per_s);
+                    let root_rate = det::sqrt(term.rate_per_s);
+                    for i in 0..m {
+                        let start = rows.len();
+                        rows.resize(start + n, 0.0);
+                        rows[start + offset + i] = root_gain;
+                        rows[start + 2 * m + branch * m + i] = -root_rate;
+                    }
+                }
+            }
+            None => {}
+        }
+        self.push_molecular_resistance_rows(n, rows);
+        self.push_porous_resistance_rows(n, rows);
+    }
 }
 
 impl DgState {

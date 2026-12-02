@@ -496,6 +496,40 @@ impl<M: DgMedium> DgDuct<M> {
         }
         power
     }
+
+    pub(in crate::dg) fn push_molecular_resistance_rows(&self, n: usize, rows: &mut Vec<f64>) {
+        let Some(memory) = &self.molecular else {
+            return;
+        };
+        let m = self.field_dofs;
+        for mode in &memory.modes {
+            let width = mode.projection.width(m);
+            for i in 0..width {
+                let proj_entries = mode.projection.entries(i, mode.pressure_scale);
+                if mode.heat_rate > 0.0 {
+                    let root = det::sqrt(mode.heat_rate);
+                    let start = rows.len();
+                    rows.resize(start + n, 0.0);
+                    rows[start + mode.start + i] += root;
+                    for &(col, weight) in &proj_entries {
+                        rows[start + col] += root * weight;
+                    }
+                }
+                for (j, (&b, &rate)) in mode.reservoir_scales.iter().zip(&mode.rates).enumerate() {
+                    if rate > 0.0 {
+                        let root = det::sqrt(rate);
+                        let start = rows.len();
+                        rows.resize(start + n, 0.0);
+                        rows[start + mode.start + (j + 1) * width + i] += root;
+                        rows[start + mode.start + i] -= root * b;
+                        for &(col, weight) in &proj_entries {
+                            rows[start + col] -= root * b * weight;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
