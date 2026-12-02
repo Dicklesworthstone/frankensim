@@ -7,6 +7,8 @@ cup_volume_m3 1e-9
 termination flanged
 modes 1 1
 modal_baffle 1e-5 33554432
+observer_gas stokes-kirchhoff 4096 1000000 50000000
+lip_rim_stop inelastic
 constriction_noise 7 8.3e-3
 mouth_flow_tail_tol 1e-5
 cone 8.3000000e-03 2.2500000e-03 2.6000000e-02
@@ -45,5 +47,5 @@ cone 4.7345640e-02 6.3500696e-02 1.5000000e-02
 cone 6.3500696e-02 7.3544960e-02 1.5000000e-02
 cone 7.3544960e-02 7.2213501e-02 1.5000000e-02
 cone 7.2213501e-02 5.5000000e-02 1.5000000e-02
-bore_source Modern F/Bb double horn authored-v1 with Dell-calibrated cupped hand-in-bell (r_exit = 55 mm)
-microphone 0 0 1.524 64 256 2300
+bore_source Modern F/Bb double horn authored-v1, Bb side 2nd-valve (+145 mm cylindrical loop at r=6.04 mm), with Dell-calibrated cupped hand-in-bell (r_exit = 55 mm)
+microphone 0 0 1.524 64 256 4800

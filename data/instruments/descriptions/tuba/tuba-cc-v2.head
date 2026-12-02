@@ -11,6 +11,8 @@ cup_volume_m3 1e-9
 termination flanged
 modes 1 1
 modal_baffle 1e-5 33554432
+observer_gas stokes-kirchhoff 4096 1000000 50000000
+lip_rim_stop inelastic
 constriction_noise 7 1.605e-2
 mouth_flow_tail_tol 1e-5
 cone 1.6050000e-02 1.5200000e-02 7.3500000e-03

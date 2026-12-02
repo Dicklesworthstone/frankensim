@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Native lip-valve renders of the Bb trumpet description, valves up (pexfp.254, lane P5).
+# Native lip-valve renders of the Bb trumpet description (open series + 2nd-valve A5; pexfp.254, lane P5).
 # Run on ts1. The binary must contain `music_render lip` (the brass_loop::performance owner):
 #   SHA12=<sha12 whose snapshot holds these files> BIN_SHA12=<sha12 of a music_render with `lip`> \
 #     data/instruments/descriptions/trumpet/render.sh
 #
-# Composition: trumpet-open.head (bore, lip, microphone, each number with its source) plus a canonical
-# gesture schedule written below: the player's mouth pressure and lip pre-stress. VALVES UP ONLY: the
-# bore file is straightened, so only the open harmonics are valid. There is no pitch, note or frequency
-# anywhere in an input: the note is the lock the loop finds between the lip and the bore.
+# Composition: trumpet-open.head (open harmonics: Bb3, F4, Bb4, D5) and trumpet-v2-a5.head (2nd-valve
+# depressed +84.36 mm loop for 8th-partial A5 via compose_v2_a5) plus canonical gesture schedules written
+# below: the player's mouth pressure and lip pre-stress. There is no pitch, note or frequency anywhere in
+# an input: the note is the lock the loop finds between the lip and the bore.
 #
 #  * sweep-pNNN: lip pre-stress ramps 0.7 -> 3.5 at a held mouth pressure (default 14 kPa). A diagnostic, not a note: it records
 #    which regime the bore + lip speaks as the lip tightens.
@@ -53,7 +53,16 @@ SHA12=${SHA12:?set SHA12 to the pushed sha12 whose snapshot holds these files}
 BIN_SHA12=${BIN_SHA12:-$SHA12}
 BIN=${BIN:-/data/tmp/wa-inst/bin/$BIN_SHA12/music_render}
 SNAP=${SNAP:-/data/tmp/wa-inst/snap/$SHA12/frankensim}
+PACKS=${PACKS:-/data/tmp/wa-inst/packs}
 OUT=${OUT:-/data/tmp/wa-inst/renders/trumpet/$SHA12}
+
+GAS=()
+if [ -d "$PACKS" ]; then
+  for sp in N2 O2 Ar CO2 H2O; do
+    GAS+=(--gas-component "$PACKS/$sp.species.pack" "$PACKS/$sp.nasa9.pack" "$PACKS/$sp.transport.pack")
+  done
+  GAS+=(--gas-water H2O --gas-phase frozen)
+fi
 DIR=data/instruments/descriptions/trumpet
 RATE=${RATE:-48000}
 RAMP_TENSIONS=${RAMP_TENSIONS-"1e0 1.25e0 1.5e0 1.75e0 2e0 2.5e0"}
@@ -137,7 +146,7 @@ MAX_JOBS=8
 render() {
   local name=$1
   while [ "$(jobs -rp | wc -l)" -ge "$MAX_JOBS" ]; do wait -n || true; done
-  { "$BIN" lip "$OUT/$name.performance" "$OUT/$name.wav" > "$OUT/$name.log" 2>&1 \
+  { "$BIN" lip "$OUT/$name.performance" "$OUT/$name.wav" ${GAS[@]+"${GAS[@]}"} > "$OUT/$name.log" 2>&1 \
       && echo "rendered $name" || echo "FAILED $name (see $OUT/$name.log)"; } &
 }
 

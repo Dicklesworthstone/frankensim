@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Native lip-valve renders of the Bb horn description, valves open (lane: horn, MB 27394 and 27456).
+# Native lip-valve renders of the Bb horn description (open series + STAGE=hand cupped hand-in-bell & 2nd-valve high register; lane: horn, MB 27394 and 27456).
 # Run on ts1 (or any host with the binary below). The binary must contain `music_render lip` and every row of the head.
 #   BIN=<music_render> SNAP=<checkout holding these files> PACKS=<gas pack directory> OUT=<new directory> data/instruments/descriptions/horn/render.sh
 #   DRY=1 composes the cards only (no render): the way to check a card against the one that was rendered.
 #
-# Composition: horn-bb-open.head (mouthpiece, bore, lip, microphone, each number labelled) plus, per note, the lip-area exponent row and a canonical flat-hold gesture schedule written below: the mouth pressure and the lip
-# pre-stress. There is no pitch, note or frequency in any input: the note is the lock the loop finds between the lip and the bore. The open Bb series only (the valve loops are not measured).
+# Composition: horn-bb-open.head (stages discovery/final/gesture: open Bb series) or horn-bb-hand-open.head / horn-bb-hand-v2-db5.head (STAGE=hand: cupped hand-in-bell + authored horn lip + 2nd valve), plus canonical gesture schedules. There is no pitch, note or frequency in any input: the note is the lock the loop finds between the lip and the bore.
 #
 # Rows byte for byte the live horn cards' (the D4 card of 11-09): the Cullen (2000) embouchure 19 lip, the bore gas pack, the flanged modal radiation load, the constriction noise, the observer gas, the declared
 # mouth-flow tolerance 4e-6, 19.2 kHz clock, 4 s. The blow of the stages discovery and final is the 6.22 kPa flat blow rising in 0.05 s: a hold BORROWED from the old trombone recipe (trombone/render.sh, "The sustain rule": 6 kPa chosen for an
@@ -40,7 +39,7 @@ DRY=${DRY:-0}
 STAGE=${STAGE:-both}
 DIR=data/instruments/descriptions/horn
 RATE=${RATE:-19200}
-MAX_JOBS=${MAX_JOBS:-24}
+MAX_JOBS=${MAX_JOBS:-6}
 DISCOVERY="d-m030:1.3e0:3e-1 d-m034:1.3e0:3.4e-1 d-m038:1.3e0:3.8e-1 d-m042:1.3e0:4.2e-1 d-m046:1.3e0:4.6e-1 d-m050:1.6e0:5e-1 d-m054:1.6e0:5.4e-1 d-m058:1.6e0:5.8e-1 d-m062:1.6e0:6.2e-1 d-m070:1.725e0:7e-1 d-m074:1.725e0:7.4e-1 d-m078:1.725e0:7.8e-1 d-m082:1.725e0:8.2e-1 d-m086:1.725e0:8.6e-1 d-m090:1.825e0:9e-1 d-m094:1.825e0:9.4e-1 d-m100:1.825e0:1e0 d-m104:1.825e0:1.04e0 d-m110:1.9e0:1.1e0 d-m114:1.9e0:1.14e0 d-m118:1.9e0:1.18e0 d-m122:1.9e0:1.22e0"
 FINAL="f-F3-m058:1.6e0:5.8e-1 f-F3-m062:1.6e0:6.2e-1 f-F3-m065:1.6e0:6.5e-1 f-F3-m068:1.6e0:6.8e-1 f-Bb3-m082:1.725e0:8.2e-1 f-Bb3-m086:1.725e0:8.6e-1 f-Bb3-m088:1.725e0:8.8e-1 f-Bb3-m090:1.725e0:9e-1 f-D4-m104:1.825e0:1.04e0 f-D4-m110:1.825e0:1.1e0 f-D4-m112:1.825e0:1.12e0 f-D4-m114:1.825e0:1.14e0 f-F4-m122:1.9e0:1.22e0 f-F4-m126:1.9e0:1.26e0 f-F4-m130:1.9e0:1.3e0 f-F4-m134:1.9e0:1.34e0"
 
@@ -66,8 +65,8 @@ compose() {
 }
 
 GAS=()
-for sp in N2 O2 Ar CO2; do GAS+=(--gas-component "$PACKS/$sp.species.pack" "$PACKS/$sp.nasa9.pack" "$PACKS/$sp.transport.pack"); done
-GAS+=(--gas-water none --gas-phase frozen)
+for sp in N2 O2 Ar CO2 H2O; do GAS+=(--gas-component "$PACKS/$sp.species.pack" "$PACKS/$sp.nasa9.pack" "$PACKS/$sp.transport.pack"); done
+GAS+=(--gas-water H2O --gas-phase frozen)
 
 render() {
   local name=$1
@@ -100,12 +99,22 @@ if [ "$STAGE" = gesture ]; then
   done
 fi
 if [ "$STAGE" = hand ]; then
-  # Cupped hand-in-bell + authored horn lip (horn-bb-hand-open.head): verified D4 (ps=1.30, 291.4 Hz) and Db5 (ps=2.34, 559.4 Hz, +15.7 c).
-  for entry in "hand-D4:1.3e0:1.1e4:7.5e3" "hand-Db5:2.34e0:2.2e4:1.6e4"; do
-    IFS=: read -r name tension atk sus <<< "$entry"
+  # Cupped hand-in-bell + authored horn lip (24 kHz resolves up to 4800 Hz on the 55 mm cupped exit):
+  # - Lower register uses realistic Stone (1874) / Stevenson (2009) horn pressures (2.0-2.6 kPa) and Bromage q.
+  # - High register Db5 / D5 uses horn-bb-hand-open.head (ps=2.30 targets ET Db5=554.37 Hz) and horn-bb-hand-v2-db5.head.
+  HAND_RATE=${HAND_RATE:-24000}
+  for entry in \
+    "hand-F3:horn-bb-hand-open.head:6.3e-1:3.5e3:2.32e3:1.600" \
+    "hand-Bb3:horn-bb-hand-open.head:8.8e-1:3.5e3:2.32e3:1.725" \
+    "hand-D4:horn-bb-hand-open.head:1.24e0:3.5e3:2e3:1.825" \
+    "hand-F4:horn-bb-hand-open.head:1.5e0:4.5e3:2.6e3:1.900" \
+    "hand-Db5:horn-bb-hand-open.head:2.3e0:2e4:1.5e4:-" \
+    "hand-v2-D5:horn-bb-hand-v2-db5.head:2.35e0:2.2e4:1.6e4:-"; do
+    IFS=: read -r name head tension atk sus lip_q <<< "$entry"
     {
-      printf 'frankensim-lip-performance-v1\naudio %d %d\n' "$RATE" $((RATE * 3))
-      cat "$DIR/horn-bb-hand-open.head"
+      printf 'frankensim-lip-performance-v1\naudio %d %d\n' "$HAND_RATE" $((HAND_RATE * 3))
+      cat "$DIR/$head"
+      if [ "$lip_q" != "-" ]; then printf 'lip_area_exponent %s\n' "$lip_q"; fi
       printf 'schedule\nfrankensim-gesture-schedule-v1\ncontrol_rate_hz\t700\ntracks\t2\n'
       printf 'track\tblow\tblowing-pressure\ninitial\tpressure-pa\t0e0\nevents\t2\n'
       printf 'event\t0e0\t4e-2\tpressure-pa\t%s\n' "$atk"

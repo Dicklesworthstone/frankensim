@@ -13,15 +13,18 @@ geometry="$repo/data/instruments/geometry/guitar-steel-seagull-2008"
 mkdir -p "$out" "$out/packs"
 cp "$here/ej16-strings.tsv" "$here/ej16-strings-manifest.tsv" "$out/packs/"
 (cd "$repo" && "$xtask" matdb-pack --manifest "$out/packs/ej16-strings-manifest.tsv" --out "$out/packs/ej16-strings.fsmatpk")
+(cd "$repo" && "$xtask" matdb-pack --manifest "$repo/data/matdb/seed-v1/guitar-cherry-wild-3ply-fpl-gtr282-shell/manifest.tsv" --out "$out/packs/guitar-cherry-wild-3ply-fpl-gtr282-shell.fsmatpk")
 for note in ${NOTES:-E2 A2 D3 G3 B3 E4}; do
     slug="$(echo "$note" | tr A-Z a-z)"
     python3 "$repo/apps/instrument-lab/tools/render_material_strings.py" \
         --renderer "$bin" --out "$out/$note" \
         --performance "$here/seagull-s6-$slug.material-strings" \
-        --pack-root "$materials/packs" --pack "ej16-strings.fsmatpk=$out/packs/ej16-strings.fsmatpk" \
+        --pack-root "$materials/packs" \
+        --pack "ej16-strings.fsmatpk=$out/packs/ej16-strings.fsmatpk" \
+        --pack "guitar-cherry-wild-3ply-fpl-gtr282-shell.fsmatpk=$out/packs/guitar-cherry-wild-3ply-fpl-gtr282-shell.fsmatpk" \
         --shell-table "$geometry/shell-assembly-dreadnought.tsv" \
         --assembly-options "$here/seagull-s6-$slug.assembly" \
         --family guitar-steel --note "$note" \
-        --observer "3D dreadnought shell-volume and cavity pressure at 1 m; compact receiver" \
+        --observer "3D dreadnought shell-volume and cavity pressure at 1.524 m; compact receiver" \
         --recipe data/instruments/descriptions/guitar-steel/render.sh "$@"
 done

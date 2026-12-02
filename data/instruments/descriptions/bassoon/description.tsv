@@ -19,7 +19,28 @@ reed.staple_recovery_cp	0.75	-	derived	Almeida, Vergez & Causse (2007) conical d
 reed.staple_recovery_area_m2	2.8e-5	m2	derived	Bassoon reed throat cross-section pi*(3.0 mm)^2 = 28.3 mm2 (diameter 6.0 mm at reed-throat); paired with reed.staple_recovery_cp in bassoon/render.sh
 reed.operating_blowing_pa	1961	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 D2 mf mean (20 cm H2O = 1961 Pa); held as fixed operating point by lower_reed_performance.py and music_render instrument --lower; bassoon/render.sh applies per-note Bn1 pressures (D2 1961, C3 2200, Bb3 2600, C5 3800 Pa)
 reed.constriction_noise_seed	7	-	authored	Oldham & Ukpoho (1990) third-octave slit turbulence noise
-reed.constriction_noise_duct_radius_m	0.0021	m	derived	Bocal tip radius 2.1 mm
+reed.constriction_noise_duct_radius_m	0.00367	m	derived	Reed channel equivalent radius 3.67 mm (Grothe 1.9 cm3 channel, matching clarinet/bassoon convention that duct radius is the channel the slit opens into)
+tonehole.interaction_law	tmmi	-	published-model	Lefebvre, Scavone & Kergomard (2013) open-hole mutual radiation
+tonehole.interaction_epsilon	2 piston	-	published-model	Half-space baffled-piston mutual radiation factor
+tonehole.lengths	lefebvre-scavone-2012	-	published-model	Lefebvre & Scavone (2012) thick-wall tone-hole length corrections
+bore.gas_field_mode	continuous	-	published-model	Noreland (2013) bore air temperature and saturated water-vapour profile scaled to the 2.555 m bassoon bore
+bore.gas_field_steps	4	-	authored	Magnus steps per smooth span of the continuous gas field
+bore.gas_field_basis	mole	-	authored	Station fractions are mole fractions
+bore.gas_field_species	N2 O2 Ar CO2 H2O	-	authored	Species columns of every bore.gas_station row
+bore.gas_station.01	0.0 304.15 0.7462654331561283 0.1575933506970268 0.008914771566770844 0.04298900955531718 0.04423743502475695	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.02	0.2768855537 304.15 0.7462654331561283 0.1575933506970268 0.008914771566770844 0.04298900955531718 0.04423743502475695	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.03	0.4767021539 303.384526358565 0.7477437471234964 0.15790553513053926 0.008932431277026105 0.04307416860254811 0.04234411786639017	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.04	0.6656383217 302.61905271713 0.7491667360523011 0.15820603624359053 0.008949430082918384 0.0431561406220731 0.04052165699911689	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.05	0.8545744895 301.853579075695 0.7505361430302497 0.15849522213447403 0.008965788807104125 0.043235026025368786 0.03876782000280341	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.06	1.0435106574 301.08810543426 0.7518536680744855 0.1587734518060136 0.00898152775772547 0.043310922742809496 0.03708042961896591	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.07	1.2324468252 300.32263179282495 0.7531209688283836 0.15904107531271014 0.008996666736734075 0.04338392626380654 0.03545736285836565	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.08	1.421382993 299.55715815138996 0.754339661256668 0.15929843390753368 0.009011225048194866 0.0434541296768508 0.03389655011075269	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.09	1.6103191609 298.79168450995496 0.7555113203386216 0.15954586018831257 0.009025221506567021 0.04352162370944542 0.032395974257053414	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.10	1.7992553287 298.02621086851997 0.7566374807591605 0.15978367824367193 0.009038674444959444 0.04358649676791554 0.030953669784292655	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.11	1.9881914965 297.260737227085 0.7577196375975487 0.16001220379847358 0.009051601723358027 0.04364883497708205 0.029567721903537673	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.12	2.1771276643 296.49526358565 0.7587592470135331 0.16023174435871132 0.009064020736822137 0.04370872221978675 0.0282362656711467	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.13	2.3660638322 295.729789944215 0.7597577269306806 0.1604425993558153 0.00907594842364763 0.043766240176256355 0.0269574851136002	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
+bore.gas_station.14	2.555 294.96431630278 0.7607164577167036 0.1606450602903206 0.009087401273493938 0.04382146836329299 0.025729612356188872	m K mole-fractions	published-model	Noreland (2013) bore air profile scaled to bassoon bore length
 ambient.gas_pack	breath-woodwind-exhaled-coltman1966-nederveen1969	-	published-model	Exhaled breath gas pack
 exterior.temperature_k	293.15	K	authored	20 C dry room air
 exterior.pressure_pa	101325	Pa	authored	Standard atmosphere

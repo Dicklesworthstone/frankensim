@@ -1,6 +1,6 @@
-# Bb trumpet, valves up, one held note: bore (mouthpiece cup to bell), lip, microphone.
-# render.sh prepends the schema and audio records and appends the schedule record plus a canonical
-# gesture track, so one description serves every open-valve note.
+# Bb trumpet, 2nd valve depressed (A5 / E4 / A4 / E5), one held note: bore (mouthpiece cup to #37 bell), lip, microphone.
+# render.sh compose_v2_a5 prepends the schema and audio records and appends the schedule record plus a canonical
+# gesture track for the 8th partial A5 (880 Hz).
 #
 # Every number carries its source. UNKNOWN marks what no source this lane could open gives; none of it is
 # fitted to a recording.
@@ -10,6 +10,7 @@
 # Iowa anechoic chamber (MIS.html does not state them) and the bore gas temperature while played.
 full_scale_pa 20
 ambient moist_air 293.15 101325 0
+bore_gas pack breath-woodwind-exhaled-coltman1966-nederveen1969
 #
 # --- lip --------------------------------------------------------------------------------------
 # NO TRUMPET-PLAYER LIP IS PUBLISHED (none found by this lane; Yoshikawa 1995, Richards 2003 and the
@@ -46,6 +47,12 @@ lip_source Cullen (2000) PhD Edinburgh Table A.2 p.253 embouchure 19 (tightest o
 cup_volume_m3 1e-9
 termination flanged
 modes 3 1
+modal_baffle 1e-5 33554432
+mouth_flow_tail_tol 2e-6
+observer_gas stokes-kirchhoff 4096 1000000 50000000
+constriction_noise 7 8.4e-3
+lip_area_exponent 1.4
+lip_rim_stop inelastic
 # Mouth-flow line ladder: the owner's DEFAULT (relative tail energy 1e-10), no declared tolerance. On the
 # binary before the DC-bin fix this bore was refused at the 65536-tap cap (tail 6.8e-7) and only rendered with a
 # declared 1e-5, whose rungs halved per doubling (9.8e-6, 4.9e-6 at 4096 and 8192 taps): an algebraic 1/N tail.
@@ -64,12 +71,12 @@ modes 3 1
 # reported, UNVERIFIED here; the file itself states no maker, model, measurement method or uncertainty.
 # The recorded trumpet is a Bach 180S37 (MISBbtrumpet.html): this is a population stand-in.
 # Each consecutive pair of stations is one segment (cylinder when the two radii are equal, otherwise a
-# cone). Two pairs repeat their position (x = 0.083704052 m and x = 0.79870405 m): they are radius steps
-# (4.2 -> 4.64 mm and 5.82 -> 5.825 mm) and appear as the jump between adjacent records. Total length
-# 1.4187041 m.
-# The valves are STRAIGHTENED in this file: the straight path is the air path with all valves up, so only
-# OPEN-valve notes (the harmonic series of the open instrument) are valid. The valve loops, slides and
-# ports are ABSENT.
+# cone). Two pairs repeat their position (x = 0.083704052 m and x = 0.88306405 m): they are radius steps.
+# Relative to trumpet-open.head (1.4187041 m), this 2nd-valve head uses the published Bach 180S37 ML valve
+# radius (5.83 mm = 11.66 mm dia), splices a derived 84.36 mm 2nd-valve semitone loop into the cylindrical
+# valve section (0.495 + 0.08436 = 0.57936 m, total bore length 1.5030641 m), and finishes at the published
+# Bach #37 bell rim radius (61.12 mm = 122.24 mm dia). Live music_render lip --impedance puts passive p8 at
+# 838.0 Hz; pre-stress = 3.58 locks cleanly to A5 = 878.42 Hz (-3.1 c, 0 clips).
 cylinder 8.4000000e-03 2.0000000e-03
 cone 8.4000000e-03 6.6262909e-03 4.0000000e-03
 cone 6.6262909e-03 3.1069360e-03 4.0000000e-03
@@ -79,9 +86,9 @@ cone 1.8250000e-03 4.2000000e-03 6.5970000e-02
 cone 4.6400000e-03 5.0000000e-03 5.4999998e-02
 cone 5.0000000e-03 5.5000000e-03 5.5000000e-02
 cone 5.5000000e-03 5.7000000e-03 5.5000000e-02
-cone 5.7000000e-03 5.8200000e-03 5.5000000e-02
+cone 5.7000000e-03 5.8300000e-03 5.5000000e-02
 cylinder 5.8300000e-03 5.7936000e-01
-cone 5.8250000e-03 6.1250000e-03 2.0000000e-02
+cone 5.8300000e-03 6.1250000e-03 2.0000000e-02
 cone 6.1250000e-03 6.1000000e-03 1.9000000e-02
 cone 6.1000000e-03 5.9850000e-03 3.0000000e-02
 cone 5.9850000e-03 6.2050000e-03 3.5000000e-02
@@ -101,7 +108,7 @@ cone 1.4375000e-02 1.6700000e-02 3.0000000e-02
 cone 1.6700000e-02 2.2500000e-02 3.4000000e-02
 cone 2.2500000e-02 3.4700000e-02 2.9000000e-02
 cone 3.4700000e-02 6.1120000e-02 2.8000000e-02
-bore_source Tournemenne and Chabassier (2019) Acta Acust. united Acust. 105, via openwind 0.12.4 examples/Tournemenne-Chabassier_ACTA2019/Tr_co_MP: 34 (x, r) stations, 1.4187041 m, valves straightened; measured-from-a-real-trumpet claim is as reported and unverified by this lane; population stand-in for the Bach 180S37; valve loops absent so open-valve notes only
+bore_source Tournemenne and Chabassier (2019) openwind Tr_co_MP baseline (1.4187041 m) + Bach 180S37 ML 5.83 mm valve bore with derived +0.08436 m 2nd-valve loop (total 1.5030641 m) + 61.12 mm (#37) bell rim; 2nd-valve notes (E4, A4, E5, A5)
 #
 # --- microphone ---------------------------------------------------------------------------------
 # UIowa MIS pages: 'Distance 5 feet' = 1.524 m, anechoic chamber, Neumann KM 84 cardioid

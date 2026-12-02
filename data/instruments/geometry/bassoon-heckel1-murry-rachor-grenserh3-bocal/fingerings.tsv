@@ -1,3 +1,20 @@
 frankensim.specimen-fingerings.v1
 fingering	written	concert	register	open_holes	source_id	note
-d2	D2	D2	first	20,22,23	almenraeder-1824-abhandlung-tabelle-ii	STAND-IN FINGERING: Almenraeder 1824 'Abhandlung ueber die Verbesserung des Fagotts', Tabelle II (a 15-key instrument of 1824, used for an 18-key instrument of c. 1840-50), left table column 5 ('d' after 'des', solfege re), rows R1, R2 and R4 open (open circles; the plate prints no legend: filled = closed is INFERRED from column 1, Bb1, filled in every row), every other left row closed; heading 1 of the plate: every hole of the right-drawn system closed for these columns. Row identity PROBABLE, by order along the drawn instrument from the bell: R1 = bell low-B hole (hole 23), R2 = c1 (22), R4 = d1 (20); R3 = low C# (21), R5 = low Eb (19), R6 = e1 (18), R7 = f1 (17) closed; R8 to R10 closed (identity unknown); holes with no plate row (Bb x2, F# x2, A up, Ab x2, C# x2, g, the three finger holes of the wing, boot c and b) take the REST STATE closed, which the Heckel1 sheets do not show: DECLARED.
+bb1	Bb1	Bb1	first	-	almenraeder-1824-r10-r11-resolved-by-tmm-authored	All 23 holes closed (full 2.383 m Heckel1 column + 45 mm reed channel)
+b1	B1	B1	first	23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Bell low-B flap (hole 23) open
+c2	C2	C2	first	22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Low C (hole 22) + bell flap (23) open
+db2	Db2	Db2	first	21,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Low C# (hole 21) + 22, 23 open
+d2	D2	D2	first	20,22,23	almenraeder-1824-abhandlung-tabelle-ii	STAND-IN FINGERING: Almenraeder 1824 Tabelle II col 5 (holes 20, 22, 23 open)
+eb2	Eb2	Eb2	first	19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Low Eb (19) + lower open
+e2	E2	E2	first	18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Low E (18) + lower open
+f2	F2	F2	first	17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Low F (17) + lower open
+gb2	Gb2	Gb2	first	14,15,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Resolved Almenraeder r10/r11: boot F# keys (holes 14 fsharp-large-1 and 15 fsharp-large-2) + lower open
+g2	G2	G2	first	12,14,15,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	G boot hole (12) + resolved r10/r11 F# keys (14,15) + lower open
+ab2	Ab2	Ab2	first	9,11,12,14,15,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Ab linked boot keys (holes 9 ab-small + 11 ab-large) + lower open
+a2	A2	A2	first	10,12,13,14,15,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Double-drilled A hole (10 a-down + 13 a-up) + lower open
+bb2	Bb2	Bb2	first	8,10,12,13,14,15,16,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Double-drilled Bb key (8 bb-down + 16 bb-up) + lower open
+b2	B2	B2	first	7,8,10,12,13,14,15,16,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Boot B hole (7) + lower open
+c3	C3	C3	first	6,7,8,10,12,13,14,15,16,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	RESOLVED r10/r11 C3: boot C hole (6) + right-hand holes 7,8,10,12,13,14(r10),15(r11),16..20,22,23 open
+d3	D3	D3	first	3,6,7,8,10,12,13,14,15,16,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Wing D hole (3) + boot & long-joint lower holes open
+e3	E3	E3	first	2,3,6,7,8,10,12,13,14,15,16,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Wing E hole (2) + lower open
+f3	F3	F3	first	1,2,3,6,7,8,10,12,13,14,15,16,17,18,19,20,22,23	almenraeder-1824-r10-r11-resolved-by-tmm-authored	Wing F hole (1) + lower open
