@@ -17,6 +17,15 @@
 
 ## New sections (newest first)
 
+### Paired valve port account
+
+The paired aperture publishes two fluid pressure/flux ports and independent
+force/velocity ports for its two blades. The accepted-window account uses
+the source flow after removing the separate coupled body flow, and the same
+mean velocities used for native blade work. Refused trials leave the last
+window intact. The native work acceptance tolerance also bounds the port
+audit, with a roundoff allowance for the separately integrated transfers.
+
 ### Shared valve wall transaction
 
 The uniform tube, aperture network, paired network, and two-sided valve
