@@ -127,9 +127,14 @@ simulation samples. Missing geometry remains a labeled reference diagram.
 
 Traces retain explicit units, separate incompatible-unit channels, and expose
 nearest-sample inspection and window zoom. Pixel-bin min/max envelopes keep narrow
-peaks visible without changing exported data. Pin a run to overlay its last
-matching-unit channel as a dashed baseline. There is no automatic time alignment,
-resampling, peak normalization or out-of-range baseline extrapolation.
+peaks visible without changing exported data. Pin a run, then select or execute
+another to compare every visible channel with its uniquely named counterpart.
+Names and declared units must match exactly in both runs; duplicate names within
+a unit and unspecified units do not establish a match. Baseline curves share the
+current channel's color and use dashed lines. Hiding a channel also hides its
+baseline. Cursor readouts identify the baseline's actual sample time. There is no
+automatic time alignment, resampling, peak normalization or out-of-range baseline
+extrapolation.
 
 Uniform audio-rate pressure data also receives a full-record, single-sided Hann
 amplitude spectrum. This is signal analysis, not a second physical model. The two

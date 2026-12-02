@@ -1,4 +1,4 @@
-import {validateSnapshot as validateSignalSnapshot, validateInputs, toCSV, audioRate} from './protocol.mjs';
+import {validateSnapshot as validateSignalSnapshot, validateInputs, toCSV, audioRate, matchChannels} from './protocol.mjs';
 import {SectionView, drawPlot, format, palette, nearest, spectrum} from './visuals.mjs';
 import {MESH_SCHEMA, validateMeshSnapshot} from './mesh-data.mjs';
 import {importKind, readImport} from './import-files.mjs';
@@ -211,14 +211,20 @@ function charts() {
     lines.push({x: t, y: channel.values, color: colors[i % colors.length]});
     const sp = spectra(s)[i]; if (sp) frequencyLines.push({...sp, color: colors[i % colors.length]});
   });
-  if (baseline?.snapshot.traces && baseline !== current && group !== 'unspecified') {
-    const bs = baseline.snapshot, index = bs.traces.series.findLastIndex(ch => ch.unit === yunit && yunit !== 'unspecified');
-    if (index >= 0) {
-      const ch = bs.traces.series[index]; lines.push({x: bs.traces.time_s, y: ch.values, color: colors[2], dashed:true});
-      const sp = spectra(bs)[index]; if (sp) frequencyLines.push({...sp, color:colors[2], dashed:true});
+  if (baseline?.snapshot.traces && baseline !== current) {
+    const bs = baseline.snapshot;
+    const matches = matchChannels(s.traces.series, bs.traces.series)
+      .filter(({currentIndex}) => keyFor(s.traces.series[currentIndex]) === group && !hidden.has(currentIndex));
+    for (const {currentIndex, baselineIndex} of matches) {
+      const ch = bs.traces.series[baselineIndex], color = colors[currentIndex % colors.length];
+      lines.push({x: bs.traces.time_s, y: ch.values, color, dashed:true});
+      const sp = spectra(bs)[baselineIndex]; if (sp) frequencyLines.push({...sp, color, dashed:true});
       const covered = at >= bs.traces.time_s[0] && at <= bs.traces.time_s.at(-1);
-      box.append(element('span', `┄ Baseline: ${ch.label} · ${covered ? format(ch.values[nearest(bs.traces.time_s, at)], 5) + ' ' + ch.unit : 'outside recorded time range'}`, 'small muted'));
+      const index = nearest(bs.traces.time_s, at);
+      box.append(element('span', `┄ Baseline: ${ch.label} · ${covered ? `${format(ch.values[index], 5)} ${ch.unit} at ${format(bs.traces.time_s[index], 6)} s` : 'outside recorded time range'}`, 'small muted'));
     }
+    if (!matches.length && s.traces.series.some((ch,i) => keyFor(ch) === group && !hidden.has(i)))
+      box.append(element('span', 'No unique baseline channel has the same name and declared unit.', 'small muted'));
   }
   plotLayout = drawPlot($('trace'), lines, {range, cursor: at, xunit: t.at(-1) < 1 ? 'ms' : 's', yunit});
   $('cursor-value').textContent = `${format(at, 5)} s`;
@@ -495,7 +501,7 @@ function exportJSON() {
   if (!current) return notify('Load a run before exporting.');
   download(JSON.stringify(current.snapshot, null, 2) + '\n', 'application/json', nameFor('json'));
 }
-function pin() {if (!current) return notify('Load a run before pinning a baseline.'); baseline = current; updateView(); notify('Baseline pinned. Select or run another experiment to overlay its matching-unit signal.');}
+function pin() {if (!current) return notify('Load a run before pinning a baseline.'); baseline = current; updateView(); notify('Baseline pinned. Matching channel names and declared units compare with dashed lines; mesh probes require matching source geometry.');}
 async function importSelected(files) {
   const selected = Array.from(files); if (!selected.length) return;
   if (job) return notify('Cancel the experiment before importing another run.');
