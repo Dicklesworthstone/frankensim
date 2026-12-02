@@ -328,7 +328,15 @@ fn stage_summary(stage: SolveStage, receipt: &JsonValue) -> Vec<(String, String)
                 ),
                 ("adaptive_scope", &["adaptive", "no_claim"][..]),
                 ("radiation_model", &["radiation", "model"][..]),
+                (
+                    "emissivity_response",
+                    &["radiation", "emissivity_response"][..],
+                ),
                 ("radiative_out_w", &["radiation", "radiative_out_w"][..]),
+                (
+                    "nonlinear_radiative_out_w",
+                    &["radiation", "nonlinear_radiative_out_w"][..],
+                ),
                 ("convective_out_w", &["radiation", "convective_out_w"][..]),
                 ("radiative_magnitude_share", &["radiation", "radiative_magnitude_share"][..]),
                 ("authority", &["authority"][..]),
