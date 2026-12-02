@@ -51,9 +51,12 @@ fn authored_dissipation_runs_in_each_scalar_domain_at_the_live_temperature() {
                 } else {
                     ((24000.0 / GAS_CONSTANT) * (temperature.recip() - 300.0_f64.recip())).exp()
                 };
-                let expected = 3.0 * thermal * (1.0 + rate.abs() / 2.0) * rate;
-                close(probe(&scene, &format!("loss.{effort}")), expected);
-                close(probe(&scene, "loss.heat_w"), expected * rate);
+                let law = 3.0 * thermal * (1.0 + rate.abs() / 2.0) * rate;
+                // `loss.a` is prescribed as an attachment velocity, so its
+                // a-port effort is the element's reaction on that attachment:
+                // the law opposing the rate, as `drag.force_n` is below.
+                close(probe(&scene, &format!("loss.{effort}")), -law);
+                close(probe(&scene, "loss.heat_w"), law * rate);
                 close(scene.ledger().energy_residual_j(), 0.0);
                 assert!(scene.ledger().entropy_generated_j_per_k() >= 0.0);
                 assert!(scene.render_json().contains("live heat-port temperature"));
