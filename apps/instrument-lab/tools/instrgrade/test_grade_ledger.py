@@ -100,8 +100,10 @@ class GradeLedgerTests(unittest.TestCase):
         )
         self.assertEqual(reproduced, target)
 
-        # Also check reproduction against live mirror pair.json when available locally.
-        mirror = Path.home() / ".local" / "share" / "instrument-explorer" / "mirror-20261124T1535Z"
+        # Also check reproduction against the newest local mirror pair.json when available.
+        mirrors_root = Path.home() / ".local" / "share" / "instrument-explorer"
+        mirrors = sorted(p for p in mirrors_root.glob("mirror-*") if (p / "analysis").is_dir())
+        mirror = mirrors[-1] if mirrors else mirrors_root / "mirror-20261124T1535Z"
         pair_file = mirror / "analysis" / target["family"] / target["note_id"] / "pair.json"
         if pair_file.is_file():
             live_pair = json.loads(pair_file.read_text(encoding="utf-8"))

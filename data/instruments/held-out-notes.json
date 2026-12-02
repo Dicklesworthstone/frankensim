@@ -5,21 +5,16 @@
   "policy": "Per-family held-out notes (>= 25% spread across the sorted pitch/range) are never used to select variants; tuned-set and held-out scores are reported separately. Single-note families pre-declare future held-out notes from screened references before rendering.",
   "families": {
     "bassoon": {
-      "graded_note_count": 1,
-      "held_out_fraction": 0.0,
+      "graded_note_count": 3,
+      "held_out_fraction": 0.3333,
       "tuned": [
-        "D2"
+        "D2",
+        "Bb3"
       ],
-      "held_out": [],
-      "predeclared_future_held_out": [
-        "B1",
-        "Eb2",
-        "G2",
-        "Eb3",
-        "Db4",
-        "G4",
-        "C5"
-      ]
+      "held_out": [
+        "C3"
+      ],
+      "predeclared_future_held_out": []
     },
     "cello": {
       "graded_note_count": 8,
@@ -39,34 +34,35 @@
       "predeclared_future_held_out": []
     },
     "clarinet": {
-      "graded_note_count": 23,
-      "held_out_fraction": 0.2609,
+      "graded_note_count": 24,
+      "held_out_fraction": 0.25,
       "tuned": [
         "D3",
-        "F3",
+        "Eb3",
         "Gb3",
         "G3",
-        "Bb3",
+        "Ab3",
         "C4",
         "D4",
-        "F4",
+        "Eb4",
         "Gb4",
         "G4",
-        "Bb4",
+        "A4",
         "C5",
         "D5",
-        "F5",
+        "Eb5",
         "Gb5",
         "G5",
-        "Bb5"
+        "A5",
+        "F6"
       ],
       "held_out": [
-        "Eb3",
-        "Ab3",
-        "Eb4",
-        "A4",
-        "Eb5",
-        "A5"
+        "F3",
+        "Bb3",
+        "F4",
+        "Bb4",
+        "F5",
+        "Bb5"
       ],
       "predeclared_future_held_out": []
     },
@@ -100,29 +96,45 @@
       "predeclared_future_held_out": []
     },
     "guitar": {
-      "graded_note_count": 6,
-      "held_out_fraction": 0.3333,
+      "graded_note_count": 7,
+      "held_out_fraction": 0.2857,
       "tuned": [
         "E2",
+        "G3",
         "B3",
         "E4",
         "F5"
       ],
       "held_out": [
-        "G3",
+        "Ab2",
         "Gb4"
       ],
       "predeclared_future_held_out": []
     },
-    "horn": {
-      "graded_note_count": 3,
-      "held_out_fraction": 0.3333,
+    "guitar-steel": {
+      "graded_note_count": 5,
+      "held_out_fraction": 0.4,
       "tuned": [
-        "A2",
-        "F4-bbhorn-stone"
+        "E2",
+        "D3",
+        "B3"
       ],
       "held_out": [
-        "D4-bbhorn-stone"
+        "A2",
+        "G3"
+      ],
+      "predeclared_future_held_out": []
+    },
+    "horn": {
+      "graded_note_count": 4,
+      "held_out_fraction": 0.25,
+      "tuned": [
+        "A2",
+        "D4-bbhorn-stone",
+        "Db5"
+      ],
+      "held_out": [
+        "F4-bbhorn-stone"
       ],
       "predeclared_future_held_out": []
     },
@@ -156,18 +168,19 @@
       "predeclared_future_held_out": []
     },
     "oboe": {
-      "graded_note_count": 7,
-      "held_out_fraction": 0.2857,
+      "graded_note_count": 8,
+      "held_out_fraction": 0.25,
       "tuned": [
         "Db4",
-        "F4",
+        "D4",
         "Bb4",
         "D5",
-        "Ab5"
+        "G5",
+        "Eb6"
       ],
       "held_out": [
-        "D4",
-        "G5"
+        "F4",
+        "Ab5"
       ],
       "predeclared_future_held_out": []
     },
@@ -288,24 +301,26 @@
       "predeclared_future_held_out": []
     },
     "trumpet": {
-      "graded_note_count": 6,
-      "held_out_fraction": 0.3333,
+      "graded_note_count": 7,
+      "held_out_fraction": 0.2857,
       "tuned": [
         "G3",
         "E4",
         "F4",
-        "D5"
+        "Bb4",
+        "A5"
       ],
       "held_out": [
         "Bb3",
-        "Bb4"
+        "D5"
       ],
       "predeclared_future_held_out": []
     },
     "tuba": {
-      "graded_note_count": 3,
-      "held_out_fraction": 0.3333,
+      "graded_note_count": 4,
+      "held_out_fraction": 0.25,
       "tuned": [
+        "C2",
         "Bb2",
         "G3"
       ],
