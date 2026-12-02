@@ -58,13 +58,17 @@ pub mod articulated;
 /// Original adhesive junctions, simultaneous native recoil and finite-cell heat.
 pub mod adhesive;
 /// Native deformable cohesive reclosure, physical interface loss and finite heat.
+#[cfg(feature = "resolved-spatial")]
 pub mod cohesive;
 /// Native SDF solid contact, source-temperature feedback and finite-cell heat.
 #[cfg(feature = "experimental-solid-contact-heat")]
+#[cfg(feature = "resolved-spatial")]
 pub mod solid;
 /// Native sustained finite-solid contact, original source histories and finite heat.
+#[cfg(feature = "resolved-spatial")]
 pub mod finite_solid;
 /// Native rigid adhesive joints and their original finite thermal receivers.
+#[cfg(feature = "resolved-spatial")]
 pub mod rigid_cohesive;
 /// Source-backed Hertz sliding/spin recoil and finite-cell temperature feedback.
 pub mod hertz;

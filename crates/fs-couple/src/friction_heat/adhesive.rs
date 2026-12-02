@@ -14,20 +14,26 @@ mod area;
 pub mod transient;
 
 /// Native DMT normal/shear motion and bounded frozen-footprint finite-body heat.
+#[cfg(feature = "resolved-spatial")]
 pub mod dmt;
 /// Simultaneous native modal DMT junctions and shared finite-cell heat.
+#[cfg(feature = "resolved-spatial")]
 pub mod dmt_modal;
 /// Original normal snap release and explicitly declared finite-cell heat.
 pub mod snap;
 
 /// Native adhesive rolling/torsion, explicit loss conversion and finite-cell heat.
+#[cfg(feature = "resolved-spatial")]
 pub mod moment;
 
 /// Original loaded JKR source feedback from actual finite-body temperatures.
+#[cfg(feature = "resolved-spatial")]
 pub mod torsional_temperature;
 
 /// Common-radius normal, vector shear and twist at actual finite temperatures.
+#[cfg(feature = "resolved-spatial")]
 pub mod combined_temperature;
+#[cfg(feature = "resolved-spatial")]
 mod temperature_coupling;
 
 use super::FrictionHeatRoute;

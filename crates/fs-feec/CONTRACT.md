@@ -1162,6 +1162,66 @@ cancellation polls through final publication are covered.
   transform. They do not prove that a caller's complex, basis, cut, relabel,
   refinement, remesh, or topology event has the claimed physical semantics.
 
+## Interior acoustics (M2.4)
+
+**Purpose and layer.** L3 spatial acoustic operators and boundary traces on
+the source mesh, as approved in OD10. The local contracts below specify the
+implemented methods, accepted geometries and numerical limits.
+
+**Public types and semantics.** The work items use these module boundaries.
+The table identifies refinement variables and reference cases from Appendix D
+and the individual Appendix E gates. An axis is active only when changing it
+changes the discretized problem or the error bound.
+
+| Work item and owner | Refinement and error model | Conformance oracle |
+| --- | --- | --- |
+| W1a `acoustics::helmholtz` | Refine mesh size, polynomial order and geometry order independently. Measure eigenvalue error and modal residual, including geometry error near curved walls. | Rigid-box modes and the Helmholtz resonator. |
+| W1b `acoustics::helmholtz::boundary_layer` | Refine surface mesh, geometry and admitted expansion order. Track boundary-layer truncation separately from pressure-field and quadrature errors. | Damped-cylinder complex response against the viscothermal Bessel solution. |
+| W1c `acoustics::thermoviscous` and `acoustics::hybrid` | Refine cross-gap resolution, pressure/velocity/temperature order, trace modes and interface placement. Measure complex propagation and impedance separately. | Analytic narrow-slit damping and the matched tube and overlap controls. |
+| W1d `acoustics::axisymmetric` | Refine meridional mesh, geometry and field order. Vary supported azimuthal content, PML thickness and PML strength separately for truncation and spurious reflection. | Unflanged pipe against Levine–Schwinger, then the specified bell fixture. |
+| W2 `acoustics::helmholtz::multiport` and the material adapters in `fs-couple::cavity_modal::interior::multiport` | Refine boundary trace modes, including evanescent modes, and vary solver tolerance against the original coupled equations. Measure errors in complex pressure and flow, including near cutoffs. | Lefebvre tone-hole finite-element parameters and independent uniform-port controls. |
+| W3a `acoustics::helmholtz` traces, assembled by `fs-couple::cavity_modal::interior::structure` | Refine structural and pressure spaces, interface quadrature and mode count separately. Bound reciprocal interface work and compare against the original-system solve. | Violin A0/A1 trends, bar–resonator gap controls, and the uniform-pressure SharedCavity limit. |
+| W3b `fs-couple::cavity_modal::interior::exterior` | Refine FE and exterior meshes, port mode count, geometry, quadrature and BEM tolerance. Track interface work, complex radiation impedance and far-field error separately. | F-hole radiation, outgoing surface power and prescribed exterior pressure on the shared neck. |
+
+**Invariants.** Preserve conjugate pressure and volume-flow orientation at
+each port. Check reciprocal interface work and passivity on the exact
+coupled operators under the admitted sign and time conventions.
+
+**Error model.** Report geometry, spatial approximation, model truncation,
+modal projection, quadrature and linear-solver errors separately. Each
+acceptance claim needs a measured ladder of at least three rungs on each
+relevant refinement axis. The component contracts define the solver and
+conditioning limits for each operator.
+
+**Determinism.** Use the original operator's ordering and determinism
+class. Evidence for same-build repeatability follows the individual solver
+contract.
+
+**Cancellation.** Pass the caller's cancellation gate into the prepared
+operator where its API supports cancellation. Return cancellation before
+publishing a partial response or certificate.
+
+**Unsafe boundary.** The M2.4 composition adds no unsafe boundary.
+
+**Features and dependency direction.** `fs-feec` owns interior operators.
+`fs-couple/resolved-spatial` enables resolved assemblies and is omitted by
+the default drum and piano WebAssembly dependencies. W2 exports pressure
+and flow in FEEC's native representation. The existing
+`fs-couple::cavity_modal::interior::multiport` adapter maps this to
+`fs_duct::compose::TwoPort`; a reverse edge from FEEC to `fs-duct` would
+cycle through `fs-material` and `fs-solver`. W3b joins FE traces and the
+exterior BEM in `fs-couple`, which owns their shared sign conventions and
+budgets. `fs-feec` has no dependency on either coupling layer.
+
+**Conformance tests.** Run the crate's `acoustics::` tests for interior
+operators and the `cavity_modal::interior::` tests in `fs-couple` for
+coupling and typed port conversion. Use the original operator at the strict
+tolerance as a cross-check when comparing a reduced solve.
+
+**No-claim boundaries.** The design table defines acceptance targets. The
+individual work items supply qualification evidence for their functions,
+geometries and frequency bands.
+
 ## Interior Helmholtz acoustics (`acoustics::helmholtz`, bead pexfp.93 M2.4-W1a, first slice)
 
 Home: this crate, as M2.4-W0 prefers (the dependency `fs-feec -> fs-modal` is L3 -> L1; fs-modal's own dev-dependency chain reaches

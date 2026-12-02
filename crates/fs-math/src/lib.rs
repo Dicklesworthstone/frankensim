@@ -29,6 +29,7 @@ pub mod clock;
 pub mod dd;
 pub mod decay;
 pub mod det;
+pub mod quadrature;
 pub mod eft;
 pub mod payne;
 pub mod qd;

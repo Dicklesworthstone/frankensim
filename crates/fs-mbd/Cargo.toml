@@ -20,7 +20,7 @@ fs-math = { path = "../fs-math" }
 fs-modal = { path = "../fs-modal" }
 fs-phs = { path = "../fs-phs" }
 fs-ports = { path = "../fs-ports" }
-fs-solver = { path = "../fs-solver" }
+fs-solver = { path = "../fs-solver", default-features = false }
 fs-time = { path = "../fs-time" }
 fs-tribo = { path = "../fs-tribo" }
 

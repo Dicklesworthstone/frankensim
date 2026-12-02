@@ -19,7 +19,7 @@ fs-ivl = { path = "../fs-ivl" }
 fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
 fs-phs = { path = "../fs-phs" }
-fs-solver = { path = "../fs-solver" }
+fs-solver = { path = "../fs-solver", default-features = false }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }

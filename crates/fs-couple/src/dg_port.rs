@@ -15,6 +15,7 @@ pub mod radiation;
 pub mod boundary_radiation;
 
 /// Finite thermochemical storage and feedback on this complete continuing load.
+#[cfg(feature = "resolved-spatial")]
 pub mod finite_gas;
 
 mod wall;

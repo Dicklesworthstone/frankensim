@@ -21,8 +21,10 @@ use fs_phs::linear_exact::{LinearSplit, LinearSplitBudget, split_quadratic, step
     MAX_LINEAR_EXPONENTIAL_BLOCK_DIM};
 
 /// Mesh-backed constant-strain membranes with original material memory.
+#[cfg(feature = "resolved-spatial")]
 pub mod membrane;
 /// Original tetrahedral quadrature and consistent inertia in the same runtime.
+#[cfg(feature = "resolved-spatial")]
 pub mod solid;
 
 /// Fixed-clock full tensor mechanics with exact shared material memory.

@@ -23,7 +23,7 @@ fs-math = { path = "../fs-math" }
 fs-modal = { path = "../fs-modal" }
 fs-ports = { path = "../fs-ports", optional = true }
 fs-qty = { path = "../fs-qty" }
-fs-solver = { path = "../fs-solver" }
+fs-solver = { path = "../fs-solver", default-features = false }
 fs-thermal = { path = "../fs-thermal" }
 fs-thermochem = { path = "../fs-thermochem" }
 

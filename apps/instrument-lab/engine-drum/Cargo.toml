@@ -18,7 +18,6 @@ crate-type = ["cdylib", "rlib"]
 layer = "L6"
 
 [dependencies]
-fs-couple = { path = "../../../crates/fs-couple" }
 fs-plate = { path = "../../../crates/fs-plate" }
 fs-modal = { path = "../../../crates/fs-modal" }
 fs-dcontact = { path = "../../../crates/fs-dcontact" }
@@ -26,9 +25,13 @@ fs-exec = { path = "../../../crates/fs-exec" }
 fs-la = { path = "../../../crates/fs-la" }
 fs-material = { path = "../../../crates/fs-material" }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fs-couple = { path = "../../../crates/fs-couple" }
+
 # wasm-bindgen only enters the wasm32 build - native builds stay dependency-clean.
 # The version is pinned to the installed wasm-bindgen CLI (0.2.128).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+fs-couple = { path = "../../../crates/fs-couple", default-features = false }
 wasm-bindgen = "=0.2.128"
 # Optional: route the scalar FMA libcall to the CPU through relaxed-simd.
 fs-live-fma = { path = "fma-shim", optional = true }

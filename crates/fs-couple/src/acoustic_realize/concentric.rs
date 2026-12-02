@@ -16,6 +16,7 @@
 //! melting, nonlinear stretching and a coupled instrument body are not supplied.
 
 /// Finite source gas, reciprocal surface heat and continuing acoustic observation.
+#[cfg(feature = "resolved-spatial")]
 pub mod finite_gas;
 
 use std::cell::Cell;

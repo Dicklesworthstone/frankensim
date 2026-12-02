@@ -105,6 +105,7 @@ impl ScheduledRenderer {
         {
             return Err(sizing("requested render could overflow a renderer clock"));
         }
+        #[cfg(feature = "resolved-spatial")]
         for voice in &self.context.voices {
             if let RenderVoice::BowedString(bow) = voice {
                 if samples > bow.remaining_samples() {

@@ -195,6 +195,7 @@ pub fn bind_baffled_environment_with_flanges(
     Ok(BaffledEnvironment { radiation, bindings })
 }
 
+#[cfg(feature = "resolved-spatial")]
 mod instruments;
 
 /// Source-bound mutual reaction through the original exact-ZOH multiport owner.

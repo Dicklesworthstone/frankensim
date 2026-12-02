@@ -2,6 +2,7 @@
 //! The original network owns conduction, boundary losses, phase and subcycling.
 //! Its observer and the contact-source refresh publish with mechanics, or not at all.
 /// Source-bound thermal links driven by the mechanical contact footprint.
+#[cfg(feature = "resolved-spatial")]
 pub mod contact;
 use std::collections::{BTreeMap, BTreeSet};
 use super::*;

@@ -24,7 +24,7 @@ fs-math = { path = "../fs-math" }
 fs-motion = { path = "../fs-motion" }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query" }
-fs-solver = { path = "../fs-solver" }
+fs-solver = { path = "../fs-solver", default-features = false }
 fs-sparse = { path = "../fs-sparse" }
 fs-tribo = { path = "../fs-tribo" }
 

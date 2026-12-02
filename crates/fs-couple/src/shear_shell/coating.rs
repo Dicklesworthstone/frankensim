@@ -25,9 +25,12 @@ use fs_qty::Pressure;
 /// Equilibrium sections and source-fitted passive Maxwell memory.
 pub mod relaxation;
 /// In-band source-law structural response and uncoated body comparison.
+#[cfg(feature = "resolved-spatial")]
 pub mod harmonic;
 /// Natural modes of the complete selected causal shell material image.
+#[cfg(feature = "resolved-spatial")]
 pub mod poles;
+#[cfg(feature = "resolved-spatial")]
 pub mod strain;
 
 /// Cold-work ceiling for the complete coating stack across one shell.

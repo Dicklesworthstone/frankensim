@@ -10,6 +10,7 @@ description = "Multiphysics composition through typed port-thermodynamic relatio
 # Installation and the research example use the same material/geometry frontend.
 [[bin]]
 name = "material_strings"
+required-features = ["resolved-spatial"]
 path = "examples/material_strings.rs"
 test = false
 bench = false
@@ -17,9 +18,30 @@ bench = false
 # The native evolving material/gas journey uses the same public physical owners.
 [[bin]]
 name = "finite_gas_string"
+required-features = ["resolved-spatial"]
 path = "examples/finite_gas_string.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "bowed_card_sweep"
+path = "src/bin/bowed_card_sweep.rs"
+required-features = ["resolved-spatial"]
+
+[[bin]]
+name = "bowed_listen"
+path = "src/bin/bowed_listen.rs"
+required-features = ["resolved-spatial"]
+
+[[bin]]
+name = "bowed_sweep"
+path = "src/bin/bowed_sweep.rs"
+required-features = ["resolved-spatial"]
+
+[[bin]]
+name = "music_render"
+path = "src/bin/music_render.rs"
+required-features = ["resolved-spatial"]
 
 [package.metadata.frankensim]
 layer = "L3"
@@ -30,15 +52,15 @@ fs-alloc = { path = "../fs-alloc" }
 fs-aeroac = { path = "../fs-aeroac" }
 fs-bem = { path = "../fs-bem" }
 fs-blake3 = { path = "../fs-blake3" }
-fs-conduction = { path = "../fs-conduction" }
+fs-conduction = { path = "../fs-conduction", optional = true }
 fs-contact = { path = "../fs-contact" }
-fs-convection = { path = "../fs-convection" }
+fs-convection = { path = "../fs-convection", optional = true }
 fs-dcontact = { path = "../fs-dcontact" }
 fs-duct = { path = "../fs-duct" }
-fs-em = { path = "../fs-em" }
+fs-em = { path = "../fs-em", optional = true }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
-fs-feec = { path = "../fs-feec" }
+fs-feec = { path = "../fs-feec", optional = true }
 fs-fft = { path = "../fs-fft" }
 fs-flux = { path = "../fs-flux", optional = true, default-features = false }
 fs-ga = { path = "../fs-ga" }
@@ -66,8 +88,8 @@ fs-rand = { path = "../fs-rand" }
 fs-rep-frep = { path = "../fs-rep-frep" }
 fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-scenario = { path = "../fs-scenario" }
-fs-solid = { path = "../fs-solid" }
-fs-solver = { path = "../fs-solver" }
+fs-solid = { path = "../fs-solid", optional = true }
+fs-solver = { path = "../fs-solver", default-features = false }
 fs-sparse = { path = "../fs-sparse" }
 fs-spectral = { path = "../fs-spectral" }
 fs-system = { path = "../fs-system", optional = true }
@@ -111,45 +133,54 @@ fs-dcontact = { path = "../fs-dcontact", features = ["component"] }
 workspace = true
 
 [features]
+# Resolved field assemblies and the full instrument renderers.
+default = ["resolved-spatial"]
+resolved-spatial = [
+    "dep:fs-conduction",
+    "dep:fs-convection",
+    "dep:fs-em",
+    "dep:fs-feec",
+    "dep:fs-solid",
+]
 # Retained circuit/spatial dielectric switching on the finite heat timeline.
-experimental-dielectric-hysteresis = ["fs-material/experimental-dielectric-hysteresis", "fs-em/dielectric-hysteresis"]
+experimental-dielectric-hysteresis = ["resolved-spatial", "fs-material/experimental-dielectric-hysteresis", "fs-em/dielectric-hysteresis"]
 # Physical eddy-current and retained pinning losses share finite heat cells.
-hysteretic-eddy-heating = ["magnetic-hysteresis"]
+hysteretic-eddy-heating = ["resolved-spatial", "magnetic-hysteresis"]
 # Original spatial magnetic memory and physical losses on the finite heat timeline.
-magnetic-hysteresis = ["fs-em/magnetic-hysteresis"]
+magnetic-hysteresis = ["resolved-spatial", "fs-em/magnetic-hysteresis"]
 # Prescribed fission and delayed heat on the original material thermal timeline.
-nuclear-thermal = ["dep:fs-nuclear"]
+nuclear-thermal = ["resolved-spatial", "dep:fs-nuclear"]
 # Distributed Debye loss coupled to actual finite caloric receivers.
-resolved-dielectric-thermal = ["fs-em/resolved-leaky-dielectric"]
+resolved-dielectric-thermal = ["resolved-spatial", "fs-em/resolved-leaky-dielectric"]
 # Frontier resolved electrostatic field/circuit/body feedback on one time step.
-resolved-electrostatic-circuit-motion = []
+resolved-electrostatic-circuit-motion = ["resolved-spatial"]
 # Source-owned Maxwell-Stefan, Soret and Dufour transport in the live gas assembly.
-molecular-transport = ["dep:fs-gas", "fs-gas/material"]
+molecular-transport = ["resolved-spatial", "dep:fs-gas", "fs-gas/material"]
 # Native SDF friction and sustained finite-plastic rigid tooling with finite-cell heat.
-experimental-solid-contact-heat = ["fs-solid/contact"]
+experimental-solid-contact-heat = ["resolved-spatial", "fs-solid/contact"]
 # Coherent winding heat and magnetic work on the native enthalpy timeline.
-harmonic-winding-heating = ["fs-em/harmonic-exposure"]
+harmonic-winding-heating = ["resolved-spatial", "fs-em/harmonic-exposure"]
 # Closed-channel two-fluid friction heat on the original thermal timeline.
-superfluid = ["fs-duct/superfluid"]
+superfluid = ["resolved-spatial", "fs-duct/superfluid"]
 # Fixed-reference Stokes or native translating/rotating ALE fluid/body mechanics.
-experimental-stokes-motion = ["dep:fs-flux", "fs-flux/continuum"]
+experimental-stokes-motion = ["resolved-spatial", "dep:fs-flux", "fs-flux/continuum"]
 # Original resolved incompressible momentum, thermal rheology and enthalpy advection.
-laminar-enthalpy = ["dep:fs-flux", "fs-flux/continuum"]
+laminar-enthalpy = ["resolved-spatial", "dep:fs-flux", "fs-flux/continuum"]
 # Coherent finite-film absorption on the original spatial thermal timeline.
-layered-wave-heating = ["fs-em/plane-wave"]
+layered-wave-heating = ["resolved-spatial", "fs-em/plane-wave"]
 # Original magnetized carrier absorption on finite electron/heavy gas storage.
-ionized-wave-heating = ["fs-em/plane-wave", "dep:fs-gas"]
+ionized-wave-heating = ["resolved-spatial", "fs-em/plane-wave", "dep:fs-gas"]
 # Bounded single-bubble dynamics coupled to native compact acoustic observation.
-cavitation = ["dep:fs-flux", "fs-flux/cavitation"]
+cavitation = ["resolved-spatial", "dep:fs-flux", "fs-flux/cavitation"]
 # Finite source-backed gas heating inside nonlinear radial bubble dynamics.
-caloric-cavitation = ["cavitation", "fs-flux/caloric-cavitation"]
+caloric-cavitation = ["resolved-spatial", "cavitation", "fs-flux/caloric-cavitation"]
 # Frontier rod-motion composition; native conformance remains explicitly gated.
-rod-dynamics = []
+rod-dynamics = ["resolved-spatial"]
 # Spatial shock loads are explicit opt-in compositions of the original gas owners.
-experimental-shock-loading = ["dep:fs-gas"]
-experimental-compressible = ["experimental-shock-loading", "dep:fs-flux", "fs-flux/experimental-compressible"]
+experimental-shock-loading = ["resolved-spatial", "dep:fs-gas"]
+experimental-compressible = ["resolved-spatial", "experimental-shock-loading", "dep:fs-flux", "fs-flux/experimental-compressible"]
 # The lip on the shared nonlinear Euler bore (fs-duct's image of fs-gas).
-nonlinear-brass = ["dep:fs-gas", "fs-duct/nonlinear-euler"]
+nonlinear-brass = ["resolved-spatial", "dep:fs-gas", "fs-duct/nonlinear-euler"]
 # The prepared linear impact description as a declared graph on the composition
 # kernel (render::plate::impact::graph): exact owners, modal structures and the
 # contact interface, stepped by fs-system.

@@ -22,6 +22,7 @@ mod update;
 mod thermal;
 mod lame;
 mod orthotropic;
+#[cfg(feature = "resolved-spatial")]
 pub(super) mod finite_gas;
 
 /// Immutable material, thickness, restraint and complete local loss law.

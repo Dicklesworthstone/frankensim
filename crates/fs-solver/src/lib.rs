@@ -39,7 +39,9 @@ pub mod nonlinear;
 pub mod op;
 /// Bounded PSD nonnegative quadratic baseline; no adjoint/uniqueness claim.
 pub mod orthant;
+#[cfg(feature = "feec")]
 pub mod pmg;
+#[cfg(feature = "feec")]
 pub mod stokes;
 
 pub use block::{
@@ -66,7 +68,9 @@ pub use nonlinear::{
     admit_linear_solver, verify_linear_system,
 };
 pub use op::{CsrOp, LinearOp, OperatorApplyError};
+#[cfg(feature = "feec")]
 pub use pmg::{MaskedTensorOp, PMultigrid};
+#[cfg(feature = "feec")]
 pub use stokes::{StokesBlockDiag, StokesOp, StokesSystem};
 
 /// The single L1 spectral service consumed by solver clients. This re-export

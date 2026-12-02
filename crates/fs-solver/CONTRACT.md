@@ -347,7 +347,10 @@ None. `unsafe_code = "deny"`.
 
 ## Feature flags
 
-None.
+The default `feec` feature provides high-order finite-element multigrid
+(`pmg`) and the block Stokes preconditioners (`stokes`). Clients that only
+use the general solver stack can disable default features and avoid the
+`fs-feec` dependency.
 
 ## Conformance tests
 

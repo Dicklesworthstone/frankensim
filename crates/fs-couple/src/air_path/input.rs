@@ -5,6 +5,7 @@
 //! `ObserverFilter` owns attenuation, dispersion, approximation and latency.
 
 /// Source-gas heat transfer with the same retained composition and material laws.
+#[cfg(feature = "resolved-spatial")]
 pub mod convection;
 
 use super::{GasAbsorptionModel, ObserverFilter, legacy_relative_humidity};

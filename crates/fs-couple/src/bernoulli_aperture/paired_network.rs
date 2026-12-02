@@ -249,4 +249,5 @@ mod tests;
 
 
 /// Canonical pressure phrases and independent blade forces on the common audio pipeline.
+#[cfg(feature = "resolved-spatial")]
 pub mod performance;

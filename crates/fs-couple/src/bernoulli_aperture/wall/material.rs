@@ -20,10 +20,12 @@ pub use relaxation::WallRelaxation;
 pub(crate) mod source;
 mod local;
 pub use local::{LocalMaterialWall, MaterialWallDg, RegionalMaterialWallDg};
+#[cfg(feature = "resolved-spatial")]
 pub use local::finite_gas::{
     FiniteGasDgBackground, FiniteGasDgError, FiniteGasDgLoss, FiniteGasDgSolve,
     FiniteGasDgStep, FiniteGasDgHeatBudget,
 };
+#[cfg(feature = "resolved-spatial")]
 pub(crate) use local::finite_gas::{
     FiniteGasDgInternalHeat,
     admit_controls as admit_finite_gas_controls, field as finite_gas_field,
@@ -31,12 +33,14 @@ pub(crate) use local::finite_gas::{
     prepare_internal_heat as prepare_finite_gas_internal_heat,
 };
 
+#[cfg(feature = "resolved-spatial")]
 pub use local::finite_gas::transport::{
     FiniteGasDgBinding, FiniteGasDgNode, FiniteGasDgTransportInput,
     FiniteGasDgTransportSolve, FiniteGasDgTransportStep, FiniteGasDgTransportError,
     advance_finite_gas_dg_transport, FiniteGasDgTransportCandidate,
     finite_gas_dg_transport_candidate_with_paths, advance_finite_gas_dg_transport_with_paths,
 };
+#[cfg(feature = "resolved-spatial")]
 pub(crate) use local::finite_gas::transport::{
     FiniteGasTransportNode, FiniteGasTransportAccounts, FiniteGasTransportEvolution,
     advance_finite_gas_transport_with_paths,

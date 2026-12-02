@@ -6,8 +6,10 @@
 //! instrument crate.
 
 /// Finite source-backed gas storage coupled to the live material string.
+#[cfg(feature = "resolved-spatial")]
 pub mod finite_gas;
 /// Source-backed fixed-support expansion and elastic storage during vibration.
+#[cfg(feature = "resolved-spatial")]
 pub mod thermoelastic;
 /// Layer-resolved heat and continuing vibration on the same material sources.
 pub mod concentric;
@@ -15,6 +17,7 @@ pub mod concentric;
 pub mod duct_observer;
 /// Native bell and tone-hole harmonics through the original Rayleigh receiver.
 pub mod duct_harmonic;
+#[cfg(feature = "resolved-spatial")]
 mod thermal_step;
 mod dirac_body;
 mod reed_ode;
@@ -3588,6 +3591,7 @@ impl std::error::Error for ThermalStringError {}
 /// are outside this rung. Ambient gas remains independent of the solid temperature
 /// unless explicitly coupled through the finite-gas transaction.
 #[derive(Clone)]
+#[cfg(feature = "resolved-spatial")]
 pub struct ThermalMaterialStringRuntime {
     mechanical: LinearMaterialStringRuntime,
     card: fs_matdb::MaterialCard,
@@ -3666,6 +3670,7 @@ pub struct ElectrothermalStringFrame<R = ()> {
     pub conductor_after: fs_material::conductor::ResolvedConductor,
 }
 
+#[cfg(feature = "resolved-spatial")]
 impl ThermalMaterialStringRuntime {
     /// Attach the same immutable card and thermal chart to an accepted string.
     /// Existing material coordinates and selected claims are retained exactly.

@@ -31,6 +31,7 @@ use std::cell::RefCell;
 pub mod rigid;
 
 /// Native adhesive-joint viscosity heating an existing finite adhesive layer.
+#[cfg(feature = "resolved-spatial")]
 pub mod cohesive;
 
 /// Original two-body/layer topology and finite material storage.

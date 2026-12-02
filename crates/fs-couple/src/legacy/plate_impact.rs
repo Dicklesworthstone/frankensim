@@ -48,6 +48,7 @@ pub mod network;
 /// Reciprocal contact with original rotating rod attachments and full inertia.
 #[cfg(feature = "rod-dynamics")]
 #[path = "plate_impact/rods.rs"]
+#[cfg(feature = "resolved-spatial")]
 pub mod rods;
 
 /// Physical and numerical allowances. Background momentum never enlarges an

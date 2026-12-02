@@ -18,7 +18,7 @@ fs-phs = { path = "../fs-phs" }
 fs-plate = { path = "../fs-plate" }
 fs-sparse = { path = "../fs-sparse" }
 fs-time = { path = "../fs-time" }
-fs-solver = { path = "../fs-solver" }
+fs-solver = { path = "../fs-solver", default-features = false }
 
 [dev-dependencies]
 fs-la = { path = "../fs-la" }

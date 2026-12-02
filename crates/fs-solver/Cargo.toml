@@ -10,9 +10,14 @@ description = "Solver stack: resumable matrix-free Krylov and Newton-Krylov meth
 [package.metadata.frankensim]
 layer = "L3"
 
+[features]
+default = ["feec"]
+# High-order finite-element multigrid and block Stokes preconditioners.
+feec = ["dep:fs-feec"]
+
 [dependencies]
 fs-exec = { path = "../fs-exec" }
-fs-feec = { path = "../fs-feec" }
+fs-feec = { path = "../fs-feec", optional = true }
 fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
 fs-spectral = { path = "../fs-spectral" }

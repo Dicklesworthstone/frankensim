@@ -46,6 +46,7 @@
 //! require their own coupled update, not mutation of an already loaded network.
 
 /// Source-defined elastic frames with complete exterior-fluid inertia and memory.
+#[cfg(feature = "resolved-spatial")]
 pub mod frame;
 
 /// The same Newtonian exterior with rotational no-slip boundary conditions.

@@ -14,7 +14,7 @@
 use super::{BaffledPressure, CircularOutletReceiver, RayleighMedium, SurfaceSample};
 use super::gas::{GasPropagation, GasPropagationReport};
 use fs_duct::modal::{AxisymmetricMouthBasis, ModeCount};
-use fs_feec::highorder::quad1d::gauss_legendre;
+use fs_math::quadrature::gauss_legendre;
 use fs_material::gas::GasState;
 use fs_math::det;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};

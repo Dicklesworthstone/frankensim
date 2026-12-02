@@ -5,6 +5,7 @@
 //! geometry + closing-pressure data a coupling step carries.
 
 /// Finite pressure phrases on existing coupled valve/tube systems.
+#[cfg(feature = "resolved-spatial")]
 pub mod performance;
 
 /// Geometry-derived passive radiation loads for characteristic outlets.
@@ -25,17 +26,21 @@ pub mod slit_channel;
 /// Independently moving source blades sharing one fluid/contact interface.
 pub mod paired;
 /// Several signed structural modes sharing one pressure/flow/contact port.
+#[cfg(feature = "resolved-spatial")]
 pub mod modal;
 mod uniform;
 /// Independent blades coupled to regional tubes and physical outlets.
 pub mod paired_network;
 /// Same-sample material valve feedback from both upstream and downstream ducts.
+#[cfg(feature = "resolved-spatial")]
 pub mod two_sided;
 /// Original material valves on a source-retaining regional network response.
+#[cfg(feature = "resolved-spatial")]
 pub mod network_line;
 /// Moving aperture coupled to a geometry-bound passive uniform tube.
 pub mod tube;
 /// Exact DG mean-port feedback on the retained nonlinear aperture.
+#[cfg(feature = "resolved-spatial")]
 pub mod dg;
 /// Moving aperture coupled to nonuniform connected tube sections and branches.
 pub mod network;

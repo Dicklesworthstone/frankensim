@@ -15,7 +15,7 @@ fs-exec = { path = "../fs-exec" }
 fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
 fs-ports = { path = "../fs-ports" }
-fs-solver = { path = "../fs-solver" }
+fs-solver = { path = "../fs-solver", default-features = false }
 fs-sparse = { path = "../fs-sparse" }
 fs-time = { path = "../fs-time" }
 

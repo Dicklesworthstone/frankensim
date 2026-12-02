@@ -10,7 +10,9 @@
 //! superposition of independent parts, not a new mechanical interconnection.
 //! Use an existing coupled-modal voice when parts exchange physical forces.
 
-use crate::render::{ControlDelta, RenderContext, RenderError, RenderVoice};
+#[cfg(feature = "resolved-spatial")]
+use crate::render::RenderVoice;
+use crate::render::{ControlDelta, RenderContext, RenderError};
 use crate::render::schedule::{ScheduledControl, ScheduledRenderer};
 use fs_exec::CancelGate;
 
@@ -87,6 +89,7 @@ impl EnsembleRenderer {
             }
             part.samples_rendered().checked_add(config.samples)
                 .ok_or_else(|| sizing("ensemble window would overflow a source sample clock"))?;
+            #[cfg(feature = "resolved-spatial")]
             for voice in &part.context.voices {
                 if let RenderVoice::BowedString(bow) = voice {
                     if config.samples > bow.remaining_samples()

@@ -30,7 +30,6 @@ bench = false
 layer = "L6"
 
 [dependencies]
-fs-couple = { path = "../../../crates/fs-couple" }
 fs-material = { path = "../../../crates/fs-material" }
 fs-matdb = { path = "../../../crates/fs-matdb" }
 fs-qty = { path = "../../../crates/fs-qty" }
@@ -48,11 +47,13 @@ fs-thermochem = { path = "../../../crates/fs-thermochem" }
 
 # Native only: the complete reference engine (validation oracle) names fs-bem.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fs-couple = { path = "../../../crates/fs-couple" }
 fs-bem = { path = "../../../crates/fs-bem" }
 
 # wasm-bindgen only enters the wasm32 build - native builds stay dependency-clean.
 # The version is pinned to the installed wasm-bindgen CLI (0.2.128).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+fs-couple = { path = "../../../crates/fs-couple", default-features = false }
 wasm-bindgen = "=0.2.128"
 # asupersync in browser mode + JS-backed entropy for wasm32 (the fs-exec cone).
 asupersync = { path = "../../../../asupersync", default-features = false, features = ["wasm-browser-prod"] }

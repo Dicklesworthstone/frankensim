@@ -47,6 +47,7 @@ use schedule::force::coupled::render::friction::FrictionModalVoice;
 use schedule::force::coupled::contact::friction::{FrictionDrive, ModalFrictionError};
 
 use crate::acoustic_realize::AcousticRealizeError;
+#[cfg(feature = "resolved-spatial")]
 use crate::bowed_string::runtime::schedule::{BowedScheduleError, ScheduledBowedRenderer};
 use crate::modal_acoustic_time::{
     ModalAcousticTimeError, ModalAcousticTimeModel, ModalAcousticWorkspace,
@@ -1476,6 +1477,7 @@ pub enum RenderError {
     /// The modal voice refused mid-block; the context is poisoned.
     Modal(ModalAcousticTimeError),
     /// A retained bow performance refused; its incomplete callback is discarded.
+    #[cfg(feature = "resolved-spatial")]
     Bowed(BowedScheduleError),
     /// A two-way coupled modal network refused its complete sample transaction.
     Coupled(ModalCouplingError),
@@ -1519,6 +1521,7 @@ impl core::fmt::Display for RenderError {
             }
             Self::Voice(e) => write!(f, "voice refusal: {e:?}"),
             Self::Modal(e) => write!(f, "modal voice refusal: {e:?}"),
+            #[cfg(feature = "resolved-spatial")]
             Self::Bowed(e) => write!(f, "bowed voice refusal: {e}"),
             Self::Coupled(e) => write!(f, "coupled modal voice refusal: {e}"),
             Self::Control { what } => write!(f, "control refusal: {what}"),
@@ -1541,6 +1544,7 @@ pub enum RenderVoice {
     /// A physical bow performance and its compact-body pressure observer.
     /// Bow controls remain owned by the existing sample-clock scheduler; outer
     /// callbacks and other voices' event splits never reset the string or body.
+    #[cfg(feature = "resolved-spatial")]
     BowedString(Box<ScheduledBowedRenderer>),
     /// Reed on a characteristic line (wind-reed filling).
     ReedBore(ReedBoreVoice),
@@ -1561,6 +1565,7 @@ impl RenderVoice {
     fn sample_period_s(&self) -> f64 {
         match self {
             Self::FrictionModal(network) => network.sample_period_s(),
+            #[cfg(feature = "resolved-spatial")]
             Self::BowedString(bow) => f64::from(bow.state().sample_rate_hz()).recip(),
             Self::MultiContactModal(network) => network.sample_period_s(),
             Self::ContactModal(network) => network.sample_period_s(),
@@ -1642,6 +1647,7 @@ impl RenderContext {
     /// Inspect a hosted bow's state, pending inputs and finite horizon without
     /// allowing its clock to advance behind the shared renderer.
     #[must_use]
+    #[cfg(feature = "resolved-spatial")]
     pub fn bowed_performance(&self, index: usize) -> Option<&ScheduledBowedRenderer> {
         match self.voices.get(index) {
             Some(RenderVoice::BowedString(bow)) => Some(bow.as_ref()),
@@ -1719,6 +1725,7 @@ impl RenderContext {
     /// cannot accept.
     pub fn validate_controls(&self, deltas: &[ControlDelta]) -> Result<(), RenderError> {
         self.validate_voice_clocks()?;
+        #[cfg(feature = "resolved-spatial")]
         for voice in &self.voices {
             if let RenderVoice::BowedString(bow) = voice {
                 if !bow.state().has_radiation() {
@@ -1776,7 +1783,7 @@ impl RenderContext {
                                 what: "use a physical footprint force for a compact plate voice",
                             });
                         }
-                        Some(RenderVoice::BowedString(_) | RenderVoice::ReedBore(_)) => {
+                        Some(_) => {
                             return Err(RenderError::Control {
                                 what: "this voice has no retained modal-force input",
                             });
@@ -1792,6 +1799,7 @@ impl RenderContext {
                     }
                     match self.voices.get(*voice) {
                         Some(RenderVoice::ReedBore(_)) => {}
+                        #[cfg(feature = "resolved-spatial")]
                         Some(RenderVoice::BowedString(_)) => return Err(RenderError::Control {
                             what: "a bowed string has physical bow controls, not blowing pressure",
                         }),
@@ -1921,6 +1929,7 @@ impl RenderContext {
             let scratch = &mut self.scratch[..out.len()];
             let result = match voice {
                 RenderVoice::FrictionModal(network) => network.step_block(scratch),
+                #[cfg(feature = "resolved-spatial")]
                 RenderVoice::BowedString(bow) => {
                     bow.pressure_block(scratch).map_err(RenderError::Bowed)
                 }
@@ -1996,6 +2005,7 @@ impl RenderContext {
         self.validate_voice_clocks()?;
         // Admit every bow's complete callback before another voice advances or
         // output is cleared. A horizon/capacity refusal is not a physics failure.
+        #[cfg(feature = "resolved-spatial")]
         for voice in &self.voices {
             if let RenderVoice::BowedString(bow) = voice {
                 if !bow.state().has_radiation() {
