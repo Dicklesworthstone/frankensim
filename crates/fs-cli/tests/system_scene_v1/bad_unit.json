@@ -1,0 +1,55 @@
+{
+  "schema": "frankensim.system.v1",
+  "units": {
+    "system": "SI"
+  },
+  "duration": "2 m",
+  "step": "500 ms",
+  "card_catalog": {
+    "packs": [
+      "../../../../examples/system/nickel200/nickel-200-annealed.fsmcdpk"
+    ]
+  },
+  "materials": {
+    "nickel_wire": {
+      "matdb": "nickel-200-annealed-special-metals-2006",
+      "phase": "solid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+        {"name": "source-specimens-matched", "value": "0", "kind": "dimensional"},
+        {"name": "annealed-material", "value": "1", "kind": "dimensional"},
+        {"name": "source-constant-temperature-known", "value": "0", "kind": "dimensional"},
+        {"name": "source-constant-heat-treatment-known", "value": "0", "kind": "dimensional"}
+      ],
+      "temperature_min": "293.15 K",
+      "temperature_max": "473.15 K",
+      "reference_specific_enthalpy": "0 J/kg",
+      "heat_capacity_property": "specific-heat-capacity",
+      "density_property": "density",
+      "resistivity_property": "electrical-resistivity"
+    }
+  },
+  "elements": [
+    {
+      "id": "wire",
+      "kind": "resistor_branch",
+      "material": "nickel_wire",
+      "length": "1 m",
+      "area": "2.0e-7 m^2"
+    },
+    {
+      "id": "core",
+      "kind": "enthalpy_body",
+      "material": "nickel_wire",
+      "mass": "1.778 g",
+      "specific_enthalpy": "0 J/kg"
+    }
+  ],
+  "connections": [
+    {"prescribe": "wire.a", "voltage": "1 V"},
+    {"prescribe": "wire.b", "voltage": "0 V"},
+    {"join": ["core.heat", "wire.heat"]}
+  ]
+}

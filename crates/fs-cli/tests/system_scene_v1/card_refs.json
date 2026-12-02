@@ -1,0 +1,87 @@
+{
+  "schema": "frankensim.system.v1",
+  "units": {
+    "system": "SI"
+  },
+  "duration": "2 s",
+  "step": "500 ms",
+  "card_catalog": {
+    "packs": [
+      "../../../../examples/system/nickel200/nickel-200-annealed.fsmcdpk",
+      "../../../../examples/system/steel316/stainless-316-nasa.fsmcdpk"
+    ]
+  },
+  "materials": {
+    "nickel_wire": {
+      "matdb": "nickel-200-annealed-special-metals-2006",
+      "phase": "solid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+        {"name": "source-specimens-matched", "value": "0", "kind": "dimensional"},
+        {"name": "annealed-material", "value": "1", "kind": "dimensional"},
+        {"name": "source-constant-temperature-known", "value": "0", "kind": "dimensional"},
+        {"name": "source-constant-heat-treatment-known", "value": "0", "kind": "dimensional"}
+      ],
+      "temperature_min": "293.15 K",
+      "temperature_max": "473.15 K",
+      "reference_specific_enthalpy": "0 J/kg",
+      "heat_capacity_property": "specific-heat-capacity",
+      "density_property": "density",
+      "resistivity_property": "electrical-resistivity"
+    },
+    "steel_wall": {
+      "card_hash": "7c7118c23e91de5b6d7fe5baf45e696d7917511e74ec92ce0ea10c217aef1330",
+      "phase": "solid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "source-generic-316-identity", "value": "1", "kind": "dimensional"},
+        {"name": "source-uns-designation-known", "value": "0", "kind": "dimensional"},
+        {"name": "source-heat-treatment-known", "value": "0", "kind": "dimensional"},
+        {"name": "source-product-form-known", "value": "0", "kind": "dimensional"},
+        {"name": "source-pressure-known", "value": "0", "kind": "dimensional"}
+      ],
+      "temperature_min": "273 K",
+      "temperature_max": "400 K",
+      "reference_specific_enthalpy": "0 J/kg",
+      "heat_capacity_property": "specific-heat-capacity",
+      "density_property": "density",
+      "conductivity_property": "thermal-conductivity",
+      "conductivity_kind": "thermal-conductivity"
+    }
+  },
+  "elements": [
+    {
+      "id": "wire",
+      "kind": "resistor_branch",
+      "material": "nickel_wire",
+      "length": "1 m",
+      "area": {"value": 2.0e-7, "unit": "m^2"}
+    },
+    {
+      "id": "core",
+      "kind": "enthalpy_body",
+      "material": "nickel_wire",
+      "mass": "1.778 g",
+      "specific_enthalpy": "0 J/kg"
+    },
+    {
+      "id": "wall",
+      "kind": "layer_conductor",
+      "materials": ["steel_wall", "steel_wall"],
+      "geometry": {
+        "kind": "planar",
+        "distances": ["10 mm", "20 mm"],
+        "area": "1e-4 m^2"
+      }
+    }
+  ],
+  "connections": [
+    {"prescribe": "wire.a", "voltage": "1 V"},
+    {"prescribe": "wire.b", "voltage": "0 V"},
+    {"join": ["core.heat", "wire.heat", "wall.a"]},
+    {"prescribe": "wall.b", "temperature": "300 K"}
+  ]
+}
