@@ -23,4 +23,6 @@
     :spring "hairspring")
   (probe "turn" :kind field-quantity :target "balance" :sample-rate 1000Hz
     :quantity "angle" :dims (0 0 0 0 0 0))
+  ; declared limit (illustrative) on peak angular amplitude (nominal 3.7687 rad ~ 216 deg)
+  (requirement "swing_cap" :probe "turn" :stat max :relation at-most :limit 4.5rad)
 )

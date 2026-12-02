@@ -146,25 +146,35 @@ committed sources.
 ## Scope & No-Claim Boundary
 
 - **Requirement verdicts & eight-term QoI budgets:** Every gallery `.fsim`
-  run—including `shear_film_pair.fsim` (`cell_temp_limit <= 294 K`, declared
-  limit (illustrative)), `gas_piston.fsim` (`ruchardt_freq >= 11.5 Hz` on modal
-  `modal.frequency_hz` and `gas_temp_max <= 310 K` on transient `gas_temp`,
-  declared limits (illustrative)), `block_on_belt.fsim` (`block_pos_cap <= 0.005 m`,
-  declared limit (illustrative)), and all four
-  `forced_oscillator.fsim` modes (`pos_limit`, `mode1_freq >= 1.5 Hz`,
-  `harm_peak <= 0.25 s` bounding channel `(0, 0)`—the spring's extension per
-  unit velocity at its ground-side port—and `eq_extension >= -0.06 m` bounding
-  the signed spring state `-0.05 m` under the `+10 N` load, whose sign follows
-  the spring's port orientation on `stationary.state.joint.spring_damper.spring.state`,
-  which follows the lowered node name; all declared limits (illustrative))—ends
-  with a populated eight-term
-  verdict table. Nominal values come from the declared step/analysis run,
-  discretization comes from `2 * |stat(dt) - stat(dt/2)|` (bounding the
-  closed-form errors: `2.01e-7 >= 1.34e-7 m` on `forced_oscillator`,
-  `1.68e-6 >= 1.12e-6 K` on `two_body_conduction`; halved linearisation/probe
-  step on modal, harmonic, and `dim > 0` stationary), and roundoff stays
-  `NO-DATA` where no verified conversion exists (modal, harmonic, `dim > 0`
-  stationary). Built-in state/transfer probe units come from each component's
+  run (all 16 tracked assemblies across every executed analysis mode)—including
+  `shear_film_pair.fsim` (`cell_temp_limit <= 294 K`), `gas_piston.fsim`
+  (`ruchardt_freq >= 11.5 Hz` on modal `modal.frequency_hz`, `gas_temp_max <= 310 K`
+  on transient `gas_temp`), `gas_piston_double_acting.fsim`
+  (`double_ruchardt_freq >= 16.0 Hz` on modal `modal.frequency_hz`,
+  `gas_right_temp_max <= 310 K` on transient `gas_right_temp`),
+  `block_on_belt.fsim` (`block_pos_cap <= 0.005 m`),
+  `two_mass_chain.fsim` (`mode2_freq >= 2.0 Hz`, `outer_eq_ext >= -0.08 m`,
+  `outer_pos_limit <= 0.25 m`), `rubber_mount_creep_{288k,298k}.fsim`
+  (`chamber_temp_limit <= 298.15 K`), `servo_mass.fsim`
+  (`setpoint_final_cap <= 0.06 m`), `thermostat_pair.fsim`
+  (`hot_atkins_window <= 305.85 K`), `drum_strike.fsim`
+  (`batter_mic_peak <= 100 Pa`), `nonmatching_thermal_pair.fsim`
+  (`hot_temp_window <= 305.85 K`), `balance_hairspring.fsim`
+  (`swing_cap <= 4.5 rad`), and all four `forced_oscillator.fsim` modes
+  (`pos_limit`, `mode1_freq >= 1.5 Hz`, `harm_peak <= 0.25 s`,
+  `eq_extension >= -0.06 m`; all declared limits (illustrative))—ends with a
+  populated eight-term verdict table checked by `scripts/e2e/assemblies.sh`.
+  Nominal values come from the declared step/analysis run, discretization comes
+  from `2 * |stat(dt) - stat(dt/2)|` (bounding the closed-form errors:
+  `2.01e-7 >= 1.34e-7 m` on `forced_oscillator`, `1.68e-6 >= 1.12e-6 K` on
+  `two_body_conduction`; halved linearisation/probe step on modal, harmonic,
+  and `dim > 0` stationary), modal roundoff uses the verified Wilkinson
+  eigenpair bound (`(||A x - lambda x|| + 16*n*eps*||A||_F)/|y^H x|`, falling
+  back to `NO-DATA` for repeated/defective modes or `dim > 64`), rotational
+  angle (`rad`) roundoff uses mounted `torsional_stiffness`, and roundoff stays
+  `NO-DATA` where no verified conversion exists (harmonic, `dim > 0`
+  stationary, free-body position, far-field microphone pressure, or FE slab).
+  Built-in state/transfer probe units come from each component's
   declared state/port dimensions; requirements on untyped `"SI"` probes refuse by
   name. Gallery cards other than SRM 1453 carry `UncertaintyModel::Unstated`, so
   those verdicts remain `indeterminate` (`Estimate`-only). `srm1453_slab.fsim` is the

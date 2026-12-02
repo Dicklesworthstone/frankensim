@@ -64,6 +64,9 @@ pub(crate) struct RunTrace {
     pub(crate) entities: BTreeMap<String, Vec<EntitySample>>,
     pub(crate) microphones: BTreeMap<String, Vec<f64>>,
     pub(crate) modal_modes: Vec<(f64, f64, f64)>,
+    /// Verified Wilkinson eigenpair roundoff bounds `(natural_rad_s, frequency_hz, damping_ratio)`
+    /// for retained simple modal eigenvalues; `None` when non-modal, defective, or `dim > 64`.
+    pub(crate) modal_roundoff: Option<(f64, f64, Option<f64>)>,
     pub(crate) harmonic_points: Vec<(f64, f64, f64)>,
     pub(crate) harmonic_unit: String,
     pub(crate) stationary_norm: Option<f64>,
@@ -155,6 +158,10 @@ impl RunTrace {
             let _ = write!(out, "[{hz:.17e},{mag:.17e},{ph:.17e}]");
         }
         out.push(']');
+        if let Some((wn, hz, dz)) = self.modal_roundoff {
+            let dz_s = dz.map_or_else(|| "null".to_string(), |v| format!("{v:.17e}"));
+            let _ = write!(out, ",\"modal_roundoff\":[{wn:.17e},{hz:.17e},{dz_s}]");
+        }
         if !self.harmonic_unit.is_empty() && self.harmonic_unit != "SI" {
             let u = json_string(&self.harmonic_unit);
             let _ = write!(out, ",\"harmonic_unit\":{u}");
@@ -281,12 +288,22 @@ impl RunTrace {
             entities,
             microphones,
             modal_modes: parse_triples("modal_modes"),
+            modal_roundoff: parse_modal_roundoff(&root),
             harmonic_points: parse_triples("harmonic_points"),
             harmonic_unit: root.str_field("harmonic_unit").unwrap_or("SI").to_string(),
             stationary_norm: root.f64_field("stationary_residual"),
             stationary_state,
         })
     }
+}
+
+fn parse_modal_roundoff(root: &JsonValue) -> Option<(f64, f64, Option<f64>)> {
+    let arr = root.get("modal_roundoff").and_then(JsonValue::as_array)?;
+    Some((
+        arr.first()?.as_f64()?,
+        arr.get(1)?.as_f64()?,
+        arr.get(2).and_then(JsonValue::as_f64),
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -1093,6 +1110,7 @@ mod tests {
             times_s: vec![0.0, 0.1],
             entities: BTreeMap::from([("disc".to_owned(), vec![sample; 2])]),
             modal_modes: Vec::new(),
+            modal_roundoff: None,
             harmonic_points: Vec::new(),
             harmonic_unit: "SI".to_owned(),
             stationary_norm: None,

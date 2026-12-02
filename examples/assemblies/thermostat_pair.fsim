@@ -23,4 +23,6 @@
     :sample-rate 16Hz :law (pid :kp 200W/K :ki 40W/K/s :kd 0W*s/K :setpoint 303.15K))
   (probe "hot_temp" :kind thermocouple :target "hot" :sample-rate 64Hz)
   (probe "cold_temp" :kind thermocouple :target "cold" :sample-rate 64Hz)
+  ; declared limit (illustrative) keeping hot face inside the Atkins 1964 validity ceiling
+  (requirement "hot_atkins_window" :probe "hot_temp" :stat max :relation at-most :limit 305.85K)
 )

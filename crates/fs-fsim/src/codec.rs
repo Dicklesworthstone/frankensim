@@ -334,13 +334,15 @@ pub struct AssemblyRequirement {
 
 /// Canonical box dimension axis labels.
 pub const BOX_AXES: [&str; 3] = ["lx", "ly", "lz"];
+/// Canonical geometry tolerance axis labels (`0..3` box `lx/ly/lz`, `3..5` cylinder `radius/height`).
+pub const GEOM_AXES: [&str; 5] = ["lx", "ly", "lz", "radius", "height"];
 
-/// Declared geometric tolerance envelope on one box axis.
+/// Declared geometric tolerance envelope on one box (`0..3`) or cylinder (`3..5`) axis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeomEnvelope {
     /// Part name.
     pub part: String,
-    /// Box axis index (`0..3`).
+    /// Axis index into [`GEOM_AXES`] (`0..3` box, `3..5` cylinder).
     pub axis: usize,
     /// Positive half-width [m].
     pub half_width_m: f64,
@@ -1166,10 +1168,10 @@ fn parse_envelope(items: &[Node], out: &mut DeclaredEnvelopes) -> Result<(), Sol
         let kw = kwargs(&items[2..], &["part", "axis", "half-width", "source"], &sc)?;
         let part = as_str(req(&kw, "part", &sc)?, "part")?.to_string();
         let ax_s = as_sym(req(&kw, "axis", &sc)?, "axis")?;
-        let axis = BOX_AXES
+        let axis = GEOM_AXES
             .iter()
             .position(|&a| a == ax_s)
-            .ok_or_else(|| err(format!("{sc} unsupported box axis `{ax_s}`")))?;
+            .ok_or_else(|| err(format!("{sc} unsupported geometry axis `{ax_s}`")))?;
         let hw = as_qty_d(req(&kw, "half-width", &sc)?, LENGTH, "half-width")?.value;
         if hw <= 0.0
             || out
@@ -1232,8 +1234,32 @@ fn parse_envelope(items: &[Node], out: &mut DeclaredEnvelopes) -> Result<(), Sol
     Ok(())
 }
 
+fn is_builtin_analysis_probe(name: &str) -> bool {
+    matches!(
+        name,
+        "modal.frequency_hz"
+            | "modal.natural_rad_s"
+            | "modal.damping_ratio"
+            | "harmonic.transfer_magnitude"
+    ) || name
+        .strip_prefix("stationary.state.")
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+fn shape_label(geometry: &DraftGeometrySource) -> &'static str {
+    match geometry {
+        DraftGeometrySource::Primitive(PrimitiveShape::Box { .. }) => "box",
+        DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { .. }) => "cylinder",
+        DraftGeometrySource::Primitive(PrimitiveShape::Sphere { .. }) => "sphere",
+        DraftGeometrySource::Primitive(PrimitiveShape::Tube { .. }) => "tube",
+        DraftGeometrySource::TensionedDisk(_) => "tensioned-disk",
+        _ => "non-primitive",
+    }
+}
+
 fn bind_envelopes(
     envelopes: &DeclaredEnvelopes,
+    environment: &DraftEnvironment,
     parts: &mut [DraftPartDecl],
     sources: &[SourceDecl],
     probes: &[ProbeDecl],
@@ -1243,25 +1269,30 @@ fn bind_envelopes(
             .iter_mut()
             .find(|p| p.name == g.part)
             .ok_or_else(|| err(format!("geometry envelope unknown part `{}`", g.part)))?;
-        let dim = match &p.geometry {
-            DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }) => {
+        let ax = GEOM_AXES[g.axis];
+        let dim = match (&p.geometry, g.axis) {
+            (DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }), 0..=2) => {
                 [lx, ly, lz][g.axis].value
             }
-            other => {
-                let sh = match other {
-                    DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { .. }) => "cylinder",
-                    DraftGeometrySource::Primitive(PrimitiveShape::Sphere { .. }) => "sphere",
-                    DraftGeometrySource::Primitive(PrimitiveShape::Tube { .. }) => "tube",
-                    DraftGeometrySource::TensionedDisk(_) => "tensioned-disk",
-                    _ => "non-box",
-                };
+            (
+                DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { radius, height }),
+                3..=4,
+            ) => [radius, height][g.axis - 3].value,
+            (other, 0..=2) => {
                 return Err(err(format!(
-                    "geometry envelope `{}`: box only, not `{sh}`",
-                    g.part
+                    "geometry envelope `{}`: axis `{ax}` requires box, not `{}`",
+                    g.part,
+                    shape_label(other)
+                )));
+            }
+            (other, _) => {
+                return Err(err(format!(
+                    "geometry envelope `{}`: axis `{ax}` requires cylinder, not `{}`",
+                    g.part,
+                    shape_label(other)
                 )));
             }
         };
-        let ax = BOX_AXES[g.axis];
         if g.half_width_m >= dim {
             return Err(err(format!(
                 "geometry envelope `{}` {ax} half-width must be < nominal",
@@ -1278,6 +1309,33 @@ fn bind_envelopes(
         });
     }
     for b in &envelopes.boundary_conditions {
+        if b.target == "environment.ambient-pressure" {
+            let nom = environment.base.ambient_pressure.value;
+            let hw = b.half_width.filter(|q| q.dims == PRESSURE).ok_or_else(|| {
+                err("bc envelope `environment.ambient-pressure` dims do not match pressure [Pa]")
+            })?;
+            if hw.value >= nom {
+                return Err(err(
+                    "bc envelope `environment.ambient-pressure` half-width must be < nominal",
+                ));
+            }
+            continue;
+        }
+        if b.target == "environment.ambient-temp" {
+            let nom = environment.base.ambient_temperature.value;
+            let hw = b
+                .half_width
+                .filter(|q| q.dims == TEMPERATURE)
+                .ok_or_else(|| {
+                    err("bc envelope `environment.ambient-temp` dims do not match temperature [K]")
+                })?;
+            if hw.value >= nom {
+                return Err(err(
+                    "bc envelope `environment.ambient-temp` half-width must be < nominal",
+                ));
+            }
+            continue;
+        }
         let s = sources
             .iter()
             .find(|s| s.name == b.target)
@@ -1297,7 +1355,7 @@ fn bind_envelopes(
         }
     }
     for d in envelopes.measurement.iter().chain(&envelopes.model_form) {
-        if !probes.iter().any(|p| p.name == d.target) {
+        if !probes.iter().any(|p| p.name == d.target) && !is_builtin_analysis_probe(&d.target) {
             return Err(err(format!("envelope unknown probe `{}`", d.target)));
         }
     }
@@ -2099,7 +2157,7 @@ pub fn admit_assembly_source(
     }
     let environment = env.ok_or_else(|| err("missing required (environment ...)"))?;
     let time_plan = time_plan.ok_or_else(|| err("missing required (time-plan ...)"))?;
-    bind_envelopes(&envelopes, &mut parts, &sources, &probes)?;
+    bind_envelopes(&envelopes, &environment, &mut parts, &sources, &probes)?;
     let scenario = Scenario::new(&name, seed, environment.base.clone());
     let draft = DraftAssembly::admit(
         DraftAssemblyInput {
@@ -2875,6 +2933,41 @@ mod tests {
         chk(
             "(envelope measurement :probe \"tp\" :covered-by-source \"s\")",
             "rejects unknown keyword `:covered-by-source`",
+        );
+
+        let cyl_and_modal = with(
+            "(envelope geometry :part \"c\" :axis radius :half-width 0.001m :source \"ISO 2768-m\") \
+             (envelope geometry :part \"c\" :axis height :half-width 0.002m :source \"ISO 2768-m\") \
+             (envelope boundary-conditions :target \"environment.ambient-pressure\" :half-width 500Pa :source \"barometer\") \
+             (envelope boundary-conditions :target \"environment.ambient-temp\" :half-width 1K :source \"PRT\") \
+             (envelope model-form :probe \"modal.frequency_hz\" :half-width 0.05Hz :source \"ideal-gas\") \
+             (envelope measurement :probe \"modal.frequency_hz\" :half-width 0.02Hz :source \"tach\")",
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                cyl_and_modal.draft.input().parts[1].uncertainty.len(),
+                cyl_and_modal.envelopes.boundary_conditions.len(),
+                cyl_and_modal.envelopes.model_form.len(),
+                cyl_and_modal.envelopes.measurement.len(),
+            ),
+            (2, 2, 1, 1)
+        );
+        chk(
+            "(envelope geometry :part \"rotor\" :axis radius :half-width 0.001m :source \"s\")",
+            "requires cylinder, not `box`",
+        );
+        chk(
+            "(envelope geometry :part \"c\" :axis radius :half-width 0.02m :source \"s\")",
+            "< nominal",
+        );
+        chk(
+            "(envelope boundary-conditions :target \"environment.ambient-pressure\" :half-width 1K :source \"s\")",
+            "dims do not match pressure",
+        );
+        chk(
+            "(envelope boundary-conditions :target \"environment.ambient-temp\" :half-width 500K :source \"s\")",
+            "< nominal",
         );
     }
 

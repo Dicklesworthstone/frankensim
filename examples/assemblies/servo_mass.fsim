@@ -17,4 +17,6 @@
     :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 64Hz)
   (probe "mass_vel" :kind field-quantity :target "mass"
     :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 64Hz)
+  ; declared limit (illustrative) bounding final settled position above the 0.05 m setpoint
+  (requirement "setpoint_final_cap" :probe "mass_pos" :stat final :relation at-most :limit 0.06m)
 )

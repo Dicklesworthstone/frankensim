@@ -33,4 +33,6 @@
   (probe "moving_v" :kind field-quantity :target "moving_clamp"
     :quantity "velocity-x" :dims (1 0 -1 0 0 0) :sample-rate 4Hz)
   (probe "chamber_t" :kind field-quantity :target "chamber"
-    :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 4Hz))
+    :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 4Hz)
+  ; declared limit (illustrative) keeping chamber within the NBS C447 sensible-heat band
+  (requirement "chamber_temp_limit" :probe "chamber_t" :stat max :relation at-most :limit 298.15K))

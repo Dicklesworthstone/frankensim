@@ -21,5 +21,9 @@
   (probe "outer_pos" :kind field-quantity :target "outer"
     :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 1000Hz)
   (analysis-options :modal-max 4)
+  ; declared limits (illustrative) on modal frequency, stationary outer-spring extension, and transient displacement
+  (requirement "mode2_freq" :analysis modal :probe "modal.frequency_hz" :stat max :relation at-least :limit 2.0Hz)
+  (requirement "outer_eq_ext" :analysis stationary :probe "stationary.state.joint.middle_link.spring.state" :stat final :relation at-least :limit -0.08m)
+  (requirement "outer_pos_limit" :analysis transient :probe "outer_pos" :stat max :relation at-most :limit 0.25m)
   ; added as a file only: nothing in crates/ changed for this device (bead .11.10 item 7)
 )

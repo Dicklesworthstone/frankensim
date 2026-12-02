@@ -12,7 +12,7 @@ mod report;
 use adaptive::AdaptiveRun;
 use budget::{
     BudgetMode, BudgetRun, EvaluatedQoiBudget, QOI_BUDGET_KIND, attach_wall_metrics,
-    evaluate_qoi_budgets,
+    evaluate_qoi_budgets, modal_wilkinson_roundoff,
 };
 
 use std::collections::BTreeMap;
@@ -646,6 +646,7 @@ impl AssemblyPipeline<'_> {
                 entities,
                 microphones,
                 modal_modes: Vec::new(),
+                modal_roundoff: None,
                 harmonic_points: Vec::new(),
                 harmonic_unit: "SI".into(),
                 stationary_norm: None,
@@ -771,6 +772,7 @@ impl AssemblyPipeline<'_> {
             entities: BTreeMap::new(),
             microphones: BTreeMap::new(),
             modal_modes: Vec::new(),
+            modal_roundoff: None,
             harmonic_points: Vec::new(),
             harmonic_unit,
             stationary_norm: None,
@@ -778,6 +780,12 @@ impl AssemblyPipeline<'_> {
         };
         match outcome {
             AnalysisOutcome::Modal(m) => {
+                trace.modal_roundoff = modal_wilkinson_roundoff(
+                    &m.linearization.a,
+                    m.linearization.state_dim,
+                    &m.modes,
+                    self.admitted.modal_max_modes,
+                );
                 trace.modal_modes = m
                     .modes
                     .iter()
@@ -1143,7 +1151,9 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         Am::Stationary => BudgetMode::Stationary {
                             residual_norm: trace.stationary_norm,
                         },
-                        Am::Modal => BudgetMode::Modal,
+                        Am::Modal => BudgetMode::Modal {
+                            roundoff: trace.modal_roundoff,
+                        },
                         Am::Harmonic => BudgetMode::Harmonic,
                     };
                     let (qb, qs, bm) = evaluate_qoi_budgets(

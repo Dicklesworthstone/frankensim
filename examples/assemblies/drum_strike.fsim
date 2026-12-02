@@ -32,4 +32,6 @@
   (source "amb2" :part "resonant" :port "face" :history (constant 8938.319931279862N))
   (probe "mb" :kind microphone :target "batter" :position (0.08m 0.05m 0.35m) :sample-rate 48000Hz)
   (probe "mr" :kind microphone :target "resonant" :position (0.08m 0.05m 0.35m) :sample-rate 48000Hz)
+  ; declared limit (illustrative) on peak positive batter-side microphone pressure
+  (requirement "batter_mic_peak" :probe "mb" :stat max :relation at-most :limit 100Pa)
 )

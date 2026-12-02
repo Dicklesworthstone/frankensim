@@ -14,6 +14,7 @@ use fs_evidence::uncertainty::{
 use fs_matdb::{
     ClaimId, ClaimSet, InterfaceSystemCard, MaterialCard, PropertyValue, UncertaintyModel,
 };
+use fs_math::c64::C64;
 use fs_qty::Dims;
 use fs_report::{BudgetTermItem, RequirementReportItem};
 use fs_scenario::Scenario;
@@ -22,8 +23,8 @@ use fs_scenario::assembly::draft::{
     PrimitiveShape, ProbeKind, SourceTarget, StepPolicy, TimeHistory,
 };
 use fs_system::{
-    BlockSolveMode, BlockSolverPolicy, CardStore, LoweredSystem, LoweringReceipt, MonolithicConfig,
-    ParameterSource, SolveConfig,
+    BlockSolveMode, BlockSolverPolicy, CardStore, LoweredSystem, LoweringReceipt, ModalMode,
+    MonolithicConfig, ParameterSource, SolveConfig,
 };
 
 use super::report::{EvaluatedProbe, RunTrace, UNIT_DIMS, evaluate_probes, plan_step_s};
@@ -31,7 +32,7 @@ use crate::import::json_string as js;
 use crate::json_read::JsonValue;
 use crate::solve::SolveRefusal;
 use crate::stage_driver::{RetainedSideArtifact, staged_refusal};
-use fs_fsim::{AdmittedAssembly, AssemblyRequirement, BOX_AXES, ProbeStat, TargetEnvelope};
+use fs_fsim::{AdmittedAssembly, AssemblyRequirement, GEOM_AXES, ProbeStat, TargetEnvelope};
 
 pub(crate) const QOI_BUDGET_KIND: &str = "assembly-qoi-budget";
 pub(crate) const QOI_BUDGET_SCHEMA: &str = "frankensim.cli.assembly-qoi-budget.v1";
@@ -53,9 +54,15 @@ fn req_refusal(detail: impl Into<String>) -> SolveRefusal {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum BudgetMode {
-    Transient { energy_defect_j: Option<f64> },
-    Stationary { residual_norm: Option<f64> },
-    Modal,
+    Transient {
+        energy_defect_j: Option<f64>,
+    },
+    Stationary {
+        residual_norm: Option<f64>,
+    },
+    Modal {
+        roundoff: Option<(f64, f64, Option<f64>)>,
+    },
     Harmonic,
 }
 
@@ -70,7 +77,176 @@ fn unit_dims(u: &str) -> Option<Dims> {
     if u == "Hz" {
         return Some(Dims([0, 0, -1, 0, 0, 0]));
     }
+    if u == "rad" {
+        return Some(Dims::NONE);
+    }
     UNIT_DIMS.iter().find(|(k, _)| *k == u).map(|(_, d)| *d)
+}
+
+/// Complete-pivoting null-vector solver for a rank-(n-1) complex matrix `m` (`n x n`).
+fn unit_null_vector(mut m: Vec<C64>, n: usize) -> Option<Vec<C64>> {
+    if n == 0 || m.len() != n * n {
+        return None;
+    }
+    if n == 1 {
+        return Some(vec![C64::ONE]);
+    }
+    let mut col_perm: Vec<usize> = (0..n).collect();
+    for k in 0..(n - 1) {
+        let (mut pr, mut pc, mut best) = (k, k, 0.0_f64);
+        for r in k..n {
+            for c in k..n {
+                let mag = m[r * n + c].abs();
+                if mag > best {
+                    best = mag;
+                    pr = r;
+                    pc = c;
+                }
+            }
+        }
+        if !best.is_finite() || best == 0.0 {
+            return None;
+        }
+        if pr != k {
+            for c in 0..n {
+                m.swap(k * n + c, pr * n + c);
+            }
+        }
+        if pc != k {
+            for r in 0..n {
+                m.swap(r * n + k, r * n + pc);
+            }
+            col_perm.swap(k, pc);
+        }
+        let piv = m[k * n + k];
+        for r in (k + 1)..n {
+            let fac = m[r * n + k] / piv;
+            m[r * n + k] = C64::ZERO;
+            for c in (k + 1)..n {
+                let sub = fac * m[k * n + c];
+                m[r * n + c] = m[r * n + c] - sub;
+            }
+        }
+    }
+    let mut u = vec![C64::ZERO; n];
+    u[n - 1] = C64::ONE;
+    for k in (0..(n - 1)).rev() {
+        let mut sum = C64::ZERO;
+        for j in (k + 1)..n {
+            sum = sum + m[k * n + j] * u[j];
+        }
+        let diag = m[k * n + k];
+        if diag.abs() == 0.0 {
+            return None;
+        }
+        u[k] = (C64::ZERO - sum) / diag;
+    }
+    let mut v = vec![C64::ZERO; n];
+    for i in 0..n {
+        v[col_perm[i]] = u[i];
+    }
+    let norm = v.iter().map(|z| z.norm_sq()).sum::<f64>().sqrt();
+    if !(norm.is_finite() && norm > 0.0) {
+        return None;
+    }
+    for z in &mut v {
+        *z = C64::new(z.re / norm, z.im / norm);
+    }
+    Some(v)
+}
+
+/// Verified Wilkinson eigenpair roundoff bounds `(delta_natural_rad_s, delta_frequency_hz,
+/// delta_damping_ratio)` for the first `retained` modes of continuous state matrix `a` (`n x n`).
+/// Returns `None` (leaving `roundoff` as `NO-DATA`) if `n > 64`, any retained eigenvalue is
+/// repeated/defective, or residual/conditioning verification fails.
+pub(crate) fn modal_wilkinson_roundoff(
+    a: &[f64],
+    n: usize,
+    all_modes: &[ModalMode],
+    retained: usize,
+) -> Option<(f64, f64, Option<f64>)> {
+    if n == 0 || n > 64 || a.len() != n * n || all_modes.len() != n || retained == 0 {
+        return None;
+    }
+    if !a.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let norm_a = a.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if !norm_a.is_finite() {
+        return None;
+    }
+    let scale = norm_a.max(1.0);
+    let sep_floor = 1.0e-10 * scale;
+    let res_cap = 1.0e-6 * scale;
+    let n_f64 = f64::from(u32::try_from(n).ok()?);
+    let delta_a = 16.0 * n_f64 * f64::EPSILON * norm_a;
+    let count = retained.min(all_modes.len());
+
+    let (mut max_dl, mut max_dz, mut all_dz) = (0.0_f64, 0.0_f64, true);
+    for (idx, mode) in all_modes.iter().take(count).enumerate() {
+        let lam = mode.eigenvalue;
+        if !(lam.re.is_finite() && lam.im.is_finite()) {
+            return None;
+        }
+        // Require simple eigenvalue separated from every other eigenvalue of A.
+        for (j, other) in all_modes.iter().enumerate() {
+            if j != idx && (lam - other.eigenvalue).abs() <= sep_floor {
+                return None;
+            }
+        }
+        let mut m_right = vec![C64::ZERO; n * n];
+        let mut m_left = vec![C64::ZERO; n * n];
+        for r in 0..n {
+            for c in 0..n {
+                let ar = C64::from_re(a[r * n + c]);
+                m_right[r * n + c] = if r == c { ar - lam } else { ar };
+                let at = C64::from_re(a[c * n + r]);
+                m_left[r * n + c] = if r == c { at - lam.conj() } else { at };
+            }
+        }
+        let x = unit_null_vector(m_right, n)?;
+        let y = unit_null_vector(m_left, n)?;
+        let mut rx_sq = 0.0_f64;
+        let mut ry_sq = 0.0_f64;
+        for r in 0..n {
+            let mut ax = C64::ZERO;
+            let mut aty = C64::ZERO;
+            for c in 0..n {
+                ax = ax + C64::from_re(a[r * n + c]) * x[c];
+                aty = aty + C64::from_re(a[c * n + r]) * y[c];
+            }
+            rx_sq += (ax - lam * x[r]).norm_sq();
+            ry_sq += (aty - lam.conj() * y[r]).norm_sq();
+        }
+        let (rx, ry) = (rx_sq.sqrt(), ry_sq.sqrt());
+        if !(rx.is_finite() && ry.is_finite() && rx <= res_cap && ry <= res_cap) {
+            return None;
+        }
+        let mut inner = C64::ZERO;
+        for i in 0..n {
+            inner = inner + y[i].conj() * x[i];
+        }
+        let s = inner.abs();
+        if !(s.is_finite() && s > 1.0e-10) {
+            return None;
+        }
+        let dl = (rx.max(ry) + delta_a) / s;
+        if !(dl.is_finite() && dl >= 0.0) {
+            return None;
+        }
+        max_dl = max_dl.max(dl);
+        let wn = mode.natural_frequency_rad_s;
+        if wn > 1.0e-12 && dl < 0.5 * wn {
+            max_dz = max_dz.max(2.0 * dl / wn);
+        } else {
+            all_dz = false;
+        }
+    }
+    Some((
+        max_dl,
+        max_dl / std::f64::consts::TAU,
+        all_dz.then_some(max_dz),
+    ))
 }
 
 fn probe_stat(vals: &[f64], stat: ProbeStat) -> Option<f64> {
@@ -141,6 +317,26 @@ fn roundoff_term(
             .iter()
             .filter(|j| j.child == ent || j.parent == ent)
             .filter_map(|j| j.stiffness.filter(|q| q.value > 0.0).map(|q| q.value))
+            .reduce(f64::min)
+            .map(|k| (2.0 * de / k).sqrt()),
+        "rad" => inp
+            .joints
+            .iter()
+            .filter(|j| j.child == ent || j.parent == ent)
+            .filter_map(|j| {
+                j.stiffness
+                    .filter(|q| q.value > 0.0)
+                    .map(|q| q.value)
+                    .or_else(|| {
+                        let sp = j.spring?;
+                        rec.components
+                            .iter()
+                            .filter(|c| c.entity == sp)
+                            .flat_map(|c| &c.parameter_sources)
+                            .find(|p| p.parameter == "torsional_stiffness" && p.value > 0.0)
+                            .map(|p| p.value)
+                    })
+            })
             .reduce(f64::min)
             .map(|k| (2.0 * de / k).sqrt()),
         _ => None,
@@ -418,11 +614,18 @@ fn lower_geom_corner(adm: &AdmittedAssembly, mask: usize) -> Result<LoweredSyste
             .iter_mut()
             .find(|p| p.name == g.part)
             .ok_or("missing geometry part")?;
-        let DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }) = &mut part.geometry
-        else {
-            return Err("geometry corner requires box primitive".into());
-        };
-        [lx, ly, lz][g.axis].value += s * g.half_width_m;
+        match (&mut part.geometry, g.axis) {
+            (DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }), 0..=2) => {
+                [lx, ly, lz][g.axis].value += s * g.half_width_m;
+            }
+            (
+                DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { radius, height }),
+                3..=4,
+            ) => {
+                [radius, height][g.axis - 3].value += s * g.half_width_m;
+            }
+            _ => return Err("geometry corner requires matching box or cylinder primitive".into()),
+        }
     }
     relower_input(adm, inp, &adm.card_store)
 }
@@ -431,6 +634,15 @@ fn lower_bc_corner(adm: &AdmittedAssembly, mask: usize) -> Result<LoweredSystem,
     let mut inp = adm.draft.input().clone();
     for (b, bc) in adm.envelopes.boundary_conditions.iter().enumerate() {
         let s = if (mask >> b) & 1 == 0 { -1.0 } else { 1.0 };
+        let hw = bc.half_width.ok_or("bc envelope missing half-width")?.value;
+        if bc.target == "environment.ambient-pressure" {
+            inp.environment.base.ambient_pressure.value += s * hw;
+            continue;
+        }
+        if bc.target == "environment.ambient-temp" {
+            inp.environment.base.ambient_temperature.value += s * hw;
+            continue;
+        }
         let src = inp
             .sources
             .iter_mut()
@@ -440,7 +652,6 @@ fn lower_bc_corner(adm: &AdmittedAssembly, mask: usize) -> Result<LoweredSystem,
         else {
             return Err("bc corner requires constant/harmonic source".into());
         };
-        let hw = bc.half_width.ok_or("bc envelope missing half-width")?.value;
         q.value += s * hw;
     }
     relower_input(adm, inp, &adm.card_store)
@@ -916,7 +1127,9 @@ where
             StepPolicy::Adaptive { dt_initial, .. } => dt_initial.value,
         },
         BudgetMode::Stationary { .. } => fs_system::StationaryConfig::default().probe_dt_s,
-        BudgetMode::Modal | BudgetMode::Harmonic => fs_system::LinearizeConfig::default().dt_s,
+        BudgetMode::Modal { .. } | BudgetMode::Harmonic => {
+            fs_system::LinearizeConfig::default().dt_s
+        }
     };
     let (d_rel, d_mono) = (
         SolveConfig::default().relative_tolerance,
@@ -999,7 +1212,7 @@ where
         .envelopes
         .geometry
         .iter()
-        .map(|g| format!("{}.{} ({})", g.part, BOX_AXES[g.axis], g.source))
+        .map(|g| format!("{}.{} ({})", g.part, GEOM_AXES[g.axis], g.source))
         .collect();
     let geom = sweep_corners(
         &mut acc,
@@ -1059,15 +1272,33 @@ where
                 };
                 (term, "stationary-residual")
             }
-            BudgetMode::Modal | BudgetMode::Harmonic => (
-                nodata("no verified roundoff bound for modal/harmonic analysis"),
+            BudgetMode::Modal { roundoff } => {
+                let bound = roundoff.and_then(|(wn, hz, dz)| match r.probe.as_str() {
+                    "modal.natural_rad_s" => Some(wn),
+                    "modal.frequency_hz" => Some(hz),
+                    "modal.damping_ratio" => dz,
+                    _ => None,
+                });
+                let term = match bound.filter(|v| v.is_finite() && *v >= 0.0) {
+                    Some(hw) => (
+                        TermValue::interval(0.0, hw).unwrap(),
+                        format!(
+                            "eigenpair Wilkinson bound (||Ax-lx|| + 16*n*eps*||A||_F)/|y^H x| -> {hw:.3e} {unit} (Estimated)"
+                        ),
+                    ),
+                    None => nodata("no verified eigenpair roundoff bound for this modal probe"),
+                };
+                (term, "modal-eigenpair")
+            }
+            BudgetMode::Harmonic => (
+                nodata("no verified roundoff bound for harmonic analysis"),
                 "linearised-analysis",
             ),
         };
         let sol = match &tight {
             Ok(v) => (
                 TermValue::interval(0.0, (nom - v[i]).abs()).unwrap(),
-                if matches!(mode, BudgetMode::Modal | BudgetMode::Harmonic) {
+                if matches!(mode, BudgetMode::Modal { .. } | BudgetMode::Harmonic) {
                     format!(
                         "tightened linearisation/solver (fd_eps*0.1, rel->{t_rel:.0e}, Estimated)"
                     )
@@ -1099,7 +1330,7 @@ where
                         BudgetMode::Stationary { .. } => {
                             "2*|stat(probe_dt)-stat(probe_dt/2)| on stationary midpoint probe step (Estimated)".into()
                         }
-                        BudgetMode::Modal | BudgetMode::Harmonic => {
+                        BudgetMode::Modal { .. } | BudgetMode::Harmonic => {
                             "2*|stat(dt)-stat(dt/2)| on implicit-midpoint linearisation probe step (Estimated)".into()
                         }
                     };
@@ -1432,6 +1663,57 @@ mod tests {
                 .0
                 .outcome,
             "fail"
+        );
+        assert_eq!(unit_dims("rad"), Some(Dims::NONE));
+        let rad_req = AssemblyRequirement {
+            id: "turn_max".into(),
+            analysis: None,
+            probe: "turn".into(),
+            stat: ProbeStat::Max,
+            relation: RequirementRelation::AtMost,
+            limit: QtyAny::new(9.0, Dims::NONE),
+        };
+        assert_eq!(
+            assess_one(&rad_req, "rad", 3.7, bnd(), h)
+                .unwrap()
+                .0
+                .outcome,
+            "pass"
+        );
+    }
+
+    #[test]
+    fn modal_wilkinson_roundoff_bounds_simple_oscillator_and_refuses_defective_jordan_block() {
+        let mk_mode = |ev: C64| {
+            let wn = ev.abs();
+            let wd = ev.im.abs();
+            ModalMode {
+                eigenvalue: ev,
+                frequency_hz: wd / std::f64::consts::TAU,
+                angular_frequency_rad_s: wd,
+                natural_frequency_rad_s: wn,
+                damping_ratio: if wn > 0.0 { -ev.re / wn } else { 0.0 },
+                decay_rate_per_s: -ev.re,
+            }
+        };
+        // Simple 2x2 undamped oscillator A = [[0, 1], [-100, 0]], eigenvalues +/- 10i.
+        let a_osc = [0.0, 1.0, -100.0, 0.0];
+        let modes_osc = [mk_mode(C64::new(0.0, 10.0)), mk_mode(C64::new(0.0, -10.0))];
+        let (d_wn, d_hz, d_z) = modal_wilkinson_roundoff(&a_osc, 2, &modes_osc, 2)
+            .expect("simple oscillator yields verified Wilkinson bound");
+        assert!(d_wn > 0.0 && d_wn < 1.0e-10, "d_wn={d_wn}");
+        assert!(
+            (d_hz - d_wn / std::f64::consts::TAU).abs() <= 1.0e-18,
+            "d_hz={d_hz}"
+        );
+        assert!(d_z.is_some_and(|z| z > 0.0 && z < 1.0e-11), "d_z={d_z:?}");
+
+        // Defective 2x2 Jordan block A = [[0, 1], [0, 0]]: repeated eigenvalue 0 -> None (NO-DATA).
+        let a_def = [0.0, 1.0, 0.0, 0.0];
+        let modes_def = [mk_mode(C64::ZERO), mk_mode(C64::ZERO)];
+        assert!(
+            modal_wilkinson_roundoff(&a_def, 2, &modes_def, 2).is_none(),
+            "defective Jordan block must not mint a Wilkinson bound"
         );
     }
 }
