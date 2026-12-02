@@ -208,6 +208,42 @@ pub trait LinearOp {
     }
 }
 
+impl<A: LinearOp + ?Sized> LinearOp for &A {
+    fn n(&self) -> usize {
+        (**self).n()
+    }
+
+    fn apply(&self, x: &[f64], y: &mut [f64]) {
+        (**self).apply(x, y);
+    }
+
+    fn apply_controlled(
+        &self,
+        x: &[f64],
+        y: &mut [f64],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), OperatorApplyError> {
+        (**self).apply_controlled(x, y, cancelled)
+    }
+
+    fn apply_transpose(&self, x: &[f64], y: &mut [f64]) {
+        (**self).apply_transpose(x, y);
+    }
+
+    fn apply_transpose_controlled(
+        &self,
+        x: &[f64],
+        y: &mut [f64],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), OperatorApplyError> {
+        (**self).apply_transpose_controlled(x, y, cancelled)
+    }
+
+    fn apply_abs(&self, x: &[f64], y: &mut [f64]) -> Option<usize> {
+        (**self).apply_abs(x, y)
+    }
+}
+
 /// Assembled-matrix adapter. For nonsymmetric matrices the transpose
 /// is materialized once at construction (deterministic fs-sparse
 /// transpose).
@@ -281,8 +317,16 @@ impl LinearOp for CsrOp {
     // multiply-add per stored entry, so the chain from any product to `y[r]` is
     // the row's stored-entry count; the longest row is `m` (Higham 2nd ed. §3.5).
     fn apply_abs(&self, x: &[f64], y: &mut [f64]) -> Option<usize> {
-        assert_eq!(x.len(), self.a.ncols(), "apply_abs: x length must equal ncols");
-        assert_eq!(y.len(), self.a.nrows(), "apply_abs: y length must equal nrows");
+        assert_eq!(
+            x.len(),
+            self.a.ncols(),
+            "apply_abs: x length must equal ncols"
+        );
+        assert_eq!(
+            y.len(),
+            self.a.nrows(),
+            "apply_abs: y length must equal nrows"
+        );
         let mut longest = 0_usize;
         for (r, out) in y.iter_mut().enumerate() {
             let (columns, values) = self.a.row(r);

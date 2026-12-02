@@ -573,3 +573,17 @@ index order; every operator apply, inner product, and Krylov iterate is
 bit-identical across worker counts and across all three matrix formats on the
 same ISA. Opting into `ExecMode::Fast` is explicitly recorded on
 `SolverExecPlan` and permits per-worker partial reassociation in `dot`/`norm2`.
+
+## Fallible nonlinear/linear solver traits and blanket adapters (3gc12.10.4)
+
+`FallibleNonlinearProblem` (`fallible_nonlinear`) and `FallibleLinearOp`
+(`fallible_linear`) propagate owner refusals via `Result` and poll cooperative
+cancellation via `fs_exec::Cx` directly, with no `NaN` refusal encoding and no
+`RefCell`/`Cell` side latches. `InfallibleNonlinear<P>` and
+`InfallibleLinearOp<A>` adapt any infallible `NonlinearProblem` or `LinearOp`
+into the fallible traits with `Error = Infallible`. `FallibleLinearOp`
+requires `apply_transpose` with no silent default (`compile_fail` doctest).
+`FiniteDifferenceProblem` provides a latch-free numerical Jacobian action over
+`FallibleNonlinearProblem`; legacy `FallibleFiniteDifference` stays intact for
+unmigrated crates. No claim: migrating legacy `fs-couple` callers or adding
+preconditioning/adaptive restart heuristics to `solve_fallible_gmres`.

@@ -96,18 +96,14 @@ impl<'a> RunControl<'a> {
         if self.progress.get() != SolverRunProgress::Complete {
             return false;
         }
-        if self
-            .cancelled
-            .as_ref()
-            .is_some_and(|cancelled| {
-                // A predicate panic must retain its caller-owned unwind even
-                // when the poll occurs inside a controlled operator callback.
-                self.polling.set(true);
-                let requested = cancelled.borrow_mut()();
-                self.polling.set(false);
-                requested
-            })
-        {
+        if self.cancelled.as_ref().is_some_and(|cancelled| {
+            // A predicate panic must retain its caller-owned unwind even
+            // when the poll occurs inside a controlled operator callback.
+            self.polling.set(true);
+            let requested = cancelled.borrow_mut()();
+            self.polling.set(false);
+            requested
+        }) {
             self.progress.set(SolverRunProgress::Paused);
             return false;
         }
@@ -959,6 +955,31 @@ pub trait NonlinearProblem {
         output: &mut [f64],
     ) {
         output.copy_from_slice(residual);
+    }
+}
+
+impl<P: NonlinearProblem + ?Sized> NonlinearProblem for &P {
+    fn dimension(&self) -> usize {
+        (**self).dimension()
+    }
+
+    fn residual(&self, x: &[f64], residual: &mut [f64]) {
+        (**self).residual(x, residual);
+    }
+
+    fn jacobian_apply(&self, x: &[f64], direction: &[f64], output: &mut [f64]) {
+        (**self).jacobian_apply(x, direction, output);
+    }
+
+    fn preconditioner_apply(
+        &self,
+        x: &[f64],
+        outer_iteration: usize,
+        inner_iteration: usize,
+        residual: &[f64],
+        output: &mut [f64],
+    ) {
+        (**self).preconditioner_apply(x, outer_iteration, inner_iteration, residual, output);
     }
 }
 

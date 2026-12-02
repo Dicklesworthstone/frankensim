@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+use core::convert::Infallible;
 use core::fmt;
 
 use fs_exec::Cx;
@@ -20,7 +21,7 @@ use fs_exec::Cx;
 use crate::krylov::StallDiagnosis;
 use crate::nonlinear::{
     Globalization, GlobalizationDecision, NewtonIteration, NewtonKrylovConfig, NewtonReport,
-    NewtonStallDiagnosis,
+    NewtonStallDiagnosis, NonlinearProblem,
 };
 use crate::{dot, norm2};
 
@@ -65,6 +66,73 @@ pub trait FallibleNonlinearProblem {
         _cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
         output.copy_from_slice(residual);
+        Ok(())
+    }
+}
+
+/// Blanket adapter presenting any infallible [`NonlinearProblem`] as a
+/// [`FallibleNonlinearProblem`] whose error type is [`Infallible`].
+///
+/// Cooperative [`Cx`] cancellation continues to be enforced by
+/// [`solve_fallible_newton_krylov`] at every residual, Jacobian, preconditioner,
+/// Arnoldi, and line-search boundary.
+#[derive(Debug, Clone, Copy)]
+pub struct InfallibleNonlinear<P>(pub P);
+
+impl<P> InfallibleNonlinear<P> {
+    /// Wrap an infallible nonlinear problem.
+    #[must_use]
+    pub const fn new(inner: P) -> Self {
+        Self(inner)
+    }
+
+    /// Borrow the wrapped nonlinear problem.
+    #[must_use]
+    pub const fn inner(&self) -> &P {
+        &self.0
+    }
+
+    /// Unwrap the inner nonlinear problem.
+    #[must_use]
+    pub fn into_inner(self) -> P {
+        self.0
+    }
+}
+
+impl<P: NonlinearProblem> FallibleNonlinearProblem for InfallibleNonlinear<P> {
+    type Error = Infallible;
+
+    fn dimension(&self) -> usize {
+        self.0.dimension()
+    }
+
+    fn residual(&self, x: &[f64], residual: &mut [f64], _cx: &Cx<'_>) -> Result<(), Self::Error> {
+        self.0.residual(x, residual);
+        Ok(())
+    }
+
+    fn jacobian_apply(
+        &self,
+        x: &[f64],
+        direction: &[f64],
+        output: &mut [f64],
+        _cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        self.0.jacobian_apply(x, direction, output);
+        Ok(())
+    }
+
+    fn preconditioner_apply(
+        &self,
+        x: &[f64],
+        outer_iteration: usize,
+        inner_iteration: usize,
+        residual: &[f64],
+        output: &mut [f64],
+        _cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        self.0
+            .preconditioner_apply(x, outer_iteration, inner_iteration, residual, output);
         Ok(())
     }
 }
@@ -1211,6 +1279,56 @@ mod tests {
                 cx,
             )
             .expect_err("cancelled context must abort");
+            assert!(matches!(err, FallibleNewtonError::Cancelled));
+        });
+    }
+
+    #[test]
+    fn infallible_nonlinear_blanket_adapter_solves_and_cancels() {
+        struct PlainQuadratic;
+        impl NonlinearProblem for PlainQuadratic {
+            fn dimension(&self) -> usize {
+                2
+            }
+            fn residual(&self, x: &[f64], r: &mut [f64]) {
+                r[0] = x[0] * x[0] + x[1] - 3.0;
+                r[1] = x[0] - x[1];
+            }
+            fn jacobian_apply(&self, x: &[f64], d: &[f64], out: &mut [f64]) {
+                out[0] = 2.0 * x[0] * d[0] + d[1];
+                out[1] = d[0] - d[1];
+            }
+        }
+
+        let gate = CancelGate::new_clock_free();
+        let cfg = NewtonKrylovConfig {
+            absolute_tolerance: 1e-13,
+            relative_tolerance: 1e-13,
+            linear_restart: 4,
+            max_linear_cycles: 4,
+            ..NewtonKrylovConfig::default()
+        };
+        with_cx(&gate, |cx| {
+            let p = PlainQuadratic;
+            let sol =
+                solve_fallible_newton_krylov(&InfallibleNonlinear(&p), vec![2.5, 0.5], cfg, 25, cx)
+                    .expect("blanket adapter converges");
+            assert!(sol.report.converged);
+            let expected = (-1.0 + 13.0_f64.sqrt()) * 0.5;
+            assert!((sol.x[0] - expected).abs() < 1e-12);
+            assert!((sol.x[1] - expected).abs() < 1e-12);
+        });
+
+        gate.request();
+        with_cx(&gate, |cx| {
+            let err = solve_fallible_newton_krylov(
+                &InfallibleNonlinear(PlainQuadratic),
+                vec![2.5, 0.5],
+                cfg,
+                25,
+                cx,
+            )
+            .expect_err("cancelled context aborts blanket adapter");
             assert!(matches!(err, FallibleNewtonError::Cancelled));
         });
     }
