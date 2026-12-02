@@ -1,0 +1,7 @@
+frankensim.matdb-source.v1
+surface_a	steel pinion	gallery design, 20 teeth	external spur, 2 mm module, 20 degree pressure angle, 15 mm face width	1	gallery-20t-driver
+surface_b	steel wheel	gallery design, 40 teeth	external spur, 2 mm module, 20 degree pressure angle, 15 mm face width	1	gallery-40t-driven
+context	involute-gear-mesh	-	standard centre distance, zero profile shift	constant mean mesh stiffness
+observation	method-c-driver	Idealized 20/40-tooth steel spur pair with a 15 mm face and 20 mm driver pitch radius.	Historical ISO 6336:1996 Method C mean line-of-action stiffness per face width, 20 N/(mm um), as reported by Otto et al. 2017 section 3.2.	The source coefficient is a rough engineering estimate. Multiplying 20e9 N/m^2 by face width 0.015 m gives normal stiffness. Normal displacement equals driver twist times its base radius 0.020*cos(20 deg) m, so the driver-referred torsional stiffness is the normal stiffness times that radius squared. This card applies to the declared geometry only. Tooth-pair variation, tooth separation, backlash and damping are outside the linear model.
+scalar	mesh-k	method-c-driver	mesh_stiffness	105962.66658713869	N*m/rad	constant
+uncertainty	mesh-k	unstated	-	-	-	-

@@ -169,6 +169,37 @@ fn surface_order_and_history_move_pack_identity() {
 }
 
 #[test]
+fn sourced_spur_pair_stiffness_reproduces_pinion_torque_at_the_base_circle() {
+    let bytes = include_bytes!(
+        "../../../examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk"
+    );
+    let pack = NormalizedInterfacePack::from_bytes(bytes).expect("sourced gear interface");
+    let card = pack.card();
+    assert_eq!(card.medium(), "involute-gear-mesh");
+    assert_eq!(card.surface_a().material.chemistry, "steel pinion");
+    assert_eq!(card.surface_b().material.chemistry, "steel wheel");
+    let claims = card.claims_for("mesh_stiffness");
+    let [(_, claim)] = claims.as_slice() else {
+        panic!("expected one driver-referred mesh stiffness");
+    };
+    let PropertyValue::Scalar { value, dims } = &claim.value else {
+        panic!("expected a constant torsional stiffness");
+    };
+    assert_eq!(*dims, Dims([2, 1, -2, 0, 0, 0]));
+    assert_eq!(claim.uncertainty, UncertaintyModel::Unstated);
+
+    // Compute force in the source units, N/(mm face width · µm deflection),
+    // then take its moment about the pinion. The line of action is tangent to
+    // the base circle. Using the pitch radius or driven gear changes the torque.
+    let base_radius_mm = 0.5 * 20.0 * 2.0 * 20.0_f64.to_radians().cos();
+    let pinion_twist_rad = 0.001;
+    let deflection_um = 1000.0 * base_radius_mm * pinion_twist_rad;
+    let normal_force_n = 20.0 * 15.0 * deflection_um;
+    let torque_nm = normal_force_n * base_radius_mm / 1000.0;
+    assert!((value * pinion_twist_rad - torque_nm).abs() <= 1e-12 * torque_nm);
+}
+
+#[test]
 fn malformed_or_unpinned_interface_artifacts_refuse() {
     let pack = sample_pack();
     let bytes = pack.to_bytes();
