@@ -253,95 +253,101 @@ pub(crate) fn register_runtime_inputs(
     registry: &mut LoweringRegistry,
     cells_shared: Arc<BTreeMap<String, RegisteredInput>>,
 ) {
-    registry.register_interface(
-        InterfaceLoweringKey::new(InterfaceKindTag::PowerPort, RUNTIME_INPUT_FAMILY),
-        move |ctx, graph| {
-            let reg =
-                cells_shared
-                    .get(&ctx.interface.name)
-                    .ok_or_else(|| LoweringError::Invalid {
+    registry
+        .register_interface_verified(
+            InterfaceLoweringKey::new(InterfaceKindTag::PowerPort, RUNTIME_INPUT_FAMILY),
+            &["fs_runtime::live_source::LiveSource"],
+            move |ctx, graph| {
+                let reg = cells_shared.get(&ctx.interface.name).ok_or_else(|| {
+                    LoweringError::Invalid {
                         item: ctx.interface.name.clone(),
                         detail: "missing runtime input binding".to_owned(),
-                    })?;
-            let tp = graph
-                .resolve_entity_port(
-                    &ctx.draft.input().catalog,
-                    ctx.interface.feature_b,
-                    &reg.port,
-                )
-                .ok_or_else(|| LoweringError::MissingPort {
-                    item: ctx.interface.name.clone(),
-                    entity: ctx.interface.feature_b,
-                    port: reg.port.clone(),
+                    }
                 })?;
-            let (carrier, role) = graph.port_meta(tp).ok_or_else(|| LoweringError::Invalid {
-                item: ctx.interface.name.clone(),
-                detail: format!("port `{}` has no carrier metadata", reg.port),
-            })?;
-            let cell = Arc::clone(&reg.cell);
-            let mut rec = ProvenanceRecorder::default();
-            let mut created = Vec::new();
-            match (carrier, role) {
-                (Carrier::Power(kind), PortRole::EffortIn | PortRole::FlowIn) => {
-                    if !dims_match_power_port(kind, role, reg.dims) {
+                let tp = graph
+                    .resolve_entity_port(
+                        &ctx.draft.input().catalog,
+                        ctx.interface.feature_b,
+                        &reg.port,
+                    )
+                    .ok_or_else(|| LoweringError::MissingPort {
+                        item: ctx.interface.name.clone(),
+                        entity: ctx.interface.feature_b,
+                        port: reg.port.clone(),
+                    })?;
+                let (carrier, role) =
+                    graph.port_meta(tp).ok_or_else(|| LoweringError::Invalid {
+                        item: ctx.interface.name.clone(),
+                        detail: format!("port `{}` has no carrier metadata", reg.port),
+                    })?;
+                let cell = Arc::clone(&reg.cell);
+                let mut rec = ProvenanceRecorder::default();
+                let mut created = Vec::new();
+                match (carrier, role) {
+                    (Carrier::Power(kind), PortRole::EffortIn | PortRole::FlowIn) => {
+                        if !dims_match_power_port(kind, role, reg.dims) {
+                            return Err(LoweringError::Invalid {
+                                item: ctx.interface.name.clone(),
+                                detail: format!(
+                                    "input dimensions do not match `{}` port role",
+                                    reg.port
+                                ),
+                            });
+                        }
+                        let nname = format!("runtime.{}", ctx.interface.name);
+                        let src_role = if role == PortRole::EffortIn {
+                            PortRole::FlowIn
+                        } else {
+                            PortRole::EffortIn
+                        };
+                        let node = graph.add_with_tangent_and_residual(
+                            &nname,
+                            None,
+                            LiveSource::new(kind, src_role, cell),
+                            0.0,
+                        )?;
+                        let sp = graph.port(node, "p")?;
+                        if role == PortRole::EffortIn {
+                            graph.attach_common_flow(tp, sp, 1.0);
+                        } else {
+                            graph.attach_common_effort(tp, sp, 1.0);
+                        }
+                        created.push(nname);
+                    }
+                    (Carrier::Signal, PortRole::SignalIn) => {
+                        graph.builder_mut().boundary(
+                            tp,
+                            Box::new(move |_, _, out| {
+                                out[0] = f64::from_bits(cell.load(Ordering::Relaxed));
+                            }),
+                        )?;
+                    }
+                    _ => {
                         return Err(LoweringError::Invalid {
                             item: ctx.interface.name.clone(),
                             detail: format!(
-                                "input dimensions do not match `{}` port role",
+                                "unsupported interactive carrier/role on `{}`",
                                 reg.port
                             ),
                         });
                     }
-                    let nname = format!("runtime.{}", ctx.interface.name);
-                    let src_role = if role == PortRole::EffortIn {
-                        PortRole::FlowIn
-                    } else {
-                        PortRole::EffortIn
-                    };
-                    let node = graph.add_with_tangent_and_residual(
-                        &nname,
-                        None,
-                        LiveSource::new(kind, src_role, cell),
-                        0.0,
-                    )?;
-                    let sp = graph.port(node, "p")?;
-                    if role == PortRole::EffortIn {
-                        graph.attach_common_flow(tp, sp, 1.0);
-                    } else {
-                        graph.attach_common_effort(tp, sp, 1.0);
-                    }
-                    created.push(nname);
                 }
-                (Carrier::Signal, PortRole::SignalIn) => {
-                    graph.builder_mut().boundary(
-                        tp,
-                        Box::new(move |_, _, out| {
-                            out[0] = f64::from_bits(cell.load(Ordering::Relaxed));
-                        }),
-                    )?;
-                }
-                _ => {
-                    return Err(LoweringError::Invalid {
-                        item: ctx.interface.name.clone(),
-                        detail: format!("unsupported interactive carrier/role on `{}`", reg.port),
-                    });
-                }
-            }
-            rec.record_declared_field(
-                "interactive_default",
-                reg.default_value,
-                reg.dims,
-                &ctx.interface.name,
-                "runtime.input",
-            );
-            let (property_receipts, parameter_sources) = rec.finish();
-            Ok(LoweredInterfaceOutput {
-                created_nodes: created,
-                property_receipts,
-                parameter_sources,
-            })
-        },
-    );
+                rec.record_declared_field(
+                    "interactive_default",
+                    reg.default_value,
+                    reg.dims,
+                    &ctx.interface.name,
+                    "runtime.input",
+                );
+                let (property_receipts, parameter_sources) = rec.finish();
+                Ok(LoweredInterfaceOutput {
+                    created_nodes: created,
+                    property_receipts,
+                    parameter_sources,
+                })
+            },
+        )
+        .expect("LiveSource must have a validated row in the tracked oracle table");
 }
 
 #[cfg(test)]
@@ -438,5 +444,52 @@ mod tests {
             s_ref.ledger().energy_residual_j().to_bits()
         );
         assert!(s_live.ledger().energy_residual_j().abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn live_source_harmonic_work_temporal_order() {
+        use core::f64::consts::PI;
+        use fs_ports::component::conformance::check_temporal_order;
+
+        let f_const: f64 = 3.5;
+        let v_amp = 2.0;
+        let omega = 2.0 * PI * 1.4;
+        let horizon = 0.35;
+        let cell = Arc::new(AtomicU64::new(f_const.to_bits()));
+        let src = LiveSource::new(PortKind::MechanicalForceVelocity, PortRole::FlowIn, cell);
+        let exact_work = |t: f64| f_const * (v_amp / omega) * (1.0 - (omega * t).cos());
+
+        let (pool, gate) = (
+            ArenaPool::new(ArenaConfig::default()),
+            CancelGate::new_clock_free(),
+        );
+        let key = StreamKey {
+            seed: 141,
+            kernel_id: 119,
+            tile: 0,
+            iteration: 0,
+        };
+        let report = pool.scope(|a| {
+            let cx = Cx::new(&gate, a, key, Budget::INFINITE, ExecMode::Deterministic);
+            check_temporal_order(
+                &src,
+                "live-source-harmonic-work",
+                &0.0_f64,
+                horizon,
+                &[16, 32, 64, 128],
+                2.0,
+                |t, dt, inputs| {
+                    inputs[0] = v_amp * (omega * (t + 0.5 * dt)).sin();
+                },
+                |&work, t| (work - exact_work(t)).abs(),
+                &cx,
+            )
+            .expect("LiveSource midpoint harmonic work must converge at 2nd order")
+        });
+        println!("{}", report.verdict.json_line(true));
+        println!(
+            "{{\"oracle_row\":\"fs_runtime::live_source::LiveSource\",\"case\":\"live-source-harmonic-work\",\"expected\":2.000000,\"observed\":{:.6},\"tol\":0.200000}}",
+            report.verdict.fit.observed
+        );
     }
 }
