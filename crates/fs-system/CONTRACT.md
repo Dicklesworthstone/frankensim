@@ -35,9 +35,18 @@ of its unknown, however small the slope (a light body on a short step), and no
 larger than its slope times an interface row's scale over that row's rate in
 the unknown, so the audit's polish of the stage moves no interface row by more
 than the row's own stop (a stiff gear mesh twisted by milliradians;
-`tests/lowering_registry.rs`, `slow_meshes_of_every_stiffness_step_with_a_balanced_ledger`).
-A row of a stage with several unknowns counts a slope below one as one, since
-its probe sums the slopes of the row.
+`tests/lowering_registry.rs`,
+`slow_meshes_of_every_stiffness_step_with_a_balanced_ledger`). If an interface
+row's initial scale (unit floor or prior-step magnitude) leaves a small-scale
+or exact-zero-target wire above its own tolerance
+(`relative_tolerance * group_scale + allow`), the driver runs one warm-started
+refinement pass from the converged point, seeding exact-zero targets from zero
+and tightening interface row scales to those wire tolerances (floored at
+`1e-9` of the largest interface scale), so small-scale ports (such as a gas
+cavity's volume rate at atmospheric pressure) and switched-off sources (such as
+a step-off FE surface heater) meet the connection energy audit without
+perturbing already-converged steps. A row of a stage with several unknowns
+counts a slope below one as one, since its probe sums the slopes of the row.
 
 A monolithic execution plan reports both the internal stage unknowns and the
 retained interface inputs in its solve dimension and variable names. The

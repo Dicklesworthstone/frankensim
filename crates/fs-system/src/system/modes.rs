@@ -27,6 +27,8 @@ pub(super) struct MonolithicWork {
     z_offsets: Vec<usize>,
     x0: Vec<f64>,
     row_scale: Vec<f64>,
+    ref_x0: Vec<f64>,
+    ref_scale: Vec<f64>,
     one_slope: Vec<Option<f64>>,
     one_outputs: Vec<f64>,
     ones: Vec<f64>,
@@ -374,6 +376,8 @@ impl System {
             z_offsets,
             x0,
             row_scale,
+            ref_x0,
+            ref_scale,
             one_slope: one_probe,
             one_outputs,
             ones,
@@ -429,8 +433,11 @@ impl System {
             .max()
             .unwrap_or(0);
         // Reserve even work not exercised by an initially converged stage, so
-        // a later nonzero correction or scalar polish needs no new storage.
+        // a later nonzero correction, scalar polish, or refinement pass needs
+        // no new storage.
         for (buffer, capacity) in [
+            (&mut *ref_x0, total_dim),
+            (&mut *ref_scale, total_dim),
             (&mut *d_in, max_in),
             (&mut *d_out, max_out),
             (&mut scratch.d_inputs, max_in),
@@ -927,15 +934,11 @@ impl System {
             scratch: RefCell::new(&mut *scratch),
         };
 
+        let max_iters = mono_cfg
+            .max_iterations
+            .min(self.config.max_iterations as usize);
         let solved = solve_fallible_newton_krylov_reuse(
-            &problem,
-            x0,
-            nk_cfg,
-            mono_cfg
-                .max_iterations
-                .min(self.config.max_iterations as usize),
-            solver,
-            cx,
+            &problem, x0, nk_cfg, max_iters, solver, cx,
         );
         let (spent_evals, spent_work) = {
             let sc = problem.scratch.borrow();
@@ -945,118 +948,257 @@ impl System {
         self.step_tracker.evaluations = self.step_tracker.evaluations.saturating_add(spent_evals);
         self.step_tracker.work_units = self.step_tracker.work_units.saturating_add(spent_work);
 
-        let sol = match solved {
-            Ok(sol) => sol,
-            Err(FallibleNewtonError::Cancelled) => return Err(SystemError::Cancelled),
-            Err(FallibleNewtonError::Problem(err)) => return Err(err),
-            Err(_) => {
-                return Err(SystemError::Singular {
-                    nodes: self.names_of(nodes),
+        let mut iters_u32 = {
+            let sol = match solved {
+                Ok(sol) => sol,
+                Err(FallibleNewtonError::Cancelled) => return Err(SystemError::Cancelled),
+                Err(FallibleNewtonError::Problem(err)) => return Err(err),
+                Err(_) => {
+                    return Err(SystemError::Singular {
+                        nodes: self.names_of(nodes),
+                    });
+                }
+            };
+            let iters = u32::try_from(sol.report.iterations).unwrap_or(u32::MAX);
+            if !sol.report.converged {
+                let mut worst_row = 0usize;
+                let mut worst_abs = -1.0_f64;
+                for row in 0..m {
+                    let r = sol.residual[n_z + row] * row_scale[n_z + row];
+                    work.residual[row] = r;
+                    if r.abs() > worst_abs {
+                        worst_abs = r.abs();
+                        worst_row = row;
+                    }
+                }
+                let l2 = sol
+                    .residual
+                    .iter()
+                    .zip(row_scale.iter())
+                    .map(|(&v, &s)| {
+                        let u = v * s;
+                        u * u
+                    })
+                    .sum::<f64>()
+                    .sqrt();
+                let linf = sol
+                    .residual
+                    .iter()
+                    .zip(row_scale.iter())
+                    .fold(0.0_f64, |a, (&v, &s)| a.max((v * s).abs()));
+                self.record_block_diag(BlockStepDiagnostic {
+                    block,
+                    mode,
+                    iterations: iters,
+                    evaluations: self.step_tracker.evaluations - eval_start,
+                    residual_l2: l2,
+                    residual_linf: linf,
                 });
+                return Err(self.not_converged(nodes, unknowns, &work.residual, iters, worst_row));
             }
+            x0.copy_from_slice(&sol.x);
+            iters
         };
 
-        let iters_u32 = u32::try_from(sol.report.iterations).unwrap_or(u32::MAX);
-        if !sol.report.converged {
-            let mut worst_row = 0usize;
-            let mut worst_abs = -1.0_f64;
-            for row in 0..m {
-                let r = sol.residual[n_z + row] * row_scale[n_z + row];
-                work.residual[row] = r;
-                if r.abs() > worst_abs {
-                    worst_abs = r.abs();
-                    worst_row = row;
-                }
-            }
-            let l2 = sol
-                .residual
-                .iter()
-                .zip(row_scale.iter())
-                .map(|(&v, &s)| {
-                    let u = v * s;
-                    u * u
-                })
-                .sum::<f64>()
-                .sqrt();
-            let linf = sol
-                .residual
-                .iter()
-                .zip(row_scale.iter())
-                .fold(0.0_f64, |a, (&v, &s)| a.max((v * s).abs()));
-            self.record_block_diag(BlockStepDiagnostic {
-                block,
-                mode,
-                iterations: iters_u32,
-                evaluations: self.step_tracker.evaluations - eval_start,
-                residual_l2: l2,
-                residual_linf: linf,
-            });
-            return Err(self.not_converged(nodes, unknowns, &work.residual, iters_u32, worst_row));
-        }
-
         // Publish converged u, polish scalar stage residuals, and re-verify
-        // every interface residual before calling `stage_accept`.
-        for (row, &index) in unknowns.iter().enumerate() {
-            self.inputs[index] = sol.x[n_z + row];
-        }
-        for (pos, &node) in nodes.iter().enumerate() {
-            let (zr, inp_r, out_r) = (
-                z_offsets[pos]..z_offsets[pos + 1],
-                self.node_inputs(node),
-                self.node_outputs(node),
-            );
-            let old = self.accepted[node].as_ref();
-            r_tmp.resize(zr.len(), 0.0);
-            let (inp, out) = (&self.inputs[inp_r], &mut self.outputs[out_r.clone()]);
-            self.nodes[node]
-                .stage_residual(old, dt_s, inp, &sol.x[zr.clone()], r_tmp, out, cx)
-                .map_err(|error| self.refused(node, error, cx))?;
-            if zr.len() == 1 && r_tmp[0] != 0.0 {
-                let mut z_val = sol.x[zr.start];
-                let out_buf = &mut one_outputs[out_r.clone()];
-                out_buf.copy_from_slice(&self.outputs[out_r.clone()]);
-                scratch.plus_o.resize(out_buf.len(), 0.0);
-                scratch.minus_o.resize(out_buf.len(), 0.0);
-                self.polish_scalar_stage(
-                    node,
-                    dt_s,
-                    &mut z_val,
-                    &mut r_tmp[0],
-                    out_buf,
-                    &mut scratch.plus_o,
-                    &mut scratch.minus_o,
-                    cx,
-                )?;
-                sol.x[zr.start] = z_val;
-                self.outputs[out_r].copy_from_slice(out_buf);
-            }
-        }
-
-        let power_scale = self.monolithic_interface_scales(
-            nodes, unknowns, dt_s, work, u_rounding, grad, d_in, d_out, cx,
-        )?;
+        // every interface residual before calling `stage_accept`. If the
+        // initial `row_scale` (unit floor or prior-step magnitude) let any
+        // small-scale or zero-target interface wire stop above its own wire
+        // tolerance (`relative_tolerance * group_scale + allow`), run one
+        // warm-started refinement pass scaled to those wire tolerances,
+        // seeding exact-zero targets from zero.
         let (mut l2_sq, mut linf, mut worst, mut post_ok) = (0.0, 0.0_f64, (0_usize, 0.0), true);
-        for (row, &index) in unknowns.iter().enumerate() {
-            let target = self.drivers[index].value(&self.outputs, &self.boundary_values);
-            let res = self.inputs[index] - target;
-            work.residual[row] = res;
-            l2_sq += res * res;
-            linf = linf.max(res.abs());
-            let group_scale = work.group_scale[self.input_group[index]];
-            let mut allow = self.config.absolute_tolerance
-                + ROUNDING_UNITS * f64::EPSILON * u_rounding[row].max(group_scale);
-            if self.input_is_energy_rate[index] {
-                allow += ROUNDING_UNITS * f64::EPSILON * power_scale;
+        for refine_pass in 0..2 {
+            for (row, &index) in unknowns.iter().enumerate() {
+                self.inputs[index] = x0[n_z + row];
             }
-            self.input_allowance[index] = allow;
-            let allowed = (self.config.relative_tolerance * group_scale + allow)
-                .max(mono_cfg.absolute_tolerance * row_scale[n_z + row]);
-            let excess = res.abs() - allowed;
-            if !(excess <= 0.0) {
-                post_ok = false;
-                if !(excess <= worst.1) {
-                    worst = (row, excess);
+            for (pos, &node) in nodes.iter().enumerate() {
+                let (zr, inp_r, out_r) = (
+                    z_offsets[pos]..z_offsets[pos + 1],
+                    self.node_inputs(node),
+                    self.node_outputs(node),
+                );
+                let old = self.accepted[node].as_ref();
+                r_tmp.resize(zr.len(), 0.0);
+                let (inp, out) = (&self.inputs[inp_r], &mut self.outputs[out_r.clone()]);
+                self.nodes[node]
+                    .stage_residual(old, dt_s, inp, &x0[zr.clone()], r_tmp, out, cx)
+                    .map_err(|error| self.refused(node, error, cx))?;
+                if zr.len() == 1 && r_tmp[0] != 0.0 {
+                    let mut z_val = x0[zr.start];
+                    let out_buf = &mut scratch.outputs[out_r.clone()];
+                    out_buf.copy_from_slice(&self.outputs[out_r.clone()]);
+                    scratch.plus_o.resize(out_buf.len(), 0.0);
+                    scratch.minus_o.resize(out_buf.len(), 0.0);
+                    self.polish_scalar_stage(
+                        node,
+                        dt_s,
+                        &mut z_val,
+                        &mut r_tmp[0],
+                        out_buf,
+                        &mut scratch.plus_o,
+                        &mut scratch.minus_o,
+                        cx,
+                    )?;
+                    x0[zr.start] = z_val;
+                    self.outputs[out_r].copy_from_slice(out_buf);
                 }
+            }
+
+            let power_scale = self.monolithic_interface_scales(
+                nodes, unknowns, dt_s, work, u_rounding, grad, d_in, d_out, cx,
+            )?;
+            (l2_sq, linf, worst, post_ok) = (0.0, 0.0_f64, (0_usize, 0.0), true);
+            let mut needs_refine = false;
+            for (row, &index) in unknowns.iter().enumerate() {
+                let target = self.drivers[index].value(&self.outputs, &self.boundary_values);
+                let res = self.inputs[index] - target;
+                work.residual[row] = res;
+                l2_sq += res * res;
+                linf = linf.max(res.abs());
+                let group_scale = work.group_scale[self.input_group[index]];
+                let mut allow = self.config.absolute_tolerance
+                    + ROUNDING_UNITS * f64::EPSILON * u_rounding[row].max(group_scale);
+                if self.input_is_energy_rate[index] {
+                    allow += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                }
+                self.input_allowance[index] = allow;
+                let wire_tol = self.config.relative_tolerance * group_scale + allow;
+                if refine_pass == 0
+                    && res.abs() > wire_tol
+                    && ((target == 0.0 && !self.input_is_temperature[index])
+                        || (mono_cfg.absolute_tolerance > 0.0
+                            && wire_tol < mono_cfg.absolute_tolerance * row_scale[n_z + row]))
+                {
+                    needs_refine = true;
+                }
+                let allowed = wire_tol.max(mono_cfg.absolute_tolerance * row_scale[n_z + row]);
+                let excess = res.abs() - allowed;
+                if !(excess <= 0.0) {
+                    post_ok = false;
+                    if !(excess <= worst.1) {
+                        worst = (row, excess);
+                    }
+                }
+            }
+
+            if refine_pass != 0 || !needs_refine {
+                break;
+            }
+            let max_iface_scale = row_scale[n_z..]
+                .iter()
+                .copied()
+                .fold(0.0_f64, f64::max)
+                .max(1.0);
+            let min_ref_scale = max_iface_scale * 1.0e-9;
+            ref_x0.clone_from(x0);
+            ref_scale.clone_from(row_scale);
+            let mut snapped_zero = false;
+            let mut tightened = false;
+            for (row, &index) in unknowns.iter().enumerate() {
+                let target = self.drivers[index].value(&self.outputs, &self.boundary_values);
+                let wire_tol = self.config.relative_tolerance
+                    * work.group_scale[self.input_group[index]]
+                    + self.input_allowance[index];
+                if target == 0.0
+                    && work.residual[row].abs() > wire_tol
+                    && !self.input_is_temperature[index]
+                {
+                    ref_x0[n_z + row] = 0.0;
+                    snapped_zero = true;
+                }
+                if mono_cfg.absolute_tolerance > 0.0 {
+                    let target_scale =
+                        (wire_tol / mono_cfg.absolute_tolerance).max(min_ref_scale);
+                    if target_scale.is_finite()
+                        && target_scale > 0.0
+                        && target_scale < ref_scale[n_z + row]
+                    {
+                        ref_scale[n_z + row] = target_scale;
+                        tightened = true;
+                    }
+                }
+            }
+            if !tightened && !snapped_zero {
+                break;
+            }
+            if base_ok {
+                for (row, &index) in unknowns.iter().enumerate() {
+                    self.drivers[index].gradient(&self.outputs, grad);
+                    for (pos, probe) in one_probe.iter().enumerate() {
+                        let Some(slope) = probe else {
+                            continue;
+                        };
+                        let out_r = self.node_outputs(nodes[pos]);
+                        let d_out = &one_outputs[out_r.clone()];
+                        let reach = grad
+                            .iter()
+                            .filter(|(src, _)| out_r.contains(src))
+                            .map(|&(src, g)| g * d_out[src - out_r.start])
+                            .sum::<f64>()
+                            .abs();
+                        let s = slope * ref_scale[n_z + row] / reach;
+                        let at = z_offsets[pos];
+                        if s.is_finite() && s > 0.0 && s < ref_scale[at] {
+                            ref_scale[at] = s;
+                        }
+                    }
+                }
+            }
+            let ref_nk_cfg = NewtonKrylovConfig {
+                forcing_maximum: if self.config.relative_tolerance < 1.0e-12 {
+                    1.0e-8
+                } else {
+                    nk_cfg.forcing_maximum
+                },
+                ..nk_cfg
+            };
+            scratch.inputs.clone_from(&self.inputs);
+            scratch.outputs.clone_from(&self.outputs);
+            scratch.d_outputs.resize(self.outputs.len(), 0.0);
+            scratch.d_outputs.fill(0.0);
+            scratch.evals = 0;
+            scratch.work_units = 0;
+            scratch.last_linf = f64::NAN;
+            let ref_problem = MonolithicProblem {
+                system: self,
+                block,
+                nodes,
+                unknowns,
+                z_offsets,
+                row_scale: ref_scale,
+                n_z,
+                dt_s,
+                base_evals: self.step_tracker.evaluations,
+                base_work: self.step_tracker.work_units,
+                scratch: RefCell::new(&mut *scratch),
+            };
+            let rem_iters = max_iters.saturating_sub(iters_u32 as usize).max(1);
+            let refined = solve_fallible_newton_krylov_reuse(
+                &ref_problem,
+                ref_x0,
+                ref_nk_cfg,
+                rem_iters,
+                solver,
+                cx,
+            );
+            let (ref_evals, ref_work) = {
+                let sc = ref_problem.scratch.borrow();
+                (sc.evals, sc.work_units)
+            };
+            drop(ref_problem);
+            self.step_tracker.evaluations = self.step_tracker.evaluations.saturating_add(ref_evals);
+            self.step_tracker.work_units = self.step_tracker.work_units.saturating_add(ref_work);
+            match refined {
+                Ok(ref_sol) if ref_sol.report.converged => {
+                    let ref_iters = u32::try_from(ref_sol.report.iterations).unwrap_or(u32::MAX);
+                    iters_u32 = iters_u32.saturating_add(ref_iters);
+                    x0.copy_from_slice(&ref_sol.x);
+                    row_scale.copy_from_slice(ref_scale);
+                }
+                Err(FallibleNewtonError::Cancelled) => return Err(SystemError::Cancelled),
+                Err(FallibleNewtonError::Problem(err)) => return Err(err),
+                Ok(_) | Err(_) => break,
             }
         }
         self.record_block_diag(BlockStepDiagnostic {
@@ -1075,7 +1217,7 @@ impl System {
             let (zr, inp_r) = (z_offsets[pos]..z_offsets[pos + 1], self.node_inputs(node));
             let (old, cand) = (self.accepted[node].as_ref(), self.candidate[node].as_mut());
             self.receipts[node] = self.nodes[node]
-                .stage_accept(old, dt_s, &self.inputs[inp_r], &sol.x[zr], cand, cx)
+                .stage_accept(old, dt_s, &self.inputs[inp_r], &x0[zr], cand, cx)
                 .map_err(|error| self.refused(node, error, cx))?;
         }
         Ok(Ok(iters_u32))
