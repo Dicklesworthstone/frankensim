@@ -66,6 +66,7 @@ fn run(root:&J)->J {
 }
 fn value(root:&J,path:&[&str])->f64 {root.path(path).and_then(J::as_f64).unwrap()}
 fn gradient(root:&J)->f64 {value(root,&["fan_speed_sensitivity","dobjective_dlog_speed_ratio_k"])}
+#[track_caller]
 fn close(a:f64,b:f64,tol:f64) {assert!((a-b).abs()<tol,"{a:.15e} != {b:.15e}");}
 
 #[test]
@@ -80,7 +81,11 @@ fn total_fan_gradient_matches_perturbed_operating_points_with_and_without_correl
             close(gradient(&nominal),fd,8e-5);
             let capacity=value(&nominal,&["fan_speed_sensitivity","capacity_contribution_k"]);
             let convection=value(&nominal,&["fan_speed_sensitivity","convection_contribution_k"]);
-            close(capacity+convection,gradient(&nominal),1e-12);
+            // Since 117f13e635 the total comes from the hydraulic fan adjoint,
+            // a solve independent of the thermal pullback that splits it, so
+            // the identity is held to the declared 1e-8 K temperature
+            // tolerance rather than to roundoff.
+            close(capacity+convection,gradient(&nominal),1e-8);
             assert!(capacity.abs()>1e-3);
             if correlated {assert!(convection.abs()>1e-3);} else {close(convection,0.0,1e-12);}
             close(value(&nominal,&["fan","flow_m3_s"]),0.004*speed,1e-9);

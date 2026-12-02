@@ -10,9 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use fs_cli::exit;
 use fs_uq::{CorrelationModel, LhsExecution, LhsPlan, ParameterUncertainty};
 
+// The study wall budget is real elapsed time. Six samples plus up to four
+// calibration probes overran 120 s in an unoptimized test build, so the
+// fixture declares 900 s; partial runs below use explicit --budget caps.
 const STUDY: &str = r#"(fsim-uncertainty-study
     :version 1 :project "cooling-reference.fsim" :samples 6 :seed 29
-    :wall-time 120s :method latin-hypercube
+    :wall-time 900s :method latin-hypercube
     :lhs (replicated-latin-hypercube :replicates 2 :samples-per-replicate 3)
     :correlation independent :qoi "temperature-max"
     :geometry ((mesh :role "enclosure" :path "plate.stl" :unit "m" :max-hole-edges 0))
@@ -172,8 +175,33 @@ fn g5_partial_hypercubes_resume_from_retained_inputs_without_repeating_paid_work
 fn g0_invalid_lhs_design_refuses_before_creating_a_native_ledger() {
     let f = Fixture::new();
     std::fs::write(f.sources.join("study.fsim"), STUDY.replace(":samples 6", ":samples 7")).unwrap();
-    let result = f.study(None, exit::REFUSED);
-    assert_eq!(result.str_field("status"), Some("refused"));
+    // An admission refusal publishes no result record, only its diagnostic,
+    // as the qmc, copula, fan-speed and sensitivity admission tests require.
+    let source = f.sources.join("study.fsim");
+    let output = fs_cli::run(
+        [
+            "--json",
+            "study",
+            source.to_str().unwrap(),
+            f.ledger.to_str().unwrap(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>(),
+    );
+    assert_eq!(output.exit_code, exit::REFUSED, "{}", output.stderr);
+    assert!(
+        output.stdout.is_empty(),
+        "admission refusal must publish no result"
+    );
+    let diagnostic = J::parse(output.stderr.trim()).unwrap();
+    assert_eq!(diagnostic.str_field("code"), Some("cli-uncertainty-model"));
+    assert!(
+        diagnostic
+            .str_field("message")
+            .unwrap()
+            .contains("exactly matching :samples")
+    );
     assert!(!f.ledger.exists());
 }
 

@@ -101,7 +101,9 @@ fn invalid_workers_changed_models_and_existing_files_refuse_before_output() {
     let out = command(&base, &request, Some("2")).arg("--resume").arg(&saved)
         .arg("--checkpoint").arg(&saved).output().unwrap();
     assert!(!out.status.success()); assert_eq!(fs::read(&saved).unwrap(), bytes);
-    let out = command(&missing, &missing, Some("2")).args(["--sensitivity", "sobol"])
+    // Workers admit Sobol and Shapley sensitivity since eb7d394f28 and
+    // b022aa5c41; adjoint mean control is still refused with --workers.
+    let out = command(&missing, &missing, Some("2")).args(["--mean-control", "adjoint"])
         .arg("--checkpoint").arg(&unused).output().unwrap();
     assert_eq!(out.status.code(), Some(i32::from(fs_cli::exit::USAGE))); assert!(!unused.exists());
     let help = Command::new(env!("CARGO_BIN_EXE_frankensim")).args(["--json", "cooling-network-uq", "--help"]).output().unwrap();
