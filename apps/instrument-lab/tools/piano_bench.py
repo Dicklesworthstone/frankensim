@@ -434,7 +434,7 @@ def reference_measurements(args):
     return references
 
 
-def run_benchmark(args, *, references=None, expected_renderer_sha=None):
+def run_benchmark(args, *, references=None, expected_renderer_sha=None, expected_performance_sha=None):
     started = time.monotonic()
     out, renderer = args.out.resolve(), args.renderer.resolve()
     frames = int(args.duration * SR + 0.5)
@@ -445,6 +445,8 @@ def run_benchmark(args, *, references=None, expected_renderer_sha=None):
         references = reference_measurements(args)
     score = (args.performance.read_bytes() if excerpt else
              f"sample,event,key,value\n2400,note_on,{args.note},{args.velocity:.17g}\n".encode())
+    if expected_performance_sha is not None and hashlib.sha256(score).hexdigest() != expected_performance_sha:
+        raise ValueError("performance changed since campaign preparation")
     renderer_sha = digest(renderer)
     if expected_renderer_sha is not None and renderer_sha != expected_renderer_sha:
         raise ValueError("renderer changed since campaign preparation")

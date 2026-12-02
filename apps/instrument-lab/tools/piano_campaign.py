@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run screened or matched-recording piano cases under one shared wall budget.
+"""Run piano note or musical-performance cases under one shared wall budget.
 
 Each case uses piano_bench's matched control/candidate pair. Screened recordings
 remain population references. An explicit --acceptance-policy gates comparative
 improvement and cost. --matched-cases instead checks empirical ranges from
-declared matched real-grand takes. --resume reuses verified complete cases and
-gives unfinished cases fresh attempt directories.
+declared matched real-grand takes. --performance-cases runs explicit 48 kHz
+scores with per-score horizons; --cost-policy qualifies their measured cost.
+--resume reuses verified complete cases and retries unfinished cases.
 """
 import argparse
 import hashlib
@@ -20,6 +21,7 @@ import time
 import piano_acceptance as acceptance
 import piano_bench as bench
 import piano_takes
+import piano_workloads
 
 
 FORMAT = "piano-matched-campaign-v1"
@@ -31,9 +33,11 @@ INPUT_ERRORS = (OSError, ValueError, AssertionError, struct.error, OverflowError
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     bench.add_render_arguments(parser)
+    parser.set_defaults(duration=None)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--reference-id", action="append", help="one screened clip per case; repeat explicitly")
     source.add_argument("--matched-cases", type=Path, help="declared matched real-grand cases with multiple pinned takes; grades measured ranges")
+    source.add_argument("--performance-cases", type=Path, help="pinned 48 kHz musical scores with individual render/analysis intervals")
     parser.add_argument("--reference-root", type=Path, help="screened clip root containing piano/<clip-id>.wav")
     parser.add_argument("--reference-manifest", type=Path, default=bench.SCREENED_REFERENCES)
     parser.add_argument("--acceptance-policy", type=Path, help="predeclared comparative descriptor and cost policy; acoustic acceptance remains unevaluated")
@@ -46,8 +50,14 @@ def prepare(args):
         raise ValueError("--acceptance-policy already declares costs; do not combine it with --cost-policy")
     cost_policy = (acceptance.load_cost_policy(args.cost_policy, args.repeats)
                    if args.cost_policy is not None else None)
-    matched = None
-    if args.matched_cases is not None:
+    matched, workloads = None, None
+    if args.performance_cases is not None:
+        if (args.reference_root or args.reference_manifest != bench.SCREENED_REFERENCES
+                or args.acceptance_policy or args.duration is not None or args.analysis_duration is not None):
+            raise ValueError("--performance-cases declares its own score intervals; reference options, --acceptance-policy and shared duration overrides do not apply")
+        workloads = piano_workloads.load_manifest(args.performance_cases)
+        ids = [case["id"] for case in workloads["cases"]]
+    elif args.matched_cases is not None:
         if args.reference_root or args.reference_manifest != bench.SCREENED_REFERENCES or args.acceptance_policy:
             raise ValueError("--matched-cases uses its own takes and empirical ranges; screened reference and comparative-policy options do not apply")
         matched = piano_takes.load_manifest(args.matched_cases)
@@ -56,8 +66,10 @@ def prepare(args):
         ids = args.reference_id
         if not args.reference_root:
             raise ValueError("--reference-id requires --reference-root")
+    if workloads is None and args.duration is None:
+        args.duration = 6.0
     if len(set(ids)) != len(ids):
-        raise ValueError("select each screened reference ID only once")
+        raise ValueError("select each case ID only once")
     policy = (acceptance.load_policy(args.acceptance_policy, ids, args.repeats)
               if args.acceptance_policy is not None else None)
     cases = []
@@ -67,7 +79,13 @@ def prepare(args):
         for key in SHARED:
             setattr(case, key, getattr(args, key))
         case.case = identity
-        if matched is None:
+        if workloads is not None:
+            spec = workloads["cases"][index]
+            case.performance, case.duration = spec["performance"], spec["duration_seconds"]
+            case.analysis_duration = spec["analysis_duration_seconds"]
+            case.onsets_ms = [spec["onset_ms"], spec["onset_ms"]]
+            case.expected_performance_sha = spec["sha256"]
+        elif matched is None:
             case.reference_id, case.reference_root = [identity], args.reference_root
             case.reference_manifest = args.reference_manifest
         else:
@@ -80,15 +98,19 @@ def prepare(args):
                 case.analysis_duration = min(2.0, case.duration - 0.25, *available)
         bench.validate_args(case, allow_existing_out=True)
         case.cost_policy_document = cost_policy
-        if matched is not None:
+        if workloads is not None:
+            case.velocity_basis = "declared_performance_csv"
+        elif matched is not None:
             case.resolved_onsets = [None, None, *[take["onset_ms"] for take in spec["takes"]]]
             case.velocity_basis = "caller_declared_matched_recording_hammer_speed"
         cases.append(case)
-    duration = min(case.analysis_duration for case in cases)
+    duration = None if workloads is not None else min(case.analysis_duration for case in cases)
     ceiling = min(case.analysis_top_hz for case in cases)
     references = []
     for index, case in enumerate(cases):
-        case.analysis_duration, case.analysis_top_hz = duration, ceiling
+        if workloads is None:
+            case.analysis_duration = duration
+        case.analysis_top_hz = ceiling
         references.append(bench.reference_measurements(case))
         if matched is not None:
             for reference, take in zip(references[-1], matched["cases"][index]["takes"]):
@@ -105,7 +127,8 @@ def prepare(args):
             if missing:
                 raise ValueError(f"{case.case}: acceptance reference lacks supported measurements: {', '.join(missing)}")
     identity = {key: getattr(args, key) for key in ("backend", "threads", "device", "repeats")}
-    identity.update(renderer_sha256=bench.digest(args.renderer), render_frames=int(args.duration * bench.SR + 0.5),
+    identity.update(renderer_sha256=bench.digest(args.renderer),
+                    render_frames=None if workloads is not None else int(args.duration * bench.SR + 0.5),
                     analysis_duration_seconds=duration, analysis_band_hz=[0.0, ceiling],
                     host={"node": platform.node(), "platform": platform.platform(), "machine": platform.machine()},
                     measurement_code_sha256={name: bench.digest(Path(__file__).with_name(name)) for name in
@@ -120,8 +143,18 @@ def prepare(args):
         identity["matched_takes_manifest"] = {key: matched[key] for key in ("sha256", "document")}
         identity["measurement_code_sha256"]["piano_takes.py"] = bench.digest(Path(piano_takes.__file__))
         identity["measurement_code_sha256"]["piano_campaign.py"] = bench.digest(Path(__file__))
+    if workloads is not None:
+        identity["performance_cases_manifest"] = {key: workloads[key] for key in ("sha256", "document")}
+        identity["measurement_code_sha256"]["piano_workloads.py"] = bench.digest(Path(piano_workloads.__file__))
+        identity["measurement_code_sha256"]["piano_campaign.py"] = bench.digest(Path(__file__))
     for index, (case, refs) in enumerate(zip(cases, references)):
-        if matched is None:
+        if workloads is not None:
+            spec = workloads["cases"][index]
+            identity["cases"].append({"id": case.case, "performance_sha256": spec["sha256"],
+                                     "sample_rate_hz": bench.SR, "render_frames": int(case.duration * bench.SR + 0.5),
+                                     "analysis_duration_seconds": case.analysis_duration,
+                                     "analysis_onset_ms": spec["onset_ms"]})
+        elif matched is None:
             reference, clip = refs[0], refs[0]["provenance"]["clip"]
             identity["cases"].append({"id": case.case, "note_midi": case.note, "dynamic": clip["dynamic"],
                                   "hammer_velocity_m_s": case.velocity, "reference_sha256": reference["sha256"],
@@ -139,10 +172,12 @@ def prepare(args):
 
 def case_summary(report, references, repeats):
     takes = [reference["metrics"]["power_sum"] for reference in references]
+    keys = takes[0] if takes else next((r["measurement"]["metrics"]["power_sum"]
+        for r in report.get("runs", []) if "measurement" in r and not r.get("errors")), {})
     ranges = {key: ([min(row[key] for row in takes), max(row[key] for row in takes)]
-                    if all(row.get(key) is not None for row in takes) else None) for key in takes[0]}
+                    if takes and all(row.get(key) is not None for row in takes) else None) for key in keys}
     metrics = {"reference": {key: statistics.median(row[key] for row in takes) if ranges[key] is not None else None
-                             for key in takes[0]}}
+                             for key in keys}}
     for variant in bench.VARIANTS:
         rows = [r["measurement"]["metrics"]["power_sum"] for r in report.get("runs", [])
                 if r["variant"] == variant and not r["errors"] and "measurement" in r]
@@ -194,9 +229,13 @@ def completed_report(out, row, case, references, renderer_sha):
     if attempt["status"] != "complete" or bench.digest(directory / "report.json") != attempt["report_sha256"]:
         raise ValueError(f"{case.case}: completed report changed; use a new campaign directory")
     report = json.loads((directory / "report.json").read_text())
-    score = f"sample,event,key,value\n2400,note_on,{case.note},{case.velocity:.17g}\n".encode()
+    excerpt = case.performance is not None
+    score = (case.performance.read_bytes() if excerpt else
+             f"sample,event,key,value\n2400,note_on,{case.note},{case.velocity:.17g}\n".encode())
     expected = {"status": "complete", "renderer_sha256": renderer_sha,
-                "note_midi": case.note, "hammer_velocity_m_s": case.velocity, "repeats": case.repeats,
+                "analysis_kind": "excerpt_total_ratios" if excerpt else "isolated_held_note",
+                "note_midi": None if excerpt else case.note,
+                "hammer_velocity_m_s": None if excerpt else case.velocity, "repeats": case.repeats,
                 "render_frames": int(case.duration * bench.SR + 0.5), "analysis_duration_seconds": case.analysis_duration,
                 "analysis_band_hz": [0.0, case.analysis_top_hz], "performance_sha256": hashlib.sha256(score).hexdigest()}
     if not case.check_range:
@@ -223,6 +262,7 @@ def save_campaign(out, report):
     policy = report["identity"].get("acceptance_policy")
     cost_policy = report["identity"].get("cost_policy")
     matched = report["identity"].get("matched_takes_manifest")
+    workloads = report["identity"].get("performance_cases_manifest")
     report["reference_verdict"] = "not_evaluated"
     report["reference_verdict_by_variant"] = dict.fromkeys(bench.VARIANTS, "not_evaluated")
     if matched is not None and report["status"] != "running":
@@ -254,10 +294,15 @@ def save_campaign(out, report):
     identity = report["identity"]
     acoustic = report["reference_verdict"].replace("_", " ")
     lines = ["# Piano matched-render campaign", "", f"Status: **{report['status']}**. Comparative gate: **{report['comparative_verdict']}**. Cost gate: **{report['cost_verdict']}**. Acoustic acceptance: **{acoustic}**.", "",
-             f"Common interval: {identity['analysis_duration_seconds']:g} s after onset; common band: 0–{identity['analysis_band_hz'][1]:g} Hz.",
+             ("Each score uses its declared render horizon, onset and analysis interval."
+              if workloads is not None else f"Common interval: {identity['analysis_duration_seconds']:g} s after onset; common band: 0–{identity['analysis_band_hz'][1]:g} Hz."),
              ("Matched-take empirical ranges grade each microphone and summed power, for every case and repeat. Matching conditions are the caller's declaration."
-              if matched is not None else "Screened recordings are population diagnostics. Nominal hammer speeds are not measurements of recorded strikes."),
+              if matched is not None else "Musical excerpts have total-band diagnostics and measured costs; acoustic acceptance is not evaluated."
+              if workloads is not None else "Screened recordings are population diagnostics. Nominal hammer speeds are not measurements of recorded strikes."),
              "Descriptor medians require every requested repeat; unavailable values stay unavailable. No aggregate realism score is calculated.", ""]
+    if workloads is not None:
+        lines += [f"Performance manifest SHA-256: `{workloads['sha256']}`. Exact score identities and intervals are frozen in campaign.json.",
+                  "Scores retain their authored event order, hammer speeds and pedal controls on the 48 kHz clock. No isolated-strike attack or decay grades apply to music.", ""]
     if matched is not None:
         setup = matched["document"]["setup"]
         lines += [f"Declared instrument: {setup['instrument']}. Recording setup: {setup['recording_notes']}",
@@ -287,18 +332,26 @@ def save_campaign(out, report):
     for row in report["cases"]:
         summary = row["summary"]
         speed_basis = "declared matched" if matched is not None else "nominal"
-        lines += ["", f"## {row['id']}", "", f"MIDI {row['note_midi']}; {row['dynamic']}; {speed_basis} hammer speed {row['hammer_velocity_m_s']:g} m/s.", ""]
+        lines += ["", f"## {row['id']}", ""]
+        if workloads is not None:
+            lines += [f"Render {row['render_frames'] / bench.SR:g} s; analyze {row['analysis_duration_seconds']:g} s from {row['analysis_onset_ms']:g} ms. Score SHA-256: `{row['performance_sha256']}`.", "",
+                      "| Summed-power excerpt metric | Control | Candidate | Candidate − control |",
+                      "|---|---:|---:|---:|"]
+        else:
+            lines += [f"MIDI {row['note_midi']}; {row['dynamic']}; {speed_basis} hammer speed {row['hammer_velocity_m_s']:g} m/s.", ""]
         if matched is not None:
             lines += ["Takes: " + ", ".join(f"{take['id']} ({take['sample_rate_hz']} Hz)" for take in row["reference_takes"]), "",
                       "| Summed-power metric | Reference median | Reference range | Control | Candidate | Candidate − control | Absolute-error reduction |",
                       "|---|---:|---:|---:|---:|---:|---:|"]
-        else:
+        elif workloads is None:
             lines += ["| Summed-power metric | Recording | Control | Candidate | Candidate − control | Absolute-error reduction |",
                       "|---|---:|---:|---:|---:|---:|"]
         for key in summary["metrics"]["reference"]:
             values = [summary["metrics"][v][key] for v in ("reference", "control", "candidate")]
             values += [summary["candidate_minus_control"][key], summary["absolute_error_reduction"][key]]
             cells = [formatted(value) for value in values]
+            if workloads is not None:
+                cells = cells[1:4]
             if matched is not None:
                 bound = summary["reference_ranges"][key]
                 cells.insert(1, "unavailable" if bound is None else f"[{formatted(bound[0])}, {formatted(bound[1])}]")
@@ -331,7 +384,8 @@ def save_campaign(out, report):
                 interval = "unavailable" if bound is None else f"[{formatted(bound[0])}, {formatted(bound[1])}]"
                 reason = failure.get("reason", "").replace("|", "\\|").replace("\n", " ")
                 lines.append(f"| {comparison['variant']} | {comparison['repeat']} | {failure['channel']} | {failure.get('metric', 'octave decay')} | {formatted(failure.get('candidate'))} | {interval} | {reason} |")
-    lines += ["", "Positive absolute-error reduction means closer on that descriptor only. Each attempt retains its own native logs,",
+    lines += ["", ("Excerpt descriptor differences are diagnostic; no reference agreement is evaluated. Each attempt retains its own native logs,"
+                   if workloads is not None else "Positive absolute-error reduction means closer on that descriptor only. Each attempt retains its own native logs,"),
               "WAVs, host/backend evidence, detailed costs and per-repeat measurement-support reasons. Reused costs remain the original measurements.", ""]
     (out / "campaign.md").write_text("\n".join(lines))
 
@@ -401,7 +455,8 @@ def main(argv=None):
                 case.timeout_seconds = args.timeout_seconds - (time.monotonic() - started)
                 if case.timeout_seconds <= 0:
                     raise ValueError("shared campaign wall budget exhausted before native launch")
-                native = bench.run_benchmark(case, references=refs, expected_renderer_sha=identity["renderer_sha256"])
+                native = bench.run_benchmark(case, references=refs, expected_renderer_sha=identity["renderer_sha256"],
+                                             expected_performance_sha=getattr(case, "expected_performance_sha", None))
                 row["status"] = attempt["status"] = native["status"]
             except INPUT_ERRORS as error:
                 row["status"] = attempt["status"] = "failed"

@@ -408,6 +408,83 @@ pass leaves acoustic acceptance `not_evaluated`. Campaign resume freezes the
 policy and evaluator identity and regrades retained complete measurements;
 it cannot turn an earlier failure into a pass by relaxing the saved verdict.
 
+### Campaigns of musical performances
+
+`piano_campaign.py --performance-cases` runs an explicit set of musical scores
+through both configurations, under the same invocation wall budget. Each
+score owns its render duration, analysis interval and onset, so a short
+sympathetic-string control and a longer pedalled passage can share a campaign.
+Add `--cost-policy` to require every workload and every paired repeat to meet
+the declared budgets; without it the run is diagnostic only.
+
+The existing performance generator supplies a passage with bass, chords,
+melody and pedal changes, plus held-key, pedal and upper-register controls.
+This example creates a manifest for those actual scores:
+
+```sh
+mkdir -p bench-inputs/piano-scores
+python3 apps/instrument-lab/tools/piano_performances.py bench-inputs/piano-scores
+python3 - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+root = Path("bench-inputs/piano-scores")
+durations = {
+    "hero": float((root / "hero.dur").read_text()),
+    "silent-held": 4.0,
+    "silent-control": 4.0,
+    "silent-pedal": 4.0,
+    "octaves-high": 5.4,
+}
+cases = []
+for name, duration in durations.items():
+    score = root / f"{name}.csv"
+    cases.append({
+        "id": name,
+        "performance": score.name,
+        "sha256": hashlib.sha256(score.read_bytes()).hexdigest(),
+        "sample_rate_hz": 48000,
+        "duration_seconds": duration,
+        "analysis_duration_seconds": duration - 0.05,
+        "onset_ms": 50.0,
+    })
+(root / "campaign.json").write_text(json.dumps({
+    "format": "piano-performance-cases-v1", "cases": cases,
+}, indent=2) + "\n")
+PY
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_campaign.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-music-campaign \
+  --performance-cases bench-inputs/piano-scores/campaign.json \
+  --cost-policy /experiments/piano-cost.json --repeats 2
+```
+
+The manifest accepts relative or absolute score paths. It pins exact CSV bytes,
+requires the renderer's 48 kHz sample clock, and checks every event before
+rendering any case. Note velocities remain physical hammer speeds; sustain,
+sostenuto, una-corda, silent keys and authored event order remain intact.
+Every event must lie strictly before its render horizon, and each analysis
+window must fit the rendered frames. The generator's `a2-solo.csv` is authored
+at **24 kHz** and must not be included as a 48 kHz score. The declared clock is
+an author assertion; a plain CSV does not encode its sampling rate.
+
+Use the per-case durations in the manifest; shared `--duration` and
+`--analysis-duration` overrides are refused. Recording options and the
+population `--acceptance-policy` do not apply to this input mode. The report
+shows each score's exact identity, individual interval, both variants' costs,
+total-band diagnostics and failed cost bounds. Musical excerpts receive no
+isolated-strike attack or decay grades. `reference_verdict` and
+`comparative_verdict` remain `not_evaluated`, including when `cost_verdict`
+passes; a fast musical render does not establish acoustic or listening quality.
+
+Resume with the same command plus `--resume`. Completed workloads retain their
+original WAVs, logs, timings and frozen score, and their costs are regraded.
+An exhausted shared budget leaves unfinished workloads for a fresh attempt.
+Changed scores, durations, onsets, clocks, policy or measurement code require
+a fresh output directory. A score changed after preflight is refused before
+its renderer starts, preventing a different passage from inheriting acceptance.
+
 ### Acoustic acceptance across matched notes and dynamics
 
 Use `piano_campaign.py --matched-cases` to apply that acoustic gate to a

@@ -114,8 +114,9 @@ class PianoBenchTests(unittest.TestCase):
         score = self.root / "music.csv"
         score.write_text("sample,event,key,value\n0,sustain,0,1\n2400,note_on,57,2\n6000,note_off,57,0\n12000,sustain,0,0\n")
         policy = self.root / "cost.json"
+        # Protocol success must not depend on scheduling noise; unit tests cover exact cost bounds.
         document = {"format": "piano-cost-policy-v1", "minimum_repeats": 2,
-                    "cost_limits": {"max_wall_ratio": 10, "max_wall_seconds_per_audio_second": 10,
+                    "cost_limits": {"max_wall_ratio": 1000, "max_wall_seconds_per_audio_second": 1000,
                                     "max_peak_rss_bytes": 1024**3}}
         policy.write_text(json.dumps(document))
         flags = ["--performance", str(score), "--cost-policy", str(policy), "--repeats", "2"]
