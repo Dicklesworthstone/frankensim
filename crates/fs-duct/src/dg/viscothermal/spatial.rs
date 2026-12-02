@@ -349,9 +349,12 @@ impl<M: DgMedium> DgDuct<M> {
         let mut cursor = acoustic_dofs;
         // The walk starts at half the ceiling, then follows the previous point's count.
         let mut last_poles = (resolution.poles_per_field / 2).max(1);
-        // The dimensionless spectra depend only on the pole count. Each point
-        // still binds and checks its own radius, gas and full frequency band.
+        // The dimensionless spectra depend only on the pole count. Each distinct
+        // binding still checks its radius and gas over the full frequency band.
         let mut bases = vec![None; resolution.poles_per_field + 1];
+        // Consecutive points often share a radius and fixed-pole material law.
+        // The band, tolerance and pole count are constant within this attachment.
+        let mut last_fixed_law = None;
         let mut admission = DgWallAdmission {
             resolution,
             memory_dofs: 0,
@@ -370,7 +373,11 @@ impl<M: DgMedium> DgDuct<M> {
                 let area = core::f64::consts::PI * radius * radius;
                 let gas = gas_at(x)?;
                 gas.admit()?;
+                let density = gas.density_kg_m3();
+                let viscosity = gas.dynamic_viscosity_pa_s();
                 let gamma = gas.heat_capacity_ratio();
+                let prandtl = gas.prandtl();
+                let law_key = [radius, density, viscosity, gamma, prandtl].map(f64::to_bits);
                 let mut build = |poles: usize, allow_fitted: bool| {
                     let basis = if gamma > 1.0
                         && let Some(slot) = bases.get_mut(poles)
@@ -385,10 +392,10 @@ impl<M: DgMedium> DgDuct<M> {
                     if !allow_fitted {
                         return ZkDiffusive::new_jacobi(
                             radius,
-                            gas.density_kg_m3(),
-                            gas.dynamic_viscosity_pa_s(),
+                            density,
+                            viscosity,
                             gamma,
-                            gas.prandtl(),
+                            prandtl,
                             poles,
                             resolution.band_rad_s,
                             resolution.maximum_relative_error,
@@ -398,10 +405,10 @@ impl<M: DgMedium> DgDuct<M> {
                     if let Some(basis) = basis {
                         return basis.bind(
                             radius,
-                            gas.density_kg_m3(),
-                            gas.dynamic_viscosity_pa_s(),
+                            density,
+                            viscosity,
                             gamma,
-                            gas.prandtl(),
+                            prandtl,
                             resolution.band_rad_s,
                             resolution.maximum_relative_error,
                         );
@@ -410,10 +417,10 @@ impl<M: DgMedium> DgDuct<M> {
                     // path when the paired basis is unavailable or unnecessary.
                     ZkDiffusive::new(
                         radius,
-                        gas.density_kg_m3(),
-                        gas.dynamic_viscosity_pa_s(),
+                        density,
+                        viscosity,
                         gamma,
-                        gas.prandtl(),
+                        prandtl,
                         poles,
                         resolution.band_rad_s,
                         resolution.maximum_relative_error,
@@ -434,7 +441,10 @@ impl<M: DgMedium> DgDuct<M> {
                             law
                         })
                 } else {
-                    build(resolution.poles_per_field, true)
+                    match last_fixed_law.take() {
+                        Some((key, law)) if key == law_key => Ok(law),
+                        _ => build(resolution.poles_per_field, true),
+                    }
                 }
                 .map_err(|reason| DuctError::WallDiffusionUnresolved {
                     reason,
@@ -446,9 +456,8 @@ impl<M: DgMedium> DgDuct<M> {
                 admission.max_real_loss_error =
                     admission.max_real_loss_error.max(law.max_real_loss_error());
                 let phi = self.lgl.eval_basis(xi);
-                let compliance =
-                    area / (gas.density_kg_m3() * gas.sound_speed_m_s() * gas.sound_speed_m_s());
-                let inertance = gas.density_kg_m3() / area;
+                let compliance = area / (density * gas.sound_speed_m_s() * gas.sound_speed_m_s());
+                let inertance = density / area;
                 for (is_pressure, coefficient, drag, terms) in [
                     (true, compliance, 0.0, law.shunt_terms()),
                     (
@@ -479,7 +488,7 @@ impl<M: DgMedium> DgDuct<M> {
                     }
                     let storage_root = det::sqrt(mass)
                         * if is_pressure {
-                            det::sqrt(gas.heat_capacity_ratio() - 1.0)
+                            det::sqrt(gamma - 1.0)
                         } else {
                             1.0
                         };
@@ -515,6 +524,9 @@ impl<M: DgMedium> DgDuct<M> {
                         memory_start: cursor,
                     });
                     cursor = next_cursor;
+                }
+                if !min_poles {
+                    last_fixed_law = Some((law_key, law));
                 }
             }
         }
