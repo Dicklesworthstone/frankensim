@@ -2,8 +2,9 @@
 //! plus `from_system` binding validation and `render_f32` non-finite overflow silencing.
 
 use std::alloc::{GlobalAlloc, Layout, System as SystemAllocator};
+use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fs_ports::PortKind;
 use fs_runtime::{AssemblyRuntime, InputBinding, InputDescriptor, ProbeBinding, ProbeDescriptor};
@@ -11,12 +12,25 @@ use fs_system::elements::{ControlledSource, Mass, Motion, SourceAccount};
 use fs_system::{NodeId, System, SystemBuilder};
 
 struct Counting;
-static TRACK: AtomicBool = AtomicBool::new(false);
-static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+// `const`-initialized thread-local cells compile to native TLS without lazy
+// heap initialization, keeping allocation counting thread-isolated under
+// parallel `cargo test` runs.
+thread_local! {
+    static TRACK: Cell<bool> = const { Cell::new(false) };
+    static ALLOCS: Cell<usize> = const { Cell::new(0) };
+}
 fn note() {
-    if TRACK.load(Ordering::Relaxed) {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+    if TRACK.get() {
+        ALLOCS.set(ALLOCS.get() + 1);
     }
+}
+fn start_counting() {
+    ALLOCS.set(0);
+    TRACK.set(true);
+}
+fn stop_counting() -> usize {
+    TRACK.set(false);
+    ALLOCS.get()
 }
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
@@ -105,16 +119,14 @@ fn hot_path_zero_alloc_and_binding_and_overflow_guards() {
     assert_eq!(cell.load(Ordering::Relaxed), 0.0_f64.to_bits());
     rt.step(1.0e-3).unwrap();
     let (mut probe_buf, mut audio_buf) = ([0.0_f64; 1], [0.0_f32; 128]);
-    ALLOCS.store(0, Ordering::SeqCst);
-    TRACK.store(true, Ordering::SeqCst);
+    start_counting();
     rt.set_input(0, 5.0).unwrap();
     for _ in 0..32 {
         rt.step(1.0e-3).unwrap();
         rt.read_probes(&mut probe_buf).unwrap();
     }
     assert_eq!(rt.render_f32(0, 1.0 / 48_000.0, 2, &mut audio_buf), 128);
-    TRACK.store(false, Ordering::SeqCst);
-    assert_eq!(ALLOCS.load(Ordering::SeqCst), 0);
+    assert_eq!(stop_counting(), 0);
     assert!(audio_buf[127].abs() > 0.0);
 
     let p3 = ProbeBinding {
@@ -157,15 +169,13 @@ fn modal_head_microphone_hot_path_zero_alloc() {
     rt.step(dt).unwrap();
     rt.step(dt).unwrap();
     let (mut probe_buf, mut audio) = ([0.0_f64; 1], [0.0_f32; 220]);
-    ALLOCS.store(0, Ordering::SeqCst);
-    TRACK.store(true, Ordering::SeqCst);
+    start_counting();
     for _ in 0..8 {
         rt.step(dt).unwrap();
         rt.read_probes(&mut probe_buf).unwrap();
     }
     assert_eq!(rt.render_f32(0, dt, 2, &mut audio), 220);
-    TRACK.store(false, Ordering::SeqCst);
-    assert_eq!(ALLOCS.load(Ordering::SeqCst), 0);
+    assert_eq!(stop_counting(), 0);
     assert!(audio.iter().map(|v| v.abs()).fold(0.0_f32, f32::max) > 0.1);
 }
 
@@ -190,15 +200,13 @@ fn thermocouple_lag_hot_path_zero_alloc() {
     let mut rt = AssemblyRuntime::load(source.as_bytes(), &[pack], None).unwrap();
     rt.step(0.05).unwrap();
     let (mut values, mut rendered) = ([0.0], [0.0; 8]);
-    ALLOCS.store(0, Ordering::SeqCst);
-    TRACK.store(true, Ordering::SeqCst);
+    start_counting();
     for _ in 0..8 {
         rt.step(0.05).unwrap();
         rt.read_probes(&mut values).unwrap();
     }
     let frames = rt.render_f32(0, 0.05, 1, &mut rendered);
-    TRACK.store(false, Ordering::SeqCst);
-    assert_eq!(ALLOCS.load(Ordering::SeqCst), 0);
+    assert_eq!(stop_counting(), 0);
     assert_eq!(frames, rendered.len());
     assert!(rendered[7] > rendered[0]);
 }
