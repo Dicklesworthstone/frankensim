@@ -1573,8 +1573,11 @@ pub(crate) fn open_hole_port_admittance(
     let m = ladder.c_hat.len();
     let mut solutions = vec![C64::ZERO; size * m];
     for j in 0..m {
-        let at = j * size + ladder.internal[j];
-        solutions[at] = solutions[at] + ladder.c_hat[j];
+        let node = ladder.internal[j];
+        if ladder.fixed_pressure_node != Some(node) {
+            let at = j * size + node;
+            solutions[at] = solutions[at] + ladder.c_hat[j];
+        }
     }
     solve_tridiagonal_complex(&ladder.lower, &ladder.diag, &ladder.upper, &mut solutions, m)
         .map_err(|_| DuctError::Singular)?;
@@ -1589,6 +1592,7 @@ struct PortLadder {
     upper: Vec<C64>,
     internal: Vec<usize>,
     c_hat: Vec<C64>,
+    fixed_pressure_node: Option<usize>,
 }
 
 /// Add a block's 2 x 2 admittance between node `a` and node `a + 1`.
@@ -1676,6 +1680,7 @@ fn port_ladder(
         upper: vec![C64::ZERO; size - 1],
         internal: vec![0usize; m],
         c_hat: Vec::with_capacity(m),
+        fixed_pressure_node: None,
     };
     let (mut left, mut next) = (0usize, 1usize);
     for item in &ladder {
@@ -1710,7 +1715,8 @@ fn port_ladder(
     y.diag[0] = y.diag[0] + C64::from_re(1.0 / reference);
     match z_load {
         None => {}
-        Some(z) if finite(z) && z != C64::ZERO => y.diag[left] = y.diag[left] + z.recip(),
+        Some(z) if z == C64::ZERO => y.fixed_pressure_node = Some(left),
+        Some(z) if finite(z) => y.diag[left] = y.diag[left] + z.recip(),
         _ => return Err(DuctError::Singular),
     }
     for (j, hole) in holes.iter().enumerate() {
@@ -1730,6 +1736,16 @@ fn port_ladder(
         let node = y.internal[j];
         y.diag[node] = y.diag[node] + open + closed;
         y.c_hat.push(open);
+    }
+    if let Some(node) = y.fixed_pressure_node {
+        // Ideal pressure release prescribes zero terminal pressure. Remove its
+        // couplings and give it a unit row. Neighboring series diagonals still
+        // include their original connection to this zero-pressure node.
+        y.diag[node] = C64::ONE;
+        if node > 0 {
+            y.lower[node - 1] = C64::ZERO;
+            y.upper[node - 1] = C64::ZERO;
+        }
     }
     Ok(Some(y))
 }

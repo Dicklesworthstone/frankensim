@@ -62,6 +62,41 @@ fn one_port_admittance_is_the_inverse_of_the_one_port_network_impedance() {
 }
 
 #[test]
+fn pressure_release_matches_the_single_port_oracle_and_multiport_limit() {
+    use crate::compose::{duct_chain_in_exterior, exterior_options, open_hole_port_admittance};
+
+    let duct = duct();
+    let state = gas();
+    let options = exterior_options(&duct, &state, &state);
+    for frequency in [150.0, 300.0, 700.0, 1500.0, 3000.0] {
+        let omega = core::f64::consts::TAU * frequency;
+        let (_, flows, single) = input_impedance_holes_and_ports(
+            &duct, &state, &state, omega, LossModel::Bessel,
+            Termination::IdealOpen, WallModel::Rigid, 1,
+        ).unwrap();
+        let reflection = flows[0].shunt_port_reflection;
+        let reference = flows[0].shunt_port_reference_pa_s_m3;
+        let expected = ((C64::ONE - reflection) / (C64::ONE + reflection)).scale(1.0 / reference);
+        assert!((single[0] - expected).abs() <= 1.0e-9 * expected.abs());
+
+        let (chain, holes) = duct_chain_in_exterior(
+            &duct, &state, &state, omega, LossModel::Bessel, WallModel::Rigid, options, true, || false,
+        ).unwrap();
+        let (_, _, exact) = input_impedance_holes_and_ports(
+            &duct, &state, &state, omega, LossModel::Bessel,
+            Termination::IdealOpen, WallModel::Rigid, 3,
+        ).unwrap();
+        let small_load = C64::from_re(chain.reference_impedance * 1.0e-8);
+        let approximate = open_hole_port_admittance(&chain, &holes, 3, Some(small_load), options).unwrap();
+        assert_eq!(exact.len(), 9);
+        let scale = exact.iter().map(|entry| entry.abs()).fold(0.0, f64::max);
+        for (a, b) in exact.iter().zip(approximate) {
+            assert!((*a - b).abs() <= 1.0e-5 * scale, "{frequency} Hz: {a:?} vs {b:?}");
+        }
+    }
+}
+
+#[test]
 fn port_admittance_is_reciprocal_and_passive() {
     let duct = duct();
     for f in [150.0, 400.0, 900.0, 1800.0, 2600.0, 4000.0] {
