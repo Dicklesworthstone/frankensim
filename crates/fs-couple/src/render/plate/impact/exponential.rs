@@ -425,6 +425,12 @@ impl ExponentialImpactSystem {
             },
         )
         .map_err(owner)?;
+        let omega_dt = flow.max_linear_angular_frequency_rad_s() * inner.config.dt_s;
+        if !omega_dt.is_finite() || omega_dt >= 0.9 * core::f64::consts::PI {
+            return Err(invalid(
+                "complete coupled linear spectrum exceeds the exponential clock band",
+            ));
+        }
         if gate.is_requested() {
             return Err(ImpactError::Cancelled);
         }

@@ -62,16 +62,17 @@ impl ImpactSystem {
         Ok(self)
     }
 
-    // Query the existing passive owners first, then add supplied-film forces.
-    // Do not reconstruct a film's small positive heat by subtracting large
-    // opposing mechanical and hydraulic powers.
+    // Query the non-film passive owners first, then add incompressible and
+    // pressure-supplied film forces using each film's direct positive-square
+    // dissipation report. Do not reconstruct a film's small positive heat by
+    // subtracting large opposing mechanical and hydraulic powers.
     pub(in crate::render::plate::impact) fn supplied_film_flow_into(
         &self,
         x: &[f64],
         e: &[f64],
         out: &mut [f64],
     ) -> Option<NonlinearPortPower> {
-        if !self.dissipative_flow_into(x, e, out) {
+        if !self.passive_non_film_flow_into(x, e, out) {
             return None;
         }
         let mut loss = 0.0_f64;
@@ -86,10 +87,15 @@ impl ImpactSystem {
         if ![loss, absolute, tolerance].iter().all(|v| v.is_finite()) || loss < -tolerance {
             return None;
         }
+        let film_power = self.incompressible_film_flow_power_into(x, e, out)?;
         let mut power = NonlinearPortPower {
             supplied_power_w: 0.0,
-            dissipated_power_w: loss.max(0.0),
+            dissipated_power_w: loss.max(0.0) + film_power,
         };
+        if self.driven_sliding_films.is_empty() {
+            return (power.dissipated_power_w.is_finite() && out.iter().all(|v| v.is_finite()))
+                .then_some(power);
+        }
         let mut q = [0.0; MAX_IMPACT_MODES];
         let mut velocity = [0.0; MAX_IMPACT_MODES];
         let mut force = [0.0; MAX_IMPACT_MODES];

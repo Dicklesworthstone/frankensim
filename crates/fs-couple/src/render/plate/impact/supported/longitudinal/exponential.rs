@@ -52,6 +52,73 @@ impl SupportedStrings {
         self.0.exponential_equilibrium_bound.is_some()
     }
 
+    /// Stable midpoint work remainder `U(b) - U(a) - grad U(mid).(b - a)` for
+    /// longitudinal moving supports, computed directly from state increments
+    /// without subtracting large endpoint energies.
+    pub(in crate::render::plate::impact) fn midpoint_energy_remainder(
+        &self,
+        a: &[f64],
+        b: &[f64],
+        mid: &[f64],
+    ) -> Option<f64> {
+        let modes = self.mode_count();
+        let dim = 2 * modes;
+        if a.len() != dim
+            || b.len() != dim
+            || mid.len() != dim
+            || a.iter().chain(b).chain(mid).any(|v| !v.is_finite())
+            || self
+                .0
+                .potentials
+                .iter()
+                .any(|p| !matches!(p, SupportedPotential::Longitudinal(_)))
+        {
+            return None;
+        }
+        let n = self.support_coordinate();
+        let w = self.0.weight;
+        let dzn = b[2 * n] - a[2 * n];
+        let offn = (a[2 * n] - mid[2 * n]) + (b[2 * n] - mid[2 * n]);
+        let mut result = Dd::from_f64(0.5 * self.0.support.stiffness_n_m * w * w)
+            * Dd::from_f64(dzn)
+            * Dd::from_f64(offn);
+        for (wire, potential) in self.0.potentials.iter().enumerate() {
+            let SupportedPotential::Longitudinal(p) = potential else {
+                return None;
+            };
+            result = result
+                + Dd::from_f64(0.5 * p.lift_stiffness * w * w)
+                    * Dd::from_f64(dzn)
+                    * Dd::from_f64(offn);
+            for (mode, &omega) in self.0.ranges[wire].clone().zip(&p.omegas) {
+                let c = self.0.translation[mode] * w;
+                let dq = (b[2 * mode] - a[2 * mode]) - c * dzn;
+                let offq =
+                    ((a[2 * mode] - mid[2 * mode]) + (b[2 * mode] - mid[2 * mode])) - c * offn;
+                result = result
+                    + Dd::from_f64(0.5 * omega * omega) * Dd::from_f64(dq) * Dd::from_f64(offq);
+            }
+            for channel in 0..=p.model.axial_modes().len() {
+                let stiffness =
+                    p.model.strain_energy_coefficient() * if channel == 0 { 2.0 } else { 1.0 };
+                let map = SupportedStrainMap {
+                    support: self.clone(),
+                    string: wire,
+                    channel,
+                    offset: 0,
+                    base_dim: dim,
+                };
+                result = result
+                    + Dd::from_f64(stiffness)
+                        * Dd::from_f64(quadratic_strain_midpoint_energy_remainder(
+                            &map, 1.0, a, b, mid, [0.0; 3],
+                        )?);
+            }
+        }
+        let value = result.to_f64();
+        value.is_finite().then_some(value)
+    }
+
     fn require_exponential_strain(&self) -> Result<(), ImpactError> {
         if self
             .0

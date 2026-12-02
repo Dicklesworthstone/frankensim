@@ -566,9 +566,59 @@ mod free_drag_tests {
             ViscousDamper { weights: vec![0.0,0.0,1.0], damping_n_s_m: 75.0 },
         ], config(20_000), &gate).unwrap();
         assert_eq!(a.contact_count(), 2);
+        // Intrinsic free-coordinate drag uses ModalAcousticTimeModel's scalar
+        // exact exponential (bccba11e09), whereas explicit ViscousDamper ports
+        // advance the same law via CoupledModalSystem's ExactBlock matrix
+        // exponential; compare floating-point outputs within rounding while
+        // keeping step/iteration counts and rollback checks exact.
+        let near = |lhs: f64, rhs: f64, label: &str| {
+            let tol = 1e-15 + 1e-14 * lhs.abs().max(rhs.abs());
+            assert!(
+                (lhs - rhs).abs() <= tol,
+                "{label}: {lhs:?} vs {rhs:?} (tol {tol:e})"
+            );
+        };
+        let frames_match = |fa: LinearImpactFrame, fb: LinearImpactFrame| {
+            assert_eq!(fa.sample, fb.sample);
+            assert_eq!(fa.time_s, fb.time_s);
+            assert_eq!(fa.nonlinear_iterations, fb.nonlinear_iterations);
+            near(fa.stored_energy_j, fb.stored_energy_j, "stored_energy_j");
+            near(
+                fa.dissipated_energy_j,
+                fb.dissipated_energy_j,
+                "dissipated_energy_j",
+            );
+            near(fa.supplied_work_j, fb.supplied_work_j, "supplied_work_j");
+            near(
+                fa.balance_residual_j,
+                fb.balance_residual_j,
+                "balance_residual_j",
+            );
+            let contact_tol = 1e-13
+                + 1e-12
+                    * fa.maximum_contact_residual_n
+                        .abs()
+                        .max(fb.maximum_contact_residual_n.abs());
+            assert!(
+                (fa.maximum_contact_residual_n - fb.maximum_contact_residual_n).abs()
+                    <= contact_tol,
+                "maximum_contact_residual_n: {:?} vs {:?} (tol {contact_tol:e})",
+                fa.maximum_contact_residual_n,
+                fb.maximum_contact_residual_n,
+            );
+        };
+        let states_match = |sa: &[f64], sb: &[f64]| {
+            assert_eq!(sa.len(), sb.len());
+            for (i, (&xa, &xb)) in sa.iter().zip(sb).enumerate() {
+                near(xa, xb, &format!("state[{i}]"));
+            }
+        };
         for _ in 0..80 {
-            assert_eq!(a.step(&[0.0;3], &gate).unwrap(), b.step(&[0.0;3], &gate).unwrap());
-            assert_eq!(a.state(), b.state());
+            frames_match(
+                a.step(&[0.0; 3], &gate).unwrap(),
+                b.step(&[0.0; 3], &gate).unwrap(),
+            );
+            states_match(a.state(), b.state());
         }
         assert!(a.state()[3].abs() > 1e-7, "real contact must excite the shared receiver");
         let before = a.state().to_vec(); let frame = *a.frame();
@@ -576,8 +626,8 @@ mod free_drag_tests {
         assert!(matches!(a.step(&[0.0;3], &stopped), Err(ImpactError::Cancelled)));
         assert!(a.step(&[0.0,f64::NAN,0.0], &gate).is_err());
         assert_eq!(a.state(), before); assert_eq!(*a.frame(), frame);
-        assert_eq!(a.step(&[0.0;3], &gate).unwrap(), b.step(&[0.0;3], &gate).unwrap());
-        assert_eq!(a.state(), b.state());
+        frames_match(a.step(&[0.0;3], &gate).unwrap(), b.step(&[0.0;3], &gate).unwrap());
+        states_match(a.state(), b.state());
     }
 
     #[test]

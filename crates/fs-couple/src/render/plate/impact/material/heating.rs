@@ -540,7 +540,7 @@ fn stage_heat(system:&ImpactSystem, next:&[f64], velocity:&[f64], effort:&[f64],
     gate:&CancelGate) -> Result<f64,ImpactError> {
     let n=system.modes;
     let mut midpoint=[0.0;2*MAX_IMPACT_MODES];let mut power=[0.0;32];
-    for i in 0..2*n {midpoint[i]=0.5*(system.x[i]+next[i]);}
+    for i in 0..2*n {midpoint[i]=f64::midpoint(system.x[i],next[i]);}
     let count=system.material_contacts().len();
     if !routes.is_empty()
         && !system.contact.dissipated_power_by_obstacle_into(&midpoint[..2*n],velocity,&mut power[..count]) {

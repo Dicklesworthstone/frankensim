@@ -21,6 +21,22 @@ impl ImpactSystem {
             +self.power_law_films.len()
     }
 
+    fn power_law_is_newtonian(film: &power_law::PowerLawFilm) -> bool {
+        film.laws().iter().all(|law| law.flow_index == 1.0)
+    }
+
+    // Linear direct-solve films (including the exact Newtonian limit of
+    // PowerLawFilm) and pressure-driven films report exact positive-square
+    // dissipation through fs-phs's supplied-port path; iterative non-Newtonian
+    // power-law films retain conjugate e.f accounting so their flow tolerance
+    // does not trip the machine-epsilon supplied-power identity gate.
+    pub(super) fn uses_supplied_film_power(&self) -> bool {
+        !self.squeeze_films.is_empty()
+            || !self.sliding_films.is_empty()
+            || !self.driven_sliding_films.is_empty()
+            || self.power_law_films.iter().any(Self::power_law_is_newtonian)
+    }
+
     /// Number of attached, immutable pressure islands. Their insertion indices
     /// remain stable through prepared execution and finite thermal heat routes.
     pub fn squeeze_film_count(&self) -> usize { self.squeeze_films.len() }
@@ -91,14 +107,18 @@ impl ImpactSystem {
         Ok(())
     }
 
-    pub(super) fn dissipative_flow_into(&self, x: &[f64], e: &[f64], out: &mut [f64]) -> bool {
+    pub(super) fn passive_non_film_flow_into(&self, x: &[f64], e: &[f64], out: &mut [f64]) -> bool {
         // The contact owner validates shapes and fills all entries, preserving
         // its existing Hunt--Crossley reaction and zeros on memory coordinates.
         if self.validate_material_contacts(x,e).is_err() { return false; }
         if !self.contact.dissipative_flow_into(x,e,out) { return false; }
         if self.gas_film.as_ref().is_some_and(|gas|!gas.add_flow(x,e,out)) {return false;}
         let string_loss=self.supports.iter().any(|(_,_,s)|s.has_finite_strain_axial_viscosity());
-        if self.incompressible_film_count()==0 && !string_loss { return true; }
+        let has_non_newtonian_power_law = self
+            .power_law_films
+            .iter()
+            .any(|film| !Self::power_law_is_newtonian(film));
+        if !string_loss && !has_non_newtonian_power_law { return out.iter().all(|v| v.is_finite()); }
         let mut q=[0.0; MAX_IMPACT_MODES]; let mut v=[0.0; MAX_IMPACT_MODES];
         let mut f=[0.0; MAX_IMPACT_MODES]; let mut p=[0.0; MAX_CELLS];
         for i in 0..self.modes { q[i]=x[2*i]; v[i]=e[2*i+1]; }
@@ -108,22 +128,66 @@ impl ImpactSystem {
             if !support.viscous_reaction(&q[*first..end],&v[*first..end],&mut f[..end-first]) {return false;}
             for (i,&force) in f[..end-first].iter().enumerate() {out[2*(first+i)+1]+=force;}
         }
-        for film in &self.squeeze_films {
+        for film in &self.power_law_films {
+            if Self::power_law_is_newtonian(film) { continue; }
             if film.evaluate_into(&q[..self.modes], &v[..self.modes],
-                &mut f[..self.modes], &mut p[..film.cell_count()]).is_err() { return false; }
+                &mut f[..self.modes], &mut p[..film.pressure_operator().cell_count()]).is_err() {
+                return false;
+            }
             for i in 0..self.modes { out[2*i+1] += f[i]; }
+        }
+        out.iter().all(|v| v.is_finite())
+    }
+
+    // Add passive linear incompressible film forces and accumulate each owner's
+    // exact positive-square dissipated power directly, avoiding cancellation
+    // when coupled bodies co-move with opposing mechanical powers.
+    pub(super) fn incompressible_film_flow_power_into(
+        &self,
+        x: &[f64],
+        e: &[f64],
+        out: &mut [f64],
+    ) -> Option<f64> {
+        let has_newtonian_power_law = self
+            .power_law_films
+            .iter()
+            .any(Self::power_law_is_newtonian);
+        if self.squeeze_films.is_empty()
+            && self.sliding_films.is_empty()
+            && !has_newtonian_power_law
+        {
+            return Some(0.0);
+        }
+        let mut q=[0.0; MAX_IMPACT_MODES]; let mut v=[0.0; MAX_IMPACT_MODES];
+        let mut f=[0.0; MAX_IMPACT_MODES]; let mut p=[0.0; MAX_CELLS];
+        for i in 0..self.modes { q[i]=x[2*i]; v[i]=e[2*i+1]; }
+        let mut dissipated_power_w = 0.0_f64;
+        for film in &self.squeeze_films {
+            let report = film.evaluate_into(&q[..self.modes], &v[..self.modes],
+                &mut f[..self.modes], &mut p[..film.cell_count()]).ok()?;
+            for i in 0..self.modes { out[2*i+1] += f[i]; }
+            dissipated_power_w += report.dissipated_power_w;
         }
         for film in &self.sliding_films {
-            if film.evaluate_into(&q[..self.modes], &v[..self.modes],
-                &mut f[..self.modes], &mut p[..film.pressure_operator().cell_count()]).is_err() { return false; }
+            let report = film.evaluate_into(&q[..self.modes], &v[..self.modes],
+                &mut f[..self.modes], &mut p[..film.pressure_operator().cell_count()]).ok()?;
             for i in 0..self.modes { out[2*i+1] += f[i]; }
+            dissipated_power_w += report.dissipated_power_w;
         }
         for film in &self.power_law_films {
-            if film.evaluate_into(&q[..self.modes], &v[..self.modes],
-                &mut f[..self.modes], &mut p[..film.pressure_operator().cell_count()]).is_err() { return false; }
+            if !Self::power_law_is_newtonian(film) { continue; }
+            let report = film.evaluate_into(&q[..self.modes], &v[..self.modes],
+                &mut f[..self.modes], &mut p[..film.pressure_operator().cell_count()]).ok()?;
             for i in 0..self.modes { out[2*i+1] += f[i]; }
+            dissipated_power_w += report.film.dissipated_power_w;
         }
-        out.iter().all(|x| x.is_finite())
+        (dissipated_power_w.is_finite() && out.iter().all(|v| v.is_finite()))
+            .then_some(dissipated_power_w)
+    }
+
+    pub(super) fn dissipative_flow_into(&self, x: &[f64], e: &[f64], out: &mut [f64]) -> bool {
+        self.passive_non_film_flow_into(x, e, out)
+            && self.incompressible_film_flow_power_into(x, e, out).is_some()
     }
 
     pub(super) fn dissipative_flow_tangent_into(&self, x: &[f64], e: &[f64],

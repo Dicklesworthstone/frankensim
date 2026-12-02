@@ -618,6 +618,7 @@ impl<'m> LiquidFilmImpactSystem<'m> {
         gate: &CancelGate,
     ) -> Result<MaterialFeedbackFrame<()>, ImpactError> {
         let tolerance = self.inner.heat_tolerance_j;
+        let stores = self.inner.reservoirs().to_vec();
         self.step_with_coupled_transport(
             forces,
             gate,
@@ -626,17 +627,12 @@ impl<'m> LiquidFilmImpactSystem<'m> {
                 let transfers = trial
                     .reservoirs()
                     .iter()
-                    .map(|input| {
-                        let input = input.thermal;
-                        let state = input
-                            .curve
-                            .advance_specific_energy(
-                                input.initial,
-                                input.internal_heat_j / input.mass_kg,
-                            )
-                            .map_err(|error| ImpactError::Owner(error.to_string()))?;
+                    .enumerate()
+                    .map(|(index, input)| {
+                        let deposit = stores[index]
+                            .stage_deposit(input.thermal.internal_heat_j, tolerance)?;
                         Ok(UniformEnthalpyStep {
-                            state,
+                            state: deposit.state,
                             external_heat_j: 0.0,
                             energy_residual_tolerance_j: tolerance,
                             report: (),

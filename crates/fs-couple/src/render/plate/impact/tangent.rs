@@ -12,11 +12,22 @@ pub(super) struct SharedStorage<T>(pub Rc<T>);
 impl<T: Storage> Storage for SharedStorage<T> {
     fn hamiltonian(&self,x:&[f64])->f64 { self.0.hamiltonian(x) }
     fn gradient(&self,x:&[f64],out:&mut[f64]) { self.0.gradient(x,out); }
+    fn continuous_tangent(&self) -> Option<&dyn fs_phs::ContinuousStorageTangent> {
+        self.0.continuous_tangent()
+    }
+    fn discrete_gradient_rule(&self) -> Option<&dyn fs_phs::ConstitutiveDiscreteGradient> {
+        self.0.discrete_gradient_rule()
+    }
     fn quadratic_part(&self)->Option<fs_phs::linear_exact::QuadraticPart> {
         self.0.quadratic_part()
     }
     fn midpoint_energy_remainder(&self,a:&[f64],b:&[f64],mid:&[f64])->Option<f64> {
         self.0.midpoint_energy_remainder(a,b,mid)
+    }
+}
+impl fs_phs::ContinuousStorageTangent for MechanicalStorage {
+    fn apply(&self, state: &[f64], direction: &[f64], out: &mut [f64]) -> bool {
+        self.hessian_vector(state, direction, out)
     }
 }
 impl BodyPotential {

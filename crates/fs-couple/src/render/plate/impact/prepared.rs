@@ -227,7 +227,7 @@ impl PreparedImpactSystem {
             if batched {inner.hessian_vector_cached(x,d,out,&mut cache.borrow_mut())}
             else {inner.hessian_vector(x,d,out)}
         };
-        let ledger = if !inner.driven_sliding_films.is_empty() {
+        let ledger = if inner.uses_supplied_film_power() {
             let tangent=|x:&[f64],e:&[f64],dx:&[f64],de:&[f64],out:&mut[f64]|
                 inner.supplied_film_tangent_into(x,e,dx,de,out);
             self.workspace.step_into_supplied_controlled(

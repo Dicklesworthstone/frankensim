@@ -41,9 +41,46 @@ impl LiveContactStorage {
         self.0.borrow().dissipated_power_by_obstacle_into(x,e,out)
     }
 }
+impl fs_phs::ContinuousStorageTangent for LiveContactStorage {
+    fn apply(&self, x: &[f64], direction: &[f64], out: &mut [f64]) -> bool {
+        self.0
+            .borrow()
+            .continuous_tangent()
+            .is_some_and(|tangent| tangent.apply(x, direction, out))
+    }
+}
+impl fs_phs::ConstitutiveDiscreteGradient for LiveContactStorage {
+    fn evaluate(&self, a: &[f64], b: &[f64], midpoint: &[f64], out: &mut [f64]) {
+        let owner = self.0.borrow();
+        if let Some(rule) = owner.discrete_gradient_rule() {
+            rule.evaluate(a, b, midpoint, out);
+        }
+    }
+    fn end_jacobian_action(&self, a: &[f64], b: &[f64], d: &[f64], out: &mut [f64]) -> bool {
+        self.0
+            .borrow()
+            .discrete_gradient_rule()
+            .is_some_and(|rule| rule.end_jacobian_action(a, b, d, out))
+    }
+}
 impl Storage for LiveContactStorage {
     fn hamiltonian(&self,x:&[f64])->f64 {self.0.borrow().hamiltonian(x)}
     fn gradient(&self,x:&[f64],out:&mut[f64]) {self.0.borrow().gradient(x,out);}
+    fn continuous_tangent(&self) -> Option<&dyn fs_phs::ContinuousStorageTangent> {
+        self.0
+            .borrow()
+            .continuous_tangent()
+            .map(|_| self as &dyn fs_phs::ContinuousStorageTangent)
+    }
+    fn discrete_gradient_rule(&self) -> Option<&dyn fs_phs::ConstitutiveDiscreteGradient> {
+        self.0
+            .borrow()
+            .discrete_gradient_rule()
+            .map(|_| self as &dyn fs_phs::ConstitutiveDiscreteGradient)
+    }
+    fn coordinate_scale(&self, coordinate: usize) -> Option<f64> {
+        self.0.borrow().coordinate_scale(coordinate)
+    }
     fn quadratic_part(&self)->Option<fs_phs::linear_exact::QuadraticPart> {
         self.0.borrow().quadratic_part()
     }

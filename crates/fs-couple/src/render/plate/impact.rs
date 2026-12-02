@@ -88,6 +88,49 @@ impl BodyPotential {
     fn gradient(&self,q:&[f64],g:&mut[f64]) {match self {
         Self::Shell(s)=>s.gradient(q,g),Self::Membrane(s)=>s.reduction().gradient(q,g),Self::Dilation(s)=>s.reduction().gradient(q,g),Self::String(s)=>s.gradient(q,g),Self::SupportedStrings(s)=>s.gradient(q,g),Self::Linear(w)=>{for ((g,w),q) in g.iter_mut().zip(w).zip(q) {*g=w*w*q;}}
     }}
+    fn midpoint_energy_remainder(&self,a:&[f64],b:&[f64],mid:&[f64])->Option<f64> {
+        let count=self.count();
+        let dim=2*count;
+        if a.len()!=dim || b.len()!=dim || mid.len()!=dim {return None;}
+        match self {
+            Self::Linear(w)=>{
+                let mut result=fs_math::dd::Dd::from_f64(0.0);
+                for (i,&omega) in w.iter().enumerate() {
+                    let dq=b[2*i]-a[2*i];
+                    let offset=(a[2*i]-mid[2*i])+(b[2*i]-mid[2*i]);
+                    result=result+fs_math::dd::Dd::from_f64(0.5*omega*omega)*fs_math::dd::Dd::from_f64(dq)*fs_math::dd::Dd::from_f64(offset);
+                }
+                let value=result.to_f64();
+                value.is_finite().then_some(value)
+            }
+            Self::String(s)=>{
+                let (mut qa,mut qb,mut qm)=([0.0;MAX_IMPACT_MODES],[0.0;MAX_IMPACT_MODES],[0.0;MAX_IMPACT_MODES]);
+                for i in 0..count {qa[i]=a[2*i];qb[i]=b[2*i];qm[i]=mid[2*i];}
+                s.midpoint_energy_remainder(&qa[..count],&qb[..count],&qm[..count])
+            }
+            Self::Membrane(m)=>{
+                let (mut qa,mut qb,mut qm)=([0.0;MAX_IMPACT_MODES],[0.0;MAX_IMPACT_MODES],[0.0;MAX_IMPACT_MODES]);
+                for i in 0..count {qa[i]=a[2*i];qb[i]=b[2*i];qm[i]=mid[2*i];}
+                let reduction=m.reduction();
+                let mut result=fs_math::dd::Dd::from_f64(reduction.stretching_midpoint_energy_remainder(&qa[..count],&qb[..count],&qm[..count])?);
+                let linear=reduction.linear_stiffness_matrix();
+                for i in 0..count {
+                    let dqi=qb[i]-qa[i];
+                    for j in 0..count {
+                        let k_ij=linear[i*count+j];
+                        let k_ji=linear[j*count+i];
+                        let offset=(qa[j]-qm[j])+(qb[j]-qm[j]);
+                        let term=(0.25*k_ij+0.25*k_ji)*offset+(0.5*k_ji-0.5*k_ij)*qm[j];
+                        result=result+fs_math::dd::Dd::from_f64(dqi)*fs_math::dd::Dd::from_f64(term);
+                    }
+                }
+                let value=result.to_f64();
+                value.is_finite().then_some(value)
+            }
+            Self::SupportedStrings(s)=>s.midpoint_energy_remainder(a,b,mid),
+            Self::Shell(_) | Self::Dilation(_)=>None,
+        }
+    }
 }
 /// One body in the concatenated mechanical basis.
 #[derive(Debug,Clone)]
@@ -204,6 +247,51 @@ impl Pad {
     }
 }
 impl Storage for MechanicalStorage {
+    fn continuous_tangent(&self) -> Option<&dyn fs_phs::ContinuousStorageTangent> {
+        Some(self)
+    }
+    fn midpoint_energy_remainder(&self,a:&[f64],b:&[f64],mid:&[f64])->Option<f64> {
+        let dim=2*self.modes+self.pads.iter().map(|p|p.spec.creep.len()).sum::<usize>();
+        if a.len()!=dim || b.len()!=dim || mid.len()!=dim
+            || a.iter().chain(b).chain(mid).any(|v|!v.is_finite()) {return None;}
+        let mut result=fs_math::dd::Dd::from_f64(0.0);
+        for i in 0..self.modes {
+            let dp=b[2*i+1]-a[2*i+1];
+            let offset=(a[2*i+1]-mid[2*i+1])+(b[2*i+1]-mid[2*i+1]);
+            result=result+fs_math::dd::Dd::from_f64(0.5*dp)*fs_math::dd::Dd::from_f64(offset);
+        }
+        let mut offset=0;
+        for body in &self.bodies {
+            let count=body.count();
+            let first=2*offset;
+            let end=first+2*count;
+            result=result+fs_math::dd::Dd::from_f64(body.midpoint_energy_remainder(
+                &a[first..end],&b[first..end],&mid[first..end],
+            )?);
+            offset+=count;
+        }
+        for volume in &self.volumes {
+            let stiffness=volume.bulk_modulus_pa/volume.volume_m3;
+            let mut dv=0.0;
+            let mut offv=0.0;
+            for (i,&area) in volume.areas.iter().enumerate() {
+                dv+=area*(b[2*i]-a[2*i]);
+                offv+=area*((a[2*i]-mid[2*i])+(b[2*i]-mid[2*i]));
+            }
+            result=result+fs_math::dd::Dd::from_f64(0.5*stiffness)*fs_math::dd::Dd::from_f64(dv)*fs_math::dd::Dd::from_f64(offv);
+        }
+        let history=self.histories.borrow();
+        for (pad,h) in self.pads.iter().zip(history.iter()) {
+            result=result+fs_math::dd::Dd::from_f64(pad.midpoint_remainder(a,b,mid,self.modes,h));
+        }
+        for k in 2*self.modes..dim {
+            let dz=b[k]-a[k];
+            let offset=(a[k]-mid[k])+(b[k]-mid[k]);
+            result=result+fs_math::dd::Dd::from_f64(0.5*dz)*fs_math::dd::Dd::from_f64(offset);
+        }
+        let value=result.to_f64();
+        value.is_finite().then_some(value)
+    }
     fn hamiltonian(&self,x:&[f64])->f64 {
         let mut q=[0.0;MAX_IMPACT_MODES];for i in 0..self.modes {q[i]=x[2*i];}
         let mut energy=(0..self.modes).map(|i|0.5*x[2*i+1]*x[2*i+1]).sum::<f64>();
@@ -479,7 +567,7 @@ impl ImpactSystem {
             // Both use the SAME equation, port law, and physical acceptance gate.
             let mut workspace=fs_phs::StepWorkspace::new(&self.system).map_err(ImpactError::PreparedSolve)?;
             let mut candidate=vec![0.0;self.x.len()];let mut output=vec![0.0;self.modes];
-            let ledger=if self.driven_sliding_films.is_empty() {
+            let ledger=if !self.uses_supplied_film_power() {
                 workspace.step_into_dissipative_controlled(&self.system,&self.x,external,
                     self.config.dt_s,&mut candidate,&mut output,
                     &|x,e,out|self.dissipative_flow_into(x,e,out),None,None,||gate.is_requested())
