@@ -17,6 +17,7 @@ use std::time::Instant;
 
 mod bar;
 mod card;
+mod description;
 mod observer;
 mod radiation;
 mod render;
@@ -71,27 +72,62 @@ pub fn structure(card: &Card, rung: usize, density: f64) -> Result<Structure, St
 
 fn main() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: bar_strike CARD.bar OUT_DIR | bar_strike CARD.bar --modes-only | bar_strike CARD.bar --observer-cost | bar_strike CARD.bar --surface-check X,Y,Z ... (run from the repository root)";
-    let surface_check = args.len() > 2 && args[1] == "--surface-check";
-    if args.len() != 2 && !surface_check {
+    let usage = "usage: bar_strike CARD.bar OUT_DIR | bar_strike CARD.bar --modes-only | bar_strike CARD.bar --observer-cost | bar_strike CARD.bar --surface-check X,Y,Z ... | bar_strike --instrument DESC.tsv (--list | --lower OUT_DIR | CONFIG (--card | --modes-only | --observer-cost | --surface-check X,Y,Z ... | OUT_DIR))";
+    let root = std::env::current_dir()?;
+    let (card, rest): (Card, &[String]) = if args.first().map(String::as_str)
+        == Some("--instrument")
+    {
+        if args.len() < 3 {
+            return Err(usage.into());
+        }
+        let desc = description::BarInstrumentDescription::load(Path::new(&args[1]))?;
+        if args[2] == "--list" && args.len() == 3 {
+            for cfg in desc.config_names() {
+                println!("{cfg}");
+            }
+            return Ok(());
+        }
+        if args[2] == "--lower" && args.len() == 4 {
+            let count = desc.lower_all(Path::new(&args[3]), &root)?;
+            println!(
+                "{{\"suite\":\"bar-strike\",\"verdict\":\"lowered\",\"family\":\"{}\",\"cards\":{},\"dir\":\"{}\"}}",
+                desc.family, count, args[3]
+            );
+            return Ok(());
+        }
+        if args.len() < 4 {
+            return Err(usage.into());
+        }
+        if args[3] == "--card" && args.len() == 4 {
+            print!("{}", desc.lower_card_text(&args[2])?);
+            return Ok(());
+        }
+        (desc.lower_card(&args[2], &root)?, &args[3..])
+    } else {
+        let surface_check = args.len() > 2 && args[1] == "--surface-check";
+        if args.len() != 2 && !surface_check {
+            return Err(usage.into());
+        }
+        (Card::load(Path::new(&args[0]), &root)?, &args[1..])
+    };
+    let surface_check = rest.len() > 1 && rest[0] == "--surface-check";
+    if rest.len() != 1 && !surface_check {
         return Err(usage.into());
     }
-    let root = std::env::current_dir()?;
-    let card = Card::load(Path::new(&args[0]), &root)?;
-    if args[1] == "--modes-only" {
+    if rest[0] == "--modes-only" {
         // Geometry checks: the structural rungs only, no radiation and no strike.
         for &rung in &card.mesh_rungs {
             report_structure(&card, rung, &structure(&card, rung, card.density_kg_m3)?);
         }
         return Ok(());
     }
-    if args[1] == "--observer-cost" {
+    if rest[0] == "--observer-cost" {
         return observer_cost(&card);
     }
     if surface_check {
-        return surface_check_run(&card, &args[2..]);
+        return surface_check_run(&card, &rest[1..]);
     }
-    run(&card, Path::new(&args[1]))
+    run(&card, Path::new(&rest[0]))
 }
 
 /// How the receiver transfers move with the radiating surface: every mode at its own frequency, on the card's
