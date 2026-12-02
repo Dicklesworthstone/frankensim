@@ -2,8 +2,9 @@
 """Run an explicit list of screened piano cases under one shared wall budget.
 
 Each case uses piano_bench's matched control/candidate pair. Screened recordings
-are population diagnostics, never an acoustic acceptance gate. --resume reuses
-verified completed cases and gives unfinished cases fresh attempt directories.
+remain population references. An explicit --acceptance-policy gates comparative
+improvement and cost, not acoustic equivalence. --resume reuses verified complete
+cases and gives unfinished cases fresh attempt directories.
 """
 import argparse
 import hashlib
@@ -15,6 +16,7 @@ import struct
 import sys
 import time
 
+import piano_acceptance as acceptance
 import piano_bench as bench
 
 
@@ -30,6 +32,7 @@ def build_parser():
     parser.add_argument("--reference-id", action="append", required=True, help="one screened clip per case; repeat explicitly")
     parser.add_argument("--reference-root", type=Path, required=True, help="clip root containing piano/<clip-id>.wav")
     parser.add_argument("--reference-manifest", type=Path, default=bench.SCREENED_REFERENCES)
+    parser.add_argument("--acceptance-policy", type=Path, help="predeclared comparative descriptor and cost policy; acoustic acceptance remains unevaluated")
     parser.add_argument("--resume", action="store_true", help="reuse verified complete cases; retry others in fresh directories")
     return parser
 
@@ -37,6 +40,8 @@ def build_parser():
 def prepare(args):
     if len(set(args.reference_id)) != len(args.reference_id):
         raise ValueError("select each screened reference ID only once")
+    policy = (acceptance.load_policy(args.acceptance_policy, args.reference_id, args.repeats)
+              if args.acceptance_policy is not None else None)
     cases = []
     for identity in args.reference_id:
         case = bench.build_parser().parse_args(["--renderer", str(args.renderer), "--backend", args.backend,
@@ -53,12 +58,21 @@ def prepare(args):
     for case in cases:
         case.analysis_duration, case.analysis_top_hz = duration, ceiling
         references.append(bench.reference_measurements(case))
+        if policy is not None:
+            reference = references[-1][0]
+            required = policy["policy"]["cases"][case.case]["max_error_increase"]
+            missing = [key for key in required if not acceptance.finite(reference["metrics"]["power_sum"].get(key))]
+            if missing:
+                raise ValueError(f"{case.case}: acceptance reference lacks supported measurements: {', '.join(missing)}")
     identity = {key: getattr(args, key) for key in ("backend", "threads", "device", "repeats")}
     identity.update(renderer_sha256=bench.digest(args.renderer), render_frames=int(args.duration * bench.SR + 0.5),
                     analysis_duration_seconds=duration, analysis_band_hz=[0.0, ceiling],
                     host={"node": platform.node(), "platform": platform.platform(), "machine": platform.machine()},
                     measurement_code_sha256={name: bench.digest(Path(__file__).with_name(name)) for name in
                                              ("piano_bench.py", "piano_radiation.py", "verisim.py")}, cases=[])
+    if policy is not None:
+        identity["acceptance_policy"] = policy
+        identity["measurement_code_sha256"]["piano_acceptance.py"] = bench.digest(Path(acceptance.__file__))
     for case, refs in zip(cases, references):
         reference, clip = refs[0], refs[0]["provenance"]["clip"]
         identity["cases"].append({"id": case.case, "note_midi": case.note, "dynamic": clip["dynamic"],
@@ -123,15 +137,28 @@ def completed_report(out, row, case, references, renderer_sha):
 
 
 def save_campaign(out, report):
+    policy = report["identity"].get("acceptance_policy")
+    report["comparative_verdict"] = "not_evaluated"
+    if policy is not None and report["status"] != "running":
+        for row in report["cases"]:
+            if row["status"] != "complete" or "comparative_acceptance" not in row:
+                row["comparative_acceptance"] = acceptance.evaluate_case({}, row["id"], policy["policy"])
+        report["comparative_verdict"] = ("pass" if report["status"] == "complete" and report["cases"]
+            and all(row["comparative_acceptance"]["verdict"] == "pass" for row in report["cases"]) else "fail")
     temporary = out / "campaign.json.partial"
     temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     temporary.replace(out / "campaign.json")
     identity = report["identity"]
-    lines = ["# Piano matched-render campaign", "", f"Status: **{report['status']}**. Acoustic acceptance: **not evaluated**.", "",
+    lines = ["# Piano matched-render campaign", "", f"Status: **{report['status']}**. Comparative gate: **{report['comparative_verdict']}**. Acoustic acceptance: **not evaluated**.", "",
              f"Common interval: {identity['analysis_duration_seconds']:g} s after onset; common band: 0–{identity['analysis_band_hz'][1]:g} Hz.",
              "Screened recordings are population diagnostics. Nominal hammer speeds are not measurements of recorded strikes.",
-             "Descriptor medians require every requested repeat; unavailable values stay unavailable. No aggregate realism score is calculated.", "",
-             "| Case | State | Control wall (s) | Candidate wall (s) | Latest attempt |", "|---|---|---:|---:|---|"]
+             "Descriptor medians require every requested repeat; unavailable values stay unavailable. No aggregate realism score is calculated.", ""]
+    if policy is not None:
+        limits = policy["policy"]["cost_limits"]
+        lines += [f"Policy SHA-256: `{policy['sha256']}`. Its complete rules are frozen in campaign.json.",
+                  "The comparative gate checks summed-power distance to the same population recording for every paired repeat; table medians do not decide it.",
+                  f"Per-repeat candidate cost limits: wall/control ≤ {limits['max_wall_ratio']:g}; wall/audio ≤ {limits['max_wall_seconds_per_audio_second']:g} s/s; peak RSS ≤ {limits['max_peak_rss_bytes']} bytes.", ""]
+    lines += ["| Case | State | Comparative gate | Control wall (s) | Candidate wall (s) | Latest attempt |", "|---|---|---|---:|---:|---|"]
     def formatted(value):
         return "unavailable" if value is None else f"{value:.6g}"
     for row in report["cases"]:
@@ -139,7 +166,8 @@ def save_campaign(out, report):
         costs = [formatted(timing.get(v, {}).get("median_wall_seconds")) for v in bench.VARIANTS]
         attempt = row["attempts"][-1] if row["attempts"] else None
         link = f"[{attempt['directory']}]({attempt['directory']}/report.md)" if attempt and attempt.get("report_sha256") else "not completed"
-        lines.append(f"| {row['id']} | {row['status']} | {' | '.join(costs)} | {link} |")
+        verdict = row.get("comparative_acceptance", {}).get("verdict", "not_evaluated")
+        lines.append(f"| {row['id']} | {row['status']} | {verdict} | {' | '.join(costs)} | {link} |")
     for row in report["cases"]:
         summary = row["summary"]
         lines += ["", f"## {row['id']}", "", f"MIDI {row['note_midi']}; {row['dynamic']}; nominal hammer speed {row['hammer_velocity_m_s']:g} m/s.", "",
@@ -151,6 +179,19 @@ def save_campaign(out, report):
             lines.append(f"| {key} | " + " | ".join(formatted(value) for value in values) + " |")
         if row["attempts"] and row["attempts"][-1].get("error"):
             lines += ["", row["attempts"][-1]["error"]]
+        failed = row.get("comparative_acceptance", {}).get("failures", [])
+        if failed:
+            lines += ["", "### Comparative failures", "", "| Repeat | Requirement | Observed | Required | Detail |",
+                      "|---:|---|---:|---:|---|"]
+            for check in failed:
+                if check["kind"] == "metric":
+                    observed, required = formatted(check["error_reduction"]), f"error reduction ≥ {check['minimum_error_reduction']:g}"
+                elif check["kind"] == "cost":
+                    observed, required = formatted(check["value"]), f"≤ {check['maximum']:g}"
+                else:
+                    observed, required = "unavailable", "complete paired evidence"
+                reason = check.get("reason", "").replace("|", "\\|").replace("\n", " ")
+                lines.append(f"| {check.get('repeat', '—')} | {check.get('metric', 'evidence')} | {observed} | {required} | {reason} |")
     lines += ["", "Positive absolute-error reduction means closer on that descriptor only. Each attempt retains its own native logs,",
               "WAVs, host/backend evidence, detailed costs and per-repeat measurement-support reasons. Reused costs remain the original measurements.", ""]
     (out / "campaign.md").write_text("\n".join(lines))
@@ -169,6 +210,7 @@ def main(argv=None):
         elif out.exists():
             raise ValueError("--out already exists; use --resume or a fresh directory")
         cases, references, identity = prepare(args)
+        policy = identity.get("acceptance_policy")
         if args.resume:
             if report.get("format") != FORMAT or report.get("identity") != identity:
                 raise ValueError("campaign experiment changed; use a fresh output directory")
@@ -178,6 +220,8 @@ def main(argv=None):
                 if row["status"] == "complete":
                     prior = completed_report(out, row, case, refs, identity["renderer_sha256"])
                     row["summary"] = case_summary(prior, refs, case.repeats)
+                    if policy is not None:
+                        row["comparative_acceptance"] = acceptance.evaluate_case(prior, row["id"], policy["policy"])
         else:
             report = {"format": FORMAT, "identity": identity, "reference_verdict": "not_evaluated", "cases": []}
             for spec, case, refs in zip(identity["cases"], cases, references):
@@ -224,6 +268,8 @@ def main(argv=None):
                 attempt["report_sha256"] = bench.digest(report_path)
                 attempt["evidence_sha256"] = artifacts(case.out, native)
                 row["summary"] = case_summary(native, refs, case.repeats)
+                if policy is not None:
+                    row["comparative_acceptance"] = acceptance.evaluate_case(native, row["id"], policy["policy"])
                 errors = [error for run in native["runs"] for error in run["errors"]]
                 if errors:
                     attempt["error"] = "; ".join(errors)
@@ -240,8 +286,8 @@ def main(argv=None):
     report["status"] = "interrupted" if interrupted else ("complete" if all(r["status"] == "complete" for r in report["cases"]) else "incomplete")
     report["invocation_wall_seconds"] = time.monotonic() - started
     save_campaign(out, report)
-    print(f"{report['status']}; acoustic acceptance not evaluated; {out / 'campaign.md'}")
-    return 130 if interrupted else int(report["status"] != "complete")
+    print(f"{report['status']}; comparative gate {report['comparative_verdict']}; acoustic acceptance not evaluated; {out / 'campaign.md'}")
+    return 130 if interrupted else int(report["status"] != "complete" or report["comparative_verdict"] == "fail")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,9 @@ import csv
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
+import struct
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -76,6 +78,156 @@ class PianoCampaignTests(unittest.TestCase):
     @staticmethod
     def snapshot(directory):
         return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir() if p.is_file()}
+
+    def gate_fixture(self, ids=None):
+        """Long synthetic held notes provide observable decay; these are not piano targets."""
+        selected = self.ids if ids is None else ids
+        manifest = json.loads(self.manifest.read_text())
+        frames = 97020  # 2.2 s at 44.1 kHz, leaving the common two-second tail.
+        for index, source in enumerate(manifest["files"]):
+            clip = source["clips"][0]
+            samples = array.array("f")
+            for frame in range(frames):
+                t = max(0, (frame - 2205) / 44100)
+                value = (0.3 if index == 0 else 1.0) * 2 * math.exp(-8 * t) * (
+                    math.sin(2 * math.pi * 400 * t) + math.sin(2 * math.pi * 6000 * t))
+                samples.extend((value, -value))
+            if sys.byteorder != "little":
+                samples.byteswap()
+            payload = samples.tobytes()
+            fmt = struct.pack("<HHIIHH", 3, 2, 44100, 352800, 8, 32)
+            body = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+            body += b"data" + struct.pack("<I", len(payload)) + payload
+            data = b"RIFF" + struct.pack("<I", len(body)) + body
+            self.references[clip["id"]].write_bytes(data)
+            sha = hashlib.sha256(data).hexdigest()
+            clip.update(clip_frames=frames, clip_sha256=sha, trim_end_s=2.2)
+            source.update(sha256=sha, bytes=len(data))
+        self.manifest.write_text(json.dumps(manifest))
+        guards = {key: (1.0 if key.startswith("centroid") else 0.001)
+                  for key in campaign.acceptance.CORE_METRICS}
+        guards["decay_500_db_per_s"] = 1.0
+        document = {"format": "piano-comparative-policy-v1", "minimum_repeats": 2,
+                    "cases": {identity: {"max_error_increase": dict(guards),
+                                          "min_error_reduction": {"centroid_10ms_hz": 100}}
+                              for identity in selected},
+                    "cost_limits": {"max_wall_ratio": 10,
+                                    "max_wall_seconds_per_audio_second": 10,
+                                    "max_peak_rss_bytes": 1024**3}}
+        path = self.root / "acceptance-policy.json"
+        path.write_text(json.dumps(document))
+        return path, ["--acceptance-policy", str(path), "--repeats", "2",
+                      "--duration", "2.2", "--analysis-duration", "2"]
+
+    def test_comparative_pass_preserves_acoustic_boundary_and_resume_regrades(self):
+        path, flags = self.gate_fixture()
+        code, report = self.invoke(extra=flags)
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["comparative_verdict"], "pass")
+        self.assertEqual(report["reference_verdict"], "not_evaluated")
+        self.assertEqual(len(self.calls()), 8)
+        frozen = report["identity"]["acceptance_policy"]
+        self.assertEqual(frozen["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(frozen["policy"], json.loads(path.read_text()))
+        self.assertIn("piano_acceptance.py", report["identity"]["measurement_code_sha256"])
+        for row in report["cases"]:
+            self.assertEqual(row["comparative_acceptance"]["verdict"], "pass")
+        directory = self.attempt(report)
+        evidence = self.snapshot(directory)
+        report["comparative_verdict"] = "fail"
+        report["cases"][0]["comparative_acceptance"] = {"verdict": "fail", "failures": ["forged summary"]}
+        (self.root / "out" / "campaign.json").write_text(json.dumps(report))
+        code, resumed = self.invoke(extra=[*flags, "--resume"])
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual(resumed["comparative_verdict"], "pass")
+        self.assertEqual(resumed["reference_verdict"], "not_evaluated")
+        self.assertEqual(len(self.calls()), 8)
+        self.assertEqual(self.snapshot(directory), evidence)
+        markdown = (self.root / "out" / "campaign.md").read_text()
+        self.assertIn("Comparative", markdown)
+        self.assertIn("Acoustic acceptance: **not evaluated**", markdown)
+
+    def test_one_failed_case_returns_nonzero_and_forged_pass_is_not_reused(self):
+        path, flags = self.gate_fixture()
+        document = json.loads(path.read_text())
+        document["cases"][self.ids[-1]]["min_error_reduction"]["centroid_10ms_hz"] = 1e6
+        path.write_text(json.dumps(document))
+        code, report = self.invoke(extra=flags)
+        self.assertEqual(code, 1, self.stderr)
+        self.assertEqual(report["status"], "complete")  # All measurements remain usable.
+        self.assertEqual(report["comparative_verdict"], "fail")
+        self.assertEqual([row["comparative_acceptance"]["verdict"] for row in report["cases"]], ["pass", "fail"])
+        self.assertEqual(report["reference_verdict"], "not_evaluated")
+        self.assertIn("centroid_10ms_hz", (self.root / "out" / "campaign.md").read_text())
+        report["comparative_verdict"] = "pass"
+        report["cases"][-1]["comparative_acceptance"] = {"verdict": "pass", "failures": []}
+        (self.root / "out" / "campaign.json").write_text(json.dumps(report))
+        code, resumed = self.invoke(extra=[*flags, "--resume"])
+        self.assertEqual(code, 1, self.stderr)
+        self.assertEqual(resumed["comparative_verdict"], "fail")
+        self.assertEqual(len(self.calls()), 8)
+        original = path.read_bytes()
+        path.write_bytes(original + b"\n")  # Even a byte-only policy change must be explicit.
+        code, _ = self.invoke(extra=[*flags, "--resume"])
+        self.assertEqual(code, 2, self.stderr)
+        self.assertEqual(len(self.calls()), 8)
+
+    def test_gate_preflight_refuses_unsupported_reference_or_insufficient_repeats(self):
+        path, flags = self.gate_fixture()
+        code, result = self.invoke("one-repeat", extra=[*flags, "--repeats", "1"])
+        self.assertEqual(code, 2, self.stderr)
+        self.assertIsNone(result)
+        self.assertEqual(self.calls(), [])
+        document = json.loads(path.read_text())
+        document["cases"][self.ids[-1]]["max_error_increase"]["decay_125_db_per_s"] = 0
+        path.write_text(json.dumps(document))  # No 125 Hz octave is excited by these tones.
+        code, result = self.invoke("unsupported", extra=flags)
+        self.assertEqual(code, 2, self.stderr)
+        self.assertIn("decay_125_db_per_s", self.stderr)
+        self.assertIsNone(result)
+        self.assertEqual(self.calls(), [])
+
+    def test_comparative_cost_failure_is_distinct_from_execution_completion(self):
+        path, flags = self.gate_fixture(self.ids[:1])
+        document = json.loads(path.read_text())
+        document["cost_limits"]["max_peak_rss_bytes"] = 1
+        path.write_text(json.dumps(document))
+        code, report = self.invoke(ids=self.ids[:1], extra=flags)
+        self.assertEqual(code, 1, self.stderr)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["comparative_verdict"], "fail")
+        self.assertEqual(report["reference_verdict"], "not_evaluated")
+        failures = report["cases"][0]["comparative_acceptance"]["failures"]
+        self.assertTrue(any(row.get("metric") == "peak_rss_bytes" for row in failures))
+
+    def test_incomplete_gated_campaign_cannot_pass_and_resume_keeps_completed_costs(self):
+        _, flags = self.gate_fixture()
+        clock = [campaign.time.monotonic()]
+        original_run = campaign.bench.run_benchmark
+
+        def finish_first_case(*args, **kwargs):
+            result = original_run(*args, **kwargs)
+            clock[0] += 61
+            return result
+
+        with patch.object(campaign, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(campaign.bench, "run_benchmark", side_effect=finish_first_case):
+            code, report = self.invoke(extra=flags)
+        self.assertEqual(code, 1, self.stderr)
+        self.assertEqual(report["status"], "incomplete")
+        self.assertEqual(report["comparative_verdict"], "fail")
+        self.assertEqual([row["status"] for row in report["cases"]], ["complete", "pending"])
+        self.assertEqual(report["cases"][0]["comparative_acceptance"]["verdict"], "pass")
+        first = self.attempt(report)
+        evidence, costs = self.snapshot(first), report["cases"][0]["summary"]["timing"]
+        self.assertEqual(len(self.calls()), 4)
+        code, resumed = self.invoke(extra=[*flags, "--resume"])
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual(resumed["comparative_verdict"], "pass")
+        self.assertEqual(resumed["cases"][0]["summary"]["timing"], costs)
+        self.assertEqual(len(self.calls()), 8)
+        self.assertEqual(self.snapshot(first), evidence)
 
     def test_selected_notes_and_dynamics_freeze_distinct_scores_and_summaries(self):
         code, report = self.invoke()

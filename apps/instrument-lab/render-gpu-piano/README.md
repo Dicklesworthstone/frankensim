@@ -215,6 +215,121 @@ change, up to one hour. Failed or interrupted cases use fresh numbered attempt
 directories, preserving earlier native evidence. A campaign still marked
 `running` refuses resume; recovery after a hard process kill is not automatic.
 
+### Comparative acceptance of the 8 kHz candidate
+
+Add `--acceptance-policy /path/to/piano-policy.json` to `piano_campaign.py`
+to make improvement and cost an executable decision. The comparison is the
+existing 2.4 kHz pivoted control against the 8 kHz octave-POD candidate; both
+the source band and reduction change. A pass applies to the explicitly named
+recordings, descriptors, render settings and host. It does not promote a
+default configuration or establish physical convergence or real-grand acoustic
+equivalence. `reference_verdict` remains `not_evaluated`.
+
+Declare the policy **before rendering**. No universal improvement or slowdown
+threshold has been established for this candidate. The following complete
+one-case policy illustrates the format; its tolerances and cost limits are
+decision-budget examples, not measured or calibrated realism thresholds.
+Choose the actual budgets and coverage for the intended target, including low,
+middle and high notes and dynamics where those are part of the claim.
+
+```json
+{
+  "format": "piano-comparative-policy-v1",
+  "minimum_repeats": 2,
+  "cases": {
+    "piano-uiowa-mf-C6": {
+      "max_error_increase": {
+        "centroid_10ms_hz": 1.0,
+        "centroid_50ms_hz": 1.0,
+        "centroid_200ms_hz": 1.0,
+        "fraction_above_2000_10ms": 0.001,
+        "fraction_above_5000_10ms": 0.001,
+        "fraction_above_2000_50ms": 0.001,
+        "fraction_above_5000_50ms": 0.001,
+        "fraction_above_2000_200ms": 0.001,
+        "fraction_above_5000_200ms": 0.001,
+        "fraction_above_2000_total": 0.001,
+        "fraction_above_5000_total": 0.001,
+        "decay_2000_db_per_s": 0.1
+      },
+      "min_error_reduction": {
+        "centroid_10ms_hz": 25.0,
+        "fraction_above_5000_total": 0.005
+      }
+    }
+  },
+  "cost_limits": {
+    "max_wall_ratio": 2.0,
+    "max_wall_seconds_per_audio_second": 30.0,
+    "max_peak_rss_bytes": 8589934592
+  }
+}
+```
+
+Run that declared case using the ordinary bounded campaign:
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_campaign.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-c6-acceptance \
+  --reference-root /data/tmp/wa-inst/refs/u4/clips \
+  --reference-id piano-uiowa-mf-C6 --repeats 2 \
+  --acceptance-policy /path/to/piano-policy.json
+```
+
+The policy's case keys must match **every** selected reference ID exactly.
+Each case guards the three attack centroids, the >2/>5 kHz energy fractions
+at 10/50/200 ms and over the complete interval, and at least one explicitly
+named octave decay. Available octave centers are 125, 250, 500, 1000, 2000,
+4000 and 8000 Hz. Select the bands that the intended comparison must support;
+an unsupported required reference descriptor refuses preflight before any
+native render. A missing required control or candidate descriptor fails the
+gate. The gate never silently drops a noisy band or substitutes zero for it.
+
+For each descriptor and **each paired repeat**, the gate computes:
+
+```text
+error_reduction = abs(control - recording) - abs(candidate - recording)
+```
+
+`max_error_increase` permits at most that much additional absolute error;
+zero forbids regression. `min_error_reduction` requires a positive gain on
+the named guarded descriptor and overrides its regression allowance. At least
+one positive gain is required somewhere in the declared campaign. All other
+guards still apply individually, so a gain on C6 cannot excuse a regression
+on A2, another descriptor or another repeat. Increasing treble beyond the
+recording can increase error and fail. Thresholds use the descriptor's native
+units: Hz, energy fractions in [0,1] (0.001 is 0.1 percentage points), and
+dB/s. The comparison uses summed microphone **power**, preserving the existing
+native-rate analysis and avoiding stereo phase cancellation. The matched-take
+acoustic gate below still checks its individual microphone layouts.
+
+Every pair also checks candidate/control **complete-process wall time**, the
+candidate's wall seconds per rendered audio second, and its measured peak
+resident host memory. Preparation is included in wall time. All three limits
+are required and checked on every repeat; a favorable median cannot conceal
+an over-budget run. GPU memory is not measured. At least two repeats are
+required for both A/B and B/A execution order. The existing one-hour, eight-CPU
+and 16 GiB safety limits still apply; an acceptance policy cannot raise them.
+
+`campaign.json` stores the policy bytes' SHA-256, complete policy, gate-code
+hash, every check and each failed requirement. `campaign.md` shows the overall
+and per-case comparative verdicts, failed metric/repeat, observed error
+reduction or cost, and its required bound. `status: complete` means the
+measurements finished; `comparative_verdict: pass` is a separate decision.
+With a policy, exit 0 requires both; exit 1 means failed/incomplete evidence or
+a comparative failure, exit 2 means invalid inputs, and interruption returns
+130. Without a policy, comparative acceptance remains `not_evaluated` and the
+ordinary diagnostic exit behavior is unchanged.
+
+Resume with the same policy file and `--resume`. The exact policy and gate-code
+identity must agree; omitting, replacing or loosening a policy refuses before
+native execution. Completed cases are regraded from their verified retained
+reports, not trusted campaign summaries or previously saved verdicts, and
+are not rerendered. A failed comparative verdict does not discard useful
+measurements. A different policy or adding a gate to an earlier diagnostic
+campaign starts a new experiment in a fresh directory.
+
 **Acoustic acceptance requires recorded references.** The default report
 says `reference_verdict: not_evaluated`; increasing treble relative to the
 control does not establish realism. For a generated held-note case, supply

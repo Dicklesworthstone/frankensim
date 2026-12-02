@@ -111,9 +111,17 @@ frankensim --json system examples/system/driven_oscillator.json > oscillator.jso
 ```
 
 Open `oscillator.json` with **Import a run** and choose a channel, such as
-`housing.temperature_k`. The plot uses the sample times written by the kernel.
-A port whose first value appears after the initial state starts at that time.
-Each import keeps one channel. Reopen the report to inspect another.
+`housing.temperature_k`, or compare up to twelve channels together. The chooser
+groups channels by their exact recorded interval and sample count. Select an
+interval, then toggle the channels to keep; their units determine separate plot
+tabs. Each export retains the selected channels and every original sample.
+
+The plot uses the sample times written by the kernel. A port whose first value
+appears after the initial state starts at that time. Channels from different
+intervals are imported separately: no samples are trimmed, filled or interpolated
+to combine them. Channels with internal gaps, invalid values or fewer than two
+samples remain listed with the reason they cannot be imported. The source notes
+record how many of the report's channels were selected.
 
 **Import a run** accepts VTU and VTR spatial fields as well as JSON and CSV.
 For a recorded mesh history, select one PVD collection and its frame files together;
