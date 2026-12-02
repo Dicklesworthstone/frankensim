@@ -28,7 +28,15 @@
 //! number for number against fs-acnet, with values that do not exist as
 //! exit-0 `not_computed` entries, `unbalance` read from the linear,
 //! nonlinear and traced steady states and never from a fold's nose, and two
-//! receipts pinned by BLAKE3 from the verb at that slice. Every receipt,
+//! receipts pinned by BLAKE3 from the verb at that slice.
+//!
+//! The `fault_preparation` block and the `current_limited_source` kind
+//! (B-W1-ACNET-13 slice 5) run B.1's motor group as running loads (at no
+//! load bitwise the `subtransient_source` receipt and B.1's closed form;
+//! from the loaded prefault bitwise fs-acnet) and the bead's R04 case, a
+//! limit inactive before the fault and active under it, which the verb
+//! solves nonlinearly after fs-acnet refuses one-shot compensation: the
+//! closed form, fs-acnet bitwise and the built binary bytewise. Every receipt,
 //! diagnostic and help text the suite writes is scanned for L-5's claim
 //! words and `unverified` (see [`cli`]).
 
@@ -2127,7 +2135,7 @@ fn nonlinear_input_refusals() -> [StudyRefusal; 11] {
             "block-with-faults",
             b10(&format!("{ok},\"faults\":[{{\"id\":\"f\",\"branches\":[{{\"id\":\"g\",\"from\":\"bus\",\"to\":\"gnd\"}}]}}]")),
             4,
-            ["acnet.unsupported", "faults with the nonlinear block: a prefault state with ZIP loads is fault-model preparation (B-W1-ACNET-13)"],
+            ["acnet.unsupported", "faults with the nonlinear block need the request's fault_preparation block (B-W1-ACNET-13)"],
         ),
         (
             "block-with-thevenin",
@@ -2578,7 +2586,7 @@ fn continuation_input_refusals() -> [StudyRefusal; 8] {
             4,
             [
                 "acnet.unsupported",
-                "thevenin with the nonlinear block: a prefault state with ZIP loads is fault-model preparation (B-W1-ACNET-13)",
+                "thevenin with the nonlinear block: this verb computes no Thevenin equivalent of a network with ZIP loads or current-limited sources",
             ],
         ),
         (
@@ -4274,23 +4282,10 @@ fn coupled_parity(
     );
 }
 
-/// Every coupled-unit field the verb reads reaches fs-acnet unchanged:
-/// unequal per-half factors with resistance and magnetizing, declared halves
-/// on their own test bases and reference temperatures, and a resistive bank
-/// magnetized on its high side, which is also the receipt of its three
-/// cores sent as `coupled_unit` elements.
-#[test]
-fn coupled_fields_reach_fs_acnet_unchanged() {
-    let half = |r_pct, x_pct, s_va, reference_temperature_c| HalfPair {
-        r_pct,
-        x_pct,
-        base: TestBase {
-            s_va,
-            taps: [1.0, 1.0],
-            reference_temperature_c,
-        },
-    };
-    let factors = CentreTappedUnit {
+/// B.2b's unit with unequal per-half factors, resistance and magnetizing,
+/// at high tap 1.025 and low tap 0.975, its base measured at those taps.
+fn off_rated_factors_unit() -> CentreTappedUnit {
+    CentreTappedUnit {
         r_pct: 0.9,
         halves: Some(HalfWinding::Factors {
             x1x2: HalfFactors {
@@ -4307,8 +4302,59 @@ fn coupled_fields_reach_fs_acnet_unchanged() {
             g_pct: 0.3,
             b_pct: 1.2,
         }),
+        high_tap: 1.025,
+        low_tap: 0.975,
+        base: TestBase {
+            s_va: 25_000.0,
+            taps: [1.025, 0.975],
+            reference_temperature_c: 85.0,
+        },
         ..b2b_unit(1.7, (1.0, 1.0))
+    }
+}
+
+/// B.1's bank, resistive and magnetized on its high side, at high tap
+/// 1.025 and low tap 0.95, its base measured at those taps.
+fn off_rated_bank() -> ThreePhaseBank {
+    let mut bank = ThreePhaseBank {
+        r_pct: 0.8,
+        magnetizing: Some(BankMagnetizing {
+            side: Side::High,
+            g_pct: 0.2,
+            b_pct: 1.5,
+        }),
+        base: TestBase {
+            s_va: 2.0e6,
+            taps: [1.025, 0.95],
+            reference_temperature_c: 85.0,
+        },
+        ..b1_bank(5.75)
     };
+    bank.high.tap = 1.025;
+    bank.low.tap = 0.95;
+    bank
+}
+
+/// Every coupled-unit field the verb reads reaches fs-acnet unchanged:
+/// unequal per-half factors with resistance and magnetizing, declared halves
+/// on their own test bases and reference temperatures, and a resistive bank
+/// magnetized on its high side, which is also the receipt of its three
+/// cores sent as `coupled_unit` elements. The factors unit and the bank
+/// operate off rated taps, high and low unequal and each base measured at
+/// them, so a tap read from the other winding's field is refused as taps
+/// unlike the test taps (or moves the voltages if both are misread).
+#[test]
+fn coupled_fields_reach_fs_acnet_unchanged() {
+    let half = |r_pct, x_pct, s_va, reference_temperature_c| HalfPair {
+        r_pct,
+        x_pct,
+        base: TestBase {
+            s_va,
+            taps: [1.0, 1.0],
+            reference_temperature_c,
+        },
+    };
+    let factors = off_rated_factors_unit();
     let declared = CentreTappedUnit {
         r_pct: 0.9,
         halves: Some(HalfWinding::Declared {
@@ -4335,15 +4381,7 @@ fn coupled_fields_reach_fs_acnet_unchanged() {
             &ct_faults,
         );
     }
-    let bank = ThreePhaseBank {
-        r_pct: 0.8,
-        magnetizing: Some(BankMagnetizing {
-            side: Side::High,
-            g_pct: 0.2,
-            b_pct: 1.5,
-        }),
-        ..b1_bank(5.75)
-    };
+    let bank = off_rated_bank();
     let spec = bank_spec(&bank, 1.0, true);
     let out = run(&write(
         "bank_fields",
@@ -4590,5 +4628,537 @@ fn coupled_refusals_carry_stable_codes() {
         .iter()
         .all(|k| help.stdout.contains(k)),
         "documents the coupled-unit kinds",
+    );
+}
+
+// Fault-model preparation (B-W1-ACNET-13 slice 5).
+
+/// B.1's two faults alone: the prepared path refuses `thevenin`.
+const B1_FAULTS: &str = r#","faults":[
+    {"id":"3ph","branches":[{"id":"ab","from":"a","to":"b"},{"id":"bc","from":"b","to":"c"},{"id":"ca","from":"c","to":"a"}]},
+    {"id":"lg-a","branches":[{"id":"ag","from":"a","to":"gnd"}]}]"#;
+
+/// `nonlinear_block(200, 3, 30)` as fs-acnet's controls.
+const PREP_CONTROLS: fs_acnet::NonlinearControls = fs_acnet::NonlinearControls {
+    voltage_tol_v: 1e-11,
+    power_tol_va: 1e-7,
+    fixed_point_max_iterations: 200,
+    anderson_depth: 3,
+    newton_max_iterations: 30,
+};
+
+/// The motor group's `z''` per phase, in ohms: B.1's 1,500 kVA at X''d 0.17.
+fn motor_z() -> C64 {
+    C64::new(0.0, 0.17 * 480.0 * 480.0 / 1.5e6)
+}
+
+/// The motor group's running load per phase (test input): 500 kVA at
+/// power factor 0.85, constant power, referred to 480 V line to line.
+fn motor_s() -> C64 {
+    C64::new(425e3, 500e3 * 0.85_f64.mul_add(-0.85, 1.0).sqrt())
+}
+
+fn motor_v_ref() -> f64 {
+    480.0 / 3.0_f64.sqrt()
+}
+
+/// B.1 at its C57 nameplate, each motor group a running `zip_load` `m{p}`
+/// declared in `fault_preparation.motors` under `prefault`, then `tail`.
+fn b1_motor_request(prefault: &str, tail: &str) -> String {
+    let s = motor_s();
+    let motors = PHASES.map(|(p, _)| {
+        format!(
+            r#"{{"id":"m{p}","kind":"zip_load","a":"{p}","b":"gnd","v_ref_v":{:?},"s_ref_va":[{:?},{:?}],"zip_p":[0,0,1],"zip_q":[0,0,1],"v_min_v":100}}"#,
+            motor_v_ref(),
+            s.re,
+            s.im
+        )
+    });
+    let declared = PHASES.map(|(p, _)| {
+        format!(
+            r#"{{"element":"m{p}","z_subtransient_ohm":[0,{:?}]}}"#,
+            motor_z().im
+        )
+    });
+    let studies = format!(
+        r#"{B1_FAULTS}{},"fault_preparation":{{"regime":"first_cycle","prefault":"{prefault}","loads":[],"motors":[{}],"controls":[]}}{tail}"#,
+        nonlinear_block(200, 3, 30),
+        declared.join(",")
+    );
+    b1_request(0.0575, 1.0, false, &studies).replacen(
+        "\"elements\":[",
+        &format!("\"elements\":[{},", motors.join(",")),
+        1,
+    )
+}
+
+/// The same network for fs-acnet directly, its motors first as in the
+/// request.
+fn b1_motor_spec() -> NetworkSpec {
+    let mut spec = b1_spec(0.0575, 1.0, None);
+    let mut motors = PHASES
+        .map(|(p, _)| Element {
+            id: format!("m{p}"),
+            kind: ElementKind::ZipLoad {
+                a: p.into(),
+                b: "gnd".into(),
+                v_ref_v: motor_v_ref(),
+                s_ref_va: motor_s(),
+                zip_p: [0.0, 0.0, 1.0],
+                zip_q: [0.0, 0.0, 1.0],
+                v_min_v: 100.0,
+            },
+        })
+        .to_vec();
+    motors.append(&mut spec.elements);
+    spec.elements = motors;
+    spec
+}
+
+/// The three-phase fault's current into each phase, and phase a's to
+/// ground, from a receipt.
+fn b1_fault_currents(receipt: &str) -> ([C64; 3], C64) {
+    let three = object_from(receipt, "3ph", "method");
+    (
+        PHASES.map(|(p, _)| terminal(three, p).0),
+        terminal(object_from(receipt, "lg-a", "method"), "a").0,
+    )
+}
+
+/// fs-acnet's own `solved` preparation of [`b1_motor_spec`] (the request's
+/// controls), factored: the three-phase and line-to-ground faults, and
+/// each motor's E''.
+fn b1_motor_library() -> (FaultReport, FaultReport, Vec<C64>) {
+    with_cx(|cx| {
+        let preparation = fs_acnet::FaultPreparation {
+            regime: fs_acnet::FaultRegime::FirstCycle,
+            prefault: fs_acnet::Prefault::Solved(PREP_CONTROLS),
+            loads: vec![],
+            motors: PHASES
+                .map(|(p, _)| fs_acnet::MotorFaultModel {
+                    element: format!("m{p}"),
+                    z_subtransient_ohm: motor_z(),
+                })
+                .to_vec(),
+            controls: vec![],
+        };
+        let prepared = fs_acnet::prepare_fault(&b1_motor_spec(), &preparation, cx).unwrap();
+        let network = prepared.factor(cx).unwrap();
+        let three = network
+            .fault(
+                &[
+                    bolted("ab", "a", "b"),
+                    bolted("bc", "b", "c"),
+                    bolted("ca", "c", "a"),
+                ],
+                cx,
+            )
+            .unwrap();
+        let lg = network.fault(&[bolted("ag", "a", "gnd")], cx).unwrap();
+        let emfs: Vec<C64> = prepared
+            .elements
+            .iter()
+            .filter_map(|e| match e.representation {
+                fs_acnet::FaultRepresentation::Subtransient { emf, .. } => Some(emf),
+                _ => None,
+            })
+            .collect();
+        (three, lg, emfs)
+    })
+}
+
+/// B.1's motor group as running loads prepared through the verb. At no
+/// load each motor's E'' is its prefault voltage, so the faults are the
+/// `subtransient_source` receipt's, bitwise, and B.1's closed form. From
+/// the loaded prefault E'' moves, and each fault and E'' is fs-acnet's,
+/// bitwise.
+#[test]
+fn prepared_motors_through_the_verb_reproduce_b1_and_the_library() {
+    let i_fl = 2.0e6 / (3.0_f64.sqrt() * 480.0);
+    let i_m = 1.5e6 / (3.0_f64.sqrt() * 480.0 * 0.17);
+    let want = i_fl / 0.0575 + i_m;
+    let no_load = run(&write(
+        "prepare_b1_no_load",
+        &b1_motor_request("no_load", ""),
+    ));
+    verdict(
+        "prepare/b1-no-load/exit-ok",
+        no_load.exit_code == 0 && no_load.stderr.is_empty(),
+        &no_load.stderr,
+    );
+    let s = &no_load.stdout;
+    let declared = run(&write(
+        "prepare_b1_declared",
+        &b1_request(0.0575, 1.0, true, B1_FAULTS),
+    ));
+    let (p3, p_lg) = b1_fault_currents(s);
+    let (d3, d_lg) = b1_fault_currents(&declared.stdout);
+    verdict(
+        "prepare/b1-no-load/subtransient-parity",
+        p3.iter().zip(&d3).all(|(a, b)| same(*a, *b))
+            && same(p_lg, d_lg)
+            && p3.iter().all(|i| (i.abs() - want).abs() <= 1e-12 * want),
+        &format!("prepared {p3:?}, subtransient_source {d3:?}, closed form {want} A"),
+    );
+    verdict(
+        "prepare/b1-no-load/record",
+        s.contains("\"fault_preparation\":{\"regime\":\"first_cycle\",\"prefault\":\"no_load\",")
+            && s.contains("\"route\":{\"kind\":\"one_shot_compensation\"}")
+            && PHASES.iter().all(|(p, _)| {
+                s.contains(&format!(
+                    "{{\"element\":\"m{p}\",\"representation\":\"subtransient\",\"v_pre\":"
+                ))
+            })
+            && object_from(s, "3ph", "method")
+                .starts_with("{\"id\":\"3ph\",\"method\":\"compensation_incidence\","),
+        &s[s.find("\"fault_preparation\"").unwrap_or(0)..]
+            .chars()
+            .take(600)
+            .collect::<String>(),
+    );
+
+    let loaded = run(&write("prepare_b1_solved", &b1_motor_request("solved", "")));
+    verdict(
+        "prepare/b1-solved/exit-ok",
+        loaded.exit_code == 0 && loaded.stderr.is_empty(),
+        &loaded.stderr,
+    );
+    let s = &loaded.stdout;
+    let (lib3, lib_lg, lib_emfs) = b1_motor_library();
+    let (v3, v_lg) = b1_fault_currents(s);
+    let verb_emfs: Vec<C64> = PHASES
+        .iter()
+        .map(|(p, _)| {
+            let key = format!("{{\"element\":\"m{p}\",\"representation\":\"subtransient\"");
+            complex_after(&s[s.find(&key).expect("motor record")..], "\"emf\":")
+        })
+        .collect();
+    verdict(
+        "prepare/b1-solved/library-parity-bitwise",
+        PHASES
+            .iter()
+            .enumerate()
+            .all(|(k, (p, _))| same(v3[k], computed(&lib3, p)))
+            && same(v_lg, computed(&lib_lg, "a"))
+            && verb_emfs.len() == lib_emfs.len()
+            && verb_emfs.iter().zip(&lib_emfs).all(|(a, b)| same(*a, *b)),
+        &format!("3ph {v3:?}; E'' verb {verb_emfs:?}, library {lib_emfs:?}"),
+    );
+    verdict(
+        "prepare/b1-solved/loaded-prefault-moves-the-motor-contribution",
+        v3.iter()
+            .zip(&p3)
+            .all(|(a, b)| (a.abs() - b.abs()).abs() > 1e-3 * b.abs())
+            && s.contains("\"prefault\":\"solved\""),
+        &format!(
+            "|I| loaded {:?} A, no load {:?} A",
+            v3.map(C64::abs),
+            p3.map(C64::abs)
+        ),
+    );
+}
+
+/// fs-acnet's R04 case (its tests/nonlinear_fault.rs): B.1's phase a with a
+/// 100 + j20 kVA current-limited source `g` at the bus, limited to 400 A,
+/// the nonlinear block, then `tail`.
+fn r04_request(tail: &str) -> String {
+    format!(
+        r#"{{"schema":"frankensim.acnet.request.v1","frequency_hz":60,
+  "convention":{{"time_sign":"plus_j_omega_t","amplitude":"rms"}},
+  "reference":"gnd","nodes":["gnd","s","a"],
+  "elements":[
+    {{"id":"v","kind":"ideal_source","pos":"s","neg":"gnd","emf":[{:?},0]}},
+    {{"id":"x","kind":"impedance","a":"s","b":"a","z":[0,{:?}]}},
+    {{"id":"g","kind":"current_limited_source","pos":"a","neg":"gnd","s_va":[100000,20000],"i_limit_a":400}}
+  ]{}{tail}}}"#,
+        motor_v_ref(),
+        b1_x_t(0.0575),
+        nonlinear_block(200, 3, 30)
+    )
+}
+
+const R04_JUSTIFICATION: &str = "the inverter's current limit acts within the first cycle";
+
+/// The R04 request with a fault at `a` (`z_f` its `z_ohm` field, or empty
+/// for bolted) and the preparation with the limit `state`.
+fn r04_prepared(z_f: &str, state: &str) -> String {
+    r04_request(&format!(
+        r#","faults":[{{"id":"near","branches":[{{"id":"f","from":"a","to":"gnd"{z_f}}}]}}],"fault_preparation":{{"regime":"first_cycle","prefault":"solved","loads":[],"motors":[],"controls":[{{"element":"g","state":"{state}","justification":"{R04_JUSTIFICATION}"}}]}}"#
+    ))
+}
+
+/// The same network for fs-acnet directly.
+fn r04_spec() -> NetworkSpec {
+    let el = |id: &str, kind| Element {
+        id: id.into(),
+        kind,
+    };
+    NetworkSpec {
+        frequency_hz: 60.0,
+        convention: PhasorConvention::ACNET,
+        reference: "gnd".into(),
+        nodes: ["gnd", "s", "a"].map(String::from).to_vec(),
+        elements: vec![
+            el(
+                "v",
+                ElementKind::IdealSource {
+                    pos: "s".into(),
+                    neg: "gnd".into(),
+                    emf: C64::new(motor_v_ref(), 0.0),
+                },
+            ),
+            el(
+                "x",
+                ElementKind::Impedance {
+                    a: "s".into(),
+                    b: "a".into(),
+                    z: C64::new(0.0, b1_x_t(0.0575)),
+                },
+            ),
+            el(
+                "g",
+                ElementKind::CurrentLimitedSource {
+                    pos: "a".into(),
+                    neg: "gnd".into(),
+                    s_va: C64::new(100e3, 20e3),
+                    i_limit_a: 400.0,
+                },
+            ),
+        ],
+    }
+}
+
+/// The limited bus voltage in closed form (fs-acnet's
+/// tests/nonlinear_fault.rs): with the delivered current `k V / |V|`,
+/// `k = 400 conj(S) / |S|`, KCL at the bus gives `r = |V|` from
+/// `|r Y - k| = |E / Z_T|`, `Y = 1/Z_T + 1/z_p`, and `V = r (E / Z_T) / (r Y - k)`.
+fn r04_bus_voltage(z_p: C64) -> C64 {
+    let z_t = C64::new(0.0, b1_x_t(0.0575));
+    let s = C64::new(100e3, 20e3);
+    let one = C64::new(1.0, 0.0);
+    let y = one / z_t + one / z_p;
+    let k = s.conj().scale(400.0 / s.abs());
+    let b = C64::new(motor_v_ref(), 0.0) / z_t;
+    let re = (y * k.conj()).re;
+    let y2 = y.norm_sq();
+    let r = (re + y2.mul_add(-(k.norm_sq() - b.norm_sq()), re * re).sqrt()) / y2;
+    (b / (y.scale(r) - k)).scale(r)
+}
+
+/// The bead's R04 case through the verb: the limit is inactive at the
+/// prefault point and active under a close fault, so fs-acnet refuses
+/// one-shot compensation and the verb solves the fault nonlinearly. The
+/// result is the closed form and fs-acnet's, bitwise, and the built binary
+/// writes the same bytes.
+#[test]
+fn a_limit_that_activates_under_the_fault_is_solved_nonlinearly_through_the_verb() {
+    let path = write(
+        "prepare_r04",
+        &r04_prepared(",\"z_ohm\":[0.002,0]", "solved"),
+    );
+    let out = run(&path);
+    verdict(
+        "prepare/r04/exit-ok",
+        out.exit_code == 0 && out.stderr.is_empty(),
+        &out.stderr,
+    );
+    let s = &out.stdout;
+    let fault = object_from(s, "near", "method");
+    let v = complex_after(fault, "\"node\":\"a\",\"v\":");
+    let want = r04_bus_voltage(C64::new(0.002, 0.0));
+    let limit = &fault[fault.find("\"limits\":[").expect("limits")..];
+    let unlimited = number_after(limit, "\"unlimited_a\":");
+    let active = &limit[limit.find("\"active\":").expect("active")..];
+    verdict(
+        "prepare/r04/compensation-refused-and-limit-activates",
+        s.contains("\"route\":{\"kind\":\"nonlinear_fault_solve\",\"compensation_refused\":{\"code\":\"acnet.outside_compensation_domain\",\"elements\":[\"g\"]}}")
+            && s.contains("\"limit_active_at_prefault\":false")
+            && fault.starts_with(&format!(
+                "{{\"id\":\"near\",\"method\":\"{}\",\"regime\":\"first_cycle\",",
+                fs_acnet::NONLINEAR_FAULT_METHOD
+            ))
+            && limit.starts_with("\"limits\":[{\"element\":\"g\",")
+            && active.starts_with("\"active\":true")
+            && unlimited > 3.0 * 400.0
+            && (v - want).abs() <= 1e-9 * want.abs(),
+        &format!("V_a {v:?} vs closed form {want:?}; unlimited {unlimited} A"),
+    );
+    let (lib_v, lib_i, lib_limit) = with_cx(|cx| {
+        let preparation = fs_acnet::FaultPreparation {
+            regime: fs_acnet::FaultRegime::FirstCycle,
+            prefault: fs_acnet::Prefault::Solved(PREP_CONTROLS),
+            loads: vec![],
+            motors: vec![],
+            controls: vec![fs_acnet::ControlFaultModel {
+                element: "g".into(),
+                state: fs_acnet::ControlState::Solved,
+                justification: R04_JUSTIFICATION.into(),
+            }],
+        };
+        let prepared = fs_acnet::prepare_fault(&r04_spec(), &preparation, cx).unwrap();
+        let branch = FaultBranch {
+            id: "f".into(),
+            from: "a".into(),
+            to: "gnd".into(),
+            z_ohm: C64::new(0.002, 0.0),
+        };
+        let r = prepared.solve_fault(&[branch], &PREP_CONTROLS, cx).unwrap();
+        let v = r
+            .steady_state
+            .network
+            .node_voltages
+            .iter()
+            .find(|n| n.node == "a")
+            .map_or(C64::new(f64::NAN, f64::NAN), |n| n.voltage);
+        let i = match &r.branches[0].currents {
+            fs_acnet::ElementCurrents::Computed(c) => c[0],
+            fs_acnet::ElementCurrents::Indeterminate(_) => C64::new(f64::NAN, f64::NAN),
+        };
+        (v, i, r.limits[0].current)
+    });
+    let branch = &fault[fault.find("{\"id\":\"f\",").expect("branch")..];
+    let verb_i = complex_after(branch, "\"currents_into_terminals\":");
+    let verb_limit = complex_after(limit, "\"current\":");
+    verdict(
+        "prepare/r04/library-parity-bitwise",
+        same(v, lib_v) && same(verb_i, lib_i) && same(verb_limit, lib_limit),
+        &format!(
+            "V_a {v:?} vs {lib_v:?}; I_f {verb_i:?} vs {lib_i:?}; I_g {verb_limit:?} vs {lib_limit:?}"
+        ),
+    );
+    binary_parity("prepare/r04/binary-bytewise", &path, &out);
+    let steady = run(&write("prepare_r04_steady", &r04_request("")));
+    verdict(
+        "prepare/r04/steady-state-states-the-source-domain",
+        steady.exit_code == 0
+            && steady.stdout.contains("\"faults\":[],\"nonlinear\":{")
+            && steady.stdout.contains("not an inverter response envelope"),
+        &steady.stderr,
+    );
+}
+
+/// The block's refusals: name, body, exit code and two needles.
+fn preparation_refusals() -> [StudyRefusal; 10] {
+    let empty = r#","fault_preparation":{"regime":"first_cycle","prefault":"solved","loads":[],"motors":[],"controls":[]}"#;
+    let ok = r04_prepared(",\"z_ohm\":[0.002,0]", "solved");
+    [
+        (
+            "without-faults",
+            r04_request(empty),
+            3,
+            ["acnet.input", "fault_preparation needs faults"],
+        ),
+        (
+            "with-thevenin",
+            b1_request(0.0575, 1.0, false, &format!("{B1_STUDIES}{empty}")),
+            4,
+            ["acnet.unsupported", "thevenin with fault_preparation"],
+        ),
+        (
+            "with-xr",
+            b1_request(
+                0.0575,
+                1.0,
+                false,
+                &format!(r#"{B1_FAULTS},"xr":[{{"id":"x","at":["a"]}}]{empty}"#),
+            ),
+            4,
+            ["acnet.unsupported", "xr with fault_preparation"],
+        ),
+        (
+            "undeclared-limit",
+            ok.replace(
+                &format!(
+                    r#"[{{"element":"g","state":"solved","justification":"{R04_JUSTIFICATION}"}}]"#
+                ),
+                "[]",
+            ),
+            4,
+            [
+                "acnet.missing_input",
+                "element \\\"g\\\": its configuration needs fault_representation",
+            ],
+        ),
+        (
+            "frozen-limit",
+            r04_prepared(",\"z_ohm\":[0.002,0]", "frozen"),
+            4,
+            [
+                "acnet.bad_fault_preparation",
+                "fault preparation of \\\"g\\\"",
+            ],
+        ),
+        (
+            "unknown-regime",
+            ok.replace("\"first_cycle\"", "\"subtransient\""),
+            3,
+            [
+                "acnet.input",
+                "fault_preparation.regime \\\"subtransient\\\" is not one of first_cycle, interrupting, time_delayed, steady",
+            ],
+        ),
+        (
+            "unknown-field",
+            ok.replace("\"loads\":[]", "\"loads\":[],\"decrement\":1"),
+            3,
+            [
+                "acnet.input",
+                "fault_preparation: unknown field \\\"decrement\\\"",
+            ],
+        ),
+        (
+            "limited-source-without-the-nonlinear-block",
+            r04_request("").replace(&nonlinear_block(200, 3, 30), ""),
+            3,
+            [
+                "acnet.input",
+                "current_limited_source \\\"g\\\" needs the request's nonlinear block",
+            ],
+        ),
+        (
+            "bolted-at-the-limited-source",
+            r04_prepared("", "solved"),
+            4,
+            [
+                "acnet.current_limited_source_angle_undefined",
+                "faults[0] \\\"near\\\"",
+            ],
+        ),
+        (
+            "faults-without-the-block",
+            r04_request(
+                r#","faults":[{"id":"near","branches":[{"id":"f","from":"a","to":"gnd","z_ohm":[0.002,0]}]}]"#,
+            ),
+            4,
+            [
+                "acnet.unsupported",
+                "faults with the nonlinear block need the request's fault_preparation block",
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn preparation_refusals_carry_stable_codes() {
+    for (name, body, code, needles) in preparation_refusals() {
+        let out = run(&write(&format!("prepare_{name}"), &body));
+        verdict(
+            &format!("prepare-refuse/{name}"),
+            out.exit_code == code
+                && out.stdout.is_empty()
+                && needles.iter().all(|n| out.stderr.contains(n)),
+            &format!("exit {} {}", out.exit_code, out.stderr.trim()),
+        );
+    }
+    let help = cli("prepare-help", ["acnet".to_string(), "--help".to_string()]);
+    verdict(
+        "prepare-help",
+        [
+            "current_limited_source {pos, neg, s_va, i_limit_a}",
+            "fault_preparation {regime",
+        ]
+        .iter()
+        .all(|k| help.stdout.contains(k)),
+        "documents the kind and the block",
     );
 }

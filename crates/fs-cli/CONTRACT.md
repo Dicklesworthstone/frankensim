@@ -107,7 +107,9 @@ before, plus three empty arrays.
   - Every number must be positive and finite.
   - The receipt's `subtransient_sources[]` echoes the basis and gives
     `z_ohm`, `e_pp {v, label: "as_declared(v_pre)"}` and a `no_claim`.
-    Preparing a machine's fault model (loading, X/R, decrement) is ACNET-13.
+    Its E'' stays the no-load one. A running motor whose E'' comes from a
+    loaded prefault is a `zip_load` declared in `fault_preparation.motors`
+    (B-W1-ACNET-13 slice 5, below); X/R and decrement are not modelled.
 - `thevenin [{id, terminals}]`: at most 16 terminals, the reference allowed.
   Each entry of `thevenin[]` gives:
   - `terminals`;
@@ -220,9 +222,10 @@ Refusals:
 - Those typed fields are left out only if a value cannot be written as a
   JSON number; the message carries every value. Text mode carries the
   message alone.
-- `acnet.unsupported` (exit 4): the block with `thevenin`, `faults` or a
-  `subtransient_source`. A prefault state with ZIP loads is fault-model
-  preparation (B-W1-ACNET-13).
+- `acnet.unsupported` (exit 4): the block with `thevenin` or a
+  `subtransient_source`, and with `faults` unless the request has the
+  `fault_preparation` block (B-W1-ACNET-13 slice 5, below). Each study
+  refused gets its own reason in the message.
 - `acnet.input` (exit 3): a `zip_load` without the block, a missing or
   unknown field, shares that are not three numbers, or a count that is not
   a non-negative JSON integer.
@@ -314,7 +317,9 @@ Refusals:
 - `acnet.bad_nonlinear_controls` (exit 4): fs-acnet's control checks, each
   naming the field.
 - `acnet.unsupported` (exit 4): `thevenin`, `faults` or a
-  `subtransient_source` (refused with the `nonlinear` block, B-W1-ACNET-13),
+  `subtransient_source` (refused with the `nonlinear` block; `faults` needs
+  `fault_preparation`, which refuses `continuation`), a
+  `current_limited_source` (fs-acnet's: the family scales ZIP loads alone),
   and a node group that only ZIP loads connect: it has no state at load
   factor 0.
 - `acnet.non_convergence` (exit 4): a trace that fails without a fold, with
@@ -533,8 +538,10 @@ Refusals:
   are fs-acnet's fault-preparation refusals (FE B-W1-ACNET-13 slice 2),
   and `acnet.bad_current_limited_source` and
   `acnet.current_limited_source_angle_undefined` its current-limited
-  source's (slice 3). The verb does not prepare faults or declare such a
-  source yet (slice 5), so no request reaches them.
+  source's (slice 3). Requests reach them through the
+  `fault_preparation` block and the `current_limited_source` kind (slice
+  5, below); `acnet.outside_compensation_domain` is not a refusal there,
+  but the route the receipt records.
   `acnet.factored_values_mismatch` is fs-acnet's refusal of a factor
   presented with changed values (slice 4); the verb factors each request
   itself and never holds a factor across requests, so none reaches it.
@@ -591,6 +598,125 @@ No claim:
   unit's half-winding impedances.
 - `leakage_passive` is of the stated leakage set.
 - No equipment duty or code finding is claimed.
+
+## `acnet` verb: fault-model preparation and the current-limited source (FE B-W1-ACNET-13 slice 5)
+
+A request may add `current_limited_source` elements and a top-level
+`fault_preparation` block (`src/acnet_command/prepare.rs`).
+
+- `current_limited_source {id, pos, neg, s_va [re, im], i_limit_a}`:
+  fs-acnet's `CurrentLimitedSource`, constant-PQ with proportional
+  limiting: it delivers `s_va` out of `pos` with `|I| <= i_limit_a`. It is
+  not an inverter response envelope (B-W2-INV-ENV), and its current is
+  never the current available to operate a protective device.
+  - It needs the `nonlinear` block (`acnet.input` without it), and
+    fs-acnet checks its values (`acnet.bad_current_limited_source`).
+  - A nonlinear steady state whose network holds one has its own
+    `no_claim`, which states that domain. A request with ZIP loads alone
+    keeps its `no_claim`.
+- `fault_preparation {regime, prefault, loads, motors, controls}`: every
+  field is required, and nothing is defaulted.
+  - `regime`: `first_cycle`, `interrupting`, `time_delayed` or `steady`.
+  - `prefault`: `solved` (the declared network's steady state, under the
+    `nonlinear` controls when it holds a ZIP load or current-limited
+    source) or `no_load` (every ZIP load and current-limited source
+    removed).
+  - `loads [{element, representation}]`: each ZIP load that is not a
+    motor, as `constant_impedance_at_prefault`, `omitted` or `kept`.
+  - `motors [{element, z_subtransient_ohm}]`: each motor, the element
+    being the `zip_load` that is its running load.
+  - `controls [{element, state, justification}]`: each current-limited
+    source's limit, `solved` or `frozen`.
+  fs-acnet prepares the declared network (`prepare_fault`). An undeclared
+  load or limit is `acnet.missing_input` (input `fault_representation`),
+  and a frozen limit is `acnet.bad_fault_preparation`. Both are named
+  under `fault_preparation: ...`.
+- Every `faults[]` entry is computed on the prepared network. The verb asks
+  fs-acnet for that network's factor (`PreparedFault::factor`):
+  - When the prepared network is linear (every load constant-impedance or
+    omitted, every motor its E'' behind z''), each fault comes from that
+    one factor by one-shot compensation, in the studies section's entry
+    format. `fault_preparation.route` is `{kind: "one_shot_compensation"}`.
+  - When it keeps a ZIP load or a current-limited source, fs-acnet refuses
+    that factor (`OutsideCompensationDomain`). Each fault is then solved
+    with its branches inserted (`PreparedFault::solve_fault`) under the
+    `nonlinear` controls. `route` is `{kind: "nonlinear_fault_solve",
+    compensation_refused {code: "acnet.outside_compensation_domain",
+    elements}}`.
+  - Such an entry is `{id, method, regime, branches, limits, nonlinear,
+    node_voltages, elements, residuals, evidence, domain, no_claim}`.
+    `method` and `no_claim` are fs-acnet's `NONLINEAR_FAULT_METHOD` and
+    `NONLINEAR_FAULT_NO_CLAIM`. Each branch is `{id, from, to, z_ohm,
+    currents_into_terminals, indeterminate, power_absorbed}`, and each
+    limit `{element, voltage, current, unlimited_a, limit_a, active}`.
+    `nonlinear` holds the faulted solve's stage and iteration counts.
+- The top-level steady state stays the declared network's, as without the
+  block (linear, or nonlinear under the block), and so do its `unbalance`
+  entries.
+- The receipt adds `fault_preparation {regime, prefault,
+  prefault_node_voltages, elements, route, no_claim}` after the
+  `nonlinear` object, if there is one. Each element is `{element,
+  representation, ..., justification}`, with the values of fs-acnet's
+  `FaultRepresentation`:
+  - a constant-impedance load: `v_pre`, and `z_ohm` (null when the load
+    draws nothing there);
+  - a motor: `v_pre`, `i_pre`, `emf` and `z_ohm`;
+  - a current-limited source: `v_pre`, `i_pre`,
+    `limit_active_at_prefault`, `state` and `declared_justification`.
+- The verb factors each request itself. No factor outlives a request, so
+  slice 4's `acnet.factored_values_mismatch` is never reached.
+- A request without the block or the kind keeps its receipt and
+  diagnostics byte for byte (the BLAKE3 pins hold). Texts that change, none
+  of them in such a receipt:
+  - the help;
+  - the unknown-kind and unknown-request-field messages, which now list
+    `current_limited_source` and `fault_preparation`;
+  - the `nonlinear` block's study refusals (below).
+
+Refusals:
+- `acnet.input` (exit 3):
+  - the block without `faults`;
+  - a missing or unknown field;
+  - a `regime`, `prefault`, `representation` or `state` outside its names;
+  - a `current_limited_source` without the `nonlinear` block.
+- `acnet.unsupported` (exit 4):
+  - the block with `thevenin`, a `subtransient_source`, `xr` or
+    `continuation`: the verb computes only the faults of a prepared
+    network;
+  - `faults` with the `nonlinear` block but without this block;
+  - `thevenin` or a `subtransient_source` with the `nonlinear` block.
+- fs-acnet's preparation and solve refusals keep their codes. The solve
+  refusals are named as `faults[i] "id": ...`:
+  - `acnet.missing_input` and `acnet.bad_fault_preparation`;
+  - `acnet.non_convergence` and
+    `acnet.constant_power_below_minimum_voltage`, each with its typed
+    diagnostic fields;
+  - `acnet.current_limited_source_angle_undefined`: a bolted fault at a
+    limited source's terminals.
+
+Tests (`tests/acnet_cli.rs`):
+- B.1's 1,500 kVA motor group, declared in `motors` as running ZIP loads
+  (500 kVA at PF 0.85 per phase, test input):
+  - Under `no_load`, the three-phase and line-to-ground faults are the
+    `subtransient_source` receipt's, bitwise. They are also B.1's closed
+    form (52,450 A) to `1e-12`.
+  - Under `solved`, the faults and each motor's E'' are fs-acnet's
+    (`prepare_fault`, `factor`, `fault`), bitwise, and the fault current
+    moves (51,192 A).
+- The bead's R04 case, on fs-acnet's slice-3 network: B.1's phase a with a
+  100 + j20 kVA source limited to 400 A, its limit inactive at the
+  prefault point. A 0.002 ohm fault at the bus:
+  - goes the nonlinear route, with compensation refused naming `g`;
+  - activates the limit, with the unlimited current above 3 times the
+    limit;
+  - gives the bus voltage of the closed form to `1e-9`, and of fs-acnet
+    (`prepare_fault`, `solve_fault`) bitwise, with the branch and limited
+    currents;
+  - writes the same bytes from the built binary.
+  The steady state without faults carries the limited source's
+  `no_claim`.
+- Ten refusals carry their codes and needles, and the help names the kind
+  and the block. Every text passes the claim-word scan.
 
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 

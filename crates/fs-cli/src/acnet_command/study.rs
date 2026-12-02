@@ -11,7 +11,10 @@
 //! fs-acnet stamps a plain Thevenin source. Its E'' is the voltage across it
 //! in the network without any subtransient source: the no-load prefault
 //! voltage, so it carries no prefault current. The receipt labels it
-//! `as_declared(v_pre)`; preparing a source's fault model is ACNET-13.
+//! `as_declared(v_pre)`. A running motor whose E'' comes from a loaded
+//! prefault is a `zip_load` declared in `fault_preparation.motors` (see
+//! [`super::prepare`]), which computes its faults from the prepared network
+//! instead of from this module's factor.
 //!
 //! A fault branch with `z_ohm` omitted is bolted, and an explicit zero of
 //! either sign is the same bolted branch, bit for bit. A refusal from a
@@ -34,7 +37,7 @@ use fs_acnet::{
 use fs_exec::Cx;
 use fs_math::c64::C64;
 
-/// The E'' label until ACNET-13 prepares source fault models.
+/// The E'' label of a `subtransient_source` (no-load prefault).
 const E_PP_LABEL: &str = "as_declared(v_pre)";
 
 const SUBTRANSIENT_NO_CLAIM: &str = "X''d on the stated basis, stamped as j x_d_pp_pu base_v^2 / (1000 base_kva) ohms with no resistance behind E''. E'' is the no-load prefault voltage across the source, so it carries no prefault current. The machine's prefault loading, X/R, decrement and asymmetry are not modelled (ACNET-13).";
@@ -57,9 +60,10 @@ struct TheveninStudy {
     terminals: Vec<String>,
 }
 
-struct FaultStudy {
-    id: String,
-    branches: Vec<FaultBranch>,
+/// One `faults[]` entry.
+pub(super) struct FaultStudy {
+    pub(super) id: String,
+    pub(super) branches: Vec<FaultBranch>,
 }
 
 /// Everything a request asks beyond the steady state.
@@ -81,6 +85,11 @@ impl Studies {
         .into_iter()
         .filter_map(|(asked, name)| asked.then_some(name))
         .collect()
+    }
+
+    /// The `faults[]` entries, in request order.
+    pub(super) fn faults(&self) -> &[FaultStudy] {
+        &self.faults
     }
 }
 
@@ -404,7 +413,12 @@ fn branches_json(
     Ok((branches, format!("[{}]", diagnoses.join(","))))
 }
 
-fn fault_json(study: &FaultStudy, f: &FaultReport, path: &str) -> Result<String, Failure> {
+/// One fault's receipt entry, computed by compensation.
+pub(super) fn fault_json(
+    study: &FaultStudy,
+    f: &FaultReport,
+    path: &str,
+) -> Result<String, Failure> {
     let (branches, diagnoses) = branches_json(study, f, path)?;
     let net = &f.network;
     Ok(format!(
