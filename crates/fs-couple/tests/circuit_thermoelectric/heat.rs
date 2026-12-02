@@ -43,7 +43,9 @@ fn radiating_sources(e: f64) -> ([MaterialCard; 4], [ResolvedHeatCapacityCurve; 
         claims.insert_claim(PropertyClaim {
             key: PropertyKey::new(SURFACE_EMISSIVITY_PROPERTY, EMISSIVITY_DIMS),
             value: PropertyValue::Scalar { value: e, dims: EMISSIVITY_DIMS },
-            validity: ValidityDomain::unconstrained().with("T", 200.0, 2000.0),
+            // Typed like the cells' query point (`point`): kelvin on "T".
+            validity: ValidityDomain::unconstrained().with_quantity("T",
+                QuantitySpec::dimensional(Temperature::DIMS), 200.0, 2000.0),
             uncertainty: UncertaintyModel::Unstated,
             interpolation: InterpolationPolicy::ConstantWithinValidity,
             observations: vec![], provenance: Provenance {
