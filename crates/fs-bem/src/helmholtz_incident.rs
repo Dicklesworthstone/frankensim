@@ -46,6 +46,53 @@ pub struct Monopole {
     pub volume_velocity_m3_s: C64,
 }
 
+/// Geometry of an infinite rigid image plane. Its normal points into the
+/// physical fluid. The reflected scalar acoustic field has even parity.
+#[derive(Clone, Copy, Debug)]
+pub struct RigidImagePlane {
+    point_m: [f64; 3],
+    normal: [f64; 3],
+}
+
+impl RigidImagePlane {
+    /// Bind a finite point on the plane and a unit inward fluid normal.
+    ///
+    /// # Errors
+    /// Refuses nonfinite input and normals whose squared length differs
+    /// from one by more than 64 machine epsilons.
+    pub fn new(point_m: [f64; 3], normal: [f64; 3]) -> Result<Self, HelmholtzError> {
+        let length_squared = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+        if point_m.iter().any(|x| !x.is_finite())
+            || !length_squared.is_finite()
+            || (length_squared - 1.0).abs() > 64.0 * f64::EPSILON
+        {
+            return Err(HelmholtzError::BadParameter {
+                what: "rigid image plane requires a finite point and a unit normal",
+            });
+        }
+        Ok(Self { point_m, normal })
+    }
+
+    /// Signed distance, positive on the physical side, in metres.
+    pub fn distance_m(self, p: [f64; 3]) -> f64 {
+        (p[0] - self.point_m[0]) * self.normal[0]
+            + (p[1] - self.point_m[1]) * self.normal[1]
+            + (p[2] - self.point_m[2]) * self.normal[2]
+    }
+
+    /// Reflect a point in the plane without changing the coordinate origin.
+    pub fn image_point(self, p: [f64; 3]) -> [f64; 3] {
+        let d = self.distance_m(p);
+        std::array::from_fn(|i| p[i] - 2.0 * d * self.normal[i])
+    }
+
+    /// Reflect a panel and reverse the winding so the normal stays outward.
+    pub fn image_triangle(self, triangle: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+        let [a, b, c] = triangle.map(|p| self.image_point(p));
+        [a, c, b]
+    }
+}
+
 /// Ideal compact force source in the same stationary fluid as the scatterer.
 /// Compactness and the physical origin of the force remain caller obligations.
 #[derive(Clone, Copy, Debug)]
@@ -774,6 +821,47 @@ pub fn solve_scattering_batch<'s, 'i>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_floor_matches_closed_form() {
+        let floor = RigidImagePlane::new([0.0, 0.0, -0.25], [0.0, 0.0, 1.0]).unwrap();
+        let real = source([0.04, -0.07, 0.5]);
+        let image = Monopole {
+            position_m: floor.image_point(real.position_m),
+            ..real
+        };
+        let medium = Medium::air();
+        let k = 12.0;
+        let pair = [real, image];
+        let field = IncidentField::Monopoles(&pair);
+        for point in [[0.12, 0.08, 0.45], [-0.17, 0.21, -0.25]] {
+            let green = |source_z: f64| {
+                let r = ((point[0] - 0.04_f64).powi(2)
+                    + (point[1] + 0.07_f64).powi(2)
+                    + (point[2] - source_z).powi(2))
+                .sqrt();
+                let (sin, cos) = fs_math::det::sin_cos(k * r);
+                C64::new(cos, sin).scale(1.0 / (4.0 * PI * r))
+            };
+            let exact = (green(0.5) + green(-1.0))
+                * real.volume_velocity_m3_s
+                * C64::new(0.0, -k * medium.sound_speed * medium.density);
+            let got = field.pressure_velocity_at(k, medium, point).unwrap();
+            assert!((got.pressure_pa - exact).abs() / exact.abs() <= 1e-6);
+            if point[2] == -0.25 {
+                let velocity_scale = exact.abs() / (medium.density * medium.sound_speed);
+                assert!(got.velocity_m_s[2].abs() / velocity_scale <= 1e-6);
+            }
+        }
+
+        let triangle = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let mesh = SpherePanels::from_triangles(vec![triangle, floor.image_triangle(triangle)])
+            .unwrap();
+        assert_eq!(mesh.normals(), &[[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]]);
+        let tilted = RigidImagePlane::new([1.0, 0.0, 0.0], [0.6, 0.0, 0.8]).unwrap();
+        assert!((tilted.distance_m(tilted.image_point([1.3, 0.1, 0.4])) + 0.5).abs() < 1e-14);
+        assert!(RigidImagePlane::new([0.0; 3], [0.0, 0.0, 2.0]).is_err());
+    }
 
     fn source(position_m: [f64; 3]) -> Monopole {
         Monopole {

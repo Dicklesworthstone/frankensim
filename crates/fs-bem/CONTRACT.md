@@ -2663,6 +2663,23 @@ is separate from the adaptive near-receiver work envelope and the angular
 convergence check. The existing `bake` and `replay` commands carry the
 scene-bound receiver transfers through the same FIR declaration.
 
+The optional `bake --samples` cache binds the unwindowed transfer rows to
+the operator, ordered receiver positions and frequency grid. The v2 cache
+uses exact coordinate bits and checks the declared channel count. V1 caches
+require a fresh bake into a new sample path.
+
+A `rigid_floor` row supplies a point on the plane, a unit normal into the
+fluid, and a positive clearance in metres. The physical panels must meet that
+clearance, and the receivers may lie in the physical half-space or on its
+boundary. The observer reflects the complete scene and sums the real and
+image responses in one symmetric solve. This realizes the rigid half-space
+Green function through the existing free-space operator, with both sets of
+panels counted against the current limit. The velocity trace integrates to
+one across both sets during the solve. The observer doubles its pressure
+transfer and directivity amplitudes to represent one unit of flow on the
+physical aperture. Spherical harmonics describe the even continuation in the
+original coordinate system. The floor operator has its own sample identity.
+
 ## Reciprocal complete source loads and matched receiver transfers
 
 `modal_loading::modal_radiation_loading_reciprocal` exposes the existing

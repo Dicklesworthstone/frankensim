@@ -49,7 +49,7 @@
 //! count). A bake refused after its solves leaves the rows in
 //! OUT.tsv.refused-rows (exact bits).
 use fs_bem::helmholtz::bc::Admittance;
-use fs_bem::helmholtz::bc::incident::{IncidentField, Monopole, solve_scattering};
+use fs_bem::helmholtz::bc::incident::{IncidentField, Monopole, RigidImagePlane, solve_scattering};
 use fs_bem::helmholtz::{Formulation, HelmholtzError, Medium, PanelRule};
 use fs_bem::observation_transfers::{
     BemObservation, ObservationTransferBake, ProducerUncertainty, ReceiverSpec, SourceId,
@@ -453,20 +453,33 @@ fn drum_body(radius: f64, depth: f64, sectors: usize, cap_rings: usize) -> Mesh 
     mesh
 }
 
-/// Mirror image across the floor plane, winding reversed (still outward).
-fn mirror_point(p: [f64; 3], point: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
-    let d = dot(sub(p, point), normal);
-    std::array::from_fn(|i| p[i] - 2.0 * d * normal[i])
-}
-
 fn mirrored(mesh: &Mesh, point: [f64; 3], normal: [f64; 3]) -> Mesh {
+    let plane = RigidImagePlane::new(point, normal).expect("the drum card has a unit floor");
     let mut out = mesh.clone();
     for t in out.tris.iter_mut() {
-        let m = t.map(|p| mirror_point(p, point, normal));
-        *t = [m[0], m[2], m[1]];
+        *t = plane.image_triangle(*t);
     }
     out.body.iter_mut().for_each(|b| *b = 1);
     out
+}
+
+#[test]
+fn floor_image_preserves_existing_drum_panel_bits() {
+    for name in ["kick", "snare", "snare-off", "tom-12", "tom-14"] {
+        let card = card(name).unwrap();
+        let real = drum_body(card.radius, card.depth, SECTORS, CAP_RINGS);
+        let image = mirrored(&real, card.floor.0, card.floor.1);
+        let (point, normal) = card.floor;
+        for (triangle, reflected) in real.tris.iter().zip(image.tris) {
+            for (vertex, actual) in [triangle[0], triangle[2], triangle[1]].into_iter().zip(reflected) {
+                let distance = dot(sub(vertex, point), normal);
+                let expected = std::array::from_fn(|i| vertex[i] - 2.0 * distance * normal[i]);
+                assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+            }
+        }
+        assert_eq!(image.part, real.part);
+        assert!(image.body.iter().all(|&body| body == 1));
+    }
 }
 
 /// The drum and (with a floor) its image body.
@@ -755,7 +768,9 @@ fn bake(piece: &str, fs: f64, dump: Option<&str>) -> Result<Bake, String> {
 
     // Crossover step: closed body over baffled Rayleigh for the batter's
     // (0,1) and (0,2) at TOP_CHECK f_x, heard at the microphone and its image.
-    let image_mic = mirror_point(card.mic, card.floor.0, card.floor.1);
+    let image_mic = RigidImagePlane::new(card.floor.0, card.floor.1)
+        .map_err(|e| e.to_string())?
+        .image_point(card.mic);
     let mut steps = Vec::new();
     for n in [1, 2] {
         let i = sources

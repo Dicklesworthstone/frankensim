@@ -17,6 +17,9 @@
 //! (nine tab-separated coordinates in metres). Obstacles require a solver
 //! row and must be closed, disjoint from each other and from the lathed body.
 //! Both `bake` and `harmonics` solve them together with the apertures.
+//! An optional `rigid_floor` row supplies a point on the plane, its inward
+//! unit normal, and the positive scene clearance in metres, all tab-separated.
+//! The image geometry and the real scene share one iterative pressure solve.
 //! `harmonics --sh-order L` also observes the coherent far-field coefficients
 //! of the same iterative solution. `--sh-kernel-evaluations N` declares the
 //! far-field work budget per partial (default 20 million).
@@ -30,6 +33,7 @@
 //! No source is changed: the flows are replayed exactly as solved. The body,
 //! receivers, band and DFT ladder are explicit inputs; nothing is defaulted.
 use fs_bem::SpherePanels;
+use fs_bem::helmholtz::bc::incident::RigidImagePlane;
 use fs_bem::helmholtz::{
     DirectivityProjectionOptions, DirectivityTable, IterativeOptions, MAX_SH_DEGREE, Medium,
     aperture::ApertureRefinement, with_dense_workers,
@@ -44,6 +48,7 @@ use fs_bem::observation_transfers::{
     SourceId, TransferDeclaration, bake_observation_transfers,
 };
 use fs_bem::panel3d::MAX_SURFACE_PANELS;
+use fs_blake3::{ContentHash, DomainHasher};
 use fs_exec::CancelGate;
 use fs_fmm::DirectionalOptions;
 use fs_math::c64::C64;
@@ -86,6 +91,12 @@ struct Body {
     wall_refinement: Option<ApertureRefinement>,
     solver: Option<IterativeOptions>,
     obstacles: Vec<[[f64; 3]; 3]>,
+    floor: Option<Floor>,
+}
+
+struct Floor {
+    plane: RigidImagePlane,
+    clearance_m: f64,
 }
 
 impl Body {
@@ -102,20 +113,57 @@ impl Body {
             lathed_aperture_body(&self.spec)
         };
         let mut mesh = result.map_err(|e| format!("mesh: {e}"))?;
-        if self.obstacles.is_empty() {
+        if self.obstacles.is_empty() && self.floor.is_none() {
             return Ok(mesh);
         }
         let lathed_triangles = mesh.surface.triangles().ok_or("missing lathed triangles")?;
         let count = lathed_triangles.len() + self.obstacles.len();
-        if count > MAX_SURFACE_PANELS {
-            return Err(format!("mesh: {count} panels exceed {MAX_SURFACE_PANELS}"));
+        let total = if self.floor.is_some() {
+            2 * count
+        } else {
+            count
+        };
+        if total > MAX_SURFACE_PANELS {
+            return Err(format!("mesh: {total} panels exceed {MAX_SURFACE_PANELS}"));
         }
-        let mut triangles = Vec::with_capacity(count);
+        let mut triangles = Vec::with_capacity(total);
         triangles.extend_from_slice(lathed_triangles);
         triangles.extend_from_slice(&self.obstacles);
+        if let Some(floor) = &self.floor {
+            for i in 0..count {
+                let triangle = triangles[i];
+                if triangle.iter().any(|&vertex| {
+                    let distance = floor.plane.distance_m(vertex);
+                    !distance.is_finite() || distance < floor.clearance_m
+                }) {
+                    return Err(format!(
+                        "mesh: panel {i} breaches the declared rigid-floor clearance of {} m",
+                        floor.clearance_m
+                    ));
+                }
+                let image = floor.plane.image_triangle(triangle);
+                if image.iter().any(|&vertex| {
+                    let distance = floor.plane.distance_m(vertex);
+                    !distance.is_finite() || distance >= 0.0
+                }) {
+                    return Err(format!(
+                        "mesh: panel {i} has an unresolved rigid-floor image"
+                    ));
+                }
+                triangles.push(image);
+            }
+        }
         mesh.surface = SpherePanels::from_triangles(triangles).map_err(|e| format!("mesh: {e}"))?;
         for trace in &mut mesh.traces {
             trace.resize(count, 0.0);
+            if self.floor.is_some() {
+                // One normalized source spans both bodies. The physical unit
+                // flow drives each side, so the observer restores its gain.
+                for velocity in &mut *trace {
+                    *velocity *= 0.5;
+                }
+                trace.extend_from_within(..);
+            }
         }
         Ok(mesh)
     }
@@ -128,6 +176,17 @@ impl Body {
         receivers: &[ReceiverSpec],
         options: ObservationRun,
     ) -> Res<Observer<'a>> {
+        if let Some(floor) = &self.floor {
+            for receiver in receivers {
+                let distance = floor.plane.distance_m(receiver.position_m);
+                if !distance.is_finite() || distance < 0.0 {
+                    return Err(format!(
+                        "observation: receiver {:?} is outside the rigid-floor half-space",
+                        receiver.id
+                    ));
+                }
+            }
+        }
         let Some(mut solver) = self.solver.clone() else {
             return BemObservation::new(
                 surface,
@@ -169,7 +228,10 @@ impl Body {
             },
             &CancelGate::new_clock_free(),
         )
-        .map(|observation| Observer::Iterative(Box::new(observation)))
+        .map(|observation| Observer::Iterative {
+            observation: Box::new(observation),
+            has_image: self.floor.is_some(),
+        })
         .map_err(|e| format!("observation: {e}"))
     }
 }
@@ -182,21 +244,46 @@ struct ObservationRun {
 
 enum Observer<'a> {
     Dense(BemObservation<'a>),
-    Iterative(Box<IterativeBoundaryObservation<'a>>),
+    Iterative {
+        observation: Box<IterativeBoundaryObservation<'a>>,
+        has_image: bool,
+    },
+}
+
+fn restore_image_gain(values: &mut [C64]) -> Res<()> {
+    for value in values {
+        *value = value.scale(2.0);
+        if !value.re.is_finite() || !value.im.is_finite() {
+            return Err("observation: nonfinite rigid-floor field after unit-flow scaling".into());
+        }
+    }
+    Ok(())
 }
 
 impl Observer<'_> {
-    fn operator_hash(&self) -> fs_blake3::ContentHash {
+    fn operator_hash(&self) -> ContentHash {
         match self {
             Self::Dense(observer) => observer.operator_hash(),
-            Self::Iterative(observer) => observer.operator_hash(),
+            Self::Iterative {
+                observation,
+                has_image,
+            } => {
+                let operator = observation.operator_hash();
+                if *has_image {
+                    let mut hash = DomainHasher::new("fs-bem:aperture-rigid-image:v1");
+                    hash.update(operator.as_bytes());
+                    hash.finalize()
+                } else {
+                    operator
+                }
+            }
         }
     }
 
     fn geometric_delays_s(&self) -> Vec<f64> {
         match self {
             Self::Dense(observer) => observer.geometric_delays_s(),
-            Self::Iterative(observer) => observer.geometric_delays_s(),
+            Self::Iterative { observation, .. } => observation.geometric_delays_s(),
         }
     }
 
@@ -204,17 +291,25 @@ impl Observer<'_> {
         match self {
             Self::Dense(_) => threads,
             // The iterative owner spends the full budget inside each solve.
-            Self::Iterative(_) => 1,
+            Self::Iterative { .. } => 1,
         }
     }
 
     fn sample(&self, omega: f64) -> Res<Vec<C64>> {
         match self {
             Self::Dense(observer) => observer.frequency_sample(omega).map_err(|e| e.to_string()),
-            Self::Iterative(observer) => observer
-                .physical_frequency_sample(omega, &CancelGate::new_clock_free())
-                .map(|sample| sample.transfer)
-                .map_err(|e| e.to_string()),
+            Self::Iterative {
+                observation,
+                has_image,
+            } => {
+                let mut sample = observation
+                    .physical_frequency_sample(omega, &CancelGate::new_clock_free())
+                    .map_err(|e| e.to_string())?;
+                if *has_image {
+                    restore_image_gain(&mut sample.transfer)?;
+                }
+                Ok(sample.transfer)
+            }
         }
     }
 
@@ -226,19 +321,27 @@ impl Observer<'_> {
         let Some((options, drives)) = directivity else {
             return self.sample(omega).map(|row| (row, None));
         };
-        let Self::Iterative(observer) = self else {
+        let Self::Iterative {
+            observation,
+            has_image,
+        } = self
+        else {
             return Err("--sh-order requires a body solver row".into());
         };
         let gate = CancelGate::new_clock_free();
-        let response = observer
+        let response = observation
             .solve_frequency(omega, MAX_OBSERVATION_ENTRIES, &gate)
             .map_err(|e| e.to_string())?;
-        let row = response
+        let mut row = response
             .observe_receivers(&gate)
             .map_err(|e| e.to_string())?;
-        let directivity = response
+        let mut directivity = response
             .coherent_directivity(drives, options, &gate)
             .map_err(|e| e.to_string())?;
+        if *has_image {
+            restore_image_gain(&mut row.transfer)?;
+            restore_image_gain(&mut directivity.table.coefficients)?;
+        }
         Ok((row.transfer, Some(directivity.table)))
     }
 }
@@ -296,6 +399,7 @@ fn parse_body(text: &str) -> Res<Body> {
     let mut wall_refinement = None;
     let mut solver = None;
     let mut obstacles = Vec::new();
+    let mut floor = None;
     for line in lines {
         let f = fields(line);
         match (f[0], f.len()) {
@@ -327,6 +431,19 @@ fn parse_body(text: &str) -> Res<Body> {
                 });
             }
             ("solver", 5..=7) if solver.is_none() => solver = Some(parse_solver(&f)?),
+            ("rigid_floor", 8) if floor.is_none() => {
+                let mut values = [0.0; 7];
+                for (value, field) in values.iter_mut().zip(&f[1..]) {
+                    *value = num(field, "rigid floor")?;
+                }
+                let [x, y, z, nx, ny, nz, clearance_m] = values;
+                if clearance_m <= 0.0 {
+                    return Err("body: rigid-floor clearance must be positive".into());
+                }
+                let plane = RigidImagePlane::new([x, y, z], [nx, ny, nz])
+                    .map_err(|e| format!("body: {e}"))?;
+                floor = Some(Floor { plane, clearance_m });
+            }
             ("obstacle_triangle", 10) => {
                 if obstacles.len() == MAX_SURFACE_PANELS {
                     return Err(format!(
@@ -364,12 +481,16 @@ fn parse_body(text: &str) -> Res<Body> {
     if !obstacles.is_empty() && solver.is_none() {
         return Err("body: obstacle triangles require a solver row".into());
     }
+    if floor.is_some() && solver.is_none() {
+        return Err("body: a rigid floor requires a solver row".into());
+    }
     let missing = |what: &str| format!("body: {what} row required");
     Ok(Body {
         project_wall,
         wall_refinement,
         solver,
         obstacles,
+        floor,
         spec: LathedApertureSpec {
             profile,
             around: around.ok_or_else(|| missing("around"))?,
@@ -454,18 +575,30 @@ fn solve_frequencies<T: Send>(
     })
 }
 
-const SAMPLES_SCHEMA: &str = "frankensim-observation-samples-v1";
+const SAMPLES_SCHEMA: &str = "frankensim-observation-samples-v2";
+
+fn sample_binding(operator: ContentHash, receivers: &[ReceiverSpec]) -> String {
+    let mut hash = DomainHasher::new("fs-bem:aperture-sample-receivers:v2");
+    hash.update(operator.as_bytes());
+    hash.update(&(receivers.len() as u64).to_le_bytes());
+    for receiver in receivers {
+        for coordinate in receiver.position_m {
+            hash.update(&coordinate.to_bits().to_le_bytes());
+        }
+    }
+    hash.finalize().to_hex()
+}
 
 fn write_samples(
     path: &str,
-    operator: &str,
+    binding: &str,
     fs_hz: f64,
     finest: usize,
     cache: &BTreeMap<usize, Vec<C64>>,
 ) -> Res<()> {
     let channels = cache.values().next().map_or(0, Vec::len);
     let mut bytes = format!(
-        "{SAMPLES_SCHEMA}\noperator {operator}\nfs_hz {fs_hz:e}\nfinest {finest}\nchannels {channels}\nbins {}\ndata\n",
+        "{SAMPLES_SCHEMA}\nbinding {binding}\nfs_hz {fs_hz:e}\nfinest {finest}\nchannels {channels}\nbins {}\ndata\n",
         cache.len()
     )
     .into_bytes();
@@ -486,9 +619,10 @@ fn write_samples(
 
 fn read_samples(
     path: &str,
-    operator: &str,
+    binding: &str,
     fs_hz: f64,
     finest: usize,
+    expected_channels: usize,
 ) -> Res<BTreeMap<usize, Vec<C64>>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -497,26 +631,36 @@ fn read_samples(
     let (header, mut at) = split_header(&bytes, "samples")?;
     let mut lines = header.lines();
     if lines.next() != Some(SAMPLES_SCHEMA) {
-        return Err("samples: wrong schema".into());
+        return Err("samples: receiver-bound v2 cache required".into());
     }
-    let (mut op, mut fs, mut fin, mut channels, mut bins) = (String::new(), 0.0, 0, 0, 0);
+    let (mut stored_binding, mut fs, mut fin, mut channels, mut bins) = ("", 0.0, 0, 0, 0);
     for line in lines {
-        let f: Vec<&str> = line.split(' ').collect();
-        match f[0] {
-            "operator" => op = f[1].to_string(),
-            "fs_hz" => fs = num(f[1], "fs_hz")?,
-            "finest" => fin = f[1].parse().map_err(|_| "samples: finest")?,
-            "channels" => channels = f[1].parse().map_err(|_| "samples: channels")?,
-            "bins" => bins = f[1].parse().map_err(|_| "samples: bins")?,
+        let Some((field, value)) = line.split_once(' ') else {
+            continue;
+        };
+        match field {
+            "binding" => stored_binding = value,
+            "fs_hz" => fs = num(value, "fs_hz")?,
+            "finest" => fin = value.parse().map_err(|_| "samples: finest")?,
+            "channels" => channels = value.parse().map_err(|_| "samples: channels")?,
+            "bins" => bins = value.parse().map_err(|_| "samples: bins")?,
             _ => {}
         }
     }
-    if op != operator || fs.to_bits() != fs_hz.to_bits() || fin != finest {
-        return Err(format!("samples {path}: bound to another operator or grid"));
+    if stored_binding != binding || fs.to_bits() != fs_hz.to_bits() || fin != finest {
+        return Err(format!(
+            "samples {path}: bound to another operator, receiver layout or grid"
+        ));
+    }
+    if channels != expected_channels || bins > finest / 2 {
+        return Err("samples: invalid transfer shape".into());
     }
     let mut cache = BTreeMap::new();
     for _ in 0..bins {
-        let key = u64_at(&bytes, &mut at)? as usize;
+        let key = usize::try_from(u64_at(&bytes, &mut at)?)
+            .ok()
+            .filter(|key| (1..=finest / 2).contains(key) && !cache.contains_key(key))
+            .ok_or("samples: invalid or repeated frequency bin")?;
         let row = (0..channels)
             .map(|_| {
                 let re = f64::from_bits(u64_at(&bytes, &mut at)?);
@@ -602,7 +746,7 @@ fn bake(args: &[String]) -> Res<()> {
         },
         maximum_frequency_entries: MAX_OBSERVATION_ENTRIES,
     };
-    decl.admit_work().map_err(|e| format!("declaration: {e}"))?;
+    let channels = decl.admit_work().map_err(|e| format!("declaration: {e}"))?;
     let finest = *fft.last().ok_or("--fft is empty")?;
     // Every finest-grid bin below the taper stop; coarser rungs reuse them.
     let keys: Vec<usize> = (1..=finest / 2)
@@ -615,17 +759,16 @@ fn bake(args: &[String]) -> Res<()> {
         receivers.len(),
         keys.len()
     );
-    // Optional on-disk cache of the solved samples, bound to this operator and
-    // grid, so a refused bake (band, latency, ladder) never repeats the solves.
+    // The cache stores receiver rows before applying the FIR window or latency.
     let samples_path = args
         .iter()
         .position(|a| a == "--samples")
         .and_then(|i| args.get(i + 1))
         .cloned();
-    let operator_hex = obs.operator_hash().to_hex();
+    let binding = sample_binding(decl.producer_hash, &receivers);
     let mut cache = match &samples_path {
         Some(path) if std::path::Path::new(path).exists() => {
-            read_samples(path, &operator_hex, fs_hz, finest)?
+            read_samples(path, &binding, fs_hz, finest, channels)?
         }
         _ => BTreeMap::new(),
     };
@@ -655,7 +798,7 @@ fn bake(args: &[String]) -> Res<()> {
         } else {
             path.clone()
         };
-        write_samples(&target, &operator_hex, fs_hz, finest, &cache)?;
+        write_samples(&target, &binding, fs_hz, finest, &cache)?;
     }
     let baked = bake_observation_transfers(
         |omega| {
@@ -1231,5 +1374,164 @@ fn main() {
     if let Err(e) = result {
         eprintln!("reobserve_apertures: {e}");
         std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BODY: &str = "frankensim-lathed-aperture-body-v1\n\
+medium\t1.2\t343.0\n\
+around\t12\n\
+axial_step_m\t0.009\n\
+aperture_step_m\t0.003\n\
+profile\t0.0\t0.0073\n\
+profile\t0.051\t0.0073\n\
+wall\topening\t0.024\t0.0\t0.003\n\
+end\tmouth\t0.0073\n\
+solver\titerative\t4\t128\t1e-10\n";
+    const FLOOR: &str = "rigid_floor\t-0.05\t0\t0\t1\t0\t0\t0.05\n";
+
+    fn receiver(id: &str, position_m: [f64; 3]) -> ReceiverSpec {
+        ReceiverSpec {
+            id: id.into(),
+            position_m,
+        }
+    }
+
+    #[test]
+    fn sample_binding_preserves_receiver_position_and_order() {
+        let operator = ContentHash([1; 32]);
+        let mut receivers = [
+            receiver("left", [0.45, 0.12, 0.2]),
+            receiver("right", [0.3, 0.04, 0.1]),
+        ];
+        let binding = sample_binding(operator, &receivers);
+        receivers[0].id = "renamed".into();
+        assert_eq!(binding, sample_binding(operator, &receivers));
+        receivers[0].position_m[0] += 0.02;
+        assert_ne!(binding, sample_binding(operator, &receivers));
+        receivers[0].position_m[0] = 0.45;
+        receivers.swap(0, 1);
+        assert_ne!(binding, sample_binding(operator, &receivers));
+    }
+
+    #[test]
+    fn rigid_floor_matches_independent_aperture_drives() {
+        let body = parse_body(&format!("{BODY}{FLOOR}")).unwrap();
+        let reference_body = parse_body(BODY).unwrap();
+        let mesh = body.mesh().unwrap();
+        let trace = &mesh.traces[0];
+        let (real, image) = trace.split_at(trace.len() / 2);
+        assert_eq!(real, image);
+        let half_panels = real.len();
+        let drives = [
+            SourceId::ApertureVolumeFlow("opening".into()),
+            SourceId::ApertureVolumeFlow("image".into()),
+        ];
+        let mut reference_traces = vec![vec![0.0; trace.len()]; 2];
+        for (i, &velocity) in real.iter().enumerate() {
+            reference_traces[0][i] = 2.0 * velocity;
+            reference_traces[1][i + half_panels] = 2.0 * velocity;
+        }
+        let receivers = [
+            receiver("plane", [-0.05, 0.046, 0.012]),
+            receiver("air", [0.091, 0.025, 0.02]),
+        ];
+        let run = || ObservationRun {
+            clearance: 0.01,
+            highest_hz: 150.0,
+            threads: 1,
+        };
+        let observer = body
+            .observe(
+                &mesh.surface,
+                &drives[..1],
+                &mesh.traces[..1],
+                &receivers,
+                run(),
+            )
+            .unwrap();
+        let reference = reference_body
+            .observe(&mesh.surface, &drives, &reference_traces, &receivers, run())
+            .unwrap();
+        let omega = core::f64::consts::TAU * 125.0;
+        let options = IterativeDirectivityOptions {
+            l_max: 2,
+            angular: DirectivityProjectionOptions::default(),
+            maximum_kernel_evaluations: DEFAULT_SH_KERNEL_EVALUATIONS,
+            maximum_combined_entries: MAX_OBSERVATION_ENTRIES,
+        };
+        let (transfer, directivity) = observer
+            .harmonic(omega, Some((options, &[C64::ONE])))
+            .unwrap();
+        let (reference_transfer, reference_directivity) = reference
+            .harmonic(omega, Some((options, &[C64::ONE, C64::ONE])))
+            .unwrap();
+        let expected: Vec<_> = (0..transfer.len())
+            .map(|i| reference_transfer[i] + reference_transfer[i + transfer.len()])
+            .collect();
+        let pressure_scale = expected[0].abs().max(expected[4].abs());
+        let gradient_scale = expected[1..4]
+            .iter()
+            .chain(&expected[5..8])
+            .map(|v| v.abs())
+            .fold(0.0, f64::max);
+        assert!(pressure_scale > 0.0 && gradient_scale > 0.0);
+        for (i, (value, exact)) in transfer.into_iter().zip(expected).enumerate() {
+            let scale = if i % 4 == 0 {
+                pressure_scale
+            } else {
+                gradient_scale
+            };
+            let error = (value - exact).abs() / scale;
+            assert!(error <= 1e-6, "receiver component {i}: error={error:e}");
+            if i == 1 {
+                assert!(value.abs() / gradient_scale <= 1e-6);
+            }
+        }
+        let expected_coefficients = reference_directivity.unwrap().coefficients;
+        let scale = expected_coefficients
+            .iter()
+            .map(|a| a.abs())
+            .fold(0.0, f64::max);
+        assert!(scale > 0.0);
+        for (a, b) in directivity
+            .unwrap()
+            .coefficients
+            .iter()
+            .zip(&expected_coefficients)
+        {
+            assert!((*a - *b).abs() / scale <= 1e-6);
+        }
+    }
+
+    #[test]
+    fn rigid_floor_clearance_is_inclusive_and_receivers_stay_on_physical_side() {
+        let body = parse_body(&format!("{BODY}{FLOOR}")).unwrap();
+        let mesh = body.mesh().unwrap();
+        let too_close = FLOOR.replace("\t0.05\n", "\t0.05000000005\n");
+        assert!(
+            parse_body(&format!("{BODY}{too_close}"))
+                .unwrap()
+                .mesh()
+                .unwrap_err()
+                .contains("breaches the declared rigid-floor clearance")
+        );
+        let result = body.observe(
+            &mesh.surface,
+            &[SourceId::ApertureVolumeFlow("opening".into())],
+            &mesh.traces[..1],
+            &[receiver("below", [-0.051, 0.046, 0.012])],
+            ObservationRun {
+                clearance: 0.01,
+                highest_hz: 150.0,
+                threads: 1,
+            },
+        );
+        assert!(
+            matches!(result, Err(error) if error.contains("outside the rigid-floor half-space"))
+        );
     }
 }

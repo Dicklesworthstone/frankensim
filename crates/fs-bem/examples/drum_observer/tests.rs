@@ -299,7 +299,9 @@ fn t1c_card_drums_match_the_numpy_route_per_line_and_n2_misses() {
         let one = scene(&card, false);
         let s2 = SpherePanels::from_triangles(two.tris.clone()).unwrap();
         let s1 = SpherePanels::from_triangles(one.tris.clone()).unwrap();
-        let image_mic = mirror_point(card.mic, card.floor.0, card.floor.1);
+        let image_mic = RigidImagePlane::new(card.floor.0, card.floor.1)
+            .unwrap()
+            .image_point(card.mic);
         let ids = vec![
             SourceId::StructuralMode("line head motion".into()),
             SourceId::StructuralMode("line head motion, resonant head sign-flipped (N2)".into()),
