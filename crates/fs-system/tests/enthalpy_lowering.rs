@@ -26,6 +26,7 @@ use fs_scenario::assembly::draft::{
 };
 use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scenario};
+use fs_system::elements::SourceAccount;
 use fs_system::lowering::THERMAL_RADIATION_FAMILY;
 use fs_system::lowering::owners::{THERMAL_BOUNDARY_FAMILY, register_owner_defaults};
 use fs_system::{CardStore, LoweredSystem, LoweringError, LoweringRegistry};
@@ -384,6 +385,245 @@ fn temperature(h: f64) -> f64 {
         310.0
     } else {
         310.0 + (h - 30_000.0) / 2000.0
+    }
+}
+
+#[test]
+fn a_caloric_cell_integrates_a_heating_program_and_resolves_every_table_knot() {
+    // The pulse holds 1 kW, ramps to 2 kW, ramps to zero, and stays off.
+    // These are independent integrals of those three elementary segments.
+    let delivered = |t: f64| {
+        if t <= 10.25 {
+            1000.0 * t
+        } else if t <= 20.25 {
+            let u = t - 10.25;
+            10_250.0 + 1000.0 * u + 50.0 * u * u
+        } else if t <= 30.25 {
+            let u = t - 20.25;
+            25_250.0 + 2000.0 * u - 100.0 * u * u
+        } else {
+            35_250.0
+        }
+    };
+    for scheme in [
+        TimeScheme::Explicit,
+        TimeScheme::BackwardEuler,
+        TimeScheme::Sdirk2,
+    ] {
+        let mut run = lower_calorimeter(model(), 305.0, 100.0, scheme, Case::Isolated, |input| {
+            let mut pulse = input.sources[0].clone();
+            pulse.name = "pulse".to_owned();
+            pulse.history = TimeHistory::PiecewiseLinear {
+                knots: [
+                    (0.0, 1000.0),
+                    (10.25, 1000.0),
+                    (20.25, 2000.0),
+                    (30.25, 0.0),
+                ]
+                .into_iter()
+                .map(|(t, p)| (QtyAny::new(t, TIME), QtyAny::new(p, POWER)))
+                .collect(),
+            };
+            input.sources.push(pulse);
+        })
+        .unwrap();
+        run.receipt.verify_completeness().unwrap();
+        let node = run.node_map["thermal-timeline"];
+        let heater = run.node_map["source.pulse"];
+        let mut knots_seen = [false; 3];
+        let mut plateau_steps = 0;
+        with_cx(|cx| {
+            for _ in 0..128 {
+                let before = run.system.time_s();
+                if before >= 35.0 {
+                    break;
+                }
+                let report = run.system.step(0.7_f64.min(35.0 - before), cx).unwrap();
+                for (seen, knot) in knots_seen.iter_mut().zip([10.25, 20.25, 30.25]) {
+                    assert!(
+                        !(before < knot && report.time_s > knot),
+                        "a source knot was crossed: {before} -> {} past {knot}",
+                        report.time_s,
+                    );
+                    *seen |= report.time_s == knot;
+                }
+                let work = delivered(report.time_s);
+                let expected_h = 5000.0 + 100.0 * report.time_s + work;
+                let state = run.system.state::<TimelineState<'static>>(node).unwrap();
+                let sim = state.simulation();
+                assert!(
+                    (sim.cells()[&CellId(0)].specific_h_j_kg - expected_h).abs() < 1e-6,
+                    "{scheme:?} at {}",
+                    report.time_s,
+                );
+                assert!(
+                    (sim.temperature_k(CellId(0)).unwrap() - temperature(expected_h)).abs() < 1e-9
+                );
+                let account = run.system.state::<SourceAccount>(heater).unwrap();
+                assert_eq!(account.time_s().to_bits(), report.time_s.to_bits());
+                assert!((account.energy_in_j + work).abs() < 1e-6);
+                assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+                plateau_steps += usize::from((10_000.0..30_000.0).contains(&expected_h));
+            }
+        });
+        assert_eq!(run.system.time_s(), 35.0);
+        assert!(knots_seen.into_iter().all(|seen| seen));
+        assert!(plateau_steps > 8, "the pulse traversed the latent plateau");
+    }
+}
+
+#[test]
+fn harmonic_caloric_heating_uses_interval_energy_and_shares_external_cooling() {
+    let (amplitude, frequency, phase): (f64, f64, f64) = (200.0, 0.1, 0.37);
+    let omega = std::f64::consts::TAU * frequency;
+    for scheme in [
+        TimeScheme::Explicit,
+        TimeScheme::BackwardEuler,
+        TimeScheme::Sdirk2,
+    ] {
+        for cooling in [false, true] {
+            let offset = if cooling { 1800.0 } else { 750.0 };
+            let work =
+                |t: f64| offset * t + amplitude * (phase.cos() - (phase + omega * t).cos()) / omega;
+            let mut run = lower_calorimeter(
+                model(),
+                305.0,
+                0.0,
+                scheme,
+                if cooling {
+                    Case::ExternalCooling
+                } else {
+                    Case::Isolated
+                },
+                |input| {
+                    input.sources[0].history = TimeHistory::Harmonic {
+                        amplitude: QtyAny::new(amplitude, POWER),
+                        frequency: QtyAny::new(frequency, Dims([0, 0, -1, 0, 0, 0])),
+                        phase: QtyAny::dimensionless(phase),
+                        offset: QtyAny::new(offset, POWER),
+                    };
+                },
+            )
+            .unwrap();
+            let node = run.node_map["thermal-timeline"];
+            let heater = run.node_map["source.power"];
+            let mut expected_h = 5000.0;
+            with_cx(|cx| {
+                for k in 1..=40 {
+                    let time = f64::from(k);
+                    let energy = work(time) - work(time - 1.0);
+                    expected_h = if cooling {
+                        controlled_cooling_stage(expected_h, energy, 1.0)
+                    } else {
+                        5000.0 + work(time)
+                    };
+                    run.system.step(1.0, cx).unwrap();
+                    let state = run.system.state::<TimelineState<'static>>(node).unwrap();
+                    let sim = state.simulation();
+                    assert!(
+                        (sim.cells()[&CellId(0)].specific_h_j_kg - expected_h).abs() < 1e-5,
+                        "{scheme:?}, cooling={cooling}, time={time}",
+                    );
+                    assert!(
+                        (sim.temperature_k(CellId(0)).unwrap() - temperature(expected_h)).abs()
+                            < 1e-8
+                    );
+                    let account = run.system.state::<SourceAccount>(heater).unwrap();
+                    assert!((account.energy_in_j + work(time)).abs() < 1e-6);
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+                }
+            });
+            assert!(
+                expected_h > 30_000.0,
+                "the heated cell passed the latent plateau"
+            );
+        }
+    }
+}
+
+#[test]
+fn caloric_heating_programs_refuse_negative_power_and_wrong_units() {
+    for (history, expected) in [
+        (
+            TimeHistory::PiecewiseLinear {
+                knots: vec![
+                    (QtyAny::new(0.0, TIME), QtyAny::new(1000.0, POWER)),
+                    (QtyAny::new(1.0, TIME), QtyAny::new(-1.0, POWER)),
+                ],
+            },
+            "power_w",
+        ),
+        (
+            TimeHistory::Harmonic {
+                amplitude: QtyAny::new(1000.0, POWER),
+                frequency: QtyAny::new(1.0, Dims([0, 0, -1, 0, 0, 0])),
+                phase: QtyAny::dimensionless(0.0),
+                offset: QtyAny::new(999.0, POWER),
+            },
+            "power_w",
+        ),
+        (
+            TimeHistory::PiecewiseLinear {
+                knots: vec![
+                    (QtyAny::new(0.0, TIME), QtyAny::new(300.0, TEMPERATURE)),
+                    (QtyAny::new(1.0, TIME), QtyAny::new(310.0, TEMPERATURE)),
+                ],
+            },
+            "dimensions",
+        ),
+    ] {
+        let result = lower_calorimeter(
+            model(),
+            305.0,
+            0.0,
+            TimeScheme::Explicit,
+            Case::Isolated,
+            |input| input.sources[0].history = history,
+        );
+        let Err(error) = result else {
+            panic!("unsupported heating program was accepted");
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("source:power") && message.contains(expected),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_heating_program_keeps_the_heater_and_material_clocks_together() {
+    for scheme in [
+        TimeScheme::Explicit,
+        TimeScheme::BackwardEuler,
+        TimeScheme::Sdirk2,
+    ] {
+        let mut run = lower_calorimeter(model(), 320.0, 0.0, scheme, Case::Isolated, |input| {
+            input.sources[0].history = TimeHistory::PiecewiseLinear {
+                knots: vec![
+                    (QtyAny::new(0.0, TIME), QtyAny::new(1000.0, POWER)),
+                    (QtyAny::new(1.0, TIME), QtyAny::new(2000.0, POWER)),
+                ],
+            };
+        })
+        .unwrap();
+        let node = run.node_map["thermal-timeline"];
+        let heater = run.node_map["source.power"];
+        let material = run
+            .system
+            .state::<TimelineState<'static>>(node)
+            .unwrap()
+            .clone();
+        let source = *run.system.state::<SourceAccount>(heater).unwrap();
+        let ledger = run.system.ledger().clone();
+        with_cx(|cx| assert!(run.system.step(1.0, cx).is_err()));
+        assert_eq!(
+            run.system.state::<TimelineState<'static>>(node),
+            Some(&material)
+        );
+        assert_eq!(run.system.state::<SourceAccount>(heater), Some(&source));
+        assert_eq!(run.system.time_s(), 0.0);
+        assert_eq!(run.system.ledger(), &ledger);
     }
 }
 

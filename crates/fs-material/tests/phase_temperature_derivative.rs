@@ -651,6 +651,197 @@ mod body {
     }
 
     #[test]
+    fn heat_impulses_follow_the_original_chart_and_analytic_entropy_across_both_fronts() {
+        use fs_ports::component::audit_heat_impulse;
+
+        let curve = melting_curve();
+        let body = UniformEnthalpyBody::new(curve.clone(), MASS_KG).unwrap();
+        let sensible_s = 2.0 * (300.0_f64 / 250.0).ln();
+        in_cx(&CancelGate::new_clock_free(), |cx| {
+            // Independent dS = c_p ln(T1/T0) and delta_h/T_melt oracles
+            // for this manufactured chart, including complete latent crossing.
+            for (from, to, kelvin, liquid, entropy_per_kg) in [
+                (0.0, 100.0, 300.0, 0.0, sensible_s),
+                (0.0, 300.0, 300.0, 0.5, sensible_s + 200.0 / 300.0),
+                (
+                    0.0,
+                    900.0,
+                    400.0,
+                    1.0,
+                    sensible_s + 400.0 / 300.0 + 4.0 * (400.0_f64 / 300.0).ln(),
+                ),
+                (300.0, 500.0, 300.0, 1.0, 200.0 / 300.0),
+                (600.0, 1000.0, 425.0, 1.0, 4.0 * (425.0_f64 / 325.0).ln()),
+            ] {
+                let old = curve.state_at_specific_enthalpy(from).unwrap();
+                let mut next = old;
+                let heat_j = MASS_KG * (to - from);
+                let impulse = body
+                    .receive_heat_impulse(&old, 0, heat_j, &mut next, cx)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(next, curve.state_at_specific_enthalpy(to).unwrap());
+                same(next.temperature_k(), kelvin);
+                same(next.liquid_mass_fraction(), liquid);
+                assert!(
+                    (heat_j / impulse.temperature_k - MASS_KG * entropy_per_kg).abs() < 1.0e-12
+                );
+                assert_eq!(impulse.receipt.stored_change_j, heat_j);
+                assert_eq!(impulse.receipt.entropy_generated_j_per_k, 0.0);
+                audit_heat_impulse(
+                    body.ports(),
+                    0,
+                    heat_j,
+                    &impulse,
+                    body.stored_energy_j(&old).unwrap(),
+                    body.stored_energy_j(&next).unwrap(),
+                )
+                .unwrap();
+            }
+            // Heat too small to move the represented state is still booked.
+            let old = curve.state_at_specific_enthalpy(600.0).unwrap();
+            let mut next = old;
+            let impulse = body
+                .receive_heat_impulse(&old, 0, 1.0e-30, &mut next, cx)
+                .unwrap()
+                .unwrap();
+            assert_eq!(next, old);
+            assert_eq!(impulse.receipt.stored_change_j, 0.0);
+            assert_eq!(impulse.receipt.numerical_loss_j, 1.0e-30);
+            same(impulse.temperature_k, old.temperature_k());
+            let old = curve.state_at_specific_enthalpy(-0.0).unwrap();
+            body.receive_heat_impulse(&old, 0, 0.0, &mut next, cx)
+                .unwrap()
+                .unwrap();
+            assert_eq!(next, old);
+            same(next.specific_enthalpy_j_kg(), -0.0);
+        });
+    }
+
+    #[test]
+    fn heat_impulse_refusals_leave_the_candidate_and_original_material_identity_alone() {
+        let curve = melting_curve();
+        let body = UniformEnthalpyBody::new(curve.clone(), MASS_KG).unwrap();
+        let old = curve.state_at_specific_enthalpy(0.0).unwrap();
+        let stale = curve.state_at_specific_enthalpy(900.0).unwrap();
+        let other =
+            EquilibriumEnthalpyPhaseCurve::try_new(ContentHash([0x94; 32]), curve.knots().to_vec())
+                .unwrap();
+        let foreign = other.state_at_specific_enthalpy(0.0).unwrap();
+        in_cx(&CancelGate::new_clock_free(), |cx| {
+            let mut next = stale;
+            assert!(
+                body.receive_heat_impulse(&old, 1, 1.0, &mut next, cx)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(next, stale);
+            for heat_j in [-1.0, f64::NAN, f64::INFINITY, 200.0] {
+                assert!(
+                    body.receive_heat_impulse(&old, 0, heat_j, &mut next, cx)
+                        .is_err()
+                );
+                assert_eq!(next, stale);
+            }
+            assert_eq!(
+                body.receive_heat_impulse(&foreign, 0, 1.0, &mut next, cx),
+                Err(PhaseStateError::StateCurveMismatch)
+            );
+            assert_eq!(next, stale);
+            let vast = UniformEnthalpyBody::new(curve.clone(), 1.0e306).unwrap();
+            assert!(
+                vast.receive_heat_impulse(&stale, 0, 1.0, &mut next, cx)
+                    .is_err()
+            );
+            assert_eq!(next, stale);
+            cx.cancel_gate().request();
+            assert_eq!(
+                body.receive_heat_impulse(&old, 0, 1.0, &mut next, cx),
+                Err(PhaseStateError::EntropyEvaluationCancelled)
+            );
+            assert_eq!(next, stale);
+        });
+    }
+
+    #[test]
+    fn impact_heat_melts_the_chart_body_and_domain_exit_rolls_the_whole_event_back() {
+        use fs_system::elements::{BouncingBody, BouncingState};
+        use fs_system::{EventSetConfig, HybridStepError, HybridStepStatus, SystemBuilder};
+
+        for speed in [20.0, 30.0] {
+            let curve = melting_curve();
+            let old = curve.state_at_specific_enthalpy(0.0).unwrap();
+            let mut builder = SystemBuilder::new();
+            let ball = builder
+                .add_with_tangent(
+                    "ball",
+                    BouncingBody::new(1.0, 0.0, 0.5).unwrap(),
+                    BouncingState::new(0.5, -speed),
+                )
+                .unwrap();
+            let thermal = builder
+                .add_with_tangent(
+                    "material",
+                    UniformEnthalpyBody::new(curve, MASS_KG).unwrap(),
+                    old,
+                )
+                .unwrap();
+            let motion = builder.port(ball, "p").unwrap();
+            let emitted = builder.port(ball, "heat").unwrap();
+            let absorbed = builder.port(thermal, "heat").unwrap();
+            builder
+                .boundary(motion, Box::new(|_, _, out| out[0] = 0.0))
+                .unwrap();
+            builder.bond(emitted, absorbed).unwrap();
+            let mut system = builder.seal().unwrap();
+            assert!(system.guess(emitted, &[250.0]));
+            in_cx(&CancelGate::new_clock_free(), |cx| {
+                let ball_before = *system.state::<BouncingState>(ball).unwrap();
+                let ledger_before = system.ledger().export();
+                let result = system.step_hybrid(
+                    0.05,
+                    EventSetConfig {
+                        time_tolerance_s: 1.0e-12,
+                        max_bisections: 64,
+                    },
+                    cx,
+                );
+                if speed == 20.0 {
+                    let report = result.unwrap();
+                    assert!(matches!(report.status, HybridStepStatus::EventReset { .. }));
+                    assert_eq!(system.time_s(), 0.025);
+                    let state = system.state::<EquilibriumPhaseState>(thermal).unwrap();
+                    assert_eq!(state.specific_enthalpy_j_kg(), 1200.0);
+                    assert_eq!(state.temperature_k(), 475.0);
+                    assert_eq!(state.liquid_mass_fraction(), 1.0);
+                    assert_eq!(
+                        system.state::<BouncingState>(ball).unwrap().velocity_m_s,
+                        10.0
+                    );
+                    assert_eq!(system.ledger().total_dissipated_j(), 150.0);
+                    let entropy = MASS_KG
+                        * (2.0 * (300.0_f64 / 250.0).ln()
+                            + 400.0 / 300.0
+                            + 4.0 * (475.0_f64 / 300.0).ln());
+                    assert!(
+                        (system.ledger().entropy_generated_j_per_k() - entropy).abs() < 1.0e-11
+                    );
+                    assert!(system.ledger().energy_residual_j().abs() < 1.0e-10);
+                } else {
+                    assert!(matches!(result, Err(HybridStepError::Component { .. })));
+                    assert_eq!(system.time_s(), 0.0);
+                    assert_eq!(*system.state::<BouncingState>(ball).unwrap(), ball_before);
+                    assert_eq!(
+                        *system.state::<EquilibriumPhaseState>(thermal).unwrap(),
+                        old
+                    );
+                    assert_eq!(system.ledger().export(), ledger_before);
+                }
+            });
+        }
+    }
+
+    #[test]
     fn uniform_enthalpy_body_is_time_reversible() {
         use fs_ports::component::conformance::{Case, ReversalAllowance, check_time_reversal};
 
@@ -659,15 +850,20 @@ mod body {
         let stale = curve.state_at_specific_enthalpy(900.0).unwrap();
         let reverse = |s: &fs_material::phase::EquilibriumPhaseState| *s;
         let observe = |s: &fs_material::phase::EquilibriumPhaseState| {
-            vec![s.specific_enthalpy_j_kg(), s.temperature_k(), s.liquid_mass_fraction()]
+            vec![
+                s.specific_enthalpy_j_kg(),
+                s.temperature_k(),
+                s.liquid_mass_fraction(),
+            ]
         };
-        let allowance = |_: &fs_material::phase::EquilibriumPhaseState,
-                         _: &fs_material::phase::EquilibriumPhaseState,
-                         _: &fs_material::phase::EquilibriumPhaseState| ReversalAllowance {
-            outputs: vec![1.0e-11],
-            observed: vec![1.0e-11, 1.0e-11, 1.0e-12],
-            energy_j: 1.0e-11,
-        };
+        let allowance =
+            |_: &fs_material::phase::EquilibriumPhaseState,
+             _: &fs_material::phase::EquilibriumPhaseState,
+             _: &fs_material::phase::EquilibriumPhaseState| ReversalAllowance {
+                outputs: vec![1.0e-11],
+                observed: vec![1.0e-11, 1.0e-11, 1.0e-12],
+                energy_j: 1.0e-11,
+            };
         in_cx(&CancelGate::new_clock_free(), |cx| {
             // Solid, latent-melting plateau, and liquid states, including crossing a knot.
             for (h0, q_w) in [(0.0, 25.0), (200.0, 40.0), (80.0, 120.0), (700.0, -50.0)] {

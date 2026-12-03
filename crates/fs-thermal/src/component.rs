@@ -150,7 +150,7 @@ use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_la::tridiagonal::TridiagonalError;
 use fs_ports::StableId;
 use fs_ports::component::{
-    Class, Component, ContractViolation, PortRole, PortSpec, Proposal, Receipt,
+    Class, Component, ContractViolation, HeatImpulseReceipt, PortRole, PortSpec, Proposal, Receipt,
 };
 
 use crate::enthalpy::conduction::implicit::{
@@ -194,7 +194,10 @@ impl fmt::Display for TimelineBuildError {
             Self::Identifier(error) => write!(f, "port identifier refused: {error:?}"),
             Self::Port(violation) => write!(f, "port refused: {violation}"),
             Self::Interval { maximum_dt_s } => {
-                write!(f, "a longest thermal interval of {maximum_dt_s} s is not a positive time")
+                write!(
+                    f,
+                    "a longest thermal interval of {maximum_dt_s} s is not a positive time"
+                )
             }
             Self::EndTemperatures => write!(
                 f,
@@ -510,7 +513,11 @@ impl DepositionObserver for Held {
         Ok(proposed_s)
     }
 
-    fn event(&mut self, event: &Event, _: &DepositionSimulation<'_>) -> Result<(), DepositionError> {
+    fn event(
+        &mut self,
+        event: &Event,
+        _: &DepositionSimulation<'_>,
+    ) -> Result<(), DepositionError> {
         match event {
             Event::Birth(cell) => {
                 self.born.get_or_insert(cell.id.0);
@@ -583,8 +590,8 @@ impl<'a> ThermalTimeline<'a> {
             if cells[..index].contains(cell) {
                 return Err(TimelineBuildError::Duplicate { cell: cell.0 });
             }
-            let id = StableId::new(format!("cell{}", cell.0))
-                .map_err(TimelineBuildError::Identifier)?;
+            let id =
+                StableId::new(format!("cell{}", cell.0)).map_err(TimelineBuildError::Identifier)?;
             ports.push(PortSpec::heat(id, PortRole::FlowIn).map_err(TimelineBuildError::Port)?);
         }
         if environment {
@@ -1080,6 +1087,74 @@ impl<'a> Component for ThermalTimeline<'a> {
             energy_tolerance_j: units * f64::EPSILON * scale_j + f64::MIN_POSITIVE,
             residual: solve.0,
             tolerance: solve.1,
+        }))
+    }
+
+    fn receive_heat_impulse(
+        &self,
+        old: &TimelineState<'a>,
+        port: usize,
+        heat_j: f64,
+        new: &mut TimelineState<'a>,
+        cx: &Cx<'_>,
+    ) -> Result<Option<HeatImpulseReceipt>, TimelineRefusal> {
+        cx.checkpoint().map_err(|_| TimelineRefusal::Cancelled)?;
+        let Some(&cell) = self.cells.get(port) else {
+            return Ok(None);
+        };
+        if !(heat_j.is_finite() && heat_j >= 0.0) {
+            return Err(DepositionError::InvalidInput(
+                "a thermal impulse requires nonnegative finite heat",
+            )
+            .into());
+        }
+        let (next, audit) = old.simulation.apply_heat_j(
+            &BTreeMap::from([(cell, heat_j)]),
+            self.config.energy_tolerance_j,
+            self.config.energy_tolerance_j,
+            || cx.checkpoint().map_err(|_| DepositionError::Cancelled),
+        )?;
+        let final_h = next.cells()[&cell].specific_h_j_kg;
+        let entropy_j_k = old
+            .simulation
+            .cell_entropy_change_j_k(cell, final_h)?
+            .ok_or(DepositionError::InvalidInput(
+                "heat impulses require the original material entropy integral",
+            ))?;
+        let temperature_k = if audit.stored_energy_change_j == 0.0 && entropy_j_k == 0.0 {
+            old.simulation.temperature_k(cell)?
+        } else if entropy_j_k > 0.0 {
+            audit.stored_energy_change_j / entropy_j_k
+        } else {
+            return Err(DepositionError::MaterialDomain.into());
+        };
+        if !(temperature_k.is_finite() && temperature_k > 0.0) {
+            return Err(DepositionError::Arithmetic.into());
+        }
+        // Include the rounding of the kernel's aggregate before/after energy
+        // measurements, in addition to the owner's per-cell energy audit.
+        let scale = heat_j + stored_terms_j(&old.simulation) + stored_terms_j(&next);
+        #[allow(clippy::cast_precision_loss)]
+        let units = 64.0 + 2.0 * next.cells().len() as f64;
+        let energy_tolerance_j =
+            self.config.energy_tolerance_j + units * f64::EPSILON * scale + f64::MIN_POSITIVE;
+        let numerical_loss_j = heat_j - audit.stored_energy_change_j;
+        if !(energy_tolerance_j.is_finite() && numerical_loss_j.is_finite()) {
+            return Err(DepositionError::Arithmetic.into());
+        }
+        cx.checkpoint().map_err(|_| TimelineRefusal::Cancelled)?;
+        new.simulation = next;
+        Ok(Some(HeatImpulseReceipt {
+            receipt: Receipt {
+                stored_change_j: audit.stored_energy_change_j,
+                dissipated_j: 0.0,
+                numerical_loss_j,
+                entropy_generated_j_per_k: 0.0,
+                energy_tolerance_j,
+                residual: 0.0,
+                tolerance: 0.0,
+            },
+            temperature_k,
         }))
     }
 

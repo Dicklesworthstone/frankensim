@@ -788,7 +788,7 @@ pub enum HybridStepStatus {
     },
 }
 
-/// Accepted result of [`System::step_hybrid`] or [`System::step_hybrid_toward`].
+/// Accepted result of the hybrid stepping methods on [`System`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct HybridStepReport {
     /// Whether the step advanced smoothly or located and reset an event.
@@ -944,6 +944,39 @@ impl System {
         self.step_hybrid(dt_s, config, cx)
     }
 
+    /// Advance toward `end_s`, observing the retained smooth endpoint before
+    /// any instantaneous reset or routed heat impulse.
+    ///
+    /// Uses the same compensated clock cap as [`Self::step_hybrid_toward`].
+    /// Observation timing and provisional-result rules are those of
+    /// [`Self::step_hybrid_observed`].
+    ///
+    /// # Errors
+    /// The same errors and rollback guarantees as [`Self::step_hybrid_toward`].
+    pub fn step_hybrid_toward_observed<T>(
+        &mut self,
+        end_s: f64,
+        dt_max_s: f64,
+        config: EventSetConfig,
+        observe: impl FnOnce(&System, &StepReport) -> T,
+        cx: &Cx<'_>,
+    ) -> Result<(HybridStepReport, Option<T>), HybridStepError> {
+        let dt_s = self.step_cap_toward(end_s, dt_max_s)?;
+        self.step_hybrid_observed(dt_s, config, observe, cx)
+    }
+
+    /// Whether any component declares state guards requiring hybrid stepping.
+    ///
+    /// Ordinary [`Self::step`] does not locate these guards or apply their
+    /// resets. Runtime adapters can use this query at load time to require
+    /// explicit event-location limits before advancing such a system.
+    #[must_use]
+    pub fn has_event_guards(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|component| component.guard_count() != 0)
+    }
+
     /// Advance one coupled step with component-declared event guards, driver
     /// bisection to `config.time_tolerance_s`, and audited atomic resets.
     ///
@@ -978,6 +1011,36 @@ impl System {
         config: EventSetConfig,
         cx: &Cx<'_>,
     ) -> Result<HybridStepReport, HybridStepError> {
+        self.step_hybrid_observed(dt_max_s, config, |_, _| (), cx)
+            .map(|(report, _)| report)
+    }
+
+    /// Advance one hybrid step and observe its retained smooth endpoint before
+    /// any instantaneous reset or routed heat impulse.
+    ///
+    /// `observe` runs exactly once when the returned report contains a positive
+    /// duration step, including when no guard crosses. It sees that step's
+    /// accepted state and ledger before the reset phase. It never observes
+    /// discarded bisection trials, and does not run for a reset at entry
+    /// (`dt = 0`), which returns `None` as its observation.
+    ///
+    /// The observation is provisional until the entire call succeeds: a later
+    /// reset, heat route, audit or cancellation can refuse, in which case its
+    /// value is dropped and the kernel restores its entry state. The callback
+    /// must stage data rather than publish external state; its own side effects
+    /// cannot be rolled back. Callers such as lagged sensors publish the returned
+    /// value only after `Ok`. A returned `T` does not itself veto physics.
+    ///
+    /// # Errors
+    /// The same errors and rollback guarantees as [`Self::step_hybrid`].
+    /// Panics in the observer, as in components, are not intercepted.
+    pub fn step_hybrid_observed<T>(
+        &mut self,
+        dt_max_s: f64,
+        config: EventSetConfig,
+        observe: impl FnOnce(&System, &StepReport) -> T,
+        cx: &Cx<'_>,
+    ) -> Result<(HybridStepReport, Option<T>), HybridStepError> {
         if !(config.time_tolerance_s.is_finite() && config.time_tolerance_s > 0.0) {
             return Err(EventSetError::InvalidConfig {
                 field: "time_tolerance_s",
@@ -998,16 +1061,20 @@ impl System {
         let specs = self.collect_component_guards();
         if specs.is_empty() {
             let step = self.step(dt_max_s, cx)?;
-            return Ok(HybridStepReport {
-                status: HybridStepStatus::Advanced,
-                step: Some(step),
-                time_s: step.time_s,
-                trial_steps: 1,
-            });
+            let observation = observe(self, &step);
+            return Ok((
+                HybridStepReport {
+                    status: HybridStepStatus::Advanced,
+                    step: Some(step),
+                    time_s: step.time_s,
+                    trial_steps: 1,
+                },
+                Some(observation),
+            ));
         }
 
         let entry = Retained::capture(self)?;
-        let result = self.hybrid_trials(dt_max_s, config, &specs, &entry, cx);
+        let result = self.hybrid_trials(dt_max_s, config, &specs, &entry, observe, cx);
         if result.is_err() {
             entry.restore(self)?;
         }
@@ -1074,14 +1141,15 @@ impl System {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn hybrid_trials(
+    fn hybrid_trials<T>(
         &mut self,
         dt_max_s: f64,
         config: EventSetConfig,
         specs: &[ComponentGuardSpec],
         entry: &Retained,
+        observe: impl FnOnce(&System, &StepReport) -> T,
         cx: &Cx<'_>,
-    ) -> Result<HybridStepReport, HybridStepError> {
+    ) -> Result<(HybridStepReport, Option<T>), HybridStepError> {
         let start_s = entry.checkpoint.time_s();
         if !start_s.is_finite() {
             return Err(EventSetError::Resolution {
@@ -1115,24 +1183,31 @@ impl System {
             entry.restore(self)?;
             let grouped = group_triggered_guards(specs, &entering_zeros);
             let resets = self.apply_component_resets(&grouped, cx)?;
-            return Ok(HybridStepReport {
-                status: HybridStepStatus::ResetAtStart { resets },
-                step: None,
-                time_s: start_s,
-                trial_steps: trials,
-            });
+            return Ok((
+                HybridStepReport {
+                    status: HybridStepStatus::ResetAtStart { resets },
+                    step: None,
+                    time_s: start_s,
+                    trial_steps: trials,
+                },
+                None,
+            ));
         }
 
         if crossings(&directions, &before, &upper_values)
             .next()
             .is_none()
         {
-            return Ok(HybridStepReport {
-                status: HybridStepStatus::Advanced,
-                step: Some(report),
-                time_s: report.time_s,
-                trial_steps: trials,
-            });
+            let observation = observe(self, &report);
+            return Ok((
+                HybridStepReport {
+                    status: HybridStepStatus::Advanced,
+                    step: Some(report),
+                    time_s: report.time_s,
+                    trial_steps: trials,
+                },
+                Some(observation),
+            ));
         }
 
         let mut lower_dt_s = 0.0;
@@ -1174,13 +1249,17 @@ impl System {
                     })
                     .collect();
                 let grouped = group_triggered_guards(specs, &indices);
+                let observation = observe(self, &report);
                 let resets = self.apply_component_resets(&grouped, cx)?;
-                return Ok(HybridStepReport {
-                    status: HybridStepStatus::EventReset { events, resets },
-                    step: Some(report),
-                    time_s: report.time_s,
-                    trial_steps: trials,
-                });
+                return Ok((
+                    HybridStepReport {
+                        status: HybridStepStatus::EventReset { events, resets },
+                        step: Some(report),
+                        time_s: report.time_s,
+                        trial_steps: trials,
+                    },
+                    Some(observation),
+                ));
             }
             if bisections == config.max_bisections {
                 return Err(EventSetError::Bisections {

@@ -1,5 +1,28 @@
 # fs-thermal contract
 
+## Instantaneous heat at timeline cell ports
+
+`ThermalTimeline::receive_heat_impulse` accepts nonnegative finite joules on
+each existing `cell<id>` heat port, for explicit, backward-Euler and SDIRK2
+timelines. It delegates the state update to `DepositionSimulation::apply_heat_j`:
+the original material resolves sensible and latent storage, while clock,
+scheduled events, mass, geometry, contacts and authored sources stay unchanged.
+Environment and published-temperature ports do not receive impulses.
+
+Delivery temperature is the represented cell energy change divided by its
+original `ThermalLaw::specific_entropy_change_j_kg_k` integral. Missing
+entropy data, invalid material domains, unrepresentable accounts and
+cancellation refuse before publishing a candidate. No heat capacity or
+entropy law is inferred. Rounded-away heat is booked as numerical loss;
+zero represented heat uses the original endpoint temperature. The native
+per-cell and total energy tolerances still apply.
+
+The `impulses` module in `tests/component_temporal_order.rs` checks sensible
+and latent heating on all three drivers, exact preservation of the future
+boundary schedule and source history, subsequent finite-time source
+integration, unsupported ports, domain refusal, missing entropy and
+cancellation. Its phase chart is a manufactured test fixture.
+
 ## Purpose and layer
 
 L3 conservative thermal transport and enthalpy histories shared by

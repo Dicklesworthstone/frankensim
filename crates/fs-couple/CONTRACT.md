@@ -17,6 +17,23 @@
 
 ## New sections (newest first)
 
+### Contact-loss heat on the kernel impact graph (`rc-1109 .6.4`)
+
+`ImpactGraph` admits the obstacle's existing Hunt–Crossley loss and routes
+`ContactInterface::heat` to a named `contact_heat` sink at the caller's
+`heat_sink_k`. The contact owner retains its original discrete potential,
+non-attractive reaction, heat and entropy receipts; the graph adds only the
+declared thermal route. Frame dissipation includes this sink and each body's
+sink. Zero contact loss retains the original ports, connections and arithmetic.
+This supersedes the older impact-graph entry's refusal of internal loss.
+
+`tests/impact_graph.rs` compares lossy strikes with `LinearImpactSystem`,
+checks the contact heat against an independent power-law potential secant on
+loading and unloading, and checks stored energy plus exported heat, entropy
+and warm-step allocations. One contact point between two graph parts remains
+the admitted topology. There is no inferred body heat partition or
+temperature-dependent force law; the sink temperature sets entropy only.
+
 ### Resolved finite-reservoir inventory
 
 The resolved reservoir retains streamed mass and sensible energy with the

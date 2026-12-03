@@ -17,6 +17,34 @@
 
 ## New sections (newest first)
 
+## Instantaneous impact heat on the original enthalpy chart
+
+`phase::component::UniformEnthalpyBody::receive_heat_impulse` accepts
+nonnegative finite joules on its existing `heat` port. The same native
+chart inversion and `thermodynamic_mean_temperature` used by a finite
+heat-rate step determine the complete post-impact phase state and delivery
+temperature. An impulse can melt through the latent interval and heat the
+liquid in one atomic reset, without introducing a timestep or a second
+thermal law. Smooth stepping and its tangent retain their arithmetic.
+
+The receipt stores the represented `m (h1 - h0)`, books the remaining
+input as numerical loss, and generates no entropy inside the receiver.
+The returned entropy-conjugate temperature lets the kernel reconcile the
+impact's entropy with the material's sensible and latent absorption.
+Zero or unrepresentably small heat retains the original state identity.
+
+An unknown port returns `None`. Negative/nonfinite heat, foreign chart
+state, departure from the original chart, unrepresentable accounts and
+cancellation refuse before writing the candidate. A failed receiver makes
+the hybrid driver restore the complete pre-event system and ledger.
+
+The existing `thermal_phase` test target, module
+`phase_temperature_derivative::body`, includes analytic sensible/latent
+entropy cases, a bouncing mass that melts a chart body, whole-event
+rollback on chart-domain exit, and candidate atomicity at refusal.
+These fixtures use manufactured charts and make no measured-material claim.
+
+
 ## Standard LawRegistry factories and ComponentParameterBlock
 
 `graph::register_standard_laws` (and `graph::standard_law_registry`) registers

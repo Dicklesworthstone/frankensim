@@ -32,9 +32,9 @@ pub struct LiveInputSpec {
     pub target: EntityId,
     /// Target entity display name.
     pub target_name: String,
-    /// Exposed port name on `target` (e.g. `"mechanics"`).
+    /// Exposed port name on `target` (e.g. `"mechanics"`, `"force_x"`, `"torque_z"`).
     pub port: String,
-    /// Power domain for `LiveSource` attachment.
+    /// Power domain for scalar `LiveSource` or spatial owner attachment.
     pub domain: PortKind,
     /// Physical dimensions of the commanded value.
     pub dims: Dims,

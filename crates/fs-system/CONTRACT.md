@@ -30,6 +30,34 @@ isentropic acoustic linearization around equilibrium (no large-amplitude
 compression nonlinearity, shock, or heat-transfer coupling); step wall-time
 budgets are host-local profiling telemetry, not cross-machine guarantees.
 
+## Impact heat across lumped phase transitions
+
+`PhaseChangeCell` accepts instantaneous nonnegative heat through its
+existing scalar `heat` port. It adds the joules to enthalpy and selects
+the reached solid, mushy or liquid branch in the same atomic reset. A
+single impulse can cross both phase fronts; the transition count records
+each crossed front. The jump spends no simulation time and does not
+manufacture separate smooth steps.
+
+Delivery temperature is the enthalpy change divided by the complete
+entropy integral: `C ln(T1/T0)` on each sensible branch and
+`delta_H / T_melt` through the latent plateau. This permits the driver's
+existing impact and heat-route audit to close both energy and entropy.
+Rounding that cannot move enthalpy is booked as numerical loss and leaves
+the state and mode unchanged. Ordinary guard-driven smooth evolution is
+unchanged.
+
+Wrong ports return `None`; negative/nonfinite impulses, invalid
+temperatures, unrepresentable energy/entropy and cancellation refuse
+without changing the candidate. This remains a lumped equilibrium model,
+with no spatial Stefan-front or nonequilibrium melting claim.
+
+`tests/event_guards_and_resets.rs` includes closed-form heat and entropy
+cases across both fronts and an impact that melts a cell without advancing
+the heat-jump clock. Kernel and runtime rollback tests use explicit
+rate-only thermal receivers to retain coverage of unsupported impulses.
+
+
 ## Boundary-backed sources for adjoint studies (`3gc12.11.12`)
 
 `LoweringRegistry::with_boundary_backed_sources` lowers named constant power
@@ -190,6 +218,18 @@ two-cell contact through material conductivity, sampled control of the named
 cell, a thermostat sharing heat with ambient cooling, and atomic refusal on
 domain exit. `examples/phase_change_calorimeter` supplies authored synthetic card
 sources and a `.fsim` assembly with an independent temperature/energy oracle.
+
+Harmonic and piecewise-linear `heat_source` histories lower to the existing
+prescribed `Heater` on that cell's external `heat` route. They deliver the
+waveform's interval-mean power, negotiate every table knot, and add to existing
+constant heat, contacts, losses and controlled heaters. Constant and step
+`heat_source` histories retain their original timeline boundary path, including
+signed cooling. The waveform heater requires nonnegative power everywhere;
+it refuses a negative table knot or harmonic minimum, and all histories must
+carry power dimensions. The same caloric law and Explicit, backward Euler or
+SDIRK2 timeline still own the enthalpy and phase update. Regression tests compare
+ramps and harmonic loads with independent energy integrals across the latent
+plateau and with external cooling; this supplies no new heat-pump model.
 
 ## Mapped thermal interfaces in monolithic composition
 
@@ -357,11 +397,40 @@ constructors:
   curve off `T` or not `LinearInside`, and a branch's stiffness or time as a
   curve, are refused by name. A relaxation bushing may hold a force and couple on its
   second body, in its first body's axes (`DriveFrame::MaterialFirst`): one
-  constant source on each held component, the bushing's ports `drive_x` ..
+  source on each held component, the bushing's ports `drive_x` ..
   `drive_z` (N) and `couple_x` .. `couple_z` (N m), any other component 0.
-  A held force on a viscous bushing or film, a history that is not
-  constant, a source in other units and two sources on one component are
-  refused by name.
+  Constant, step, harmonic and piecewise-linear histories supply interval
+  means to the native actuator; step changes and table knots end a step.
+  The first body receives the equal and opposite wrench, and the native
+  conjugate rate accounts for both supplied and recovered work. Without a source,
+  the undriven topology is preserved. A held force on a viscous bushing or film,
+  a source in other units and two sources on one component refuse by name.
+  The actuator-program regression checks material-first force, equal and
+  opposite force/torque impulse, scheduled endpoints, and kinetic work.
+  Bodies in either network accept external sources on `force_x`, `force_y`,
+  `force_z` (world-frame forces at the centre of mass, N) and `torque_x`,
+  `torque_y`, `torque_z` (body-frame torques, N m). Constant, step, harmonic,
+  and piecewise-linear histories supply the interval mean held by the native
+  owner for each accepted step. Step changes and table knots are scheduled
+  boundaries; coincident events are deduplicated, and sources on the same
+  body axis add in declaration order. The native conjugate rates book their
+  boundary work, including recovery. Unspecified axes are zero; a body has
+  a torque port only when a torque source is declared. Source-free networks
+  retain their original zero-force path. These ports do not change the
+  default one-dimensional lowering of bodies outside a bushing network.
+  The spatial-source lowering tests check total momentum against analytic
+  history integrals, rotated force/torque frames and recovered kinetic work,
+  exact event times, wrong-unit refusals and unchanged unforced motion.
+  `LoweringRegistry::bind_constant_source` can replace a declared body-axis
+  constant's held value with a caller-latched scalar while retaining that
+  declaration, its units, native owner, receipt and power accounting. Other
+  authored programs on the axis continue to add. The caller must hold the
+  value finite and unchanged throughout the kernel step, including retries;
+  external closure state is not captured by a kernel checkpoint. Missing,
+  nonconstant, duplicate and unsupported bindings refuse by source name;
+  no binding may be silently ignored. The live spatial-source tests check
+  unchanged default motion, updated total impulse, additive static loads,
+  boundary work and rollback on a non-finite command.
 - `owners::thermal`: thermal solids whose material card names a registered
   caloric law lower to the cells of one fs-thermal `ThermalTimeline`. The
   card picks the path: a model-bearing card on a thermal-only `Solid` moves
@@ -758,6 +827,23 @@ semantics. No reset, priority-dependent reset ordering, or impact law is
 introduced. `tests/event_sets.rs` covers competing physical thresholds,
 declaration order, exact later roots, unresolved simultaneous brackets,
 initial-zero validation, scalar parity, shared physics work and full rollback.
+
+## Observing hybrid endpoints before reset heat
+
+`System::step_hybrid_observed` and `step_hybrid_toward_observed` return the
+ordinary hybrid report plus an optional caller-defined observation. The
+`FnOnce` observer reads the retained smooth endpoint before component resets
+and heat impulses, never a discarded trial. A reset at entry has no elapsed
+time and returns no observation. Other successful calls observe exactly once,
+including the guard-free fast path. Existing unobserved APIs use this same
+driver without adding checkpoints or changing accepted arithmetic.
+
+Observations remain provisional until reset and thermal audits succeed. A
+later refusal drops the value and restores the kernel's entry checkpoint;
+the observer must not publish external state that the kernel cannot rewind.
+No physics-state snapshot or new integrator is exposed. The impact/anvil tests
+in `tests/event_guards_and_resets.rs` distinguish pre-impact temperature and
+velocity from the accepted reset, and cover entry resets and reset refusal.
 
 ## Scalar monotone feedback
 

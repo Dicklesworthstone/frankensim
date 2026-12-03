@@ -26,7 +26,9 @@
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_ports::StableId;
-use fs_ports::component::{Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt};
+use fs_ports::component::{
+    Class, Component, HeatImpulseReceipt, PortRole, PortSpec, PortTangent, Proposal, Receipt,
+};
 
 use super::{
     EnthalpyEntropyMean, EquilibriumEnthalpyPhaseCurve, EquilibriumPhaseState, PhaseStateError,
@@ -111,10 +113,20 @@ impl UniformEnthalpyBody {
                 "a uniform enthalpy body requires a positive finite timestep",
             ));
         }
+        self.heat_step(old, dt_s * heat_w, cx)
+    }
+
+    /// The chart responds to an amount of heat, independently of whether
+    /// that heat arrived over a finite interval or in an instantaneous reset.
+    fn heat_step(
+        &self,
+        old: &EquilibriumPhaseState,
+        heat_j: f64,
+        cx: &Cx<'_>,
+    ) -> Result<(EquilibriumPhaseState, EnthalpyEntropyMean, f64), PhaseStateError> {
         if old.phase_curve_identity() != self.curve.identity() {
             return Err(PhaseStateError::StateCurveMismatch);
         }
-        let heat_j = dt_s * heat_w;
         let initial = old.specific_enthalpy_j_kg();
         // Heat too small to move the enthalpy leaves the state as it is, to
         // the bit and with its identity, as the chart's own advance does
@@ -134,6 +146,42 @@ impl UniformEnthalpyBody {
             || cx.is_cancel_requested(),
         )?;
         Ok((endpoint, mean, heat_j))
+    }
+
+    fn heat_receipt(
+        &self,
+        old: &EquilibriumPhaseState,
+        endpoint: &EquilibriumPhaseState,
+        heat_j: f64,
+    ) -> Result<Receipt, PhaseStateError> {
+        let (initial, reached) = (
+            old.specific_enthalpy_j_kg(),
+            endpoint.specific_enthalpy_j_kg(),
+        );
+        // The represented change, as the chart's other owners form it.
+        let stored_change_j = self.mass_kg * (reached - initial);
+        let scale = self.mass_kg * (initial.abs() + reached.abs()) + heat_j.abs();
+        let receipt = Receipt {
+            stored_change_j,
+            dissipated_j: 0.0,
+            // What forming the new enthalpy rounded away of the heat.
+            numerical_loss_j: heat_j - stored_change_j,
+            // The body's entropy change is the heat over the returned
+            // temperature, apart from the booked numerical loss.
+            entropy_generated_j_per_k: 0.0,
+            energy_tolerance_j: 64.0 * f64::EPSILON * scale + f64::MIN_POSITIVE,
+            residual: 0.0,
+            tolerance: 0.0,
+        };
+        if !(stored_change_j.is_finite()
+            && receipt.numerical_loss_j.is_finite()
+            && receipt.energy_tolerance_j.is_finite())
+        {
+            return Err(refused(
+                "a uniform enthalpy body's energy account is unrepresentable",
+            ));
+        }
+        Ok(receipt)
     }
 
     /// Slope of the returned temperature in the heat rate [K/W] at the step
@@ -272,37 +320,38 @@ impl Component for UniformEnthalpyBody {
             ));
         };
         let (endpoint, mean, heat_j) = self.step(old, dt_s, inputs, cx)?;
-        let (initial, reached) = (
-            old.specific_enthalpy_j_kg(),
-            endpoint.specific_enthalpy_j_kg(),
-        );
-        // The represented change, as the chart's other owners form it.
-        let stored_change_j = self.mass_kg * (reached - initial);
-        let scale = self.mass_kg * (initial.abs() + reached.abs()) + heat_j.abs();
-        let receipt = Receipt {
-            stored_change_j,
-            dissipated_j: 0.0,
-            // What forming the new enthalpy rounded away of the heat.
-            numerical_loss_j: heat_j - stored_change_j,
-            // The body's entropy change is the heat over the returned
-            // temperature exactly, so it generates none.
-            entropy_generated_j_per_k: 0.0,
-            energy_tolerance_j: 64.0 * f64::EPSILON * scale + f64::MIN_POSITIVE,
-            residual: 0.0,
-            tolerance: 0.0,
-        };
-        if !(stored_change_j.is_finite()
-            && receipt.numerical_loss_j.is_finite()
-            && receipt.energy_tolerance_j.is_finite())
-        {
-            return Err(refused(
-                "a uniform enthalpy body's energy account is unrepresentable",
-            ));
-        }
+        let receipt = self.heat_receipt(old, &endpoint, heat_j)?;
         poll(cx)?;
         *new = endpoint;
         *returned = mean.temperature_k;
         Ok(Proposal::Step(receipt))
+    }
+
+    fn receive_heat_impulse(
+        &self,
+        old: &EquilibriumPhaseState,
+        port: usize,
+        heat_j: f64,
+        new: &mut EquilibriumPhaseState,
+        cx: &Cx<'_>,
+    ) -> Result<Option<HeatImpulseReceipt>, PhaseStateError> {
+        poll(cx)?;
+        if port != 0 {
+            return Ok(None);
+        }
+        if !(heat_j.is_finite() && heat_j >= 0.0) {
+            return Err(refused(
+                "a uniform enthalpy body requires a nonnegative finite heat impulse",
+            ));
+        }
+        let (endpoint, mean, _) = self.heat_step(old, heat_j, cx)?;
+        let receipt = self.heat_receipt(old, &endpoint, heat_j)?;
+        poll(cx)?;
+        *new = endpoint;
+        Ok(Some(HeatImpulseReceipt {
+            receipt,
+            temperature_k: mean.temperature_k,
+        }))
     }
 }
 

@@ -16,6 +16,45 @@ const { WasmRuntime } = require(path.join(pkgDir, "fs_runtime_wasm.js"));
 const f64Bits = (arr, idx) => new BigUint64Array(arr.buffer, arr.byteOffset, arr.length)[idx];
 const f32Bits = (arr, idx) => new Uint32Array(arr.buffer, arr.byteOffset, arr.length)[idx];
 
+test("checkpoint restores staged inputs, render history and refusal state", () => {
+  const fsim = fs.readFileSync(path.join(repoRoot, "examples/assemblies/forced_oscillator.fsim"));
+  const steel = fs.readFileSync(
+    path.join(repoRoot, "examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"),
+  );
+  const lengths = new Uint32Array([steel.length]);
+  const rt = WasmRuntime.load(fsim, steel, lengths, undefined);
+  const other = WasmRuntime.load(fsim, steel, lengths, undefined);
+  let saved;
+  try {
+    rt.step(0.001);
+    rt.set_input_by_name("load", -5);
+    saved = rt.checkpoint();
+    assert.equal(saved.time_s(), rt.time_s());
+    assert.equal(saved.steps(), rt.steps());
+    assert.equal(saved.is_halted(), false);
+    const expected = new Float32Array(32);
+    assert.equal(rt.render_f32(0, 0.001, 1, expected), expected.length);
+    const ledger = rt.ledger();
+    assert.throws(() => rt.step(-1));
+    rt.restore(saved);
+    assert.equal(rt.is_halted(), false);
+    assert.equal(rt.take_refusal(), undefined);
+    const actual = new Float32Array(32);
+    assert.equal(rt.render_f32(0, 0.001, 1, actual), actual.length);
+    assert.deepEqual([...actual], [...expected]);
+    assert.equal(rt.ledger(), ledger);
+    assert.throws(
+      () => other.restore(saved),
+      (err) => JSON.parse(String(err)).code === "checkpoint-restore-refused",
+    );
+    assert.equal(other.time_s(), 0);
+  } finally {
+    saved?.free();
+    rt.free();
+    other.free();
+  }
+});
+
 test("forced_oscillator.fsim wasm matches native Rust bit-for-bit", () => {
   const fsim = fs.readFileSync(path.join(repoRoot, "examples/assemblies/forced_oscillator.fsim"));
   const steel = fs.readFileSync(

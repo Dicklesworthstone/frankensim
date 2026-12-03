@@ -5,6 +5,9 @@
 
 #[path = "lowering_registry/thermal_contact.rs"]
 mod thermal_contact;
+#[cfg(feature = "slices")]
+#[path = "lowering_registry/mbd_sources.rs"]
+mod mbd_sources;
 
 use std::collections::{BTreeMap, BTreeSet};
 

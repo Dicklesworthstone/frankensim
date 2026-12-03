@@ -16,6 +16,12 @@ use fs_system::elements::{Motion, Pose};
 use fs_system::lowering::Observed;
 use fs_system::{LoweredSystem, LoweringRegistry, ParameterProvenance};
 
+#[path = "runtime_core/checkpoint.rs"]
+mod checkpoint;
+
+#[path = "runtime_core/spatial_inputs.rs"]
+mod spatial_inputs;
+
 const FORCED_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/forced_oscillator.fsim");
 const TWO_MASS_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/two_mass_chain.fsim");
 const CONDUCTION_FSIM: &[u8] =
@@ -30,6 +36,181 @@ const RUB298_FSIM: &[u8] =
     include_bytes!("../../../examples/assemblies/rubber_mount_creep_298k.fsim");
 const SLIDER_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/thermo_mech_slider.fsim");
 const DRUM_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/drum_strike.fsim");
+
+fn bouncing_runtime(height: f64, velocity: f64, gravity: f64) -> AssemblyRuntime {
+    use fs_runtime::{ProbeBinding, ProbeDescriptor};
+    use fs_system::elements::{BouncingBody, BouncingState};
+    use fs_system::{RouteTemperature, SystemBuilder, heat_sink};
+
+    let mut builder = SystemBuilder::new();
+    let ball = builder
+        .add_with_tangent(
+            "ball",
+            BouncingBody::new(1.0, 0.0, 0.5).unwrap(),
+            BouncingState::new(height, velocity),
+        )
+        .unwrap();
+    let motion = builder.port(ball, "p").unwrap();
+    let heat = builder.port(ball, "heat").unwrap();
+    builder
+        .boundary(motion, Box::new(move |_, _, out| out[0] = -gravity))
+        .unwrap();
+    builder
+        .heat_route(
+            heat,
+            &[],
+            Some(heat_sink("floor", 300.0).unwrap()),
+            RouteTemperature::SinkEquivalent,
+        )
+        .unwrap();
+    let mut system = builder.seal().unwrap();
+    assert!(system.has_event_guards());
+    assert!(system.guess(heat, &[300.0]));
+    let probe = ProbeBinding {
+        descriptor: ProbeDescriptor {
+            index: 0,
+            name: "height".to_owned(),
+            kind: "custom".to_owned(),
+            target: "ball".to_owned(),
+            quantity: "position".to_owned(),
+            unit: "m".to_owned(),
+            dims: [1, 0, 0, 0, 0, 0],
+            offset: 0,
+            len: 1,
+            shape: Vec::new(),
+        },
+        reader: Box::new(move |system, out| {
+            out[0] = system.state::<BouncingState>(ball).unwrap().position_m;
+        }),
+    };
+    AssemblyRuntime::from_system("bounce", system, Vec::new(), vec![probe], 58).unwrap()
+}
+
+fn hybrid_limits() -> fs_runtime::EventSetConfig {
+    fs_runtime::EventSetConfig {
+        time_tolerance_s: 1.0e-12,
+        max_bisections: 64,
+    }
+}
+
+#[test]
+fn hybrid_runtime_completes_bouncing_interval_and_routes_restitution_heat() {
+    let mut runtime = bouncing_runtime(0.2, -1.0, 10.0);
+    assert_eq!(runtime.event_config(), None);
+    assert_eq!(runtime.step(0.3).unwrap_err().code, "event-config-required");
+    assert_eq!(runtime.time_s(), 0.0);
+    assert_eq!(runtime.steps(), 0);
+    assert!(!runtime.is_halted());
+    runtime.set_event_config(hybrid_limits()).unwrap();
+    for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let invalid = fs_runtime::EventSetConfig {
+            time_tolerance_s: tolerance,
+            ..hybrid_limits()
+        };
+        assert_eq!(
+            runtime.set_event_config(invalid).unwrap_err().code,
+            "invalid-event-config"
+        );
+        assert_eq!(runtime.event_config(), Some(hybrid_limits()));
+    }
+    assert!(
+        runtime
+            .set_event_config(fs_runtime::EventSetConfig {
+                max_bisections: 0,
+                ..hybrid_limits()
+            })
+            .is_err()
+    );
+
+    let report = runtime.step(0.3).unwrap();
+    assert_eq!(report.time_s, 0.3);
+    assert!((report.dt_s - 0.3).abs() < 1.0e-15);
+    assert!(runtime.steps() >= 2);
+    // Free flight reaches the floor at v = -sqrt(v0^2 + 2 g h).
+    // Restitution halves that speed, then the remaining interval is ballistic.
+    let speed = 5.0_f64.sqrt();
+    let impact_time = (speed - 1.0) / 10.0;
+    let remaining = 0.3 - impact_time;
+    let expected_height = 0.5 * speed * remaining - 5.0 * remaining * remaining;
+    let mut value = [0.0];
+    runtime.read_probes(&mut value).unwrap();
+    assert!((value[0] - expected_height).abs() < 2.0e-10);
+    let heat = 0.5 * (1.0 - 0.5_f64.powi(2)) * speed * speed;
+    assert!((runtime.ledger().sink_heat_j() - heat).abs() < 2.0e-10);
+    assert!((runtime.ledger().total_dissipated_j() - heat).abs() < 2.0e-10);
+    assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-10);
+}
+
+#[test]
+fn hybrid_runtime_accepts_a_reset_at_entry_without_losing_requested_time() {
+    let mut runtime = bouncing_runtime(0.0, -2.0, 0.0);
+    runtime.set_event_config(hybrid_limits()).unwrap();
+    let report = runtime.step(0.1).unwrap();
+    assert_eq!(report.time_s, 0.1);
+    assert_eq!(report.dt_s, 0.1);
+    let mut value = [0.0];
+    runtime.read_probes(&mut value).unwrap();
+    assert!((value[0] - 0.1).abs() < 1.0e-12);
+    assert!((runtime.ledger().sink_heat_j() - 1.5).abs() < 1.0e-12);
+    assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-12);
+}
+
+#[test]
+fn hybrid_runtime_event_budget_refusal_preserves_state_and_silences_render() {
+    let mut runtime = bouncing_runtime(0.2, -1.0, 10.0);
+    runtime
+        .set_event_config(fs_runtime::EventSetConfig {
+            max_bisections: 1,
+            ..hybrid_limits()
+        })
+        .unwrap();
+    assert_eq!(runtime.step(0.3).unwrap_err().code, "kernel-event-refused");
+    assert_eq!(runtime.time_s(), 0.0);
+    assert_eq!(runtime.steps(), 0);
+    let mut value = [0.0];
+    runtime.read_probes(&mut value).unwrap();
+    assert_eq!(value[0], 0.2);
+    assert_eq!(runtime.ledger().sink_heat_j(), 0.0);
+    assert_eq!(runtime.take_refusal().unwrap().code, "kernel-event-refused");
+    assert!(runtime.take_refusal().is_none());
+    let mut samples = [1.0_f32; 4];
+    assert_eq!(runtime.render_f32(0, 0.3, 1, &mut samples), 0);
+    assert_eq!(samples, [0.0; 4]);
+
+    let mut unconfigured = bouncing_runtime(0.2, -1.0, 10.0);
+    samples.fill(1.0);
+    assert_eq!(unconfigured.render_f32(0, 0.3, 1, &mut samples), 0);
+    assert!(unconfigured.is_halted());
+    assert_eq!(samples, [0.0; 4]);
+    assert_eq!(
+        unconfigured.take_refusal().unwrap().code,
+        "event-config-required"
+    );
+}
+
+#[test]
+fn hybrid_runtime_render_preserves_sample_clock_across_impacts() {
+    let mut reference = bouncing_runtime(0.2, -1.0, 10.0);
+    let mut rendered = bouncing_runtime(0.2, -1.0, 10.0);
+    reference.set_event_config(hybrid_limits()).unwrap();
+    rendered.set_event_config(hybrid_limits()).unwrap();
+    let mut expected = [0.0_f32; 6];
+    let mut probe = [0.0];
+    for sample in &mut expected {
+        reference.step(0.05).unwrap();
+        reference.read_probes(&mut probe).unwrap();
+        *sample = probe[0] as f32;
+    }
+    let mut actual = [0.0_f32; 6];
+    assert_eq!(rendered.render_f32(0, 0.05, 1, &mut actual), actual.len());
+    assert_eq!(actual, expected);
+    assert_eq!(rendered.time_s(), reference.time_s());
+    assert!((rendered.time_s() - 0.3).abs() < 1.0e-15);
+    assert_eq!(
+        rendered.ledger().sink_heat_j(),
+        reference.ledger().sink_heat_j()
+    );
+}
 
 const STEEL_PACK: &[u8] = include_bytes!(
     "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"

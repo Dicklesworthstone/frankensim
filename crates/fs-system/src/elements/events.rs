@@ -12,8 +12,8 @@ use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_matdb::{InterfaceSystemCard, PropertyValue};
 use fs_ports::PortKind;
 use fs_ports::component::{
-    Class, Component, GuardDirection, PortRole, PortSpec, PortTangent, Proposal, Receipt,
-    ResetReceipt,
+    Class, Component, GuardDirection, HeatImpulseReceipt, PortRole, PortSpec, PortTangent,
+    Proposal, Receipt, ResetReceipt,
 };
 use fs_qty::Dims;
 
@@ -431,7 +431,8 @@ pub struct PhaseChangeState {
     pub enthalpy_j: f64,
     /// Active discrete phase branch.
     pub mode: PhaseMode,
-    /// Count of solidus/liquidus phase-front transitions processed via `apply_reset`.
+    /// Count of solidus/liquidus phase-front transitions processed by resets
+    /// or crossed by instantaneous heat absorption.
     pub transitions: u64,
 }
 
@@ -442,6 +443,9 @@ pub struct PhaseChangeState {
 /// Port:
 /// - `heat` (`Heat`, `FlowIn`): receives heat rate [W], returns midpoint
 ///   temperature [K] on the active phase branch.
+/// - The same port accepts instantaneous nonnegative heat impulses. An
+///   impulse can cross either or both phase fronts without advancing time;
+///   it returns the entropy-conjugate temperature over the complete jump.
 ///
 /// # No-claim boundaries
 /// - Models a spatially lumped equilibrium phase-change cell with constant
@@ -753,6 +757,84 @@ impl Component for PhaseChangeCell {
             },
         };
         Ok(ResetReceipt::mode_switch(0.0))
+    }
+
+    fn receive_heat_impulse(
+        &self,
+        old: &PhaseChangeState,
+        port: usize,
+        heat_j: f64,
+        new: &mut PhaseChangeState,
+        cx: &Cx<'_>,
+    ) -> Result<Option<HeatImpulseReceipt>, ElementError> {
+        cx.checkpoint()?;
+        if port != 0 {
+            return Ok(None);
+        }
+        nonnegative("phase-change heat impulse [J]", heat_j)?;
+        let before = positive("phase-change initial enthalpy [J]", old.enthalpy_j)?;
+        let old_k = temperature(self.temperature_k(old))?;
+        let after = finite("phase-change impulse enthalpy [J]", before + heat_j)?;
+        let stored_change_j = after - before;
+        let mut endpoint = *old;
+        let representative_k = if stored_change_j == 0.0 {
+            old_k
+        } else {
+            // Integrate dS = dH/T on the owner's original three branches.
+            // Sensible intervals give C ln(T1/T0); the latent interval
+            // gives delta_H / T_melt. No trial duration is introduced.
+            let mut entropy_j_k = 0.0;
+            let solid_end = after.min(self.h_solidus_j);
+            if before < solid_end {
+                entropy_j_k +=
+                    self.mass_kg * self.c_solid_j_kg_k * ((solid_end - before) / before).ln_1p();
+            }
+            let latent_start = before.max(self.h_solidus_j);
+            let latent_end = after.min(self.h_liquidus_j);
+            if latent_start < latent_end {
+                entropy_j_k += (latent_end - latent_start) / self.t_melt_k;
+            }
+            let liquid_start = before.max(self.h_liquidus_j);
+            if liquid_start < after {
+                let capacity = self.mass_kg * self.c_liquid_j_kg_k;
+                let start_k = self.t_melt_k + (liquid_start - self.h_liquidus_j) / capacity;
+                entropy_j_k += capacity * (((after - liquid_start) / capacity) / start_k).ln_1p();
+            }
+            positive("phase-change impulse entropy [J/K]", entropy_j_k)?;
+            endpoint.enthalpy_j = after;
+            endpoint.mode = if after < self.h_solidus_j {
+                PhaseMode::Solid
+            } else if after < self.h_liquidus_j {
+                PhaseMode::Mushy
+            } else {
+                PhaseMode::Liquid
+            };
+            let rank = |mode| match mode {
+                PhaseMode::Solid => 0_u64,
+                PhaseMode::Mushy => 1,
+                PhaseMode::Liquid => 2,
+            };
+            endpoint.transitions = old
+                .transitions
+                .saturating_add(rank(endpoint.mode).saturating_sub(rank(old.mode)));
+            temperature(self.temperature_k(&endpoint))?;
+            temperature(stored_change_j / entropy_j_k)?
+        };
+        let mut receipt = Receipt::lossless(
+            stored_change_j,
+            roundoff(before.abs() + after.abs() + heat_j),
+        );
+        receipt.numerical_loss_j = heat_j - stored_change_j;
+        finite(
+            "phase-change impulse energy allowance [J]",
+            receipt.energy_tolerance_j,
+        )?;
+        cx.checkpoint()?;
+        *new = endpoint;
+        Ok(Some(HeatImpulseReceipt {
+            receipt,
+            temperature_k: representative_k,
+        }))
     }
 }
 
