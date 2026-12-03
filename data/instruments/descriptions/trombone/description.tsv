@@ -1,0 +1,18 @@
+frankensim.lip-description.v1
+key	value	unit	status	source
+description_id	trombone-conn-88h-braden2006-cullen2000-v1	-	authored	-
+family	tenor trombone, large-bore Conn 88H template in 1st position (Braden 2006 Table 5.1 + Fig. 5.3 leadpipe, Cullen 2000 Table A.2 embouchure 7 artificial lip)	-	authored	-
+head_first_position	data/instruments/descriptions/trombone/tenor-trombone.head	path	published-model	Braden (2006) PhD Edinburgh Table 5.1 p.72 & Fig. 5.3 digitized leadpipe (braden2006-fig5-3-leadpipe.tsv) + Cullen (2000) Table A.2 embouchure 7 (cullen2000-tableA2-lip-parameters.tsv)
+lip.model	Cullen (2000) Table A.2 embouchure 7 artificial latex lips (fL1=204.5 Hz, QL1=7.0, 1/mu=0.063 m2/kg, b=12 mm, H0=0.53 mm)	-	published-measured	cullen2000-tableA2-lip-parameters.tsv (outward-striking mode L1 only; human inward mode L2 unmodelled)
+audio.rate_hz	19200	Hz	authored	19.2 kHz mechanics & output clock (Nyquist 9.6 kHz, ka=19.1 <= 20 admission bound on 0.1086 m bell)
+audio.duration_s	4	s	authored	Default held-note render duration (4 s)
+gesture.control_rate_hz	700	Hz	authored	Lip/blowing gesture control clock
+gesture.sustain_ramp_s	5e-1	s	authored	Attack-to-sustain relaxation ramp (0.5 s)
+output.prefix	TenorTrombone	-	authored	UIowa MIS name prefix (population stand-in; UIowa model is NA)
+output.file_pattern	{note}.performance	-	authored	Matches trombone/render.sh hold-t<pre-stress>.performance naming
+note.hold-t5e-1	head_first_position 5e-1 1.2e4 6e3 - 5e-2 8e-1	-	derived	1st-position hold at pre-stress 0.5 (12 kPa attack 50 ms -> 0.8 s, 6 kPa sustain above linearized threshold)
+note.hold-t6e-1	head_first_position 6e-1 1.2e4 6e3 - 5e-2 8e-1	-	derived	1st-position hold at pre-stress 0.6 (12 kPa attack 50 ms -> 0.8 s, 6 kPa sustain above linearized threshold)
+note.hold-t7e-1	head_first_position 7e-1 1.2e4 6e3 - 5e-2 8e-1	-	derived	1st-position hold at pre-stress 0.7 (12 kPa attack 50 ms -> 0.8 s, 6 kPa sustain above linearized threshold)
+note.hold-t8.5e-1	head_first_position 8.5e-1 1.2e4 6e3 - 5e-2 8e-1	-	derived	1st-position hold at pre-stress 0.85 (12 kPa attack 50 ms -> 0.8 s, 6 kPa sustain above linearized threshold)
+note.hold-t1e0	head_first_position 1e0 1.2e4 7.132e3 - 5e-2 8e-1	-	derived	1st-position hold at pre-stress 1.0 (sustain scaled by linearized threshold ratio 6000/5664*6733 = 7132 Pa)
+note.hold-t1.15e0	head_first_position 1.15e0 1.2e4 6.22e3 - 5e-2 8e-1	-	derived	1st-position hold at pre-stress 1.15 (sustain scaled by linearized threshold ratio 6000/8161*8460 = 6220 Pa; below threshold)
