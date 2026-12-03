@@ -3650,3 +3650,152 @@ fn precision_and_fidelity_ladder_populate_roundoff_and_model_form_budgets() {
         );
     }
 }
+
+/// End-to-end emergence test of the tracked `examples/assemblies/pocket_watch_escapement.fsim`
+/// composing all three `.13.2` card-backed slices with zero hard-coded damping or friction:
+/// music-wire balance + spiral hairspring (`steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk`),
+/// lubricated pivot `shear-film` (`shell-heat-transfer-oil-s2-2011.fsmcdpk`), and Swiss-lever
+/// `anchor-escapement` (`bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk`).
+#[test]
+fn pocket_watch_escapement_assembly_composes_oil_and_bougoffa_cards_end_to_end() {
+    let packs = CardPackSet::admit(vec![
+        RawCardPack {
+            kind: CardPackKind::Material,
+            source: "steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk".to_owned(),
+            bytes: include_bytes!(
+                "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+            )
+            .to_vec(),
+            expect: None,
+        },
+        RawCardPack {
+            kind: CardPackKind::Material,
+            source: "shell-heat-transfer-oil-s2-2011.fsmcdpk".to_owned(),
+            bytes: include_bytes!(
+                "../../../examples/assemblies/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk"
+            )
+            .to_vec(),
+            expect: None,
+        },
+        RawCardPack {
+            kind: CardPackKind::Interface,
+            source: "bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk".to_owned(),
+            bytes: include_bytes!(
+                "../../../examples/assemblies/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk"
+            )
+            .to_vec(),
+            expect: None,
+        },
+    ])
+    .expect("admit pocket watch card packs");
+
+    let base_src = include_str!("../../../examples/assemblies/pocket_watch_escapement.fsim");
+    let ledger = Ledger::open(":memory:").unwrap();
+
+    let extract_peaks = |turn: &[f64]| -> Vec<f64> {
+        turn.windows(3)
+            .filter(|w| (w[1] > w[0] && w[1] >= w[2]) || (w[1] < w[0] && w[1] <= w[2]))
+            .map(|w| w[1].abs())
+            .collect()
+    };
+    let tail_mean = |peaks: &[f64]| -> f64 {
+        assert!(peaks.len() >= 12, "too few oscillations: {}", peaks.len());
+        peaks[peaks.len() - 8..].iter().sum::<f64>() / 8.0
+    };
+    let energy_residual = |wj: &str| -> f64 {
+        wj.split("\"energy_residual_j\":")
+            .nth(1)
+            .unwrap()
+            .split([',', '}'])
+            .next()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+            .abs()
+    };
+
+    // Exact closed-form equilibrium amplitude for (mu_pallet, rho_oil, nu_oil).
+    let pi = std::f64::consts::PI;
+    let inertia = 7800.0 * (0.01 * 0.01 * 0.001) * (0.01 * 0.01 + 0.01 * 0.01) / 12.0;
+    let k_hair = 212.0e9 * 0.0003 * 0.000_05_f64.powi(3) / (12.0 * 2.0 * pi * 0.0015 * 12.0);
+    let omega0 = (k_hair / inertia).sqrt();
+    let f0 = omega0 / (2.0 * pi);
+    let j_disk = 6.0e-6_f64 * 6.0e-6_f64 / (2.0 * pi);
+    let pred_amp = |mu_pallet: f64, rho_oil: f64, nu_oil: f64| -> f64 {
+        let c_theta = (rho_oil * nu_oil) * j_disk / 5.0e-6;
+        let tan_a = 0.45_f64.tan();
+        let eta = (1.0 - mu_pallet * tan_a) / (1.0 + mu_pallet / tan_a);
+        let w_net = 0.5 * 2.5e-5 * (eta * 0.30 - (mu_pallet + 0.15_f64.tan()) * 0.10);
+        (2.0 * w_net / (pi * c_theta * omega0)).sqrt()
+    };
+
+    // 1. Nominal assembly at 323.15 K (Bougoffa mu=0.24, Shell S2 rho=843.5, nu=2.16167e-5).
+    let id_nom = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, base_src).unwrap()).unwrap();
+    let exp_nom = explain_assembly_run(&ledger, id_nom).unwrap();
+    let turn_nom = extract_probe_values(exp_nom.probe_series_json.as_deref(), "turn");
+    let peaks_nom = extract_peaks(&turn_nom);
+    let early_amp = peaks_nom[..4].iter().sum::<f64>() / 4.0;
+    let amp_nom = tail_mean(&peaks_nom);
+    let a_star_nom = pred_amp(0.24, 843.5, 2.5e-5 + (4.7e-6 - 2.5e-5) / 6.0);
+    assert!(
+        amp_nom > early_amp + 0.4,
+        "escapement must pump amplitude up from {early_amp} to {amp_nom}"
+    );
+    assert!(
+        (amp_nom - a_star_nom).abs() / a_star_nom < 0.015,
+        "nominal emergent amplitude {amp_nom} vs closed form {a_star_nom}"
+    );
+    let up_zcs: Vec<usize> = turn_nom
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| w[0] <= 0.0 && w[1] > 0.0)
+        .map(|(i, _)| i + 1)
+        .collect();
+    let tail_freq =
+        8.0 / ((up_zcs[up_zcs.len() - 1] - up_zcs[up_zcs.len() - 9]) as f64 * 0.001);
+    assert!(
+        tail_freq < f0 && (f0 - tail_freq) / f0 < 0.01,
+        "Airy impulse-after-BDC rate shift must slightly retard clock: {tail_freq} vs f0={f0}"
+    );
+    assert!(energy_residual(exp_nom.window_ledger_json.as_deref().unwrap()) <= 1.0e-12);
+    let rcpt = exp_nom.lowering_receipt_json.as_deref().unwrap();
+    assert!(rcpt.contains("pallet-friction-coefficient.held"));
+    assert!(rcpt.contains("fluid_kinematic_viscosity"));
+    assert!(rcpt.contains("torsional_damping"));
+
+    // 2. Higher Bougoffa pallet friction (473.15 K, mu=0.39) lowers emergent amplitude.
+    let src_hot_pallet = base_src.replace(":query-at (T 323.15K", ":query-at (T 473.15K");
+    let id_hot =
+        SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src_hot_pallet).unwrap()).unwrap();
+    let exp_hot = explain_assembly_run(&ledger, id_hot).unwrap();
+    let amp_hot = tail_mean(&extract_peaks(&extract_probe_values(
+        exp_hot.probe_series_json.as_deref(),
+        "turn",
+    )));
+    let a_star_hot = pred_amp(0.39, 843.5, 2.5e-5 + (4.7e-6 - 2.5e-5) / 6.0);
+    assert!(
+        (amp_hot - a_star_hot).abs() / a_star_hot < 0.02 && amp_hot < amp_nom - 0.3,
+        "higher pallet friction must lower amplitude: got {amp_hot} vs {a_star_hot} (nom {amp_nom})"
+    );
+    assert!(energy_residual(exp_hot.window_ledger_json.as_deref().unwrap()) <= 1.0e-12);
+
+    // 3. Cooler Shell S2 pivot oil (293.15 K, 5.87x higher viscosity) cuts amplitude in half.
+    let src_cool_oil = base_src
+        .replace(
+            ":fluid-at (temperature 323.15K",
+            ":fluid-at (temperature 293.15K",
+        )
+        .replace(":horizon 10.0s", ":horizon 4.0s");
+    let id_cool =
+        SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src_cool_oil).unwrap()).unwrap();
+    let exp_cool = explain_assembly_run(&ledger, id_cool).unwrap();
+    let amp_cool = tail_mean(&extract_peaks(&extract_probe_values(
+        exp_cool.probe_series_json.as_deref(),
+        "turn",
+    )));
+    assert!(
+        amp_cool < 0.5 * amp_nom && amp_cool > 0.55,
+        "cooler pivot oil must sharply cut amplitude while still ticking: {amp_cool} vs nom {amp_nom}"
+    );
+    assert!(energy_residual(exp_cool.window_ledger_json.as_deref().unwrap()) <= 1.0e-12);
+}
