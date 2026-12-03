@@ -172,6 +172,7 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
             damping: Some(QtyAny::dimensionless(0.25)),
             stiffness: None,
             spring: None,
+            rest: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -303,6 +304,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
             damping: None,
             stiffness: None,
             spring: None,
+            rest: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![
@@ -415,6 +417,7 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
             damping: None,
             stiffness: None,
             spring: None,
+            rest: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -637,6 +640,7 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
             damping: None,
             stiffness: None,
             spring: None,
+            rest: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -1131,6 +1135,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 damping: Some(QtyAny::dimensionless(1.0e-7)),
                 stiffness: None,
                 spring: None,
+                rest: None,
             },
             JointDecl {
                 name: "escape_pivot".to_owned(),
@@ -1144,6 +1149,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 damping: Some(QtyAny::dimensionless(2.0e-8)),
                 stiffness: None,
                 spring: None,
+                rest: None,
             },
             JointDecl {
                 name: "balance_staff".to_owned(),
@@ -1160,6 +1166,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 damping: Some(QtyAny::dimensionless(5.0e-9)),
                 stiffness: None,
                 spring: None,
+                rest: None,
             },
         ],
         gear_meshes: vec![GearMeshDecl {

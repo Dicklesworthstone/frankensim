@@ -5066,6 +5066,13 @@ fn refuse_turning_parent(
 /// be a turn about `n`, `2 atan2(v . n, w)`, and its angular velocity must lie
 /// along `n`. Its position is the pivot's place, not a coordinate, and it may
 /// not translate.
+/// The turn about the unit axis `n` of the start orientation `q` (`[w, x, y, z]`).
+fn start_turn(q: [f64; 4], n: [f64; 3]) -> f64 {
+    let v = [q[1], q[2], q[3]];
+    let half = v.iter().zip(n).map(|(v, n)| v * n).sum::<f64>();
+    2.0 * half.atan2(q[0])
+}
+
 fn revolute_initial_motion(
     init: &fs_scenario::assembly::draft::DraftInitialState,
     scope: &str,
@@ -5094,7 +5101,7 @@ fn revolute_initial_motion(
         let v = init.linear_velocity.map(|v| v.value);
         return Err(refuse("initial.linear_velocity", format!("{v:?}")));
     }
-    let turn = 2.0 * half.atan2(q[0]);
+    let turn = start_turn(q, n);
     let (name, field) = ("initial_turn_rad", "initial.orientation");
     rec.record_declared_field(name, turn, Dims::NONE, scope, field);
     let (name, field) = ("initial_angular_velocity_rad_s", "initial.angular_velocity");
@@ -5695,6 +5702,23 @@ fn lower_fixed_joint(
     )
 }
 
+/// The extension a joint's spring starts at: zero, unloaded at the child's start, unless the
+/// joint declares a `rest`, where it is the rest less the child's start turn (the extension
+/// falls as the child turns on). The draft admits a rest on a revolute joint with a positive
+/// stiffness only.
+fn spring_start(ctx: &JointLoweringContext<'_>, scope: &str, rec: &mut ProvenanceRecorder) -> f64 {
+    let Some(rest) = ctx.joint.rest else {
+        return 0.0;
+    };
+    rec.record_declared_field("rest", rest.value, Dims::NONE, scope, "rest");
+    let parts = &ctx.draft.input().parts;
+    let child = parts.iter().find(|p| p.entity == ctx.joint.child);
+    let length = ctx.joint.axis.iter().map(|a| a * a).sum::<f64>().sqrt();
+    let n = ctx.joint.axis.map(|a| a / length);
+    let start = child.and_then(|p| p.initial.as_ref());
+    rest.value - start.map_or(0.0, |init| start_turn(init.orientation, n))
+}
+
 fn lower_1dof_joint(
     ctx: &JointLoweringContext<'_>,
     graph: &mut LoweringGraph,
@@ -5803,7 +5827,8 @@ fn lower_1dof_joint(
             "spring"
         };
         let name = format!("joint.{}.{suffix}", ctx.joint.name);
-        let node = graph.add_with_tangent_and_residual(&name, None, spring, 0.0)?;
+        let stretch = spring_start(ctx, &scope, &mut recorder);
+        let node = graph.add_with_tangent_and_residual(&name, None, spring, stretch)?;
         let a = graph.port(node, "a")?;
         let b = graph.port(node, "b")?;
         graph.attach_common_flow(child_port, a, 1.0);

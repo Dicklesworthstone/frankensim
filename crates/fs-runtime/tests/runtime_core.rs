@@ -36,6 +36,9 @@ const RUB298_FSIM: &[u8] =
     include_bytes!("../../../examples/assemblies/rubber_mount_creep_298k.fsim");
 const SLIDER_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/thermo_mech_slider.fsim");
 const DRUM_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/drum_strike.fsim");
+const ELEVATOR_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/elevator.fsim");
+const A36_PACK: &[u8] =
+    include_bytes!("../../../examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk");
 
 fn bouncing_runtime(height: f64, velocity: f64, gravity: f64) -> AssemblyRuntime {
     use fs_runtime::{ProbeBinding, ProbeDescriptor};
@@ -522,6 +525,15 @@ fn all_ten_example_assemblies_match_cli_registry() {
             &[STEEL_PACK],
             1.0e-3,
             50,
+            &[],
+        ),
+        // Past the latch's cut at step 32.
+        (
+            "elevator",
+            ELEVATOR_FSIM,
+            &[A36_PACK, ROPE_PACK, KATS_PACK],
+            1.0 / 1_048_576.0,
+            40,
             &[],
         ),
     ];
@@ -1322,6 +1334,212 @@ fn a_pawl_sized_revolute_child_swings_on_a_soft_torsional_spring() {
         }
         assert!(rt.ledger().energy_residual_j().abs() < 1.0e-9, "{dt}");
     }
+}
+
+/// The pawl-sized child on a leaf that rests at its joint's `:rest`, not at the start turn:
+/// O3b's leaf rests at 0 while its pawl starts retracted at 0.6 rad. The spring starts at the
+/// rest less the start turn, bit for bit, and the receipt records the rest; the turn is the
+/// discrete oscillator about the rest, `rest + (theta0 - rest) cos(k phi) + w0 / omega sin(k
+/// phi)`, `phi = 2 atan(omega dt / 2)`, within 16 eps a step.
+#[test]
+fn a_revolute_childs_leaf_rests_at_its_joints_rest_not_at_its_start() {
+    let ([lx, ly, lz], half, stiffness, dt) = ([0.04, 0.004, 0.011_82], 0.3_f64, 0.05, 1.0e-4);
+    let fsim = |w0: f64, rest: f64| {
+        let (c, s) = (half.cos(), half.sin());
+        format!(
+            r#"(assembly "pawl"
+  (version 1) (units "SI") (seed 0x23)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 1s :dt {dt:?}s :sample-rate 10000Hz)
+  (part "pawl" :kind rigid-body :geometry (box {lx}m {ly}m {lz}m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation ({c:?} {s:?} 0.0 0.0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity ({w0:?}rad/s 0.0rad/s 0.0rad/s)))
+  (probe "turn" :kind field-quantity :target "pawl"
+    :quantity "angle" :dims (0 0 0 0 0 0) :sample-rate 10000Hz)
+  (joint "pin" :kind revolute :parent root :child "pawl" :axis (1.0 0.0 0.0)
+    :stiffness {stiffness:?}N*m/rad :rest {rest:?}rad)
+)"#
+        )
+    };
+    let packs = PackCatalog::from_raw_bytes(&[STEEL_PACK]).unwrap();
+    for (w0, rest) in [(0.0, 0.0), (10.0, 0.25)] {
+        let text = fsim(w0, rest);
+        let admitted = admit_assembly_source(text.as_bytes(), &packs).unwrap();
+        let lowered = cli_registry()
+            .lower(&admitted.draft, &admitted.card_store)
+            .unwrap();
+        let part = &lowered.receipt.components[0].parameter_sources;
+        let (rho, theta0) = (source(part, "density"), source(part, "initial_turn_rad"));
+        let declared = source(&lowered.receipt.joints[0].parameter_sources, "rest");
+        assert_eq!(declared.to_bits(), rest.to_bits(), "the receipt's rest");
+        let leaf = lowered.node_map["joint.pin.spring"];
+        let stretch = *lowered.system.state::<f64>(leaf).unwrap();
+        let want = (rest - theta0).to_bits();
+        assert_eq!(stretch.to_bits(), want, "{rest}: the start stretch");
+        let inertia = rho * (lx * ly * lz) * (ly * ly + lz * lz) / 12.0;
+        let omega = (stiffness / inertia).sqrt();
+        let phi = 2.0 * (omega * dt / 2.0).atan();
+        let mut rt = AssemblyRuntime::load(text.as_bytes(), &[STEEL_PACK], None).unwrap();
+        let mut buf = vec![0.0; rt.snapshot_len()];
+        let at = rt.probes().probes[0].offset;
+        let size = rest.abs() + (theta0 - rest).abs() + w0 / omega;
+        for step in 1..=500_u32 {
+            let refusal = rt.step(dt).err();
+            assert!(refusal.is_none(), "{rest} {step}: {refusal:?}");
+            rt.read_probes(&mut buf).unwrap();
+            let k = f64::from(step);
+            let swing = (theta0 - rest) * (k * phi).cos() + w0 / omega * (k * phi).sin();
+            let tol = 16.0 * f64::EPSILON * size * k;
+            let off = (buf[at] - rest - swing).abs();
+            assert!(off <= tol, "{rest} {step}: {}", buf[at]);
+        }
+    }
+}
+
+/// A revolute joint with neither stiffness nor damping is free (a zero-effort member, receipted
+/// as `free_effort`): its child turns on the inertia its part lowers, as O3b's pawl does without
+/// its leaf. The rotor's turn grows by its spin each step, within 4 eps a step; its corner
+/// strikes a lossless ground plate and it leaves spinning back at its spin, within 1e-6. With no
+/// interface acting on it, it still lowers, and coasts.
+#[test]
+fn a_bare_revolute_joint_lets_its_child_turn_on_its_inertia_alone() {
+    let (w0, dt) = (2.0, ROTOR_DT);
+    let theta0 = 2.0 * ROTOR_HALF.sin().atan2(ROTOR_HALF.cos());
+    let face = rotor_tip_x(theta0) + 2.5e-4;
+    let text = pinned_rotor(w0, 2.5e-4, Some(""));
+    let lowered = lower_rotor(&text).unwrap();
+    let joint = &lowered.receipt.joints[0].parameter_sources;
+    assert_eq!(source(joint, "free_effort").to_bits(), 0.0_f64.to_bits());
+    let turn = rotor_turns(&text, theta0, 3000);
+    let free = |k: u32| theta0 + w0 * dt * f64::from(k);
+    let open = (1_u32..3000).take_while(|&k| rotor_tip_x(free(k)) < face);
+    let open = open.last().unwrap_or(0);
+    assert!(open > 100, "{open} free steps");
+    for (k, theta) in (0..=open).zip(&turn) {
+        let tol = 4.0 * f64::EPSILON * f64::from(k);
+        assert!((theta - free(k)).abs() <= tol, "free at {k}: {theta}");
+    }
+    let back = (turn[3000] - turn[2999]) / dt;
+    let off = (back + w0).abs();
+    assert!(off <= 1.0e-6 * w0, "struck back at {back} rad/s");
+    let coast = lower_rotor(&pinned_rotor(w0, 2.5e-4, None));
+    assert!(coast.is_ok(), "{:?}", coast.err());
+}
+
+/// A pressed start is declared: the rotor's corner overlaps the plate by `c` at rest, and the
+/// contact's `:initial-closure` states it to 1e-6 of the pose's closure; undeclared, or 2e-6
+/// of it off, the overlap is refused. The contact starts at the pose's closure (minus the
+/// receipt's start gap, bit for bit), and lossless it gives the rotor back the energy it
+/// stores, `(2/5) K c^(5/2)`, `K = (4/3) E* sqrt(R*)`: the rotor leaves at minus
+/// `sqrt(2 E / I)`, within 1e-6.
+#[test]
+fn a_declared_pressed_start_gives_the_rotor_back_the_energy_the_contact_stores() {
+    let c = 1.0e-4;
+    let theta0 = 2.0 * ROTOR_HALF.sin().atan2(ROTOR_HALF.cos());
+    let declared = |c: f64| format!(":initial-closure {c:?}m");
+    let undeclared = pinned_rotor(0.0, -c, Some(""));
+    let why = lower_rotor(&undeclared).err().unwrap_or_default();
+    assert!(why.contains("undeclared"), "{why}");
+    let off = pinned_rotor(0.0, -c, Some(&declared(c * (1.0 + 2.0e-6))));
+    let why = lower_rotor(&off).err().unwrap_or_default();
+    assert!(why.contains("not the pose's"), "{why}");
+    let text = pinned_rotor(0.0, -c, Some(&declared(c)));
+    let receipt = lower_rotor(&text).unwrap().receipt;
+    let hit = &receipt.interfaces[0].parameter_sources;
+    let names = ["start_gap", "initial_closure", "declared_closure"];
+    let [g0, start, said] = names.map(|n| source(hit, n));
+    assert_eq!(start.to_bits(), (-g0).to_bits(), "the pose's closure");
+    assert_eq!(said.to_bits(), c.to_bits(), "the declared closure");
+    let [e_star, r_star] = ["effective_modulus", "effective_radius"].map(|n| source(hit, n));
+    let mut parts = receipt.components.iter().map(|r| &r.parameter_sources[..]);
+    let has = |s: &&[ParameterProvenance]| s.iter().any(|p| p.parameter == "moment_of_inertia");
+    let inertia = source(parts.find(has).unwrap(), "moment_of_inertia");
+    let stored = 0.4 * (4.0 / 3.0) * e_star * r_star.sqrt() * start.powf(2.5);
+    let leave = -(2.0 * stored / inertia).sqrt();
+    let turn = rotor_turns(&text, theta0, 4000);
+    let open = rotor_tip_x(turn[4000]) < rotor_tip_x(theta0) - c;
+    assert!(open, "the corner has not left");
+    let rate = (turn[4000] - turn[3999]) / ROTOR_DT;
+    let off = (rate - leave).abs() / leave.abs();
+    assert!(off <= 1.0e-6, "{rate} rad/s, not {leave}");
+}
+
+/// Half the rotor's start turn about z [rad], and the step of its runs [s].
+const ROTOR_HALF: f64 = 0.25;
+const ROTOR_DT: f64 = 1.0e-5;
+
+/// The x of the rotor's corner `(0.25 -0.2 0)` [m] at the turn `t` about z.
+fn rotor_tip_x(t: f64) -> f64 {
+    0.25 * t.cos() + 0.2 * t.sin()
+}
+
+/// A hickory box on a bare revolute pin about z at the origin, at the turn `2 ROTOR_HALF` and
+/// spin `w0`, whose corner is `gap` [m] before a ground PET plate's face (an overlap if
+/// negative). The Hertz contact between them takes the extra `keys`; `None` drops it.
+fn pinned_rotor(w0: f64, gap: f64, keys: Option<&str>) -> String {
+    let theta0 = 2.0 * ROTOR_HALF.sin().atan2(ROTOR_HALF.cos());
+    let (lx, face) = (0.02, rotor_tip_x(theta0) + gap);
+    let wood = r#":material "carya-ovata" :query-at (T 293.15K moisture_content 0.12)
+    :physics (mechanics) :fidelity lumped"#;
+    let hit = keys.map_or(String::new(), |keys| {
+        format!(
+            r#"(interface "hit" :kind hertz-contact :a "rotor" :b "plate"
+    :point (0.25m -0.2m 0m) :normal (-1 0 0) :tip-radius 0.0004m
+    :maximum-force 100000N :maximum-penetration 0.001m {keys})"#
+        )
+    });
+    format!(
+        r#"(assembly "free"
+  (version 1) (units "SI") (seed 0x23)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.1s :dt {ROTOR_DT:?}s :sample-rate 100000Hz)
+  (part "rotor" :kind rigid-body :geometry (box 0.5m 0.4m 0.1m) {wood}
+    :initial (:position (0m 0m 0m) :orientation ({c:?} 0 0 {s:?})
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s {w0:?}rad/s)))
+  (part "plate" :kind driven-body :geometry (box {lx:?}m 0.1m 0.1m)
+    :material "polyethylene-terephthalate" :query-temp 293.15K :physics (mechanics) :fidelity lumped
+    :initial (:position ({px:?}m -0.07m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (probe "turn" :kind field-quantity :target "rotor"
+    :quantity "angle" :dims (0 0 0 0 0 0) :sample-rate 100000Hz)
+  (joint "pin" :kind revolute :parent root :child "rotor" :axis (0 0 1))
+  {hit}
+)"#,
+        c = ROTOR_HALF.cos(),
+        s = ROTOR_HALF.sin(),
+        px = face + lx / 2.0,
+    )
+}
+
+/// Lowers a `pinned_rotor` text, the refusal as its text.
+fn lower_rotor(text: &str) -> Result<LoweredSystem, String> {
+    let catalog = PackCatalog::from_raw_bytes(&[HICKORY_PACK, MYLAR_PACK]).unwrap();
+    let admitted = admit_assembly_source(text.as_bytes(), &catalog).unwrap();
+    let lowered = cli_registry().lower(&admitted.draft, &admitted.card_store);
+    lowered.map_err(|e| e.to_string())
+}
+
+/// The rotor's turn at the start and after each of `steps` steps of `ROTOR_DT` [rad].
+fn rotor_turns(text: &str, theta0: f64, steps: usize) -> Vec<f64> {
+    let packs = [HICKORY_PACK, MYLAR_PACK];
+    let mut rt = AssemblyRuntime::load(text.as_bytes(), &packs, None).unwrap();
+    let mut buf = vec![0.0; rt.snapshot_len()];
+    let at = rt.probes().probes[0].offset;
+    let mut turn = vec![theta0];
+    for _ in 0..steps {
+        rt.step(ROTOR_DT).unwrap();
+        rt.read_probes(&mut buf).unwrap();
+        turn.push(buf[at]);
+    }
+    turn
 }
 
 /// A box on a pin, carried by a slide, strikes a ground plate with its corner `d`; the receipt

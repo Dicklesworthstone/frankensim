@@ -2151,6 +2151,7 @@ pub fn admit_assembly_source_with_policy(
                         "damping",
                         "stiffness",
                         "spring",
+                        "rest",
                         "source",
                     ],
                     &scope,
@@ -2200,6 +2201,7 @@ pub fn admit_assembly_source_with_policy(
                                 .ok_or_else(|| err(format!("{scope} unknown spring `{s}`")))
                         })
                         .transpose()?,
+                    rest: kw.get("rest").map(|n| as_qty(n, "rest")).transpose()?,
                 });
             }
             "interface" => {
@@ -2234,6 +2236,7 @@ pub fn admit_assembly_source_with_policy(
                         "query-at",
                         "maximum-force",
                         "maximum-penetration",
+                        "force-tolerance",
                         "initial-closure",
                         "approach-speed",
                         "restitution",
@@ -2368,6 +2371,7 @@ pub fn admit_assembly_source_with_policy(
                 for (flag, key, dims) in [
                     ("maximum-force", "maximum_force", FORCE),
                     ("maximum-penetration", "maximum_penetration", LENGTH),
+                    ("force-tolerance", "force_tolerance", FORCE),
                     ("gap", "gap", LENGTH),
                     ("initial-closure", "initial_closure", LENGTH),
                     ("approach-speed", "approach_speed", VELOCITY),
@@ -3835,6 +3839,7 @@ mod tests {
             ("hertz-contact", ":station-x 0.06m", "pair required"),
             ("hertz-contact", ":station-y 0.02m", "pair required"),
             ("hertz-contact", ":station-x 1N :station-y 0m", "wrong SI"),
+            ("hertz-contact", ":force-tolerance 0N", "strictly"),
             ("piston-face", ":station-x 0.06m", "needs a hertz contact"),
         ] {
             let arg = if k == "piston-face" {
@@ -3914,6 +3919,7 @@ mod tests {
             (all.replace("0.95m", "-0.95m"), "strictly positive"),
             (format!("{all} :card \"x\""), "a rope takes no :card"),
             (format!("{all} :tip-radius 1mm"), "needs a hertz contact"),
+            (format!("{all} :force-tolerance 1N"), "needs a hertz"),
             (format!(":kind piston-face {}", keys[2]), "needs a rope"),
         ] {
             let got = run(&ex).err().unwrap().what;
@@ -4500,6 +4506,55 @@ mod tests {
                 "expected `{needle}` in `{}`",
                 e.what
             );
+        }
+    }
+
+    #[test]
+    fn a_joint_rest_admits_on_a_revolute_leaf_and_refuses_by_name() {
+        let leaf = "(joint \"staff\" :kind revolute :parent root :child \"balance\" \
+                    :axis (0.0 0.0 1.0) :stiffness 0.001N*m/rad)";
+        let rested = leaf.replace("N*m/rad)", "N*m/rad :rest 0.5rad)");
+        let (src, packs) = balance_source(&rested);
+        let a = admit_assembly_source(src.as_bytes(), &packs).expect("a leaf with a rest");
+        let joint = &a.draft.input().joints[0];
+        assert_eq!(joint.rest, Some(QtyAny::dimensionless(0.5)));
+        assert!(format!("{joint:?}").contains("rest"));
+        let ast = crate::sexpr::parse(std::str::from_utf8(&a.canonical_source).unwrap()).unwrap();
+        let js = crate::json::print_checked(&ast).unwrap();
+        for bytes in [a.canonical_source.as_slice(), js.as_bytes()] {
+            let rt = admit_assembly_source(bytes, &packs).expect("rest roundtrip");
+            assert_eq!(rt.draft.input().joints[0].rest, Some(QtyAny::dimensionless(0.5)));
+        }
+        let (src, packs) = balance_source(leaf);
+        let a = admit_assembly_source(src.as_bytes(), &packs).expect("a leaf");
+        let joint = &a.draft.input().joints[0];
+        assert!(joint.rest.is_none() && !format!("{joint:?}").contains("rest"));
+        let to = |a: &str, b: &str| rested.replace(a, b);
+        let spring = ":axis (0.0 0.0 1.0) :spring \"hairspring\"";
+        let cases = [
+            (
+                to(":kind revolute", ":kind prismatic"),
+                "only a revolute joint has a rest",
+            ),
+            (
+                to(":rest 0.5rad", ":rest 0.5m"),
+                "a joint rest must be a finite turn [rad]",
+            ),
+            (
+                to(" :stiffness 0.001N*m/rad", ""),
+                "a joint rest needs a positive stiffness",
+            ),
+            (
+                to(":axis (0.0 0.0 1.0)", spring),
+                "not for a mounted spring",
+            ),
+        ];
+        for (joint, want) in cases {
+            let (src, packs) = balance_source(&joint);
+            let Err(refusal) = admit_assembly_source(src.as_bytes(), &packs) else {
+                panic!("{want}: admitted");
+            };
+            assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
         }
     }
 }

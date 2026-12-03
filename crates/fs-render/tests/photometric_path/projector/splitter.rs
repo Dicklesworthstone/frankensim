@@ -3,7 +3,7 @@
 //! through a physical prism or wavelength-dependent diffraction.
 
 use super::*;
-use crate::spectral_reference::cie_reference_xyz;
+use super::super::spectral_reference::cie_reference_xyz;
 use fs_render::photometry::area::{ParaxialBeamSplitter, ProjectorBeam};
 
 type Beam = ([f64; 2], f64);

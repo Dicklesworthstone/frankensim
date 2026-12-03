@@ -60,6 +60,8 @@ KATS_PACK="$ASM_DIR/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk"
 RUBBER_PACK="$ASM_DIR/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk"
 MYLAR_PACK="crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk"
 HICKORY_PACK="crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk"
+A36_PACK="$ASM_DIR/packs/steel-a36-onlinemetals-reference.fsmcdpk"
+ROPE_PACK="$ASM_DIR/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk"
 FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR/srm1453_slab.fsim" "$SRM_PACK"
   "$ASM_DIR/two_mass_chain.fsim" "$ASM_DIR/gas_piston.fsim" "$N2_PACK"
   "$ASM_DIR/block_on_belt.fsim" "$KATS_PACK"
@@ -67,7 +69,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/servo_mass.fsim" "$ASM_DIR/thermostat_pair.fsim"
   "$ASM_DIR/drum_strike.fsim" "$MYLAR_PACK" "$HICKORY_PACK"
   "$ASM_DIR/nonmatching_thermal_pair.fsim" "$ASM_DIR/balance_hairspring.fsim"
-  "$ASM_DIR/gas_piston_double_acting.fsim")
+  "$ASM_DIR/gas_piston_double_acting.fsim"
+  "$ASM_DIR/elevator.fsim" "$A36_PACK" "$ROPE_PACK")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -156,6 +159,8 @@ run_case drum "$ASM_DIR/drum_strike.fsim" --materials "$MYLAR_PACK" --materials 
 run_case nonmatching "$ASM_DIR/nonmatching_thermal_pair.fsim" --materials "$ALUM_PACK" --interfaces "$ATKINS_PACK"
 # A steel balance on a spiral hairspring its staff mounts (.13.6): the beat from the blade and the card's modulus
 run_case hairspring "$ASM_DIR/balance_hairspring.fsim" --materials "$STEEL_PACK"
+# O3b's safety catch as a .fsim (.13.1 O4f2): A36 boxes, a 3 mm rope cut by a latch, Katsivardi shoes
+run_case elevator "$ASM_DIR/elevator.fsim" --materials "$A36_PACK" --materials "$ROPE_PACK" --interfaces "$KATS_PACK"
 # Double-acting adiabatic N2 gas piston (.11.10 item 2 & item 7 pure-data file): modal, +500 N drive, and 0 N equilibrium
 run_case dp_modal "$ASM_DIR/gas_piston_double_acting.fsim" --materials "$STEEL_PACK" --materials "$N2_PACK" --analysis modal
 run_case dp_transient "$ASM_DIR/gas_piston_double_acting.fsim" --materials "$STEEL_PACK" --materials "$N2_PACK"
@@ -647,9 +652,25 @@ dp_tl_min, dp_tr_max = min(pdpt["gas_left_temp"]), max(pdpt["gas_right_temp"])
 assert len(pdpt["gas_right_temp"]) == 41 and dp_tl_min < 296.0 and dp_tr_max > 304.0 and (dp_tr_max - gp_t0) > (gp_t0 - dp_tl_min), (dp_tl_min, dp_tr_max)
 assert dp_ex <= 5e-6 and dp_ev <= 2.5e-4 and dp_etl <= 2e-3 and dp_etr <= 2e-3 and wres(e_dpt) <= 1e-9, (dp_ex, dp_ev, dp_etl, dp_etr, wres(e_dpt))
 
+# 17. Elevator catch (A36 card: rho = 7805.73312827728 kg/m^3, 0.1 x 0.05 x 0.05 m platform; Katsivardi
+# mu_k = 0.195 at N = 5 N). Held until the latch frees the rope at step 32; from the rope's slack it slides
+# at a = g - mu_k N / M, the implicit midpoint's second difference a dt^2 every step; the second plate's top
+# meets the tip at the strut FIRST + PITCH - ARM (1 - cos 0.3) below the start, past which it presses at
+# most DEPTH / 4 (the plate's penetration, about 34 um).
+el_M, el_dt = 7805.73312827728 * (0.1 * 0.05 * 0.05), 2.0**-20
+el_a = 9.80665 - 0.195 * 5.0 / el_M
+el_s = 2.0e-4 + 2.5e-3 - 0.02 * (1.0 - math.cos(0.3))
+e_el = ld("elevator.explain.json"); pel = probes(e_el)["fall"]
+el_held = max(abs(x) for x in pel[:32])
+el_ff = max(abs((pel[n + 1] - 2.0 * pel[n] + pel[n - 1]) / (el_a * el_dt**2) - 1.0) for n in range(1000, 20000))
+el_pen = max(pel) - el_s
+assert len(pel) == 23553 and el_held <= 1e-15 and el_ff <= 1e-6, (len(pel), el_held, el_ff)
+assert 0.0 < el_pen <= 3.0e-4 / 4.0, el_pen
+bv_el = check_budget(e_el, "caught")
+
 # Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
 all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
-assert len(all_explains) >= 28, f"expected >= 28 gallery explains, got {len(all_explains)}"
+assert len(all_explains) >= 29, f"expected >= 29 gallery explains, got {len(all_explains)}"
 for exp_p in all_explains:
   exp_j = json.loads(exp_p.read_text())
   qb_j = exp_j.get("qoi_budget")
@@ -712,6 +733,8 @@ receipt = {
                  "zero_load_eq_v_m_s": dp_eq_v, "zero_load_eq_t_k": max(dp_eq_tl, dp_eq_tr),
                  "pos_m": dp_ex, "vel_m_s": dp_ev, "left_temp_k": dp_etl, "right_temp_k": dp_etr,
                  "energy_residual_j": wres(e_dpt)}},
+    "elevator": {"run": ld("elevator.run.json")["run"], "verdict": bv_el, "accel_m_s2": el_a, "plate_top_m": el_s,
+      "errors": {"held_m": el_held, "free_fall_rel": el_ff, "penetration_m": el_pen, "energy_residual_j": wres(e_el)}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n"]},
 }

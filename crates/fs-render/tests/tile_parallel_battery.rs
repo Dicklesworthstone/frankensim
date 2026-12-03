@@ -1238,7 +1238,7 @@ fn g0_uniform_shards_enforce_caps_codec_completeness_and_transactional_retry() {
         merge_uniform_shards(&specs, &exact_duplicate_results, exact_merge_limits, cx)
     })
     .expect("exact duplicate is idempotent and consumes no second aggregate-byte charge");
-    let mut altered_scene = crate::scene();
+    let mut altered_scene = self::scene();
     altered_scene.environment = Some(
         EnvironmentMap::try_from_linear_srgb(4, 2, vec![[0.1, 0.9, 0.2]; 8], 0.11)
             .expect("alternate finite emitter"),
@@ -1472,7 +1472,7 @@ fn g3_uniform_shard_invalid_input_diagnostics_are_permutation_invariant() {
     // Multiple valid conflicting duplicates likewise report the canonical
     // minimum shard identity rather than whichever conflict arrived first.
     let baseline = with_cx(false, |cx| render_shard_set(&scene, &specs, cx));
-    let mut altered_scene = crate::scene();
+    let mut altered_scene = self::scene();
     altered_scene.environment = Some(
         EnvironmentMap::try_from_linear_srgb(4, 2, vec![[0.8, 0.1, 0.4]; 8], 0.17)
             .expect("alternate finite emitter"),

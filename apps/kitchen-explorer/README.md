@@ -16,6 +16,14 @@ appliance and process families plus coupled full-kitchen shift benchmarks.
 
 - Zero npm, zero bundler, zero external CDN/font/script dependencies.
 - Static assets: `index.html`, `styles.css`, `app.js`, `js/{store,charts,overview,family,shift,method,decisions,provenance}.js`.
+
+## Subsystem Origin
+
+| Subsystem | Origin | Where | Notes |
+| --- | --- | --- | --- |
+| Appliance & shift benchmark scores | core solve | Committed `kitchengrade` JSON receipts on `origin/main` | Read-only static presentation of receipts produced by `fs-cli` / physics crates |
+| Dashboard views & charts | scripted | `apps/kitchen-explorer/js/*.js` | Pure static rendering and badge recomputation from receipt numbers; no browser physics stepping |
+| Static build & redaction publisher | scripted | `apps/kitchen-explorer/tools/{build,publish,serve}.py` | Deterministic bundler and Law V-L16 private-name/path audit |
 - `tools/build.py`: reads strictly committed git state (`git show origin/main:<path>` by
   default, `--ref <ref>` for another commit, or `--fixture-dir <dir>` for isolated tests)
   and recomputes every family/shift badge (`inside | mixed | off | ungraded`) purely from

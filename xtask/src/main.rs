@@ -37,6 +37,8 @@
 //! - `check-closures` — closed bug beads must cite regression evidence or a disposition (bead hx4p).
 //! - `check-citable-producers` — exhaustively inventory authority-gated `citation_eligible` sinks.
 //! - `check-kitchen-claims` — validate `kitchen-claims.json` and `data/vv-corpus/kitchen/kitchen-v1.tsv` (D21, D25, RULE 1.1, determinism ceilings, evidence/corpus resolution; bead `frankensim-kdt-root-pgmp3.9.1`).
+//! - `check-apps`     — enforce app/wasm dependency, hidden-integrator, allowlist-bead, and README origin-table policy (bead `frankensim-rc-1109-root-3gc12.13.5`).
+//! - `render-app-origins` — generate a Markdown subsystem origin table for an app from `app-lint-allowlist.json` and an optional lowering receipt.
 //! - `check-all`      — all of the above; non-zero exit on any violation.
 //!                      `--only <a,b>` restricts the verdict/exit code to named checks.
 //! - `lock-constellation` / `check-constellation` — pin/verify the Franken library states.
@@ -52,6 +54,7 @@
 //! It fails loudly on shapes it does not understand rather than guessing — these are
 //! our files, and the conventions are enforced, not inferred.
 
+mod app_lint;
 mod claim_integrity_gate;
 mod claims;
 mod closures;
@@ -8535,6 +8538,19 @@ fn main() -> ExitCode {
                 }
             };
         }
+        "render-app-origins" => {
+            let rest: Vec<String> = std::env::args().skip(2).collect();
+            return match app_lint::render_command(&root, &rest) {
+                Ok(table) => {
+                    print!("{table}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         _ => {}
     }
     let manifests = match load_workspace(&root) {
@@ -8688,6 +8704,7 @@ fn main() -> ExitCode {
         }
         "check-spine-ratchet" => (spine_ratchet::check(&root), vec![spine_ratchet::CHECK]),
         "check-enumeration" => (enumeration::check(&root), vec![enumeration::CHECK]),
+        "check-apps" => (app_lint::check(&root), vec![app_lint::CHECK]),
         "check-citable-producers" => (check_citable_producers(&root), vec![CITABLE_PRODUCER_CHECK]),
         "check-all" => {
             let mut v = check_layers(&manifests);
@@ -8745,6 +8762,7 @@ fn main() -> ExitCode {
             v.extend(closures::check_closures(&root));
             v.extend(spine_ratchet::check(&root));
             v.extend(enumeration::check(&root));
+            v.extend(app_lint::check(&root));
             let spine_metrics_report = spine_metrics::check(&root);
             v.extend(spine_metrics_report.0);
             policy_notes.extend(spine_metrics_report.1);
@@ -8800,6 +8818,7 @@ fn main() -> ExitCode {
                     "closure-evidence",
                     spine_ratchet::CHECK,
                     enumeration::CHECK,
+                    app_lint::CHECK,
                     spine_metrics::CHECK,
                     tropical_path::CHECK,
                     suite_receipt::CHECK,
@@ -8812,9 +8831,9 @@ fn main() -> ExitCode {
                 "unknown command {other:?}; use check-layers|check-deps|check-contracts|\
                  check-unsafe|check-powi|check-obs-events|check-casual-print|check-terminology|\
                  check-goldens|check-docs|check-claims|check-closures|check-maturity|check-instrument-claims|check-kitchen-claims|check-critical-path|check-moonshots|check-claim-integrity|check-schemas|check-consolidation|check-program-metrics|\
-                 check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|\
+                 check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|\
                  check-all|generate-identities|generate-constellation-assessment|generate-source-manifest|generate-vv-scorecard|generate-program-metrics|generate-spine-metrics|generate-tropical-path|generate-suite-receipt|record-program-metrics|compatibility-report|lock-constellation|\
-                 check-constellation|check-spine-metrics|check-tropical-path|check-suite-receipt|depgraph-receipt|matdb-pack|matdb-catalog"
+                 check-constellation|check-spine-metrics|check-tropical-path|check-suite-receipt|depgraph-receipt|matdb-pack|matdb-catalog|render-app-origins"
             );
             return ExitCode::FAILURE;
         }

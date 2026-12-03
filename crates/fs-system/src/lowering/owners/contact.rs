@@ -208,8 +208,8 @@ fn turning(
         (Some(j), Some(r)) => (j, r),
         _ => return no("side a turns iff the contact declares :tip-radius"),
     };
-    if get("gap").is_some() || get("initial_closure").is_some() {
-        return no("the pose sets the gap: :gap and :initial-closure refuse");
+    if get("gap").is_some() {
+        return no("the pose sets the gap: :gap refuses");
     }
     if !graph.is_ground_feature(&inp.catalog, ctx.interface.feature_b, inp.root) {
         return no("side b moves; the tip strikes a face of a ground part");
@@ -243,8 +243,21 @@ fn turning(
             source,
         })?;
     let g0 = gap.gap_m(&start);
-    if !(g0 > 0.0) {
-        return no(&format!("the tip overlaps side b's face: gap {g0:e} m"));
+    // A pressed start is declared: `:initial-closure` is the pose's closure to 1e-6 of it.
+    match get("initial_closure") {
+        Some(c) if !((c + g0).abs() <= 1.0e-6 * g0.abs()) => {
+            let why = format!(":initial-closure {c:e} m is not the pose's {:e} m", -g0);
+            return no(&why);
+        }
+        Some(c) => {
+            let why = "state.initial_closure, checked against the pose's";
+            rec.record_declared_field("declared_closure", c, LENGTH_DIMS, scope, why);
+        }
+        None if !(g0 > 0.0) => {
+            let why = format!("the tip overlaps side b's face: gap {g0:e} m, undeclared");
+            return no(&why);
+        }
+        None => {}
     }
     record_face(rec, scope, pb, m, [a, n, d, p0, u], [sm, span, depth]);
     let (x0, turn) = (start.s_m, start.theta_rad);
@@ -381,6 +394,13 @@ fn build_hertz(
         Some(v) => (v, "state.gap"),
         None => (0.0, "not declared: 0"),
     };
+    // The reaction's absolute tolerance, 1e-12 N unless declared: a stiff law's force can step by
+    // more than that between neighbouring closures (O3b's strut at dt / 2).
+    let tol = get("force_tolerance");
+    if let Some(t) = tol {
+        let src = "state.force_tolerance";
+        rec.record_declared_field("force_tolerance", t, FORCE_DIMS, scope, src);
+    }
     let (init_x, init_src) = match (start, get("initial_closure")) {
         (Some(c), _) => (c, "-start_gap: the pose's"),
         (None, Some(v)) => (v, "state.initial_closure"),
@@ -431,7 +451,7 @@ fn build_hertz(
         max_iterations: 64,
         maximum_force_n: max_f,
         maximum_penetration_m: max_p,
-        force_absolute_tolerance_n: 1.0e-12,
+        force_absolute_tolerance_n: tol.unwrap_or(1.0e-12),
         force_relative_tolerance: 1.0e-12,
     };
     let iface = ContactInterface::new(law, solve)

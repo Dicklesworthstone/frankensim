@@ -1496,7 +1496,14 @@ physics owners below fs-couple can be composed without it.
     `dt / 2` it checks the steps of entry, stop and contact, the fall, the
     closure `-g` of every gap, the rail's heat and the ledger at the arrest
     against hand calculations, and the impact's first integral within the
-    change from `dt` to `dt / 2`; its module doc names what it omits.
+    change from `dt` to `dt / 2`; its module doc names what it omits. Every
+    part is a box of the A36 card, the rail's friction is Katsivardi's, and
+    each Hertz law is `(4/3) E* sqrt(R)` at a declared tip radius with a
+    declared restitution (modelling choices, no source). Its plan
+    (`tests/otis/plan.rs`) and its hand-built catch (`tests/otis/hand.rs`)
+    are shared by `#[path]` with fs-runtime's `tests/elevator.rs`, which
+    lowers the gallery's `elevator.fsim` and steps it beside the hand-built
+    catch: the same event and arrest steps at `dt` and `dt / 2`.
   - `ConductanceMatrix::new(width_a, width_b, points)` is the linear
     conductance between two heat traces, the many-point `Conductance`: field
     heat ports `a` and `b` receive the temperatures at their points and
@@ -5770,13 +5777,22 @@ whose coordinate is its turn [rad] about the joint's unit axis `n`, pivoted
 at its centroid (so gravity gives it no torque), with the inertia `rho n^T J
 n` of the box about it. Its receipt records `axis_unit[i]`,
 `moment_of_inertia`, its spin and `initial_turn_rad = 2 atan2(v . n, w)` of
-its orientation `(w, v)`, at which its spring rests. A parent that
-translates does not turn: the joint's far end is then the ground. Refused by
-name: a second joint of the child, a parent that turns, another shape, an
-orientation or angular velocity off `n`, and any linear velocity.
+its orientation `(w, v)`, at which its spring rests unless the joint declares
+a `:rest`: the spring's extension, which falls as the child turns on, then
+starts at `rest - initial_turn_rad`, and the joint's receipt records `rest`
+(O3b's leaf rests at 0 with the pawl retracted). With neither stiffness nor
+damping the joint is free, as above (a zero-effort member, receipted as
+`free_effort`): the child turns on its inertia alone (O3b's pawl without its
+leaf). A parent that translates does not turn: the joint's far end is then the
+ground. Refused by name: a second joint of the child, a parent that turns,
+another shape, an orientation or angular velocity off `n`, and any linear
+velocity.
 fs-runtime's `runtime_core` test holds the inertia bit for bit about x, y and
 z and the swing `theta_n = theta0 + (w0 / omega) sin(n phi)`, `tan(phi / 2) =
-omega dt / 2`, on the ground and on a falling platform. No claim: a pivot off
+omega dt / 2`, on the ground and on a falling platform, and with a rest the
+start stretch bit for bit and the swing `rest + (theta0 - rest) cos(n phi) +
+(w0 / omega) sin(n phi)`; with a bare joint the free spin and a lossless
+strike's rebound at the spin reversed. No claim: a pivot off
 the centroid, and the child's mass in its parent's: the parent moves as if the
 child were not on it.
 
@@ -5790,11 +5806,20 @@ on the ground) gives the gap from the tip to that face, a plate of the box's
 span and depth, in the basis `e_(k+1)`, `n x e_(k+1)` (`n` the joint's unit
 axis), and starts the contact at minus the gap. The receipt names the face
 (part, axis, sign) with its point, span, depth and normal, and records the tip,
-pivot, slide axis, start pose and gap. Refused by name: `:gap`,
-`:initial-closure`, a moving, turned or non-box side `b`, axes off the box, a
-tip beside it, a parent neither ground nor an in-plane slide, a start overlap.
-fs-runtime's `runtime_core` holds the pose, closure and rebound. No claim:
-another face or corner of either part, friction.
+pivot, slide axis, start pose and gap. A start overlap (O3b's pawl on its
+retract stop) is declared: `:initial-closure c` must be the pose's closure
+`-g0` to `|c + g0| <= 1e-6 |g0|`; the contact still starts at `-g0`, and the
+receipt adds `declared_closure`. Refused by name: `:gap`, an undeclared start
+overlap, a declared closure off the pose's, a moving, turned or non-box side
+`b`, axes off the box, a tip beside it, a parent neither ground nor an
+in-plane slide. fs-runtime's `runtime_core` holds the pose, closure and
+rebound, and from a pressed start the spin the stored `(2/5) K c^(5/2)` gives
+back. No claim: another face or corner of either part, friction. Any Hertz
+contact may declare `:force-tolerance`, the absolute part of its reaction's
+tolerance (`1e-12 N` if not; a declared one is receipted): at `dt / 2`
+O3b's strut force steps by more than `1e-12 N` between neighbouring closures,
+so its bisection runs out of midpoints; `elevator.fsim` declares O3b's
+`1e-9 N`.
 
 ## A rope (bead `frankensim-rc-1109-root-3gc12.13.1`, O4e)
 

@@ -499,10 +499,13 @@ pub struct JointDecl {
     /// joint mounts a `SpiralSpring`, a prismatic joint an axial spring; a spring part is
     /// mounted by one joint at most.
     pub spring: Option<EntityId>,
+    /// Optional turn [rad] (`Dims::NONE`) of a revolute joint at which its `stiffness`
+    /// spring is unloaded; without it the spring is unloaded at the child's start turn.
+    pub rest: Option<QtyAny>,
 }
 
-/// The derived text, `spring` printed only when a spring is mounted: the draft's content
-/// hash is its input's `Debug` text, so a joint without a spring keeps its hash.
+/// The derived text, `spring` and `rest` printed only when set: the draft's content
+/// hash is its input's `Debug` text, so a joint without either keeps its hash.
 impl fmt::Debug for JointDecl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("JointDecl");
@@ -518,6 +521,9 @@ impl fmt::Debug for JointDecl {
             .field("stiffness", &self.stiffness);
         if let Some(spring) = &self.spring {
             d.field("spring", spring);
+        }
+        if let Some(rest) = &self.rest {
+            d.field("rest", rest);
         }
         d.finish()
     }
@@ -1199,6 +1205,7 @@ fn check_hertz_state(
                 has_p = true;
             }
             "gap" | "initial_closure" => check_qty(*q, LENGTH, &f, false, false)?,
+            "force_tolerance" => check_qty(*q, FORCE, &f, true, false)?,
             "station_x" => {
                 check_qty(*q, LENGTH, &f, false, false)?;
                 has_sx = true;
@@ -2013,6 +2020,22 @@ impl DraftAssembly {
                     format!("{scope}.stiffness"),
                     "joint stiffness must be finite and nonnegative",
                 ));
+            }
+            if let Some(rest) = joint.rest {
+                let refusal = if joint.kind != JointKind::Revolute {
+                    Some("only a revolute joint has a rest")
+                } else if !(rest.value.is_finite() && rest.dims == Dims::NONE) {
+                    Some("a joint rest must be a finite turn [rad]")
+                } else if !joint.stiffness.is_some_and(|k| k.value > 0.0) {
+                    Some("a joint rest needs a positive stiffness")
+                } else if joint.spring.is_some() {
+                    Some("a joint rest is for its stiffness, not for a mounted spring")
+                } else {
+                    None
+                };
+                if let Some(why) = refusal {
+                    return Err(DraftAssemblyError::new(format!("{scope}.rest"), why));
+                }
             }
             if let Some(spring) = joint.spring {
                 let scope = format!("{scope}.spring");

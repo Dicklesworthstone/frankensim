@@ -32,6 +32,15 @@
   its reaction into the one dry-friction mechanical contact on part `:a` as that
   friction's normal force. `:reference-normal-force <N>` on a mechanical contact
   (and on no other kind) is the force its card is read at.
+- A joint's rest: `(joint ... :kind revolute ... :stiffness <N*m/rad> :rest
+  <rad>)` admits `JointDecl::rest`, the turn at which the stiffness spring is
+  unloaded (printed in the draft's `Debug` only when set, so other drafts keep
+  their hashes). A rest off a revolute joint, off a turn, with no positive
+  stiffness or with a mounted `:spring` refuses by name.
+- Optional Hertz reaction tolerance: `:force-tolerance <N>` on a `hertz-contact`
+  interface (and on no other kind) sets `force_tolerance` (strictly positive
+  force; undeclared leaves `fs-system`'s `1e-12 N` default and changes no other
+  draft or receipt).
 - Optional part expansion card: on a `rigid-body` or `spring-beam` part that
   declares `:material`, `:expansion-material "<card>"` together with exactly one
   of `:expansion-query-at (<k> <v> ...)` or `:expansion-query-temp <K>` appends

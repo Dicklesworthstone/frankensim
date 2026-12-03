@@ -18,12 +18,12 @@ while (($#)); do
     *) echo "usage: $0 --lane d3q27-invariance|dissipation-ladder|nsf-energy|nsf-qualification --out DIR [--runner native|rch]" >&2; exit 2 ;;
   esac
 done
-BIN=d3q27_battery SUITE=fs-lbm/d3q27 EXACT=(--exact) EXTRA=()
+BIN=lbm_d3q_lattice3 SUITE=fs-lbm/d3q27 EXACT=(--exact) EXTRA=()
 case "$LANE" in
-  d3q27-invariance) TEST=rotational_invariance_d3q27_vs_d3q19_control ;;
-  dissipation-ladder) TEST=collision_dissipation_ladder ;;
-  nsf-energy) TEST="" BIN=nsf3_battery SUITE=fs-lbm/nsf3 EXACT=() ;;
-  nsf-qualification) TEST="" BIN=nsf3_qualification SUITE=fs-lbm/nsf3 EXACT=() EXTRA=(--include-ignored) ;;
+  d3q27-invariance) TEST=d3q27_battery::rotational_invariance_d3q27_vs_d3q19_control ;;
+  dissipation-ladder) TEST=d3q27_battery::collision_dissipation_ladder ;;
+  nsf-energy) TEST=nsf3_battery:: BIN=lbm_d3q_lattice3 SUITE=fs-lbm/nsf3 EXACT=() ;;
+  nsf-qualification) TEST=nsf3_qualification:: BIN=lbm_d3q_lattice3 SUITE=fs-lbm/nsf3 EXACT=() EXTRA=(--include-ignored) ;;
   *) echo "LBM qualification: declare one supported --lane" >&2; exit 2 ;;
 esac
 [[ -n "$OUT" ]] || { echo "LBM qualification: --out required" >&2; exit 2; }

@@ -59,7 +59,7 @@ jobs:
         run: |
           cargo test -p fs-convection --all-targets -- --test-threads=1
           cargo test -p fs-airflow --test material_cell_convection -- --test-threads=1
-          cargo test -p fs-lbm --test conjugate natural_convection -- --test-threads=1
+          cargo test -p fs-lbm --test lbm_thermal_tensor conjugate::natural_convection -- --test-threads=1
       - name: Test material stored cooling and radiative heat partition
         shell: bash
         run: |
