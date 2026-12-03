@@ -1156,7 +1156,10 @@ remain within the table support. Thermal storage stays backward Euler and does
 not infer density, phase change, experimental authority or a higher time order
 from BDF2 momentum. Executable CLI regressions heat a sealed solid/package/fluid
 assembly through a capacity breakpoint, verify its independently integrated
-energy, and reject malformed, competing and out-of-domain laws.
+energy, and reject malformed, competing and out-of-domain laws. Frozen-flow
+and unsteady transient records report the same energy-balance fields
+(`stored_energy_change_j`, `source_energy_j`, `boundary_outflow_j`,
+`closure_j`), so one check reads either march.
 
 ## Transient radiation-off comparison — driver 138
 

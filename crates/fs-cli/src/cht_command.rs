@@ -2741,12 +2741,16 @@ fn execute(scene: &Scene, gate: &CancelGate, json_mode: bool) -> Result<String> 
                 first = false;
                 let _ = write!(
                     out,
-                    "{{\"time_s\":{},\"max_solid_temperature_k\":{},\"source_j\":{},\"stored_j\":{},\"radiated_w\":{}}}",
+                    // The unsteady march's energy-balance names, so one record
+                    // schema serves both flows.
+                    "{{\"time_s\":{},\"max_solid_temperature_k\":{},\"radiated_w\":{},\"stored_energy_change_j\":{},\"source_energy_j\":{},\"boundary_outflow_j\":{},\"closure_j\":{}}}",
                     num(record.time_s)?,
                     num(record.max_solid_temperature_k)?,
-                    num(record.source_j)?,
+                    num(record.radiated_w)?,
                     num(record.stored_energy_change_j)?,
-                    num(record.radiated_w)?
+                    num(record.source_j)?,
+                    num(record.boundary_outflow_j)?,
+                    num(record.closure_j)?
                 );
             }
             out.push_str("]}");

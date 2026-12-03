@@ -363,18 +363,23 @@ const SOURCED_SOLID: &str = r#"{
 #[test]
 fn canonical_solid_pack_changes_conduction_and_storage_without_solver_changes() {
     let solve = |name: &str, k: f64, cp: f64| {
-        let path = scratch(
-            &format!("{name}.json"),
-            &SOURCED_SOLID.replace("PACK", &format!("{name}.fsmcdpk")),
-        );
+        let scene = SOURCED_SOLID.replace("PACK", &format!("{name}.fsmcdpk"));
+        let path = scratch(&format!("{name}.json"), &scene);
         std::fs::write(
             path.parent().unwrap().join(format!("{name}.fsmcdpk")),
             thermal_pack(k, cp),
         )
         .unwrap();
-        let (code, result, stderr) = run(&path);
+        // A declared transient owns every output since ae4e2f3f72, so the
+        // steady conduction oracle runs on the same scene without its march.
+        let march = r#""transient":{"time_step_s":0.1,"steps":1,"initial_temperature_k":300},"#;
+        assert_eq!(scene.matches(march).count(), 1);
+        let steady = scratch(&format!("{name}-steady.json"), &scene.replace(march, ""));
+        let (code, result, stderr) = run(&steady);
         assert_eq!(code, 0, "{stderr}");
         assert!((f(&result, &["max_solid_temperature_k"]) - 300.0 - 2.25 / k).abs() < 1e-7);
+        let (code, result, stderr) = run(&path);
+        assert_eq!(code, 0, "{stderr}");
         assert!(f(&result, &["transient", "worst_step_closure_j"]) < 1e-8);
         result
     };
@@ -1442,7 +1447,7 @@ mod evolving_materials {
             ).replace("\"solver\":{", r#""solver":{"turbulent_prandtl":0.7,"sgs":{
                 "model":"smagorinsky","coefficient":0.17,"filter_width_factor":1,
                 "maximum_eddy_to_molecular":50,"usage":"exploration"},"#)
-             .replacen('{', &format!(r#"{{"vtk":"{name}.vtr",
+             .replacen('{', &format!(r#"{{"output":{{"vtk":"{name}.vtr"}},
                 "transient":{{"flow":"unsteady","time_step_s":0.02,"steps":4,
                 "initial_temperature_k":300,"inner_iterations":2000,"inner_tolerance":1e-9}},"#), 1);
             if caloric {
