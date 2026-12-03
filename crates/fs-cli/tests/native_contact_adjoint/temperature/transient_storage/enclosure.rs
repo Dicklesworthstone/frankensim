@@ -338,17 +338,212 @@ fn native_capacity_open_enclosure_uses_the_same_owner_with_static_contact() {
     close(n(final_radiation, "ambient_absorbed_w"), n(final_radiation, "nonlinear_radiative_out_w"), 2e-8);
 }
 
-#[test]
-fn native_capacity_open_contact_enclosure_refuses_unimplemented_material_controls() {
-    let f = open_fixture(Cooling::Prescribed);
-    for (ordinal, output) in [(219, "temperature-final-material-adjoint"), (220, "temperature-sampled-peak-material-adjoint")] {
-        let (source, contact, ledger) = prepare_with_pack(&f, ordinal, Some(output), temperature_pack());
-        let output = super::radiation::run_radiating(&f, &source, &contact, &ledger);
-        assert_ne!(output.exit_code, fs_cli::exit::SUCCESS);
-        let refusal = format!("{}{}", output.stdout, output.stderr);
-        assert!(refusal.contains("radiation") || refusal.contains("enclosure"), "{refusal}");
-        assert!(!refusal.contains("run_receipt"), "unsupported derivative published history: {refusal}");
+const FINAL_MATERIAL: &str = "temperature-final-material-adjoint";
+const PEAK_MATERIAL: &str = "temperature-sampled-peak-material-adjoint";
+const DK: &str = "dtemperature_dconductivity_multiplier_k";
+const DR: &str = "dtemperature_dresistance_multiplier_k";
+
+// Every ordinate of a claim, keeping its axes and interpolation, so a
+// perturbation also scales k'(T) and R'(T).
+fn scale_claim(value: &mut PropertyValue, scale: f64) {
+    match value {
+        PropertyValue::Scalar { value, .. } => *value *= scale,
+        PropertyValue::Curve { knots, .. } => {
+            knots.iter_mut().for_each(|(_, value)| *value *= scale)
+        }
+        PropertyValue::Surface2D { samples, .. } => {
+            samples.iter_mut().for_each(|(_, value)| *value *= scale)
+        }
     }
+}
+
+/// The fixture's constant solid card (`material_pack(false)`) with k scaled.
+fn scaled_solid(scale: f64) -> (Vec<u8>, String, String) {
+    let (bytes, _, _) = material_pack(false);
+    let original = NormalizedMaterialCardPack::from_bytes(&bytes).unwrap();
+    let claim = original.card().claims().claims_ordered().next().unwrap().1;
+    let mut value = claim.value.clone();
+    scale_claim(&mut value, scale);
+    let claims = pack(
+        original.pack_id(),
+        "thermal-conductivity",
+        fs_conduction::CONDUCTIVITY_DIMS,
+        value,
+        claim.interpolation,
+    );
+    let scaled = NormalizedMaterialCardPack::new(original.card().id().clone(), claims).unwrap();
+    let admitted = CardPackSet::admit(vec![RawCardPack {
+        kind: CardPackKind::Material,
+        source: "synthetic-contact-solid".into(),
+        bytes: scaled.to_bytes(),
+        expect: None,
+    }])
+    .unwrap();
+    let result = (
+        scaled.to_bytes(),
+        admitted.materials()[0].card().to_hex(),
+        admitted.materials()[0].identity().to_string(),
+    );
+    if scale == 1.0 {
+        assert_eq!(result.0, bytes);
+    }
+    result
+}
+
+/// The joint's temperature-dependent resistance card with R scaled.
+fn scaled_joint(scale: f64) -> (Vec<u8>, String, String) {
+    let original = temperature_pack();
+    let decoded = NormalizedInterfacePack::from_bytes(&original.0).unwrap();
+    let mut value = decoded
+        .card()
+        .claims()
+        .claims_ordered()
+        .next()
+        .unwrap()
+        .1
+        .value
+        .clone();
+    scale_claim(&mut value, scale);
+    let result = temperature_pack_from_value(value);
+    if scale == 1.0 {
+        assert_eq!(result, original);
+    } else {
+        assert_ne!(result.1, original.1);
+    }
+    result
+}
+
+/// A fresh native solve of the same open enclosure with independently scaled
+/// cold k, hot k and joint R cards. No derivative output is requested.
+fn material_probe(f: &Fixture, ordinal: usize, scales: [f64; 3]) -> J {
+    let mut probe = Fixture {
+        dir: f.dir.clone(),
+        project: f.project.clone(),
+    };
+    let mut materials = Vec::new();
+    for binding in probe.project.materials.as_mut().unwrap() {
+        let index = match binding.region.as_str() {
+            "cold" => 0,
+            "hot" => 1,
+            _ => panic!("contact-pair region"),
+        };
+        let (bytes, card, state) = scaled_solid(scales[index]);
+        if scales[index] == 1.0 {
+            assert_eq!(card, binding.card);
+        } else {
+            assert_ne!(card, binding.card);
+        }
+        binding.card = card;
+        binding.state = state;
+        let path = f.dir.join(format!(
+            "enclosure-material-probe-{ordinal}-{index}.fsmcdpk"
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        materials.push(path);
+    }
+    let (source, contact, ledger) =
+        prepare_with_pack(&probe, ordinal, None, scaled_joint(scales[2]));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut args = vec![
+        "--json".to_string(),
+        "solve".into(),
+        source.display().to_string(),
+        ledger.display().to_string(),
+        "--materials".into(),
+        root.join("data/reference-project/gray-surface.fsmcdpk")
+            .display()
+            .to_string(),
+        "--interfaces".into(),
+        contact.display().to_string(),
+    ];
+    for path in materials {
+        args.extend(["--materials".into(), path.display().to_string()]);
+    }
+    let output = fs_cli::run(args);
+    assert_eq!(
+        output.exit_code,
+        fs_cli::exit::SUCCESS,
+        "{}\n{}",
+        output.stdout,
+        output.stderr
+    );
+    let output = J::parse(&output.stdout).unwrap();
+    let run = artifact(&ledger, output.str_field("run_receipt").unwrap());
+    let stage = run
+        .get("stages")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row.str_field("stage") == Some("conduction"))
+        .unwrap();
+    let receipt = artifact(&ledger, stage.str_field("receipt").unwrap());
+    artifact(&ledger, receipt.str_field("solution_artifact").unwrap())
+}
+
+/// The material controls in the order cold k, hot k, joint R.
+fn material_controls(receipt: &J) -> [f64; 3] {
+    let derivative = adjoint(receipt);
+    let material = derivative.get("material_controls").unwrap();
+    assert_eq!(n(material, "control_steps"), n(derivative, "state_index"));
+    let regions = material
+        .get("conductivity_regions")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let region = |name: &str| {
+        n(
+            regions
+                .iter()
+                .find(|row| row.str_field("region") == Some(name))
+                .unwrap(),
+            DK,
+        )
+    };
+    let contacts = material
+        .get("contact_interfaces")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].str_field("interface"), Some("cold-hot-joint"));
+    [region("cold"), region("hot"), n(&contacts[0], DR)]
+}
+
+// Material controls on the open enclosure were refused when this test was
+// written and have been admitted since e5f148102b. Each derivative is now
+// compared with independent native re-solves.
+#[test]
+fn native_capacity_open_contact_enclosure_material_controls_match_physical_resolves() {
+    let f = open_fixture(Cooling::Prescribed);
+    let (plain, plain_field) = solve_radiating(&f, 260, temperature_pack());
+    let (receipt, field) =
+        solve_radiating_output(&f, 261, Some(FINAL_MATERIAL), temperature_pack());
+    same_history(&plain, &plain_field, &receipt, &field);
+    let vertex = n(adjoint(&receipt), "active_vertex") as usize;
+    let gradients = material_controls(&receipt);
+    assert!(
+        gradients.iter().all(|value| value.abs() > 1e-6),
+        "each card must reach the final active vertex: {gradients:?}"
+    );
+    let epsilon = 0.002;
+    for (coordinate, actual) in gradients.into_iter().enumerate() {
+        let mut temps = Vec::new();
+        for (side, sign) in [-1.0, 1.0].into_iter().enumerate() {
+            let mut scales = [1.0; 3];
+            scales[coordinate] += sign * epsilon;
+            let probe_field = material_probe(&f, 262 + 2 * coordinate + side, scales);
+            temps.push(values(&probe_field, "temperature")[vertex]);
+        }
+        agrees(actual, (temps[1] - temps[0]) / (2.0 * epsilon));
+    }
+    // This history's sampled peak is its initial state, which no material or
+    // joint value can move.
+    let (peak, peak_field) =
+        solve_radiating_output(&f, 268, Some(PEAK_MATERIAL), temperature_pack());
+    same_history(&plain, &plain_field, &peak, &peak_field);
+    assert_eq!(n(adjoint(&peak), "state_index"), 0.0);
+    assert_eq!(material_controls(&peak), [0.0; 3]);
 }
 
 fn adjoint(receipt: &J) -> &J { receipt.get("transient").unwrap().get("adjoint").unwrap() }
