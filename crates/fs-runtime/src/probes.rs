@@ -15,7 +15,7 @@ use fs_scenario::assembly::draft::{
 use fs_system::acoustic::{AcousticMicrophone, RadiatingModalSurface};
 use fs_system::elements::Motion;
 use fs_system::lowering::{Observed, Observer};
-use fs_system::{LoweredSystem, NodeId, System};
+use fs_system::{BlockPrecision, LoweredSystem, NodeId, System, format_rung_label};
 
 use crate::descriptor::{InputDescriptor, ProbeDescriptor, RuntimeRefusal};
 use crate::runtime::{AssemblyRuntime, ProbeTarget, ResolvedProbe, ThermocoupleLag};
@@ -85,6 +85,18 @@ pub(crate) fn from_lowered(
         });
         descs.push(desc);
     }
+    let precision = lowered
+        .system
+        .block_precisions()
+        .first()
+        .copied()
+        .unwrap_or(BlockPrecision::F64);
+    let chosen_rungs = lowered
+        .receipt
+        .components
+        .iter()
+        .map(|c| (c.part_name.clone(), format_rung_label(&c.chosen_fidelity)))
+        .collect();
     Ok(AssemblyRuntime::build(
         draft.input().name.clone(),
         lowered.system,
@@ -96,6 +108,8 @@ pub(crate) fn from_lowered(
         probes,
         offset,
         seed,
+        precision,
+        chosen_rungs,
     ))
 }
 

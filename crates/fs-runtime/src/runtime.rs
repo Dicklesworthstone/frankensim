@@ -10,7 +10,21 @@ use fs_system::acoustic::AcousticMicrophone;
 use fs_system::elements::Motion;
 use fs_system::ledger::Sum;
 use fs_system::lowering::{Observed, Observer};
-use fs_system::{BlockSolveMode, Ledger, NodeId, StepReport, System};
+use fs_system::{
+    BlockPrecision, BlockSolveMode, FidelitySelectionPolicy, Ledger, NodeId, StepReport, System,
+};
+
+/// Declared precision and fidelity-ladder selection for [`AssemblyRuntime`].
+///
+/// Native and `wasm32` builds instantiate and step the exact same `Component`
+/// graph under this configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RuntimeConfig {
+    /// Declared block arithmetic precision (`f64`, `f32`, or `mixed`).
+    pub precision: BlockPrecision,
+    /// Rung selection strategy over each part's declared fidelity ladder.
+    pub fidelity_policy: FidelitySelectionPolicy,
+}
 
 use crate::descriptor::{
     InputDescriptor, ProbeDescriptor, RuntimeRefusal, SNAPSHOT_DESCRIPTOR_SCHEMA,
@@ -139,6 +153,8 @@ pub struct AssemblyRuntime {
     input_slots: Vec<InputSlot>,
     descriptor: SnapshotDescriptor,
     probes: Vec<ResolvedProbe>,
+    precision: BlockPrecision,
+    chosen_rungs: Vec<(String, String)>,
     halted: bool,
     last_refusal: Option<RuntimeRefusal>,
 }
@@ -187,6 +203,11 @@ impl AssemblyRuntime {
             });
             off = next;
         }
+        let precision = system
+            .block_precisions()
+            .first()
+            .copied()
+            .unwrap_or(BlockPrecision::F64);
         Ok(Self::build(
             assembly.into(),
             system,
@@ -198,6 +219,8 @@ impl AssemblyRuntime {
             resolved,
             off,
             seed,
+            precision,
+            Vec::new(),
         ))
     }
 
@@ -213,6 +236,8 @@ impl AssemblyRuntime {
         probes: Vec<ResolvedProbe>,
         total_len: usize,
         seed: u64,
+        precision: BlockPrecision,
+        chosen_rungs: Vec<(String, String)>,
     ) -> Self {
         let input_slots = input_descs
             .iter()
@@ -243,6 +268,8 @@ impl AssemblyRuntime {
                 probes: probe_descs,
             },
             probes,
+            precision,
+            chosen_rungs,
             halted: false,
             last_refusal: None,
         }
@@ -501,6 +528,24 @@ impl AssemblyRuntime {
     #[must_use]
     pub fn block_modes(&self) -> Vec<BlockSolveMode> {
         self.system.block_modes()
+    }
+
+    /// Declared arithmetic precision configured for this runtime.
+    #[must_use]
+    pub const fn precision(&self) -> BlockPrecision {
+        self.precision
+    }
+
+    /// Per-block arithmetic precisions in kernel execution order.
+    #[must_use]
+    pub fn block_precisions(&self) -> &[BlockPrecision] {
+        self.system.block_precisions()
+    }
+
+    /// `(part_name, rung_label)` pairs chosen during lowering.
+    #[must_use]
+    pub fn chosen_rungs(&self) -> &[(String, String)] {
+        &self.chosen_rungs
     }
 
     fn halt(&mut self, code: &'static str, msg: String) -> RuntimeRefusal {

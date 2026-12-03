@@ -3,7 +3,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use fs_runtime::{AssemblyRuntime, MAX_PACKS, RuntimeRefusal};
+use core::fmt::Write as _;
+
+use fs_runtime::{
+    AssemblyRuntime, BlockPrecision, FidelitySelectionPolicy, MAX_PACKS, RuntimeConfig,
+    RuntimeRefusal,
+};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -65,6 +70,69 @@ impl WasmRuntime {
         let inner =
             AssemblyRuntime::load(fsim_bytes, &packs, seed_override).map_err(|r| r.to_json())?;
         Ok(Self { inner })
+    }
+
+    /// Load a `.fsim` assembly and concatenated `FSMCDPK\0`/`FSINTPK\0` packs
+    /// under an explicit precision (`"f64"`, `"f32"`, or `"mixed"`) and
+    /// optional fidelity-ladder rung index (`None` = first registered rung).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = loadWithConfig))]
+    pub fn load_with_config(
+        fsim_bytes: &[u8],
+        pack_bytes: &[u8],
+        pack_lengths: &[u32],
+        seed_override: Option<u64>,
+        precision: &str,
+        rung_index: Option<usize>,
+    ) -> Result<Self, String> {
+        let prec = BlockPrecision::parse(precision).ok_or_else(|| {
+            RuntimeRefusal::new(
+                "invalid-precision",
+                "load",
+                format!("unsupported precision `{precision}`; expected f64, f32, or mixed"),
+            )
+            .to_json()
+        })?;
+        let fidelity_policy = match rung_index {
+            Some(idx) => FidelitySelectionPolicy::LadderIndex(idx),
+            None => FidelitySelectionPolicy::FirstRegistered,
+        };
+        let packs = slice_packs(pack_bytes, pack_lengths)?;
+        let inner = AssemblyRuntime::load_with_config(
+            fsim_bytes,
+            &packs,
+            seed_override,
+            RuntimeConfig {
+                precision: prec,
+                fidelity_policy,
+            },
+        )
+        .map_err(|r| r.to_json())?;
+        Ok(Self { inner })
+    }
+
+    /// Declared block arithmetic precision (`"f64"`, `"f32"`, or `"mixed"`).
+    #[must_use]
+    pub fn precision(&self) -> String {
+        self.inner.precision().as_str().to_owned()
+    }
+
+    /// Canonical JSON array of `{"part":...,"rung":...}` pairs chosen during lowering.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = chosenRungs))]
+    #[must_use]
+    pub fn chosen_rungs(&self) -> String {
+        let mut out = String::from("[");
+        for (i, (part, rung)) in self.inner.chosen_rungs().iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"part\":");
+            push_json_str(&mut out, part);
+            out.push_str(",\"rung\":");
+            push_json_str(&mut out, rung);
+            out.push('}');
+        }
+        out.push(']');
+        out
     }
 
     /// Canonical JSON array of interactive input descriptors.
@@ -151,6 +219,24 @@ impl WasmRuntime {
     }
 }
 
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +275,41 @@ mod tests {
         let too_many = vec![0u32; MAX_PACKS + 1];
         let over = WasmRuntime::load(fsim, &[], &too_many, None);
         assert!(over.err().unwrap().contains("too many packs"));
+    }
+
+    #[test]
+    fn load_with_config_runs_stated_precision_and_rung_and_refuses_bad_precision() {
+        let fsim = include_bytes!("../../../examples/assemblies/forced_oscillator.fsim");
+        let steel: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        );
+        let len = u32::try_from(steel.len()).unwrap();
+        let mut wasm_rt =
+            WasmRuntime::load_with_config(fsim, steel, &[len], None, "mixed", Some(0)).unwrap();
+        assert_eq!(wasm_rt.precision(), "mixed");
+        assert!(wasm_rt.chosen_rungs().contains("\"rung\":\"lumped\""));
+
+        let mut nat_rt = AssemblyRuntime::load_with_config(
+            fsim,
+            &[steel],
+            None,
+            RuntimeConfig {
+                precision: BlockPrecision::Mixed,
+                fidelity_policy: FidelitySelectionPolicy::LadderIndex(0),
+            },
+        )
+        .unwrap();
+        for _ in 0..20 {
+            wasm_rt.step(1.0e-3).unwrap();
+            nat_rt.step(1.0e-3).unwrap();
+        }
+        let (mut ws, mut ns) = ([0.0_f64; 2], [0.0_f64; 2]);
+        wasm_rt.read_probes(&mut ws).unwrap();
+        nat_rt.read_probes(&mut ns).unwrap();
+        assert_eq!(ws[0].to_bits(), ns[0].to_bits());
+        assert_eq!(ws[1].to_bits(), ns[1].to_bits());
+
+        let bad = WasmRuntime::load_with_config(fsim, steel, &[len], None, "f16", None);
+        assert!(bad.err().unwrap().contains("invalid-precision"));
     }
 }

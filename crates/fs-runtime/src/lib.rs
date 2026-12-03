@@ -15,5 +15,6 @@ pub use descriptor::{
     SnapshotDescriptor, inputs_to_json,
 };
 pub use fs_fsim::{MAX_PACKS, UNIT_DIMS, dims_to_unit};
+pub use fs_system::{BlockPrecision, FidelitySelectionPolicy};
 pub use live_source::{LiveInputSpec, LiveSource, RUNTIME_INPUT_FAMILY};
-pub use runtime::{AssemblyRuntime, CustomProbeFn, InputBinding, ProbeBinding};
+pub use runtime::{AssemblyRuntime, CustomProbeFn, InputBinding, ProbeBinding, RuntimeConfig};

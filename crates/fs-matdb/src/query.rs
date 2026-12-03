@@ -22,7 +22,9 @@ use std::{
     fmt,
 };
 
-use fs_blake3::{ContentHash, hash_domain};
+use std::sync::LazyLock;
+
+use fs_blake3::{ContentHash, PreparedDomain};
 use fs_evidence::{
     Evidence, ModelEvidence, NumericalCertificate, ProvenanceHash, SensitivitySummary,
     StatisticalCertificate,
@@ -61,6 +63,13 @@ pub const SURFACE_PROPERTY_USAGE_RECEIPT_IDENTITY_VERSION: u32 = 4;
 /// Surface receipt domain; scalar and curve identities remain frozen.
 pub const SURFACE_PROPERTY_USAGE_RECEIPT_IDENTITY_DOMAIN: &str =
     "org.frankensim.fs-matdb.property-usage-receipt.v4";
+
+static PROPERTY_USAGE_RECEIPT_DOMAIN: LazyLock<PreparedDomain> =
+    LazyLock::new(|| PreparedDomain::new(PROPERTY_USAGE_RECEIPT_IDENTITY_DOMAIN));
+static TYPED_AXIS_PROPERTY_USAGE_RECEIPT_DOMAIN: LazyLock<PreparedDomain> =
+    LazyLock::new(|| PreparedDomain::new(TYPED_AXIS_PROPERTY_USAGE_RECEIPT_IDENTITY_DOMAIN));
+static SURFACE_PROPERTY_USAGE_RECEIPT_DOMAIN: LazyLock<PreparedDomain> =
+    LazyLock::new(|| PreparedDomain::new(SURFACE_PROPERTY_USAGE_RECEIPT_IDENTITY_DOMAIN));
 
 const PROPERTY_USAGE_RECEIPT_MAGIC: &[u8; 8] = b"FSMATUR\0";
 const TYPED_AXIS_PROPERTY_USAGE_RECEIPT_MAGIC: &[u8; 8] = b"FSMATU3\0";
@@ -611,20 +620,20 @@ impl PropertyUsageReceipt {
         if self.schema_version == 4 || self.decision.is_surface() {
             return property_usage_receipt_hash(
                 SURFACE_PROPERTY_USAGE_RECEIPT_IDENTITY_VERSION,
-                SURFACE_PROPERTY_USAGE_RECEIPT_IDENTITY_DOMAIN,
+                &SURFACE_PROPERTY_USAGE_RECEIPT_DOMAIN,
                 &self.identity_preimage(),
             );
         }
         if self.schema_version == 3 || !self.axis_quantities.is_empty() {
             return property_usage_receipt_hash(
                 TYPED_AXIS_PROPERTY_USAGE_RECEIPT_IDENTITY_VERSION,
-                TYPED_AXIS_PROPERTY_USAGE_RECEIPT_IDENTITY_DOMAIN,
+                &TYPED_AXIS_PROPERTY_USAGE_RECEIPT_DOMAIN,
                 &self.identity_preimage(),
             );
         }
         property_usage_receipt_hash(
             PROPERTY_USAGE_RECEIPT_IDENTITY_VERSION,
-            PROPERTY_USAGE_RECEIPT_IDENTITY_DOMAIN,
+            &PROPERTY_USAGE_RECEIPT_DOMAIN,
             &self.identity_preimage(),
         )
     }
@@ -1039,11 +1048,15 @@ impl PropertyUsageReceipt {
     }
 }
 
-fn property_usage_receipt_hash(version: u32, domain: &str, wire_preimage: &[u8]) -> ContentHash {
-    let mut identity_preimage = Vec::with_capacity(4 + wire_preimage.len());
-    identity_preimage.extend_from_slice(&version.to_le_bytes());
-    identity_preimage.extend_from_slice(wire_preimage);
-    hash_domain(domain, &identity_preimage)
+fn property_usage_receipt_hash(
+    version: u32,
+    domain: &PreparedDomain,
+    wire_preimage: &[u8],
+) -> ContentHash {
+    let mut hasher = domain.hasher();
+    hasher.update(&version.to_le_bytes());
+    hasher.update(wire_preimage);
+    hasher.finalize()
 }
 
 fn invalid_field(field: &'static str, detail: impl Into<String>) -> PropertyUsageReceiptError {

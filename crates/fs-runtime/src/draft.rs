@@ -22,19 +22,22 @@ use crate::live_source::{
     LiveInputSpec, RUNTIME_INPUT_FAMILY, RegisteredInput, register_runtime_inputs,
 };
 use crate::probes::{from_lowered, load_err};
-use crate::runtime::AssemblyRuntime;
+use crate::runtime::{AssemblyRuntime, RuntimeConfig};
 
 /// Shared registry matching `fs-cli`: kernel defaults plus owner groups
 /// (`mbd`, `thermal`, `gas`, `contact`, `loss-routes`).
-fn lowering_registry() -> LoweringRegistry {
-    let mut reg = LoweringRegistry::with_kernel_defaults();
+fn lowering_registry(config: RuntimeConfig) -> LoweringRegistry {
+    let mut reg = LoweringRegistry::with_kernel_defaults()
+        .with_precision(config.precision)
+        .with_fidelity_policy(config.fidelity_policy);
     fs_system::lowering::owners::register_owner_defaults(&mut reg);
     reg
 }
 
 impl AssemblyRuntime {
     /// Parse and admit a `.fsim` source with canonical `fs-matdb` card packs
-    /// (`FSMCDPK\0` / `FSINTPK\0`), then lower into a runtime.
+    /// (`FSMCDPK\0` / `FSINTPK\0`), then lower into a runtime honoring the
+    /// assembly's declared `(precision ...)` clause.
     pub fn load(
         fsim_source: &[u8],
         packs: &[&[u8]],
@@ -43,7 +46,26 @@ impl AssemblyRuntime {
         let cat = PackCatalog::from_raw_bytes(packs).map_err(|r| load_err(r.code, r.what))?;
         let adm = admit_assembly_source(fsim_source, &cat).map_err(|r| load_err(r.code, r.what))?;
         let seed = seed_override.unwrap_or(adm.seed);
-        Self::from_draft(&adm.draft, &adm.card_store, seed)
+        let config = RuntimeConfig {
+            precision: adm.precision,
+            ..RuntimeConfig::default()
+        };
+        Self::from_draft_with_config(&adm.draft, &adm.card_store, seed, config)
+    }
+
+    /// Parse and admit a `.fsim` source with canonical `fs-matdb` card packs
+    /// and lower under an explicit [`RuntimeConfig`] (stated precision and
+    /// fidelity-ladder rung policy).
+    pub fn load_with_config(
+        fsim_source: &[u8],
+        packs: &[&[u8]],
+        seed_override: Option<u64>,
+        config: RuntimeConfig,
+    ) -> Result<Self, RuntimeRefusal> {
+        let cat = PackCatalog::from_raw_bytes(packs).map_err(|r| load_err(r.code, r.what))?;
+        let adm = admit_assembly_source(fsim_source, &cat).map_err(|r| load_err(r.code, r.what))?;
+        let seed = seed_override.unwrap_or(adm.seed);
+        Self::from_draft_with_config(&adm.draft, &adm.card_store, seed, config)
     }
 
     /// Lower an admitted [`DraftAssembly`] through the shared kernel + owner
@@ -61,7 +83,17 @@ impl AssemblyRuntime {
         cards: &CardStore,
         seed: u64,
     ) -> Result<Self, RuntimeRefusal> {
-        Self::from_draft_inputs(draft, cards, &[], seed)
+        Self::from_draft_inputs_with_config(draft, cards, &[], seed, RuntimeConfig::default())
+    }
+
+    /// Lower an admitted [`DraftAssembly`] under an explicit [`RuntimeConfig`].
+    pub fn from_draft_with_config(
+        draft: &DraftAssembly,
+        cards: &CardStore,
+        seed: u64,
+        config: RuntimeConfig,
+    ) -> Result<Self, RuntimeRefusal> {
+        Self::from_draft_inputs_with_config(draft, cards, &[], seed, config)
     }
 
     /// Lower an admitted [`DraftAssembly`] through the shared kernel + owner
@@ -74,7 +106,25 @@ impl AssemblyRuntime {
         live_inputs: &[LiveInputSpec],
         seed: u64,
     ) -> Result<Self, RuntimeRefusal> {
-        let mut reg = lowering_registry();
+        Self::from_draft_inputs_with_config(
+            draft,
+            cards,
+            live_inputs,
+            seed,
+            RuntimeConfig::default(),
+        )
+    }
+
+    /// Lower an admitted [`DraftAssembly`] with explicit `live_inputs` and an
+    /// explicit [`RuntimeConfig`] (precision and fidelity-ladder rung policy).
+    pub fn from_draft_inputs_with_config(
+        draft: &DraftAssembly,
+        cards: &CardStore,
+        live_inputs: &[LiveInputSpec],
+        seed: u64,
+        config: RuntimeConfig,
+    ) -> Result<Self, RuntimeRefusal> {
+        let mut reg = lowering_registry(config);
         let (draft, cards, descs, cells) =
             attach_live_inputs(draft, cards, live_inputs, &mut reg, seed)?;
         let lowered = reg

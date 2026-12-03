@@ -5,6 +5,11 @@
 
 ## Public types and semantics
 - `WasmRuntime::load(fsim_bytes, pack_bytes, pack_lengths, seed_override)`: decodes canonical `.fsim` source and length-framed `FSMCDPK\0`/`FSINTPK\0` card packs through `fs-fsim` and lowers through `fs-runtime`.
+- `WasmRuntime::load_with_config(..., precision, rung_index)` (`3gc12.15.5`):
+  lowers the same `Component`s under declared `"f64"`, `"f32"`, or `"mixed"`
+  precision and optional `LadderIndex(rung_index)` (refusing unknown precision
+  names as `invalid-precision`); `precision()` and `chosen_rungs()` expose the
+  active configuration as a string and canonical JSON array.
 - `inputs()`, `set_input()`, `set_input_by_name()`, `probes()`, `snapshot_len()`, `read_probes()`, `step()`, `render_f32()`, `ledger()`, `take_refusal()`, `is_halted()`, `time_s()`, `steps()`.
 
 ## Invariants

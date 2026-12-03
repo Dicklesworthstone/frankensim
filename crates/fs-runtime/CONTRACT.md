@@ -5,6 +5,20 @@
 
 ## Public types and semantics
 - `AssemblyRuntime`: owns a sealed kernel `System`, pre-resolved `Observer` handles, pre-allocated `ArenaPool`, per-step latched `AtomicU64` interactive input slots (initialized from each `InputDescriptor::default_value`), pre-resolved probe readers, generated `SnapshotDescriptor`, and once-delivered refusal state. Entry points: `from_system`, `from_draft`, `from_draft_inputs`, `load`; exposes `block_modes()`.
+- `RuntimeConfig` and precision/rung levers (bead
+  `frankensim-rc-1109-root-3gc12.15.5`): `RuntimeConfig` declares `precision:
+  BlockPrecision` and `fidelity_policy: FidelitySelectionPolicy`. Entry points
+  `from_draft_with_config`, `from_draft_inputs_with_config`, and
+  `load_with_config` configure lowering and stepping; accessors `precision()`,
+  `block_precisions()`, and `chosen_rungs()` report the active configuration.
+  `load()` honors any `(precision ...)` declared in the `.fsim` source, while
+  `load_with_config()` lets native and `wasm32-unknown-unknown` callers override
+  precision and rung selection on the same `Component`s.
+  `tests/precision_and_rung_levers.rs` checks `f32`/`mixed` vs `f64` errors and
+  ledger defects on `drum_strike.fsim` and a modal note, verifies time+error
+  budget rung selection, and measures real-time-capable release configs for the
+  drum and two second devices with disclosed discrepancies. No-claim: real-time
+  ratios depend on host CPU and release build settings, not a cross-host SLA.
 - `InputBinding`, `ProbeBinding`, `CustomProbeFn`: typed input and probe bindings for `AssemblyRuntime::from_system`.
 - `LiveSource`, `LiveInputSpec`, `RUNTIME_INPUT_FAMILY`: lock-free interactive power source (`Component + PortTangent + StageResidual`), declarative live input channel, and power-port lowering hook.
 - `SnapshotDescriptor` (`SNAPSHOT_DESCRIPTOR_SCHEMA = "frankensim.runtime.snapshot_descriptor.v1"`), `ProbeDescriptor`, `InputDescriptor`, `RuntimeRefusal`, `inputs_to_json`, `MAX_PACKS`, `UNIT_DIMS`, `dims_to_unit` (re-exported from `fs-fsim`): canonical descriptors, refusals, and JSON encoders.
