@@ -1,0 +1,66 @@
+frankensim.string-instrument-description.v1
+# Unified double-bass open-string arco baseline description (bead frankensim-rc-1109-root-3gc12.12.2).
+# Declares the shared diagnostic one-string/one-oscillator body setup and all four open strings
+# (E1, A1, D2, G2) with explicit SI units.
+# Lower all 4 cards: python3 apps/instrument-lab/tools/string_instrument_description.py data/instruments/descriptions/double-bass/description.tsv --lower OUT_DIR
+key	value	units
+instrument.family	double-bass	-
+instrument.mode	bowed_solo	-
+instrument.engine	music_render_bow	-
+instrument.default_notes	E1,A1,D2,G2	-
+instrument.full_scale_pa	0.1	-
+instrument.block_frames	4096	-
+instrument.output_prefix	double-bass-arco-mf-open	-
+instrument.recipe	data/instruments/descriptions/double-bass/render.sh	-
+
+# Shared double-bass string, friction, body, atmosphere, and bow-gesture defaults
+default.legacy_schema	frankensim-bowed-performance-v1	-
+default.bow_audio	48000 144000 0.1	-
+default.legacy_length_m	1.06	m
+default.legacy_damping_zeta	0.00121951	-
+default.legacy_friction	hyperbolic 0.8 0.4 0.2	-
+default.legacy_subsamples	16	-
+default.legacy_body	0.003 0.15 280 0.02	-
+default.legacy_ambient	293.15 101325 0	-
+default.legacy_listener_m	1	-
+default.legacy_compile_limits	4000000 16384	-
+default.bow_control_rate_hz	1000	Hz
+default.bow_speed_m_s	1.5e-1	m/s
+default.bow_position_fraction	9.090909090909091e-2	-
+default.bow_attack_s	1.5e-1	s
+default.bow_release_start_s	2.5e0	s
+default.bow_release_duration_s	2e-2	s
+# Phrase-rendering onset controls (migrated from phrases.py SET_DOWN/CARD_ONSET; provenance: swept lock-time / Helmholtz-slip rule)
+default.phrase_set_down_fraction	1	-
+default.phrase_card_onset	false	-
+
+# Open strings (E1, A1, D2, G2)
+note.E1.legacy_tension_N	310.33893	N
+note.E1.legacy_linear_density_kg_m	0.04072	kg/m
+note.E1.legacy_modes	485	-
+note.E1.bow_force_N	1.1465313506452402e1	N
+note.E1.phrase_set_down_fraction	0.2	-
+note.E1.legacy_card_filename	arco-open-E1.performance	-
+
+note.A1.legacy_tension_N	301.34559	N
+note.A1.legacy_linear_density_kg_m	0.022165	kg/m
+note.A1.legacy_modes	363	-
+note.A1.bow_force_N	1.8156424073413344e1	N
+note.A1.phrase_set_down_fraction	0.2	-
+note.A1.legacy_card_filename	arco-open-A1.performance	-
+
+note.D2.legacy_tension_N	291.50477	N
+note.D2.legacy_linear_density_kg_m	0.01204	kg/m
+note.D2.legacy_modes	272	-
+note.D2.bow_force_N	7.417039959086817e0	N
+note.D2.phrase_set_down_fraction	0.5	-
+note.D2.phrase_card_onset	true	-
+note.D2.legacy_card_filename	arco-open-D2.performance	-
+
+note.G2.legacy_tension_N	285.64126	N
+note.G2.legacy_linear_density_kg_m	0.006615	kg/m
+note.G2.legacy_modes	204	-
+note.G2.bow_force_N	4.300361838610007e0	N
+note.G2.phrase_set_down_fraction	0.2	-
+note.G2.phrase_card_onset	true	-
+note.G2.legacy_card_filename	arco-open-G2.performance	-

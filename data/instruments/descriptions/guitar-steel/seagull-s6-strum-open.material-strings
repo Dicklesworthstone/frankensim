@@ -1,0 +1,55 @@
+frankensim-material-strings-v3
+audio 48000 120000 1.0 512
+state 293.15 1000
+gas mixture 293.15 101325 mole 2 N2 0.7905 O2 0.2095
+body guitar-cedar-western-red-fpl-gtr282-shell.fsmatpk 0.503 0.403 0.002750 110 1.524
+strings 6
+string ej16-strings.fsmatpk 0.655936 0.0006731 tension 109.98 16 0 0.9618865255146843 100000 0
+section measured 1 temperature_known 0 scale_length diameter_e2 tension_e2 linear_density_e2 bending_stiffness_e2 loss-factors loss_coefficient_friction_e2 loss_coefficient_bending_e2 speaking-length
+polarizations two 0.7071067811865476 0.7071067811865476 1 0
+string ej16-strings.fsmatpk 0.655936 0.0005334 tension 126.35 16 0 0.9618865255146843 100000 0
+section measured 1 temperature_known 0 scale_length diameter_a2 tension_a2 linear_density_a2 bending_stiffness_a2 loss-factors loss_coefficient_friction_a2 loss_coefficient_bending_a2 speaking-length
+polarizations two 0.7071067811865476 0.7071067811865476 1 0
+string ej16-strings.fsmatpk 0.655936 0.0004064 tension 128.80 16 0 0.9618865255146843 100000 0
+section measured 1 temperature_known 0 scale_length diameter_d3 tension_d3 linear_density_d3 bending_stiffness_d3 loss-factors loss_coefficient_friction_d3 loss_coefficient_bending_d3 speaking-length
+polarizations two 0.7071067811865476 0.7071067811865476 1 0
+string ej16-strings.fsmatpk 0.655936 0.0003048 tension 127.61 16 0 0.9618865255146843 100000 0
+section measured 1 temperature_known 0 scale_length diameter_g3 tension_g3 linear_density_g3 bending_stiffness_g3 loss-factors loss_coefficient_friction_g3 loss_coefficient_bending_g3 speaking-length
+polarizations two 0.7071067811865476 0.7071067811865476 1 0
+string ej16-strings.fsmatpk 0.655936 0.0002032 tension 98.30 16 0 0.9618865255146843 100000 0
+section measured 1 temperature_known 0 scale_length diameter_b3 tension_b3 linear_density_b3 bending_stiffness_b3 loss-factors loss_coefficient_friction_b3 loss_coefficient_bending_b3 speaking-length
+polarizations two 0.7071067811865476 0.7071067811865476 1 0
+string ej16-strings.fsmatpk 0.655936 0.0001524 tension 98.54 16 0 0.9618865255146843 100000 0
+section measured 1 temperature_known 0 scale_length diameter_e4 tension_e4 linear_density_e4 bending_stiffness_e4 loss-factors loss_coefficient_friction_e4 loss_coefficient_bending_e4 speaking-length
+polarizations two 0.7071067811865476 0.7071067811865476 1 0
+translational-bridges 6
+translational-bridge 0 0.9618865255146843 0 1 4 25 0 -1 0 100000 0 0
+translational-bridge 1 0.9618865255146843 0 1 4 26 0 -1 0 100000 0 0
+translational-bridge 2 0.9618865255146843 0 1 4 27 0 -1 0 100000 0 0
+translational-bridge 3 0.9618865255146843 0 1 4 27 0 -1 0 100000 0 0
+translational-bridge 4 0.9618865255146843 0 1 4 28 0 -1 0 100000 0 0
+translational-bridge 5 0.9618865255146843 0 1 4 29 0 -1 0 100000 0 0
+prepared-linear 512 4294967296 1000000000000000
+residual-flexibility exact-static-green
+cavity physical-neck 0.016404606 0.050000 0.002750 flanged flanged 1.524
+friction stribeck 0.8 0.4 0.1 0
+forces preload 6 6
+port 0 0.786565 along 0.7071067811865476 0.7071067811865476 1.20
+port 1 0.786565 along 0.7071067811865476 0.7071067811865476 1.25
+port 2 0.786565 along 0.7071067811865476 0.7071067811865476 1.25
+port 3 0.786565 along 0.7071067811865476 0.7071067811865476 1.20
+port 4 0.786565 along 0.7071067811865476 0.7071067811865476 1.00
+port 5 0.786565 along 0.7071067811865476 0.7071067811865476 1.00
+force 0 0 0
+force 576 1 0
+force 1152 2 0
+force 1728 3 0
+force 2304 4 0
+force 2880 5 0
+schedule
+frankensim-gesture-schedule-v1
+control_rate_hz	750
+tracks	1
+track	bow	bow	0
+initial	bow	0e0	0e0	2e-1
+events	0

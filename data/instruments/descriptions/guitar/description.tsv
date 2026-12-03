@@ -1,0 +1,136 @@
+frankensim.string-instrument-description.v1
+# Unified 1964 Esteso classical guitar description (bead frankensim-rc-1109-root-3gc12.12.2).
+# Declares the shared Esteso body/cavity/gas, the four sourced strings (plain nylon treble G, B, E
+# and Woodhouse 2004 wound bass E2), and all six rendered notes (open G3, B3, E4, E2 plus fretted
+# Gb4 at fret 7 and F5 at fret 18 on the B string) in one table with explicit units.
+# Lower all 6 cards: python3 apps/instrument-lab/tools/string_instrument_description.py data/instruments/descriptions/guitar/description.tsv --lower OUT_DIR
+key	value	units
+instrument.family	guitar	-
+instrument.mode	per_note_string	-
+instrument.engine	material_strings	-
+instrument.shell_table	data/instruments/geometry/guitar-esteso-1964-zimmer2024/shell-assembly-h12-bridge.tsv	-
+instrument.pack_root	crates/fs-couple/examples/material_strings/packs	-
+instrument.observer	material shell-volume and cavity pressure at 1 m; compact receiver approximation	-
+instrument.recipe	data/instruments/descriptions/guitar/render.sh	-
+instrument.default_notes	G3,B3,E4,Gb4,F5,E2,Ab2	-
+instrument.compile_packs	nylon-g3,nylon-b3,nylon-e4,wound-basses	-
+
+# Shared Esteso body, cavity, atmosphere, bridge, and pluck defaults
+default.schema	frankensim-material-strings-v3	-
+default.audio	48000 120000 1.0 512	-
+default.state	293.15 1000	-
+default.gas	mixture 293.15 101325 mole 2 N2 0.7905 O2 0.2095	-
+default.body	guitar-spruce-sitka-fpl-gtr282-shell.fsmatpk 0.47 0.37 0.0025 128 1.0	-
+default.strings_count	1	-
+default.string_aux	0	-
+default.modes	24	-
+default.bridge_fraction	0.955882	-
+default.bridge_stiffness_N_m	100000	N/m
+default.bridge_damping	0	-
+default.section	homogeneous	-
+default.polarizations	two 0.7071067811865476 0.7071067811865476 1 0	-
+default.translational_bridges_count	1	-
+default.translational_bridge_prefix	0 1 12	-
+default.translational_bridge_suffix	0 -1 0	-
+default.prepared_linear	256 4294967296 1000000000000000	-
+default.residual_flexibility	exact-static-green	-
+default.cavity	physical-neck 0.013035685 0.043509214 0.002467782 flanged flanged 1.0	-
+default.friction	stribeck 0.8 0.4 0.1 0	-
+default.forces	preload 1 1	-
+default.port_direction	0.7071067811865476 0.7071067811865476	-
+default.force	0 0 0	-
+default.schedule_control_rate_hz	750	Hz
+default.schedule_initial_bow	0e0	0e0	2e-1	-
+
+# Physical strings mounted on the Esteso bridge
+string.g.pack	nylon-g3	-
+string.g.pack_file	nylon-g3.fsmatpk	-
+string.g.radius_m	0.00051181	m
+string.g.tension_N	57.367	N
+string.g.body_node	88	-
+string.g.assembly_options	esteso-h12-g.assembly	-
+
+string.b.pack	nylon-b3	-
+string.b.pack_file	nylon-b3.fsmatpk	-
+string.b.radius_m	0.00040894	m
+string.b.tension_N	58.446	N
+string.b.body_node	89	-
+string.b.assembly_options	esteso-h12-b.assembly	-
+
+string.e.pack	nylon-e4	-
+string.e.pack_file	nylon-e4.fsmatpk	-
+string.e.radius_m	0.0003556	m
+string.e.tension_N	78.822	N
+string.e.body_node	90	-
+string.e.assembly_options	esteso-h12-e.assembly	-
+
+string.e2.pack	wound-basses	-
+string.e2.pack_file	wound-basses.fsmatpk	-
+string.e2.radius_m	0.000559	m
+string.e2.tension_N	71.6	N
+string.e2.modes	96	-
+string.e2.bridge_fraction	0.9558823529411764	-
+string.e2.section	measured 1 temperature_known 0 scale_length diameter_ej46_stand_in_e2 tension_e2 linear_density_e2 bending_stiffness_e2 loss-factors loss_coefficient_friction_e2 loss_coefficient_bending_e2 speaking-length	-
+string.e2.prepared_linear	384 4294967296 1000000000000000	-
+string.e2.body_node	86	-
+string.e2.assembly_options	esteso-h12-e2.assembly	-
+
+# Playable notes (open strings + fretted positions on the B string)
+note.G3.string	g	-
+note.G3.speaking_length_m	0.680	m
+note.G3.pluck_fraction	0.779411	-
+note.G3.preload_N	1.1726	N
+note.G3.card_filename	esteso-g3.material-strings	-
+
+note.B3.string	b	-
+note.B3.speaking_length_m	0.680	m
+note.B3.pluck_fraction	0.779411	-
+note.B3.preload_N	1.1946	N
+note.B3.card_filename	esteso-b3.material-strings	-
+
+note.E4.string	e	-
+note.E4.speaking_length_m	0.680	m
+note.E4.pluck_fraction	0.779411	-
+note.E4.preload_N	1.6111	N
+note.E4.card_filename	esteso-e4.material-strings	-
+
+note.Gb4.string	b	-
+note.Gb4.speaking_length_m	0.463823	m
+note.Gb4.bridge_fraction	0.93532	-
+note.Gb4.pluck_fraction	0.676601	-
+note.Gb4.preload_N	1.3465	N
+note.Gb4.card_filename	esteso-gb4.material-strings	-
+
+note.F5.string	b	-
+note.F5.audio	96000 240000 1.0 512	-
+note.F5.speaking_length_m	0.25981	m
+note.F5.bridge_fraction	0.884531	-
+note.F5.pluck_fraction	0.422655	-
+note.F5.preload_N	2.0386	N
+note.F5.card_filename	esteso-f5.material-strings	-
+
+note.E2.string	e2	-
+note.E2.speaking_length_m	0.680	m
+note.E2.pluck_fraction	0.779411	-
+note.E2.preload_N	1.4635	N
+note.E2.card_filename	esteso-e2.material-strings	-
+
+note.Ab2.string	e2	-
+note.Ab2.body	guitar-spruce-sitka-fpl-gtr282-shell.fsmatpk 0.47 0.37 0.0025 128 1.524	-
+note.Ab2.cavity	physical-neck 0.013035685 0.043509214 0.002467782 flanged flanged 1.524	-
+note.Ab2.speaking_length_m	0.545905	m
+note.Ab2.modes	64	-
+note.Ab2.bridge_fraction	0.9450453833542466	-
+note.Ab2.section	measured 1 temperature_known 0 scale_length_ab2_fret4 diameter_ej46_stand_in_e2 tension_e2 linear_density_e2 bending_stiffness_e2 loss-factors loss_coefficient_friction_e2 loss_coefficient_bending_e2 speaking-length	-
+note.Ab2.pluck_fraction	0.725227	-
+note.Ab2.preload_N	1.5550	N
+note.Ab2.observer	material shell-volume and cavity pressure at 1.524 m; compact receiver approximation	-
+note.Ab2.card_filename	esteso-ab2.material-strings	-
+
+note.Ab2-fret-stop.string	e2	-
+note.Ab2-fret-stop.speaking_length_m	0.680	m
+note.Ab2-fret-stop.modes	48	-
+note.Ab2-fret-stop.pluck_fraction	0.779411	-
+note.Ab2-fret-stop.preload_N	1.5550	N
+note.Ab2-fret-stop.stop_profile	esteso-ab2-fret-stop.stops	-
+note.Ab2-fret-stop.card_filename	esteso-ab2-fret-stop.material-strings	-

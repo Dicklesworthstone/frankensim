@@ -1,0 +1,92 @@
+frankensim.flue-instrument-description.v1
+# Unified organ flue-instrument description (bead frankensim-rc-1109-root-3gc12.12.2).
+# Covers all 5 organ configurations via shared defaults, 1 reusable bore geometry part(s) with tonehole open/closed fingerings, 1 loss table(s), and 2 shared gesture(s).
+# Lower all cards: python3 apps/instrument-lab/tools/flue_instrument_description.py data/instruments/descriptions/organ/description.tsv --lower OUT_DIR
+key	value	units
+instrument.family	organ	-
+
+# Instrument-wide defaults
+default.clock	720000 48000	-
+default.gas	293.15 101325 0	-
+default.exterior	same	-
+default.radiation	compact-baffled	-
+default.windway	none	-
+default.jet_card	tonal-interim	-
+default.jet	90 1e-6 3 0	-
+default.jet_limits	0.2 0.3 262144	-
+default.wave_memory_bytes	67108864	B
+default.fractional	3000 0.01	-
+default.receiver	-0.30850 0 1 4 16 2000	-
+default.outlets	2 0	-
+default.mouth_radiation	-0.3085000 0 4 4	-
+default.mouth_reaction	window-cylinder	-
+default.window	wall-cut 12 cheeks parallel	-
+default.gesture.control_rate_hz	1000	Hz
+default.gesture.tracks	1	-
+default.gesture.track	blow	blowing-pressure	-
+default.gesture.initial	pressure-pa	0e0	-
+
+# Reusable bore geometries (nodes and duct sections)
+
+bore.bore_1.node	inlet	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.section	0 1 0.0005000 0.0068404 1e-10	-
+bore.bore_1.section	1 2 0.3085000 0.0135000 1e-10	-
+
+# Reusable viscothermal loss tables
+
+loss.loss_1.section	1 62 200 3000	-
+
+# Reusable blowing-pressure gesture schedules
+
+gesture.gest_1.event	0e0	9e-3	pressure-pa	1.25e2	-
+gesture.gest_1.event	9e-3	3.6e-2	pressure-pa	3.6e2	-
+gesture.gest_1.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_2.event	0e0	4e0	pressure-pa	3.6e2	-
+gesture.gest_2.event	4.4e0	1.05e-2	pressure-pa	0e0	-
+
+# Reusable physics presets
+preset.jet_response_1.jet_response	forced-bickley 0.1 180	-
+
+# Configurations
+
+config.organ-principal-forced-rise.bore	bore_1	-
+config.organ-principal-forced-rise.presets	jet_response_1	-
+config.organ-principal-forced-rise.loss	loss_1	-
+config.organ-principal-forced-rise.output	216000 5 1000000	-
+config.organ-principal-forced-rise.flue	0.02100 0.00025 0.00700 0 0 0	-
+config.organ-principal-forced-rise.controls	8192 200000	-
+config.organ-principal-forced-rise.gesture	gest_2	-
+
+config.organ-principal-forced-short-fletcher-spreading-fletcher-offset.bore	bore_1	-
+config.organ-principal-forced-short-fletcher-spreading-fletcher-offset.presets	jet_response_1	-
+config.organ-principal-forced-short-fletcher-spreading-fletcher-offset.loss	loss_1	-
+config.organ-principal-forced-short-fletcher-spreading-fletcher-offset.output	120000 5 1000000	-
+config.organ-principal-forced-short-fletcher-spreading-fletcher-offset.flue	0.02100 0.00025 0.00700 0.00066568 0 0	-
+config.organ-principal-forced-short-fletcher-spreading-fletcher-offset.jet_spreading	fletcher-1976	-
+config.organ-principal-forced-short-fletcher-spreading-fletcher-offset.controls	4096 100000	-
+config.organ-principal-forced-short-fletcher-spreading-fletcher-offset.gesture	gest_1	-
+
+config.organ-principal-forced-short.bore	bore_1	-
+config.organ-principal-forced-short.presets	jet_response_1	-
+config.organ-principal-forced-short.loss	loss_1	-
+config.organ-principal-forced-short.output	120000 5 1000000	-
+config.organ-principal-forced-short.flue	0.02100 0.00025 0.00700 0 0 0	-
+config.organ-principal-forced-short.controls	4096 100000	-
+config.organ-principal-forced-short.gesture	gest_1	-
+
+config.organ-principal-rise.bore	bore_1	-
+config.organ-principal-rise.loss	loss_1	-
+config.organ-principal-rise.output	216000 5 1000000	-
+config.organ-principal-rise.flue	0.02100 0.00025 0.00700 0 0 0	-
+config.organ-principal-rise.controls	8192 200000	-
+config.organ-principal-rise.gesture	gest_2	-
+
+config.organ-principal-short.bore	bore_1	-
+config.organ-principal-short.loss	loss_1	-
+config.organ-principal-short.output	120000 5 1000000	-
+config.organ-principal-short.flue	0.02100 0.00025 0.00700 0 0 0	-
+config.organ-principal-short.controls	4096 100000	-
+config.organ-principal-short.gesture	gest_1	-

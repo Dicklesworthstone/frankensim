@@ -1,0 +1,84 @@
+frankensim.kettle-instrument-description.v1
+# Unified timpani kettle description (bead frankensim-rc-1109-root-3gc12.12.2).
+# Declares Fleischer's Kolberg Pauke Nr. 2 kettle B inner/outer profiles, 0.2 mm PET head,
+# interior air basis, Rhaouti-Chaigne-Joly measured mallet/felt, and tuning configurations.
+# Lower all cards: python3 apps/instrument-lab/tools/kettle_instrument_description.py data/instruments/descriptions/timpani/description.tsv --lower OUT_DIR
+key	value	units
+instrument.family	timpani	-
+instrument.engine	kettle	-
+instrument.head_film_loss_pack	head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk	-
+instrument.recipe	data/instruments/descriptions/timpani/render.sh	-
+
+# Shared kettle physics, mesh, atmosphere, and mallet defaults
+default.head_mesh	6,48	-
+default.head_band_hz	0,380	-
+default.maximum_slope	0.1	-
+default.air	1.204,343.2,0	-
+default.air_mesh	16,8	-
+default.air_maximum_hz	1500	Hz
+default.rate_hz	288000	Hz
+default.mallet	0.028,0.018188,0.01,0.00001,1.4,0.257,0	-
+default.felt	3693.2,0.1,2.54,2.54,0,0.95,0	-
+
+# Kettle B inner and outer wall profiles (z_m,r_m)
+kettle.kolberg_b.station	0,0	m
+kettle.kolberg_b.station	0.015,0.096	m
+kettle.kolberg_b.station	0.049,0.171	m
+kettle.kolberg_b.station	0.093,0.224	m
+kettle.kolberg_b.station	0.142,0.264	m
+kettle.kolberg_b.station	0.190,0.283	m
+kettle.kolberg_b.station	0.238,0.300	m
+kettle.kolberg_b.station	0.286,0.311	m
+kettle.kolberg_b.station	0.333,0.319	m
+kettle.kolberg_b.station	0.381,0.329	m
+kettle.kolberg_b.station	0.429,0.338	m
+kettle.kolberg_b.station	0.477,0.346	m
+kettle.kolberg_b.station	0.523,0.356	m
+kettle.kolberg_b.station	0.530,0.357	m
+
+kettle.kolberg_b.outer_station	-0.002,0	m
+kettle.kolberg_b.outer_station	0.015,0.098	m
+kettle.kolberg_b.outer_station	0.049,0.173	m
+kettle.kolberg_b.outer_station	0.093,0.226	m
+kettle.kolberg_b.outer_station	0.142,0.266	m
+kettle.kolberg_b.outer_station	0.238,0.302	m
+kettle.kolberg_b.outer_station	0.333,0.321	m
+kettle.kolberg_b.outer_station	0.429,0.340	m
+kettle.kolberg_b.outer_station	0.530,0.359	m
+
+# Configurations
+config.timpani-2b.kettle	kolberg_b	-
+config.timpani-2b.comment	# Tp-S1 timpani (pexfp.376): Fleischer's Kolberg Pauke Nr. 2 with kettle B, a 0.2 mm PET head and	-
+config.timpani-2b.comment	# Rhaouti, Chaigne and Joly's measured timpani mallet, tuned to the principal of VCSL Timpani 2B.	-
+config.timpani-2b.comment	# Sources are rows of data/instruments/ledger.tsv (fleischer-2008-kolberg-kettle-b,	-
+config.timpani-2b.comment	# rhaouti-chaigne-joly-1999-timpani-mallet, timpani-tps1-recipe); every gap is a row of unknowns.tsv.	-
+config.timpani-2b.comment	#	-
+config.timpani-2b.comment	# Kettle B inner (air) surface, z up from the kettle bottom and r from the axis [m]: Fleischer,	-
+config.timpani-2b.comment	# Beitraege zur Vibro- und Psychoakustik Heft 1/08, Abb. 23; bearing edge r = 357 mm at z = 530 mm.	-
+config.timpani-2b.comment	# The 26 mm vent is sealed: the axis point replaces the vent's edge at r = 13 mm (u-vent).	-
+config.timpani-2b.comment_before.head	# thickness_m, E_Pa, nu, density_kg_m3, installed_tension_N_m, viscous_ratio	-
+config.timpani-2b.comment_before.head	# 0.2 mm: Remo Weather King film. E, nu, density: DuPont typical Mylar (u-film-constants).	-
+config.timpani-2b.comment_before.head	# Tension is computed, not measured: it puts the coupled (1,1) at 112.1 Hz, the 2B principal, for	-
+config.timpani-2b.comment_before.head	# exactly this card (u-tension); Fleischer's FEM tension for A2 on this drum is 2668 N/m.	-
+config.timpani-2b.comment_before.head	# No film or bearing-edge loss is known for this head, so it is zero (u-head-loss).	-
+config.timpani-2b.head	0.0002,4903325000,0.38,1390,2582.2,0	-
+config.timpani-2b.comment_before.head_mesh	# 6 radial x 48 azimuthal intervals: the in-vacuo (2,1)..(5,1) ratios lie 0.26, 0.61, 1.10 and	-
+config.timpani-2b.comment_before.head_mesh	# 1.63 % below the exact membrane's (u-head-mesh).	-
+config.timpani-2b.comment_before.head_band_hz	# 17 head modes, up to the (5,1) pair; (1,3), (3,2), (6,1), (0,4) and above are absent (u-band).	-
+config.timpani-2b.comment_before.air	# Dry air at 20 C and 101.325 kPa (u-air-state); no momentum drag.	-
+config.timpani-2b.comment_before.air_maximum_hz	# A numerical choice, not physics: the interior air's near-field mass on a head mode comes from	-
+config.timpani-2b.comment_before.air_maximum_hz	# cavity modes far above it. At 1500 Hz (68 modes) the coupled (2,1), (3,1), (4,1) and (5,1)	-
+config.timpani-2b.comment_before.air_maximum_hz	# ratios lie 0.5, 0.5, 1.1 and 0.7 % above a 2500 Hz (219-mode) basis (pexfp.376 bead comment,	-
+config.timpani-2b.comment_before.air_maximum_hz	# convergence table; u-cavity-truncation; pexfp.376.1 is the residual-mass fix). The 288 kHz	-
+config.timpani-2b.comment_before.air_maximum_hz	# clock is the slowest 48 kHz multiple that resolves this basis.	-
+config.timpani-2b.comment_before.mallet	# effective_mass_kg, face_radius_m, thickness_m, gap_m, speed_m_s, x_m, y_m	-
+config.timpani-2b.comment_before.mallet	# Rhaouti, Chaigne and Joly 1999, Sec. IV.A: effective mass 0.028 kg (impedance head), 1.4 m/s	-
+config.timpani-2b.comment_before.mallet	# (integrated acceleration); face radius gives the area of their ink-spot contact window; struck	-
+config.timpani-2b.comment_before.mallet	# 10 cm in from the rim, as their x0 = 0.21 m on a 0.31 m drum (u-strike, u-contact-area).	-
+config.timpani-2b.comment_before.felt	# stress_Pa, reference_strain, load_power, unload_power, crush, densification, history	-
+config.timpani-2b.comment_before.felt	# Their F = K x^p, K = 1.6e8 N/m^2.54, p = 2.54, as f_ref = K (h eps_ref)^p / A = 3693.2 Pa with	-
+config.timpani-2b.comment_before.felt	# h = 10 mm, eps_ref = 0.1 and A = 1.039e-3 m^2. Unload power = load power and crush 0 are their	-
+config.timpani-2b.comment_before.felt	# hysteresis-free law (u-felt-hysteresis); thickness and densification are validity bounds, not	-
+config.timpani-2b.comment_before.felt	# data (u-felt-thickness-densification); a fresh felt (u-felt-history).	-
+config.timpani-2b.comment_before.outer_station	# Exterior surface: 2 mm outside the inner wall (0.6 to 3 mm clear of it); the copper's rim,	-
+config.timpani-2b.comment_before.outer_station	# feet and struts are absent (u-outer-surface).	-

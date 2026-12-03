@@ -1,0 +1,319 @@
+frankensim.flue-instrument-description.v1
+# Unified pan-pipes flue-instrument description (bead frankensim-rc-1109-root-3gc12.12.2).
+# Covers all 17 pan-pipes configurations via shared defaults, 9 reusable bore geometry part(s) with tonehole open/closed fingerings, 4 loss table(s), and 4 shared gesture(s).
+# Lower all cards: python3 apps/instrument-lab/tools/flue_instrument_description.py data/instruments/descriptions/pan-pipes/description.tsv --lower OUT_DIR
+key	value	units
+instrument.family	pan-pipes	-
+
+# Instrument-wide defaults
+default.clock	288000 48000	-
+default.output	120000 5 1000000	-
+default.gas	mixture 299.30 101325 mole 5 N2 0.7546 O2 0.1788 Ar 0.0090 CO2 0.0242 H2O 0.0334	-
+default.exterior	293.15 101325 0	-
+default.windway	none	-
+default.jet_card	json {"schema":"fs-aeroac.jet-card/v1","claim_kind":"edge-tone-tonal","claim":{"stage":1,"locked_strouhal":0.05,"ladder_band_lo":0.7,"ladder_band_hi":1.4,"multi_stable_strouhal":[0.05],"hysteresis_recorded":true,"saturated_force_rms":null},"authority":"X-Est","profile":{"u_centerline":0.08,"slot_half":1,"momentum_thickness":1.75},"band_db":null,"residual":null,"validity":{"reynolds_lo":1000,"reynolds_hi":2500,"h_over_delta":10,"requires_receptivity_edge":true,"seeded_amplitude_claims_only":true},"provenance":{"rig_fingerprint":0,"receipts":["de la Cuadra et al. 2008 Acta Acustica 94(5) Sec. 7: maximum amplification at Str_h 0.025; Re 1000 to 2500 (Eq. 5); convection ratio 0.4 (Auvray 2012, Terrien 2014)"],"classification":"published-parameter estimate for a lip jet, not a measured jet card"},"scope":"fs-aeroac outputs are relative spectral shapes and scaling laws from a 2D incompressible base flow via Curle's analogy; they are NOT absolute SPL predictions. 2D line-source (cylindrical-spreading) results additionally need a 2D-to-3D span correction before any comparison to measured levels."}	-
+default.jet	90 1e-6 3 0	-
+default.jet_limits	1 0.3 65536	-
+default.wave_memory_bytes	67108864	B
+default.fractional	3000 0.01	-
+default.controls	4096 100000	-
+default.gesture.control_rate_hz	1000	Hz
+default.gesture.tracks	1	-
+default.gesture.track	blow	blowing-pressure	-
+default.gesture.initial	pressure-pa	0e0	-
+
+# Reusable bore geometries (nodes and duct sections)
+
+bore.bore_1.node	inlet	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.section	0 1 0.0020000 0.0060073 1e-10	-
+bore.bore_1.section	1 2 0.1680411 0.0060073 1e-10	-
+bore.bore_1.section	1 3 0.0020000 0.0001000 1e-10	-
+
+bore.bore_2.node	inlet	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.section	0 1 0.0020000 0.0060073 1e-10	-
+bore.bore_2.section	1 2 0.1680411 0.0060073 1e-10	-
+
+bore.bore_3.node	inlet	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.section	0 1 0.0020000 0.0101673 1e-10	-
+bore.bore_3.section	1 2 0.5761057 0.0101673 1e-10	-
+bore.bore_3.section	1 3 0.0020000 0.0001000 1e-10	-
+
+bore.bore_4.node	inlet	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.section	0 1 0.0020000 0.0101673 1e-10	-
+bore.bore_4.section	1 2 0.5761057 0.0101673 1e-10	-
+
+bore.bore_5.node	inlet	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.section	0 1 0.0020000 0.0075299 1e-10	-
+bore.bore_5.section	1 2 0.2855515 0.0075299 1e-10	-
+bore.bore_5.section	1 3 0.0020000 0.0001000 1e-10	-
+
+bore.bore_6.node	inlet	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.section	0 1 0.0020000 0.0075299 1e-10	-
+bore.bore_6.section	1 2 0.2855515 0.0075299 1e-10	-
+
+bore.bore_7.node	inlet	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.section	0 1 0.0020000 0.0089725 1e-10	-
+bore.bore_7.section	1 2 0.4302567 0.0089725 1e-10	-
+bore.bore_7.section	1 3 0.0020000 0.0001000 1e-10	-
+
+bore.bore_8.node	inlet	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.section	0 1 0.0020000 0.0089725 1e-10	-
+bore.bore_8.section	1 2 0.4302567 0.0089725 1e-10	-
+
+bore.bore_9.node	inlet	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection 1	-
+bore.bore_9.node	reflection -1	-
+bore.bore_9.section	0 1 0.0020000 0.0066424 1e-10	-
+bore.bore_9.section	1 2 0.2128066 0.0066424 1e-10	-
+bore.bore_9.section	1 3 0.0020000 0.0001000 1e-10	-
+
+# Reusable viscothermal loss tables
+
+loss.loss_1.section	1 118 200 3000	-
+
+loss.loss_2.section	1 34 200 3000	-
+
+loss.loss_3.section	1 58 200 3000	-
+
+loss.loss_4.section	1 88 200 3000	-
+
+# Reusable blowing-pressure gesture schedules
+
+gesture.gest_1.event	0e0	5e-2	pressure-pa	1.1747e2	-
+gesture.gest_1.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_2.event	0e0	5e-2	pressure-pa	1.568e2	-
+gesture.gest_2.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_3.event	0e0	5e-2	pressure-pa	2.3493e2	-
+gesture.gest_3.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_4.event	0e0	5e-2	pressure-pa	3.9511e2	-
+gesture.gest_4.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+# Reusable physics presets
+preset.jet_noise_1.jet_noise	14 1.3e-3 0.045 0.115 700	-
+preset.jet_response_1.jet_response	forced-bickley 0.1 90	-
+preset.jet_spreading_1.jet_spreading	fletcher-1976	-
+preset.mouth_loss_1.mouth_loss	contraction 0.6 0.3 Auvray2014-TableI-alpha_vc	-
+preset.mouth_reaction_1.mouth_reaction	compact-baffled	-
+preset.observer_gas_1.observer_gas	stokes-kirchhoff 4096 1000000 50000000	-
+preset.radiation_1.radiation	computed-baffled 20 65 4 8 12 20 0.02 67108864 2 100 1e-8 64 1048576 257	-
+preset.radiation_2.radiation	compact-baffled	-
+
+# Configurations
+
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.bore	bore_2	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.loss	loss_2	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.key_order	clock,output,gas,exterior,network,duct_node,duct_section,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.flue	0.01201 0.00100 0.006300 0.0006175 0 0	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.momentum_drive	1	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.jet_swing_limit	fletcher-1976	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.viscothermal	sections 1 exact-held-flow	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.receiver	-0.17004 0 1 4 16 1989	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.outlets	2 0	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.mouth_radiation	-0.1700411 0 4 4	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.gesture	gest_4	-
+
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.bore	bore_1	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,radiation_1	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.loss	loss_2	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.flue	0.01201 0.00100 0.006300 0.0006175 0 0	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.momentum_drive	1	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.jet_swing_limit	fletcher-1976	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.viscothermal	sections 1 exact-held-flow	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.receiver	-0.17004 0 1 4 16 1989	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.outlets	3 0	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.mouth_radiation	-0.1700411 0 4 4	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.gesture	gest_4	-
+
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.bore	bore_1	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,radiation_1	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.loss	loss_2	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.flue	0.01201 0.00100 0.006300 0.0006175 0 0	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.momentum_drive	1	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.receiver	-0.17004 0 1 4 16 1989	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.outlets	3 0	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.mouth_radiation	-0.1700411 0 4 4	-
+config.pan-pipes-b4-forced-jet-spreading-half-width-offset-re700.gesture	gest_4	-
+
+config.pan-pipes-b4.bore	bore_1	-
+config.pan-pipes-b4.presets	radiation_2	-
+config.pan-pipes-b4.loss	loss_2	-
+config.pan-pipes-b4.flue	0.01201 0.00100 0.006300 0.0002500 0 0.02	-
+config.pan-pipes-b4.receiver	-0.17004 0 1 4 16 2500	-
+config.pan-pipes-b4.outlets	3 0	-
+config.pan-pipes-b4.mouth_radiation	-0.1700411 0 4 4	-
+config.pan-pipes-b4.gesture	gest_4	-
+
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.bore	bore_4	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.loss	loss_1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.key_order	clock,output,gas,exterior,network,duct_node,duct_section,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.flue	0.02033 0.00200 0.010053 0.0010863 0 0	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.momentum_drive	1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.jet_swing_limit	fletcher-1976	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.viscothermal	sections 1 exact-held-flow	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.receiver	-0.57811 0 1 4 16 1185	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.outlets	2 0	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.mouth_radiation	-0.5781057 0 4 4	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.gesture	gest_1	-
+
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.bore	bore_3	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,radiation_1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.loss	loss_1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.flue	0.02033 0.00200 0.010053 0.0010863 0 0	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.momentum_drive	1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.jet_swing_limit	fletcher-1976	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.viscothermal	sections 1 exact-held-flow	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.receiver	-0.57811 0 1 4 16 1185	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.outlets	3 0	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.mouth_radiation	-0.5781057 0 4 4	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.gesture	gest_1	-
+
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.bore	bore_3	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,radiation_1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.loss	loss_1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.flue	0.02033 0.00200 0.010053 0.0010863 0 0	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.momentum_drive	1	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.receiver	-0.57811 0 1 4 16 1185	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.outlets	3 0	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.mouth_radiation	-0.5781057 0 4 4	-
+config.pan-pipes-d3-forced-jet-spreading-half-width-offset-re700.gesture	gest_1	-
+
+config.pan-pipes-d3.bore	bore_3	-
+config.pan-pipes-d3.presets	radiation_2	-
+config.pan-pipes-d3.loss	loss_1	-
+config.pan-pipes-d3.flue	0.02033 0.00200 0.010053 0.0005000 0 0.02	-
+config.pan-pipes-d3.receiver	-0.57811 0 1 4 16 2500	-
+config.pan-pipes-d3.outlets	3 0	-
+config.pan-pipes-d3.mouth_radiation	-0.5781057 0 4 4	-
+config.pan-pipes-d3.gesture	gest_1	-
+
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.bore	bore_6	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.loss	loss_3	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.key_order	clock,output,gas,exterior,network,duct_node,duct_section,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.flue	0.01506 0.00143 0.007635 0.0008028 0 0	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.momentum_drive	1	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.jet_swing_limit	fletcher-1976	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.viscothermal	sections 1 exact-held-flow	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.receiver	-0.28755 0 1 4 16 1597	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.outlets	2 0	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.mouth_radiation	-0.2875515 0 4 4	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.gesture	gest_3	-
+
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.bore	bore_5	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,radiation_1	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.loss	loss_3	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.flue	0.01506 0.00143 0.007635 0.0008028 0 0	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.momentum_drive	1	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.jet_swing_limit	fletcher-1976	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.viscothermal	sections 1 exact-held-flow	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.receiver	-0.28755 0 1 4 16 1597	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.outlets	3 0	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.mouth_radiation	-0.2875515 0 4 4	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.gesture	gest_3	-
+
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.bore	bore_5	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,radiation_1	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.loss	loss_3	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.flue	0.01506 0.00143 0.007635 0.0008028 0 0	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.momentum_drive	1	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.receiver	-0.28755 0 1 4 16 1597	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.outlets	3 0	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.mouth_radiation	-0.2875515 0 4 4	-
+config.pan-pipes-d4-forced-jet-spreading-half-width-offset-re700.gesture	gest_3	-
+
+config.pan-pipes-d4.bore	bore_5	-
+config.pan-pipes-d4.presets	radiation_2	-
+config.pan-pipes-d4.loss	loss_3	-
+config.pan-pipes-d4.flue	0.01506 0.00143 0.007635 0.0003571 0 0.02	-
+config.pan-pipes-d4.receiver	-0.28755 0 1 4 16 2500	-
+config.pan-pipes-d4.outlets	3 0	-
+config.pan-pipes-d4.mouth_radiation	-0.2875515 0 4 4	-
+config.pan-pipes-d4.gesture	gest_3	-
+
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.bore	bore_8	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.loss	loss_4	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.key_order	clock,output,gas,exterior,network,duct_node,duct_section,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.flue	0.01794 0.00176 0.008943 0.0009616 0 0	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.momentum_drive	1	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.jet_swing_limit	fletcher-1976	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.viscothermal	sections 1 exact-held-flow	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.receiver	-0.43226 0 1 4 16 1342	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.outlets	2 0	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.mouth_radiation	-0.4322567 0 4 4	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end.gesture	gest_2	-
+
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.bore	bore_7	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,radiation_1	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.loss	loss_4	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.flue	0.01794 0.00176 0.008943 0.0009616 0 0	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.momentum_drive	1	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.jet_swing_limit	fletcher-1976	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.viscothermal	sections 1 exact-held-flow	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.receiver	-0.43226 0 1 4 16 1342	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.outlets	3 0	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.mouth_radiation	-0.4322567 0 4 4	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal.gesture	gest_2	-
+
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.bore	bore_7	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,radiation_1	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.loss	loss_4	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,controls	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.flue	0.01794 0.00176 0.008943 0.0009616 0 0	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.momentum_drive	1	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.receiver	-0.43226 0 1 4 16 1342	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.outlets	3 0	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.mouth_radiation	-0.4322567 0 4 4	-
+config.pan-pipes-g3-forced-jet-spreading-half-width-offset-re700.gesture	gest_2	-
+
+config.pan-pipes-g3.bore	bore_7	-
+config.pan-pipes-g3.presets	radiation_2	-
+config.pan-pipes-g3.loss	loss_4	-
+config.pan-pipes-g3.flue	0.01794 0.00176 0.008943 0.0004405 0 0.02	-
+config.pan-pipes-g3.receiver	-0.43226 0 1 4 16 2500	-
+config.pan-pipes-g3.outlets	3 0	-
+config.pan-pipes-g3.mouth_radiation	-0.4322567 0 4 4	-
+config.pan-pipes-g3.gesture	gest_2	-
+
+config.pan-pipes-g4.bore	bore_9	-
+config.pan-pipes-g4.presets	radiation_2	-
+config.pan-pipes-g4.loss_section	1 43 200 3000	-
+config.pan-pipes-g4.flue	0.01328 0.00119 0.006851 0.0002976 0 0.02	-
+config.pan-pipes-g4.receiver	-0.21481 0 1 4 16 2500	-
+config.pan-pipes-g4.outlets	3 0	-
+config.pan-pipes-g4.mouth_radiation	-0.2148066 0 4 4	-
+config.pan-pipes-g4.gesture.event	0e0	5e-2	pressure-pa	3.136e2	-
+config.pan-pipes-g4.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-

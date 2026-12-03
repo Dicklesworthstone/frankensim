@@ -1,0 +1,1504 @@
+frankensim.flue-instrument-description.v1
+# Unified flute flue-instrument description (bead frankensim-rc-1109-root-3gc12.12.2).
+# Covers all 18 flute configurations via shared defaults, 6 reusable bore geometry part(s) with tonehole open/closed fingerings, 6 loss table(s), and 6 shared gesture(s).
+# Lower all cards: python3 apps/instrument-lab/tools/flue_instrument_description.py data/instruments/descriptions/flute/description.tsv --lower OUT_DIR
+key	value	units
+instrument.family	flute	-
+
+# Instrument-wide defaults
+default.clock	288000 48000	-
+default.output	120000 5 1000000	-
+default.gas	mixture 299.30 101325 mole 5 N2 0.7546 O2 0.1788 Ar 0.0090 CO2 0.0242 H2O 0.0334	-
+default.observer_gas	stokes-kirchhoff 4096 1000000 50000000	-
+default.radiation	compact-baffled	-
+default.windway	none	-
+default.jet_card	json {"schema":"fs-aeroac.jet-card/v1","claim_kind":"edge-tone-tonal","claim":{"stage":1,"locked_strouhal":0.05,"ladder_band_lo":0.7,"ladder_band_hi":1.4,"multi_stable_strouhal":[0.05],"hysteresis_recorded":true,"saturated_force_rms":null},"authority":"X-Est","profile":{"u_centerline":0.08,"slot_half":1,"momentum_thickness":1.75},"band_db":null,"residual":null,"validity":{"reynolds_lo":1000,"reynolds_hi":2500,"h_over_delta":10,"requires_receptivity_edge":true,"seeded_amplitude_claims_only":true},"provenance":{"rig_fingerprint":0,"receipts":["de la Cuadra et al. 2008 Acta Acustica 94(5) Sec. 7: maximum amplification at Str_h 0.025; Re 1000 to 2500 (Eq. 5); convection ratio 0.4 (Auvray 2012, Terrien 2014)"],"classification":"published-parameter estimate for a lip jet, not a measured jet card"},"scope":"fs-aeroac outputs are relative spectral shapes and scaling laws from a 2D incompressible base flow via Curle's analogy; they are NOT absolute SPL predictions. 2D line-source (cylindrical-spreading) results additionally need a 2D-to-3D span correction before any comparison to measured levels."}	-
+default.jet	90 1e-6 3 0	-
+default.jet_limits	1 0.3 65536	-
+default.wave_memory_bytes	67108864	B
+default.fractional	3000 0.01	-
+default.mouth_aperture	rectangle 0.010 0.012	-
+default.gesture.control_rate_hz	1000	Hz
+default.gesture.tracks	1	-
+default.gesture.track	blow	blowing-pressure	-
+default.gesture.initial	pressure-pa	0e0	-
+
+# Reusable bore geometries (nodes and duct sections)
+
+bore.bore_1.node	inlet	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.section	0 1 0.0050000 0.0061025 1e-10	-
+bore.bore_1.section	1 2 0.0170000 0.0086103 1e-10	-
+bore.bore_1.section	1 3 0.0292500 0.0087744 1e-10	-
+bore.bore_1.section	3 4 0.0292500 0.0089818 1e-10	-
+bore.bore_1.section	4 5 0.0292500 0.0091891 1e-10	-
+bore.bore_1.section	5 6 0.0292500 0.0093965 1e-10	-
+bore.bore_1.section	6 7 0.0792568 0.0095000 1e-10	-
+bore.bore_1.section	7 8 0.0032800 0.0038000 1e-10	-
+bore.bore_1.section	7 9 0.0169057 0.0095000 1e-10	-
+bore.bore_1.section	9 10 0.0032800 0.0038000 1e-10	-
+bore.bore_1.section	9 11 0.0198716 0.0095000 1e-10	-
+bore.bore_1.section	11 12 0.0032800 0.0033000 1e-10	-
+bore.bore_1.section	11 13 0.0296591 0.0095000 1e-10	-
+bore.bore_1.section	13 14 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	13 15 0.0196936 0.0095000 1e-10	-
+bore.bore_1.section	15 16 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	15 17 0.0208602 0.0095000 1e-10	-
+bore.bore_1.section	17 18 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	17 19 0.0221059 0.0095000 1e-10	-
+bore.bore_1.section	19 20 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	19 21 0.0234208 0.0095000 1e-10	-
+bore.bore_1.section	21 22 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	21 23 0.0248148 0.0095000 1e-10	-
+bore.bore_1.section	23 24 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	23 25 0.0262878 0.0095000 1e-10	-
+bore.bore_1.section	25 26 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	25 27 0.0278499 0.0095000 1e-10	-
+bore.bore_1.section	27 28 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	27 29 0.0295108 0.0095000 1e-10	-
+bore.bore_1.section	29 30 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	29 31 0.0312607 0.0095000 1e-10	-
+bore.bore_1.section	31 32 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	31 33 0.0331193 0.0095000 1e-10	-
+bore.bore_1.section	33 34 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	33 35 0.0350966 0.0095000 1e-10	-
+bore.bore_1.section	35 36 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	35 37 0.0371727 0.0095000 1e-10	-
+bore.bore_1.section	37 38 0.0032800 0.0066000 1e-10	-
+bore.bore_1.section	37 39 0.0446073 0.0095000 1e-10	-
+
+bore.bore_2.node	inlet	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.section	0 1 0.0044000 0.0061025 1e-10	-
+bore.bore_2.section	1 2 0.0175000 0.0084668 1e-10	-
+bore.bore_2.section	1 3 0.0283750 0.0086419 1e-10	-
+bore.bore_2.section	3 4 0.0283750 0.0088585 1e-10	-
+bore.bore_2.section	4 5 0.0283750 0.0090751 1e-10	-
+bore.bore_2.section	5 6 0.0283750 0.0092917 1e-10	-
+bore.bore_2.section	6 7 0.0370000 0.0094000 1e-10	-
+bore.bore_2.section	7 8 0.0132000 0.0099000 1e-10	-
+bore.bore_2.section	8 9 0.0461611 0.0095040 1e-10	-
+bore.bore_2.section	9 10 0.0018973 0.0037000 1e-10	-
+bore.bore_2.section	9 11 0.0172167 0.0095230 1e-10	-
+bore.bore_2.section	11 12 0.0019080 0.0039000 1e-10	-
+bore.bore_2.section	11 13 0.0163218 0.0095227 1e-10	-
+bore.bore_2.section	13 14 0.0018879 0.0035000 1e-10	-
+bore.bore_2.section	13 15 0.0323107 0.0095278 1e-10	-
+bore.bore_2.section	15 16 0.0021829 0.0066000 1e-10	-
+bore.bore_2.section	15 17 0.0188890 0.0095779 1e-10	-
+bore.bore_2.section	17 18 0.0021829 0.0066000 1e-10	-
+bore.bore_2.section	17 19 0.0206890 0.0095711 1e-10	-
+bore.bore_2.section	19 20 0.0021829 0.0066000 1e-10	-
+bore.bore_2.section	19 21 0.0227982 0.0095834 1e-10	-
+bore.bore_2.section	21 22 0.0057572 0.0066000 1e-10	-
+bore.bore_2.section	21 23 0.0212858 0.0096471 1e-10	-
+bore.bore_2.section	23 24 0.0072840 0.0067000 1e-10	-
+bore.bore_2.section	23 25 0.0021985 0.0067000 1e-10	-
+bore.bore_2.section	23 26 0.0239302 0.0096418 1e-10	-
+bore.bore_2.section	26 27 0.0079426 0.0071000 1e-10	-
+bore.bore_2.section	26 28 0.0250960 0.0096136 1e-10	-
+bore.bore_2.section	28 29 0.0059797 0.0071000 1e-10	-
+bore.bore_2.section	28 30 0.0266960 0.0096069 1e-10	-
+bore.bore_2.section	30 31 0.0058178 0.0071000 1e-10	-
+bore.bore_2.section	30 32 0.0281960 0.0096012 1e-10	-
+bore.bore_2.section	32 33 0.0058962 0.0071000 1e-10	-
+bore.bore_2.section	32 34 0.0309199 0.0096039 1e-10	-
+bore.bore_2.section	34 35 0.0072231 0.0077000 1e-10	-
+bore.bore_2.section	34 36 0.0332438 0.0096074 1e-10	-
+bore.bore_2.section	36 37 0.0072231 0.0077000 1e-10	-
+bore.bore_2.section	36 38 0.0322438 0.0096107 1e-10	-
+bore.bore_2.section	38 39 0.0072231 0.0077000 1e-10	-
+bore.bore_2.section	38 40 0.0342438 0.0096043 1e-10	-
+bore.bore_2.section	40 41 0.0072231 0.0077000 1e-10	-
+bore.bore_2.section	40 42 0.0406219 0.0095441 1e-10	-
+
+bore.bore_3.node	inlet	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.section	0 1 0.0044000 0.0061025 1e-10	-
+bore.bore_3.section	1 2 0.0175000 0.0084668 1e-10	-
+bore.bore_3.section	1 3 0.0283750 0.0086419 1e-10	-
+bore.bore_3.section	3 4 0.0283750 0.0088585 1e-10	-
+bore.bore_3.section	4 5 0.0283750 0.0090751 1e-10	-
+bore.bore_3.section	5 6 0.0283750 0.0092917 1e-10	-
+bore.bore_3.section	6 7 0.0370000 0.0094000 1e-10	-
+bore.bore_3.section	7 8 0.0132000 0.0099000 1e-10	-
+bore.bore_3.section	8 9 0.0461611 0.0095040 1e-10	-
+bore.bore_3.section	9 10 0.0018973 0.0037000 1e-10	-
+bore.bore_3.section	9 11 0.0172167 0.0095230 1e-10	-
+bore.bore_3.section	11 12 0.0019080 0.0039000 1e-10	-
+bore.bore_3.section	11 13 0.0163218 0.0095227 1e-10	-
+bore.bore_3.section	13 14 0.0018879 0.0035000 1e-10	-
+bore.bore_3.section	13 15 0.0322199 0.0095412 1e-10	-
+bore.bore_3.section	15 16 0.0069849 0.0066000 1e-10	-
+bore.bore_3.section	15 17 0.0187073 0.0096243 1e-10	-
+bore.bore_3.section	17 18 0.0075439 0.0066000 1e-10	-
+bore.bore_3.section	17 19 0.0205073 0.0096134 1e-10	-
+bore.bore_3.section	19 20 0.0056902 0.0066000 1e-10	-
+bore.bore_3.section	19 21 0.0227073 0.0096025 1e-10	-
+bore.bore_3.section	21 22 0.0057572 0.0066000 1e-10	-
+bore.bore_3.section	21 23 0.0212858 0.0096471 1e-10	-
+bore.bore_3.section	23 24 0.0072840 0.0067000 1e-10	-
+bore.bore_3.section	23 25 0.0021985 0.0067000 1e-10	-
+bore.bore_3.section	23 26 0.0239302 0.0096418 1e-10	-
+bore.bore_3.section	26 27 0.0079426 0.0071000 1e-10	-
+bore.bore_3.section	26 28 0.0250960 0.0096136 1e-10	-
+bore.bore_3.section	28 29 0.0059797 0.0071000 1e-10	-
+bore.bore_3.section	28 30 0.0266960 0.0096069 1e-10	-
+bore.bore_3.section	30 31 0.0058178 0.0071000 1e-10	-
+bore.bore_3.section	30 32 0.0281960 0.0096012 1e-10	-
+bore.bore_3.section	32 33 0.0058962 0.0071000 1e-10	-
+bore.bore_3.section	32 34 0.0309199 0.0096039 1e-10	-
+bore.bore_3.section	34 35 0.0072231 0.0077000 1e-10	-
+bore.bore_3.section	34 36 0.0332438 0.0096074 1e-10	-
+bore.bore_3.section	36 37 0.0072231 0.0077000 1e-10	-
+bore.bore_3.section	36 38 0.0322438 0.0096107 1e-10	-
+bore.bore_3.section	38 39 0.0072231 0.0077000 1e-10	-
+bore.bore_3.section	38 40 0.0342438 0.0096043 1e-10	-
+bore.bore_3.section	40 41 0.0072231 0.0077000 1e-10	-
+bore.bore_3.section	40 42 0.0406219 0.0095441 1e-10	-
+
+bore.bore_4.node	inlet	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.section	0 1 0.0044000 0.0061025 1e-10	-
+bore.bore_4.section	1 2 0.0175000 0.0084668 1e-10	-
+bore.bore_4.section	1 3 0.0283750 0.0086419 1e-10	-
+bore.bore_4.section	3 4 0.0283750 0.0088585 1e-10	-
+bore.bore_4.section	4 5 0.0283750 0.0090751 1e-10	-
+bore.bore_4.section	5 6 0.0283750 0.0092917 1e-10	-
+bore.bore_4.section	6 7 0.0370000 0.0094000 1e-10	-
+bore.bore_4.section	7 8 0.0132000 0.0099000 1e-10	-
+bore.bore_4.section	8 9 0.0461611 0.0095040 1e-10	-
+bore.bore_4.section	9 10 0.0018973 0.0037000 1e-10	-
+bore.bore_4.section	9 11 0.0172167 0.0095230 1e-10	-
+bore.bore_4.section	11 12 0.0019080 0.0039000 1e-10	-
+bore.bore_4.section	11 13 0.0163218 0.0095227 1e-10	-
+bore.bore_4.section	13 14 0.0018879 0.0035000 1e-10	-
+bore.bore_4.section	13 15 0.0323107 0.0095278 1e-10	-
+bore.bore_4.section	15 16 0.0021829 0.0066000 1e-10	-
+bore.bore_4.section	15 17 0.0188890 0.0095779 1e-10	-
+bore.bore_4.section	17 18 0.0021829 0.0066000 1e-10	-
+bore.bore_4.section	17 19 0.0206890 0.0095711 1e-10	-
+bore.bore_4.section	19 20 0.0021829 0.0066000 1e-10	-
+bore.bore_4.section	19 21 0.0228890 0.0095643 1e-10	-
+bore.bore_4.section	21 22 0.0021829 0.0066000 1e-10	-
+bore.bore_4.section	21 23 0.0214727 0.0096050 1e-10	-
+bore.bore_4.section	23 24 0.0021985 0.0094752 1e-10	-
+bore.bore_4.section	23 25 0.0241448 0.0095989 1e-10	-
+bore.bore_4.section	25 26 0.0022656 0.0071000 1e-10	-
+bore.bore_4.section	25 27 0.0253332 0.0095685 1e-10	-
+bore.bore_4.section	27 28 0.0022656 0.0071000 1e-10	-
+bore.bore_4.section	27 29 0.0269332 0.0095645 1e-10	-
+bore.bore_4.section	29 30 0.0022656 0.0071000 1e-10	-
+bore.bore_4.section	29 31 0.0284332 0.0095611 1e-10	-
+bore.bore_4.section	31 32 0.0022656 0.0071000 1e-10	-
+bore.bore_4.section	31 33 0.0311967 0.0095612 1e-10	-
+bore.bore_4.section	33 34 0.0023811 0.0077000 1e-10	-
+bore.bore_4.section	33 35 0.0334020 0.0095847 1e-10	-
+bore.bore_4.section	35 36 0.0072231 0.0077000 1e-10	-
+bore.bore_4.section	35 37 0.0322438 0.0096107 1e-10	-
+bore.bore_4.section	37 38 0.0072231 0.0077000 1e-10	-
+bore.bore_4.section	37 39 0.0342438 0.0096043 1e-10	-
+bore.bore_4.section	39 40 0.0072231 0.0077000 1e-10	-
+bore.bore_4.section	39 41 0.0406219 0.0095441 1e-10	-
+
+bore.bore_5.node	inlet	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.section	0 1 0.0044000 0.0061025 1e-10	-
+bore.bore_5.section	1 2 0.0175000 0.0084668 1e-10	-
+bore.bore_5.section	1 3 0.0283750 0.0086419 1e-10	-
+bore.bore_5.section	3 4 0.0283750 0.0088585 1e-10	-
+bore.bore_5.section	4 5 0.0283750 0.0090751 1e-10	-
+bore.bore_5.section	5 6 0.0283750 0.0092917 1e-10	-
+bore.bore_5.section	6 7 0.0370000 0.0094000 1e-10	-
+bore.bore_5.section	7 8 0.0132000 0.0099000 1e-10	-
+bore.bore_5.section	8 9 0.0461611 0.0095040 1e-10	-
+bore.bore_5.section	9 10 0.0018973 0.0037000 1e-10	-
+bore.bore_5.section	9 11 0.0172167 0.0095230 1e-10	-
+bore.bore_5.section	11 12 0.0019080 0.0039000 1e-10	-
+bore.bore_5.section	11 13 0.0163218 0.0095227 1e-10	-
+bore.bore_5.section	13 14 0.0018879 0.0035000 1e-10	-
+bore.bore_5.section	13 15 0.0323107 0.0095278 1e-10	-
+bore.bore_5.section	15 16 0.0021829 0.0066000 1e-10	-
+bore.bore_5.section	15 17 0.0188890 0.0095779 1e-10	-
+bore.bore_5.section	17 18 0.0021829 0.0066000 1e-10	-
+bore.bore_5.section	17 19 0.0206890 0.0095711 1e-10	-
+bore.bore_5.section	19 20 0.0021829 0.0066000 1e-10	-
+bore.bore_5.section	19 21 0.0228890 0.0095643 1e-10	-
+bore.bore_5.section	21 22 0.0021829 0.0066000 1e-10	-
+bore.bore_5.section	21 23 0.0214727 0.0096050 1e-10	-
+bore.bore_5.section	23 24 0.0021985 0.0094752 1e-10	-
+bore.bore_5.section	23 25 0.0240262 0.0096225 1e-10	-
+bore.bore_5.section	25 26 0.0079426 0.0071000 1e-10	-
+bore.bore_5.section	25 27 0.0250960 0.0096136 1e-10	-
+bore.bore_5.section	27 28 0.0059797 0.0071000 1e-10	-
+bore.bore_5.section	27 29 0.0266960 0.0096069 1e-10	-
+bore.bore_5.section	29 30 0.0058178 0.0071000 1e-10	-
+bore.bore_5.section	29 31 0.0281960 0.0096012 1e-10	-
+bore.bore_5.section	31 32 0.0058962 0.0071000 1e-10	-
+bore.bore_5.section	31 33 0.0309199 0.0096039 1e-10	-
+bore.bore_5.section	33 34 0.0072231 0.0077000 1e-10	-
+bore.bore_5.section	33 35 0.0332438 0.0096074 1e-10	-
+bore.bore_5.section	35 36 0.0072231 0.0077000 1e-10	-
+bore.bore_5.section	35 37 0.0322438 0.0096107 1e-10	-
+bore.bore_5.section	37 38 0.0072231 0.0077000 1e-10	-
+bore.bore_5.section	37 39 0.0342438 0.0096043 1e-10	-
+bore.bore_5.section	39 40 0.0072231 0.0077000 1e-10	-
+bore.bore_5.section	39 41 0.0406219 0.0095441 1e-10	-
+
+bore.bore_6.node	inlet	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.section	0 1 0.0044000 0.0061025 1e-10	-
+bore.bore_6.section	1 2 0.0175000 0.0084668 1e-10	-
+bore.bore_6.section	1 3 0.0283750 0.0086419 1e-10	-
+bore.bore_6.section	3 4 0.0283750 0.0088585 1e-10	-
+bore.bore_6.section	4 5 0.0283750 0.0090751 1e-10	-
+bore.bore_6.section	5 6 0.0283750 0.0092917 1e-10	-
+bore.bore_6.section	6 7 0.0370000 0.0094000 1e-10	-
+bore.bore_6.section	7 8 0.0132000 0.0099000 1e-10	-
+bore.bore_6.section	8 9 0.0461611 0.0095040 1e-10	-
+bore.bore_6.section	9 10 0.0018973 0.0037000 1e-10	-
+bore.bore_6.section	9 11 0.0172167 0.0095230 1e-10	-
+bore.bore_6.section	11 12 0.0019080 0.0039000 1e-10	-
+bore.bore_6.section	11 13 0.0163218 0.0095227 1e-10	-
+bore.bore_6.section	13 14 0.0018879 0.0035000 1e-10	-
+bore.bore_6.section	13 15 0.0322199 0.0095412 1e-10	-
+bore.bore_6.section	15 16 0.0069849 0.0066000 1e-10	-
+bore.bore_6.section	15 17 0.0187982 0.0096010 1e-10	-
+bore.bore_6.section	17 18 0.0021829 0.0066000 1e-10	-
+bore.bore_6.section	17 19 0.0206890 0.0095711 1e-10	-
+bore.bore_6.section	19 20 0.0021829 0.0066000 1e-10	-
+bore.bore_6.section	19 21 0.0228890 0.0095643 1e-10	-
+bore.bore_6.section	21 22 0.0021829 0.0066000 1e-10	-
+bore.bore_6.section	21 23 0.0214727 0.0096050 1e-10	-
+bore.bore_6.section	23 24 0.0021985 0.0094752 1e-10	-
+bore.bore_6.section	23 25 0.0240262 0.0096225 1e-10	-
+bore.bore_6.section	25 26 0.0079426 0.0071000 1e-10	-
+bore.bore_6.section	25 27 0.0250960 0.0096136 1e-10	-
+bore.bore_6.section	27 28 0.0059797 0.0071000 1e-10	-
+bore.bore_6.section	27 29 0.0266960 0.0096069 1e-10	-
+bore.bore_6.section	29 30 0.0058178 0.0071000 1e-10	-
+bore.bore_6.section	29 31 0.0281960 0.0096012 1e-10	-
+bore.bore_6.section	31 32 0.0058962 0.0071000 1e-10	-
+bore.bore_6.section	31 33 0.0309199 0.0096039 1e-10	-
+bore.bore_6.section	33 34 0.0072231 0.0077000 1e-10	-
+bore.bore_6.section	33 35 0.0332438 0.0096074 1e-10	-
+bore.bore_6.section	35 36 0.0072231 0.0077000 1e-10	-
+bore.bore_6.section	35 37 0.0322438 0.0096107 1e-10	-
+bore.bore_6.section	37 38 0.0072231 0.0077000 1e-10	-
+bore.bore_6.section	37 39 0.0342438 0.0096043 1e-10	-
+bore.bore_6.section	39 40 0.0072231 0.0077000 1e-10	-
+bore.bore_6.section	39 41 0.0406219 0.0095441 1e-10	-
+
+# Reusable viscothermal loss tables
+
+loss.loss_1.section	1 3 200 3000	-
+loss.loss_1.section	2 6 200 3000	-
+loss.loss_1.section	3 6 200 3000	-
+loss.loss_1.section	4 6 200 3000	-
+loss.loss_1.section	5 6 200 3000	-
+loss.loss_1.section	6 16 200 3000	-
+loss.loss_1.section	10 4 200 3000	-
+loss.loss_1.section	12 6 200 3000	-
+loss.loss_1.section	14 4 200 3000	-
+loss.loss_1.section	16 4 200 3000	-
+loss.loss_1.section	18 4 200 3000	-
+loss.loss_1.section	20 4 200 3000	-
+loss.loss_1.section	22 5 200 3000	-
+loss.loss_1.section	24 5 200 3000	-
+loss.loss_1.section	26 5 200 3000	-
+loss.loss_1.section	28 6 200 3000	-
+loss.loss_1.section	30 6 200 3000	-
+loss.loss_1.section	32 6 200 3000	-
+loss.loss_1.section	34 7 200 3000	-
+loss.loss_1.section	36 7 200 3000	-
+loss.loss_1.section	38 9 200 3000	-
+
+loss.loss_2.section	7 2 200 3000	-
+loss.loss_2.section	12 2 200 3000	-
+loss.loss_2.section	25 1 200 3000	-
+loss.loss_2.section	27 1 200 3000	-
+loss.loss_2.section	29 1 200 3000	-
+loss.loss_2.section	31 1 200 3000	-
+loss.loss_2.section	33 1 200 3000	-
+loss.loss_2.section	35 1 200 3000	-
+loss.loss_2.section	37 1 200 3000	-
+loss.loss_2.section	39 1 200 3000	-
+loss.loss_2.section	1 3 200 3000	-
+loss.loss_2.section	2 5 200 3000	-
+loss.loss_2.section	3 5 200 3000	-
+loss.loss_2.section	4 5 200 3000	-
+loss.loss_2.section	5 5 200 3000	-
+loss.loss_2.section	6 7 200 3000	-
+loss.loss_2.section	8 9 200 3000	-
+loss.loss_2.section	10 3 200 3000	-
+loss.loss_2.section	14 6 200 3000	-
+loss.loss_2.section	16 3 200 3000	-
+loss.loss_2.section	18 4 200 3000	-
+loss.loss_2.section	20 4 200 3000	-
+loss.loss_2.section	22 4 200 3000	-
+loss.loss_2.section	24 4 200 3000	-
+loss.loss_2.section	26 5 200 3000	-
+loss.loss_2.section	28 5 200 3000	-
+loss.loss_2.section	30 5 200 3000	-
+loss.loss_2.section	32 6 200 3000	-
+loss.loss_2.section	34 6 200 3000	-
+loss.loss_2.section	36 6 200 3000	-
+loss.loss_2.section	38 7 200 3000	-
+loss.loss_2.section	40 8 200 3000	-
+
+loss.loss_3.section	7 2 200 3000	-
+loss.loss_3.section	12 2 200 3000	-
+loss.loss_3.section	35 1 200 3000	-
+loss.loss_3.section	37 1 200 3000	-
+loss.loss_3.section	39 1 200 3000	-
+loss.loss_3.section	1 3 200 3000	-
+loss.loss_3.section	2 5 200 3000	-
+loss.loss_3.section	3 5 200 3000	-
+loss.loss_3.section	4 5 200 3000	-
+loss.loss_3.section	5 5 200 3000	-
+loss.loss_3.section	6 7 200 3000	-
+loss.loss_3.section	8 9 200 3000	-
+loss.loss_3.section	10 3 200 3000	-
+loss.loss_3.section	14 6 200 3000	-
+loss.loss_3.section	16 3 200 3000	-
+loss.loss_3.section	18 4 200 3000	-
+loss.loss_3.section	20 4 200 3000	-
+loss.loss_3.section	22 4 200 3000	-
+loss.loss_3.section	24 5 200 3000	-
+loss.loss_3.section	26 5 200 3000	-
+loss.loss_3.section	28 5 200 3000	-
+loss.loss_3.section	30 5 200 3000	-
+loss.loss_3.section	32 6 200 3000	-
+loss.loss_3.section	34 6 200 3000	-
+loss.loss_3.section	36 6 200 3000	-
+loss.loss_3.section	38 7 200 3000	-
+loss.loss_3.section	40 8 200 3000	-
+
+loss.loss_4.section	7 2 200 3000	-
+loss.loss_4.section	12 2 200 3000	-
+loss.loss_4.section	1 3 200 3000	-
+loss.loss_4.section	2 5 200 3000	-
+loss.loss_4.section	3 5 200 3000	-
+loss.loss_4.section	4 5 200 3000	-
+loss.loss_4.section	5 5 200 3000	-
+loss.loss_4.section	6 7 200 3000	-
+loss.loss_4.section	8 9 200 3000	-
+loss.loss_4.section	10 3 200 3000	-
+loss.loss_4.section	14 6 200 3000	-
+loss.loss_4.section	16 3 200 3000	-
+loss.loss_4.section	18 4 200 3000	-
+loss.loss_4.section	20 4 200 3000	-
+loss.loss_4.section	22 4 200 3000	-
+loss.loss_4.section	24 4 200 3000	-
+loss.loss_4.section	26 5 200 3000	-
+loss.loss_4.section	28 5 200 3000	-
+loss.loss_4.section	30 5 200 3000	-
+loss.loss_4.section	32 6 200 3000	-
+loss.loss_4.section	34 6 200 3000	-
+loss.loss_4.section	36 6 200 3000	-
+loss.loss_4.section	38 7 200 3000	-
+loss.loss_4.section	40 8 200 3000	-
+
+loss.loss_5.section	7 2 200 3000	-
+loss.loss_5.section	12 2 200 3000	-
+loss.loss_5.section	15 1 200 3000	-
+loss.loss_5.section	17 1 200 3000	-
+loss.loss_5.section	19 1 200 3000	-
+loss.loss_5.section	21 1 200 3000	-
+loss.loss_5.section	23 1 200 3000	-
+loss.loss_5.section	26 1 200 3000	-
+loss.loss_5.section	28 1 200 3000	-
+loss.loss_5.section	30 1 200 3000	-
+loss.loss_5.section	32 1 200 3000	-
+loss.loss_5.section	34 1 200 3000	-
+loss.loss_5.section	36 1 200 3000	-
+loss.loss_5.section	38 1 200 3000	-
+loss.loss_5.section	40 1 200 3000	-
+loss.loss_5.section	1 3 200 3000	-
+loss.loss_5.section	2 5 200 3000	-
+loss.loss_5.section	3 5 200 3000	-
+loss.loss_5.section	4 5 200 3000	-
+loss.loss_5.section	5 5 200 3000	-
+loss.loss_5.section	6 7 200 3000	-
+loss.loss_5.section	8 9 200 3000	-
+loss.loss_5.section	10 3 200 3000	-
+loss.loss_5.section	14 6 200 3000	-
+loss.loss_5.section	16 3 200 3000	-
+loss.loss_5.section	18 4 200 3000	-
+loss.loss_5.section	20 4 200 3000	-
+loss.loss_5.section	22 4 200 3000	-
+loss.loss_5.section	25 4 200 3000	-
+loss.loss_5.section	27 5 200 3000	-
+loss.loss_5.section	29 5 200 3000	-
+loss.loss_5.section	31 5 200 3000	-
+loss.loss_5.section	33 6 200 3000	-
+loss.loss_5.section	35 6 200 3000	-
+loss.loss_5.section	37 6 200 3000	-
+loss.loss_5.section	39 7 200 3000	-
+loss.loss_5.section	41 8 200 3000	-
+
+loss.loss_6.section	7 2 200 3000	-
+loss.loss_6.section	12 2 200 3000	-
+loss.loss_6.section	21 1 200 3000	-
+loss.loss_6.section	23 1 200 3000	-
+loss.loss_6.section	26 1 200 3000	-
+loss.loss_6.section	28 1 200 3000	-
+loss.loss_6.section	30 1 200 3000	-
+loss.loss_6.section	32 1 200 3000	-
+loss.loss_6.section	34 1 200 3000	-
+loss.loss_6.section	36 1 200 3000	-
+loss.loss_6.section	38 1 200 3000	-
+loss.loss_6.section	40 1 200 3000	-
+loss.loss_6.section	1 3 200 3000	-
+loss.loss_6.section	2 5 200 3000	-
+loss.loss_6.section	3 5 200 3000	-
+loss.loss_6.section	4 5 200 3000	-
+loss.loss_6.section	5 5 200 3000	-
+loss.loss_6.section	6 7 200 3000	-
+loss.loss_6.section	8 9 200 3000	-
+loss.loss_6.section	10 3 200 3000	-
+loss.loss_6.section	14 6 200 3000	-
+loss.loss_6.section	16 3 200 3000	-
+loss.loss_6.section	18 4 200 3000	-
+loss.loss_6.section	20 4 200 3000	-
+loss.loss_6.section	22 4 200 3000	-
+loss.loss_6.section	25 4 200 3000	-
+loss.loss_6.section	27 5 200 3000	-
+loss.loss_6.section	29 5 200 3000	-
+loss.loss_6.section	31 5 200 3000	-
+loss.loss_6.section	33 6 200 3000	-
+loss.loss_6.section	35 6 200 3000	-
+loss.loss_6.section	37 6 200 3000	-
+loss.loss_6.section	39 7 200 3000	-
+loss.loss_6.section	41 8 200 3000	-
+
+# Reusable blowing-pressure gesture schedules
+
+gesture.gest_1.event	0e0	2.3255814e-2	pressure-pa	6.08e1	-
+gesture.gest_1.event	2.3255814e-2	2.3255814e-2	pressure-pa	1.095e2	-
+gesture.gest_1.event	4.6511628e-2	2.3255814e-2	pressure-pa	1.014e2	-
+gesture.gest_1.event	6.9767442e-2	2.3255814e-2	pressure-pa	1.135e2	-
+gesture.gest_1.event	9.3023256e-2	2.3255814e-2	pressure-pa	1.419e2	-
+gesture.gest_1.event	1.1627907e-1	2.3255814e-2	pressure-pa	1.743e2	-
+gesture.gest_1.event	1.39534884e-1	2.3255814e-2	pressure-pa	1.986e2	-
+gesture.gest_1.event	1.62790698e-1	2.3255814e-2	pressure-pa	2.027e2	-
+gesture.gest_1.event	1.86046512e-1	2.3255814e-2	pressure-pa	2.189e2	-
+gesture.gest_1.event	2.09302326e-1	2.3255814e-2	pressure-pa	2.473e2	-
+gesture.gest_1.event	2.3255814e-1	2.3255814e-2	pressure-pa	2.919e2	-
+gesture.gest_1.event	2.55813953e-1	2.3255814e-2	pressure-pa	3.32e2	-
+gesture.gest_1.event	2.79069767e-1	2.3255814e-2	pressure-pa	3.608e2	-
+gesture.gest_1.event	3.02325581e-1	2.3255814e-2	pressure-pa	3.486e2	-
+gesture.gest_1.event	3.25581395e-1	2.3255814e-2	pressure-pa	3.405e2	-
+gesture.gest_1.event	3.48837209e-1	2.3255814e-2	pressure-pa	3.324e2	-
+gesture.gest_1.event	3.72093023e-1	2.3255814e-2	pressure-pa	3.243e2	-
+gesture.gest_1.event	3.95348837e-1	2.3255814e-2	pressure-pa	3.324e2	-
+gesture.gest_1.event	4.18604651e-1	2.3255814e-2	pressure-pa	3.527e2	-
+gesture.gest_1.event	4.41860465e-1	2.3255814e-2	pressure-pa	3.851e2	-
+gesture.gest_1.event	4.65116279e-1	2.3255814e-2	pressure-pa	3.973e2	-
+gesture.gest_1.event	4.88372093e-1	2.3255814e-2	pressure-pa	3.649e2	-
+gesture.gest_1.event	5.11627907e-1	2.3255814e-2	pressure-pa	3.446e2	-
+gesture.gest_1.event	5.34883721e-1	2.3255814e-2	pressure-pa	3.324e2	-
+gesture.gest_1.event	5.58139535e-1	2.3255814e-2	pressure-pa	3.405e2	-
+gesture.gest_1.event	5.81395349e-1	2.3255814e-2	pressure-pa	3.568e2	-
+gesture.gest_1.event	6.04651163e-1	2.3255814e-2	pressure-pa	3.77e2	-
+gesture.gest_1.event	6.27906977e-1	2.3255814e-2	pressure-pa	3.932e2	-
+gesture.gest_1.event	6.51162791e-1	2.3255814e-2	pressure-pa	3.892e2	-
+gesture.gest_1.event	6.74418605e-1	2.3255814e-2	pressure-pa	3.851e2	-
+gesture.gest_1.event	6.97674419e-1	2.3255814e-2	pressure-pa	3.973e2	-
+gesture.gest_1.event	7.20930233e-1	2.3255814e-2	pressure-pa	3.548e2	-
+gesture.gest_1.event	7.44186047e-1	2.3255814e-2	pressure-pa	3.446e2	-
+gesture.gest_1.event	7.67441861e-1	2.3255814e-2	pressure-pa	3.473e2	-
+gesture.gest_1.event	7.90697675e-1	2.3255814e-2	pressure-pa	3.28e2	-
+gesture.gest_1.event	8.13953489e-1	2.3255814e-2	pressure-pa	3.395e2	-
+gesture.gest_1.event	8.37209303e-1	2.3255814e-2	pressure-pa	3.595e2	-
+gesture.gest_1.event	8.60465117e-1	2.3255814e-2	pressure-pa	3.755e2	-
+gesture.gest_1.event	8.83720931e-1	2.3255814e-2	pressure-pa	3.832e2	-
+gesture.gest_1.event	9.06976745e-1	2.3255814e-2	pressure-pa	3.81e2	-
+gesture.gest_1.event	9.30232559e-1	2.3255814e-2	pressure-pa	3.647e2	-
+gesture.gest_1.event	9.53488373e-1	2.3255814e-2	pressure-pa	3.418e2	-
+gesture.gest_1.event	9.76744187e-1	2.3255814e-2	pressure-pa	3.289e2	-
+gesture.gest_1.event	1e0	2.3255814e-2	pressure-pa	3.171e2	-
+gesture.gest_1.event	1.02325581e0	2.3255814e-2	pressure-pa	3.401e2	-
+gesture.gest_1.event	1.04651163e0	2.3255814e-2	pressure-pa	3.638e2	-
+gesture.gest_1.event	1.06976744e0	2.3255814e-2	pressure-pa	3.63e2	-
+gesture.gest_1.event	1.09302326e0	2.3255814e-2	pressure-pa	3.662e2	-
+gesture.gest_1.event	1.11627907e0	2.3255814e-2	pressure-pa	3.612e2	-
+gesture.gest_1.event	1.13953488e0	2.3255814e-2	pressure-pa	3.517e2	-
+gesture.gest_1.event	1.1627907e0	2.3255814e-2	pressure-pa	3.327e2	-
+gesture.gest_1.event	1.18604651e0	2.3255814e-2	pressure-pa	3.411e2	-
+gesture.gest_1.event	1.20930233e0	2.3255814e-2	pressure-pa	3.481e2	-
+gesture.gest_1.event	1.23255814e0	2.3255814e-2	pressure-pa	3.69e2	-
+gesture.gest_1.event	1.25581395e0	2.3255814e-2	pressure-pa	3.815e2	-
+gesture.gest_1.event	1.27906977e0	2.3255814e-2	pressure-pa	3.899e2	-
+gesture.gest_1.event	1.30232558e0	2.3255814e-2	pressure-pa	3.896e2	-
+gesture.gest_1.event	1.3255814e0	2.3255814e-2	pressure-pa	3.548e2	-
+gesture.gest_1.event	1.34883721e0	2.3255814e-2	pressure-pa	3.474e2	-
+gesture.gest_1.event	1.37209302e0	2.3255814e-2	pressure-pa	3.631e2	-
+gesture.gest_1.event	1.39534884e0	2.3255814e-2	pressure-pa	3.559e2	-
+gesture.gest_1.event	1.41860465e0	2.3255814e-2	pressure-pa	3.423e2	-
+gesture.gest_1.event	1.44186047e0	2.3255814e-2	pressure-pa	3.511e2	-
+gesture.gest_1.event	1.46511628e0	2.3255814e-2	pressure-pa	3.545e2	-
+gesture.gest_1.event	1.48837209e0	2.3255814e-2	pressure-pa	3.455e2	-
+gesture.gest_1.event	1.51162791e0	2.3255814e-2	pressure-pa	3.6e2	-
+gesture.gest_1.event	1.53488372e0	2.3255814e-2	pressure-pa	3.839e2	-
+gesture.gest_1.event	1.55813954e0	2.3255814e-2	pressure-pa	3.897e2	-
+gesture.gest_1.event	1.58139535e0	2.3255814e-2	pressure-pa	3.679e2	-
+gesture.gest_1.event	1.60465116e0	2.3255814e-2	pressure-pa	3.496e2	-
+gesture.gest_1.event	1.62790698e0	2.3255814e-2	pressure-pa	3.222e2	-
+gesture.gest_1.event	1.65116279e0	2.3255814e-2	pressure-pa	3.068e2	-
+gesture.gest_1.event	1.67441861e0	2.3255814e-2	pressure-pa	3.263e2	-
+gesture.gest_1.event	1.69767442e0	2.3255814e-2	pressure-pa	3.565e2	-
+gesture.gest_1.event	1.72093023e0	2.3255814e-2	pressure-pa	3.705e2	-
+gesture.gest_1.event	1.74418605e0	2.3255814e-2	pressure-pa	3.72e2	-
+gesture.gest_1.event	1.76744186e0	2.3255814e-2	pressure-pa	3.665e2	-
+gesture.gest_1.event	1.79069767e0	2.3255814e-2	pressure-pa	3.456e2	-
+gesture.gest_1.event	1.81395349e0	2.3255814e-2	pressure-pa	3.396e2	-
+gesture.gest_1.event	1.8372093e0	2.3255814e-2	pressure-pa	3.421e2	-
+gesture.gest_1.event	1.86046512e0	2.3255814e-2	pressure-pa	3.619e2	-
+gesture.gest_1.event	1.88372093e0	2.3255814e-2	pressure-pa	3.627e2	-
+gesture.gest_1.event	1.90697674e0	2.3255814e-2	pressure-pa	3.475e2	-
+gesture.gest_1.event	1.95e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_2.event	0e0	2.3255814e-2	pressure-pa	7.381e1	-
+gesture.gest_2.event	2.3255814e-2	2.3255814e-2	pressure-pa	1.329e2	-
+gesture.gest_2.event	4.6511628e-2	2.3255814e-2	pressure-pa	1.231e2	-
+gesture.gest_2.event	6.9767442e-2	2.3255814e-2	pressure-pa	1.378e2	-
+gesture.gest_2.event	9.3023256e-2	2.3255814e-2	pressure-pa	1.723e2	-
+gesture.gest_2.event	1.1627907e-1	2.3255814e-2	pressure-pa	2.116e2	-
+gesture.gest_2.event	1.39534884e-1	2.3255814e-2	pressure-pa	2.411e2	-
+gesture.gest_2.event	1.62790698e-1	2.3255814e-2	pressure-pa	2.461e2	-
+gesture.gest_2.event	1.86046512e-1	2.3255814e-2	pressure-pa	2.657e2	-
+gesture.gest_2.event	2.09302326e-1	2.3255814e-2	pressure-pa	3.002e2	-
+gesture.gest_2.event	2.3255814e-1	2.3255814e-2	pressure-pa	3.544e2	-
+gesture.gest_2.event	2.55813953e-1	2.3255814e-2	pressure-pa	4.03e2	-
+gesture.gest_2.event	2.79069767e-1	2.3255814e-2	pressure-pa	4.38e2	-
+gesture.gest_2.event	3.02325581e-1	2.3255814e-2	pressure-pa	4.378e2	-
+gesture.gest_2.event	3.25581395e-1	2.3255814e-2	pressure-pa	4.581e2	-
+gesture.gest_2.event	3.48837209e-1	2.3255814e-2	pressure-pa	4.622e2	-
+gesture.gest_2.event	3.72093023e-1	2.3255814e-2	pressure-pa	4.5e2	-
+gesture.gest_2.event	3.95348837e-1	2.3255814e-2	pressure-pa	4.338e2	-
+gesture.gest_2.event	4.18604651e-1	2.3255814e-2	pressure-pa	4.297e2	-
+gesture.gest_2.event	4.41860465e-1	2.3255814e-2	pressure-pa	4.297e2	-
+gesture.gest_2.event	4.65116279e-1	2.3255814e-2	pressure-pa	4.378e2	-
+gesture.gest_2.event	4.88372093e-1	2.3255814e-2	pressure-pa	4.459e2	-
+gesture.gest_2.event	5.11627907e-1	2.3255814e-2	pressure-pa	4.5e2	-
+gesture.gest_2.event	5.34883721e-1	2.3255814e-2	pressure-pa	4.5e2	-
+gesture.gest_2.event	5.58139534e-1	2.3255814e-2	pressure-pa	4.5e2	-
+gesture.gest_2.event	5.81395348e-1	2.3255814e-2	pressure-pa	4.5e2	-
+gesture.gest_2.event	6.04651162e-1	2.3255814e-2	pressure-pa	4.581e2	-
+gesture.gest_2.event	6.27906976e-1	2.3255814e-2	pressure-pa	4.5e2	-
+gesture.gest_2.event	6.5116279e-1	2.3255814e-2	pressure-pa	4.644e2	-
+gesture.gest_2.event	6.74418604e-1	2.3255814e-2	pressure-pa	4.503e2	-
+gesture.gest_2.event	6.97674418e-1	2.3255814e-2	pressure-pa	4.559e2	-
+gesture.gest_2.event	7.20930232e-1	2.3255814e-2	pressure-pa	4.679e2	-
+gesture.gest_2.event	7.44186046e-1	2.3255814e-2	pressure-pa	4.844e2	-
+gesture.gest_2.event	7.6744186e-1	2.3255814e-2	pressure-pa	4.881e2	-
+gesture.gest_2.event	7.90697674e-1	2.3255814e-2	pressure-pa	4.861e2	-
+gesture.gest_2.event	8.13953488e-1	2.3255814e-2	pressure-pa	4.771e2	-
+gesture.gest_2.event	8.37209302e-1	2.3255814e-2	pressure-pa	4.653e2	-
+gesture.gest_2.event	8.60465116e-1	2.3255814e-2	pressure-pa	4.641e2	-
+gesture.gest_2.event	8.8372093e-1	2.3255814e-2	pressure-pa	4.66e2	-
+gesture.gest_2.event	9.06976743e-1	2.3255814e-2	pressure-pa	4.664e2	-
+gesture.gest_2.event	9.30232557e-1	2.3255814e-2	pressure-pa	4.643e2	-
+gesture.gest_2.event	9.53488371e-1	2.3255814e-2	pressure-pa	4.56e2	-
+gesture.gest_2.event	9.76744185e-1	2.3255814e-2	pressure-pa	4.48e2	-
+gesture.gest_2.event	9.99999999e-1	2.3255814e-2	pressure-pa	4.416e2	-
+gesture.gest_2.event	1.02325581e0	2.3255814e-2	pressure-pa	4.422e2	-
+gesture.gest_2.event	1.04651163e0	2.3255814e-2	pressure-pa	4.369e2	-
+gesture.gest_2.event	1.06976744e0	2.3255814e-2	pressure-pa	4.339e2	-
+gesture.gest_2.event	1.09302325e0	2.3255814e-2	pressure-pa	4.3e2	-
+gesture.gest_2.event	1.11627907e0	2.3255814e-2	pressure-pa	4.259e2	-
+gesture.gest_2.event	1.13953488e0	2.3255814e-2	pressure-pa	4.272e2	-
+gesture.gest_2.event	1.1627907e0	2.3255814e-2	pressure-pa	4.37e2	-
+gesture.gest_2.event	1.18604651e0	2.3255814e-2	pressure-pa	4.361e2	-
+gesture.gest_2.event	1.20930232e0	2.3255814e-2	pressure-pa	4.308e2	-
+gesture.gest_2.event	1.23255814e0	2.3255814e-2	pressure-pa	4.289e2	-
+gesture.gest_2.event	1.25581395e0	2.3255814e-2	pressure-pa	4.327e2	-
+gesture.gest_2.event	1.27906977e0	2.3255814e-2	pressure-pa	4.31e2	-
+gesture.gest_2.event	1.30232558e0	2.3255814e-2	pressure-pa	4.319e2	-
+gesture.gest_2.event	1.32558139e0	2.3255814e-2	pressure-pa	4.456e2	-
+gesture.gest_2.event	1.34883721e0	2.3255814e-2	pressure-pa	4.572e2	-
+gesture.gest_2.event	1.37209302e0	2.3255814e-2	pressure-pa	4.474e2	-
+gesture.gest_2.event	1.39534884e0	2.3255814e-2	pressure-pa	4.198e2	-
+gesture.gest_2.event	1.41860465e0	2.3255814e-2	pressure-pa	4.121e2	-
+gesture.gest_2.event	1.44186046e0	2.3255814e-2	pressure-pa	4.156e2	-
+gesture.gest_2.event	1.46511628e0	2.3255814e-2	pressure-pa	4.214e2	-
+gesture.gest_2.event	1.48837209e0	2.3255814e-2	pressure-pa	4.412e2	-
+gesture.gest_2.event	1.51162791e0	2.3255814e-2	pressure-pa	4.576e2	-
+gesture.gest_2.event	1.53488372e0	2.3255814e-2	pressure-pa	4.587e2	-
+gesture.gest_2.event	1.55813953e0	2.3255814e-2	pressure-pa	4.453e2	-
+gesture.gest_2.event	1.58139535e0	2.3255814e-2	pressure-pa	4.392e2	-
+gesture.gest_2.event	1.60465116e0	2.3255814e-2	pressure-pa	4.513e2	-
+gesture.gest_2.event	1.62790698e0	2.3255814e-2	pressure-pa	4.603e2	-
+gesture.gest_2.event	1.65116279e0	2.3255814e-2	pressure-pa	4.548e2	-
+gesture.gest_2.event	1.6744186e0	2.3255814e-2	pressure-pa	4.353e2	-
+gesture.gest_2.event	1.69767442e0	2.3255814e-2	pressure-pa	4.271e2	-
+gesture.gest_2.event	1.72093023e0	2.3255814e-2	pressure-pa	4.321e2	-
+gesture.gest_2.event	1.74418604e0	2.3255814e-2	pressure-pa	4.436e2	-
+gesture.gest_2.event	1.76744186e0	2.3255814e-2	pressure-pa	4.573e2	-
+gesture.gest_2.event	1.79069767e0	2.3255814e-2	pressure-pa	4.567e2	-
+gesture.gest_2.event	1.81395349e0	2.3255814e-2	pressure-pa	4.521e2	-
+gesture.gest_2.event	1.8372093e0	2.3255814e-2	pressure-pa	4.486e2	-
+gesture.gest_2.event	1.86046511e0	2.3255814e-2	pressure-pa	4.512e2	-
+gesture.gest_2.event	1.88372093e0	2.3255814e-2	pressure-pa	4.509e2	-
+gesture.gest_2.event	1.90697674e0	2.3255814e-2	pressure-pa	4.508e2	-
+gesture.gest_2.event	1.93023256e0	2.3255814e-2	pressure-pa	4.535e2	-
+gesture.gest_2.event	1.95348837e0	2.3255814e-2	pressure-pa	4.622e2	-
+gesture.gest_2.event	1.97674418e0	2.3255814e-2	pressure-pa	4.618e2	-
+gesture.gest_2.event	2e0	2.3255814e-2	pressure-pa	4.552e2	-
+gesture.gest_2.event	2.02325581e0	2.3255814e-2	pressure-pa	4.494e2	-
+gesture.gest_2.event	2.04651163e0	2.3255814e-2	pressure-pa	4.548e2	-
+gesture.gest_2.event	2.06976744e0	2.3255814e-2	pressure-pa	4.595e2	-
+gesture.gest_2.event	2.09302325e0	2.3255814e-2	pressure-pa	4.574e2	-
+gesture.gest_2.event	2.11627907e0	2.3255814e-2	pressure-pa	4.559e2	-
+gesture.gest_2.event	2.13953488e0	2.3255814e-2	pressure-pa	4.564e2	-
+gesture.gest_2.event	2.1627907e0	2.3255814e-2	pressure-pa	4.589e2	-
+gesture.gest_2.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_3.event	0e0	2.3255814e-2	pressure-pa	6.08e1	-
+gesture.gest_3.event	2.3255814e-2	2.3255814e-2	pressure-pa	1.095e2	-
+gesture.gest_3.event	4.6511628e-2	2.3255814e-2	pressure-pa	1.014e2	-
+gesture.gest_3.event	6.9767442e-2	2.3255814e-2	pressure-pa	1.135e2	-
+gesture.gest_3.event	9.3023256e-2	2.3255814e-2	pressure-pa	1.419e2	-
+gesture.gest_3.event	1.1627907e-1	2.3255814e-2	pressure-pa	1.743e2	-
+gesture.gest_3.event	1.39534884e-1	2.3255814e-2	pressure-pa	1.986e2	-
+gesture.gest_3.event	1.62790698e-1	2.3255814e-2	pressure-pa	2.027e2	-
+gesture.gest_3.event	1.86046512e-1	2.3255814e-2	pressure-pa	2.189e2	-
+gesture.gest_3.event	2.09302326e-1	2.3255814e-2	pressure-pa	2.473e2	-
+gesture.gest_3.event	2.3255814e-1	2.3255814e-2	pressure-pa	2.919e2	-
+gesture.gest_3.event	2.55813953e-1	2.3255814e-2	pressure-pa	3.32e2	-
+gesture.gest_3.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_4.event	0e0	2.3255814e-2	pressure-pa	7.617e1	-
+gesture.gest_4.event	2.3255814e-2	2.3255814e-2	pressure-pa	1.372e2	-
+gesture.gest_4.event	4.6511628e-2	2.3255814e-2	pressure-pa	1.27e2	-
+gesture.gest_4.event	6.9767442e-2	2.3255814e-2	pressure-pa	1.422e2	-
+gesture.gest_4.event	9.3023256e-2	2.3255814e-2	pressure-pa	1.778e2	-
+gesture.gest_4.event	1.1627907e-1	2.3255814e-2	pressure-pa	2.184e2	-
+gesture.gest_4.event	1.39534884e-1	2.3255814e-2	pressure-pa	2.488e2	-
+gesture.gest_4.event	1.62790698e-1	2.3255814e-2	pressure-pa	2.539e2	-
+gesture.gest_4.event	1.86046512e-1	2.3255814e-2	pressure-pa	2.742e2	-
+gesture.gest_4.event	2.09302326e-1	2.3255814e-2	pressure-pa	3.098e2	-
+gesture.gest_4.event	2.3255814e-1	2.3255814e-2	pressure-pa	3.657e2	-
+gesture.gest_4.event	2.55813953e-1	2.3255814e-2	pressure-pa	4.159e2	-
+gesture.gest_4.event	2.79069767e-1	2.3255814e-2	pressure-pa	4.52e2	-
+gesture.gest_4.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_5.event	0e0	5e-2	pressure-pa	1.254e3	-
+gesture.gest_5.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_6.event	0e0	5e-2	pressure-pa	6.28e2	-
+gesture.gest_6.event	5e-2	2.3255814e-2	pressure-pa	6.284e2	-
+gesture.gest_6.event	7.3255814e-2	2.3255814e-2	pressure-pa	6.446e2	-
+gesture.gest_6.event	9.65116279e-2	2.3255814e-2	pressure-pa	6.405e2	-
+gesture.gest_6.event	1.19767442e-1	2.3255814e-2	pressure-pa	6.122e2	-
+gesture.gest_6.event	1.43023256e-1	2.3255814e-2	pressure-pa	5.878e2	-
+gesture.gest_6.event	1.6627907e-1	2.3255814e-2	pressure-pa	5.716e2	-
+gesture.gest_6.event	1.89534884e-1	2.3255814e-2	pressure-pa	5.757e2	-
+gesture.gest_6.event	2.12790698e-1	2.3255814e-2	pressure-pa	5.878e2	-
+gesture.gest_6.event	2.36046512e-1	2.3255814e-2	pressure-pa	6.162e2	-
+gesture.gest_6.event	2.59302326e-1	2.3255814e-2	pressure-pa	6.405e2	-
+gesture.gest_6.event	2.8255814e-1	2.3255814e-2	pressure-pa	6.568e2	-
+gesture.gest_6.event	3.05813953e-1	2.3255814e-2	pressure-pa	6.568e2	-
+gesture.gest_6.event	3.29069767e-1	2.3255814e-2	pressure-pa	6.608e2	-
+gesture.gest_6.event	3.52325581e-1	2.3255814e-2	pressure-pa	6.568e2	-
+gesture.gest_6.event	3.75581395e-1	2.3255814e-2	pressure-pa	6.486e2	-
+gesture.gest_6.event	3.98837209e-1	2.3255814e-2	pressure-pa	6.405e2	-
+gesture.gest_6.event	4.22093023e-1	2.3255814e-2	pressure-pa	6.405e2	-
+gesture.gest_6.event	4.45348837e-1	2.3255814e-2	pressure-pa	6.486e2	-
+gesture.gest_6.event	4.68604651e-1	2.3255814e-2	pressure-pa	6.486e2	-
+gesture.gest_6.event	4.91860465e-1	2.3255814e-2	pressure-pa	6.405e2	-
+gesture.gest_6.event	5.15116279e-1	2.3255814e-2	pressure-pa	6.446e2	-
+gesture.gest_6.event	5.38372093e-1	2.3255814e-2	pressure-pa	6.527e2	-
+gesture.gest_6.event	5.61627907e-1	2.3255814e-2	pressure-pa	6.568e2	-
+gesture.gest_6.event	5.84883721e-1	2.3255814e-2	pressure-pa	6.568e2	-
+gesture.gest_6.event	6.08139535e-1	2.3255814e-2	pressure-pa	6.568e2	-
+gesture.gest_6.event	6.31395349e-1	2.3255814e-2	pressure-pa	6.608e2	-
+gesture.gest_6.event	6.54651163e-1	2.3255814e-2	pressure-pa	6.689e2	-
+gesture.gest_6.event	6.77906977e-1	2.3255814e-2	pressure-pa	6.73e2	-
+gesture.gest_6.event	7.01162791e-1	2.3255814e-2	pressure-pa	6.608e2	-
+gesture.gest_6.event	7.24418605e-1	2.3255814e-2	pressure-pa	6.405e2	-
+gesture.gest_6.event	7.47674419e-1	2.3255814e-2	pressure-pa	6.081e2	-
+gesture.gest_6.event	7.70930233e-1	2.3255814e-2	pressure-pa	5.838e2	-
+gesture.gest_6.event	7.94186047e-1	2.3255814e-2	pressure-pa	5.878e2	-
+gesture.gest_6.event	8.1744186e-1	2.3255814e-2	pressure-pa	5.959e2	-
+gesture.gest_6.event	8.40697674e-1	2.3255814e-2	pressure-pa	5.878e2	-
+gesture.gest_6.event	8.63953488e-1	2.3255814e-2	pressure-pa	5.757e2	-
+gesture.gest_6.event	8.87209302e-1	2.3255814e-2	pressure-pa	5.635e2	-
+gesture.gest_6.event	9.10465116e-1	2.3255814e-2	pressure-pa	5.797e2	-
+gesture.gest_6.event	9.3372093e-1	2.3255814e-2	pressure-pa	5.797e2	-
+gesture.gest_6.event	9.56976744e-1	2.3255814e-2	pressure-pa	5.838e2	-
+gesture.gest_6.event	9.80232558e-1	2.3255814e-2	pressure-pa	6.041e2	-
+gesture.gest_6.event	1.00348837e0	2.3255814e-2	pressure-pa	5.716e2	-
+gesture.gest_6.event	1.02674419e0	2.3255814e-2	pressure-pa	6.405e2	-
+gesture.gest_6.event	1.05e0	2.3255814e-2	pressure-pa	6.462e2	-
+gesture.gest_6.event	1.07325582e0	2.3255814e-2	pressure-pa	6.56e2	-
+gesture.gest_6.event	1.09651163e0	2.3255814e-2	pressure-pa	6.714e2	-
+gesture.gest_6.event	1.11976745e0	2.3255814e-2	pressure-pa	6.769e2	-
+gesture.gest_6.event	1.14302326e0	2.3255814e-2	pressure-pa	6.808e2	-
+gesture.gest_6.event	1.16627907e0	2.3255814e-2	pressure-pa	6.763e2	-
+gesture.gest_6.event	1.18953489e0	2.3255814e-2	pressure-pa	6.546e2	-
+gesture.gest_6.event	1.2127907e0	2.3255814e-2	pressure-pa	6.237e2	-
+gesture.gest_6.event	1.23604652e0	2.3255814e-2	pressure-pa	6.027e2	-
+gesture.gest_6.event	1.25930233e0	2.3255814e-2	pressure-pa	6.027e2	-
+gesture.gest_6.event	1.28255814e0	2.3255814e-2	pressure-pa	6.068e2	-
+gesture.gest_6.event	1.30581396e0	2.3255814e-2	pressure-pa	5.991e2	-
+gesture.gest_6.event	1.32906977e0	2.3255814e-2	pressure-pa	6.271e2	-
+gesture.gest_6.event	1.35232559e0	2.3255814e-2	pressure-pa	6.569e2	-
+gesture.gest_6.event	1.3755814e0	2.3255814e-2	pressure-pa	6.216e2	-
+gesture.gest_6.event	1.39883721e0	2.3255814e-2	pressure-pa	5.797e2	-
+gesture.gest_6.event	1.42209303e0	2.3255814e-2	pressure-pa	5.828e2	-
+gesture.gest_6.event	1.44534884e0	2.3255814e-2	pressure-pa	6.274e2	-
+gesture.gest_6.event	1.46860466e0	2.3255814e-2	pressure-pa	6.577e2	-
+gesture.gest_6.event	1.49186047e0	2.3255814e-2	pressure-pa	6.546e2	-
+gesture.gest_6.event	1.51511628e0	2.3255814e-2	pressure-pa	6.331e2	-
+gesture.gest_6.event	1.5383721e0	2.3255814e-2	pressure-pa	6.214e2	-
+gesture.gest_6.event	1.56162791e0	2.3255814e-2	pressure-pa	6.28e2	-
+gesture.gest_6.event	1.58488372e0	2.3255814e-2	pressure-pa	6.599e2	-
+gesture.gest_6.event	1.60813954e0	2.3255814e-2	pressure-pa	7.013e2	-
+gesture.gest_6.event	1.63139535e0	2.3255814e-2	pressure-pa	7.036e2	-
+gesture.gest_6.event	1.65465117e0	2.3255814e-2	pressure-pa	6.876e2	-
+gesture.gest_6.event	1.67790698e0	2.3255814e-2	pressure-pa	6.703e2	-
+gesture.gest_6.event	1.70116279e0	2.3255814e-2	pressure-pa	6.693e2	-
+gesture.gest_6.event	1.72441861e0	2.3255814e-2	pressure-pa	6.833e2	-
+gesture.gest_6.event	1.74767442e0	2.3255814e-2	pressure-pa	6.71e2	-
+gesture.gest_6.event	1.77093024e0	2.3255814e-2	pressure-pa	6.293e2	-
+gesture.gest_6.event	1.79418605e0	2.3255814e-2	pressure-pa	5.971e2	-
+gesture.gest_6.event	1.81744186e0	2.3255814e-2	pressure-pa	5.78e2	-
+gesture.gest_6.event	1.84069768e0	2.3255814e-2	pressure-pa	5.786e2	-
+gesture.gest_6.event	1.86395349e0	2.3255814e-2	pressure-pa	5.965e2	-
+gesture.gest_6.event	1.88720931e0	2.3255814e-2	pressure-pa	6.274e2	-
+gesture.gest_6.event	1.91046512e0	2.3255814e-2	pressure-pa	6.327e2	-
+gesture.gest_6.event	1.93372093e0	2.3255814e-2	pressure-pa	6.182e2	-
+gesture.gest_6.event	1.95697675e0	2.3255814e-2	pressure-pa	6.276e2	-
+gesture.gest_6.event	1.98023256e0	2.3255814e-2	pressure-pa	6.431e2	-
+gesture.gest_6.event	2.00348838e0	2.3255814e-2	pressure-pa	6.44e2	-
+gesture.gest_6.event	2.02674419e0	2.3255814e-2	pressure-pa	6.498e2	-
+gesture.gest_6.event	2.05e0	2.3255814e-2	pressure-pa	6.62e2	-
+gesture.gest_6.event	2.07325582e0	2.3255814e-2	pressure-pa	6.531e2	-
+gesture.gest_6.event	2.09651163e0	2.3255814e-2	pressure-pa	6.338e2	-
+gesture.gest_6.event	2.11976745e0	2.3255814e-2	pressure-pa	6.57e2	-
+gesture.gest_6.event	2.14302326e0	2.3255814e-2	pressure-pa	6.682e2	-
+gesture.gest_6.event	2.16627907e0	2.3255814e-2	pressure-pa	6.541e2	-
+gesture.gest_6.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+# Reusable physics presets
+preset.jet_noise_1.jet_noise	14 1.3e-3 0.045 0.115 700	-
+preset.jet_response_1.jet_response	forced-bickley 0.1 90	-
+preset.jet_spreading_1.jet_spreading	bickley	-
+preset.mouth_loss_1.mouth_loss	contraction 0.6 0.3 Auvray2014-TableI-alpha_vc(Zen-On-recorder-mouth;flute-embouchure-not-measured)	-
+preset.mouth_reaction_1.mouth_reaction	window-cylinder exact-held-flow	-
+preset.mouth_reaction_2.mouth_reaction	window-cylinder	-
+preset.window_1.window	embouchure 16 0.0098740 0.0118488 0.0058387 lip one-sided face 0.0018	-
+preset.window_2.window	embouchure 16 0.0098740 0.0118488 0.0054355 lip one-sided face 0.0018	-
+preset.window_3.window	embouchure 16 0.0098740 0.0118488 0.0043065 lip one-sided face 0.0018	-
+preset.window_4.window	embouchure 16 0.0098740 0.0118488 0.0050323 lip one-sided face 0.0018	-
+preset.window_5.window	embouchure 16 0.0098740 0.0118488 0.0035000 lip one-sided face 0.0018	-
+
+# Configurations
+
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.bore	bore_2	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_3	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.loss	loss_6	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.key_order	clock,output,gas,exterior,network,duct_node,duct_section,opening_losses,opening_loss,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.exterior	293.15 101325 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	42 1 0.3 AtigDalmontGilbert2004-CRMecanique332:299-304-Eq3-cd2-thin-walled-unflanged-open-end=Cvc1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	22 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	24 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	27 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	29 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	31 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	33 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	35 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	37 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	39 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	41 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.flue	0.00421 0.00098 0.00521 0.00029 0 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.momentum_drive	1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.jet_swing_limit	fletcher-1976	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.jet_cut_width	station	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.viscothermal	sections 34 exact-held-flow	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlets	42 10 unflanged	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	22 -0.3030000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	24 -0.2810500 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	27 -0.2564000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	29 -0.2307000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	31 -0.2034000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	33 -0.1746000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	35 -0.1430000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	37 -0.1090000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	39 -0.0760000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	41 -0.0410000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.jet_forcing_area	open-strip source	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.controls	4096 300000	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.gesture	gest_6	-
+
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.bore	bore_2	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_3	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.loss	loss_6	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.exterior	293.15 101325 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.flue	0.00421 0.00098 0.00521 0.00029 0 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.momentum_drive	1	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_swing_limit	fletcher-1976	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_cut_width	station	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.viscothermal	sections 34 exact-held-flow	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlets	42 10 unflanged	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	22 -0.3030000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	24 -0.2810500 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	27 -0.2564000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	29 -0.2307000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	31 -0.2034000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	33 -0.1746000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	35 -0.1430000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	37 -0.1090000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	39 -0.0760000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	41 -0.0410000 0	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_forcing_area	open-strip source	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.controls	4096 300000	-
+config.flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.gesture	gest_6	-
+
+config.flute-a5.bore	bore_1	-
+config.flute-a5.open_nodes	20,22	-
+config.flute-a5.presets	mouth_reaction_2,window_3	-
+config.flute-a5.loss	loss_1	-
+config.flute-a5.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,jet_card,jet,jet_limits,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,controls	-
+config.flute-a5.exterior	same	-
+config.flute-a5.flue	0.00421 0.00098 0.00521 0.00029 0 0	-
+config.flute-a5.receiver	-0.63849 0 1 4 16 2800	-
+config.flute-a5.outlets	39 10	-
+config.flute-a5.outlet	20 -0.3131407 0	-
+config.flute-a5.outlet	22 -0.2897199 0	-
+config.flute-a5.outlet	24 -0.2649051 0	-
+config.flute-a5.outlet	26 -0.2386173 0	-
+config.flute-a5.outlet	28 -0.2107674 0	-
+config.flute-a5.outlet	30 -0.1812566 0	-
+config.flute-a5.outlet	32 -0.1499959 0	-
+config.flute-a5.outlet	34 -0.1168766 0	-
+config.flute-a5.outlet	36 -0.0817800 0	-
+config.flute-a5.outlet	38 -0.0446073 0	-
+config.flute-a5.mouth_radiation	-0.6384936 0 4 4	-
+config.flute-a5.controls	4096 100000	-
+config.flute-a5.gesture.event	0e0	5e-2	pressure-pa	6.28e2	-
+config.flute-a5.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.bore	bore_3	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_4	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.loss	loss_5	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.key_order	clock,output,gas,exterior,network,duct_node,duct_section,opening_losses,opening_loss,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.exterior	293.15 101325 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	42 1 0.3 AtigDalmontGilbert2004-CRMecanique332:299-304-Eq3-cd2-thin-walled-unflanged-open-end=Cvc1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	16 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	18 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	20 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	22 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	24 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	27 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	29 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	31 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	33 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	35 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	37 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	39 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.opening_loss	41 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.flue	0.00477 0.00093 0.00625 0.00029 0 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.momentum_drive	1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.viscothermal	sections 37 exact-held-flow	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlets	42 13 unflanged	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	16 -0.3664000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	18 -0.3472000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	20 -0.3262000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	22 -0.3030000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	24 -0.2810500 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	27 -0.2564000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	29 -0.2307000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	31 -0.2034000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	33 -0.1746000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	35 -0.1430000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	37 -0.1090000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	39 -0.0760000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.outlet	41 -0.0410000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.jet_forcing_area	open-strip source	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.controls	4096 100000	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses.gesture	gest_4	-
+
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.bore	bore_3	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_4	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.loss	loss_5	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.exterior	293.15 101325 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.flue	0.00477 0.00093 0.00625 0.00029 0 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.momentum_drive	1	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.viscothermal	sections 37 exact-held-flow	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlets	42 13 unflanged	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	16 -0.3664000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	18 -0.3472000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	20 -0.3262000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	22 -0.3030000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	24 -0.2810500 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	27 -0.2564000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	29 -0.2307000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	31 -0.2034000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	33 -0.1746000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	35 -0.1430000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	37 -0.1090000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	39 -0.0760000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	41 -0.0410000 0	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_forcing_area	open-strip source	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.controls	4096 100000	-
+config.flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.gesture	gest_4	-
+
+config.flute-d4-forced-jet-momentum-jet-noise-re700.bore	bore_1	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.closed_nodes	24,26,28,30,32	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.presets	jet_noise_1,jet_response_1,mouth_loss_1,mouth_reaction_2,window_1	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.loss	loss_1	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,controls	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.exterior	same	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.flue	0.00618 0.00113 0.00750 0.00029 0 0	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.momentum_drive	1	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.receiver	-0.63849 0 1 4 16 2800	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.outlets	39 3	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.outlet	34 -0.1168766 0	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.outlet	36 -0.0817800 0	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.outlet	38 -0.0446073 0	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.mouth_radiation	-0.6384936 0 4 4	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.controls	4096 100000	-
+config.flute-d4-forced-jet-momentum-jet-noise-re700.gesture	gest_3	-
+
+config.flute-d4-onset-noise-contraction.bore	bore_1	-
+config.flute-d4-onset-noise-contraction.closed_nodes	24,26,28,30,32	-
+config.flute-d4-onset-noise-contraction.presets	mouth_loss_1,mouth_reaction_2,window_1	-
+config.flute-d4-onset-noise-contraction.loss	loss_1	-
+config.flute-d4-onset-noise-contraction.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,controls	-
+config.flute-d4-onset-noise-contraction.exterior	same	-
+config.flute-d4-onset-noise-contraction.flue	0.00618 0.00113 0.00750 0.00029 0 0	-
+config.flute-d4-onset-noise-contraction.jet_noise	14 1.3e-3 0.045 0.115 1700	-
+config.flute-d4-onset-noise-contraction.receiver	-0.63849 0 1 4 16 2800	-
+config.flute-d4-onset-noise-contraction.outlets	39 3	-
+config.flute-d4-onset-noise-contraction.outlet	34 -0.1168766 0	-
+config.flute-d4-onset-noise-contraction.outlet	36 -0.0817800 0	-
+config.flute-d4-onset-noise-contraction.outlet	38 -0.0446073 0	-
+config.flute-d4-onset-noise-contraction.mouth_radiation	-0.6384936 0 4 4	-
+config.flute-d4-onset-noise-contraction.controls	4096 100000	-
+config.flute-d4-onset-noise-contraction.gesture	gest_3	-
+
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.bore	bore_4	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_1	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.loss	loss_3	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.key_order	clock,output,gas,exterior,network,duct_node,duct_section,opening_losses,opening_loss,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,outlet_mutual,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.exterior	293.15 101325 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	41 1 0.3 AtigDalmontGilbert2004-CRMecanique332:299-304-Eq3-cd2-thin-walled-unflanged-open-end=Cvc1	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	36 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	38 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	40 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.flue	0.00618 0.00113 0.00750 0.00029 0 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.momentum_drive	bickley-profile	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.jet_swing_limit	fletcher-1976	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.jet_cut_width	station	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.viscothermal	sections 27 exact-held-flow	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlets	41 3 unflanged	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	36 -0.1090000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	38 -0.0760000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	40 -0.0410000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet_mutual	free-field	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.jet_forcing_area	open-strip source	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.controls	4096 300000	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.gesture	gest_1	-
+
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.bore	bore_4	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_1	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.loss	loss_3	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,outlet_mutual,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.exterior	293.15 101325 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.flue	0.00618 0.00113 0.00750 0.00029 0 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.momentum_drive	bickley-profile	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.jet_swing_limit	fletcher-1976	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.jet_cut_width	station	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.viscothermal	sections 27 exact-held-flow	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlets	41 3 unflanged	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	36 -0.1090000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	38 -0.0760000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	40 -0.0410000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet_mutual	free-field	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.jet_forcing_area	open-strip source	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.controls	4096 300000	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.gesture	gest_1	-
+
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.bore	bore_4	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_1	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.loss	loss_3	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.exterior	293.15 101325 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.flue	0.00618 0.00113 0.00750 0.00029 0 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.momentum_drive	bickley-profile	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_swing_limit	fletcher-1976	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_cut_width	station	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.viscothermal	sections 27 exact-held-flow	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlets	41 3 unflanged	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	36 -0.1090000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	38 -0.0760000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	40 -0.0410000 0	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_forcing_area	open-strip source	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.controls	4096 300000	-
+config.flute-d4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.gesture	gest_1	-
+
+config.flute-d4.bore	bore_1	-
+config.flute-d4.closed_nodes	24,26,28,30,32	-
+config.flute-d4.presets	mouth_reaction_2,window_1	-
+config.flute-d4.loss	loss_1	-
+config.flute-d4.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,jet_card,jet,jet_limits,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,controls	-
+config.flute-d4.exterior	same	-
+config.flute-d4.flue	0.00618 0.00113 0.00750 0.00029 0 0	-
+config.flute-d4.receiver	-0.63849 0 1 4 16 2800	-
+config.flute-d4.outlets	39 3	-
+config.flute-d4.outlet	34 -0.1168766 0	-
+config.flute-d4.outlet	36 -0.0817800 0	-
+config.flute-d4.outlet	38 -0.0446073 0	-
+config.flute-d4.mouth_radiation	-0.6384936 0 4 4	-
+config.flute-d4.controls	4096 100000	-
+config.flute-d4.gesture.event	0e0	5e-2	pressure-pa	3.32e2	-
+config.flute-d4.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.flute-g4-extrap-flue-jet-noise-re700.bore	bore_1	-
+config.flute-g4-extrap-flue-jet-noise-re700.presets	jet_noise_1,mouth_reaction_2,window_2	-
+config.flute-g4-extrap-flue-jet-noise-re700.loss	loss_1	-
+config.flute-g4-extrap-flue-jet-noise-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,jet_card,jet,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,controls	-
+config.flute-g4-extrap-flue-jet-noise-re700.exterior	same	-
+config.flute-g4-extrap-flue-jet-noise-re700.flue	0.00594 0.00090 0.00708 0.00029 0 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.receiver	-0.63849 0 1 4 16 2800	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlets	39 8	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlet	24 -0.2649051 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlet	26 -0.2386173 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlet	28 -0.2107674 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlet	30 -0.1812566 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlet	32 -0.1499959 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlet	34 -0.1168766 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlet	36 -0.0817800 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.outlet	38 -0.0446073 0	-
+config.flute-g4-extrap-flue-jet-noise-re700.mouth_radiation	-0.6384936 0 4 4	-
+config.flute-g4-extrap-flue-jet-noise-re700.controls	4096 100000	-
+config.flute-g4-extrap-flue-jet-noise-re700.gesture.event	0e0	5e-2	pressure-pa	3.79e2	-
+config.flute-g4-extrap-flue-jet-noise-re700.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.bore	bore_5	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_2	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.loss	loss_2	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.key_order	clock,output,gas,exterior,network,duct_node,duct_section,opening_losses,opening_loss,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,outlet_mutual,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.exterior	293.15 101325 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	41 1 0.3 AtigDalmontGilbert2004-CRMecanique332:299-304-Eq3-cd2-thin-walled-unflanged-open-end=Cvc1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	26 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	28 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	30 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	32 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	34 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	36 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	38 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.opening_loss	40 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.flue	0.00589 0.00098 0.00625 0.00029 0 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.momentum_drive	1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.jet_swing_limit	fletcher-1976	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.jet_cut_width	station	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.viscothermal	sections 32 exact-held-flow	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlets	41 8 unflanged	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	26 -0.2564000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	28 -0.2307000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	30 -0.2034000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	32 -0.1746000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	34 -0.1430000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	36 -0.1090000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	38 -0.0760000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet	40 -0.0410000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.outlet_mutual	free-field	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.jet_forcing_area	open-strip source	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.controls	4096 300000	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual-opening-losses.gesture	gest_2	-
+
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.bore	bore_5	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_2	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.loss	loss_2	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,outlet_mutual,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.exterior	293.15 101325 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.flue	0.00589 0.00098 0.00625 0.00029 0 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.momentum_drive	1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.jet_swing_limit	fletcher-1976	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.jet_cut_width	station	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.viscothermal	sections 32 exact-held-flow	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlets	41 8 unflanged	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	26 -0.2564000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	28 -0.2307000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	30 -0.2034000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	32 -0.1746000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	34 -0.1430000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	36 -0.1090000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	38 -0.0760000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet	40 -0.0410000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.outlet_mutual	free-field	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.jet_forcing_area	open-strip source	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.controls	4096 300000	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-outlet-mutual.gesture	gest_2	-
+
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.bore	bore_5	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_2	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.loss	loss_2	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.exterior	293.15 101325 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.flue	0.00589 0.00098 0.00625 0.00029 0 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.momentum_drive	1	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_swing_limit	fletcher-1976	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_cut_width	station	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.viscothermal	sections 32 exact-held-flow	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlets	41 8 unflanged	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	26 -0.2564000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	28 -0.2307000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	30 -0.2034000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	32 -0.1746000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	34 -0.1430000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	36 -0.1090000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	38 -0.0760000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.outlet	40 -0.0410000 0	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.jet_forcing_area	open-strip source	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.controls	4096 300000	-
+config.flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss.gesture	gest_2	-
+
+config.flute-g4.bore	bore_1	-
+config.flute-g4.presets	mouth_reaction_2,window_2	-
+config.flute-g4.loss	loss_1	-
+config.flute-g4.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,jet_card,jet,jet_limits,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,controls	-
+config.flute-g4.exterior	same	-
+config.flute-g4.flue	0.00589 0.00098 0.00625 0.00029 0 0	-
+config.flute-g4.receiver	-0.63849 0 1 4 16 2800	-
+config.flute-g4.outlets	39 8	-
+config.flute-g4.outlet	24 -0.2649051 0	-
+config.flute-g4.outlet	26 -0.2386173 0	-
+config.flute-g4.outlet	28 -0.2107674 0	-
+config.flute-g4.outlet	30 -0.1812566 0	-
+config.flute-g4.outlet	32 -0.1499959 0	-
+config.flute-g4.outlet	34 -0.1168766 0	-
+config.flute-g4.outlet	36 -0.0817800 0	-
+config.flute-g4.outlet	38 -0.0446073 0	-
+config.flute-g4.mouth_radiation	-0.6384936 0 4 4	-
+config.flute-g4.controls	4096 100000	-
+config.flute-g4.gesture.event	0e0	5e-2	pressure-pa	4.38e2	-
+config.flute-g4.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.bore	bore_6	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_5	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.loss	loss_4	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.key_order	clock,output,gas,exterior,network,duct_node,duct_section,opening_losses,opening_loss,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.exterior	293.15 101325 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	41 1 0.3 AtigDalmontGilbert2004-CRMecanique332:299-304-Eq3-cd2-thin-walled-unflanged-open-end=Cvc1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	16 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	26 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	28 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	30 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	32 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	34 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	36 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	38 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.opening_loss	40 1 0.3 Dalmont2002-ActaAcust88:567-575-Kh0.5-sharp-edged-side-hole-via-Szwarcberg2024-JASA-Eq11=Cvc1.096-held-at-the-row-ceiling-1	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.flue	0.00421 0.00098 0.00433 0.00029 0 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.momentum_drive	bickley-profile	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.jet_swing_limit	fletcher-1976	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.jet_cut_width	station	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.viscothermal	sections 24 exact-held-flow	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlets	41 9 unflanged	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	16 -0.3664000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	26 -0.2564000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	28 -0.2307000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	30 -0.2034000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	32 -0.1746000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	34 -0.1430000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	36 -0.1090000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	38 -0.0760000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.outlet	40 -0.0410000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.jet_forcing_area	open-strip source	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.controls	4096 100000	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss-opening-losses.gesture	gest_5	-
+
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.bore	bore_6	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.presets	jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,window_5	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.loss	loss_4	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,momentum_drive,jet_spreading,jet_swing_limit,jet_cut_width,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_aperture,mouth_radiation,mouth_reaction,window,jet_forcing_area,controls	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.exterior	293.15 101325 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.flue	0.00421 0.00098 0.00433 0.00029 0 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.momentum_drive	bickley-profile	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.jet_swing_limit	fletcher-1976	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.jet_cut_width	station	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.viscothermal	sections 24 exact-held-flow	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.receiver	-0.64250 0 1.524 4 16 2800	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlets	41 9 unflanged	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	16 -0.3664000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	26 -0.2564000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	28 -0.2307000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	30 -0.2034000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	32 -0.1746000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	34 -0.1430000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	36 -0.1090000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	38 -0.0760000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.outlet	40 -0.0410000 0	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.mouth_radiation	-0.6425000 0 4 4	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.jet_forcing_area	open-strip source	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.controls	4096 100000	-
+config.flute-g6-pf661-5ft-unflanged-exact-held-flow-bore-loss.gesture	gest_5	-

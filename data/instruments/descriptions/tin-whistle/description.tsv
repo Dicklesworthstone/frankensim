@@ -1,0 +1,659 @@
+frankensim.flue-instrument-description.v1
+# Unified tin-whistle flue-instrument description (bead frankensim-rc-1109-root-3gc12.12.2).
+# Covers all 27 tin-whistle configurations via shared defaults, 8 reusable bore geometry part(s) with tonehole open/closed fingerings, 1 loss table(s), and 11 shared gesture(s).
+# Lower all cards: python3 apps/instrument-lab/tools/flue_instrument_description.py data/instruments/descriptions/tin-whistle/description.tsv --lower OUT_DIR
+key	value	units
+instrument.family	tin-whistle	-
+
+# Instrument-wide defaults
+default.clock	288000 48000	-
+default.output	120000 5 1000000	-
+default.radiation	compact-baffled	-
+default.windway	slit-developing 0.02455	-
+default.jet_card	tonal-interim	-
+default.jet	90 1e-6 3 0	-
+default.wave_memory_bytes	67108864	B
+default.fractional	3000 0.01	-
+default.receiver	-0.26730 0 1 4 16 2800	-
+default.mouth_radiation	-0.2673000 0 4 4	-
+default.controls	4096 100000	-
+default.gesture.control_rate_hz	1000	Hz
+default.gesture.tracks	1	-
+default.gesture.track	blow	blowing-pressure	-
+default.gesture.initial	pressure-pa	0e0	-
+
+# Reusable bore geometries (nodes and duct sections)
+
+bore.bore_1.node	inlet	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.section	0 1 0.0024000 0.0036737 1e-10	-
+bore.bore_1.section	1 2 0.0106500 0.0061000 1e-10	-
+bore.bore_1.section	1 3 0.1203000 0.0061000 1e-10	-
+bore.bore_1.section	3 4 0.0015000 0.0024700 1e-10	-
+bore.bore_1.section	3 5 0.0197000 0.0061000 1e-10	-
+bore.bore_1.section	5 6 0.0015000 0.0030150 1e-10	-
+bore.bore_1.section	5 7 0.0231000 0.0061000 1e-10	-
+bore.bore_1.section	7 8 0.0015000 0.0027250 1e-10	-
+bore.bore_1.section	7 9 0.0230000 0.0061000 1e-10	-
+bore.bore_1.section	9 10 0.0015000 0.0024850 1e-10	-
+bore.bore_1.section	9 11 0.0185000 0.0061000 1e-10	-
+bore.bore_1.section	11 12 0.0015000 0.0033000 1e-10	-
+bore.bore_1.section	11 13 0.0250000 0.0061000 1e-10	-
+bore.bore_1.section	13 14 0.0015000 0.0033050 1e-10	-
+bore.bore_1.section	13 15 0.0377000 0.0061000 1e-10	-
+
+bore.bore_2.node	inlet	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.section	0 1 0.0024000 0.0036737 1e-10	-
+bore.bore_2.section	1 2 0.0106500 0.0061000 1e-10	-
+bore.bore_2.section	1 3 0.1203000 0.0061000 1e-10	-
+bore.bore_2.section	3 4 0.0015000 0.0024700 1e-10	-
+bore.bore_2.section	3 5 0.0197000 0.0061000 1e-10	-
+bore.bore_2.section	5 6 0.0015000 0.0030150 1e-10	-
+bore.bore_2.section	5 7 0.0231000 0.0061000 1e-10	-
+bore.bore_2.section	7 8 0.0015000 0.0027250 1e-10 inner 0.0061000 matching series	-
+bore.bore_2.section	7 9 0.0230000 0.0061000 1e-10	-
+bore.bore_2.section	9 10 0.0015000 0.0024850 1e-10 inner 0.0061000 matching series	-
+bore.bore_2.section	9 11 0.0185000 0.0061000 1e-10	-
+bore.bore_2.section	11 12 0.0015000 0.0033000 1e-10 inner 0.0061000 matching series	-
+bore.bore_2.section	11 13 0.0250000 0.0061000 1e-10	-
+bore.bore_2.section	13 14 0.0015000 0.0033050 1e-10 inner 0.0061000 matching series	-
+bore.bore_2.section	13 15 0.0377000 0.0061000 1e-10	-
+
+bore.bore_3.node	inlet	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.section	0 1 0.0024000 0.0036737 1e-10	-
+bore.bore_3.section	1 2 0.0106500 0.0061000 1e-10	-
+bore.bore_3.section	1 3 0.1203000 0.0061000 1e-10	-
+bore.bore_3.section	3 4 0.0015000 0.0024700 1e-10	-
+bore.bore_3.section	3 5 0.0197000 0.0061000 1e-10	-
+bore.bore_3.section	5 6 0.0015000 0.0030150 1e-10 inner 0.0061000 matching series	-
+bore.bore_3.section	5 7 0.0231000 0.0061000 1e-10	-
+bore.bore_3.section	7 8 0.0015000 0.0027250 1e-10 inner 0.0061000 matching series	-
+bore.bore_3.section	7 9 0.0230000 0.0061000 1e-10	-
+bore.bore_3.section	9 10 0.0015000 0.0024850 1e-10 inner 0.0061000 matching series	-
+bore.bore_3.section	9 11 0.0185000 0.0061000 1e-10	-
+bore.bore_3.section	11 12 0.0015000 0.0033000 1e-10 inner 0.0061000 matching series	-
+bore.bore_3.section	11 13 0.0250000 0.0061000 1e-10	-
+bore.bore_3.section	13 14 0.0015000 0.0033050 1e-10 inner 0.0061000 matching series	-
+bore.bore_3.section	13 15 0.0377000 0.0061000 1e-10	-
+
+bore.bore_4.node	inlet	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.section	0 1 0.0024000 0.0036737 1e-10	-
+bore.bore_4.section	1 2 0.0106500 0.0061000 1e-10	-
+bore.bore_4.section	1 3 0.1203000 0.0061000 1e-10	-
+bore.bore_4.section	3 4 0.0015000 0.0024700 1e-10 inner 0.0061000 matching series	-
+bore.bore_4.section	3 5 0.0197000 0.0061000 1e-10	-
+bore.bore_4.section	5 6 0.0015000 0.0030150 1e-10 inner 0.0061000 matching series	-
+bore.bore_4.section	5 7 0.0231000 0.0061000 1e-10	-
+bore.bore_4.section	7 8 0.0015000 0.0027250 1e-10 inner 0.0061000 matching series	-
+bore.bore_4.section	7 9 0.0230000 0.0061000 1e-10	-
+bore.bore_4.section	9 10 0.0015000 0.0024850 1e-10 inner 0.0061000 matching series	-
+bore.bore_4.section	9 11 0.0185000 0.0061000 1e-10	-
+bore.bore_4.section	11 12 0.0015000 0.0033000 1e-10 inner 0.0061000 matching series	-
+bore.bore_4.section	11 13 0.0250000 0.0061000 1e-10	-
+bore.bore_4.section	13 14 0.0015000 0.0033050 1e-10 inner 0.0061000 matching series	-
+bore.bore_4.section	13 15 0.0377000 0.0061000 1e-10	-
+
+bore.bore_5.node	inlet	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.section	0 1 0.0024000 0.0036737 1e-10	-
+bore.bore_5.section	1 2 0.0106500 0.0061000 1e-10	-
+bore.bore_5.section	1 3 0.1203000 0.0061000 1e-10	-
+bore.bore_5.section	3 4 0.0015000 0.0024700 1e-10 inner 0.0061000 matching series	-
+bore.bore_5.section	3 5 0.0197000 0.0061000 1e-10	-
+bore.bore_5.section	5 6 0.0015000 0.0030150 1e-10	-
+bore.bore_5.section	5 7 0.0231000 0.0061000 1e-10	-
+bore.bore_5.section	7 8 0.0015000 0.0027250 1e-10	-
+bore.bore_5.section	7 9 0.0230000 0.0061000 1e-10	-
+bore.bore_5.section	9 10 0.0015000 0.0024850 1e-10	-
+bore.bore_5.section	9 11 0.0185000 0.0061000 1e-10	-
+bore.bore_5.section	11 12 0.0015000 0.0033000 1e-10	-
+bore.bore_5.section	11 13 0.0250000 0.0061000 1e-10	-
+bore.bore_5.section	13 14 0.0015000 0.0033050 1e-10	-
+bore.bore_5.section	13 15 0.0377000 0.0061000 1e-10	-
+
+bore.bore_6.node	inlet	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.section	0 1 0.0024000 0.0036737 1e-10	-
+bore.bore_6.section	1 2 0.0106500 0.0061000 1e-10	-
+bore.bore_6.section	1 3 0.1203000 0.0061000 1e-10	-
+bore.bore_6.section	3 4 0.0015000 0.0024700 1e-10	-
+bore.bore_6.section	3 5 0.0197000 0.0061000 1e-10	-
+bore.bore_6.section	5 6 0.0015000 0.0030150 1e-10	-
+bore.bore_6.section	5 7 0.0231000 0.0061000 1e-10	-
+bore.bore_6.section	7 8 0.0015000 0.0027250 1e-10	-
+bore.bore_6.section	7 9 0.0230000 0.0061000 1e-10	-
+bore.bore_6.section	9 10 0.0015000 0.0024850 1e-10	-
+bore.bore_6.section	9 11 0.0185000 0.0061000 1e-10	-
+bore.bore_6.section	11 12 0.0015000 0.0033000 1e-10	-
+bore.bore_6.section	11 13 0.0250000 0.0061000 1e-10	-
+bore.bore_6.section	13 14 0.0015000 0.0033050 1e-10 inner 0.0061000 matching series	-
+bore.bore_6.section	13 15 0.0377000 0.0061000 1e-10	-
+
+bore.bore_7.node	inlet	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.section	0 1 0.0024000 0.0036737 1e-10	-
+bore.bore_7.section	1 2 0.0106500 0.0061000 1e-10	-
+bore.bore_7.section	1 3 0.1203000 0.0061000 1e-10	-
+bore.bore_7.section	3 4 0.0015000 0.0024700 1e-10	-
+bore.bore_7.section	3 5 0.0197000 0.0061000 1e-10	-
+bore.bore_7.section	5 6 0.0015000 0.0030150 1e-10	-
+bore.bore_7.section	5 7 0.0231000 0.0061000 1e-10	-
+bore.bore_7.section	7 8 0.0015000 0.0027250 1e-10	-
+bore.bore_7.section	7 9 0.0230000 0.0061000 1e-10	-
+bore.bore_7.section	9 10 0.0015000 0.0024850 1e-10	-
+bore.bore_7.section	9 11 0.0185000 0.0061000 1e-10	-
+bore.bore_7.section	11 12 0.0015000 0.0033000 1e-10 inner 0.0061000 matching series	-
+bore.bore_7.section	11 13 0.0250000 0.0061000 1e-10	-
+bore.bore_7.section	13 14 0.0015000 0.0033050 1e-10 inner 0.0061000 matching series	-
+bore.bore_7.section	13 15 0.0377000 0.0061000 1e-10	-
+
+bore.bore_8.node	inlet	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection -1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection -1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection -1	-
+bore.bore_8.node	reflection -1	-
+bore.bore_8.section	0 1 0.0024000 0.0036737 1e-10	-
+bore.bore_8.section	1 2 0.0106500 0.0061000 1e-10	-
+bore.bore_8.section	1 3 0.1203000 0.0061000 1e-10	-
+bore.bore_8.section	3 4 0.0015000 0.0024700 1e-10	-
+bore.bore_8.section	3 5 0.0197000 0.0061000 1e-10	-
+bore.bore_8.section	5 6 0.0015000 0.0030150 1e-10	-
+bore.bore_8.section	5 7 0.0231000 0.0061000 1e-10	-
+bore.bore_8.section	7 8 0.0015000 0.0027250 1e-10	-
+bore.bore_8.section	7 9 0.0230000 0.0061000 1e-10	-
+bore.bore_8.section	9 10 0.0015000 0.0024850 1e-10 inner 0.0061000 matching series	-
+bore.bore_8.section	9 11 0.0185000 0.0061000 1e-10	-
+bore.bore_8.section	11 12 0.0015000 0.0033000 1e-10 inner 0.0061000 matching series	-
+bore.bore_8.section	11 13 0.0250000 0.0061000 1e-10	-
+bore.bore_8.section	13 14 0.0015000 0.0033050 1e-10 inner 0.0061000 matching series	-
+bore.bore_8.section	13 15 0.0377000 0.0061000 1e-10	-
+
+# Reusable viscothermal loss tables
+
+loss.loss_1.section	2 24 200 3000	-
+loss.loss_1.section	4 4 200 3000	-
+loss.loss_1.section	6 4 200 3000	-
+loss.loss_1.section	8 4 200 3000	-
+loss.loss_1.section	10 3 200 3000	-
+loss.loss_1.section	12 5 200 3000	-
+loss.loss_1.section	14 7 200 3000	-
+
+# Reusable blowing-pressure gesture schedules
+
+gesture.gest_1.event	0e0	1.25e-2	pressure-pa	9.3447e1	-
+gesture.gest_1.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_2.event	0e0	1.25e-2	pressure-pa	1.5184e2	-
+gesture.gest_2.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_3.event	0e0	1.25e-2	pressure-pa	1.9832e2	-
+gesture.gest_3.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_4.event	0e0	1.25e-2	pressure-pa	2.9244e2	-
+gesture.gest_4.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_5.event	0e0	1.25e-2	pressure-pa	1.0165e3	-
+gesture.gest_5.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_6.event	0e0	1.25e-2	pressure-pa	1.1243e2	-
+gesture.gest_6.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_7.event	0e0	1.25e-2	pressure-pa	1.7871e2	-
+gesture.gest_7.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_8.event	0e0	1.25e-2	pressure-pa	2.1506e2	-
+gesture.gest_8.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_9.event	0e0	1.25e-2	pressure-pa	2.6683e2	-
+gesture.gest_9.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_10.event	0e0	1.25e-2	pressure-pa	2.9681e2	-
+gesture.gest_10.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_11.event	0e0	1.25e-2	pressure-pa	6.0664e2	-
+gesture.gest_11.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+# Reusable physics presets
+preset.gas_1.gas	293.15 101325 0	-
+preset.gas_2.gas	pack breath-woodwind-exhaled-coltman1966-nederveen1969	-
+preset.jet_noise_1.jet_noise	14 1.3e-3 0.045 0.115 700	-
+preset.jet_response_1.jet_response	forced-bickley 0.1 90	-
+preset.jet_spreading_1.jet_spreading	fletcher-1976	-
+preset.mouth_loss_1.mouth_loss	contraction 0.6 0.3 Auvray2014-TableI-alpha_vc	-
+preset.mouth_reaction_1.mouth_reaction	window-cylinder	-
+preset.observer_gas_1.observer_gas	stokes-kirchhoff 4096 1000000 50000000	-
+preset.window_1.window	wall-cut 8 cheeks parallel	-
+
+# Configurations
+
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.bore	bore_2	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.presets	gas_1,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.loss	loss_1	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.exterior	same	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.outlets	15 4	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.outlet	8 -0.1042000 0	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.outlet	10 -0.0812000 0	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.outlet	12 -0.0627000 0	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.outlet	14 -0.0377000 0	-
+config.tin-whistle-a5-fletcher-spreading-borrowed-offset-re700.gesture	gest_8	-
+
+config.tin-whistle-a5.bore	bore_1	-
+config.tin-whistle-a5.open_nodes	8,10,12,14	-
+config.tin-whistle-a5.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-a5.loss	loss_1	-
+config.tin-whistle-a5.exterior	same	-
+config.tin-whistle-a5.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-a5.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-a5.outlets	15 4	-
+config.tin-whistle-a5.outlet	8 -0.1042000 0	-
+config.tin-whistle-a5.outlet	10 -0.0812000 0	-
+config.tin-whistle-a5.outlet	12 -0.0627000 0	-
+config.tin-whistle-a5.outlet	14 -0.0377000 0	-
+config.tin-whistle-a5.gesture	gest_8	-
+
+config.tin-whistle-a6c-nolle.bore	bore_1	-
+config.tin-whistle-a6c-nolle.presets	gas_1	-
+config.tin-whistle-a6c-nolle.loss	loss_1	-
+config.tin-whistle-a6c-nolle.exterior	same	-
+config.tin-whistle-a6c-nolle.flue	0.00800 0.00148 0.00530 0 0 0.02	-
+config.tin-whistle-a6c-nolle.jet_transfer	nolle-price-2015 long-channel 0	-
+config.tin-whistle-a6c-nolle.jet_limits	0.2 0.3 65536	-
+config.tin-whistle-a6c-nolle.outlets	15 0	-
+config.tin-whistle-a6c-nolle.gesture	gest_11	-
+
+config.tin-whistle-a6c.bore	bore_1	-
+config.tin-whistle-a6c.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-a6c.loss	loss_1	-
+config.tin-whistle-a6c.exterior	same	-
+config.tin-whistle-a6c.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-a6c.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-a6c.outlets	15 0	-
+config.tin-whistle-a6c.gesture	gest_11	-
+
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.bore	bore_3	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.presets	gas_2,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.loss	loss_1	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.exterior	293.15 101325 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlets	15 5 unflanged	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	6 -0.1273000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	8 -0.1042000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	10 -0.0812000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	12 -0.0627000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	14 -0.0377000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.gesture	gest_3	-
+
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.bore	bore_3	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.presets	gas_1,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.loss	loss_1	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.exterior	same	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.outlets	15 5	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.outlet	6 -0.1273000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.outlet	8 -0.1042000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.outlet	10 -0.0812000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.outlet	12 -0.0627000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.outlet	14 -0.0377000 0	-
+config.tin-whistle-b5-fletcher-spreading-borrowed-offset-re700.gesture	gest_3	-
+
+config.tin-whistle-b5.bore	bore_1	-
+config.tin-whistle-b5.open_nodes	6,8,10,12,14	-
+config.tin-whistle-b5.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-b5.loss	loss_1	-
+config.tin-whistle-b5.exterior	same	-
+config.tin-whistle-b5.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-b5.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-b5.outlets	15 5	-
+config.tin-whistle-b5.outlet	6 -0.1273000 0	-
+config.tin-whistle-b5.outlet	8 -0.1042000 0	-
+config.tin-whistle-b5.outlet	10 -0.0812000 0	-
+config.tin-whistle-b5.outlet	12 -0.0627000 0	-
+config.tin-whistle-b5.outlet	14 -0.0377000 0	-
+config.tin-whistle-b5.gesture	gest_3	-
+
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.bore	bore_4	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.presets	gas_1,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.loss	loss_1	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.exterior	same	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.outlets	15 6	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.outlet	4 -0.1470000 0	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.outlet	6 -0.1273000 0	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.outlet	8 -0.1042000 0	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.outlet	10 -0.0812000 0	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.outlet	12 -0.0627000 0	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.outlet	14 -0.0377000 0	-
+config.tin-whistle-cs6-fletcher-spreading-borrowed-offset-re700.gesture	gest_9	-
+
+config.tin-whistle-cs6.bore	bore_1	-
+config.tin-whistle-cs6.open_nodes	4,6,8,10,12,14	-
+config.tin-whistle-cs6.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-cs6.loss	loss_1	-
+config.tin-whistle-cs6.exterior	same	-
+config.tin-whistle-cs6.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-cs6.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-cs6.outlets	15 6	-
+config.tin-whistle-cs6.outlet	4 -0.1470000 0	-
+config.tin-whistle-cs6.outlet	6 -0.1273000 0	-
+config.tin-whistle-cs6.outlet	8 -0.1042000 0	-
+config.tin-whistle-cs6.outlet	10 -0.0812000 0	-
+config.tin-whistle-cs6.outlet	12 -0.0627000 0	-
+config.tin-whistle-cs6.outlet	14 -0.0377000 0	-
+config.tin-whistle-cs6.gesture	gest_9	-
+
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.bore	bore_1	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.presets	gas_2,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.loss	loss_1	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.exterior	293.15 101325 0	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlets	15 0 unflanged	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.gesture	gest_1	-
+
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.bore	bore_1	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.presets	gas_1,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.loss	loss_1	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.exterior	same	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.outlets	15 0	-
+config.tin-whistle-d5-fletcher-spreading-borrowed-offset-re700.gesture	gest_1	-
+
+config.tin-whistle-d5-nolle.bore	bore_1	-
+config.tin-whistle-d5-nolle.presets	gas_1	-
+config.tin-whistle-d5-nolle.loss	loss_1	-
+config.tin-whistle-d5-nolle.exterior	same	-
+config.tin-whistle-d5-nolle.flue	0.00800 0.00148 0.00530 0 0 0.02	-
+config.tin-whistle-d5-nolle.jet_transfer	nolle-price-2015 long-channel 0	-
+config.tin-whistle-d5-nolle.jet_limits	0.2 0.3 65536	-
+config.tin-whistle-d5-nolle.outlets	15 0	-
+config.tin-whistle-d5-nolle.gesture	gest_1	-
+
+config.tin-whistle-d5.bore	bore_1	-
+config.tin-whistle-d5.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-d5.loss	loss_1	-
+config.tin-whistle-d5.exterior	same	-
+config.tin-whistle-d5.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-d5.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-d5.outlets	15 0	-
+config.tin-whistle-d5.gesture	gest_1	-
+
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.bore	bore_5	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.presets	gas_2,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.loss	loss_1	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_swing_limit,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.exterior	293.15 101325 0	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.jet_swing_limit	fletcher-1976	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlets	15 1 unflanged	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	4 -0.1470000 0	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.gesture	gest_4	-
+
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.bore	bore_5	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.presets	gas_1,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.loss	loss_1	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.exterior	same	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.outlets	15 1	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.outlet	4 -0.1470000 0	-
+config.tin-whistle-d6-fletcher-spreading-borrowed-offset-re700.gesture	gest_4	-
+
+config.tin-whistle-d6.bore	bore_1	-
+config.tin-whistle-d6.open_nodes	4	-
+config.tin-whistle-d6.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-d6.loss	loss_1	-
+config.tin-whistle-d6.exterior	same	-
+config.tin-whistle-d6.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-d6.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-d6.outlets	15 1	-
+config.tin-whistle-d6.outlet	4 -0.1470000 0	-
+config.tin-whistle-d6.gesture	gest_4	-
+
+config.tin-whistle-d6c-nolle.bore	bore_1	-
+config.tin-whistle-d6c-nolle.presets	gas_1	-
+config.tin-whistle-d6c-nolle.loss	loss_1	-
+config.tin-whistle-d6c-nolle.exterior	same	-
+config.tin-whistle-d6c-nolle.flue	0.00800 0.00148 0.00530 0 0 0.02	-
+config.tin-whistle-d6c-nolle.jet_transfer	nolle-price-2015 long-channel 0	-
+config.tin-whistle-d6c-nolle.jet_limits	0.2 0.3 65536	-
+config.tin-whistle-d6c-nolle.outlets	15 0	-
+config.tin-whistle-d6c-nolle.gesture	gest_10	-
+
+config.tin-whistle-d6c.bore	bore_1	-
+config.tin-whistle-d6c.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-d6c.loss	loss_1	-
+config.tin-whistle-d6c.exterior	same	-
+config.tin-whistle-d6c.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-d6c.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-d6c.outlets	15 0	-
+config.tin-whistle-d6c.gesture	gest_10	-
+
+config.tin-whistle-d7c-nolle.bore	bore_1	-
+config.tin-whistle-d7c-nolle.presets	gas_1	-
+config.tin-whistle-d7c-nolle.loss	loss_1	-
+config.tin-whistle-d7c-nolle.exterior	same	-
+config.tin-whistle-d7c-nolle.flue	0.00800 0.00148 0.00530 0 0 0.02	-
+config.tin-whistle-d7c-nolle.jet_transfer	nolle-price-2015 long-channel 0	-
+config.tin-whistle-d7c-nolle.jet_limits	0.2 0.3 65536	-
+config.tin-whistle-d7c-nolle.outlets	15 0	-
+config.tin-whistle-d7c-nolle.gesture	gest_5	-
+
+config.tin-whistle-d7c.bore	bore_1	-
+config.tin-whistle-d7c.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-d7c.loss	loss_1	-
+config.tin-whistle-d7c.exterior	same	-
+config.tin-whistle-d7c.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-d7c.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-d7c.outlets	15 0	-
+config.tin-whistle-d7c.gesture	gest_5	-
+
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.bore	bore_6	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.presets	gas_1,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.loss	loss_1	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.exterior	same	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.outlets	15 1	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.outlet	14 -0.0377000 0	-
+config.tin-whistle-e5-fletcher-spreading-borrowed-offset-re700.gesture	gest_6	-
+
+config.tin-whistle-e5.bore	bore_1	-
+config.tin-whistle-e5.open_nodes	14	-
+config.tin-whistle-e5.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-e5.loss	loss_1	-
+config.tin-whistle-e5.exterior	same	-
+config.tin-whistle-e5.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-e5.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-e5.outlets	15 1	-
+config.tin-whistle-e5.outlet	14 -0.0377000 0	-
+config.tin-whistle-e5.gesture	gest_6	-
+
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.bore	bore_7	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.presets	gas_1,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.loss	loss_1	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.exterior	same	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.outlets	15 2	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.outlet	12 -0.0627000 0	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.outlet	14 -0.0377000 0	-
+config.tin-whistle-fs5-fletcher-spreading-borrowed-offset-re700.gesture	gest_7	-
+
+config.tin-whistle-fs5.bore	bore_1	-
+config.tin-whistle-fs5.open_nodes	12,14	-
+config.tin-whistle-fs5.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-fs5.loss	loss_1	-
+config.tin-whistle-fs5.exterior	same	-
+config.tin-whistle-fs5.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-fs5.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-fs5.outlets	15 2	-
+config.tin-whistle-fs5.outlet	12 -0.0627000 0	-
+config.tin-whistle-fs5.outlet	14 -0.0377000 0	-
+config.tin-whistle-fs5.gesture	gest_7	-
+
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.bore	bore_8	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.presets	gas_2,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.loss	loss_1	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.exterior	293.15 101325 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlets	15 3 unflanged	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	10 -0.0812000 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	12 -0.0627000 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.outlet	14 -0.0377000 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700-unflanged-breath-room.gesture	gest_2	-
+
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.bore	bore_8	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.presets	gas_1,jet_noise_1,jet_response_1,jet_spreading_1,mouth_loss_1,mouth_reaction_1,observer_gas_1,window_1	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.loss	loss_1	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_response,jet_spreading,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,observer_gas,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.exterior	same	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.flue	0.00800 0.00148 0.00530 0.000203 0 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.outlets	15 3	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.outlet	10 -0.0812000 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.outlet	12 -0.0627000 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.outlet	14 -0.0377000 0	-
+config.tin-whistle-g5-fletcher-spreading-borrowed-offset-re700.gesture	gest_2	-
+
+config.tin-whistle-g5.bore	bore_1	-
+config.tin-whistle-g5.open_nodes	10,12,14	-
+config.tin-whistle-g5.presets	gas_1,jet_response_1,mouth_reaction_1,window_1	-
+config.tin-whistle-g5.loss	loss_1	-
+config.tin-whistle-g5.exterior	same	-
+config.tin-whistle-g5.flue	0.00800 0.00148 0.00530 0 0 0	-
+config.tin-whistle-g5.jet_limits	0.2 0.3 131072	-
+config.tin-whistle-g5.outlets	15 3	-
+config.tin-whistle-g5.outlet	10 -0.0812000 0	-
+config.tin-whistle-g5.outlet	12 -0.0627000 0	-
+config.tin-whistle-g5.outlet	14 -0.0377000 0	-
+config.tin-whistle-g5.gesture	gest_2	-

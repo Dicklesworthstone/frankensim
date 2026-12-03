@@ -1,0 +1,821 @@
+frankensim.flue-instrument-description.v1
+# Unified recorder flue-instrument description (bead frankensim-rc-1109-root-3gc12.12.2).
+# Covers all 14 recorder configurations via shared defaults, 10 reusable bore geometry part(s) with tonehole open/closed fingerings, 3 loss table(s), and 2 shared gesture(s).
+# Lower all cards: python3 apps/instrument-lab/tools/flue_instrument_description.py data/instruments/descriptions/recorder/description.tsv --lower OUT_DIR
+key	value	units
+instrument.family	recorder	-
+
+# Instrument-wide defaults
+default.clock	288000 48000	-
+default.gas	pack breath-woodwind-exhaled-coltman1966-nederveen1969	-
+default.radiation	compact-baffled	-
+default.jet_card	tonal-interim	-
+default.jet	90 1e-6 3 0	-
+default.wave_memory_bytes	67108864	B
+default.fractional	3000 0.01	-
+default.mouth_reaction	window-cylinder	-
+default.controls	8192 100000	-
+default.gesture.control_rate_hz	1000	Hz
+default.gesture.tracks	1	-
+default.gesture.track	blow	blowing-pressure	-
+default.gesture.initial	pressure-pa	0e0	-
+
+# Reusable bore geometries (nodes and duct sections)
+
+bore.bore_1.node	inlet	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection 1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	junction	-
+bore.bore_1.node	reflection -1	-
+bore.bore_1.section	0 1 0.0066503 0.0041917 1e-10	-
+bore.bore_1.section	1 2 0.0023000 0.0098200 1e-10	-
+bore.bore_1.section	1 3 0.0374750 0.0097564 1e-10	-
+bore.bore_1.section	3 4 0.0374750 0.0097380 1e-10	-
+bore.bore_1.section	4 5 0.0374750 0.0096943 1e-10	-
+bore.bore_1.section	5 6 0.0374750 0.0095368 1e-10	-
+bore.bore_1.section	6 7 0.0046790 0.0032000 1e-10	-
+bore.bore_1.section	6 8 0.0148000 0.0093188 1e-10	-
+bore.bore_1.section	8 9 0.0047540 0.0030000 1e-10	-
+bore.bore_1.section	8 10 0.0282000 0.0090200 1e-10	-
+bore.bore_1.section	10 11 0.0047590 0.0031500 1e-10	-
+bore.bore_1.section	10 12 0.0352000 0.0088091 1e-10	-
+bore.bore_1.section	12 13 0.0044805 0.0031000 1e-10	-
+bore.bore_1.section	12 14 0.0391000 0.0086591 1e-10	-
+bore.bore_1.section	14 15 0.0045260 0.0029000 1e-10	-
+bore.bore_1.section	14 16 0.0318000 0.0082542 1e-10	-
+bore.bore_1.section	16 17 0.0046850 0.0032000 1e-10	-
+bore.bore_1.section	16 18 0.0293000 0.0078525 1e-10	-
+bore.bore_1.section	18 19 0.0049260 0.0026750 1e-10 inner 0.0075740 matching series	-
+bore.bore_1.section	18 20 0.0336000 0.0072673 1e-10	-
+bore.bore_1.section	20 21 0.0089889 0.0026250 1e-10 inner 0.0070111 matching series	-
+bore.bore_1.section	20 22 0.0287667 0.0066784 1e-10	-
+bore.bore_1.section	22 23 0.0287667 0.0062393 1e-10	-
+bore.bore_1.section	23 24 0.0287667 0.0062090 1e-10	-
+
+bore.bore_2.node	inlet	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection 1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	junction	-
+bore.bore_2.node	reflection -1	-
+bore.bore_2.section	0 1 0.0066503 0.0041917 1e-10	-
+bore.bore_2.section	1 2 0.0023000 0.0098200 1e-10	-
+bore.bore_2.section	1 3 0.0374750 0.0097564 1e-10	-
+bore.bore_2.section	3 4 0.0374750 0.0097380 1e-10	-
+bore.bore_2.section	4 5 0.0374750 0.0096943 1e-10	-
+bore.bore_2.section	5 6 0.0374750 0.0095368 1e-10	-
+bore.bore_2.section	6 7 0.0046790 0.0032000 1e-10	-
+bore.bore_2.section	6 8 0.0148000 0.0093188 1e-10	-
+bore.bore_2.section	8 9 0.0047540 0.0030000 1e-10	-
+bore.bore_2.section	8 10 0.0282000 0.0090200 1e-10	-
+bore.bore_2.section	10 11 0.0047590 0.0031500 1e-10	-
+bore.bore_2.section	10 12 0.0352000 0.0088091 1e-10	-
+bore.bore_2.section	12 13 0.0044805 0.0031000 1e-10	-
+bore.bore_2.section	12 14 0.0391000 0.0086591 1e-10	-
+bore.bore_2.section	14 15 0.0045260 0.0029000 1e-10 inner 0.0084740 matching series	-
+bore.bore_2.section	14 16 0.0318000 0.0082542 1e-10	-
+bore.bore_2.section	16 17 0.0046850 0.0032000 1e-10	-
+bore.bore_2.section	16 18 0.0293000 0.0078525 1e-10	-
+bore.bore_2.section	18 19 0.0049260 0.0026750 1e-10	-
+bore.bore_2.section	18 20 0.0336000 0.0072673 1e-10	-
+bore.bore_2.section	20 21 0.0089889 0.0026250 1e-10 inner 0.0070111 matching series	-
+bore.bore_2.section	20 22 0.0287667 0.0066784 1e-10	-
+bore.bore_2.section	22 23 0.0287667 0.0062393 1e-10	-
+bore.bore_2.section	23 24 0.0287667 0.0062090 1e-10	-
+
+bore.bore_3.node	inlet	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection 1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	junction	-
+bore.bore_3.node	reflection -1	-
+bore.bore_3.section	0 1 0.0066503 0.0041917 1e-10	-
+bore.bore_3.section	1 2 0.0023000 0.0098200 1e-10	-
+bore.bore_3.section	1 3 0.0374750 0.0097564 1e-10	-
+bore.bore_3.section	3 4 0.0374750 0.0097380 1e-10	-
+bore.bore_3.section	4 5 0.0374750 0.0096943 1e-10	-
+bore.bore_3.section	5 6 0.0374750 0.0095368 1e-10	-
+bore.bore_3.section	6 7 0.0046790 0.0032000 1e-10	-
+bore.bore_3.section	6 8 0.0148000 0.0093188 1e-10	-
+bore.bore_3.section	8 9 0.0047540 0.0030000 1e-10	-
+bore.bore_3.section	8 10 0.0282000 0.0090200 1e-10	-
+bore.bore_3.section	10 11 0.0047590 0.0031500 1e-10	-
+bore.bore_3.section	10 12 0.0352000 0.0088091 1e-10	-
+bore.bore_3.section	12 13 0.0044805 0.0031000 1e-10	-
+bore.bore_3.section	12 14 0.0391000 0.0086591 1e-10	-
+bore.bore_3.section	14 15 0.0045260 0.0029000 1e-10	-
+bore.bore_3.section	14 16 0.0318000 0.0082542 1e-10	-
+bore.bore_3.section	16 17 0.0046850 0.0032000 1e-10 inner 0.0080650 matching series	-
+bore.bore_3.section	16 18 0.0293000 0.0078525 1e-10	-
+bore.bore_3.section	18 19 0.0049260 0.0026750 1e-10	-
+bore.bore_3.section	18 20 0.0336000 0.0072673 1e-10	-
+bore.bore_3.section	20 21 0.0089889 0.0026250 1e-10 inner 0.0070111 matching series	-
+bore.bore_3.section	20 22 0.0287667 0.0066784 1e-10	-
+bore.bore_3.section	22 23 0.0287667 0.0062393 1e-10	-
+bore.bore_3.section	23 24 0.0287667 0.0062090 1e-10	-
+
+bore.bore_4.node	inlet	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection 1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	junction	-
+bore.bore_4.node	reflection -1	-
+bore.bore_4.section	0 1 0.006181756136363636 0.003896375681818181 1e-10	-
+bore.bore_4.section	1 2 0.002137954545454545 0.009128136363636364 1e-10	-
+bore.bore_4.section	1 3 0.0348347159090909 0.009069017272727272 1e-10	-
+bore.bore_4.section	3 4 0.0348347159090909 0.009051913636363637 1e-10	-
+bore.bore_4.section	4 5 0.0348347159090909 0.0090112925 1e-10	-
+bore.bore_4.section	5 6 0.0348347159090909 0.008864889090909088 1e-10	-
+bore.bore_4.section	6 7 0.0043493431818181815 0.0029745454545454545 1e-10	-
+bore.bore_4.section	6 8 0.013757272727272726 0.008662248181818181 1e-10	-
+bore.bore_4.section	8 9 0.0044190590909090905 0.0027886363636363634 1e-10	-
+bore.bore_4.section	8 10 0.02621318181818182 0.0083845 1e-10	-
+bore.bore_4.section	10 11 0.004423706818181819 0.0029280681818181814 1e-10	-
+bore.bore_4.section	10 12 0.032720000000000006 0.008188458863636365 1e-10	-
+bore.bore_4.section	12 13 0.004164828409090909 0.002881590909090909 1e-10	-
+bore.bore_4.section	12 14 0.03634522727272727 0.008049027045454543 1e-10	-
+bore.bore_4.section	14 15 0.004207122727272727 0.002695681818181818 1e-10	-
+bore.bore_4.section	14 16 0.029559545454545456 0.00767265409090909 1e-10	-
+bore.bore_4.section	16 17 0.004354920454545453 0.0029745454545454545 1e-10 inner 0.0074967840909090895 matching series	-
+bore.bore_4.section	16 18 0.027235681818181815 0.007299255681818182 1e-10	-
+bore.bore_4.section	18 19 0.004578940909090909 0.002486534090909091 1e-10	-
+bore.bore_4.section	18 20 0.03123272727272727 0.006755285681818181 1e-10	-
+bore.bore_4.section	20 21 0.008355591136363635 0.002440056818181818 1e-10 inner 0.006517136136363636 matching series	-
+bore.bore_4.section	20 22 0.026739955227272724 0.006207876363636363 1e-10	-
+bore.bore_4.section	22 23 0.026739955227272724 0.005799712954545453 1e-10	-
+bore.bore_4.section	23 24 0.026739955227272724 0.005771547727272727 1e-10	-
+
+bore.bore_5.node	inlet	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection 1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	junction	-
+bore.bore_5.node	reflection -1	-
+bore.bore_5.section	0 1 0.006181756136363636 0.003896375681818181 1e-10	-
+bore.bore_5.section	1 2 0.002137954545454545 0.009128136363636364 1e-10	-
+bore.bore_5.section	1 3 0.0348347159090909 0.009069017272727272 1e-10	-
+bore.bore_5.section	3 4 0.0348347159090909 0.009051913636363637 1e-10	-
+bore.bore_5.section	4 5 0.0348347159090909 0.0090112925 1e-10	-
+bore.bore_5.section	5 6 0.0348347159090909 0.008864889090909088 1e-10	-
+bore.bore_5.section	6 7 0.0043493431818181815 0.0029745454545454545 1e-10	-
+bore.bore_5.section	6 8 0.013757272727272726 0.008662248181818181 1e-10	-
+bore.bore_5.section	8 9 0.0044190590909090905 0.0027886363636363634 1e-10	-
+bore.bore_5.section	8 10 0.02621318181818182 0.0083845 1e-10	-
+bore.bore_5.section	10 11 0.004423706818181819 0.0029280681818181814 1e-10	-
+bore.bore_5.section	10 12 0.032720000000000006 0.008188458863636365 1e-10	-
+bore.bore_5.section	12 13 0.004164828409090909 0.002881590909090909 1e-10	-
+bore.bore_5.section	12 14 0.03634522727272727 0.008049027045454543 1e-10	-
+bore.bore_5.section	14 15 0.004207122727272727 0.002695681818181818 1e-10 inner 0.007876968181818182 matching series	-
+bore.bore_5.section	14 16 0.029559545454545456 0.00767265409090909 1e-10	-
+bore.bore_5.section	16 17 0.004354920454545453 0.0029745454545454545 1e-10 inner 0.0074967840909090895 matching series	-
+bore.bore_5.section	16 18 0.027235681818181815 0.007299255681818182 1e-10	-
+bore.bore_5.section	18 19 0.004578940909090909 0.002486534090909091 1e-10 inner 0.007040377272727272 matching series	-
+bore.bore_5.section	18 20 0.03123272727272727 0.006755285681818181 1e-10	-
+bore.bore_5.section	20 21 0.008355591136363635 0.002440056818181818 1e-10 inner 0.006517136136363636 matching series	-
+bore.bore_5.section	20 22 0.026739955227272724 0.006207876363636363 1e-10	-
+bore.bore_5.section	22 23 0.026739955227272724 0.005799712954545453 1e-10	-
+bore.bore_5.section	23 24 0.026739955227272724 0.005771547727272727 1e-10	-
+
+bore.bore_6.node	inlet	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection 1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	junction	-
+bore.bore_6.node	reflection -1	-
+bore.bore_6.section	0 1 0.006181756136363636 0.003896375681818181 1e-10	-
+bore.bore_6.section	1 2 0.002137954545454545 0.009128136363636364 1e-10	-
+bore.bore_6.section	1 3 0.0348347159090909 0.009069017272727272 1e-10	-
+bore.bore_6.section	3 4 0.0348347159090909 0.009051913636363637 1e-10	-
+bore.bore_6.section	4 5 0.0348347159090909 0.0090112925 1e-10	-
+bore.bore_6.section	5 6 0.0348347159090909 0.008864889090909088 1e-10	-
+bore.bore_6.section	6 7 0.0043493431818181815 0.0029745454545454545 1e-10	-
+bore.bore_6.section	6 8 0.013757272727272726 0.008662248181818181 1e-10	-
+bore.bore_6.section	8 9 0.0044190590909090905 0.0027886363636363634 1e-10	-
+bore.bore_6.section	8 10 0.02621318181818182 0.0083845 1e-10	-
+bore.bore_6.section	10 11 0.004423706818181819 0.0029280681818181814 1e-10	-
+bore.bore_6.section	10 12 0.032720000000000006 0.008188458863636365 1e-10	-
+bore.bore_6.section	12 13 0.004164828409090909 0.002881590909090909 1e-10 inner 0.008151648863636365 matching series	-
+bore.bore_6.section	12 14 0.03634522727272727 0.008049027045454543 1e-10	-
+bore.bore_6.section	14 15 0.004207122727272727 0.002695681818181818 1e-10 inner 0.007876968181818182 matching series	-
+bore.bore_6.section	14 16 0.029559545454545456 0.00767265409090909 1e-10	-
+bore.bore_6.section	16 17 0.004354920454545453 0.0029745454545454545 1e-10 inner 0.0074967840909090895 matching series	-
+bore.bore_6.section	16 18 0.027235681818181815 0.007299255681818182 1e-10	-
+bore.bore_6.section	18 19 0.004578940909090909 0.002486534090909091 1e-10 inner 0.007040377272727272 matching series	-
+bore.bore_6.section	18 20 0.03123272727272727 0.006755285681818181 1e-10	-
+bore.bore_6.section	20 21 0.008355591136363635 0.002440056818181818 1e-10 inner 0.006517136136363636 matching series	-
+bore.bore_6.section	20 22 0.026739955227272724 0.006207876363636363 1e-10	-
+bore.bore_6.section	22 23 0.026739955227272724 0.005799712954545453 1e-10	-
+bore.bore_6.section	23 24 0.026739955227272724 0.005771547727272727 1e-10	-
+
+bore.bore_7.node	inlet	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection 1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	junction	-
+bore.bore_7.node	reflection -1	-
+bore.bore_7.section	0 1 0.006181756136363636 0.003896375681818181 1e-10	-
+bore.bore_7.section	1 2 0.002137954545454545 0.009128136363636364 1e-10	-
+bore.bore_7.section	1 3 0.0348347159090909 0.009069017272727272 1e-10	-
+bore.bore_7.section	3 4 0.0348347159090909 0.009051913636363637 1e-10	-
+bore.bore_7.section	4 5 0.0348347159090909 0.0090112925 1e-10	-
+bore.bore_7.section	5 6 0.0348347159090909 0.008864889090909088 1e-10	-
+bore.bore_7.section	6 7 0.0043493431818181815 0.0029745454545454545 1e-10	-
+bore.bore_7.section	6 8 0.013757272727272726 0.008662248181818181 1e-10	-
+bore.bore_7.section	8 9 0.0044190590909090905 0.0027886363636363634 1e-10	-
+bore.bore_7.section	8 10 0.02621318181818182 0.0083845 1e-10	-
+bore.bore_7.section	10 11 0.004423706818181819 0.0029280681818181814 1e-10 inner 0.008264588636363635 matching series	-
+bore.bore_7.section	10 12 0.032720000000000006 0.008188458863636365 1e-10	-
+bore.bore_7.section	12 13 0.004164828409090909 0.002881590909090909 1e-10 inner 0.008151648863636365 matching series	-
+bore.bore_7.section	12 14 0.03634522727272727 0.008049027045454543 1e-10	-
+bore.bore_7.section	14 15 0.004207122727272727 0.002695681818181818 1e-10 inner 0.007876968181818182 matching series	-
+bore.bore_7.section	14 16 0.029559545454545456 0.00767265409090909 1e-10	-
+bore.bore_7.section	16 17 0.004354920454545453 0.0029745454545454545 1e-10 inner 0.0074967840909090895 matching series	-
+bore.bore_7.section	16 18 0.027235681818181815 0.007299255681818182 1e-10	-
+bore.bore_7.section	18 19 0.004578940909090909 0.002486534090909091 1e-10 inner 0.007040377272727272 matching series	-
+bore.bore_7.section	18 20 0.03123272727272727 0.006755285681818181 1e-10	-
+bore.bore_7.section	20 21 0.008355591136363635 0.002440056818181818 1e-10 inner 0.006517136136363636 matching series	-
+bore.bore_7.section	20 22 0.026739955227272724 0.006207876363636363 1e-10	-
+bore.bore_7.section	22 23 0.026739955227272724 0.005799712954545453 1e-10	-
+bore.bore_7.section	23 24 0.026739955227272724 0.005771547727272727 1e-10	-
+
+bore.bore_8.node	inlet	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection 1	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	junction	-
+bore.bore_8.node	reflection -1	-
+bore.bore_8.section	0 1 0.0066503 0.0041917 1e-10	-
+bore.bore_8.section	1 2 0.0023000 0.0098200 1e-10	-
+bore.bore_8.section	1 3 0.0374750 0.0097564 1e-10	-
+bore.bore_8.section	3 4 0.0374750 0.0097380 1e-10	-
+bore.bore_8.section	4 5 0.0374750 0.0096943 1e-10	-
+bore.bore_8.section	5 6 0.0374750 0.0095368 1e-10	-
+bore.bore_8.section	6 7 0.0046790 0.0032000 1e-10	-
+bore.bore_8.section	6 8 0.0148000 0.0093188 1e-10	-
+bore.bore_8.section	8 9 0.0047540 0.0030000 1e-10	-
+bore.bore_8.section	8 10 0.0282000 0.0090200 1e-10	-
+bore.bore_8.section	10 11 0.0047590 0.0031500 1e-10	-
+bore.bore_8.section	10 12 0.0352000 0.0088091 1e-10	-
+bore.bore_8.section	12 13 0.0044805 0.0031000 1e-10	-
+bore.bore_8.section	12 14 0.0391000 0.0086591 1e-10	-
+bore.bore_8.section	14 15 0.0045260 0.0029000 1e-10	-
+bore.bore_8.section	14 16 0.0318000 0.0082542 1e-10	-
+bore.bore_8.section	16 17 0.0046850 0.0032000 1e-10	-
+bore.bore_8.section	16 18 0.0293000 0.0078525 1e-10	-
+bore.bore_8.section	18 19 0.0049260 0.0026750 1e-10	-
+bore.bore_8.section	18 20 0.0336000 0.0072673 1e-10	-
+bore.bore_8.section	20 21 0.0089889 0.0026250 1e-10	-
+bore.bore_8.section	20 22 0.0287667 0.0066784 1e-10	-
+bore.bore_8.section	22 23 0.0287667 0.0062393 1e-10	-
+bore.bore_8.section	23 24 0.0287667 0.0062090 1e-10	-
+
+bore.bore_9.node	inlet	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection 1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection 1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection -1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection 1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection -1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection -1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection -1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection -1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection -1	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	junction	-
+bore.bore_9.node	reflection -1	-
+bore.bore_9.section	0 1 0.006181756136363636 0.003896375681818181 1e-10	-
+bore.bore_9.section	1 2 0.002137954545454545 0.009128136363636364 1e-10	-
+bore.bore_9.section	1 3 0.0348347159090909 0.009069017272727272 1e-10	-
+bore.bore_9.section	3 4 0.0348347159090909 0.009051913636363637 1e-10	-
+bore.bore_9.section	4 5 0.0348347159090909 0.0090112925 1e-10	-
+bore.bore_9.section	5 6 0.0348347159090909 0.008864889090909088 1e-10	-
+bore.bore_9.section	6 7 0.0043493431818181815 0.0029745454545454545 1e-10	-
+bore.bore_9.section	6 8 0.013757272727272726 0.008662248181818181 1e-10	-
+bore.bore_9.section	8 9 0.0044190590909090905 0.0027886363636363634 1e-10 inner 0.0085481 matching series	-
+bore.bore_9.section	8 10 0.02621318181818182 0.0083845 1e-10	-
+bore.bore_9.section	10 11 0.004423706818181819 0.0029280681818181814 1e-10	-
+bore.bore_9.section	10 12 0.032720000000000006 0.008188458863636365 1e-10	-
+bore.bore_9.section	12 13 0.004164828409090909 0.002881590909090909 1e-10 inner 0.008151648863636365 matching series	-
+bore.bore_9.section	12 14 0.03634522727272727 0.008049027045454543 1e-10	-
+bore.bore_9.section	14 15 0.004207122727272727 0.002695681818181818 1e-10 inner 0.007876968181818182 matching series	-
+bore.bore_9.section	14 16 0.029559545454545456 0.00767265409090909 1e-10	-
+bore.bore_9.section	16 17 0.004354920454545453 0.0029745454545454545 1e-10 inner 0.0074967840909090895 matching series	-
+bore.bore_9.section	16 18 0.027235681818181815 0.007299255681818182 1e-10	-
+bore.bore_9.section	18 19 0.004578940909090909 0.002486534090909091 1e-10 inner 0.007040377272727272 matching series	-
+bore.bore_9.section	18 20 0.03123272727272727 0.006755285681818181 1e-10	-
+bore.bore_9.section	20 21 0.008355591136363635 0.002440056818181818 1e-10 inner 0.006517136136363636 matching series	-
+bore.bore_9.section	20 22 0.026739955227272724 0.006207876363636363 1e-10	-
+bore.bore_9.section	22 23 0.026739955227272724 0.005799712954545453 1e-10	-
+bore.bore_9.section	23 24 0.026739955227272724 0.005771547727272727 1e-10	-
+
+bore.bore_10.node	inlet	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection 1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection 1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection 1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection 1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection 1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection 1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection 1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection 1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection -1	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	junction	-
+bore.bore_10.node	reflection -1	-
+bore.bore_10.section	0 1 0.006181756136363636 0.003896375681818181 1e-10	-
+bore.bore_10.section	1 2 0.002137954545454545 0.009128136363636364 1e-10	-
+bore.bore_10.section	1 3 0.0348347159090909 0.009069017272727272 1e-10	-
+bore.bore_10.section	3 4 0.0348347159090909 0.009051913636363637 1e-10	-
+bore.bore_10.section	4 5 0.0348347159090909 0.0090112925 1e-10	-
+bore.bore_10.section	5 6 0.0348347159090909 0.008864889090909088 1e-10	-
+bore.bore_10.section	6 7 0.0043493431818181815 0.0029745454545454545 1e-10	-
+bore.bore_10.section	6 8 0.013757272727272726 0.008662248181818181 1e-10	-
+bore.bore_10.section	8 9 0.0044190590909090905 0.0027886363636363634 1e-10	-
+bore.bore_10.section	8 10 0.02621318181818182 0.0083845 1e-10	-
+bore.bore_10.section	10 11 0.004423706818181819 0.0029280681818181814 1e-10	-
+bore.bore_10.section	10 12 0.032720000000000006 0.008188458863636365 1e-10	-
+bore.bore_10.section	12 13 0.004164828409090909 0.002881590909090909 1e-10	-
+bore.bore_10.section	12 14 0.03634522727272727 0.008049027045454543 1e-10	-
+bore.bore_10.section	14 15 0.004207122727272727 0.002695681818181818 1e-10	-
+bore.bore_10.section	14 16 0.029559545454545456 0.00767265409090909 1e-10	-
+bore.bore_10.section	16 17 0.004354920454545453 0.0029745454545454545 1e-10	-
+bore.bore_10.section	16 18 0.027235681818181815 0.007299255681818182 1e-10	-
+bore.bore_10.section	18 19 0.004578940909090909 0.002486534090909091 1e-10	-
+bore.bore_10.section	18 20 0.03123272727272727 0.006755285681818181 1e-10	-
+bore.bore_10.section	20 21 0.008355591136363635 0.002440056818181818 1e-10 inner 0.006517136136363636 matching series	-
+bore.bore_10.section	20 22 0.026739955227272724 0.006207876363636363 1e-10	-
+bore.bore_10.section	22 23 0.026739955227272724 0.005799712954545453 1e-10	-
+bore.bore_10.section	23 24 0.026739955227272724 0.005771547727272727 1e-10	-
+
+# Reusable viscothermal loss tables
+
+loss.loss_1.section	2 6 200 3000	-
+loss.loss_1.section	3 6 200 3000	-
+loss.loss_1.section	4 6 200 3000	-
+loss.loss_1.section	5 6 200 3000	-
+loss.loss_1.section	9 5 200 3000	-
+loss.loss_1.section	11 6 200 3000	-
+loss.loss_1.section	13 7 200 3000	-
+loss.loss_1.section	15 5 200 3000	-
+loss.loss_1.section	17 5 200 3000	-
+loss.loss_1.section	19 6 200 3000	-
+loss.loss_1.section	21 5 200 3000	-
+loss.loss_1.section	22 5 200 3000	-
+loss.loss_1.section	23 5 200 3000	-
+
+loss.loss_2.section	2 7 200 3000	-
+loss.loss_2.section	3 7 200 3000	-
+loss.loss_2.section	4 7 200 3000	-
+loss.loss_2.section	5 7 200 3000	-
+loss.loss_2.section	9 5 200 3000	-
+loss.loss_2.section	11 7 200 3000	-
+loss.loss_2.section	13 8 200 3000	-
+loss.loss_2.section	15 6 200 3000	-
+loss.loss_2.section	17 6 200 3000	-
+loss.loss_2.section	19 6 200 3000	-
+loss.loss_2.section	21 5 200 3000	-
+loss.loss_2.section	22 5 200 3000	-
+loss.loss_2.section	23 5 200 3000	-
+
+loss.loss_3.section	2 7 200 3000	-
+loss.loss_3.section	3 7 200 3000	-
+loss.loss_3.section	4 7 200 3000	-
+loss.loss_3.section	5 7 200 3000	-
+loss.loss_3.section	9 5 200 3000	-
+loss.loss_3.section	11 7 200 3000	-
+loss.loss_3.section	13 8 200 3000	-
+loss.loss_3.section	15 6 200 3000	-
+loss.loss_3.section	17 6 200 3000	-
+loss.loss_3.section	19 7 200 3000	-
+loss.loss_3.section	21 5 200 3000	-
+loss.loss_3.section	22 5 200 3000	-
+loss.loss_3.section	23 5 200 3000	-
+
+# Reusable blowing-pressure gesture schedules
+
+gesture.gest_1.event	0e0	2e-3	pressure-pa	3e0	-
+gesture.gest_1.event	2e-3	5.998e0	pressure-pa	6e2	-
+gesture.gest_1.event	6.5e0	1.05e-2	pressure-pa	0e0	-
+
+gesture.gest_2.event	0e0	5e-2	pressure-pa	4.15e2	-
+gesture.gest_2.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+# Reusable physics presets
+preset.jet_noise_1.jet_noise	14 1.3e-3 0.045 0.115 700	-
+preset.mouth_loss_1.mouth_loss	contraction 0.6 0.3 Auvray2014-TableI-alpha_vc-0.6:orifice-value-via-Ingard-Ising-1967,not-measured-at-a-labium(MB-16116;was-0.9-top-of-Auvray2012-explored-range)	-
+preset.window_1.window	wall-cut 4 cheeks parallel ramp 0.00050428 18.6210 mass ernoult-fabre-2017	-
+preset.window_2.window	wall-cut 4 cheeks parallel ramp 0.00046875 18.6210 mass ernoult-fabre-2017	-
+
+# Configurations
+
+config.recorder-a1-crescendo.bore	bore_1	-
+config.recorder-a1-crescendo.presets	window_1	-
+config.recorder-a1-crescendo.loss	loss_2	-
+config.recorder-a1-crescendo.output	336000 5 1000000	-
+config.recorder-a1-crescendo.exterior	same	-
+config.recorder-a1-crescendo.flue	0.01200 0.00105428 0.00460 0.00014786 0 0	-
+config.recorder-a1-crescendo.windway	slit 0.06150	-
+config.recorder-a1-crescendo.jet_limits	0.1 0.3 65536	-
+config.recorder-a1-crescendo.receiver	-0.44820 0 1 4 16 2800	-
+config.recorder-a1-crescendo.outlets	24 2	-
+config.recorder-a1-crescendo.outlet	19 -0.1199000 0	-
+config.recorder-a1-crescendo.outlet	21 -0.0863000 0	-
+config.recorder-a1-crescendo.mouth_radiation	-0.4482000 0 4 4	-
+config.recorder-a1-crescendo.gesture	gest_1	-
+
+config.recorder-a1.bore	bore_1	-
+config.recorder-a1.presets	window_1	-
+config.recorder-a1.loss	loss_2	-
+config.recorder-a1.output	120000 5 1000000	-
+config.recorder-a1.exterior	same	-
+config.recorder-a1.flue	0.01200 0.00105428 0.00460 0.00014786 0 0	-
+config.recorder-a1.windway	slit 0.06150	-
+config.recorder-a1.jet_limits	0.2 0.3 65536	-
+config.recorder-a1.receiver	-0.44820 0 1 4 16 2800	-
+config.recorder-a1.outlets	24 2	-
+config.recorder-a1.outlet	19 -0.1199000 0	-
+config.recorder-a1.outlet	21 -0.0863000 0	-
+config.recorder-a1.mouth_radiation	-0.4482000 0 4 4	-
+config.recorder-a1.gesture.event	0e0	5e-2	pressure-pa	2.1e2	-
+config.recorder-a1.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.recorder-b1-crescendo.bore	bore_2	-
+config.recorder-b1-crescendo.presets	window_1	-
+config.recorder-b1-crescendo.loss	loss_2	-
+config.recorder-b1-crescendo.output	336000 5 1000000	-
+config.recorder-b1-crescendo.exterior	same	-
+config.recorder-b1-crescendo.flue	0.01200 0.00105428 0.00460 0.00014786 0 0	-
+config.recorder-b1-crescendo.windway	slit 0.06150	-
+config.recorder-b1-crescendo.jet_limits	0.1 0.3 65536	-
+config.recorder-b1-crescendo.receiver	-0.44820 0 1 4 16 2800	-
+config.recorder-b1-crescendo.outlets	24 2	-
+config.recorder-b1-crescendo.outlet	15 -0.1810000 0	-
+config.recorder-b1-crescendo.outlet	21 -0.0863000 0	-
+config.recorder-b1-crescendo.mouth_radiation	-0.4482000 0 4 4	-
+config.recorder-b1-crescendo.gesture	gest_1	-
+
+config.recorder-b1.bore	bore_2	-
+config.recorder-b1.presets	window_1	-
+config.recorder-b1.loss	loss_2	-
+config.recorder-b1.output	120000 5 1000000	-
+config.recorder-b1.exterior	same	-
+config.recorder-b1.flue	0.01200 0.00105428 0.00460 0.00014786 0 0	-
+config.recorder-b1.windway	slit 0.06150	-
+config.recorder-b1.jet_limits	0.2 0.3 65536	-
+config.recorder-b1.receiver	-0.44820 0 1 4 16 2800	-
+config.recorder-b1.outlets	24 2	-
+config.recorder-b1.outlet	15 -0.1810000 0	-
+config.recorder-b1.outlet	21 -0.0863000 0	-
+config.recorder-b1.mouth_radiation	-0.4482000 0 4 4	-
+config.recorder-b1.gesture.event	0e0	5e-2	pressure-pa	4.3e2	-
+config.recorder-b1.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.recorder-bb1-crescendo.bore	bore_3	-
+config.recorder-bb1-crescendo.presets	window_1	-
+config.recorder-bb1-crescendo.loss	loss_2	-
+config.recorder-bb1-crescendo.output	336000 5 1000000	-
+config.recorder-bb1-crescendo.exterior	same	-
+config.recorder-bb1-crescendo.flue	0.01200 0.00105428 0.00460 0.00014786 0 0	-
+config.recorder-bb1-crescendo.windway	slit 0.06150	-
+config.recorder-bb1-crescendo.jet_limits	0.1 0.3 65536	-
+config.recorder-bb1-crescendo.receiver	-0.44820 0 1 4 16 2800	-
+config.recorder-bb1-crescendo.outlets	24 2	-
+config.recorder-bb1-crescendo.outlet	17 -0.1492000 0	-
+config.recorder-bb1-crescendo.outlet	21 -0.0863000 0	-
+config.recorder-bb1-crescendo.mouth_radiation	-0.4482000 0 4 4	-
+config.recorder-bb1-crescendo.gesture	gest_1	-
+
+config.recorder-bb1-held.bore	bore_4	-
+config.recorder-bb1-held.presets	jet_noise_1,mouth_loss_1,window_2	-
+config.recorder-bb1-held.loss	loss_1	-
+config.recorder-bb1-held.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_transfer,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.recorder-bb1-held.output	120000 5 1000000	-
+config.recorder-bb1-held.exterior	293.15 101325 0	-
+config.recorder-bb1-held.flue	0.011154545454545453 0.00098 0.00427590909090909 0.00013744318181818183 0 0	-
+config.recorder-bb1-held.windway	none	-
+config.recorder-bb1-held.jet_transfer	auvray-2014 0.3 0.3 beta-deLaCuadra(Auvray2014-TableI);gamma-0.3-measured:deLaCuadra2005-Figs2.14a,2.17a,5.4+Blanc2009(MB-16116;was-0.4)	-
+config.recorder-bb1-held.jet_limits	0.2 0.3 65536	-
+config.recorder-bb1-held.receiver	-0.41662227272727265 0 1 4 16 2800	-
+config.recorder-bb1-held.outlets	24 2	-
+config.recorder-bb1-held.outlet	17 -0.13868818181818182 0 unflanged	-
+config.recorder-bb1-held.outlet	21 -0.08021977272727272 0 unflanged	-
+config.recorder-bb1-held.mouth_radiation	-0.41662227272727265 0 4 4	-
+config.recorder-bb1-held.gesture	gest_2	-
+
+config.recorder-bb1.bore	bore_3	-
+config.recorder-bb1.presets	window_1	-
+config.recorder-bb1.loss	loss_2	-
+config.recorder-bb1.output	120000 5 1000000	-
+config.recorder-bb1.exterior	same	-
+config.recorder-bb1.flue	0.01200 0.00105428 0.00460 0.00014786 0 0	-
+config.recorder-bb1.windway	slit 0.06150	-
+config.recorder-bb1.jet_limits	0.2 0.3 65536	-
+config.recorder-bb1.receiver	-0.44820 0 1 4 16 2800	-
+config.recorder-bb1.outlets	24 2	-
+config.recorder-bb1.outlet	17 -0.1492000 0	-
+config.recorder-bb1.outlet	21 -0.0863000 0	-
+config.recorder-bb1.mouth_radiation	-0.4482000 0 4 4	-
+config.recorder-bb1.gesture	gest_2	-
+
+config.recorder-c2-held.bore	bore_5	-
+config.recorder-c2-held.presets	jet_noise_1,mouth_loss_1,window_2	-
+config.recorder-c2-held.loss	loss_1	-
+config.recorder-c2-held.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_transfer,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.recorder-c2-held.output	120000 5 1000000	-
+config.recorder-c2-held.exterior	293.15 101325 0	-
+config.recorder-c2-held.flue	0.011154545454545453 0.00098 0.00427590909090909 0.00013744318181818183 0 0	-
+config.recorder-c2-held.windway	none	-
+config.recorder-c2-held.jet_transfer	auvray-2014 0.3 0.3 beta-deLaCuadra(Auvray2014-TableI);gamma-0.3-measured:deLaCuadra2005-Figs2.14a,2.17a,5.4+Blanc2009(MB-16116;was-0.4)	-
+config.recorder-c2-held.jet_limits	0.2 0.3 65536	-
+config.recorder-c2-held.receiver	-0.41662227272727265 0 1 4 16 2800	-
+config.recorder-c2-held.outlets	24 4	-
+config.recorder-c2-held.outlet	15 -0.16824772727272724 0 unflanged	-
+config.recorder-c2-held.outlet	17 -0.13868818181818182 0 unflanged	-
+config.recorder-c2-held.outlet	19 -0.1114525 0 unflanged	-
+config.recorder-c2-held.outlet	21 -0.08021977272727272 0 unflanged	-
+config.recorder-c2-held.mouth_radiation	-0.41662227272727265 0 4 4	-
+config.recorder-c2-held.gesture.event	0e0	5e-2	pressure-pa	3.25e2	-
+config.recorder-c2-held.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.recorder-d2-held.bore	bore_6	-
+config.recorder-d2-held.presets	jet_noise_1,mouth_loss_1,window_2	-
+config.recorder-d2-held.loss	loss_1	-
+config.recorder-d2-held.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_transfer,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.recorder-d2-held.output	120000 5 1000000	-
+config.recorder-d2-held.exterior	293.15 101325 0	-
+config.recorder-d2-held.flue	0.011154545454545453 0.00098 0.00427590909090909 0.00013744318181818183 0 0	-
+config.recorder-d2-held.windway	none	-
+config.recorder-d2-held.jet_transfer	auvray-2014 0.3 0.3 beta-deLaCuadra(Auvray2014-TableI);gamma-0.3-measured:deLaCuadra2005-Figs2.14a,2.17a,5.4+Blanc2009(MB-16116;was-0.4)	-
+config.recorder-d2-held.jet_limits	0.2 0.3 65536	-
+config.recorder-d2-held.receiver	-0.41662227272727265 0 1 4 16 2800	-
+config.recorder-d2-held.outlets	24 5	-
+config.recorder-d2-held.outlet	13 -0.20459295454545454 0 unflanged	-
+config.recorder-d2-held.outlet	15 -0.16824772727272724 0 unflanged	-
+config.recorder-d2-held.outlet	17 -0.13868818181818182 0 unflanged	-
+config.recorder-d2-held.outlet	19 -0.1114525 0 unflanged	-
+config.recorder-d2-held.outlet	21 -0.08021977272727272 0 unflanged	-
+config.recorder-d2-held.mouth_radiation	-0.41662227272727265 0 4 4	-
+config.recorder-d2-held.gesture.event	0e0	5e-2	pressure-pa	3.67e2	-
+config.recorder-d2-held.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.recorder-e2-held.bore	bore_7	-
+config.recorder-e2-held.presets	jet_noise_1,mouth_loss_1,window_2	-
+config.recorder-e2-held.loss	loss_1	-
+config.recorder-e2-held.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_transfer,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.recorder-e2-held.output	120000 5 1000000	-
+config.recorder-e2-held.exterior	293.15 101325 0	-
+config.recorder-e2-held.flue	0.011154545454545453 0.00098 0.00427590909090909 0.00013744318181818183 0 0	-
+config.recorder-e2-held.windway	none	-
+config.recorder-e2-held.jet_transfer	auvray-2014 0.3 0.3 beta-deLaCuadra(Auvray2014-TableI);gamma-0.3-measured:deLaCuadra2005-Figs2.14a,2.17a,5.4+Blanc2009(MB-16116;was-0.4)	-
+config.recorder-e2-held.jet_limits	0.2 0.3 65536	-
+config.recorder-e2-held.receiver	-0.41662227272727265 0 1 4 16 2800	-
+config.recorder-e2-held.outlets	24 6	-
+config.recorder-e2-held.outlet	11 -0.23731295454545454 0 unflanged	-
+config.recorder-e2-held.outlet	13 -0.20459295454545454 0 unflanged	-
+config.recorder-e2-held.outlet	15 -0.16824772727272724 0 unflanged	-
+config.recorder-e2-held.outlet	17 -0.13868818181818182 0 unflanged	-
+config.recorder-e2-held.outlet	19 -0.1114525 0 unflanged	-
+config.recorder-e2-held.outlet	21 -0.08021977272727272 0 unflanged	-
+config.recorder-e2-held.mouth_radiation	-0.41662227272727265 0 4 4	-
+config.recorder-e2-held.gesture	gest_2	-
+
+config.recorder-f1-crescendo.bore	bore_8	-
+config.recorder-f1-crescendo.presets	window_1	-
+config.recorder-f1-crescendo.loss	loss_3	-
+config.recorder-f1-crescendo.output	336000 5 1000000	-
+config.recorder-f1-crescendo.exterior	same	-
+config.recorder-f1-crescendo.flue	0.01200 0.00105428 0.00460 0.00014786 0 0	-
+config.recorder-f1-crescendo.windway	slit 0.06150	-
+config.recorder-f1-crescendo.jet_limits	0.1 0.3 65536	-
+config.recorder-f1-crescendo.receiver	-0.44820 0 1 4 16 2800	-
+config.recorder-f1-crescendo.outlets	24 0	-
+config.recorder-f1-crescendo.mouth_radiation	-0.4482000 0 4 4	-
+config.recorder-f1-crescendo.gesture	gest_1	-
+
+config.recorder-f1.bore	bore_8	-
+config.recorder-f1.presets	window_1	-
+config.recorder-f1.loss	loss_3	-
+config.recorder-f1.output	120000 5 1000000	-
+config.recorder-f1.exterior	same	-
+config.recorder-f1.flue	0.01200 0.00105428 0.00460 0.00014786 0 0	-
+config.recorder-f1.windway	slit 0.06150	-
+config.recorder-f1.jet_limits	0.2 0.3 65536	-
+config.recorder-f1.receiver	-0.44820 0 1 4 16 2800	-
+config.recorder-f1.outlets	24 0	-
+config.recorder-f1.mouth_radiation	-0.4482000 0 4 4	-
+config.recorder-f1.gesture.event	0e0	5e-2	pressure-pa	1.35e2	-
+config.recorder-f1.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.recorder-f2-held.bore	bore_9	-
+config.recorder-f2-held.presets	jet_noise_1,mouth_loss_1,window_2	-
+config.recorder-f2-held.loss	loss_1	-
+config.recorder-f2-held.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_transfer,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.recorder-f2-held.output	120000 5 1000000	-
+config.recorder-f2-held.exterior	293.15 101325 0	-
+config.recorder-f2-held.flue	0.011154545454545453 0.00098 0.00427590909090909 0.00013744318181818183 0 0	-
+config.recorder-f2-held.windway	none	-
+config.recorder-f2-held.jet_transfer	auvray-2014 0.3 0.3 beta-deLaCuadra(Auvray2014-TableI);gamma-0.3-measured:deLaCuadra2005-Figs2.14a,2.17a,5.4+Blanc2009(MB-16116;was-0.4)	-
+config.recorder-f2-held.jet_limits	0.2 0.3 65536	-
+config.recorder-f2-held.receiver	-0.41662227272727265 0 1 4 16 2800	-
+config.recorder-f2-held.outlets	24 6	-
+config.recorder-f2-held.outlet	9 -0.26352613636363637 0 unflanged	-
+config.recorder-f2-held.outlet	13 -0.20459295454545454 0 unflanged	-
+config.recorder-f2-held.outlet	15 -0.16824772727272724 0 unflanged	-
+config.recorder-f2-held.outlet	17 -0.13868818181818182 0 unflanged	-
+config.recorder-f2-held.outlet	19 -0.1114525 0 unflanged	-
+config.recorder-f2-held.outlet	21 -0.08021977272727272 0 unflanged	-
+config.recorder-f2-held.mouth_radiation	-0.41662227272727265 0 4 4	-
+config.recorder-f2-held.gesture.event	0e0	5e-2	pressure-pa	4.56e2	-
+config.recorder-f2-held.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
+
+config.recorder-g1-held.bore	bore_10	-
+config.recorder-g1-held.presets	jet_noise_1,mouth_loss_1,window_2	-
+config.recorder-g1-held.loss	loss_1	-
+config.recorder-g1-held.key_order	clock,output,gas,exterior,network,duct_node,duct_section,radiation,flue,windway,mouth_loss,jet_card,jet,jet_transfer,jet_limits,jet_noise,wave_memory_bytes,fractional,viscothermal,loss_section,receiver,outlets,outlet,mouth_radiation,mouth_reaction,window,controls	-
+config.recorder-g1-held.output	120000 5 1000000	-
+config.recorder-g1-held.exterior	293.15 101325 0	-
+config.recorder-g1-held.flue	0.011154545454545453 0.00098 0.00427590909090909 0.00013744318181818183 0 0	-
+config.recorder-g1-held.windway	none	-
+config.recorder-g1-held.jet_transfer	auvray-2014 0.3 0.3 beta-deLaCuadra(Auvray2014-TableI);gamma-0.3-measured:deLaCuadra2005-Figs2.14a,2.17a,5.4+Blanc2009(MB-16116;was-0.4)	-
+config.recorder-g1-held.jet_limits	0.2 0.3 65536	-
+config.recorder-g1-held.receiver	-0.41662227272727265 0 1 4 16 2800	-
+config.recorder-g1-held.outlets	24 1	-
+config.recorder-g1-held.outlet	21 -0.08021977272727272 0 unflanged	-
+config.recorder-g1-held.mouth_radiation	-0.41662227272727265 0 4 4	-
+config.recorder-g1-held.gesture.event	0e0	5e-2	pressure-pa	1.65e2	-
+config.recorder-g1-held.gesture.event	2.2e0	1.05e-2	pressure-pa	0e0	-
