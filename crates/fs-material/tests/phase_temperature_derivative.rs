@@ -671,13 +671,7 @@ mod body {
                     sensible_s + 400.0 / 300.0 + 4.0 * (400.0_f64 / 300.0).ln(),
                 ),
                 (300.0, 500.0, 300.0, 1.0, 200.0 / 300.0),
-                (
-                    600.0,
-                    1000.0,
-                    425.0,
-                    1.0,
-                    4.0 * (425.0_f64 / 325.0).ln(),
-                ),
+                (600.0, 1000.0, 425.0, 1.0, 4.0 * (425.0_f64 / 325.0).ln()),
             ] {
                 let old = curve.state_at_specific_enthalpy(from).unwrap();
                 let mut next = old;
@@ -690,8 +684,7 @@ mod body {
                 same(next.temperature_k(), kelvin);
                 same(next.liquid_mass_fraction(), liquid);
                 assert!(
-                    (heat_j / impulse.temperature_k - MASS_KG * entropy_per_kg).abs()
-                        < 1.0e-12
+                    (heat_j / impulse.temperature_k - MASS_KG * entropy_per_kg).abs() < 1.0e-12
                 );
                 assert_eq!(impulse.receipt.stored_change_j, heat_j);
                 assert_eq!(impulse.receipt.entropy_generated_j_per_k, 0.0);
@@ -731,11 +724,9 @@ mod body {
         let body = UniformEnthalpyBody::new(curve.clone(), MASS_KG).unwrap();
         let old = curve.state_at_specific_enthalpy(0.0).unwrap();
         let stale = curve.state_at_specific_enthalpy(900.0).unwrap();
-        let other = EquilibriumEnthalpyPhaseCurve::try_new(
-            ContentHash([0x94; 32]),
-            curve.knots().to_vec(),
-        )
-        .unwrap();
+        let other =
+            EquilibriumEnthalpyPhaseCurve::try_new(ContentHash([0x94; 32]), curve.knots().to_vec())
+                .unwrap();
         let foreign = other.state_at_specific_enthalpy(0.0).unwrap();
         in_cx(&CancelGate::new_clock_free(), |cx| {
             let mut next = stale;
@@ -833,15 +824,17 @@ mod body {
                             + 400.0 / 300.0
                             + 4.0 * (475.0_f64 / 300.0).ln());
                     assert!(
-                        (system.ledger().entropy_generated_j_per_k() - entropy).abs()
-                            < 1.0e-11
+                        (system.ledger().entropy_generated_j_per_k() - entropy).abs() < 1.0e-11
                     );
                     assert!(system.ledger().energy_residual_j().abs() < 1.0e-10);
                 } else {
                     assert!(matches!(result, Err(HybridStepError::Component { .. })));
                     assert_eq!(system.time_s(), 0.0);
                     assert_eq!(*system.state::<BouncingState>(ball).unwrap(), ball_before);
-                    assert_eq!(*system.state::<EquilibriumPhaseState>(thermal).unwrap(), old);
+                    assert_eq!(
+                        *system.state::<EquilibriumPhaseState>(thermal).unwrap(),
+                        old
+                    );
                     assert_eq!(system.ledger().export(), ledger_before);
                 }
             });
@@ -857,15 +850,20 @@ mod body {
         let stale = curve.state_at_specific_enthalpy(900.0).unwrap();
         let reverse = |s: &fs_material::phase::EquilibriumPhaseState| *s;
         let observe = |s: &fs_material::phase::EquilibriumPhaseState| {
-            vec![s.specific_enthalpy_j_kg(), s.temperature_k(), s.liquid_mass_fraction()]
+            vec![
+                s.specific_enthalpy_j_kg(),
+                s.temperature_k(),
+                s.liquid_mass_fraction(),
+            ]
         };
-        let allowance = |_: &fs_material::phase::EquilibriumPhaseState,
-                         _: &fs_material::phase::EquilibriumPhaseState,
-                         _: &fs_material::phase::EquilibriumPhaseState| ReversalAllowance {
-            outputs: vec![1.0e-11],
-            observed: vec![1.0e-11, 1.0e-11, 1.0e-12],
-            energy_j: 1.0e-11,
-        };
+        let allowance =
+            |_: &fs_material::phase::EquilibriumPhaseState,
+             _: &fs_material::phase::EquilibriumPhaseState,
+             _: &fs_material::phase::EquilibriumPhaseState| ReversalAllowance {
+                outputs: vec![1.0e-11],
+                observed: vec![1.0e-11, 1.0e-11, 1.0e-12],
+                energy_j: 1.0e-11,
+            };
         in_cx(&CancelGate::new_clock_free(), |cx| {
             // Solid, latent-melting plateau, and liquid states, including crossing a knot.
             for (h0, q_w) in [(0.0, 25.0), (200.0, 40.0), (80.0, 120.0), (700.0, -50.0)] {

@@ -398,15 +398,21 @@ fn live_body_loads_keep_native_motion_and_deliver_updated_impulse() {
         let bodies = [input.parts[0].entity, input.parts[1].entity];
         input.sources = vec![
             port_src(
-                "push", bodies[1], "force_x",
+                "push",
+                bodies[1],
+                "force_x",
                 TimeHistory::Constant(QtyAny::new(2.0, FORCE)),
             ),
             port_src(
-                "bias", bodies[1], "force_x",
+                "bias",
+                bodies[1],
+                "force_x",
                 TimeHistory::Constant(QtyAny::new(0.5, FORCE)),
             ),
             port_src(
-                "spin", bodies[1], "torque_z",
+                "spin",
+                bodies[1],
+                "torque_z",
                 TimeHistory::Constant(QtyAny::new(0.001, TORQUE)),
             ),
         ];
@@ -424,7 +430,10 @@ fn live_body_loads_keep_native_motion_and_deliver_updated_impulse() {
                 .unwrap();
         }
         let mut live = live_registry.lower(&draft, &cards).unwrap();
-        assert_eq!(live.receipt.canonical_json(), static_run.receipt.canonical_json());
+        assert_eq!(
+            live.receipt.canonical_json(),
+            static_run.receipt.canonical_json()
+        );
         with_cx(&gate, |cx| {
             live.system.step(0.125, cx).unwrap();
             static_run.system.step(0.125, cx).unwrap();
@@ -470,7 +479,8 @@ fn live_constant_bindings_refuse_missing_nonconstant_and_unsupported_sources() {
         let (mut input, cards) = fixture(true);
         let (target, port, history) = if case == "unsupported" {
             (
-                input.interfaces[0].entity, "drive_x",
+                input.interfaces[0].entity,
+                "drive_x",
                 TimeHistory::Constant(QtyAny::new(1.0, FORCE)),
             )
         } else {
@@ -485,11 +495,19 @@ fn live_constant_bindings_refuse_missing_nonconstant_and_unsupported_sources() {
             };
             (input.parts[0].entity, "force_x", history)
         };
-        input.sources.push(port_src("command", target, port, history));
+        input
+            .sources
+            .push(port_src("command", target, port, history));
         let draft = DraftAssembly::admit(input, &base_scenario("spatial_loads")).unwrap();
         let mut registry = registry();
-        let name = if case == "missing" { "absent" } else { "command" };
-        registry.bind_constant_source(name, Arc::new(|| 1.0)).unwrap();
+        let name = if case == "missing" {
+            "absent"
+        } else {
+            "command"
+        };
+        registry
+            .bind_constant_source(name, Arc::new(|| 1.0))
+            .unwrap();
         let why = registry.lower(&draft, &cards).err().unwrap().to_string();
         assert!(why.contains(name), "{why}");
         let expected = if case == "unsupported" {
@@ -501,8 +519,14 @@ fn live_constant_bindings_refuse_missing_nonconstant_and_unsupported_sources() {
     }
     let mut registry = registry();
     assert!(registry.bind_constant_source("", Arc::new(|| 0.0)).is_err());
-    registry.bind_constant_source("once", Arc::new(|| 0.0)).unwrap();
-    assert!(registry.bind_constant_source("once", Arc::new(|| 1.0)).is_err());
+    registry
+        .bind_constant_source("once", Arc::new(|| 0.0))
+        .unwrap();
+    assert!(
+        registry
+            .bind_constant_source("once", Arc::new(|| 1.0))
+            .is_err()
+    );
 }
 
 #[test]
@@ -549,18 +573,29 @@ fn internal_actuator_programs_resolve_events_and_book_signed_impulse_and_work() 
             ),
         };
         input.sources.push(port_src(
-            "actuator", input.interfaces[0].entity, port, history,
+            "actuator",
+            input.interfaces[0].entity,
+            port,
+            history,
         ));
         let mut run = lower(input, &cards);
         let mut peak_work = 0.0_f64;
         with_cx(&gate, |cx| {
             for end in ends {
-                let request = if case == 2 { 0.25 } else { 1.0 - run.system.time_s() };
+                let request = if case == 2 {
+                    0.25
+                } else {
+                    1.0 - run.system.time_s()
+                };
                 let report = run.system.step(request, cx).unwrap();
                 assert_eq!(report.time_s, end, "case={case}: scheduled boundary");
                 let impulse = match case {
                     0 => {
-                        if end == 1.0 { 0.0 } else { 0.25 }
+                        if end == 1.0 {
+                            0.0
+                        } else {
+                            0.25
+                        }
                     }
                     1 => 0.002 * end - 0.004 * (end - 0.5).max(0.0),
                     _ => {
@@ -575,14 +610,29 @@ fn internal_actuator_programs_resolve_events_and_book_signed_impulse_and_work() 
                 };
                 let [a, b] = bodies.map(|body| motion(&run, body));
                 for axis in 0..3 {
-                    assert!((b.0[axis] - want_v[axis]).abs() < 2.0e-11, "case={case}, t={end}");
-                    assert!((a.0[axis] + want_v[axis]).abs() < 2.0e-11, "case={case}, t={end}");
-                    assert!((b.1[axis] - want_w[axis]).abs() < 2.0e-11, "case={case}, t={end}");
-                    assert!((a.1[axis] + want_w[axis]).abs() < 2.0e-11, "case={case}, t={end}");
+                    assert!(
+                        (b.0[axis] - want_v[axis]).abs() < 2.0e-11,
+                        "case={case}, t={end}"
+                    );
+                    assert!(
+                        (a.0[axis] + want_v[axis]).abs() < 2.0e-11,
+                        "case={case}, t={end}"
+                    );
+                    assert!(
+                        (b.1[axis] - want_w[axis]).abs() < 2.0e-11,
+                        "case={case}, t={end}"
+                    );
+                    assert!(
+                        (a.1[axis] + want_w[axis]).abs() < 2.0e-11,
+                        "case={case}, t={end}"
+                    );
                 }
                 let work = run.system.ledger().boundary_energy_in_j();
                 let kinetic = impulse * impulse / inertia;
-                assert!((work - kinetic).abs() < 2.0e-11, "case={case}, t={end}: {work} vs {kinetic}");
+                assert!(
+                    (work - kinetic).abs() < 2.0e-11,
+                    "case={case}, t={end}: {work} vs {kinetic}"
+                );
                 assert!(run.system.ledger().energy_residual_j().abs() < 2.0e-11);
                 peak_work = peak_work.max(work);
             }
@@ -606,9 +656,13 @@ fn internal_actuator_programs_refuse_duplicate_axes_wrong_units_and_nonrelaxing_
             after: QtyAny::new(1.0, dims),
         };
         let target = input.interfaces[0].entity;
-        input.sources.push(port_src("actuator", target, "drive_y", history.clone()));
+        input
+            .sources
+            .push(port_src("actuator", target, "drive_y", history.clone()));
         if case == "duplicate" {
-            input.sources.push(port_src("second", target, "drive_y", history));
+            input
+                .sources
+                .push(port_src("second", target, "drive_y", history));
         }
         let draft = DraftAssembly::admit(input, &base_scenario("spatial_loads")).unwrap();
         let why = registry().lower(&draft, &cards).err().unwrap().to_string();
@@ -617,6 +671,9 @@ fn internal_actuator_programs_refuse_duplicate_axes_wrong_units_and_nonrelaxing_
             "units" => ("actuator", "force [N]"),
             _ => ("actuator", "relaxation-bushing"),
         };
-        assert!(why.contains(source) && why.contains(detail), "{case}: {why}");
+        assert!(
+            why.contains(source) && why.contains(detail),
+            "{case}: {why}"
+        );
     }
 }

@@ -89,7 +89,10 @@ fn changed_spatial_inputs_deliver_impulse_and_replay_through_checkpoints() {
         "pending input cannot change accepted state"
     );
     assert_eq!(
-        runtime.set_input_by_name("spin", f64::NAN).unwrap_err().code,
+        runtime
+            .set_input_by_name("spin", f64::NAN)
+            .unwrap_err()
+            .code,
         "non-finite-input"
     );
     let saved = runtime.checkpoint().unwrap();

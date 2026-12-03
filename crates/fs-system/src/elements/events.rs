@@ -786,9 +786,8 @@ impl Component for PhaseChangeCell {
             let mut entropy_j_k = 0.0;
             let solid_end = after.min(self.h_solidus_j);
             if before < solid_end {
-                entropy_j_k += self.mass_kg
-                    * self.c_solid_j_kg_k
-                    * ((solid_end - before) / before).ln_1p();
+                entropy_j_k +=
+                    self.mass_kg * self.c_solid_j_kg_k * ((solid_end - before) / before).ln_1p();
             }
             let latent_start = before.max(self.h_solidus_j);
             let latent_end = after.min(self.h_liquidus_j);
@@ -798,10 +797,8 @@ impl Component for PhaseChangeCell {
             let liquid_start = before.max(self.h_liquidus_j);
             if liquid_start < after {
                 let capacity = self.mass_kg * self.c_liquid_j_kg_k;
-                let start_k =
-                    self.t_melt_k + (liquid_start - self.h_liquidus_j) / capacity;
-                entropy_j_k +=
-                    capacity * (((after - liquid_start) / capacity) / start_k).ln_1p();
+                let start_k = self.t_melt_k + (liquid_start - self.h_liquidus_j) / capacity;
+                entropy_j_k += capacity * (((after - liquid_start) / capacity) / start_k).ln_1p();
             }
             positive("phase-change impulse entropy [J/K]", entropy_j_k)?;
             endpoint.enthalpy_j = after;

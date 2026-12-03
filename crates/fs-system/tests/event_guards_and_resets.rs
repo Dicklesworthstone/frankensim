@@ -24,8 +24,8 @@ use fs_ports::{PortKind, StableId};
 use fs_qty::Dims;
 use fs_system::elements::{
     BouncingBody, BouncingState, Conductance, ElementError, FlowSource, HeatCapacity,
-    PhaseChangeCell, PhaseChangeState, PhaseMode, SourceAccount, Storage, SwitchMode, ThresholdSwitch,
-    ThresholdSwitchState, Waveform,
+    PhaseChangeCell, PhaseChangeState, PhaseMode, SourceAccount, Storage, SwitchMode,
+    ThresholdSwitch, ThresholdSwitchState, Waveform,
 };
 use fs_system::{
     EventSetConfig, HybridStepError, HybridStepStatus, RouteTemperature, SystemBuilder,
@@ -413,28 +413,52 @@ fn phase_change_heat_impulses_cross_fronts_and_use_the_complete_entropy_integral
     with_cx(&CancelGate::new_clock_free(), |cx| {
         for (old, heat_j, kelvin, mode, transitions, entropy) in [
             (
-                solid, 50.0, 275.0, PhaseMode::Solid, 0,
+                solid,
+                50.0,
+                275.0,
+                PhaseMode::Solid,
+                0,
                 2.0 * (275.0_f64 / 250.0).ln(),
             ),
             (solid, 100.0, 300.0, PhaseMode::Mushy, 1, solid_entropy),
             (
-                solid, 300.0, 300.0, PhaseMode::Mushy, 1,
+                solid,
+                300.0,
+                300.0,
+                PhaseMode::Mushy,
+                1,
                 solid_entropy + 200.0 / 300.0,
             ),
             (
-                solid, 500.0, 300.0, PhaseMode::Liquid, 2,
+                solid,
+                500.0,
+                300.0,
+                PhaseMode::Liquid,
+                2,
                 solid_entropy + 400.0 / 300.0,
             ),
             (
-                solid, 900.0, 400.0, PhaseMode::Liquid, 2,
+                solid,
+                900.0,
+                400.0,
+                PhaseMode::Liquid,
+                2,
                 solid_entropy + 400.0 / 300.0 + 4.0 * (400.0_f64 / 300.0).ln(),
             ),
             (
-                mushy, 400.0, 325.0, PhaseMode::Liquid, 1,
+                mushy,
+                400.0,
+                325.0,
+                PhaseMode::Liquid,
+                1,
                 1.0 + 4.0 * (325.0_f64 / 300.0).ln(),
             ),
             (
-                liquid, 200.0, 400.0, PhaseMode::Liquid, 0,
+                liquid,
+                200.0,
+                400.0,
+                PhaseMode::Liquid,
+                0,
                 4.0 * (400.0_f64 / 350.0).ln(),
             ),
         ] {
@@ -449,7 +473,12 @@ fn phase_change_heat_impulses_cross_fronts_and_use_the_complete_entropy_integral
             assert_eq!(next.transitions, transitions);
             assert!((heat_j / impulse.temperature_k - entropy).abs() < 1.0e-12);
             audit_heat_impulse(
-                cell.ports(), 0, heat_j, &impulse, old.enthalpy_j, next.enthalpy_j,
+                cell.ports(),
+                0,
+                heat_j,
+                &impulse,
+                old.enthalpy_j,
+                next.enthalpy_j,
             )
             .unwrap();
         }
@@ -511,9 +540,7 @@ fn an_impact_can_melt_a_phase_cell_without_spending_time_on_the_heat_jump() {
     let mut system = builder.seal().unwrap();
     assert!(system.guess(emitted, &[250.0]));
     with_cx(&CancelGate::new_clock_free(), |cx| {
-        let report = system
-            .step_hybrid(0.05, event_config(1.0e-12), cx)
-            .unwrap();
+        let report = system.step_hybrid(0.05, event_config(1.0e-12), cx).unwrap();
         assert!(matches!(report.status, HybridStepStatus::EventReset { .. }));
         assert_eq!(report.time_s, 0.025);
         let state = *system.state::<PhaseChangeState>(thermal).unwrap();
@@ -526,12 +553,9 @@ fn an_impact_can_melt_a_phase_cell_without_spending_time_on_the_heat_jump() {
             20.0
         );
         assert_eq!(system.ledger().total_dissipated_j(), 600.0);
-        let entropy = 2.0 * (300.0_f64 / 250.0).ln()
-            + 400.0 / 300.0
-            + 4.0 * (325.0_f64 / 300.0).ln();
-        assert!(
-            (system.ledger().entropy_generated_j_per_k() - entropy).abs() < 1.0e-11
-        );
+        let entropy =
+            2.0 * (300.0_f64 / 250.0).ln() + 400.0 / 300.0 + 4.0 * (325.0_f64 / 300.0).ln();
+        assert!((system.ledger().entropy_generated_j_per_k() - entropy).abs() < 1.0e-11);
         assert!(system.ledger().energy_residual_j().abs() < 1.0e-10);
         let report = system
             .step_hybrid_toward(0.05, 0.05, event_config(1.0e-12), cx)

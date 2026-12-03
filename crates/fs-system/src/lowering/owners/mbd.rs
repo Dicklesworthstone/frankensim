@@ -99,10 +99,9 @@ use crate::elements::Waveform;
 use crate::lowering::{
     AREA_DIMS, CardStore, ConstantSourceBinding, DAMPING_DIMS, GroupLoweringContext,
     GroupSelection, INERTIA_DIMS, InterfaceCardEntry, LENGTH_DIMS, LoweredGroupOutput,
-    LoweringError, LoweringGraph, MASS_DIMS,
-    Observed, STIFFNESS_DIMS, SourceLoweringReceipt, TEMPERATURE_DIMS, TIME_DIMS,
-    TORSIONAL_DAMPING_DIMS, TORSIONAL_STIFFNESS_DIMS, VOLUME_DIMS, geometry_volume_m3,
-    record_time_history_provenance, time_history_to_waveform,
+    LoweringError, LoweringGraph, MASS_DIMS, Observed, STIFFNESS_DIMS, SourceLoweringReceipt,
+    TEMPERATURE_DIMS, TIME_DIMS, TORSIONAL_DAMPING_DIMS, TORSIONAL_STIFFNESS_DIMS, VOLUME_DIMS,
+    geometry_volume_m3, record_time_history_provenance, time_history_to_waveform,
 };
 use crate::{NodeId, RouteTemperature, System};
 
@@ -480,7 +479,9 @@ fn bushing_ports(
                         *value = program.as_ref().map_or(0.0, |wave| wave.mean(t_s, dt_s));
                     }
                 };
-                graph.builder_mut().scheduled_boundary(port, Box::new(hold), events)?;
+                graph
+                    .builder_mut()
+                    .scheduled_boundary(port, Box::new(hold), events)?;
             }
         }
         let from = |route: &&DraftInterfaceDecl| {

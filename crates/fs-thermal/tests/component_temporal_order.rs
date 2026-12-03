@@ -12,7 +12,7 @@ use fs_thermal::enthalpy::conduction::implicit::{
     ImplicitConductionControls, ImplicitConductionGraph, ImplicitConductionLaw,
     ImplicitConductionLinearControls, ImplicitConductionState,
 };
-use fs_thermal::enthalpy::conduction::{ConductiveLink, ConductionObserver, ConductivityLaw};
+use fs_thermal::enthalpy::conduction::{ConductionObserver, ConductiveLink, ConductivityLaw};
 use fs_thermal::enthalpy::{
     Boundary, CellGeometry, CellId, DepositedCell, DepositionBudget, DepositionError,
     DepositionSimulation, Event, MaterialId, StepConfig, ThermalLaw, ThermalLink, TimedEvent,
@@ -306,7 +306,10 @@ fn thermal_timeline_explicit_be_and_sdirk2_pass_relaxation_order_gates() {
 
         // 2. Implicit Backward Euler (mean-temperature and end-temperature) -> order 1.0.
         for (name, end_temps) in [
-            ("fs_thermal::ThermalTimeline::backward_euler_relaxation", false),
+            (
+                "fs_thermal::ThermalTimeline::backward_euler_relaxation",
+                false,
+            ),
             (
                 "fs_thermal::ThermalTimeline::backward_euler_end_temp_relaxation",
                 true,
@@ -485,4 +488,260 @@ fn thermal_timeline_harmonic_port_forcing_sdirk2_order_two_and_be_order_one() {
         assert!(be_jsonl.contains("\"pass\":true"));
         println!("{be_jsonl}");
     });
+}
+
+#[allow(clippy::float_cmp)]
+mod impulses {
+    use super::*;
+    use fs_ports::component::{Component, Proposal, audit_heat_impulse};
+
+    // Manufactured cp=2 sensible branches, with 200 J/kg latent heat at
+    // 350 K. The boolean tests the native law's explicit missing-entropy case.
+    struct LatentLaw(bool);
+
+    impl ThermalLaw for LatentLaw {
+        fn temperature_k(&self, h: f64) -> Result<f64, DepositionError> {
+            if !(-100.0..=500.0).contains(&h) {
+                return Err(DepositionError::MaterialDomain);
+            }
+            Ok(if h <= 100.0 {
+                300.0 + h / 2.0
+            } else if h <= 300.0 {
+                350.0
+            } else {
+                350.0 + (h - 300.0) / 2.0
+            })
+        }
+        fn maximum_temperature_slope(&self) -> f64 {
+            0.5
+        }
+        fn specific_entropy_change_j_kg_k(
+            &self,
+            a: f64,
+            b: f64,
+        ) -> Result<Option<f64>, DepositionError> {
+            if !self.0 {
+                return Ok(None);
+            }
+            let entropy = |h: f64| -> Result<f64, DepositionError> {
+                let t = self.temperature_k(h)?;
+                Ok(2.0 * (t / 300.0).ln() + (h - 100.0).clamp(0.0, 200.0) / 350.0)
+            };
+            Ok(Some(entropy(b)? - entropy(a)?))
+        }
+    }
+    impl ConductivityLaw for LatentLaw {
+        fn conductivity_w_m_k(&self, h: f64) -> Result<f64, DepositionError> {
+            self.temperature_k(h)?;
+            Ok(1.0)
+        }
+    }
+    impl ImplicitConductionLaw for LatentLaw {
+        fn caloric_law(&self) -> &dyn ThermalLaw {
+            self
+        }
+        fn conductivity_law(&self) -> &dyn ConductivityLaw {
+            self
+        }
+        fn enthalpy_bounds_j_kg(&self) -> [f64; 2] {
+            [-100.0, 500.0]
+        }
+        fn state_at_specific_enthalpy(
+            &self,
+            h: f64,
+        ) -> Result<ImplicitConductionState, DepositionError> {
+            Ok(ImplicitConductionState {
+                temperature_k: self.temperature_k(h)?,
+                temperature_slope_kg_k_j: if (100.0..300.0).contains(&h) {
+                    0.0
+                } else {
+                    0.5
+                },
+                conductivity_w_m_k: 1.0,
+                conductivity_slope_kg_w_m_k_j: 0.0,
+            })
+        }
+    }
+
+    fn fixture(
+        law: &LatentLaw,
+        scheme: Option<ImplicitScheme>,
+    ) -> (ThermalTimeline<'_>, TimelineState<'_>) {
+        let boundary = Boundary {
+            ambient_k: 300.0,
+            htc_w_m2_k: 0.0,
+            source_w: 2.0,
+            reservoir: None,
+        };
+        let config = StepConfig {
+            max_dt_s: 1.0,
+            energy_tolerance_j: 1.0e-10,
+        };
+        let simulation = DepositionSimulation::new(
+            vec![
+                TimedEvent {
+                    time_s: 0.0,
+                    event: Event::Birth(DepositedCell {
+                        id: CellId(1),
+                        segment_id: 7,
+                        body_id: 9,
+                        material_id: MaterialId(1),
+                        mass_kg: 1.0,
+                        specific_h_j_kg: 0.0,
+                        geometry: CellGeometry {
+                            start_m: [0.0; 3],
+                            end_m: [1.0, 0.0, 0.0],
+                            volume_m3: 1.0,
+                            surface_area_m2: 1.0,
+                        },
+                        boundary,
+                    }),
+                },
+                TimedEvent {
+                    time_s: 1.0,
+                    event: Event::Boundary(
+                        CellId(1),
+                        Boundary {
+                            source_w: 5.0,
+                            ..boundary
+                        },
+                    ),
+                },
+            ],
+            &[(MaterialId(1), law)],
+            DepositionBudget {
+                max_cells: 2,
+                max_links: 2,
+                max_events: 4,
+                max_substeps: 100,
+            },
+        )
+        .unwrap()
+        .advance_to(0.0, config, || Ok(()))
+        .unwrap()
+        .0;
+        let component = if let Some(scheme) = scheme {
+            let conduction =
+                ConductionObserver::new(&simulation, &[(MaterialId(1), law)], &[], &[], || Ok(()))
+                    .unwrap();
+            let graph = ImplicitConductionGraph::new(
+                &simulation,
+                &conduction,
+                &[(MaterialId(1), law)],
+                ImplicitConductionLinearControls::default(),
+                || Ok(()),
+            )
+            .unwrap();
+            ThermalTimeline::implicit(vec![CellId(1)], graph, implicit_controls(), scheme).unwrap()
+        } else {
+            ThermalTimeline::new(vec![CellId(1)], true, config).unwrap()
+        }
+        .publishing(vec![CellId(1)])
+        .unwrap();
+        let state = component.start(&simulation).unwrap();
+        (component, state)
+    }
+
+    #[test]
+    fn all_drivers_absorb_latent_heat_without_advancing_sources_or_scheduled_events() {
+        let law = LatentLaw(true);
+        with_cx(|cx| {
+            for scheme in [
+                None,
+                Some(ImplicitScheme::BackwardEuler),
+                Some(ImplicitScheme::Sdirk2),
+            ] {
+                let (component, old) = fixture(&law, scheme);
+                let mut next = old.clone();
+                for (heat_j, kelvin, entropy) in [
+                    (50.0, 325.0, 2.0 * (325.0_f64 / 300.0).ln()),
+                    (200.0, 350.0, 2.0 * (350.0_f64 / 300.0).ln() + 100.0 / 350.0),
+                    (400.0, 400.0, 2.0 * (400.0_f64 / 300.0).ln() + 200.0 / 350.0),
+                ] {
+                    let impulse = component
+                        .receive_heat_impulse(&old, 0, heat_j, &mut next, cx)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(next.simulation().time_s(), 0.0);
+                    assert_eq!(next.simulation().next_event_time_s(), Some(1.0));
+                    assert!(next.simulation().shares_timeline(old.simulation()));
+                    let mut expected_cell = old.simulation().cells()[&CellId(1)].clone();
+                    expected_cell.specific_h_j_kg = heat_j;
+                    assert_eq!(next.simulation().cells()[&CellId(1)], expected_cell);
+                    assert_eq!(next.simulation().temperature_k(CellId(1)).unwrap(), kelvin);
+                    assert!((heat_j / impulse.temperature_k - entropy).abs() < 1.0e-12);
+                    audit_heat_impulse(
+                        component.ports(),
+                        0,
+                        heat_j,
+                        &impulse,
+                        component.stored_energy_j(&old).unwrap(),
+                        component.stored_energy_j(&next).unwrap(),
+                    )
+                    .unwrap();
+                }
+                // A refusal must preserve an already populated, different candidate.
+                let stale = next.clone();
+                for heat_j in [-1.0, f64::NAN, f64::INFINITY, 501.0] {
+                    assert!(
+                        component
+                            .receive_heat_impulse(&old, 0, heat_j, &mut next, cx)
+                            .is_err()
+                    );
+                    assert_eq!(next, stale);
+                    assert_eq!(old.simulation().energy_j(), 0.0);
+                }
+                for port in [1, 2] {
+                    // environment and published temperature
+                    assert!(
+                        component
+                            .receive_heat_impulse(&old, port, 1.0, &mut next, cx)
+                            .unwrap()
+                            .is_none()
+                    );
+                    assert_eq!(next, stale);
+                }
+                // Finite-time evolution still integrates the original 2 W source,
+                // then applies the 5 W boundary change exactly at the scheduled time.
+                for time_s in [0.5, 1.0] {
+                    let prior = next.clone();
+                    let mut outputs = [f64::NAN; 3];
+                    assert!(matches!(
+                        component
+                            .propose(&prior, 0.5, &[0.0, 300.0, 0.0], &mut next, &mut outputs, cx)
+                            .unwrap(),
+                        Proposal::Step(_)
+                    ));
+                    assert_eq!(next.simulation().time_s(), time_s);
+                    assert!((next.simulation().energy_j() - (400.0 + 2.0 * time_s)).abs() < 1.0e-9);
+                }
+                assert_eq!(next.simulation().next_event_time_s(), None);
+                assert_eq!(next.simulation().cells()[&CellId(1)].boundary.source_w, 5.0);
+            }
+        });
+    }
+
+    #[test]
+    fn missing_material_entropy_and_cancellation_refuse_without_publishing_heat() {
+        let missing = LatentLaw(false);
+        let supplied = LatentLaw(true);
+        with_cx(|cx| {
+            let (component, old) = fixture(&missing, None);
+            let mut next = old.clone();
+            let error = component
+                .receive_heat_impulse(&old, 0, 200.0, &mut next, cx)
+                .unwrap_err();
+            assert!(format!("{error}").contains("original material entropy integral"));
+            assert_eq!(next, old);
+            let (component, old) = fixture(&supplied, None);
+            let mut next = old.clone();
+            cx.cancel_gate().request();
+            assert!(
+                component
+                    .receive_heat_impulse(&old, 0, 200.0, &mut next, cx)
+                    .is_err()
+            );
+            assert_eq!(next, old);
+        });
+    }
 }

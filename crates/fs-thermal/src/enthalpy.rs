@@ -626,6 +626,24 @@ impl<'a> DepositionSimulation<'a> {
         }
         Ok(t)
     }
+
+    /// Thermal entropy change of one fixed-mass cell under its original law.
+    /// `None` preserves the law's explicit lack of an entropy integral.
+    pub(crate) fn cell_entropy_change_j_k(
+        &self,
+        id: CellId,
+        final_h_j_kg: f64,
+    ) -> Result<Option<f64>, DepositionError> {
+        let cell = self
+            .cells
+            .get(&id)
+            .ok_or(DepositionError::InvalidInput("inactive entropy cell"))?;
+        self.materials[&cell.material_id]
+            .specific_entropy_change_j_kg_k(cell.specific_h_j_kg, final_h_j_kg)?
+            .map(|specific| finite(cell.mass_kg * specific))
+            .transpose()
+    }
+
     /// Exposed ambient surface, m², after subtracting current contacts.
     pub fn exposed_area_m2(&self, id: CellId) -> Result<f64, DepositionError> {
         let cell = self

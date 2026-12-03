@@ -102,10 +102,9 @@ fn infer_port_kind(dims: Dims) -> Option<PortKind> {
 
 fn spatial_effort(port: &str) -> Option<(PortKind, Dims)> {
     match port {
-        "force_x" | "force_y" | "force_z" => Some((
-            PortKind::MechanicalForceVelocity,
-            Dims([1, 1, -2, 0, 0, 0]),
-        )),
+        "force_x" | "force_y" | "force_z" => {
+            Some((PortKind::MechanicalForceVelocity, Dims([1, 1, -2, 0, 0, 0])))
+        }
         "torque_x" | "torque_y" | "torque_z" => Some((
             PortKind::RotationalTorqueAngularVelocity,
             Dims([2, 1, -2, 0, 0, 0]),
