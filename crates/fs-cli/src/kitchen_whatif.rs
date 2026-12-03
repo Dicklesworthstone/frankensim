@@ -37,6 +37,25 @@
 //! | `set_hood` | `hood_id`, optional `hood` (add or resize), optional `operation` (fields of `operation.hoods.<id>`, e.g. `side_panel_fraction`) |
 //! | `set_operation` | `patch`: an RFC 7396 JSON merge patch on the request's `operation` |
 //! | `set_routes` | `patch`: an RFC 7396 JSON merge patch on the `--rush` menu routes |
+//! | `electrify` | `voltage_v`, `phases` (the new branch circuits'), `fixtures`: `{id: counterpart}` |
+//!
+//! `electrify` (`frankensim-hzfis.8`) swaps each named gas appliance for an electric or
+//! induction counterpart of the same production capacity. A counterpart gives its
+//! `heating_source` (`ElectricResistance` or `InductionCoil`) and `archetype_id`, and either
+//! `references` (`{gas, electric}`: two committed records of one ASTM test, whose measured
+//! production capacity per input scales the gas appliance's input to the counterpart's) or
+//! `rated_power_w` (typed by the operator, and labelled so). The counterpart leaves its gas
+//! header and gets its own branch circuit, `ckt-electrify-<id>`, on the smallest NEC 240.6(A)
+//! standard breaker whose 80 % continuous rating carries it. A `gas_hob` model in
+//! `operation.schedule.models` becomes an `induction_hob` model of the same units and pot, each
+//! unit's input scaled as the appliance's, with the counterpart's `band_k` and, when it gives
+//! one, its own `pot` (induction needs a magnetic one); its days keep their burner settings as
+//! power settings. A gas hob's setback setting becomes the counterpart's
+//! `setback_k`, and a typed duty's heat release the counterpart's `heat_release`. The code duty
+//! class the hood is sized to is the operator's call: a `set_operation` op beside it changes the
+//! ventilation code floor. The option's `electrified` rows give each swap's input, its basis and
+//! the circuit added; the service (`operation.service`), bill, carbon (`operation.carbon`),
+//! ventilation and heat deltas come from kitchen-run's own sections.
 //!
 //! With `--rush <tickets.csv> <menu_routes.json>` (`frankensim-hzfis.5.3`), the base and every
 //! option are also replayed through [`kitchen-rush`](crate::kitchen_rush) on the same tickets:
@@ -68,11 +87,14 @@ use std::fs;
 use std::path::Path;
 
 use fs_blake3::hash_bytes;
-use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
+use fs_scenario::kitchen::{
+    ElectricalPhase, JsonValue, parse_canonical_json, write_canonical_json,
+};
 
+use crate::kitchen_cook_yield::{find_reference_record, rec_num, rec_value};
 use crate::kitchen_run::{
-    Better, Flag, KITCHEN_RUN_AUTHORITY, Metric, read_bounded_utf8, report_flags, report_metrics,
-    screen_request_in, with_registry,
+    Better, Flag, KITCHEN_RUN_AUTHORITY, Metric, branch_breaker_a, read_bounded_utf8, report_flags,
+    report_metrics, screen_request_in, with_registry,
 };
 use crate::kitchen_rush::rush_in;
 use crate::{
@@ -175,9 +197,123 @@ pub enum ChangeOp {
         /// The patch (an object; `null` members delete).
         patch: JsonValue,
     },
+    /// Swap gas appliances for electric or induction counterparts of the same production
+    /// capacity, each on a new branch circuit sized for it (see the module docs).
+    Electrify {
+        /// Voltage of the new branch circuits [V].
+        voltage_v: f64,
+        /// Phases of the new branch circuits.
+        phases: ElectricalPhase,
+        /// The counterparts, by the id of the gas appliance they replace.
+        fixtures: BTreeMap<String, Counterpart>,
+    },
 }
 
-const OP_NAMES: [&str; 9] = [
+/// The electric or induction counterpart of one gas appliance in an `electrify` op.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Counterpart {
+    /// `ElectricResistance` or `InductionCoil`.
+    pub heating_source: String,
+    /// The counterpart's archetype id.
+    pub archetype_id: String,
+    /// Where its input comes from.
+    pub input: CounterpartInput,
+    /// Induction control band [K], for an appliance whose `gas_hob` model becomes an
+    /// `induction_hob` model.
+    pub band_k: Option<f64>,
+    /// The pot the induction model heats, when the gas hob's will not do (induction needs a
+    /// magnetic one); absent, the gas hob's pot is kept.
+    pub pot: Option<Obj>,
+    /// The counterpart's typed-duty heat release (`operation.heat_release.<id>`).
+    pub heat_release: Option<Obj>,
+    /// The induction set point [K] that replaces a gas hob's setback setting.
+    pub setback_k: Option<f64>,
+}
+
+/// How an `electrify` counterpart's input is found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CounterpartInput {
+    /// Two committed records of one ASTM test, a gas appliance's and an electric one's: the
+    /// counterpart's input is the gas appliance's times the gas record's measured production
+    /// capacity per input over the electric record's.
+    References {
+        /// `<standard>/<record>` of the gas appliance's record.
+        gas: String,
+        /// `<standard>/<record>` of the electric appliance's record.
+        electric: String,
+    },
+    /// The operator's rated input [W], labelled typed.
+    Typed {
+        /// Rated input [W].
+        rated_power_w: f64,
+    },
+}
+
+impl Counterpart {
+    fn parse(v: &JsonValue) -> Result<Self, String> {
+        let m = obj_of(v, "a counterpart")?;
+        only(
+            m,
+            &[
+                "heating_source",
+                "archetype_id",
+                "references",
+                "rated_power_w",
+                "band_k",
+                "pot",
+                "heat_release",
+                "setback_k",
+            ],
+        )?;
+        let heating_source = get_str(m, "heating_source")?;
+        if !["ElectricResistance", "InductionCoil"].contains(&heating_source.as_str()) {
+            return Err(format!(
+                "heating_source {heating_source:?} is not ElectricResistance or InductionCoil"
+            ));
+        }
+        let input = match (get_obj(m, "references")?, m.get("rated_power_w")) {
+            (Some(r), None) => {
+                only(&r, &["gas", "electric"]).map_err(|e| format!("references: {e}"))?;
+                CounterpartInput::References {
+                    gas: get_str(&r, "gas").map_err(|e| format!("references.{e}"))?,
+                    electric: get_str(&r, "electric").map_err(|e| format!("references.{e}"))?,
+                }
+            }
+            (None, Some(_)) => {
+                let rated_power_w = get_num(m, "rated_power_w")?;
+                if !(rated_power_w > 0.0 && rated_power_w <= 1.0e6) {
+                    return Err("rated_power_w must lie in (0, 1e6] W".to_owned());
+                }
+                CounterpartInput::Typed { rated_power_w }
+            }
+            _ => {
+                return Err(
+                    "needs exactly one of references ({gas, electric}: two records of \
+                            one ASTM test) and rated_power_w (typed)"
+                        .to_owned(),
+                );
+            }
+        };
+        let opt_num = |k: &str, lo: f64, hi: f64| -> Result<Option<f64>, String> {
+            match m.get(k) {
+                None | Some(JsonValue::Null) => Ok(None),
+                Some(JsonValue::Number(x)) if (lo..=hi).contains(x) => Ok(Some(*x)),
+                Some(_) => Err(format!("{k} must be a number in [{lo}, {hi}]")),
+            }
+        };
+        Ok(Self {
+            heating_source,
+            archetype_id: get_str(m, "archetype_id")?,
+            input,
+            band_k: opt_num("band_k", 0.1, 50.0)?,
+            pot: get_obj(m, "pot")?,
+            heat_release: get_obj(m, "heat_release")?,
+            setback_k: opt_num("setback_k", 280.0, 600.0)?,
+        })
+    }
+}
+
+const OP_NAMES: [&str; 10] = [
     "add_fixture",
     "remove_fixture",
     "move_fixture",
@@ -187,6 +323,7 @@ const OP_NAMES: [&str; 9] = [
     "set_hood",
     "set_operation",
     "set_routes",
+    "electrify",
 ];
 
 /// Fields a swap keeps: the fixture's identity and its anchor.
@@ -206,6 +343,7 @@ impl ChangeOp {
             Self::SetHood { .. } => OP_NAMES[6],
             Self::SetOperation { .. } => OP_NAMES[7],
             Self::SetRoutes { .. } => OP_NAMES[8],
+            Self::Electrify { .. } => OP_NAMES[9],
         }
     }
 
@@ -319,6 +457,35 @@ impl ChangeOp {
                     }),
                     _ => Err("patch must be an object (an RFC 7396 merge patch)".to_owned()),
                 }
+            }
+            "electrify" => {
+                only(m, &["op", "voltage_v", "phases", "fixtures"])?;
+                let voltage_v = get_num(m, "voltage_v")?;
+                if !(100.0..=1_000.0).contains(&voltage_v) {
+                    return Err("voltage_v must lie in [100, 1000] V".to_owned());
+                }
+                let phases = match get_num(m, "phases")? {
+                    n if (n - 1.0).abs() < 1.0e-9 => ElectricalPhase::SinglePhase,
+                    n if (n - 3.0).abs() < 1.0e-9 => ElectricalPhase::ThreePhase,
+                    _ => return Err("phases must be 1 or 3".to_owned()),
+                };
+                let raw = get_obj(m, "fixtures")?.ok_or("fixtures is required")?;
+                if raw.is_empty() {
+                    return Err("fixtures must name at least one gas appliance".to_owned());
+                }
+                let fixtures = raw
+                    .iter()
+                    .map(|(id, v)| {
+                        Counterpart::parse(v)
+                            .map(|c| (id.clone(), c))
+                            .map_err(|e| format!("fixtures.{id}: {e}"))
+                    })
+                    .collect::<Result<BTreeMap<_, _>, _>>()?;
+                Ok(Self::Electrify {
+                    voltage_v,
+                    phases,
+                    fixtures,
+                })
             }
             "set_schedule" => {
                 Err("set_schedule is not available yet: it needs the operating-day bill".to_owned())
@@ -441,8 +608,38 @@ impl ChangeOp {
                     "set_routes changes the menu routes, not the request; pass --rush".to_owned(),
                 );
             }
+            Self::Electrify { .. } => {
+                self.apply_in(request, Path::new("."))?;
+            }
         }
         Ok(())
+    }
+
+    /// [`Self::apply`], reading the reference records an `electrify` op names from
+    /// `data/kitchens/references` above `dir` or the working directory. Returns one row per
+    /// appliance an `electrify` op swapped (none for any other op).
+    ///
+    /// # Errors
+    /// As [`Self::apply`]; for `electrify`, an appliance that is not on gas, a record that is
+    /// missing or of another test, or a model, setback or heat release the counterpart does not
+    /// say how to carry over.
+    pub fn apply_in(&self, request: &mut JsonValue, dir: &Path) -> Result<Vec<JsonValue>, String> {
+        let Self::Electrify {
+            voltage_v,
+            phases,
+            fixtures,
+        } = self
+        else {
+            self.apply(request)?;
+            return Ok(Vec::new());
+        };
+        fixtures
+            .iter()
+            .map(|(id, c)| {
+                electrify_one(request, id, c, (*voltage_v, *phases), dir)
+                    .map_err(|e| format!("{id}: {e}"))
+            })
+            .collect()
     }
 
     /// Apply a `set_routes` op to the rush's menu routes in place.
@@ -687,6 +884,262 @@ fn merge_patch(target: Option<JsonValue>, patch: &JsonValue) -> JsonValue {
         }
     }
     JsonValue::Object(t)
+}
+
+/// Watts per Btu/h (international table Btu).
+const BTU_H_W: f64 = 1_055.055_852_62 / 3_600.0;
+
+/// The object at `path` below `m`, if every step is an object.
+fn member_mut<'a>(m: &'a mut Obj, path: &[&str]) -> Option<&'a mut Obj> {
+    path.iter().try_fold(m, |cur, k| match cur.get_mut(*k) {
+        Some(JsonValue::Object(o)) => Some(o),
+        _ => None,
+    })
+}
+
+fn record_text(record: &JsonValue, path: &str) -> String {
+    match rec_value(record, path) {
+        Ok(JsonValue::String(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// A reference record's measured production capacity [lb/h] and measured input [W].
+fn capacity_and_input(record: &JsonValue, id: &str) -> Result<(f64, f64), String> {
+    let capacity = rec_num(record, "reported.production_capacity_lb_h")
+        .or_else(|_| rec_num(record, "heavy_load.production_capacity_lb_h"))
+        .map_err(|_| format!("reference {id} reports no production capacity"))?;
+    let input_w = match (
+        rec_num(record, "appliance.measured_input_btu_h"),
+        rec_num(record, "appliance.measured_input_kw"),
+    ) {
+        (Ok(btu_h), _) => btu_h * BTU_H_W,
+        (_, Ok(kw)) => kw * 1_000.0,
+        _ => return Err(format!("reference {id} gives no measured input")),
+    };
+    if !(capacity > 0.0 && input_w > 0.0) {
+        return Err(format!(
+            "reference {id}: capacity and input must be positive"
+        ));
+    }
+    Ok((capacity, input_w))
+}
+
+/// The input [W] of the counterpart of a gas appliance of `gas_w`, and its basis.
+fn counterpart_input(
+    input: &CounterpartInput,
+    gas_w: f64,
+    dir: &Path,
+) -> Result<(f64, String), String> {
+    let (gas, electric) = match input {
+        CounterpartInput::Typed { rated_power_w } => {
+            return Ok((
+                *rated_power_w,
+                "typed: the operator's rated input".to_owned(),
+            ));
+        }
+        CounterpartInput::References { gas, electric } => (gas, electric),
+    };
+    // The working directory as an absolute path: a relative "." has no parent to climb to.
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let starts = [dir, cwd.as_path()];
+    let read = |id: &str, field: &str| -> Result<JsonValue, String> {
+        let (path, text) = find_reference_record(&starts, id, field)?;
+        parse_canonical_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let (g, e) = (
+        read(gas, "references.gas")?,
+        read(electric, "references.electric")?,
+    );
+    let test = |r: &JsonValue| {
+        record_text(r, "standard")
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
+    let standard = test(&g);
+    if standard.is_empty() || standard != test(&e) {
+        return Err(format!(
+            "references {gas} and {electric} are not records of one ASTM test"
+        ));
+    }
+    if rec_num(&g, "appliance.measured_input_btu_h").is_err() {
+        return Err(format!(
+            "reference {gas} is not a gas appliance's (no measured input in Btu/h)"
+        ));
+    }
+    if rec_num(&e, "appliance.measured_input_kw").is_err() {
+        return Err(format!(
+            "reference {electric} is not an electric appliance's (no measured input in kW)"
+        ));
+    }
+    let (pc_g, in_g) = capacity_and_input(&g, gas)?;
+    let (pc_e, in_e) = capacity_and_input(&e, electric)?;
+    let basis = format!(
+        "{standard} production capacity per input: {gas} (report {}) {pc_g:.1} lb/h at {in_g:.0} \
+         W, {electric} (report {}) {pc_e:.1} lb/h at {in_e:.0} W",
+        record_text(&g, "source.report"),
+        record_text(&e, "source.report"),
+    );
+    Ok((gas_w * (pc_g / in_g) / (pc_e / in_e), basis))
+}
+
+/// Swap the gas appliance `id` for counterpart `c` on a new branch circuit fed at `supply`
+/// (voltage, phases), and carry the swap into the request's operation.
+fn electrify_one(
+    request: &mut JsonValue,
+    id: &str,
+    c: &Counterpart,
+    supply: (f64, ElectricalPhase),
+    dir: &Path,
+) -> Result<JsonValue, String> {
+    let (voltage_v, phases) = supply;
+    let (gas_w, header) = {
+        let fixtures = list(assembly(request)?, "fixtures")?;
+        let f = entry_mut(fixtures, "fixture_id", id, "fixture")?;
+        match f.get("heating_source") {
+            Some(JsonValue::String(s)) if s == "GasBurner" => {}
+            other => {
+                return Err(format!("is not a gas appliance (heating_source {other:?})"));
+            }
+        }
+        (
+            get_num(f, "rated_power_w")?,
+            f.get("gas_header_id").cloned(),
+        )
+    };
+    let (input_w, basis) = counterpart_input(&c.input, gas_w, dir)?;
+    let input_w = input_w.round();
+    let breaker_amps = branch_breaker_a(input_w, voltage_v, phases).ok_or_else(|| {
+        format!("{input_w} W needs more than the largest standard breaker at {voltage_v} V")
+    })?;
+    let circuit_id = format!("ckt-electrify-{id}");
+    let circuits = list(assembly(request)?, "circuits")?;
+    if position(circuits, "circuit_id", &circuit_id).is_some() {
+        return Err(format!("circuit {circuit_id:?} already exists"));
+    }
+    let circuit = jo(vec![
+        ("circuit_id", js(&circuit_id)),
+        ("voltage_v", JsonValue::Number(voltage_v)),
+        ("breaker_amps", JsonValue::Number(breaker_amps)),
+        ("phases", JsonValue::Number(f64::from(phases.count()))),
+    ]);
+    circuits.push(circuit.clone());
+    let fixtures = list(assembly(request)?, "fixtures")?;
+    let f = entry_mut(fixtures, "fixture_id", id, "fixture")?;
+    f.remove("gas_header_id");
+    f.insert("heating_source".to_owned(), js(&c.heating_source));
+    f.insert("archetype_id".to_owned(), js(&c.archetype_id));
+    f.insert("rated_power_w".to_owned(), JsonValue::Number(input_w));
+    f.insert("circuit_id".to_owned(), js(&circuit_id));
+    let model = electrify_operation(root(request)?, id, c, input_w / gas_w, voltage_v)?;
+    Ok(jo(vec![
+        ("fixture_id", js(id)),
+        ("gas_input_w", JsonValue::Number(gas_w)),
+        ("gas_header_id", header.unwrap_or(JsonValue::Null)),
+        ("heating_source", js(&c.heating_source)),
+        ("archetype_id", js(&c.archetype_id)),
+        ("input_w", JsonValue::Number(input_w)),
+        ("input_basis", js(&basis)),
+        ("circuit", circuit),
+        ("model", model.map_or(JsonValue::Null, js)),
+    ]))
+}
+
+/// Carry the swap of `id` into the request's `operation`: a `gas_hob` model becomes an
+/// `induction_hob` model of the same units and pot, each unit's input times `ratio` (the
+/// counterpart's input over the gas appliance's), fed at `voltage_v`; a gas hob's setback setting
+/// becomes the counterpart's `setback_k`; a typed duty's heat release becomes the counterpart's.
+/// Returns the model change, if any.
+fn electrify_operation(
+    root: &mut Obj,
+    id: &str,
+    c: &Counterpart,
+    ratio: f64,
+    voltage_v: f64,
+) -> Result<Option<&'static str>, String> {
+    let mut changed = None;
+    if let Some(model) = member_mut(root, &["operation", "schedule", "models", id]) {
+        match model.get("kind") {
+            Some(JsonValue::String(k)) if k == "gas_hob" => {}
+            other => {
+                return Err(format!(
+                    "operation.schedule.models.{id} is a {other:?} model; electrify carries \
+                     over gas_hob models"
+                ));
+            }
+        }
+        if c.heating_source != "InductionCoil" {
+            return Err(format!(
+                "operation.schedule.models.{id} is a gas hob, whose counterpart is an induction \
+                 hob: heating_source must be InductionCoil"
+            ));
+        }
+        let band_k = c.band_k.ok_or_else(|| {
+            format!("operation.schedule.models.{id} is a gas hob: band_k (the induction control band) is required")
+        })?;
+        let input_hhv_w = get_num(model, "input_hhv_w")?;
+        let mut next = Obj::new();
+        next.insert("kind".to_owned(), js("induction_hob"));
+        for k in ["units", "pot"] {
+            if let Some(v) = model.get(k) {
+                next.insert(k.to_owned(), v.clone());
+            }
+        }
+        if let Some(pot) = &c.pot {
+            next.insert("pot".to_owned(), JsonValue::Object(pot.clone()));
+        }
+        next.insert("input_w".to_owned(), JsonValue::Number(input_hhv_w * ratio));
+        next.insert("supply_v".to_owned(), JsonValue::Number(voltage_v));
+        next.insert("band_k".to_owned(), JsonValue::Number(band_k));
+        *model = next;
+        changed = Some("gas_hob to induction_hob");
+    } else if c.band_k.is_some() || c.pot.is_some() {
+        return Err(
+            "band_k and pot are for an appliance with a gas_hob model in \
+             operation.schedule.models"
+                .to_owned(),
+        );
+    }
+    let setback = &["operation", "setback", "appliances"];
+    let has_setback = member_mut(root, setback).is_some_and(|a| a.contains_key(id));
+    match (has_setback, c.setback_k) {
+        (true, Some(k)) => {
+            if let Some(a) = member_mut(root, setback) {
+                a.insert(id.to_owned(), jo(vec![("setback_k", JsonValue::Number(k))]));
+            }
+        }
+        (true, None) => {
+            return Err(format!(
+                "operation.setback.appliances.{id} sets a burner setting: give the \
+                 counterpart's setback_k"
+            ));
+        }
+        (false, Some(_)) => {
+            return Err(format!(
+                "setback_k replaces a setback in operation.setback.appliances.{id}, which has none"
+            ));
+        }
+        (false, None) => {}
+    }
+    let had_release =
+        member_mut(root, &["operation", "heat_release"]).is_some_and(|h| h.contains_key(id));
+    match &c.heat_release {
+        Some(h) => {
+            object_at(object_at(root, "operation")?, "heat_release")?
+                .insert(id.to_owned(), JsonValue::Object(h.clone()));
+        }
+        None if had_release => {
+            return Err(format!(
+                "operation.heat_release.{id} is the gas appliance's: give the counterpart's \
+                 heat_release"
+            ));
+        }
+        None => {}
+    }
+    Ok(changed)
 }
 
 fn obj_of<'a>(v: &'a JsonValue, what: &str) -> Result<&'a Obj, String> {
@@ -1056,6 +1509,8 @@ pub struct OptionRun {
     pub report: JsonValue,
     /// Under `--rush`, the menu routes it was replayed along.
     pub routes: Option<String>,
+    /// One row per appliance its `electrify` ops swapped.
+    pub electrified: Vec<JsonValue>,
     /// What differs from the base.
     pub diff: Diff,
     /// The option's own flags.
@@ -1198,7 +1653,7 @@ pub fn whatif_rush(
         None => None,
         Some(path) => {
             let found = std::iter::once(&base_report)
-                .chain(screened.iter().map(|(_, report, _)| report))
+                .chain(screened.iter().map(|(_, report, _, _)| report))
                 .flat_map(report_metrics)
                 .find(|m| m.path == *path)
                 .ok_or_else(|| {
@@ -1230,7 +1685,7 @@ pub fn whatif_rush(
         .options
         .iter()
         .zip(screened)
-        .map(|(option, (request, report, routes))| {
+        .map(|(option, (request, report, routes, electrified))| {
             let flags = report_flags(&report);
             OptionRun {
                 name: option.name.clone(),
@@ -1242,6 +1697,7 @@ pub fn whatif_rush(
                 request,
                 report,
                 routes,
+                electrified,
                 rank: 0,
             }
         })
@@ -1334,19 +1790,21 @@ fn with_rush(
     Ok(with_registry(report))
 }
 
-/// `(canonical request, report, routes)` of one option, or its refusal: kitchen-run screens the
-/// request after every op (so a refusal names its op), kitchen-rush replays the result once.
+/// `(canonical request, report, routes, electrified rows)` of one option, or its refusal:
+/// kitchen-run screens the request after every op (so a refusal names its op), kitchen-rush
+/// replays the result once.
 fn screen_option(
     base: &Screened<'_>,
     option: &ChangeOption,
     dir: &Path,
     rush: Option<RushInput<'_>>,
-) -> Result<(String, JsonValue, Option<String>), String> {
+) -> Result<(String, JsonValue, Option<String>, Vec<JsonValue>), String> {
     let mut request = base.request.clone();
     let mut routes = base.routes.cloned();
     let mut routes_changed = false;
     let (mut text, mut report) = (base.text.to_owned(), base.report.clone());
     let mut request_changed = false;
+    let mut electrified = Vec::new();
     for (k, op) in option.ops.iter().enumerate() {
         let at = |e: String| format!("option {:?} op {k} ({}): {e}", option.name, op.name());
         if let ChangeOp::SetRoutes { .. } = op {
@@ -1357,14 +1815,14 @@ fn screen_option(
             routes_changed = true;
             continue;
         }
-        op.apply(&mut request).map_err(at)?;
+        electrified.extend(op.apply_in(&mut request, dir).map_err(at)?);
         text = canonical(&request).map_err(at)?;
         report = screen_request_in(&text, dir)
             .map_err(|e| at(format!("kitchen-run refused the result: {e}")))?;
         request_changed = true;
     }
     let Some(r) = rush else {
-        return Ok((text, report, None));
+        return Ok((text, report, None, electrified));
     };
     let routes_text = match (&routes, routes_changed) {
         (Some(v), true) => canonical(v)?,
@@ -1378,7 +1836,7 @@ fn screen_option(
             )
         })?;
     }
-    Ok((text, report, Some(routes_text)))
+    Ok((text, report, Some(routes_text), electrified))
 }
 
 fn jn(v: Option<f64>) -> JsonValue {
@@ -1469,6 +1927,9 @@ fn whatif_json(
             ];
             if let Some(routes) = &o.routes {
                 row.push(("routes_blake3", js(&blake3(routes))));
+            }
+            if !o.electrified.is_empty() {
+                row.push(("electrified", JsonValue::Array(o.electrified.clone())));
             }
             jo(row)
         })
@@ -1631,6 +2092,7 @@ fn analysis_title(analysis: &str) -> &str {
     match analysis {
         "layout" => "Layout",
         "circuits" => "Electrical circuits",
+        "service" => "Electrical service",
         "gas_headers" => "Gas headers",
         "hoods" => "Hoods",
         "walk_ins" => "Walk-in doors",
@@ -1673,6 +2135,50 @@ fn push_list(h: &mut String, items: &[String], empty: &str) {
         let _ = write!(h, "<li>{}</li>", html_escape(item));
     }
     h.push_str("</ul>\n");
+}
+
+/// The option's `electrify` swaps: appliance, counterpart, input and its basis, circuit added.
+fn push_electrified(h: &mut String, rows: &[JsonValue]) {
+    if rows.is_empty() {
+        return;
+    }
+    let field = |r: &JsonValue, path: &[&str]| -> Option<JsonValue> {
+        path.iter()
+            .try_fold(r, |cur, k| match cur {
+                JsonValue::Object(m) => m.get(*k),
+                _ => None,
+            })
+            .cloned()
+    };
+    let txt = |r: &JsonValue, path: &[&str]| match field(r, path) {
+        Some(JsonValue::String(s)) => html_escape(&s),
+        _ => String::new(),
+    };
+    let watts = |r: &JsonValue, path: &[&str]| match field(r, path) {
+        Some(JsonValue::Number(w)) => format!("{} kW", fmt_num(w / 1_000.0)),
+        _ => String::new(),
+    };
+    let amps = |r: &JsonValue| match field(r, &["circuit", "breaker_amps"]) {
+        Some(JsonValue::Number(a)) => fmt_num(a),
+        _ => String::new(),
+    };
+    h.push_str("<h3>Electrified</h3>\n<div class=\"scroll\"><table>\n");
+    h.push_str("<thead><tr><th>Appliance</th><th>Gas input</th><th>Counterpart</th><th>Input</th><th>Basis</th><th>Circuit added</th></tr></thead>\n<tbody>\n");
+    for r in rows {
+        let _ = writeln!(
+            h,
+            "<tr><td>{}</td><td>{}</td><td>{} {}</td><td>{}</td><td>{}</td><td>{} &middot; {} A</td></tr>",
+            txt(r, &["fixture_id"]),
+            watts(r, &["gas_input_w"]),
+            txt(r, &["heating_source"]),
+            txt(r, &["archetype_id"]),
+            watts(r, &["input_w"]),
+            txt(r, &["input_basis"]),
+            txt(r, &["circuit", "circuit_id"]),
+            amps(r),
+        );
+    }
+    h.push_str("</tbody>\n</table></div>\n");
 }
 
 fn headline(o: &OptionRun) -> String {
@@ -1870,6 +2376,7 @@ fn render_html(p: &Page<'_>) -> String {
             o.op_count,
             if o.op_count == 1 { "" } else { "s" }
         );
+        push_electrified(&mut h, &o.electrified);
         h.push_str("<h3>Flags gained</h3>\n");
         let gained: Vec<String> = o.diff.flags_gained.iter().map(flag_text).collect();
         push_list(&mut h, &gained, "None.");
@@ -2619,5 +3126,187 @@ mod tests {
         let mut none = String::new();
         push_startup_card(&mut none, &parse_canonical_json("{}").expect("empty"));
         assert!(none.is_empty(), "no card, no section");
+    }
+
+    /// `set_operation` giving the mall a 208 V three-phase service of `amps`, with 20 kW of
+    /// demand for the rest of the building.
+    fn service(amps: u32) -> String {
+        format!(
+            r#"{{"op":"set_operation","patch":{{"service":{{"rating_a":{amps},"voltage_v":208,"phases":3,"other_demand_w":20000}}}}}}"#
+        )
+    }
+
+    const ELECTRIFY_FRYER: &str = r#"{"op":"electrify","voltage_v":208,"phases":3,"fixtures":{"fryer-twin-1":{"heating_source":"ElectricResistance","archetype_id":"NSF-FRYER-ELEC-TWIN-50LB","rated_power_w":28000}}}"#;
+
+    fn has_flag(report: &JsonValue, code: &str) -> bool {
+        report_flags(report).iter().any(|f| f.code == code)
+    }
+
+    #[test]
+    fn a_service_too_small_is_flagged_and_an_electric_fryer_needs_a_bigger_one() {
+        // The mall's eight electric units, 21.09 kW connected: 65 % is 13.71 kW, below the two
+        // largest (the 10.8 kW combi and the 3.2 kW microwave), so the kitchen's demand is
+        // 14.0 kW and the service carries 34.0 kW.
+        let (_, report) = applied(&[service(100).as_str()]);
+        println!(
+            "case=service-100a demand_w={} utilization={}",
+            metric(&report, "service.demand_w"),
+            metric(&report, "service.utilization")
+        );
+        assert!((metric(&report, "service.kitchen_demand_w") - 14_000.0).abs() < 1e-6);
+        assert!((metric(&report, "service.demand_w") - 34_000.0).abs() < 1e-6);
+        assert!(!has_flag(&report, "SERVICE_CAPACITY_EXCEEDED"));
+        // Planted: a 60 A service (21.6 kW) is too small for it.
+        let (_, small) = applied(&[service(60).as_str()]);
+        assert!(has_flag(&small, "SERVICE_CAPACITY_EXCEEDED"));
+        // The twin gas fryer swapped for a typed 28 kW electric one on its own circuit: nine
+        // units, and the two largest (28 kW and 10.8 kW) now set the demand, 38.8 kW.
+        let (r, after) = applied(&[service(100).as_str(), ELECTRIFY_FRYER]);
+        let f = fixture(&r, "fryer-twin-1");
+        assert_eq!(f.get("heating_source"), Some(&js("ElectricResistance")));
+        assert_eq!(f.get("circuit_id"), Some(&js("ckt-electrify-fryer-twin-1")));
+        assert!(f.get("gas_header_id").is_none());
+        // 28 kW at 208 V three-phase: a 90 A breaker carries 25.9 kW continuous, 100 A 28.8 kW.
+        assert!(
+            (metric(&after, "circuits[ckt-electrify-fryer-twin-1].breaker_amps") - 100.0).abs()
+                < 1e-9
+        );
+        assert!((metric(&after, "service.kitchen_demand_w") - 38_800.0).abs() < 1e-6);
+        assert!(
+            (metric(&after, "gas_headers[gas-ng-1in].connected_firing_w") - 17_600.0).abs() < 1e-9
+        );
+        assert!(has_flag(&after, "SERVICE_CAPACITY_EXCEEDED"));
+        println!(
+            "case=electrify-fryer demand_w={} breaker_poles={} flags={:?}",
+            metric(&after, "service.demand_w"),
+            metric(&after, "service.breaker_poles"),
+            report_flags(&after)
+                .iter()
+                .map(|f| f.code)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_counterpart_from_two_f1521_records_has_the_gas_burners_capacity() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let input = CounterpartInput::References {
+            gas: "astm-f1521/f1521-gas-open-top-28k".to_owned(),
+            electric: "astm-f1521/f1521-induction-hob-2p6kw".to_owned(),
+        };
+        let (w, basis) = counterpart_input(&input, 61_500.0, dir).expect("records");
+        // 93.9 lb/h at 29,296 Btu/h against 59.0 lb/h at 2.71 kW: half the input.
+        let ratio = (93.9 / (29_296.0 * BTU_H_W)) / (59.0 / 2_710.0);
+        println!("case=f1521-pair input_w={w:.1} ratio={ratio:.5} basis={basis}");
+        assert!((w - 61_500.0 * ratio).abs() < 1e-6);
+        assert!((0.49..0.51).contains(&ratio), "{ratio}");
+        assert!(basis.contains("ASTM F1521-22") && basis.contains("501324020.02-R0"));
+        assert!(basis.contains("501325013.12-R0"), "{basis}");
+        let fryer = CounterpartInput::References {
+            gas: "astm-f1521/f1521-gas-open-top-28k".to_owned(),
+            electric: "astm-f1361/f1361-electric-fryer-17kw-50lb".to_owned(),
+        };
+        let e = counterpart_input(&fryer, 1.0, dir).expect_err("two tests");
+        assert!(e.contains("not records of one ASTM test"), "{e}");
+        let backwards = CounterpartInput::References {
+            gas: "astm-f1521/f1521-induction-hob-2p6kw".to_owned(),
+            electric: "astm-f1521/f1521-gas-open-top-28k".to_owned(),
+        };
+        let e = counterpart_input(&backwards, 1.0, dir).expect_err("not gas");
+        assert!(e.contains("is not a gas appliance's"), "{e}");
+    }
+
+    #[test]
+    fn electrify_refuses_what_it_cannot_carry_over() {
+        let refused = |ops: &[&str]| -> String {
+            let mut request = mall();
+            let mut last = Ok(());
+            for o in ops {
+                last = op(o).apply(&mut request);
+                if last.is_err() {
+                    break;
+                }
+            }
+            last.expect_err("refused")
+        };
+        let e = refused(&[
+            r#"{"op":"electrify","voltage_v":208,"phases":3,"fixtures":{"combi-6pan-1":{"heating_source":"ElectricResistance","archetype_id":"NSF-COMBI-6PAN","rated_power_w":10800}}}"#,
+        ]);
+        assert!(e.contains("combi-6pan-1: is not a gas appliance"), "{e}");
+        let e = refused(&[
+            r#"{"op":"set_operation","patch":{"heat_release":{"fryer-twin-1":{"plume_fraction":0.45,"radiant_fraction":0.1}}}}"#,
+            ELECTRIFY_FRYER,
+        ]);
+        assert!(e.contains("give the counterpart's heat_release"), "{e}");
+        let e = refused(&[
+            r#"{"op":"electrify","voltage_v":208,"phases":3,"fixtures":{"fryer-twin-1":{"heating_source":"ElectricResistance","archetype_id":"NSF-FRYER-ELEC","rated_power_w":28000,"band_k":3}}}"#,
+        ]);
+        assert!(
+            e.contains("band_k and pot are for an appliance with a gas_hob model"),
+            "{e}"
+        );
+        for (bad, why) in [
+            (
+                r#"{"op":"electrify","voltage_v":208,"phases":2,"fixtures":{"fryer-twin-1":{"heating_source":"ElectricResistance","archetype_id":"NSF-F","rated_power_w":1}}}"#,
+                "phases must be 1 or 3",
+            ),
+            (
+                r#"{"op":"electrify","voltage_v":208,"phases":3,"fixtures":{"fryer-twin-1":{"heating_source":"GasBurner","archetype_id":"NSF-F","rated_power_w":1}}}"#,
+                "is not ElectricResistance or InductionCoil",
+            ),
+            (
+                r#"{"op":"electrify","voltage_v":208,"phases":3,"fixtures":{"fryer-twin-1":{"heating_source":"InductionCoil","archetype_id":"NSF-F","rated_power_w":1,"references":{"gas":"a/b","electric":"c/d"}}}}"#,
+                "exactly one of references",
+            ),
+            (
+                r#"{"op":"electrify","voltage_v":208,"phases":3,"fixtures":{}}"#,
+                "at least one gas appliance",
+            ),
+        ] {
+            let e = ChangeOp::parse(&parse_canonical_json(bad).expect("json")).expect_err(why);
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_gas_hob_model_becomes_an_induction_model_of_the_same_pot() {
+        // A request whose six-burner range (the mall's griddle, standing in) runs a gas hob day.
+        let mut request = mall();
+        let schedule = r#"{"op":"set_operation","patch":{"schedule":{"models":{"griddle-24-1":{"kind":"gas_hob","units":2,"input_hhv_w":8800,"pilot_hhv_w":150,"pot":{"water_kg":9}}}},"setback":{"appliances":{"griddle-24-1":{"setback_setting":0.1}}}}}"#;
+        op(schedule).apply(&mut request).expect("schedule");
+        let electrify = r#"{"op":"electrify","voltage_v":208,"phases":3,"fixtures":{"griddle-24-1":{"heating_source":"InductionCoil","archetype_id":"NSF-INDUCTION-2Z","rated_power_w":8800,"band_k":3,"setback_k":330}}}"#;
+        let rows = op(electrify)
+            .apply_in(&mut request, Path::new("."))
+            .expect("electrify");
+        assert_eq!(rows.len(), 1);
+        let JsonValue::Object(root) = &mut request else {
+            panic!()
+        };
+        let model = member_mut(root, &["operation", "schedule", "models", "griddle-24-1"])
+            .expect("model")
+            .clone();
+        assert_eq!(model.get("kind"), Some(&js("induction_hob")));
+        // Typed at half the gas input: each unit's input halves too.
+        assert_eq!(model.get("input_w"), Some(&JsonValue::Number(4_400.0)));
+        assert_eq!(
+            model.get("pot"),
+            Some(&parse_canonical_json(r#"{"water_kg":9}"#).expect("pot"))
+        );
+        assert!(model.get("pilot_hhv_w").is_none());
+        let setback = member_mut(
+            root,
+            &["operation", "setback", "appliances", "griddle-24-1"],
+        )
+        .expect("setback")
+        .clone();
+        assert_eq!(setback.get("setback_k"), Some(&JsonValue::Number(330.0)));
+        let e = {
+            let mut again = mall();
+            op(schedule).apply(&mut again).expect("schedule");
+            op(&electrify.replace(r#","setback_k":330"#, ""))
+                .apply(&mut again)
+                .expect_err("setback")
+        };
+        assert!(e.contains("give the counterpart's setback_k"), "{e}");
     }
 }

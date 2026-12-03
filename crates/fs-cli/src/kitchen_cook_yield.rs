@@ -380,8 +380,13 @@ fn lethality_card(name: &str) -> Result<MicrobialSafetyCard, String> {
     }
 }
 
-/// The record `data/kitchens/references/<standard>/<id>.json` above any of `starts`.
-fn find_oven_record(starts: &[&Path], record: &str) -> Result<(PathBuf, String), String> {
+/// The record `data/kitchens/references/<standard>/<id>.json` above any of `starts`; `field`
+/// names the request field that gave `record`, for the refusal.
+pub(crate) fn find_reference_record(
+    starts: &[&Path],
+    record: &str,
+    field: &str,
+) -> Result<(PathBuf, String), String> {
     let plain = |s: &str| {
         !s.is_empty()
             && s.bytes()
@@ -390,8 +395,8 @@ fn find_oven_record(starts: &[&Path], record: &str) -> Result<(PathBuf, String),
     let parts: Vec<&str> = record.split('/').collect();
     if parts.len() != 2 || !parts.iter().all(|s| plain(s)) {
         return Err(format!(
-            "oven.astm_record {record:?} must be <standard>/<record> in lowercase letters, digits \
-             and hyphens"
+            "{field} {record:?} must be <standard>/<record> in lowercase letters, digits and \
+             hyphens"
         ));
     }
     for start in starts {
@@ -413,14 +418,14 @@ fn find_oven_record(starts: &[&Path], record: &str) -> Result<(PathBuf, String),
     ))
 }
 
-fn rec_value<'a>(record: &'a JsonValue, path: &str) -> Result<&'a JsonValue, String> {
+pub(crate) fn rec_value<'a>(record: &'a JsonValue, path: &str) -> Result<&'a JsonValue, String> {
     path.split('.').try_fold(record, |cur, key| match cur {
         JsonValue::Object(m) => m.get(key).ok_or_else(|| format!("the record lacks {path}")),
         _ => Err(format!("the record's {path} is not inside an object")),
     })
 }
 
-fn rec_num(record: &JsonValue, path: &str) -> Result<f64, String> {
+pub(crate) fn rec_num(record: &JsonValue, path: &str) -> Result<f64, String> {
     match rec_value(record, path)? {
         JsonValue::Number(x) if x.is_finite() => Ok(*x),
         _ => Err(format!("the record's {path} is not a number")),
@@ -514,7 +519,7 @@ fn parse_oven(v: &JsonValue, starts: &[&Path], food_h_w_m2_k: f64) -> Result<Ove
     let p = "oven";
     let m = obj_of(v, p)?;
     let record = str_in(m, "astm_record", p)?;
-    let (path, source) = find_oven_record(starts, record)?;
+    let (path, source) = find_reference_record(starts, record, "oven.astm_record")?;
     let rec = parse_canonical_json(&source).map_err(|e| format!("{}: {e}", path.display()))?;
     let spec = calibrate_oven(
         &rec,

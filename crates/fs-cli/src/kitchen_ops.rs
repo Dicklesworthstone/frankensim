@@ -12,7 +12,8 @@
 //!   [`UtilityDemandMeterComponent`]; each fixture's share of a day's peak is its mean power over
 //!   the peak window, so the shares sum to the peak. Electricity is priced by time-of-use window,
 //!   the month's peak at the demand rate, gas per therm (and per therm-hour of its peak when the
-//!   tariff has a gas demand charge), plus fixed charges.
+//!   tariff has a gas demand charge), plus fixed charges. With `operation.carbon` (the
+//!   operator's kg CO2 per kWh of their grid and per therm of gas), the month's CO2.
 //! - **Start-up card** (`operation.startup`): switch-on times that cut the start-up day's 900 s
 //!   peak with every listed appliance ready by its ready-by time, ties going to the least energy
 //!   spent idling before ready-by. The search is the deterministic multi-start coordinate pattern
@@ -2336,7 +2337,14 @@ pub fn operating_month(
         return Ok(None);
     };
     let Some(sv) = field(op, "schedule") else {
-        for key in ["tariff", "startup", "setback", "ventilation", "oil"] {
+        for key in [
+            "tariff",
+            "startup",
+            "setback",
+            "ventilation",
+            "oil",
+            "carbon",
+        ] {
             if field(op, key).is_some() {
                 return Err(format!("operation.{key} needs operation.schedule"));
             }
@@ -2535,6 +2543,16 @@ pub fn bill_section(
     if !has_tariff {
         not_computed.push("bill costs: needs operation.tariff".to_owned());
     }
+    let carbon = match field(op, "carbon") {
+        Some(v) => Some(carbon_json(v, month.electric_kwh, month.gas_therm)?),
+        None => {
+            not_computed.push(
+                "bill carbon: needs operation.carbon (kg_co2_per_kwh and kg_co2_per_therm)"
+                    .to_owned(),
+            );
+            None
+        }
+    };
     let mut pairs = vec![
         (
             "basis",
@@ -2570,7 +2588,39 @@ pub fn bill_section(
     if let Some(s) = setback {
         pairs.push(("setback_advisor", s));
     }
+    if let Some(c) = carbon {
+        pairs.push(("carbon", c));
+    }
     Ok(object(pairs))
+}
+
+/// The bill's `carbon` block: the month's metered electricity and gas times the operator's
+/// emission factors (`operation.carbon`; nothing is defaulted, since grid factors differ by
+/// region and year).
+fn carbon_json(v: &JsonValue, electric_kwh: f64, gas_therm: f64) -> Result<JsonValue, String> {
+    let p = "operation.carbon";
+    let m = obj_of(v, p)?;
+    let per_kwh = num_in(m, "kg_co2_per_kwh", p, 0.0, 5.0)?;
+    let per_therm = num_in(m, "kg_co2_per_therm", p, 0.0, 50.0)?;
+    let (electric, gas) = (electric_kwh * per_kwh, gas_therm * per_therm);
+    Ok(object(vec![
+        (
+            "basis",
+            text(
+                "the month's metered electricity and gas times the request's emission factors; \
+                 make-up air and fans are not in the bill",
+            ),
+        ),
+        ("kg_co2_per_kwh", num(per_kwh)),
+        ("kg_co2_per_therm", num(per_therm)),
+        ("electric_kg_per_month", num(round3(electric))),
+        ("gas_kg_per_month", num(round3(gas))),
+        ("total_kg_per_month", num(round3(electric + gas))),
+        (
+            "total_t_per_year",
+            num(round3((electric + gas) * 12.0 / 1_000.0)),
+        ),
+    ]))
 }
 
 // ---------------------------------------------------------------------------------------------

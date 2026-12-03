@@ -12,6 +12,10 @@
 //! - **Electrical:** connected load per branch circuit against the NEC 210.20
 //!   80 % continuous rating (`ElectricalCircuitSpec::max_continuous_watts`,
 //!   3-phase aware), plus powered fixtures with no circuit.
+//! - **Service** (with `operation.service`): the kitchen's demand load under the NEC 220.56
+//!   kitchen-equipment demand factors (Table 220.56 by number of units, never below the sum
+//!   of the two largest loads) plus the request's demand for the rest of the building, against
+//!   the service rating and phases; the branch circuits and breaker poles the panel carries.
 //! - **Gas:** connected firing per header against its rated capacity.
 //! - **Hoods:** which appliances sit under each hood, appliances that need a
 //!   Type I hood (the generic equipment table's `exhaust:TypeI` port, or id
@@ -76,9 +80,9 @@ use fs_blake3::hash_bytes;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::{Component, Proposal};
 use fs_scenario::kitchen::{
-    CavityClass, DiagnosticSeverity, ExhaustHoodSpec, FixtureFacing, FixtureInstance,
-    HeatingSourceKind, HoodType, JsonValue, KitchenAssembly, parse_canonical_json,
-    write_canonical_json,
+    CavityClass, DiagnosticSeverity, ElectricalCircuitSpec, ElectricalPhase, ExhaustHoodSpec,
+    FixtureFacing, FixtureInstance, HeatingSourceKind, HoodType, JsonValue, KitchenAssembly,
+    parse_canonical_json, write_canonical_json,
 };
 use fs_system::elements::kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
@@ -343,6 +347,7 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
         month.as_ref(),
         dir,
     )?;
+    let service = service_section(top.get("operation"), &assembly)?;
     let doors = walk_in_doors(&operation);
     let cold =
         crate::kitchen_cold::section(top.get("operation"), &assembly, &doors, month.as_ref(), dir)?;
@@ -354,6 +359,9 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
         dir,
     )?;
     if let JsonValue::Object(m) = &mut report {
+        if let Some(s) = service {
+            m.insert("service".to_owned(), s);
+        }
         if let Some(month) = &month {
             let bill = crate::kitchen_ops::bill_section(top.get("operation"), month)?;
             m.insert("bill".to_owned(), bill);
@@ -429,6 +437,147 @@ fn walk_in_doors(operation: &Operation) -> BTreeMap<String, crate::kitchen_cold:
             )
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Electrical service (NEC 220.56)
+// ---------------------------------------------------------------------------
+
+/// NEC 240.6(A) standard ampere ratings of inverse-time circuit breakers.
+pub const NEC_STANDARD_BREAKER_A: [f64; 37] = [
+    15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 125.0,
+    150.0, 175.0, 200.0, 225.0, 250.0, 300.0, 350.0, 400.0, 450.0, 500.0, 600.0, 700.0, 800.0,
+    1_000.0, 1_200.0, 1_600.0, 2_000.0, 2_500.0, 3_000.0, 4_000.0, 5_000.0, 6_000.0,
+];
+
+/// NEC Table 220.56 demand factor for `units` pieces of kitchen equipment: one or two units
+/// 100 %, three 90 %, four 80 %, five 70 %, six and over 65 %.
+#[must_use]
+pub const fn nec_220_56_factor(units: usize) -> f64 {
+    match units {
+        0..=2 => 1.0,
+        3 => 0.90,
+        4 => 0.80,
+        5 => 0.70,
+        _ => 0.65,
+    }
+}
+
+/// The two largest of `loads_w`, summed.
+fn two_largest_w(loads_w: &[f64]) -> f64 {
+    let mut sorted = loads_w.to_vec();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    sorted.iter().take(2).sum()
+}
+
+/// NEC 220.56 demand load of kitchen equipment whose connected loads are `loads_w`: the Table
+/// 220.56 factor for their number times their sum, never less than the two largest loads.
+#[must_use]
+pub fn nec_220_56_demand_w(loads_w: &[f64]) -> f64 {
+    let total: f64 = loads_w.iter().sum();
+    (nec_220_56_factor(loads_w.len()) * total).max(two_largest_w(loads_w))
+}
+
+/// The smallest NEC 240.6(A) standard breaker whose NEC 210.20 continuous rating (80 %, as
+/// [`ElectricalCircuitSpec::max_continuous_watts`] computes it for the circuits section) carries
+/// `load_w`; `None` above the largest.
+#[must_use]
+pub fn branch_breaker_a(load_w: f64, voltage_v: f64, phases: ElectricalPhase) -> Option<f64> {
+    NEC_STANDARD_BREAKER_A
+        .iter()
+        .copied()
+        .find(|&breaker_amps| {
+            ElectricalCircuitSpec {
+                circuit_id: String::new(),
+                voltage_v,
+                breaker_amps,
+                phases,
+            }
+            .max_continuous_watts()
+                >= load_w
+        })
+}
+
+/// Breaker poles a branch circuit takes in the panel: three for three-phase, one for a
+/// single-phase circuit from line to neutral (120 V or 277 V), two for one from line to line.
+fn breaker_poles(c: &ElectricalCircuitSpec) -> u32 {
+    match c.phases {
+        ElectricalPhase::ThreePhase => 3,
+        ElectricalPhase::SinglePhase
+            if [120.0, 277.0]
+                .iter()
+                .any(|v: &f64| (c.voltage_v - v).abs() < 1.0) =>
+        {
+            1
+        }
+        ElectricalPhase::SinglePhase => 2,
+    }
+}
+
+/// The `service` section (with `operation.service`: `rating_a`, `voltage_v`, `phases` and
+/// `other_demand_w`, the rest of the building's calculated demand). Every powered fixture of the
+/// assembly counts as a unit of kitchen equipment under NEC 220.56 (thermostatic or intermittent
+/// use); the building's HVAC, lighting and make-up air are `other_demand_w`.
+///
+/// # Errors
+/// A malformed `operation.service`.
+fn service_section(
+    operation: Option<&JsonValue>,
+    assembly: &KitchenAssembly,
+) -> Result<Option<JsonValue>, String> {
+    let Some(JsonValue::Object(op)) = operation else {
+        return Ok(None);
+    };
+    let Some(v) = field(op, "service") else {
+        return Ok(None);
+    };
+    let p = "operation.service";
+    let m = obj_of(v, p)?;
+    let rating_a = num_in(m, "rating_a", p, 1.0, 10_000.0)?;
+    let voltage_v = num_in(m, "voltage_v", p, 100.0, 1_000.0)?;
+    let phases = match num_in(m, "phases", p, 1.0, 3.0)? {
+        n if (n - 1.0).abs() < 1.0e-9 => ElectricalPhase::SinglePhase,
+        n if (n - 3.0).abs() < 1.0e-9 => ElectricalPhase::ThreePhase,
+        _ => return Err(format!("{p}.phases must be 1 or 3")),
+    };
+    let other_demand_w = num_in(m, "other_demand_w", p, 0.0, 1.0e8)?;
+    let phase_factor = match phases {
+        ElectricalPhase::SinglePhase => 1.0,
+        ElectricalPhase::ThreePhase => 3.0_f64.sqrt(),
+    };
+    let capacity_w = phase_factor * voltage_v * rating_a;
+    let units: Vec<&FixtureInstance> = assembly
+        .fixtures
+        .iter()
+        .filter(|f| is_powered_electric(f))
+        .collect();
+    let loads: Vec<f64> = units.iter().map(|f| f.rated_power_w).collect();
+    let kitchen_demand_w = nec_220_56_demand_w(&loads);
+    let demand_w = kitchen_demand_w + other_demand_w;
+    let poles: u32 = assembly.circuits.iter().map(breaker_poles).sum();
+    Ok(Some(object(vec![
+        ("basis", text(BASIS_SERVICE)),
+        ("rating_a", num(rating_a)),
+        ("voltage_v", num(voltage_v)),
+        ("phases", num(f64::from(phases.count()))),
+        ("capacity_w", num(round3(capacity_w))),
+        ("kitchen_units", num(loads.len() as f64)),
+        ("kitchen_connected_w", num(round3(loads.iter().sum()))),
+        ("demand_factor", num(nec_220_56_factor(loads.len()))),
+        ("two_largest_w", num(round3(two_largest_w(&loads)))),
+        ("kitchen_demand_w", num(round3(kitchen_demand_w))),
+        ("other_demand_w", num(other_demand_w)),
+        ("demand_w", num(round3(demand_w))),
+        ("utilization", num(round3(demand_w / capacity_w))),
+        ("headroom_w", num(round3(capacity_w - demand_w))),
+        ("over_capacity", JsonValue::Bool(demand_w > capacity_w)),
+        ("circuits", num(assembly.circuits.len() as f64)),
+        ("breaker_poles", num(f64::from(poles))),
+        (
+            "fixtures",
+            strings(units.iter().map(|f| f.fixture_id.as_str())),
+        ),
+    ])))
 }
 
 /// What a cold room needs from a kitchen-run request: the assembly, the walk-in doors and the
@@ -1741,7 +1890,7 @@ struct Analysis {
     flags: fn(&JsonValue, &mut Vec<Flag>),
 }
 
-const ANALYSES: [Analysis; 13] = [
+const ANALYSES: [Analysis; 14] = [
     Analysis {
         metrics: layout_metrics,
         flags: layout_flags,
@@ -1749,6 +1898,10 @@ const ANALYSES: [Analysis; 13] = [
     Analysis {
         metrics: circuit_metrics,
         flags: circuit_flags,
+    },
+    Analysis {
+        metrics: service_metrics,
+        flags: service_flags,
     },
     Analysis {
         metrics: gas_metrics,
@@ -1806,6 +1959,11 @@ const BASIS_CAPTURE: &str = "ungraded; Heskestad plume capture (fs-airflow hood_
 const BASIS_WALK_IN: &str = "ungraded; Gosney-Olama door infiltration (fs-airflow opening)";
 const BASIS_DEMAND_METER: &str = "ungraded; exact 900 s rolling peak of the duty schedule";
 const BASIS_DEMAND_CEILING: &str = "ungraded; connected-load ceiling, no duty schedule";
+const BASIS_SERVICE: &str = "ungraded; NEC 220.56 kitchen-equipment demand factors (Table 220.56, \
+                             never below the two largest loads; every powered fixture is a unit) \
+                             plus the request's other demand, against the full service rating";
+const BASIS_CARBON: &str =
+    "ungraded; the bill's metered month times the request's emission factors";
 
 const CIRCUIT_FIELDS: [Field; 6] = [
     ("phases", "count", Better::None),
@@ -1852,7 +2010,26 @@ const DEMAND_FIELDS: [Field; 4] = [
     ("energy_kwh", "kWh", Better::Lower),
     ("horizon_s", "s", Better::None),
 ];
+const SERVICE_FIELDS: [Field; 11] = [
+    ("capacity_w", "W", Better::None),
+    ("kitchen_units", "count", Better::None),
+    ("kitchen_connected_w", "W", Better::None),
+    ("demand_factor", "1", Better::None),
+    ("two_largest_w", "W", Better::None),
+    ("kitchen_demand_w", "W", Better::Lower),
+    ("demand_w", "W", Better::Lower),
+    ("utilization", "1", Better::Lower),
+    ("headroom_w", "W", Better::Higher),
+    ("circuits", "count", Better::None),
+    ("breaker_poles", "count", Better::None),
+];
 const BASIS_BILL: &str = "sum of the bill's appliance rows, each with its own basis";
+const BILL_CARBON_FIELDS: [Field; 4] = [
+    ("electric_kg_per_month", "kg", Better::Lower),
+    ("gas_kg_per_month", "kg", Better::Lower),
+    ("total_kg_per_month", "kg", Better::Lower),
+    ("total_t_per_year", "t", Better::Lower),
+];
 const BILL_MONTH_FIELDS: [Field; 10] = [
     ("electric_kwh", "kWh", Better::Lower),
     ("gas_therm", "therm", Better::Lower),
@@ -2705,6 +2882,21 @@ fn circuit_flags(r: &JsonValue, out: &mut Vec<Flag>) {
     }
 }
 
+fn service_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    if let Some(service) = key(r, "service") {
+        push_fields(out, "service", service, &SERVICE_FIELDS, BASIS_SERVICE);
+    }
+}
+
+fn service_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    if is_true(dotted(r, "service.over_capacity")) {
+        out.push(Flag {
+            code: "SERVICE_CAPACITY_EXCEEDED",
+            subject: "service".to_owned(),
+        });
+    }
+}
+
 fn gas_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
     push_rows(out, r, "gas_headers", "header_id", &GAS_FIELDS, BASIS_GAS);
 }
@@ -2816,6 +3008,15 @@ fn bill_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
     if let Some(month) = key(bill, "month") {
         push_fields(out, "bill.month", month, &BILL_MONTH_FIELDS, BASIS_BILL);
     }
+    if let Some(carbon) = key(bill, "carbon") {
+        push_fields(
+            out,
+            "bill.carbon",
+            carbon,
+            &BILL_CARBON_FIELDS,
+            BASIS_CARBON,
+        );
+    }
     for day in items(key(bill, "day_types")) {
         let Some(name) = string_of(key(day, "day_type")) else {
             continue;
@@ -2914,4 +3115,70 @@ pub(crate) fn read_bounded_utf8(path: &Path) -> Result<String, String> {
         ));
     }
     String::from_utf8(bytes).map_err(|e| format!("`{}` is not valid UTF-8: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nec_220_56_table_and_its_two_largest_floor() {
+        let factors: Vec<f64> = (1..=8).map(nec_220_56_factor).collect();
+        assert_eq!(factors, [1.0, 1.0, 0.90, 0.80, 0.70, 0.65, 0.65, 0.65]);
+        // Three 5 kW units: 90 %.
+        assert!((nec_220_56_demand_w(&[5_000.0; 3]) - 13_500.0).abs() < 1e-9);
+        // Six 10 kW units: 65 % of 60 kW.
+        assert!((nec_220_56_demand_w(&[10_000.0; 6]) - 39_000.0).abs() < 1e-9);
+        // A 36 kW booster heater and five 1 kW units: 65 % of 41 kW is 26.65 kW, below the two
+        // largest loads, 37 kW, which is the demand.
+        let loads = [1_000.0, 36_000.0, 1_000.0, 1_000.0, 1_000.0, 1_000.0];
+        assert!((nec_220_56_demand_w(&loads) - 37_000.0).abs() < 1e-9);
+        // Two units are always at 100 %; nothing connected draws nothing.
+        assert!((nec_220_56_demand_w(&[3_000.0, 4_000.0]) - 7_000.0).abs() < 1e-9);
+        assert!(nec_220_56_demand_w(&[]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn branch_breakers_are_the_next_standard_size_at_80_percent() {
+        // 30.9 kW at 208 V three-phase: 85.8 A, 107 A at 125 %: 110 A.
+        assert_eq!(
+            branch_breaker_a(30_900.0, 208.0, ElectricalPhase::ThreePhase),
+            Some(110.0)
+        );
+        // 1.4 kW at 120 V fits 15 A (1.44 kW continuous); 1.5 kW needs 20 A.
+        assert_eq!(
+            branch_breaker_a(1_400.0, 120.0, ElectricalPhase::SinglePhase),
+            Some(15.0)
+        );
+        assert_eq!(
+            branch_breaker_a(1_500.0, 120.0, ElectricalPhase::SinglePhase),
+            Some(20.0)
+        );
+        assert_eq!(
+            branch_breaker_a(1.0e9, 208.0, ElectricalPhase::ThreePhase),
+            None
+        );
+        let circuit = |v: f64, phases| ElectricalCircuitSpec {
+            circuit_id: String::new(),
+            voltage_v: v,
+            breaker_amps: 20.0,
+            phases,
+        };
+        assert_eq!(
+            breaker_poles(&circuit(120.0, ElectricalPhase::SinglePhase)),
+            1
+        );
+        assert_eq!(
+            breaker_poles(&circuit(277.0, ElectricalPhase::SinglePhase)),
+            1
+        );
+        assert_eq!(
+            breaker_poles(&circuit(208.0, ElectricalPhase::SinglePhase)),
+            2
+        );
+        assert_eq!(
+            breaker_poles(&circuit(480.0, ElectricalPhase::ThreePhase)),
+            3
+        );
+    }
 }
