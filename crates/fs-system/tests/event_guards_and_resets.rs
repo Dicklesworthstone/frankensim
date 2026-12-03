@@ -18,13 +18,13 @@ use fs_matdb::{
 use fs_ports::component::conformance::{Case, check_component, check_port_tangent, check_reset};
 use fs_ports::component::{
     Class, Component, ContractViolation, GuardDirection, PortRole, PortSpec, Proposal, Receipt,
-    ResetReceipt, audit_reset,
+    ResetReceipt, audit_heat_impulse, audit_reset,
 };
 use fs_ports::{PortKind, StableId};
 use fs_qty::Dims;
 use fs_system::elements::{
-    BouncingBody, BouncingState, Conductance, FlowSource, HeatCapacity, PhaseChangeCell,
-    PhaseChangeState, PhaseMode, SourceAccount, Storage, SwitchMode, ThresholdSwitch,
+    BouncingBody, BouncingState, Conductance, ElementError, FlowSource, HeatCapacity,
+    PhaseChangeCell, PhaseChangeState, PhaseMode, SourceAccount, Storage, SwitchMode, ThresholdSwitch,
     ThresholdSwitchState, Waveform,
 };
 use fs_system::{
@@ -401,6 +401,145 @@ fn contact_card_restitution_validation_refuses_bad_cards() {
 
     let negative = contact_card(-0.1, Dims::NONE);
     assert!(BouncingBody::from_contact_card(1.0, 0.0, &negative).is_err());
+}
+
+#[test]
+fn phase_change_heat_impulses_cross_fronts_and_use_the_complete_entropy_integral() {
+    let cell = PhaseChangeCell::new(1.0, 2.0, 4.0, 300.0, 400.0).unwrap();
+    let solid = cell.state_from_temperature(250.0).unwrap();
+    let mushy = cell.state_mushy(0.25).unwrap();
+    let liquid = cell.state_from_temperature(350.0).unwrap();
+    let solid_entropy = 2.0 * (300.0_f64 / 250.0).ln();
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        for (old, heat_j, kelvin, mode, transitions, entropy) in [
+            (
+                solid, 50.0, 275.0, PhaseMode::Solid, 0,
+                2.0 * (275.0_f64 / 250.0).ln(),
+            ),
+            (solid, 100.0, 300.0, PhaseMode::Mushy, 1, solid_entropy),
+            (
+                solid, 300.0, 300.0, PhaseMode::Mushy, 1,
+                solid_entropy + 200.0 / 300.0,
+            ),
+            (
+                solid, 500.0, 300.0, PhaseMode::Liquid, 2,
+                solid_entropy + 400.0 / 300.0,
+            ),
+            (
+                solid, 900.0, 400.0, PhaseMode::Liquid, 2,
+                solid_entropy + 400.0 / 300.0 + 4.0 * (400.0_f64 / 300.0).ln(),
+            ),
+            (
+                mushy, 400.0, 325.0, PhaseMode::Liquid, 1,
+                1.0 + 4.0 * (325.0_f64 / 300.0).ln(),
+            ),
+            (
+                liquid, 200.0, 400.0, PhaseMode::Liquid, 0,
+                4.0 * (400.0_f64 / 350.0).ln(),
+            ),
+        ] {
+            let mut next = old;
+            let impulse = cell
+                .receive_heat_impulse(&old, 0, heat_j, &mut next, cx)
+                .unwrap()
+                .unwrap();
+            assert_eq!(next.enthalpy_j, old.enthalpy_j + heat_j);
+            assert_eq!(cell.temperature_k(&next), kelvin);
+            assert_eq!(next.mode, mode);
+            assert_eq!(next.transitions, transitions);
+            assert!((heat_j / impulse.temperature_k - entropy).abs() < 1.0e-12);
+            audit_heat_impulse(
+                cell.ports(), 0, heat_j, &impulse, old.enthalpy_j, next.enthalpy_j,
+            )
+            .unwrap();
+        }
+        let mut next = liquid;
+        for heat_j in [0.0, 1.0e-30] {
+            let impulse = cell
+                .receive_heat_impulse(&solid, 0, heat_j, &mut next, cx)
+                .unwrap()
+                .unwrap();
+            assert_eq!(next, solid);
+            assert_eq!(impulse.temperature_k, 250.0);
+            assert_eq!(impulse.receipt.stored_change_j, 0.0);
+            assert_eq!(impulse.receipt.numerical_loss_j, heat_j);
+        }
+        next = liquid;
+        assert!(
+            cell.receive_heat_impulse(&solid, 1, 1.0, &mut next, cx)
+                .unwrap()
+                .is_none()
+        );
+        for heat_j in [-1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            assert!(
+                cell.receive_heat_impulse(&solid, 0, heat_j, &mut next, cx)
+                    .is_err()
+            );
+            assert_eq!(next, liquid);
+        }
+        cx.cancel_gate().request();
+        assert!(
+            cell.receive_heat_impulse(&solid, 0, 1.0, &mut next, cx)
+                .is_err()
+        );
+        assert_eq!(next, liquid);
+    });
+}
+
+#[test]
+fn an_impact_can_melt_a_phase_cell_without_spending_time_on_the_heat_jump() {
+    let cell = PhaseChangeCell::new(1.0, 2.0, 4.0, 300.0, 400.0).unwrap();
+    let initial = cell.state_from_temperature(250.0).unwrap();
+    let mut builder = SystemBuilder::new();
+    let ball = builder
+        .add_with_tangent(
+            "ball",
+            BouncingBody::new(1.0, 0.0, 0.5).unwrap(),
+            BouncingState::new(1.0, -40.0),
+        )
+        .unwrap();
+    let thermal = builder
+        .add_with_tangent("pcm", cell.clone(), initial)
+        .unwrap();
+    let motion = builder.port(ball, "p").unwrap();
+    let emitted = builder.port(ball, "heat").unwrap();
+    let absorbed = builder.port(thermal, "heat").unwrap();
+    builder
+        .boundary(motion, Box::new(|_, _, out| out[0] = 0.0))
+        .unwrap();
+    builder.bond(emitted, absorbed).unwrap();
+    let mut system = builder.seal().unwrap();
+    assert!(system.guess(emitted, &[250.0]));
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        let report = system
+            .step_hybrid(0.05, event_config(1.0e-12), cx)
+            .unwrap();
+        assert!(matches!(report.status, HybridStepStatus::EventReset { .. }));
+        assert_eq!(report.time_s, 0.025);
+        let state = *system.state::<PhaseChangeState>(thermal).unwrap();
+        assert_eq!(state.enthalpy_j, 1100.0);
+        assert_eq!(state.mode, PhaseMode::Liquid);
+        assert_eq!(state.transitions, 2);
+        assert_eq!(cell.temperature_k(&state), 325.0);
+        assert_eq!(
+            system.state::<BouncingState>(ball).unwrap().velocity_m_s,
+            20.0
+        );
+        assert_eq!(system.ledger().total_dissipated_j(), 600.0);
+        let entropy = 2.0 * (300.0_f64 / 250.0).ln()
+            + 400.0 / 300.0
+            + 4.0 * (325.0_f64 / 300.0).ln();
+        assert!(
+            (system.ledger().entropy_generated_j_per_k() - entropy).abs() < 1.0e-11
+        );
+        assert!(system.ledger().energy_residual_j().abs() < 1.0e-10);
+        let report = system
+            .step_hybrid_toward(0.05, 0.05, event_config(1.0e-12), cx)
+            .unwrap();
+        assert_eq!(report.status, HybridStepStatus::Advanced);
+        assert_eq!(report.time_s, 0.05);
+        assert_eq!(*system.state::<PhaseChangeState>(thermal).unwrap(), state);
+    });
 }
 
 /// PhaseChangeCell coupled through a Conductance to a hot bath crosses both
@@ -1207,8 +1346,37 @@ fn reset_at_start_audit_refusals_and_shared_multidomain_path() {
         assert!(system.ledger().energy_residual_j().abs() < 1.0e-11);
     });
 
-    // 3. `UnsupportedHeatImpulse`: routing impact heat into a PhaseChangeCell
-    // (which does not accept heat impulses) refuses cleanly and rolls back.
+    // 3. `UnsupportedHeatImpulse`: an ordinary heat receiver that deliberately
+    // keeps the default no-impulse hook refuses and rolls back.
+    struct RateOnlyCapacity(HeatCapacity);
+    impl Component for RateOnlyCapacity {
+        type State = f64;
+        type Error = ElementError;
+
+        fn ports(&self) -> &[PortSpec] {
+            self.0.ports()
+        }
+
+        fn class(&self) -> Class {
+            self.0.class()
+        }
+
+        fn stored_energy_j(&self, state: &f64) -> Result<f64, ElementError> {
+            self.0.stored_energy_j(state)
+        }
+
+        fn propose(
+            &self,
+            old: &f64,
+            dt: f64,
+            inputs: &[f64],
+            new: &mut f64,
+            outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<Proposal, ElementError> {
+            self.0.propose(old, dt, inputs, new, outputs, cx)
+        }
+    }
     let mut builder = SystemBuilder::new();
     let ball = builder
         .add_with_tangent(
@@ -1217,12 +1385,11 @@ fn reset_at_start_audit_refusals_and_shared_multidomain_path() {
             BouncingState::new(0.2, -2.0),
         )
         .unwrap();
-    let cell = PhaseChangeCell::new(1.0, 1000.0, 2000.0, 300.0, 20_000.0).unwrap();
     let pcm = builder
-        .add_with_tangent(
+        .add(
             "pcm",
-            cell.clone(),
-            cell.state_from_temperature(290.0).unwrap(),
+            RateOnlyCapacity(HeatCapacity::new(1000.0).unwrap()),
+            290.0,
         )
         .unwrap();
     let ball_p = builder.port(ball, "p").unwrap();

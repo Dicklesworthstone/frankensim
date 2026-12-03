@@ -2,13 +2,73 @@
 
 #![allow(clippy::float_cmp)]
 
+use fs_ports::component::{Class, Component, PortSpec, PortTangent, Proposal};
 use fs_system::SystemBuilder;
-use fs_system::elements::{BouncingBody, BouncingState, HeatCapacity, PhaseChangeCell};
+use fs_system::elements::{BouncingBody, BouncingState, ElementError, HeatCapacity};
 
 use super::*;
 
 const INITIAL_K: f64 = 300.0;
 const TAU_S: f64 = 0.2;
+
+// A smooth thermal storage deliberately retaining Component's default refusal
+// of instantaneous heat; the production phase-change owners accept it now.
+struct RateOnlyCapacity(HeatCapacity);
+
+impl Component for RateOnlyCapacity {
+    type State = f64;
+    type Error = ElementError;
+
+    fn ports(&self) -> &[PortSpec] {
+        self.0.ports()
+    }
+
+    fn class(&self) -> Class {
+        self.0.class()
+    }
+
+    fn stored_energy_j(&self, state: &f64) -> Result<f64, ElementError> {
+        self.0.stored_energy_j(state)
+    }
+
+    fn propose(
+        &self,
+        old: &f64,
+        dt: f64,
+        inputs: &[f64],
+        new: &mut f64,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, ElementError> {
+        self.0.propose(old, dt, inputs, new, outputs, cx)
+    }
+}
+
+impl PortTangent for RateOnlyCapacity {
+    fn jvp(
+        &self,
+        old: &f64,
+        dt: f64,
+        inputs: &[f64],
+        seeds: &[f64],
+        slots: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ElementError> {
+        self.0.jvp(old, dt, inputs, seeds, slots, cx)
+    }
+
+    fn vjp(
+        &self,
+        old: &f64,
+        dt: f64,
+        inputs: &[f64],
+        seeds: &[f64],
+        slots: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ElementError> {
+        self.0.vjp(old, dt, inputs, seeds, slots, cx)
+    }
+}
 
 fn impact_runtime(height_m: f64, refuse_heat: bool) -> AssemblyRuntime {
     let mut builder = SystemBuilder::new();
@@ -31,9 +91,13 @@ fn impact_runtime(height_m: f64, refuse_heat: bool) -> AssemblyRuntime {
     if refuse_heat {
         // This receiver cannot absorb an instantaneous heat impulse. The
         // independently heated anvil makes a prematurely published lag visible.
-        let cell = PhaseChangeCell::new(1.0, 1000.0, 2000.0, 300.0, 20_000.0).unwrap();
-        let state = cell.state_from_temperature(290.0).unwrap();
-        let receiver = builder.add_with_tangent("pcm", cell, state).unwrap();
+        let receiver = builder
+            .add_with_tangent(
+                "pcm",
+                RateOnlyCapacity(HeatCapacity::new(1000.0).unwrap()),
+                290.0,
+            )
+            .unwrap();
         let receiver_heat = builder.port(receiver, "heat").unwrap();
         builder.bond(heat, receiver_heat).unwrap();
         builder

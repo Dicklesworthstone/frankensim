@@ -1,5 +1,33 @@
 # CONTRACT: fs-system
 
+## Impact heat across lumped phase transitions
+
+`PhaseChangeCell` accepts instantaneous nonnegative heat through its
+existing scalar `heat` port. It adds the joules to enthalpy and selects
+the reached solid, mushy or liquid branch in the same atomic reset. A
+single impulse can cross both phase fronts; the transition count records
+each crossed front. The jump spends no simulation time and does not
+manufacture separate smooth steps.
+
+Delivery temperature is the enthalpy change divided by the complete
+entropy integral: `C ln(T1/T0)` on each sensible branch and
+`delta_H / T_melt` through the latent plateau. This permits the driver's
+existing impact and heat-route audit to close both energy and entropy.
+Rounding that cannot move enthalpy is booked as numerical loss and leaves
+the state and mode unchanged. Ordinary guard-driven smooth evolution is
+unchanged.
+
+Wrong ports return `None`; negative/nonfinite impulses, invalid
+temperatures, unrepresentable energy/entropy and cancellation refuse
+without changing the candidate. This remains a lumped equilibrium model,
+with no spatial Stefan-front or nonequilibrium melting claim.
+
+`tests/event_guards_and_resets.rs` includes closed-form heat and entropy
+cases across both fronts and an impact that melts a cell without advancing
+the heat-jump clock. Kernel and runtime rollback tests use explicit
+rate-only thermal receivers to retain coverage of unsupported impulses.
+
+
 ## Boundary-backed sources for adjoint studies (`3gc12.11.12`)
 
 `LoweringRegistry::with_boundary_backed_sources` lowers named constant power
