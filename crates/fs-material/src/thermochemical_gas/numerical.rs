@@ -2,10 +2,11 @@
 
 use fs_evidence::ValidityDomain;
 use fs_matdb::{InterpolationPolicy, PropertyValue, QueryPoint};
+use fs_qty::{Pressure, Temperature};
 
 use super::{
     ResolvedThermochemicalGasState, THERMAL_CONDUCTIVITY_PROPERTY, ThermochemicalGasModel,
-    coordinates, failure,
+    coordinates, failure, positive,
 };
 use crate::{MaterialError, gas::GasState};
 
@@ -25,6 +26,7 @@ pub struct ThermochemicalGasNumerics {
 struct ConstantTransport {
     domain: ValidityDomain,
     reference_point: QueryPoint,
+    reference_bounds: Option<[(f64, f64); 2]>,
     viscosity: f64,
     conductivity: f64,
 }
@@ -40,6 +42,13 @@ impl ThermochemicalGasNumerics {
     ) -> Result<(Self, ResolvedThermochemicalGasState), MaterialError> {
         let reference = model.evaluate(reference_point)?;
         let constant_transport = constant_domain(&model).map(|domain| ConstantTransport {
+            // The other axes and their types stay fixed at a point that the
+            // common support has already admitted. Only T and p can move.
+            reference_bounds: domain
+                .contains_typed(reference_point.axes(), reference_point.axis_quantities())
+                .then(|| ["temperature", "pressure"].map(|axis| {
+                    domain.bound(axis).unwrap_or((0.0, f64::MAX))
+                })),
             domain,
             reference_point: reference_point.clone(),
             viscosity: reference.state().dynamic_viscosity,
@@ -79,19 +88,48 @@ impl ThermochemicalGasNumerics {
                 .contains_typed(point.axes(), point.axis_quantities())
         {
             let (temperature, pressure) = coordinates(point)?;
-            let properties = self
-                .model
-                .thermodynamics()
-                .evaluate_properties(temperature, pressure)
-                .map_err(|error| failure("thermodynamics", error))?;
-            let gas =
-                ThermochemicalGasModel::gas_thermodynamics(temperature, pressure, properties)?;
-            return Ok(self
-                .model
-                .gas_transport_fields(&gas, transport.viscosity, transport.conductivity)?
-                .state);
+            return self.evaluate_constant_transport(temperature, pressure, transport);
         }
         self.model.evaluate(point).map(|resolved| *resolved.state())
+    }
+
+    /// Change just the absolute temperature and pressure of the reference query.
+    /// The constant-transport path can use its previously admitted axis types
+    /// and fixed values without building a new query point. `None` requests a
+    /// full typed query, including its original validation and error details.
+    pub fn evaluate_on_reference_axes(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+    ) -> Option<Result<GasState, MaterialError>> {
+        let transport = self.constant_transport.as_ref()?;
+        let bounds = transport.reference_bounds?;
+        if [temperature.value(), pressure.value()]
+            .into_iter()
+            .zip(bounds)
+            .all(|(value, (lo, hi))| positive(value) && value >= lo && value <= hi)
+        {
+            return Some(self.evaluate_constant_transport(temperature, pressure, transport));
+        }
+        None
+    }
+
+    fn evaluate_constant_transport(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+        transport: &ConstantTransport,
+    ) -> Result<GasState, MaterialError> {
+        let properties = self
+            .model
+            .thermodynamics()
+            .evaluate_properties(temperature, pressure)
+            .map_err(|error| failure("thermodynamics", error))?;
+        let gas = ThermochemicalGasModel::gas_thermodynamics(temperature, pressure, properties)?;
+        Ok(self
+            .model
+            .gas_transport_fields(&gas, transport.viscosity, transport.conductivity)?
+            .state)
     }
 }
 
@@ -123,7 +161,8 @@ mod tests {
 
     #[test]
     fn constant_transport_uses_common_support_and_keeps_source_refusals() {
-        let reference = point(300.0, 100_000.0);
+        let fixed_context = |t, p| point(t, p).with("fixture_batch", 3.0).unwrap();
+        let reference = fixed_context(300.0, 100_000.0);
         let mut gas = model(vec![0.71, 0.29], 0.001);
         for (index, binding) in gas.transport.iter_mut().enumerate() {
             let mut claims = ClaimSet::new();
@@ -137,12 +176,13 @@ mod tests {
                     dims,
                 };
                 claim.interpolation = InterpolationPolicy::ConstantWithinValidity;
-                claim.validity = claim.validity.with_quantity(
-                    "pressure",
-                    reference.axis_quantities()["pressure"],
-                    1_000.0,
-                    120_000.0 + index as f64 * 30_000.0,
-                );
+                claim.validity = claim.validity.with("fixture_batch", 2.0, 4.0)
+                    .with_quantity(
+                        "pressure",
+                        reference.axis_quantities()["pressure"],
+                        1_000.0,
+                        120_000.0 + index as f64 * 30_000.0,
+                    );
                 claims.insert_claim(claim).unwrap();
             }
             binding.material =
@@ -151,13 +191,19 @@ mod tests {
         let (numerics, _) = ThermochemicalGasNumerics::new(gas, &reference).unwrap();
         assert!(numerics.constant_transport.is_some());
         for (t, p) in [(200.0, 1_000.0), (370.0, 120_000.0), (675.0, 85_000.0)] {
-            let query = point(t, p);
+            let query = fixed_context(t, p);
+            let original = *numerics.model().evaluate(&query).unwrap().state();
+            assert_eq!(numerics.evaluate(&query).unwrap(), original);
             assert_eq!(
-                numerics.evaluate(&query).unwrap(),
-                *numerics.model().evaluate(&query).unwrap().state()
+                numerics.evaluate_on_reference_axes(Temperature::new(t), Pressure::new(p))
+                    .unwrap().unwrap(),
+                original,
             );
         }
-        let outside = point(370.0, 120_001.0);
+        for (t, p) in [(370.0, 120_001.0), (200.0, 999.0), (-1.0, 85_000.0), (370.0, f64::NAN)] {
+            assert!(numerics.evaluate_on_reference_axes(Temperature::new(t), Pressure::new(p)).is_none());
+        }
+        let outside = fixed_context(370.0, 120_001.0);
         assert_eq!(
             numerics.evaluate(&outside).unwrap_err().to_string(),
             numerics.model().evaluate(&outside).unwrap_err().to_string()
@@ -170,6 +216,7 @@ mod tests {
         let (numerics, _) =
             ThermochemicalGasNumerics::new(model(vec![0.71, 0.29], 0.001), &reference).unwrap();
         assert!(numerics.constant_transport.is_none());
+        assert!(numerics.evaluate_on_reference_axes(Temperature::new(675.0), Pressure::new(110_000.0)).is_none());
         let query = point(675.0, 110_000.0);
         let resolved = numerics.model().evaluate(&query).unwrap();
         assert_eq!(numerics.evaluate(&query).unwrap(), *resolved.state());

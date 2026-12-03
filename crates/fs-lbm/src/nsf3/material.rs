@@ -12,7 +12,7 @@ use fs_material::thermochemical_gas::energy::GasEnergySolve;
 use fs_material::thermochemical_gas::energy::increment::GasCaloricBranch;
 use fs_material::thermochemical_gas::numerical::ThermochemicalGasNumerics;
 use fs_material::thermochemical_gas::{ResolvedThermochemicalGasState, ThermochemicalGasModel};
-use fs_qty::Temperature;
+use fs_qty::{Pressure, Temperature};
 use fs_qty::semantic::Composition;
 
 mod conductivity;
@@ -252,6 +252,11 @@ impl ThermochemicalNsfGas {
 
     fn gas_state(&self, temperature_k: f64, pressure_pa: f64) -> Result<GasState, NsfError> {
         self.state_cache.resolve(temperature_k, pressure_pa, || {
+            if let Some(result) = self.model.evaluate_on_reference_axes(
+                Temperature::new(temperature_k), Pressure::new(pressure_pa),
+            ) {
+                return result.map_err(gas_error);
+            }
             self.model.evaluate(&self.point(temperature_k, pressure_pa)?).map_err(gas_error)
         })
     }
