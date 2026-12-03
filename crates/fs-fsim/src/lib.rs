@@ -15,8 +15,9 @@ pub mod sexpr;
 pub use ast::{CountUnit, CountValue, Node, NodeKind, Span};
 pub use codec::{
     AdmittedAssembly, AssemblyAnalysisMode, AssemblyRequirement, BOX_AXES, CodecRefusal,
-    DeclaredEnvelopes, GEOM_AXES, GeomEnvelope, MAX_PACK_BYTES, MAX_PACKS, PackCatalog, PackEntry,
-    PackKind, ProbeStat, TargetEnvelope, admit_assembly_source,
+    DeclaredEnvelopes, GEOM_AXES, GeomEnvelope, LiteralAdmissionPolicy, MAX_PACK_BYTES, MAX_PACKS,
+    PackCatalog, PackEntry, PackKind, ProbeStat, TargetEnvelope, UnsourcedLiteral,
+    UnsourcedLiteralKind, admit_assembly_source, admit_assembly_source_with_policy,
 };
 
 use core::fmt;

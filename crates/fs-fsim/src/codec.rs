@@ -19,7 +19,7 @@ use fs_scenario::assembly::draft::{
 use fs_scenario::assembly::{DimensionBound, MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::entity::ToleranceSource;
 use fs_scenario::{EntityCatalog, EntityDeclaration, EntityId, FrameId, InterfacePair, Scenario};
-use fs_system::CardStore;
+use fs_system::{BlockPrecision, CardStore};
 
 use crate::ast::{CountUnit, Node, NodeKind};
 
@@ -374,6 +374,39 @@ pub struct DeclaredEnvelopes {
     pub model_form: Vec<TargetEnvelope>,
 }
 
+/// Enforcement tier for unsourced dimensional literals in `.fsim` assemblies
+/// (`frankensim-rc-1109-root-3gc12.13.5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LiteralAdmissionPolicy {
+    /// First-month grace tier: admit and record findings on [`AdmittedAssembly::literal_warnings`].
+    #[default]
+    Warn,
+    /// Strict tier: refuse admission with `cli-assembly-unsourced-literal`.
+    Refuse,
+}
+
+/// Classification of an unsourced dimensional literal in an assembly declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsourcedLiteralKind {
+    /// Non-geometry physical constant written as a bare literal instead of a card reference.
+    BarePhysicalLiteral,
+    /// Geometry dimension declared without a `:source` citation or geometry envelope.
+    GeometryWithoutSource,
+}
+
+/// One dimensional literal that is neither a card reference nor a sourced geometry dimension.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnsourcedLiteral {
+    /// Enclosing declaration scope (for example ``part `balance` `` or ``source `beat` ``).
+    pub clause: String,
+    /// Parameter path within the clause (for example `geometry.tension` or `history.frequency`).
+    pub parameter: String,
+    /// Declared dimensional quantity.
+    pub value: QtyAny,
+    /// Classification of the unsourced literal.
+    pub kind: UnsourcedLiteralKind,
+}
+
 /// Admitted assembly document, Five Explicits, and resolved card store.
 pub struct AdmittedAssembly {
     /// Canonical s-expression bytes.
@@ -410,6 +443,10 @@ pub struct AdmittedAssembly {
     pub requirements: Vec<AssemblyRequirement>,
     /// Declared uncertainty envelopes.
     pub envelopes: DeclaredEnvelopes,
+    /// Declared block arithmetic precision (`f64`, `f32`, or `mixed`; defaults to `f64`).
+    pub precision: BlockPrecision,
+    /// Unsourced dimensional literals found under [`LiteralAdmissionPolicy::Warn`].
+    pub literal_warnings: Vec<UnsourcedLiteral>,
 }
 
 fn err(what: impl Into<String>) -> CodecRefusal {
@@ -604,6 +641,25 @@ fn parse_memory(n: &Node, scope: &str) -> Result<Vec<(ParameterKey, QtyAny)>, So
     Ok(state)
 }
 
+fn parse_fidelity_rungs(n: &Node, scope: &str) -> Result<Vec<FidelityRung>, SolveRefusal> {
+    if let NodeKind::List(v) = &n.kind
+        && let Some(head) = v.first()
+        && matches!(&head.kind, NodeKind::Symbol(s) if s == "ladder")
+    {
+        if v.len() < 2 {
+            return Err(err(format!(
+                "{scope}: :fidelity (ladder ...) requires at least one rung"
+            )));
+        }
+        let mut rungs = Vec::with_capacity(v.len() - 1);
+        for item in &v[1..] {
+            rungs.push(parse_fidelity(item, scope)?);
+        }
+        return Ok(rungs);
+    }
+    Ok(vec![parse_fidelity(n, scope)?])
+}
+
 fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
     match &n.kind {
         NodeKind::Symbol(s) if s == "lumped" => Ok(FidelityRung::Lumped),
@@ -630,6 +686,24 @@ fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
             },
             "modal" => Err(err(format!(
                 "{scope}: :fidelity (modal <mode_count>) requires exactly one mode_count"
+            ))),
+            "reduced-order" if v.len() == 2 => match v[1].kind {
+                NodeKind::Int(n) if n > 0 => u32::try_from(n)
+                    .map(|basis_dim| FidelityRung::ReducedOrder { basis_dim })
+                    .map_err(|_| {
+                        err(format!(
+                            "{scope}: :fidelity (reduced-order {n}) exceeds u32"
+                        ))
+                    }),
+                NodeKind::Int(n) => Err(err(format!(
+                    "{scope}: :fidelity (reduced-order {n}) requires positive basis_dim"
+                ))),
+                _ => Err(err(format!(
+                    "{scope}: :fidelity (reduced-order ...) requires integer basis_dim"
+                ))),
+            },
+            "reduced-order" => Err(err(format!(
+                "{scope}: :fidelity (reduced-order <basis_dim>) requires exactly one basis_dim"
             ))),
             "finite-element" => {
                 let kw = kwargs(&v[1..], &["order", "h-target"], scope)?;
@@ -973,9 +1047,10 @@ fn parse_controller(
     let scope = format!("controller `{name}`");
     let kw = kwargs(
         &items[2..],
-        &["sensor", "actuator", "sample-rate", "law"],
+        &["sensor", "actuator", "sample-rate", "law", "source"],
         &scope,
     )?;
+    let _ = parse_optional_source(&kw, &scope)?;
     let port = |key: &str| -> Result<(EntityId, String), SolveRefusal> {
         let [part, signal] = as_list(req(&kw, key, &scope)?, key)? else {
             return Err(err(format!("{scope} :{key} is (\"part\" \"port\")")));
@@ -1362,11 +1437,305 @@ fn bind_envelopes(
     Ok(())
 }
 
-/// Parse, admit, and resolve card packs for a `.fsim` s-expression or JSON source.
-#[allow(clippy::too_many_lines)]
+fn parse_optional_source(
+    kw: &BTreeMap<&str, &Node>,
+    scope: &str,
+) -> Result<Option<String>, SolveRefusal> {
+    let Some(node) = kw.get("source") else {
+        return Ok(None);
+    };
+    let s = as_str(node, "source")?.trim();
+    if s.is_empty() {
+        return Err(err(format!("{scope} requires non-empty :source")));
+    }
+    Ok(Some(s.to_owned()))
+}
+
+fn push_unsourced(
+    out: &mut Vec<UnsourcedLiteral>,
+    clause: &str,
+    parameter: &str,
+    value: QtyAny,
+    kind: UnsourcedLiteralKind,
+) {
+    if value.dims != Dims::NONE {
+        out.push(UnsourcedLiteral {
+            clause: clause.to_owned(),
+            parameter: parameter.to_owned(),
+            value,
+            kind,
+        });
+    }
+}
+
+fn audit_part_literals(
+    part: &DraftPartDecl,
+    sourced_parts: &BTreeSet<String>,
+    out: &mut Vec<UnsourcedLiteral>,
+) {
+    let clause = format!("part `{}`", part.name);
+    let geom_sourced = sourced_parts.contains(&part.name);
+    let mut geom = |param: &str, q: QtyAny| {
+        if !geom_sourced {
+            push_unsourced(
+                out,
+                &clause,
+                param,
+                q,
+                UnsourcedLiteralKind::GeometryWithoutSource,
+            );
+        }
+    };
+    match &part.geometry {
+        DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }) => {
+            geom("geometry.lx", *lx);
+            geom("geometry.ly", *ly);
+            geom("geometry.lz", *lz);
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { radius, height }) => {
+            geom("geometry.radius", *radius);
+            geom("geometry.height", *height);
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Sphere { radius }) => {
+            geom("geometry.radius", *radius);
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Tube {
+            inner_radius,
+            outer_radius,
+            length,
+        }) => {
+            geom("geometry.inner_radius", *inner_radius);
+            geom("geometry.outer_radius", *outer_radius);
+            geom("geometry.length", *length);
+        }
+        DraftGeometrySource::TensionedDisk(disk) => {
+            geom("geometry.radius", disk.radius);
+            geom("geometry.thickness", disk.thickness);
+            push_unsourced(
+                out,
+                &clause,
+                "geometry.tension",
+                disk.tension,
+                UnsourcedLiteralKind::BarePhysicalLiteral,
+            );
+        }
+        DraftGeometrySource::Gear(gear) => {
+            geom("geometry.module", gear.module);
+            geom("geometry.face_width", gear.face_width);
+            geom("geometry.bore_radius", gear.bore_radius);
+        }
+        DraftGeometrySource::SpiralSpring(spring) => {
+            geom("geometry.inner_radius", spring.inner_radius);
+            geom("geometry.outer_radius", spring.outer_radius);
+            geom("geometry.blade_thickness", spring.blade_thickness);
+            geom("geometry.blade_height", spring.blade_height);
+        }
+        _ => {}
+    }
+}
+
+fn audit_interface_literals(
+    iface: &DraftInterfaceDecl,
+    sourced_interfaces: &BTreeSet<String>,
+    out: &mut Vec<UnsourcedLiteral>,
+) {
+    let clause = format!("interface `{}`", iface.name);
+    let geom_sourced = sourced_interfaces.contains(&iface.name);
+    let state = match &iface.kind {
+        DraftInterfaceKind::ThermalContact { state, .. }
+        | DraftInterfaceKind::MechanicalContact { state, .. }
+        | DraftInterfaceKind::HeatRoute { state }
+        | DraftInterfaceKind::PistonFace { state }
+        | DraftInterfaceKind::HertzContact { state }
+        | DraftInterfaceKind::Rope { state, .. } => state.as_slice(),
+        DraftInterfaceKind::ShearFilm { third_body, state } => {
+            if !geom_sourced {
+                push_unsourced(
+                    out,
+                    &clause,
+                    "gap",
+                    third_body.film_thickness,
+                    UnsourcedLiteralKind::GeometryWithoutSource,
+                );
+            }
+            state.as_slice()
+        }
+        _ => &[],
+    };
+    for (k, q) in state {
+        match k.name.as_str() {
+            "area"
+            | "thickness"
+            | "gap"
+            | "station_x"
+            | "station_y"
+            | "initial_closure"
+            | "maximum_penetration"
+            | "tip_radius"
+            | "diameter"
+            | "length"
+            | "point_x"
+            | "point_y"
+            | "point_z" => {
+                if !geom_sourced {
+                    push_unsourced(
+                        out,
+                        &clause,
+                        &k.name,
+                        *q,
+                        UnsourcedLiteralKind::GeometryWithoutSource,
+                    );
+                }
+            }
+            "maximum_force" | "approach_speed" => {
+                push_unsourced(
+                    out,
+                    &clause,
+                    &k.name,
+                    *q,
+                    UnsourcedLiteralKind::BarePhysicalLiteral,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn audit_source_literals(src: &SourceDecl, out: &mut Vec<UnsourcedLiteral>) {
+    let clause = format!("source `{}`", src.name);
+    match &src.history {
+        TimeHistory::Harmonic { frequency, .. } => {
+            push_unsourced(
+                out,
+                &clause,
+                "history.frequency",
+                *frequency,
+                UnsourcedLiteralKind::BarePhysicalLiteral,
+            );
+        }
+        TimeHistory::Constant(q) if q.dims == FREQUENCY => {
+            push_unsourced(
+                out,
+                &clause,
+                "history.constant",
+                *q,
+                UnsourcedLiteralKind::BarePhysicalLiteral,
+            );
+        }
+        TimeHistory::Step { before, after, .. } => {
+            if before.dims == FREQUENCY {
+                push_unsourced(
+                    out,
+                    &clause,
+                    "history.before",
+                    *before,
+                    UnsourcedLiteralKind::BarePhysicalLiteral,
+                );
+            }
+            if after.dims == FREQUENCY {
+                push_unsourced(
+                    out,
+                    &clause,
+                    "history.after",
+                    *after,
+                    UnsourcedLiteralKind::BarePhysicalLiteral,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn audit_dimensional_literals(
+    draft: &DraftAssembly,
+    sourced_parts: &BTreeSet<String>,
+    sourced_interfaces: &BTreeSet<String>,
+) -> Vec<UnsourcedLiteral> {
+    let input = draft.input();
+    let mut out = Vec::new();
+    for part in &input.parts {
+        audit_part_literals(part, sourced_parts, &mut out);
+    }
+    for joint in &input.joints {
+        let clause = format!("joint `{}`", joint.name);
+        if let Some(q) = joint.stiffness {
+            push_unsourced(
+                &mut out,
+                &clause,
+                "stiffness",
+                q,
+                UnsourcedLiteralKind::BarePhysicalLiteral,
+            );
+        }
+        if let Some(q) = joint.damping {
+            push_unsourced(
+                &mut out,
+                &clause,
+                "damping",
+                q,
+                UnsourcedLiteralKind::BarePhysicalLiteral,
+            );
+        }
+    }
+    for iface in &input.interfaces {
+        audit_interface_literals(iface, sourced_interfaces, &mut out);
+    }
+    for src in &input.sources {
+        audit_source_literals(src, &mut out);
+    }
+    for ctrl in &input.controllers {
+        let clause = format!("controller `{}`", ctrl.name);
+        push_unsourced(
+            &mut out,
+            &clause,
+            "sample_rate",
+            ctrl.sample_rate,
+            UnsourcedLiteralKind::BarePhysicalLiteral,
+        );
+        let ControllerLaw::Pid { kp, ki, kd, .. } = &ctrl.law else {
+            continue;
+        };
+        push_unsourced(
+            &mut out,
+            &clause,
+            "law.kp",
+            *kp,
+            UnsourcedLiteralKind::BarePhysicalLiteral,
+        );
+        push_unsourced(
+            &mut out,
+            &clause,
+            "law.ki",
+            *ki,
+            UnsourcedLiteralKind::BarePhysicalLiteral,
+        );
+        push_unsourced(
+            &mut out,
+            &clause,
+            "law.kd",
+            *kd,
+            UnsourcedLiteralKind::BarePhysicalLiteral,
+        );
+    }
+    out
+}
+
+/// Parse, admit, and resolve card packs for a `.fsim` s-expression or JSON source
+/// using the first-month [`LiteralAdmissionPolicy::Warn`] tier.
 pub fn admit_assembly_source(
     source: &[u8],
     packs: &CardPackSet,
+) -> Result<AdmittedAssembly, SolveRefusal> {
+    admit_assembly_source_with_policy(source, packs, LiteralAdmissionPolicy::Warn)
+}
+
+/// Parse, admit, and resolve card packs for a `.fsim` source with an explicit
+/// dimensional-literal admission tier (`frankensim-rc-1109-root-3gc12.13.5`).
+#[allow(clippy::too_many_lines)]
+pub fn admit_assembly_source_with_policy(
+    source: &[u8],
+    packs: &CardPackSet,
+    literal_policy: LiteralAdmissionPolicy,
 ) -> Result<AdmittedAssembly, SolveRefusal> {
     let text = std::str::from_utf8(source).map_err(|e| err(format!("non-UTF-8 source: {e}")))?;
     let ast = if text.trim_start().starts_with(['{', '[']) {
@@ -1389,6 +1758,7 @@ pub fn admit_assembly_source(
         (None, false, None, None, None, None);
     let (mut ref_state, mut env, mut time_plan) = (None, None, None);
     let (mut harm_hz, mut modal_max) = (Vec::new(), 8usize);
+    let mut precision: Option<BlockPrecision> = None;
 
     let mut catalog = EntityCatalog::new();
     let root = catalog
@@ -1408,6 +1778,7 @@ pub fn admit_assembly_source(
     );
     let mut req_ids = BTreeSet::new();
     let mut envelopes = DeclaredEnvelopes::default();
+    let (mut sourced_parts, mut sourced_interfaces) = (BTreeSet::new(), BTreeSet::new());
 
     for clause in &root_items[2..] {
         let items = as_list(clause, "clause")?;
@@ -1595,11 +1966,16 @@ pub fn admit_assembly_source(
                         "expansion-query-at",
                         "physics",
                         "fidelity",
+                        "relative-tol",
                         "initial",
                         "max-work-units",
+                        "source",
                     ],
                     &scope,
                 )?;
+                if parse_optional_source(&kw, &scope)?.is_some() {
+                    sourced_parts.insert(pname.clone());
+                }
                 if kw.contains_key("query-at") {
                     if kw.contains_key("query-temp") {
                         return Err(err(format!(
@@ -1715,7 +2091,19 @@ pub fn admit_assembly_source(
                         o => return Err(err(format!("unknown domain `{o}`"))),
                     });
                 }
-                let fidelity = parse_fidelity(req(&kw, "fidelity", &scope)?, &scope)?;
+                let fidelity_rungs = parse_fidelity_rungs(req(&kw, "fidelity", &scope)?, &scope)?;
+                let relative_tol = match kw.get("relative-tol") {
+                    None => 1.0e-5,
+                    Some(node) => {
+                        let tol = as_f64(node, "relative-tol")?;
+                        if !(tol.is_finite() && tol > 0.0) {
+                            return Err(err(format!(
+                                "{scope}: :relative-tol must be positive and finite"
+                            )));
+                        }
+                        tol
+                    }
+                };
                 // The work a part's owner may do in a step: a network's dense preparation.
                 let positive = ":max-work-units is a positive integer";
                 let work = match kw.get("max-work-units").map(|n| &n.kind) {
@@ -1735,9 +2123,9 @@ pub fn admit_assembly_source(
                     materials,
                     physics,
                     fidelity: FidelityPolicy {
-                        rungs: vec![fidelity],
+                        rungs: fidelity_rungs,
                         error_budget: FidelityErrorBudget {
-                            relative_tol: 1.0e-5,
+                            relative_tol,
                             absolute_tol: QtyAny::dimensionless(1.0e-12),
                             max_work_units: Some(work),
                         },
@@ -1763,9 +2151,11 @@ pub fn admit_assembly_source(
                         "damping",
                         "stiffness",
                         "spring",
+                        "source",
                     ],
                     &scope,
                 )?;
+                let _ = parse_optional_source(&kw, &scope)?;
                 let kind = match as_sym(req(&kw, "kind", &scope)?, "joint.kind")? {
                     "fixed" => JointKind::Fixed,
                     "revolute" => JointKind::Revolute,
@@ -1863,9 +2253,13 @@ pub fn admit_assembly_source(
                         "pallet-lift-angle",
                         "draw-angle",
                         "gear-ratio",
+                        "source",
                     ],
                     &scope,
                 )?;
+                if parse_optional_source(&kw, &scope)?.is_some() {
+                    sourced_interfaces.insert(iname.clone());
+                }
                 let ea = *by_name
                     .get(as_str(req(&kw, "a", &scope)?, "a")?)
                     .ok_or_else(|| err(format!("{scope} unknown part a")))?;
@@ -2050,7 +2444,7 @@ pub fn admit_assembly_source(
                     // declared); every key it does not use is refused by name.
                     "rope" => {
                         let own = "kind a b material query-temp diameter length maximum-force \
-                                   point normal";
+                                   point normal source";
                         let other = kw
                             .keys()
                             .find(|k| !own.split_whitespace().any(|o| o == **k));
@@ -2133,8 +2527,9 @@ pub fn admit_assembly_source(
                 )?
                 .to_string();
                 let scope = format!("source `{sname}`");
-                let ok = ["part", "interface", "port", "history"];
+                let ok = ["part", "interface", "port", "history", "source"];
                 let kw = kwargs(&items[2..], &ok, &scope)?;
+                let _ = parse_optional_source(&kw, &scope)?;
                 // A part's port, or an interface's, named earlier in the file.
                 let (names, what, named) = match (kw.get("part"), kw.get("interface")) {
                     (Some(named), None) => (&by_name, "part", named),
@@ -2203,6 +2598,22 @@ pub fn admit_assembly_source(
                 });
             }
             "envelope" => parse_envelope(items, &mut envelopes)?,
+            "precision" if items.len() == 2 => {
+                if precision.is_some() {
+                    return Err(err("duplicate (precision ...) clause"));
+                }
+                let sym = as_sym(&items[1], "precision")?;
+                precision = Some(BlockPrecision::parse(sym).ok_or_else(|| {
+                    err(format!(
+                        "unsupported precision `{sym}`; expected f64, f32, or mixed"
+                    ))
+                })?);
+            }
+            "precision" => {
+                return Err(err(
+                    "(precision ...) takes exactly one symbol: f64, f32, or mixed",
+                ));
+            }
             "analysis-options" => {
                 let kw = kwargs(
                     &items[1..],
@@ -2289,6 +2700,30 @@ pub fn admit_assembly_source(
             )));
         }
     }
+    for g in &envelopes.geometry {
+        sourced_parts.insert(g.part.clone());
+    }
+    let literal_warnings = audit_dimensional_literals(&draft, &sourced_parts, &sourced_interfaces);
+    if literal_policy == LiteralAdmissionPolicy::Refuse
+        && let Some(first) = literal_warnings.first()
+    {
+        let why = match first.kind {
+            UnsourcedLiteralKind::BarePhysicalLiteral => {
+                "dimensional literal is neither a card reference nor a geometry dimension"
+            }
+            UnsourcedLiteralKind::GeometryWithoutSource => {
+                "geometry dimension has no :source citation or geometry envelope"
+            }
+        };
+        return Err(CodecRefusal {
+            code: "cli-assembly-unsourced-literal",
+            what: format!(
+                "{} parameter `{}` ({} {:?}): {why}",
+                first.clause, first.parameter, first.value.value, first.value.dims
+            ),
+            fix: "replace bare physical constants with a material/interface card or add a :source note to geometry dimensions".into(),
+        });
+    }
     let card_store = build_card_store(packs, &families)?;
     Ok(AdmittedAssembly {
         canonical_source,
@@ -2308,6 +2743,8 @@ pub fn admit_assembly_source(
         modal_max_modes: modal_max,
         requirements,
         envelopes,
+        precision: precision.unwrap_or(BlockPrecision::F64),
+        literal_warnings,
     })
 }
 
@@ -2316,6 +2753,96 @@ mod tests {
     use super::*;
 
     const VELOCITY: Dims = Dims([1, 0, -1, 0, 0, 0]);
+
+    #[test]
+    fn unsourced_bare_2p5hz_warns_in_grace_tier_and_fails_strict_admission() {
+        let bare_hz = "(assembly \"watch_cheat\" (version 1) (units \"SI\") (seed 0x1) \
+             (versions (constellation \"2026-07\") (workspace \"lint\")) \
+             (budget (wall 60s) (mem 64MiB)) \
+             (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+             (reference-state unloaded) (environment earth-lab-air) \
+             (time-plan :horizon 1s :dt 0.01s :sample-rate 100Hz) \
+             (part \"balance\" :kind rigid-body :geometry (box 0.01m 0.01m 0.002m) \
+               :source \"Calibre FS-1903 drawing\" :physics (mechanics) :fidelity lumped) \
+             (source \"beat\" :part \"balance\" :port \"mechanics\" \
+               :history (harmonic :amplitude 1N :frequency 2.5Hz :phase 0 :offset 0N)))\n";
+        let packs = PackCatalog::default();
+        // First-month grace tier admits with a structured warning naming 2.5 Hz.
+        let warned = admit_assembly_source(bare_hz.as_bytes(), &packs).unwrap();
+        assert_eq!(warned.literal_warnings.len(), 1);
+        assert_eq!(warned.literal_warnings[0].clause, "source `beat`");
+        assert_eq!(warned.literal_warnings[0].parameter, "history.frequency");
+        assert_eq!(
+            warned.literal_warnings[0].kind,
+            UnsourcedLiteralKind::BarePhysicalLiteral
+        );
+        assert!((warned.literal_warnings[0].value.value - 2.5).abs() < 1e-12);
+        // Strict tier refuses the bare 2.5 Hz literal.
+        let refused = admit_assembly_source_with_policy(
+            bare_hz.as_bytes(),
+            &packs,
+            LiteralAdmissionPolicy::Refuse,
+        )
+        .err()
+        .expect("bare 2.5 Hz should refuse");
+        assert_eq!(refused.code, "cli-assembly-unsourced-literal");
+        assert!(refused.what.contains("2.5"), "{}", refused.what);
+    }
+
+    #[test]
+    fn sourced_geometry_and_cards_pass_strict_while_unsourced_geom_and_stiffness_fail() {
+        let packs = PackCatalog::default();
+        let clean = "(assembly \"clean_geom\" (version 1) (units \"SI\") (seed 0x1) \
+             (versions (constellation \"2026-07\") (workspace \"lint\")) \
+             (budget (wall 60s) (mem 64MiB)) \
+             (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+             (reference-state unloaded) (environment earth-lab-air) \
+             (time-plan :horizon 0.1s :dt 0.01s :sample-rate 100Hz) \
+             (part \"slab\" :kind solid :geometry (box 0.048m 0.024m 0.024m) \
+               :source \"Specimen drawing DWG-01\" :physics (thermal) :fidelity lumped))\n";
+        let ok = admit_assembly_source_with_policy(
+            clean.as_bytes(),
+            &packs,
+            LiteralAdmissionPolicy::Refuse,
+        )
+        .unwrap();
+        assert!(ok.literal_warnings.is_empty());
+
+        // Removing :source makes geometry fail strict admission.
+        let no_src = clean.replace(" :source \"Specimen drawing DWG-01\"", "");
+        let g_err = admit_assembly_source_with_policy(
+            no_src.as_bytes(),
+            &packs,
+            LiteralAdmissionPolicy::Refuse,
+        )
+        .err()
+        .expect("unsourced geometry should refuse");
+        assert_eq!(g_err.code, "cli-assembly-unsourced-literal");
+        assert!(g_err.what.contains("geometry.lx"), "{}", g_err.what);
+
+        // Bare joint stiffness fails strict admission even when part geometry is sourced.
+        let stiff = clean.replace(
+            ":physics (thermal) :fidelity lumped))",
+            ":physics (mechanics) :fidelity lumped) \
+             (joint \"k\" :kind prismatic :parent root :child \"slab\" :axis (1 0 0) :stiffness 200N/m))",
+        );
+        let k_err = admit_assembly_source_with_policy(
+            stiff.as_bytes(),
+            &packs,
+            LiteralAdmissionPolicy::Refuse,
+        )
+        .err()
+        .expect("bare stiffness should refuse");
+        assert_eq!(k_err.code, "cli-assembly-unsourced-literal");
+        assert!(k_err.what.contains("stiffness"), "{}", k_err.what);
+
+        // Empty :source string is refused unconditionally.
+        let empty = clean.replace("Specimen drawing DWG-01", "   ");
+        let e_err = admit_assembly_source(empty.as_bytes(), &packs)
+            .err()
+            .expect("empty :source should refuse");
+        assert!(e_err.what.contains("non-empty :source"), "{}", e_err.what);
+    }
 
     fn admit(attrs: &str) -> Result<AdmittedAssembly, SolveRefusal> {
         admit_with(attrs, &[])
@@ -3908,6 +4435,70 @@ mod tests {
                 err.what.contains("needs a mechanical contact"),
                 "expected refusal for {flag}, got: {}",
                 err.what
+            );
+        }
+    }
+
+    #[test]
+    fn precision_and_fidelity_ladder_round_trip_and_refusals() {
+        let packs = PackCatalog::default();
+        let plain = admit("").unwrap();
+        assert_eq!(plain.precision, BlockPrecision::F64);
+        assert_eq!(plain.draft.input().parts[0].fidelity.rungs.len(), 1);
+
+        let src_base = std::str::from_utf8(&plain.canonical_source).unwrap();
+        for (tok, want) in [
+            ("f64", BlockPrecision::F64),
+            ("f32", BlockPrecision::F32),
+            ("mixed", BlockPrecision::Mixed),
+        ] {
+            let s = src_base.replace("(seed 0x1)", &format!("(seed 0x1) (precision {tok})"));
+            let a = admit_assembly_source(s.as_bytes(), &packs).expect(tok);
+            assert_eq!(a.precision, want);
+        }
+
+        let ladder_src = src_base.replace(
+            ":fidelity lumped",
+            ":fidelity (ladder (reduced-order 1) (modal 1) (modal 3) (modal 6)) :relative-tol 0.02",
+        );
+        let al = admit_assembly_source(ladder_src.as_bytes(), &packs).expect("ladder admits");
+        let fp = &al.draft.input().parts[0].fidelity;
+        assert_eq!(
+            fp.rungs,
+            vec![
+                FidelityRung::ReducedOrder { basis_dim: 1 },
+                FidelityRung::Modal { mode_count: 1 },
+                FidelityRung::Modal { mode_count: 3 },
+                FidelityRung::Modal { mode_count: 6 },
+            ]
+        );
+        assert!((fp.error_budget.relative_tol - 0.02).abs() < 1.0e-15);
+
+        for (mutated, needle) in [
+            (
+                src_base.replace("(seed 0x1)", "(seed 0x1) (precision f16)"),
+                "unsupported precision `f16`",
+            ),
+            (
+                src_base.replace("(seed 0x1)", "(seed 0x1) (precision f32) (precision mixed)"),
+                "duplicate (precision ...)",
+            ),
+            (
+                src_base.replace(":fidelity lumped", ":fidelity (ladder)"),
+                "requires at least one rung",
+            ),
+            (
+                src_base.replace(":fidelity lumped", ":fidelity lumped :relative-tol 0"),
+                ":relative-tol must be positive",
+            ),
+        ] {
+            let e = admit_assembly_source(mutated.as_bytes(), &packs)
+                .err()
+                .expect("expected refusal");
+            assert!(
+                e.what.contains(needle),
+                "expected `{needle}` in `{}`",
+                e.what
             );
         }
     }

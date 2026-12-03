@@ -49,6 +49,22 @@
   and invalid bounds refuse by name through the same s-expression/JSON codec.
   The declared order and tolerance are execution inputs, not evidence that a
   component achieves that order or a bound on accumulated trajectory error.
+- `LiteralAdmissionPolicy`, `UnsourcedLiteral`, `UnsourcedLiteralKind`,
+  `admit_assembly_source_with_policy` (`3gc12.13.5`): audits dimensional
+  literals in physical declarations that are neither card references/queries
+  nor geometry dimensions carrying a `:source` citation (or geometry envelope).
+  Default `Warn` tier records findings in `AdmittedAssembly::literal_warnings`;
+  `Refuse` tier fails with `cli-assembly-unsourced-literal`.
+- Precision and fidelity ladders (bead `frankensim-rc-1109-root-3gc12.15.5`):
+  optional top-level `(precision f64|f32|mixed)` populates
+  `AdmittedAssembly::precision` (default `BlockPrecision::F64`; duplicate or
+  unknown spellings refuse by name). A part's `:fidelity` accepts
+  `(reduced-order <basis_dim>)` (positive integer `basis_dim`) and
+  `(ladder <rung1> <rung2> ...)` (at least one rung) alongside existing rung
+  forms, and optional `:relative-tol <number>` sets `FidelitySpec::relative_tol`
+  (positive finite scalar, refused otherwise). No-claim: parsing a precision or
+  fidelity ladder declares the requested lever only; lowering, execution, and
+  error-budget accounting belong to `fs-system`, `fs-runtime`, and `fs-cli`.
 - `UNIT_DIMS`, `dims_to_unit`: shared SI display-unit table re-exported by
   `fs-cli` and `fs-runtime`. `J` is an accepted energy label alongside `N*m`;
   dimension-only display retains `N*m`, while a physical internal-energy probe
