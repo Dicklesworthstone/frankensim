@@ -1,0 +1,58 @@
+[package]
+name = "fs-kitchen-run-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "kitchen-run (with the month's bill) and kitchen-whatif in the browser: fs-cli's kitchen modules compiled unchanged for wasm32. A request and a change set go in; the report JSON and report.html come out, and nothing leaves the device."
+
+# Its own workspace, like engine-kitchen: a browser build never depends on the state of unrelated
+# native crates.
+[workspace]
+
+[lib]
+name = "fs_kitchen_run"
+crate-type = ["cdylib", "rlib"]
+# The kitchen modules' unit tests run in fs-cli; parity is tests/run_parity.test.mjs (node, on the
+# built .wasm) against crates/fs-cli/tests/kitchen_wasm_parity.rs (the native binary).
+test = false
+doctest = false
+
+[package.metadata.frankensim]
+layer = "L6"
+
+# The crates fs-cli's kitchen modules call, with fs-cli's features.
+[dependencies]
+fs-airflow = { path = "../../../crates/fs-airflow", features = ["component"] }
+fs-alloc = { path = "../../../crates/fs-alloc" }
+fs-archive = { path = "../../../crates/fs-archive" }
+fs-blake3 = { path = "../../../crates/fs-blake3" }
+fs-convection = { path = "../../../crates/fs-convection" }
+fs-em = { path = "../../../crates/fs-em", features = ["component"] }
+fs-evidence = { path = "../../../crates/fs-evidence" }
+fs-exec = { path = "../../../crates/fs-exec" }
+fs-gas = { path = "../../../crates/fs-gas", features = ["component"] }
+fs-material = { path = "../../../crates/fs-material", features = ["component"] }
+fs-math = { path = "../../../crates/fs-math" }
+fs-multiphase = { path = "../../../crates/fs-multiphase" }
+fs-porous = { path = "../../../crates/fs-porous" }
+fs-ports = { path = "../../../crates/fs-ports" }
+fs-qty = { path = "../../../crates/fs-qty" }
+fs-robust = { path = "../../../crates/fs-robust" }
+fs-scenario = { path = "../../../crates/fs-scenario" }
+fs-system = { path = "../../../crates/fs-system", features = ["conduction-slices", "constitutive", "phs", "plate-slices"] }
+fs-thermochem = { path = "../../../crates/fs-thermochem" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.128"
+asupersync = { path = "../../../../asupersync", default-features = false, features = ["wasm-browser-prod"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[lints.rust]
+unsafe_code = "forbid"

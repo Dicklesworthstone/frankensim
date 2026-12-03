@@ -1398,7 +1398,7 @@ fn cook_yield_report(
 
 /// `frankensim kitchen-opt cook-yield <request.json> <out_dir>` on the porous model.
 #[must_use]
-pub fn run(request_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandOutput {
+pub(crate) fn run(request_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandOutput {
     let source = match read_bounded_utf8(request_path) {
         Ok(s) => s,
         Err(e) => {

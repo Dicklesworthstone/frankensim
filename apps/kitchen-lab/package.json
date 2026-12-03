@@ -11,6 +11,8 @@
     "lint": "tsc --noEmit",
     "test": "node --test src/__tests__/kitchenLab.test.ts tests/kernel_parity.test.mjs",
     "test:wasm": "node --test tests/wasm_engine.test.mjs",
+    "test:run-wasm": "node --test tests/run_parity.test.mjs",
+    "test:try": "node tests/try_e2e.mjs",
     "test:e2e": "node tests/lab_e2e.mjs",
     "serve:native": "node tools/serve-native-kitchen.mjs"
   },
