@@ -7,6 +7,8 @@
 //! them. It writes OUT.kernels (pressure kernels only) and OUT.json.
 //! A tab-separated `wall_binding\tprojected` body row selects area-projected
 //! cylindrical wall traces for both `bake` and `harmonics`.
+//! The optional `wall_refinement` row supplies levels, neighbor layers and a
+//! maximum panel count for those projected traces.
 //!
 //! `replay KERNELS FLOWS BIND OUTDIR` reads an aperture-flow file written by
 //! `music_render wind --aperture-flows`, decimates its mechanical-rate flows to
@@ -16,15 +18,16 @@
 //!
 //! No source is changed: the flows are replayed exactly as solved. The body,
 //! receivers, band and DFT ladder are explicit inputs; nothing is defaulted.
-use fs_bem::helmholtz::{Medium, with_dense_workers};
+use fs_bem::helmholtz::{Medium, aperture::ApertureRefinement, with_dense_workers};
 use fs_bem::lathed_apertures::{
     LathedApertureBody, LathedApertureSpec, WallAperture, lathed_aperture_body,
-    lathed_aperture_body_projected,
+    lathed_aperture_body_projected, lathed_aperture_body_projected_refined,
 };
 use fs_bem::observation_transfers::{
     BemObservation, ProducerUncertainty, ReceiverSpec, SourceId, TransferDeclaration,
     bake_observation_transfers,
 };
+use fs_exec::CancelGate;
 use fs_math::c64::C64;
 use fs_vfit::observation::{FirKernel, MAX_OBSERVATION_ENTRIES, ObservationFir};
 use std::collections::BTreeMap;
@@ -60,11 +63,18 @@ struct Body {
     spec: LathedApertureSpec,
     medium: Medium,
     project_wall: bool,
+    wall_refinement: Option<ApertureRefinement>,
 }
 
 impl Body {
     fn mesh(&self) -> Res<LathedApertureBody> {
-        let result = if self.project_wall {
+        let result = if let Some(refinement) = self.wall_refinement {
+            lathed_aperture_body_projected_refined(
+                &self.spec,
+                refinement,
+                &CancelGate::new_clock_free(),
+            )
+        } else if self.project_wall {
             lathed_aperture_body_projected(&self.spec)
         } else {
             lathed_aperture_body(&self.spec)
@@ -83,6 +93,7 @@ fn parse_body(text: &str) -> Res<Body> {
     let (mut density, mut speed, mut around, mut step, mut fine) = (None, None, None, None, None);
     let (mut profile, mut wall, mut end) = (Vec::new(), Vec::new(), None);
     let mut project_wall = None;
+    let mut wall_refinement = None;
     for line in lines {
         let f = fields(line);
         match (f[0], f.len()) {
@@ -98,6 +109,19 @@ fn parse_body(text: &str) -> Res<Body> {
                     "centroid" => false,
                     "projected" => true,
                     _ => return Err(format!("body: unknown wall binding {:?}", f[1])),
+                });
+            }
+            ("wall_refinement", 4) if wall_refinement.is_none() => {
+                wall_refinement = Some(ApertureRefinement {
+                    levels: f[1]
+                        .parse()
+                        .map_err(|_| "body: invalid wall refinement levels")?,
+                    neighbor_layers: f[2]
+                        .parse()
+                        .map_err(|_| "body: invalid wall refinement neighbor layers")?,
+                    maximum_panels: f[3]
+                        .parse()
+                        .map_err(|_| "body: invalid wall refinement panel cap")?,
                 });
             }
             ("profile", 3) => profile.push((num(f[1], "profile x")?, num(f[2], "profile r")?)),
@@ -118,9 +142,14 @@ fn parse_body(text: &str) -> Res<Body> {
             _ => return Err(format!("body: unknown or malformed row {line:?}")),
         }
     }
+    let project_wall = project_wall.unwrap_or(false);
+    if wall_refinement.is_some() && !project_wall {
+        return Err("body: wall_refinement requires projected wall binding".into());
+    }
     let missing = |what: &str| format!("body: {what} row required");
     Ok(Body {
-        project_wall: project_wall.unwrap_or(false),
+        project_wall,
+        wall_refinement,
         spec: LathedApertureSpec {
             profile,
             around: around.ok_or_else(|| missing("around"))?,

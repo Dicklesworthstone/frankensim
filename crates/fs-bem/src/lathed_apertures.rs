@@ -8,7 +8,12 @@
 //! Both normalize each outward trace to unit volume flow on the same panel
 //! areas the solver uses. Every other panel is rigid. No chimney, riser,
 //! key cup, pad or player is represented.
+use crate::helmholtz::{
+    HelmholtzError,
+    aperture::{Aperture, ApertureRefinement, refine_aperture_supports},
+};
 use crate::{BemError, panel3d::SpherePanels, radiation_bake::lathe_profile};
+use fs_exec::CancelGate;
 use fs_math::det;
 
 /// A circular opening in the lathed wall. Azimuth is measured about +x from
@@ -87,6 +92,146 @@ pub fn lathed_aperture_body_projected(
     spec: &LathedApertureSpec,
 ) -> Result<LathedApertureBody, BemError> {
     mesh_and_bind(spec, true)
+}
+
+/// Model circular wall apertures on a locally refined closed body.
+///
+/// The shared conforming refiner splits facets around the wall trace supports.
+/// Each child receives a fresh area projection of the circle in its parent's
+/// unfolded plane. The end-cap trace is transferred with the original refiner.
+///
+/// # Errors
+/// Invalid projected body, local refinement refusal, out-of-budget work,
+/// unrepresentable projected coverage or cooperative cancellation.
+pub fn lathed_aperture_body_projected_refined(
+    spec: &LathedApertureSpec,
+    options: ApertureRefinement,
+    gate: &CancelGate,
+) -> Result<LathedApertureBody, BemError> {
+    const OPERATION: &str = "lathed aperture refinement";
+    if gate.is_requested() {
+        return Err(BemError::Cancelled {
+            operation: OPERATION,
+        });
+    }
+    let mut body = lathed_aperture_body_projected(spec)?;
+    let mut ports = Vec::with_capacity(body.traces.len());
+    for (a, shape) in spec.wall.iter().zip(body.traces.drain(..spec.wall.len())) {
+        let (sine, cosine) = det::sin_cos(a.azimuth_rad);
+        let radius = radius_at(&spec.profile, a.axial_m);
+        ports.push(Aperture {
+            shape,
+            reference_point: [a.axial_m, radius * cosine, radius * sine],
+            normal: [0.0, cosine, sine],
+        });
+    }
+    if let Some(shape) = body.traces.pop() {
+        let x = spec.profile.last().expect("validated lathe profile").0;
+        ports.push(Aperture {
+            shape,
+            reference_point: [x, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+        });
+    }
+    let selected: Vec<_> = (0..spec.wall.len()).collect();
+    let (surface, mut ports) =
+        refine_aperture_supports(&body.surface, &ports, &selected, options, gate).map_err(
+            |error| match error {
+                HelmholtzError::Cancelled => BemError::Cancelled {
+                    operation: OPERATION,
+                },
+                HelmholtzError::WorkCap { panels } => BemError::WorkEnvelopeExceeded {
+                    operation: OPERATION,
+                    requested: panels,
+                    max: options.maximum_panels,
+                },
+                HelmholtzError::BadParameter { what } | HelmholtzError::ShapeMismatch { what } => {
+                    bad("wall refinement", f64::from(options.levels), what)
+                }
+                _ => bad(
+                    "wall refinement",
+                    f64::from(options.levels),
+                    "valid bounded support refinement",
+                ),
+            },
+        )?;
+    let triangles = surface.triangles().expect("refinement retains triangles");
+    let angle = core::f64::consts::TAU / spec.around as f64;
+    let facet = det::sqrt(angle / det::sin(angle));
+    let chord_per_radian = 2.0 * det::sin(0.5 * angle) / angle;
+    for ((port, aperture), area) in ports
+        .iter_mut()
+        .zip(&spec.wall)
+        .zip(&mut body.patch_areas_m2)
+    {
+        let chart_radius = chord_per_radian * (facet * radius_at(&spec.profile, aperture.axial_m));
+        for (index, ((fraction, triangle), normal)) in port
+            .shape
+            .iter_mut()
+            .zip(triangles)
+            .zip(surface.normals())
+            .enumerate()
+        {
+            if index % 256 == 0 && gate.is_requested() {
+                return Err(BemError::Cancelled {
+                    operation: OPERATION,
+                });
+            }
+            if *fraction > 0.0 {
+                // The normal identifies the original azimuth strip. Tangential
+                // distance is affine on the strip, including child vertices.
+                let turn = core::f64::consts::TAU;
+                let theta = det::atan2(normal[2], normal[1]);
+                let mid = chart_radius * wrap_angle(theta - aperture.azimuth_rad.rem_euclid(turn));
+                let axial = triangle.map(|p| p[0] - aperture.axial_m);
+                let arc = triangle.map(|p| mid - normal[2] * p[1] + normal[1] * p[2]);
+                let circumference = chart_radius * turn;
+                *fraction = [-circumference, 0.0, circumference]
+                    .into_iter()
+                    .map(|shift| {
+                        disk_chart_fraction(axial, arc.map(|s| s + shift), aperture.radius_m)
+                    })
+                    .sum::<f64>()
+                    .clamp(0.0, 1.0);
+            }
+        }
+        *area = normalize_coverage(&mut port.shape, surface.areas())?;
+    }
+    if gate.is_requested() {
+        return Err(BemError::Cancelled {
+            operation: OPERATION,
+        });
+    }
+    body.surface = surface;
+    body.traces = ports.into_iter().map(|port| port.shape).collect();
+    Ok(body)
+}
+
+fn normalize_coverage(coverage: &mut [f64], areas: &[f64]) -> Result<f64, BemError> {
+    if coverage.iter().any(|v| !v.is_finite()) {
+        return Err(bad(
+            "aperture",
+            f64::NAN,
+            "projection must have finite panel fractions",
+        ));
+    }
+    let area: f64 = coverage
+        .iter()
+        .zip(areas)
+        .filter(|(fraction, _)| **fraction > 0.0)
+        .map(|(fraction, area)| fraction * area)
+        .sum();
+    if !(area.is_finite() && area > 0.0 && area.recip().is_finite()) {
+        return Err(bad(
+            "aperture",
+            area,
+            "has positive finite coverage and unit-flow scale",
+        ));
+    }
+    for fraction in coverage {
+        *fraction /= area;
+    }
+    Ok(area)
 }
 
 fn mesh_and_bind(
@@ -187,26 +332,7 @@ fn mesh_and_bind(
     let mut traces = Vec::new();
     let mut patch_areas_m2 = Vec::new();
     let mut bind = |name: &str, mut coverage: Vec<f64>| -> Result<(), BemError> {
-        if project_wall && coverage.iter().any(|v| !v.is_finite()) {
-            return Err(bad(
-                "aperture",
-                f64::NAN,
-                "projection must have finite panel fractions",
-            ));
-        }
-        let area: f64 = coverage
-            .iter()
-            .zip(surface.areas())
-            .filter(|(fraction, _)| **fraction > 0.0)
-            .map(|(fraction, area)| fraction * area)
-            .sum();
-        if !(area.is_finite() && area > 0.0 && area.recip().is_finite()) {
-            return Err(bad(
-                "aperture",
-                area,
-                "has positive finite coverage and unit-flow scale",
-            ));
-        }
+        let area = normalize_coverage(&mut coverage, surface.areas())?;
         if !project_wall {
             for (taken, &fraction) in owner.iter_mut().zip(&coverage) {
                 let covered = fraction > 0.0;
@@ -215,9 +341,6 @@ fn mesh_and_bind(
                 }
                 *taken |= covered;
             }
-        }
-        for fraction in &mut coverage {
-            *fraction /= area;
         }
         names.push(name.to_owned());
         traces.push(coverage);
@@ -348,13 +471,17 @@ fn projected_wall_fraction(triangle: &[[f64; 3]; 3], a: &WallAperture, radius: f
         .into_iter()
         .map(|shift| {
             let arc = azimuth.map(|t| radius * (t + shift));
-            if arc.iter().all(|&s| s >= size) || arc.iter().all(|&s| s <= -size) {
-                return 0.0;
-            }
-            unit_disk_fraction(core::array::from_fn(|i| [axial[i] / size, arc[i] / size]))
+            disk_chart_fraction(axial, arc, size)
         })
         .sum::<f64>()
         .clamp(0.0, 1.0)
+}
+
+fn disk_chart_fraction(axial: [f64; 3], arc: [f64; 3], size: f64) -> f64 {
+    if arc.iter().all(|&s| s >= size) || arc.iter().all(|&s| s <= -size) {
+        return 0.0;
+    }
+    unit_disk_fraction(core::array::from_fn(|i| [axial[i] / size, arc[i] / size]))
 }
 
 fn cross2(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -513,6 +640,53 @@ mod tests {
         assert!(lathed_aperture_body_projected(&tapered).is_err());
         tapered.wall[1].axial_m = 0.12;
         assert!(lathed_aperture_body_projected(&tapered).is_ok());
+    }
+
+    #[test]
+    fn local_refinement_resolves_the_same_circle_and_preserves_unit_flow() {
+        let declaration = spec(12, 0.002);
+        let coarse = lathed_aperture_body_projected(&declaration).unwrap();
+        let options = ApertureRefinement {
+            levels: 1,
+            neighbor_layers: 1,
+            maximum_panels: 4_096,
+        };
+        let gate = CancelGate::new_clock_free();
+        let refined = lathed_aperture_body_projected_refined(&declaration, options, &gate).unwrap();
+        assert!(refined.surface.areas().len() > coarse.surface.areas().len());
+        assert_eq!(refined.names, coarse.names);
+        let squared_speed = |body: &LathedApertureBody, i: usize| {
+            body.traces[i]
+                .iter()
+                .zip(body.surface.areas())
+                .map(|(velocity, area)| area * velocity * velocity)
+                .sum::<f64>()
+        };
+        for i in 0..refined.traces.len() {
+            let gain: f64 = refined.traces[i]
+                .iter()
+                .zip(refined.surface.areas())
+                .map(|(velocity, area)| area * velocity)
+                .sum();
+            assert!((gain - 1.0).abs() < 1e-12);
+            assert!((refined.patch_areas_m2[i] / coarse.patch_areas_m2[i] - 1.0).abs() < 1e-12);
+        }
+        for i in 0..declaration.wall.len() {
+            assert!(squared_speed(&refined, i) > squared_speed(&coarse, i));
+        }
+        let capped = ApertureRefinement {
+            maximum_panels: coarse.surface.areas().len(),
+            ..options
+        };
+        assert!(matches!(
+            lathed_aperture_body_projected_refined(&declaration, capped, &gate),
+            Err(BemError::WorkEnvelopeExceeded { .. })
+        ));
+        gate.request();
+        assert!(matches!(
+            lathed_aperture_body_projected_refined(&declaration, options, &gate),
+            Err(BemError::Cancelled { .. })
+        ));
     }
 
     /// Unit flow, disjoint apertures, the right count, and patch areas that
