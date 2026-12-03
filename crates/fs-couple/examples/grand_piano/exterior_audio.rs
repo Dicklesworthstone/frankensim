@@ -6,7 +6,7 @@ use fs_math::{c64::C64,det};
 use fs_couple::pcm_wav::decimate::Decimator;
 #[cfg(test)]
 use fs_couple::pcm_wav::encode_pcm16_wav_interleaved;
-use fs_vfit::{FitOptions,WeightPreset,vector_fit};
+use fs_vfit::{FitOptions,WeightPreset,vector_fit_transfer};
 use fs_vfit::discretize::{bilinear_state_space,DiscreteStateSpace,DiscreteStateSpaceRuntime,DelayedFilter,DigitalFilter};
 
 #[path="exterior_stream.rs"]
@@ -46,13 +46,18 @@ fn fit(omega:&[f64],values:&[C64],delay:f64,order:usize)->Result<(DiscreteStateS
     let shifted:Vec<_>=omega.iter().zip(values).map(|(w,v)| {
         let phase = -w*integer_delay_s;*v*C64::new(det::cos(phase),det::sin(phase))
     }).collect();
-    let scale=shifted.iter().map(|v|v.abs()).fold(0.0_f64,f64::max);
+    let scale=shifted.iter().step_by(2).map(|v|v.abs()).fold(0.0_f64,f64::max);
     if !scale.is_finite() {return Err("exterior transfer scale overflow".into());}
-    if scale==0. {return Ok((DiscreteStateSpace {n:0,a:vec![],b:vec![],c:vec![],d:0.,e_leftover:0.,t_s:dt},0.,0.));}
+    if scale==0. {
+        if values.iter().any(|v|v.re!=0. || v.im!=0.) {
+            return Err("zero exterior training transfer has nonzero pressure samples".into());
+        }
+        return Ok((DiscreteStateSpace {n:0,a:vec![],b:vec![],c:vec![],d:0.,e_leftover:0.,t_s:dt},0.,0.));
+    }
     let warped:Vec<_>=omega.iter().step_by(2).map(|w|2./dt*det::tan(w*dt/2.)).collect();
     // fs-vfit uses exp(+i omega t), so conjugate AND Tustin-warp training data.
     let training:Vec<_>=shifted.iter().step_by(2).map(|v|C64::new(v.re/scale,-v.im/scale)).collect();
-    let fitted=vector_fit(&warped,&training,&FitOptions {order,iterations:12,
+    let fitted=vector_fit_transfer(&warped,&training,&FitOptions {order,iterations:12,
         weights:WeightPreset::Uniform,fit_d:true,fit_e:false}).map_err(|e|e.to_string())?;
     if !fitted.model.is_stable() || fitted.model.e!=0. || !fitted.report.weighted_rms.is_finite() {
         return Err("exterior receiver fit is not finite, stable and proper".into());
@@ -208,6 +213,13 @@ mod tests {
             let actual=filter.eval(w[i]).unwrap().conj()*C64::new(phase.cos(),phase.sin());
             assert!((actual-values[i]).abs()<0.01);
         }
+        let mut changed=values.clone();
+        let training_peak=values.iter().step_by(2).map(|v|v.abs()).fold(0.0_f64,f64::max);
+        changed[1]=changed[1].scale(1.02*training_peak/changed[1].abs());
+        let (rechecked,changed_max,changed_rms)=fit(&w,&changed,delay,4).unwrap();
+        assert_eq!(rechecked,filter);
+        assert!(changed_max>m && changed_rms>r);
+
         let mut corrupt=values.clone();
         for v in corrupt.iter_mut().skip(1).step_by(2) {*v = -*v;}
         assert!(fit(&w,&corrupt,delay,4).is_err());
@@ -222,8 +234,9 @@ mod tests {
         // the reference. Both fractional phase and level must reach playback.
         for fraction in [0.,0.25,0.5,0.875] {
             let delay=(144.+fraction)/rate;
+            let gain=if fraction==0.875 {-0.8} else {0.8};
             let values:Vec<_>=w.iter().map(|omega| {
-                let phase=omega*delay;C64::new(0.8*phase.cos(),0.8*phase.sin())
+                let phase=omega*delay;C64::new(gain*phase.cos(),gain*phase.sin())
             }).collect();
             let baked=Baked::from_samples(&Samples {omega:w.clone(),values:vec![vec![values]],
                 delays_s:vec![delay],minimum_ppw:8.,maximum_condition_lower_bound:1.},16)
@@ -237,7 +250,7 @@ mod tests {
                     let time=n as f64/rate;
                     let pressure=receivers[0].step(&[(omega*time).sin()]).unwrap();
                     if n>1024 {
-                        let reference=0.8*(omega*(time-delay)).sin();
+                        let reference=gain*(omega*(time-delay)).sin();
                         error+=(pressure-reference).powi(2);signal+=reference.powi(2);
                     }
                 }
@@ -252,7 +265,8 @@ mod tests {
         let (filter,m,r)=fit(&w,&zero,0.003,4).unwrap();
         assert_eq!((m,r),(0.,0.));let mut runtime=filter.try_runtime().unwrap();
         for n in 0..100 {assert_eq!(runtime.step(n as f64).unwrap(),0.);}
-        let mut bad=zero;bad[3]=C64::new(f64::NAN,0.);assert!(fit(&w,&bad,0.003,4).is_err());
+        let mut bad=zero;bad[3]=C64::new(1e-200,0.);assert!(fit(&w,&bad,0.003,4).is_err());
+        bad[3]=C64::new(f64::NAN,0.);assert!(fit(&w,&bad,0.003,4).is_err());
     }
     #[test]
     fn out_of_band_share_is_parseval_exact_and_gates_publication() {

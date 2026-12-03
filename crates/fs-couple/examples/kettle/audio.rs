@@ -9,7 +9,7 @@ use fs_couple::{pcm_wav::{decimate::Decimator, encode_pcm16_wav_interleaved,
 use fs_exec::CancelGate;
 use fs_math::{c64::C64, det};
 use fs_plate::{ModePair, shell::head::TensionedDisk};
-use fs_vfit::{vf::{FitOptions, WeightPreset, vector_fit},
+use fs_vfit::{vf::{FitOptions, WeightPreset, vector_fit_transfer},
     discretize::{DiscreteStateSpace, DelayedFilter, DigitalFilter, bilinear_state_space}};
 use core::f64::consts::{PI, TAU};
 
@@ -90,7 +90,7 @@ fn observer(omega:&[f64], values:&[C64], order:usize)->Result<DiscreteStateSpace
     // Prewarp TRAINING frequencies for the intended output-clock realization.
     let frequencies:Vec<_>=omega.iter().step_by(2).map(|w|2.0/dt*det::tan(*w*dt/2.0)).collect();
     let response:Vec<_>=values.iter().step_by(2).map(|v|C64::new(v.re/scale,-v.im/scale)).collect();
-    let result=vector_fit(&frequencies,&response,&FitOptions {
+    let result=vector_fit_transfer(&frequencies,&response,&FitOptions {
         order,iterations:12,weights:WeightPreset::Uniform,fit_d:true,fit_e:false })?;
     if !result.model.is_stable() || result.model.e!=0.0 || !result.report.weighted_rms.is_finite() { return Err("pressure fit is not stable and proper".into()); }
     let mut filter=bilinear_state_space(&result.model,dt,0.0)?;
