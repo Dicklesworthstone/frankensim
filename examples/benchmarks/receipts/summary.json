@@ -1,0 +1,56 @@
+{
+  "authority": "Estimate-only",
+  "bead": "frankensim-rc-1109-root-3gc12.14.2",
+  "cases": [
+    "hertz_sphere_elastic",
+    "hertz_sphere_inelastic",
+    "adiabatic_gas_piston_finite_amp",
+    "stick_slip_oscillator",
+    "nonmatching_fe_thermal_contact",
+    "two_body_thermal_contact",
+    "thermo_mech_oscillator",
+    "viscous_shear_film",
+    "drum_cavity_radiation"
+  ],
+  "green_cases": 9,
+  "machine_fingerprint": {
+    "binary_sha256": "0c4167df30f6296598b3e7b4ed6a4dcde5598374734836b85e63440983063097",
+    "cpu_count": 36,
+    "machine": "arm64",
+    "processor": "arm",
+    "python": "3.15.0",
+    "system": "Darwin"
+  },
+  "named_gaps": [
+    {
+      "case": "joule_heated_wire_r_of_t",
+      "reason": "no .fsim electrical-thermal R(T) resistor owner in fs-system"
+    },
+    {
+      "case": "neumann_stefan_melting_front",
+      "reason": "no moving-front phase-change Stefan owner in fs-system"
+    },
+    {
+      "case": "zener_thermoelastic_beam",
+      "reason": "no coupled thermoelastic beam Component in fs-system"
+    },
+    {
+      "case": "luikov_conjugate_plate",
+      "reason": "no coupled heat-moisture conjugate boundary-layer owner in fs-system"
+    },
+    {
+      "case": "sommerfeld_journal_bearing",
+      "reason": "fs-tribo journal bearing not yet wired as lowered .fsim interface family"
+    },
+    {
+      "case": "eddy_current_brake",
+      "reason": "no fs-em eddy-current owner in fs-system"
+    },
+    {
+      "case": "turek_hron_fsi",
+      "reason": "no field-fluid Component on fs-ports yet"
+    }
+  ],
+  "required_min_green": 8,
+  "schema": "frankensim.coupled-benchmark-summary.v1"
+}

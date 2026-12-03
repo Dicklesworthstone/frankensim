@@ -1,0 +1,18 @@
+(assembly-study "forced_oscillator_adjoint"
+  (units si)
+  (seed 0x111201)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 60))
+  (capability (allow "fs-system") (allow "fs-adjoint") (allow "fs-dfo"))
+  (model
+    :assembly "../assemblies/forced_oscillator.fsim"
+    :materials ("../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "load" :target (source "load") :initial 10N :bounds (2N 25N)))
+  (objective :probe "mass_pos" :stat final :sense target :target 0.009m)
+  (constraint "final_vel_cap" :probe "mass_vel" :stat final :relation at-most :limit 0.32m/s)
+  (optimizer :method adjoint :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 30)
+)

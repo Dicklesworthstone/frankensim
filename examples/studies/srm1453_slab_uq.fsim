@@ -1,0 +1,26 @@
+(assembly-study "srm1453_slab_uq"
+  (units si)
+  (seed 0x111204)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 128))
+  (capability (allow "fs-system") (allow "fs-uq"))
+  (model
+    :assembly "../assemblies/srm1453_slab.fsim"
+    :materials ("../assemblies/packs/eps-nist-srm1453-2013.fsmcdpk")
+    :interfaces ()
+    :analysis stationary)
+  (kind uncertainty)
+  (variables
+    (var "lx" :target (geometry "slab" "lx") :initial 0.01343m :bounds (0.01318m 0.01368m))
+    (var "hot_face" :target (source "hot_face") :initial 307.15K :bounds (307.10K 307.20K))
+    (var "cold_face" :target (source "cold_face") :initial 287.15K :bounds (287.10K 287.20K)))
+  (uncertainty
+    :method anytime-pass-prob
+    :probe "slab_heat_rate"
+    :stat final
+    :samples 128
+    :alpha 0.05
+    :half-width 0.15
+    :propagate-cards true
+    :requirement (requirement "slab_heat_limit" :probe "slab_heat_rate" :stat final :relation at-most :limit 3.35W))
+)

@@ -1,0 +1,30 @@
+(assembly "hertz_sphere_elastic"
+  (version 1) (units "SI") (seed 0x1421)
+  (versions (constellation "2026-07") (workspace "benchmark-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.00024s :dt 0.000001s :sample-rate 1000000Hz)
+  ; Elastic Hertz impact of a 10 mm radius shagbark-hickory sphere (FPL GTR-282) on a
+  ; flat PET half-space (Matsuzawa 1959) at v0 = 0.5 m/s. Reference: Hertz-Landau-Lifshitz
+  ; closed-form peak penetration d_max, contact duration tau_c, and elastic rebound e = 1.
+  (part "ball" :kind rigid-body :geometry (sphere 0.01m)
+    :source "Hertz sphere benchmark specification (R = 10 mm)"
+    :material "carya-ovata" :query-at (T 293.15K moisture_content 0.12)
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (-0.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "anvil" :kind driven-body :geometry (box 0.1m 0.1m 0.02m)
+    :source "Hertz flat half-space backing block (100x100x20 mm)"
+    :material "polyethylene-terephthalate" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped)
+  (interface "hit" :kind hertz-contact :a "ball" :b "anvil"
+    :source "Hertz impact contact bounds"
+    :maximum-force 10000N :maximum-penetration 0.002m)
+  (source "hold" :part "anvil" :port "mechanics" :history (constant 0m/s))
+  (probe "ball_pos" :kind field-quantity :target "ball"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 1000000Hz)
+  (probe "ball_vel" :kind field-quantity :target "ball"
+    :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 1000000Hz)
+)

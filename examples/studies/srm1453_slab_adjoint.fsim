@@ -1,0 +1,17 @@
+(assembly-study "srm1453_slab_adjoint"
+  (units si)
+  (seed 0x111202)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 40))
+  (capability (allow "fs-system") (allow "fs-adjoint"))
+  (model
+    :assembly "../assemblies/srm1453_slab.fsim"
+    :materials ("../assemblies/packs/eps-nist-srm1453-2013.fsmcdpk")
+    :interfaces ()
+    :analysis stationary)
+  (kind design)
+  (variables
+    (var "lx" :target (geometry "slab" "lx") :initial 0.01343m :bounds (0.01286m 0.01388m)))
+  (objective :probe "slab_heat_rate" :stat final :sense target :target 3.16W)
+  (optimizer :method adjoint :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 15)
+)

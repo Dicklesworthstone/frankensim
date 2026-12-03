@@ -1,0 +1,18 @@
+(assembly-study "hairspring_rate_study"
+  (units si)
+  (seed 0x111203)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 24))
+  (capability (allow "fs-system") (allow "fs-dfo"))
+  (model
+    :assembly "../assemblies/balance_hairspring.fsim"
+    :materials ("../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "blade_thickness" :target (geometry "hairspring" "blade-thickness")
+      :initial 0.00005m :bounds (0.00004m 0.000065m)))
+  (objective :probe "turn" :stat beat-frequency :sense target :target 4.0Hz)
+  (optimizer :method auto :gradient-tol 1e-4 :kkt-tol 1e-5 :max-iters 20)
+)

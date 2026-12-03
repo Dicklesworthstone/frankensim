@@ -1,0 +1,29 @@
+(assembly "adiabatic_gas_piston_finite_amp"
+  (version 1) (units "SI") (seed 0x1423)
+  (versions (constellation "2026-07") (workspace "benchmark-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 300K :ambient-pressure 88000Pa)
+  (time-plan :horizon 0.12s :dt 0.00025s :sample-rate 4000Hz)
+  ; Finite-amplitude adiabatic N2 gas-piston oscillator (P0 = 88 kPa, v0 = -1.2 m/s ->
+  ; ~8% compression, P in [79, 99] kPa inside Lemmon 2004's 75..101.325 kPa domain)
+  ; testing both linear Ruchardt frequency and nonlinear anharmonic period shift against
+  ; exact energy-integral quadrature over the NASA-9 real-gas isentropic potential U(x).
+  (part "piston" :kind rigid-body :geometry (box 0.1m 0.1m 0.1m)
+    :source "Gas-piston benchmark specification (100 mm cube)"
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (-1.2m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "gas" :kind cavity :geometry (cylinder 0.15m 0.20m)
+    :source "Gas-piston cylinder specification (r = 150 mm, L0 = 200 mm)"
+    :material "N2" :query-at (pressure 88000Pa)
+    :physics (fluid) :fidelity lumped)
+  (interface "face" :kind piston-face :a "piston" :b "gas")
+  (source "ambient_pressure" :part "piston" :port "mechanics" :history (constant -6220.35345410779N))
+  (probe "piston_pos" :kind field-quantity :target "piston" :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 4000Hz)
+  (probe "piston_vel" :kind field-quantity :target "piston" :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 4000Hz)
+  (probe "gas_temp" :kind field-quantity :target "gas" :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 4000Hz)
+  (analysis-options :modal-max 4)
+)
