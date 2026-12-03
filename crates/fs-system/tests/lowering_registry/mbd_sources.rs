@@ -386,3 +386,121 @@ fn external_load_dimensions_refuse_by_source_and_port_name() {
         );
     }
 }
+
+#[test]
+fn live_body_loads_keep_native_motion_and_deliver_updated_impulse() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let gate = CancelGate::new_clock_free();
+    for memory in [false, true] {
+        let (mut input, cards) = fixture(memory);
+        let bodies = [input.parts[0].entity, input.parts[1].entity];
+        input.sources = vec![
+            port_src(
+                "push", bodies[1], "force_x",
+                TimeHistory::Constant(QtyAny::new(2.0, FORCE)),
+            ),
+            port_src(
+                "bias", bodies[1], "force_x",
+                TimeHistory::Constant(QtyAny::new(0.5, FORCE)),
+            ),
+            port_src(
+                "spin", bodies[1], "torque_z",
+                TimeHistory::Constant(QtyAny::new(0.001, TORQUE)),
+            ),
+        ];
+        let draft = DraftAssembly::admit(input, &base_scenario("spatial_loads")).unwrap();
+        let mut static_run = registry().lower(&draft, &cards).unwrap();
+        let mut live_registry = registry();
+        let force = Arc::new(AtomicU64::new(2.0_f64.to_bits()));
+        let torque = Arc::new(AtomicU64::new(0.001_f64.to_bits()));
+        for (name, cell) in [("push", Arc::clone(&force)), ("spin", Arc::clone(&torque))] {
+            live_registry
+                .bind_constant_source(
+                    name,
+                    Arc::new(move || f64::from_bits(cell.load(Ordering::Relaxed))),
+                )
+                .unwrap();
+        }
+        let mut live = live_registry.lower(&draft, &cards).unwrap();
+        assert_eq!(live.receipt.canonical_json(), static_run.receipt.canonical_json());
+        with_cx(&gate, |cx| {
+            live.system.step(0.125, cx).unwrap();
+            static_run.system.step(0.125, cx).unwrap();
+        });
+        for body in bodies {
+            assert_eq!(motion(&live, body), motion(&static_run, body));
+        }
+        assert_eq!(
+            live.system.ledger().boundary_energy_in_j().to_bits(),
+            static_run.system.ledger().boundary_energy_in_j().to_bits()
+        );
+
+        force.store((-1.0_f64).to_bits(), Ordering::Relaxed);
+        torque.store((-0.002_f64).to_bits(), Ordering::Relaxed);
+        with_cx(&gate, |cx| live.system.step(0.125, cx).unwrap());
+        let [a, b] = bodies.map(|body| motion(&live, body));
+        // Native damping is internal; the two authored body loads alone set
+        // total impulse. The unchanged bias adds beside the live force.
+        assert!((MASS_KG * (a.0[0] + b.0[0]) - 0.25).abs() < 1.0e-11);
+        assert!((INERTIA_KG_M2 * (a.1[2] + b.1[2]) + 0.000125).abs() < 1.0e-12);
+        assert!(live.system.ledger().energy_residual_j().abs() < 1.0e-11);
+
+        // A non-finite external value must not publish any native state or
+        // advance the ledger. The caller can correct it and retry.
+        let before = bodies.map(|body| motion(&live, body));
+        let time = live.system.time_s();
+        let work = live.system.ledger().boundary_energy_in_j();
+        force.store(f64::NAN.to_bits(), Ordering::Relaxed);
+        with_cx(&gate, |cx| assert!(live.system.step(0.125, cx).is_err()));
+        assert_eq!(before, bodies.map(|body| motion(&live, body)));
+        assert_eq!(time, live.system.time_s());
+        assert_eq!(work, live.system.ledger().boundary_energy_in_j());
+        force.store(0.0_f64.to_bits(), Ordering::Relaxed);
+        with_cx(&gate, |cx| live.system.step(0.125, cx).unwrap());
+    }
+}
+
+#[test]
+fn live_constant_bindings_refuse_missing_nonconstant_and_unsupported_sources() {
+    use std::sync::Arc;
+
+    for case in ["missing", "nonconstant", "unsupported"] {
+        let (mut input, cards) = fixture(true);
+        let (target, port, history) = if case == "unsupported" {
+            (
+                input.interfaces[0].entity, "drive_x",
+                TimeHistory::Constant(QtyAny::new(1.0, FORCE)),
+            )
+        } else {
+            let history = if case == "nonconstant" {
+                TimeHistory::Step {
+                    t_switch: QtyAny::new(0.5, TIME),
+                    before: QtyAny::new(1.0, FORCE),
+                    after: QtyAny::new(2.0, FORCE),
+                }
+            } else {
+                TimeHistory::Constant(QtyAny::new(1.0, FORCE))
+            };
+            (input.parts[0].entity, "force_x", history)
+        };
+        input.sources.push(port_src("command", target, port, history));
+        let draft = DraftAssembly::admit(input, &base_scenario("spatial_loads")).unwrap();
+        let mut registry = registry();
+        let name = if case == "missing" { "absent" } else { "command" };
+        registry.bind_constant_source(name, Arc::new(|| 1.0)).unwrap();
+        let why = registry.lower(&draft, &cards).err().unwrap().to_string();
+        assert!(why.contains(name), "{why}");
+        let expected = if case == "unsupported" {
+            "does not support"
+        } else {
+            "declared Constant"
+        };
+        assert!(why.contains(expected), "{why}");
+    }
+    let mut registry = registry();
+    assert!(registry.bind_constant_source("", Arc::new(|| 0.0)).is_err());
+    registry.bind_constant_source("once", Arc::new(|| 0.0)).unwrap();
+    assert!(registry.bind_constant_source("once", Arc::new(|| 1.0)).is_err());
+}

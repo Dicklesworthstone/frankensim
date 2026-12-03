@@ -96,8 +96,9 @@ use super::{
 };
 use crate::elements::Waveform;
 use crate::lowering::{
-    AREA_DIMS, CardStore, DAMPING_DIMS, GroupLoweringContext, GroupSelection, INERTIA_DIMS,
-    InterfaceCardEntry, LENGTH_DIMS, LoweredGroupOutput, LoweringError, LoweringGraph, MASS_DIMS,
+    AREA_DIMS, CardStore, ConstantSourceBinding, DAMPING_DIMS, GroupLoweringContext,
+    GroupSelection, INERTIA_DIMS, InterfaceCardEntry, LENGTH_DIMS, LoweredGroupOutput,
+    LoweringError, LoweringGraph, MASS_DIMS,
     Observed, STIFFNESS_DIMS, SourceLoweringReceipt, TEMPERATURE_DIMS, TIME_DIMS,
     TORSIONAL_DAMPING_DIMS, TORSIONAL_STIFFNESS_DIMS, VOLUME_DIMS, geometry_volume_m3,
     record_time_history_provenance, time_history_to_waveform,
@@ -122,7 +123,29 @@ type Memory = Vec<Bank>;
 type Held = Option<[f64; 6]>;
 /// Each body's world-frame forces and body-frame torques; sources on one
 /// axis add in declaration order. An empty axis has zero effort.
-type BodyLoad = [Vec<Waveform>; 6];
+type BodyLoad = [Vec<LoadProgram>; 6];
+
+/// Authored waveform or a value the runtime latches before the whole step.
+enum LoadProgram {
+    Authored(Waveform),
+    Bound(ConstantSourceBinding),
+}
+
+impl LoadProgram {
+    fn mean(&self, t_s: f64, dt_s: f64) -> f64 {
+        match self {
+            Self::Authored(wave) => wave.mean(t_s, dt_s),
+            Self::Bound(value) => value(),
+        }
+    }
+
+    fn event_times_s(&self) -> Vec<f64> {
+        match self {
+            Self::Authored(wave) => wave.event_times_s().collect(),
+            Self::Bound(_) => Vec::new(),
+        }
+    }
+}
 /// The network's damping law, when its bushings follow temperature.
 type Law = Option<Rc<dyn DampingLaw>>;
 /// A temperature shift's band: its reference, lowest and highest [K].
@@ -293,7 +316,7 @@ pub(crate) fn lower(
         gravity.map_err(|err| Scoped::new("environment", "gravity").invalid(format!("{err:?}")))?;
     let controls = controls(tolerance, properties.len(), links.len(), work);
     let entities: Vec<EntityId> = parts.iter().map(|&p| input.parts[p].entity).collect();
-    let (held, loads) = sources(ctx, memory, &mut out)?;
+    let (held, loads) = sources(ctx, graph, memory, &mut out)?;
     let torqued: Vec<usize> = loads
         .iter()
         .enumerate()
@@ -324,6 +347,7 @@ pub(crate) fn lower(
 /// with receipts in exactly the selected sources' declaration order.
 fn sources(
     ctx: &GroupLoweringContext<'_>,
+    graph: &mut LoweringGraph,
     memory: bool,
     out: &mut LoweredGroupOutput,
 ) -> Result<(Vec<Held>, Vec<BodyLoad>), LoweringError> {
@@ -351,7 +375,11 @@ fn sources(
                 let frame = ["a world-frame force [N]", "a body-frame torque [N m]"][axis / 3];
                 return Err(it.invalid(format!("`{port}` prescribes {frame}")));
             }
-            loads[body][axis].push(time_history_to_waveform(&it.item, &source.history)?);
+            let waveform = time_history_to_waveform(&it.item, &source.history)?;
+            let program = graph
+                .take_constant_source_binding(&source.name)
+                .map_or_else(|| LoadProgram::Authored(waveform), LoadProgram::Bound);
+            loads[body][axis].push(program);
         } else {
             let bushing = |&i: &usize| input.interfaces[i].entity == *entity;
             let link = interfaces.iter().position(bushing);
@@ -409,7 +437,7 @@ fn body_ports(
             let mut events: Vec<f64> = axes
                 .iter()
                 .flatten()
-                .flat_map(Waveform::event_times_s)
+                .flat_map(LoadProgram::event_times_s)
                 .collect();
             events.sort_by(f64::total_cmp);
             events.dedup();

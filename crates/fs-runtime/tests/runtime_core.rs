@@ -19,6 +19,9 @@ use fs_system::{LoweredSystem, LoweringRegistry, ParameterProvenance};
 #[path = "runtime_core/checkpoint.rs"]
 mod checkpoint;
 
+#[path = "runtime_core/spatial_inputs.rs"]
+mod spatial_inputs;
+
 const FORCED_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/forced_oscillator.fsim");
 const TWO_MASS_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/two_mass_chain.fsim");
 const CONDUCTION_FSIM: &[u8] =

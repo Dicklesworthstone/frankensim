@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::fmt;
+use std::sync::Arc;
 
 use fs_blake3::{ContentHash, hash_domain};
 use fs_matdb::{
@@ -1714,6 +1715,7 @@ pub struct LoweringGraph {
     #[cfg(feature = "plate-slices")]
     radiating_surfaces: BTreeMap<EntityId, crate::acoustic::RadiatingModalSurface>,
     consumed_sources: BTreeMap<usize, SourceLoweringReceipt>,
+    constant_source_bindings: BTreeMap<String, ConstantSourceBinding>,
     /// Lowered masses [kg] with their part's geometry, and each child a
     /// prismatic joint has weighed, with its `g . n` [m/s^2].
     masses: BTreeMap<EntityId, (f64, ContentHash, String)>,
@@ -1747,6 +1749,7 @@ impl LoweringGraph {
             #[cfg(feature = "plate-slices")]
             radiating_surfaces: BTreeMap::new(),
             consumed_sources: BTreeMap::new(),
+            constant_source_bindings: BTreeMap::new(),
             masses: BTreeMap::new(),
             weighed: BTreeMap::new(),
         }
@@ -1780,6 +1783,15 @@ impl LoweringGraph {
     #[must_use]
     pub fn builder(&self) -> &SystemBuilder {
         &self.builder
+    }
+
+    /// Take a live value for a declared constant source. Only owner constructors
+    /// which preserve the source's native power accounting consume a binding.
+    pub(crate) fn take_constant_source_binding(
+        &mut self,
+        name: &str,
+    ) -> Option<ConstantSourceBinding> {
+        self.constant_source_bindings.remove(name)
     }
 
     /// Add a [`fs_ports::component::Component`] with [`fs_ports::component::PortTangent`],
@@ -2983,6 +2995,13 @@ pub enum Observed {
 /// Reads one part's [`Observed`] value from a state of its lowered system.
 pub type Observer = Box<dyn Fn(&System) -> Option<Observed>>;
 
+/// A live scalar value held for a declared constant source during a step.
+///
+/// The caller must keep the returned value finite and unchanged throughout a
+/// kernel step, including its proposal retries. Runtime bindings latch their
+/// input before stepping. The closure's external state is not a System checkpoint.
+pub type ConstantSourceBinding = Arc<dyn Fn() -> f64 + Send + Sync>;
+
 // ============================================================================
 // Lowering Registry
 // ============================================================================
@@ -3002,6 +3021,7 @@ pub struct LoweringRegistry {
     fidelity_policy: FidelitySelectionPolicy,
     selection_policy: SelectionPolicy,
     boundary_backed_sources: BTreeSet<String>,
+    constant_source_bindings: BTreeMap<String, ConstantSourceBinding>,
 }
 
 impl Default for LoweringRegistry {
@@ -3028,6 +3048,7 @@ impl LoweringRegistry {
             fidelity_policy: FidelitySelectionPolicy::FirstRegistered,
             selection_policy: SelectionPolicy::SingleClaimOnly,
             boundary_backed_sources: BTreeSet::new(),
+            constant_source_bindings: BTreeMap::new(),
         }
     }
 
@@ -3123,6 +3144,34 @@ impl LoweringRegistry {
     ) -> Self {
         self.boundary_backed_sources = names.into_iter().collect();
         self
+    }
+
+    /// Bind a declared constant source to a live scalar without replacing its
+    /// owner or changing the native power-accounting path. The declaration
+    /// retains its initial value, units and provenance.
+    ///
+    /// Currently supported by the MBD owner's body `force_x/y/z` and
+    /// `torque_x/y/z` sources. Every binding must name a constant source and be
+    /// consumed by its selected owner; unsupported bindings refuse at lowering.
+    /// The caller must hold `value()` unchanged throughout each kernel step.
+    ///
+    /// # Errors
+    /// Refuses an empty or duplicate source name. Missing, nonconstant and
+    /// unsupported sources are refused by [`Self::lower`].
+    pub fn bind_constant_source(
+        &mut self,
+        name: impl Into<String>,
+        value: ConstantSourceBinding,
+    ) -> Result<(), LoweringError> {
+        let name = name.into();
+        if name.trim().is_empty() || self.constant_source_bindings.contains_key(&name) {
+            return Err(LoweringError::Invalid {
+                item: format!("source:{name}"),
+                detail: "a live constant source needs a nonempty, unique binding name".to_owned(),
+            });
+        }
+        self.constant_source_bindings.insert(name, value);
+        Ok(())
     }
 
     /// Register an owner group: every selection `selector` makes in a draft
@@ -3411,6 +3460,17 @@ impl LoweringRegistry {
         self.verify_registered_oracles()?;
         let input = draft.input();
         let mut graph = LoweringGraph::with_oracle_table(self.oracle_table.clone());
+        for name in self.constant_source_bindings.keys() {
+            let source = input.sources.iter().find(|source| source.name == *name);
+            if !source.is_some_and(|source| matches!(source.history, TimeHistory::Constant(_))) {
+                return Err(LoweringError::Invalid {
+                    item: format!("source:{name}"),
+                    detail: "a live constant source binding must name a declared Constant history"
+                        .to_owned(),
+                });
+            }
+        }
+        graph.constant_source_bindings = self.constant_source_bindings.clone();
         let mut component_receipts = Vec::with_capacity(input.parts.len());
         let mut joint_receipts = Vec::with_capacity(input.joints.len());
         let mut gear_mesh_receipts = Vec::with_capacity(input.gear_meshes.len());
@@ -3740,6 +3800,14 @@ impl LoweringRegistry {
         //     sources; their receipt rows join the sources'.
         for ctrl in &input.controllers {
             source_receipts.push(control::lower_controller(ctrl, &input.catalog, &mut graph)?);
+        }
+
+        if let Some(name) = graph.constant_source_bindings.keys().next() {
+            return Err(LoweringError::Invalid {
+                item: format!("source:{name}"),
+                detail: "the selected owner does not support this live constant source binding"
+                    .to_owned(),
+            });
         }
 
         // 6. Seal graph (runs unit, port-pairing, and power-closure admission)

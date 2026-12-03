@@ -386,6 +386,16 @@ constructors:
   The spatial-source lowering tests check total momentum against analytic
   history integrals, rotated force/torque frames and recovered kinetic work,
   exact event times, wrong-unit refusals and unchanged unforced motion.
+  `LoweringRegistry::bind_constant_source` can replace a declared body-axis
+  constant's held value with a caller-latched scalar while retaining that
+  declaration, its units, native owner, receipt and power accounting. Other
+  authored programs on the axis continue to add. The caller must hold the
+  value finite and unchanged throughout the kernel step, including retries;
+  external closure state is not captured by a kernel checkpoint. Missing,
+  nonconstant, duplicate and unsupported bindings refuse by source name;
+  no binding may be silently ignored. The live spatial-source tests check
+  unchanged default motion, updated total impulse, additive static loads,
+  boundary work and rollback on a non-finite command.
 - `owners::thermal`: thermal solids whose material card names a registered
   caloric law lower to the cells of one fs-thermal `ThermalTimeline`. The
   card picks the path: a model-bearing card on a thermal-only `Solid` moves

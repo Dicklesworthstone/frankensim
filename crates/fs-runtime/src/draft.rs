@@ -3,15 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fs_fsim::{PackCatalog, admit_assembly_source, dims_to_unit};
 use fs_matdb::Provenance;
 use fs_ports::PortKind;
-use fs_qty::Dims;
+use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftAssemblyInput, DraftInterfaceDecl, DraftInterfaceKind, DraftPartKind,
-    SourceTarget, TimeHistory,
+    SourceDecl, SourceTarget, TimeHistory,
 };
 use fs_scenario::{EntityDeclaration, InterfacePair, Scenario};
 use fs_system::lowering::PowerPortSchemaCard;
@@ -50,6 +50,9 @@ impl AssemblyRuntime {
     /// registry, promoting constant power `SourceDecl` entries (matching a
     /// physical power domain; dimensionless `[0; 6]` constants stay static) on
     /// non-driven parts into live interactive inputs.
+    /// Spatial `force_x/y/z` and `torque_x/y/z` inputs retain their source
+    /// declarations and bind directly to the selected rigid-body owner's
+    /// native effort boundary. Other inputs attach through `LiveSource`.
     ///
     /// When live inputs are promoted, the draft is re-admitted under the
     /// world-frame `Scenario::new(&name, seed, environment.base)` (matching
@@ -68,6 +71,8 @@ impl AssemblyRuntime {
     /// registry, promoting constant power `SourceDecl` entries on non-driven
     /// parts alongside explicit `live_inputs`. See [`Self::from_draft`] for
     /// world-frame re-admission semantics.
+    /// Explicit spatial force/torque inputs add a constant source declaration;
+    /// the selected owner must support it or lowering refuses by source name.
     pub fn from_draft_inputs(
         draft: &DraftAssembly,
         cards: &CardStore,
@@ -95,7 +100,27 @@ fn infer_port_kind(dims: Dims) -> Option<PortKind> {
     }
 }
 
-fn collect_live_specs(inp: &mut DraftAssemblyInput, extra: &[LiveInputSpec]) -> Vec<LiveInputSpec> {
+fn spatial_effort(port: &str) -> Option<(PortKind, Dims)> {
+    match port {
+        "force_x" | "force_y" | "force_z" => Some((
+            PortKind::MechanicalForceVelocity,
+            Dims([1, 1, -2, 0, 0, 0]),
+        )),
+        "torque_x" | "torque_y" | "torque_z" => Some((
+            PortKind::RotationalTorqueAngularVelocity,
+            Dims([2, 1, -2, 0, 0, 0]),
+        )),
+        _ => None,
+    }
+}
+
+// Spatial effort sources stay declared so their owner can create its vector
+// force/torque ports. Their values are bound inside that owner; scalar ports
+// keep the existing LiveSource interface path.
+fn collect_live_specs(
+    inp: &mut DraftAssemblyInput,
+    extra: &[LiveInputSpec],
+) -> Vec<(LiveInputSpec, Option<String>)> {
     let (mut specs, mut kept) = (Vec::new(), Vec::with_capacity(inp.sources.len()));
     for src in inp.sources.drain(..) {
         let promoted = match (&src.target, &src.history) {
@@ -117,13 +142,30 @@ fn collect_live_specs(inp: &mut DraftAssemblyInput, extra: &[LiveInputSpec]) -> 
             _ => None,
         };
         if let Some(s) = promoted {
-            specs.push(s);
+            let owner_source = spatial_effort(&s.port).map(|_| src.name.clone());
+            if owner_source.is_some() {
+                kept.push(src);
+            }
+            specs.push((s, owner_source));
         } else {
             kept.push(src);
         }
     }
     inp.sources = kept;
-    specs.extend_from_slice(extra);
+    for spec in extra {
+        let owner_source = spatial_effort(&spec.port).map(|_| {
+            inp.sources.push(SourceDecl {
+                name: spec.name.clone(),
+                target: SourceTarget::Port {
+                    entity: spec.target,
+                    port: spec.port.clone(),
+                },
+                history: TimeHistory::Constant(QtyAny::new(spec.default_value, spec.dims)),
+            });
+            spec.name.clone()
+        });
+        specs.push((spec.clone(), owner_source));
+    }
     specs
 }
 
@@ -191,15 +233,42 @@ fn attach_live_inputs(
     }
     let (mut cards_out, mut seen, mut by_name) = (cards.clone(), BTreeSet::new(), BTreeMap::new());
     let (mut descs, mut cells) = (Vec::new(), Vec::new());
-    for (index, spec) in specs.iter().enumerate() {
+    for (index, (spec, owner_source)) in specs.iter().enumerate() {
         if spec.name.trim().is_empty()
             || !seen.insert(spec.name.clone())
             || !spec.default_value.is_finite()
         {
             return Err(load_err("invalid-input", format!("bad `{}`", spec.name)));
         }
-        let dname = declare_input_interface(&mut input, &mut cards_out, spec)?;
         let cell = Arc::new(AtomicU64::new(spec.default_value.to_bits()));
+        if let Some(source_name) = owner_source {
+            if spatial_effort(&spec.port) != Some((spec.domain, spec.dims)) {
+                return Err(load_err(
+                    "invalid-input",
+                    format!(
+                        "input `{}` dimensions/domain do not match `{}`",
+                        spec.name, spec.port
+                    ),
+                ));
+            }
+            let live = Arc::clone(&cell);
+            reg.bind_constant_source(
+                source_name.clone(),
+                Arc::new(move || f64::from_bits(live.load(Ordering::Relaxed))),
+            )
+            .map_err(|e| load_err("invalid-input", e.to_string()))?;
+        } else {
+            let dname = declare_input_interface(&mut input, &mut cards_out, spec)?;
+            by_name.insert(
+                dname,
+                RegisteredInput {
+                    port: spec.port.clone(),
+                    dims: spec.dims,
+                    default_value: spec.default_value,
+                    cell: Arc::clone(&cell),
+                },
+            );
+        }
         descs.push(InputDescriptor {
             index,
             name: spec.name.clone(),
@@ -210,15 +279,6 @@ fn attach_live_inputs(
             width: 1,
             default_value: spec.default_value,
         });
-        by_name.insert(
-            dname,
-            RegisteredInput {
-                port: spec.port.clone(),
-                dims: spec.dims,
-                default_value: spec.default_value,
-                cell: Arc::clone(&cell),
-            },
-        );
         cells.push(cell);
     }
     let scen = Scenario::new(&input.name, seed, input.environment.base.clone());

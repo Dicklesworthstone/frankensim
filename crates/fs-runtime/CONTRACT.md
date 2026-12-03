@@ -12,7 +12,17 @@
 ## Invariants
 - Lowering uses `LoweringRegistry::with_kernel_defaults()` plus `fs_system::lowering::owners::register_owner_defaults`, matching `fs-cli`.
 - On the success path of `set_input`, `step`, `read_probes`, and `render_f32`, the runtime wrapper adds no heap allocation (refusal paths format diagnostics, and any allocation inside a component belongs to the sealed `System`); `tests/no_alloc.rs` measures 0 heap allocations for a 1 kg `Mass` + `ControlledSource` system after one warm-up step.
-- Every interactive power input (promoted constant power `SourceDecl` matching a physical power domain on a non-driven part, or explicit `LiveInputSpec`) enters the kernel through `LiveSource` (`Component + PortTangent + StageResidual`), preserving `BlockSolveMode::MonolithicNewtonKrylov` parity with static lowering and closing first-law energy conservation in `System::ledger()`. Dimensionless `[0; 6]` constant sources stay static.
+- Scalar interactive power inputs (promoted constant power `SourceDecl` matching a physical power domain on a non-driven part, or explicit `LiveInputSpec`) enter the kernel through `LiveSource` (`Component + PortTangent + StageResidual`), preserving `BlockSolveMode::MonolithicNewtonKrylov` parity with static lowering and closing first-law energy conservation in `System::ledger()`. Dimensionless `[0; 6]` constant sources stay static.
+- Spatial body sources on `force_x/y/z` [N, world frame] and `torque_x/y/z`
+  [N m, body frame] remain in the draft and bind their latched scalar value
+  inside the selected MBD owner. This preserves native vector ports, torque
+  activation, additive sources, receipts and boundary-work accounting. Explicit
+  `LiveInputSpec` entries can declare these sources too. Unsupported owners and
+  wrong input units/domains refuse; no source is silently discarded. Other
+  histories remain prescribed. Input indices follow source declaration order,
+  then explicit inputs. Checkpoints restore their pending and live values.
+  `tests/runtime_core/spatial_inputs.rs` checks native viscous/relaxation parity,
+  force and torque impulse, ledger closure, input changes and checkpoint replay.
 - When live inputs are attached in `from_draft`/`from_draft_inputs`, the draft is re-admitted under world-frame `Scenario::new(&name, seed, environment.base)` (matching `fs-fsim::admit_assembly_source`); custom non-world frames refuse at re-admission (`admit-refused`).
 - Per-step input latching: `set_input` / `set_input_by_name` writes only a `pending` `AtomicU64`; `AssemblyRuntime::step` copies `pending -> live` once before entering `System::step`, so a mid-step write cannot skew `residual` vs `accept` energy booking.
 - Systems with component-declared state guards require `set_event_config`
