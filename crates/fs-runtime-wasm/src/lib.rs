@@ -354,9 +354,11 @@ mod tests {
         let mut block = [0.0_f32; 8];
         assert_eq!(rt.render_f32(0, 1.0e-3, 1, &mut block), 8);
         assert_eq!(snap[0].to_bits(), 0x3f78_d8c3_5603_6c4c);
-        assert_eq!(snap[1].to_bits(), 0x3fcd_e0a2_9744_0181);
-        assert_eq!(snap2[0].to_bits(), 0x3f85_f471_fa9d_6701);
-        assert_eq!(snap2[1].to_bits(), 0x3fc1_a15b_df0f_7a33);
+        // The same five pins as runtime.test.mjs and fs-runtime's native
+        // forced_oscillator_native_bits_match_wasm_pins (re-pinned there on 11-29).
+        assert_eq!(snap[1].to_bits(), 0x3fcd_e0a2_9744_0182);
+        assert_eq!(snap2[0].to_bits(), 0x3f85_f471_fa9d_6702);
+        assert_eq!(snap2[1].to_bits(), 0x3fc1_a15b_df0f_7a34);
         assert_eq!(block[7].to_bits(), 0x3c3f_9dbb);
         let bad = WasmRuntime::load(fsim, steel, &[len - 1], None);
         assert!(bad.err().unwrap().contains("invalid-pack-framing"));
