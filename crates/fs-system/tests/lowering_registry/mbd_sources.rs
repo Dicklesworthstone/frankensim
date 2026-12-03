@@ -504,3 +504,119 @@ fn live_constant_bindings_refuse_missing_nonconstant_and_unsupported_sources() {
     registry.bind_constant_source("once", Arc::new(|| 0.0)).unwrap();
     assert!(registry.bind_constant_source("once", Arc::new(|| 1.0)).is_err());
 }
+
+#[test]
+fn internal_actuator_programs_resolve_events_and_book_signed_impulse_and_work() {
+    let gate = CancelGate::new_clock_free();
+    for case in 0..3 {
+        let (mut input, cards) = fixture(true);
+        let bodies = [input.parts[0].entity, input.parts[1].entity];
+        // Material y is world -x. The passive branch is on material x,
+        // orthogonal to the imposed motion, so the impulse and kinetic work
+        // are independent closed-form oracles for the internal actuator.
+        for part in &mut input.parts {
+            let s = std::f64::consts::FRAC_1_SQRT_2;
+            part.initial.as_mut().unwrap().orientation = [s, 0.0, 0.0, s];
+        }
+        let (port, history, ends) = match case {
+            0 => (
+                "drive_y",
+                TimeHistory::PiecewiseLinear {
+                    knots: [(0.0, 0.0), (0.25, 2.0), (0.75, -2.0), (1.0, 0.0)]
+                        .map(|(t, f)| (QtyAny::new(t, TIME), QtyAny::new(f, FORCE)))
+                        .to_vec(),
+                },
+                vec![0.25, 0.75, 1.0],
+            ),
+            1 => (
+                "couple_z",
+                TimeHistory::Step {
+                    t_switch: QtyAny::new(0.5, TIME),
+                    before: QtyAny::new(0.002, TORQUE),
+                    after: QtyAny::new(-0.002, TORQUE),
+                },
+                vec![0.5, 1.0],
+            ),
+            _ => (
+                "drive_y",
+                TimeHistory::Harmonic {
+                    amplitude: QtyAny::new(1.5, FORCE),
+                    frequency: QtyAny::new(0.5, FREQUENCY),
+                    phase: QtyAny::dimensionless(0.0),
+                    offset: QtyAny::new(-0.25, FORCE),
+                },
+                vec![0.25, 0.5, 0.75, 1.0],
+            ),
+        };
+        input.sources.push(port_src(
+            "actuator", input.interfaces[0].entity, port, history,
+        ));
+        let mut run = lower(input, &cards);
+        let mut peak_work = 0.0_f64;
+        with_cx(&gate, |cx| {
+            for end in ends {
+                let request = if case == 2 { 0.25 } else { 1.0 - run.system.time_s() };
+                let report = run.system.step(request, cx).unwrap();
+                assert_eq!(report.time_s, end, "case={case}: scheduled boundary");
+                let impulse = match case {
+                    0 => {
+                        if end == 1.0 { 0.0 } else { 0.25 }
+                    }
+                    1 => 0.002 * end - 0.004 * (end - 0.5).max(0.0),
+                    _ => {
+                        let pi = std::f64::consts::PI;
+                        1.5 * (1.0 - (pi * end).cos()) / pi - 0.25 * end
+                    }
+                };
+                let (want_v, want_w, inertia) = if case == 1 {
+                    ([0.0; 3], [0.0, 0.0, impulse / INERTIA_KG_M2], INERTIA_KG_M2)
+                } else {
+                    ([-impulse / MASS_KG, 0.0, 0.0], [0.0; 3], MASS_KG)
+                };
+                let [a, b] = bodies.map(|body| motion(&run, body));
+                for axis in 0..3 {
+                    assert!((b.0[axis] - want_v[axis]).abs() < 2.0e-11, "case={case}, t={end}");
+                    assert!((a.0[axis] + want_v[axis]).abs() < 2.0e-11, "case={case}, t={end}");
+                    assert!((b.1[axis] - want_w[axis]).abs() < 2.0e-11, "case={case}, t={end}");
+                    assert!((a.1[axis] + want_w[axis]).abs() < 2.0e-11, "case={case}, t={end}");
+                }
+                let work = run.system.ledger().boundary_energy_in_j();
+                let kinetic = impulse * impulse / inertia;
+                assert!((work - kinetic).abs() < 2.0e-11, "case={case}, t={end}: {work} vs {kinetic}");
+                assert!(run.system.ledger().energy_residual_j().abs() < 2.0e-11);
+                peak_work = peak_work.max(work);
+            }
+        });
+        assert!(run.system.ledger().total_dissipated_j().abs() < 2.0e-11);
+        if case != 2 {
+            assert!(peak_work > 1.0e-6);
+            assert!(run.system.ledger().boundary_energy_in_j().abs() < 2.0e-11);
+        }
+    }
+}
+
+#[test]
+fn internal_actuator_programs_refuse_duplicate_axes_wrong_units_and_nonrelaxing_owners() {
+    for case in ["duplicate", "units", "owner"] {
+        let (mut input, cards) = fixture(case != "owner");
+        let dims = if case == "units" { TORQUE } else { FORCE };
+        let history = TimeHistory::Step {
+            t_switch: QtyAny::new(0.5, TIME),
+            before: QtyAny::new(0.0, dims),
+            after: QtyAny::new(1.0, dims),
+        };
+        let target = input.interfaces[0].entity;
+        input.sources.push(port_src("actuator", target, "drive_y", history.clone()));
+        if case == "duplicate" {
+            input.sources.push(port_src("second", target, "drive_y", history));
+        }
+        let draft = DraftAssembly::admit(input, &base_scenario("spatial_loads")).unwrap();
+        let why = registry().lower(&draft, &cards).err().unwrap().to_string();
+        let (source, detail) = match case {
+            "duplicate" => ("second", "one source"),
+            "units" => ("actuator", "force [N]"),
+            _ => ("actuator", "relaxation-bushing"),
+        };
+        assert!(why.contains(source) && why.contains(detail), "{case}: {why}");
+    }
+}

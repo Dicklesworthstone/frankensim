@@ -51,10 +51,11 @@
 //! all follow temperature or none, one way: a shift or damping curves.
 //!
 //! A relaxation bushing may hold a force and couple on its second body, in
-//! its first body's axes: a constant source on each component it holds, the
-//! bushing's ports `drive_x`, `drive_y`, `drive_z` (N) and `couple_x`,
-//! `couple_y`, `couple_z` (N m), any other component 0. The first body takes
-//! the opposite wrench.
+//! its first body's axes: one source history on each component it holds,
+//! through the bushing's ports `drive_x`, `drive_y`, `drive_z` (N) and
+//! `couple_x`, `couple_y`, `couple_z` (N m), any other component 0.
+//! The first body takes the opposite wrench. The native step holds each
+//! history's interval mean, ending at every step change and table knot.
 
 use core::f64::consts::PI;
 use std::rc::Rc;
@@ -86,7 +87,7 @@ use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::ParameterKey;
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftGeometrySource, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
-    DraftPartKind, PrimitiveShape, SourceTarget, ThirdBodyDecl, TimeHistory,
+    DraftPartKind, PrimitiveShape, SourceTarget, ThirdBodyDecl,
 };
 use fs_scenario::entity::EntityId;
 
@@ -118,9 +119,9 @@ type Bank = (
 );
 /// Each connector's bank.
 type Memory = Vec<Bank>;
-/// A connector's held force and couple in its first body's axes, or `None`
-/// when it holds nothing.
-type Held = Option<[f64; 6]>;
+/// A connector's force and couple programs in its first body's axes, or `None`
+/// when it holds nothing. An absent axis receives zero effort.
+type Held = Option<[Option<Waveform>; 6]>;
 /// Each body's world-frame forces and body-frame torques; sources on one
 /// axis add in declaration order. An empty axis has zero effort.
 type BodyLoad = [Vec<LoadProgram>; 6];
@@ -353,7 +354,7 @@ fn sources(
 ) -> Result<(Vec<Held>, Vec<BodyLoad>), LoweringError> {
     let input = ctx.draft.input();
     let interfaces = &ctx.selection.interfaces;
-    let mut held: Vec<Option<[Option<f64>; 6]>> = vec![None; interfaces.len()];
+    let mut held: Vec<Held> = vec![None; interfaces.len()];
     let mut loads: Vec<BodyLoad> = (0..ctx.selection.parts.len())
         .map(|_| core::array::from_fn(|_| Vec::new()))
         .collect();
@@ -389,15 +390,13 @@ fn sources(
             if !memory {
                 return Err(it.invalid("a held force needs a `relaxation-bushing` card"));
             }
-            let TimeHistory::Constant(value) = &source.history else {
-                return Err(it.invalid("a held force is constant"));
-            };
             if dims != kind[axis / 3].canonical_effort_dimensions() {
                 let (what, unit) = [("a force", "N"), ("a couple", "N m")][axis / 3];
                 return Err(it.invalid(format!("`{port}` holds {what} [{unit}]")));
             }
-            let wrench = held[link].get_or_insert([None; 6]);
-            if wrench[axis].replace(value.value).is_some() {
+            let waveform = time_history_to_waveform(&it.item, &source.history)?;
+            let wrench = held[link].get_or_insert_with(|| core::array::from_fn(|_| None));
+            if wrench[axis].replace(waveform).is_some() {
                 return Err(it.invalid(format!("a bushing holds one source on `{port}`")));
             }
         }
@@ -408,11 +407,7 @@ fn sources(
             parameter_sources: it.r.finish().1,
         });
     }
-    let zero = |wrench: [Option<f64>; 6]| wrench.map(|value| value.unwrap_or(0.0));
-    Ok((
-        held.into_iter().map(|wrench| wrench.map(zero)).collect(),
-        loads,
-    ))
+    Ok((held, loads))
 }
 
 /// Bind authored scalar effort programs to the owner's vector ports. The
@@ -469,11 +464,23 @@ fn bushing_ports(
         let bushing = input.interfaces[index].entity;
         let heat = graph.port(node, &format!("heat{link}"))?;
         graph.expose_port(bushing, "heat", heat);
-        if let Some([fx, fy, fz, cx, cy, cz]) = held[link] {
-            for (name, wrench) in [("drive", [fx, fy, fz]), ("couple", [cx, cy, cz])] {
+        if let Some(wrench) = &held[link] {
+            for (name, axes) in [("drive", [0, 1, 2]), ("couple", [3, 4, 5])] {
                 let port = graph.port(node, &format!("{name}{link}"))?;
-                let hold = move |_: f64, _: f64, out: &mut [f64]| out.copy_from_slice(&wrench);
-                graph.builder_mut().boundary(port, Box::new(hold))?;
+                let programs = axes.map(|axis| wrench[axis].clone());
+                let mut events: Vec<f64> = programs
+                    .iter()
+                    .flatten()
+                    .flat_map(Waveform::event_times_s)
+                    .collect();
+                events.sort_by(f64::total_cmp);
+                events.dedup();
+                let hold = move |t_s: f64, dt_s: f64, out: &mut [f64]| {
+                    for (value, program) in out.iter_mut().zip(&programs) {
+                        *value = program.as_ref().map_or(0.0, |wave| wave.mean(t_s, dt_s));
+                    }
+                };
+                graph.builder_mut().scheduled_boundary(port, Box::new(hold), events)?;
             }
         }
         let from = |route: &&DraftInterfaceDecl| {

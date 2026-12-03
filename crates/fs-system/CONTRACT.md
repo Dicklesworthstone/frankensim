@@ -367,11 +367,16 @@ constructors:
   curve off `T` or not `LinearInside`, and a branch's stiffness or time as a
   curve, are refused by name. A relaxation bushing may hold a force and couple on its
   second body, in its first body's axes (`DriveFrame::MaterialFirst`): one
-  constant source on each held component, the bushing's ports `drive_x` ..
+  source on each held component, the bushing's ports `drive_x` ..
   `drive_z` (N) and `couple_x` .. `couple_z` (N m), any other component 0.
-  A held force on a viscous bushing or film, a history that is not
-  constant, a source in other units and two sources on one component are
-  refused by name.
+  Constant, step, harmonic and piecewise-linear histories supply interval
+  means to the native actuator; step changes and table knots end a step.
+  The first body receives the equal and opposite wrench, and the native
+  conjugate rate accounts for both supplied and recovered work. Without a source,
+  the undriven topology is preserved. A held force on a viscous bushing or film,
+  a source in other units and two sources on one component refuse by name.
+  The actuator-program regression checks material-first force, equal and
+  opposite force/torque impulse, scheduled endpoints, and kinetic work.
   Bodies in either network accept external sources on `force_x`, `force_y`,
   `force_z` (world-frame forces at the centre of mass, N) and `torque_x`,
   `torque_y`, `torque_z` (body-frame torques, N m). Constant, step, harmonic,

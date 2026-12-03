@@ -512,7 +512,7 @@ fn shift_keys_on_a_viscous_card_or_in_a_partly_shifted_network_refuse() {
 }
 
 #[test]
-fn a_held_force_on_a_viscous_bushing_not_constant_in_other_units_or_twice_refuses() {
+fn a_held_force_keeps_owner_unit_and_duplicate_checks_with_time_programs() {
     let force = |f| TimeHistory::Constant(QtyAny::new(f, FORCE));
     let harmonic = TimeHistory::Harmonic {
         amplitude: QtyAny::new(0.7, FORCE),
@@ -527,7 +527,6 @@ fn a_held_force_on_a_viscous_bushing_not_constant_in_other_units_or_twice_refuse
     let twice = vec![force(0.7), force(0.1)];
     for (pair, held, named) in [
         (viscous, vec![force(0.7)], "needs a `relaxation-bushing`"),
-        (memory(), vec![harmonic], "a held force is constant"),
         (memory(), vec![couple], "`drive_x` holds a force [N]"),
         (memory(), twice, "a bushing holds one source on `drive_x`"),
     ] {
@@ -537,6 +536,13 @@ fn a_held_force_on_a_viscous_bushing_not_constant_in_other_units_or_twice_refuse
         let why = refusal(holding(pair, &held));
         assert!(why.contains(&item) && why.contains(named), "{why}");
     }
+    let (draft, cards) = holding(memory(), &[("drive_x", harmonic)]);
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    register_owners(&mut registry, fixture_laws());
+    assert!(
+        registry.lower(&draft, &cards).is_ok(),
+        "a harmonic actuator now lowers through the existing relaxation owner"
+    );
 }
 
 #[test]
