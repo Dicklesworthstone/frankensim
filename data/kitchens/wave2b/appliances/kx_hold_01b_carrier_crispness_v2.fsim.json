@@ -14,7 +14,7 @@
       "initial_aw": 0.35,
       "initial_temp_k": 355.15,
       "mass_kg": 6.0,
-      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "matdb_card_digest": "3649430c4414be1c2acd9ba63aadeb22dd8ab2d2f214654ed5615155ff925d16",
       "thickness_mm": 12.0,
       "vessel_id": "pan-fries-sealed"
     },
@@ -24,7 +24,7 @@
       "initial_aw": 0.35,
       "initial_temp_k": 355.15,
       "mass_kg": 6.0,
-      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "matdb_card_digest": "3649430c4414be1c2acd9ba63aadeb22dd8ab2d2f214654ed5615155ff925d16",
       "thickness_mm": 12.0,
       "vessel_id": "pan-fries-vented"
     },

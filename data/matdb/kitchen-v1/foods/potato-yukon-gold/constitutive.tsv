@@ -11,7 +11,8 @@ parameter	proximate	t_f_k	272.05	K
 parameter	proximate	porosity_gas	0.03	1
 parameter	proximate	rho_ref_20c	1038.73	kg/m^3
 parameter	proximate	rho_solid	1554.72	kg/m^3
-parameter	proximate	permeability_k	8e-16	m^2
+parameter	proximate	permeability_k	1.5e-14	m^2
+parameter	proximate	permeability_k_liquid	8e-18	m^2
 parameter	proximate	s_wr	0.08	1
 parameter	proximate	pc_entry	22000	Pa
 parameter	proximate	vg_n	1.8	1

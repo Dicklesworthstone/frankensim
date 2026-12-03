@@ -1383,7 +1383,9 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
                 luikov_mass_transfer: None,
             },
         };
-        for _ in 0..180 {
+        // Up to 12 min: the sear ends at the 52 C core (about 8 min for 32 mm on two 220 C
+        // faces once the muscle holds its juice instead of pumping hot water inward).
+        for _ in 0..360 {
             let (next, rec) = steak_solver
                 .advance_step(&st_steak, 2.0, bc_sear, None, cx)
                 .expect("steak sear");
@@ -1421,6 +1423,11 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
         }
         (pull, peak)
     });
+    assert!(
+        t_core_pull >= c_to_k(52.0),
+        "the sear reaches the 52 C pull, got {:.1} C",
+        t_core_pull - 273.15
+    );
     let carryover_k = t_core_peak - t_core_pull;
     assert!(
         (3.5..=14.0).contains(&carryover_k),

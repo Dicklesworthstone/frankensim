@@ -14,7 +14,9 @@
 //!   51.14% ethanol mass and vents vapor ethanol to `kitchen_gas_v1::C2H5OH`.
 //! - **4-phase capillary & permeability closures:** Regularized van Genuchten
 //!   `P_c(S_e)` on open non-ice/non-oil pore space `S_open = max(1 - S_ice - S_o, 1e-4)`,
-//!   Corey `k_rw = S_e^3`, and true gas saturation `k_rg(S_g) = smooth_clamp(S_g, 0, 1)^3`.
+//!   Corey `k_rw = S_e^m` (`m = 3` for capillary media, `0` for protein hydrogels), and gas
+//!   `k_rg(S_g) = smooth_clamp(S_g, 0, 1)`, linear in the true
+//!   gas saturation as in the food frying and roasting models.
 //! - **ALE deformation & freezing expansion (Round-2 Physics #2 & #7):**
 //!   `dV_i/dt = (eps_dot_shrink + eps_dot_expand + eps_dot_freeze) * V_i`
 //!   includes +9.06% Ice Ih freezing expansion so `S_g` never goes negative on
@@ -43,6 +45,9 @@ use fs_thermochem::caloric::sorption::GabIsothermV1;
 pub const MIN_CELLS: usize = 2;
 /// Maximum admitted 1D finite-volume cell count (bounded RULE 1.1 safety).
 pub const MAX_CELLS: usize = 512;
+/// Largest ratio between neighbouring cell widths a graded grid uses
+/// ([`Geometry1d::graded_volumes`]); finite volumes lose accuracy on faster-growing cells.
+pub const MAX_GRADING_RATIO: f64 = 1.5;
 /// Minimum physical porosity bound.
 pub const POROSITY_MIN: f64 = 0.02;
 /// Maximum physical porosity bound.
@@ -142,6 +147,48 @@ pub fn saturation_vapor_pressure_water_pa(temperature_k: f64) -> f64 {
         - 15.961_871_9 * tau * tau * tau * tau
         + 1.801_225_02 * pow(tau, 7.5);
     P_C * exp(((T_C / t_k) * poly).clamp(-700.0, 80.0))
+}
+
+/// Boiling point [K] of water at activity `a_w` under gas pressure `p_pa`, the temperature where
+/// `a_w p_sat(T) = p` on [`saturation_vapor_pressure_water_pa`], and its slope `dT_b/dp` [K/Pa].
+/// Safeguarded Newton on `ln p_sat` between the triple point and 640 K; pressures outside that
+/// range return the bound with a zero slope.
+#[must_use]
+pub fn boiling_point_k(p_pa: f64, a_w: f64) -> (f64, f64) {
+    const T_LO: f64 = 273.16;
+    const T_HI: f64 = 640.0;
+    let ln_psat = |t: f64| ln(saturation_vapor_pressure_water_pa(t).max(1.0e-30));
+    let slope = |t: f64| (ln_psat(t + 1.0e-3) - ln_psat(t - 1.0e-3)) / 2.0e-3;
+    if !(p_pa.is_finite() && p_pa > 0.0) {
+        return (T_LO, 0.0);
+    }
+    let target = ln(p_pa / a_w.clamp(1.0e-4, 1.0));
+    if target <= ln_psat(T_LO) {
+        return (T_LO, 0.0);
+    }
+    if target >= ln_psat(T_HI) {
+        return (T_HI, 0.0);
+    }
+    let (mut lo, mut hi) = (T_LO, T_HI);
+    let mut t = 373.15;
+    for _ in 0..60 {
+        let f = ln_psat(t) - target;
+        if f < 0.0 {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        let mut next = t - f / slope(t);
+        if !(next > lo && next < hi) {
+            next = 0.5 * (lo + hi);
+        }
+        let done = (next - t).abs() <= 1.0e-10;
+        t = next;
+        if done {
+            break;
+        }
+    }
+    (t, 1.0 / (p_pa * slope(t)))
 }
 
 /// Saturation vapor pressure of pure ethanol `C2H5OH` [Pa] (Antoine fit valid
@@ -275,6 +322,76 @@ impl Geometry1d {
             let r0 = (i as f64) * dr;
             let r1 = ((i + 1) as f64) * dr;
             vols.push(self.cell_volume_m3(r0, r1));
+        }
+        Ok(vols)
+    }
+
+    /// Initial cell volumes for `n_cells` with the radial steps graded toward the faces that
+    /// need them: the first cell at the inner face `inner_cell_m` thick and at the outer face
+    /// `outer_cell_m` thick, the steps growing geometrically by one common ratio (found by
+    /// bisection) toward the middle or the other face. The ratio stops at
+    /// [`MAX_GRADING_RATIO`]; too few cells to reach the asked thickness within it get thicker
+    /// first cells instead. A face asking for a cell no thinner than the uniform step, or `None`
+    /// at both faces, gives the uniform grid of [`Self::initial_volumes`]. A surface that dries,
+    /// crusts or boils needs a thin first cell: a uniform 3-5 mm outer cell sits at the wet
+    /// bulb until all of it has dried.
+    ///
+    /// # Errors
+    /// The geometry or cell count is refused, or a first-cell thickness is not positive.
+    pub fn graded_volumes(
+        &self,
+        n_cells: usize,
+        inner_cell_m: Option<f64>,
+        outer_cell_m: Option<f64>,
+    ) -> Result<Vec<f64>, PorousError> {
+        let uniform = self.initial_volumes(n_cells)?;
+        for w in [inner_cell_m, outer_cell_m].into_iter().flatten() {
+            check_pos("graded first cell thickness", w)?;
+        }
+        let extent = self.extent_m();
+        let step = extent / (n_cells as f64);
+        let inner = inner_cell_m.filter(|&w| w < step);
+        let outer = outer_cell_m.filter(|&w| w < step);
+        if inner.is_none() && outer.is_none() {
+            return Ok(uniform);
+        }
+        // Cells grown from each refined face: all of them from a lone face, half from each of two.
+        let (n_in, n_out) = match (inner, outer) {
+            (Some(_), Some(_)) => (n_cells / 2, n_cells - n_cells / 2),
+            (Some(_), None) => (n_cells, 0),
+            _ => (0, n_cells),
+        };
+        let first_in = inner.unwrap_or(step);
+        let first_out = outer.unwrap_or(step);
+        let widths = |ratio: f64| -> Vec<f64> {
+            let mut w: Vec<f64> = (0..n_in).map(|k| first_in * pow(ratio, k as f64)).collect();
+            w.extend((0..n_out).rev().map(|k| first_out * pow(ratio, k as f64)));
+            w
+        };
+        let (mut lo, mut hi) = (1.0_f64, 2.0_f64);
+        while widths(hi).iter().sum::<f64>() < extent {
+            hi *= 2.0;
+        }
+        for _ in 0..100 {
+            let mid = 0.5 * (lo + hi);
+            if widths(mid).iter().sum::<f64>() < extent {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let w = widths((0.5 * (lo + hi)).min(MAX_GRADING_RATIO));
+        let total: f64 = w.iter().sum();
+        let mut r0 = 0.0;
+        let mut vols = Vec::with_capacity(n_cells);
+        for (k, wk) in w.iter().enumerate() {
+            let r1 = if k + 1 == n_cells {
+                extent
+            } else {
+                r0 + wk * extent / total
+            };
+            vols.push(self.cell_volume_m3(r0, r1));
+            r0 = r1;
         }
         Ok(vols)
     }
@@ -415,15 +532,29 @@ pub struct CapillaryClosureSpec {
     pub gas_tortuosity: f64,
     /// Supplemental capillary moisture diffusivity [m^2/s] for bound-water redistribution.
     pub bound_water_diffusivity_m2_s: f64,
+    /// Exponent of the liquid relative permeability `k_rw = S_e^m`: 3 for a capillary medium
+    /// (plant tissue, crumb), whose liquid paths close as it dries; 0 for a protein hydrogel
+    /// (muscle), whose water moves through the swollen network at a permeability drying does not
+    /// collapse (the Flory-Rehner meat-cooking models).
+    pub liquid_relperm_exponent: f64,
 }
 
 impl CapillaryClosureSpec {
-    /// Standard meat/braise transport parameters (endomysial/perimysial muscle channels).
+    /// Standard meat/braise transport parameters (endomysial/perimysial muscle channels). The
+    /// liquid permeability, 1e-16 m^2 (a three-hundredth of the gas channels' 3e-14 m^2), is
+    /// fitted between two failures. At half the gas value cooked juice left a 32 mm steak 30 %
+    /// lighter after a seven-minute sear, the meat in a crowded pan dried in a minute instead of
+    /// steaming, and the heat that juice carried in overshot the rest. At the muscle gel's
+    /// 1e-17 m^2 (the Flory-Rehner meat-cooking model, Meat Science 2007, which pairs it with a
+    /// stiffer network than this closure's expulsion pressure) juice stayed in a braise, a roast
+    /// and a steamed breast that gained weight. Fitted value: a 35 mm beef cut purges 6.5 % in
+    /// 2 h at 55 C and 21.5 % at 75 C sous vide, a 25 mm braise shrinks 31 % in 40 min at 95 C,
+    /// and a 32 mm steak seared on two 220 C faces reaches 52 C in 8 min and rises 11.7 K at rest.
     #[must_use]
     pub const fn meat_default() -> Self {
         Self {
             intrinsic_permeability_m2: 3.0e-14,
-            liquid_permeability_factor: 0.50,
+            liquid_permeability_factor: 1.0 / 300.0,
             irreducible_water_saturation: 0.08,
             van_genuchten_p0_pa: 8_000.0,
             van_genuchten_n: 2.2,
@@ -433,6 +564,7 @@ impl CapillaryClosureSpec {
             ethanol_evap_rate_coeff_per_s: 15.0,
             gas_tortuosity: 0.5,
             bound_water_diffusivity_m2_s: 1.5e-9,
+            liquid_relperm_exponent: 0.0,
         }
     }
 
@@ -452,6 +584,7 @@ impl CapillaryClosureSpec {
             ethanol_evap_rate_coeff_per_s: 15.0,
             gas_tortuosity: 0.6,
             bound_water_diffusivity_m2_s: 2.5e-9,
+            liquid_relperm_exponent: 3.0,
         }
     }
 
@@ -471,6 +604,7 @@ impl CapillaryClosureSpec {
             ethanol_evap_rate_coeff_per_s: 30.0,
             gas_tortuosity: 0.65,
             bound_water_diffusivity_m2_s: 2.0e-9,
+            liquid_relperm_exponent: 3.0,
         }
     }
 
@@ -489,6 +623,7 @@ impl CapillaryClosureSpec {
             ethanol_evap_rate_coeff_per_s: 0.0,
             gas_tortuosity: 0.5,
             bound_water_diffusivity_m2_s: 0.0,
+            liquid_relperm_exponent: 3.0,
         }
     }
 
@@ -553,12 +688,20 @@ impl CapillaryClosureSpec {
             "capillary.bound_water_diffusivity_m2_s",
             self.bound_water_diffusivity_m2_s,
         )?;
+        check_nonneg(
+            "capillary.liquid_relperm_exponent",
+            self.liquid_relperm_exponent,
+        )?;
         Ok(())
     }
 
     /// Evaluate 4-phase mobile saturation `S_e`, regularized van Genuchten
-    /// capillary pressure `P_c(S_e)` [Pa], Corey liquid `k_rw`, and true-gas
-    /// saturation permeability `k_rg(S_g)`.
+    /// capillary pressure `P_c(S_e)` [Pa], Corey liquid `k_rw = S_e^m` (`m` the closure's
+    /// [`Self::liquid_relperm_exponent`]), and the gas relative
+    /// permeability `k_rg = S_g`, linear in the true gas saturation as in the food porous-media
+    /// frying and roasting models (Halder, Dhall & Datta 2007, `1 - 1.1 S_w`; Warning et al.,
+    /// `S_g`). A soil's cubic law left wet cooking tissue at 10-20 % gas with a hundredth of that
+    /// mobility, too little to carry off the steam its own boiling raised.
     #[must_use]
     pub fn evaluate_four_phase(
         &self,
@@ -574,9 +717,8 @@ impl CapillaryClosureSpec {
         let m = 1.0 - 1.0 / self.van_genuchten_n;
         let inner = (pow(s_e, -1.0 / m) - 1.0).max(0.0);
         let p_c = self.van_genuchten_p0_pa * pow(inner, 1.0 / self.van_genuchten_n);
-        let k_rw = s_e * s_e * s_e;
-        let s_g_clamped = smooth_clamp(s_g, 0.0, 1.0);
-        let k_rg = s_g_clamped * s_g_clamped * s_g_clamped;
+        let k_rw = pow(s_e, self.liquid_relperm_exponent);
+        let k_rg = smooth_clamp(s_g, 0.0, 1.0);
         (s_e, p_c, k_rw, k_rg)
     }
 }
@@ -1360,6 +1502,29 @@ impl PorousSolver1d {
         self.n_cells
     }
 
+    /// The solver with its cells graded toward the faces, first cells `inner_cell_m` and
+    /// `outer_cell_m` thick (see [`Geometry1d::graded_volumes`]); states built afterwards use
+    /// the graded cells.
+    ///
+    /// # Errors
+    /// A first-cell thickness is not positive.
+    pub fn with_graded_cells(
+        mut self,
+        inner_cell_m: Option<f64>,
+        outer_cell_m: Option<f64>,
+    ) -> Result<Self, PorousError> {
+        self.initial_cell_volumes =
+            self.geometry
+                .graded_volumes(self.n_cells, inner_cell_m, outer_cell_m)?;
+        Ok(self)
+    }
+
+    /// Initial cell volumes [m^3], innermost first.
+    #[must_use]
+    pub fn initial_cell_volumes(&self) -> &[f64] {
+        &self.initial_cell_volumes
+    }
+
     /// Material, capillary, ALE, and kinetics specification.
     #[must_use]
     pub const fn material(&self) -> &PorousMaterialSpec {
@@ -1389,7 +1554,7 @@ impl PorousSolver1d {
                 reason: "must lie in [0, 0.5]",
             });
         }
-        let volumes = self.geometry.initial_volumes(self.n_cells)?;
+        let volumes = self.initial_cell_volumes.clone();
         let mut cells = Vec::with_capacity(self.n_cells);
         for &v in &volumes {
             cells.push(self.build_initial_cell(v, initial_temp_k, initial_oil_saturation));
@@ -1426,7 +1591,7 @@ impl PorousSolver1d {
                 reason: "oil slice length must equal n_cells",
             });
         }
-        let volumes = self.geometry.initial_volumes(self.n_cells)?;
+        let volumes = self.initial_cell_volumes.clone();
         let mut cells = Vec::with_capacity(self.n_cells);
         for i in 0..self.n_cells {
             let t_k = check_pos("profile.temp_k", temps_k[i])?;
@@ -1910,7 +2075,7 @@ impl PorousSolver1d {
 
         // Step C: ALE deformation (poroelastic denaturation shrinkage tracking expelled water +
         // viscoelastic dough oven-spring).
-        self.step_ale_deformation(&mut cells, &old.cells, &shrink_strains, dt_s);
+        self.step_ale_deformation(&mut cells, &shrink_strains, dt_s);
 
         // Step D: Implicit second-order conservative conduction + enthalpy-temperature inversion.
         let q_vol: Vec<f64> = match volumetric_heat_w {
@@ -2073,7 +2238,6 @@ impl PorousSolver1d {
     fn step_ale_deformation(
         &self,
         cells: &mut [PorousCellState],
-        old_cells: &[PorousCellState],
         shrink_strains: &[f64],
         dt_s: f64,
     ) {
@@ -2081,6 +2245,12 @@ impl PorousSolver1d {
         let rho_s = self.material.solid_density_kg_m3;
         let p_atm = self.material.ambient_pressure_pa;
         let v_init_per_cell = &self.initial_cell_volumes;
+        // Liquid saturation of the fresh tissue (its pores hold the initial gas fraction).
+        let sw_fresh = 1.0
+            - self
+                .material
+                .initial_gas_volume_fraction
+                .clamp(GAS_SATURATION_FLOOR, 0.05);
 
         for (i, cell) in cells.iter_mut().enumerate() {
             let v_init = v_init_per_cell.get(i).copied().unwrap_or(cell.volume_m3);
@@ -2088,11 +2258,15 @@ impl PorousSolver1d {
             let mut v_shrink_target = cell.volume_m3;
             if ale.shrinkage_enabled {
                 d_eps += shrink_strains[i];
-                let old_sw = old_cells[i].saturations(rho_s).0;
-                let cur_sw = cell.saturations(rho_s).0;
-                let ds_loss = (old_sw - cur_sw).max(0.0);
-                d_eps -= ale.drying_shrinkage_coeff * ds_loss;
-                v_shrink_target = self.cell_denaturation_target_volume_m3(i, cell);
+                // Drying shrinkage is a state of the cell, `-coeff (s_w,fresh - s_w)`, not a sum of
+                // the per-step saturation losses: that sum ratchets (shrinking raises s_w, drying
+                // lowers it again, and only the losses count), and it closed a 0.25 mm surface
+                // cell to half its volume in five minutes and then to a pore-free skin. Water
+                // frozen in place has not left: ice counts with the liquid.
+                let (s_liq, s_ice, _, _) = cell.saturations(rho_s);
+                let dry_strain = ale.drying_shrinkage_coeff * (sw_fresh - s_liq - s_ice).max(0.0);
+                v_shrink_target =
+                    self.cell_denaturation_target_volume_m3(i, cell) * exp(-dry_strain);
             }
             if ale.dough_expansion_enabled {
                 let (p_g, _, _, _) = cell.gas_pressures_pa(rho_s);
@@ -2183,15 +2357,20 @@ impl PorousSolver1d {
             bdry_enthalpy_in += luik_h;
         }
 
+        // In the boiling regime the pore gas moves in step 7, solved implicitly with the boiling;
+        // otherwise by explicit Darcy flow (step 2) and face venting (step 3).
+        let boiling = self.boiling_regime(cells, bc);
+
         // 2. Conservative multiphase Darcy + capillary + Fickian interior transport.
         if self.material.capillary.intrinsic_permeability_m2 > 0.0
             || self.material.capillary.bound_water_diffusivity_m2_s > 0.0
         {
-            self.step_interior_multiphase_fluxes(cells, &faces, &centers, dt_s);
+            self.step_interior_multiphase_fluxes(cells, &faces, &centers, dt_s, !boiling)?;
         }
 
         // 3. Convective boundary mass transfer (vapor/gas venting + post-fry oil imbibition).
-        let (conv_m, conv_h) = self.step_convective_mass_boundaries(cells, &faces, dt_s, bc);
+        let (conv_m, conv_h) =
+            self.step_convective_mass_boundaries(cells, &faces, dt_s, bc, !boiling);
         bdry_mass_in += conv_m;
         bdry_enthalpy_in += conv_h;
 
@@ -2213,6 +2392,16 @@ impl PorousSolver1d {
             cell.temperature_k = t_new;
             cell.m_w = m_w_new;
             cell.m_ice = m_ice_new;
+        }
+
+        // 7. Boiling regime: the pore gas pressure field solved implicitly, heat above each wet
+        //    cell's boiling point at its end-of-step pressure becoming vapour that the field
+        //    carries to lower pressure and out of the open faces.
+        if boiling {
+            let (boil_m, boil_h) =
+                self.step_implicit_gas_and_boiling(cells, &faces, &centers, dt_s, bc)?;
+            bdry_mass_in += boil_m;
+            bdry_enthalpy_in += boil_h;
         }
 
         Ok((bdry_mass_in, bdry_enthalpy_in))
@@ -2370,20 +2559,26 @@ impl PorousSolver1d {
         (bdry_m, bdry_h)
     }
 
+    /// Interior transport: liquid by capillary suction, expulsion and bound-water diffusion
+    /// (explicit) and by gas pressure (implicit, [`Self::gas_driven_liquid_kg`]); gas species by
+    /// binary diffusion and, when `darcy_gas`, by Darcy flow (in the boiling regime the gas
+    /// field is solved implicitly instead).
     fn step_interior_multiphase_fluxes(
         &self,
         cells: &mut [PorousCellState],
         faces: &[f64],
         centers: &[f64],
         dt_s: f64,
-    ) {
+        darcy_gas: bool,
+    ) -> Result<(), PorousError> {
         let n = cells.len();
         if n < 2 {
-            return;
+            return Ok(());
         }
         let snaps = self.sample_cell_transport(cells);
         let cap = &self.material.capillary;
         let nf = n - 1;
+        let dm_w_pg_faces = self.gas_driven_liquid_kg(cells, &snaps, faces, centers, dt_s)?;
         let mut dm_w = vec![0.0; nf];
         let mut dm_v = vec![0.0; nf];
         let mut dm_a = vec![0.0; nf];
@@ -2402,7 +2597,6 @@ impl PorousSolver1d {
             let k_w_perm = k_perm * cap.liquid_permeability_factor;
             let k_w_mob = area * RHO_WATER_KG_M3 * (krw_f * k_w_perm / MU_WATER_REF_PA_S) / dist;
             let q_w_suction = k_w_mob * (sr.p_c - sl.p_c);
-            let q_w_pg = -k_w_mob * (sr.p_g - sl.p_g);
             let q_w_exp = -k_w_mob * (sr.p_exp - sl.p_exp);
             let rho_sb = 0.5 * (sl.rho_s_bulk + sr.rho_s_bulk);
             let q_w_diff =
@@ -2410,9 +2604,8 @@ impl PorousSolver1d {
 
             // Continuous discrete maximum-principle limiters: capillary suction + bound-water
             // diffusion relax strictly down saturation differences (bounded by 0.40 * |dm_eq|,
-            // vanishing smoothly at dm_eq = 0), while gas-pressure-driven Darcy flow is bounded
-            // independently by donor water so uniform-saturation cells have zero discontinuity
-            // across dm_eq = 0.
+            // vanishing smoothly at dm_eq = 0); gas-pressure-driven flow comes from the
+            // implicit solve and needs no limiter.
             let rho_s = self.material.solid_density_kg_m3;
             let cap_l =
                 (cells[i].porosity(rho_s) * cells[i].volume_m3 * RHO_WATER_KG_M3).max(1.0e-15);
@@ -2422,9 +2615,7 @@ impl PorousSolver1d {
             let dm_eq = cells[i].m_w - s_avg * cap_l;
             let lim_suction = 0.40 * dm_eq.abs();
             let dm_w_suction = (dt_s * (q_w_suction + q_w_diff)).clamp(-lim_suction, lim_suction);
-            let lim_pg = 0.10 * cells[i].m_w.min(cells[i + 1].m_w);
-            let dm_w_pg = (dt_s * q_w_pg).clamp(-lim_pg, lim_pg);
-            let dm_w_cap = dm_w_suction + dm_w_pg;
+            let dm_w_cap = dm_w_suction + dm_w_pg_faces[i];
 
             // Biot poroelastic expulsion flux: bounded strictly by donor mobile water and
             // excess undrained volume so saturated muscle drains smoothly without checkerboarding.
@@ -2453,7 +2644,11 @@ impl PorousSolver1d {
             let v_g_eff = (sl.v_gas * sr.v_gas) / (sl.v_gas + sr.v_gas).max(1.0e-30);
             let dm_g_eq = rho_gf * v_g_eff * (sl.p_g - sr.p_g) / p_avg;
             let dm_g_lim = 0.40 * dm_g_eq.abs();
-            let dm_g_darcy = (dt_s * q_g_darcy).clamp(-dm_g_lim, dm_g_lim);
+            let dm_g_darcy = if darcy_gas {
+                (dt_s * q_g_darcy).clamp(-dm_g_lim, dm_g_lim)
+            } else {
+                0.0
+            };
 
             let phi_sg_f = 0.5 * (sl.phi_sg + sr.phi_sg);
             let diff_base = area * phi_sg_f * cap.gas_tortuosity * rho_gf / dist;
@@ -2497,6 +2692,85 @@ impl PorousSolver1d {
         self.apply_interior_species_divergence(
             cells, &dm_w, &dm_v, &dm_a, &dm_co2, &dm_etoh_v, &dm_o,
         );
+        Ok(())
+    }
+
+    /// Liquid water pushed between neighbours by their gas pressures [kg per face, positive
+    /// outward], solved implicitly. Liquid leaving a cell gives its pore gas room and lowers its
+    /// pressure, so over the step `c_i (p0_i - p_i) = sum_j lam_ij (p_i - p_j) dt`, with
+    /// `c_i = (V_gas,i - V_floor,i) / p0_i` the volume the gas yields per pascal [m^3/Pa] above
+    /// the floor the deformation step keeps (a cell at its floor passes liquid on but cannot
+    /// swell with it) and `lam = A k k_w,factor k_rw / (mu_w d)` the liquid conductance
+    /// [m^3/(s Pa)]. In wet tissue that relaxation takes hundredths of a second (half a percent
+    /// of gas in a 0.4 mm meat cell), hundreds of times shorter than a step: explicitly it
+    /// overshot, and its limiter left pressure and moisture sawtoothing cell to cell.
+    fn gas_driven_liquid_kg(
+        &self,
+        cells: &[PorousCellState],
+        snaps: &[CellTransportSnapshot],
+        faces: &[f64],
+        centers: &[f64],
+        dt_s: f64,
+    ) -> Result<Vec<f64>, PorousError> {
+        let n = snaps.len();
+        let cap = &self.material.capillary;
+        // The gas fraction [`Self::step_ale_deformation`] keeps a cell from shrinking below.
+        let min_gas_frac = if self.material.ale.shrinkage_enabled {
+            self.material
+                .initial_gas_volume_fraction
+                .clamp(GAS_SATURATION_FLOOR, 0.05)
+        } else {
+            GAS_SATURATION_FLOOR
+        };
+        let rho_s = self.material.solid_density_kg_m3;
+        let v_floor: Vec<f64> = cells
+            .iter()
+            .map(|cell| {
+                let v_cond = cell.total_dry_solid_kg() / rho_s
+                    + cell.m_w / RHO_WATER_KG_M3
+                    + cell.m_etoh_l / RHO_ETOH_LIQ_KG_M3
+                    + cell.m_ice / RHO_ICE_KG_M3
+                    + cell.m_o / RHO_OIL_KG_M3;
+                v_cond * min_gas_frac / (1.0 - min_gas_frac)
+            })
+            .collect();
+        let k_w = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
+        let lam: Vec<f64> = (0..n - 1)
+            .map(|i| {
+                let dist = (centers[i + 1] - centers[i]).max(1.0e-12);
+                self.geometry.face_area_m2(faces[i + 1])
+                    * 0.5
+                    * (snaps[i].k_rw + snaps[i + 1].k_rw)
+                    * k_w
+                    / MU_WATER_REF_PA_S
+                    / dist
+            })
+            .collect();
+        if k_w <= 0.0 || lam.iter().all(|&l| l <= 0.0) {
+            return Ok(vec![0.0; n - 1]);
+        }
+        // Rows scaled by their diagonal: unit diagonal, off-diagonals in [-1, 0].
+        let b = vec![1.0; n];
+        let (mut a, mut c, mut r) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        for i in 0..n {
+            let p0 = snaps[i].p_g.max(1.0);
+            // A millionth of the gas volume keeps a run of floored cells well posed.
+            let cap_i = (snaps[i].v_gas - v_floor[i]).max(1.0e-6 * snaps[i].v_gas) / p0 / dt_s;
+            let lo = if i > 0 { lam[i - 1] } else { 0.0 };
+            let hi = if i + 1 < n { lam[i] } else { 0.0 };
+            let diag = cap_i + lo + hi;
+            if diag > 0.0 {
+                a[i] = -lo / diag;
+                c[i] = -hi / diag;
+                r[i] = cap_i * p0 / diag;
+            } else {
+                r[i] = p0;
+            }
+        }
+        let p = solve_tridiagonal(&a, &b, &c, &r)?;
+        Ok((0..n - 1)
+            .map(|i| RHO_WATER_KG_M3 * lam[i] * (p[i] - p[i + 1]) * dt_s)
+            .collect())
     }
 
     fn sample_cell_transport(&self, cells: &[PorousCellState]) -> Vec<CellTransportSnapshot> {
@@ -2615,12 +2889,15 @@ impl PorousSolver1d {
         }
     }
 
+    /// Mass across the open faces: vapour exchange with the surroundings, drip, oil uptake and,
+    /// when `vent_gas`, pore gas venting (in the boiling regime the implicit gas step vents).
     fn step_convective_mass_boundaries(
         &self,
         cells: &mut [PorousCellState],
         faces: &[f64],
         dt_s: f64,
         bc: BoundaryCondition1d,
+        vent_gas: bool,
     ) -> (f64, f64) {
         let mut tot_m = 0.0;
         let mut tot_h = 0.0;
@@ -2647,6 +2924,7 @@ impl PorousSolver1d {
                 p_ambient_pa,
                 surface_oil_film,
                 oil_transfer_conductance_m_per_pa_s,
+                vent_gas,
             );
             tot_m += m;
             tot_h += h;
@@ -2673,6 +2951,7 @@ impl PorousSolver1d {
                 p_ambient_pa,
                 surface_oil_film,
                 oil_transfer_conductance_m_per_pa_s,
+                vent_gas,
             );
             tot_m += m;
             tot_h += h;
@@ -2693,6 +2972,7 @@ impl PorousSolver1d {
         p_ambient_pa: f64,
         surface_oil_film: bool,
         oil_conductance_m_per_pa_s: f64,
+        vent_gas: bool,
     ) -> (f64, f64) {
         if area_m2 <= 0.0 {
             return (0.0, 0.0);
@@ -2775,7 +3055,7 @@ impl PorousSolver1d {
 
         // 2. Pressure-driven Darcy bulk gas venting & superheated boiling escape on open faces
         //    (active whenever boundary is open to gas or frying oil, i.e., h_mass > 0 or oil film).
-        if h_mass_m_s > 0.0 || surface_oil_film {
+        if vent_gas && (h_mass_m_s > 0.0 || surface_oil_film) {
             let (dm_vent, dh_vent) =
                 self.apply_face_gas_pressure_venting(cell, area_m2, dt_s, p_ambient_pa);
             dm_sum += dm_vent;
@@ -2805,6 +3085,18 @@ impl PorousSolver1d {
         (dm_sum, dh_sum)
     }
 
+    /// Darcy gas conductance [m^3/(s Pa)] from a face cell's centre out through an open face of
+    /// `area_m2`: `A k k_rg / (mu dr)`, with the surface relative permeability floored at a
+    /// quarter of the gas saturation and the half-cell path at 0.1 mm.
+    fn face_gas_conductance_m3_pa_s(&self, cell: &PorousCellState, area_m2: f64) -> f64 {
+        let cap = &self.material.capillary;
+        let (s_w, s_ice, s_o, s_g) = cell.saturations(self.material.solid_density_kg_m3);
+        let (_, _, _, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
+        let k_rg_surf = k_rg.max(0.25 * s_g);
+        let dr_surf = (0.5 * cell.volume_m3 / area_m2).max(1.0e-4);
+        area_m2 * (k_rg_surf * cap.intrinsic_permeability_m2 / MU_GAS_REF_PA_S) / dr_surf
+    }
+
     fn apply_face_gas_pressure_venting(
         &self,
         cell: &mut PorousCellState,
@@ -2818,12 +3110,8 @@ impl PorousSolver1d {
         }
         let rho_s = self.material.solid_density_kg_m3;
         let phi = cell.porosity(rho_s);
-        let (s_w, s_ice, s_o, s_g) = cell.saturations(rho_s);
-        let (_, _, _, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
-        let k_rg_surf = k_rg.max(0.25 * s_g);
-        let dr_surf = (0.5 * cell.volume_m3 / area_m2).max(1.0e-4);
-        let g_vol =
-            area_m2 * (k_rg_surf * cap.intrinsic_permeability_m2 / MU_GAS_REF_PA_S) / dr_surf;
+        let (_, _, _, s_g) = cell.saturations(rho_s);
+        let g_vol = self.face_gas_conductance_m3_pa_s(cell, area_m2);
         let mut dm_sum = 0.0;
         let mut dh_sum = 0.0;
 
@@ -3010,6 +3298,260 @@ impl PorousSolver1d {
                 cell.m_etoh_v += dm;
             }
         }
+    }
+
+    /// Whether the step is in the boiling regime: some wet cell is hotter than its water's
+    /// boiling point at the lowest gas pressure in the body or at an open face, so its vapour can
+    /// boil off as fast as the pore gas carries it away. The gas pressure field is then solved
+    /// implicitly with the boiling ([`Self::step_implicit_gas_and_boiling`]); below it explicit
+    /// Darcy flow and face venting move the pore gas.
+    fn boiling_regime(&self, cells: &[PorousCellState], bc: BoundaryCondition1d) -> bool {
+        let rho_s = self.material.solid_density_kg_m3;
+        let mut p_low = cells
+            .iter()
+            .map(|c| c.gas_pressures_pa(rho_s).0)
+            .fold(f64::INFINITY, f64::min);
+        for mode in [bc.inner, bc.outer] {
+            if let FaceFluxMode::Convective { p_ambient_pa, .. } = mode
+                && face_open_to_gas(mode)
+            {
+                p_low = p_low.min(p_ambient_pa);
+            }
+        }
+        cells.iter().any(|c| {
+            c.m_w > 0.0 && c.temperature_k > boiling_point_k(p_low, self.cell_water_activity(c)).0
+        })
+    }
+
+    /// The boiling regime's gas step: the pore gas pressure field solved implicitly, with water
+    /// boiling wherever its equilibrium vapour pressure exceeds the end-of-step gas pressure.
+    ///
+    /// A wet cell boils when `a_w p_sat(T)` exceeds its gas pressure: within the step the heat
+    /// above the boiling point `T_b(p)` (where `a_w p_sat(T_b) = p`) at the end-of-step pressure
+    /// becomes vapour, and the pore gas flows by Darcy's law to lower pressure and out of open
+    /// faces. Venting lowers the pressure and so the boiling point, boiling raises them, and the
+    /// end-of-step pressures `p` solve, cell by cell,
+    ///
+    /// `c_i (p_i - p0_i) / dt + sum_j tau_ij (p_i - p_j) + tau_face,i (p_i - p_amb)+ = G_i(p_i)`,
+    ///
+    /// with `c_i = m_gas,i / p0_i` the pore gas's capacitance [kg/Pa], `tau` the Darcy gas
+    /// transmissibilities [kg/(s Pa)] between cells and out of the open faces, and
+    /// `G_i = C_i max(0, T_i - T_b(p_i)) / (h_fg dt)` [kg/s]. `G` falls as `p` rises, so the
+    /// Jacobian is a tridiagonal M-matrix; Newton, damped on the residual, converges, and
+    /// `p >= 0` keeps every cell's gas. Explicit gas transport cannot do this: a wet cell can
+    /// boil off no more than its own pore gas volume of vapour per step and its gas can move only
+    /// a fraction of what equalises two cells, a few thousandths of the steam a frying or
+    /// roasting front raises, and wet tissue climbed the saturation curve to 150-160 C at 5-6 bar
+    /// where real food holds near 100 C.
+    ///
+    /// Returns the mass and enthalpy that left through open faces (negative).
+    #[allow(clippy::too_many_lines)]
+    fn step_implicit_gas_and_boiling(
+        &self,
+        cells: &mut [PorousCellState],
+        faces: &[f64],
+        centers: &[f64],
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+    ) -> Result<(f64, f64), PorousError> {
+        let n = cells.len();
+        let k_perm = self.material.capillary.intrinsic_permeability_m2;
+        if n == 0 || k_perm <= 0.0 {
+            return Ok((0.0, 0.0));
+        }
+        let snaps = self.sample_cell_transport(cells);
+        // Per cell: heat capacity over latent heat [kg/K], water activity, temperature, and the
+        // most water one step may boil [kg].
+        let boil: Vec<(f64, f64, f64, f64)> = cells
+            .iter()
+            .zip(&snaps)
+            .map(|(cell, s)| {
+                let a_w = self.cell_water_activity(cell);
+                let t_k = cell.temperature_k;
+                let (t_b, _) = boiling_point_k(s.p_g, a_w);
+                let h_fg = (self.vapor_enthalpy_janaf_j_kg(t_b)
+                    - self.water_enthalpy_janaf_j_kg(t_b))
+                .max(1.0e6);
+                (
+                    self.cell_heat_capacity_j_k(cell, t_k) / h_fg,
+                    a_w,
+                    t_k,
+                    0.85 * cell.m_w,
+                )
+            })
+            .collect();
+        // Boiling rate [kg/s] of cell `i` at gas pressure `p` and its slope in `p`.
+        let rate = |i: usize, p: f64| -> (f64, f64) {
+            let (c_over_l, a_w, t_k, most) = boil[i];
+            let (t_b, dtb_dp) = boiling_point_k(p, a_w);
+            let boiled = c_over_l * (t_k - t_b);
+            if boiled <= 0.0 || most <= 0.0 {
+                (0.0, 0.0)
+            } else if boiled >= most {
+                (most / dt_s, 0.0)
+            } else {
+                (boiled / dt_s, -c_over_l * dtb_dp / dt_s)
+            }
+        };
+        let tau: Vec<f64> = (0..n - 1)
+            .map(|i| {
+                let (sl, sr) = (snaps[i], snaps[i + 1]);
+                let dist = (centers[i + 1] - centers[i]).max(1.0e-12);
+                self.geometry.face_area_m2(faces[i + 1])
+                    * 0.5
+                    * (sl.rho_g + sr.rho_g)
+                    * (0.5 * (sl.k_rg + sr.k_rg) * k_perm / MU_GAS_REF_PA_S)
+                    / dist
+            })
+            .collect();
+        // Open faces: Darcy conductance out [kg/(s Pa)] and the pressure outside [Pa]. Gas only
+        // leaves through them; below the outside pressure a face takes in oil or nothing.
+        let mut tau_face = vec![0.0; n];
+        let mut p_out = vec![f64::INFINITY; n];
+        for (idx, mode, face_r) in [(0, bc.inner, faces[0]), (n - 1, bc.outer, faces[n])] {
+            let area = self.geometry.face_area_m2(face_r);
+            if let FaceFluxMode::Convective { p_ambient_pa, .. } = mode
+                && face_open_to_gas(mode)
+                && area > 0.0
+            {
+                tau_face[idx] +=
+                    snaps[idx].rho_g * self.face_gas_conductance_m3_pa_s(&cells[idx], area);
+                p_out[idx] = p_out[idx].min(p_ambient_pa);
+            }
+        }
+        let p0: Vec<f64> = snaps.iter().map(|s| s.p_g.max(1.0)).collect();
+        let c_gas: Vec<f64> = snaps.iter().zip(&p0).map(|(s, p)| s.m_gas / p).collect();
+        let vent = |i: usize, p: f64| tau_face[i] * (p - p_out[i]).max(0.0);
+        let residual = |p: &[f64], f: &mut [f64]| {
+            for i in 0..n {
+                let mut v = c_gas[i] * (p[i] - p0[i]) / dt_s + vent(i, p[i]) - rate(i, p[i]).0;
+                if i > 0 {
+                    v += tau[i - 1] * (p[i] - p[i - 1]);
+                }
+                if i + 1 < n {
+                    v += tau[i] * (p[i] - p[i + 1]);
+                }
+                f[i] = v;
+            }
+            f.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
+        };
+
+        let mut p = p0.clone();
+        let mut f = vec![0.0; n];
+        let mut norm = residual(&p, &mut f);
+        // Rows scaled by their diagonal: unit diagonal, off-diagonals in [-1, 0].
+        let b = vec![1.0; n];
+        let (mut a, mut c, mut r) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        let (mut trial, mut f_trial) = (vec![0.0; n], vec![0.0; n]);
+        for _ in 0..60 {
+            for i in 0..n {
+                let mut diag = c_gas[i] / dt_s - rate(i, p[i]).1;
+                if p[i] > p_out[i] {
+                    diag += tau_face[i];
+                }
+                let lo = if i > 0 { tau[i - 1] } else { 0.0 };
+                let hi = if i + 1 < n { tau[i] } else { 0.0 };
+                let diag = (diag + lo + hi).max(f64::MIN_POSITIVE);
+                a[i] = -lo / diag;
+                c[i] = -hi / diag;
+                r[i] = -f[i] / diag;
+            }
+            let step = solve_tridiagonal(&a, &b, &c, &r)?;
+            // Damped: halve the step until the residual does not grow.
+            let mut lambda = 1.0;
+            let trial_norm = loop {
+                for ((t, pi), s) in trial.iter_mut().zip(&p).zip(&step) {
+                    *t = (pi + lambda * s).max(0.0);
+                }
+                let tn = residual(&trial, &mut f_trial);
+                if tn <= norm || lambda < 1.0e-3 {
+                    break tn;
+                }
+                lambda *= 0.5;
+            };
+            let moved = p
+                .iter()
+                .zip(&trial)
+                .fold(0.0_f64, |m, (x, y)| m.max((y - x).abs() / (x + y + 1.0)));
+            p.copy_from_slice(&trial);
+            f.copy_from_slice(&f_trial);
+            norm = trial_norm;
+            if moved <= 1.0e-12 || norm <= 0.0 {
+                break;
+            }
+        }
+
+        // Boil, then pass the gas down the pressure field: each cell sends on, in proportion,
+        // what it holds after its own boiling and what has flowed in from cells above it.
+        for i in 0..n {
+            let cell = &mut cells[i];
+            let boiled = (rate(i, p[i]).0 * dt_s).min(cell.m_w);
+            cell.m_w -= boiled;
+            cell.m_v += boiled;
+        }
+        let flow: Vec<f64> = (0..n - 1)
+            .map(|i| tau[i] * (p[i] - p[i + 1]) * dt_s)
+            .collect();
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&x, &y| p[y].total_cmp(&p[x]).then(x.cmp(&y)));
+        let (mut out_m, mut out_h) = (0.0, 0.0);
+        for &i in &order {
+            let to_lo = if i > 0 { (-flow[i - 1]).max(0.0) } else { 0.0 };
+            let to_hi = if i + 1 < n { flow[i].max(0.0) } else { 0.0 };
+            let to_face = vent(i, p[i]) * dt_s;
+            let total = to_lo + to_hi + to_face;
+            let src = cells[i];
+            let held = src.m_v + src.m_a + src.m_co2 + src.m_etoh_v;
+            if total <= 0.0 || held <= 0.0 {
+                continue;
+            }
+            let scale = (0.95 * held / total).min(1.0) / held;
+            let dt_ref = src.temperature_k - JANAF_REFERENCE_TEMPERATURE_K;
+            let h_v = self.vapor_enthalpy_janaf_j_kg(src.temperature_k);
+            let h_a = CP_DRY_AIR_J_KG_K * dt_ref;
+            let h_c = CO2_GAS_FORMATION_ENTHALPY_298K_J_KG + CP_CO2_J_KG_K * dt_ref;
+            let h_e = ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG + CP_ETOH_VAP_J_KG_K * dt_ref;
+            for (target, q) in [
+                (i.checked_sub(1), to_lo),
+                (Some(i + 1), to_hi),
+                (None, to_face),
+            ] {
+                if q <= 0.0 {
+                    continue;
+                }
+                let f = q * scale;
+                let (dv, da, dc, de) = (f * src.m_v, f * src.m_a, f * src.m_co2, f * src.m_etoh_v);
+                let dh = dv * h_v + da * h_a + dc * h_c + de * h_e;
+                let from = &mut cells[i];
+                from.m_v = (from.m_v - dv).max(0.0);
+                from.m_a = (from.m_a - da).max(0.0);
+                from.m_co2 = (from.m_co2 - dc).max(0.0);
+                from.m_etoh_v = (from.m_etoh_v - de).max(0.0);
+                from.total_enthalpy_j -= dh;
+                if let Some(j) = target.filter(|&j| j < n) {
+                    let to = &mut cells[j];
+                    to.m_v += dv;
+                    to.m_a += da;
+                    to.m_co2 += dc;
+                    to.m_etoh_v += de;
+                    to.total_enthalpy_j += dh;
+                } else {
+                    out_m -= dv + da + dc + de;
+                    out_h -= dh;
+                }
+            }
+        }
+        for cell in cells.iter_mut() {
+            let (t_k, m_w, m_ice) = self.invert_enthalpy_to_temperature(
+                cell,
+                cell.total_enthalpy_j,
+                cell.temperature_k,
+            )?;
+            cell.temperature_k = t_k;
+            cell.m_w = m_w;
+            cell.m_ice = m_ice;
+        }
+        Ok((out_m, out_h))
     }
 
     fn step_implicit_conduction(
@@ -3605,6 +4147,16 @@ fn transfer_species_and_enthalpy(
     let h_up = if dm_eff >= 0.0 { h_l } else { h_r };
     *h_cell_l -= dm_eff * h_up;
     *h_cell_r += dm_eff * h_up;
+}
+
+/// Whether pore gas can leave through a face: open to moist air (`h_mass > 0`) or to a frying
+/// or griddle film, the faces [`PorousSolver1d`] vents.
+fn face_open_to_gas(mode: FaceFluxMode) -> bool {
+    matches!(
+        mode,
+        FaceFluxMode::Convective { h_mass_m_s, surface_oil_film, .. }
+            if h_mass_m_s > 0.0 || surface_oil_film
+    )
 }
 
 /// Positivity-preserving flux limiter keeping exact skew-symmetry `F_{i->i+1} = -F_{i+1->i}`.
