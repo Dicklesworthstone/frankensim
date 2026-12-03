@@ -330,11 +330,11 @@ const EXPECT: Record<ScenarioKey, string> = {
   airborneTrim: "You start already flying, at the speed the design trims to. Keeping it there is the exercise.",
 };
 
-const ABOUT_HTML = `
+export const ABOUT_HTML = `
 <p><b>How to fly.</b> <kbd>S</kbd> or <kbd>↓</kbd> pull the canard and raise the nose; <kbd>W</kbd> or <kbd>↑</kbd> push. <kbd>A</kbd> <kbd>D</kbd> or <kbd>←</kbd> <kbd>→</kbd> warp the wing, which banks and turns. The controls stay where you leave them; <kbd>Space</kbd> brings both back to the middle. The pads can be dragged with a finger or a mouse. <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> switch the camera, <kbd>P</kbd> pauses, <kbd>R</kbd> restarts, <kbd>M</kbd> mutes.</p>
-<p><b>Solved every step</b> by FrankenSim's engine in your browser: a six-degree-of-freedom rigid body (fs-mbd) sealed with the wing, canard and propeller loads (a vortex lattice over fs-wing, blade-element propellers over fs-airscrew and the engine drive) and the launch-rail and sand contact into one coupled system (fs-system). The Lab shows its probes and its energy ledger.</p>
+<p><b>Solved every step</b> by FrankenSim's engine in your browser: a six-degree-of-freedom rigid body (fs-mbd) sealed with the wing, canard, aeroelastic warp, linked twin-rudder and propeller loads (a vortex lattice over fs-wing, blade-element propellers over fs-airscrew and the engine drive) and the launch-rail and sand contact into one coupled system (fs-system). The Lab shows its probes and its energy ledger.</p>
 <p><b>Declared in the card, not computed:</b> air density, the inertia tensor, rail and sand stiffness and friction, the steady wind, the Oswald efficiency behind induced drag.</p>
-<p><b>Fixed formulas, not the lattice:</b> side force, roll from wing warp and its damping, and every yaw term; and the whole load set below about 2.4 m/s or past 30 degrees of angle of attack.</p>
+<p><b>Fixed formulas, not the lattice:</b> one declared differential induced-drag yaw term (−42 N·m/rad at reference dynamic pressure, where the lumped induced-drag group does not split left/right drag), plus the whole load set below about 2.4 m/s, below advance ratio 0.090, or past 31 degrees of angle of attack.</p>
 <p><b>Near the sand</b> the vortex lattice includes ground effect when enabled by the engine card. Conditions can add repeatable gusts using an estimated coastal wind model. The Lab shows the applied wind in all three directions.</p>
 <p><b>Model limits.</b> Added mass and structural impact are omitted. An arrival on the canard or a wingtip is not caught.</p>
 <p><b>The assist</b> is a pitch damper whose gains were tuned by hand for this model. It holds the nose once the machine is off the launch rail; it does not fly the launch for you, and it is not a historical pilot.</p>`;

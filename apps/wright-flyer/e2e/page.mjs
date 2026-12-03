@@ -249,16 +249,20 @@ async function rowRecorded(baseUrl, chromeBin) {
     await boot.shot("recorded-01-invitation");
     const end = await flyRecorded(boot, "recorded");
     const receipt = end.ended ?? {};
-    check("recorded: the result is the one the model's numbers give", end.state.resultTitle === "No launch", {
+    check("recorded: the result is the one the model's numbers give", end.state.resultTitle === "Down on the sand", {
       title: end.state.resultTitle,
       titles: RESULT_TITLES,
     });
-    check("recorded: the result says why", (end.state.resultText ?? "").includes("full 60 ft of rail") && (end.state.resultText ?? "").includes("N short"), {
-      text: end.state.resultText,
-    });
+    check(
+      "recorded: the result reports the ground-effect liftoff and touchdown after leaving the rail",
+      (end.state.resultText ?? "").includes("Off the rail at") &&
+        (end.state.resultText ?? "").includes("after leaving the rail") &&
+        (end.state.resultText ?? "").includes("hard arrival"),
+      { text: end.state.resultText },
+    );
     check(
       "recorded: the end carries a receipt of every snapshot",
-      DIGEST.test(receipt.digest ?? "") && receipt.outcome === "stopped" && receipt.snapshots > 300 && Math.abs((receipt.timeS ?? 0) - 12.5) < 1.5,
+      DIGEST.test(receipt.digest ?? "") && receipt.outcome === "stopped" && receipt.snapshots > 300 && Math.abs((receipt.timeS ?? 0) - 14.2) < 1.5,
       { receipt },
     );
     check("recorded: the state reads at rest, with no rate left over", end.state.status === "At rest on the sand", { status: end.state.status });
@@ -298,6 +302,13 @@ async function rowDeterminism(baseUrl, chromeBin) {
     a: a.receipt.digest,
     c: c.receipt.digest,
     title: c.title,
+  }, { falsifier: true });
+  const d = await flyOnce(baseUrl, chromeBin, "assist=0&gust=19031217", "determinism-d");
+  check("determinism: a launch with seeded coastal gusts gives another receipt without errors", DIGEST.test(d.receipt.digest ?? "") && d.receipt.digest !== a.receipt.digest && d.problems.length === 0, {
+    a: a.receipt.digest,
+    d: d.receipt.digest,
+    title: d.title,
+    problems: d.problems,
   }, { falsifier: true });
 }
 

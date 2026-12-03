@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  ABOUT_HTML,
   CANARD_OFFSET_FULL_RAD,
   NEUTRAL_CONTROLS,
   WARP_FULL_RAD,
@@ -278,4 +279,34 @@ test("a hard arrival is called one, with its sink rate and the limit", () => {
   assert.match(text, /Touched the sand 4\.3 s after the start, sinking at 7\.5 m\/s/);
   assert.match(text, /hard arrival/);
   assert.equal(text.includes("120, 175, 200 and 852 ft"), false, "no 17 December record on another launch");
+});
+
+test("About copy reflects lattice lateral/directional loads, ground effect, and narrow fixed-formula scope", () => {
+  assert.match(ABOUT_HTML, /aeroelastic warp, linked twin-rudder/);
+  assert.match(ABOUT_HTML, /differential induced-drag yaw term/);
+  assert.match(ABOUT_HTML, /ground effect/);
+  assert.equal(
+    ABOUT_HTML.includes("side force, roll from wing warp and its damping, and every yaw term"),
+    false,
+    "stale pre-.13.3.1 claim must not remain in About",
+  );
+});
+
+test("smooth liftoff before launch-truck release still records railExitTimeS and air time", () => {
+  let f = emptyFacts();
+  f = accumulate(f, snapshot({ [K.timeS]: 4.9, [K.onRail]: 1, [K.railReleased]: 0, [K.lift]: 3417, [K.airspeed]: 13.9, [K.outcome]: 0 }));
+  // Ground-effect liftoff clears rail contact (onRail=0) several frames before the truck releases (railReleased=1).
+  f = accumulate(f, snapshot({ [K.timeS]: 5.0, [K.onRail]: 0, [K.railReleased]: 0, [K.lift]: 3400, [K.airspeed]: 13.9, [K.outcome]: 1 }));
+  assert.equal(f.railExitTimeS, null, "truck has not released yet");
+  f = accumulate(f, snapshot({ [K.timeS]: 5.37, [K.onRail]: 0, [K.railReleased]: 1, [K.lift]: 3400, [K.airspeed]: 13.9, [K.outcome]: 1 }));
+  assert.equal(f.railExitTimeS, 5.37);
+  f = accumulate(f, snapshot({ [K.timeS]: 10.77, [K.posX]: 8.5, [K.posZ]: -1.4, [K.velZ]: 12.5, [K.railReleased]: 1, [K.outcome]: 1 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 10.8, [K.posX]: 8.5, [K.posZ]: -1.35, [K.velZ]: 0.5, [K.railReleased]: 1, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 14.2, [K.posX]: -24.9, [K.posZ]: -1.35, [K.railReleased]: 1, [K.skidInContact]: 1, [K.outcome]: 3, [K.steps]: 441 }));
+  const described = describeRun(f, CARD, "kittyHawkDec17");
+  assert.equal(described.title, "Down on the sand");
+  assert.deepEqual(described.stats[2], ["Air time", "5.4 s"]);
+  const text = described.lines.join("\n");
+  assert.match(text, /Touched the sand 5\.4 s after leaving the rail, sinking at 12\.5 m\/s/);
+  assert.equal(text.includes("after the start"), false);
 });

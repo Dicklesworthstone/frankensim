@@ -242,8 +242,8 @@ falsifier failed, 5 the setup was refused.
 | Row | What it proves |
 |---|---|
 | `welcome` | the page opens on its invitation with the button focused, the engine not started, the readouts waiting with their units |
-| `recorded` | the recorded launch ends in "No launch" with the measured shortfall, and a receipt of every snapshot |
-| `determinism` | two fresh boots of one launch give the same receipt; another wind gives another |
+| `recorded` | the recorded launch lifts off under ground effect, touches down on the sand with its air time after leaving the rail, and emits a receipt of every snapshot |
+| `determinism` | two fresh boots of one launch give the same receipt; another wind or a seeded coastal gust (`?gust=19031217`) gives another |
 | `restart` | a restart from the pilot's seat rewinds the clock, the page keeps drawing, and the flight repeats to the same receipt |
 | `conditions` | the catapult launch chosen on the panel is built, named and flown |
 | `keyboard` | `S` pulls, the lever stays, `Space` recentres, and a focused slider keeps its arrows |

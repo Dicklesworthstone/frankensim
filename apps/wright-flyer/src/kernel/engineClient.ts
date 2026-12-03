@@ -163,7 +163,7 @@ export class SnapshotDigest {
 /** Fold one more accepted snapshot into the run's facts. */
 export function accumulate(facts: RunFacts, s: FlightSnapshot): RunFacts {
   const sinkRate = s.velNed[2];
-  const wasOnRail = facts.last?.onRail ?? false;
+  const wasRailReleased = facts.last?.railReleased ?? true;
   const next: RunFacts = {
     ...facts,
     last: s,
@@ -179,9 +179,11 @@ export function accumulate(facts: RunFacts, s: FlightSnapshot): RunFacts {
     next.peakLiftOnRailN = Math.max(facts.peakLiftOnRailN, s.lift);
     next.peakThrustOnRailN = Math.max(facts.peakThrustOnRailN, s.thrust);
     next.railExitAirspeedMps = s.airspeed;
-  } else if (s.railReleased && wasOnRail) {
-    // Recorded on the frame that follows the last one on the rail, so a launch
-    // that starts in the air never reports a rail exit.
+  } else if (s.railReleased && facts.railExitTimeS === null && !wasRailReleased) {
+    // Recorded when railReleased flips false -> true, even if the skids lifted smoothly
+    // off the rail (onRail = false) a few frames before clearing the launch truck.
+    // A launch that starts in the air already has railReleased = true on its first
+    // snapshot, so it never reports a rail exit.
     next.railExitTimeS = s.timeS;
   }
   if (s.skidInContact && facts.touchdown === null) {
