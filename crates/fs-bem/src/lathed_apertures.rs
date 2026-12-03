@@ -66,20 +66,21 @@ fn radius_at(profile: &[(f64, f64)], x: f64) -> f64 {
 /// Mesh the body and bind every aperture.
 ///
 /// # Errors
-/// A degenerate profile or step, an aperture outside the wall, an empty or
-/// overlapping aperture, or a surface the panel constructor refuses.
+/// A degenerate profile or nonadvancing step, an aperture outside the wall,
+/// an empty or overlapping aperture, or a surface the panel constructor refuses.
 pub fn lathed_aperture_body(spec: &LathedApertureSpec) -> Result<LathedApertureBody, BemError> {
     let profile = &spec.profile;
     if profile.len() < 2
         || spec.around < 8
-        || !profile
-            .windows(2)
-            .all(|w| w[1].0 > w[0].0 && w[0].1 > 0.0 && w[1].1 > 0.0)
+        || profile
+            .iter()
+            .any(|&(x, radius)| !x.is_finite() || !radius.is_finite() || radius <= 0.0)
+        || profile.windows(2).any(|w| w[1].0 <= w[0].0)
     {
         return Err(bad(
             "profile",
             profile.len() as f64,
-            ">= 2 stations, increasing x, positive radii, >= 8 around",
+            ">= 2 finite stations, increasing x, positive finite radii, >= 8 around",
         ));
     }
     for step in [spec.axial_step_m, spec.aperture_step_m] {
@@ -127,6 +128,9 @@ pub fn lathed_aperture_body(spec: &LathedApertureSpec) -> Result<LathedApertureB
         if next >= x1 - 0.25 * step {
             xs.push(x1);
             break;
+        }
+        if next <= x {
+            return Err(bad("axial step", step, "must advance the axial coordinate"));
         }
         xs.push(next);
     }
@@ -274,5 +278,25 @@ mod tests {
         let mut s = spec(16, 0.002);
         s.wall[0].axial_m = 0.002;
         assert!(lathed_aperture_body(&s).is_err());
+    }
+
+    #[test]
+    fn nonadvancing_aperture_refinement_refuses() {
+        let mut s = spec(16, 1e-20);
+        for (x, _) in &mut s.profile {
+            *x += 1.0;
+        }
+        for aperture in &mut s.wall {
+            aperture.axial_m += 1.0;
+        }
+        assert!(matches!(
+            lathed_aperture_body(&s),
+            Err(BemError::InvalidScalar {
+                name: "axial step",
+                ..
+            })
+        ));
+        s.aperture_step_m = 0.002;
+        assert!(lathed_aperture_body(&s).is_ok());
     }
 }
