@@ -35,7 +35,7 @@ export async function render(root) {
     h('h2', null, 'Where the data comes from'),
     h('ul', null,
       h('li', null, 'Renders, recordings at the grading segment, spectrogram and scalogram images and grades: the grading tree on the analysis host (frankensim.instrument-pair.v1), mirrored by tools/sync.sh. Earlier gradings of a note are kept and shown under History.'),
-      h('li', null, 'Family descriptions, the reference screening, the physics claims register, the violin body-mode tables and the bow sweeps: files committed to the repository, read at origin/main (never the shared working tree).'),
+      h('li', null, 'Family descriptions, the reference screening, the parameter provenance and specimen-mismatch table (data/instruments/provenance-table.json), the physics claims register, the violin body-mode tables and the bow sweeps: files committed to the repository, read at origin/main (never the shared working tree).'),
       h('li', null, 'Milestones, bead closes and progress: the beads tracker export. Timelines: git history of origin/main.'),
       h('li', null, 'Work in progress (drum renders, the assembled violin): renders by lanes that have not been committed or graded yet. They are labelled as such.')),
     h('h2', null, 'Licences'),

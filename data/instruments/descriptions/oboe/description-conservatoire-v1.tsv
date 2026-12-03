@@ -15,9 +15,23 @@ reed.closing_pressure_pa	14894	Pa	derived	Curved-shell Arundo donax derivation P
 reed.stiffness_n_m	2297	N/m	derived	Euler-Bernoulli flexural (1407 N/m) + Donnell curved-arch shell membrane stiffening (3187 N/m), halved into opening coordinate h = h0 - 2x; see reed-blade-derivation.tsv
 reed.mass_kg	9.61e-6	kg	derived	Wet Arundo donax scraped blade modal mass (3.21 mg bare) + coupled embouchure lip tissue mass, halved into opening coordinate h (operating f_r = 2461 Hz); replaces borrowed clarinet mass
 reed.damping_ratio	0.145	-	derived	Wet cane internal loss (~0.04) + embouchure lip tissue damping (~0.105); replaces borrowed clarinet damping
-reed.staple_recovery_cp	0.8	-	published-measured	Almeida, Vergez & Causse (2007) oboe staple pressure recovery C_p = 0.8; metadata row (not emitted by lower_reed_performance.py/instrument_input.rs; injected by oboe/render.sh as staple_recovery 0.8 4.0e-6)
-reed.staple_recovery_area_m2	4.0e-6	m2	published-measured	Almeida, Vergez & Causse (2007) staple constriction area S_c = 4 mm2; paired with reed.staple_recovery_cp in oboe/render.sh
-reed.operating_blowing_pa	6865	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff F4 mean (70 cm H2O = 6865 Pa); held as fixed operating point by lower_reed_performance.py and music_render instrument --lower; oboe/render.sh applies per-note Ob2 ff pressures (Db4 5908, F4 6865, G5 10689, Ab5 10983, Eb6 11400 Pa)
+reed.staple_recovery_cp	0.8	-	published-measured	Almeida, Vergez & Causse (2007) oboe staple pressure recovery C_p = 0.8; emitted by lower_reed_performance.py and music_render instrument as staple_recovery 0.8 4.0e-6
+reed.staple_recovery_area_m2	4.0e-6	m2	published-measured	Almeida, Vergez & Causse (2007) staple constriction area S_c = 4 mm2; paired with reed.staple_recovery_cp
+reed.contraction	0.611	-	borrowed	2D free-streamline jet contraction pi/(pi+2) = 0.611 (borrowed upper-bound; omitted on altissimo Eb6 below)
+at.eb6.reed.contraction	-	-	authored	Altissimo Eb6 omits jet contraction row
+at.eb6.reed.rest_opening_m	0.00024	m	authored-estimate	Pinched altissimo embouchure (lip-damped higher reed stiffness/resonance for 3rd register Eb6)
+at.eb6.reed.closing_pressure_pa	16800	Pa	authored-estimate	Pinched altissimo embouchure closing pressure for 3rd register Eb6
+at.eb6.reed.mass_kg	7.20e-6	kg	authored-estimate	Pinched altissimo embouchure effective reed mass for 3rd register Eb6
+at.eb6.reed.stiffness_n_m	2950	N/m	authored-estimate	Pinched altissimo embouchure reed stiffness for 3rd register Eb6
+at.eb6.reed.damping_ratio	0.16	-	authored-estimate	Pinched altissimo embouchure reed damping ratio for 3rd register Eb6
+reed.operating_blowing_pa	6865	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff F4 mean (70 cm H2O = 6865 Pa); default operating point unless overridden by at.<fingering>.reed.operating_blowing_pa below
+at.db4.reed.operating_blowing_pa	5908	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff per-note blowing pressure for Db4
+at.d4.reed.operating_blowing_pa	6178	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff per-note blowing pressure for D4
+at.bb4.reed.operating_blowing_pa	7551	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff per-note blowing pressure for Bb4
+at.d5.reed.operating_blowing_pa	8041	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff per-note blowing pressure for D5
+at.g5.reed.operating_blowing_pa	10689	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff per-note blowing pressure for G5
+at.ab5.reed.operating_blowing_pa	10983	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff per-note blowing pressure for Ab5
+at.eb6.reed.operating_blowing_pa	11400	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff extrapolated blowing pressure for Eb6
 reed.constriction_noise_seed	7	-	authored	Oldham & Ukpoho (1990) third-octave slit turbulence noise
 reed.constriction_noise_duct_radius_m	0.002669	m	derived	Oboe reed-blade split section equivalent radius 2.669 mm (matching live oboe F4/G5/Ab5 convention)
 tonehole.interaction_law	tmmi	-	published-model	Lefebvre, Scavone & Kergomard (2013) open-hole mutual radiation
@@ -58,7 +72,7 @@ gesture.attack_s	0.02	s	authored	Attack ramp
 gesture.release_start_s	2.45	s	authored	Release start
 gesture.release_s	0.06	s	authored	Release ramp
 player.level	ff	-	published-measured	Fuks & Sundberg (1996) Ob2 ff
-player.pressure_table	-	-	authored	Fixed operating point (reed.operating_blowing_pa = 6865 Pa) during raw lowering; oboe/render.sh overrides per-note Ob2 ff pressures
+player.pressure_table	-	-	authored	Default operating point (6865 Pa) with explicit per-fingering Ob2 ff pressures in at.<fingering>.reed.operating_blowing_pa rows above
 player.extrapolation_semitones_max	4	semitone	authored	Allows Eb6 pressure extrapolation above Bb5
 player.pressure_round_pa	1	Pa	authored	Rounding
 output.prefix	Oboe	-	authored	UIowa MIS name prefix

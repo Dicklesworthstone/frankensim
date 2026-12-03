@@ -49,7 +49,20 @@ from decimal import Decimal
 CM_H2O_PA = 98.0665
 PITCH_CLASS = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 FLAT_NAME = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
-PER_NOTE_KEYS = ("reed.lay_stiffness", "reed.channel_length_m", "tonehole.lengths", "tonehole.orifice_holes")
+PER_NOTE_KEYS = (
+    "reed.lay_stiffness",
+    "reed.channel_length_m",
+    "reed.rest_opening_m",
+    "reed.width_m",
+    "reed.closing_pressure_pa",
+    "reed.mass_kg",
+    "reed.stiffness_n_m",
+    "reed.damping_ratio",
+    "reed.contraction",
+    "reed.operating_blowing_pa",
+    "tonehole.lengths",
+    "tonehole.orifice_holes",
+)
 
 
 def refuse(what):
@@ -277,7 +290,23 @@ def pressure_curve(desc, root):
     return sorted((m, sum(v) / len(v) * CM_H2O_PA) for m, v in sums.items())
 
 
-def pressure_for(desc, curve, note, reach, step):
+def option_required(desc, key, fingering):
+    """A required row's value for one fingering: `at.<fingering>.<key>` replaces KEY; `-` is refused."""
+    if fingering is not None:
+        override_key = f"at.{fingering}.{key}"
+        if override_key in desc:
+            value = desc[override_key]
+            if value in ("", "-", "UNKNOWN"):
+                refuse(f"description key {override_key} is empty, '-', or UNKNOWN and cannot be lowered")
+            return value
+    return need(desc, key)
+
+
+def pressure_for(desc, curve, note, reach, step, fingering=None):
+    override = option(desc, "reed.operating_blowing_pa", fingering) if fingering is not None and f"at.{fingering}.reed.operating_blowing_pa" in desc else None
+    if override is not None:
+        value = float(override)
+        return round(value / step) * step, "per-note-override"
     if curve is None:
         value = float(need(desc, "reed.operating_blowing_pa"))
         return round(value / step) * step, "fixed-operating-point"
@@ -333,7 +362,7 @@ def tongue_record(desc):
 
 def reed_record(desc, fingering=None):
     """The reed row: the record below plus, with reed.lay_stiffness, the four lay fields as written."""
-    record = reed_values(desc)
+    record = reed_values(desc, fingering)
     if option(desc, "reed.lay_stiffness", fingering) is None:
         return record
     lay = [option(desc, "reed.lay_stiffness", fingering)] + [
@@ -342,7 +371,7 @@ def reed_record(desc, fingering=None):
     return f"{record} {' '.join(lay)}"
 
 
-def reed_values(desc):
+def reed_values(desc, fingering=None):
     """The `reed` header values from the authored geometry and constitutive response.
 
     Per-area mode (reed.stiffness_per_area_pa_m present): at the published operating point
@@ -351,11 +380,16 @@ def reed_values(desc):
     P_M = K_a y_m = 3464 Pa, stiffness k = K_a S_r = 659.026 N/m, mass m = m_a S_r = 3.805e-6 kg,
     and damping ratio zeta = g / (2 omega_r) with omega_r = sqrt(K_a / m_a) = sqrt(k / m).
     """
-    height = need(desc, "reed.rest_opening_m")
-    width = need(desc, "reed.width_m")
+    height = option_required(desc, "reed.rest_opening_m", fingering)
+    width = option_required(desc, "reed.width_m", fingering)
     if "reed.stiffness_per_area_pa_m" not in desc:
         keys = ("reed.closing_pressure_pa", "reed.mass_kg", "reed.stiffness_n_m", "reed.damping_ratio")
-        return " ".join([height, width] + [need(desc, key) for key in keys])
+        return " ".join([height, width] + [option_required(desc, key, fingering) for key in keys])
+    if fingering is not None:
+        for literal_key in ("reed.closing_pressure_pa", "reed.mass_kg", "reed.stiffness_n_m", "reed.damping_ratio"):
+            override_key = f"at.{fingering}.{literal_key}"
+            if override_key in desc:
+                refuse(f"{override_key} cannot be combined with per-area reed mode (reed.stiffness_per_area_pa_m)")
     h0 = float(height)
     area = float(need(desc, "reed.effective_area_m2"))
     k_a = float(need(desc, "reed.stiffness_per_area_pa_m"))
@@ -416,7 +450,15 @@ def tail_rows(desc, records, fingering):
     """The rows between the bore and compile_limits, in the order the reed parser reads them."""
     rows = gas_field_rows(desc)
     if "tonehole.interaction_law" in desc:
-        rows += f"open_hole_interaction {need(desc, 'tonehole.interaction_law')} {need(desc, 'tonehole.interaction_epsilon')}\n"
+        law = need(desc, "tonehole.interaction_law")
+        eps = need(desc, "tonehole.interaction_epsilon")
+        words = eps.split()
+        if len(words) == 1:
+            rows += f"open_hole_interaction {law} {words[0]}\n"
+        elif len(words) == 2 and words[1] == "piston":
+            rows += f"open_hole_interaction {law} {words[0]} {words[1]}\n"
+        else:
+            refuse(f"tonehole.interaction_epsilon must be 'EPSILON [piston]', got {eps!r}")
     lengths = option(desc, "tonehole.lengths", fingering)
     if lengths is not None:
         rows += f"tonehole_lengths {lengths}\n"
@@ -433,6 +475,11 @@ def tail_rows(desc, records, fingering):
         if count == 0:
             refuse(f"tonehole.orifice_holes open on fingering {fingering}, which opens no hole")
         rows += f"open_hole_orifice {count}\n"
+    if "line_ladder" in desc:
+        ladder = need(desc, "line_ladder").split()
+        if len(ladder) != 2:
+            refuse(f"line_ladder must have TAIL_TOL MAX_TAPS, got {desc['line_ladder']!r}")
+        rows += f"line_ladder {ladder[0]} {ladder[1]}\n"
     return rows
 
 
@@ -443,6 +490,13 @@ def performance(desc, records, pressure, fingering=None):
     channel = option(desc, "reed.channel_length_m", fingering)
     if channel is not None:
         reed += f"\nslit_length {channel}"
+    if "reed.staple_recovery_cp" in desc or "reed.staple_recovery_area_m2" in desc:
+        cp = need(desc, "reed.staple_recovery_cp")
+        area = need(desc, "reed.staple_recovery_area_m2")
+        reed += f"\nstaple_recovery {cp} {area}"
+    contraction = option(desc, "reed.contraction", fingering)
+    if contraction is not None:
+        reed += f"\ncontraction {contraction}"
     ambient = gas_record(desc, "ambient")
     exterior = (
         f"exterior {gas_record(desc, 'exterior')}\n"
@@ -472,7 +526,12 @@ def main(argv):
     dims = dimensions(specimen)
     chart = table(os.path.join(root, need(desc, "fingering_chart")), "frankensim.specimen-fingerings.v1")
     chart = extra_fingerings(desc, chart)
-    check_per_note_keys(desc, {row["fingering"] for row in chart})
+    known_fingerings = {row["fingering"] for row in chart}
+    check_per_note_keys(desc, known_fingerings)
+    if wanted is not None:
+        missing = sorted(name for name in wanted if name not in known_fingerings)
+        if missing:
+            refuse(f"no fingering {missing[0]} in the chart or the description's fingering.* rows")
     curve = pressure_curve(desc, root)
     reach = int(need(desc, "player.extrapolation_semitones_max"))
     step = float(need(desc, "player.pressure_round_pa"))
@@ -485,7 +544,7 @@ def main(argv):
             continue
         open_holes = set() if row["open_holes"] == "-" else {int(h) for h in row["open_holes"].split(",")}
         note = midi(row["concert"])
-        pressure, rule = pressure_for(desc, curve, note, reach, step)
+        pressure, rule = pressure_for(desc, curve, note, reach, step, row["fingering"])
         records = duct_records(desc, dims, open_holes)
         name = f"{prefix}.{level}.{uiowa_name(note)}.performance"
         with open(os.path.join(out_dir, name), "w", encoding="utf-8", newline="\n") as handle:

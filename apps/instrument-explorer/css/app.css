@@ -125,7 +125,7 @@ button.ghost:hover { border-color: var(--sim); }
 .segmented.small button { padding: 0.25rem 0.75rem; font-size: 0.85rem; min-height: 30px; }
 .chip { display: inline-flex; align-items: center; gap: 0.3em; font-size: 0.72rem; font-weight: 500; padding: 0.12em 0.55em; border-radius: 6px; background: var(--soft); color: var(--ink-2); margin: 0 0.25em; white-space: nowrap; vertical-align: 1px; letter-spacing: 0.01em; }
 .chip.in, .chip.st-closed, .chip.k-finding, .chip.t-data { background: var(--heat-in); color: var(--in); }
-.chip.out, .chip.k-owner, .chip.t-fix { background: var(--heat-far); color: var(--out); }
+.chip.out, .chip.st-blocked, .chip.k-owner, .chip.t-fix { background: var(--heat-far); color: var(--out); }
 .chip.near, .chip.st-in_progress, .chip.k-method, .chip.t-perf { background: var(--heat-near); color: var(--near); }
 .chip.t-feat, .chip.k-ruling { color: var(--listen); }
 .chip.sim { background: color-mix(in srgb, var(--sim) 18%, transparent); color: var(--sim-2); }
@@ -530,10 +530,10 @@ td.progress { width: 260px; }
 .pbar .c { background: var(--in); }
 .pbar .p { background: var(--near); }
 .pbar .o { background: var(--line-2); }
-table.claims { width: 100%; font-size: 0.82rem; }
-table.claims th { text-align: left; color: var(--muted); font-weight: 500; padding: 0.35rem 0.4rem; border-bottom: 1px solid var(--line); }
-table.claims td { padding: 0.35rem 0.4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-table.claims td.mono { overflow-wrap: anywhere; }
+table.claims, table.provenance { width: 100%; font-size: 0.82rem; }
+table.claims th, table.provenance th { text-align: left; color: var(--muted); font-weight: 500; padding: 0.35rem 0.4rem; border-bottom: 1px solid var(--line); }
+table.claims td, table.provenance td { padding: 0.35rem 0.4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.claims td.mono, table.provenance td.mono { overflow-wrap: anywhere; }
 .evfile .evtest { display: block; padding-left: 0.9rem; }
 details.evlist > summary { cursor: pointer; font-family: var(--sans); color: var(--link); width: max-content; }
 details.evlist > summary:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 4px; }
@@ -866,6 +866,7 @@ ul.credits { padding-left: 1.1rem; margin: 0.4rem 0 0; font-size: 0.86rem; }
   /* a claim in four lines, not six: physics beside image, the quantity, gate beside live default, then the evidence */
   table.claims.stack tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 0.8rem; }
   table.claims.stack td:nth-child(3), table.claims.stack td:nth-child(6) { grid-column: 1 / 3; }
+  table.provenance.stack tr { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 0.2rem; }
   /* a gate's code and name share a line */
   table.gates.stack tbody th, table.gates.stack td:nth-child(2) { display: inline-block; margin-right: 0.5rem; }
   table.milestones.stack tr { display: grid; grid-template-columns: minmax(0, 1fr) max-content; column-gap: 0.6rem; }

@@ -100,7 +100,7 @@ take about 30 s to appear after a deploy.
 | `index.html`, `css/`, `js/` | the app: plain ES modules, no build step, no external libraries |
 | `tools/sync.sh` | mirrors the hosts into a fresh `mirror-<UTC>/`, hard-linking files that did not change |
 | `decisions.json` | the decision log shown on the Decisions page; edit by hand |
-| `tools/build.py` | stdlib Python plus `ffmpeg`: writes `site/{index,process,decisions,phrases}.json`, `site/family/*.json`, and FLAC audio and webp maps |
+| `tools/build.py` | stdlib Python plus `ffmpeg`: writes `site/{index,process,provenance,decisions,phrases}.json`, `site/family/*.json`, and FLAC audio and webp maps |
 | `tools/serve.py` | a local server with byte ranges for seeking; the app at `/`, the data at `/data/` |
 | `tools/publish.py`, `cloudflare/` | the public build and its Worker config |
 

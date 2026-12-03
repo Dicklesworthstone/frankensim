@@ -36,7 +36,7 @@ export async function render(root, r, sameFamily) {
     listen: doc.pairs.filter(p => p.kind !== 'reference-only').length + doc.extras.length + doc.fixtures.length,
     grades: doc.pairs.filter(p => p.kind === 'graded').length,
     history: doc.pairs.filter(p => p.history.length > 1).length,
-    qualification: doc.milestones.length + doc.evidence.length,
+    qualification: doc.milestones.length + doc.evidence.length + ((doc.provenance && doc.provenance.entries && doc.provenance.entries.length) || 0) + (doc.provenance && doc.provenance.specimen_mismatch ? 1 : 0),
     timeline: doc.timeline_total + doc.closes.length,
     references: doc.references.length,
   };
@@ -624,6 +624,36 @@ function qualification(doc) {
     else if (e.kind === 'band-decays') chart = h('div', null, bandDecays(e), h('ul.small', null, e.pieces.map(p => h('li', null, h('b', null, `${p.piece}: `), p.what))));
     else if (e.kind === 'before-after') chart = beforeAfter(e);
     out.push(h('section.evidence', null, h('h3', null, e.title), h('p.small', null, e.caption), chart, h('p.small.muted.mono', null, e.source)));
+  }
+  if (doc.provenance && (doc.provenance.specimen_mismatch || (doc.provenance.entries && doc.provenance.entries.length))) {
+    const prov = doc.provenance;
+    out.push(h('h3', null, 'Parameter provenance and specimen match'),
+      h('p.small.muted', null, 'Rows from data/instruments/provenance-table.json naming the physical provenance of preset and loss parameters. Every borrowed, hand-set or recording-fitted row links its replacement bead.'));
+    if (prov.specimen_mismatch) {
+      const m = prov.specimen_mismatch;
+      out.push(h('dl.prov', null,
+        h('dt', null, 'Modelled specimen'), h('dd', null, m.modelled_specimen || ''),
+        h('dt', null, 'Recorded specimen'), h('dd', null, m.recorded_specimen || ''),
+        h('dt', null, 'Disclosure file'), h('dd.mono', null, m.unknowns_path || ''),
+        h('dt', null, 'Tracking bead'), h('dd', null,
+          h('span.mono', m.tracking_bead_title ? { title: m.tracking_bead_title } : null, m.tracking_bead || ''),
+          m.tracking_bead_status ? [' ', chip(m.tracking_bead_status.replace('_', ' '), `st-${m.tracking_bead_status}`)] : null)));
+    }
+    if (prov.entries && prov.entries.length) {
+      const clsTone = c => (c === 'measured-with-source' || c === 'derived-from-physics') ? 'in'
+        : c === 'empirical-whole-instrument-law' ? 'kind'
+          : c === 'fitted-to-recording' ? 'out' : 'near';
+      out.push(h('div.tablewrap', null, stack(h('table.provenance', null,
+        h('thead', null, h('tr', null, ['Parameter', 'Provenance class', 'Source & card', 'Replacement bead'].map(t => h('th', null, t)))),
+        h('tbody', null, prov.entries.map(e => h('tr', null,
+          h('td.mono', null, e.parameter),
+          h('td', null, chip(e.provenance_class, clsTone(e.provenance_class))),
+          h('td', null, h('div', null, e.source), h('div.small.muted.mono', null, e.card_path)),
+          h('td', null, e.replacement_bead
+            ? [h('span.mono', e.replacement_bead_title ? { title: e.replacement_bead_title } : null, e.replacement_bead),
+              e.replacement_bead_status ? [' ', chip(e.replacement_bead_status.replace('_', ' '), `st-${e.replacement_bead_status}`)] : null]
+            : h('span.small.muted', null, '—')))))))));
+    }
   }
   if (doc.claims.length) {
     out.push(h('h3', null, 'Physics claims register'),

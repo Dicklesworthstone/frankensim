@@ -8,4 +8,15 @@ head_v1	data/instruments/descriptions/tuba/tuba-cc-v1.head	path	authored-estimat
 head_v2	data/instruments/descriptions/tuba/tuba-cc-v2.head	path	authored-estimate	2nd-valve loop (0.2975 m spliced in 19.6 mm valve cluster) for B1/B2/F#2
 lip.model	Authored tuba player lip for 32.1 mm TU21 cup (fL1=82 Hz, QL1=7.5, 1/mu=0.065 m2/kg, b=18 mm, H0=0.65 mm)	-	authored-estimate	Scaled from Newton, Campbell & Gilbert (2008) / Cullen (2000) to tuba cup diameter; verified live in music_render lip
 blowing.c2_sustain_pa	5200	Pa	authored-estimate	C2 sustain 5.2-6.5 kPa (attack 8.5-9.5 kPa over 0.20 s); verified C2 oscillation at pre-stress 0.72-0.76
+audio.rate_hz	12000	Hz	authored	12 kHz mechanics & output clock for 450 mm tuba bell
+audio.duration_s	3	s	authored	Default sustained note length (3 s)
+gesture.control_rate_hz	700	Hz	authored	Lip/blowing gesture control clock
+gesture.sustain_ramp_s	1.2e-1	s	authored	Attack-to-sustain relaxation ramp (0.12 s)
+player.level	mf	-	authored	Output naming dynamic for UIowa MIS comparison
 output.prefix	Tuba	-	authored	UIowa MIS name prefix
+note.C2	head_open 7.2e-1 8.5e3 5.2e3 - 4e-2 2e-1	-	authored-estimate	Mirafone 186 CC open C2 (pre-stress 0.72, attack 8.5 kPa / 40 ms -> 200 ms, sustain 5.2 kPa)
+note.G2	head_open 9.6e-1 1.4e4 7.5e3 - 2e-2 1e-1	-	authored-estimate	Mirafone 186 CC open G2 (pre-stress 0.96, attack 14 kPa / 20 ms -> 100 ms, sustain 7.5 kPa)
+note.Bb2	head_v1 1.17e0 1.5e4 8e3 - 2e-2 1e-1	-	authored-estimate	Mirafone 186 CC 1st-valve Bb2 (pre-stress 1.17, attack 15 kPa / 20 ms -> 100 ms, sustain 8.0 kPa)
+note.B2	head_v2 1.26e0 1.1e4 8.2e3 - 4e-2 2e-1	-	authored-estimate	Mirafone 186 CC 2nd-valve B2 (pre-stress 1.26, attack 11 kPa / 40 ms -> 200 ms, sustain 8.2 kPa)
+note.C3	head_open 1.3e0 1.5e4 7.5e3 - 2e-2 1e-1	-	authored-estimate	Mirafone 186 CC open C3 (pre-stress 1.30, attack 15 kPa / 20 ms -> 100 ms, sustain 7.5 kPa)
+note.G3	head_open 2.05e0 1.6e4 8.8e3 - 2e-2 1e-1	-	authored-estimate	Mirafone 186 CC open G3 (pre-stress 2.05, attack 16 kPa / 20 ms -> 100 ms, sustain 8.8 kPa)

@@ -13,11 +13,11 @@ Inputs (nothing is typed by hand except the FAMILIES crosswalk below):
             their logs or provenance sidecars).
   the repo  committed files read with `git show <ref>:<path>` (never the shared working tree, which holds other agents'
             unfinished work): data/instruments/descriptions/<family>/status.json, references-screened.json,
-            grades/, geometry/violin-cannone-guarneri-1743-esrf2026/body-mode-*.tsv, instrument-claims.json,
-            data/listening/*. Beads come from .beads/issues.jsonl (the tracker's own export; read only) and the history
-            from `git log <ref>`.
+            provenance-table.json, grades/, geometry/violin-cannone-guarneri-1743-esrf2026/body-mode-*.tsv,
+            instrument-claims.json, data/listening/*. Beads come from .beads/issues.jsonl (the tracker's own export;
+            read only) and the history from `git log <ref>`.
 
-Output (--out, default ~/.local/share/instrument-explorer/site): index.json, process.json, family/<id>.json, audio/**
+Output (--out, default ~/.local/share/instrument-explorer/site): index.json, process.json, provenance.json, family/<id>.json, audio/**
 (FLAC, lossless) and img/** (the grader's spectrogram and scalogram images, copied). The audio is never committed: several
 reference recordings are licensed for local use only (see each clip's licence).
 
@@ -750,6 +750,22 @@ def note_key(n):
 
 
 # ------------------------------------------------------------------ beads and history
+def load_all_beads_index() -> dict[str, dict]:
+    """Every non-tombstone bead in .beads/issues.jsonl keyed by id (for provenance/tracking links)."""
+    path = REPO / ".beads" / "issues.jsonl"
+    out: dict[str, dict] = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if d.get("status") == "tombstone" or not d.get("id"):
+                continue
+            out[d["id"]] = d
+    return out
+
+
 def load_beads() -> list[dict]:
     path = REPO / ".beads" / "issues.jsonl"
     beads = []
@@ -902,6 +918,126 @@ def claims_for(claims: list[dict], fillings: list[str]) -> list[dict]:
     return out
 
 
+# Mapping from explorer family ids to data/instruments/provenance-table.json keys.
+PROVENANCE_ALIASES: dict[str, tuple[set[str], str]] = {
+    "piano": ({"grand-piano", "piano"}, "piano"),
+    "kit": ({"drum-kit", "kit"}, "drum-kit"),
+    "snare": ({"drum-kit", "snare"}, "drum-kit"),
+}
+NON_MEASURED_PROVENANCE_CLASSES = {"borrowed-from-specimen", "hand-set", "fitted-to-recording"}
+# Drum-kit rows that apply solely to cymbals/hi-hat and should not appear on the snare family page.
+SNARE_EXCLUDED_KIT_PARAMETERS = {
+    "preset_ride_20_thicknesses_t60_and_hihat_rim_waviness_loss",
+    "bronze_rim_friction_0.6",
+}
+
+
+def _entry_matches_family(entry: dict, fid: str) -> bool:
+    instruments, _ = PROVENANCE_ALIASES.get(fid, ({fid}, fid))
+    if entry.get("instrument") not in instruments:
+        return False
+    if fid == "snare" and entry.get("parameter") in SNARE_EXCLUDED_KIT_PARAMETERS:
+        return False
+    return True
+
+
+def load_provenance_table(ref: str, worktree_overlay: bool) -> dict:
+    wt = REPO / "data/instruments/provenance-table.json"
+    if worktree_overlay and wt.is_file():
+        return json.loads(wt.read_text(encoding="utf-8"))
+    raw = git_show(ref, "data/instruments/provenance-table.json")
+    return json.loads(raw.decode("utf-8")) if raw else {}
+
+
+def _bead_summary(beads_by_id: dict[str, dict], bead_id: str | None) -> dict | None:
+    if not bead_id:
+        return None
+    b = beads_by_id.get(bead_id)
+    if not b:
+        return {"id": bead_id, "status": None, "title": None}
+    return {"id": bead_id, "status": b.get("status"), "title": re.sub(r"^\[IRP\]\s*", "", b.get("title") or "")}
+
+
+def provenance_for(table: dict, fid: str, beads_by_id: dict[str, dict]) -> dict:
+    _, mismatch_fam = PROVENANCE_ALIASES.get(fid, ({fid}, fid))
+    mismatch = next(
+        (m for m in table.get("specimen_mismatches") or [] if m.get("family") == mismatch_fam),
+        None,
+    )
+    mismatch_out = None
+    if mismatch:
+        tb = _bead_summary(beads_by_id, mismatch.get("tracking_bead"))
+        mismatch_out = {
+            "family": mismatch.get("family"),
+            "modelled_specimen": mismatch.get("modelled_specimen"),
+            "recorded_specimen": mismatch.get("recorded_specimen"),
+            "unknowns_path": mismatch.get("unknowns_path"),
+            "tracking_bead": mismatch.get("tracking_bead"),
+            "tracking_bead_status": tb["status"] if tb else None,
+            "tracking_bead_title": tb["title"] if tb else None,
+        }
+    entries_out = []
+    for e in table.get("entries") or []:
+        if not _entry_matches_family(e, fid):
+            continue
+        rb = _bead_summary(beads_by_id, e.get("replacement_bead"))
+        entries_out.append({
+            "instrument": e.get("instrument"),
+            "parameter": e.get("parameter"),
+            "card_path": e.get("card_path"),
+            "provenance_class": e.get("provenance_class"),
+            "source": e.get("source"),
+            "replacement_bead": e.get("replacement_bead"),
+            "replacement_bead_status": rb["status"] if rb else None,
+            "replacement_bead_title": rb["title"] if rb else None,
+        })
+    counts = dict(sorted(Counter(e["provenance_class"] for e in entries_out if e.get("provenance_class")).items()))
+    return {
+        "schema": table.get("schema"),
+        "updated_utc": table.get("updated_utc"),
+        "specimen_mismatch": mismatch_out,
+        "entries": entries_out,
+        "counts": counts,
+    }
+
+
+def build_provenance_site_doc(table: dict, beads_by_id: dict[str, dict]) -> dict:
+    by_family = {}
+    for fid, title, *_ in FAMILIES:
+        p = provenance_for(table, fid, beads_by_id)
+        if p["entries"] or p["specimen_mismatch"]:
+            by_family[fid] = {"title": title, **p}
+    entries = []
+    for e in table.get("entries") or []:
+        rb = _bead_summary(beads_by_id, e.get("replacement_bead"))
+        fids = [fid for fid, *_ in FAMILIES if _entry_matches_family(e, fid)]
+        entries.append({
+            **e,
+            "explorer_families": fids,
+            "replacement_bead_status": rb["status"] if rb else None,
+            "replacement_bead_title": rb["title"] if rb else None,
+        })
+    mismatches = []
+    for m in table.get("specimen_mismatches") or []:
+        tb = _bead_summary(beads_by_id, m.get("tracking_bead"))
+        fids = [fid for fid, *_ in FAMILIES if m.get("family") == PROVENANCE_ALIASES.get(fid, ({fid}, fid))[1]]
+        mismatches.append({
+            **m,
+            "explorer_families": fids,
+            "tracking_bead_status": tb["status"] if tb else None,
+            "tracking_bead_title": tb["title"] if tb else None,
+        })
+    return {
+        "schema": table.get("schema"),
+        "bead": table.get("bead"),
+        "updated_utc": table.get("updated_utc"),
+        "provenance_classes": list(table.get("provenance_classes") or []),
+        "specimen_mismatches": mismatches,
+        "entries": entries,
+        "by_family": by_family,
+    }
+
+
 # ------------------------------------------------------------------ main
 def newest_mirror() -> Path:
     mirrors = sorted(HOME_DATA.glob("mirror-*"))
@@ -936,11 +1072,13 @@ def main() -> int:
     refs = json.loads((git_show(args.ref, "data/instruments/references-screened.json") or b"{}").decode())
     claims_doc = json.loads((git_show(args.ref, "instrument-claims.json") or b"{}").decode() or "{}")
     claims = claims_doc.get("rows") or []
+    provenance_table = load_provenance_table(args.ref, args.worktree_overlay)
     ledger_summaries, held_out_splits = load_committed_grade_ledger("WORKTREE" if args.worktree_overlay else args.ref)
     baseline_path = mirror / "analysis" / "cross-library-baseline.json"
     baseline = json.loads(baseline_path.read_text()).get("families", {}) if baseline_path.is_file() else {}
     beads = load_beads()
     beads_by_id = {b["id"]: b for b in beads}
+    all_beads_by_id = load_all_beads_index()
     commits = load_commits(args.ref)
     references = build_references(refs, mirror, media)
     coverage = refs.get("coverage") or {}
@@ -1183,6 +1321,7 @@ def main() -> int:
             "milestones": ms, "beads": dict(sorted(bead_status.items())), "closes": closes[:60],
             "timeline": timeline[:400], "timeline_total": len(timeline),
             "claims": claims_for(claims, fillings), "evidence": evidence,
+            "provenance": provenance_for(provenance_table, fid, all_beads_by_id),
         }
         doc["summary"] = (status or {}).get("summary")
         if not doc["summary"] and fid == "kit":
@@ -1207,6 +1346,11 @@ def main() -> int:
             "milestones": [{"code": m["code"], "gate": m["gate"], "status": m["status"], "closed": m["prereq"]["closed"], "total": m["prereq"]["total"]} for m in ms],
             "commits": len(timeline), "last_activity": last,
             "baseline_real_inside": (doc["baseline"] or {}).get("real", {}).get("inside_fraction") if doc["baseline"] else None,
+            "provenance": {
+                "entries": len(doc["provenance"]["entries"]),
+                "non_measured": sum(doc["provenance"]["counts"].get(c, 0) for c in NON_MEASURED_PROVENANCE_CLASSES),
+                "specimen_mismatch": doc["provenance"]["specimen_mismatch"] is not None,
+            },
         })
 
     # Program-wide process view.
@@ -1255,6 +1399,7 @@ def main() -> int:
                                         "reason": (b.get("close_reason") or "")[:600]}
                                        for b in beads if "owner-decision" in (b.get("labels") or [])),
                                       key=lambda b: (b["status"] == "closed", b["created"]))
+    provenance_site = build_provenance_site_doc(provenance_table, all_beads_by_id)
     index = {
         "built_utc": process["built_utc"], "ref": args.ref, "ref_sha": ref_sha, "mirror": mirror.name,
         "sections": SECTIONS, "families": families_index,
@@ -1289,6 +1434,9 @@ def main() -> int:
             "milestones_closed": sum(m["status"] == "closed" for f in families_index for m in f["milestones"]),
             "beads_closed": status_all.get("closed", 0), "beads_total": len(beads),
             "commits": len(commits),
+            "provenance_entries": len(provenance_site["entries"]),
+            "provenance_bead_linked": sum(1 for e in provenance_site["entries"] if e.get("replacement_bead")),
+            "specimen_mismatches": len(provenance_site["specimen_mismatches"]),
         },
     }
 
@@ -1298,6 +1446,7 @@ def main() -> int:
     for fid, doc in family_docs.items():
         (out / "family" / f"{fid}.json").write_text(json.dumps(doc, separators=(",", ":")))
     (out / "process.json").write_text(json.dumps(process, separators=(",", ":")))
+    (out / "provenance.json").write_text(json.dumps(provenance_site, separators=(",", ":")))
     (out / "decisions.json").write_text(json.dumps(decisions, separators=(",", ":")))
     (out / "phrases.json").write_text(json.dumps({"phrases": [p for fid, *_ in FAMILIES for p in phrases.get(fid, [])],
                                                   "titles": {fid: title for fid, title, *_ in FAMILIES}}, separators=(",", ":")))

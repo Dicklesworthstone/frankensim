@@ -15,9 +15,19 @@ reed.closing_pressure_pa	5100	Pa	authored-estimate	Wet scraped Arundo donax cane
 reed.stiffness_n_m	136	N/m	derived	Opening-coordinate stiffness k_h = P_M * S_r / h0 with S_r = 28 mm2 (consistent with Grothe 2014 26 mm2 +- factor 2)
 reed.mass_kg	2.10e-6	kg	derived	m_h = k_h / (2 pi 1280 Hz)^2 for wet cane blade resonance f_r = 1280 Hz
 reed.damping_ratio	0.14	-	authored-estimate	Wet cane internal + lip damping (Q_r ~ 3.57, inside Grothe 2014 factor-2 uncertainty)
-reed.staple_recovery_cp	0.75	-	derived	Almeida, Vergez & Causse (2007) conical diffuser pressure recovery C_p in [0.7, 0.8]; metadata row (not emitted by lower_reed_performance.py/instrument_input.rs; injected by bassoon/render.sh as staple_recovery 0.75 2.8e-5)
-reed.staple_recovery_area_m2	2.8e-5	m2	derived	Bassoon reed throat cross-section pi*(3.0 mm)^2 = 28.3 mm2 (diameter 6.0 mm at reed-throat); paired with reed.staple_recovery_cp in bassoon/render.sh
-reed.operating_blowing_pa	1961	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 D2 mf mean (20 cm H2O = 1961 Pa); held as fixed operating point by lower_reed_performance.py and music_render instrument --lower; bassoon/render.sh applies per-note Bn1 pressures (D2 1961, C3 2200, Bb3 2600, C5 3800 Pa)
+reed.staple_recovery_cp	0.75	-	derived	Almeida, Vergez & Causse (2007) conical diffuser pressure recovery C_p in [0.7, 0.8]; emitted by lower_reed_performance.py and music_render instrument as staple_recovery 0.75 2.8e-5
+reed.staple_recovery_area_m2	2.8e-5	m2	derived	Bassoon reed throat cross-section pi*(3.0 mm)^2 = 28.3 mm2 (diameter 6.0 mm at reed-throat); paired with reed.staple_recovery_cp
+reed.operating_blowing_pa	1961	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 D2 mf mean (20 cm H2O = 1961 Pa); default operating point unless overridden by at.<fingering>.reed.operating_blowing_pa below
+at.f2.reed.operating_blowing_pa	2000	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for F2
+at.g2.reed.operating_blowing_pa	2050	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for G2
+at.a2.reed.operating_blowing_pa	2100	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for A2
+at.bb2.reed.operating_blowing_pa	2150	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for Bb2
+at.c3.reed.operating_blowing_pa	2200	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for C3
+at.d3.reed.operating_blowing_pa	2300	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for D3
+at.e3.reed.operating_blowing_pa	2400	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for E3
+at.f3.reed.operating_blowing_pa	2500	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for F3
+at.bb3.reed.operating_blowing_pa	2600	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for Bb3
+at.c5.reed.operating_blowing_pa	3800	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 mf per-note blowing pressure for C5
 reed.constriction_noise_seed	7	-	authored	Oldham & Ukpoho (1990) third-octave slit turbulence noise
 reed.constriction_noise_duct_radius_m	0.00367	m	derived	Reed channel equivalent radius 3.67 mm (Grothe 1.9 cm3 channel, matching clarinet/bassoon convention that duct radius is the channel the slit opens into)
 tonehole.interaction_law	tmmi	-	published-model	Lefebvre, Scavone & Kergomard (2013) open-hole mutual radiation
@@ -51,6 +61,7 @@ observer.termination	flanged	-	authored	Flanged termination
 audio.rate_hz	48000	Hz	authored	48 kHz mechanics & output clock
 audio.full_scale_pa	20	Pa	authored	PCM scale
 audio.duration_s	2.65	s	authored	Standard note duration
+line_ladder	1e-6 131072	-	authored	Characteristic-line ladder tolerance and tap cap for the 2.555 m bassoon bore
 compile_limits	600000 8192	-	authored	Solver limits
 gesture.control_rate_hz	48000	Hz	authored	Control rate
 gesture.attack_start_s	0.15	s	authored	Attack start
@@ -58,7 +69,7 @@ gesture.attack_s	0.02	s	authored	Attack ramp
 gesture.release_start_s	2.45	s	authored	Release start
 gesture.release_s	0.06	s	authored	Release ramp
 player.level	mf	-	published-measured	Fuks & Sundberg (1996) Bn1 mf
-player.pressure_table	-	-	authored	Fixed operating point (reed.operating_blowing_pa = 1961 Pa) during raw lowering; bassoon/render.sh overrides per-note Bn1 pressures
+player.pressure_table	-	-	authored	Default operating point (1961 Pa) with explicit per-fingering Bn1 mf pressures in at.<fingering>.reed.operating_blowing_pa rows above
 player.extrapolation_semitones_max	1	semitone	authored	Unused
 player.pressure_round_pa	1	Pa	authored	Rounding
 output.prefix	Bassoon	-	authored	UIowa MIS name prefix

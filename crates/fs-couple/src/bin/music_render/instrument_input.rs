@@ -34,9 +34,17 @@ const CM_H2O_PA: f64 = 98.0665;
 const FLAT_NAME: [&str; 12] = [
     "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B",
 ];
-const PER_NOTE_KEYS: [&str; 4] = [
+const PER_NOTE_KEYS: [&str; 12] = [
     "reed.lay_stiffness",
     "reed.channel_length_m",
+    "reed.rest_opening_m",
+    "reed.width_m",
+    "reed.closing_pressure_pa",
+    "reed.mass_kg",
+    "reed.stiffness_n_m",
+    "reed.damping_ratio",
+    "reed.contraction",
+    "reed.operating_blowing_pa",
     "tonehole.lengths",
     "tonehole.orifice_holes",
 ];
@@ -346,6 +354,53 @@ impl Description {
                 "description key {key} is empty or UNKNOWN and cannot be lowered"
             )),
             Some(_) => self.si_str(active_key, expected).map(Some),
+        }
+    }
+
+    /// A required row's value for one fingering: `at.<fingering>.<key>` replaces KEY; `-` refuses.
+    fn required_str(&self, key: &str, fingering: &str) -> Lowered<&str> {
+        let override_key = format!("at.{fingering}.{key}");
+        if self.has(&override_key) {
+            match self.get(&override_key) {
+                None | Some("") | Some("-") | Some("UNKNOWN") => Err(format!(
+                    "description key {override_key} is empty, '-', or UNKNOWN and cannot be lowered"
+                )),
+                Some(value) => Ok(value),
+            }
+        } else {
+            self.need(key)
+        }
+    }
+
+    /// Same as [`Self::required_str`], validating and converting its declared unit column.
+    fn required_si_str(&self, key: &str, fingering: &str, expected: UnitKind) -> Lowered<String> {
+        let override_key = format!("at.{fingering}.{key}");
+        if self.has(&override_key) {
+            match self.get(&override_key) {
+                None | Some("") | Some("-") | Some("UNKNOWN") => Err(format!(
+                    "description key {override_key} is empty, '-', or UNKNOWN and cannot be lowered"
+                )),
+                Some(_) => self.si_str(&override_key, expected),
+            }
+        } else {
+            self.si_str(key, expected)
+        }
+    }
+
+    /// An explicit per-fingering numeric override (`at.<fingering>.<key>`), or `None` if absent/`-`.
+    fn override_si_number(
+        &self,
+        key: &str,
+        fingering: &str,
+        expected: UnitKind,
+    ) -> Lowered<Option<f64>> {
+        let override_key = format!("at.{fingering}.{key}");
+        match self.get(&override_key) {
+            None | Some("-") => Ok(None),
+            Some("") | Some("UNKNOWN") => Err(format!(
+                "description key {override_key} is empty or UNKNOWN and cannot be lowered"
+            )),
+            Some(_) => self.si_number(&override_key, expected).map(Some),
         }
     }
 }
@@ -811,7 +866,13 @@ fn pressure_for(
     note: i32,
     reach: i32,
     step: f64,
+    fingering: &str,
 ) -> Lowered<(f64, &'static str)> {
+    if let Some(value) =
+        desc.override_si_number("reed.operating_blowing_pa", fingering, UnitKind::Pressure)?
+    {
+        return Ok(((value / step).round_ties_even() * step, "per-note-override"));
+    }
     let Some(curve) = curve else {
         let value = desc.si_number("reed.operating_blowing_pa", UnitKind::Pressure)?;
         return Ok((
@@ -932,20 +993,34 @@ fn tongue_record(desc: &Description, format: CardFormat) -> Lowered<String> {
 
 /// The `reed` values: literal mechanical parameters, or the per-area set of Chatziioannou and van
 /// Walstijn (closing pressure K_a h0, mass m_a S_r, stiffness K_a S_r, damping g / (2 sqrt(K_a/m_a))).
-fn reed_six(desc: &Description) -> Lowered<[String; 6]> {
-    let height = desc.si_str("reed.rest_opening_m", UnitKind::Length)?;
-    let width = desc.si_str("reed.width_m", UnitKind::Length)?;
+fn reed_six(desc: &Description, fingering: &str) -> Lowered<[String; 6]> {
+    let height = desc.required_si_str("reed.rest_opening_m", fingering, UnitKind::Length)?;
+    let width = desc.required_si_str("reed.width_m", fingering, UnitKind::Length)?;
     if !desc.has("reed.stiffness_per_area_pa_m") {
         return Ok([
             height,
             width,
-            desc.si_str("reed.closing_pressure_pa", UnitKind::Pressure)?,
-            desc.si_str("reed.mass_kg", UnitKind::Mass)?,
-            desc.si_str("reed.stiffness_n_m", UnitKind::Stiffness)?,
-            desc.need("reed.damping_ratio")?.to_owned(),
+            desc.required_si_str("reed.closing_pressure_pa", fingering, UnitKind::Pressure)?,
+            desc.required_si_str("reed.mass_kg", fingering, UnitKind::Mass)?,
+            desc.required_si_str("reed.stiffness_n_m", fingering, UnitKind::Stiffness)?,
+            desc.required_str("reed.damping_ratio", fingering)?
+                .to_owned(),
         ]);
     }
     let h0 = parse_f64(&height, "reed.rest_opening_m")?;
+    for literal_key in [
+        "reed.closing_pressure_pa",
+        "reed.mass_kg",
+        "reed.stiffness_n_m",
+        "reed.damping_ratio",
+    ] {
+        let override_key = format!("at.{fingering}.{literal_key}");
+        if desc.has(&override_key) {
+            return Err(format!(
+                "{override_key} cannot be combined with per-area reed mode (reed.stiffness_per_area_pa_m)"
+            ));
+        }
+    }
     let area = desc.si_number("reed.effective_area_m2", UnitKind::Area)?;
     let k_a = desc.si_number("reed.stiffness_per_area_pa_m", UnitKind::StiffnessPerArea)?;
     let m_a = desc.si_number("reed.mass_per_area_kg_m2", UnitKind::MassPerArea)?;
@@ -975,7 +1050,7 @@ fn reed_six(desc: &Description) -> Lowered<[String; 6]> {
 }
 
 fn reed_record(desc: &Description, fingering: &str, format: CardFormat) -> Lowered<String> {
-    let [h0, width, closing, mass, stiffness, zeta] = reed_six(desc)?;
+    let [h0, width, closing, mass, stiffness, zeta] = reed_six(desc, fingering)?;
     let lay = if let Some(lay_k) =
         desc.option_si("reed.lay_stiffness", fingering, UnitKind::LayStiffness)?
     {
@@ -1252,10 +1327,28 @@ fn tail_rows(
     if desc.has("tonehole.interaction_law") {
         let law = desc.need("tonehole.interaction_law")?;
         let eps = desc.need("tonehole.interaction_epsilon")?;
-        match format {
-            CardFormat::V1 => rows.push_str(&format!("open_hole_interaction {law} {eps}\n")),
-            CardFormat::V2 => {
-                rows.push_str(&format!("open_hole_interaction law={law} epsilon={eps}\n"))
+        let words: Vec<&str> = eps.split_whitespace().collect();
+        match words.as_slice() {
+            [eps_val] => match format {
+                CardFormat::V1 => {
+                    rows.push_str(&format!("open_hole_interaction {law} {eps_val}\n"))
+                }
+                CardFormat::V2 => rows.push_str(&format!(
+                    "open_hole_interaction law={law} epsilon={eps_val}\n"
+                )),
+            },
+            [eps_val, mutual @ "piston"] => match format {
+                CardFormat::V1 => {
+                    rows.push_str(&format!("open_hole_interaction {law} {eps_val} {mutual}\n"))
+                }
+                CardFormat::V2 => rows.push_str(&format!(
+                    "open_hole_interaction law={law} epsilon={eps_val} mutual={mutual}\n"
+                )),
+            },
+            _ => {
+                return Err(format!(
+                    "tonehole.interaction_epsilon must be 'EPSILON [piston]', got {eps:?}"
+                ));
             }
         }
     }
@@ -1295,6 +1388,21 @@ fn tail_rows(
             CardFormat::V2 => rows.push_str(&format!("open_hole_orifice holes={count}\n")),
         }
     }
+    if desc.has("line_ladder") {
+        let raw = desc.need("line_ladder")?;
+        let words: Vec<&str> = raw.split_whitespace().collect();
+        let &[tol, taps] = words.as_slice() else {
+            return Err(format!(
+                "line_ladder must have TAIL_TOL MAX_TAPS, got {raw:?}"
+            ));
+        };
+        match format {
+            CardFormat::V1 => rows.push_str(&format!("line_ladder {tol} {taps}\n")),
+            CardFormat::V2 => {
+                rows.push_str(&format!("line_ladder tail_tol={tol} max_taps={taps}\n"))
+            }
+        }
+    }
     Ok(rows)
 }
 
@@ -1323,6 +1431,22 @@ fn performance(
         match format {
             CardFormat::V1 => reed.push_str(&format!("\nslit_length {channel}")),
             CardFormat::V2 => reed.push_str(&format!("\nslit_length length={channel}m")),
+        }
+    }
+    if desc.has("reed.staple_recovery_cp") || desc.has("reed.staple_recovery_area_m2") {
+        let cp = desc.need("reed.staple_recovery_cp")?;
+        let area = desc.si_str("reed.staple_recovery_area_m2", UnitKind::Area)?;
+        match format {
+            CardFormat::V1 => reed.push_str(&format!("\nstaple_recovery {cp} {area}")),
+            CardFormat::V2 => reed.push_str(&format!(
+                "\nstaple_recovery c_p={cp} constriction_area={area}m2"
+            )),
+        }
+    }
+    if let Some(cc) = desc.option("reed.contraction", fingering)? {
+        match format {
+            CardFormat::V1 => reed.push_str(&format!("\ncontraction {cc}")),
+            CardFormat::V2 => reed.push_str(&format!("\ncontraction c_c={cc}")),
         }
     }
     let exterior = if desc.has_prefix("exterior.") {
@@ -1492,7 +1616,7 @@ pub(super) fn lower_cards(
             }
         }
         let note = midi(&row.concert)?;
-        let (pressure, rule) = pressure_for(desc, curve.as_deref(), note, reach, step)?;
+        let (pressure, rule) = pressure_for(desc, curve.as_deref(), note, reach, step, &row.name)?;
         let records = duct_records(desc, &dims, &open)?;
         let name = format!("{prefix}.{level}.{}.performance", uiowa_name(note));
         if cards.iter().any(|(existing, _)| *existing == name) {
@@ -1759,28 +1883,30 @@ mod tests {
         let desc = Description::parse(&clarinet_text(), "clarinet").unwrap();
         let curve = [(60, 1000.0), (64, 2000.0), (67, 2600.0)];
         assert_eq!(
-            pressure_for(&desc, Some(&curve), 62, 1, 1.0).unwrap(),
+            pressure_for(&desc, Some(&curve), 62, 1, 1.0, "e3").unwrap(),
             (1500.0, "interpolated")
         );
         assert_eq!(
-            pressure_for(&desc, Some(&curve), 64, 1, 1.0).unwrap(),
+            pressure_for(&desc, Some(&curve), 64, 1, 1.0, "e3").unwrap(),
             (2000.0, "tabulated")
         );
         assert_eq!(
-            pressure_for(&desc, Some(&curve), 59, 1, 1.0).unwrap(),
+            pressure_for(&desc, Some(&curve), 59, 1, 1.0, "e3").unwrap(),
             (1000.0, "held-nearest")
         );
         assert_eq!(
-            pressure_for(&desc, Some(&curve), 68, 1, 1.0).unwrap(),
+            pressure_for(&desc, Some(&curve), 68, 1, 1.0, "e3").unwrap(),
             (2600.0, "held-nearest")
         );
-        let refused = pressure_for(&desc, Some(&curve), 57, 1, 1.0).err().unwrap();
+        let refused = pressure_for(&desc, Some(&curve), 57, 1, 1.0, "e3")
+            .err()
+            .unwrap();
         assert!(
             refused.contains("A3 lies more than 1 semitones outside"),
             "{refused}"
         );
         assert_eq!(
-            pressure_for(&desc, None, 62, 1, 1.0).unwrap(),
+            pressure_for(&desc, None, 62, 1, 1.0, "e3").unwrap(),
             (1800.0, "fixed-operating-point")
         );
     }
@@ -2054,5 +2180,131 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("environment.gas_record"), "{err}");
+    }
+
+    #[test]
+    fn bassoon_and_oboe_conservatoire_lower_v1_and_v2_staple_contraction_and_overrides() {
+        use fs_couple::render::schedule::reed::lower_v2_header_to_v1;
+
+        for (label, rel_path, expected_count) in [
+            (
+                "bassoon",
+                "data/instruments/descriptions/bassoon/description.tsv",
+                24usize,
+            ),
+            (
+                "oboe-conservatoire",
+                "data/instruments/descriptions/oboe/description-conservatoire-v1.tsv",
+                20usize,
+            ),
+        ] {
+            let text = read_text(&root().join(rel_path)).unwrap();
+            let desc = Description::parse(&text, label).unwrap();
+            let (v1_cards, v1_idx) = lower_cards(&desc, &root(), None, CardFormat::V1).unwrap();
+            let (v2_cards, v2_idx) = lower_cards(&desc, &root(), None, CardFormat::V2).unwrap();
+            assert_eq!(v1_cards.len(), expected_count, "{label}");
+            assert_eq!(v2_cards.len(), expected_count, "{label}");
+            assert_eq!(v1_idx, v2_idx, "{label} index");
+            for ((n1, c1), (n2, c2)) in v1_cards.iter().zip(&v2_cards) {
+                assert_eq!(n1, n2);
+                let (h1, s1) = c1.split_once("\nschedule\n").unwrap();
+                let (h2, s2) = c2.split_once("\nschedule\n").unwrap();
+                assert_eq!(s1, s2, "{label}/{n2} schedule differs");
+                for line in h2.lines().skip(1) {
+                    for tok in line.split_ascii_whitespace().skip(1) {
+                        assert!(
+                            tok.contains('='),
+                            "{label}/{n2}: positional token {tok:?} in v2 line {line:?}"
+                        );
+                    }
+                }
+                let round_tripped = lower_v2_header_to_v1(h2).unwrap();
+                assert_eq!(round_tripped, h1, "{label}/{n2} v2->v1 header mismatch");
+            }
+            if label == "bassoon" {
+                let c5 = &v1_cards
+                    .iter()
+                    .find(|(n, _)| n == "Bassoon.mf.C5.performance")
+                    .unwrap()
+                    .1;
+                assert!(c5.contains("\nstaple_recovery 0.75 2.8e-5\nbaffled_outlet "));
+                assert!(c5.contains("\nline_ladder 1e-6 131072\ncompile_limits "));
+                assert!(c5.contains("\tpressure-pa\t3.8e3\n"));
+            } else {
+                let f4 = &v1_cards
+                    .iter()
+                    .find(|(n, _)| n == "Oboe.ff.F4.performance")
+                    .unwrap()
+                    .1;
+                assert!(
+                    f4.contains("\nstaple_recovery 0.8 4.0e-6\ncontraction 0.611\nbaffled_outlet ")
+                );
+                assert!(f4.contains("\tpressure-pa\t6.865e3\n"));
+                let eb6 = &v1_cards
+                    .iter()
+                    .find(|(n, _)| n == "Oboe.ff.Eb6.performance")
+                    .unwrap()
+                    .1;
+                assert!(eb6.contains("reed 0.00024 0.0056 16800 7.20e-6 2950 0.16\n"));
+                assert!(eb6.contains("\nstaple_recovery 0.8 4.0e-6\nbaffled_outlet "));
+                assert!(!eb6.contains("\ncontraction "));
+                assert!(eb6.contains("\tpressure-pa\t1.14e4\n"));
+            }
+        }
+
+        // Partial staple_recovery refuses by exact key name.
+        let bad_staple = format!(
+            "{}reed.staple_recovery_cp\t0.8\t-\tauthored\t-\n",
+            oboe_text()
+        );
+        let err = lower_cards(
+            &Description::parse(&bad_staple, "bad_staple").unwrap(),
+            &root(),
+            Some("a4"),
+            CardFormat::V1,
+        )
+        .unwrap_err();
+        assert!(err.contains("reed.staple_recovery_area_m2"), "{err}");
+
+        // Malformed line_ladder refuses by key name.
+        let bad_ladder = format!("{}line_ladder\t1e-6\t-\tauthored\t-\n", oboe_text());
+        let err = lower_cards(
+            &Description::parse(&bad_ladder, "bad_ladder").unwrap(),
+            &root(),
+            Some("a4"),
+            CardFormat::V1,
+        )
+        .unwrap_err();
+        assert!(err.contains("line_ladder"), "{err}");
+
+        // Literal reed override in per-area reed mode (clarinet) refuses instead of silently dropping.
+        let bad_per_area = format!(
+            "{}at.e3.reed.mass_kg\t5e-6\tkg\tauthored\t-\n",
+            clarinet_text()
+        );
+        let err = lower_cards(
+            &Description::parse(&bad_per_area, "bad_per_area").unwrap(),
+            &root(),
+            Some("e3"),
+            CardFormat::V1,
+        )
+        .unwrap_err();
+        assert!(err.contains("at.e3.reed.mass_kg"), "{err}");
+
+        // Malformed tonehole.interaction_epsilon refuses consistently in V1 and V2.
+        let bad_mutual = clarinet_text().replace(
+            "tonehole.interaction_epsilon\t2\t",
+            "tonehole.interaction_epsilon\t2 bogus\t",
+        );
+        for fmt in [CardFormat::V1, CardFormat::V2] {
+            let err = lower_cards(
+                &Description::parse(&bad_mutual, "bad_mutual").unwrap(),
+                &root(),
+                Some("e3"),
+                fmt,
+            )
+            .unwrap_err();
+            assert!(err.contains("tonehole.interaction_epsilon"), "{err}");
+        }
     }
 }
