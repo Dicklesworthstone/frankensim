@@ -11,8 +11,8 @@
 //! The optional `solver\titerative\tORDER\tLEAF_CAPACITY\tGMRES_TOL` row
 //! selects the matrix-free exterior. Use `directional` in place of
 //! `iterative` and supply a directional tolerance in place of ORDER.
-//! An optional sixth field on the `iterative` row sets the M2L cache budget
-//! in bytes for the non-directional solver.
+//! The `iterative` row accepts optional sixth and seventh fields for the
+//! M2L and near-pair cache budgets in bytes.
 //! Each `obstacle_triangle` row supplies three outward-wound xyz vertices
 //! (nine tab-separated coordinates in metres). Obstacles require a solver
 //! row and must be closed, disjoint from each other and from the lathed body.
@@ -260,10 +260,17 @@ fn parse_solver(fields: &[&str]) -> Res<IterativeOptions> {
                     .parse()
                     .map_err(|_| "body: invalid M2L cache budget")?;
             }
+            if let Some(bytes) = fields.get(6) {
+                options.near_field_cache_bytes = bytes
+                    .parse()
+                    .map_err(|_| "body: invalid near-pair cache budget")?;
+            }
         }
         "directional" => {
-            if fields.len() == 6 {
-                return Err("body: M2L cache budget requires the iterative solver".into());
+            if fields.len() > 5 {
+                return Err(
+                    "body: M2L and near-pair cache budgets require the iterative solver".into(),
+                );
             }
             options.directional = Some(DirectionalOptions {
                 leaf_capacity,
@@ -319,7 +326,7 @@ fn parse_body(text: &str) -> Res<Body> {
                         .map_err(|_| "body: invalid wall refinement panel cap")?,
                 });
             }
-            ("solver", 5 | 6) if solver.is_none() => solver = Some(parse_solver(&f)?),
+            ("solver", 5..=7) if solver.is_none() => solver = Some(parse_solver(&f)?),
             ("obstacle_triangle", 10) => {
                 if obstacles.len() == MAX_SURFACE_PANELS {
                     return Err(format!(

@@ -2640,10 +2640,10 @@ The `reobserve_apertures` example reads optional `solver` and
 `obstacle_triangle` rows in the existing body TSV. A solver row gives the
 route (`iterative` or `directional`), the interpolation order or directional
 tolerance, the leaf capacity, and the GMRES tolerance. Omitting that row
-selects the original dense observer. The `iterative` route also accepts an
-optional M2L cache budget in bytes and uses the existing bounded, bitwise
-cache. Each obstacle row supplies nine
-coordinates in metres, in outward vertex order. The scene author supplies
+selects the original dense observer. The `iterative` route accepts optional
+M2L and near-pair cache budgets in bytes, in that order. The existing caches
+reuse evaluated kernels when they fit the declared budgets. Each obstacle row
+supplies nine coordinates in metres, in outward vertex order. The scene author supplies
 disjoint, non-self-intersecting closed components.
 
 `bake` and `harmonics` append the obstacle triangles to the lathed geometry,
