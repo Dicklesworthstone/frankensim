@@ -587,6 +587,7 @@ pub struct FoodStep {
 }
 
 /// A load of food: one representative piece in the porous solver, scaled to the load's mass.
+#[derive(Clone)]
 pub struct FoodBody {
     solver: PorousSolver1d,
     state: PorousState1d,
@@ -811,6 +812,12 @@ impl FoodBody {
         self.state.coldest_temperature_k()
     }
 
+    /// Every cell's temperature [K], centre (or a one-sided slab's floor) first.
+    #[must_use]
+    pub fn cell_temperatures_k(&self) -> Vec<f64> {
+        self.state.cells.iter().map(|c| c.temperature_k).collect()
+    }
+
     /// Warmest cell [K].
     #[must_use]
     pub fn warmest_k(&self) -> f64 {
@@ -881,6 +888,44 @@ impl FoodBody {
     #[must_use]
     pub fn crust_mm(&self) -> f64 {
         self.solver.crust_thickness_mm(&self.state)
+    }
+
+    /// Water vapour in the box air [kg] while the food sits under a headspace.
+    #[must_use]
+    pub fn headspace_vapour_kg(&self) -> Option<f64> {
+        self.headspace_vapor_kg
+    }
+
+    /// Condense onto box walls at `wall_k` the headspace vapour above what `volume_m3` of box air
+    /// at `air_k` holds at the walls' saturation pressure; returns the kilograms condensed.
+    pub fn condense_headspace(&mut self, volume_m3: f64, air_k: f64, wall_k: f64) -> f64 {
+        let Some(m_v) = self.headspace_vapor_kg.as_mut() else {
+            return 0.0;
+        };
+        let held_kg =
+            saturation_vapor_pressure_water_pa(wall_k) * volume_m3 / (R_VAPOR_J_KG_K * air_k);
+        let condensed_kg = (*m_v - held_kg).max(0.0);
+        *m_v -= condensed_kg;
+        self.condensate_kg += condensed_kg;
+        condensed_kg
+    }
+
+    /// Water in the outer cell per kilogram of its dry solids.
+    #[must_use]
+    pub fn surface_moisture_dry_basis(&self) -> f64 {
+        self.state.cells.last().map_or(0.0, |c| c.dry_basis_water())
+    }
+
+    /// The outer cell's Gordon-Taylor glass-transition temperature at its water content less
+    /// its temperature [K]: positive while the crust is glassy (crisp), negative once water has
+    /// made it rubbery (soggy).
+    ///
+    /// # Errors
+    /// A card whose glass-transition parameters the solver refuses.
+    pub fn crust_crispness_margin_k(&self) -> FoodResult<f64> {
+        self.solver
+            .outer_crust_crispness_margin_k(&self.state)
+            .map_err(|e| format!("crust crispness: {e:?}"))
     }
 
     /// Maillard browning extent of the outer cell in [0, 1].
@@ -989,6 +1034,55 @@ impl FoodBody {
         })
     }
 
+    /// For each face open to a headspace, the vapour it moves per pascal of vapour-pressure
+    /// difference over `dt_s` [kg/Pa], and the vapour pressure at the face [Pa]: Chilton-Colburn
+    /// at the face's film temperature, as the solver exchanges it, over every piece the body
+    /// stands for.
+    fn headspace_faces(
+        &self,
+        dt_s: f64,
+        boundary: Boundary,
+        symmetric: bool,
+    ) -> FoodResult<Vec<(f64, f64)>> {
+        let geometry = self.solver.geometry();
+        let volumes: Vec<f64> = self.state.cells.iter().map(|c| c.volume_m3).collect();
+        let r_out = geometry
+            .face_coords_from_volumes(&volumes)
+            .last()
+            .copied()
+            .unwrap_or(0.0);
+        let inner = if symmetric {
+            None
+        } else {
+            self.state.cells.first()
+        };
+        let open = [
+            (
+                boundary.outer,
+                self.state.cells.last(),
+                geometry.face_area_m2(r_out),
+            ),
+            (boundary.inner, inner, geometry.face_area_m2(0.0)),
+        ];
+        let mut faces = Vec::with_capacity(2);
+        for (index, (surface, cell, area_m2)) in open.into_iter().enumerate() {
+            let (Surface::Headspace { t_k, h_w_m2_k, .. }, Some(cell)) = (surface, cell) else {
+                continue;
+            };
+            let mut h_m = chilton_colburn_h_m(h_w_m2_k, t_k, boundary.p_pa)?;
+            // The outer face's skin, in series, as the step applies it.
+            if let (0, Some(skin)) = (index, self.skin) {
+                h_m = 1.0 / (1.0 / h_m + 1.0 / skin.permeance_m_s(self.surface_k()));
+            }
+            let t_film = 0.5 * (cell.temperature_k + t_k);
+            let g = self.scale * h_m * area_m2 * dt_s / (R_VAPOR_J_KG_K * t_film);
+            let p = self.solver.cell_water_activity(cell)
+                * saturation_vapor_pressure_water_pa(cell.temperature_k);
+            faces.push((g, p));
+        }
+        Ok(faces)
+    }
+
     /// Advance the load by `dt_s` in `boundary`.
     ///
     /// # Errors
@@ -1031,7 +1125,16 @@ impl FoodBody {
                 let outside_kg = out_rh * saturation_vapor_pressure_water_pa(out_t) * volume_m3
                     / (R_VAPOR_J_KG_K * out_t);
                 let m_v = *self.headspace_vapor_kg.get_or_insert(outside_kg);
-                vapor_box_pa = m_v * R_VAPOR_J_KG_K * t_k / volume_m3;
+                // The box's vapour is implicit in its exchange with the food: the faces see the
+                // pressure the box holds at the end of the step, m = (m0 + sum g p) / (1 + k sum g),
+                // with g what a face moves per pascal over the step, p its vapour pressure and k
+                // the box's pascals per kilogram. Taken explicitly, a small box beside a large
+                // wet load swings past zero once k g passes 2 (a portion of fries in a clamshell).
+                let pa_per_kg = R_VAPOR_J_KG_K * t_k / volume_m3;
+                let faces = self.headspace_faces(dt_s, boundary, symmetric)?;
+                let g: f64 = faces.iter().map(|&(g, _)| g).sum();
+                let gp: f64 = faces.iter().map(|&(g, p)| g * p).sum();
+                vapor_box_pa = (m_v + gp) / (1.0 + pa_per_kg * g) * pa_per_kg;
             }
             None => self.headspace_vapor_kg = None,
         }
@@ -1488,5 +1591,45 @@ mod tests {
             "a hot fry in a small box fogs it"
         );
         assert!(trace.condensate_kg < trace.water_out_kg);
+    }
+
+    #[test]
+    fn a_small_box_beside_a_large_wet_load_never_runs_out_of_vapour() {
+        // Half a kilogram of hot fries in a 0.2 litre box: over a 2 s step their faces move far
+        // more than twice the vapour that shifts the box's pressure by their excess, which an
+        // explicit exchange cannot hold.
+        let spec = potato_fry(8);
+        let (box_k, volume_m3, dt) = (300.0, 2.0e-4, 2.0);
+        let headspace = Surface::Headspace {
+            volume_m3,
+            t_k: box_k,
+            h_w_m2_k: 20.0,
+            exchanges_per_h: 0.0,
+            outside_t_k: box_k,
+            outside_rh: 0.5,
+        };
+        let boundary = Boundary::all(headspace, STANDARD_ATMOSPHERE_PA);
+        let mut body = FoodBody::new(&spec, 350.0, 0.5).expect("body");
+        let k = R_VAPOR_J_KG_K * box_k / volume_m3;
+        let g: f64 = body
+            .headspace_faces(dt, boundary, true)
+            .expect("faces")
+            .iter()
+            .map(|&(g, _)| g)
+            .sum();
+        assert!(k * g > 2.0, "an explicitly unstable case: k g = {}", k * g);
+        let p_food = saturation_vapor_pressure_water_pa(350.0);
+        with_cx(|cx| {
+            for _ in 0..150 {
+                body.step(dt, boundary, cx).expect("step");
+                let m = body.headspace_vapor_kg.expect("box vapour");
+                assert!(m >= 0.0, "box vapour {m} kg");
+                assert!(
+                    m * k <= p_food,
+                    "box vapour pressure {} Pa above the food's {p_food} Pa",
+                    m * k
+                );
+            }
+        });
     }
 }

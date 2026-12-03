@@ -154,13 +154,13 @@ struct Container {
 /// A face: its area and perimeter, the length air flows along it, whether it faces up, and its
 /// emissivity; horizontal, or a vertical wall of `wall_height_m`.
 #[derive(Clone, Copy, Debug)]
-struct Face {
-    area_m2: f64,
-    perimeter_m: f64,
-    flow_length_m: f64,
-    up: bool,
-    emissivity: f64,
-    wall_height_m: Option<f64>,
+pub(crate) struct Face {
+    pub(crate) area_m2: f64,
+    pub(crate) perimeter_m: f64,
+    pub(crate) flow_length_m: f64,
+    pub(crate) up: bool,
+    pub(crate) emissivity: f64,
+    pub(crate) wall_height_m: Option<f64>,
 }
 
 impl Container {
@@ -792,7 +792,7 @@ fn parse_request(v: &JsonValue, dir: &Path) -> Result<Request, String> {
 
 /// Air film properties at `t_film_k`: conductivity [W/(m K)], Prandtl number, kinematic
 /// viscosity [m^2/s] and `g beta / (nu alpha)` [1/(K m^3)] (ideal gas, `beta = 1/T`).
-fn air_props(t_film_k: f64, p_pa: f64) -> Result<(f64, f64, f64, f64), String> {
+pub(crate) fn air_props(t_film_k: f64, p_pa: f64) -> Result<(f64, f64, f64, f64), String> {
     let a = GasState::try_new(&GasSpec::dry_air_ussa1976(), t_film_k, p_pa)
         .map_err(|e| format!("USSA 1976 dry air at {t_film_k} K: {e:?}"))?;
     let nu = a.dynamic_viscosity / a.density;
@@ -820,7 +820,13 @@ fn plate_cards(unstable: bool) -> &'static [CorrelationId] {
 
 /// Convective plus linearized radiative coefficient [W/(m^2 K)] between `face` at `surface_k`
 /// and air at `air_k` moving along it at `speed_m_s`.
-fn air_h(face: Face, surface_k: f64, air_k: f64, speed_m_s: f64, p_pa: f64) -> Result<f64, String> {
+pub(crate) fn air_h(
+    face: Face,
+    surface_k: f64,
+    air_k: f64,
+    speed_m_s: f64,
+    p_pa: f64,
+) -> Result<f64, String> {
     let (k, pr, nu, buoyancy) = air_props(0.5 * (surface_k + air_k), p_pa)?;
     let dt = surface_k - air_k;
     let (cards, l) = match face.wall_height_m {

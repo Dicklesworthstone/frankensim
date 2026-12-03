@@ -27,6 +27,7 @@ pub mod kitchen_checkup;
 pub mod kitchen_cold;
 pub mod kitchen_coldwatch;
 pub mod kitchen_cooling;
+pub mod kitchen_delivery;
 pub mod kitchen_exemplar_runner;
 pub mod kitchen_food;
 pub mod kitchen_heat;
@@ -163,6 +164,7 @@ enum Command {
     KitchenCapex(Vec<OsString>),
     KitchenCheckup(Vec<OsString>),
     KitchenColdwatch(Vec<OsString>),
+    KitchenDelivery(Vec<OsString>),
     KitchenExemplars(Vec<OsString>),
     KitchenMotion(Vec<OsString>),
     KitchenRun(Vec<OsString>),
@@ -347,6 +349,9 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         }
         Command::KitchenCheckup(arguments) => {
             kitchen_checkup::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenDelivery(arguments) => {
+            kitchen_delivery::run(&arguments, mode == OutputMode::Json)
         }
         Command::KitchenColdwatch(arguments) => {
             kitchen_coldwatch::run(&arguments, mode == OutputMode::Json)
@@ -622,6 +627,9 @@ fn parse_args(
         [verb, rest @ ..] if verb == "kitchen-capex" => Some(Command::KitchenCapex(rest.to_vec())),
         [verb, rest @ ..] if verb == "kitchen-checkup" => {
             Some(Command::KitchenCheckup(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-delivery" => {
+            Some(Command::KitchenDelivery(rest.to_vec()))
         }
         [verb, rest @ ..] if verb == "kitchen-coldwatch" => {
             Some(Command::KitchenColdwatch(rest.to_vec()))
