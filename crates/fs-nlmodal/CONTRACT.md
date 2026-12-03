@@ -853,3 +853,14 @@ Its composition-kernel slice is `crates/fs-system/tests/loaded_modal_slice.rs`
   this omits their inertial correction and does not certify broadband
   convergence. No tension-dependent winding slip, axial bridge compliance,
   full finite-strain geometry, or identified material loss is implied.
+- `ModalStructure::with_precision(ModalStepPrecision)` selects declared
+  precision (`F64`, `F32`, or `MixedF32WithF64Accounts`) for the modal bank
+  and routes attachment force/flow/end contractions through `fs_simd::ops()`
+  (`axpy`/`dot` in `F64`, `axpy_f32`/`dot_f32` in `F32`/`Mixed`) using
+  pre-allocated scratch buffers. `F32` and `Mixed` widen `energy_tolerance_j`
+  proportionally to `f32::EPSILON` while recording the actual observed
+  `work_j - heat_j - stored_change_j` into `Receipt::numerical_loss_j` and
+  appending a distinct precision tag to `identity_words`. `PortTangent` stays
+  exact for `F64` and serves as the linear quasi-Newton Jacobian for
+  `F32`/`Mixed`; finite-differenced `PortTangent` checks at `f64` step sizes
+  are not claimed under `F32`/`Mixed`.

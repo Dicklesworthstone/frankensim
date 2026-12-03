@@ -44,11 +44,11 @@ use core::num::NonZeroUsize;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
-use fs_nlmodal::component::{ModalAcousticState, ModalAttachment};
+use fs_nlmodal::component::{ModalAcousticState, ModalAttachment, ModalStepPrecision};
 use fs_ports::component::conformance::{
     Case, ReversalAllowance, check_temporal_order, check_time_reversal,
 };
-use fs_ports::component::{EndOfStep, PortLayout, PortTangent, Proposal};
+use fs_ports::component::{EndOfStep, PortLayout, PortTangent, Proposal, audit_step};
 use fs_ports::{PortKind, StableId};
 
 const RATE_HZ: u32 = 48_000;
@@ -745,4 +745,146 @@ fn modal_structure_harmonic_forcing_passes_temporal_order_gate() {
     let zoh_jsonl = zoh.verdict.json_line(true);
     assert!(zoh_jsonl.contains("\"pass\":true"));
     println!("{zoh_jsonl}");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn declared_precision_f32_and_mixed_pass_component_contract_and_disclose_defect() {
+    let tau = core::f64::consts::TAU;
+    let modes: Vec<(f64, f64)> = (0_u32..9)
+        .map(|k| {
+            (
+                tau * (160.0 + 310.0 * f64::from(k)),
+                0.003 + 0.001 * f64::from(k),
+            )
+        })
+        .collect();
+    let w_bridge: Vec<f64> = (0_u32..9)
+        .map(|k| 0.8 / (1.0 + 0.25 * f64::from(k)))
+        .collect();
+    let w_finger: Vec<f64> = (0..9)
+        .map(|k| if k % 2 == 0 { 0.5 } else { -0.35 })
+        .collect();
+    let make = |prec| {
+        let atts = vec![
+            ModalAttachment {
+                id: StableId::new("bridge").expect("id"),
+                kind: PortKind::MechanicalForceVelocity,
+                width: NonZeroUsize::MIN,
+                weights: w_bridge.clone(),
+            },
+            ModalAttachment {
+                id: StableId::new("finger").expect("id"),
+                kind: PortKind::MechanicalForceVelocity,
+                width: NonZeroUsize::MIN,
+                weights: w_finger.clone(),
+            },
+        ];
+        ModalStructure::from_modes(
+            RATE_HZ,
+            &modes,
+            ModalAcousticTimeBudget::audible_reference(),
+            atts,
+        )
+        .expect("structure")
+        .publishing_ends()
+        .expect("ends")
+        .with_precision(prec)
+    };
+    let s64 = make(ModalStepPrecision::F64);
+    let s32 = make(ModalStepPrecision::F32);
+    let smix = make(ModalStepPrecision::MixedF32WithF64Accounts);
+    assert_eq!(s64.precision(), ModalStepPrecision::F64);
+    assert_eq!(s32.precision(), ModalStepPrecision::F32);
+    assert_eq!(
+        smix.precision(),
+        ModalStepPrecision::MixedF32WithF64Accounts
+    );
+    assert_ne!(identity(&s64), identity(&s32));
+    assert_ne!(identity(&s64), identity(&smix));
+    assert_ne!(identity(&s32), identity(&smix));
+
+    let dt = 1.0 / f64::from(RATE_HZ);
+    let inputs = [2.5_f64, -1.25_f64, 293.15_f64];
+    for structure in [&s64, &s32, &smix] {
+        let mut state = structure.at_rest();
+        let mut next = structure.at_rest();
+        let mut out = vec![0.0; 5];
+        with_cx(|cx| {
+            for step in 0..120 {
+                let drive = if step < 15 {
+                    [inputs[0], inputs[1], inputs[2]]
+                } else {
+                    [0.0, 0.0, inputs[2]]
+                };
+                let Proposal::Step(receipt) = structure
+                    .propose(&state, dt, &drive, &mut next, &mut out, cx)
+                    .expect("propose")
+                else {
+                    panic!("unexpected shorten");
+                };
+                let layout = PortLayout::new(structure.ports()).expect("layout");
+                let e0 = structure.stored_energy_j(&state).expect("e0");
+                let e1 = structure.stored_energy_j(&next).expect("e1");
+                audit_step(
+                    structure.ports(),
+                    &layout,
+                    dt,
+                    &drive,
+                    &out,
+                    &receipt,
+                    e0,
+                    e1,
+                )
+                .expect("audit_step");
+                core::mem::swap(&mut state, &mut next);
+            }
+        });
+    }
+
+    // Compare end velocities and numerical loss across 120 samples.
+    let run_trace = |structure: &ModalStructure| {
+        let mut state = structure.at_rest();
+        let mut next = structure.at_rest();
+        let mut out = vec![0.0; 5];
+        let mut vel = Vec::with_capacity(120);
+        let mut loss_sum = 0.0_f64;
+        with_cx(|cx| {
+            for step in 0..120 {
+                let drive = if step < 15 {
+                    [inputs[0], inputs[1], inputs[2]]
+                } else {
+                    [0.0, 0.0, inputs[2]]
+                };
+                let Proposal::Step(receipt) = structure
+                    .propose(&state, dt, &drive, &mut next, &mut out, cx)
+                    .expect("propose")
+                else {
+                    panic!("unexpected shorten");
+                };
+                loss_sum += receipt.numerical_loss_j.abs();
+                vel.push(out[3]);
+                core::mem::swap(&mut state, &mut next);
+            }
+        });
+        (vel, loss_sum)
+    };
+    let (v64, loss64) = run_trace(&s64);
+    let (v32, loss32) = run_trace(&s32);
+    let (vmix, lossmix) = run_trace(&smix);
+    let peak = v64.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let max_diff_32 = v64
+        .iter()
+        .zip(&v32)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    let max_diff_mix = v64
+        .iter()
+        .zip(&vmix)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(max_diff_32 > 0.0 && max_diff_32 / peak < 5.0e-4);
+    assert!(max_diff_mix > 0.0 && max_diff_mix / peak < 5.0e-4);
+    assert!(loss64.is_finite() && loss32.is_finite() && lossmix.is_finite());
+    assert!(loss64 < 1.0e-12);
 }

@@ -2395,3 +2395,27 @@ coefficients. Signed forms retain their physical sign. First-order results
 remain available when an unused second derivative would overflow. The
 allocation-free traversal uses constant scratch and O(n^2) work, with bounded
 row cancellation checks and no partial result after refusal.
+
+### Declared-precision and SIMD modal time stepping (`3gc12.15.5`)
+
+`ModalAcousticTimeModel::step_duration_into_with_precision` advances mass-
+normalized modes under `ModalStepPrecision::{F64, F32, MixedF32WithF64Accounts}`
+using pre-packed Structure-of-Arrays coefficient banks cached once on
+`ExactZohKernel` and `fs_simd::ops()` behind its safe dispatch table (zero
+per-step heap allocation).
+
+- `F64` (default; used by `step_duration_into`) dispatches cached damped
+  short-step banks through `fs_simd::ops().mul_elem`, preserving exact bitwise
+  agreement with the scalar unfused ZOH transition.
+- `F32` dispatches cached damped short-step banks through 4/8-lane `f32`
+  kernels (`fma3_f32`, `mul_elem_f32`, `dot_f32`) with `f32` energy/work sums
+  and explicit `f32::EPSILON`-scaled balance admission.
+- `MixedF32WithF64Accounts` runs the same `f32` SIMD state/transition kernel
+  while accumulating stored energy, work, and viscous heat in `f64` compensated
+  `Sum` accumulators.
+- Non-short-step, undamped, and free modes fall back cleanly to scalar
+  `f32`-quantized or `f64` transitions. `f32` overflow refuses transactionally
+  without mutating accepted state.
+- No claim: `F32`/`Mixed` trajectories differ from `F64` at `f32` rounding
+  scale; callers must disclose the measured difference and ledger defect rather
+  than claiming `F64` accuracy.

@@ -187,6 +187,10 @@ impl ViscousIntegral {
         self.r11 = hypot(self.r11, residual);
     }
 
+    pub fn coeffs(self) -> (f64, f64, f64, f64) {
+        (self.r00, self.r01, self.r11, self.roundoff_factor)
+    }
+
     pub fn evaluate(
         self,
         mode: ModalAcousticMode,
@@ -261,9 +265,16 @@ impl LinearViscousIntegral {
         for _ in 0..doublings {
             let e01 = scaled_time * flow.b;
             let transition = [
-                [flow.velocity_retention, e01, scaled_time * (scaled_time * flow.g)],
-                [-(ratio * ratio) * e01, flow.position_retention,
-                    scaled_time * (flow.b + flow.drag * flow.g)],
+                [
+                    flow.velocity_retention,
+                    e01,
+                    scaled_time * (scaled_time * flow.g),
+                ],
+                [
+                    -(ratio * ratio) * e01,
+                    flow.position_retention,
+                    scaled_time * (flow.b + flow.drag * flow.g),
+                ],
                 [0.0, 0.0, 1.0],
             ];
             let mut propagated = [[0.0; 3]; 3];
@@ -324,7 +335,10 @@ impl LinearViscousIntegral {
             heat += value * value;
             magnitude += absolute * absolute;
         }
-        (heat, self.roundoff_factor * magnitude.max(f64::MIN_POSITIVE))
+        (
+            heat,
+            self.roundoff_factor * magnitude.max(f64::MIN_POSITIVE),
+        )
     }
 }
 

@@ -74,6 +74,7 @@ use fs_ports::{PortKind, StableId};
 
 pub use fs_modal::time::{
     ModalAcousticMode, ModalAcousticState, ModalAcousticTimeBudget, ModalAcousticTimeModel,
+    ModalStepPrecision,
 };
 
 /// One group of rows through which other components act on the modes.
@@ -256,12 +257,16 @@ pub struct ModalStructure {
     model: ModalAcousticTimeModel,
     /// All attachments' rows, stacked in port order, row-major over modes.
     weights: Vec<f64>,
+    /// Single-precision mirror of `weights`, populated when `precision != F64`.
+    weights_f32: Vec<f32>,
     rows: usize,
     ports: Vec<PortSpec>,
     /// Each attachment's width, in port order: ports `0..widths.len()` are theirs.
     widths: Vec<NonZeroUsize>,
     /// Whether each attachment's end flow is returned on a signal output after `heat`.
     tells_ends: bool,
+    /// Declared arithmetic precision for exact-linear modal stepping.
+    precision: ModalStepPrecision,
     /// The buffers one call works in. Nothing in them outlives the call.
     scratch: RefCell<Scratch>,
 }
@@ -274,6 +279,16 @@ struct Scratch {
     workspace: ModalAcousticWorkspace,
     /// Per mode: the held generalized force of the iterate.
     force: Vec<f64>,
+    /// Per mode: single-precision generalized force buffer for `F32`/`Mixed`.
+    force_f32: Vec<f32>,
+    /// Per mode: displacement increment buffer for SIMD port contractions.
+    moved_f64: Vec<f64>,
+    /// Per mode: end-of-step velocity buffer for SIMD port contractions.
+    vel_f64: Vec<f64>,
+    /// Per mode: single-precision displacement increment buffer for `F32` SIMD.
+    moved_f32: Vec<f32>,
+    /// Per mode: single-precision velocity buffer for `F32`/`Mixed` SIMD.
+    vel_f32: Vec<f32>,
     /// Per mode: the force of a tangent's direction, or the adjoint of the force in `vjp`.
     d_force: Vec<f64>,
     /// Per mode: the displacement and velocity a unit held force adds to the step.
@@ -289,6 +304,11 @@ impl Scratch {
             model: model.clone(),
             workspace: ModalAcousticWorkspace::new(model),
             force: vec![0.0; modes],
+            force_f32: vec![0.0; modes],
+            moved_f64: vec![0.0; modes],
+            vel_f64: vec![0.0; modes],
+            moved_f32: vec![0.0; modes],
+            vel_f32: vec![0.0; modes],
             d_force: vec![0.0; modes],
             unit: vec![ModalAcousticState::default(); modes],
             heat: vec![0.0; modes],
@@ -351,12 +371,33 @@ impl ModalStructure {
         Ok(Self {
             model,
             weights,
+            weights_f32: Vec::new(),
             rows,
             ports,
             widths,
             tells_ends: false,
+            precision: ModalStepPrecision::F64,
             scratch,
         })
+    }
+
+    /// Declare the arithmetic precision used for modal time stepping and SIMD
+    /// port projections (`F64`, `F32`, or `MixedF32WithF64Accounts`).
+    #[must_use]
+    pub fn with_precision(mut self, precision: ModalStepPrecision) -> Self {
+        self.precision = precision;
+        if precision == ModalStepPrecision::F64 {
+            self.weights_f32.clear();
+        } else if self.weights_f32.len() != self.weights.len() {
+            self.weights_f32 = self.weights.iter().map(|&w| w as f32).collect();
+        }
+        self
+    }
+
+    /// Declared arithmetic precision of this modal component.
+    #[must_use]
+    pub const fn precision(&self) -> ModalStepPrecision {
+        self.precision
     }
 
     /// The same structure telling the end of each attachment's flow: one signal output per
@@ -454,14 +495,25 @@ impl ModalStructure {
         }
     }
 
-    /// Each mode's generalized force under the rows' efforts: `f_k = sum_r s_rk e_r`.
-    fn forces_into(&self, efforts: &[f64], force: &mut [f64]) {
+    /// Each mode's generalized force under the rows' efforts: `f_k = sum_r s_rk e_r`
+    /// via `fs-simd` (`axpy` in `F64`, `axpy_f32` in `F32`/`Mixed`).
+    fn forces_into(&self, efforts: &[f64], force: &mut [f64], force_f32: &mut [f32]) {
+        let ops = fs_simd::ops();
         let modes = self.modes();
-        force.fill(0.0);
-        for (row, &effort) in efforts[..self.rows].iter().enumerate() {
-            let weights = &self.weights[row * modes..(row + 1) * modes];
-            for (f, &w) in force.iter_mut().zip(weights) {
-                *f += w * effort;
+        if self.precision == ModalStepPrecision::F64 {
+            force.fill(0.0);
+            for (row, &effort) in efforts[..self.rows].iter().enumerate() {
+                let weights = &self.weights[row * modes..(row + 1) * modes];
+                (ops.axpy)(effort, weights, force);
+            }
+        } else {
+            force_f32.fill(0.0_f32);
+            for (row, &effort) in efforts[..self.rows].iter().enumerate() {
+                let weights = &self.weights_f32[row * modes..(row + 1) * modes];
+                (ops.axpy_f32)(effort as f32, weights, force_f32);
+            }
+            for (dst, &src) in force.iter_mut().zip(force_f32.iter()) {
+                *dst = f64::from(src);
             }
         }
     }
@@ -485,10 +537,14 @@ impl ModalStructure {
         }
         let modes = self.modes();
         let Scratch {
-            force, unit, heat, ..
+            force,
+            force_f32,
+            unit,
+            heat,
+            ..
         } = scratch;
         self.model.unit_force_response_into(dt_s, unit)?;
-        self.forces_into(inputs, force);
+        self.forces_into(inputs, force, force_f32);
         heat.fill(0.0);
         for k in 0..modes {
             if self.model.damping_rate_per_s(k) == 0.0 {
@@ -560,16 +616,23 @@ impl Component for ModalStructure {
         }
         // The owner's step from `old` under the held forces, and the endpoints' share of the
         // tolerance below, `sum_k |f_k| (|q0_k| + |q1_k|)`.
-        let (work_j, heat_j, endpoints_j) = self.with_scratch(|scratch| {
+        let ops = fs_simd::ops();
+        let (work_j, heat_j, endpoints_j, paired_j) = self.with_scratch(|scratch| {
             let Scratch {
                 model,
                 workspace,
                 force,
+                force_f32,
+                moved_f64,
+                vel_f64,
+                moved_f32,
+                vel_f32,
                 ..
             } = scratch;
-            self.forces_into(inputs, force);
+            self.forces_into(inputs, force, force_f32);
             model.restore_states(old)?;
-            let frame = model.step_duration_into(force, dt_s, workspace)?;
+            let frame =
+                model.step_duration_into_with_precision(force, dt_s, self.precision, workspace)?;
             // The owner's heat allowance is not part of the tolerance below: the same `D` enters
             // the audit through the heat port and through the numerical loss, so its error cancels.
             let (work_j, heat_j) = (frame.input_work_j, frame.viscous_dissipation_j);
@@ -577,44 +640,48 @@ impl Component for ModalStructure {
             new.extend_from_slice(model.states());
             let mut endpoints_j = 0.0_f64;
             for k in 0..modes {
+                let moved = new[k].displacement_m_sqrt_kg - old[k].displacement_m_sqrt_kg;
+                moved_f64[k] = moved;
+                vel_f64[k] = new[k].velocity_m_sqrt_kg_per_s;
+                if self.precision != ModalStepPrecision::F64 {
+                    moved_f32[k] = moved as f32;
+                    vel_f32[k] = new[k].velocity_m_sqrt_kg_per_s as f32;
+                }
                 endpoints_j += force[k].abs()
                     * (old[k].displacement_m_sqrt_kg.abs() + new[k].displacement_m_sqrt_kg.abs());
             }
-            Ok::<_, ModalStructureRefusal>((work_j, heat_j, endpoints_j))
-        })?;
-
-        // What the owner's tolerance has to cover, term by term:
-        // - the kernel's f64 port products against the owner's work. The owner books
-        //   `f_k * increment_k`; the port pairs each row's effort with a sum over modes of
-        //   `s_rk (q1_k - q0_k) / dt`, so the sums are reordered and each endpoint difference
-        //   rounds at the size of the endpoints, not of the increment;
-        // - the heat port's `(-D / dt) * dt` against the owner's `D`;
-        // - the subtractions that form the stored change and the numerical loss.
-        // The endpoints are re-measured by the very function that forms the stored change, so the
-        // endpoint check needs nothing beyond the roundoff the audit itself adds for them.
-        let mut paired_j = 0.0_f64;
-        for row in 0..rows {
-            let weights = &self.weights[row * modes..(row + 1) * modes];
-            let (mut flow, mut size) = (0.0_f64, 0.0_f64);
-            for k in 0..modes {
-                let moved = new[k].displacement_m_sqrt_kg - old[k].displacement_m_sqrt_kg;
-                flow += weights[k] * moved;
-                size += (weights[k] * moved).abs();
-            }
-            outputs[row] = flow / dt_s;
-            paired_j += inputs[row].abs() * size;
-        }
-        outputs[rows] = -heat_j / dt_s;
-        if self.tells_ends {
+            let mut paired_j = 0.0_f64;
             for row in 0..rows {
                 let weights = &self.weights[row * modes..(row + 1) * modes];
-                let mut end = 0.0_f64;
-                for (w, reached) in weights.iter().zip(new.iter()) {
-                    end += w * reached.velocity_m_sqrt_kg_per_s;
+                let flow = if self.precision == ModalStepPrecision::F32 {
+                    let w32 = &self.weights_f32[row * modes..(row + 1) * modes];
+                    f64::from((ops.dot_f32)(w32, moved_f32))
+                } else {
+                    (ops.dot)(weights, moved_f64)
+                };
+                let mut size = 0.0_f64;
+                for k in 0..modes {
+                    size += (weights[k] * moved_f64[k]).abs();
                 }
-                outputs[rows + 1 + row] = end;
+                outputs[row] = flow / dt_s;
+                paired_j += inputs[row].abs() * size;
             }
-        }
+            outputs[rows] = -heat_j / dt_s;
+            if self.tells_ends {
+                for row in 0..rows {
+                    let end = if self.precision == ModalStepPrecision::F64 {
+                        let weights = &self.weights[row * modes..(row + 1) * modes];
+                        (ops.dot)(weights, vel_f64)
+                    } else {
+                        let w32 = &self.weights_f32[row * modes..(row + 1) * modes];
+                        f64::from((ops.dot_f32)(w32, vel_f32))
+                    };
+                    outputs[rows + 1 + row] = end;
+                }
+            }
+            Ok::<_, ModalStructureRefusal>((work_j, heat_j, endpoints_j, paired_j))
+        })?;
+
         let before_j = self.model.energy_j(old)?;
         let after_j = self.model.energy_j(new)?;
         let stored_change_j = after_j - before_j;
@@ -622,13 +689,22 @@ impl Component for ModalStructure {
         // A dot product of n terms rounds by up to about n units in the last place of the sum of
         // the terms' sizes; every sum here has at most `rows + modes` terms.
         let terms = (rows + modes) as f64;
+        let tol_mult = if self.precision == ModalStepPrecision::F64 {
+            4.0
+        } else {
+            16.0
+        };
         Ok(Proposal::Step(Receipt {
             stored_change_j,
             dissipated_j: heat_j,
             // `W - D - (E1 - E0)`: positive is energy the step lost that no law accounts for.
             numerical_loss_j: work_j - heat_j - stored_change_j,
             entropy_generated_j_per_k: heat_j / kelvin,
-            energy_tolerance_j: 4.0 * (terms + 16.0) * f64::EPSILON * scale_j + f64::MIN_POSITIVE,
+            energy_tolerance_j: tol_mult
+                * (terms + 16.0)
+                * self.precision.state_epsilon()
+                * scale_j
+                + f64::MIN_POSITIVE,
             residual: 0.0,
             tolerance: 0.0,
         }))
@@ -684,10 +760,12 @@ impl Component for ModalStructure {
         let Self {
             model,
             weights,
+            weights_f32: _,
             rows,
             ports: _,
             widths,
             tells_ends,
+            precision,
             scratch: _,
         } = self;
         model.identity_words(words);
@@ -695,6 +773,11 @@ impl Component for ModalStructure {
         words.extend(widths.iter().map(|width| width.get() as u64));
         words.push(weights.len() as u64);
         words.extend(weights.iter().map(|weight| weight.to_bits()));
+        match precision {
+            ModalStepPrecision::F64 => {}
+            ModalStepPrecision::F32 => words.push(0xF320_0001),
+            ModalStepPrecision::MixedF32WithF64Accounts => words.push(0xF320_0002),
+        }
     }
 }
 
@@ -712,12 +795,13 @@ impl PortTangent for ModalStructure {
             self.gains(scratch, old, dt_s, inputs, cx)?;
             let (modes, rows) = (self.modes(), self.rows);
             let Scratch {
+                force_f32,
                 d_force,
                 unit: gains_unit,
                 heat: gains_heat,
                 ..
             } = scratch;
-            self.forces_into(d_inputs, d_force);
+            self.forces_into(d_inputs, d_force, force_f32);
             let mut heat = 0.0_f64;
             for (slope, d) in gains_heat.iter().zip(d_force.iter()) {
                 heat += slope * d;

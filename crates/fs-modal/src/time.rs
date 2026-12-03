@@ -35,6 +35,13 @@ use fs_math::{c64::C64, det};
 #[path = "time/heat.rs"]
 mod heat;
 use heat::{DampedTransition, ViscousIntegral};
+#[path = "time/simd_bank.rs"]
+mod simd_bank;
+pub use simd_bank::ModalStepPrecision;
+use simd_bank::{
+    SimdModalScratch, SoaDampedBankF32, SoaDampedBankF64, stage_f32_scalar_fallback,
+    stage_f32_simd_damped, stage_f64_simd_damped,
+};
 
 mod damping;
 mod impulse;
@@ -168,6 +175,7 @@ pub struct ModalViscousLoss {
 pub struct ModalAcousticWorkspace {
     candidate: Vec<ModalAcousticState>,
     frame: ModalAcousticFrame,
+    simd: SimdModalScratch,
 }
 
 impl ModalAcousticWorkspace {
@@ -192,6 +200,7 @@ impl ModalAcousticWorkspace {
                 ],
                 dissipation_roundoff_tolerance_j: 0.0,
             },
+            simd: SimdModalScratch::new(count),
         }
     }
 
@@ -339,6 +348,10 @@ struct ExactZohKernel {
     explicit_rates: bool,
     full: Box<[PreparedZohCoefficients]>,
     half: std::sync::OnceLock<Box<[PreparedZohCoefficients]>>,
+    full_soa_f64: Option<SoaDampedBankF64>,
+    half_soa_f64: std::sync::OnceLock<Option<SoaDampedBankF64>>,
+    full_soa_f32: std::sync::OnceLock<Option<SoaDampedBankF32>>,
+    half_soa_f32: std::sync::OnceLock<Option<SoaDampedBankF32>>,
     linear: std::sync::OnceLock<Box<[LinearForceTransition]>>,
     linear_sensitivities: std::sync::OnceLock<Box<[PreparedLinearForceSensitivity]>>,
 }
@@ -381,6 +394,7 @@ impl ExactZohKernel {
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();
+        let full_soa_f64 = SoaDampedBankF64::try_build(modes, &full);
         Self {
             sample_period_s,
             full_duration_bits: sample_period_s.to_bits(),
@@ -389,8 +403,55 @@ impl ExactZohKernel {
             explicit_rates,
             full,
             half: std::sync::OnceLock::new(),
+            full_soa_f64,
+            half_soa_f64: std::sync::OnceLock::new(),
+            full_soa_f32: std::sync::OnceLock::new(),
+            half_soa_f32: std::sync::OnceLock::new(),
             linear: std::sync::OnceLock::new(),
             linear_sensitivities: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn soa_f64_for_duration(
+        &self,
+        modes: &[ModalAcousticMode],
+        duration_s: f64,
+    ) -> Option<(&SoaDampedBankF64, &[PreparedZohCoefficients])> {
+        let bits = duration_s.to_bits();
+        if bits == self.full_duration_bits {
+            self.full_soa_f64.as_ref().map(|b| (b, &*self.full))
+        } else if bits == self.half_duration_bits {
+            let coeffs = self.for_duration(modes, duration_s)?;
+            let bank = self
+                .half_soa_f64
+                .get_or_init(|| SoaDampedBankF64::try_build(modes, coeffs))
+                .as_ref()?;
+            Some((bank, coeffs))
+        } else {
+            None
+        }
+    }
+
+    fn soa_f32_for_duration(
+        &self,
+        modes: &[ModalAcousticMode],
+        duration_s: f64,
+    ) -> Option<&SoaDampedBankF32> {
+        let bits = duration_s.to_bits();
+        if bits == self.full_duration_bits {
+            self.full_soa_f32
+                .get_or_init(|| {
+                    SoaDampedBankF32::try_build(modes, &self.full, self.sample_period_s)
+                })
+                .as_ref()
+        } else if bits == self.half_duration_bits {
+            let coeffs = self.for_duration(modes, duration_s)?;
+            let half_dt = 0.5 * self.sample_period_s;
+            self.half_soa_f32
+                .get_or_init(|| SoaDampedBankF32::try_build(modes, coeffs, half_dt))
+                .as_ref()
+        } else {
+            None
         }
     }
 
@@ -694,6 +755,10 @@ impl ModalAcousticTimeModel {
             explicit_rates,
             full: _,
             half: _,
+            full_soa_f64: _,
+            half_soa_f64: _,
+            full_soa_f32: _,
+            half_soa_f32: _,
             linear: _,
             linear_sensitivities: _,
         } = transition_kernel.as_ref();
@@ -1365,6 +1430,35 @@ impl ModalAcousticTimeModel {
         duration_s: f64,
         workspace: &'w mut ModalAcousticWorkspace,
     ) -> Result<&'w ModalAcousticFrame, ModalAcousticTimeError> {
+        self.step_duration_into_with_precision(
+            generalized_force_n_per_sqrt_kg,
+            duration_s,
+            ModalStepPrecision::F64,
+            workspace,
+        )
+    }
+
+    /// Allocation-free exact-ZOH advance under an explicit [`ModalStepPrecision`].
+    ///
+    /// - [`ModalStepPrecision::F64`] uses the `fs-simd` SoA `mul_elem` bank for
+    ///   cached damped short-step banks (bitwise identical to the scalar unfused
+    ///   reference) and falls back to scalar for arbitrary durations or undamped/free
+    ///   modes.
+    /// - [`ModalStepPrecision::F32`] and [`ModalStepPrecision::MixedF32WithF64Accounts`]
+    ///   use packed 4/8-lane `f32` `fs-simd` kernels (`fma3_f32`, `mul_elem_f32`,
+    ///   `dot_f32`) with either `f32` or `f64`-compensated energy/work accounts.
+    ///
+    /// # Errors
+    /// Invalid duration, force, workspace size, `f32` overflow, or any physical
+    /// budget/passivity refusal. Accepted state never mutates on refusal.
+    #[allow(clippy::too_many_lines)]
+    pub fn step_duration_into_with_precision<'w>(
+        &mut self,
+        generalized_force_n_per_sqrt_kg: &[f64],
+        duration_s: f64,
+        precision: ModalStepPrecision,
+        workspace: &'w mut ModalAcousticWorkspace,
+    ) -> Result<&'w ModalAcousticFrame, ModalAcousticTimeError> {
         if !(duration_s > 0.0 && duration_s.is_finite()) {
             return Err(ModalAcousticTimeError::InvalidInput {
                 what: "step duration must be positive and finite",
@@ -1390,40 +1484,95 @@ impl ModalAcousticTimeModel {
                 what: "modal workspace must match the admitted mode count",
             });
         }
-        let transition_coefficients = self.transition_kernel.for_duration(&self.modes, duration_s);
-        stage_modal_frame_with_held_forces(
-            &self.modes,
-            &self.states,
-            self.budget,
-            workspace,
-            (
-                "independent viscous heat and held-force energy balance disagree",
-                "aggregate viscous integral and held-force energy balance disagree",
-            ),
-            Some(generalized_force_n_per_sqrt_kg),
-            |index, mode, state| {
-                let force = generalized_force_n_per_sqrt_kg[index];
-                let prepared = match transition_coefficients {
-                    Some(coefficients) => coefficients[index],
-                    None => self.transition_kernel.prepare(index, mode, duration_s),
-                };
-                let (next, increment) =
-                    advance_exact_zoh_increment(mode, state, force, prepared.transition);
-                // Use the displacement increment actually added by the owner;
-                // subtracting stored endpoints can erase a small physical work.
-                let work = force * increment;
-                let (loss, allowance) = prepared
-                    .viscous_integral
-                    .evaluate(mode, state, force, duration_s);
-                Ok(ModalStepData {
-                    next,
-                    work,
-                    work_allowance: 0.0,
-                    loss,
-                    loss_allowance: allowance,
-                })
-            },
-        )?;
+        match precision {
+            ModalStepPrecision::F64 => {
+                if let Some((bank, coeffs)) = self
+                    .transition_kernel
+                    .soa_f64_for_duration(&self.modes, duration_s)
+                {
+                    stage_f64_simd_damped(
+                        &self.modes,
+                        &self.states,
+                        generalized_force_n_per_sqrt_kg,
+                        duration_s,
+                        bank,
+                        coeffs,
+                        self.budget,
+                        workspace,
+                    )?;
+                } else {
+                    let transition_coefficients =
+                        self.transition_kernel.for_duration(&self.modes, duration_s);
+                    stage_modal_frame_with_held_forces(
+                        &self.modes,
+                        &self.states,
+                        self.budget,
+                        workspace,
+                        (
+                            "independent viscous heat and held-force energy balance disagree",
+                            "aggregate viscous integral and held-force energy balance disagree",
+                        ),
+                        Some(generalized_force_n_per_sqrt_kg),
+                        |index, mode, state| {
+                            let force = generalized_force_n_per_sqrt_kg[index];
+                            let prepared = match transition_coefficients {
+                                Some(coefficients) => coefficients[index],
+                                None => self.transition_kernel.prepare(index, mode, duration_s),
+                            };
+                            let (next, increment) = advance_exact_zoh_increment(
+                                mode,
+                                state,
+                                force,
+                                prepared.transition,
+                            );
+                            // Use the displacement increment actually added by the owner;
+                            // subtracting stored endpoints can erase a small physical work.
+                            let work = force * increment;
+                            let (loss, allowance) = prepared
+                                .viscous_integral
+                                .evaluate(mode, state, force, duration_s);
+                            Ok(ModalStepData {
+                                next,
+                                work,
+                                work_allowance: 0.0,
+                                loss,
+                                loss_allowance: allowance,
+                            })
+                        },
+                    )?;
+                }
+            }
+            ModalStepPrecision::F32 | ModalStepPrecision::MixedF32WithF64Accounts => {
+                let f64_accounts = precision == ModalStepPrecision::MixedF32WithF64Accounts;
+                if let Some(bank) = self
+                    .transition_kernel
+                    .soa_f32_for_duration(&self.modes, duration_s)
+                {
+                    stage_f32_simd_damped(
+                        &self.modes,
+                        &self.states,
+                        generalized_force_n_per_sqrt_kg,
+                        bank,
+                        self.budget,
+                        f64_accounts,
+                        workspace,
+                    )?;
+                } else {
+                    let coeffs = self.transition_kernel.for_duration(&self.modes, duration_s);
+                    stage_f32_scalar_fallback(
+                        &self.modes,
+                        &self.states,
+                        generalized_force_n_per_sqrt_kg,
+                        duration_s,
+                        coeffs,
+                        |idx, mode| self.transition_kernel.prepare(idx, mode, duration_s),
+                        self.budget,
+                        f64_accounts,
+                        workspace,
+                    )?;
+                }
+            }
+        }
         self.states.copy_from_slice(&workspace.candidate);
         Ok(&workspace.frame)
     }
@@ -3800,5 +3949,157 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn f64_simd_damped_bank_matches_scalar_and_f32_mixed_bound_discrepancy() {
+        let rate_hz = 48_000_u32;
+        let dt = 1.0 / f64::from(rate_hz);
+        // 15 modes exercises both full SIMD chunks (4/8-wide) and scalar tail.
+        let modes: Vec<ModalAcousticMode> = (0_u32..15)
+            .map(|k| ModalAcousticMode {
+                angular_frequency_rad_s: core::f64::consts::TAU * (140.0 + 380.0 * f64::from(k)),
+                damping_ratio: 0.002 + 0.0008 * f64::from(k),
+                pressure_per_modal_velocity: C64::new(0.25 / (1.0 + f64::from(k)), -0.05),
+            })
+            .collect();
+        let mut m64 = ModalAcousticTimeModel::try_new(rate_hz, modes.clone(), budget()).unwrap();
+        let mut m32 = m64.clone();
+        let mut mmix = m64.clone();
+        assert!(
+            m64.transition_kernel
+                .soa_f64_for_duration(&m64.modes, dt)
+                .is_some()
+        );
+        assert!(
+            m32.transition_kernel
+                .soa_f32_for_duration(&m32.modes, dt)
+                .is_some()
+        );
+        let (mut ws64, mut ws32, mut wsmix) = (
+            ModalAcousticWorkspace::new(&m64),
+            ModalAcousticWorkspace::new(&m32),
+            ModalAcousticWorkspace::new(&mmix),
+        );
+        let mut scalar_ref = vec![ModalAcousticState::default(); modes.len()];
+        let coeffs: Vec<_> = modes
+            .iter()
+            .map(|&mode| exact_zoh_coefficients(mode, dt))
+            .collect();
+        let mut max_rel_v_diff = 0.0_f64;
+        let mut max_v_ref = 0.0_f64;
+        let mut max_f32_acct_err = 0.0_f64;
+        let mut max_mix_acct_err = 0.0_f64;
+        let mut forces = vec![0.0_f64; modes.len()];
+        for step in 0..200 {
+            for (k, slot) in forces.iter_mut().enumerate() {
+                *slot = if step < 20 {
+                    let phase = f64::from(step) / 20.0;
+                    (1.0 - phase) * (12.0 / (1.0 + 0.3 * k as f64))
+                } else {
+                    0.0
+                };
+            }
+            for k in 0..modes.len() {
+                scalar_ref[k] =
+                    advance_exact_zoh_cached(modes[k], scalar_ref[k], forces[k], coeffs[k]);
+            }
+            let f64_frame = m64
+                .step_duration_into_with_precision(&forces, dt, ModalStepPrecision::F64, &mut ws64)
+                .expect("f64 simd step");
+            let f32_frame = m32
+                .step_duration_into_with_precision(&forces, dt, ModalStepPrecision::F32, &mut ws32)
+                .expect("f32 simd step");
+            let mix_frame = mmix
+                .step_duration_into_with_precision(
+                    &forces,
+                    dt,
+                    ModalStepPrecision::MixedF32WithF64Accounts,
+                    &mut wsmix,
+                )
+                .expect("mixed simd step");
+            // F64 SIMD bank must be bitwise identical to scalar reference.
+            for (k, &ref_state) in scalar_ref.iter().enumerate() {
+                assert_state_bits_eq(m64.states()[k], ref_state);
+                // F32 and Mixed execute the exact same f32 SIMD state transition.
+                assert_state_bits_eq(m32.states()[k], mmix.states()[k]);
+                let v_ref = m64.states()[k].velocity_m_sqrt_kg_per_s;
+                max_v_ref = max_v_ref.max(v_ref.abs());
+                let diff = (m32.states()[k].velocity_m_sqrt_kg_per_s - v_ref).abs();
+                max_rel_v_diff = max_rel_v_diff.max(diff);
+            }
+            let exact_e_f32 = mmix.energy_j(mmix.states()).unwrap();
+            if exact_e_f32 > 1.0e-15 {
+                max_f32_acct_err = max_f32_acct_err
+                    .max((f32_frame.total_modal_energy_j - exact_e_f32).abs() / exact_e_f32);
+                max_mix_acct_err = max_mix_acct_err
+                    .max((mix_frame.total_modal_energy_j - exact_e_f32).abs() / exact_e_f32);
+            }
+            assert!(f64_frame.total_modal_energy_j.is_finite());
+        }
+        let rel_v = max_rel_v_diff / max_v_ref.max(1.0e-15);
+        assert!(rel_v > 0.0, "f32 trajectory must genuinely differ from f64");
+        assert!(
+            rel_v < 5.0e-4,
+            "f32 velocity drift {rel_v:.3e} exceeded 5e-4"
+        );
+        assert!(
+            max_mix_acct_err < 1.0e-13,
+            "mixed f64 account error {max_mix_acct_err:.3e} must stay near f64 precision"
+        );
+        assert!(
+            max_mix_acct_err <= max_f32_acct_err,
+            "mixed accounts ({max_mix_acct_err:.3e}) must not worsen f32 accounts ({max_f32_acct_err:.3e})"
+        );
+        // f32 overflow refuses transactionally without mutating accepted state.
+        let saved = m32.states().to_vec();
+        let huge = vec![1.0e40; modes.len()];
+        assert!(
+            m32.step_duration_into_with_precision(&huge, dt, ModalStepPrecision::F32, &mut ws32)
+                .is_err()
+        );
+        assert_eq!(m32.states(), saved.as_slice());
+
+        // Scalar fallback handles mixed undamped + free + damped modes under F32 & Mixed.
+        let mixed_modes = vec![
+            ModalAcousticMode {
+                angular_frequency_rad_s: 0.0,
+                damping_ratio: 0.0,
+                pressure_per_modal_velocity: C64::ZERO,
+            },
+            ModalAcousticMode {
+                angular_frequency_rad_s: core::f64::consts::TAU * 300.0,
+                damping_ratio: 0.0,
+                pressure_per_modal_velocity: C64::ZERO,
+            },
+            ModalAcousticMode {
+                angular_frequency_rad_s: core::f64::consts::TAU * 500.0,
+                damping_ratio: 0.01,
+                pressure_per_modal_velocity: C64::ZERO,
+            },
+        ];
+        let mut fb = ModalAcousticTimeModel::try_new_with_damping_rates(
+            rate_hz,
+            mixed_modes,
+            &[0.0, 0.0, 2.0 * 0.01 * core::f64::consts::TAU * 500.0],
+            budget(),
+        )
+        .unwrap();
+        let mut fb_ws = ModalAcousticWorkspace::new(&fb);
+        fb.step_duration_into_with_precision(
+            &[1.0, 2.0, 3.0],
+            dt,
+            ModalStepPrecision::F32,
+            &mut fb_ws,
+        )
+        .expect("f32 scalar fallback");
+        fb.step_duration_into_with_precision(
+            &[1.0, 2.0, 3.0],
+            dt,
+            ModalStepPrecision::MixedF32WithF64Accounts,
+            &mut fb_ws,
+        )
+        .expect("mixed scalar fallback");
     }
 }

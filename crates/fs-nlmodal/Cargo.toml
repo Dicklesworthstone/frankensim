@@ -18,6 +18,7 @@ fs-math = { path = "../fs-math" }
 fs-modal = { path = "../fs-modal" }
 fs-phs = { path = "../fs-phs" }
 fs-ports = { path = "../fs-ports" }
+fs-simd = { path = "../fs-simd" }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }
