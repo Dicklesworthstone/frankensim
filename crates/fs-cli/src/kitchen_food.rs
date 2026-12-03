@@ -821,6 +821,32 @@ impl FoodBody {
             .fold(f64::NEG_INFINITY, f64::max)
     }
 
+    /// Temperature `fraction` of the way through the body's volume from its first cell [K],
+    /// linear between cell centres and flat beyond the end ones: for a slab, the depth from
+    /// the first face, so a one-sided slab's mid-depth is `0.5`.
+    #[must_use]
+    pub fn slab_temperature_at_k(&self, fraction: f64) -> f64 {
+        let cells = &self.state.cells;
+        let total: f64 = cells.iter().map(|c| c.volume_m3).sum();
+        let at = fraction.clamp(0.0, 1.0) * total;
+        let mut below = 0.0;
+        let mut prev: Option<(f64, f64)> = None;
+        for c in cells {
+            let centre = below + 0.5 * c.volume_m3;
+            if centre >= at {
+                return match prev {
+                    Some((x0, t0)) if centre > x0 => {
+                        t0 + (c.temperature_k - t0) * (at - x0) / (centre - x0)
+                    }
+                    _ => c.temperature_k,
+                };
+            }
+            prev = Some((centre, c.temperature_k));
+            below += c.volume_m3;
+        }
+        prev.map_or(f64::NAN, |(_, t)| t)
+    }
+
     /// Mass lost (water out less oil in) over the initial mass.
     #[must_use]
     pub fn mass_loss_fraction(&self) -> f64 {

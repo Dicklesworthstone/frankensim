@@ -895,7 +895,15 @@ fn outage(
 /// Air temperature after `dt` and the heat the evaporator removed meanwhile [W]: the evaporator
 /// takes `cap` times how far the new air temperature sits into the band above `lo`, clamped to
 /// [0, cap], solved implicitly so a step of any length is stable.
-fn thermostat(t: f64, gain_w: f64, cap: f64, c: f64, lo: f64, band: f64, dt: f64) -> (f64, f64) {
+pub(crate) fn thermostat(
+    t: f64,
+    gain_w: f64,
+    cap: f64,
+    c: f64,
+    lo: f64,
+    band: f64,
+    dt: f64,
+) -> (f64, f64) {
     let idle = t + gain_w * dt / c;
     if idle <= lo || cap <= 0.0 {
         return (idle, 0.0);
@@ -907,6 +915,74 @@ fn thermostat(t: f64, gain_w: f64, cap: f64, c: f64, lo: f64, band: f64, dt: f64
     let g = cap / band;
     let t1 = (c * t / dt + gain_w + g * lo) / (c / dt + g);
     (t1, g * (t1 - lo))
+}
+
+/// The room air's heat gain at one moment and what made it.
+struct Gains {
+    /// Heat into the room air [W]: panels, slab, door, gasket leak, fans and defrost heater.
+    gain_w: f64,
+    /// Hour of the day.
+    hour: usize,
+    /// A defrost is on.
+    defrost: bool,
+    /// Evaporator fans' draw [W].
+    fans_w: f64,
+    /// Defrost heater's draw [W].
+    heater_w: f64,
+}
+
+/// What the room air at `t_k` gains `time_of_day_s` into the day: the door opens as the hour
+/// plans through a curtain of `transmission` (`None`: it stays shut), and the gasket leaks or
+/// not.
+fn gains(
+    room: &Room,
+    kitchen: Kitchen,
+    rr: &RoomRequest,
+    t_k: f64,
+    time_of_day_s: f64,
+    transmission: Option<f64>,
+    leak: bool,
+) -> Result<Gains, String> {
+    let refr = &rr.refrigeration;
+    let d = room.door;
+    let tod = time_of_day_s.rem_euclid(DAY_S);
+    let hour = ((tod / HOUR_S).floor() as usize).min(23);
+    let defrost = refr.defrost.on(tod);
+    let fans_w = if defrost && refr.defrost.heater_w > 0.0 {
+        0.0
+    } else {
+        refr.evaporator_fan_w
+    };
+    let heater_w = if defrost { refr.defrost.heater_w } else { 0.0 };
+    let door_w = match transmission {
+        Some(transmission) => {
+            let u = open_fraction(rr, d, hour);
+            if u > 0.0 {
+                u * exchange_w(kitchen, d, t_k, d.width_m, d.height_m, transmission)?
+            } else {
+                0.0
+            }
+        }
+        None => 0.0,
+    };
+    let leak_w = if leak {
+        let width = rr.gasket_leak_area_m2 / d.height_m;
+        exchange_w(kitchen, d, t_k, width, d.height_m, 1.0)?
+    } else {
+        0.0
+    };
+    Ok(Gains {
+        gain_w: room.ua_kitchen_w_k * (kitchen.t_k - t_k)
+            + room.ua_slab_w_k * (kitchen.slab_k - t_k)
+            + door_w
+            + leak_w
+            + fans_w
+            + heater_w * refr.defrost.to_box,
+        hour,
+        defrost,
+        fans_w,
+        heater_w,
+    })
 }
 
 /// One door-discipline day.
@@ -949,36 +1025,21 @@ fn day(
     for pass in 0..2 {
         for n in 0..steps {
             let tod = n as f64 * dt;
-            let hour = ((tod / HOUR_S).floor() as usize).min(23);
-            let defrost = refr.defrost.on(tod);
-            let fans_w = if defrost && refr.defrost.heater_w > 0.0 {
-                0.0
-            } else {
-                refr.evaporator_fan_w
-            };
-            let heater_w = if defrost { refr.defrost.heater_w } else { 0.0 };
-            let door_w = if doors {
-                let u = open_fraction(rr, d, hour);
-                if u > 0.0 {
-                    u * exchange_w(kitchen, d, t, d.width_m, d.height_m, transmission)?
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-            let leak_w = if leak {
-                let width = rr.gasket_leak_area_m2 / d.height_m;
-                exchange_w(kitchen, d, t, width, d.height_m, 1.0)?
-            } else {
-                0.0
-            };
-            let gain_w = room.ua_kitchen_w_k * (kitchen.t_k - t)
-                + room.ua_slab_w_k * (kitchen.slab_k - t)
-                + door_w
-                + leak_w
-                + fans_w
-                + heater_w * refr.defrost.to_box;
+            let Gains {
+                gain_w,
+                hour,
+                defrost,
+                fans_w,
+                heater_w,
+            } = gains(
+                room,
+                kitchen,
+                rr,
+                t,
+                tod,
+                doors.then_some(transmission),
+                leak,
+            )?;
             let duty = duties[hour];
             let cap = if defrost { 0.0 } else { duty.capacity_w };
             let (t1, q) = thermostat(t, gain_w, cap, room.c_j_k, lo, refr.band_k, dt);
@@ -1670,6 +1731,65 @@ impl RoomModel<'_> {
             1.0,
         )?;
         Ok(if per_m2 > 0.0 { extra_w / per_m2 } else { 0.0 })
+    }
+
+    /// The evaporator's capacity at each hour of the planned day [W]: at the kitchen air for an
+    /// indoor or rated condenser, at the climate file's mean day for an outdoor one.
+    ///
+    /// # Errors
+    /// An outdoor condenser without a climate file, or the cycle refuses an ambient.
+    pub(crate) fn planned_capacity_w(&self) -> Result<[f64; 24], String> {
+        let ambient = if matches!(self.plant, Plant::Rated { .. }) || !self.rr.refrigeration.outdoor
+        {
+            [self.kitchen.t_k; 24]
+        } else {
+            self.climate_average_k()
+                .ok_or("an outdoor condenser needs operation.cold_rooms.climate")?
+        };
+        Ok(self.plant.duties(&ambient)?.map(|d| d.capacity_w))
+    }
+
+    /// The room air's relative humidity.
+    pub(crate) fn interior_rh(&self) -> f64 {
+        self.room.door.interior_rh
+    }
+
+    /// The room air at `t_k`, `dt_s` later in the planned day (door openings through the
+    /// room's curtain, defrost, fans and the thermostat, as the `as_planned` day runs them)
+    /// with `extra_w` more heat into it [K]. `capacity_w` is [`Self::planned_capacity_w`].
+    ///
+    /// # Errors
+    /// The door model refuses the state.
+    pub(crate) fn planned_step(
+        &self,
+        capacity_w: &[f64; 24],
+        t_k: f64,
+        time_of_day_s: f64,
+        extra_w: f64,
+        dt_s: f64,
+    ) -> Result<f64, String> {
+        let g = gains(
+            &self.room,
+            self.kitchen,
+            &self.rr,
+            t_k,
+            time_of_day_s,
+            Some(self.room.door.curtain_transmission),
+            false,
+        )?;
+        let band = self.rr.refrigeration.band_k;
+        let cap = if g.defrost { 0.0 } else { capacity_w[g.hour] };
+        let lo = self.room.setpoint_k - 0.5 * band;
+        Ok(thermostat(
+            t_k,
+            g.gain_w + extra_w,
+            cap,
+            self.room.c_j_k,
+            lo,
+            band,
+            dt_s,
+        )
+        .0)
     }
 }
 

@@ -20,7 +20,7 @@ fs-acnet = { path = "../fs-acnet" }
 fs-adjoint = { path = "../fs-adjoint" }
 fs-alloc = { path = "../fs-alloc" }
 fs-ascent = { path = "../fs-ascent", optional = true }
-fs-airflow = { path = "../fs-airflow" }
+fs-airflow = { path = "../fs-airflow", features = ["component"] }
 fs-archive = { path = "../fs-archive" }
 fs-assimilate = { path = "../fs-assimilate" }
 fs-blake3 = { path = "../fs-blake3" }

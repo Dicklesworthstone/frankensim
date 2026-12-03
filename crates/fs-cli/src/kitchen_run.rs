@@ -32,6 +32,12 @@
 //!   outage hold time per product class with a triage order, the daily kWh and
 //!   cost of its door habits, and its refrigeration and the ice machine at the
 //!   climate's hottest hour ([`crate::kitchen_cold`]).
+//! - **Cooling** (with `operation.cooling`): each product, pan and device
+//!   (a cold-room walk-in, a blast chiller on its coil card, an ice bath)
+//!   against the request's two-stage cooling rule at the core and the worst
+//!   point, batches that load one device together, a procedure card per
+//!   product, and hot holding in a cabinet or carrier
+//!   ([`crate::kitchen_cooling`]).
 //! - **Heat** (with `operation.heat`): each standing station's air, globe, WBGT
 //!   and heat index hour by hour, against the request's indoor-heat thresholds
 //!   ([`crate::kitchen_heat`]).
@@ -340,6 +346,13 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
     let doors = walk_in_doors(&operation);
     let cold =
         crate::kitchen_cold::section(top.get("operation"), &assembly, &doors, month.as_ref(), dir)?;
+    let cooling = crate::kitchen_cooling::section(
+        top.get("operation"),
+        &assembly,
+        &doors,
+        month.as_ref(),
+        dir,
+    )?;
     if let JsonValue::Object(m) = &mut report {
         if let Some(month) = &month {
             let bill = crate::kitchen_ops::bill_section(top.get("operation"), month)?;
@@ -353,6 +366,9 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
         }
         if let Some(c) = cold {
             m.insert("cold_rooms".to_owned(), c);
+        }
+        if let Some(c) = cooling {
+            m.insert("cooling".to_owned(), c);
         }
         if let Some(h) = heat {
             m.insert("heat".to_owned(), h);
@@ -1725,7 +1741,7 @@ struct Analysis {
     flags: fn(&JsonValue, &mut Vec<Flag>),
 }
 
-const ANALYSES: [Analysis; 12] = [
+const ANALYSES: [Analysis; 13] = [
     Analysis {
         metrics: layout_metrics,
         flags: layout_flags,
@@ -1773,6 +1789,10 @@ const ANALYSES: [Analysis; 12] = [
     Analysis {
         metrics: oil_metrics,
         flags: oil_flags,
+    },
+    Analysis {
+        metrics: cooling_metrics,
+        flags: cooling_flags,
     },
 ];
 
@@ -2297,6 +2317,124 @@ fn oil_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
                 let ap = format!("{p}.alternatives[{action}]");
                 push_fields(out, &ap, alt, &OIL_FIELDS, basis);
                 push_fields(out, &ap, alt, &OIL_SAVED_FIELDS, basis);
+            }
+        }
+    }
+}
+
+const COOLING_LOAD_FIELDS: [Field; 7] = [
+    ("food_kg", "kg", Better::None),
+    ("core.stage1_min", "min", Better::Lower),
+    ("core.total_min", "min", Better::Lower),
+    ("worst.stage1_min", "min", Better::Lower),
+    ("worst.total_min", "min", Better::Lower),
+    ("stage1_margin_min", "min", Better::Higher),
+    ("total_margin_min", "min", Better::Higher),
+];
+const COOLING_DEVICE_FIELDS: [Field; 3] = [
+    ("air_peak_k", "K", Better::Lower),
+    ("air_rise_k", "K", Better::Lower),
+    ("ice_left_kg", "kg", Better::Higher),
+];
+const HOLD_FIELDS: [Field; 3] = [
+    ("core_above_min", "min", Better::Higher),
+    ("worst_above_min", "min", Better::Higher),
+    ("holder_low_k", "K", Better::Higher),
+];
+
+/// The `cooling` section (`kitchen_cooling`): each product, container and device run alone,
+/// each batch and its loads, and each hot-holding case.
+fn cooling_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(cooling) = key(r, "cooling") else {
+        return;
+    };
+    let ids = |row: &JsonValue, keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .map(|k| string_of(key(row, k)))
+            .collect::<Option<Vec<_>>>()
+            .map(|v| v.join("|"))
+    };
+    for row in items(key(cooling, "runs")) {
+        let (Some(id), Some(basis)) = (
+            ids(row, &["product", "container", "device"]),
+            string_of(key(row, "basis")),
+        ) else {
+            continue;
+        };
+        let p = format!("cooling.runs[{id}]");
+        push_fields(out, &p, row, &COOLING_LOAD_FIELDS, basis);
+        push_fields(out, &p, row, &COOLING_DEVICE_FIELDS, basis);
+    }
+    for batch in items(key(cooling, "batches")) {
+        let (Some(id), Some(basis)) = (
+            string_of(key(batch, "batch_id")),
+            string_of(key(batch, "basis")),
+        ) else {
+            continue;
+        };
+        let p = format!("cooling.batches[{id}]");
+        push_fields(out, &p, batch, &COOLING_DEVICE_FIELDS, basis);
+        for row in items(key(batch, "loads")) {
+            if let Some(load) = ids(row, &["product", "container"]) {
+                push_fields(
+                    out,
+                    &format!("{p}.loads[{load}]"),
+                    row,
+                    &COOLING_LOAD_FIELDS,
+                    basis,
+                );
+            }
+        }
+    }
+    for row in items(dotted(cooling, "holding.runs")) {
+        let (Some(id), Some(basis)) = (
+            ids(row, &["product", "container", "holder"]),
+            string_of(key(row, "basis")),
+        ) else {
+            continue;
+        };
+        push_fields(
+            out,
+            &format!("cooling.holding[{id}]"),
+            row,
+            &HOLD_FIELDS,
+            basis,
+        );
+    }
+}
+
+fn cooling_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    let Some(cooling) = key(r, "cooling") else {
+        return;
+    };
+    let sections: [(Option<&JsonValue>, &'static str, &[&str]); 3] = [
+        (
+            key(cooling, "runs"),
+            "COOLING_FAILS_TWO_STAGE_RULE",
+            &["product", "container", "device"],
+        ),
+        (
+            key(cooling, "batches"),
+            "COOLING_BATCH_FAILS_TWO_STAGE_RULE",
+            &["batch_id"],
+        ),
+        (
+            dotted(cooling, "holding.runs"),
+            "HOT_HOLD_FALLS_BELOW_LIMIT",
+            &["product", "container", "holder"],
+        ),
+    ];
+    for (rows, code, keys) in sections {
+        for row in items(rows) {
+            if matches!(key(row, "passes"), Some(JsonValue::Bool(false))) {
+                out.push(Flag {
+                    code,
+                    subject: keys
+                        .iter()
+                        .filter_map(|k| string_of(key(row, k)))
+                        .collect::<Vec<_>>()
+                        .join("|"),
+                });
             }
         }
     }

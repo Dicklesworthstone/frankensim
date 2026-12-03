@@ -1,0 +1,103 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "fpt2013-tomato-sauce-pans",
+  "family": "cold-chain-walkins-blast-chillers-and-ice-machines",
+  "standard": "2009 FDA Food Code cooling: from 57.2 C (135 F) to 21.1 C (70 F) within 2 h and to 5 C (41 F) within 6 h in all; the times are from the probe's crossing of 57.2 C",
+  "source": {
+    "journal": "Food Protection Trends",
+    "volume": 33,
+    "issue": 1,
+    "pages": "27-31",
+    "issued": "2013-01-01",
+    "publisher": "International Association for Food Protection (foodprotection.org)",
+    "pdf_sha256": "850febca6b0b43a662479313c5a38e87342b7f9883a4d4ba0900df650ebb0eb6",
+    "pdf_bytes": 216114,
+    "pages_used": "29 (Table 2; methods), 30 (methods; Figure 2)"
+  },
+  "product": {
+    "name": "meatless tomato sauce, USDA school recipe G-07, cooked in a steam-jacketed kettle",
+    "card": "sauce-marinara-tomato"
+  },
+  "pan": {
+    "footprint_cm": [30.5, 50.8],
+    "material": "stainless steel",
+    "covered": false
+  },
+  "probe": "a 3 cm thermistor in the pan's geometric centre at the middle of the product's depth (2.5 cm deep in 5.1 cm of product, 3.8 cm deep in 7.6 cm), logged every minute",
+  "rooms": {
+    "walkin_refrigerator_c": 3.9,
+    "walkin_refrigerator_sd_c": 0.6,
+    "walkin_freezer_c": -17.8,
+    "walkin_freezer_sd_c": 2.8,
+    "loading": "about 80% full, the average load in the schools surveyed; at most four pans per replicate; doors shut from loading to the end of cooling; no other food production meanwhile"
+  },
+  "ice_bath": {
+    "ice_l": 7.6,
+    "water_l": 3.8,
+    "insert_cm": {
+      "5.1": [30.5, 50.8, 10.2],
+      "7.6": [30.5, 50.8, 15.2]
+    },
+    "contact": "the ice water touched the whole bottom of the hot pan",
+    "placed_in": "the walk-in refrigerator, immediately",
+    "replenished": false
+  },
+  "replicates": 3,
+  "cases": [
+    {
+      "id": "fpt2013-tomato-sauce-2in-walkin-freezer",
+      "depth_cm": 5.1,
+      "method": "walk-in freezer",
+      "stage1_min": 98,
+      "stage1_sd_min": 13,
+      "total_min": 178,
+      "total_sd_min": 24
+    },
+    {
+      "id": "fpt2013-tomato-sauce-2in-ice-bath",
+      "depth_cm": 5.1,
+      "method": "ice bath, walk-in refrigerator",
+      "stage1_min": 63,
+      "stage1_sd_min": 11,
+      "total_min": 422,
+      "total_sd_min": 86
+    },
+    {
+      "id": "fpt2013-tomato-sauce-2in-walkin-refrigerator",
+      "depth_cm": 5.1,
+      "method": "walk-in refrigerator",
+      "stage1_min": 188,
+      "stage1_sd_min": 17,
+      "total_min": 565,
+      "total_sd_min": 52
+    },
+    {
+      "id": "fpt2013-tomato-sauce-3in-walkin-freezer",
+      "depth_cm": 7.6,
+      "method": "walk-in freezer",
+      "stage1_min": 172,
+      "stage1_sd_min": 16,
+      "total_min": 298,
+      "total_sd_min": 24
+    },
+    {
+      "id": "fpt2013-tomato-sauce-3in-ice-bath",
+      "depth_cm": 7.6,
+      "method": "ice bath, walk-in refrigerator",
+      "stage1_min": 153,
+      "stage1_sd_min": 18,
+      "total_min": 877,
+      "total_sd_min": 119
+    },
+    {
+      "id": "fpt2013-tomato-sauce-3in-walkin-refrigerator",
+      "depth_cm": 7.6,
+      "method": "walk-in refrigerator",
+      "stage1_min": 286,
+      "stage1_sd_min": 14,
+      "total_min": 856,
+      "total_sd_min": 76
+    }
+  ],
+  "notes": "Table 2 gives each case's mean time and standard deviation over three replicates (hours:minutes, here in minutes). The study also cooled chili con carne; it is left out because no card describes it. The paper does not give the sauce's temperature when it went into the pans."
+}
