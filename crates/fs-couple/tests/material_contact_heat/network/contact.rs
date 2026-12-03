@@ -14,7 +14,7 @@ use fs_matdb::{MaterialCard,InterfaceSystemCard,SelectionPolicy,PropertyClaim,Pr
 use fs_tribo::InputAuthority;
 
 fn interface(a:&MaterialCard,b:&MaterialCard,resistance:Option<f64>)->InterfaceSystemCard {
-    let source=crate::common::bind(a,b,Some(0.4),0.0);
+    let source=super::super::super::common::bind(a,b,Some(0.4),0.0);
     let old=source.normal_state().elastic().interface().card();let mut claims=old.claims().clone();
     if let Some(value)=resistance {
         claims.insert_claim(PropertyClaim {key:PropertyKey::new(PROPERTY,DIMS),
