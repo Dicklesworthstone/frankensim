@@ -17,6 +17,64 @@
       ]
     },
     {
+      "capability_id": "cli.cooling-cht",
+      "implementing_beads": [
+        "frankensim-extreal-program-f85xj.4.1",
+        "frankensim-extreal-program-f85xj.4.4",
+        "frankensim-extreal-program-f85xj.5.1",
+        "frankensim-rc-1109-root-3gc12.14.3"
+      ]
+    },
+    {
+      "capability_id": "cli.electrothermal",
+      "implementing_beads": [
+        "frankensim-extreal-program-f85xj.5.1",
+        "frankensim-rc-1109-root-3gc12.3.3"
+      ]
+    },
+    {
+      "capability_id": "coupled.multiphysics",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.5.1",
+        "frankensim-rc-1109-root-3gc12.6.1"
+      ]
+    },
+    {
+      "capability_id": "demos.instrument-explorer",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.3.3",
+        "frankensim-rc-1109-root-3gc12.13.5"
+      ]
+    },
+    {
+      "capability_id": "demos.instrument-lab",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.3.3",
+        "frankensim-rc-1109-root-3gc12.13.5"
+      ]
+    },
+    {
+      "capability_id": "demos.observatory",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.3.3",
+        "frankensim-rc-1109-root-3gc12.13.4"
+      ]
+    },
+    {
+      "capability_id": "demos.pocket-watch",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.13.2",
+        "frankensim-rc-1109-root-3gc12.13.5"
+      ]
+    },
+    {
+      "capability_id": "demos.wright-flyer",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.13.3",
+        "frankensim-rc-1109-root-3gc12.13.5"
+      ]
+    },
+    {
       "capability_id": "electrical.acnet-linear-phasor",
       "implementing_beads": [
         "frankensim-qqdpt"
@@ -98,6 +156,34 @@
         "frankensim-extreal-program-f85xj.2.26",
         "frankensim-extreal-program-f85xj.2.27",
         "frankensim-extreal-program-f85xj.5.10"
+      ]
+    },
+    {
+      "capability_id": "instruments.bowed-strings",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.12.1",
+        "frankensim-rc-1109-root-3gc12.12.7"
+      ]
+    },
+    {
+      "capability_id": "instruments.clarinet-reed",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.12.1",
+        "frankensim-rc-1109-root-3gc12.12.7"
+      ]
+    },
+    {
+      "capability_id": "instruments.struck-bars",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.12.1",
+        "frankensim-rc-1109-root-3gc12.12.7"
+      ]
+    },
+    {
+      "capability_id": "instruments.ungraded-families",
+      "implementing_beads": [
+        "frankensim-rc-1109-root-3gc12.12.1",
+        "frankensim-rc-1109-root-3gc12.12.2"
       ]
     },
     {

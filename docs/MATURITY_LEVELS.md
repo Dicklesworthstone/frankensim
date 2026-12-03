@@ -119,13 +119,14 @@ check can resolve them mechanically:
 | `test` | `<path>::<fn name>` | the file exists and contains `fn <name>` |
 | `contract` | a crate `CONTRACT.md` | the file exists |
 | `lane` | a `scripts/ci/*.sh` lane | the script exists |
-| `corpus` | an external V&V dataset id | recorded; **not** mechanically resolvable yet |
+| `corpus` | an external V&V dataset id | mechanically resolved for L4+ against a passing `frankensim.level-c-validation-receipt.v1` row in `data/vv-corpus/level-c/receipts-v1.jsonl` (cross-checked by `fs-vvreg::level_c_receipts` and `xtask check-maturity`) |
 | `doc` | a repo document | the file exists |
 
 A ref that does not resolve is a violation: the registry may not cite evidence
-that is not there. `corpus` refs are recorded but not resolved, because the
-V&V corpus registry (`e04`) does not exist yet — that gap is the honest reason
-no capability here is L4.
+that is not there. For L4+, `corpus` refs require a retained passing Level-C
+validation receipt matching the capability id, dataset id, multi-rung ladder,
+and uncertainty-derived acceptance envelope; removing or failing that receipt
+blocks `xtask check-maturity` until the capability is demoted or re-validated.
 
 ## Capability-to-work projection
 

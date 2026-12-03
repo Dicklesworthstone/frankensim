@@ -33,14 +33,20 @@ use std::path::Path;
 pub const REGISTRY_FILE: &str = "capability-maturity.json";
 const REGISTRY_SCHEMA: &str = "frankensim-capability-maturity-v1";
 const SPINE_E2E_RECEIPT_SCHEMA: &str = "frankensim-spine-e2e-receipt-v1";
+const LEVEL_C_RECEIPTS_FILE: &str = "data/vv-corpus/level-c/receipts-v1.jsonl";
+const LEVEL_C_RECEIPT_SCHEMA: &str = "frankensim.level-c-validation-receipt.v1";
+const KNOWN_RED_FILE: &str = "data/vv-corpus/level-c/known-red-comparisons.json";
+const KNOWN_RED_SCHEMA: &str = "frankensim.known-red-comparisons.v1";
 const CHECK: &str = "capability-maturity";
 const LEVELS: [&str; 5] = ["L1", "L2", "L3", "L4", "L5"];
 const README_MATRIX_BEGIN: &str = "<!-- BEGIN GENERATED FRANKENSIM CAPABILITY MATRIX -->";
 const README_MATRIX_END: &str = "<!-- END GENERATED FRANKENSIM CAPABILITY MATRIX -->";
 
-/// Evidence kinds and whether the check can resolve them against the tree.
-/// `corpus` is recorded but unresolvable until the V&V corpus registry (e04)
-/// exists — an honest gap, and the reason nothing is L4 today.
+/// Evidence kinds and how the check resolves them against the tree.
+/// File-backed refs (`test`, `contract`, `lane`, `doc`, `receipt`) resolve to
+/// paths in `resolve_refs`; dataset-id `corpus` refs resolve mechanically
+/// against `data/vv-corpus/level-c/receipts-v1.jsonl` at L4+ in
+/// `check_level_bars` (bead `frankensim-rc-1109-root-3gc12.14.3`).
 const RESOLVABLE_KINDS: [&str; 5] = ["test", "contract", "lane", "doc", "receipt"];
 const RECORDED_ONLY_KINDS: [&str; 1] = ["corpus"];
 
@@ -92,6 +98,20 @@ fn flag(value: &JsonValue) -> Option<bool> {
         JsonValue::Bool(b) => Some(*b),
         _ => None,
     }
+}
+
+fn number(value: &JsonValue) -> Option<f64> {
+    match value {
+        JsonValue::Number(raw) => raw.parse::<f64>().ok().filter(|v| v.is_finite()),
+        _ => None,
+    }
+}
+
+fn is_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn field<'a>(map: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a JsonValue> {
@@ -212,6 +232,7 @@ struct Entry {
     kinds: BTreeSet<String>,
     lanes: Vec<String>,
     receipts: Vec<ReceiptEvidence>,
+    corpora: Vec<String>,
 }
 
 /// The receipt evidence an L3+ entry must carry. `stage` is deliberate: a
@@ -339,7 +360,7 @@ fn parse_registry(source: &str, entity: &str, violations: &mut Vec<Violation>) -
                 ),
             )),
         }
-        let (kinds, lanes, receipts) = collect_evidence(map, id, violations);
+        let (kinds, lanes, receipts, corpora) = collect_evidence(map, id, violations);
         entries.push(Entry {
             id: id.to_string(),
             title: field(map, "title")
@@ -355,6 +376,7 @@ fn parse_registry(source: &str, entity: &str, violations: &mut Vec<Violation>) -
             kinds,
             lanes,
             receipts,
+            corpora,
         });
     }
     entries
@@ -582,16 +604,22 @@ fn collect_evidence(
     map: &BTreeMap<String, JsonValue>,
     id: &str,
     violations: &mut Vec<Violation>,
-) -> (BTreeSet<String>, Vec<String>, Vec<ReceiptEvidence>) {
+) -> (
+    BTreeSet<String>,
+    Vec<String>,
+    Vec<ReceiptEvidence>,
+    Vec<String>,
+) {
     let mut kinds = BTreeSet::new();
     let mut lanes = Vec::new();
     let mut receipts = Vec::new();
+    let mut corpora = Vec::new();
     let Some(items) = field(map, "evidence").and_then(arr) else {
         violations.push(violation(
             id,
             format!("capability {id:?} has no \"evidence\" array"),
         ));
-        return (kinds, lanes, receipts);
+        return (kinds, lanes, receipts, corpora);
     };
     for (index, item) in items.iter().enumerate() {
         let Some(entry) = obj(item) else {
@@ -623,6 +651,9 @@ fn collect_evidence(
         kinds.insert(kind.to_string());
         if kind == "lane" {
             lanes.push(reference.to_string());
+        }
+        if kind == "corpus" {
+            corpora.push(reference.to_string());
         }
         if kind == "receipt" {
             let Some(stage) = field(entry, "stage")
@@ -660,7 +691,7 @@ fn collect_evidence(
             });
         }
     }
-    (kinds, lanes, receipts)
+    (kinds, lanes, receipts, corpora)
 }
 
 /// Resolve every evidence ref against the tree. A registry that cites evidence
@@ -866,6 +897,293 @@ fn receipt_head_covers_lanes(
     Ok(())
 }
 
+struct CorpusReceiptSummary {
+    observed_max_rel: f64,
+    max_allowed_rel: f64,
+    rungs: usize,
+}
+
+fn validate_corpus_receipt_row(
+    row: &BTreeMap<String, JsonValue>,
+    capability_id: &str,
+) -> Result<CorpusReceiptSummary, String> {
+    match field(row, "schema").and_then(text) {
+        Some(LEVEL_C_RECEIPT_SCHEMA) => {}
+        Some(other) => {
+            return Err(format!(
+                "corpus receipt schema {other:?} is not {LEVEL_C_RECEIPT_SCHEMA:?}"
+            ));
+        }
+        None => return Err("corpus receipt has no string \"schema\"".to_string()),
+    }
+    let row_cap = field(row, "capability_id")
+        .and_then(text)
+        .ok_or_else(|| "corpus receipt has no string \"capability_id\"".to_string())?;
+    if row_cap != capability_id {
+        return Err(format!(
+            "corpus receipt capability_id {row_cap:?} does not match {capability_id:?}"
+        ));
+    }
+    let verdict = field(row, "verdict")
+        .and_then(text)
+        .ok_or_else(|| "corpus receipt has no string \"verdict\"".to_string())?;
+    if verdict != "pass" {
+        return Err(format!(
+            "corpus receipt verdict is {verdict:?}, expected \"pass\""
+        ));
+    }
+    let run_hash = field(row, "plan_or_run_hash")
+        .and_then(text)
+        .ok_or_else(|| "corpus receipt has no string \"plan_or_run_hash\"".to_string())?;
+    if !is_hex64(run_hash) {
+        return Err(format!(
+            "corpus receipt plan_or_run_hash {run_hash:?} is not 64 lowercase hex chars"
+        ));
+    }
+    let binary_sha = field(row, "machine_fingerprint")
+        .and_then(obj)
+        .and_then(|fp| field(fp, "binary_sha256"))
+        .and_then(text)
+        .ok_or_else(|| {
+            "corpus receipt has no string \"machine_fingerprint.binary_sha256\"".to_string()
+        })?;
+    if !is_hex64(binary_sha) {
+        return Err(format!(
+            "corpus receipt machine_fingerprint.binary_sha256 {binary_sha:?} is not 64 lowercase hex chars"
+        ));
+    }
+    let ladder = field(row, "ladder")
+        .and_then(arr)
+        .ok_or_else(|| "corpus receipt has no \"ladder\" array".to_string())?;
+    if ladder.len() < 2 {
+        return Err(format!(
+            "corpus receipt ladder has {} rung(s); L4 requires at least 2 refinement rungs",
+            ladder.len()
+        ));
+    }
+    let mut finest_rel_err = 0.0_f64;
+    for (idx, rung) in ladder.iter().enumerate() {
+        let Some(rung_obj) = obj(rung) else {
+            return Err(format!("corpus receipt ladder[{idx}] is not a JSON object"));
+        };
+        let Some(rung_err) = field(rung_obj, "max_rel_err")
+            .and_then(number)
+            .filter(|v| *v >= 0.0)
+        else {
+            return Err(format!(
+                "corpus receipt ladder[{idx}] needs non-negative finite \"max_rel_err\""
+            ));
+        };
+        finest_rel_err = rung_err;
+    }
+    let envelope = field(row, "acceptance_envelope")
+        .and_then(obj)
+        .ok_or_else(|| "corpus receipt has no \"acceptance_envelope\" object".to_string())?;
+    let observed_max_rel = field(envelope, "observed_max_rel")
+        .and_then(number)
+        .filter(|v| *v >= 0.0)
+        .ok_or_else(|| {
+            "corpus receipt has no non-negative \"acceptance_envelope.observed_max_rel\""
+                .to_string()
+        })?;
+    if finest_rel_err > observed_max_rel + 1e-12 {
+        return Err(format!(
+            "corpus receipt finest ladder max_rel_err {finest_rel_err} exceeds acceptance_envelope.observed_max_rel {observed_max_rel}"
+        ));
+    }
+    let max_allowed_rel = field(envelope, "max_allowed_rel")
+        .and_then(number)
+        .filter(|v| *v >= 0.0)
+        .ok_or_else(|| {
+            "corpus receipt has no non-negative \"acceptance_envelope.max_allowed_rel\"".to_string()
+        })?;
+    if observed_max_rel > max_allowed_rel {
+        return Err(format!(
+            "corpus receipt observed_max_rel {observed_max_rel} exceeds max_allowed_rel {max_allowed_rel}"
+        ));
+    }
+    Ok(CorpusReceiptSummary {
+        observed_max_rel,
+        max_allowed_rel,
+        rungs: ladder.len(),
+    })
+}
+
+fn check_corpus_receipt(
+    root: &Path,
+    capability_id: &str,
+    dataset_id: &str,
+) -> Result<CorpusReceiptSummary, String> {
+    let source = std::fs::read_to_string(root.join(LEVEL_C_RECEIPTS_FILE))
+        .map_err(|error| format!("cannot read {LEVEL_C_RECEIPTS_FILE}: {error}"))?;
+    let mut matched: Vec<BTreeMap<String, JsonValue>> = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = JsonParser::new(trimmed).finish().map_err(|error| {
+            format!(
+                "{LEVEL_C_RECEIPTS_FILE} line {} is not valid JSON: {error}",
+                idx + 1
+            )
+        })?;
+        let JsonValue::Object(row) = parsed else {
+            return Err(format!(
+                "{LEVEL_C_RECEIPTS_FILE} line {} is not a JSON object",
+                idx + 1
+            ));
+        };
+        if field(&row, "dataset_id").and_then(text) == Some(dataset_id) {
+            matched.push(row);
+        }
+    }
+    match matched.as_slice() {
+        [only] => validate_corpus_receipt_row(only, capability_id),
+        [] => Err(format!(
+            "{LEVEL_C_RECEIPTS_FILE} has no validation receipt for dataset {dataset_id:?}"
+        )),
+        _ => Err(format!(
+            "{LEVEL_C_RECEIPTS_FILE} lists dataset {dataset_id:?} more than once"
+        )),
+    }
+}
+
+fn check_known_red_comparisons(
+    root: &Path,
+    violations: &mut Vec<Violation>,
+    decisions: &mut Vec<PolicyNote>,
+) {
+    let path = root.join(KNOWN_RED_FILE);
+    if !path.is_file() {
+        return;
+    }
+    let source = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            violations.push(violation(
+                KNOWN_RED_FILE,
+                format!("cannot read {KNOWN_RED_FILE}: {error}"),
+            ));
+            return;
+        }
+    };
+    let parsed = match JsonParser::new(&source).finish() {
+        Ok(value) => value,
+        Err(error) => {
+            violations.push(violation(
+                KNOWN_RED_FILE,
+                format!("{KNOWN_RED_FILE} is not valid JSON: {error}"),
+            ));
+            return;
+        }
+    };
+    let Some(doc) = obj(&parsed) else {
+        violations.push(violation(
+            KNOWN_RED_FILE,
+            format!("{KNOWN_RED_FILE} must be a JSON object"),
+        ));
+        return;
+    };
+    if field(doc, "schema").and_then(text) != Some(KNOWN_RED_SCHEMA) {
+        violations.push(violation(
+            KNOWN_RED_FILE,
+            format!("{KNOWN_RED_FILE} must declare schema {KNOWN_RED_SCHEMA:?}"),
+        ));
+        return;
+    }
+    let Some(entries) = field(doc, "entries").and_then(arr) else {
+        violations.push(violation(
+            KNOWN_RED_FILE,
+            format!("{KNOWN_RED_FILE} has no \"entries\" array"),
+        ));
+        return;
+    };
+    let mut seen = BTreeSet::new();
+    for (idx, item) in entries.iter().enumerate() {
+        let Some(row) = obj(item) else {
+            violations.push(violation(
+                KNOWN_RED_FILE,
+                format!("{KNOWN_RED_FILE} entries[{idx}] is not a JSON object"),
+            ));
+            continue;
+        };
+        let id = field(row, "id").and_then(text).unwrap_or_default();
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            violations.push(violation(
+                KNOWN_RED_FILE,
+                format!("{KNOWN_RED_FILE} entries[{idx}] has missing or duplicate \"id\""),
+            ));
+            continue;
+        }
+        for required in ["file", "owner", "bead", "reason", "status"] {
+            if field(row, required)
+                .and_then(text)
+                .is_none_or(str::is_empty)
+            {
+                violations.push(violation(
+                    id,
+                    format!("{KNOWN_RED_FILE} entry {id:?} needs non-empty string {required:?}"),
+                ));
+            }
+        }
+        if let Some(file_rel) = field(row, "file").and_then(text)
+            && !file_rel.is_empty()
+            && !root.join(file_rel).is_file()
+        {
+            violations.push(violation(
+                id,
+                format!("{KNOWN_RED_FILE} entry {id:?} cites missing file {file_rel:?}"),
+            ));
+        }
+    }
+    decisions.push(note(
+        "<repo>",
+        "known-red-registry",
+        format!(
+            "{} known-red or diagnostic comparisons tracked in {KNOWN_RED_FILE}",
+            entries.len()
+        ),
+    ));
+}
+
+fn check_l4_corpus_bars(
+    root: &Path,
+    entry: &Entry,
+    violations: &mut Vec<Violation>,
+    decisions: &mut Vec<PolicyNote>,
+) {
+    if entry.corpora.is_empty() {
+        violations.push(violation(
+            &entry.id,
+            format!(
+                "capability {:?} claims {} but cites no `corpus` evidence; L4 is validation \
+                 against an external corpus over a stated domain",
+                entry.id, entry.level
+            ),
+        ));
+    }
+    for dataset_id in &entry.corpora {
+        match check_corpus_receipt(root, &entry.id, dataset_id) {
+            Ok(summary) => decisions.push(note(
+                &entry.id,
+                "corpus-receipt",
+                format!(
+                    "L4 dataset={dataset_id} observed_max_rel={:.6} max_allowed_rel={:.6} rungs={} verdict=pass",
+                    summary.observed_max_rel, summary.max_allowed_rel, summary.rungs
+                ),
+            )),
+            Err(error) => violations.push(violation(
+                &entry.id,
+                format!(
+                    "capability {:?} L4 corpus receipt {:?} is not admitted: {error}",
+                    entry.id, dataset_id
+                ),
+            )),
+        }
+    }
+}
+
 fn check_level_bars(
     root: &Path,
     entries: &[Entry],
@@ -977,16 +1295,10 @@ fn check_level_bars(
                 )),
             }
         }
-        // L4+ : must cite corpus validation.
-        if index >= 3 && !entry.kinds.contains("corpus") {
-            violations.push(violation(
-                &entry.id,
-                format!(
-                    "capability {:?} claims {} but cites no `corpus` evidence; L4 is validation \
-                     against an external corpus over a stated domain",
-                    entry.id, entry.level
-                ),
-            ));
+        // L4+ : must cite corpus validation backed by a retained passing
+        // Level-C validation receipt in data/vv-corpus/level-c/receipts-v1.jsonl.
+        if index >= 3 {
+            check_l4_corpus_bars(root, entry, violations, decisions);
         }
         // L5 : must cite a written support policy document.
         if index >= 4 && !entry.kinds.contains("doc") {
@@ -1110,6 +1422,7 @@ pub fn check_maturity(root: &Path) -> MaturityReport {
     }
     resolve_refs(root, &source, &mut violations);
     check_level_bars(root, &entries, &mut violations, &mut decisions);
+    check_known_red_comparisons(root, &mut violations, &mut decisions);
     check_transitions(root, &entries, &mut decisions);
 
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1246,6 +1559,7 @@ mod tests {
                 kinds: kinds.iter().map(|k| (*k).to_string()).collect(),
                 lanes: Vec::new(),
                 receipts: Vec::new(),
+                corpora: Vec::new(),
             }];
             let mut v = Vec::new();
             let mut decisions = Vec::new();
@@ -1474,16 +1788,208 @@ mod tests {
             "{v:?}"
         );
 
-        // corpus refs are recorded, never resolved.
+        // corpus refs are dataset IDs checked by check_level_bars, not file paths.
         let mut v = Vec::new();
         resolve_refs(
             &base,
             &registry("L4", r#"{"kind":"corpus","ref":"no-such-dataset"}"#),
             &mut v,
         );
-        assert!(v.is_empty(), "corpus refs must not be resolved yet: {v:?}");
+        assert!(
+            v.is_empty(),
+            "file-path resolve_refs leaves corpus dataset IDs to check_level_bars: {v:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn l4_corpus_receipt_admits_l4_and_removing_it_forces_demotion() {
+        let root = std::env::temp_dir().join(format!("fsim-maturity-l4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("scripts/e2e")).unwrap();
+        std::fs::create_dir_all(root.join("data/vv-corpus/level-c")).unwrap();
+        std::fs::write(root.join("scripts/e2e/level_c.sh"), "#!/bin/sh\n").unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "maturity-l4@example.invalid"]);
+        git(&["config", "user.name", "maturity-l4"]);
+        git(&["add", "scripts/e2e/level_c.sh"]);
+        git(&["commit", "-qm", "lane"]);
+        let lane_head = git(&["rev-parse", "HEAD"]);
+
+        let spine = format!(
+            r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"head_sha":"{lane_head}","script":"scripts/e2e/level_c.sh"}},"stages":[{{"capability":"a.b","stage":"val","status":"executed"}}]}}"#
+        );
+        std::fs::write(root.join("spine.json"), spine).unwrap();
+
+        let good_row = format!(
+            r#"{{"schema":"{LEVEL_C_RECEIPT_SCHEMA}","dataset_id":"ds-exp-1","capability_id":"a.b","verdict":"pass","plan_or_run_hash":"{h}","machine_fingerprint":{{"binary_sha256":"{h}"}},"ladder":[{{"rung":0,"max_rel_err":0.06}},{{"rung":1,"max_rel_err":0.04}}],"acceptance_envelope":{{"observed_max_rel":0.04,"max_allowed_rel":0.08}}}}"#,
+            h = "a".repeat(64)
+        );
+        std::fs::write(root.join(LEVEL_C_RECEIPTS_FILE), format!("{good_row}\n")).unwrap();
+
+        let mut parse_v = Vec::new();
+        let mut entries = parse_registry(
+            &registry(
+                "L4",
+                r#"{"kind":"test","ref":"t.rs::f"},{"kind":"lane","ref":"scripts/e2e/level_c.sh"},{"kind":"receipt","ref":"spine.json","stage":"val"},{"kind":"corpus","ref":"ds-exp-1"}"#,
+            ),
+            "synthetic",
+            &mut parse_v,
+        );
+        assert!(parse_v.is_empty(), "{parse_v:?}");
+
+        // 1. Valid passing Level-C receipt admits L4.
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&root, &entries, &mut v, &mut d);
+        assert!(v.is_empty(), "valid L4 receipt must pass: {v:?}");
+        assert!(
+            d.iter()
+                .any(|n| n.verdict == "corpus-receipt" && n.detail.contains("dataset=ds-exp-1")),
+            "expected corpus-receipt decision: {d:?}"
+        );
+
+        // 2. Failing verdict blocks L4.
+        std::fs::write(
+            root.join(LEVEL_C_RECEIPTS_FILE),
+            format!("{}\n", good_row.replace("\"pass\"", "\"fail\"")),
+        )
+        .unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&root, &entries, &mut v, &mut d);
+        assert!(
+            v.iter().any(|x| x.detail.contains("verdict is \"fail\"")),
+            "failing corpus verdict must block L4: {v:?}"
+        );
+
+        // 3. Exceeded envelope blocks L4 even with verdict=pass.
+        std::fs::write(
+            root.join(LEVEL_C_RECEIPTS_FILE),
+            format!("{}\n", good_row.replace("0.04", "0.12")),
+        )
+        .unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&root, &entries, &mut v, &mut d);
+        assert!(
+            v.iter()
+                .any(|x| x.detail.contains("exceeds max_allowed_rel")),
+            "exceeded acceptance envelope must block L4: {v:?}"
+        );
+
+        // 4. Empty/malformed ladder rungs block L4.
+        std::fs::write(
+            root.join(LEVEL_C_RECEIPTS_FILE),
+            format!(
+                "{}\n",
+                good_row.replace(
+                    r#"[{"rung":0,"max_rel_err":0.06},{"rung":1,"max_rel_err":0.04}]"#,
+                    r#"[{},{}]"#
+                )
+            ),
+        )
+        .unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&root, &entries, &mut v, &mut d);
+        assert!(
+            v.iter()
+                .any(|x| x.detail.contains("non-negative finite \"max_rel_err\"")),
+            "empty ladder rungs must block L4: {v:?}"
+        );
+
+        // 4b. Finest ladder rung error exceeding reported observed_max_rel blocks L4.
+        std::fs::write(
+            root.join(LEVEL_C_RECEIPTS_FILE),
+            format!(
+                "{}\n",
+                good_row.replace(r#""rung":1,"max_rel_err":0.04"#, r#""rung":1,"max_rel_err":0.25"#)
+            ),
+        )
+        .unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&root, &entries, &mut v, &mut d);
+        assert!(
+            v.iter()
+                .any(|x| x.detail.contains("finest ladder max_rel_err")),
+            "inconsistent finest rung error must block L4: {v:?}"
+        );
+
+        // 5. Removing the receipt blocks L4.
+        std::fs::write(root.join(LEVEL_C_RECEIPTS_FILE), "").unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&root, &entries, &mut v, &mut d);
+        assert!(
+            v.iter()
+                .any(|x| x.detail.contains("has no validation receipt")),
+            "removed corpus receipt must block L4: {v:?}"
+        );
+
+        // 6. Demoting from L4 to L3 clears the gate when the L3 spine receipt still holds.
+        entries[0].level = "L3".to_string();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&root, &entries, &mut v, &mut d);
+        assert!(
+            v.is_empty(),
+            "demotion from L4 to L3 must clear the gate: {v:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn live_corpus_receipts_and_known_red_registry_are_clean() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root");
+        let source = std::fs::read_to_string(root.join(REGISTRY_FILE)).expect("read registry");
+        let mut violations = Vec::new();
+        let entries = parse_registry(&source, REGISTRY_FILE, &mut violations);
+        assert!(violations.is_empty(), "parse_registry: {violations:?}");
+        resolve_refs(root, &source, &mut violations);
+        assert!(violations.is_empty(), "resolve_refs: {violations:?}");
+        let projection = check_readme_projection_entries(root, &entries);
+        assert!(
+            projection.violations.is_empty(),
+            "README projection: {:?}",
+            projection.violations
+        );
+        let summary = check_corpus_receipt(
+            root,
+            "cli.cooling-cht",
+            "pires-fonseca-2024-flat-strip-fins",
+        )
+        .expect("live L4 corpus receipt for cli.cooling-cht must pass");
+        assert!(summary.observed_max_rel <= summary.max_allowed_rel);
+        assert!(summary.rungs >= 3);
+        let mut decisions = Vec::new();
+        check_known_red_comparisons(root, &mut violations, &mut decisions);
+        assert!(
+            violations.is_empty(),
+            "known-red comparisons: {violations:?}"
+        );
+        assert!(
+            decisions.iter().any(|n| n.verdict == "known-red-registry"),
+            "expected known-red-registry note: {decisions:?}"
+        );
     }
 
     #[test]
@@ -1498,6 +2004,7 @@ mod tests {
                 kinds: BTreeSet::new(),
                 lanes: Vec::new(),
                 receipts: Vec::new(),
+                corpora: Vec::new(),
             },
             Entry {
                 id: "a.first".to_string(),
@@ -1508,6 +2015,7 @@ mod tests {
                 kinds: BTreeSet::from(["test".to_string()]),
                 lanes: Vec::new(),
                 receipts: Vec::new(),
+                corpora: Vec::new(),
             },
         ];
         let generated = render_readme_matrix(&entries);
@@ -1540,6 +2048,7 @@ mod tests {
                 kinds: BTreeSet::new(),
                 lanes: Vec::new(),
                 receipts: Vec::new(),
+                corpora: Vec::new(),
             },
             Entry {
                 id: "b".to_string(),
@@ -1550,6 +2059,7 @@ mod tests {
                 kinds: BTreeSet::new(),
                 lanes: Vec::new(),
                 receipts: Vec::new(),
+                corpora: Vec::new(),
             },
         ];
         let summary = concat!(
