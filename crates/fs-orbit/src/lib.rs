@@ -69,6 +69,8 @@ mod forced;
 pub use forced::{ContinuationScales, ScaledContinuationPoint, continue_branch_scaled_seeded};
 
 mod basis;
+mod events;
+pub use events::IslandPhaseEvent;
 mod tangent;
 mod transform;
 use basis::PhaseBasis;
@@ -125,6 +127,9 @@ pub enum OrbitError {
         /// RMS change when assessing adaptive harmonic order.
         defect: f64,
     },
+    /// Declared island threshold events could not be isolated in the bounded
+    /// phase search. The solver does not silently omit them from the quadrature.
+    PhaseEventsUnresolved,
     /// Measured harmonic resolution failed: either the physical retained-row
     /// tolerances were unmet, or the largest order did not resolve the omitted
     /// band and successive-solution change. This is not an infinite-tail bound.
@@ -168,6 +173,9 @@ impl core::fmt::Display for OrbitError {
                     f,
                     "FS-ORBIT-TANGENT: exact island Jacobian refused at sample {sample}"
                 )
+            }
+            OrbitError::PhaseEventsUnresolved => {
+                write!(f, "FS-ORBIT-PHASE-EVENTS: threshold isolation exceeded its numerical or work limit")
             }
             OrbitError::ParameterTangentRefused => {
                 write!(
@@ -258,6 +266,17 @@ pub trait OrbitProblem {
     /// `M x' = g` evaluated pointwise in time (AFT samples this).
     /// For a plain ODE this is the whole vector field.
     fn island(&self, t: f64, x: &[f64], out: &mut [f64]);
+
+    /// State thresholds where the time-domain island changes branch.
+    ///
+    /// The ordinary unscaled [`solve_hb`] and [`solve_hb_seeded`] solvers
+    /// split their phase quadrature at these events and check a finer rule
+    /// on the same physical iterate. An empty list selects uniform AFT.
+    /// The split route uses finite-difference Jacobians and is independent
+    /// of the uniform-grid tangent, sensitivity, and adaptive-order APIs.
+    fn island_phase_events(&self) -> Vec<IslandPhaseEvent> {
+        Vec::new()
+    }
 
     /// Optional exact state derivative of this island, not of its linear port.
     ///
@@ -480,7 +499,7 @@ pub struct HbOrbit {
     /// Final residual norm on the finer verification grid, including the
     /// anchor/corrector equation when present.
     pub residual: f64,
-    /// Number of AFT samples used for the final independent grid check.
+    /// Number of island evaluations in the final quadrature check.
     pub aft_samples: usize,
     /// Measured norm of the retained balance's change between the solving
     /// and verification grids. This is not a rigorous aliasing bound.
@@ -559,6 +578,7 @@ impl Packing {
 
 /// Fixed-order compensated accumulation. Starting the DC sum at its reference
 /// keeps partial means inside the sample range even near the finite-f64 limit.
+#[derive(Clone, Copy)]
 struct AftSum {
     sum: f64,
     correction: f64,
@@ -609,6 +629,7 @@ struct AftWorkspace {
     xs: Vec<f64>,
     gs: Vec<f64>,
     island: Vec<f64>,
+    phase_quadrature: Option<events::PhaseQuadrature>,
 }
 
 impl AftWorkspace {
@@ -649,6 +670,7 @@ impl AftWorkspace {
             xs: vec![0.0; state_len],
             gs: vec![0.0; state_len],
             island: vec![0.0; pack.d],
+            phase_quadrature: None,
         })
     }
 
@@ -662,7 +684,11 @@ impl AftWorkspace {
             .ok_or(OrbitError::BadParameter {
                 what: "AFT refinement size overflows",
             })?;
-        Self::with_samples(pack, samples, self.refinement + 1)
+        let mut finer = Self::with_samples(pack, samples, self.refinement + 1)?;
+        if let Some(quadrature) = &self.phase_quadrature {
+            finer.phase_quadrature = Some(quadrature.finer(pack)?);
+        }
+        Ok(finer)
     }
 
     /// Keep the first sample as a reference and normalize the remaining
@@ -690,6 +716,9 @@ impl AftWorkspace {
     /// independently assessed harmonic bands. DC restores the reference once;
     /// AC projects only deviations. No additional sample buffer is needed.
     fn island_coefficient(&self, pack: &Packing, n: usize, k: usize) -> C64 {
+        if let Some(quadrature) = &self.phase_quadrature {
+            return quadrature.coefficients[n * pack.d + k];
+        }
         if let Some(transform) = self.transform.as_ref().filter(|t| t.projected) {
             return transform.coefficients[n * pack.d + k];
         }
@@ -706,6 +735,10 @@ impl AftWorkspace {
         }
         C64::new(re.total(), im.total())
     }
+
+    fn sample_count(&self) -> usize {
+        self.phase_quadrature.as_ref().map_or(self.samples, |q| q.evaluations)
+    }
 }
 
 /// Fallible HB residual: for each harmonic n, P(i n omega) X_n - G_n.
@@ -717,29 +750,34 @@ fn try_hb_residual<P: FallibleOrbitProblem>(
     omega_fixed: f64,
     aft: &mut AftWorkspace,
     out: &mut [f64],
-) -> Result<(), P::Error> {
+) -> Result<(), FallibleOrbitError<P::Error>> {
     let d = pack.d;
     let n_harm = pack.n_harm;
     let omega = pack.omega_slot.map_or(omega_fixed, |s| u[s]);
-    let m = aft.samples;
-    transform::reconstruct(
-        &aft.basis,
-        aft.transform.as_mut(),
-        m,
-        d,
-        n_harm,
-        |k, n| C64::new(u[pack.re_index(n, k)], u[pack.im_index(n, k)]),
-        |j, k, ac| aft.xs[j * d + k] = u[pack.re_index(0, k)] + ac,
-    );
-    let period = if omega > 0.0 { TAU / omega } else { f64::NAN };
-    aft.island.fill(0.0);
-    for j in 0..m {
-        let t = period * j as f64 / m as f64;
-        problem.try_island(t, &aft.xs[j * d..(j + 1) * d], &mut aft.island)?;
-        aft.gs[j * d..(j + 1) * d].copy_from_slice(&aft.island);
+    if let Some(quadrature) = &mut aft.phase_quadrature {
+        quadrature.project(problem, pack, u, omega)?;
+    } else {
+        let m = aft.samples;
+        transform::reconstruct(
+            &aft.basis,
+            aft.transform.as_mut(),
+            m,
+            d,
+            n_harm,
+            |k, n| C64::new(u[pack.re_index(n, k)], u[pack.im_index(n, k)]),
+            |j, k, ac| aft.xs[j * d + k] = u[pack.re_index(0, k)] + ac,
+        );
+        let period = if omega > 0.0 { TAU / omega } else { f64::NAN };
+        aft.island.fill(0.0);
+        for j in 0..m {
+            let t = period * j as f64 / m as f64;
+            problem.try_island(t, &aft.xs[j * d..(j + 1) * d], &mut aft.island)
+                .map_err(FallibleOrbitError::Problem)?;
+            aft.gs[j * d..(j + 1) * d].copy_from_slice(&aft.island);
+        }
+        aft.center_island(d);
+        aft.project_island(pack);
     }
-    aft.center_island(d);
-    aft.project_island(pack);
     // P(0) is shared by all state rows. Rebuild once per residual because
     // continuation is allowed to change the problem's physical parameter.
     let p0 = problem.port(C64::new(0.0, 0.0));
@@ -778,7 +816,8 @@ fn hb_residual<P: OrbitProblem>(
     out: &mut [f64],
 ) {
     let mut adapter = InfallibleOrbitAdapter(problem);
-    let Ok(()) = try_hb_residual(&mut adapter, pack, u, omega_fixed, aft, out);
+    try_hb_residual(&mut adapter, pack, u, omega_fixed, aft, out)
+        .expect("uniform quadrature for an infallible island");
 }
 
 /// Compare the retained balance with a separately sampled, finer quadrature.
@@ -792,8 +831,7 @@ fn try_check_sampling<P: FallibleOrbitProblem>(
 ) -> Result<(AftWorkspace, Vec<f64>, f64), FallibleOrbitError<P::Error>> {
     let mut finer = aft.finer(pack)?;
     let mut checked = vec![0.0; pack.coeff_len()];
-    try_hb_residual(problem, pack, u, omega_fixed, &mut finer, &mut checked)
-        .map_err(FallibleOrbitError::Problem)?;
+    try_hb_residual(problem, pack, u, omega_fixed, &mut finer, &mut checked)?;
     let defect = det::sqrt(
         checked
             .iter()
@@ -947,6 +985,11 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
     phase: Option<&phase::PhaseCondition>,
 ) -> Result<ScaledHbOrbit, OrbitError> {
     let state_jacobian = problem.island_state_jacobian();
+    let phase_events = if scales.is_none() && phase.is_none() {
+        problem.island_phase_events()
+    } else {
+        Vec::new()
+    };
     let mut adapter = InfallibleOrbitAdapter(problem);
     let mut prepare = |workspace: &mut tangent::Workspace,
                        pack: &Packing,
@@ -967,6 +1010,7 @@ fn solve_hb_seeded_impl<P: OrbitProblem>(
         phase,
         state_jacobian.is_some(),
         &mut prepare,
+        &phase_events,
     ) {
         Ok(sol) => Ok(sol),
         Err(FallibleOrbitError::Orbit(err)) => Err(err),
@@ -992,6 +1036,7 @@ fn solve_hb_seeded_fallible_impl<P: FallibleOrbitProblem>(
         phase,
         false,
         &mut no_tangent,
+        &[],
     )
 }
 
@@ -1005,6 +1050,7 @@ fn solve_hb_seeded_core<P, F>(
     phase: Option<&phase::PhaseCondition>,
     has_state_jacobian: bool,
     prepare_tangent: &mut F,
+    phase_events: &[IslandPhaseEvent],
 ) -> Result<ScaledHbOrbit, FallibleOrbitError<P::Error>>
 where
     P: FallibleOrbitProblem,
@@ -1070,6 +1116,15 @@ where
     }
     let nn = free.len();
     let mut aft = AftWorkspace::new(&pack)?;
+    if !phase_events.is_empty() {
+        if has_state_jacobian {
+            return Err(OrbitError::BadParameter {
+                what: "phase-event quadrature requires the residual-probe Jacobian",
+            }
+            .into());
+        }
+        aft.phase_quadrature = Some(events::PhaseQuadrature::new(&pack, phase_events, 16)?);
+    }
     let mut tangent_workspace = if has_state_jacobian {
         Some(tangent::Workspace::new(&pack)?)
     } else {
@@ -1111,8 +1166,7 @@ where
         )
     };
     for iter in 0..budget.max_newton {
-        try_hb_residual(problem, &pack, &u, omega_fixed, &mut aft, &mut res)
-            .map_err(FallibleOrbitError::Problem)?;
+        try_hb_residual(problem, &pack, &u, omega_fixed, &mut aft, &mut res)?;
         let mut r: Vec<f64> = kept.iter().map(|&i| res[i]).collect();
         if extra != 0 {
             r.push(constraint_residual(&u));
@@ -1183,7 +1237,7 @@ where
             {
                 if finer.refinement >= MAX_AFT_REFINEMENTS {
                     return Err(OrbitError::SamplingUnresolved {
-                        samples: finer.samples,
+                        samples: finer.sample_count(),
                         residual: checked_norm,
                         defect: sampling_defect,
                     }
@@ -1214,7 +1268,7 @@ where
                     coeffs,
                     residual_trace: trace,
                     residual: checked_norm,
-                    aft_samples: finer.samples,
+                    aft_samples: finer.sample_count(),
                     sampling_defect,
                 },
                 scaled_residual: checked_metric,
@@ -1331,8 +1385,7 @@ where
             } else {
                 h
             };
-            try_hb_residual(problem, &pack, &u, omega_fixed, &mut aft, &mut res2)
-                .map_err(FallibleOrbitError::Problem)?;
+            try_hb_residual(problem, &pack, &u, omega_fixed, &mut aft, &mut res2)?;
             let m1 = deflate(&u);
             u[ui] = saved;
             for (row, &ri) in kept.iter().enumerate() {
@@ -1403,15 +1456,20 @@ where
             for (col, &ui) in free.iter().enumerate() {
                 u_try[ui] -= alpha * step[col];
             }
-            if scales.is_some()
+            if (scales.is_some() || !phase_events.is_empty())
                 && (u_try.iter().any(|v| !v.is_finite())
                     || pack.omega_slot.is_some_and(|slot| u_try[slot] <= 0.0))
             {
                 alpha *= 0.5;
                 continue;
             }
-            try_hb_residual(problem, &pack, &u_try, omega_fixed, &mut aft, &mut trial)
-                .map_err(FallibleOrbitError::Problem)?;
+            match try_hb_residual(problem, &pack, &u_try, omega_fixed, &mut aft, &mut trial) {
+                Err(FallibleOrbitError::Orbit(OrbitError::PhaseEventsUnresolved)) => {
+                    alpha *= 0.5;
+                    continue;
+                }
+                outcome => outcome?,
+            }
             let physical_sq: f64 = kept.iter().map(|&i| trial[i] * trial[i]).sum();
             let physical_norm = det::sqrt(physical_sq) * deflate(&u_try);
             let tn = if let Some(scales) = scales {
@@ -1438,7 +1496,7 @@ where
             }
             alpha *= 0.5;
         }
-        if scales.is_some() && !best_norm.is_finite() {
+        if (scales.is_some() || !phase_events.is_empty()) && !best_norm.is_finite() {
             return Err(OrbitError::NewtonStalled {
                 residual: rn,
                 iterations: trace.len(),

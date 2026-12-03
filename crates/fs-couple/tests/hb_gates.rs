@@ -43,7 +43,7 @@ use fs_duct::{
 };
 use fs_material::gas::{ConductivityModel, GasSpec, GasState};
 use fs_math::c64::C64;
-use fs_orbit::{HbAnchor, HbBudget, OrbitError, OrbitProblem, solve_hb};
+use fs_orbit::{HbAnchor, HbBudget, IslandPhaseEvent, OrbitError, OrbitProblem, solve_hb};
 use fs_scenario::BeatingReed;
 use std::fmt::Write as _;
 
@@ -102,6 +102,13 @@ impl OrbitProblem for ReedHb {
             fs_phs::quasistatic_aperture_opening(self.rest_opening_m, self.closing_pressure_pa, dp);
         let u = fs_phs::bernoulli_volume_flow(self.width_m, h, dp, self.gas.density);
         out[0] = u * self.zc() / self.closing_pressure_pa;
+    }
+    fn island_phase_events(&self) -> Vec<IslandPhaseEvent> {
+        let reversal = self.blowing_pressure_pa / self.closing_pressure_pa;
+        [reversal, reversal - 1.0]
+            .into_iter()
+            .map(|value| IslandPhaseEvent { coordinate: 0, value })
+            .collect()
     }
     fn port(&self, s: C64) -> Vec<C64> {
         let omega = s.im.abs().max(TAU * DC_FLOOR_HZ);
