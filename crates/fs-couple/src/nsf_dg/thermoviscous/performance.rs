@@ -70,6 +70,7 @@ pub struct NsfThermoviscousDgPerformance<'a, 'c, L: Lattice3<27>> {
     observation_target: NsfThermoviscousDgObservationPort,
     observation: ApertureObservation,
     controls: Vec<NsfDgDrive>,
+    uniform_effort_bracket_pa: Option<[f64; 2]>,
     receiver: Option<BaffledPressure>,
     observer_gas: Option<GasPropagationReport>,
     reservoirs: Vec<ReservoirPressure>,
@@ -220,7 +221,8 @@ impl<'a, 'c, L: Lattice3<27>> NsfThermoviscousDgPerformance<'a, 'c, L> {
         let terminal_flows = if receiver.is_some() { vec![0.0; load.terminal_ports().len()] }
             else { Vec::new() };
         if gate.is_requested() { return Err(RenderError::Voice(AcousticRealizeError::Cancelled)); }
-        Ok(Self { system, observation_target: target, observation, controls, receiver,
+        Ok(Self { system, observation_target: target, observation, controls,
+            uniform_effort_bracket_pa: None, receiver,
             observer_gas: None, reservoirs: Vec::new(), terminal_flows, sample_rate_hz, maximum_block, gate,
             last: None, clock, bandlimited: None, projected_observer, output_samples, output_cursor: 0, poisoned: false })
     }
@@ -390,7 +392,11 @@ impl<'a, 'c, L: Lattice3<27>> NsfThermoviscousDgPerformance<'a, 'c, L> {
     fn advance_source(&mut self) -> Result<(), RenderError> {
         let drive = *self.controls.get(self.system.accepted_steps() as usize)
             .ok_or_else(|| sizing("resolved complete-field source history is exhausted"))?;
-        self.last = Some(self.system.step_with_drive(drive, &self.gate).map_err(physical)?);
+        let frame = match self.uniform_effort_bracket_pa {
+            Some(bracket) => self.system.step_with_uniform_effort(drive, bracket, &self.gate),
+            None => self.system.step_with_drive(drive, &self.gate),
+        }.map_err(physical)?;
+        self.last = Some(frame);
         Ok(())
     }
 

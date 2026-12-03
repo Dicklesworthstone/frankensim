@@ -1835,8 +1835,10 @@ fn render_resolved_thermoviscous(
         ).map_err(fs_couple::nsf_dg::thermoviscous::performance::file::ResolvedThermoviscousInputError::Build)?;
         let input_hash = info.input_hash.to_hex();
         let wav_hash = rendered.hash.to_hex();
+        let interface_json = info.uniform_effort_bracket_pa.map_or_else(String::new, |[lower, upper]|
+            format!(",\"interface\":{{\"kind\":\"uniform-effort\",\"pressure_bracket_pa\":[{lower:e},{upper:e}]}}"));
         let source_json = format!(
-            "\"resolved_thermoviscous_input\":{{\"schema\":\"{}\",\"blake3\":\"{}\",\"vertices\":{},\"tetrahedra\":{},\"wall_faces\":{},\"isothermal_faces\":{},\"source_port\":{},\"primary_duct_port\":{},\"band_hz\":[{:e},{:e}],\"bulk_to_shear_ratio\":{:e},\"model_scope\":\"original nonlinear NSF source into complete 3-D thermoviscous field and original DG radiation; manufactured geometry, no measured-flute qualification\"}}",
+            "\"resolved_thermoviscous_input\":{{\"schema\":\"{}\",\"blake3\":\"{}\",\"vertices\":{},\"tetrahedra\":{},\"wall_faces\":{},\"isothermal_faces\":{},\"source_port\":{},\"primary_duct_port\":{},\"band_hz\":[{:e},{:e}],\"bulk_to_shear_ratio\":{:e}{interface_json},\"model_scope\":\"original nonlinear NSF source into complete 3-D thermoviscous field and original DG radiation; manufactured geometry, no measured-flute qualification\"}}",
             fs_couple::nsf_dg::thermoviscous::performance::file::RESOLVED_THERMOVISCOUS_DG_PERFORMANCE_SCHEMA,
             input_hash, info.vertices, info.tetrahedra, info.wall_faces, info.isothermal_faces,
             info.source_port, info.primary_duct_port, info.band_hz[0], info.band_hz[1],

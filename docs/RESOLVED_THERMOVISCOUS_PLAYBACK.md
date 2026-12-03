@@ -476,14 +476,20 @@ face or patch, remain inside its tangential bounds, and the entire FE volume
 must lie outside the nonlinear-fluid volume. The existing field/DG and NSF/field
 constructors independently recheck area, gas, clock and work-conjugate matching.
 
-This first file rung intentionally accepts only a cold direct source without
-finite-reservoir, upstream-DG, reciprocal-mouth, reservoir-observer or prepared
-gas-observer state. Those owners refuse the cold handoff rather than being
-discarded. The embedded source can still use the existing pressure,
-pressure-temperature, SGS, SI geometry, gas-mixture and aperture declarations
-that do not attach one of those extra histories. Additional field ducts,
-molecular field reservoirs and finite wall sources remain explicit follow-on
-schema extensions.
+An optional `field_interface uniform-effort MIN MAX` record after
+`field_connect` selects a uniform acoustic pressure offset over the source face
+or patch for each physical interval. `MIN` and `MAX` are an ordered search
+bracket in pascals relative to the original reference pressure. The local
+outgoing characteristics determine the flow, and the existing pressure and
+work gates govern acceptance. The renderer records the mode and bracket in the
+resolved field provenance. Omitting the record selects the incoming
+characteristic interface.
+
+The file handoff requires a cold direct source and carries its finite material
+reservoir, original exterior receivers, and gas propagation into the new field.
+Upstream DG and reciprocal-mouth attachments require their own coupled port
+basis. The embedded source can use the existing pressure, pressure-temperature,
+SGS, SI geometry, gas-mixture, and aperture declarations.
 
 `crates/fs-couple/examples/resolved-thermoviscous.performance` is a manufactured
 integration fixture: a 3 mm long 3-D field sits immediately outside a 6 mm

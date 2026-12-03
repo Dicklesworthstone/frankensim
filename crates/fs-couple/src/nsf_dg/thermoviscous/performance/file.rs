@@ -72,6 +72,8 @@ pub struct ResolvedThermoviscousDgInfo {
     pub isothermal_faces: usize,
     pub source_port: usize,
     pub primary_duct_port: usize,
+    /// Authored uniform acoustic pressure search bracket in Pa, when selected.
+    pub uniform_effort_bracket_pa: Option<[f64; 2]>,
     pub band_hz: [f64; 2],
     pub bulk_to_shear_ratio: f64,
     pub sample_rate_hz: u32,
@@ -245,13 +247,26 @@ impl ResolvedThermoviscousDgInput {
         if source_port >= port_count || primary_duct_port >= port_count || source_port == primary_duct_port {
             return Err(bad("field source and primary duct must be distinct declared ports"));
         }
-        if reader.lines.next().is_some() { return Err(bad("unexpected field records before resolved_source")); }
+        let uniform_effort_bracket_pa = if let Some(row) = reader.lines.next() {
+            let fields: Vec<_> = row.split_ascii_whitespace().collect();
+            let ["field_interface", "uniform-effort", lower, upper] = fields.as_slice() else {
+                return Err(bad("expected field_interface uniform-effort MIN MAX before resolved_source"));
+            };
+            let bracket = [scalar(lower)?, scalar(upper)?];
+            if bracket[0] >= bracket[1] || reader.lines.next().is_some() {
+                return Err(bad("field_interface requires one ordered pressure bracket in Pa"));
+            }
+            Some(bracket)
+        } else {
+            None
+        };
 
         Ok(Self {
             info: ResolvedThermoviscousDgInfo {
                 input_hash: hash_domain("org.frankensim.fs-couple.resolved-thermoviscous-dg-performance.v1", bytes),
                 vertices: vertex_count, tetrahedra: tet_count, wall_faces: wall_count,
                 isothermal_faces: isothermal.len(), source_port, primary_duct_port,
+                uniform_effort_bracket_pa,
                 band_hz, bulk_to_shear_ratio,
                 sample_rate_hz: source_info.sample_rate_hz,
                 samples: source_info.samples,
@@ -324,6 +339,7 @@ impl ResolvedThermoviscousDgInput {
             system, info.primary_duct_port, observation, sample_rate_hz, boundary,
             output_samples, maximum_block, Arc::clone(&gate),
         ).map_err(build)?.with_cold_observers(observers).map_err(build)?;
+        renderer.uniform_effort_bracket_pa = info.uniform_effort_bracket_pa;
         callback(&mut renderer, info)
     }
 }
