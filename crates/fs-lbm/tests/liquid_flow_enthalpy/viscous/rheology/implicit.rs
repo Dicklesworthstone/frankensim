@@ -483,8 +483,8 @@ fn shared_work_source_and_late_cancellation_refuse_without_advancing_any_history
         }
         claims.insert_claim(claim).unwrap();
     }
-    let bounded_card = crate::card(claims);
-    let bounded_liquid = crate::liquid(&bounded_card);
+    let bounded_card = super::super::super::card(claims);
+    let bounded_liquid = super::super::super::liquid(&bounded_card);
     let bounded_caloric = liquid_caloric(&bounded_card);
     let bounded_old = initial(&domain, 1.0, &bounded_caloric);
     let bounded = input(&ids, &bounded_liquid, &bounded_caloric)

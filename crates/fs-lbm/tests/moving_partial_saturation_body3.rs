@@ -416,7 +416,7 @@ fn late_swept_support_refusal_keeps_fluid_body_and_retry_unchanged() {
     assert_eq!(snapshot(&grid), before);
     // Topology admission must still be open after the candidate was streamed.
     grid.voxelize_sdf(|_| 1.0);
-    let mut reference = crate::grid(BoundarySpec3::periodic());
+    let mut reference = self::grid(BoundarySpec3::periodic());
     let mut reference_body = initial;
     let mut reference_sampler = BodyFrameSampler3::new(&reference, 2).unwrap();
     let receipt = grid

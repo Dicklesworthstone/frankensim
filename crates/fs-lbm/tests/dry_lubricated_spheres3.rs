@@ -329,7 +329,7 @@ fn unequal_density_dry_pair_has_reciprocal_resistance_and_physical_momentum() {
     let shape = BodyFrameEllipsoid3::sphere(RADIUS).unwrap();
     for density in [0.2, 1.0, 3.0] {
         let mut grid = grid();
-        let mut uncorrected = crate::grid();
+        let mut uncorrected = self::grid();
         let mut bodies = pair(density);
         bodies[0].velocity = [1e-4, 0.0, 0.0];
         bodies[1].velocity = [-6e-5, 0.0, 0.0];
@@ -684,7 +684,7 @@ fn shared_pair_and_plane_source_history(endpoint: bool) {
 #[test]
 fn film_limits_failed_probes_and_late_plane_contact_preserve_atomic_retry() {
     let mut grid = grid();
-    let mut control = crate::grid();
+    let mut control = self::grid();
     for grid in [&mut grid, &mut control] {
         grid.rebind_force_field(|[x, y, z]| {
             [x as f64 * 2e-7, y as f64 * -3e-7, (z as f64 - 2.0) * 1e-7]

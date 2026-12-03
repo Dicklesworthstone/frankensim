@@ -607,7 +607,7 @@ fn three_translating_dry_bodies_keep_their_original_mass_and_full_inertia() {
 #[test]
 fn failed_probes_conditioning_and_overlap_leave_all_state_retryable() {
     let mut grid = grid();
-    let mut control = crate::grid();
+    let mut control = self::grid();
     for grid in [&mut grid, &mut control] {
         grid.rebind_force_field(|[x, y, z]| [x as f64 * 1e-6, y as f64 * -2e-6, z as f64 * 3e-6]);
     }
@@ -723,7 +723,7 @@ fn cancellation_after_streaming_publishes_no_member_and_allows_exact_retry() {
         }
     }
     let mut grid = grid();
-    let mut control = crate::grid();
+    let mut control = self::grid();
     let shape = BodyFrameEllipsoid3::sphere(1.2).unwrap();
     let gate = CancelGate::new();
     let cancelling = CancellingShape {
@@ -1180,7 +1180,7 @@ fn endpoint_cancellation_after_streaming_preserves_source_and_all_members_for_ex
         }
     }
     let mut grid = grid();
-    let mut control = crate::grid();
+    let mut control = self::grid();
     grid.rebind_force_field(history_field);
     control.rebind_force_field(history_field);
     let accepted_force = force_snapshot(&grid);

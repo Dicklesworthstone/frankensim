@@ -108,7 +108,7 @@ impl NsfGasMedium {
             .with("pressure", pressure_pa)
             .map_err(gas_error)?;
         let source = PreparedThermochemicalConductivity::new(
-            &gas.model,
+            gas.model(),
             &context,
             [law.kelvin_of_theta(lower), law.kelvin_of_theta(upper)],
             || Ok(()),

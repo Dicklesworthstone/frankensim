@@ -1,7 +1,7 @@
 //! Frozen-composition material closure of the existing NSF solver.
 //!
-//! The original named-mixture or NASA9 and transport owners evaluate every
-//! actual cell/face state. The named near-ambient model has constant source
+//! Cell/face states use the original named-mixture or NASA9 and transport
+//! laws at actual conditions. The named near-ambient model has constant source
 //! heat capacities; NASA9 retains its original variable-cv caloric inversion.
 
 use super::{MAX_VERIFIED_LATTICE_VISCOSITY, NsfError, NsfLaw, NsfSpec};
@@ -10,6 +10,7 @@ use fs_material::gas::{GasSpec, GasState};
 use fs_material::gas_species::{GasSpecies, resolve_gas_mixture};
 use fs_material::thermochemical_gas::energy::GasEnergySolve;
 use fs_material::thermochemical_gas::energy::increment::GasCaloricBranch;
+use fs_material::thermochemical_gas::numerical::ThermochemicalGasNumerics;
 use fs_material::thermochemical_gas::{ResolvedThermochemicalGasState, ThermochemicalGasModel};
 use fs_qty::Temperature;
 use fs_qty::semantic::Composition;
@@ -128,7 +129,7 @@ impl NamedMixtureNsfGas {
 /// stay fixed. This does not provide chemistry, species transport or phase change.
 #[derive(Clone, Debug)]
 pub struct ThermochemicalNsfGas {
-    model: ThermochemicalGasModel,
+    model: ThermochemicalGasNumerics,
     context: QueryPoint,
     energy_solve: GasEnergySolve,
     reference: GasState,
@@ -161,7 +162,7 @@ impl ThermochemicalNsfGas {
         energy_solve: GasEnergySolve,
     ) -> Result<Self, NsfError> {
         model.prepare_caloric_branch(energy_solve, || false).map_err(gas_error)?;
-        let resolved = model.evaluate(&context).map_err(gas_error)?;
+        let (model, resolved) = ThermochemicalGasNumerics::new(model, &context).map_err(gas_error)?;
         let reference = *resolved.state();
         let cv = reference.specific_heat_cp - reference.specific_gas_constant;
         let sensible_reference_j_kg = cv * reference.temperature;
@@ -208,7 +209,7 @@ impl ThermochemicalNsfGas {
     /// Original NASA9 mixture and source-selected transport materials.
     #[must_use]
     pub const fn model(&self) -> &ThermochemicalGasModel {
-        &self.model
+        self.model.model()
     }
 
     /// Reference typed conditions; extra material coordinates remain fixed.
@@ -238,18 +239,20 @@ impl ThermochemicalNsfGas {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<ResolvedThermochemicalGasState, NsfError> {
-        let point = self
-            .context
+        self.model().evaluate(&self.point(temperature_k, pressure_pa)?).map_err(gas_error)
+    }
+
+    fn point(&self, temperature_k: f64, pressure_pa: f64) -> Result<QueryPoint, NsfError> {
+        self.context
             .clone()
             .with("temperature", temperature_k)
             .and_then(|p| p.with("pressure", pressure_pa))
-            .map_err(gas_error)?;
-        self.model.evaluate(&point).map_err(gas_error)
+            .map_err(gas_error)
     }
 
     fn gas_state(&self, temperature_k: f64, pressure_pa: f64) -> Result<GasState, NsfError> {
         self.state_cache.resolve(temperature_k, pressure_pa, || {
-            Ok(*self.at(temperature_k, pressure_pa)?.state())
+            self.model.evaluate(&self.point(temperature_k, pressure_pa)?).map_err(gas_error)
         })
     }
 
@@ -272,7 +275,7 @@ impl ThermochemicalNsfGas {
         // Cancel the formation reference in the original caloric law BEFORE
         // floating-point evaluation. Subtracting absolute u values here would
         // let an arbitrary energy zero quantize thermal/acoustic perturbations.
-        let change = self.model.thermodynamics().specific_internal_energy_change(
+        let change = self.model().thermodynamics().specific_internal_energy_change(
             Temperature::new(self.reference.temperature),
             Temperature::new(state.temperature),
         ).map_err(gas_error)?.value();
@@ -317,7 +320,7 @@ impl ThermochemicalNsfGas {
     // every fluid cell and corrector. No per-cell source cloning or separate
     // caloric solver is introduced; all endpoint transport queries remain live.
     pub(super) fn prepare_caloric_branch(&self) -> Result<GasCaloricBranch<'_>, NsfError> {
-        self.model.prepare_caloric_branch(self.energy_solve, || false).map_err(gas_error)
+        self.model().prepare_caloric_branch(self.energy_solve, || false).map_err(gas_error)
     }
 }
 
