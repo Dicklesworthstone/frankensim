@@ -2376,6 +2376,7 @@ dependencies = [
  "fs-modal",
  "fs-phs",
  "fs-ports",
+ "fs-simd",
 ]
 
 [[package]]
