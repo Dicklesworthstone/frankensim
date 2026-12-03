@@ -99,8 +99,10 @@ checks each newly solved surface mean before accepting or relaxing it.
    (`SingularPureNeumann`).
 2. **A `k(T)` strong enough to break Newton.** The Armijo line search backtracks
    and, if it cannot find a step, refuses with `LineSearchFailed` naming the
-   iteration and the smallest step tried. It does not return the last iterate as
-   if it had converged.
+   iteration, the smallest step tried, and the residual and stop threshold at the
+   iterate where the search started. A residual within a small factor of its
+   threshold points at the floating-point floor; one far above it points at the
+   search direction. It does not return the last iterate as if it had converged.
 3. **An iterate leaving the sampled span.** Common when a source is large
    relative to the sampled range. The guard fires as a rejected step; if the
    converged solution genuinely lies outside the span, the solve refuses. Widen

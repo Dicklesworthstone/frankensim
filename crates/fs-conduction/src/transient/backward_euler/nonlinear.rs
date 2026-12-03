@@ -265,7 +265,11 @@ impl BackwardEuler<'_> {
                 }
                 if rejected == nonlinear.line_search.max_backtracks {
                     return Err(ConductionError::LineSearchFailed {
-                        iteration: updates, backtracks: rejected, smallest_step: alpha,
+                        iteration: updates,
+                        backtracks: rejected,
+                        smallest_step: alpha,
+                        residual: ev.norm,
+                        threshold: threshold_j,
                     });
                 }
                 rejected += 1;
@@ -454,7 +458,11 @@ impl BackwardEuler<'_> {
                         break;
                     }
                     return Err(ConductionError::LineSearchFailed {
-                        iteration: updates, backtracks: rejected, smallest_step: alpha,
+                        iteration: updates,
+                        backtracks: rejected,
+                        smallest_step: alpha,
+                        residual: ev.norm,
+                        threshold: threshold_j,
                     });
                 }
                 rejected += 1;

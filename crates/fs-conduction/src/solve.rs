@@ -1087,6 +1087,8 @@ impl<'m> ConductionSolver<'m> {
                     iteration: self.state.iteration,
                     backtracks,
                     smallest_step: alpha,
+                    residual: base_residual,
+                    threshold: self.final_threshold,
                 });
             }
             backtracks += 1;

@@ -392,6 +392,8 @@ fn solve_mean_temperature_newton_impl(
                 iteration,
                 backtracks: config.line_search.max_backtracks,
                 smallest_step: alpha,
+                residual: rnorm,
+                threshold,
             })
         })?;
         last_step = temperature
