@@ -1437,6 +1437,7 @@ pub struct DiscreteStateSpace {
 #[derive(Debug)]
 pub struct DiscreteStateSpaceRuntime<'realization> {
     realization: &'realization DiscreteStateSpace,
+    row_spans: Vec<core::ops::Range<usize>>,
     state: Vec<f64>,
     next_state: Vec<f64>,
 }
@@ -1525,8 +1526,20 @@ impl DiscreteStateSpace {
     /// section.
     pub fn try_runtime(&self) -> Result<DiscreteStateSpaceRuntime<'_>, DiscretizeError> {
         self.validate_runtime_realization()?;
+        let row_spans = (0..self.n)
+            .map(|row| {
+                let coefficients = &self.a[row * self.n..(row + 1) * self.n];
+                let start = coefficients.iter().position(|&value| value != 0.0);
+                let last = coefficients.iter().rposition(|&value| value != 0.0);
+                match (start, last) {
+                    (Some(start), Some(last)) => start..last + 1,
+                    _ => 0..0,
+                }
+            })
+            .collect();
         Ok(DiscreteStateSpaceRuntime {
             realization: self,
+            row_spans,
             state: vec![0.0; self.n],
             next_state: vec![0.0; self.n],
         })
@@ -1634,25 +1647,36 @@ impl DiscreteStateSpaceRuntime<'_> {
         require_finite_scalar("input", input)?;
 
         let mut output = 0.0;
-        for index in 0..self.realization.n {
-            output += self.realization.c[index] * self.state[index];
+        for (&coefficient, &state) in self.realization.c.iter().zip(&self.state) {
+            output += coefficient * state;
         }
         output += self.realization.d * input;
         require_finite_scalar("output", output)?;
 
-        for row in 0..self.realization.n {
+        // Pole realizations have one- or two-entry diagonal blocks. Skip only
+        // exact zero prefixes and suffixes, retaining the dense column order
+        // for arbitrary cross-coupled realizations. The admitted state is
+        // finite and the accumulator starts at positive zero.
+        let rows = self.realization.a.chunks_exact(self.realization.n.max(1));
+        let inputs_and_state = self.realization.b.iter().zip(&mut self.next_state);
+        for (row, ((coefficients, span), (&gain, next))) in
+            rows.zip(&self.row_spans).zip(inputs_and_state).enumerate()
+        {
             let mut value = 0.0;
-            for column in 0..self.realization.n {
-                value += self.realization.a[row * self.realization.n + column] * self.state[column];
+            for (&coefficient, &state) in coefficients[span.clone()]
+                .iter()
+                .zip(&self.state[span.clone()])
+            {
+                value += coefficient * state;
             }
-            value += self.realization.b[row] * input;
+            value += gain * input;
             if !value.is_finite() {
                 return Err(DiscretizeError::NonFiniteRuntimeValue {
                     field: "next_state",
                     index: Some(row),
                 });
             }
-            self.next_state[row] = value;
+            *next = value;
         }
         core::mem::swap(&mut self.state, &mut self.next_state);
         Ok(output)
@@ -1728,6 +1752,50 @@ mod runtime_tests {
                 right.step(input).unwrap().to_bits()
             );
             assert_eq!(left.state(), right.state());
+        }
+    }
+
+    #[test]
+    fn g0_trimmed_runtime_retains_dense_state_and_output_bits() {
+        let system = DiscreteStateSpace {
+            n: 4,
+            a: [
+                [-0.0, 0.0, -0.0, 0.0],
+                [0.0, -0.25, 0.125, -0.0],
+                [-0.0, -0.125, -0.25, 0.0],
+                [f64::from_bits(1), 0.0, -0.0, 0.75],
+            ]
+            .concat(),
+            b: vec![-0.0, 0.75, 1.5, -0.25],
+            c: vec![0.125, -0.25, 0.5, -0.125],
+            d: -0.25,
+            e_leftover: 0.0,
+            t_s: 0.01,
+        };
+        let mut runtime = system.try_runtime().unwrap();
+        assert_eq!(runtime.row_spans, [0..0, 1..3, 1..3, 0..4]);
+        let mut state = [0.0; 4];
+        let inputs = [0.0, -0.0, 1.0, -4.0, f64::MIN_POSITIVE, f64::from_bits(1), 1.0];
+        for input in inputs.into_iter().cycle().take(64) {
+            let mut output = 0.0;
+            for (&weight, &value) in system.c.iter().zip(&state) {
+                output += weight * value;
+            }
+            output += system.d * input;
+            let next = core::array::from_fn(|row| {
+                let mut value = 0.0;
+                let coefficients = &system.a[row * 4..(row + 1) * 4];
+                for (&coefficient, &coordinate) in coefficients.iter().zip(&state) {
+                    value += coefficient * coordinate;
+                }
+                value + system.b[row] * input
+            });
+            assert_eq!(runtime.step(input).unwrap().to_bits(), output.to_bits());
+            assert_eq!(
+                runtime.state().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                next.map(f64::to_bits)
+            );
+            state = next;
         }
     }
 
