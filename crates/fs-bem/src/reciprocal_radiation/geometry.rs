@@ -7,7 +7,8 @@ pub(super) fn sub(a: Point, b: Point) -> Point {
     core::array::from_fn(|i| a[i] - b[i])
 }
 pub(super) fn dot(a: Point, b: Point) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    // Match f64::sum's signed-zero identity and left-to-right rounding.
+    ((-0.0 + a[0] * b[0]) + a[1] * b[1]) + a[2] * b[2]
 }
 pub(super) fn cross(a: Point, b: Point) -> Point {
     [
@@ -366,7 +367,7 @@ fn directed(a: &Facet, b: &Facet, same: bool) -> (Pair, [f64; 3]) {
         shape: [[0.0; 3]; 3],
     };
     let mut k = [0.0; 3];
-    for x in a.samples {
+    for x in &a.samples {
         let (s, u, d) = static_moments(x.point, b, same);
         result.single += x.weight * s;
         for i in 0..3 {

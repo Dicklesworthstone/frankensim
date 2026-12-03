@@ -190,15 +190,19 @@ impl<'s> Prepared<'s> {
             let a=&self.facets[i];let b=&self.facets[j];
             let mut pair=self.pairs[at];at+=1;
             let mut kij=[0.0;3];let mut kji=[0.0;3];
-            for x in a.samples {for y in b.samples {
+            for x in &a.samples {for y in &b.samples {
                 let d=sub(x.point,y.point);let r=norm(d);let weight=x.weight*y.weight;
                 let (g,derivative)=regular_real(k,r);
                 pair.single+=weight*g;
                 for u in 0..3 {for v in 0..3 {pair.shape[u][v]+=weight*x.shape[u]*y.shape[v]*g;}}
-                if i!=j {for u in 0..3 {
-                    kij[u]+=weight*derivative*dot(b.normal,d)*y.shape[u];
-                    kji[u]-=weight*derivative*dot(a.normal,d)*x.shape[u];
-                }}
+                if i!=j {
+                    let forward=weight*derivative*dot(b.normal,d);
+                    let reverse=weight*derivative*dot(a.normal,d);
+                    for u in 0..3 {
+                        kij[u]+=forward*y.shape[u];
+                        kji[u]-=reverse*x.shape[u];
+                    }
+                }
             }}
             h[(nv+i)*n+nv+j]=C64::from_re(pair.single);h[(nv+j)*n+nv+i]=h[(nv+i)*n+nv+j];
             for u in 0..3 {
@@ -328,7 +332,7 @@ impl Prepared<'_> {
         let mut out=zeroed(self.unknowns(),C64::ZERO)?;
         for (i,f) in self.facets.iter().enumerate() {
             let derivative=C64::new(0.0,-k*dot(f.normal,direction));
-            for sample in f.samples {
+            for sample in &f.samples {
                 let phase=-k*dot(direction,sample.point);
                 let value=C64::new(det::cos(phase),det::sin(phase)).scale(sample.weight);
                 out[self.vertices+i]=out[self.vertices+i]+value;
