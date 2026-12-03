@@ -944,6 +944,18 @@ impl System {
         self.step_hybrid(dt_s, config, cx)
     }
 
+    /// Whether any component declares state guards requiring hybrid stepping.
+    ///
+    /// Ordinary [`Self::step`] does not locate these guards or apply their
+    /// resets. Runtime adapters can use this query at load time to require
+    /// explicit event-location limits before advancing such a system.
+    #[must_use]
+    pub fn has_event_guards(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|component| component.guard_count() != 0)
+    }
+
     /// Advance one coupled step with component-declared event guards, driver
     /// bisection to `config.time_tolerance_s`, and audited atomic resets.
     ///

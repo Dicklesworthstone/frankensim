@@ -10,7 +10,7 @@ use fs_system::acoustic::AcousticMicrophone;
 use fs_system::elements::Motion;
 use fs_system::ledger::Sum;
 use fs_system::lowering::{Observed, Observer};
-use fs_system::{BlockSolveMode, Ledger, NodeId, StepReport, System};
+use fs_system::{BlockSolveMode, EventSetConfig, Ledger, NodeId, StepReport, System};
 
 use crate::descriptor::{
     InputDescriptor, ProbeDescriptor, RuntimeRefusal, SNAPSHOT_DESCRIPTOR_SCHEMA,
@@ -139,6 +139,8 @@ pub struct AssemblyRuntime {
     input_slots: Vec<InputSlot>,
     descriptor: SnapshotDescriptor,
     probes: Vec<ResolvedProbe>,
+    has_event_guards: bool,
+    event_config: Option<EventSetConfig>,
     halted: bool,
     last_refusal: Option<RuntimeRefusal>,
 }
@@ -222,6 +224,7 @@ impl AssemblyRuntime {
                 live,
             })
             .collect();
+        let has_event_guards = system.has_event_guards();
         Self {
             system,
             observers,
@@ -243,6 +246,8 @@ impl AssemblyRuntime {
                 probes: probe_descs,
             },
             probes,
+            has_event_guards,
+            event_config: None,
             halted: false,
             last_refusal: None,
         }
@@ -301,11 +306,50 @@ impl AssemblyRuntime {
         self.descriptor.total_len
     }
 
+    /// Configure the kernel's state-guard location and atomic reset driver.
+    ///
+    /// Required before stepping a system with component-declared guards, such
+    /// as impacts, phase fronts or threshold switches. The same limits apply
+    /// to [`Self::step`] and [`Self::render_f32`]. Event trials and resets may
+    /// allocate inside the kernel; smooth systems retain their existing
+    /// allocation-free runtime path. The tolerance bounds event location, not
+    /// trajectory error. Invalid limits leave the previous configuration intact.
+    /// Lagged thermocouples on guarded systems currently refuse because the
+    /// hybrid report does not expose temperatures immediately before a reset.
+    pub fn set_event_config(&mut self, config: EventSetConfig) -> Result<(), RuntimeRefusal> {
+        if !(config.time_tolerance_s.is_finite() && config.time_tolerance_s > 0.0)
+            || config.max_bisections == 0
+        {
+            return Err(err(
+                "invalid-event-config",
+                "configure",
+                "event tolerance must be positive and finite, and max_bisections must be nonzero",
+            ));
+        }
+        if self.has_event_guards && self.probes.iter().any(|probe| probe.lag.is_some()) {
+            return Err(err(
+                "hybrid-thermocouple-unsupported",
+                "configure",
+                "lagged thermocouples require pre-reset temperature observations",
+            ));
+        }
+        self.event_config = Some(config);
+        Ok(())
+    }
+
+    /// Event-location limits, if explicitly configured by the caller.
+    #[must_use]
+    pub const fn event_config(&self) -> Option<EventSetConfig> {
+        self.event_config
+    }
+
     /// Latch staged inputs and advance the kernel by `dt_s` seconds in deterministic mode.
     ///
     /// Scheduled events and component limits may require several audited kernel
     /// steps. Inputs remain latched throughout the interval; the returned report
-    /// sums their work counters. At most 4096 kernel steps are taken per call.
+    /// sums their work counters. At most 4096 kernel calls, including resets
+    /// at the current time, are taken per call. Component-declared guards use
+    /// the configured hybrid driver; no guard may be silently skipped.
     /// A refusal retains any already accepted substeps and halts the runtime.
     /// Microphones sample once at the completed interval's endpoint, retaining
     /// their declared uniform sampling rate across internal kernel substeps.
@@ -313,6 +357,16 @@ impl AssemblyRuntime {
     pub fn step(&mut self, dt_s: f64) -> Result<StepReport, RuntimeRefusal> {
         if self.halted {
             return Err(err("runtime-halted", "step", "runtime halted"));
+        }
+        if self.has_event_guards && self.event_config.is_none() {
+            // A missing setup value is recoverable: no input was latched and
+            // no physics or sensor state changed. The caller can configure
+            // event limits and retry the same interval.
+            return Err(err(
+                "event-config-required",
+                "step",
+                "component state guards require set_event_config before stepping",
+            ));
         }
         if !(dt_s.is_finite() && dt_s > 0.0) {
             return Err(self.halt("invalid-dt", format!("dt={dt_s}")));
@@ -343,18 +397,48 @@ impl AssemblyRuntime {
                 Budget::INFINITE,
                 ExecMode::Deterministic,
             );
-            // Preserve the ordinary driver's full-step arithmetic. Only an
-            // actually shortened step needs the absolute-endpoint path.
-            let mut report = self
-                .system
-                .step(dt_s, &cx)
-                .map_err(|e| err("kernel-step-refused", "step", e.to_string()))?;
+            // Preserve the ordinary driver's first full-step arithmetic.
+            // After a shortened step or instantaneous reset, cap subsequent
+            // calls by the absolute endpoint and the compensated clock.
+            let mut report: Option<StepReport> = None;
             let mut elapsed_s = Sum::default();
-            elapsed_s.add(report.dt_s);
             let mut before_s = start_s;
-            let mut taken = 1;
-            loop {
-                if !(report.time_s.is_finite() && report.time_s > before_s) {
+            for taken in 0..MAX_STEPS_PER_CALL {
+                let next = if self.has_event_guards {
+                    let config = self
+                        .event_config
+                        .expect("event limits checked before stepping");
+                    let hybrid = if taken == 0 {
+                        self.system.step_hybrid(dt_s, config, &cx)
+                    } else {
+                        self.system.step_hybrid_toward(end_s, dt_s, config, &cx)
+                    }
+                    .map_err(|e| err("kernel-event-refused", "step", e.to_string()))?;
+                    match hybrid.step {
+                        Some(step) => step,
+                        None if hybrid.time_s == before_s => {
+                            // A reset at entry is real accepted work without
+                            // clock progress. Count it toward the call bound;
+                            // lagged sensors must not advance at dt = 0.
+                            continue;
+                        }
+                        None => {
+                            return Err(err(
+                                "kernel-time-progress",
+                                "step",
+                                "instantaneous reset changed the clock",
+                            ));
+                        }
+                    }
+                } else {
+                    if taken == 0 {
+                        self.system.step(dt_s, &cx)
+                    } else {
+                        self.system.step_toward(end_s, dt_s, &cx)
+                    }
+                    .map_err(|e| err("kernel-step-refused", "step", e.to_string()))?
+                };
+                if !(next.time_s.is_finite() && next.time_s > before_s) {
                     return Err(err(
                         "kernel-time-progress",
                         "step",
@@ -365,32 +449,29 @@ impl AssemblyRuntime {
                     &mut self.probes,
                     &self.system,
                     &self.observers,
-                    report.time_s - before_s,
+                    next.time_s - before_s,
                 )?;
-                if (taken == 1 && report.dt_s == dt_s) || report.time_s >= end_s {
-                    break;
-                }
-                if taken == MAX_STEPS_PER_CALL {
-                    return Err(err(
-                        "runtime-step-limit",
-                        "step",
-                        "requested interval needs more than 4096 kernel steps; request a smaller interval",
-                    ));
-                }
-                before_s = report.time_s;
-                let next = self
-                    .system
-                    .step_toward(end_s, dt_s, &cx)
-                    .map_err(|e| err("kernel-step-refused", "step", e.to_string()))?;
                 elapsed_s.add(next.dt_s);
-                report.dt_s = elapsed_s.value();
-                report.time_s = next.time_s;
-                report.iterations = report.iterations.saturating_add(next.iterations);
-                report.shortenings = report.shortenings.saturating_add(next.shortenings);
-                report.unresolved = report.unresolved.saturating_add(next.unresolved);
-                taken += 1;
+                match &mut report {
+                    Some(total) => {
+                        total.dt_s = elapsed_s.value();
+                        total.time_s = next.time_s;
+                        total.iterations = total.iterations.saturating_add(next.iterations);
+                        total.shortenings = total.shortenings.saturating_add(next.shortenings);
+                        total.unresolved = total.unresolved.saturating_add(next.unresolved);
+                    }
+                    None => report = Some(next),
+                }
+                if (taken == 0 && next.dt_s == dt_s) || next.time_s >= end_s {
+                    return Ok(report.expect("an accepted step populated the report"));
+                }
+                before_s = next.time_s;
             }
-            Ok(report)
+            Err(err(
+                "runtime-step-limit",
+                "step",
+                "requested interval needs more than 4096 kernel calls; request a smaller interval",
+            ))
         });
         let rep = res.map_err(|e: RuntimeRefusal| self.halt(e.code, e.message))?;
         // The decimator consumes uniformly spaced endpoint velocities, not
@@ -415,7 +496,10 @@ impl AssemblyRuntime {
         Ok(need)
     }
 
-    /// AudioWorklet-friendly block render into `out` (`f32`) with zero allocations.
+    /// AudioWorklet-friendly block render into `out` (`f32`).
+    ///
+    /// The smooth runtime path allocates nothing; configured hybrid event
+    /// location and resets may allocate inside the kernel.
     ///
     /// On any refusal, halts cleanly, fills remaining frames with `0.0`, and queues
     /// the refusal for [`Self::take_refusal`]. Returns rendered frame count.
@@ -445,7 +529,10 @@ impl AssemblyRuntime {
         let mut slot = [0.0_f64; 1];
         for i in 0..out.len() {
             for _ in 0..substeps {
-                if self.step(dt_s).is_err() {
+                if let Err(refusal) = self.step(dt_s) {
+                    if !self.halted {
+                        self.halt(refusal.code, refusal.message);
+                    }
                     out[i..].fill(0.0);
                     return i;
                 }

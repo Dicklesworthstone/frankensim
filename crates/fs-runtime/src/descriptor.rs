@@ -10,7 +10,7 @@ pub const SNAPSHOT_DESCRIPTOR_SCHEMA: &str = "frankensim.runtime.snapshot_descri
 pub struct RuntimeRefusal {
     /// Stable machine-readable refusal code.
     pub code: &'static str,
-    /// Lifecycle stage where refusal occurred (`load`, `input`, `step`, `probe`).
+    /// Lifecycle stage where refusal occurred (`load`, `configure`, `input`, `step`, `probe`).
     pub stage: &'static str,
     /// Human-readable explanation.
     pub message: String,

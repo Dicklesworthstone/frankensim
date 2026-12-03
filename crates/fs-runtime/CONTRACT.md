@@ -1,7 +1,7 @@
 # fs-runtime Contract
 
 ## Purpose and layer
-`fs-runtime` (layer `L6`, HELM) is the shared runtime crate over `fs-system` for native Rust and browser WebAssembly front ends (`frankensim-rc-1109-root-3gc12.11.9`). It contains no physics or integrator of its own; every accepted substep executes `fs_system::System::step` or its endpoint-capped `step_toward` entry point.
+`fs-runtime` (layer `L6`, HELM) is the shared runtime crate over `fs-system` for native Rust and browser WebAssembly front ends (`frankensim-rc-1109-root-3gc12.11.9`). It contains no physics or integrator of its own; every accepted substep executes the kernel's ordinary or explicitly configured hybrid driver, using its endpoint-capped entry point after a shortened step or instantaneous reset.
 
 ## Public types and semantics
 - `AssemblyRuntime`: owns a sealed kernel `System`, pre-resolved `Observer` handles, pre-allocated `ArenaPool`, per-step latched `AtomicU64` interactive input slots (initialized from each `InputDescriptor::default_value`), pre-resolved probe readers, generated `SnapshotDescriptor`, and once-delivered refusal state. Entry points: `from_system`, `from_draft`, `from_draft_inputs`, `load`; exposes `block_modes()`.
@@ -15,6 +15,20 @@
 - Every interactive power input (promoted constant power `SourceDecl` matching a physical power domain on a non-driven part, or explicit `LiveInputSpec`) enters the kernel through `LiveSource` (`Component + PortTangent + StageResidual`), preserving `BlockSolveMode::MonolithicNewtonKrylov` parity with static lowering and closing first-law energy conservation in `System::ledger()`. Dimensionless `[0; 6]` constant sources stay static.
 - When live inputs are attached in `from_draft`/`from_draft_inputs`, the draft is re-admitted under world-frame `Scenario::new(&name, seed, environment.base)` (matching `fs-fsim::admit_assembly_source`); custom non-world frames refuse at re-admission (`admit-refused`).
 - Per-step input latching: `set_input` / `set_input_by_name` writes only a `pending` `AtomicU64`; `AssemblyRuntime::step` copies `pending -> live` once before entering `System::step`, so a mid-step write cannot skew `residual` vs `accept` energy booking.
+- Systems with component-declared state guards require `set_event_config`
+  before stepping. Missing limits return `event-config-required` before
+  changing inputs, physics or sensor state; the caller can configure and retry.
+  Positive finite event tolerance and a nonzero bisection limit select the
+  kernel's existing guard location, atomic resets and impulse-heat routing.
+  An invalid configuration preserves the previous limits. Ordinary systems
+  retain their original stepping arithmetic and allocation behavior.
+- Hybrid intervals continue after a located event or a reset at the current
+  time until the requested endpoint. Instantaneous resets count toward the
+  4096-call bound and do not advance sensors. Kernel event trials and resets
+  can allocate: the zero-allocation claim excludes guarded systems. Failed
+  event trials retain only earlier accepted substeps. Lagged thermocouples on
+  guarded systems explicitly refuse at configuration until the kernel exposes
+  pre-reset temperatures; post-impact heat must not affect pre-impact lag.
 - A runtime `step(dt)` consumes the requested duration even when events or
   component limits shorten the first kernel step. Further audited steps reach
   the requested absolute endpoint through `System::step_toward`, keeping inputs
@@ -85,6 +99,10 @@ The FE owner may allocate solver workspace during a step.
   an explicitly split physics reference;
   the allocation counter also covers scheduled events within a runtime interval.
 - `tests/runtime_core.rs`: full 10-example `examples/assemblies/*.fsim` 0-ULP and `block_modes()` parity sweep against the shared `fs-cli` registry (including `thermo_mech_slider` with its declared thermocouple lag and the lag-free variant), `seed_override` parity, per-step latched `set_input_by_name` two-step ledger closure and work booking, `render_f32` parity and halt/silence, inline thermal/3D probe guards, and `from_system` binding guards.
+- Hybrid runtime regressions check a bouncing body's closed-form flight,
+  restitution heat and first-law closure; a reset at the initial instant;
+  recoverable missing configuration; atomic event-budget refusal; and rendered
+  sample-clock parity and silence on refusal.
 - Thermocouple regressions check a closed-form ramp response, event-substep
   parity, idempotent reads, unchanged state on invalid steps, and refusal of
   nonpositive time constants.
