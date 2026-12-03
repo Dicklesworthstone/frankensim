@@ -26,9 +26,9 @@
   time until the requested endpoint. Instantaneous resets count toward the
   4096-call bound and do not advance sensors. Kernel event trials and resets
   can allocate: the zero-allocation claim excludes guarded systems. Failed
-  event trials retain only earlier accepted substeps. Lagged thermocouples on
-  guarded systems explicitly refuse at configuration until the kernel exposes
-  pre-reset temperatures; post-impact heat must not affect pre-impact lag.
+  event trials retain only earlier accepted substeps. Lagged thermocouples use
+  the kernel's pre-reset observation so post-impact heat never contributes to
+  their pre-impact elapsed time.
 - A runtime `step(dt)` consumes the requested duration even when events or
   component limits shorten the first kernel step. Further audited steps reach
   the requested absolute endpoint through `System::step_toward`, keeping inputs
@@ -48,6 +48,11 @@
   step, using the endpoint temperature and elapsed kernel time. This matches the
   CLI probe evaluator, including event-shortened steps. Repeated reads do not
   advance the sensor; a refused call retains its accepted prefix's sensor state.
+  For guarded steps, next lag values are staged from the retained smooth
+  endpoint and published only after the reset and heat-routing audits succeed.
+  A reset at entry advances no lag; its temperature change affects subsequent
+  positive-duration steps. `src/runtime/hybrid_tests.rs` checks impact heat
+  against the first-order response, interval splitting and reset refusal.
   Omitted time constants continue to read temperature directly. No probe physics
   feeds back into the assembly. Filter state is allocated once at load time.
 - Probe resolution rejects unlowered quantities (`probe-unlowered`), ambiguous parts with multiple `Motion` or scalar `f64` nodes (`probe-ambiguous`), non-translational-mechanical scalar fallback into `position` (blocking thermal, non-mechanical, and rotational `SpiralSpring` leakage), and 3D `velocity-x` probes on 1D parts.

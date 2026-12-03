@@ -101,6 +101,78 @@ fn contact_card(restitution: f64, dims: Dims) -> InterfaceSystemCard {
     .unwrap()
 }
 
+/// A retained smooth endpoint is observable before impact heat and reset
+/// velocities are published, without exposing discarded bisection trials.
+#[test]
+fn hybrid_observation_precedes_reset_heat_and_observes_only_retained_steps() {
+    let mut builder = SystemBuilder::new();
+    let ball = builder
+        .add_with_tangent(
+            "ball",
+            BouncingBody::new(1.0, 0.0, 0.5).unwrap(),
+            BouncingState::new(0.5, -2.0),
+        )
+        .unwrap();
+    let anvil = builder
+        .add_with_tangent("anvil", HeatCapacity::new(2.0).unwrap(), 300.0)
+        .unwrap();
+    let motion = builder.port(ball, "p").unwrap();
+    let heat = builder.port(ball, "heat").unwrap();
+    let receiver = builder.port(anvil, "heat").unwrap();
+    builder
+        .boundary(motion, Box::new(|_, _, out| out[0] = 0.0))
+        .unwrap();
+    builder.bond(heat, receiver).unwrap();
+    let mut system = builder.seal().unwrap();
+    assert!(system.guess(heat, &[300.0]));
+
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        let calls = Cell::new(0);
+        let (report, observation) = system
+            .step_hybrid_observed(
+                0.5,
+                event_config(1.0e-12),
+                |system, step| {
+                    calls.set(calls.get() + 1);
+                    (
+                        system.time_s(),
+                        step.dt_s,
+                        system.state::<BouncingState>(ball).unwrap().velocity_m_s,
+                        *system.state::<f64>(anvil).unwrap(),
+                        system.ledger().total_dissipated_j(),
+                    )
+                },
+                cx,
+            )
+            .unwrap();
+        assert!(matches!(report.status, HybridStepStatus::EventReset { .. }));
+        assert!(report.trial_steps > 1);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(observation, Some((0.25, 0.25, -2.0, 300.0, 0.0)));
+        assert_eq!(
+            system.state::<BouncingState>(ball).unwrap().velocity_m_s,
+            1.0
+        );
+        assert_eq!(*system.state::<f64>(anvil).unwrap(), 300.75);
+        assert_eq!(system.ledger().total_dissipated_j(), 1.5);
+        assert!(system.ledger().energy_residual_j().abs() < 1.0e-11);
+
+        // The toward variant observes the later post-impact smooth endpoint.
+        let (report, observation) = system
+            .step_hybrid_toward_observed(
+                0.5,
+                1.0,
+                event_config(1.0e-12),
+                |system, step| (step.dt_s, *system.state::<f64>(anvil).unwrap()),
+                cx,
+            )
+            .unwrap();
+        assert_eq!(report.status, HybridStepStatus::Advanced);
+        assert_eq!(report.time_s, 0.5);
+        assert_eq!(observation, Some((0.25, 300.75)));
+    });
+}
+
 /// Bouncing mass with restitution read from a contact card, verified against
 /// closed-form impact times, apex heights, monotone mechanical energy across
 /// every impact, split heat booking into an anvil `HeatCapacity` + ambient
@@ -735,8 +807,17 @@ fn energy_increasing_impact_reset_is_refused_and_rolled_back_atomically() {
     with_cx(&CancelGate::new_clock_free(), |cx| {
         let before_state = *system.state::<[f64; 2]>(node).unwrap();
         let before_ledger = system.ledger().clone();
+        let observations = Cell::new(0);
         let err = system
-            .step_hybrid(1.0, event_config(1.0e-10), cx)
+            .step_hybrid_observed(
+                1.0,
+                event_config(1.0e-10),
+                |system, _| {
+                    observations.set(observations.get() + 1);
+                    *system.state::<[f64; 2]>(node).unwrap()
+                },
+                cx,
+            )
             .unwrap_err();
         assert!(
             matches!(
@@ -748,6 +829,8 @@ fn energy_increasing_impact_reset_is_refused_and_rolled_back_atomically() {
             ),
             "expected ResetEnergyIncrease, got {err:?}"
         );
+        // A provisional observation is discarded if the later reset refuses.
+        assert_eq!(observations.get(), 1);
         // Entire hybrid step (both pre-event step and reset) rolled back cleanly.
         assert_eq!(system.time_s(), 0.0);
         assert_eq!(system.steps(), 0);
@@ -822,9 +905,17 @@ fn hybrid_cancellation_restores_entry_state_and_guard_free_fast_path_matches_ste
 
     with_cx(&CancelGate::new_clock_free(), |cx| {
         let r1 = sys1.step(0.25, cx).unwrap();
-        let r2 = sys2.step_hybrid(0.25, event_config(1.0e-10), cx).unwrap();
+        let (r2, observation) = sys2
+            .step_hybrid_observed(
+                0.25,
+                event_config(1.0e-10),
+                |system, _| *system.state::<f64>(c2).unwrap(),
+                cx,
+            )
+            .unwrap();
         assert_eq!(r2.status, HybridStepStatus::Advanced);
         assert_eq!(r2.step, Some(r1));
+        assert_eq!(observation, sys2.state::<f64>(c2).copied());
         assert_eq!(
             sys1.state::<f64>(c1).unwrap().to_bits(),
             sys2.state::<f64>(c2).unwrap().to_bits()
@@ -1093,9 +1184,19 @@ fn reset_at_start_audit_refusals_and_shared_multidomain_path() {
         .unwrap();
     let mut system = builder.seal().unwrap();
     with_cx(&CancelGate::new_clock_free(), |cx| {
-        let r0 = system.step_hybrid(0.1, event_config(1.0e-11), cx).unwrap();
+        let observations = Cell::new(0);
+        let (r0, observation) = system
+            .step_hybrid_observed(
+                0.1,
+                event_config(1.0e-11),
+                |_, _| observations.set(observations.get() + 1),
+                cx,
+            )
+            .unwrap();
         assert!(matches!(r0.status, HybridStepStatus::ResetAtStart { .. }));
         assert_eq!(r0.step, None);
+        assert_eq!(observation, None);
+        assert_eq!(observations.get(), 0);
         assert_eq!(system.time_s(), 0.0);
         let st = *system.state::<BouncingState>(ball).unwrap();
         assert_eq!(st.bounces, 1);

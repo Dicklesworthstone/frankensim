@@ -755,6 +755,23 @@ introduced. `tests/event_sets.rs` covers competing physical thresholds,
 declaration order, exact later roots, unresolved simultaneous brackets,
 initial-zero validation, scalar parity, shared physics work and full rollback.
 
+## Observing hybrid endpoints before reset heat
+
+`System::step_hybrid_observed` and `step_hybrid_toward_observed` return the
+ordinary hybrid report plus an optional caller-defined observation. The
+`FnOnce` observer reads the retained smooth endpoint before component resets
+and heat impulses, never a discarded trial. A reset at entry has no elapsed
+time and returns no observation. Other successful calls observe exactly once,
+including the guard-free fast path. Existing unobserved APIs use this same
+driver without adding checkpoints or changing accepted arithmetic.
+
+Observations remain provisional until reset and thermal audits succeed. A
+later refusal drops the value and restores the kernel's entry checkpoint;
+the observer must not publish external state that the kernel cannot rewind.
+No physics-state snapshot or new integrator is exposed. The impact/anvil tests
+in `tests/event_guards_and_resets.rs` distinguish pre-impact temperature and
+velocity from the accepted reset, and cover entry resets and reset refusal.
+
 ## Scalar monotone feedback
 
 A `Class::Monotone1d` component without `PortTangent` can close a feedback loop

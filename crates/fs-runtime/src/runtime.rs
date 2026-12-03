@@ -87,6 +87,30 @@ pub(crate) struct ResolvedProbe {
     pub(crate) lag: Option<ThermocoupleLag>,
 }
 
+fn thermocouple_temperature(
+    target: &ProbeTarget,
+    lag: &ThermocoupleLag,
+    system: &System,
+    observers: &[Observer],
+    dt_s: f64,
+) -> Result<f64, RuntimeRefusal> {
+    let sample = target
+        .temperature(system, observers)
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| err("thermocouple-step-refused", "step", "invalid temperature"))?;
+    // Same endpoint-input, exact first-order update as the CLI probe evaluator.
+    let value = lag.temperature_k
+        + (1.0 - (-dt_s / lag.time_constant_s).exp()) * (sample - lag.temperature_k);
+    if !value.is_finite() {
+        return Err(err(
+            "thermocouple-step-refused",
+            "step",
+            "non-finite filtered temperature",
+        ));
+    }
+    Ok(value)
+}
+
 fn advance_thermocouples(
     probes: &mut [ResolvedProbe],
     system: &System,
@@ -97,26 +121,24 @@ fn advance_thermocouples(
         let Some(lag) = &mut probe.lag else {
             continue;
         };
-        let sample = probe
-            .target
-            .temperature(system, observers)
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| err("thermocouple-step-refused", "step", "invalid temperature"))?;
-        // Same endpoint-input, exact first-order update as the CLI probe
-        // evaluator. A sensor observes each accepted physics step, including
-        // a prefix retained after a later refusal; reading it never steps it.
-        let value = lag.temperature_k
-            + (1.0 - (-dt_s / lag.time_constant_s).exp()) * (sample - lag.temperature_k);
-        if !value.is_finite() {
-            return Err(err(
-                "thermocouple-step-refused",
-                "step",
-                "non-finite filtered temperature",
-            ));
-        }
-        lag.temperature_k = value;
+        lag.temperature_k = thermocouple_temperature(&probe.target, lag, system, observers, dt_s)?;
     }
     Ok(())
+}
+
+fn propose_thermocouples(
+    probes: &[ResolvedProbe],
+    system: &System,
+    observers: &[Observer],
+    dt_s: f64,
+) -> Result<Vec<f64>, RuntimeRefusal> {
+    // Only guarded steps stage values: a reset may still refuse after this
+    // pre-reset observation. No sensor state is published until it succeeds.
+    probes
+        .iter()
+        .filter_map(|probe| probe.lag.as_ref().map(|lag| (&probe.target, lag)))
+        .map(|(target, lag)| thermocouple_temperature(target, lag, system, observers, dt_s))
+        .collect()
 }
 
 fn err(code: &'static str, stage: &'static str, msg: impl Into<String>) -> RuntimeRefusal {
@@ -317,8 +339,8 @@ impl AssemblyRuntime {
     /// allocate inside the kernel; smooth systems retain their existing
     /// allocation-free runtime path. The tolerance bounds event location, not
     /// trajectory error. Invalid limits leave the previous configuration intact.
-    /// Lagged thermocouples on guarded systems currently refuse because the
-    /// hybrid report does not expose temperatures immediately before a reset.
+    /// Lagged thermocouples observe smooth endpoints before instantaneous
+    /// resets or heat impulses and publish only after the hybrid step succeeds.
     pub fn set_event_config(&mut self, config: EventSetConfig) -> Result<(), RuntimeRefusal> {
         if !(config.time_tolerance_s.is_finite() && config.time_tolerance_s > 0.0)
             || config.max_bisections == 0
@@ -327,13 +349,6 @@ impl AssemblyRuntime {
                 "invalid-event-config",
                 "configure",
                 "event tolerance must be positive and finite, and max_bisections must be nonzero",
-            ));
-        }
-        if self.has_event_guards && self.probes.iter().any(|probe| probe.lag.is_some()) {
-            return Err(err(
-                "hybrid-thermocouple-unsupported",
-                "configure",
-                "lagged thermocouples require pre-reset temperature observations",
             ));
         }
         self.event_config = Some(config);
@@ -356,7 +371,8 @@ impl AssemblyRuntime {
     /// A refusal retains any already accepted substeps and halts the runtime.
     /// Microphones sample once at the completed interval's endpoint, retaining
     /// their declared uniform sampling rate across internal kernel substeps.
-    /// Thermocouple lag advances at every accepted kernel step.
+    /// Thermocouple lag advances at every accepted smooth kernel step, using
+    /// its endpoint temperature before any instantaneous reset heat arrives.
     pub fn step(&mut self, dt_s: f64) -> Result<StepReport, RuntimeRefusal> {
         if self.halted {
             return Err(err("runtime-halted", "step", "runtime halted"));
@@ -407,18 +423,27 @@ impl AssemblyRuntime {
             let mut elapsed_s = Sum::default();
             let mut before_s = start_s;
             for taken in 0..MAX_STEPS_PER_CALL {
-                let next = if self.has_event_guards {
+                let (next, proposed_lag) = if self.has_event_guards {
                     let config = self
                         .event_config
                         .expect("event limits checked before stepping");
-                    let hybrid = if taken == 0 {
-                        self.system.step_hybrid(dt_s, config, &cx)
+                    let observe = |system: &System, step: &StepReport| {
+                        propose_thermocouples(
+                            &self.probes,
+                            system,
+                            &self.observers,
+                            step.time_s - before_s,
+                        )
+                    };
+                    let (hybrid, proposed_lag) = if taken == 0 {
+                        self.system.step_hybrid_observed(dt_s, config, observe, &cx)
                     } else {
-                        self.system.step_hybrid_toward(end_s, dt_s, config, &cx)
+                        self.system
+                            .step_hybrid_toward_observed(end_s, dt_s, config, observe, &cx)
                     }
                     .map_err(|e| err("kernel-event-refused", "step", e.to_string()))?;
                     match hybrid.step {
-                        Some(step) => step,
+                        Some(step) => (step, proposed_lag),
                         None if hybrid.time_s == before_s => {
                             // A reset at entry is real accepted work without
                             // clock progress. Count it toward the call bound;
@@ -434,12 +459,13 @@ impl AssemblyRuntime {
                         }
                     }
                 } else {
-                    if taken == 0 {
+                    let step = if taken == 0 {
                         self.system.step(dt_s, &cx)
                     } else {
                         self.system.step_toward(end_s, dt_s, &cx)
                     }
-                    .map_err(|e| err("kernel-step-refused", "step", e.to_string()))?
+                    .map_err(|e| err("kernel-step-refused", "step", e.to_string()))?;
+                    (step, None)
                 };
                 if !(next.time_s.is_finite() && next.time_s > before_s) {
                     return Err(err(
@@ -448,12 +474,25 @@ impl AssemblyRuntime {
                         "accepted kernel step made no finite clock progress",
                     ));
                 }
-                advance_thermocouples(
-                    &mut self.probes,
-                    &self.system,
-                    &self.observers,
-                    next.time_s - before_s,
-                )?;
+                if let Some(proposed) = proposed_lag {
+                    // The reset and its thermal routing have now succeeded.
+                    // Publish the lag from the preceding smooth interval only.
+                    for (lag, temperature_k) in self
+                        .probes
+                        .iter_mut()
+                        .filter_map(|probe| probe.lag.as_mut())
+                        .zip(proposed?)
+                    {
+                        lag.temperature_k = temperature_k;
+                    }
+                } else {
+                    advance_thermocouples(
+                        &mut self.probes,
+                        &self.system,
+                        &self.observers,
+                        next.time_s - before_s,
+                    )?;
+                }
                 elapsed_s.add(next.dt_s);
                 match &mut report {
                     Some(total) => {
@@ -659,3 +698,6 @@ impl AssemblyRuntime {
         }
     }
 }
+
+#[cfg(test)]
+mod hybrid_tests;
