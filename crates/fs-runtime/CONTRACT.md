@@ -67,6 +67,23 @@
 - On refusal or non-finite/overflowing probe output during `render_f32`, the runtime halts, writes exact `0.0` silence for remaining frames, and returns the refusal once from `take_refusal()`.
 - Canonical JSON encoders escape strings deterministically and emit `null` for non-finite `default_value`.
 
+## Runtime checkpoints
+
+`checkpoint()` captures a reusable `RuntimeCheckpoint` of the accepted kernel
+state, compensated clock, step count, ledger and solver history together with
+both pending and latched input values, thermocouple lag, microphone delay and
+decimator history, event limits, and halt/refusal state. `restore(&checkpoint)`
+rewinds all of them. Restoring a healthy checkpoint recovers a halted runtime;
+a saved pending refusal retains once-delivery semantics. Foreign runtime
+checkpoints refuse atomically, even for identical assembly descriptions.
+
+These operations allocate outside the audio hot path. They are in-memory saves
+for the originating runtime, not serialized process-restart images. External
+mutable state captured by custom components, boundaries or probes remains the
+caller's responsibility. `tests/runtime_core/checkpoint.rs` covers input latching,
+repeatable physics and ledger replay, refusal recovery and foreign-image
+atomicity, thermocouple memory, microphone histories, and impact replay.
+
 ## Error model
 Every invalid binding, admission/lowering failure, unlowered/ambiguous/unsupported probe, step refusal, or buffer mismatch returns `RuntimeRefusal { code, stage, message }` with canonical JSON encoding; nothing is silently clamped or ignored.
 

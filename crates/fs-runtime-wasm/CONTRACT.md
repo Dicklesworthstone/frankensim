@@ -6,6 +6,12 @@
 ## Public types and semantics
 - `WasmRuntime::load(fsim_bytes, pack_bytes, pack_lengths, seed_override)`: decodes canonical `.fsim` source and length-framed `FSMCDPK\0`/`FSINTPK\0` card packs through `fs-fsim` and lowers through `fs-runtime`.
 - `inputs()`, `set_input()`, `set_input_by_name()`, `probes()`, `snapshot_len()`, `read_probes()`, `step()`, `render_f32()`, `ledger()`, `take_refusal()`, `is_halted()`, `time_s()`, `steps()`.
+- `checkpoint() -> WasmCheckpoint`, `restore(&checkpoint)`: reusable same-runtime
+  rewind of physics, ledger, inputs, sensor history, event limits and halt state.
+  `WasmCheckpoint` exposes `time_s()`, `steps()` and `is_halted()`. Foreign images
+  refuse without mutation. Capture and restore allocate outside AudioWorklet
+  callbacks; these objects are not serialized saves and should be freed by the
+  JavaScript host when no longer needed.
 
 ## Invariants
 Pure Rust (`#![forbid(unsafe_code)]`); delegates all physics, lowering, energy accounting, and admission to `fs-runtime`, `fs-fsim`, and `fs-system`. `slice_packs` validates pack counts (`<= MAX_PACKS = 128`), byte ranges, and exact consumption before forwarding to `AssemblyRuntime::load`.
@@ -27,6 +33,8 @@ None. `wasm-bindgen` is confined to `cfg(target_arch = "wasm32")`.
 
 ## Conformance tests
 Native unit test in `src/lib.rs` and `node --test tests/runtime.test.mjs` verifying dynamic descriptor lookup, bit-for-bit parity on `forced_oscillator.fsim`, `render_f32`, ledger closure, and halt/refusal once-delivery.
+Both test surfaces also check checkpoint replay after an input change and halt,
+including unchanged ledger output and rejection by another runtime.
 
 ## No-claim boundaries
 Runtime transport only; scientific validity belongs to the admitted assembly and cards.

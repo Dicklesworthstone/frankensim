@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use fs_runtime::{AssemblyRuntime, MAX_PACKS, RuntimeRefusal};
+use fs_runtime::{AssemblyRuntime, MAX_PACKS, RuntimeCheckpoint, RuntimeRefusal};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -12,6 +12,36 @@ use wasm_bindgen::prelude::*;
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmRuntime {
     inner: AssemblyRuntime,
+}
+
+/// Reusable in-memory save of one [`WasmRuntime`], including inputs and sensors.
+///
+/// A checkpoint belongs to its originating runtime. It is not a serialized
+/// browser-storage format; call `free()` from JavaScript when no longer needed.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct WasmCheckpoint {
+    inner: RuntimeCheckpoint,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WasmCheckpoint {
+    /// Captured simulation time [s].
+    #[must_use]
+    pub fn time_s(&self) -> f64 {
+        self.inner.time_s()
+    }
+
+    /// Captured accepted kernel steps.
+    #[must_use]
+    pub fn steps(&self) -> u64 {
+        self.inner.steps()
+    }
+
+    /// Whether the runtime was halted when captured.
+    #[must_use]
+    pub fn is_halted(&self) -> bool {
+        self.inner.is_halted()
+    }
 }
 
 fn framing_err(msg: impl Into<String>) -> String {
@@ -97,6 +127,26 @@ impl WasmRuntime {
         self.inner.snapshot_len()
     }
 
+    /// Save physics, inputs, sensors and refusal state for later rewind.
+    ///
+    /// Allocates; call outside an AudioWorklet render callback.
+    pub fn checkpoint(&self) -> Result<WasmCheckpoint, String> {
+        self.inner
+            .checkpoint()
+            .map(|inner| WasmCheckpoint { inner })
+            .map_err(|r| r.to_json())
+    }
+
+    /// Restore a reusable checkpoint from this runtime, including halt state.
+    ///
+    /// A foreign checkpoint refuses without changing the runtime. Allocates;
+    /// call outside an AudioWorklet render callback.
+    pub fn restore(&mut self, checkpoint: &WasmCheckpoint) -> Result<(), String> {
+        self.inner
+            .restore(&checkpoint.inner)
+            .map_err(|r| r.to_json())
+    }
+
     /// Advance by `dt_s` seconds and return total accepted steps.
     pub fn step(&mut self, dt_s: f64) -> Result<u64, String> {
         self.inner
@@ -154,6 +204,44 @@ impl WasmRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_replays_inputs_and_recovers_a_halted_wrapper() {
+        let fsim = include_bytes!("../../../examples/assemblies/forced_oscillator.fsim");
+        let steel: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        );
+        let lengths = [u32::try_from(steel.len()).unwrap()];
+        let mut runtime = WasmRuntime::load(fsim, steel, &lengths, None).unwrap();
+        runtime.step(0.001).unwrap();
+        runtime.set_input_by_name("load", -5.0).unwrap();
+        let saved = runtime.checkpoint().unwrap();
+        assert_eq!(saved.time_s(), runtime.time_s());
+        assert_eq!(saved.steps(), runtime.steps());
+        assert!(!saved.is_halted());
+        let mut expected = [0.0; 16];
+        assert_eq!(
+            runtime.render_f32(0, 0.001, 1, &mut expected),
+            expected.len()
+        );
+        let ledger = runtime.ledger();
+        assert!(runtime.step(-1.0).is_err());
+        runtime.restore(&saved).unwrap();
+        assert!(!runtime.is_halted());
+        assert!(runtime.take_refusal().is_none());
+        let mut actual = [0.0; 16];
+        assert_eq!(runtime.render_f32(0, 0.001, 1, &mut actual), actual.len());
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        assert_eq!(runtime.ledger(), ledger);
+        let mut other = WasmRuntime::load(fsim, steel, &lengths, None).unwrap();
+        assert!(
+            other
+                .restore(&saved)
+                .unwrap_err()
+                .contains("checkpoint-restore-refused")
+        );
+        assert_eq!(other.time_s(), 0.0);
+    }
 
     #[test]
     fn forced_oscillator_native_matches_wasm_parity_bits() {

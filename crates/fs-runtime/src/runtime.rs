@@ -1,5 +1,8 @@
 //! Core zero-allocation runtime over a sealed [`System`].
 
+mod checkpoint;
+pub use checkpoint::RuntimeCheckpoint;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
