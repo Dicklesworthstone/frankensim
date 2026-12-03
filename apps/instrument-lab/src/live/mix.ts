@@ -25,7 +25,7 @@ export interface LiveMix {
   dropLane(id: string): void;
   /**
    * Discard queued audio at context frames >= `from` (default: now) of lane `id`, or of every
-   * lane; audio stamped with an epoch below `epoch` is refused from then on (see lane resync).
+   * lane; older-epoch audio still in flight is kept only before `from` (see lane resync).
    */
   flush(opts?: { id?: string; from?: number; epoch?: number }): void;
   onStats(listener: (frame: number, lanes: Record<string, LaneStats>) => void): () => void;

@@ -15,7 +15,7 @@
 //   main -> node.port   {type:'flush', id?, from?, epoch?}  discard queued audio of lane `id`
 //                       (every lane when omitted) at context frames >= `from` (default: now).
 //                       With `epoch`, only audio stamped with an older epoch is discarded, and
-//                       older audio still in flight is refused when it arrives. Used to stop a
+//                       older audio still in flight is kept only before `from`. Used to stop a
 //                       fixed score that the lanes rendered far ahead; nothing is faded here.
 //   lane -> mix         {type:'audio', frame, channels:[Float32Array, ...], epoch?, rest?}
 //                       `frame` = context frame of the first sample (transfer the buffers).
@@ -64,7 +64,7 @@ class FsLiveMix extends AudioWorkletProcessor {
     if (!message || typeof message !== 'object') return;
     if (message.type === 'lane' && message.port) {
       this.forget(message.id);
-      const lane = { port: message.port, queue: [], lateFrames: 0, gapFrames: 0, end: undefined, marked: false, streaming: false };
+      const lane = { port: message.port, queue: [], lateFrames: 0, gapFrames: 0, end: undefined, marked: false, streaming: false, flushes: [] };
       message.port.onmessage = (event) => this.receive(lane, event.data);
       this.lanes.set(message.id, lane);
       message.port.postMessage({ type: 'clock', frame: currentFrame, sampleRate, wallMs: Date.now() });
@@ -90,18 +90,42 @@ class FsLiveMix extends AudioWorkletProcessor {
         lane.queue = kept;
         lane.end = undefined; // what follows a flush is not measured against what came before
         lane.streaming = false;
-        if (epoch !== undefined) lane.epoch = epoch;
+        if (epoch !== undefined) {
+          // The control port and producer port have no common delivery order. Apply the same
+          // cutoff to old audio that is still in flight as to the audio already in the queue.
+          lane.flushes.push({ from, epoch });
+          this.advanceEpoch(lane, currentFrame);
+        }
+      }
+    }
+  }
+
+  // A passed cutoff rejects older epochs altogether. Retain future cutoffs separately so a
+  // stop/seek can preserve its scheduled fade tail regardless of which port delivers first.
+  advanceEpoch(lane, frame) {
+    for (let i = lane.flushes.length - 1; i >= 0; i--) {
+      const flush = lane.flushes[i];
+      if (flush.from <= frame) {
+        lane.epoch = Math.max(lane.epoch ?? -Infinity, flush.epoch);
+        lane.flushes.splice(i, 1);
       }
     }
   }
 
   receive(lane, message) {
     if (!message || message.type !== 'audio' || !Array.isArray(message.channels) || !message.channels.length) return;
-    const len = message.channels[0].length;
+    let len = message.channels[0].length;
     const frame = Math.round(message.frame);
     if (!len || !Number.isFinite(frame)) return;
     const epoch = Number.isFinite(message.epoch) ? message.epoch : 0;
-    if (lane.epoch !== undefined && epoch < lane.epoch) return; // rendered before a flush: stale
+    this.advanceEpoch(lane, currentFrame);
+    if (lane.epoch !== undefined && epoch < lane.epoch) return; // its cutoff has already played
+    for (const flush of lane.flushes) {
+      if (epoch < flush.epoch) len = Math.min(len, flush.from - frame);
+    }
+    if (len <= 0) return;
+    const channels = len === message.channels[0].length
+      ? message.channels : message.channels.map((x) => x.subarray(0, len));
     if (typeof message.rest === 'boolean') {
       lane.marked = true;
       if (!message.rest && lane.end !== undefined && frame > lane.end) lane.gapFrames += frame - lane.end;
@@ -118,7 +142,7 @@ class FsLiveMix extends AudioWorkletProcessor {
     // producers send in order; keep the queue sorted even if one does not
     let i = q.length;
     while (i > 0 && q[i - 1].frame > frame) i--;
-    q.splice(i, 0, { frame, channels: message.channels, len, epoch });
+    q.splice(i, 0, { frame, channels, len, epoch });
   }
 
   process(_inputs, outputs) {
@@ -128,6 +152,7 @@ class FsLiveMix extends AudioWorkletProcessor {
     const f0 = currentFrame;
     const f1 = f0 + n;
     for (const lane of this.lanes.values()) {
+      this.advanceEpoch(lane, f0);
       const q = lane.queue;
       let covered = 0;
       for (let k = 0; k < q.length; k++) {
