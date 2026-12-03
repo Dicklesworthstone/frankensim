@@ -289,7 +289,16 @@ fn containers() -> JsonValue {
     ])
 }
 
-fn chiller(id: &str, model: &str, setpoint_k: f64, ua: f64, c: f64, speed: f64) -> JsonValue {
+/// A blast chiller holding `slides` 12 x 20 in hotel pans.
+fn chiller(
+    id: &str,
+    model: &str,
+    setpoint_k: f64,
+    ua: f64,
+    c: f64,
+    speed: f64,
+    slides: f64,
+) -> JsonValue {
     o(&[
         ("id", s(id)),
         ("kind", s("blast_chiller")),
@@ -306,6 +315,7 @@ fn chiller(id: &str, model: &str, setpoint_k: f64, ua: f64, c: f64, speed: f64) 
         ("heat_capacity_j_k", n(c)),
         ("air_rh", n(0.85)),
         ("air_speed_m_s", n(speed)),
+        ("pan_positions", n(slides)),
     ])
 }
 
@@ -319,6 +329,7 @@ fn devices(walk_in: bool) -> JsonValue {
             ("air_speed_m_s", n(0.5)),
         ]));
     }
+    // A 20-pan roll-in's rack takes 20 full sheet pans, 40 hotel pans; a five-pan reach-in five.
     d.push(chiller(
         "blast-20",
         "blast_chiller_20pan",
@@ -326,6 +337,7 @@ fn devices(walk_in: bool) -> JsonValue {
         8.0,
         250_000.0,
         3.0,
+        40.0,
     ));
     d.push(chiller(
         "blast-5",
@@ -334,6 +346,7 @@ fn devices(walk_in: bool) -> JsonValue {
         3.0,
         60_000.0,
         4.0,
+        5.0,
     ));
     d.push(o(&[
         ("id", s("ice-bath")),
@@ -486,7 +499,7 @@ fn cooling(full: bool) -> JsonValue {
                     ("device", s("blast-5")),
                     (
                         "loads",
-                        JsonValue::Array(vec![load("marinara", "open-2in", 48.0)]),
+                        JsonValue::Array(vec![load("marinara", "open-2in", 24.0)]),
                     ),
                 ]),
             ]),
@@ -711,10 +724,9 @@ fn catering_day_pans_chillers_and_holders() {
             "{p}: ice bath vs walk-in"
         );
     }
-    // One pan in the small chiller passes; four dozen at once outrun its coil, warm its air and
-    // fail. (Two dozen, 190 kg, still passed: the coil card's 3.8 kW at -30 C is several times
-    // what five-pan units are rated to pull down, and nothing caps the pans a cabinet holds;
-    // frankensim-hzfis.19.)
+    // One pan in the small chiller passes; two dozen at once outrun its coil (rated like the
+    // five-pan units it stands for: about 20 kg pulled down in 90 min), warm its air, fail, and
+    // are flagged as more pans than its five slides hold.
     let alone = run_row(&report, "marinara", "open-2in", "blast-5");
     assert!(truth(at(alone, &["passes"])));
     let rush = arr(at(&report, &["cooling", "batches"]))
@@ -733,6 +745,10 @@ fn catering_day_pans_chillers_and_holders() {
     assert!(
         flags(&report, "COOLING_BATCH_FAILS_TWO_STAGE_RULE")
             .contains(&"rush-small-chiller".to_owned())
+    );
+    assert!(!truth(at(rush, &["fits"])));
+    assert!(
+        flags(&report, "COOLING_BATCH_OVER_CAPACITY").contains(&"rush-small-chiller".to_owned())
     );
     // The walk-in with a 3 in pan fails the rule and is flagged.
     assert!(

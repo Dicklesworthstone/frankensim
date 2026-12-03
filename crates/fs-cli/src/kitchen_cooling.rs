@@ -15,7 +15,9 @@
 //! are read at the core (mid-depth, where a probe at the pan's centre reads) and at the worst
 //! point (the warmest cell), and the rule is judged at the worst point. The device's air is one
 //! node with its own refrigeration and thermostat that the food's heat and vapour load, so a
-//! batch that outruns the coil warms the air and slows every pan in it.
+//! batch that outruns the coil warms the air and slows every pan in it. A blast chiller given
+//! `pan_positions` reports whether a batch fits its slides (`fits`); a batch that does not is
+//! still run, and kitchen-run flags it.
 //!
 //! Each product gets a procedure card: for each device, the deepest requested container that
 //! passes, when its centre should reach each stage, and when to check it.
@@ -226,6 +228,9 @@ struct Chiller {
     ua_w_k: f64,
     c_j_k: f64,
     rh: f64,
+    /// Pan slides the cabinet has, when the request gives them: a batch of more pans still runs
+    /// but is flagged as not fitting.
+    pan_positions: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -537,6 +542,10 @@ fn parse_device(v: &JsonValue, p: &str, dir: &Path) -> Result<Device, String> {
                 ua_w_k: num_in(m, "cabinet_ua_w_k", p, 0.0, 500.0)?,
                 c_j_k: num_in(m, "heat_capacity_j_k", p, 1.0e3, 1.0e8)?,
                 rh: num_in(m, "air_rh", p, 0.0, 1.0)?,
+                pan_positions: match field(m, "pan_positions") {
+                    Some(_) => Some(whole_in(m, "pan_positions", p, 1.0, 200.0)? as usize),
+                    None => None,
+                },
             })
         }
         "held_air" => Kind::HeldAir {
@@ -1894,6 +1903,16 @@ pub(crate) fn section(
                 ("loads", JsonValue::Array(loads)),
                 ("passes", JsonValue::Bool(all)),
             ];
+            if let Kind::Chiller(Chiller {
+                pan_positions: Some(slots),
+                ..
+            }) = &d.kind
+            {
+                let pans: usize = b.loads.iter().map(|l| l.pans).sum();
+                row.push(("pans", num(pans as f64)));
+                row.push(("pan_positions", num(*slots as f64)));
+                row.push(("fits", JsonValue::Bool(pans <= *slots)));
+            }
             if run.clamped > 0 {
                 row.push(("coil_card_clamped_steps", num(run.clamped as f64)));
             }
@@ -2038,6 +2057,7 @@ mod tests {
                 ua_w_k: 3.0,
                 c_j_k: 60_000.0,
                 rh: 0.8,
+                pan_positions: None,
             }),
         }
     }

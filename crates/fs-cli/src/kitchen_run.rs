@@ -2615,6 +2615,16 @@ fn cooling_flags(r: &JsonValue, out: &mut Vec<Flag>) {
             }
         }
     }
+    for row in items(key(cooling, "batches")) {
+        if matches!(key(row, "fits"), Some(JsonValue::Bool(false))) {
+            if let Some(id) = string_of(key(row, "batch_id")) {
+                out.push(Flag {
+                    code: "COOLING_BATCH_OVER_CAPACITY",
+                    subject: id.to_owned(),
+                });
+            }
+        }
+    }
 }
 
 fn oil_flags(r: &JsonValue, out: &mut Vec<Flag>) {

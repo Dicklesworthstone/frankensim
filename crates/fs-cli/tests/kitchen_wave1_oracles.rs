@@ -586,7 +586,7 @@ fn oracle_1_walkin_btuwall_and_fda_cooling() {
     let amb_derate = coil_walkin["amb_derate_per_k"];
     let cd_card = door_bare["discharge_coeff_cd"];
     assert!((cd_card - GOSNEY_OLAMA_CD).abs() < 1.0e-9);
-    assert!((coil_blast["q_nom_w"] - 14_500.0).abs() < 1.0);
+    assert!((coil_blast["q_nom_w"] - 6_500.0).abs() < 1.0);
 
     // 1C. Gosney-Olama doorway infiltration: bare vs vinyl strip curtain & Cd=0.663 vs 0.61.
     let ambient = MoistAirState::new(305.15, 0.55); // 90 F, 55% RH kitchen
