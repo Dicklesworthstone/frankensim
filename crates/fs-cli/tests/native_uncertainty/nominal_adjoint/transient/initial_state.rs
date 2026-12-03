@@ -22,9 +22,10 @@ fn initial_study(fixture: &Fixture, enthalpy: bool, controlled: bool, peak: bool
         (true, false) => "initial-specific-enthalpy :entity \"air\" :low -50J/kg :high 50J/kg",
         (true, true) => "initial-specific-enthalpy :entity \"air\" :low 318.5J/kg :high 418.5J/kg",
     };
-    let mut source = study_text(false, false, controlled)
-        .replace(":wall-time 120s", ":wall-time 240s")
-        .replace("convection-temperature :entity \"air\" :low 294K :high 300K", coordinate);
+    let mut source = study_text(false, false, controlled).replace(
+        "convection-temperature :entity \"air\" :low 294K :high 300K",
+        coordinate,
+    );
     if peak { source = source.replace(":qoi \"temperature-max\"", ":qoi \"temperature-peak\""); }
     std::fs::write(fixture.sources.join("study.fsim"), &source).unwrap();
     source

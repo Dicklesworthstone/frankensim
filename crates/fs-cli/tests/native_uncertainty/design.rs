@@ -5,9 +5,13 @@ use super::*;
 use fs_project::{ConductionTransient, TransientInitialTemperature, TransientRegionCapacity, spec::dims};
 use fs_qty::QtyAny;
 
+// Real elapsed time, as for STUDY. In an unoptimized test build the
+// single-case designs finished 6 evaluations in 240 s, and the two-case
+// designs (design/cases.rs) 13 case evaluations in 900 s without bracketing
+// their target.
 const DESIGN: &str = r#"(fsim-native-design-study
     :version 1 :project "cooling-reference.fsim" :evaluations 32 :seed 29
-    :wall-time 240s :qoi "temperature-max"
+    :wall-time 3600s :qoi "temperature-max"
     :geometry ((mesh :role "enclosure" :path "plate.stl" :unit "m" :max-hole-edges 0))
     :materials ("aa6061.fsmcdpk") :interfaces ()
     :control (regional-power :entity "air" :minimum 0W :maximum 16W :tolerance 0.05W)

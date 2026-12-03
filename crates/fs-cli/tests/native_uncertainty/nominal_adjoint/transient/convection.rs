@@ -75,7 +75,6 @@ fn fixture(controlled: bool) -> Fixture {
         fixture.sources.join("gray-surface.fsmcdpk")).unwrap();
     write_project(&fixture);
     let text = study_text(false, false, controlled)
-        .replace(":wall-time 120s", ":wall-time 240s")
         .replace(":materials (\"aa6061.fsmcdpk\")",
             ":materials (\"nonlinear.fsmcdpk\" \"gray-surface.fsmcdpk\")")
         .replace("(uniform :name \"power\" :target power :entity \"air\" :low 4W :high 6W)",

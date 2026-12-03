@@ -37,12 +37,10 @@ fn storage_study(fixture: &Fixture, enthalpy: bool, controlled: bool, peak: bool
     } else {
         "thermal-capacity-scale :entity \"thermal-storage\" :low 1 :high 2"
     };
-    let mut source = study_text(false, false, controlled)
-        .replace(":wall-time 120s", ":wall-time 240s")
-        .replace(
-            "convection-temperature :entity \"air\" :low 294K :high 300K",
-            coordinate,
-        );
+    let mut source = study_text(false, false, controlled).replace(
+        "convection-temperature :entity \"air\" :low 294K :high 300K",
+        coordinate,
+    );
     if peak {
         source = source.replace(":qoi \"temperature-max\"", ":qoi \"temperature-peak\"");
     }

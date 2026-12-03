@@ -67,9 +67,11 @@ fn g1_schedule_samples_match_independently_scaled_native_trajectories() {
     }
 }
 
+// Real elapsed time, as for STUDY: an unoptimized test build finished 5
+// evaluations of this transient pulse design in 240 s and 12 in 900 s.
 const DESIGN: &str = r#"(fsim-native-design-study
     :version 1 :project "cooling-reference.fsim" :evaluations 32 :seed 29
-    :wall-time 240s :qoi "temperature-max"
+    :wall-time 3600s :qoi "temperature-max"
     :geometry ((mesh :role "enclosure" :path "plate.stl" :unit "m" :max-hole-edges 0))
     :materials ("aa6061.fsmcdpk") :interfaces ()
     :control (power-schedule-scale :entity "air" :minimum 0 :maximum 2 :tolerance 0.001)

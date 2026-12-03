@@ -54,7 +54,7 @@ fn write_project(fixture: &Fixture) {
 }
 
 fn study(fixture: &Fixture, controlled: bool, qmc: bool) -> String {
-    let mut text = study_text(false, qmc, controlled);
+    let text = study_text(false, qmc, controlled);
     // Include pressure alongside temperature to exercise the same projection
     // on the report-only calibration project and every raw trajectory.
     let mut project = fixture.project.clone();
@@ -72,7 +72,6 @@ fn study(fixture: &Fixture, controlled: bool, qmc: bool) -> String {
     )
     .unwrap();
     // The same declared sampling law is used with and without calibration.
-    text = text.replace(":wall-time 120s", ":wall-time 240s");
     std::fs::write(fixture.sources.join("study.fsim"), &text).unwrap();
     text
 }
@@ -291,9 +290,10 @@ fn g1_g5_enthalpy_bath_mean_control_matches_physics_and_survives_resume() {
             temperature: QtyAny::new(297.0, dims::TEMPERATURE),
         };
         write_project(&fixture);
-        let text = study_text(false, false, controlled)
-            .replace(":target convection-temperature", ":target fixed-temperature")
-            .replace(":wall-time 120s", ":wall-time 240s");
+        let text = study_text(false, false, controlled).replace(
+            ":target convection-temperature",
+            ":target fixed-temperature",
+        );
         std::fs::write(fixture.sources.join("study.fsim"), text).unwrap();
         fixture
     };
@@ -428,11 +428,9 @@ fn g1_g3_history_calibration_keeps_raw_samples_and_differentiates_retained_htc()
             }).collect(),
     }];
     write_project(&fixture);
-    // The wall budget is real elapsed time: run alone in an unoptimized test
-    // build, these history solves finished 2 of 4 samples in 120 s.
-    let raw = STUDY.replace("convection-temperature", "convection-coefficient")
-        .replace(":low 294K :high 300K", ":low 4W/m^2/K :high 8W/m^2/K")
-        .replace(":wall-time 120s", ":wall-time 600s");
+    let raw = STUDY
+        .replace("convection-temperature", "convection-coefficient")
+        .replace(":low 294K :high 300K", ":low 4W/m^2/K :high 8W/m^2/K");
     std::fs::write(fixture.sources.join("study.fsim"), &raw).unwrap();
     let raw_result = fixture.study(None, fs_cli::exit::SUCCESS);
     let (_, raw_report) = fixture.report(&raw_result);

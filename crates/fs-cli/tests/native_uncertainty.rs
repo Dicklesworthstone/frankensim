@@ -24,9 +24,13 @@ use json_read::JsonValue;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// The wall budget is real elapsed time, and no test here checks it: the
+// budget-exhaustion tests use sample and evaluation caps. In an unoptimized
+// test build running four tests at once, studies capped at 120 s stopped
+// before their last sample.
 const STUDY: &str = r#"(fsim-uncertainty-study
     :version 1 :project "cooling-reference.fsim" :samples 4 :seed 29
-    :wall-time 120s :method monte-carlo :correlation independent :qoi "temperature-max"
+    :wall-time 900s :method monte-carlo :correlation independent :qoi "temperature-max"
     :geometry ((mesh :role "enclosure" :path "plate.stl" :unit "m" :max-hole-edges 0))
     :materials ("aa6061.fsmcdpk") :interfaces ()
     :parameters (
