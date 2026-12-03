@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	guitar-cherry-wild-3ply-fpl-gtr282-shell
+redistribution	permitted	Published scientific facts (FPL-GTR-282 Black Cherry public domain; Bremaud et al. 2011 hardwood median loss) combined via Classical Lamination Theory (0/90/0 equal-ply cross-laminated homogenization, authored-estimate)
+citation	Forest Products Laboratory (2021), Wood Handbook, FPL-GTR-282, Chapter 5 (Cherry, black, Prunus serotina); Bremaud, Gril and Thibaut (2011) Wood Sci Technol 45:735-754 Table 4 hardwoods median; 3-ply [0/90/0] CLT effective laminate homogenization derived for Seagull S6 Wild Cherry back and sides
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1

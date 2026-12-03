@@ -1,0 +1,91 @@
+frankensim.matdb-source.v1
+observation	wh-cherry-3ply-shell	Three-ply cross-laminated Wild Cherry (Prunus serotina, [0/90/0] layup) for Seagull S6 acoustic guitar back and ribs	FPL-GTR-282 Black Cherry (E_L=11.33 GPa, E_R/E_L=0.197, G_LR/E_L=0.147, G_LT/E_L=0.097, nu_LR=0.392, hardwood-mean G_RT/E_L, rho=560 kg/m3) homogenized as a symmetric 3-ply [0/90/0] cross-ply laminate (85% outer-ply / 15% cross-ply bending-membrane blend; +4% adhesive density allowance -> 582.4 kg/m3)	Derived/authored-estimate laminate closure resolving u-cherry-laminate; static handbook moduli declared valid 0 to 2 pi 2000 rad/s
+observation	bremaud-hardwood-lam-loss	Hardwood-median directional loss factors (Bremaud, Gril & Thibaut 2011 Table 4, eta_L=8.1e-3 + 10% laminate adhesive damping -> 8.9e-3)	eta_L=0.0089, eta_R=0.02385, eta_LR=0.01905, eta_LT=eta_RT=0.02020; Adams-Bacon Kelvin-Voigt viscosities at omega_ref = 2 pi 200 rad/s	Derived/authored-estimate surrogate for 3-ply Wild Cherry laminate
+scalar	density	wh-cherry-3ply-shell	density	582.4	kg/m^3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	T	280	320	K
+validity	density	omega	0	12566.37	rad/s
+scalar	young_modulus_1	wh-cherry-3ply-shell	young_modulus_1	1.005689912e+10	Pa	constant
+uncertainty	young_modulus_1	unstated	-	-	-	-
+validity	young_modulus_1	T	280	320	K
+validity	young_modulus_1	omega	0	12566.37	rad/s
+scalar	young_modulus_2	wh-cherry-3ply-shell	young_modulus_2	3629768206	Pa	constant
+uncertainty	young_modulus_2	unstated	-	-	-	-
+validity	young_modulus_2	T	280	320	K
+validity	young_modulus_2	omega	0	12566.37	rad/s
+scalar	poisson_ratio_12	wh-cherry-3ply-shell	poisson_ratio_12	0.2432635061	1	constant
+uncertainty	poisson_ratio_12	unstated	-	-	-	-
+validity	poisson_ratio_12	T	280	320	K
+validity	poisson_ratio_12	omega	0	12566.37	rad/s
+scalar	shear_modulus_12	wh-cherry-3ply-shell	shear_modulus_12	1665510000	Pa	constant
+uncertainty	shear_modulus_12	unstated	-	-	-	-
+validity	shear_modulus_12	T	280	320	K
+validity	shear_modulus_12	omega	0	12566.37	rad/s
+scalar	shear_modulus_13	wh-cherry-3ply-shell	shear_modulus_13	967865250	Pa	constant
+uncertainty	shear_modulus_13	unstated	-	-	-	-
+validity	shear_modulus_13	T	280	320	K
+validity	shear_modulus_13	omega	0	12566.37	rad/s
+scalar	shear_modulus_23	wh-cherry-3ply-shell	shear_modulus_23	355856416.7	Pa	constant
+uncertainty	shear_modulus_23	unstated	-	-	-	-
+validity	shear_modulus_23	T	280	320	K
+validity	shear_modulus_23	omega	0	12566.37	rad/s
+scalar	plane_stress_viscosity_11	bremaud-hardwood-lam-loss	plane_stress_viscosity_11	72781.42657	Pa*s	constant
+uncertainty	plane_stress_viscosity_11	unstated	-	-	-	-
+validity	plane_stress_viscosity_11	T	280	320	K
+validity	plane_stress_viscosity_11	omega	0	12566.37	rad/s
+scalar	plane_stress_viscosity_22	bremaud-hardwood-lam-loss	plane_stress_viscosity_22	70399.59428	Pa*s	constant
+uncertainty	plane_stress_viscosity_22	unstated	-	-	-	-
+validity	plane_stress_viscosity_22	T	280	320	K
+validity	plane_stress_viscosity_22	omega	0	12566.37	rad/s
+scalar	plane_stress_viscosity_66	bremaud-hardwood-lam-loss	plane_stress_viscosity_66	25243.01123	Pa*s	constant
+uncertainty	plane_stress_viscosity_66	unstated	-	-	-	-
+validity	plane_stress_viscosity_66	T	280	320	K
+validity	plane_stress_viscosity_66	omega	0	12566.37	rad/s
+scalar	plane_stress_viscosity_12	bremaud-hardwood-lam-loss	plane_stress_viscosity_12	11757.91042	Pa*s	constant
+uncertainty	plane_stress_viscosity_12	unstated	-	-	-	-
+validity	plane_stress_viscosity_12	T	280	320	K
+validity	plane_stress_viscosity_12	omega	0	12566.37	rad/s
+scalar	plane_stress_viscosity_16	bremaud-hardwood-lam-loss	plane_stress_viscosity_16	0	Pa*s	constant
+uncertainty	plane_stress_viscosity_16	unstated	-	-	-	-
+validity	plane_stress_viscosity_16	T	280	320	K
+validity	plane_stress_viscosity_16	omega	0	12566.37	rad/s
+scalar	plane_stress_viscosity_26	bremaud-hardwood-lam-loss	plane_stress_viscosity_26	0	Pa*s	constant
+uncertainty	plane_stress_viscosity_26	unstated	-	-	-	-
+validity	plane_stress_viscosity_26	T	280	320	K
+validity	plane_stress_viscosity_26	omega	0	12566.37	rad/s
+scalar	transverse_shear_viscosity_13	bremaud-hardwood-lam-loss	transverse_shear_viscosity_13	15560.40503	Pa*s	constant
+uncertainty	transverse_shear_viscosity_13	unstated	-	-	-	-
+validity	transverse_shear_viscosity_13	T	280	320	K
+validity	transverse_shear_viscosity_13	omega	0	12566.37	rad/s
+scalar	transverse_shear_viscosity_23	bremaud-hardwood-lam-loss	transverse_shear_viscosity_23	5721.116627	Pa*s	constant
+uncertainty	transverse_shear_viscosity_23	unstated	-	-	-	-
+validity	transverse_shear_viscosity_23	T	280	320	K
+validity	transverse_shear_viscosity_23	omega	0	12566.37	rad/s
+scalar	transverse_shear_viscosity_13_23	bremaud-hardwood-lam-loss	transverse_shear_viscosity_13_23	0	Pa*s	constant
+uncertainty	transverse_shear_viscosity_13_23	unstated	-	-	-	-
+validity	transverse_shear_viscosity_13_23	T	280	320	K
+validity	transverse_shear_viscosity_13_23	omega	0	12566.37	rad/s
+scalar	loss_factor_1	bremaud-hardwood-lam-loss	loss_factor_1	0.0089	1	constant
+uncertainty	loss_factor_1	unstated	-	-	-	-
+validity	loss_factor_1	T	280	320	K
+validity	loss_factor_1	omega	314.1592654	6283.185307	rad/s
+scalar	loss_factor_2	bremaud-hardwood-lam-loss	loss_factor_2	0.023852	1	constant
+uncertainty	loss_factor_2	unstated	-	-	-	-
+validity	loss_factor_2	T	280	320	K
+validity	loss_factor_2	omega	314.1592654	6283.185307	rad/s
+scalar	loss_factor_12	bremaud-hardwood-lam-loss	loss_factor_12	0.019046	1	constant
+uncertainty	loss_factor_12	unstated	-	-	-	-
+validity	loss_factor_12	T	280	320	K
+validity	loss_factor_12	omega	314.1592654	6283.185307	rad/s
+scalar	loss_factor_13	bremaud-hardwood-lam-loss	loss_factor_13	0.020203	1	constant
+uncertainty	loss_factor_13	unstated	-	-	-	-
+validity	loss_factor_13	T	280	320	K
+validity	loss_factor_13	omega	314.1592654	6283.185307	rad/s
+scalar	loss_factor_23	bremaud-hardwood-lam-loss	loss_factor_23	0.020203	1	constant
+uncertainty	loss_factor_23	unstated	-	-	-	-
+validity	loss_factor_23	T	280	320	K
+validity	loss_factor_23	omega	314.1592654	6283.185307	rad/s
+scalar	constant_loss_reference_omega	bremaud-hardwood-lam-loss	constant_loss_reference_omega	1256.637061	rad/s	constant
+uncertainty	constant_loss_reference_omega	unstated	-	-	-	-
+validity	constant_loss_reference_omega	T	280	320	K
+validity	constant_loss_reference_omega	omega	0	12566.37	rad/s

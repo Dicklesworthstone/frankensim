@@ -1,0 +1,13 @@
+frankensim.matdb-source.v1
+surface_a	Al2O3 alumina ceramic	purity, grain size and supplier unstated by source	9.5 mm diameter spherical ball counter-body; initial surface roughness Ra unstated by source	1	liu-2025-al2o3-9p5mm-ball
+surface_b	AISI M2 high-speed tool steel	as-received annealed (AR M2): alpha-ferrite matrix + M6C/M23C6/MC carbides; Table 3 hardness 360 +/- 3 HV0.2; Table 1 wt% Fe bal., W 8.52, Mo 6.52, Cr 3.33, V 2.13, Mn 0.31, Ni 0.29, Si 0.23, C 0.90	ground sequentially to #5000 SiC paper and polished with 1 um diamond paste; numeric Ra unstated by source	1	liu-2025-m2-ar-polished-flat
+context	dry-unlubricated-contact	-	ambient-laboratory-air-at-298.15-K-humidity-unstated	ASTM-G133-05-reciprocating-dry-sliding-200-s-20-m
+observation	ar-m2-vs-al2o3-dry-astm-g133	9.5 mm Al2O3 ceramic ball sliding against AR M2 (as-received annealed AISI M2, 360 +/- 3 HV0.2) flat specimen	Bruker UMT TriboLab TL-18-12-175 reciprocating ball-on-flat tribometer conforming to ASTM G133-05 at 25 C (298.15 K), 200 N normal load, 10 mm stroke length, 5 Hz oscillation frequency, 200 s duration (Section 2.5 and Table 3)	Source Table 3 prints an average kinetic friction coefficient of 0.55 +/- 0.01 for AR M2 (as-received annealed AISI M2, 360 +/- 3 HV0.2) sliding dry against a 9.5 mm diameter Al2O3 alumina ball under ASTM G133-05 reciprocating sliding (200 N load, 10 mm stroke, 5 Hz oscillation frequency -> 0.10 m/s mean speed, 200 s duration -> 20 m total sliding distance, 25 C = 298.15 K). Section 2.5 does not state the exact replicate count for wear tests or whether the printed +/- dispersion is one standard deviation or a coverage interval; this pack encodes the printed +/- value as an absolute half-width at confidence 0.68 by convention rather than a traceable coverage interval. Alumina ball purity, grade, supplier and surface roughness Ra, ambient relative humidity, and post-polishing steel Ra are unstated by the source. No static friction, lubricated-contact, watch-oil, single-crystal sapphire or other-load authority.
+scalar	friction-mean	ar-m2-vs-al2o3-dry-astm-g133	kinetic-friction-coefficient	0.55	1	constant
+uncertainty	friction-mean	absolute	0.01	1	0.68	1
+validity	friction-mean	T	298.15	298.15	K
+validity	friction-mean	normal_force	200	200	N
+validity	friction-mean	stroke_length	0.010	0.010	m
+validity	friction-mean	oscillation_frequency	5	5	Hz
+validity	friction-mean	test_duration	200	200	s
+validity	friction-mean	ball_diameter	0.0095	0.0095	m

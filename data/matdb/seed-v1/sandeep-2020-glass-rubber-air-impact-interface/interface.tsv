@@ -1,0 +1,15 @@
+frankensim.matdb-source.v1
+surface_a	Commercial smooth spherical glass balls	source Table 1: density 2.60 t/m^3 (2600 kg/m^3), Young's modulus 58 GPa, Poisson ratio 0.30; glass chemistry unstated by source	smooth spherical surfaces of 3 and 4 mm nominal diameter; Table 1 RMS roughness Sq: 58 +/- 18 nm (3 mm), 67 +/- 23 nm (4 mm)	1	sandeep-2020-smooth-glass-sphere-face
+surface_b	Rubber block	source Table 1: density 1.50 t/m^3 (1500 kg/m^3), Young's modulus 0.1 GPa, Poisson ratio 0.50 (after Holownia [40]); elastomer polymer formulation and Shore hardness unstated by source	flat 9 x 9 x 6 cm base block, Table 1 optical-profiler RMS surface roughness Sq 270 +/- 42 nm (20 x 20 um FOV, 10 random locations)	1	sandeep-2020-rubber-block-face
+context	dry-normal-impact-contact	-	ambient-laboratory-air-inside-perspex-chamber-temperature-unstated	fresh-single-drop-rebound-ten-trials-per-state
+observation	smooth-glass-on-rubber	3 and 4 mm smooth spherical glass grains dropped vertically onto a flat 9 x 9 x 6 cm rubber block from drop heights 155, 217 and 300 mm (impact velocities 1.74, 2.06 and 2.43 m/s)	in-house micromechanical drop-impact apparatus with twin-solenoid release and 1000 fps high-speed photography inside a Perspex chamber; 10 trials per grain size and velocity (Section 2 and Table 2)	Source Table 2 prints newly measured mean normal coefficients of restitution across 10 trials per point for smooth glass spheres on the flat rubber block at impact velocities 1.74, 2.06 and 2.43 m/s: 3 mm (0.43, 0.43, 0.43) and 4 mm (0.46, 0.45, 0.45). The 2 mm smooth-glass rubber row in Table 2 carries '*' citations to prior publication Sandeep et al. [22] at 1.74 and 2.43 m/s and is strictly excluded so this pack contains primary measurements only. Section 3 reports a global standard-deviation range of 0.004 to 0.013 across all smooth-glass combinations (brass, granite and rubber combined) without printing per-cell standard deviations, so per-claim uncertainty is left unstated here. Rough 3 mm glass (Sq = 387 +/- 81 nm; 0.41 at 1.74 m/s, 0.42 at 2.43 m/s) is not mixed into this smooth-glass pack. Linear interpolation between velocity knots is this pack's choice. Ambient temperature, relative humidity and elastomer polymer grade/Shore hardness are unstated by the source. No sliding friction, oblique-impact, 2 mm-grain or other-elastomer authority.
+curve	cor-3mm-smooth	smooth-glass-on-rubber	coefficient-of-restitution	impact_velocity	m/s	1	1.74:0.43,2.06:0.43,2.43:0.43	linear
+curve	cor-4mm-smooth	smooth-glass-on-rubber	coefficient-of-restitution	impact_velocity	m/s	1	1.74:0.46,2.06:0.45,2.43:0.45	linear
+uncertainty	cor-3mm-smooth	unstated	-	-	-	-
+uncertainty	cor-4mm-smooth	unstated	-	-	-	-
+validity	cor-3mm-smooth	impact_velocity	1.74	2.43	m/s
+validity	cor-3mm-smooth	grain_diameter	0.003	0.003	m
+validity	cor-3mm-smooth	source_temperature_ambient_unstated	1	1	1
+validity	cor-4mm-smooth	impact_velocity	1.74	2.43	m/s
+validity	cor-4mm-smooth	grain_diameter	0.004	0.004	m
+validity	cor-4mm-smooth	source_temperature_ambient_unstated	1	1	1

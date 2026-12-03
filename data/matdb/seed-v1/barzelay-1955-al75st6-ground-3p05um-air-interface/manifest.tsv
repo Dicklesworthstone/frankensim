@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	barzelay-1955-al75st6-ground-3p05um-air-interface
+redistribution	permitted	NTRS 19930084169 (NACA TN 3295) records the copyright determination GOV_PUBLIC_USE_PERMITTED and marks it as containing no third-party material; attributed factual rows only, no table or figure reproduced
+citation	Barzelay, M. E., Tong, K. N., and Holloway, G. F., Effect of Pressure on Thermal Conductance of Contact Joints, National Advisory Committee for Aeronautics Technical Note 3295 (NACA TN 3295), May 1955, NTRS 19930084169
+license	NTRS 19930084169 copyright determination GOV_PUBLIC_USE_PERMITTED; containsThirdPartyMaterial false
+source	primary	interface.tsv	interface-tsv-v1
