@@ -69,7 +69,7 @@ fn option_and_actual_commands_reject_conflicts_before_instrument_construction() 
         "--microphone-spec".into(),FILE.into()]).unwrap_err().to_string();
     assert!(error.contains("supplies every receiver"),"{error}");
     let error=crate::hihat::run(vec!["hihat-mic".into(),"missing-instrument.fshh".into(),
-        "--microphone-spec".into(),FILE.into(),"--microphone-right".into(),"0,0,0.1".into()]).unwrap_err().to_string();
+        "--microphone-spec".into(),FILE.into(),"--microphone-right".into(),"0,0,0.1".into()],None).unwrap_err().to_string();
     assert!(error.contains("supplies every receiver"),"must refuse conflict before reading missing instrument: {error}");
 }
 

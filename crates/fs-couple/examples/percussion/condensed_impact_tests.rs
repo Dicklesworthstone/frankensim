@@ -64,7 +64,7 @@ fn condensed_radiation_keeps_stretching_heads_cavity_and_hereditary_material() {
     for head in &mut spec.heads {head.damping_ratio=0.;}
     let material=head_relaxation::Spec::read(include_str!("estimated-head-relaxation.fshr")).unwrap();
     let make=||drum_with_material(256,2e-6,true,false,None,true,
-        Stroke{speed_m_s:2.,position_m:Some([0.06,0.01])},true,None,Some(spec),None,&[],20.,None,false,Some(&material)).unwrap();
+        Stroke{speed_m_s:2.,position_m:Some([0.06,0.01])},true,None,Some(spec.clone()),None,&[],20.,None,false,Some(&material)).unwrap();
     let fast=compare(attach(make(),true),attach(make(),false),180);
     assert!(fast.system.relaxation_observation().unwrap().stored_energy_j>0.);
     assert!(fast.system.membrane_observation(1).unwrap().stretching_energy_j>0.);

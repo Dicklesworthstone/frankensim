@@ -59,7 +59,9 @@ fn source_coefficients_preserve_the_numeric_head_pencil_and_keep_actual_sources(
     for i in 0..2 {
         let a = sourced.head(i).unwrap(); let b = direct.head(i).unwrap();
         assert_eq!(a.model.m, b.model.m); assert_eq!(a.model.k, b.model.k);
-        assert_eq!(a.mesh, b.mesh); assert_eq!(a.mass_kg, b.mass_kg);
+        assert_eq!(a.mesh.nodes, b.mesh.nodes);
+        assert_eq!(a.mesh.tris, b.mesh.tris);
+        assert_eq!(a.mass_kg, b.mass_kg);
         let source = sourced.head_materials[i].as_ref().unwrap();
         assert_eq!(source.pack().content_hash(), pack.content_hash());
         assert_eq!(source.state().card_identity(), pack.card().content_hash());
@@ -87,7 +89,8 @@ fn same_card_temperature_changes_mass_bending_stretching_and_physical_pressure()
     let cold = read(&input(), &pack); let warm = read(&input().replace("T=280", "T=320"), &pack);
     for i in 0..2 {
         let a = cold.head(i).unwrap(); let b = warm.head(i).unwrap();
-        assert_eq!(a.mesh, b.mesh);
+        assert_eq!(a.mesh.nodes, b.mesh.nodes);
+        assert_eq!(a.mesh.tris, b.mesh.tris);
         assert_eq!(a.spec.thickness_m, b.spec.thickness_m);
         assert_eq!(a.spec.tension_n_m, b.spec.tension_n_m);
         assert_eq!(b.mass_kg, 2.0*a.mass_kg);
