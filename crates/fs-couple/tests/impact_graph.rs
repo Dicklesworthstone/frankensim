@@ -14,7 +14,8 @@
 //! start's, and the kernel's summed residual within 1e-12 of it; after a
 //! catch (both sides rebuilt from their own head states without the stick)
 //! the heads within the same bound; no allocation in a warm step; the
-//! refusals the image names; and the kernel's static plan: one looped block
+//! named sink routing for Hunt–Crossley contact loss; the refusals the image
+//! names; and the kernel's static plan: one looped block
 //! solved by a Woodbury tear on the contact's two efforts (2 of 6 unknowns
 //! kept), and nothing looped without the stick.
 //!
@@ -376,32 +377,150 @@ fn the_kernel_image_of_a_strike_on_two_heads_and_their_air_follows_the_module() 
     }
 }
 
+#[test]
+fn a_lossy_strike_routes_contact_heat_and_matches_the_prepared_engine() {
+    let gate = CancelGate::new_clock_free();
+    for chi in [0.1, 0.5, 2.0] {
+        let contacts = || vec![obstacle(strike_row()).with_internal_loss(chi).unwrap()];
+        let mut m = LinearImpactSystem::new(
+            bodies(true, &at_rest()),
+            contacts(),
+            vec![volume(true)],
+            config(),
+            &gate,
+        )
+        .unwrap();
+        let mut g = ImpactGraph::new(
+            bodies(true, &at_rest()),
+            contacts(),
+            vec![volume(true)],
+            config(),
+            AIR_K,
+            &gate,
+        )
+        .unwrap();
+        let external = vec![0.0; m.mode_count()];
+        let start_j = m.frame().stored_energy_j;
+        let mut runs = Vec::with_capacity(SAMPLES);
+        let (mut heat_m, mut heat_g, mut contact_heat) = (0.0, 0.0, 0.0);
+        let (mut loading, mut unloading) = (false, false);
+        for sample in 0..SAMPLES {
+            let x0 = g.contact().unwrap().closure_m;
+            let mf = m.step(&external, &gate).unwrap();
+            let gf = g.step(&gate).unwrap();
+            assert!(gf.dissipated_energy_j >= 0.0, "chi={chi}, sample={sample}");
+            heat_m += mf.dissipated_energy_j;
+            heat_g += gf.dissipated_energy_j;
+            runs.push((m.state().to_vec(), g.state().to_vec()));
+
+            let x1 = g.contact().unwrap().closure_m;
+            let delta = x1 - x0;
+            // Independent secant of K [x]_+^(alpha+1)/(alpha+1).
+            // Hunt–Crossley loss is capped when unloading would attract.
+            let potential = |x: f64| TIP_K * x.max(0.0).powf(TIP_ALPHA + 1.0) / (TIP_ALPHA + 1.0);
+            let elastic = if delta == 0.0 {
+                TIP_K * x0.max(0.0).powf(TIP_ALPHA)
+            } else {
+                (potential(x1) - potential(x0)) / delta
+            };
+            let velocity = delta / g.sample_period_s();
+            let expected_heat = (chi * elastic * velocity).max(-elastic) * delta;
+            let sink = g
+                .system()
+                .ledger()
+                .sinks
+                .iter()
+                .find(|sink| sink.name == "contact_heat")
+                .expect("loss must have its own declared sink");
+            let actual_heat = sink.heat_j.value();
+            assert!(actual_heat >= contact_heat);
+            assert!(
+                (actual_heat - contact_heat - expected_heat).abs() <= 1.0e-11 * start_j,
+                "chi={chi}, sample={sample}, heat={}, expected={expected_heat}",
+                actual_heat - contact_heat
+            );
+            contact_heat = actual_heat;
+            if expected_heat > 0.0 {
+                loading |= delta > 0.0;
+                unloading |= delta < 0.0;
+            }
+            assert!(
+                (gf.stored_energy_j - mf.stored_energy_j).abs() <= 1.0e-9 * start_j,
+                "chi={chi}, sample={sample}"
+            );
+            assert!(
+                (gf.stored_energy_j + heat_g - start_j).abs() <= 1.0e-8 * start_j,
+                "chi={chi}, sample={sample}: stored energy plus heat must close"
+            );
+        }
+        let (scale, worst) = bound(&runs);
+        for k in 0..scale.len() {
+            assert!(
+                worst[k] <= 1.0e-6 * scale[k],
+                "chi={chi}, coordinate {k}: {:?}",
+                db(&worst, &scale)
+            );
+        }
+        assert!(
+            loading && unloading,
+            "chi={chi}: both parts of the strike must lose heat"
+        );
+        assert!(
+            contact_heat > 1.0e-4 * start_j,
+            "contact loss must be exercised"
+        );
+        assert!((heat_g - heat_m).abs() <= 1.0e-9 * start_j, "chi={chi}");
+        let ledger = g.system().ledger();
+        let contact = ledger
+            .nodes
+            .iter()
+            .find(|node| node.name == "contact")
+            .unwrap();
+        assert!((contact.dissipated_j.value() - contact_heat).abs() <= 1.0e-13 * start_j);
+        assert!(
+            (contact.entropy_generated_j_per_k.value() - contact_heat / AIR_K).abs()
+                <= 1.0e-13 * start_j / AIR_K
+        );
+        assert!(ledger.energy_residual_j().abs() <= 1.0e-12 * start_j);
+    }
+}
+
 /// Bead .6.4: a warm step of the declared graph allocates nothing, in
-/// contact or out of it. The first step prepares the exact owner's
-/// exponential and is not counted.
+/// contact or out of it, with or without physical contact loss. The first
+/// step prepares the exact owner's exponential and is not counted.
 #[test]
 fn a_warm_step_of_the_kernel_image_allocates_nothing() {
     let gate = CancelGate::new_clock_free();
-    let mut g = graph(true, &at_rest());
-    g.step(&gate).unwrap();
-    let mut counts = Vec::with_capacity(SAMPLES);
-    let mut touching = 0_usize;
-    for _ in 1..SAMPLES {
-        counts.push(allocations_of(|| {
-            g.step(&gate).unwrap();
-        }));
-        if g.contact().unwrap().reaction_n > 0.0 {
-            touching += 1;
+    for chi in [0.0, 0.5] {
+        let mut g = ImpactGraph::new(
+            bodies(true, &at_rest()),
+            vec![obstacle(strike_row()).with_internal_loss(chi).unwrap()],
+            vec![volume(true)],
+            config(),
+            AIR_K,
+            &gate,
+        )
+        .unwrap();
+        g.step(&gate).unwrap();
+        let mut counts = Vec::with_capacity(SAMPLES);
+        let mut touching = 0_usize;
+        for _ in 1..SAMPLES {
+            counts.push(allocations_of(|| {
+                g.step(&gate).unwrap();
+            }));
+            if g.contact().unwrap().reaction_n > 0.0 {
+                touching += 1;
+            }
         }
+        if let Some(n) = counts.iter().position(|&count| count > 0) {
+            panic!(
+                "chi={chi}: step {} allocated {} times; each warm step's count: {counts:?}",
+                n + 1,
+                counts[n]
+            );
+        }
+        assert!(touching > 0, "the stick never touched the head");
     }
-    if let Some(n) = counts.iter().position(|&count| count > 0) {
-        panic!(
-            "step {} allocated {} times; each warm step's count: {counts:?}",
-            n + 1,
-            counts[n]
-        );
-    }
-    assert!(touching > 0, "the stick never touched the head");
 }
 
 /// The kernel's static plan for the image (bead .6.4, Do 1). With the stick,
@@ -451,9 +570,6 @@ fn the_kernel_image_refuses_what_it_does_not_declare() {
         AIR_K,
     ));
     assert!(two.contains("one contact point"), "{two}");
-    let lossy = obstacle(strike_row()).with_internal_loss(0.5).unwrap();
-    let lossy = refusal(declare(vec![lossy], AIR_K));
-    assert!(lossy.contains("internal_loss must be zero"), "{lossy}");
     // A row on the heads alone: both heads are one part (the air joins them).
     let inside = refusal(declare(vec![obstacle([0.0, 1.0, 0.0, -1.0, 0.0])], AIR_K));
     assert!(inside.contains("exactly two parts"), "{inside}");

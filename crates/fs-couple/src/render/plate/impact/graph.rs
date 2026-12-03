@@ -21,7 +21,8 @@
 //!   its own coordinates through one port, `contact`, and publishes the end
 //!   of its flow, which the interface reads. Its start closure is the row
 //!   times the start displacements.
-//! - Each part's heat goes to a sink outside the system at `heat_sink_k`.
+//! - Each part's heat and any Hunt–Crossley contact loss go to named sinks
+//!   outside the system at `heat_sink_k`.
 //!
 //! Against the module the coefficients are the same and the rounding
 //! differs: the interface carries the closure as its own state, the kernel
@@ -36,8 +37,7 @@
 //! residual is the change of the ledger's first-law residual.
 //!
 //! Refused by name: a nonlinear body, more than one contact point, a contact
-//! row that does not join exactly two parts, a contact with internal loss
-//! (this image connects no contact heat port), and a step the kernel shortened
+//! row that does not join exactly two parts, and a step the kernel shortened
 //! (the clock is fixed). Not declared: viscous dampers
 //! ([`LinearImpactSystem::new_with_dampers`]), external generalized forces
 //! and the module's whole-system energy ceiling.
@@ -144,7 +144,7 @@ pub struct ImpactGraph {
 
 impl ImpactGraph {
     /// Declare the bodies, contacts and volumes as a graph and seal it, the
-    /// parts' heat going to sinks at `heat_sink_k` [K].
+    /// parts' heat and contact loss going to sinks at `heat_sink_k` [K].
     ///
     /// # Errors
     /// [`ImpactError::Invalid`] for the description's own admission (as the
@@ -294,11 +294,6 @@ impl ImpactGraph {
                 )
                 .and_then(|clean| clean.with_internal_loss(ob.internal_loss()))
                 .map_err(owner)?;
-                if ob.internal_loss() > 0.0 {
-                    return Err(invalid(
-                        "contact loss is heat, and the kernel impact image connects no contact heat port: internal_loss must be zero",
-                    ));
-                }
                 let column = ob.collocation()[..count].to_vec();
                 let law = Obstacle::new(
                     vec![-1.0],
@@ -430,6 +425,7 @@ impl ImpactGraph {
         let contact = match point {
             None => None,
             Some((column, law, ends)) => {
+                let lossy = law.internal_loss() > 0.0;
                 let limits = config.contact;
                 let solve = ContactSolve {
                     max_iterations: limits.max_iterations,
@@ -457,6 +453,17 @@ impl ImpactGraph {
                         .map_err(owner)?;
                     let interface_end = builder.port(node, id).map_err(owner)?;
                     builder.common_flow(part, &[interface_end]).map_err(owner)?;
+                }
+                if lossy {
+                    let heat = builder.port(node, "heat").map_err(owner)?;
+                    builder
+                        .heat_route(
+                            heat,
+                            &[],
+                            Some(heat_sink("contact_heat", heat_sink_k).map_err(named)?),
+                            RouteTemperature::Fixed(heat_sink_k),
+                        )
+                        .map_err(owner)?;
                 }
                 Some(node)
             }
