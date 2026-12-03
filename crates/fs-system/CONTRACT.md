@@ -161,6 +161,18 @@ cell, a thermostat sharing heat with ambient cooling, and atomic refusal on
 domain exit. `examples/phase_change_calorimeter` supplies authored synthetic card
 sources and a `.fsim` assembly with an independent temperature/energy oracle.
 
+Harmonic and piecewise-linear `heat_source` histories lower to the existing
+prescribed `Heater` on that cell's external `heat` route. They deliver the
+waveform's interval-mean power, negotiate every table knot, and add to existing
+constant heat, contacts, losses and controlled heaters. Constant and step
+`heat_source` histories retain their original timeline boundary path, including
+signed cooling. The waveform heater requires nonnegative power everywhere;
+it refuses a negative table knot or harmonic minimum, and all histories must
+carry power dimensions. The same caloric law and Explicit, backward Euler or
+SDIRK2 timeline still own the enthalpy and phase update. Regression tests compare
+ramps and harmonic loads with independent energy integrals across the latent
+plateau and with external cooling; this supplies no new heat-pump model.
+
 ## Mapped thermal interfaces in monolithic composition
 
 `ConductanceMatrix` offers `StageResidual` with zero internal unknowns. Its

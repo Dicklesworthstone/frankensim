@@ -4131,7 +4131,7 @@ fn lower_source(
             graph
                 .builder_mut()
                 .scheduled_boundary(cmd_port, boundary_fn, events)?;
-            graph.attach_common_effort(target_port, src_port, 1.0);
+            attach_source_heat(graph, catalog, entity, target_port, src_port);
             let (_, parameter_sources) = recorder.finish();
             Ok(SourceLoweringReceipt {
                 source_name: src.name.clone(),
@@ -4141,7 +4141,7 @@ fn lower_source(
             })
         }
         (Carrier::Heat, PortRole::FlowIn) => {
-            // Attach a Joule Heater to the thermal body's common_effort hub.
+            // A prescribed heater joins the body's existing thermal connections.
             let waveform = time_history_to_waveform(&scope, &src.history)?;
             let heater = Heater::new(waveform).map_err(|source| LoweringError::Element {
                 item: scope.clone(),
@@ -4155,7 +4155,7 @@ fn lower_source(
                 SourceAccount::default(),
             )?;
             let src_port = graph.port(node, "heat")?;
-            graph.attach_common_effort(target_port, src_port, 1.0);
+            attach_source_heat(graph, catalog, entity, target_port, src_port);
             let (_, parameter_sources) = recorder.finish();
             Ok(SourceLoweringReceipt {
                 source_name: src.name.clone(),
@@ -4182,6 +4182,27 @@ fn lower_source(
             item: scope,
             detail: format!("cannot drive output-only signal port '{port_name}' with a source"),
         }),
+    }
+}
+
+/// Owner cells share an additive heat route with contacts, dissipative losses
+/// and controlled heaters. Lumped heat capacities retain their effort junction.
+fn attach_source_heat(
+    graph: &mut LoweringGraph,
+    catalog: &EntityCatalog,
+    entity: EntityId,
+    target: PortRef,
+    source: PortRef,
+) {
+    if graph.resolve_entity_port(catalog, entity, "heat") == Some(target) {
+        graph.add_heat_route(
+            source,
+            vec![(target, 1.0)],
+            None,
+            RouteTemperature::SinkEquivalent,
+        );
+    } else {
+        graph.attach_common_effort(target, source, 1.0);
     }
 }
 
@@ -6097,9 +6118,11 @@ fn lower_thermal_interface(
                     None
                 }
             });
-        let invalid_area = || LoweringError::Invalid {
+        let invalid_area = || {
+            LoweringError::Invalid {
             item: scope.clone(),
             detail: "live thermal contact requires an explicit positive contact_area or area [m^2] for the third-body film".into(),
+        }
         };
         let area = if let Some((key, q)) = area_decl {
             if live.is_some()

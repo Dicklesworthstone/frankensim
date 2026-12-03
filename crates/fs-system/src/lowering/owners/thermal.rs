@@ -16,6 +16,9 @@
 //! in series with each cell's bulk conduction to the contact face.
 //! A constant source on its [`HEAT_SOURCE_PORT`] is its applied
 //! heat; a step source switches it at `t_switch` by one boundary event.
+//! Harmonic and piecewise-linear heating use the kernel's prescribed heater
+//! and join the cell's external heat routes. The heater supplies the interval
+//! mean and resolves table knots; the caloric law still owns the enthalpy update.
 //! The timeline steps at most the time plan's step, checks energy to
 //! the cells' shared absolute tolerance, and sends boundary heat through its
 //! `environment` port to a sink of that name. A cell a `TemperatureSource`
@@ -369,11 +372,13 @@ fn select(
         }
         _ => false,
     };
-    let sources = input
-        .sources
-        .iter()
-        .enumerate()
-        .filter(|(_, source)| heats_a_cell(&source.target));
+    let sources = input.sources.iter().enumerate().filter(|(_, source)| {
+        heats_a_cell(&source.target)
+            && matches!(
+                source.history,
+                TimeHistory::Constant(_) | TimeHistory::Step { .. }
+            )
+    });
     selection.sources = sources.map(|(index, _)| index).collect();
     let found = !selection.parts.is_empty();
     Ok(found.then_some(selection).into_iter().collect())
@@ -561,14 +566,17 @@ fn published(ctx: &GroupLoweringContext<'_>) -> Vec<CellId> {
     cells
 }
 
-/// Exposes cell `cell` on its `entity`: its heat port as `heat`, its published
-/// temperature, if it is, as `temperature`, and its reader for probes.
+/// Exposes cell `cell` on its `entity`: its heat port as `heat` and
+/// `heat_source`, its published temperature, if it is, as `temperature`, and
+/// its reader for probes. Constant and step `heat_source` declarations have
+/// already lowered into the timeline; other histories use this shared port.
 fn expose_cell(
     graph: &mut LoweringGraph,
     (node, entity, cell): (NodeId, EntityId, usize),
 ) -> Result<(), LoweringError> {
     let port = graph.port(node, &format!("cell{cell}"))?;
     graph.expose_port(entity, "heat", port);
+    graph.expose_port(entity, HEAT_SOURCE_PORT, port);
     // Internal sources, boundaries and conduction need no external heat.
     // Defer insulation until loss routes and shared contacts have attached.
     graph.bind_zero_boundary_if_unconnected(port);
