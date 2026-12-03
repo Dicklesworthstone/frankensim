@@ -62,6 +62,8 @@ MYLAR_PACK="crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsm
 HICKORY_PACK="crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk"
 A36_PACK="$ASM_DIR/packs/steel-a36-onlinemetals-reference.fsmcdpk"
 ROPE_PACK="$ASM_DIR/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk"
+OIL_PACK="$ASM_DIR/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk"
+BOUGOFFA_PACK="$ASM_DIR/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk"
 FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR/srm1453_slab.fsim" "$SRM_PACK"
   "$ASM_DIR/two_mass_chain.fsim" "$ASM_DIR/gas_piston.fsim" "$N2_PACK"
   "$ASM_DIR/block_on_belt.fsim" "$KATS_PACK"
@@ -70,7 +72,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/drum_strike.fsim" "$MYLAR_PACK" "$HICKORY_PACK"
   "$ASM_DIR/nonmatching_thermal_pair.fsim" "$ASM_DIR/balance_hairspring.fsim"
   "$ASM_DIR/gas_piston_double_acting.fsim"
-  "$ASM_DIR/elevator.fsim" "$A36_PACK" "$ROPE_PACK")
+  "$ASM_DIR/elevator.fsim" "$A36_PACK" "$ROPE_PACK"
+  "$ASM_DIR/pocket_watch_escapement.fsim" "$OIL_PACK" "$BOUGOFFA_PACK")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -168,6 +171,8 @@ DP_EQ="$ARTIFACT_DIR/gas_piston_double_acting_eq.fsim"
 sed 's/constant 500N/constant 0N/' "$ASM_DIR/gas_piston_double_acting.fsim" > "$DP_EQ"
 grep -q "constant 0N" "$DP_EQ" || die "equilibrium copy of gas_piston_double_acting.fsim missing zero load"
 run_case dp_eq "$DP_EQ" --materials "$STEEL_PACK" --materials "$N2_PACK"
+# Self-sustaining card-backed pocket-watch escapement (.13.2): music wire + Shell S2 pivot oil + Bougoffa 2024 pallet friction
+run_case pocket_watch "$ASM_DIR/pocket_watch_escapement.fsim" --materials "$STEEL_PACK" --materials "$OIL_PACK" --interfaces "$BOUGOFFA_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -668,9 +673,36 @@ assert len(pel) == 23553 and el_held <= 1e-15 and el_ff <= 1e-6, (len(pel), el_h
 assert 0.0 < el_pen <= 3.0e-4 / 4.0, el_pen
 bv_el = check_budget(e_el, "caught")
 
+# 18. Pocket-watch escapement (.13.2): music-wire balance/hairspring + Shell S2 pivot oil shear film
+# + Bougoffa 2024 Swiss-lever anchor escapement (zero hard-coded damping or friction).
+pw_I = 7800.0 * (0.01 * 0.01 * 0.001) * (0.01**2 + 0.01**2) / 12.0
+pw_k = 212.0e9 * 0.0003 * (0.00005**3) / (12.0 * 2.0 * math.pi * 0.0015 * 12.0)
+pw_w0 = math.sqrt(pw_k / pw_I)
+pw_f0 = pw_w0 / (2.0 * math.pi)
+pw_J = (6.0e-6**2) / (2.0 * math.pi)
+pw_c = (843.5 * (2.5e-5 + (4.7e-6 - 2.5e-5) / 6.0)) * pw_J / 5.0e-6
+pw_mu = 0.24
+pw_tan = math.tan(0.45)
+pw_eta = (1.0 - pw_mu * pw_tan) / (1.0 + pw_mu / pw_tan)
+pw_wnet = 0.5 * 2.5e-5 * (pw_eta * 0.30 - (pw_mu + math.tan(0.15)) * 0.10)
+pw_astar = math.sqrt(2.0 * pw_wnet / (math.pi * pw_c * pw_w0))
+e_pw = ld("pocket_watch.explain.json"); ppw = probes(e_pw)["turn"]
+assert len(ppw) == 10001, len(ppw)
+pw_peaks = [abs(ppw[i]) for i in range(1, len(ppw) - 1)
+            if (ppw[i] > ppw[i - 1] and ppw[i] >= ppw[i + 1]) or (ppw[i] < ppw[i - 1] and ppw[i] <= ppw[i + 1])]
+assert len(pw_peaks) >= 12, len(pw_peaks)
+pw_early = sum(pw_peaks[:4]) / 4.0
+pw_amp = sum(pw_peaks[-8:]) / 8.0
+pw_amp_rel = abs(pw_amp - pw_astar) / pw_astar
+pw_zcs = [i + 1 for i in range(len(ppw) - 1) if ppw[i] <= 0.0 and ppw[i + 1] > 0.0]
+pw_freq = 8.0 / ((pw_zcs[-1] - pw_zcs[-9]) * 0.001)
+assert pw_amp > pw_early + 0.4 and pw_amp_rel <= 0.015, (pw_early, pw_amp, pw_astar, pw_amp_rel)
+assert pw_freq < pw_f0 and (pw_f0 - pw_freq) / pw_f0 < 0.01 and wres(e_pw) <= 1e-12, (pw_freq, pw_f0, wres(e_pw))
+bv_pw = check_budget(e_pw, "amplitude_cap", roundoff_measured=True)
+
 # Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
 all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
-assert len(all_explains) >= 29, f"expected >= 29 gallery explains, got {len(all_explains)}"
+assert len(all_explains) >= 30, f"expected >= 30 gallery explains, got {len(all_explains)}"
 for exp_p in all_explains:
   exp_j = json.loads(exp_p.read_text())
   qb_j = exp_j.get("qoi_budget")
@@ -735,6 +767,10 @@ receipt = {
                  "energy_residual_j": wres(e_dpt)}},
     "elevator": {"run": ld("elevator.run.json")["run"], "verdict": bv_el, "accel_m_s2": el_a, "plate_top_m": el_s,
       "errors": {"held_m": el_held, "free_fall_rel": el_ff, "penetration_m": el_pen, "energy_residual_j": wres(e_el)}},
+    "pocket_watch_escapement": {"run": ld("pocket_watch.run.json")["run"], "verdict": bv_pw,
+      "beat_hz": pw_freq, "free_hz": pw_f0, "early_amplitude_rad": pw_early, "steady_amplitude_rad": pw_amp,
+      "closed_form_amplitude_rad": pw_astar,
+      "errors": {"steady_amplitude_rel": pw_amp_rel, "airy_shift_rel": (pw_f0 - pw_freq) / pw_f0, "energy_residual_j": wres(e_pw)}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n"]},
 }

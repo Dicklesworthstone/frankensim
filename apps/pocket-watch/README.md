@@ -71,6 +71,7 @@ All Rust engine files are in [`engine-watch/src`](engine-watch/src).
 | Shock | **component model** (half-sine impulse integrated in the movement; direction and case spin are scripted) | `horology.rs`: `apply_mechanical_shock`, `add_shock_loads` | — |
 | Beat sound, torch audio, and microphone | **core solve** (single unified `ModalAcousticTimeModel` anchored on FEM `fs_plate::shell` case modes, Zener TED, Stokes air damping, and `fs_duct` aperture impedance; clamped `1/r` microphone transfer) | `acoustics.rs`: `WatchAcousticSynth` | `fs_modal`, `fs_plate`, `fs_material`, `fs_vkplate`, `fs_duct`, `fs_aeroac` |
 | Loudness meter | **core solve** (ITU-R BS.1770 K-weighting filter tables) | `acoustics.rs` | `fs_psycho` |
+| Card-backed escapement assembly (generic binding, `.11.9`/`.13.2`) | **core solve** (`examples/assemblies/pocket_watch_escapement.fsim` + 3 real material/interface packs driven through `fs-runtime-wasm` with dynamic `SnapshotDescriptor` lookup and zero `engine-watch` code; verified by `npm run test:assembly`) | `src/assemblyRuntime.mjs`, `test/pocketWatchAssembly.test.mjs` | `fs_runtime_wasm`, `fs_runtime`, `fs_system` |
 
 ## Not modelled
 
