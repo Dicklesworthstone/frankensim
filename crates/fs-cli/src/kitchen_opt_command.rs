@@ -47,6 +47,9 @@ const DRIVER_ID: &str = "kitchen-opt-v1";
 const ESTIMATOR_ID: &str = "frankensim-kitchen-opt:v1";
 const KITCHEN_OPT_USAGE: &str =
     "frankensim [--json] kitchen-opt <cook-yield|walkin-v2|qsr-whatif> <request.json> <output_dir>";
+/// The `model` label of the lumped three-node cook-yield path: a fast screen. `"model":
+/// "porous"` runs [`crate::kitchen_cook_yield`] on the porous food model instead.
+const LUMPED_MODEL: &str = "lumped-fast-screen";
 const DEFAULT_WINDOW_UTC: &str = "2026-11-23T00:00:00Z";
 const DEFAULT_EXPIRY_UTC: &str = "2026-12-23T00:00:00Z";
 
@@ -76,7 +79,7 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             .any(|a| a == "--help" || a == "-h" || a == "help")
     {
         let help_text = format!(
-            "Usage:\n  {KITCHEN_OPT_USAGE}\n\nSubcommands:\n  cook-yield  CVaR-robust combi-oven cook-yield COGS trajectory optimizer\n  walkin-v2   Walk-In v2 (frost/fouling/defrost) + 95 F ice-bath T-1/T-0 optimizer\n  qsr-whatif  Compile Law V-L16 clean QSR peak-rush & UHC fldt-what-if quantized pack\n"
+            "Usage:\n  {KITCHEN_OPT_USAGE}\n\nSubcommands:\n  cook-yield  Combi-oven cook-yield optimizer: the lumped fast screen, or with \"model\": \"porous\" the porous food model (least cost per batch meeting the lethality target)\n  walkin-v2   Walk-In v2 (frost/fouling/defrost) + 95 F ice-bath T-1/T-0 optimizer\n  qsr-whatif  Compile Law V-L16 clean QSR peak-rush & UHC fldt-what-if quantized pack\n"
         );
         return CommandOutput {
             exit_code: if argv.is_empty() {
@@ -246,6 +249,20 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         Ok(v) => v,
         Err(out) => return out,
     };
+    match root.str_field("model") {
+        Some("porous") => return crate::kitchen_cook_yield::run(req_path, out_dir, mode),
+        None | Some(LUMPED_MODEL) => {}
+        Some(other) => {
+            let diag = Diagnostic::new(
+                "kitchen-opt",
+                "cli-kitchen-opt-unknown-model",
+                format!("unknown cook-yield model `{other}`; expected `porous` or `{LUMPED_MODEL}`"),
+                "set `model` to `porous` (the porous food model) or leave it out (the lumped fast screen)",
+            )
+            .with_subject(&subject);
+            return refusal(mode, exit::REFUSED, &diag, None);
+        }
+    }
 
     let protein = root.str_field("protein").unwrap_or("chicken");
     let mut spec = match protein {
@@ -332,9 +349,9 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             let mut out = String::with_capacity(512);
             out.push_str("{\"schema\":");
             push_json_string(&mut out, RESULT_SCHEMA);
-            out.push_str(
-                ",\"command\":\"kitchen-opt cook-yield\",\"status\":\"ok\",\"archetype_id\":",
-            );
+            out.push_str(",\"command\":\"kitchen-opt cook-yield\",\"status\":\"ok\",\"model\":");
+            push_json_string(&mut out, LUMPED_MODEL);
+            out.push_str(",\"archetype_id\":");
             push_json_string(&mut out, &report.archetype_id);
             let _ = write!(
                 out,
@@ -357,7 +374,7 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             out
         }
         OutputMode::Text => format!(
-            "status=ok\ncommand=kitchen-opt cook-yield\narchetype_id={}\nis_commitment=false\nhaccp_disclaimer={}\nyield_gain_ppm={}\ncogs_savings_bps={}\ngross_margin_lift_bps={}\nreport_path={}\n",
+            "status=ok\ncommand=kitchen-opt cook-yield\nmodel={LUMPED_MODEL}\narchetype_id={}\nis_commitment=false\nhaccp_disclaimer={}\nyield_gain_ppm={}\ncogs_savings_bps={}\ngross_margin_lift_bps={}\nreport_path={}\n",
             escape_text(&report.archetype_id),
             escape_text(&report.haccp_disclaimer),
             report.yield_gain_ppm,

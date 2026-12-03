@@ -1,0 +1,54 @@
+{
+  "schema": "frankensim-kitchen-cook-yield-request-v1",
+  "model": "porous",
+  "notes": [
+    "A catering kitchen roasting boneless, skinless chicken breasts (22 mm thick) on perforated pans in the twelve-pan electric combination oven whose ASTM F2861 record (report 501322027.00-R0) is committed under data/kitchens/references/astm-f2861/.",
+    "cavity_h_w_m2_k is the middle of the 15 to 40 W/(m2 K) measured from fan-forced oven cavities to food on racks, the value the oven grade uses.",
+    "The current program is dry heat at 190 C pulled at 74 C with a 5 minute rest; prices and the target are the operator's."
+  ],
+  "site": {
+    "elevation_m": 30,
+    "room_c": 24,
+    "room_rh": 0.45
+  },
+  "product": {
+    "id": "chicken-breasts",
+    "card": "chicken-breast-skinless",
+    "family": "muscle",
+    "shape": "slab",
+    "size_mm": [22, 75, 170],
+    "batch_kg": 9.0,
+    "start_c": 4,
+    "usd_per_kg": 7.7
+  },
+  "lethality": {
+    "card": "usda-fsis-poultry-salmonella",
+    "target_log10": 7.0
+  },
+  "browning_min": 0.15,
+  "cavity_h_w_m2_k": 27.5,
+  "step_s": 10,
+  "max_cook_min": 120,
+  "prices": {
+    "electricity_usd_per_kwh": 0.18,
+    "oven_time_usd_per_h": 24
+  },
+  "oven": {
+    "astm_record": "astm-f2861/f2861-electric-combi-22kw-12-pan",
+    "differential_k": 2,
+    "water_in_c": 15,
+    "idle_before_load_min": 15
+  },
+  "current": {
+    "stages": [{"mode": "dry", "set_c": 190}],
+    "pull_core_c": 74,
+    "rest_min": 5
+  },
+  "search": {
+    "first": [{"mode": "steam"}, {"mode": "dry", "set_c": 160}],
+    "switch_core_c": [40, 50],
+    "then": [{"mode": "dry", "set_c": 200}, {"mode": "dry", "set_c": 230}],
+    "pull_core_c": [55, 75],
+    "rest_min": [0, 5]
+  }
+}

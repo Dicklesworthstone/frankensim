@@ -1,0 +1,54 @@
+{
+  "schema": "frankensim-kitchen-cook-yield-request-v1",
+  "model": "porous",
+  "notes": [
+    "A banquet kitchen roasting top sirloin for carving: eight 9 cm by 22 cm roasts on racks in the twelve-pan electric combination oven whose ASTM F2861 record (report 501322027.00-R0) is committed under data/kitchens/references/astm-f2861/.",
+    "cavity_h_w_m2_k is the middle of the 15 to 40 W/(m2 K) measured from fan-forced oven cavities to food on racks, the value the oven grade uses.",
+    "The current program is dry heat at 177 C pulled at 63 C with a 15 minute rest; prices and the target are the operator's."
+  ],
+  "site": {
+    "elevation_m": 30,
+    "room_c": 24,
+    "room_rh": 0.45
+  },
+  "product": {
+    "id": "top-sirloin-roast",
+    "card": "beef-top-sirloin",
+    "family": "muscle",
+    "shape": "cylinder",
+    "size_mm": [90, 220],
+    "batch_kg": 11.5,
+    "start_c": 4,
+    "usd_per_kg": 15.4
+  },
+  "lethality": {
+    "card": "usda-fsis-beef-salmonella",
+    "target_log10": 6.5
+  },
+  "browning_min": 0.3,
+  "cavity_h_w_m2_k": 27.5,
+  "step_s": 10,
+  "max_cook_min": 300,
+  "prices": {
+    "electricity_usd_per_kwh": 0.18,
+    "oven_time_usd_per_h": 24
+  },
+  "oven": {
+    "astm_record": "astm-f2861/f2861-electric-combi-22kw-12-pan",
+    "differential_k": 2,
+    "water_in_c": 15,
+    "idle_before_load_min": 15
+  },
+  "current": {
+    "stages": [{"mode": "dry", "set_c": 177}],
+    "pull_core_c": 63,
+    "rest_min": 15
+  },
+  "search": {
+    "first": [{"mode": "steam"}, {"mode": "dry", "set_c": 120}],
+    "switch_core_c": [45],
+    "then": [{"mode": "dry", "set_c": 160}, {"mode": "dry", "set_c": 220}],
+    "pull_core_c": [50, 66],
+    "rest_min": [0, 20]
+  }
+}

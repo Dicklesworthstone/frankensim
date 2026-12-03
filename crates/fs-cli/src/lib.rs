@@ -26,6 +26,7 @@ pub mod kitchen_capex_demand;
 pub mod kitchen_checkup;
 pub mod kitchen_cold;
 pub mod kitchen_coldwatch;
+pub mod kitchen_cook_yield;
 pub mod kitchen_cooling;
 pub mod kitchen_delivery;
 pub mod kitchen_exemplar_runner;
