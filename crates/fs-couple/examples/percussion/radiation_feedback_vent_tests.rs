@@ -4,12 +4,15 @@ use super::*;
 use fs_couple::render::plate::impact::{ImpactSystem,ImpactSubstepConfig,radiation::Pole};
 
 fn drum(frames:u64,internal:bool)->Experiment {
+    drum_with_azimuths(frames,internal,8)
+}
+fn drum_with_azimuths(frames:u64,internal:bool,azimuths:usize)->Experiment {
     let neck=crate::cavity::NeckOptions {exterior_load:internal,radius_m:0.003,
         effective_length_m:0.008,resistance_pa_s_m3:1000.,
         azimuth_rad:core::f64::consts::PI/8.,axial_position_m:0.08};
     let wires=crate::snare::SnareSet {strands:2,modes_per_strand:2,contact_cells:4,
         ..crate::snare::SnareSet::reference(false)};
-    let specimen=crate::drum_spec::Spec {radial_intervals:2,azimuths:8,
+    let specimen=crate::drum_spec::Spec {radial_intervals:2,azimuths,
         ..crate::drum_spec::Spec::reference()};
     crate::drum_with_radiation(frames*SUBSTEPS as u64,MECHANICAL_DT,true,false,
         Some(wires),true,crate::Stroke {speed_m_s:0.8,position_m:Some([0.06,0.01])},
@@ -162,7 +165,9 @@ fn mouth_bem_pressure_transposes_into_the_same_head_and_neck_work_coordinates() 
 
 #[test]
 fn vent_feedback_bakes_close_directional_stereo_from_one_loaded_mechanical_trajectory() {
-    let frames=96;let original=drum(frames as u64,true);
+    // Resolve the 500 Hz exterior with a finer rim inside the existing work cap.
+    let frames=96;let azimuths=14;
+    let original=drum_with_azimuths(frames as u64,true,azimuths);
     let prefix=original.system.state().to_vec();let gate=CancelGate::new_clock_free();
     let microphones=crate::acoustics::receivers::input::Spec::parse(
         include_str!("coupled-vent-microphones.frm")).unwrap();
@@ -177,7 +182,7 @@ fn vent_feedback_bakes_close_directional_stereo_from_one_loaded_mechanical_traje
     assert_eq!(observer.sources.last(),Some(&loaded.air.as_ref().unwrap().coupling
         .neck_radiation_port(0).unwrap().coordinate));
     let initial=owner(&loaded.system).stored_energy_j();let mut loaded=prepared(loaded);
-    let mut unloaded=prepared(drum(frames as u64,true));
+    let mut unloaded=prepared(drum_with_azimuths(frames as u64,true,azimuths));
     // Identical admitted observer bank; only the mechanics lacks the feedback.
     // This is an explicitly unloaded comparison, not a supported coupled export.
     let one_way=render_baked_with_gate(&mut unloaded,frames,20.,&observer.baked,&gate).unwrap();
