@@ -5,6 +5,7 @@ use fs_matdb::{InterpolationPolicy, PropertyValue, QueryPoint};
 
 use super::{
     ResolvedThermochemicalGasState, THERMAL_CONDUCTIVITY_PROPERTY, ThermochemicalGasModel,
+    coordinates, failure,
 };
 use crate::{MaterialError, gas::GasState};
 
@@ -77,7 +78,14 @@ impl ThermochemicalGasNumerics {
                 .domain
                 .contains_typed(point.axes(), point.axis_quantities())
         {
-            let gas = self.model.evaluate_thermodynamics(point)?;
+            let (temperature, pressure) = coordinates(point)?;
+            let properties = self
+                .model
+                .thermodynamics()
+                .evaluate_properties(temperature, pressure)
+                .map_err(|error| failure("thermodynamics", error))?;
+            let gas =
+                ThermochemicalGasModel::gas_thermodynamics(temperature, pressure, properties)?;
             return Ok(self
                 .model
                 .gas_transport_fields(&gas, transport.viscosity, transport.conductivity)?

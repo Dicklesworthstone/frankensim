@@ -32,7 +32,10 @@ use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{DynViscosity, Pressure, QuantitySpec, Temperature};
 use fs_thermochem::SpeciesId;
 use fs_thermochem::eos::{IdealGasEosEvaluationV1, IdealGasEosV1};
-use fs_thermochem::mixture::{FrozenIdealGasMixtureEvaluationV1, FrozenIdealGasMixtureModelV1};
+use fs_thermochem::mixture::{
+    FrozenIdealGasMixtureEvaluationV1, FrozenIdealGasMixtureModelV1,
+    FrozenIdealGasMixturePropertiesV1,
+};
 use fs_thermochem::transport::{
     WilkeGasViscosityComponentV1, WilkeGasViscosityEvaluationV1, WilkeGasViscosityMixtureV1,
 };
@@ -71,7 +74,7 @@ pub struct ThermochemicalGasModel {
 struct GasThermodynamics {
     temperature: Temperature,
     pressure: Pressure,
-    thermodynamics: FrozenIdealGasMixtureEvaluationV1,
+    properties: FrozenIdealGasMixturePropertiesV1,
     eos: IdealGasEosEvaluationV1,
     gamma: f64,
 }
@@ -394,7 +397,10 @@ impl ThermochemicalGasModel {
     pub fn evaluate(
         &self, point: &QueryPoint,
     ) -> Result<ResolvedThermochemicalGasState, MaterialError> {
-        let gas = self.evaluate_thermodynamics(point)?;
+        let (temperature, pressure) = coordinates(point)?;
+        let thermodynamics = self.thermodynamics.evaluate(temperature, pressure)
+            .map_err(|error| failure("thermodynamics", error))?;
+        let gas = Self::gas_thermodynamics(temperature, pressure, thermodynamics.properties())?;
         let requirements = [
             ScalarPropertyRequirement::try_new("dynamic_viscosity", DynViscosity::DIMS,
                 ScalarAdmissibility::StrictlyPositive).map_err(|error| failure("viscosity requirement", error))?,
@@ -426,7 +432,7 @@ impl ThermochemicalGasModel {
         )?;
         let fields = self.gas_transport_fields(&gas, viscosity.dynamic_viscosity().value(), conductivity)?;
         Ok(ResolvedThermochemicalGasState {
-            state: fields.state, thermodynamics: gas.thermodynamics, eos: gas.eos,
+            state: fields.state, thermodynamics, eos: gas.eos,
             viscosity, components: resolved, transport: fields.transport,
             specific_internal_energy_j_kg: fields.internal_energy,
             specific_enthalpy_j_kg: fields.enthalpy,
@@ -434,11 +440,9 @@ impl ThermochemicalGasModel {
         })
     }
 
-    fn evaluate_thermodynamics(&self, point: &QueryPoint) -> Result<GasThermodynamics, MaterialError> {
-        let (temperature, pressure) = coordinates(point)?;
-        let thermodynamics = self.thermodynamics.evaluate(temperature, pressure)
-            .map_err(|error| failure("thermodynamics", error))?;
-        let properties = thermodynamics.properties();
+    fn gas_thermodynamics(
+        temperature: Temperature, pressure: Pressure, properties: FrozenIdealGasMixturePropertiesV1,
+    ) -> Result<GasThermodynamics, MaterialError> {
         let cp = properties.mass_specific_cp().value();
         let cv = properties.mass_specific_cv().value();
         let gamma = cp / cv;
@@ -449,13 +453,13 @@ impl ThermochemicalGasModel {
         let eos = IdealGasEosV1::new(properties.molar_mass())
             .map_err(|error| failure("EOS construction", error))?
             .evaluate_pt(temperature, pressure).map_err(|error| failure("EOS", error))?;
-        Ok(GasThermodynamics { temperature, pressure, thermodynamics, eos, gamma })
+        Ok(GasThermodynamics { temperature, pressure, properties, eos, gamma })
     }
 
     fn gas_transport_fields(
         &self, gas: &GasThermodynamics, mu: f64, conductivity: f64,
     ) -> Result<GasTransportFields, MaterialError> {
-        let properties = gas.thermodynamics.properties();
+        let properties = gas.properties;
         let cp = properties.mass_specific_cp().value();
         let density = gas.eos.mass_density().value();
         let gas_constant = gas.eos.specific_gas_constant().value();
