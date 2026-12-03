@@ -7,6 +7,9 @@ const NATURAL: &str = "convection.churchill-chu-vertical-plate";
 
 fn cooling_fixture(mixed: bool, radiating: bool) -> Fixture {
     let mut f = fixture(true, 0.6);
+    // The transient deadline is real elapsed time: an unoptimized test build
+    // ran out of the example's 60 s between numerical operations.
+    f.project.budgets.as_mut().unwrap().solve_time.value = 600.0;
     f.project.power.as_mut().unwrap()[0].watts.value = 10.0;
     f.project.power.as_mut().unwrap()[0].duty = 1.0;
     // Every physical perturbation retains these air-property/hydraulic inputs.

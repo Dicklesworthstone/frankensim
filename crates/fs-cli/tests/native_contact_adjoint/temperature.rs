@@ -424,6 +424,9 @@ fn temperature_contact_adaptive_refuses_steady_pointwise_radiation() {
     ]);
     // The complete area-mean secant comparison does not supply a pointwise
     // fourth-power radiation model for the steady adaptive contact solver.
+    // The general check in transient::admit (since 0aa1540ec6) refuses every
+    // steady pointwise radiation request before contact admission runs, so
+    // that refusal is the one reported.
     let mut f = Fixture::new(false, true);
     f.project.solver.as_mut().unwrap().fidelity = "adaptive".into();
     f.project.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
@@ -432,8 +435,14 @@ fn temperature_contact_adaptive_refuses_steady_pointwise_radiation() {
     let result = solve_radiating(&f, &source, &contact, &ledger);
     assert_ne!(result.exit_code, fs_cli::exit::SUCCESS);
     let diagnostic = format!("{}{}", result.stdout, result.stderr);
-    assert!(diagnostic.contains("cli-solve-conduction-contact-composition"), "{diagnostic}");
-    assert!(diagnostic.contains("steady pointwise radiation is not admitted"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("cli-solve-conduction-pointwise-radiation"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("pointwise radiation requires native finite-time thermal storage"),
+        "{diagnostic}"
+    );
 }
 
 #[path = "temperature/transient_storage.rs"]

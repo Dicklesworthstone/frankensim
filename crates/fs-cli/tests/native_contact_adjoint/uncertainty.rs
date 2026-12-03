@@ -27,9 +27,11 @@ fn source(copula: bool, qmc: bool, controlled: bool) -> String {
         else {"independent"};
     let method = if qmc {"quasi-monte-carlo :qmc (owen-scrambled-sobol :replicates 2 :samples-per-replicate 2)"}
         else {"monte-carlo"};
+    // The wall budget is real elapsed time: an unoptimized test build finished
+    // 3 of 4 samples in 120 s. No test here checks it.
     format!(r#"(fsim-uncertainty-study
  :version {version} :project "contact-pair.fsim" :samples 4 :seed 59
- :wall-time 120s :method {method} :correlation {correlation} :qoi "temperature-max"
+ :wall-time 900s :method {method} :correlation {correlation} :qoi "temperature-max"
  :geometry ((mesh :role "cold-body" :path "cold-body.stl" :unit "m" :max-hole-edges 0)
             (mesh :role "hot-body" :path "hot-body.stl" :unit "m" :max-hole-edges 0))
  :materials ("solid.fsmcdpk") :interfaces ("contact.fsintpk") {control}
