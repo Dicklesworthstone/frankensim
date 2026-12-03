@@ -76,6 +76,13 @@ mod uncertainty;
 fn native_cooled_walls_keep_inward_heat_and_complete_boundary_sensitivities() {
     for nonlinear in [false, true] {
         let mut f = Fixture::new(nonlinear, false);
+        // The nominal adjoint admits the unchanged primal only when its
+        // residual, relative to the reduced load, is below the linear
+        // tolerance (tolerance_rel * 1e-2, floored at 1e-13). At the
+        // fixture's 1e-10 this field's residual was 1.68e-12 against a
+        // 1e-12 gate. The nonlinear stop has no floor, so a declared 1e-14
+        // carries the solve below the unchanged gate.
+        f.project.solver.as_mut().unwrap().tolerance_rel = 1e-14;
         f.project.power.as_mut().unwrap()[0].watts.value = 0.1;
         let setup = f.project.cooling.as_mut().unwrap().conduction.as_mut().unwrap();
         setup.boundaries[0].condition = B::NaturalConvection {
