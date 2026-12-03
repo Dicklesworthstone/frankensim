@@ -238,12 +238,40 @@ impl MaillardCard {
         bell * mobility
     }
 
+    /// Water-activity modulation at temperature `T`. At and below the boiling point it is the
+    /// bell of [`Self::aw_factor`]. Its fall on the dry side of the optimum is a storage-
+    /// temperature effect (reactant mobility in a glassy matrix), and a surface above the
+    /// boiling point is a crust that browns on temperature alone: bread-crust browning follows
+    /// an Arrhenius law in crust temperature with no water term (Lebensm.-Wiss. Technol. 1995),
+    /// and bakery crusts start to colour once above about 120 C (J. Food Eng. 2010 review).
+    /// The dry side therefore rises linearly from the bell at 100 C to its value at the optimum
+    /// at 120 C; the wet side (dilution above the optimum) is unchanged at every temperature.
+    #[must_use]
+    pub fn aw_factor_at(&self, water_activity: f64, temperature_k: f64) -> f64 {
+        let f = self.aw_factor(water_activity);
+        let aw = water_activity.clamp(0.0, 1.0);
+        if aw <= 0.0 || aw >= self.optimal_aw {
+            return f;
+        }
+        let crust = ((temperature_k - MAILLARD_CRUST_FROM_K)
+            / (MAILLARD_CRUST_FULL_K - MAILLARD_CRUST_FROM_K))
+            .clamp(0.0, 1.0);
+        f + crust * (self.aw_factor(self.optimal_aw) - f).max(0.0)
+    }
+
     /// Effective browning rate constant [1/s] at `(T, a_w)`.
     #[must_use]
     pub fn effective_rate_per_s(&self, temperature_k: f64, water_activity: f64) -> f64 {
-        self.reaction.rate_per_s(temperature_k) * self.aw_factor(water_activity)
+        self.reaction.rate_per_s(temperature_k) * self.aw_factor_at(water_activity, temperature_k)
     }
 }
+
+/// Crust temperature from which Maillard browning starts to lose its dry-side water limit:
+/// water's normal boiling point (a surface above it no longer holds liquid water).
+const MAILLARD_CRUST_FROM_K: f64 = 373.15;
+/// Crust temperature at which browning runs on temperature alone (about 120 C, where bakery
+/// crusts begin to colour).
+const MAILLARD_CRUST_FULL_K: f64 = 393.15;
 
 /// High-temperature caramelization and pyrolysis/charring kinetics card.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1683,4 +1711,49 @@ fn advance_ros2_substep(
     max_err = max_err.max(rel_sugar_err);
 
     (next, next_sugar, max_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dry_crust_above_boiling_browns_on_temperature_alone() {
+        let m = MaillardCard::culinary_default();
+        let peak = m.aw_factor(m.optimal_aw);
+        let same = |a: f64, b: f64| a.to_bits() == b.to_bits();
+        // At and below the boiling point the water-activity bell, with its dry-side mobility
+        // cut-off, holds unchanged.
+        for t in [293.15, 353.15, MAILLARD_CRUST_FROM_K] {
+            for aw in [0.01, 0.3, 0.7, 0.95] {
+                assert!(same(m.aw_factor_at(aw, t), m.aw_factor(aw)), "{aw} {t}");
+            }
+        }
+        // Halfway through the crust range the dry side is halfway to the optimum's value.
+        let half = m.aw_factor_at(0.05, 0.5 * (MAILLARD_CRUST_FROM_K + MAILLARD_CRUST_FULL_K));
+        assert!(
+            (half - 0.5 * (m.aw_factor(0.05) + peak)).abs() < 1e-12,
+            "{half}"
+        );
+        // From 120 C a dry crust browns at the optimum's rate whatever its water activity.
+        for aw in [0.01, 0.2, 0.5] {
+            for t in [MAILLARD_CRUST_FULL_K, 450.0] {
+                assert!((m.aw_factor_at(aw, t) - peak).abs() < 1e-12, "{aw} {t}");
+            }
+        }
+        // The wet side (dilution above the optimum) is the bell at every temperature, and a
+        // surface with no water at all does not brown.
+        for t in [300.0, 380.0, 450.0] {
+            assert!(same(m.aw_factor_at(0.95, t), m.aw_factor(0.95)));
+        }
+        assert!(same(m.aw_factor_at(0.0, 450.0), 0.0));
+        // The rate is the Arrhenius rate times that factor: 0.012/s at 150 C with 115 kJ/mol is
+        // 0.085/s at 177 C, times the bell's 0.93 at its optimum.
+        let k = m.effective_rate_per_s(450.15, 0.01);
+        assert!(
+            (k - m.reaction.rate_per_s(450.15) * peak).abs() <= 1e-15,
+            "{k}"
+        );
+        assert!((0.075..0.085).contains(&k), "{k}");
+    }
 }
