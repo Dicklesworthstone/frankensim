@@ -99,14 +99,25 @@ fn changed_spatial_inputs_deliver_impulse_and_replay_through_checkpoints() {
     runtime.step(0.02).unwrap();
 
     // Each aluminum disc has mass rho*pi*r^2*h and axial inertia m*r^2/2.
-    // Film forces/couples cancel in the pair's total momentum; no damping
+    // Film forces cancel in the pair's total linear momentum; no damping
     // coefficient appears in these external-impulse oracles.
     let mass = 2700.0 * std::f64::consts::PI * 0.05_f64.powi(2) * 0.01;
     let inertia = 0.5 * mass * 0.05_f64.powi(2);
     let momentum = mass * (probe(&runtime, "lower_vx") + probe(&runtime, "upper_vx"));
     let spin = inertia * (probe(&runtime, "lower_spin") + probe(&runtime, "upper_spin"));
     assert!((momentum - (0.03 * 0.01 - 0.03 * 0.02)).abs() < 1.0e-11);
-    assert!((spin - (0.00001 * 0.01 - 0.00002 * 0.02)).abs() < 1.0e-11);
+    // The film's offset attachment arms let the pushes alone move the
+    // counter-rotating discs' spin sum (about -4.7e-11 here; nothing without
+    // the initial spins). So the torque's own impulse is the difference from a
+    // control run with the same pushes and no torque.
+    let mut control = AssemblyRuntime::load(&source, &[SENS_PACK, PG50_PACK], None).unwrap();
+    control.set_input_by_name("spin", 0.0).unwrap();
+    control.step(0.01).unwrap();
+    control.set_input_by_name("push_a", -0.04).unwrap();
+    control.set_input_by_name("push_b", 0.01).unwrap();
+    control.step(0.02).unwrap();
+    let pushed = inertia * (probe(&control, "lower_spin") + probe(&control, "upper_spin"));
+    assert!((spin - pushed - (0.00001 * 0.01 - 0.00002 * 0.02)).abs() < 1.0e-11);
     assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-10);
     let expected = snapshot(&runtime);
     let ledger = runtime.ledger_json();
