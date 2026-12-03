@@ -553,6 +553,34 @@ pub struct DomainHasher {
     inner: Blake3,
 }
 
+/// A public derive-key context prepared for repeated independent payloads.
+///
+/// The prepared value holds only the context key. Each hasher starts with an
+/// empty payload in the same domain as [`DomainHasher::new`].
+pub struct PreparedDomain {
+    key_words: [u32; 8],
+}
+
+impl PreparedDomain {
+    /// Derive the material key for one public protocol domain.
+    #[must_use]
+    pub fn new(domain: &str) -> Self {
+        let mut context = Blake3::new_internal(IV, DERIVE_KEY_CONTEXT);
+        context.update(domain.as_bytes());
+        Self {
+            key_words: words_from_key(context.finalize().as_bytes()),
+        }
+    }
+
+    /// Start an independent streaming payload in this domain.
+    #[must_use]
+    pub fn hasher(&self) -> DomainHasher {
+        DomainHasher {
+            inner: Blake3::new_internal(self.key_words, DERIVE_KEY_MATERIAL),
+        }
+    }
+}
+
 impl DomainHasher {
     /// Start hashing payload bytes under `domain`.
     #[must_use]
@@ -602,10 +630,7 @@ pub fn hash_domain(domain: &str, payload: &[u8]) -> ContentHash {
 /// The typed identity encoder uses it to hash a canonical preimage without
 /// retaining that preimage in memory.
 pub(crate) fn derive_key_hasher(domain: &str) -> Blake3 {
-    let mut context_hasher = Blake3::new_internal(IV, DERIVE_KEY_CONTEXT);
-    context_hasher.update(domain.as_bytes());
-    let context_key = context_hasher.finalize();
-    Blake3::new_internal(words_from_key(context_key.as_bytes()), DERIVE_KEY_MATERIAL)
+    PreparedDomain::new(domain).hasher().inner
 }
 
 /// A 32-byte BLAKE3 content hash: the identity of every content-addressed
@@ -763,6 +788,23 @@ mod tests {
             assert_eq!(hasher.finalize(), expected, "split at {split}");
             assert_eq!(hasher.finalize(), expected, "repeat finalize at {split}");
         }
+    }
+
+    #[test]
+    fn prepared_domain_has_independent_payloads() {
+        const DOMAIN: &str = "domain";
+        let domain = PreparedDomain::new(DOMAIN);
+        let mut first = domain.hasher();
+        let mut second = domain.hasher();
+        first.update(b"pay");
+        second.update(b"load");
+        first.update(b"load");
+        assert_eq!(
+            first.finalize().to_hex(),
+            "4d50c6393be1879a9767b80ee406c4008d60abd2e76b4241dc97b2b41e2f6cd2"
+        );
+        assert_eq!(second.finalize(), hash_domain(DOMAIN, b"load"));
+        assert_eq!(domain.hasher().finalize(), hash_domain(DOMAIN, b""));
     }
 
     #[test]

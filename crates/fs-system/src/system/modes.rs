@@ -18,7 +18,8 @@ use fs_solver::{
 use super::{BlockWork, ROUNDING_UNITS, System, SystemError};
 use crate::accelerator::{AitkenConfig, IqnIlsConfig};
 use crate::diagnostics::{
-    BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, FixedPointMethod, MonolithicConfig,
+    BlockPrecision, BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, FixedPointMethod,
+    MonolithicConfig,
 };
 
 /// Per-block buffers retained across accepted steps and refused trials.
@@ -223,19 +224,21 @@ impl System {
                     .max(terms);
             }
 
+            let prec = self.block_precisions[block];
+            let eps = prec.epsilon();
+            let rel_tol = self.config.relative_tolerance.max(ROUNDING_UNITS * eps);
             let power_scale = self.block_power_scale(nodes);
             let mut worst = (0_usize, 0.0_f64);
             let mut converged = true;
             for (row, &index) in unknowns.iter().enumerate() {
                 let group = self.input_group[index];
                 let scale = work.group_scale[group];
-                let mut allow =
-                    self.config.absolute_tolerance + ROUNDING_UNITS * f64::EPSILON * scale;
+                let mut allow = self.config.absolute_tolerance + ROUNDING_UNITS * eps * scale;
                 if self.input_is_energy_rate[index] {
-                    allow += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                    allow += ROUNDING_UNITS * eps * power_scale;
                 }
                 work.allowance[row] = allow;
-                let allowed = self.config.relative_tolerance * scale + allow;
+                let allowed = rel_tol * scale + allow;
                 let excess = work.residual[row].abs() - allowed;
                 if !(excess <= 0.0) {
                     converged = false;
@@ -329,7 +332,7 @@ impl System {
                         nodes: self.names_of(nodes),
                     });
                 }
-                self.inputs[index] = cand;
+                self.inputs[index] = self.quantize_block_input(prec, index, cand);
             }
             iterations += 1;
         }
@@ -897,11 +900,22 @@ impl System {
             }
         }
 
+        let prec = self.block_precisions[block];
+        let eps = prec.epsilon();
+        let rel_tol = self.config.relative_tolerance.max(ROUNDING_UNITS * eps);
         let mono_cfg = self.monolithic_config();
-        let nk_cfg = NewtonKrylovConfig {
-            absolute_tolerance: mono_cfg
+        let mono_abs_tol = if prec == BlockPrecision::F64 {
+            mono_cfg
                 .absolute_tolerance
-                .max(self.config.absolute_tolerance),
+                .max(self.config.absolute_tolerance)
+        } else {
+            mono_cfg
+                .absolute_tolerance
+                .max(self.config.absolute_tolerance)
+                .max(ROUNDING_UNITS * eps)
+        };
+        let nk_cfg = NewtonKrylovConfig {
+            absolute_tolerance: mono_abs_tol,
             relative_tolerance: mono_cfg.relative_tolerance,
             linear_restart: mono_cfg.linear_restart.max(total_dim).min(64),
             max_linear_cycles: mono_cfg.max_linear_cycles,
@@ -1010,7 +1024,7 @@ impl System {
         let (mut l2_sq, mut linf, mut worst, mut post_ok) = (0.0, 0.0_f64, (0_usize, 0.0), true);
         for refine_pass in 0..2 {
             for (row, &index) in unknowns.iter().enumerate() {
-                self.inputs[index] = x0[n_z + row];
+                self.inputs[index] = self.quantize_block_input(prec, index, x0[n_z + row]);
             }
             for (pos, &node) in nodes.iter().enumerate() {
                 let (zr, inp_r, out_r) = (
@@ -1058,21 +1072,21 @@ impl System {
                 linf = linf.max(res.abs());
                 let group_scale = work.group_scale[self.input_group[index]];
                 let mut allow = self.config.absolute_tolerance
-                    + ROUNDING_UNITS * f64::EPSILON * u_rounding[row].max(group_scale);
+                    + ROUNDING_UNITS * eps * u_rounding[row].max(group_scale);
                 if self.input_is_energy_rate[index] {
-                    allow += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                    allow += ROUNDING_UNITS * eps * power_scale;
                 }
                 self.input_allowance[index] = allow;
-                let wire_tol = self.config.relative_tolerance * group_scale + allow;
+                let wire_tol = rel_tol * group_scale + allow;
                 if refine_pass == 0
                     && res.abs() > wire_tol
                     && ((target == 0.0 && !self.input_is_temperature[index])
-                        || (mono_cfg.absolute_tolerance > 0.0
-                            && wire_tol < mono_cfg.absolute_tolerance * row_scale[n_z + row]))
+                        || (mono_abs_tol > 0.0
+                            && wire_tol < mono_abs_tol * row_scale[n_z + row]))
                 {
                     needs_refine = true;
                 }
-                let allowed = wire_tol.max(mono_cfg.absolute_tolerance * row_scale[n_z + row]);
+                let allowed = wire_tol.max(mono_abs_tol * row_scale[n_z + row]);
                 let excess = res.abs() - allowed;
                 if !(excess <= 0.0) {
                     post_ok = false;

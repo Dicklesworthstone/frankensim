@@ -112,5 +112,11 @@ the central batch records its requested package run.
   ci-gauntlet-pipeline bead).
 - x86 tier v1 covers axpy/fma3/fmacc/dot/sum; scale and mul_elem fall back to
   scalar there (<300-line capsule cap).
-- No f32 variants yet (arrive with their consumers).
+- `axpy_f32`, `mul_elem_f32`, `fma3_f32`, and `dot_f32` live in `Ops` behind
+  the same safe one-shot dispatch (4-lane NEON, 8-lane AVX2+FMA with runtime
+  feature verification, 4-lane WASM SIMD128 when compiled with `+simd128`,
+  and fused `f32::mul_add` scalar twins). Elementwise `f32` kernels match
+  the scalar twin bitwise on NEON/AVX2+FMA; `dot_f32` has a fixed per-tier
+  reduction shape. WASM SIMD128 `f64`/`f32` ops dispatch via `wasm::*` when
+  `target_arch = "wasm32"` and `target_feature = "simd128"` are enabled.
 - No performance claims (roofline harness owns those).

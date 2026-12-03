@@ -15,7 +15,7 @@ use fs_ports::component::Class;
 use super::System;
 use super::line::{Line, LineTear};
 use super::parallel::WavePlan;
-use crate::diagnostics::{BlockSolveMode, BlockSolverPolicy, FixedPointMethod};
+use crate::diagnostics::{BlockPrecision, BlockSolveMode, BlockSolverPolicy, FixedPointMethod};
 use crate::wiring::Driver;
 
 /// Domain tag for content-addressed [`ExecutionPlan`] hashes.
@@ -198,6 +198,8 @@ pub struct BlockPlan {
     pub class: BlockClass,
     /// Active coupled-step solve mode selected under the current solver policy.
     pub solve_mode: BlockSolveMode,
+    /// Declared arithmetic precision for this block (`f64`, `f32`, or `mixed`).
+    pub precision: BlockPrecision,
     /// Tearing and linear-algebra strategy for the block.
     pub tear_strategy: TearStrategy,
     /// Whether the block contains an algebraic coupling loop.
@@ -356,7 +358,7 @@ impl ExecutionPlan {
         for block in &self.blocks {
             let _ = writeln!(
                 out,
-                "  block {} [wave {}, deps {:?} -> {:?}]: nodes={:?} class={} mode={} tear={}",
+                "  block {} [wave {}, deps {:?} -> {:?}]: nodes={:?} class={} mode={} prec={} tear={}",
                 block.index,
                 block.wave,
                 block.dependencies,
@@ -364,6 +366,7 @@ impl ExecutionPlan {
                 block.nodes,
                 block.class,
                 block.solve_mode,
+                block.precision,
                 block.tear_strategy,
             );
             let dt_str = match block.limit_dt_s {
@@ -511,6 +514,7 @@ impl ExecutionPlan {
             out.push(']');
             push_json_kv_str(&mut out, "class", b.class.as_str(), false);
             push_json_kv_str(&mut out, "solve_mode", b.solve_mode.as_str(), false);
+            push_json_kv_str(&mut out, "precision", b.precision.as_str(), false);
             push_json_kv_str(&mut out, "tear_strategy", b.tear_strategy.as_str(), false);
             let _ = write!(
                 out,
@@ -973,6 +977,7 @@ impl System {
                 node_classes,
                 class,
                 solve_mode,
+                precision: self.block_precisions[b_idx],
                 tear_strategy,
                 looped,
                 affine_cached: looped && work.affine,
@@ -1460,6 +1465,12 @@ fn compute_plan_hash(
         push_u64(&mut preimage, b.cost.estimated_dense_flops_per_factor);
         push_u64(&mut preimage, b.cost.estimated_substitution_flops_per_solve);
         push_u64(&mut preimage, b.cost.preallocated_workspace_bytes as u64);
+    }
+    if blocks.iter().any(|b| b.precision != BlockPrecision::F64) {
+        push_field(&mut preimage, b"block_precisions");
+        for b in blocks {
+            push_field(&mut preimage, b.precision.as_str().as_bytes());
+        }
     }
     *fs_blake3::hash_domain(EXECUTION_PLAN_DOMAIN, &preimage).as_bytes()
 }

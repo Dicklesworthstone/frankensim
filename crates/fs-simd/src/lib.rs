@@ -124,6 +124,9 @@ pub type Trn1C64 = fn(&[f64], &mut [f64], usize);
 /// n1, g) — the fused six-step's inner move (bead 27d3).
 pub type Strip8C64 = fn(&[f64], &mut [f64], usize, usize);
 
+/// Single-precision fused elementwise multiply-add `out[i] = a[i]·b[i] + c[i]`.
+pub type Fma3F32 = fn(&[f32], &[f32], &[f32], &mut [f32]);
+
 /// The resolved-once function table (plan §5.1 consequence 5).
 pub struct Ops {
     /// Tier the table was built for (ledger/tune-table key material).
@@ -175,6 +178,14 @@ pub struct Ops {
     pub gath8c64: Strip8C64,
     /// Column-group scatter from a dense 8×n₁ buffer (the inverse).
     pub scat8c64: Strip8C64,
+    /// Single-precision `y[i] = a·x[i] + y[i]` (fused; BITWISE across NEON/AVX2/scalar).
+    pub axpy_f32: fn(f32, &[f32], &mut [f32]),
+    /// Single-precision `out[i] = a[i]·b[i]` (BITWISE across tiers).
+    pub mul_elem_f32: fn(&[f32], &[f32], &mut [f32]),
+    /// Single-precision `out[i] = a[i]·b[i] + c[i]` (fused; BITWISE across NEON/AVX2/scalar).
+    pub fma3_f32: Fma3F32,
+    /// Single-precision `Σ x[i]·y[i]` (fixed per-tier reduction shape).
+    pub dot_f32: fn(&[f32], &[f32]) -> f32,
 }
 
 static OPS: OnceLock<Ops> = OnceLock::new();
@@ -184,6 +195,10 @@ pub fn ops() -> &'static Ops {
     OPS.get_or_init(build_table)
 }
 
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    allow(dead_code)
+)]
 const SCALAR_OPS: Ops = Ops {
     tier: SimdTier::Scalar,
     mk8x4_f64_tier: SimdTier::Scalar,
@@ -202,6 +217,10 @@ const SCALAR_OPS: Ops = Ops {
     trn1c64: scalar::trn1c64,
     gath8c64: scalar::gath8c64,
     scat8c64: scalar::scat8c64,
+    axpy_f32: scalar::axpy_f32,
+    mul_elem_f32: scalar::mul_elem_f32,
+    fma3_f32: scalar::fma3_f32,
+    dot_f32: scalar::dot_f32,
 };
 
 fn build_table() -> Ops {
@@ -211,6 +230,33 @@ fn build_table() -> Ops {
     }
     #[cfg(not(miri))]
     {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            Ops {
+                tier: SimdTier::Scalar,
+                mk8x4_f64_tier: SimdTier::Scalar,
+                axpy: wasm::axpy,
+                scale: wasm::scale,
+                mul_elem: wasm::mul_elem,
+                fma3: wasm::fma3,
+                fmacc: wasm::fmacc,
+                dot: wasm::dot,
+                sum: wasm::sum,
+                mk8x4_f64: scalar::mk8x4_f64,
+                btile4x4_f64: scalar::btile4x4_f64,
+                btile4x4p_f64: scalar::btile4x4p_f64,
+                btile4x4pf32: scalar::btile4x4pf32,
+                r4qrun_f64: scalar::r4qrun_f64,
+                trn1c64: scalar::trn1c64,
+                gath8c64: scalar::gath8c64,
+                scat8c64: scalar::scat8c64,
+                axpy_f32: wasm::axpy_f32,
+                mul_elem_f32: wasm::mul_elem_f32,
+                fma3_f32: wasm::fma3_f32,
+                dot_f32: wasm::dot_f32,
+            }
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         match fs_substrate::dispatch_tier() {
             #[cfg(target_arch = "aarch64")]
             SimdTier::Neon => Ops {
@@ -231,6 +277,10 @@ fn build_table() -> Ops {
                 trn1c64: neon::transpose::trn1c64,
                 gath8c64: neon::transpose::gath8c64,
                 scat8c64: neon::transpose::scat8c64,
+                axpy_f32: neon::axpy_f32,
+                mul_elem_f32: neon::mul_elem_f32,
+                fma3_f32: neon::fma3_f32,
+                dot_f32: neon::dot_f32,
             },
             // x86 capsule v1 covers axpy/dot/sum (the <300-line capsule cap
             // is a feature: scale/mul_elem/fma3 arrive with their consumer,
@@ -269,6 +319,10 @@ fn build_table() -> Ops {
                     trn1c64: scalar::trn1c64,
                     gath8c64: scalar::gath8c64,
                     scat8c64: scalar::scat8c64,
+                    axpy_f32: x86::elem::axpy_f32,
+                    mul_elem_f32: x86::elem::mul_elem_f32,
+                    fma3_f32: x86::elem::fma3_f32,
+                    dot_f32: x86::elem::dot_f32,
                 }
             }
             _ => SCALAR_OPS,
@@ -424,6 +478,68 @@ mod tests {
                 let s_refv = scalar::sum(&x);
                 let mag: f64 = x.iter().map(|v| v.abs()).sum::<f64>().max(1e-300);
                 assert!((s1 - s_refv).abs() <= 1e-12 * mag);
+
+                // f32 vector primitives: bitwise vs scalar twin for elementwise ops,
+                // bit-stable and envelope-bounded for dot_f32 (scale clamped to finite f32).
+                let to_f32 = |vs: &[f64]| -> Vec<f32> {
+                    vs.iter()
+                        .map(|&v| {
+                            if v.abs() > 1e12 {
+                                (v.signum() * 1e6) as f32
+                            } else {
+                                v as f32
+                            }
+                        })
+                        .collect()
+                };
+                let (x32, y32, c32) = (to_f32(&x), to_f32(&y0), to_f32(&c));
+                let mut ay_t = y32.clone();
+                let mut ay_r = y32.clone();
+                (t.axpy_f32)(1.5_f32, &x32, &mut ay_t);
+                scalar::axpy_f32(1.5_f32, &x32, &mut ay_r);
+                assert!(
+                    ay_t.iter()
+                        .zip(&ay_r)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "axpy_f32 diverged from twin at len {len} seed {seed} (tier {:?})",
+                    t.tier
+                );
+                let mut m32_t = vec![0.0_f32; len];
+                let mut m32_r = vec![0.0_f32; len];
+                (t.mul_elem_f32)(&x32, &y32, &mut m32_t);
+                scalar::mul_elem_f32(&x32, &y32, &mut m32_r);
+                assert!(
+                    m32_t
+                        .iter()
+                        .zip(&m32_r)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "mul_elem_f32 diverged from twin at len {len} seed {seed}"
+                );
+                let mut f32_t = vec![0.0_f32; len];
+                let mut f32_r = vec![0.0_f32; len];
+                (t.fma3_f32)(&x32, &y32, &c32, &mut f32_t);
+                scalar::fma3_f32(&x32, &y32, &c32, &mut f32_r);
+                assert!(
+                    f32_t
+                        .iter()
+                        .zip(&f32_r)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "fma3_f32 diverged from twin at len {len} seed {seed}"
+                );
+                let d32_1 = (t.dot_f32)(&x32, &y32);
+                let d32_2 = (t.dot_f32)(&x32, &y32);
+                assert_eq!(d32_1.to_bits(), d32_2.to_bits(), "dot_f32 not bit-stable");
+                let d32_r = scalar::dot_f32(&x32, &y32);
+                let scale32: f64 = x32
+                    .iter()
+                    .zip(&y32)
+                    .map(|(&a, &b)| (f64::from(a) * f64::from(b)).abs())
+                    .sum::<f64>()
+                    .max(1e-30);
+                assert!(
+                    (f64::from(d32_1) - f64::from(d32_r)).abs() <= 1e-5 * scale32,
+                    "dot_f32 outside envelope at len {len}: tier {d32_1} vs twin {d32_r}"
+                );
             }
         }
         // mk8x4: bitwise vs twin over packed panels (special values

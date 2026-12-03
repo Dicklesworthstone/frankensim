@@ -392,3 +392,45 @@ pub fn fmacc(a: &[f64], b: &[f64], acc: &mut [f64]) {
         *c = av.mul_add(bv, *c);
     }
 }
+
+/// Single-precision `y[i] = a * x[i] + y[i]` (fused, scalar twin for f32 SIMD).
+pub fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
+    assert_eq!(
+        x.len(),
+        y.len(),
+        "axpy_f32 length mismatch (programmer error)"
+    );
+    for (&xv, yv) in x.iter().zip(y.iter_mut()) {
+        *yv = a.mul_add(xv, *yv);
+    }
+}
+
+/// Single-precision `out[i] = a[i] * b[i]` (scalar twin for f32 SIMD).
+pub fn mul_elem_f32(a: &[f32], b: &[f32], out: &mut [f32]) {
+    assert_eq!(a.len(), b.len(), "mul_elem_f32 length mismatch");
+    assert_eq!(a.len(), out.len(), "mul_elem_f32 length mismatch");
+    for ((&av, &bv), ov) in a.iter().zip(b).zip(out.iter_mut()) {
+        *ov = av * bv;
+    }
+}
+
+/// Single-precision `out[i] = a[i] * b[i] + c[i]` (fused, scalar twin for f32 SIMD).
+pub fn fma3_f32(a: &[f32], b: &[f32], c: &[f32], out: &mut [f32]) {
+    assert_eq!(a.len(), b.len(), "fma3_f32 length mismatch");
+    assert_eq!(a.len(), c.len(), "fma3_f32 length mismatch");
+    assert_eq!(a.len(), out.len(), "fma3_f32 length mismatch");
+    for (((&av, &bv), &cv), ov) in a.iter().zip(b).zip(c).zip(out.iter_mut()) {
+        *ov = av.mul_add(bv, cv);
+    }
+}
+
+/// Single-precision sequential dot product `sum x[i] * y[i]` (fused, scalar fixed shape).
+#[must_use]
+pub fn dot_f32(x: &[f32], y: &[f32]) -> f32 {
+    assert_eq!(x.len(), y.len(), "dot_f32 length mismatch");
+    let mut s = 0.0_f32;
+    for (&xv, &yv) in x.iter().zip(y) {
+        s = xv.mul_add(yv, s);
+    }
+    s
+}

@@ -11,10 +11,12 @@
 #![allow(unsafe_code)] // registered capsule — see SAFETY.md beside this file
 
 use core::arch::aarch64::{
-    vaddq_f64, vaddvq_f64, vdupq_n_f64, vfmaq_f64, vld1q_f64, vmulq_f64, vst1q_f64,
+    vaddq_f32, vaddq_f64, vaddvq_f32, vaddvq_f64, vdupq_n_f32, vdupq_n_f64, vfmaq_f32, vfmaq_f64,
+    vld1q_f32, vld1q_f64, vmulq_f32, vmulq_f64, vst1q_f32, vst1q_f64,
 };
 
 const LANES: usize = 2; // float64x2_t
+const LANES_F32: usize = 4; // float32x4_t
 
 /// y[i] = a * x[i] + y[i] (fused, matching the scalar twin's mul_add).
 pub fn axpy(a: f64, x: &[f64], y: &mut [f64]) {
@@ -141,6 +143,90 @@ pub fn sum(x: &[f64]) -> f64 {
         vaddvq_f64(vaddq_f64(acc0, acc1))
     };
     vec_part + crate::scalar::sum(xt)
+}
+
+/// Single-precision `y[i] = a * x[i] + y[i]` (4-lane fused NEON, bitwise vs twin).
+pub fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
+    assert_eq!(
+        x.len(),
+        y.len(),
+        "axpy_f32 length mismatch (programmer error)"
+    );
+    let (xc, xt) = x.as_chunks::<LANES_F32>();
+    let (yc, yt) = y.as_chunks_mut::<LANES_F32>();
+    // SAFETY: vld1q_f32/vst1q_f32 operate on exact 4-element array chunks; unaligned-safe.
+    unsafe {
+        let va = vdupq_n_f32(a);
+        for (xk, yk) in xc.iter().zip(yc) {
+            let vx = vld1q_f32(xk.as_ptr());
+            let vy = vld1q_f32(yk.as_ptr());
+            vst1q_f32(yk.as_mut_ptr(), vfmaq_f32(vy, va, vx));
+        }
+    }
+    crate::scalar::axpy_f32(a, xt, yt);
+}
+
+/// Single-precision `out[i] = a[i] * b[i]` (4-lane NEON, bitwise vs twin).
+pub fn mul_elem_f32(a: &[f32], b: &[f32], out: &mut [f32]) {
+    assert_eq!(a.len(), b.len(), "mul_elem_f32 length mismatch");
+    assert_eq!(a.len(), out.len(), "mul_elem_f32 length mismatch");
+    let (ac, at) = a.as_chunks::<LANES_F32>();
+    let (bc, bt) = b.as_chunks::<LANES_F32>();
+    let (oc, ot) = out.as_chunks_mut::<LANES_F32>();
+    // SAFETY: as in `axpy_f32`.
+    unsafe {
+        for ((ak, bk), ok) in ac.iter().zip(bc).zip(oc) {
+            vst1q_f32(
+                ok.as_mut_ptr(),
+                vmulq_f32(vld1q_f32(ak.as_ptr()), vld1q_f32(bk.as_ptr())),
+            );
+        }
+    }
+    crate::scalar::mul_elem_f32(at, bt, ot);
+}
+
+/// Single-precision `out[i] = a[i] * b[i] + c[i]` (4-lane fused NEON, bitwise vs twin).
+pub fn fma3_f32(a: &[f32], b: &[f32], c: &[f32], out: &mut [f32]) {
+    assert_eq!(a.len(), b.len(), "fma3_f32 length mismatch");
+    assert_eq!(a.len(), c.len(), "fma3_f32 length mismatch");
+    assert_eq!(a.len(), out.len(), "fma3_f32 length mismatch");
+    let (ac, at) = a.as_chunks::<LANES_F32>();
+    let (bc, bt) = b.as_chunks::<LANES_F32>();
+    let (cc, ct) = c.as_chunks::<LANES_F32>();
+    let (oc, ot) = out.as_chunks_mut::<LANES_F32>();
+    // SAFETY: as in `axpy_f32`.
+    unsafe {
+        for (((ak, bk), ck), ok) in ac.iter().zip(bc).zip(cc).zip(oc) {
+            let va = vld1q_f32(ak.as_ptr());
+            let vb = vld1q_f32(bk.as_ptr());
+            let vc = vld1q_f32(ck.as_ptr());
+            vst1q_f32(ok.as_mut_ptr(), vfmaq_f32(vc, va, vb));
+        }
+    }
+    crate::scalar::fma3_f32(at, bt, ct, ot);
+}
+
+/// Single-precision dot product: two 4-lane fused NEON accumulators over 8-wide chunks.
+#[must_use]
+pub fn dot_f32(x: &[f32], y: &[f32]) -> f32 {
+    assert_eq!(x.len(), y.len(), "dot_f32 length mismatch");
+    let (xc, xt) = x.as_chunks::<{ 2 * LANES_F32 }>();
+    let (yc, yt) = y.as_chunks::<{ 2 * LANES_F32 }>();
+    // SAFETY: pointers into [f32; 8] arrays; `.add(LANES_F32)` stays inside the 8-element chunk.
+    let vec_part = unsafe {
+        let mut acc0 = vdupq_n_f32(0.0);
+        let mut acc1 = vdupq_n_f32(0.0);
+        for (xk, yk) in xc.iter().zip(yc) {
+            acc0 = vfmaq_f32(acc0, vld1q_f32(xk.as_ptr()), vld1q_f32(yk.as_ptr()));
+            acc1 = vfmaq_f32(
+                acc1,
+                vld1q_f32(xk.as_ptr().add(LANES_F32)),
+                vld1q_f32(yk.as_ptr().add(LANES_F32)),
+            );
+        }
+        vaddvq_f32(vaddq_f32(acc0, acc1))
+    };
+    vec_part + crate::scalar::dot_f32(xt, yt)
 }
 
 /// GEMM microkernels (own registered capsule — bead 8nfp).

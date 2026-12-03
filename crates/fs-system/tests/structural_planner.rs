@@ -704,3 +704,114 @@ fn independent_subgraphs_group_into_parallel_waves_and_timescale_tiers() {
     assert_eq!(b_slow.time_scale_tier, TimeScaleTier::Slow);
     assert_eq!(b_fast.time_scale_tier, TimeScaleTier::Fast);
 }
+
+#[test]
+fn block_precision_plan_hash_and_bounded_f32_trajectory() {
+    use fs_system::BlockPrecision;
+
+    let build = |prec: BlockPrecision| {
+        let mut b = SystemBuilder::new();
+        let mass = b
+            .add_with_tangent(
+                "mass",
+                Mass::new(1.0).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: 1.25,
+                },
+            )
+            .unwrap();
+        let spring = b
+            .add_with_tangent("spring", Spring::new(400.0, 0.0).unwrap(), 0.0)
+            .unwrap();
+        let damper = b
+            .add_with_tangent("damper", Damper::new(2.0).unwrap(), ())
+            .unwrap();
+        let body = b
+            .add_with_tangent("body", HeatCapacity::new(50.0).unwrap(), 300.0)
+            .unwrap();
+        let sp_b = b.port(spring, "b").unwrap();
+        let dm_b = b.port(damper, "b").unwrap();
+        b.boundary(sp_b, Box::new(|_, _, v| v[0] = 0.0)).unwrap();
+        b.boundary(dm_b, Box::new(|_, _, v| v[0] = 0.0)).unwrap();
+        b.common_flow(
+            b.port(mass, "p").unwrap(),
+            &[b.port(spring, "a").unwrap(), b.port(damper, "a").unwrap()],
+        )
+        .unwrap();
+        let dm_h = b.port(damper, "heat").unwrap();
+        b.common_effort(b.port(body, "heat").unwrap(), &[dm_h])
+            .unwrap();
+        let mut sys = b.seal().unwrap();
+        assert!(sys.guess(dm_h, &[300.0]));
+        assert_eq!(sys.block_precision(0), Some(BlockPrecision::F64));
+        assert!(!sys.set_block_precision(99, prec));
+        if prec != BlockPrecision::F64 {
+            assert!(sys.set_block_precision(0, prec));
+        }
+        (sys, mass)
+    };
+
+    let (mut sys_f64, mass64) = build(BlockPrecision::F64);
+    let (mut sys_f32, mass32) = build(BlockPrecision::F32);
+    let (mut sys_mix, mass_mix) = build(BlockPrecision::Mixed);
+
+    let p64 = sys_f64.execution_plan();
+    let p32 = sys_f32.execution_plan();
+    let pmix = sys_mix.execution_plan();
+
+    assert_eq!(p64.blocks[0].precision, BlockPrecision::F64);
+    assert_eq!(p32.blocks[0].precision, BlockPrecision::F32);
+    assert_eq!(pmix.blocks[0].precision, BlockPrecision::Mixed);
+    assert_ne!(p64.plan_hash, p32.plan_hash);
+    assert_ne!(p64.plan_hash, pmix.plan_hash);
+    assert_ne!(p32.plan_hash, pmix.plan_hash);
+    assert!(p32.explain().contains("prec=f32"));
+    assert!(pmix.to_canonical_json().contains("\"precision\":\"mixed\""));
+
+    // Checkpoint/restore preserves block_precisions.
+    let ckpt = sys_f32.checkpoint().unwrap();
+    sys_f32.set_all_block_precisions(BlockPrecision::F64);
+    assert_eq!(sys_f32.block_precision(0), Some(BlockPrecision::F64));
+    sys_f32.restore(&ckpt).unwrap();
+    assert_eq!(sys_f32.block_precision(0), Some(BlockPrecision::F32));
+
+    let dt = 1.0e-3;
+    let mut max_diff = 0.0_f64;
+    let mut peak = 0.0_f64;
+    let pool = ArenaPool::new(ArenaConfig::default());
+    let gate = CancelGate::new_clock_free();
+    for _ in 0..100 {
+        pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 155,
+                    kernel_id: 1,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            sys_f64.step(dt, &cx).expect("f64 step");
+            sys_f32.step(dt, &cx).expect("f32 step");
+            sys_mix.step(dt, &cx).expect("mixed step");
+        });
+        let m64 = sys_f64.state::<Motion>(mass64).unwrap();
+        let m32 = sys_f32.state::<Motion>(mass32).unwrap();
+        let mm = sys_mix.state::<Motion>(mass_mix).unwrap();
+        peak = peak.max(m64.velocity_m_s.abs());
+        max_diff = max_diff.max((m32.velocity_m_s - m64.velocity_m_s).abs());
+        assert!(
+            (mm.velocity_m_s - m32.velocity_m_s).abs() <= 1.0e-12,
+            "mixed and f32 share block wire quantization"
+        );
+    }
+    let rel = max_diff / peak.max(1.0e-15);
+    assert!(rel > 0.0, "f32 block wires must differ from f64");
+    assert!(rel < 5.0e-4, "f32 relative drift {rel:.3e} exceeded 5e-4");
+    assert!(sys_f32.ledger().energy_residual_j().is_finite());
+    assert!(sys_mix.ledger().energy_residual_j().is_finite());
+}

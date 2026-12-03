@@ -1,5 +1,35 @@
 # CONTRACT: fs-system
 
+## Block precision, budgeted rungs, and gas ROM (`3gc12.15.5`)
+
+`BlockPrecision::{F64, F32, Mixed}` configures per-block working precision on
+`System` (`set_block_precision`, `set_all_block_precisions`, `block_precision`,
+`block_precisions`) and `LoweringRegistry` (`with_precision`, `precision`).
+`BlockPlan::precision` records the choice in `explain()` and canonical plan
+JSON; `compute_plan_hash()` preserves legacy `F64` hashes bit-for-bit and
+hashes block precisions whenever any block is non-`F64`. Under `F32` and
+`Mixed`, block interface wires round to `f32` and iterative tolerances relax
+to `f32::EPSILON`-scaled floors while the double-double `Ledger` continues to
+book exact `f64` work, heat, entropy, and energy defects. `owners::plate`
+forwards `ctx.precision.to_modal_step_precision()` to `ModalStructure`.
+
+`FidelitySelectionPolicy::LadderIndex(usize)` selects declared ladder level
+`idx` per part (clamping to the last registered rung). `budget_select`
+(`FidelitySelectionBudget`, `select_budgeted_rung_with_probe`,
+`BudgetedSelectionReport`) probes each declared ladder rung against both
+step wall-time and relative probe-error budgets, measures discrepancy to the
+next rung up and against `f64`, records the window energy defect, and restores
+the selected system to `t = 0` via `Checkpoint`.
+
+`owners::gas` registers `PartLoweringKey(Cavity, {Fluid}, ReducedOrder)`
+(`basis_dim = 1`), linearizing the admitted NASA-9 `ClosedGasParcel` at
+`(V0, P0, T0)` via its equilibrium tangent `dp_dv` onto the existing
+conservative `Class::ExactLinear` `Storage::in_domain(FluidPressureFlux,
+-0.5 / dp_dv)`. No-claim: the `basis_dim = 1` gas ROM is a small-perturbation
+isentropic acoustic linearization around equilibrium (no large-amplitude
+compression nonlinearity, shock, or heat-transfer coupling); step wall-time
+budgets are host-local profiling telemetry, not cross-machine guarantees.
+
 ## Boundary-backed sources for adjoint studies (`3gc12.11.12`)
 
 `LoweringRegistry::with_boundary_backed_sources` lowers named constant power

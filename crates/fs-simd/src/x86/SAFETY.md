@@ -110,3 +110,13 @@ are used. Bitwise contract: 16 `__m256d` accumulators start at
 l-ascending order — exactly the twin's per-lane `mul_add` from +0.0.
 Compensating check: `tier_equivalence_battery` gates bitwise equality
 with the scalar twin over the tested (k, mb) grid.
+
+## f32 elementwise and dot (bead 3gc12.15.5, file x86/elem.rs)
+
+`axpy_f32`, `mul_elem_f32`, `fma3_f32`, and `dot_f32` validate equal slice
+lengths up front, re-verify `avx2` (and `fma` for fused ops) at runtime via
+`is_x86_feature_detected!`, and fall back to `scalar::*` otherwise. Vector
+bodies operate on pointers from `as_chunks::<8>()` over `&[f32]`/`&mut [f32]`
+with unaligned `_mm256_loadu_ps`/`_mm256_storeu_ps`; remainders go to the
+scalar twin. Elementwise ops match the scalar twin bitwise; `dot_f32` uses a
+fixed 8-lane horizontal fold within the documented reduction envelope.

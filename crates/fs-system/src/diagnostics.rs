@@ -9,6 +9,95 @@ use fs_ports::component::Receipt;
 
 use crate::accelerator::{AitkenConfig, IqnIlsConfig};
 
+/// Declared arithmetic precision for one coupled-system block (bead
+/// `frankensim-rc-1109-root-3gc12.15.5`).
+///
+/// - [`Self::F64`] (default) runs all state transitions, wire solves, and
+///   conservation accounts in IEEE-754 double precision.
+/// - [`Self::F32`] runs block wires and precision-aware components (such as
+///   `ModalStructure`) in single precision (`f32`) with `f32` component-side
+///   accounts; the kernel's window `Ledger` still records the observed energy
+///   defect in `f64`.
+/// - [`Self::Mixed`] runs the same `f32` state/wire path as [`Self::F32`]
+///   while keeping all component and kernel conservation accounts in `f64`
+///   compensated accumulators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlockPrecision {
+    /// Full IEEE-754 double precision (`f64`) state, wires, and accounts.
+    #[default]
+    F64,
+    /// Single precision (`f32`) block state/wires and `f32` component accounts.
+    F32,
+    /// Single precision (`f32`) block state/wires with `f64` compensated accounts.
+    Mixed,
+}
+
+impl BlockPrecision {
+    /// Canonical lowercase identifier for plans, reports, and `.fsim` syntax.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::F64 => "f64",
+            Self::F32 => "f32",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    /// Parse a canonical lowercase precision label (`"f64"`, `"f32"`, `"mixed"`).
+    #[must_use]
+    pub fn parse(label: &str) -> Option<Self> {
+        match label {
+            "f64" => Some(Self::F64),
+            "f32" => Some(Self::F32),
+            "mixed" => Some(Self::Mixed),
+            _ => None,
+        }
+    }
+
+    /// Machine epsilon of the block's wire arithmetic.
+    #[inline]
+    #[must_use]
+    pub fn epsilon(self) -> f64 {
+        match self {
+            Self::F64 => f64::EPSILON,
+            Self::F32 | Self::Mixed => f64::from(f32::EPSILON),
+        }
+    }
+
+    /// Quantize a wire scalar to this block's declared precision when finite in
+    /// that precision; returns `value` unchanged in [`Self::F64`] or if `f32`
+    /// conversion would overflow to non-finite.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn quantize_wire(self, value: f64) -> f64 {
+        match self {
+            Self::F64 => value,
+            Self::F32 | Self::Mixed => {
+                let q = f64::from(value as f32);
+                if q.is_finite() { q } else { value }
+            }
+        }
+    }
+
+    /// Map this block precision to the modal owner's [`fs_nlmodal::component::ModalStepPrecision`].
+    #[cfg(feature = "modal-slices")]
+    #[must_use]
+    pub const fn to_modal_step_precision(self) -> fs_nlmodal::component::ModalStepPrecision {
+        match self {
+            Self::F64 => fs_nlmodal::component::ModalStepPrecision::F64,
+            Self::F32 => fs_nlmodal::component::ModalStepPrecision::F32,
+            Self::Mixed => fs_nlmodal::component::ModalStepPrecision::MixedF32WithF64Accounts,
+        }
+    }
+}
+
+impl fmt::Display for BlockPrecision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Solve mode chosen for one block of the coupled evaluation plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockSolveMode {

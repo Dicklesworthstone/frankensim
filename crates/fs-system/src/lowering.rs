@@ -50,8 +50,16 @@ use crate::elements::{
     Slider, SliderEnd, Slip, SourceAccount, Spring, Storage, Waveform,
 };
 use crate::{
-    AdmissionError, CausalizationAudit, ExecutionPlan, HeatSink, NodeId, PortRef, RouteTemperature,
-    System, SystemBuilder, heat_sink,
+    AdmissionError, BlockPrecision, CausalizationAudit, ExecutionPlan, HeatSink, NodeId, PortRef,
+    RouteTemperature, System, SystemBuilder, heat_sink,
+};
+
+/// Budgeted fidelity-rung and precision selection over a [`LoweringRegistry`].
+pub mod budget_select;
+pub use budget_select::{
+    BudgetedSelectionReport, FidelitySelectionBudget, RungCandidateReport, format_rung_label,
+    registered_ladder_depth, rung_complexity_key, select_budgeted_rung_with_probe,
+    series_discrepancy,
 };
 
 /// Owner constructors: thin adapters over the physics owners' public
@@ -209,10 +217,14 @@ pub enum FidelitySelectionPolicy {
     /// registered constructor.
     #[default]
     FirstRegistered,
-    /// Pick the highest-rank registered rung in the ladder.
+    /// Pick the highest-complexity registered rung in the ladder.
     HighestRegistered,
-    /// Pick the lowest-rank (cheapest) registered rung in the ladder.
+    /// Pick the lowest-complexity (cheapest) registered rung in the ladder.
     LowestRegistered,
+    /// Pick the `idx`-th registered rung in the draft's declared ladder order,
+    /// clamping to the last registered rung when a part declares fewer rungs
+    /// than `idx + 1`.
+    LadderIndex(usize),
 }
 
 impl FidelitySelectionPolicy {
@@ -223,6 +235,7 @@ impl FidelitySelectionPolicy {
             Self::FirstRegistered => "first_registered",
             Self::HighestRegistered => "highest_registered",
             Self::LowestRegistered => "lowest_registered",
+            Self::LadderIndex(_) => "ladder_index",
         }
     }
 }
@@ -2554,6 +2567,8 @@ pub struct PartLoweringContext<'a> {
     pub cards: &'a CardStore,
     /// Material claim selection policy.
     pub selection_policy: SelectionPolicy,
+    /// Declared block arithmetic precision for this lowering pass.
+    pub precision: BlockPrecision,
 }
 
 impl PartLoweringContext<'_> {
@@ -3001,6 +3016,7 @@ pub struct LoweringRegistry {
     declared_components: BTreeMap<String, Vec<String>>,
     fidelity_policy: FidelitySelectionPolicy,
     selection_policy: SelectionPolicy,
+    precision: BlockPrecision,
     boundary_backed_sources: BTreeSet<String>,
 }
 
@@ -3027,6 +3043,7 @@ impl LoweringRegistry {
             declared_components: BTreeMap::new(),
             fidelity_policy: FidelitySelectionPolicy::FirstRegistered,
             selection_policy: SelectionPolicy::SingleClaimOnly,
+            precision: BlockPrecision::F64,
             boundary_backed_sources: BTreeSet::new(),
         }
     }
@@ -3109,6 +3126,26 @@ impl LoweringRegistry {
     pub const fn with_selection_policy(mut self, policy: SelectionPolicy) -> Self {
         self.selection_policy = policy;
         self
+    }
+
+    /// Configure the declared block arithmetic precision (`f64`, `f32`, or
+    /// `mixed`) applied to precision-aware owners and the sealed [`System`].
+    #[must_use]
+    pub const fn with_precision(mut self, precision: BlockPrecision) -> Self {
+        self.precision = precision;
+        self
+    }
+
+    /// Active declared block arithmetic precision.
+    #[must_use]
+    pub const fn precision(&self) -> BlockPrecision {
+        self.precision
+    }
+
+    /// Whether a part constructor is registered for `key`.
+    #[must_use]
+    pub fn has_part_constructor(&self, key: &PartLoweringKey) -> bool {
+        self.parts.contains_key(key)
     }
 
     /// Lower named constant effort/heat sources onto `ControlledSource` /
@@ -3402,11 +3439,26 @@ impl LoweringRegistry {
     /// # Errors
     /// Returns a named [`LoweringError`] stating the offending item and missing
     /// constructor, card, source, or admission failure.
-    #[allow(clippy::too_many_lines)]
     pub fn lower(
         &self,
         draft: &DraftAssembly,
         cards: &CardStore,
+    ) -> Result<LoweredSystem, LoweringError> {
+        self.lower_with(draft, cards, self.fidelity_policy, self.precision)
+    }
+
+    /// Lower an admitted [`DraftAssembly`] against `cards` using explicit
+    /// `fidelity_policy` and `precision` overrides without mutating `self`.
+    ///
+    /// # Errors
+    /// Same named refusals as [`Self::lower`].
+    #[allow(clippy::too_many_lines)]
+    pub fn lower_with(
+        &self,
+        draft: &DraftAssembly,
+        cards: &CardStore,
+        fidelity_policy: FidelitySelectionPolicy,
+        precision: BlockPrecision,
     ) -> Result<LoweredSystem, LoweringError> {
         self.verify_registered_oracles()?;
         let input = draft.input();
@@ -3493,7 +3545,8 @@ impl LoweringRegistry {
                 });
                 continue;
             }
-            let (chosen_rung, rationale, ctor) = self.select_part_constructor(part)?;
+            let (chosen_rung, rationale, ctor) =
+                self.select_part_constructor(part, fidelity_policy)?;
             let geometry_fingerprint = resolve_geometry_fingerprint(&part.geometry);
             let ctx = PartLoweringContext {
                 draft,
@@ -3502,6 +3555,7 @@ impl LoweringRegistry {
                 geometry_fingerprint,
                 cards,
                 selection_policy: self.selection_policy,
+                precision,
             };
             let out = ctor(&ctx, &mut graph)?;
             component_receipts.push(ComponentLoweringReceipt {
@@ -3746,7 +3800,7 @@ impl LoweringRegistry {
         //    and hand to the structural planner.
         let ambient_temp_k = input.environment.base.ambient_temperature.value;
         let SealedLoweringGraph {
-            system,
+            mut system,
             node_map,
             entity_nodes,
             entity_ports: part_ports,
@@ -3754,6 +3808,7 @@ impl LoweringRegistry {
             #[cfg(feature = "plate-slices")]
             radiating_surfaces,
         } = graph.finalize_and_seal(ambient_temp_k)?;
+        system.set_all_block_precisions(precision);
         let probe_dt = match input.time_plan.step_policy {
             StepPolicy::Fixed { dt } => dt.value,
             StepPolicy::Adaptive { dt_initial, .. } => dt_initial.value,
@@ -3927,6 +3982,7 @@ impl LoweringRegistry {
     fn select_part_constructor<'a>(
         &'a self,
         part: &'a DraftPartDecl,
+        policy: FidelitySelectionPolicy,
     ) -> Result<(&'a FidelityRung, String, &'a PartConstructor), LoweringError> {
         let mut tried = Vec::with_capacity(part.fidelity.rungs.len());
         let mut matches: Vec<(
@@ -3947,15 +4003,18 @@ impl LoweringRegistry {
                 matches.push((idx, rung, rung_kind, ctor));
             }
         }
-        let chosen = match self.fidelity_policy {
+        let chosen = match policy {
             FidelitySelectionPolicy::FirstRegistered => matches.first().copied(),
             FidelitySelectionPolicy::HighestRegistered => matches
                 .iter()
-                .max_by_key(|(_, _, rk, _)| rk.rank())
+                .max_by_key(|(_, rung, _, _)| rung_complexity_key(rung))
                 .copied(),
             FidelitySelectionPolicy::LowestRegistered => matches
                 .iter()
-                .min_by_key(|(_, _, rk, _)| rk.rank())
+                .min_by_key(|(_, rung, _, _)| rung_complexity_key(rung))
+                .copied(),
+            FidelitySelectionPolicy::LadderIndex(idx) => matches
+                .get(idx.min(matches.len().saturating_sub(1)))
                 .copied(),
         };
         let Some((chosen_idx, chosen_rung, chosen_kind, ctor)) = chosen else {
@@ -3969,7 +4028,7 @@ impl LoweringRegistry {
         let ladder: Vec<&'static str> = tried.iter().map(|r| r.as_str()).collect();
         let rationale = format!(
             "selected ladder[{chosen_idx}] ({chosen_kind}) via {} from [{}]; relative_tol={:.3e}",
-            self.fidelity_policy.as_str(),
+            policy.as_str(),
             ladder.join(", "),
             part.fidelity.error_budget.relative_tol
         );
@@ -5112,6 +5171,7 @@ fn lower_lumped_rigid_thermal_body(
         "specific_heat_capacity",
     )?;
     let gen_label = geometry_generator_label(&ctx.part.geometry);
+    let _ = resolve_linear_expansion_scale(ctx, &mut recorder, &scope, &gen_label)?;
     let (vol, vol_formula) =
         geometry_volume_m3(&ctx.part.geometry).ok_or_else(|| LoweringError::Invalid {
             item: scope.clone(),

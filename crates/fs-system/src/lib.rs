@@ -89,9 +89,9 @@ pub use accelerator::{
 };
 pub use adaptive::{AdaptiveConfig, AdaptiveError, AdaptiveReport, ErrorNorm, ErrorTolerance};
 pub use diagnostics::{
-    BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, BudgetKind, FixedPointMethod,
-    MonolithicConfig, PartialStepOutcome, ReceiptDiagnostic, StepBudgets, StepDiagnostic,
-    StepVerdict,
+    BlockPrecision, BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, BudgetKind,
+    FixedPointMethod, MonolithicConfig, PartialStepOutcome, ReceiptDiagnostic, StepBudgets,
+    StepDiagnostic, StepVerdict,
 };
 pub use erased::{
     LineNotOffered, OwnerError, StageResidualNotOffered, StateTypeMismatch, TangentNotOffered,
@@ -101,22 +101,25 @@ pub use ledger::{
 };
 pub use lowering::{
     AcousticAssemblySpec, AcousticFamilyConstructor, AcousticFamilyContext, AcousticFamilyKey,
-    AcousticMemberLoweringReceipt, AcousticMemberSpec, COMPONENT_ORACLE_SCHEMA, CardStore,
-    ComponentLoweringReceipt, ComponentOracleRow, ComponentOracleTable, ConstitutiveModelRef,
-    FidelityRungKind, FidelitySelectionPolicy, GearMeshConstructor, GearMeshLoweringContext,
-    GearMeshLoweringKey, GearMeshLoweringReceipt, GroupConstructor, GroupLoweringContext,
-    GroupSelection, GroupSelector, InterfaceCardEntry, InterfaceConstructor, InterfaceKindTag,
-    InterfaceLoweringContext, InterfaceLoweringKey, InterfaceLoweringReceipt, JointConstructor,
-    JointLoweringContext, JointLoweringKey, JointLoweringReceipt, LOWERING_GEOMETRY_HASH_DOMAIN,
+    AcousticMemberLoweringReceipt, AcousticMemberSpec, BudgetedSelectionReport,
+    COMPONENT_ORACLE_SCHEMA, CardStore, ComponentLoweringReceipt, ComponentOracleRow,
+    ComponentOracleTable, ConstitutiveModelRef, FidelityRungKind, FidelitySelectionBudget,
+    FidelitySelectionPolicy, GearMeshConstructor, GearMeshLoweringContext, GearMeshLoweringKey,
+    GearMeshLoweringReceipt, GroupConstructor, GroupLoweringContext, GroupSelection, GroupSelector,
+    InterfaceCardEntry, InterfaceConstructor, InterfaceKindTag, InterfaceLoweringContext,
+    InterfaceLoweringKey, InterfaceLoweringReceipt, JointConstructor, JointLoweringContext,
+    JointLoweringKey, JointLoweringReceipt, LOWERING_GEOMETRY_HASH_DOMAIN,
     LOWERING_RECEIPT_HASH_DOMAIN, LOWERING_RECEIPT_SCHEMA, LoweredAcousticMemberOutput,
     LoweredGearMeshOutput, LoweredGroupOutput, LoweredInterfaceOutput, LoweredJointOutput,
     LoweredPartOutput, LoweredSystem, LoweringError, LoweringGraph, LoweringReceipt,
     LoweringRegistry, MatDbQueryEnv, OracleKind, POWER_PORT_SCHEMA_HASH_DOMAIN,
     ParameterProvenance, ParameterSource, PartConstructor, PartLoweringContext, PartLoweringKey,
-    PowerPortSchemaCard, ProvenanceRecorder, ResolvedInterfaceCard, SourceLoweringReceipt,
-    TRACKED_COMPONENT_ORACLES_JSON, canonical_component_name, canonicalize_type_name,
-    geometry_axial_area_over_length_m, geometry_generator_label, geometry_polar_inertia_over_rho,
-    geometry_volume_m3, register_kernel_defaults, resolve_geometry_fingerprint,
+    PowerPortSchemaCard, ProvenanceRecorder, ResolvedInterfaceCard, RungCandidateReport,
+    SourceLoweringReceipt, TRACKED_COMPONENT_ORACLES_JSON, canonical_component_name,
+    canonicalize_type_name, format_rung_label, geometry_axial_area_over_length_m,
+    geometry_generator_label, geometry_polar_inertia_over_rho, geometry_volume_m3,
+    register_kernel_defaults, registered_ladder_depth, resolve_geometry_fingerprint,
+    rung_complexity_key, select_budgeted_rung_with_probe, series_discrepancy,
     spiral_spring_stiffness_factor_m3, try_register_kernel_defaults,
 };
 pub use system::{

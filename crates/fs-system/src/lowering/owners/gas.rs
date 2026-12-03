@@ -9,14 +9,16 @@ use core::f64::consts::PI;
 use fs_blake3::ContentHash;
 use fs_gas::component::{ClosedGasParcel, GasCavity, GasEnergySolve, parcel_from_material_card};
 use fs_matdb::{MaterialCard, QueryPoint};
+use fs_ports::PortKind;
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Dims, QtyAny, QuantitySpec};
 use fs_scenario::assembly::draft::{
-    DraftGeometrySource, DraftInterfaceKind, DraftPartKind, FidelityErrorBudget, PhysicsDomain,
-    PrimitiveShape,
+    DraftGeometrySource, DraftInterfaceKind, DraftPartKind, FidelityErrorBudget, FidelityRung,
+    PhysicsDomain, PrimitiveShape,
 };
 
 use super::{Scoped, owning_part};
+use crate::elements::Storage;
 use crate::lowering::{
     AREA_DIMS, ConstitutiveModelRef, FidelityRungKind, InterfaceKindTag, InterfaceLoweringContext,
     InterfaceLoweringKey, LoweredInterfaceOutput, LoweredPartOutput, LoweringError, LoweringGraph,
@@ -26,6 +28,7 @@ use crate::lowering::{
 
 const P_DIMS: Dims = Dims([-1, 1, -2, 0, 0, 0]);
 const E_DIMS: Dims = Dims([2, 0, -2, 0, 0, 0]);
+const COMPLIANCE_DIMS: Dims = Dims([4, -1, 2, 0, 0, 0]);
 const NASA9_LAW: &str = "nasa9-standard-state";
 /// Minimum inversion tolerance [J/kg], above the ~5e-11 J/kg ULP of `c_v * T`.
 const MIN_TOL_J_KG: f64 = 1.0e-9;
@@ -39,6 +42,16 @@ pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringEr
             lower_cavity(ctx, g, iso)
         })?;
     }
+    let rom = PartLoweringKey::new(
+        DraftPartKind::Cavity,
+        [PhysicsDomain::Fluid],
+        FidelityRungKind::ReducedOrder,
+    );
+    registry.register_part_verified(
+        rom,
+        &["fs_system::elements::Storage"],
+        lower_cavity_reduced_order,
+    )?;
     registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::PistonFace, PISTON_FACE_FAMILY),
         &[],
@@ -46,12 +59,17 @@ pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringEr
     )
 }
 
-fn lower_cavity(
+struct PreparedCavity {
+    v0: f64,
+    p0: f64,
+    parcel: ClosedGasParcel,
+    controls: GasEnergySolve,
+}
+
+fn prepare_cavity(
     ctx: &PartLoweringContext<'_>,
-    graph: &mut LoweringGraph,
-    insulated: bool,
-) -> Result<LoweredPartOutput, LoweringError> {
-    let mut it = Scoped::new("part", &ctx.part.name);
+    it: &mut Scoped,
+) -> Result<PreparedCavity, LoweringError> {
     let DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { radius, height }) =
         &ctx.part.geometry
     else {
@@ -102,7 +120,7 @@ fn lower_cavity(
     let pk = ("material.query_point.pressure", "ambient_pressure", P_DIMS);
     let p0 = pick(p_q.map(|(_, p)| *p), env.ambient_pressure, pk)?;
 
-    let band = nasa9_band(card, mat.card, t0, &mut it)?;
+    let band = nasa9_band(card, mat.card, t0, it)?;
     let qs = |k| QuantitySpec::semantic(SemanticType::new(k, ValueForm::Static));
     let point = QueryPoint::new()
         .with_quantity("temperature", qs(QuantityKind::AbsoluteTemperature), t0)
@@ -111,7 +129,7 @@ fn lower_cavity(
     for prop in ["molar_mass", "dynamic_viscosity", "thermal_conductivity"] {
         if mat.require_known(prop).is_err() {
             return Err(LoweringError::UnknownPropertyDefaulted {
-                item: it.item,
+                item: it.item.clone(),
                 property: prop.into(),
             });
         }
@@ -127,8 +145,23 @@ fn lower_cavity(
 
     let parcel = parcel_from_material_card(card, point, v0)
         .map_err(|e| it.invalid(format!("gas parcel refused: {e}")))?;
-    let controls = solve_controls(&ctx.part.fidelity.error_budget, band, &mut it)?;
-    let cavity = GasCavity::new(parcel.clone(), controls)
+    let controls = solve_controls(&ctx.part.fidelity.error_budget, band, it)?;
+    Ok(PreparedCavity {
+        v0,
+        p0,
+        parcel,
+        controls,
+    })
+}
+
+fn lower_cavity(
+    ctx: &PartLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+    insulated: bool,
+) -> Result<LoweredPartOutput, LoweringError> {
+    let mut it = Scoped::new("part", &ctx.part.name);
+    let prep = prepare_cavity(ctx, &mut it)?;
+    let cavity = GasCavity::new(prep.parcel.clone(), prep.controls)
         .and_then(|c| if insulated { c.insulated() } else { Ok(c) })
         .map_err(|e| it.invalid(format!("GasCavity refused: {e}")))?;
     let signals = ["pressure", "temperature", "mass", "volume"];
@@ -138,7 +171,7 @@ fn lower_cavity(
         &ctx.part.name,
         Some(ctx.part.entity),
         cavity,
-        parcel,
+        prep.parcel,
     )?;
     graph.observers.insert(
         ctx.part.entity,
@@ -166,6 +199,60 @@ fn lower_cavity(
     if !insulated {
         graph.expose_port(ctx.part.entity, "thermal", graph.port(node, "heat")?);
     }
+    Ok(it.part(&ctx.part.name))
+}
+
+/// Reduced-order (`basis_dim = 1`) insulated acoustic cavity: linearizes the
+/// admitted NASA-9 `ClosedGasParcel` about `(V0, P0, T0)` onto the exact
+/// conservative linear fluid [`Storage`] with isentropic compliance
+/// `C_a = -0.5 / (dp_work/dV1)|_{V0} = V0 / (gamma0 * P0)` and equilibrium
+/// integrated-flow preload `q0 = C_a * P0`. Zero per-step allocations; exact
+/// first-law conservation; discrepancy to full nonlinear `GasCavity` is
+/// disclosed by the fidelity-ladder comparator.
+fn lower_cavity_reduced_order(
+    ctx: &PartLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredPartOutput, LoweringError> {
+    let mut it = Scoped::new("part", &ctx.part.name);
+    let FidelityRung::ReducedOrder { basis_dim: 1 } = ctx.chosen_rung else {
+        return Err(it.invalid(
+            "reduced-order gas cavity supports basis_dim = 1 (isentropic acoustic compliance)",
+        ));
+    };
+    let prep = prepare_cavity(ctx, &mut it)?;
+    let eq = prep
+        .parcel
+        .discrete_gradient_heat_volume(prep.v0, 0.0, prep.controls, || false)
+        .map_err(|e| it.invalid(format!("equilibrium gas tangent refused: {e}")))?;
+    let dp_dv = eq.step().pressure_final_volume_derivative_pa_m3;
+    if !(dp_dv.is_finite() && dp_dv < 0.0) {
+        return Err(it.invalid(format!("non-negative equilibrium dp/dV ({dp_dv})")));
+    }
+    let compliance = -0.5 / dp_dv;
+    let gamma0 = prep.v0 / (compliance * prep.p0);
+    let q0 = compliance * prep.p0;
+    if !(compliance.is_finite() && compliance > 0.0 && gamma0.is_finite() && q0.is_finite()) {
+        return Err(it.invalid("non-finite acoustic compliance from NASA-9 equilibrium"));
+    }
+    it.derive(
+        ctx.part,
+        "acoustic_compliance",
+        compliance,
+        COMPLIANCE_DIMS,
+        "-0.5 / (dp_work/dV1)|_V0 = V0 / (gamma0 * P0)",
+    );
+    it.derive(
+        ctx.part,
+        "isentropic_gamma",
+        gamma0,
+        Dims::NONE,
+        "V0 / (C_a * P0) from NASA-9 equilibrium",
+    );
+    let storage = Storage::in_domain(PortKind::FluidPressureFlux, compliance)
+        .map_err(|e| it.invalid(format!("acoustic Storage refused: {e}")))?;
+    let node =
+        graph.add_with_tangent_and_residual(&ctx.part.name, Some(ctx.part.entity), storage, q0)?;
+    graph.expose_port(ctx.part.entity, "pressure", graph.port(node, "p")?);
     Ok(it.part(&ctx.part.name))
 }
 

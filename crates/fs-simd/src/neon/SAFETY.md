@@ -6,11 +6,13 @@
 
 ## Invariants
 All `unsafe` is confined to NEON load/store/arithmetic intrinsics operating
-on pointers derived from `as_chunks::<2>()` fixed-size arrays (and
-`.add(2)` within `as_chunks::<4>()` blocks) over live `&[f64]`/`&mut [f64]`
-slices. Every access is inside the borrow-checked allocation, correctly
-typed, and exactly 2 lanes wide. Tails are handled by the scalar twin in
-safe code; no partial-lane intrinsic access exists.
+on pointers derived from `as_chunks::<2>()` fixed-size arrays (and `.add(2)`
+within `as_chunks::<4>()` blocks) over live `&[f64]`/`&mut [f64]` slices,
+and `as_chunks::<4>()` (and `.add(4)` within `as_chunks::<8>()` blocks) over
+live `&[f32]`/`&mut [f32]` slices (`axpy_f32`, `mul_elem_f32`, `fma3_f32`,
+`dot_f32`). Every access is inside the borrow-checked allocation, correctly
+typed, and exact vector width. Tails are handled by the scalar twin in safe
+code; no partial-lane intrinsic access exists.
 
 The GEMM microkernels and the FFT stage kernel moved to their own
 registered capsules under the 300-line cap (bead 8nfp): see

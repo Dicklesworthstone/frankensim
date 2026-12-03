@@ -29,7 +29,7 @@ use fs_ports::component::{
 use super::{
     BlockWork, Phase, ROUNDING_UNITS, SolveConfig, System, SystemError, power_pairing_scale,
 };
-use crate::diagnostics::{BlockSolveMode, BlockStepDiagnostic};
+use crate::diagnostics::{BlockPrecision, BlockSolveMode, BlockStepDiagnostic};
 use crate::erased::{SyncNode, SyncOwnerError};
 use crate::wiring::{Block, Driver};
 
@@ -365,6 +365,7 @@ struct WaveBlockKernel<'a> {
     global_inputs: &'a [f64],
     global_outputs: &'a [f64],
     config: SolveConfig,
+    block_precisions: &'a [BlockPrecision],
     dt_s: f64,
     block_timing_enabled: bool,
     tile_ctx: Vec<BlockTileReadCtx<'a>>,
@@ -374,6 +375,19 @@ struct WaveBlockKernel<'a> {
 impl<'a> WaveBlockKernel<'a> {
     fn names_of(&self, nodes: &[usize]) -> Vec<String> {
         nodes.iter().map(|&n| self.names[n].clone()).collect()
+    }
+
+    #[inline]
+    fn quantize_block_input(&self, prec: BlockPrecision, index: usize, value: f64) -> f64 {
+        if prec == BlockPrecision::F64 {
+            return value;
+        }
+        let q = prec.quantize_wire(value);
+        if self.input_is_temperature[index] && !(q > 0.0) {
+            value
+        } else {
+            q
+        }
     }
 
     fn shorter_check(&self, node: usize, shorter: f64) -> Result<f64, SyncBlockError> {
@@ -637,6 +651,10 @@ impl<'a> WaveBlockKernel<'a> {
             merit
         };
 
+        let prec = self.block_precisions[block_idx];
+        let eps = prec.epsilon();
+        let rel_tol = self.config.relative_tolerance.max(ROUNDING_UNITS * eps);
+
         let carried_beyond_local = |local_ins: &[Vec<f64>],
                                     local_outs: &[Vec<f64>],
                                     residual_s: &[f64],
@@ -660,9 +678,9 @@ impl<'a> WaveBlockKernel<'a> {
                         .magnitude_with(|g| read_output_from(local_outs, g), self.boundary_values),
                 );
                 floor_s[row] = self.config.absolute_tolerance
-                    + ROUNDING_UNITS * f64::EPSILON * (floor_s[row] + own);
+                    + ROUNDING_UNITS * eps * (floor_s[row] + own);
                 if self.input_is_energy_rate[index] {
-                    floor_s[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                    floor_s[row] += ROUNDING_UNITS * eps * power_scale;
                 }
                 floor_s[row] += kind_rounding_s[row];
             }
@@ -675,7 +693,7 @@ impl<'a> WaveBlockKernel<'a> {
             let mut moved = None;
             let mut furthest = 0.0_f64;
             for row in 0..unknowns.len() {
-                let allowed = self.config.relative_tolerance * scale_s[row] + floor_s[row];
+                let allowed = rel_tol * scale_s[row] + floor_s[row];
                 let excess = carried_s[row] - allowed;
                 if !(excess <= 0.0) && !(excess <= furthest) {
                     moved = Some(row);
@@ -889,14 +907,17 @@ impl<'a> WaveBlockKernel<'a> {
             let mut converged = true;
             for (row, &index) in unknowns.iter().enumerate() {
                 allowance[row] =
-                    self.config.absolute_tolerance + ROUNDING_UNITS * f64::EPSILON * rounding[row];
+                    self.config.absolute_tolerance + ROUNDING_UNITS * eps * rounding[row];
                 if self.input_is_energy_rate[index] {
-                    allowance[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                    allowance[row] += ROUNDING_UNITS * eps * power_scale;
+                }
+                if prec != BlockPrecision::F64 {
+                    allowance[row] += ROUNDING_UNITS * eps * scale[row];
                 }
                 kind_rounding[row] = 0.0;
                 let taken_at = allowance[row];
                 scale[row] = group_scale[self.input_group[index]];
-                let allowed = self.config.relative_tolerance * scale[row] + taken_at;
+                let allowed = rel_tol * scale[row] + taken_at;
                 let excess = residual[row].abs() - allowed;
                 if !(excess <= 0.0) {
                     converged = false;
@@ -1088,10 +1109,13 @@ impl<'a> WaveBlockKernel<'a> {
                     // differencing never overwrote candidates.
                     let mut told_vec = Vec::with_capacity(unknowns.len());
                     for (row, &index) in unknowns.iter().enumerate() {
-                        let mut told = self.config.absolute_tolerance
-                            + ROUNDING_UNITS * f64::EPSILON * rounding[row];
+                        let mut told =
+                            self.config.absolute_tolerance + ROUNDING_UNITS * eps * rounding[row];
                         if self.input_is_energy_rate[index] {
-                            told += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                            told += ROUNDING_UNITS * eps * power_scale;
+                        }
+                        if prec != BlockPrecision::F64 {
+                            told += ROUNDING_UNITS * eps * scale[row];
                         }
                         told += kind_rounding[row];
                         told_vec.push(told);
@@ -1162,17 +1186,22 @@ impl<'a> WaveBlockKernel<'a> {
                     let (pos, local) = unknown_loc[row];
                     scale[row] = scale[row].max(residual[row].abs());
                     floor[row] = self.config.absolute_tolerance
-                        + ROUNDING_UNITS * f64::EPSILON * scale[row]
-                        + ROUNDING_UNITS * f64::EPSILON * rounding[row];
+                        + ROUNDING_UNITS * eps * scale[row]
+                        + ROUNDING_UNITS * eps * rounding[row];
                     if self.input_is_energy_rate[index] {
-                        floor[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                        floor[row] += ROUNDING_UNITS * eps * power_scale;
                     }
                     update_start[row] = local_inputs[pos][local];
                 }
                 preceding_merit = update_merit_local(&local_inputs, &local_outputs, scale, floor);
             }
             for (row, &(pos, local)) in unknown_loc.iter().enumerate() {
-                local_inputs[pos][local] += residual[row];
+                let index = unknowns[row];
+                local_inputs[pos][local] = self.quantize_block_input(
+                    prec,
+                    index,
+                    local_inputs[pos][local] + residual[row],
+                );
             }
             update_fraction = 1.0;
         }
@@ -1231,9 +1260,13 @@ impl Reduce for AuditReduceOut {
     }
 
     fn merge(self, other: Self) -> Self {
+        let first_error = match (self.first_error, other.first_error) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (a, b) => a.or(b),
+        };
         Self {
             accounts: self.accounts.merge(other.accounts),
-            first_error: self.first_error.or(other.first_error),
+            first_error,
         }
     }
 }
@@ -1571,10 +1604,11 @@ impl System {
         // before spawning parallel tiles so `self.inputs` and `self.outputs`
         // are strictly read-only during tile execution.
         for &b in par_blocks {
+            let block_prec = self.block_precisions[b];
             for pos in 0..self.blocks[b].known.len() {
                 let index = self.blocks[b].known[pos];
-                self.inputs[index] =
-                    self.drivers[index].value(&self.outputs, &self.boundary_values);
+                let raw = self.drivers[index].value(&self.outputs, &self.boundary_values);
+                self.inputs[index] = self.quantize_block_input(block_prec, index, raw);
             }
         }
 
@@ -1639,6 +1673,7 @@ impl System {
                 global_inputs: &self.inputs,
                 global_outputs: &self.outputs,
                 config: self.config,
+                block_precisions: &self.block_precisions,
                 dt_s,
                 block_timing_enabled: self.step_tracker.block_timing_enabled,
                 tile_ctx,

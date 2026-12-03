@@ -19,8 +19,8 @@ use crate::accelerator::{
     AitkenConfig, BlockAcceleratorState, ControllerState, IqnIlsScratch, MAX_IQN_HISTORY,
 };
 use crate::diagnostics::{
-    BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, BudgetKind, PartialStepOutcome,
-    ReceiptDiagnostic, StepBudgets, StepDiagnostic, StepVerdict,
+    BlockPrecision, BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, BudgetKind,
+    PartialStepOutcome, ReceiptDiagnostic, StepBudgets, StepDiagnostic, StepVerdict,
 };
 use crate::erased::{
     Node, NodeSlot, OnLine, OwnerError, Plain, Stage, StateSlot, SyncNode, Tangent, TangentStage,
@@ -543,6 +543,7 @@ pub struct Checkpoint {
     steps: u64,
     ledger: Ledger,
     config: SolveConfig,
+    block_precisions: Vec<BlockPrecision>,
     controller: ControllerState,
 }
 
@@ -2561,6 +2562,7 @@ impl SystemBuilder {
             candidate_controller,
             accepted_generation: 0,
             solver_policy: BlockSolverPolicy::default(),
+            block_precisions: vec![BlockPrecision::F64; block_count],
             budgets: StepBudgets::default(),
             step_tracker: StepTracker::with_capacity(block_count),
             exec_mode: ExecMode::Deterministic,
@@ -3196,6 +3198,8 @@ pub struct System {
     accepted_generation: u64,
     /// Active solve-mode selection policy.
     solver_policy: BlockSolverPolicy,
+    /// Declared arithmetic precision per strongly connected block.
+    block_precisions: Vec<BlockPrecision>,
     /// Explicit step resource budgets (evaluations, work units, wall time).
     budgets: StepBudgets,
     /// Pre-allocated per-step evaluation/work/diagnostic tracker.
@@ -3233,6 +3237,7 @@ impl System {
             steps: self.steps,
             ledger: self.ledger.clone(),
             config: self.config,
+            block_precisions: self.block_precisions.clone(),
             controller: self.accepted_controller.clone(),
         })
     }
@@ -3256,6 +3261,7 @@ impl System {
         let allowance = checkpoint.allowance.clone();
         let receipts = checkpoint.receipts.clone();
         let ledger = checkpoint.ledger.clone();
+        let block_precisions = checkpoint.block_precisions.clone();
         let controller = checkpoint.controller.clone();
 
         self.accepted = accepted;
@@ -3270,6 +3276,7 @@ impl System {
         self.steps = checkpoint.steps;
         self.ledger = ledger;
         self.config = checkpoint.config;
+        self.block_precisions = block_precisions;
         self.accepted_controller = controller;
         self.candidate_controller
             .copy_from(&self.accepted_controller);
@@ -3307,6 +3314,49 @@ impl System {
     #[must_use]
     pub fn solver_policy(&self) -> BlockSolverPolicy {
         self.solver_policy
+    }
+
+    /// Set the declared arithmetic precision for strongly connected `block`.
+    ///
+    /// Invalidates cached Jacobian/load-line factors when the precision
+    /// changes. Returns `false` if `block` is out of range.
+    pub fn set_block_precision(&mut self, block: usize, precision: BlockPrecision) -> bool {
+        let Some(slot) = self.block_precisions.get_mut(block) else {
+            return false;
+        };
+        if *slot != precision {
+            *slot = precision;
+            self.invalidate_caches();
+        }
+        true
+    }
+
+    /// Set the declared arithmetic precision for every block in the system.
+    ///
+    /// Invalidates cached Jacobian/load-line factors if any block changed.
+    pub fn set_all_block_precisions(&mut self, precision: BlockPrecision) {
+        let mut changed = false;
+        for slot in &mut self.block_precisions {
+            if *slot != precision {
+                *slot = precision;
+                changed = true;
+            }
+        }
+        if changed {
+            self.invalidate_caches();
+        }
+    }
+
+    /// Declared arithmetic precision for strongly connected `block`.
+    #[must_use]
+    pub fn block_precision(&self, block: usize) -> Option<BlockPrecision> {
+        self.block_precisions.get(block).copied()
+    }
+
+    /// Declared arithmetic precision for all blocks in execution order.
+    #[must_use]
+    pub fn block_precisions(&self) -> &[BlockPrecision] {
+        &self.block_precisions
     }
 
     /// Configure explicit step resource budgets (evaluations, work units, wall time).
@@ -4241,6 +4291,25 @@ impl System {
     /// rate also the block's largest power), plus `kind_rounding`, which
     /// is zero outside a block with a load line. `S` is `scale`. `floor`
     /// and `carried` are scratch of the block's size.
+    /// Quantize a wire value to `prec`, preserving positivity of temperatures.
+    #[inline]
+    pub(super) fn quantize_block_input(
+        &self,
+        prec: BlockPrecision,
+        index: usize,
+        value: f64,
+    ) -> f64 {
+        if prec == BlockPrecision::F64 {
+            return value;
+        }
+        let q = prec.quantize_wire(value);
+        if self.input_is_temperature[index] && !(q > 0.0) {
+            value
+        } else {
+            q
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn carried_beyond(
         &self,
@@ -4250,6 +4319,8 @@ impl System {
         scale: &[f64],
         kind_rounding: &[f64],
         power_scale: f64,
+        eps: f64,
+        rel_tol: f64,
         floor: &mut [f64],
         carried: &mut [f64],
     ) -> Option<usize> {
@@ -4262,10 +4333,9 @@ impl System {
             let own = self.inputs[index]
                 .abs()
                 .max(self.drivers[index].magnitude(&self.outputs, &self.boundary_values));
-            floor[row] =
-                self.config.absolute_tolerance + ROUNDING_UNITS * f64::EPSILON * (floor[row] + own);
+            floor[row] = self.config.absolute_tolerance + ROUNDING_UNITS * eps * (floor[row] + own);
             if self.input_is_energy_rate[index] {
-                floor[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                floor[row] += ROUNDING_UNITS * eps * power_scale;
             }
             floor[row] += kind_rounding[row];
         }
@@ -4280,7 +4350,7 @@ impl System {
         let mut moved = None;
         let mut furthest = 0.0_f64;
         for row in 0..unknowns.len() {
-            let allowed = self.config.relative_tolerance * scale[row] + floor[row];
+            let allowed = rel_tol * scale[row] + floor[row];
             let excess = carried[row] - allowed;
             if !(excess <= 0.0) && !(excess <= furthest) {
                 moved = Some(row);
@@ -4707,6 +4777,9 @@ impl System {
             // has the same rounding-sized flow against an effort that is not
             // rounding), so an energy rate is also allowed rounding in units
             // of that power.
+            let prec = self.block_precisions[block];
+            let eps = prec.epsilon();
+            let rel_tol = self.config.relative_tolerance.max(ROUNDING_UNITS * eps);
             let power_scale = self.block_power_scale(nodes);
             let mut worst = (0_usize, 0.0_f64);
             let mut converged = true;
@@ -4716,9 +4789,12 @@ impl System {
                 // own relative tolerance, so a loose solver tolerance is
                 // still caught there.
                 allowance[row] =
-                    self.config.absolute_tolerance + ROUNDING_UNITS * f64::EPSILON * rounding[row];
+                    self.config.absolute_tolerance + ROUNDING_UNITS * eps * rounding[row];
                 if self.input_is_energy_rate[index] {
-                    allowance[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                    allowance[row] += ROUNDING_UNITS * eps * power_scale;
+                }
+                if prec != BlockPrecision::F64 {
+                    allowance[row] += ROUNDING_UNITS * eps * scale[row];
                 }
                 // In a block with a load line every wire is relative to
                 // its own size, not to the largest of its kind in the
@@ -4752,13 +4828,13 @@ impl System {
                     taken_at = 0.5 * allowance[row];
                 } else if on_a_line {
                     kind_rounding[row] =
-                        ROUNDING_UNITS * f64::EPSILON * group_scale[self.input_group[index]];
+                        ROUNDING_UNITS * eps * group_scale[self.input_group[index]];
                     allowance[row] += kind_rounding[row];
                     taken_at = allowance[row];
                 } else {
                     scale[row] = group_scale[self.input_group[index]];
                 }
-                let allowed = self.config.relative_tolerance * scale[row] + taken_at;
+                let allowed = rel_tol * scale[row] + taken_at;
                 let excess = residual[row].abs() - allowed;
                 if !(excess <= 0.0) {
                     converged = false;
@@ -4814,6 +4890,8 @@ impl System {
                         scale,
                         kind_rounding,
                         power_scale,
+                        eps,
+                        rel_tol,
                         floor,
                         carried,
                     ) {
@@ -5036,6 +5114,8 @@ impl System {
                     scale,
                     kind_rounding,
                     power_scale,
+                    eps,
+                    rel_tol,
                     floor,
                     carried,
                 ) else {
@@ -5061,10 +5141,13 @@ impl System {
                     // what it touches) would allow a rounding-sized
                     // difference of large terms nothing at all.
                     for (row, &index) in unknowns.iter().enumerate() {
-                        let mut told = self.config.absolute_tolerance
-                            + ROUNDING_UNITS * f64::EPSILON * rounding[row];
+                        let mut told =
+                            self.config.absolute_tolerance + ROUNDING_UNITS * eps * rounding[row];
                         if self.input_is_energy_rate[index] {
-                            told += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                            told += ROUNDING_UNITS * eps * power_scale;
+                        }
+                        if prec != BlockPrecision::F64 {
+                            told += ROUNDING_UNITS * eps * scale[row];
                         }
                         if let Some((_, rounding)) = self.crossing(block, row) {
                             told += rounding;
@@ -5121,10 +5204,10 @@ impl System {
                 for (row, &index) in unknowns.iter().enumerate() {
                     search_scale[row] = scale[row].max(residual[row].abs());
                     search_floor[row] = self.config.absolute_tolerance
-                        + ROUNDING_UNITS * f64::EPSILON * search_scale[row]
-                        + ROUNDING_UNITS * f64::EPSILON * rounding[row];
+                        + ROUNDING_UNITS * eps * search_scale[row]
+                        + ROUNDING_UNITS * eps * rounding[row];
                     if self.input_is_energy_rate[index] {
-                        search_floor[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                        search_floor[row] += ROUNDING_UNITS * eps * power_scale;
                     }
                     update_start[row] = self.inputs[index];
                 }
@@ -5132,7 +5215,8 @@ impl System {
                 correction.copy_from_slice(residual);
             }
             for (row, &index) in unknowns.iter().enumerate() {
-                self.inputs[index] += residual[row];
+                self.inputs[index] =
+                    self.quantize_block_input(prec, index, self.inputs[index] + residual[row]);
             }
             update_fraction = 1.0;
             first_refusal = None;
@@ -5153,9 +5237,11 @@ impl System {
             .block_timing_enabled
             .then(std::time::Instant::now);
         // Inputs that come from earlier blocks, boundaries and constants.
+        let block_prec = self.block_precisions[block];
         for position in 0..self.blocks[block].known.len() {
             let index = self.blocks[block].known[position];
-            self.inputs[index] = self.drivers[index].value(&self.outputs, &self.boundary_values);
+            let raw = self.drivers[index].value(&self.outputs, &self.boundary_values);
+            self.inputs[index] = self.quantize_block_input(block_prec, index, raw);
         }
         let outcome = if self.blocks[block].looped() {
             self.solve_block(block, dt_s, cx)
@@ -5805,9 +5891,27 @@ impl System {
                     }
                 }
             }
-            let tolerance_j = self.config.interface_energy_tolerance * magnitude
-                + solve_slack_j
-                + f64::MIN_POSITIVE;
+            let iface_rel = if self
+                .block_precisions
+                .iter()
+                .any(|&p| p != BlockPrecision::F64)
+            {
+                let max_eps = members
+                    .iter()
+                    .filter_map(|port| {
+                        self.blocks
+                            .iter()
+                            .position(|b| b.nodes.contains(&port.node))
+                            .map(|bi| self.block_precisions[bi].epsilon())
+                    })
+                    .fold(f64::EPSILON, f64::max);
+                self.config
+                    .interface_energy_tolerance
+                    .max(ROUNDING_UNITS * max_eps)
+            } else {
+                self.config.interface_energy_tolerance
+            };
+            let tolerance_j = iface_rel * magnitude + solve_slack_j + f64::MIN_POSITIVE;
             if !(energy.is_finite() && tolerance_j.is_finite() && energy.abs() <= tolerance_j) {
                 return Err(SystemError::Interface {
                     connection: index,

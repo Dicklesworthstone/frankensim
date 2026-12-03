@@ -490,7 +490,8 @@ fn lower_modal_plate(
     let atts = build_attachments(&film, &modes, (&faces, &strikes, part_face), ctx, &mut it)?;
     let bdg = ModalAcousticTimeBudget::audible_reference();
     let st = ModalStructure::from_modes(rate, &pairs, bdg, atts)
-        .map_err(|e| it.invalid(format!("ModalStructure refused: {e:?}")))?;
+        .map_err(|e| it.invalid(format!("ModalStructure refused: {e:?}")))?
+        .with_precision(ctx.precision.to_modal_step_precision());
     let rest = st.at_rest();
     let node = graph.add_with_tangent(&ctx.part.name, Some(ctx.part.entity), st, rest)?;
     let (mech, heat) = (graph.port(node, "mechanics")?, graph.port(node, "heat")?);

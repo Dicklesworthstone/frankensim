@@ -6,92 +6,85 @@
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
 use core::arch::wasm32::{
-    f64x2_add, f64x2_extract_lane, f64x2_mul, f64x2_splat, v128, v128_load, v128_store,
+    f32x4_add, f32x4_extract_lane, f32x4_mul, f32x4_splat, f64x2_add, f64x2_extract_lane,
+    f64x2_mul, f64x2_splat, v128, v128_load, v128_store,
 };
 
-const LANES: usize = 2; // v128 contains 2 f64 lanes
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
+#[inline(always)]
+unsafe fn ld<T>(p: *const T) -> v128 {
+    // SAFETY: caller guarantees `p` points to 16 readable bytes inside a live chunk.
+    unsafe { v128_load(p.cast::<v128>()) }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
+#[inline(always)]
+unsafe fn st<T>(p: *mut T, v: v128) {
+    // SAFETY: caller guarantees `p` points to 16 writable bytes inside an exclusive chunk.
+    unsafe { v128_store(p.cast::<v128>(), v) }
+}
 
 /// y[i] = a * x[i] + y[i]
 pub fn axpy(a: f64, x: &[f64], y: &mut [f64]) {
     assert_eq!(x.len(), y.len(), "axpy length mismatch");
-    let (xc, xt) = x.as_chunks::<LANES>();
-    let (yc, yt) = y.as_chunks_mut::<LANES>();
-
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
-    unsafe {
-        let va = f64x2_splat(a);
-        for (xk, yk) in xc.iter().zip(yc) {
-            let vx = v128_load(xk.as_ptr() as *const v128);
-            let vy = v128_load(yk.as_ptr() as *const v128);
-            let vprod = f64x2_mul(va, vx);
-            let vres = f64x2_add(vprod, vy);
-            v128_store(yk.as_mut_ptr() as *mut v128, vres);
-        }
-    }
-
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
     {
-        for (xk, yk) in xc.iter().zip(yc) {
-            yk[0] += a * xk[0];
-            yk[1] += a * xk[1];
+        let ((xc, xt), (yc, yt)) = (x.as_chunks::<2>(), y.as_chunks_mut::<2>());
+        // SAFETY: exact 2-f64 (16-byte) array chunks; v128 load/store is unaligned-safe.
+        unsafe {
+            let va = f64x2_splat(a);
+            for (xk, yk) in xc.iter().zip(yc) {
+                st(
+                    yk.as_mut_ptr(),
+                    f64x2_add(f64x2_mul(va, ld(xk.as_ptr())), ld(yk.as_ptr())),
+                );
+            }
         }
+        return crate::scalar::axpy(a, xt, yt);
     }
-
-    crate::scalar::axpy(a, xt, yt);
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::axpy(a, x, y);
 }
 
 /// x[i] *= a
 pub fn scale(a: f64, x: &mut [f64]) {
-    let (xc, xt) = x.as_chunks_mut::<LANES>();
-
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
-    unsafe {
-        let va = f64x2_splat(a);
-        for xk in xc {
-            let vx = v128_load(xk.as_ptr() as *const v128);
-            let vres = f64x2_mul(va, vx);
-            v128_store(xk.as_mut_ptr() as *mut v128, vres);
-        }
-    }
-
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
     {
-        for xk in xc {
-            xk[0] *= a;
-            xk[1] *= a;
+        let (xc, xt) = x.as_chunks_mut::<2>();
+        // SAFETY: exact 2-f64 (16-byte) array chunks; v128 load/store is unaligned-safe.
+        unsafe {
+            let va = f64x2_splat(a);
+            for xk in xc {
+                st(xk.as_mut_ptr(), f64x2_mul(va, ld(xk.as_ptr())));
+            }
         }
+        return crate::scalar::scale(a, xt);
     }
-
-    crate::scalar::scale(a, xt);
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::scale(a, x);
 }
 
 /// out[i] = a[i] * b[i]
 pub fn mul_elem(a: &[f64], b: &[f64], out: &mut [f64]) {
     assert_eq!(a.len(), b.len(), "mul_elem length mismatch");
     assert_eq!(a.len(), out.len(), "mul_elem length mismatch");
-    let (ac, at) = a.as_chunks::<LANES>();
-    let (bc, bt) = b.as_chunks::<LANES>();
-    let (oc, ot) = out.as_chunks_mut::<LANES>();
-
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
-    unsafe {
-        for ((ak, bk), ok) in ac.iter().zip(bc).zip(oc) {
-            let va = v128_load(ak.as_ptr() as *const v128);
-            let vb = v128_load(bk.as_ptr() as *const v128);
-            let vres = f64x2_mul(va, vb);
-            v128_store(ok.as_mut_ptr() as *mut v128, vres);
-        }
-    }
-
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
     {
-        for ((ak, bk), ok) in ac.iter().zip(bc).zip(oc) {
-            ok[0] = ak[0] * bk[0];
-            ok[1] = ak[1] * bk[1];
+        let ((ac, at), (bc, bt), (oc, ot)) = (
+            a.as_chunks::<2>(),
+            b.as_chunks::<2>(),
+            out.as_chunks_mut::<2>(),
+        );
+        // SAFETY: exact 2-f64 (16-byte) array chunks; v128 load/store is unaligned-safe.
+        unsafe {
+            for ((ak, bk), ok) in ac.iter().zip(bc).zip(oc) {
+                st(ok.as_mut_ptr(), f64x2_mul(ld(ak.as_ptr()), ld(bk.as_ptr())));
+            }
         }
+        return crate::scalar::mul_elem(at, bt, ot);
     }
-
-    crate::scalar::mul_elem(at, bt, ot);
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::mul_elem(a, b, out);
 }
 
 /// out[i] = a[i] * b[i] + c[i]
@@ -99,117 +92,181 @@ pub fn fma3(a: &[f64], b: &[f64], c: &[f64], out: &mut [f64]) {
     assert_eq!(a.len(), b.len(), "fma3 length mismatch");
     assert_eq!(a.len(), c.len(), "fma3 length mismatch");
     assert_eq!(a.len(), out.len(), "fma3 length mismatch");
-    let (ac, at) = a.as_chunks::<LANES>();
-    let (bc, bt) = b.as_chunks::<LANES>();
-    let (cc, ct) = c.as_chunks::<LANES>();
-    let (oc, ot) = out.as_chunks_mut::<LANES>();
-
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
-    unsafe {
-        for (((ak, bk), ck), ok) in ac.iter().zip(bc).zip(cc).zip(oc) {
-            let va = v128_load(ak.as_ptr() as *const v128);
-            let vb = v128_load(bk.as_ptr() as *const v128);
-            let vc = v128_load(ck.as_ptr() as *const v128);
-            let vprod = f64x2_mul(va, vb);
-            let vres = f64x2_add(vprod, vc);
-            v128_store(ok.as_mut_ptr() as *mut v128, vres);
-        }
-    }
-
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
     {
-        for (((ak, bk), ck), ok) in ac.iter().zip(bc).zip(cc).zip(oc) {
-            ok[0] = ak[0].mul_add(bk[0], ck[0]);
-            ok[1] = ak[1].mul_add(bk[1], ck[1]);
+        let ((ac, at), (bc, bt), (cc, ct), (oc, ot)) = (
+            a.as_chunks::<2>(),
+            b.as_chunks::<2>(),
+            c.as_chunks::<2>(),
+            out.as_chunks_mut::<2>(),
+        );
+        // SAFETY: exact 2-f64 (16-byte) array chunks; v128 load/store is unaligned-safe.
+        unsafe {
+            for (((ak, bk), ck), ok) in ac.iter().zip(bc).zip(cc).zip(oc) {
+                let p = f64x2_mul(ld(ak.as_ptr()), ld(bk.as_ptr()));
+                st(ok.as_mut_ptr(), f64x2_add(p, ld(ck.as_ptr())));
+            }
         }
+        return crate::scalar::fma3(at, bt, ct, ot);
     }
-
-    crate::scalar::fma3(at, bt, ct, ot);
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::fma3(a, b, c, out);
 }
 
 /// acc[i] = a[i] * b[i] + acc[i]
 pub fn fmacc(a: &[f64], b: &[f64], acc: &mut [f64]) {
     assert_eq!(a.len(), b.len(), "fmacc length mismatch");
     assert_eq!(a.len(), acc.len(), "fmacc length mismatch");
-    let (ac, at) = a.as_chunks::<LANES>();
-    let (bc, bt) = b.as_chunks::<LANES>();
-    let (oc, ot) = acc.as_chunks_mut::<LANES>();
-
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
-    unsafe {
-        for ((ak, bk), ok) in ac.iter().zip(bc).zip(oc) {
-            let va = v128_load(ak.as_ptr() as *const v128);
-            let vb = v128_load(bk.as_ptr() as *const v128);
-            let vc = v128_load(ok.as_ptr() as *const v128);
-            let vprod = f64x2_mul(va, vb);
-            let vres = f64x2_add(vprod, vc);
-            v128_store(ok.as_mut_ptr() as *mut v128, vres);
-        }
-    }
-
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
     {
-        for ((ak, bk), ok) in ac.iter().zip(bc).zip(oc) {
-            ok[0] = ak[0].mul_add(bk[0], ok[0]);
-            ok[1] = ak[1].mul_add(bk[1], ok[1]);
+        let ((ac, at), (bc, bt), (oc, ot)) = (
+            a.as_chunks::<2>(),
+            b.as_chunks::<2>(),
+            acc.as_chunks_mut::<2>(),
+        );
+        // SAFETY: exact 2-f64 (16-byte) array chunks; v128 load/store is unaligned-safe.
+        unsafe {
+            for ((ak, bk), ok) in ac.iter().zip(bc).zip(oc) {
+                let p = f64x2_mul(ld(ak.as_ptr()), ld(bk.as_ptr()));
+                st(ok.as_mut_ptr(), f64x2_add(p, ld(ok.as_ptr())));
+            }
         }
+        return crate::scalar::fmacc(at, bt, ot);
     }
-
-    crate::scalar::fmacc(at, bt, ot);
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::fmacc(a, b, acc);
 }
 
 /// dot product
 #[must_use]
 pub fn dot(x: &[f64], y: &[f64]) -> f64 {
     assert_eq!(x.len(), y.len(), "dot length mismatch");
-    let (xc, xt) = x.as_chunks::<LANES>();
-    let (yc, yt) = y.as_chunks::<LANES>();
-
-    let mut sum = 0.0f64;
-
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
-    unsafe {
-        let mut vsum = f64x2_splat(0.0);
-        for (xk, yk) in xc.iter().zip(yc) {
-            let vx = v128_load(xk.as_ptr() as *const v128);
-            let vy = v128_load(yk.as_ptr() as *const v128);
-            vsum = f64x2_add(vsum, f64x2_mul(vx, vy));
-        }
-        sum = f64x2_extract_lane::<0>(vsum) + f64x2_extract_lane::<1>(vsum);
-    }
-
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
     {
-        for (xk, yk) in xc.iter().zip(yc) {
-            sum += xk[0] * yk[0] + xk[1] * yk[1];
-        }
+        let ((xc, xt), (yc, yt)) = (x.as_chunks::<2>(), y.as_chunks::<2>());
+        // SAFETY: exact 2-f64 (16-byte) array chunks; v128 load is unaligned-safe.
+        let sum = unsafe {
+            let mut vsum = f64x2_splat(0.0);
+            for (xk, yk) in xc.iter().zip(yc) {
+                vsum = f64x2_add(vsum, f64x2_mul(ld(xk.as_ptr()), ld(yk.as_ptr())));
+            }
+            f64x2_extract_lane::<0>(vsum) + f64x2_extract_lane::<1>(vsum)
+        };
+        return sum + crate::scalar::dot(xt, yt);
     }
-
-    sum + crate::scalar::dot(xt, yt)
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::dot(x, y)
 }
 
 /// Sum elements
 #[must_use]
 pub fn sum(x: &[f64]) -> f64 {
-    let (xc, xt) = x.as_chunks::<LANES>();
-    let mut total = 0.0f64;
-
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
-    unsafe {
-        let mut vsum = f64x2_splat(0.0);
-        for xk in xc {
-            let vx = v128_load(xk.as_ptr() as *const v128);
-            vsum = f64x2_add(vsum, vx);
-        }
-        total = f64x2_extract_lane::<0>(vsum) + f64x2_extract_lane::<1>(vsum);
-    }
-
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
     {
-        for xk in xc {
-            total += xk[0] + xk[1];
-        }
+        let (xc, xt) = x.as_chunks::<2>();
+        // SAFETY: exact 2-f64 (16-byte) array chunks; v128 load is unaligned-safe.
+        let total = unsafe {
+            let mut vsum = f64x2_splat(0.0);
+            for xk in xc {
+                vsum = f64x2_add(vsum, ld(xk.as_ptr()));
+            }
+            f64x2_extract_lane::<0>(vsum) + f64x2_extract_lane::<1>(vsum)
+        };
+        return total + crate::scalar::sum(xt);
     }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::sum(x)
+}
 
-    total + crate::scalar::sum(xt)
+/// Single-precision `y[i] = a * x[i] + y[i]` (4-lane WASM SIMD128, scalar fallback).
+pub fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
+    assert_eq!(x.len(), y.len(), "axpy_f32 length mismatch");
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
+    {
+        let ((xc, xt), (yc, yt)) = (x.as_chunks::<4>(), y.as_chunks_mut::<4>());
+        // SAFETY: exact 4-f32 (16-byte) array chunks; v128 load/store is unaligned-safe.
+        unsafe {
+            let va = f32x4_splat(a);
+            for (xk, yk) in xc.iter().zip(yc) {
+                st(
+                    yk.as_mut_ptr(),
+                    f32x4_add(f32x4_mul(va, ld(xk.as_ptr())), ld(yk.as_ptr())),
+                );
+            }
+        }
+        return crate::scalar::axpy_f32(a, xt, yt);
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::axpy_f32(a, x, y);
+}
+
+/// Single-precision `out[i] = a[i] * b[i]` (4-lane WASM SIMD128, scalar fallback).
+pub fn mul_elem_f32(a: &[f32], b: &[f32], out: &mut [f32]) {
+    assert_eq!(a.len(), b.len(), "mul_elem_f32 length mismatch");
+    assert_eq!(a.len(), out.len(), "mul_elem_f32 length mismatch");
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
+    {
+        let ((ac, at), (bc, bt), (oc, ot)) = (
+            a.as_chunks::<4>(),
+            b.as_chunks::<4>(),
+            out.as_chunks_mut::<4>(),
+        );
+        // SAFETY: exact 4-f32 (16-byte) array chunks; v128 load/store is unaligned-safe.
+        unsafe {
+            for ((ak, bk), ok) in ac.iter().zip(bc).zip(oc) {
+                st(ok.as_mut_ptr(), f32x4_mul(ld(ak.as_ptr()), ld(bk.as_ptr())));
+            }
+        }
+        return crate::scalar::mul_elem_f32(at, bt, ot);
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::mul_elem_f32(a, b, out);
+}
+
+/// Single-precision `out[i] = a[i] * b[i] + c[i]` (4-lane WASM SIMD128, scalar fallback).
+pub fn fma3_f32(a: &[f32], b: &[f32], c: &[f32], out: &mut [f32]) {
+    assert_eq!(a.len(), b.len(), "fma3_f32 length mismatch");
+    assert_eq!(a.len(), c.len(), "fma3_f32 length mismatch");
+    assert_eq!(a.len(), out.len(), "fma3_f32 length mismatch");
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
+    {
+        let ((ac, at), (bc, bt), (cc, ct), (oc, ot)) = (
+            a.as_chunks::<4>(),
+            b.as_chunks::<4>(),
+            c.as_chunks::<4>(),
+            out.as_chunks_mut::<4>(),
+        );
+        // SAFETY: exact 4-f32 (16-byte) array chunks; v128 load/store is unaligned-safe.
+        unsafe {
+            for (((ak, bk), ck), ok) in ac.iter().zip(bc).zip(cc).zip(oc) {
+                let p = f32x4_mul(ld(ak.as_ptr()), ld(bk.as_ptr()));
+                st(ok.as_mut_ptr(), f32x4_add(p, ld(ck.as_ptr())));
+            }
+        }
+        return crate::scalar::fma3_f32(at, bt, ct, ot);
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::fma3_f32(a, b, c, out);
+}
+
+/// Single-precision dot product (4-lane WASM SIMD128, scalar fallback).
+#[must_use]
+pub fn dot_f32(x: &[f32], y: &[f32]) -> f32 {
+    assert_eq!(x.len(), y.len(), "dot_f32 length mismatch");
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
+    {
+        let ((xc, xt), (yc, yt)) = (x.as_chunks::<4>(), y.as_chunks::<4>());
+        // SAFETY: exact 4-f32 (16-byte) array chunks; v128 load is unaligned-safe.
+        let sum = unsafe {
+            let mut vsum = f32x4_splat(0.0);
+            for (xk, yk) in xc.iter().zip(yc) {
+                vsum = f32x4_add(vsum, f32x4_mul(ld(xk.as_ptr()), ld(yk.as_ptr())));
+            }
+            (f32x4_extract_lane::<0>(vsum) + f32x4_extract_lane::<1>(vsum))
+                + (f32x4_extract_lane::<2>(vsum) + f32x4_extract_lane::<3>(vsum))
+        };
+        return sum + crate::scalar::dot_f32(xt, yt);
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128", not(miri))))]
+    crate::scalar::dot_f32(x, y)
 }

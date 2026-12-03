@@ -58,7 +58,7 @@ trap record_execution EXIT
 
 # All named tests run, including sparse-vs-dense, live windows/work caps,
 # the allowed one-cent refusal/TET10 route, and bit-identical render replay.
-cargo test --release --locked -p fs-couple --test bar_s1_linear3_bar -- \
+cargo test --release --locked -p fs-couple --test strings_plates_percussion bar_s1_linear3_bar:: -- \
   --nocapture --test-threads=1 2>&1 | tee "$OUT/native.log"
 
 python3 -I - "$ROOT" "$OUT" <<'PY'
@@ -87,7 +87,7 @@ candidates=[dict(id='bar-s1-before',label='Appendix A xylophone strike 1: unifor
     render_command='historical committed xylophone_bar.rs fixture'),
     dict(id='bar-s1-after',label='Bar-S1: 3-D designed undercut, BM receiver, material Hertz; diagnostic',
     wav=str(out/'bar-s1-after.wav'),inst='xylophone',note='Db5',dyn='mf',art='',kind='decaying',
-    render_git_sha=sha,render_command='cargo test --release --locked -p fs-couple --test bar_s1_linear3_bar -- --nocapture --test-threads=1')]
+    render_git_sha=sha,render_command='cargo test --release --locked -p fs-couple --test strings_plates_percussion bar_s1_linear3_bar:: -- --nocapture --test-threads=1')]
 (out/'candidates.json').write_text(json.dumps(candidates,indent=2)+'\n')
 PY
 
