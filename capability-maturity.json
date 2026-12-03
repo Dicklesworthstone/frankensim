@@ -33,7 +33,7 @@
       "to": "L4",
       "date": "2026-12-03",
       "bead": "frankensim-rc-1109-root-3gc12.14.3",
-      "reason": "First L4 capability backed by both an executed e2e lane receipt (scripts/e2e/level_c_validation.sh -> data/vv-corpus/level-c/cooling-cht-e2e-receipt.json at HEAD a7e3da7497) and a retained passing Level-C corpus validation receipt (pires-fonseca-2024-flat-strip-fins in data/vv-corpus/level-c/receipts-v1.jsonl): 3-rung mesh ladder on laminar flat-strip aluminum fins (Re=820..2000), zero fitted parameters, max relative error 9.81% inside the 10.2%-14.5% combined experimental and digitization envelope, grid drift 0.025%, energy residual <= 8.2e-13."
+      "reason": "First L4 capability backed by both an executed e2e lane receipt (scripts/e2e/level_c_validation.sh -> data/vv-corpus/level-c/cooling-cht-e2e-receipt.json refreshed at HEAD be7a096734 after 7133c36426) and a retained passing Level-C corpus validation receipt (pires-fonseca-2024-flat-strip-fins in data/vv-corpus/level-c/receipts-v1.jsonl): 3-rung mesh ladder on laminar flat-strip aluminum fins (Re=820..2000), zero fitted parameters, max relative error 9.81% inside the 10.2%-14.5% combined experimental and digitization envelope, grid drift 0.025%, energy residual <= 8.2e-13."
     }
   ],
   "capabilities": [
@@ -541,7 +541,11 @@
         },
         {
           "kind": "test",
-          "ref": "crates/fs-cli/tests/cooling_cht.rs::convection_exponential_resolves_the_graded_boundary_layer_in_both_directions"
+          "ref": "crates/fs-cli/tests/cooling_cht.rs::canonical_solid_pack_changes_conduction_and_storage_without_solver_changes"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-cli/tests/cooling_cht.rs::solid_capacity_tables_close_the_cli_heat_balance_with_compact_storage"
         },
         {
           "kind": "test",
@@ -565,7 +569,7 @@
           "ref": "pires-fonseca-2024-flat-strip-fins"
         }
       ],
-      "notes": "Validated via `frankensim --json cooling-cht` on a 3-rung mesh ladder (12x(4+2)x8 to 27x(9+3)x15, grid drift 0.025%, energy residual <= 8.2e-13) against Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fins (Re in [820, 2000], zero fitted parameters): observed max relative error 9.81% sits inside the 10.2%-14.5% combined Table 4 and digitization envelope. Quantified model-form bias is +6.5% to +9.8% from modeling one periodic fin channel with an isothermal base and omitting the two outer adiabatic Plexiglas bypass walls. Does NOT cover turbulent transition (Re > 2000), micro-pin-fin wake arrays (markal-kul-2026), two-phase flow boiling (nunes-2023), or channel pressure-drop friction factor."
+      "notes": "Validated via `frankensim --json cooling-cht` on a 3-rung mesh ladder (12x(4+2)x8 to 27x(9+3)x15, grid drift 0.025%, energy residual <= 8.2e-13) against Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fins (Re in [820, 2000], zero fitted parameters): observed max relative error 9.81% sits inside the 10.2%-14.5% combined Table 4 and digitization envelope. Quantified model-form bias is +6.5% to +9.8% from modeling one periodic fin channel with an isothermal base and omitting the two outer adiabatic Plexiglas bypass walls. Does NOT cover turbulent transition (Re > 2000), micro-pin-fin wake arrays (markal-kul-2026), two-phase flow boiling (nunes-2023), or channel pressure-drop friction factor. Open integration-suite items outside this validated laminar CHT path remain tracked in bead frankensim-w6rji (BiCGStab 1e-12 rounding-floor reds and the born-red convection_exponential dual-inlet test)."
     },
     {
       "id": "cli.electrothermal",

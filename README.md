@@ -140,7 +140,7 @@ are enforced from [`docs/MATURITY_LEVELS.md`](docs/MATURITY_LEVELS.md). As of
 | Capability | Registry level | Crate scope | Registry boundary |
 |------------|----------------|-------------|-------------------|
 | `campaign.quality-diversity` — Certify-or-escalate quality-diversity campaign (point-vortex thruster) | L2 | `fs-thrust-e2e` | Deliberately NOT L3 despite being an e2e crate: impulse conservation is a screen, every drift is Estimated, and no interval certificate exists for the QoI. A validated drift bound needs validated integration in fs-vpm. |
-| `cli.cooling-cht` — Conjugate heat transfer CLI verb (frankensim cooling-cht) | L4 | `fs-cli`, `fs-lbm`, `fs-conduction`, `fs-matdb` | Validated via `frankensim --json cooling-cht` on a 3-rung mesh ladder (12x(4+2)x8 to 27x(9+3)x15, grid drift 0.025%, energy residual <= 8.2e-13) against Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fins (Re in [820, 2000], zero fitted parameters): observed max relative error 9.81% sits inside the 10.2%-14.5% combined Table 4 and digitization envelope. Quantified model-form bias is +6.5% to +9.8% from modeling one periodic fin channel with an isothermal base and omitting the two outer adiabatic Plexiglas bypass walls. Does NOT cover turbulent transition (Re > 2000), micro-pin-fin wake arrays (markal-kul-2026), two-phase flow boiling (nunes-2023), or channel pressure-drop friction factor. |
+| `cli.cooling-cht` — Conjugate heat transfer CLI verb (frankensim cooling-cht) | L4 | `fs-cli`, `fs-lbm`, `fs-conduction`, `fs-matdb` | Validated via `frankensim --json cooling-cht` on a 3-rung mesh ladder (12x(4+2)x8 to 27x(9+3)x15, grid drift 0.025%, energy residual <= 8.2e-13) against Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fins (Re in [820, 2000], zero fitted parameters): observed max relative error 9.81% sits inside the 10.2%-14.5% combined Table 4 and digitization envelope. Quantified model-form bias is +6.5% to +9.8% from modeling one periodic fin channel with an isothermal base and omitting the two outer adiabatic Plexiglas bypass walls. Does NOT cover turbulent transition (Re > 2000), micro-pin-fin wake arrays (markal-kul-2026), two-phase flow boiling (nunes-2023), or channel pressure-drop friction factor. Open integration-suite items outside this validated laminar CHT path remain tracked in bead frankensim-w6rji (BiCGStab 1e-12 rounding-floor reds and the born-red convection_exponential dual-inlet test). |
 | `cli.electrothermal` — Coupled electrothermal CLI verb (frankensim electrothermal) | L2 | `fs-cli`, `fs-lbm`, `fs-em`, `fs-matdb` | L2: frankensim electrothermal verb solving coupled current, Joule heating, and temperature with pinned card-backed resistivity/conductivity support tests. Not L3 or L4: no current retained L3 e2e receipt or external experimental validation corpus. |
 | `coupled.multiphysics` — Coupled multiphysics composition kernel and legacy pairings | L1 | `fs-couple`, `fs-system`, `fs-ports`, `fs-material`, `fs-thermal` | L1: not built or verified as one whole-repository program. Legacy fs-couple pairings carry bespoke self-consistency tests; convergence onto the shared composition kernel (fs-ports/fs-system) and canonical ScalarDiffusionOperator (fs-thermal::diffusion) is in progress under epic frankensim-rc-1109-root-3gc12. |
 | `demos.instrument-explorer` — Instrument Explorer browser demo (apps/instrument-explorer) | L1 | `fs-modal`, `fs-render` | L1 (origin class: browser WebAudio and geometry playback of pre-rendered offline music_render instrument outputs, explicitly disclosed in its README and About origin table). Performs no live physics integration in the browser. |
@@ -1119,9 +1119,10 @@ its determinism class, tests pin representative behavior, the no-claim boundary
 is explicit, and any performance claim is tied to a measured lane.
 
 The rows in this snapshot are implementation inventory. They do not supersede
-the registry: zero capabilities are currently registered at L3, L4, or L5
+the registry: zero capabilities are currently registered at L3 or L5
 (`thermal.conduction-solve` was demoted to L2 with its 2026-09-24 receipt
-flagged stale pending a fresh lane run).
+flagged stale pending a fresh lane run), and one capability (`cli.cooling-cht`)
+holds an L4 receipt over its stated laminar flat-fin domain.
 
 ## Latest Implementation Deep Dives
 
@@ -1695,10 +1696,11 @@ The long-form architecture reference remains in `COMPREHENSIVE_PLAN_FOR_FRANKENS
 ### Is FrankenSim usable today?
 
 Yes, as a Rust source workspace and simulation-infrastructure library substrate.
-It is not yet a polished end-user simulator, and the current maturity registry
-holds one L3 integrated-workflow capability (steady conduction through the
-seven-stage solve pipeline, on a retained lane receipt) and no L4 validated or
-L5 supported capability.
+It is not yet a polished end-user simulator: the current maturity registry holds
+zero L3 or L5 capabilities (`thermal.conduction-solve` was demoted to L2 with
+its 2026-09-24 receipt flagged stale) and one L4 validated capability
+(`cli.cooling-cht` on laminar flat-strip aluminum fins over its stated domain,
+with open integration-suite items outside that path tracked in `frankensim-w6rji`).
 
 ### What should I run first?
 
