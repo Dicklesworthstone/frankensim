@@ -67,7 +67,13 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK } =
       const rate = m.sampleRate || 48000;
       let frame = m.frame;
       if (Number.isFinite(m.wallMs)) {
-        frame += (Math.max(0, Date.now() - m.wallMs - 1) * rate) / 1000;
+        const ageMs = Math.max(0, Date.now() - m.wallMs - 1);
+        // Before the first clock, a queued tick may predate a suspended device or a
+        // wall-clock jump. There is no monotonic estimate to check it against yet.
+        // Wait for a fresh tick instead of rendering notes far into the future;
+        // pending live events and scores remain queued until the clock is known.
+        if (!clock.seen && ageMs > EXTRAPOLATE_MS) return;
+        frame += (ageMs * rate) / 1000;
         // Date.now() is wall time: a step of the system clock (NTP, waking from sleep) between the tick's
         // send and its read would date it minutes or hours ahead, and the lane would stop rendering until
         // the real clock got there. The context never runs ahead of this lane's own (monotonic) estimate by
