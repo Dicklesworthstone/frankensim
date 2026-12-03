@@ -17,6 +17,8 @@ mod temperature;
 
 /// Original temperature-dependent Wilke/WMS conductivity and interval means.
 pub mod conductivity;
+/// Prepared numerical gas-state queries with full material authority retained.
+pub mod numerical;
 
 /// Conservative density/energy reconstruction and closed-volume gas heating.
 pub mod energy;
@@ -64,6 +66,21 @@ pub struct ThermochemicalGasModel {
     transport: Vec<SpeciesTransportMaterial>,
     water_component: Option<usize>,
     source_packs: Vec<packs::ThermochemicalPackReceipt>,
+}
+
+struct GasThermodynamics {
+    temperature: Temperature,
+    pressure: Pressure,
+    thermodynamics: FrozenIdealGasMixtureEvaluationV1,
+    eos: IdealGasEosEvaluationV1,
+    gamma: f64,
+}
+
+struct GasTransportFields {
+    state: GasState,
+    transport: FluidTransportState,
+    internal_energy: f64,
+    enthalpy: f64,
 }
 
 fn invalid(what: impl Into<String>) -> MaterialError {
@@ -377,20 +394,7 @@ impl ThermochemicalGasModel {
     pub fn evaluate(
         &self, point: &QueryPoint,
     ) -> Result<ResolvedThermochemicalGasState, MaterialError> {
-        let (temperature, pressure) = coordinates(point)?;
-        let thermodynamics = self.thermodynamics.evaluate(temperature, pressure)
-            .map_err(|error| failure("thermodynamics", error))?;
-        let properties = thermodynamics.properties();
-        let cp = properties.mass_specific_cp().value();
-        let cv = properties.mass_specific_cv().value();
-        let gamma = cp / cv;
-        if !positive(cp) || !positive(cv) || !gamma.is_finite()
-            || gamma <= 1.0 || gamma > 5.0 / 3.0 + 1.0e-9 {
-            return Err(invalid("NASA-9 gas needs positive cp/cv and physical frozen gamma in (1,5/3]"));
-        }
-        let eos = IdealGasEosV1::new(properties.molar_mass())
-            .map_err(|error| failure("EOS construction", error))?
-            .evaluate_pt(temperature, pressure).map_err(|error| failure("EOS", error))?;
+        let gas = self.evaluate_thermodynamics(point)?;
         let requirements = [
             ScalarPropertyRequirement::try_new("dynamic_viscosity", DynViscosity::DIMS,
                 ScalarAdmissibility::StrictlyPositive).map_err(|error| failure("viscosity requirement", error))?,
@@ -410,7 +414,7 @@ impl ThermochemicalGasModel {
             resolved.push(material);
         }
         let viscosity = WilkeGasViscosityMixtureV1::new(
-            temperature, viscosities, self.thermodynamics.mole_composition().clone(),
+            gas.temperature, viscosities, self.thermodynamics.mole_composition().clone(),
         ).map_err(|error| failure("viscosity mixture", error))?
             .evaluate().map_err(|error| failure("Wilke evaluation", error))?;
         let fractions = self.thermodynamics.mole_composition().fractions();
@@ -420,10 +424,42 @@ impl ThermochemicalGasModel {
                 .ok_or_else(|| invalid("missing resolved species conductivity"))),
             fractions, viscosity.receipt().denominator_bits(),
         )?;
-        let density = eos.mass_density().value();
-        let gas_constant = eos.specific_gas_constant().value();
-        let sound_speed = fs_math::det::sqrt(gamma * gas_constant * temperature.value());
-        let mu = viscosity.dynamic_viscosity().value();
+        let fields = self.gas_transport_fields(&gas, viscosity.dynamic_viscosity().value(), conductivity)?;
+        Ok(ResolvedThermochemicalGasState {
+            state: fields.state, thermodynamics: gas.thermodynamics, eos: gas.eos,
+            viscosity, components: resolved, transport: fields.transport,
+            specific_internal_energy_j_kg: fields.internal_energy,
+            specific_enthalpy_j_kg: fields.enthalpy,
+            source_packs: self.source_packs.clone(),
+        })
+    }
+
+    fn evaluate_thermodynamics(&self, point: &QueryPoint) -> Result<GasThermodynamics, MaterialError> {
+        let (temperature, pressure) = coordinates(point)?;
+        let thermodynamics = self.thermodynamics.evaluate(temperature, pressure)
+            .map_err(|error| failure("thermodynamics", error))?;
+        let properties = thermodynamics.properties();
+        let cp = properties.mass_specific_cp().value();
+        let cv = properties.mass_specific_cv().value();
+        let gamma = cp / cv;
+        if !positive(cp) || !positive(cv) || !gamma.is_finite()
+            || gamma <= 1.0 || gamma > 5.0 / 3.0 + 1.0e-9 {
+            return Err(invalid("NASA-9 gas needs positive cp/cv and physical frozen gamma in (1,5/3]"));
+        }
+        let eos = IdealGasEosV1::new(properties.molar_mass())
+            .map_err(|error| failure("EOS construction", error))?
+            .evaluate_pt(temperature, pressure).map_err(|error| failure("EOS", error))?;
+        Ok(GasThermodynamics { temperature, pressure, thermodynamics, eos, gamma })
+    }
+
+    fn gas_transport_fields(
+        &self, gas: &GasThermodynamics, mu: f64, conductivity: f64,
+    ) -> Result<GasTransportFields, MaterialError> {
+        let properties = gas.thermodynamics.properties();
+        let cp = properties.mass_specific_cp().value();
+        let density = gas.eos.mass_density().value();
+        let gas_constant = gas.eos.specific_gas_constant().value();
+        let sound_speed = fs_math::det::sqrt(gas.gamma * gas_constant * gas.temperature.value());
         let transport = FluidTransportState::try_new(density, cp, conductivity, mu)?;
         let impedance = density * sound_speed;
         let molar_mass = properties.molar_mass().value();
@@ -434,17 +470,14 @@ impl ThermochemicalGasModel {
             return Err(invalid("thermochemical sound speed, impedance or specific energy is unrepresentable"));
         }
         let state = GasState {
-            temperature: temperature.value(), pressure: pressure.value(), density, sound_speed,
-            dynamic_viscosity: mu, thermal_conductivity: conductivity, gamma,
+            temperature: gas.temperature.value(), pressure: gas.pressure.value(), density, sound_speed,
+            dynamic_viscosity: mu, thermal_conductivity: conductivity, gamma: gas.gamma,
             specific_gas_constant: gas_constant, specific_heat_cp: cp,
             prandtl: transport.prandtl(), characteristic_impedance: impedance,
-            water_mole_fraction: self.water_component.map_or(0.0, |index| fractions[index]),
+            water_mole_fraction: self.water_component.map_or(0.0, |index|
+                self.thermodynamics.mole_composition().fractions()[index]),
         };
-        Ok(ResolvedThermochemicalGasState {
-            state, thermodynamics, eos, viscosity, components: resolved, transport,
-            specific_internal_energy_j_kg: internal_energy, specific_enthalpy_j_kg: enthalpy,
-            source_packs: self.source_packs.clone(),
-        })
+        Ok(GasTransportFields { state, transport, internal_energy, enthalpy })
     }
 }
 
