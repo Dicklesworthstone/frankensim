@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screen your own kitchen · FrankenSim</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --ink: #1d1f23; --muted: #5b616b; --line: #d5d9e0; --bg: #f7f8fa; --card: #fff; --accent: #2f5fd0; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e8eaee; --muted: #a3a9b3; --line: #3a3f48; --bg: #15171b; --card: #1d2026; --accent: #8fb0ff; --bad: #ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  main { max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+  h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
+  p.lede { color: var(--muted); margin: 0 0 1.25rem; max-width: 46rem; }
+  .drops { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+  label.drop { display: block; border: 2px dashed var(--line); border-radius: .75rem; padding: 1rem; background: var(--card); cursor: pointer; min-height: 6rem; }
+  label.drop.over { border-color: var(--accent); }
+  label.drop strong { display: block; }
+  label.drop span { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
+  label.drop input { display: block; margin-top: .5rem; max-width: 100%; }
+  .bar { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin: 1rem 0; }
+  button { font: inherit; padding: .55rem 1.2rem; border-radius: .5rem; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { color: var(--muted); }
+  #status.bad { color: var(--bad); }
+  #downloads a { margin-right: 1rem; }
+  iframe { width: 100%; height: 75vh; border: 1px solid var(--line); border-radius: .5rem; background: #fff; }
+  details { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; margin: .4rem 0; padding: .4rem .8rem; }
+  summary { cursor: pointer; font-weight: 600; }
+  pre { overflow-x: auto; font-size: .8rem; margin: .5rem 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Screen your own kitchen</h1>
+  <p class="lede">Drop a kitchen-run request to screen its layout, circuits, gas, hoods, walk-in doors and peak demand, and, when it carries a schedule and a tariff, the month's bill. Add a change set to compare your options in a kitchen-whatif report. Both run in this browser tab on FrankenSim's own engine, so your files stay on this device.</p>
+  <div class="drops">
+    <label class="drop" id="request-drop"><strong>Request</strong><span id="request-name">kitchen-run request JSON</span><input id="request" type="file" accept=".json,application/json"></label>
+    <label class="drop" id="changes-drop"><strong>Change set (optional)</strong><span id="changes-name">kitchen-whatif change set JSON</span><input id="changes" type="file" accept=".json,application/json"></label>
+  </div>
+  <div class="bar">
+    <button id="run" type="button" disabled>Run</button>
+    <span id="status" role="status" aria-live="polite">Loading the engine…</span>
+  </div>
+  <div id="downloads"></div>
+  <div id="result"></div>
+</main>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  const worker = new Worker(new URL("./run-worker.mjs", import.meta.url), { type: "module" });
+  const files = { request: null, changes: null };
+  let ready = false;
+  let nextId = 0;
+  let urls = [];
+
+  const status = (text, bad = false) => {
+    $("status").textContent = text;
+    $("status").classList.toggle("bad", bad);
+  };
+  const update = () => { $("run").disabled = !(ready && files.request); };
+
+  const blank = { request: "kitchen-run request JSON", changes: "kitchen-whatif change set JSON" };
+  function take(kind, file) {
+    if (!file) {
+      files[kind] = null;
+      $(`${kind}-name`).textContent = blank[kind];
+      update();
+      return;
+    }
+    file.text().then((text) => {
+      files[kind] = text;
+      $(`${kind}-name`).textContent = file.name;
+      update();
+    });
+  }
+  for (const kind of ["request", "changes"]) {
+    const input = $(kind);
+    const drop = $(`${kind}-drop`);
+    input.addEventListener("change", () => take(kind, input.files[0]));
+    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+    drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); take(kind, e.dataTransfer.files[0]); });
+  }
+
+  function download(name, text, type) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    urls.push(url);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.textContent = `Download ${name}`;
+    $("downloads").append(a);
+  }
+
+  function showRun(json) {
+    const report = JSON.parse(json);
+    const box = $("result");
+    for (const [key, value] of Object.entries(report)) {
+      const d = document.createElement("details");
+      const s = document.createElement("summary");
+      s.textContent = key;
+      const pre = document.createElement("pre");
+      pre.textContent = JSON.stringify(value, null, 2);
+      d.append(s, pre);
+      box.append(d);
+    }
+  }
+
+  function showWhatIf(html) {
+    const frame = document.createElement("iframe");
+    frame.title = "kitchen-whatif report";
+    frame.setAttribute("sandbox", "");
+    frame.srcdoc = html;
+    $("result").append(frame);
+  }
+
+  worker.onmessage = ({ data }) => {
+    if (data.type === "ready") {
+      ready = true;
+      document.body.dataset.loadMs = data.loadMs.toFixed(0);
+      status(`Ready. The engine loaded in ${data.loadMs.toFixed(0)} ms.`);
+      update();
+    } else if (data.type === "failed") {
+      status(`The engine did not load: ${data.error}`, true);
+    } else if (data.type === "result") {
+      for (const u of urls) URL.revokeObjectURL(u);
+      urls = [];
+      $("downloads").replaceChildren();
+      $("result").replaceChildren();
+      if (data.kind === "whatif") {
+        download("kitchen_whatif.json", data.json, "application/json");
+        download("report.html", data.html, "text/html");
+        showWhatIf(data.html);
+      } else {
+        download("kitchen_run.json", data.json, "application/json");
+        showRun(data.json);
+      }
+      document.body.dataset.runMs = data.ms.toFixed(0);
+      document.body.dataset.kind = data.kind;
+      status(`Done in ${data.ms.toFixed(0)} ms.`);
+      update();
+    } else if (data.type === "error") {
+      status(data.error, true);
+      update();
+    }
+  };
+
+  $("run").addEventListener("click", () => {
+    $("run").disabled = true;
+    status("Running…");
+    worker.postMessage({ id: ++nextId, request: files.request, changes: files.changes });
+  });
+</script>
+</body>
+</html>

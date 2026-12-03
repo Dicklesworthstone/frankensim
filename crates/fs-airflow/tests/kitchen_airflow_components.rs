@@ -1008,7 +1008,7 @@ fn lumped_cooling_coil_sw1_cards_deadband_defrost_event_altitude_and_multibasis_
             .unwrap();
     assert_eq!(cooler_card.q_nom_w, 5_275.0);
     assert_eq!(freezer_card.q_nom_w, 7_034.0);
-    assert_eq!(blast5_card.q_nom_w, 3_800.0);
+    assert_eq!(blast5_card.q_nom_w, 1_200.0);
 
     let cfg = LumpedCoolingCoilConfig::new(
         cooler_card,

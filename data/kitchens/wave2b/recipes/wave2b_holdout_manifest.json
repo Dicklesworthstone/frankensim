@@ -3,28 +3,28 @@
   "family": "wave2b-ovens-microwaves-baking-cold-chain-v2-holding-v2-porous-crust",
   "scenarios": [
     {
-      "dataset_sha256": "fde3a1074c698d322fe6d1cd5c45a921b2d6068ce6f4e805c3bbab1564def53b",
+      "dataset_sha256": "0b484a7c90478c3da3262c817a54227773be143ccb2a16c04b53018289e7cd65",
       "id": "KX-COMBI-01-CAL-F2861-STEAM",
       "partition": "calibration",
       "timestamp_utc_s": 1763100000,
       "unseen_menu": false
     },
     {
-      "dataset_sha256": "fde3a1074c698d322fe6d1cd5c45a921b2d6068ce6f4e805c3bbab1564def53b",
+      "dataset_sha256": "0b484a7c90478c3da3262c817a54227773be143ccb2a16c04b53018289e7cd65",
       "id": "KX-COMBI-01-HOLD-F1496-RAPIDCOOK",
       "partition": "holdout",
       "timestamp_utc_s": 1763700000,
       "unseen_menu": true
     },
     {
-      "dataset_sha256": "61dada6d317e14ebcad7ad38a33f807ccfd0d4ddb720dc2e3a80556535c56184",
+      "dataset_sha256": "a7c859c3b28357a872e0e7be88c1f33d6c3429ac0dadd321e4d6a8d0b3bdfc4f",
       "id": "KX-MW-01-CAL-IEC60705-WATER",
       "partition": "calibration",
       "timestamp_utc_s": 1763150000,
       "unseen_menu": false
     },
     {
-      "dataset_sha256": "61dada6d317e14ebcad7ad38a33f807ccfd0d4ddb720dc2e3a80556535c56184",
+      "dataset_sha256": "a7c859c3b28357a872e0e7be88c1f33d6c3429ac0dadd321e4d6a8d0b3bdfc4f",
       "id": "KX-MW-01-HOLD-THAW-RUNAWAY",
       "partition": "holdout",
       "timestamp_utc_s": 1763740000,
@@ -59,14 +59,14 @@
       "unseen_menu": true
     },
     {
-      "dataset_sha256": "5d58adc6b3b46f5592220207dbf1869cb9365b770b46cbed063ca83c7134555a",
+      "dataset_sha256": "933f70d681fe2632476f59dabb64badb6fb611626bd68531dcc7f311432a6100",
       "id": "KX-HOLD-01B-CAL-SEALED-SOGOUT",
       "partition": "calibration",
       "timestamp_utc_s": 1763300000,
       "unseen_menu": false
     },
     {
-      "dataset_sha256": "5d58adc6b3b46f5592220207dbf1869cb9365b770b46cbed063ca83c7134555a",
+      "dataset_sha256": "933f70d681fe2632476f59dabb64badb6fb611626bd68531dcc7f311432a6100",
       "id": "KX-HOLD-01B-HOLD-VENTED-TRANSIT",
       "partition": "holdout",
       "timestamp_utc_s": 1763860000,
@@ -101,14 +101,14 @@
       "unseen_menu": false
     },
     {
-      "dataset_sha256": "81c77e067c84173fc9320a96666201425ba6e747645b9b0ead4749a9c994547c",
+      "dataset_sha256": "f9b2b02652b0d415cc2e7ff97024279c2da26451849b6971525ee7ca8a32e75a",
       "id": "KX-AIRFRY-01B-CAL-SINGLE-LAYER",
       "partition": "calibration",
       "timestamp_utc_s": 1763500000,
       "unseen_menu": false
     },
     {
-      "dataset_sha256": "81c77e067c84173fc9320a96666201425ba6e747645b9b0ead4749a9c994547c",
+      "dataset_sha256": "f9b2b02652b0d415cc2e7ff97024279c2da26451849b6971525ee7ca8a32e75a",
       "id": "KX-AIRFRY-01B-CAL-OVERLOAD-DRAG",
       "partition": "calibration",
       "timestamp_utc_s": 1763550000,

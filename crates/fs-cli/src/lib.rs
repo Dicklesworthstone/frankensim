@@ -12,6 +12,7 @@ mod assembly_run;
 mod cards;
 mod cht_command;
 mod cinematic;
+mod cli_output;
 mod compare;
 mod discover;
 mod acnet_command;
@@ -21,13 +22,26 @@ mod frankenscript;
 pub mod frustum_parity;
 mod import;
 mod json_read;
+pub mod kitchen_appliance;
 pub mod kitchen_capex_demand;
+pub mod kitchen_checkup;
+pub mod kitchen_cold;
+pub mod kitchen_coldwatch;
+pub mod kitchen_cook_yield;
+pub mod kitchen_cooling;
+pub mod kitchen_delivery;
 pub mod kitchen_exemplar_runner;
+pub mod kitchen_food;
+pub mod kitchen_heat;
 pub mod kitchen_motion;
 mod kitchen_opt_command;
+pub mod kitchen_ops;
 pub mod kitchen_run;
+pub mod kitchen_rush;
 pub mod kitchen_spatial;
+pub mod kitchen_vent;
 pub mod kitchen_wave4_portability;
+pub mod kitchen_whatif;
 mod ledger_audit;
 mod material_state_input;
 mod network_command;
@@ -76,48 +90,18 @@ pub use solve::{
 pub use system_command::{SystemScene, SystemSceneError};
 pub use system_ledger::SYSTEM_RUN_RECEIPT_SCHEMA;
 
-/// Maximum project source accepted by the CLI.
-pub const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+pub use cli_output::{CommandOutput, MAX_PROJECT_BYTES, exit};
+use cli_output::{
+    DIAGNOSTIC_SCHEMA, Diagnostic, OutputMode, RESULT_SCHEMA, escape_text, format_diagnostic,
+    format_result, push_json_string, refusal,
+};
 
-/// Stable process exit classes.
-pub mod exit {
-    /// Command completed successfully.
-    pub const SUCCESS: u8 = 0;
-    /// Arguments did not match the documented grammar.
-    pub const USAGE: u8 = 2;
-    /// Input could not be read, decoded, or admitted by the CLI resource cap.
-    pub const INPUT: u8 = 3;
-    /// The project was read but refused by its schema or semantic validator.
-    pub const REFUSED: u8 = 4;
-    /// The command is reserved but its authoritative producer is not shipped.
-    pub const UNAVAILABLE: u8 = 5;
-    /// The run stopped honestly at budget enforcement with a durable,
-    /// resumable completed prefix; the partial is not presented as complete.
-    pub const BUDGET: u8 = 6;
-    /// Work observed explicit cancellation before publishing a result.
-    pub const CANCELLED: u8 = 130;
-}
-
-const RESULT_SCHEMA: &str = "frankensim.cli.result.v1";
-const DIAGNOSTIC_SCHEMA: &str = "frankensim.cli.diagnostic.v1";
 const VALIDATION_AUTHORITY: &str = "structural-project-admission";
 const VALIDATION_NO_CLAIM: &str =
     "does not prove artifact existence, capability availability, solvability, or physical validity";
 const USAGE: &str = "frankensim [--json] --version | -V | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
 
 const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json>\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. These workflows retain their own numerical scope and do not produce ledger-backed .fsim runs; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
-
-/// Captured command output. Final result records are on stdout; diagnostics
-/// are on stderr.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandOutput {
-    /// Stable process exit code.
-    pub exit_code: u8,
-    /// Final result records only.
-    pub stdout: String,
-    /// Diagnostics, one JSON object per line in JSON mode.
-    pub stderr: String,
-}
 
 /// Host resources needed by commands that isolate numerical evaluations in
 /// child processes. Ordinary project and single-solve commands need none.
@@ -128,12 +112,6 @@ pub struct CommandContext<'a> {
     /// checkpoint identity; the caller must keep it unchanged during the run.
     /// A library call never assumes that its host executable is FrankenSim.
     pub cooling_worker: Option<&'a Path>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OutputMode {
-    Text,
-    Json,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -150,9 +128,14 @@ enum Command {
     Assimilate(Vec<OsString>),
     FrustumParity(Vec<OsString>),
     KitchenCapex(Vec<OsString>),
+    KitchenCheckup(Vec<OsString>),
+    KitchenColdwatch(Vec<OsString>),
+    KitchenDelivery(Vec<OsString>),
     KitchenExemplars(Vec<OsString>),
     KitchenMotion(Vec<OsString>),
     KitchenRun(Vec<OsString>),
+    KitchenRush(Vec<OsString>),
+    KitchenWhatif(Vec<OsString>),
     KitchenOpt(Vec<OsString>),
     KitchenSpatial(Vec<OsString>),
     KitchenWave4(Vec<OsString>),
@@ -260,37 +243,6 @@ enum ProjectSyntax {
     Json,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Diagnostic {
-    command: &'static str,
-    code: String,
-    message: String,
-    fix: String,
-    subject: Option<String>,
-}
-
-impl Diagnostic {
-    fn new(
-        command: &'static str,
-        code: impl Into<String>,
-        message: impl Into<String>,
-        fix: impl Into<String>,
-    ) -> Self {
-        Self {
-            command,
-            code: code.into(),
-            message: message.into(),
-            fix: fix.into(),
-            subject: None,
-        }
-    }
-
-    fn with_subject(mut self, subject: impl Into<String>) -> Self {
-        self.subject = Some(subject.into());
-        self
-    }
-}
-
 /// Run the CLI from UTF-8 arguments excluding the executable name.
 #[must_use]
 pub fn run(args: impl IntoIterator<Item = String>) -> CommandOutput {
@@ -330,7 +282,22 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::KitchenCapex(arguments) => {
             kitchen_capex_demand::run(&arguments, mode == OutputMode::Json)
         }
+        Command::KitchenCheckup(arguments) => {
+            kitchen_checkup::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenDelivery(arguments) => {
+            kitchen_delivery::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenColdwatch(arguments) => {
+            kitchen_coldwatch::run(&arguments, mode == OutputMode::Json)
+        }
         Command::KitchenRun(arguments) => kitchen_run::run(&arguments, mode == OutputMode::Json),
+        Command::KitchenRush(arguments) => {
+            kitchen_rush::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenWhatif(arguments) => {
+            kitchen_whatif::run(&arguments, mode == OutputMode::Json)
+        }
         Command::KitchenExemplars(arguments) => {
             kitchen_exemplar_runner::run(&arguments, mode == OutputMode::Json)
         }
@@ -593,7 +560,20 @@ fn parse_args(
             Some(Command::FrustumParity(rest.to_vec()))
         }
         [verb, rest @ ..] if verb == "kitchen-capex" => Some(Command::KitchenCapex(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-checkup" => {
+            Some(Command::KitchenCheckup(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-delivery" => {
+            Some(Command::KitchenDelivery(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-coldwatch" => {
+            Some(Command::KitchenColdwatch(rest.to_vec()))
+        }
         [verb, rest @ ..] if verb == "kitchen-run" => Some(Command::KitchenRun(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-rush" => Some(Command::KitchenRush(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-whatif" => {
+            Some(Command::KitchenWhatif(rest.to_vec()))
+        }
         [verb, rest @ ..] if verb == "kitchen-exemplars" => {
             Some(Command::KitchenExemplars(rest.to_vec()))
         }
@@ -2181,122 +2161,4 @@ fn validate_loaded(
         stdout,
         stderr: String::new(),
     }
-}
-
-fn refusal(
-    mode: OutputMode,
-    exit_code: u8,
-    diagnostic: &Diagnostic,
-    result: Option<(&str, &str, &str, Option<&str>, usize)>,
-) -> CommandOutput {
-    let stdout = result.map_or_else(String::new, |(command, status, subject, hash, findings)| {
-        format_result(mode, command, status, subject, hash, findings)
-    });
-    CommandOutput {
-        exit_code,
-        stdout,
-        stderr: format_diagnostic(mode, diagnostic),
-    }
-}
-
-fn format_result(
-    mode: OutputMode,
-    command: &str,
-    status: &str,
-    subject: &str,
-    hash: Option<&str>,
-    finding_count: usize,
-) -> String {
-    match mode {
-        OutputMode::Text => {
-            let subject = escape_text(subject);
-            let mut out = format!(
-                "status={status}\ncommand={command}\nsubject={subject}\nfinding_count={finding_count}\n"
-            );
-            if let Some(hash) = hash {
-                let _ = writeln!(out, "project_hash={hash}");
-            }
-            out
-        }
-        OutputMode::Json => {
-            let mut out = String::from("{\"schema\":");
-            push_json_string(&mut out, RESULT_SCHEMA);
-            out.push_str(",\"command\":");
-            push_json_string(&mut out, command);
-            out.push_str(",\"status\":");
-            push_json_string(&mut out, status);
-            out.push_str(",\"subject\":");
-            push_json_string(&mut out, subject);
-            if let Some(hash) = hash {
-                out.push_str(",\"project_hash\":");
-                push_json_string(&mut out, hash);
-            }
-            let _ = writeln!(out, ",\"finding_count\":{finding_count}}}");
-            out
-        }
-    }
-}
-
-fn format_diagnostic(mode: OutputMode, diagnostic: &Diagnostic) -> String {
-    match mode {
-        OutputMode::Text => format!(
-            "ERROR {}: {}\nFIX: {}\n",
-            escape_text(&diagnostic.code),
-            escape_text(&diagnostic.message),
-            escape_text(&diagnostic.fix)
-        ),
-        OutputMode::Json => {
-            let mut out = String::from("{\"schema\":");
-            push_json_string(&mut out, DIAGNOSTIC_SCHEMA);
-            out.push_str(",\"command\":");
-            push_json_string(&mut out, diagnostic.command);
-            out.push_str(",\"severity\":\"error\",\"code\":");
-            push_json_string(&mut out, &diagnostic.code);
-            out.push_str(",\"message\":");
-            push_json_string(&mut out, &diagnostic.message);
-            out.push_str(",\"fix\":");
-            push_json_string(&mut out, &diagnostic.fix);
-            if let Some(subject) = &diagnostic.subject {
-                out.push_str(",\"subject\":");
-                push_json_string(&mut out, subject);
-            }
-            out.push_str("}\n");
-            out
-        }
-    }
-}
-
-fn push_json_string(out: &mut String, value: &str) {
-    out.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            character if character <= '\u{1f}' => {
-                let _ = write!(out, "\\u{:04x}", u32::from(character));
-            }
-            character => out.push(character),
-        }
-    }
-    out.push('"');
-}
-
-fn escape_text(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for character in value.chars() {
-        match character {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            character if character.is_control() => {
-                let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
-            }
-            character => out.push(character),
-        }
-    }
-    out
 }

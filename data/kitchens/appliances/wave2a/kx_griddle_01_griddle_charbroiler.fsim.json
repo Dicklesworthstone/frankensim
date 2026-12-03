@@ -47,7 +47,7 @@
       "hob_diameter_mm": null,
       "matdb_card_digests": {
         "patty": "7f2a1ec2de76956bc74e05f303bfe3f7cf12a46fa6b10758e90c2054053b4b24",
-        "platen": "8d6d64f2f7d5fe2548e259dbcd5aa519d54c9ff41c9d1a433e06137babbdeecf"
+        "platen": "4b59ef0cbf7fe32eed5f6fd8d8de7955523dc35d31c8feadbc344ec892d0b6ad"
       },
       "rack_pitch_mm": null,
       "rated_power_w": 26400.0,
@@ -204,7 +204,7 @@
       "height_mm": 25.4,
       "length_mm": 914.0,
       "lidded": false,
-      "matdb_card_digest": "8d6d64f2f7d5fe2548e259dbcd5aa519d54c9ff41c9d1a433e06137babbdeecf",
+      "matdb_card_digest": "4b59ef0cbf7fe32eed5f6fd8d8de7955523dc35d31c8feadbc344ec892d0b6ad",
       "material": "CarbonSteel",
       "vessel_id": "platen-griddle-36in",
       "wall_thickness_mm": 25.4

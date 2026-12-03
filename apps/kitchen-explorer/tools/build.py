@@ -62,6 +62,9 @@ METRIC_META = {
     "hood_capture_pct": ("Hood capture efficiency", "pct", "Type I/II buoyant plume containment"),
     "dock_out_p90_min": ("Dock-out P90 makespan", "min", "Shift critical-path throughput under constraints"),
     "occupancy_iou": ("4K frustum occupancy IoU", "1", "Blind spatial/temporal station occupancy parity"),
+    "production_capacity_kg_h": ("Production capacity", "kg/h", "Food cooked per hour at the test's end point, loads back to back"),
+    "cooking_efficiency_pct": ("Cooking-energy efficiency", "pct", "Energy into the food over energy into the appliance"),
+    "capture_exhaust_cfm": ("Capture & containment exhaust", "cfm", "Least exhaust at which the hood captures and contains the appliance's plume"),
 }
 
 # Canonical 19 commercial appliance/process families (1-to-1 with kitchen-claims.json).

@@ -1,6 +1,6 @@
 frankensim.constitutive-source.v1
 model	blast_chiller_5pan	kitchen-lumped-cooling-coil-v1	1	0	zero	bounded
-parameter	blast_chiller_5pan	q_nom_w	3800	W
+parameter	blast_chiller_5pan	q_nom_w	1200	W
 parameter	blast_chiller_5pan	ua_evap	340	W/K
 parameter	blast_chiller_5pan	ua_cond	520	W/K
 parameter	blast_chiller_5pan	t_box_nom_k	243.15	K
@@ -16,7 +16,7 @@ validity	blast_chiller_5pan	T_box	233.15	288.15	K
 validity	blast_chiller_5pan	T_amb	283.15	325.15	K
 validity	blast_chiller_5pan	P_atm	75000	106000	Pa
 model	blast_chiller_20pan	kitchen-lumped-cooling-coil-v1	1	0	zero	bounded
-parameter	blast_chiller_20pan	q_nom_w	14500	W
+parameter	blast_chiller_20pan	q_nom_w	6500	W
 parameter	blast_chiller_20pan	ua_evap	1280	W/K
 parameter	blast_chiller_20pan	ua_cond	1950	W/K
 parameter	blast_chiller_20pan	t_box_nom_k	243.15	K

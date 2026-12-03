@@ -20,7 +20,7 @@ fs-acnet = { path = "../fs-acnet" }
 fs-adjoint = { path = "../fs-adjoint" }
 fs-alloc = { path = "../fs-alloc" }
 fs-ascent = { path = "../fs-ascent", optional = true }
-fs-airflow = { path = "../fs-airflow" }
+fs-airflow = { path = "../fs-airflow", features = ["component"] }
 fs-archive = { path = "../fs-archive" }
 fs-assimilate = { path = "../fs-assimilate" }
 fs-blake3 = { path = "../fs-blake3" }
@@ -33,6 +33,7 @@ fs-cutfem = { path = "../fs-cutfem", optional = true }
 fs-dcontact = { path = "../fs-dcontact", features = ["component"] }
 fs-dfo = { path = "../fs-dfo" }
 fs-eproc = { path = "../fs-eproc" }
+fs-em = { path = "../fs-em", features = ["component"] }
 fs-euler-disc-e2e = { path = "../fs-euler-disc-e2e", default-features = false }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
@@ -53,9 +54,11 @@ fs-math = { path = "../fs-math" }
 fs-mbd = { path = "../fs-mbd" }
 fs-mbd-material = { path = "../fs-mbd-material" }
 fs-mesh = { path = "../fs-mesh" }
+fs-multiphase = { path = "../fs-multiphase" }
 fs-nlmodal = { path = "../fs-nlmodal" }
 fs-opt = { path = "../fs-opt" }
 fs-package = { path = "../fs-package" }
+fs-porous = { path = "../fs-porous" }
 fs-ports = { path = "../fs-ports" }
 fs-project = { path = "../fs-project" }
 fs-qty = { path = "../fs-qty" }
@@ -69,6 +72,8 @@ fs-solver = { path = "../fs-solver" }
 fs-surrogate = { path = "../fs-surrogate", features = ["quantized-pack"] }
 fs-system = { path = "../fs-system", features = ["conduction-slices", "constitutive", "phs", "plate-slices"] }
 fs-thermal = { path = "../fs-thermal" }
+# IAPWS-IF97 water and Choi-Okos food properties for the kitchen appliance engine.
+fs-thermochem = { path = "../fs-thermochem" }
 fs-topols = { path = "../fs-topols" }
 fs-topopt = { path = "../fs-topopt", features = ["cutfem-marquee"], optional = true }
 fs-tribo = { path = "../fs-tribo", features = ["component"] }
@@ -77,12 +82,7 @@ fs-viz = { path = "../fs-viz" }
 fs-voi = { path = "../fs-voi" }
 
 [dev-dependencies]
-fs-em = { path = "../fs-em", features = ["component"] }
-fs-multiphase = { path = "../fs-multiphase" }
-fs-porous = { path = "../fs-porous" }
 fs-solid = { path = "../fs-solid", features = ["cutting-split"] }
-# IAPWS-IF97 water for the ASTM F1521 heat-up grades (tests/kitchen_f1521_grade.rs).
-fs-thermochem = { path = "../fs-thermochem" }
 
 [features]
 # The shipping binary computes the verified mean bound a project's explicit

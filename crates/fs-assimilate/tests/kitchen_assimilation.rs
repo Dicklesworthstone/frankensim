@@ -259,11 +259,15 @@ fn kitchen_assimilation_enforces_blind_holdout_boundary_and_q_gt_zero_floor() {
     // 2. Non-positive process-noise floor Q <= 0 must refuse.
     let mut zero_q_cfg = cfg.clone();
     zero_q_cfg.process_noise_floor = ProcessNoiseFloor {
-        q_per_hour: [0.0, 1.0e-2, 1.0e-5, 1.0e-5, 5.0e-6],
+        q_per_hour: [
+            0.0, 1.0e-2, 1.0e-5, 1.0e-5, 5.0e-6, 1.0e-5, 1.0e-5, 1.0e-3, 1.0e-5,
+        ],
     };
     let mut neg_q_cfg = cfg.clone();
     neg_q_cfg.process_noise_floor = ProcessNoiseFloor {
-        q_per_hour: [2.0e-5, -1.0e-3, 1.0e-5, 1.0e-5, 5.0e-6],
+        q_per_hour: [
+            2.0e-5, -1.0e-3, 1.0e-5, 1.0e-5, 5.0e-6, 1.0e-5, 1.0e-5, 1.0e-3, 1.0e-5,
+        ],
     };
 
     // 3. Long 300-step stream with Q > 0 proves steady-state Kalman gain never collapses to zero.

@@ -1,0 +1,43 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "commercial-ovens-and-steamers",
+  "calibration_window_end_utc_s": 1669852800,
+  "note": "The combination oven's hidden numbers are calibrated on its own preheat and idle: the convection idle gives the cavity's conductance to the room, the convection preheat at its mean power the heat capacity heated with the cavity air, and the steam idle the steam the saturated cavity leaks. The two heavy-load cooking tests, loads the calibration never saw, are the locked holdouts.",
+  "scenarios": [
+    {
+      "id": "f2861-electric-combi-22kw-12-pan",
+      "partition": "calibration",
+      "timestamp_utc_s": 1669852800,
+      "dataset_sha256": "d8ab9f313de4e5ee8f475c44a7e581ec58068674e0b6f5c21fdd5204ddc20be3",
+      "unseen_menu": false
+    },
+    {
+      "id": "f2861-electric-combi-22kw-12-pan-idle",
+      "partition": "calibration",
+      "timestamp_utc_s": 1669852800,
+      "dataset_sha256": "d8ab9f313de4e5ee8f475c44a7e581ec58068674e0b6f5c21fdd5204ddc20be3",
+      "unseen_menu": false
+    },
+    {
+      "id": "f2861-electric-combi-22kw-12-pan-steam-idle",
+      "partition": "calibration",
+      "timestamp_utc_s": 1669852800,
+      "dataset_sha256": "d8ab9f313de4e5ee8f475c44a7e581ec58068674e0b6f5c21fdd5204ddc20be3",
+      "unseen_menu": false
+    },
+    {
+      "id": "f2861-electric-combi-22kw-12-pan-convection-heavy-load",
+      "partition": "holdout",
+      "timestamp_utc_s": 1671494400,
+      "dataset_sha256": "d8ab9f313de4e5ee8f475c44a7e581ec58068674e0b6f5c21fdd5204ddc20be3",
+      "unseen_menu": true
+    },
+    {
+      "id": "f2861-electric-combi-22kw-12-pan-steam-heavy-load",
+      "partition": "holdout",
+      "timestamp_utc_s": 1671494400,
+      "dataset_sha256": "d8ab9f313de4e5ee8f475c44a7e581ec58068674e0b6f5c21fdd5204ddc20be3",
+      "unseen_menu": true
+    }
+  ]
+}

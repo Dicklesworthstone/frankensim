@@ -8,7 +8,21 @@
       "id": "f1361-electric-fryer-17kw-50lb",
       "partition": "holdout",
       "timestamp_utc_s": 1475625600,
-      "dataset_sha256": "6cdb812817186e4cc227b5756fa550d34dcbeda386d424fe63a347aabf5950b0",
+      "dataset_sha256": "c0a4eb38e035adae554c321d967edac91a88275b88e8445640a646556dd3dbcc",
+      "unseen_menu": false
+    },
+    {
+      "id": "f1361-electric-fryer-17kw-50lb-idle",
+      "partition": "holdout",
+      "timestamp_utc_s": 1475625600,
+      "dataset_sha256": "c0a4eb38e035adae554c321d967edac91a88275b88e8445640a646556dd3dbcc",
+      "unseen_menu": false
+    },
+    {
+      "id": "f1361-electric-fryer-17kw-50lb-heavy-load",
+      "partition": "holdout",
+      "timestamp_utc_s": 1475625600,
+      "dataset_sha256": "c0a4eb38e035adae554c321d967edac91a88275b88e8445640a646556dd3dbcc",
       "unseen_menu": false
     }
   ]

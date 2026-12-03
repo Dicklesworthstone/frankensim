@@ -90,7 +90,7 @@
       "height_mm": 1850.0,
       "hob_diameter_mm": null,
       "matdb_card_digests": {
-        "cooling_coil": "5ea04e807603b46ddedf198f73a552f23d7c89fc14af4afd031789828c8e0a26",
+        "cooling_coil": "e66f1972391cc49fa2d7b0b48b9db5c780fae23abab93b13b6884ea7ee24ab28",
         "refrigerant": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66"
       },
       "rack_pitch_mm": 110.0,

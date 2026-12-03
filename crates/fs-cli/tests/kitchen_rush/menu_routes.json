@@ -1,0 +1,109 @@
+{
+  "schema": "frankensim-kitchen-menu-routes-v1",
+  "columns": {
+    "ticket": "Check",
+    "time": "Opened",
+    "item": "Item",
+    "quantity": "Qty",
+    "covers": "Guests"
+  },
+  "stations": {
+    "fryer-twin-1": {
+      "group": "fry",
+      "basket_kg": 0.68,
+      "max_loads": 2,
+      "stagger_s": 20
+    },
+    "griddle-24-1": {
+      "group": "grill"
+    },
+    "makeline-1": {
+      "group": "build"
+    },
+    "heatlamp-1": {
+      "group": "expo"
+    }
+  },
+  "items": {
+    "Cheeseburger": {
+      "steps": [
+        {
+          "station": "griddle-24-1",
+          "hands_s": 25,
+          "unattended_s": 150
+        },
+        {
+          "station": "makeline-1",
+          "hands_s": 35
+        },
+        {
+          "station": "heatlamp-1",
+          "hands_s": 10
+        }
+      ]
+    },
+    "Fries": {
+      "steps": [
+        {
+          "station": "fryer-twin-1",
+          "portion_kg": 0.15,
+          "t0_k": 255.372,
+          "h_w_m2_k": 900,
+          "food": {
+            "card": "potato-fry-shoestring-frozen",
+            "family": "plant-tissue",
+            "geometry": {
+              "shape": "cylinder",
+              "radius_m": 0.003175,
+              "length_m": 0.0762
+            },
+            "n_cells": 8
+          },
+          "end": {
+            "mass_loss": 0.3
+          }
+        },
+        {
+          "station": "heatlamp-1",
+          "hands_s": 8
+        }
+      ]
+    },
+    "Chicken Tenders": {
+      "steps": [
+        {
+          "station": "fryer-twin-1",
+          "portion_kg": 0.17,
+          "t0_k": 277.594,
+          "h_w_m2_k": 650,
+          "food": {
+            "card": "chicken-breast-skinless",
+            "family": "muscle",
+            "geometry": {
+              "shape": "slab",
+              "thickness_m": 0.015,
+              "area_m2": 0.0035,
+              "both_faces": true
+            },
+            "n_cells": 8
+          },
+          "end": {
+            "core_k": 347.039
+          }
+        },
+        {
+          "station": "makeline-1",
+          "hands_s": 20
+        },
+        {
+          "station": "heatlamp-1",
+          "hands_s": 8
+        }
+      ]
+    }
+  },
+  "ignore": [
+    "Fountain Drink, 21 oz",
+    "Shake"
+  ]
+}

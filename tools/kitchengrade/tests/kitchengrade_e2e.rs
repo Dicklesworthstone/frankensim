@@ -67,6 +67,8 @@ fn sample_inputs() -> ScenarioPhysicalInputs {
         crew_count: 3,
         turns: 2,
         base_dock_out_min: 18.0,
+        hood_listed_exhaust_m3_s: None,
+        hood_code_exhaust_m3_s: None,
     }
 }
 
@@ -124,6 +126,9 @@ fn synthetic_reference_bundle(ts: &[f64]) -> ObservableBundle {
             hood_capture_pct: Some(92.0),
             dock_out_p90_min: Some(24.5),
             occupancy_iou: Some(0.84),
+            production_rate_kg_s: None,
+            cooking_efficiency_pct: None,
+            capture_exhaust_m3_s: None,
         },
     }
 }
@@ -313,6 +318,68 @@ fn dual_rulers_classify_inside_loose_only_outside_and_no_ruler() {
     let no_ruler_receipt = grade_scenario(&no_ruler_req);
     assert_eq!(no_ruler_receipt.verdict, GradeVerdict::NoRuler);
     assert!(!no_ruler_receipt.verdict.is_verified());
+}
+
+/// A hood scenario: only the capture-and-containment exhaust is graded (cfm in, m3/s on the wire).
+fn capture_request(measured_cfm: f64, model_cfm: f64, rates: Option<(f64, f64)>) -> GradeRequest {
+    let bundle = |cfm: f64| ObservableBundle {
+        core_temp_k: None,
+        surface_temp_k: None,
+        scalars: ScalarObservables {
+            capture_exhaust_m3_s: Some(cfm / kitchengrade::CFM_PER_M3_S),
+            ..ScalarObservables::default()
+        },
+    };
+    let mut req = base_request(0.8, 0.5);
+    req.reference = bundle(measured_cfm);
+    req.candidate = bundle(model_cfm);
+    req.physical_inputs.hood_listed_exhaust_m3_s =
+        rates.map(|(listed, _)| listed / kitchengrade::CFM_PER_M3_S);
+    req.physical_inputs.hood_code_exhaust_m3_s =
+        rates.map(|(_, code)| code / kitchengrade::CFM_PER_M3_S);
+    req.rulers = BTreeMap::from([(
+        MetricKind::CaptureExhaustCfm,
+        RepeatabilityRuler {
+            strict_bound: Some(0.05 * measured_cfm),
+            loose_bound: Some(250.0),
+        },
+    )]);
+    req
+}
+
+#[test]
+fn capture_exhaust_grades_against_the_listing_and_the_code_rate() {
+    // Measured 1550 cfm, listed 1300, code 1500: the code null misses by 50 cfm.
+    let rates = Some((1_300.0, 1_500.0));
+    let close = grade_scenario(&capture_request(1_550.0, 1_530.0, rates));
+    assert_eq!(close.verdict, GradeVerdict::VerifiedInside, "{close:?}");
+    let metric = &close.metrics[0];
+    assert_eq!(metric.metric, MetricKind::CaptureExhaustCfm);
+    assert!((metric.candidate_error - 20.0).abs() < 1.0e-9, "{metric:?}");
+    assert_eq!(MetricKind::CaptureExhaustCfm.error_unit(), "cfm");
+
+    // Inside the strict ruler but further off than the code rate: no better than paper.
+    let paper = grade_scenario(&capture_request(1_550.0, 1_610.0, rates));
+    assert_eq!(paper.verdict, GradeVerdict::FailedNullBaseline, "{paper:?}");
+
+    // Within the 250 cfm threshold bracket but outside 5 %: loose only, when it beats the nulls.
+    let loose = grade_scenario(&capture_request(1_550.0, 1_350.0, Some((900.0, 1_000.0))));
+    assert_eq!(loose.verdict, GradeVerdict::VerifiedLooseOnly, "{loose:?}");
+
+    // Further than the bracket: outside.
+    let far = grade_scenario(&capture_request(1_550.0, 2_000.0, rates));
+    assert_eq!(far.verdict, GradeVerdict::Outside, "{far:?}");
+
+    // No paper rates: the nulls cannot be run, so the grade is refused, not won.
+    let refused = grade_scenario(&capture_request(1_550.0, 1_530.0, None));
+    assert_eq!(refused.verdict, GradeVerdict::Refused);
+    assert!(
+        refused
+            .refusals
+            .iter()
+            .any(|r| r.detail.contains("hood_listed_exhaust_m3_s")),
+        "{refused:?}"
+    );
 }
 
 #[test]

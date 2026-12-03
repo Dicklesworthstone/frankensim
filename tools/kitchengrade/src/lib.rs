@@ -2,10 +2,12 @@
 //!
 //! Standalone, pure-Rust, zero-dependency deterministic grader for Commercial Kitchen Digital
 //! Twins implementing:
-//! - Dual repeatability rulers (`strict` repeat-trial & `loose` cross-load/day) across all 10
+//! - Dual repeatability rulers (`strict` repeat-trial & `loose` cross-load/day) across all 13
 //!   physical kitchen metrics (`core_rmse_c`, `surface_rmse_c`, `recovery_time_s`,
 //!   `yield_loss_pct`, `energy_kwh`, `sog_out_min`, `walkin_peak_f`, `hood_capture_pct`,
-//!   `dock_out_p90_min`, `occupancy_iou`);
+//!   `dock_out_p90_min`, `occupancy_iou`, an appliance cooking test's
+//!   `production_capacity_kg_h` and `cooking_efficiency_pct`, and a hood test's
+//!   `capture_exhaust_cfm`);
 //! - Conservation residual ruler (`KQ0` relative energy/mass/elemental defect ceiling `<= 1e-9`);
 //! - Three mandatory null baselines (`static-nameplate`, `lumped-const-h`, `fldt-stub-v0`) computed
 //!   from scenario physical inputs — no null baseline can earn a verified grade;
@@ -56,7 +58,17 @@ pub struct ScalarObservables {
     pub dock_out_p90_min: Option<f64>,
     /// 4K virtual-frustum occupancy IoU in `[0, 1]`.
     pub occupancy_iou: Option<f64>,
+    /// Appliance production rate at a cooking test's end point `[kg/s]` (converted to kg/h via
+    /// `* 3_600.0`).
+    pub production_rate_kg_s: Option<f64>,
+    /// Appliance cooking-energy efficiency, energy to food over energy in `[%]`.
+    pub cooking_efficiency_pct: Option<f64>,
+    /// Hood capture-and-containment exhaust `[m^3/s]` (converted to cfm via `* CFM_PER_M3_S`).
+    pub capture_exhaust_m3_s: Option<f64>,
 }
+
+/// Cubic feet per minute in one cubic metre per second (`60 / 0.3048^3`).
+pub const CFM_PER_M3_S: f64 = 60.0 / (0.3048 * 0.3048 * 0.3048);
 
 /// Complete physical outputs of a candidate simulation (or reference experiment).
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +153,15 @@ pub fn bundle_from_null_prediction(
         hood_capture_pct: ref_scalars.hood_capture_pct.map(|_| pred.hood_capture_pct),
         dock_out_p90_min: ref_scalars.dock_out_p90_min.map(|_| pred.dock_out_p90_min),
         occupancy_iou: ref_scalars.occupancy_iou.map(|_| pred.occupancy_iou),
+        production_rate_kg_s: ref_scalars
+            .production_rate_kg_s
+            .map(|_| pred.production_rate_kg_s),
+        cooking_efficiency_pct: ref_scalars
+            .cooking_efficiency_pct
+            .map(|_| pred.cooking_efficiency_pct),
+        capture_exhaust_m3_s: ref_scalars
+            .capture_exhaust_m3_s
+            .map(|_| pred.capture_exhaust_m3_s),
     };
     ObservableBundle {
         core_temp_k,
@@ -258,6 +279,24 @@ fn compute_errors_for_bundle(
             check_bounded_scalar_pair("occupancy_iou", c, r, 0.0, 1.0, 1.0)?,
         );
     }
+    if let (Some(c), Some(r)) = (cs.production_rate_kg_s, rs.production_rate_kg_s) {
+        errors.insert(
+            MetricKind::ProductionCapacityKgH,
+            check_bounded_scalar_pair("production_capacity_kg_h", c, r, 0.0, 1e3, 3_600.0)?,
+        );
+    }
+    if let (Some(c), Some(r)) = (cs.cooking_efficiency_pct, rs.cooking_efficiency_pct) {
+        errors.insert(
+            MetricKind::CookingEfficiencyPct,
+            check_bounded_scalar_pair("cooking_efficiency_pct", c, r, 0.0, 100.0, 1.0)?,
+        );
+    }
+    if let (Some(c), Some(r)) = (cs.capture_exhaust_m3_s, rs.capture_exhaust_m3_s) {
+        errors.insert(
+            MetricKind::CaptureExhaustCfm,
+            check_bounded_scalar_pair("capture_exhaust_cfm", c, r, 0.0, 100.0, CFM_PER_M3_S)?,
+        );
+    }
 
     if errors.is_empty() {
         return Err(GraderRefusal::new(
@@ -364,6 +403,16 @@ pub fn grade_scenario(req: &GradeRequest) -> GradeReceipt {
         refusals.push(GraderRefusal::new(
             RefusalCode::NonFiniteOrInvalidInput,
             err,
+        ));
+    }
+    if req.reference.scalars.capture_exhaust_m3_s.is_some()
+        && (req.physical_inputs.hood_listed_exhaust_m3_s.is_none()
+            || req.physical_inputs.hood_code_exhaust_m3_s.is_none())
+    {
+        refusals.push(GraderRefusal::new(
+            RefusalCode::NonFiniteOrInvalidInput,
+            "capture_exhaust_m3_s is graded against the hood's listed and code rates: \
+             physical_inputs needs hood_listed_exhaust_m3_s and hood_code_exhaust_m3_s",
         ));
     }
 

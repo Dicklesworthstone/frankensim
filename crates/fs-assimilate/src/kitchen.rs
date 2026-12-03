@@ -58,7 +58,7 @@ pub const KITCHEN_ASSIMILATION_NO_CLAIM: &str = "NoRegulatoryCertification: PreO
 pub const KITCHEN_ASSIMILATION_COLOR_LABEL: &str = "Estimated";
 
 /// Number of canonical commercial-kitchen physical equipment parameters tracked.
-pub const KITCHEN_PARAM_COUNT: usize = 5;
+pub const KITCHEN_PARAM_COUNT: usize = 9;
 
 /// Default 28-day rolling adaptive conformal pooling window [s].
 pub const CONFORMAL_POOL_WINDOW_S: u64 = 28 * 86_400;
@@ -121,6 +121,9 @@ pub enum PhysicalSensorKind {
     KdsTimestamp,
     /// Airlocked pass/expo texture and internal-temperature confirmation flag.
     AirlockedTextureTempFlag,
+    /// Probe thermometer and stopwatch readings of an appliance heat-up (a stopwatch checkup),
+    /// reduced to fitted appliance parameters.
+    ApplianceProbeThermometer,
 }
 
 impl PhysicalSensorKind {
@@ -135,6 +138,7 @@ impl PhysicalSensorKind {
             Self::UsbPassScaleWeighReceipt => "kitchen-usb-pass-scale",
             Self::KdsTimestamp => "kitchen-kds-timestamp",
             Self::AirlockedTextureTempFlag => "kitchen-airlocked-texture-temp",
+            Self::ApplianceProbeThermometer => "kitchen-appliance-probe-thermometer",
         }
     }
 }
@@ -152,19 +156,34 @@ pub enum EquipmentParameterKind {
     BurnerDeratingFactor = 3,
     /// Combi-oven chamber relative-humidity sensor/steam bias (RH fraction offset).
     CombiHumidityBias = 4,
+    /// Electric appliance delivered input over nameplate (`1.0` nominal; supply voltage and
+    /// open elements pull it down).
+    ElectricInputFraction = 5,
+    /// Multiplier on an appliance's modelled heat loss to the room (`1.0` as graded).
+    ApplianceLossMultiplier = 6,
+    /// Appliance thermostat offset: the temperature it holds minus the one it is set to [K]
+    /// (`0.0` nominal).
+    ThermostatOffsetK = 7,
+    /// Heat a cold room's refrigeration removes over what its model says it can at the hour's
+    /// condenser ambient (`1.0` nominal; an iced coil, a failed fan or a low charge pull it down).
+    EvaporatorCapacityFraction = 8,
 }
 
 impl EquipmentParameterKind {
-    /// All 5 tracked equipment parameters in canonical state-vector index order.
+    /// All 9 tracked equipment parameters in canonical state-vector index order.
     pub const ALL: [Self; KITCHEN_PARAM_COUNT] = [
         Self::CondenserFoulingFactor,
         Self::WalkInUaWPerK,
         Self::GasketInfiltrationCd,
         Self::BurnerDeratingFactor,
         Self::CombiHumidityBias,
+        Self::ElectricInputFraction,
+        Self::ApplianceLossMultiplier,
+        Self::ThermostatOffsetK,
+        Self::EvaporatorCapacityFraction,
     ];
 
-    /// State-vector index in `0..5`.
+    /// State-vector index in `0..9`.
     #[must_use]
     pub const fn index(self) -> usize {
         self as usize
@@ -179,11 +198,15 @@ impl EquipmentParameterKind {
             Self::GasketInfiltrationCd => "gasket_infiltration_cd",
             Self::BurnerDeratingFactor => "burner_derating_factor",
             Self::CombiHumidityBias => "combi_humidity_bias",
+            Self::ElectricInputFraction => "electric_input_fraction",
+            Self::ApplianceLossMultiplier => "appliance_loss_multiplier",
+            Self::ThermostatOffsetK => "thermostat_offset_k",
+            Self::EvaporatorCapacityFraction => "evaporator_capacity_fraction",
         }
     }
 }
 
-/// Strictly positive process-noise floor `Q > 0` per hour for all 5 equipment parameters.
+/// Strictly positive process-noise floor `Q > 0` per hour for all 9 equipment parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProcessNoiseFloor {
     /// Per-parameter diagonal process-noise variance rate `Q_k > 0` [unit² / hour].
@@ -201,6 +224,10 @@ impl ProcessNoiseFloor {
                 1.0e-5, // gasket_infiltration_cd
                 1.0e-5, // burner_derating_factor
                 5.0e-6, // combi_humidity_bias
+                1.0e-5, // electric_input_fraction (as the burner derating)
+                1.0e-5, // appliance_loss_multiplier
+                1.0e-3, // thermostat_offset_k [K^2 / hr]
+                1.0e-5, // evaporator_capacity_fraction (as the other fractions)
             ],
         }
     }
@@ -307,8 +334,10 @@ impl KitchenAssimilationConfig {
             calibration_window_utc: calibration_window_utc.into(),
             calibration_expiry_utc: calibration_expiry_utc.into(),
             calibration_end_epoch_s,
-            baseline_mean: [1.0, 28.0, 0.663, 1.0, 0.0],
-            prior_variance: [1.0e-4, 4.0, 1.0e-3, 1.0e-3, 4.0e-4],
+            baseline_mean: [1.0, 28.0, 0.663, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0],
+            prior_variance: [
+                1.0e-4, 4.0, 1.0e-3, 1.0e-3, 4.0e-4, 1.0e-3, 1.0e-2, 4.0, 1.0e-2,
+            ],
             process_noise_floor: ProcessNoiseFloor::kitchen_default(),
             huber_delta_sigma: 2.5,
             alpha: 0.10,
@@ -514,7 +543,7 @@ pub struct KitchenAssimilationResult {
     pub site_id: String,
     /// Equipment archetype identifier.
     pub archetype_id: String,
-    /// Updated Gaussian belief over all 5 equipment parameters.
+    /// Updated Gaussian belief over every equipment parameter.
     pub posterior_belief: Belief,
     /// Honest evidence color — ALWAYS [`Color::Estimated`] (never promoted).
     pub color: Color,
@@ -1163,13 +1192,8 @@ pub fn run_nightly_kitchen_assimilation(
         dispersion: max_std,
     };
 
-    let parameters: [ParameterPosteriorSummary; KITCHEN_PARAM_COUNT] = [
-        param_summaries[0],
-        param_summaries[1],
-        param_summaries[2],
-        param_summaries[3],
-        param_summaries[4],
-    ];
+    let parameters: [ParameterPosteriorSummary; KITCHEN_PARAM_COUNT] =
+        std::array::from_fn(|k| param_summaries[k]);
 
     Ok(KitchenAssimilationResult {
         site_id: config.site_id.clone(),

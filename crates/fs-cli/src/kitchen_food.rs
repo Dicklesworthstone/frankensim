@@ -1,0 +1,1635 @@
+//! Food-body runner for the kitchen twin (bead `frankensim-hzfis.2`).
+//!
+//! One piece of food is a 1-D body (slab, cylinder or sphere) in the `fs-porous` multiphase
+//! solver: Choi-Okos properties from the food's proximate composition, ice below its initial
+//! freezing point, GAB sorption, van Genuchten capillary transport and the card-driven cooking
+//! kinetics (browning, protein denaturation, starch, FSIS pasteurization and the FDA danger-zone
+//! clock). A load of food is that piece scaled to the load's mass.
+//!
+//! Each step takes the conditions at the food's faces ([`Surface`]): hot oil, moist air, steam,
+//! contact with a pan, or the air of a closed box (headspace) whose humidity the food raises. It
+//! returns the heat that entered the food and the water and oil that crossed its surface, so an
+//! appliance can couple both ways (the fryer's oil gives the heat the fries take).
+//!
+//! The food comes from a `data/matdb/kitchen-v1/foods/<id>/constitutive.tsv` card: proximate
+//! fractions (USDA FoodData Central), bound water, initial freezing point, gas porosity, solid
+//! density, permeability, residual saturation, capillary entry pressure, van Genuchten `n`,
+//! tortuosity and the GAB isotherm. The closures a card does not carry (deformation, kinetics,
+//! the expulsion and evaporation coefficients) come from the `fs-porous` preset of the food's
+//! [`ClosureFamily`], which the request names.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use fs_exec::Cx;
+use fs_material::gas::{GasSpec, GasState};
+use fs_porous::solver1d::saturation_vapor_pressure_water_pa;
+use fs_porous::{
+    BoundaryCondition1d, FaceFluxMode, Geometry1d, PorousMaterialSpec, PorousSolver1d,
+    PorousState1d, StepConfig1d,
+};
+use fs_qty::Temperature;
+use fs_thermochem::caloric::proximate::{ProximateComposition, ProximateFractions};
+use fs_thermochem::caloric::sorption::GabIsothermV1;
+
+/// Result type of this module: errors are plain messages naming what failed.
+pub type FoodResult<T> = Result<T, String>;
+
+/// Specific gas constant of water vapour [J/(kg K)] (R / M_H2O, CODATA 2018, M = 18.015 g/mol).
+pub const R_VAPOR_J_KG_K: f64 = 8.314_462_618 / 18.015e-3;
+
+/// Smallest gas-pore volume fraction the porous solver admits. A card with less (a sauce, a
+/// stock) is raised to it, and the run says so in its assumptions.
+pub const MIN_GAS_VOLUME_FRACTION: f64 = 0.005;
+
+/// Oil-film hydraulic conductance at an immersed surface [m/(Pa s)] (`K_surf / (mu_oil
+/// delta_film)`), the value the wave-2a fryer oracle uses. Oil uptake is not graded.
+pub const FRY_OIL_FILM_CONDUCTANCE_M_PER_PA_S: f64 = 2.5e-11;
+
+/// Thickness of the solver cell at a face the food works through [m]. A surface dries, crusts,
+/// browns and boils within its first fraction of a millimetre; a uniform grid's 3-5 mm outer
+/// cell sat at the wet bulb until all of it had dried, holding a roast's surface near 40 C for
+/// most of its cook. The cells grow geometrically inward from this one.
+pub const SURFACE_CELL_M: f64 = 2.5e-4;
+
+/// The proximate parameters every food card must carry.
+const PROXIMATE_KEYS: [&str; 18] = [
+    "water",
+    "protein",
+    "fat",
+    "carbohydrate",
+    "fiber",
+    "ash",
+    "x_b",
+    "t_f_k",
+    "porosity_gas",
+    "rho_ref_20c",
+    "rho_solid",
+    "permeability_k",
+    "s_wr",
+    "pc_entry",
+    "vg_n",
+    "vg_m",
+    "tortuosity_factor",
+    "krischer_anisotropy",
+];
+
+/// A parsed `kitchen-food-proximate-porous` card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoodCard {
+    /// Card id (the pack directory name, e.g. `potato-russet-fry-cut`).
+    pub id: String,
+    params: BTreeMap<(String, String), f64>,
+    validity: BTreeMap<(String, String), (f64, f64)>,
+}
+
+impl FoodCard {
+    /// Parse a card's `constitutive.tsv`.
+    ///
+    /// # Errors
+    /// A malformed row, a missing proximate parameter or a missing sorption model.
+    pub fn parse(id: &str, text: &str) -> FoodResult<Self> {
+        let mut params = BTreeMap::new();
+        let mut validity = BTreeMap::new();
+        let mut lines = text.lines();
+        if lines.next() != Some("frankensim.constitutive-source.v1") {
+            return Err(format!(
+                "food card {id}: not a frankensim.constitutive-source.v1 file"
+            ));
+        }
+        for (n, line) in lines.enumerate() {
+            let cols: Vec<&str> = line.split('\t').collect();
+            let num = |i: usize| -> FoodResult<f64> {
+                cols.get(i)
+                    .ok_or_else(|| format!("food card {id} line {}: missing column {i}", n + 2))?
+                    .parse::<f64>()
+                    .map_err(|e| format!("food card {id} line {}: {e}", n + 2))
+            };
+            match cols.first().copied() {
+                Some("parameter") if cols.len() >= 4 => {
+                    params.insert((cols[1].to_owned(), cols[2].to_owned()), num(3)?);
+                }
+                Some("validity") if cols.len() >= 5 => {
+                    validity.insert((cols[1].to_owned(), cols[2].to_owned()), (num(3)?, num(4)?));
+                }
+                _ => {}
+            }
+        }
+        let card = Self {
+            id: id.to_owned(),
+            params,
+            validity,
+        };
+        for key in PROXIMATE_KEYS {
+            card.get("proximate", key)?;
+        }
+        for key in ["x_m", "c0", "delta_h_c", "k0", "delta_h_k"] {
+            card.get("sorption", key)?;
+        }
+        card.validity_range("sorption", "T")?;
+        Ok(card)
+    }
+
+    /// Parameter `name` of model `model`.
+    ///
+    /// # Errors
+    /// The card does not carry it.
+    pub fn get(&self, model: &str, name: &str) -> FoodResult<f64> {
+        self.params
+            .get(&(model.to_owned(), name.to_owned()))
+            .copied()
+            .ok_or_else(|| format!("food card {} has no {model}.{name}", self.id))
+    }
+
+    /// Validity range `(low, high)` of `axis` for `model`.
+    ///
+    /// # Errors
+    /// The card does not carry it.
+    pub fn validity_range(&self, model: &str, axis: &str) -> FoodResult<(f64, f64)> {
+        self.validity
+            .get(&(model.to_owned(), axis.to_owned()))
+            .copied()
+            .ok_or_else(|| format!("food card {} has no {model} validity on {axis}", self.id))
+    }
+
+    /// Mass fraction of water (liquid plus ice) in the fresh food.
+    ///
+    /// # Errors
+    /// The card does not carry it.
+    pub fn water_fraction(&self) -> FoodResult<f64> {
+        self.get("proximate", "water")
+    }
+}
+
+/// Find card `id` by walking up from `start`, then from the working directory, to a directory
+/// holding `data/matdb/kitchen-v1/foods/<id>/constitutive.tsv`; returns the path and the text.
+/// A request kept outside the repository (a temporary directory, a build host's scratch) still
+/// finds the cards of the repository it runs in.
+///
+/// # Errors
+/// The id is not a plain card name, or no ancestor of either holds the card.
+pub fn find_food_card(start: &Path, id: &str) -> FoodResult<(PathBuf, String)> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(format!(
+            "food card id `{id}` must be lowercase letters, digits and hyphens"
+        ));
+    }
+    // The working directory as an absolute path: a relative "." has no parent to climb to.
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for from in [start, cwd.as_path()] {
+        let mut dir = Some(from);
+        while let Some(d) = dir {
+            let path = d
+                .join("data/matdb/kitchen-v1/foods")
+                .join(id)
+                .join("constitutive.tsv");
+            if path.is_file() {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+                return Ok((path, text));
+            }
+            dir = d.parent();
+        }
+    }
+    Err(format!(
+        "no data/matdb/kitchen-v1/foods/{id}/constitutive.tsv above `{}` or the working \
+         directory `{}`",
+        start.display(),
+        cwd.display()
+    ))
+}
+
+/// Which `fs-porous` preset supplies the closures a food card does not carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosureFamily {
+    /// Muscle foods (meat, poultry, fish): shrinkage on denaturation, protein kinetics.
+    Muscle,
+    /// Plant tissue (potato, vegetables) and wet foods without a muscle structure: rigid with
+    /// freezing expansion, starch and pectin kinetics.
+    PlantTissue,
+    /// Yeast doughs and breads: oven spring, gelatinization and fermentation.
+    Dough,
+}
+
+impl ClosureFamily {
+    /// Parse `muscle`, `plant-tissue` or `dough`.
+    ///
+    /// # Errors
+    /// Any other name.
+    pub fn parse(name: &str) -> FoodResult<Self> {
+        match name {
+            "muscle" => Ok(Self::Muscle),
+            "plant-tissue" => Ok(Self::PlantTissue),
+            "dough" => Ok(Self::Dough),
+            other => Err(format!(
+                "closure family `{other}` is not one of muscle, plant-tissue, dough"
+            )),
+        }
+    }
+
+    /// The name [`Self::parse`] reads.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Muscle => "muscle",
+            Self::PlantTissue => "plant-tissue",
+            Self::Dough => "dough",
+        }
+    }
+}
+
+/// The shape of one representative piece.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FoodGeometry {
+    /// A slab of `thickness_m` and face area `area_m2`. With `both_faces` the two faces see the
+    /// same surroundings (a fry, a patty in oil) and the solver runs half the thickness against a
+    /// symmetry plane; otherwise the inner face (a pan's floor) and the outer face (the top)
+    /// take their own [`Surface`].
+    Slab {
+        /// Thickness [m].
+        thickness_m: f64,
+        /// Face area [m^2].
+        area_m2: f64,
+        /// Both faces see the same surroundings.
+        both_faces: bool,
+    },
+    /// A cylinder of `radius_m` and `length_m` heated on its curved face (ends not counted).
+    Cylinder {
+        /// Radius [m].
+        radius_m: f64,
+        /// Length [m].
+        length_m: f64,
+    },
+    /// A sphere of `radius_m`.
+    Sphere {
+        /// Radius [m].
+        radius_m: f64,
+    },
+}
+
+/// A food: card, closure family, piece shape and mesh.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoodSpec {
+    /// The food card.
+    pub card: FoodCard,
+    /// Closures the card does not carry.
+    pub family: ClosureFamily,
+    /// One piece.
+    pub geometry: FoodGeometry,
+    /// Finite-volume cells across the piece (half-thickness for a two-face slab).
+    pub n_cells: usize,
+}
+
+/// Build the porous material of a card, with the assumptions the build makes.
+///
+/// # Errors
+/// The card's numbers are refused by the proximate, sorption or porous validators.
+pub fn material(
+    card: &FoodCard,
+    family: ClosureFamily,
+) -> FoodResult<(PorousMaterialSpec, Vec<String>)> {
+    let p = |name: &str| card.get("proximate", name);
+    let mut base = match family {
+        ClosureFamily::Muscle => PorousMaterialSpec::lean_beef(),
+        ClosureFamily::PlantTissue => PorousMaterialSpec::potato_fry(),
+        ClosureFamily::Dough => PorousMaterialSpec::bread_dough(),
+    }
+    .map_err(|e| format!("fs-porous {} preset: {e:?}", family.name()))?;
+    let mut assumptions = vec![format!(
+        "Deformation, cooking kinetics, oil suction, protein expulsion and evaporation rate come \
+         from the fs-porous {} preset; composition, freezing point, bound water, porosity, solid \
+         density, permeability, capillary curve, tortuosity and sorption come from card {}.",
+        family.name(),
+        card.id
+    )];
+    let proximate = ProximateComposition::new(
+        ProximateFractions {
+            water: p("water")?,
+            protein: p("protein")?,
+            fat: p("fat")?,
+            carbohydrate: p("carbohydrate")?,
+            fiber: p("fiber")?,
+            ash: p("ash")?,
+        },
+        p("x_b")?,
+        p("t_f_k")?,
+    )
+    .and_then(|c| c.with_porosity_gas(p("porosity_gas").unwrap_or(0.0)))
+    .map_err(|e| format!("food card {} composition: {e}", card.id))?;
+    let (t_lo, t_hi) = card.validity_range("sorption", "T")?;
+    let s = |name: &str| card.get("sorption", name);
+    let sorption = GabIsothermV1::new(
+        s("x_m")?,
+        s("c0")?,
+        s("delta_h_c")?,
+        s("k0")?,
+        s("delta_h_k")?,
+        Temperature::new(t_lo),
+        Temperature::new(t_hi),
+    )
+    .map_err(|e| format!("food card {} sorption: {e:?}", card.id))?;
+    base.proximate = proximate;
+    base.sorption = sorption;
+    base.capillary.intrinsic_permeability_m2 = p("permeability_k")?;
+    // A card may give the liquid's intrinsic permeability apart from the gas's: intact plant
+    // cells pass water through their membranes orders of magnitude more slowly than steam
+    // leaves through cooked, ruptured tissue.
+    if let Ok(k_liquid) = p("permeability_k_liquid") {
+        base.capillary.liquid_permeability_factor =
+            k_liquid / base.capillary.intrinsic_permeability_m2;
+    }
+    base.capillary.irreducible_water_saturation = p("s_wr")?;
+    base.capillary.van_genuchten_p0_pa = p("pc_entry")?;
+    base.capillary.van_genuchten_n = p("vg_n")?;
+    base.capillary.gas_tortuosity = 1.0 / p("tortuosity_factor")?;
+    base.solid_density_kg_m3 = p("rho_solid")?;
+    let porosity = p("porosity_gas")?;
+    if porosity < MIN_GAS_VOLUME_FRACTION {
+        assumptions.push(format!(
+            "Card {} gives a gas porosity of {porosity}; the solver needs at least \
+             {MIN_GAS_VOLUME_FRACTION}, which the run uses.",
+            card.id
+        ));
+    }
+    base.initial_gas_volume_fraction = porosity.max(MIN_GAS_VOLUME_FRACTION);
+    base.validate()
+        .map_err(|e| format!("food card {} porous material: {e:?}", card.id))?;
+    Ok((base, assumptions))
+}
+
+/// What one face of the food sees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Surface {
+    /// Nothing crosses the face.
+    Insulated,
+    /// Immersed in frying oil at `t_k`; `h_w_m2_k` is the surface coefficient (vigorous
+    /// nucleate boiling while the food releases steam, 700-1100 W/(m^2 K), Farkas, Singh and
+    /// Rumsey 1996).
+    Oil {
+        /// Oil temperature [K].
+        t_k: f64,
+        /// Surface heat-transfer coefficient [W/(m^2 K)].
+        h_w_m2_k: f64,
+    },
+    /// Moist air at `t_k` and relative humidity `rh`; mass transfer by the Chilton-Colburn
+    /// analogy from `h_w_m2_k`.
+    Air {
+        /// Air temperature [K].
+        t_k: f64,
+        /// Relative humidity in [0, 1].
+        rh: f64,
+        /// Convective plus linearized radiative coefficient [W/(m^2 K)].
+        h_w_m2_k: f64,
+    },
+    /// Saturated steam-air at `t_k` (relative humidity 1, vapour pressure capped at the total
+    /// pressure): condensation onto a colder surface.
+    Steam {
+        /// Steam temperature [K].
+        t_k: f64,
+        /// Surface heat-transfer coefficient [W/(m^2 K)].
+        h_w_m2_k: f64,
+    },
+    /// Contact with a solid (pan, griddle, shelf) at `t_k` through contact conductance
+    /// `h_c_w_m2_k`; no mass crosses.
+    Contact {
+        /// Solid temperature [K].
+        t_k: f64,
+        /// Contact conductance [W/(m^2 K)].
+        h_c_w_m2_k: f64,
+    },
+    /// Contact with a hot, greased open plate (griddle, flat-top, sear pan) at `t_k` through
+    /// contact conductance `h_c_w_m2_k`. Unlike [`Contact`](Self::Contact), pore gas above the
+    /// ambient pressure, the steam of water boiling at the face, escapes through the fat film
+    /// along the plate to the food's edge, as it escapes through a fryer's oil; the film is not
+    /// taken up.
+    Griddle {
+        /// Plate temperature [K].
+        t_k: f64,
+        /// Contact conductance [W/(m^2 K)].
+        h_c_w_m2_k: f64,
+    },
+    /// Lifted from frying oil and draining in air at `t_k` and relative humidity `rh`, its face
+    /// still wet with oil: as the crust cools its steam condenses, its pores fall below the
+    /// room's pressure and draw the film in, where most of a fry's oil goes in.
+    Drain {
+        /// Air temperature [K].
+        t_k: f64,
+        /// Relative humidity in [0, 1].
+        rh: f64,
+        /// Convective plus linearized radiative coefficient [W/(m^2 K)].
+        h_w_m2_k: f64,
+    },
+    /// The air of a closed box (delivery bag, clamshell, hot-hold drawer) at `t_k`. Its water
+    /// vapour is state: the food's moisture raises it, `exchanges_per_h` box volumes of outside
+    /// air at `outside_t_k` and `outside_rh` replace it, and vapour above saturation condenses on
+    /// the box walls.
+    Headspace {
+        /// Box air volume [m^3].
+        volume_m3: f64,
+        /// Box air temperature [K].
+        t_k: f64,
+        /// Surface heat-transfer coefficient [W/(m^2 K)].
+        h_w_m2_k: f64,
+        /// Air changes per hour through vents and seams.
+        exchanges_per_h: f64,
+        /// Outside air temperature [K].
+        outside_t_k: f64,
+        /// Outside relative humidity in [0, 1].
+        outside_rh: f64,
+    },
+}
+
+/// A skin on the food's outer face that slows the water vapour leaving it: a whole tuber's
+/// periderm. In series with the air film it lowers the face's vapour exchange coefficient to
+/// `1 / (1 / h_m + 1 / P)`; steam the food raises above the ambient pressure still leaves
+/// through lenticels and cracks, so venting is not slowed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Skin {
+    /// Vapour permeance below the melting range of the skin's soluble lipids [m/s].
+    pub cold_m_s: f64,
+    /// Vapour permeance above it [m/s].
+    pub hot_m_s: f64,
+    /// The lipids' melting range `(low, high)` [K].
+    pub melt_k: (f64, f64),
+}
+
+impl Skin {
+    /// The card's `skin` model, if it has one.
+    ///
+    /// # Errors
+    /// The card has a skin without all four numbers, or they are not positive and ordered.
+    pub fn from_card(card: &FoodCard) -> FoodResult<Option<Self>> {
+        let Ok(cold_m_s) = card.get("skin", "permeance_cold") else {
+            return Ok(None);
+        };
+        let s = |name: &str| card.get("skin", name);
+        let skin = Self {
+            cold_m_s,
+            hot_m_s: s("permeance_hot")?,
+            melt_k: (s("melt_lo_k")?, s("melt_hi_k")?),
+        };
+        if !(skin.cold_m_s > 0.0 && skin.hot_m_s > 0.0 && skin.melt_k.0 < skin.melt_k.1) {
+            return Err(format!(
+                "food card {} skin: permeances must be positive and the melting range ordered",
+                card.id
+            ));
+        }
+        Ok(Some(skin))
+    }
+
+    /// Vapour permeance at surface temperature `t_k` [m/s], log-linear across the melting
+    /// range.
+    #[must_use]
+    pub fn permeance_m_s(&self, t_k: f64) -> f64 {
+        let (lo, hi) = self.melt_k;
+        let s = ((t_k - lo) / (hi - lo)).clamp(0.0, 1.0);
+        self.cold_m_s * (self.hot_m_s / self.cold_m_s).powf(s)
+    }
+
+    /// `mode` with its vapour exchange slowed by the skin at surface temperature `t_k`.
+    #[must_use]
+    pub fn through(&self, mode: FaceFluxMode, t_k: f64) -> FaceFluxMode {
+        match mode {
+            FaceFluxMode::Convective {
+                h_conv_w_m2_k,
+                t_ambient_k,
+                h_mass_m_s,
+                p_vapor_ambient_pa,
+                p_ambient_pa,
+                surface_oil_film,
+                oil_transfer_conductance_m_per_pa_s,
+                luikov_mass_transfer,
+            } if h_mass_m_s > 0.0 => FaceFluxMode::Convective {
+                h_conv_w_m2_k,
+                t_ambient_k,
+                h_mass_m_s: 1.0 / (1.0 / h_mass_m_s + 1.0 / self.permeance_m_s(t_k)),
+                p_vapor_ambient_pa,
+                p_ambient_pa,
+                surface_oil_film,
+                oil_transfer_conductance_m_per_pa_s,
+                luikov_mass_transfer,
+            },
+            other => other,
+        }
+    }
+}
+
+/// The surroundings of the food for one step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Boundary {
+    /// The inner face: a one-sided slab's floor. Ignored (symmetry plane) for a two-face slab,
+    /// a cylinder and a sphere.
+    pub inner: Surface,
+    /// The outer face (both faces of a two-face slab).
+    pub outer: Surface,
+    /// Ambient total pressure [Pa].
+    pub p_pa: f64,
+}
+
+impl Boundary {
+    /// Every face sees `surface`.
+    #[must_use]
+    pub const fn all(surface: Surface, p_pa: f64) -> Self {
+        Self {
+            inner: surface,
+            outer: surface,
+            p_pa,
+        }
+    }
+}
+
+/// Chilton-Colburn mass-transfer coefficient [m/s] for water vapour in air from heat-transfer
+/// coefficient `h`: `h_m = h / (rho cp) Le^(-2/3)`, `Le = alpha / D_AB`, with air properties at
+/// `t_k` (US Standard Atmosphere 1976 dry air) and `D_AB = 1.87e-10 T^2.072 / (p / 1 atm)`
+/// (Marrero and Mason 1972, 280-450 K).
+///
+/// # Errors
+/// The air model refuses the state.
+pub fn chilton_colburn_h_m(h_w_m2_k: f64, t_k: f64, p_pa: f64) -> FoodResult<f64> {
+    let air = GasState::try_new(&GasSpec::dry_air_ussa1976(), t_k, p_pa)
+        .map_err(|e| format!("USSA 1976 dry air at {t_k} K: {e:?}"))?;
+    let rho_cp = air.density * air.specific_heat_cp;
+    let alpha = air.thermal_conductivity / rho_cp;
+    let d_ab = 1.87e-10 * t_k.powf(2.072) / (p_pa / 101_325.0);
+    let le = alpha / d_ab;
+    Ok(h_w_m2_k / rho_cp * le.powf(-2.0 / 3.0))
+}
+
+/// One step of a food load.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoodStep {
+    /// Heat into the load through its faces [J].
+    pub heat_in_j: f64,
+    /// The part of [`heat_in_j`](Self::heat_in_j) through the inner face [J]: a one-sided slab's
+    /// floor (zero against a symmetry plane).
+    pub inner_heat_in_j: f64,
+    /// The part of [`heat_in_j`](Self::heat_in_j) through the outer face [J].
+    pub outer_heat_in_j: f64,
+    /// Enthalpy carried into the load by matter crossing its faces [J] (vapour and gas leaving
+    /// count negative; oil taken up counts positive).
+    pub stream_enthalpy_in_j: f64,
+    /// Water that left the load [kg] (negative when it condensed onto it).
+    pub water_out_kg: f64,
+    /// Oil the load took up [kg].
+    pub oil_in_kg: f64,
+    /// Water vapour condensed on a headspace's walls this step [kg].
+    pub condensed_kg: f64,
+    /// Solver mass defect of the step (relative).
+    pub mass_defect: f64,
+    /// Solver enthalpy defect of the step (relative).
+    pub enthalpy_defect: f64,
+}
+
+/// A load of food: one representative piece in the porous solver, scaled to the load's mass.
+#[derive(Clone)]
+pub struct FoodBody {
+    solver: PorousSolver1d,
+    state: PorousState1d,
+    /// Pieces represented by the solver body (the load mass over the body mass).
+    scale: f64,
+    two_face: bool,
+    /// Outer surface of the whole load at its starting size [m^2] (a cylinder's ends not
+    /// counted, as the solver does not heat them).
+    outer_area_m2: f64,
+    /// A piece's drain height [m]: a cylinder's length, a sphere's diameter, a slab face's side
+    /// (the square root of its area), each at least the piece's thickness.
+    piece_extent_m: f64,
+    initial_h2o_kg: f64,
+    initial_mass_kg: f64,
+    water_out_kg: f64,
+    /// Box vapour [kg] while a headspace boundary is in effect.
+    headspace_vapor_kg: Option<f64>,
+    /// The card's skin on the outer face, if it has one.
+    skin: Option<Skin>,
+    /// Vapour condensed on box walls so far [kg].
+    pub condensate_kg: f64,
+    /// Assumptions the material build made.
+    pub assumptions: Vec<String>,
+}
+
+impl FoodBody {
+    /// A load of `mass_kg` of `spec` at uniform `t0_k`.
+    ///
+    /// # Errors
+    /// The material, skin or geometry is refused, or the mass is not positive.
+    pub fn new(spec: &FoodSpec, t0_k: f64, mass_kg: f64) -> FoodResult<Self> {
+        let (material, assumptions) = material(&spec.card, spec.family)?;
+        let mut body = Self::from_material(
+            material,
+            spec.geometry,
+            spec.n_cells,
+            t0_k,
+            mass_kg,
+            assumptions,
+        )?;
+        body.skin = Skin::from_card(&spec.card)?;
+        if let Some(skin) = body.skin {
+            body.assumptions.push(format!(
+                "The outer face carries card {}'s skin: water vapour permeance {:.1e} m/s below \
+                 {:.0}-{:.0} C and {:.1e} m/s above, in series with the air film.",
+                spec.card.id,
+                skin.cold_m_s,
+                skin.melt_k.0 - 273.15,
+                skin.melt_k.1 - 273.15,
+                skin.hot_m_s
+            ));
+        }
+        Ok(body)
+    }
+
+    /// A load built from an explicit porous material (tests and benchmark materials).
+    ///
+    /// # Errors
+    /// The solver refuses the material or geometry, or the mass is not positive.
+    pub fn from_material(
+        material: PorousMaterialSpec,
+        geometry: FoodGeometry,
+        n_cells: usize,
+        t0_k: f64,
+        mass_kg: f64,
+        assumptions: Vec<String>,
+    ) -> FoodResult<Self> {
+        if !(mass_kg.is_finite() && mass_kg > 0.0) {
+            return Err(format!("load mass must be positive, got {mass_kg} kg"));
+        }
+        if !(1..=200).contains(&n_cells) {
+            return Err(format!("cells must lie in 1..=200, got {n_cells}"));
+        }
+        // A piece's outer surface [m^2] and drain height [m].
+        let (piece_area_m2, piece_extent_m) = match geometry {
+            FoodGeometry::Slab {
+                thickness_m,
+                area_m2,
+                both_faces,
+            } => (
+                if both_faces { 2.0 * area_m2 } else { area_m2 },
+                area_m2.sqrt().max(thickness_m),
+            ),
+            FoodGeometry::Cylinder { radius_m, length_m } => (
+                2.0 * std::f64::consts::PI * radius_m * length_m,
+                length_m.max(2.0 * radius_m),
+            ),
+            FoodGeometry::Sphere { radius_m } => (
+                4.0 * std::f64::consts::PI * radius_m * radius_m,
+                2.0 * radius_m,
+            ),
+        };
+        let (geom, two_face) = match geometry {
+            FoodGeometry::Slab {
+                thickness_m,
+                area_m2,
+                both_faces,
+            } => (
+                Geometry1d::Slab {
+                    area_m2,
+                    thickness_m: if both_faces {
+                        0.5 * thickness_m
+                    } else {
+                        thickness_m
+                    },
+                },
+                both_faces,
+            ),
+            FoodGeometry::Cylinder { radius_m, length_m } => {
+                (Geometry1d::Cylinder { radius_m, length_m }, false)
+            }
+            FoodGeometry::Sphere { radius_m } => (Geometry1d::Sphere { radius_m }, false),
+        };
+        // A one-sided slab works at both faces (the pan below, the air above); a symmetric body
+        // only at its outer face.
+        let one_sided = matches!(geom, Geometry1d::Slab { .. }) && !two_face;
+        let solver = PorousSolver1d::new(
+            geom,
+            n_cells,
+            material,
+            StepConfig1d {
+                theta: 1.0,
+                ..StepConfig1d::default()
+            },
+        )
+        .and_then(|s| {
+            s.with_graded_cells(one_sided.then_some(SURFACE_CELL_M), Some(SURFACE_CELL_M))
+        })
+        .map_err(|e| format!("porous solver: {e:?}"))?;
+        let state = solver
+            .initial_uniform_state(t0_k, 0.0)
+            .map_err(|e| format!("food initial state at {t0_k} K: {e:?}"))?;
+        let piece_kg = if two_face {
+            2.0 * state.initial_mass_kg
+        } else {
+            state.initial_mass_kg
+        };
+        let initial_h2o_kg = state.total_h2o_kg();
+        Ok(Self {
+            solver,
+            scale: mass_kg / state.initial_mass_kg,
+            outer_area_m2: piece_area_m2 * mass_kg / piece_kg,
+            piece_extent_m,
+            state,
+            two_face,
+            initial_h2o_kg,
+            initial_mass_kg: mass_kg,
+            water_out_kg: 0.0,
+            headspace_vapor_kg: None,
+            skin: None,
+            condensate_kg: 0.0,
+            assumptions: {
+                let mut a = assumptions;
+                a.push(format!(
+                    "One piece of {:.4} g stands for the load ({:.0} pieces).",
+                    piece_kg * 1.0e3,
+                    mass_kg / piece_kg
+                ));
+                a
+            },
+        })
+    }
+
+    /// The load's mass when it went in [kg].
+    #[must_use]
+    pub const fn initial_mass_kg(&self) -> f64 {
+        self.initial_mass_kg
+    }
+
+    /// Outer surface of the whole load at its starting size [m^2].
+    #[must_use]
+    pub const fn outer_area_m2(&self) -> f64 {
+        self.outer_area_m2
+    }
+
+    /// A piece's drain height [m].
+    #[must_use]
+    pub const fn piece_extent_m(&self) -> f64 {
+        self.piece_extent_m
+    }
+
+    /// The solver state of the representative body.
+    #[must_use]
+    pub const fn state(&self) -> &PorousState1d {
+        &self.state
+    }
+
+    /// The solver.
+    #[must_use]
+    pub const fn solver(&self) -> &PorousSolver1d {
+        &self.solver
+    }
+
+    /// Load enthalpy [J] on the solver's formation datum.
+    #[must_use]
+    pub fn enthalpy_j(&self) -> f64 {
+        self.scale * self.state.total_enthalpy_j()
+    }
+
+    /// Temperature of the first cell [K]: the centre of a two-face slab, cylinder or sphere, the
+    /// floor of a one-sided slab.
+    #[must_use]
+    pub fn core_k(&self) -> f64 {
+        self.state
+            .cells
+            .first()
+            .map_or(f64::NAN, |c| c.temperature_k)
+    }
+
+    /// Temperature of the outer cell [K].
+    #[must_use]
+    pub fn surface_k(&self) -> f64 {
+        self.state
+            .cells
+            .last()
+            .map_or(f64::NAN, |c| c.temperature_k)
+    }
+
+    /// Coldest cell [K].
+    #[must_use]
+    pub fn coldest_k(&self) -> f64 {
+        self.state.coldest_temperature_k()
+    }
+
+    /// Every cell's temperature [K], centre (or a one-sided slab's floor) first.
+    #[must_use]
+    pub fn cell_temperatures_k(&self) -> Vec<f64> {
+        self.state.cells.iter().map(|c| c.temperature_k).collect()
+    }
+
+    /// Warmest cell [K].
+    #[must_use]
+    pub fn warmest_k(&self) -> f64 {
+        self.state
+            .cells
+            .iter()
+            .map(|c| c.temperature_k)
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// Temperature `fraction` of the way through the body's volume from its first cell [K],
+    /// linear between cell centres and flat beyond the end ones: for a slab, the depth from
+    /// the first face, so a one-sided slab's mid-depth is `0.5`.
+    #[must_use]
+    pub fn slab_temperature_at_k(&self, fraction: f64) -> f64 {
+        let cells = &self.state.cells;
+        let total: f64 = cells.iter().map(|c| c.volume_m3).sum();
+        let at = fraction.clamp(0.0, 1.0) * total;
+        let mut below = 0.0;
+        let mut prev: Option<(f64, f64)> = None;
+        for c in cells {
+            let centre = below + 0.5 * c.volume_m3;
+            if centre >= at {
+                return match prev {
+                    Some((x0, t0)) if centre > x0 => {
+                        t0 + (c.temperature_k - t0) * (at - x0) / (centre - x0)
+                    }
+                    _ => c.temperature_k,
+                };
+            }
+            prev = Some((centre, c.temperature_k));
+            below += c.volume_m3;
+        }
+        prev.map_or(f64::NAN, |(_, t)| t)
+    }
+
+    /// Mass lost (water out less oil in) over the initial mass.
+    #[must_use]
+    pub fn mass_loss_fraction(&self) -> f64 {
+        1.0 - self.scale * self.state.total_mass_kg() / self.initial_mass_kg
+    }
+
+    /// Water that has left over the water the load started with.
+    #[must_use]
+    pub fn water_loss_fraction(&self) -> f64 {
+        self.water_out_kg / (self.scale * self.initial_h2o_kg)
+    }
+
+    /// Water that has left the load so far [kg].
+    #[must_use]
+    pub const fn water_out_kg(&self) -> f64 {
+        self.water_out_kg
+    }
+
+    /// Water held by the load now [kg].
+    #[must_use]
+    pub fn water_kg(&self) -> f64 {
+        self.scale * self.state.total_h2o_kg()
+    }
+
+    /// Water the load started with [kg].
+    #[must_use]
+    pub fn initial_water_kg(&self) -> f64 {
+        self.scale * self.initial_h2o_kg
+    }
+
+    /// Dry crust depth [mm] (cells below the closure family's crust moisture).
+    #[must_use]
+    pub fn crust_mm(&self) -> f64 {
+        self.solver.crust_thickness_mm(&self.state)
+    }
+
+    /// Water vapour in the box air [kg] while the food sits under a headspace.
+    #[must_use]
+    pub fn headspace_vapour_kg(&self) -> Option<f64> {
+        self.headspace_vapor_kg
+    }
+
+    /// Condense onto box walls at `wall_k` the headspace vapour above what `volume_m3` of box air
+    /// at `air_k` holds at the walls' saturation pressure; returns the kilograms condensed.
+    pub fn condense_headspace(&mut self, volume_m3: f64, air_k: f64, wall_k: f64) -> f64 {
+        let Some(m_v) = self.headspace_vapor_kg.as_mut() else {
+            return 0.0;
+        };
+        let held_kg =
+            saturation_vapor_pressure_water_pa(wall_k) * volume_m3 / (R_VAPOR_J_KG_K * air_k);
+        let condensed_kg = (*m_v - held_kg).max(0.0);
+        *m_v -= condensed_kg;
+        self.condensate_kg += condensed_kg;
+        condensed_kg
+    }
+
+    /// Water in the outer cell per kilogram of its dry solids.
+    #[must_use]
+    pub fn surface_moisture_dry_basis(&self) -> f64 {
+        self.state.cells.last().map_or(0.0, |c| c.dry_basis_water())
+    }
+
+    /// The outer cell's Gordon-Taylor glass-transition temperature at its water content less
+    /// its temperature [K]: positive while the crust is glassy (crisp), negative once water has
+    /// made it rubbery (soggy).
+    ///
+    /// # Errors
+    /// A card whose glass-transition parameters the solver refuses.
+    pub fn crust_crispness_margin_k(&self) -> FoodResult<f64> {
+        self.solver
+            .outer_crust_crispness_margin_k(&self.state)
+            .map_err(|e| format!("crust crispness: {e:?}"))
+    }
+
+    /// Maillard browning extent of the outer cell in [0, 1].
+    #[must_use]
+    pub fn surface_browning(&self) -> f64 {
+        self.state.cells.last().map_or(0.0, |c| c.kinetics.maillard)
+    }
+
+    /// Coldest-point USDA FSIS pasteurization integral [s] (lethality at the reference
+    /// temperature of the closure family's microbial card).
+    #[must_use]
+    pub fn coldest_pasteurization_s(&self) -> f64 {
+        self.state.coldest_pasteurization_s()
+    }
+
+    /// Worst-cell FDA Food Code danger-zone residence (41-135 F) [s].
+    #[must_use]
+    pub fn danger_zone_s(&self) -> f64 {
+        self.state.max_fda_danger_zone_s()
+    }
+
+    fn face(&self, surface: Surface, p_pa: f64, vapor_box_pa: f64) -> FoodResult<FaceFluxMode> {
+        Ok(match surface {
+            Surface::Insulated => FaceFluxMode::Insulated,
+            Surface::Oil { t_k, h_w_m2_k } => FaceFluxMode::Convective {
+                h_conv_w_m2_k: h_w_m2_k,
+                t_ambient_k: t_k,
+                h_mass_m_s: 0.0,
+                p_vapor_ambient_pa: 0.0,
+                p_ambient_pa: p_pa,
+                surface_oil_film: true,
+                oil_transfer_conductance_m_per_pa_s: FRY_OIL_FILM_CONDUCTANCE_M_PER_PA_S,
+                luikov_mass_transfer: None,
+            },
+            Surface::Air { t_k, rh, h_w_m2_k } => {
+                if !(0.0..=1.0).contains(&rh) {
+                    return Err(format!("relative humidity {rh} is not in [0, 1]"));
+                }
+                FaceFluxMode::Convective {
+                    h_conv_w_m2_k: h_w_m2_k,
+                    t_ambient_k: t_k,
+                    h_mass_m_s: chilton_colburn_h_m(h_w_m2_k, t_k, p_pa)?,
+                    p_vapor_ambient_pa: rh * saturation_vapor_pressure_water_pa(t_k),
+                    p_ambient_pa: p_pa,
+                    surface_oil_film: false,
+                    oil_transfer_conductance_m_per_pa_s: 0.0,
+                    luikov_mass_transfer: None,
+                }
+            }
+            Surface::Drain { t_k, rh, h_w_m2_k } => {
+                if !(0.0..=1.0).contains(&rh) {
+                    return Err(format!("relative humidity {rh} is not in [0, 1]"));
+                }
+                FaceFluxMode::Convective {
+                    h_conv_w_m2_k: h_w_m2_k,
+                    t_ambient_k: t_k,
+                    h_mass_m_s: chilton_colburn_h_m(h_w_m2_k, t_k, p_pa)?,
+                    p_vapor_ambient_pa: rh * saturation_vapor_pressure_water_pa(t_k),
+                    p_ambient_pa: p_pa,
+                    surface_oil_film: true,
+                    oil_transfer_conductance_m_per_pa_s: FRY_OIL_FILM_CONDUCTANCE_M_PER_PA_S,
+                    luikov_mass_transfer: None,
+                }
+            }
+            Surface::Steam { t_k, h_w_m2_k } => FaceFluxMode::Convective {
+                h_conv_w_m2_k: h_w_m2_k,
+                t_ambient_k: t_k,
+                h_mass_m_s: chilton_colburn_h_m(h_w_m2_k, t_k, p_pa)?,
+                p_vapor_ambient_pa: saturation_vapor_pressure_water_pa(t_k).min(p_pa),
+                p_ambient_pa: p_pa,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+            Surface::Contact { t_k, h_c_w_m2_k } => FaceFluxMode::Convective {
+                h_conv_w_m2_k: h_c_w_m2_k,
+                t_ambient_k: t_k,
+                h_mass_m_s: 0.0,
+                p_vapor_ambient_pa: 0.0,
+                p_ambient_pa: p_pa,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+            // The fat film opens the face to venting; zero film conductance keeps it out.
+            Surface::Griddle { t_k, h_c_w_m2_k } => FaceFluxMode::Convective {
+                h_conv_w_m2_k: h_c_w_m2_k,
+                t_ambient_k: t_k,
+                h_mass_m_s: 0.0,
+                p_vapor_ambient_pa: 0.0,
+                p_ambient_pa: p_pa,
+                surface_oil_film: true,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+            Surface::Headspace { t_k, h_w_m2_k, .. } => FaceFluxMode::Convective {
+                h_conv_w_m2_k: h_w_m2_k,
+                t_ambient_k: t_k,
+                h_mass_m_s: chilton_colburn_h_m(h_w_m2_k, t_k, p_pa)?,
+                p_vapor_ambient_pa: vapor_box_pa,
+                p_ambient_pa: p_pa,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+        })
+    }
+
+    /// For each face open to a headspace, the vapour it moves per pascal of vapour-pressure
+    /// difference over `dt_s` [kg/Pa], and the vapour pressure at the face [Pa]: Chilton-Colburn
+    /// at the face's film temperature, as the solver exchanges it, over every piece the body
+    /// stands for.
+    fn headspace_faces(
+        &self,
+        dt_s: f64,
+        boundary: Boundary,
+        symmetric: bool,
+    ) -> FoodResult<Vec<(f64, f64)>> {
+        let geometry = self.solver.geometry();
+        let volumes: Vec<f64> = self.state.cells.iter().map(|c| c.volume_m3).collect();
+        let r_out = geometry
+            .face_coords_from_volumes(&volumes)
+            .last()
+            .copied()
+            .unwrap_or(0.0);
+        let inner = if symmetric {
+            None
+        } else {
+            self.state.cells.first()
+        };
+        let open = [
+            (
+                boundary.outer,
+                self.state.cells.last(),
+                geometry.face_area_m2(r_out),
+            ),
+            (boundary.inner, inner, geometry.face_area_m2(0.0)),
+        ];
+        let mut faces = Vec::with_capacity(2);
+        for (index, (surface, cell, area_m2)) in open.into_iter().enumerate() {
+            let (Surface::Headspace { t_k, h_w_m2_k, .. }, Some(cell)) = (surface, cell) else {
+                continue;
+            };
+            let mut h_m = chilton_colburn_h_m(h_w_m2_k, t_k, boundary.p_pa)?;
+            // The outer face's skin, in series, as the step applies it.
+            if let (0, Some(skin)) = (index, self.skin) {
+                h_m = 1.0 / (1.0 / h_m + 1.0 / skin.permeance_m_s(self.surface_k()));
+            }
+            let t_film = 0.5 * (cell.temperature_k + t_k);
+            let g = self.scale * h_m * area_m2 * dt_s / (R_VAPOR_J_KG_K * t_film);
+            let p = self.solver.cell_water_activity(cell)
+                * saturation_vapor_pressure_water_pa(cell.temperature_k);
+            faces.push((g, p));
+        }
+        Ok(faces)
+    }
+
+    /// Advance the load by `dt_s` in `boundary`.
+    ///
+    /// # Errors
+    /// The solver refuses the step, a surface is out of range, or a symmetric body is given a
+    /// non-insulated inner face.
+    pub fn step(&mut self, dt_s: f64, boundary: Boundary, cx: &Cx<'_>) -> FoodResult<FoodStep> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(format!("food step must be positive, got {dt_s} s"));
+        }
+        let symmetric = self.two_face || !matches!(self.solver.geometry(), Geometry1d::Slab { .. });
+        let headspace = match boundary.outer {
+            Surface::Headspace {
+                volume_m3,
+                t_k,
+                exchanges_per_h,
+                outside_t_k,
+                outside_rh,
+                ..
+            } => Some((volume_m3, t_k, exchanges_per_h, outside_t_k, outside_rh)),
+            _ => None,
+        };
+        let mut vapor_box_pa = 0.0;
+        match headspace {
+            Some((volume_m3, t_k, ach, out_t, out_rh)) => {
+                if !(volume_m3.is_finite() && volume_m3 > 0.0) {
+                    return Err(format!(
+                        "headspace volume must be positive, got {volume_m3}"
+                    ));
+                }
+                if !(ach.is_finite() && ach >= 0.0) {
+                    return Err(format!("headspace air changes must be >= 0, got {ach}"));
+                }
+                if !(0.0..=1.0).contains(&out_rh) {
+                    return Err(format!(
+                        "outside relative humidity {out_rh} is not in [0, 1]"
+                    ));
+                }
+                // Outside air brought to the box temperature keeps its vapour per volume
+                // scaled by the temperature ratio (ideal gas at one pressure).
+                let outside_kg = out_rh * saturation_vapor_pressure_water_pa(out_t) * volume_m3
+                    / (R_VAPOR_J_KG_K * out_t);
+                let m_v = *self.headspace_vapor_kg.get_or_insert(outside_kg);
+                // The box's vapour is implicit in its exchange with the food: the faces see the
+                // pressure the box holds at the end of the step, m = (m0 + sum g p) / (1 + k sum g),
+                // with g what a face moves per pascal over the step, p its vapour pressure and k
+                // the box's pascals per kilogram. Taken explicitly, a small box beside a large
+                // wet load swings past zero once k g passes 2 (a portion of fries in a clamshell).
+                let pa_per_kg = R_VAPOR_J_KG_K * t_k / volume_m3;
+                let faces = self.headspace_faces(dt_s, boundary, symmetric)?;
+                let g: f64 = faces.iter().map(|&(g, _)| g).sum();
+                let gp: f64 = faces.iter().map(|&(g, p)| g * p).sum();
+                vapor_box_pa = (m_v + gp) / (1.0 + pa_per_kg * g) * pa_per_kg;
+            }
+            None => self.headspace_vapor_kg = None,
+        }
+        let inner = if symmetric {
+            FaceFluxMode::Insulated
+        } else {
+            self.face(boundary.inner, boundary.p_pa, vapor_box_pa)?
+        };
+        let outer = self.face(boundary.outer, boundary.p_pa, vapor_box_pa)?;
+        let outer = match self.skin {
+            Some(skin) => skin.through(outer, self.surface_k()),
+            None => outer,
+        };
+        let oil_before = self.state.total_oil_kg();
+        let (next, receipt) = self
+            .solver
+            .advance_step(
+                &self.state,
+                dt_s,
+                BoundaryCondition1d { inner, outer },
+                None,
+                cx,
+            )
+            .map_err(|e| format!("food step: {e:?}"))?;
+        let oil_in = next.total_oil_kg() - oil_before;
+        // Water crossed the surface: the boundary mass flux less the oil that came in. Inside
+        // the body water only changes phase, so this equals the inventory change; the test
+        // `water_leaving_plus_water_held_is_the_water_at_the_start` holds the two together.
+        let water_in = receipt.boundary_mass_in_kg - oil_in;
+        let s = self.scale;
+        let water_out_kg = -s * water_in;
+        self.water_out_kg += water_out_kg;
+        let mut condensed_kg = 0.0;
+        if let (Some((volume_m3, t_k, ach, out_t, out_rh)), Some(m_v)) =
+            (headspace, self.headspace_vapor_kg.as_mut())
+        {
+            *m_v += water_out_kg;
+            let outside_kg = out_rh * saturation_vapor_pressure_water_pa(out_t) * volume_m3
+                / (R_VAPOR_J_KG_K * out_t);
+            *m_v = outside_kg + (*m_v - outside_kg) * (-ach * dt_s / 3_600.0).exp();
+            let saturated_kg =
+                saturation_vapor_pressure_water_pa(t_k) * volume_m3 / (R_VAPOR_J_KG_K * t_k);
+            if *m_v > saturated_kg {
+                condensed_kg = *m_v - saturated_kg;
+                *m_v = saturated_kg;
+                self.condensate_kg += condensed_kg;
+            }
+        }
+        self.state = next;
+        Ok(FoodStep {
+            heat_in_j: s * (receipt.outer_heat_in_j + receipt.inner_heat_in_j),
+            inner_heat_in_j: s * receipt.inner_heat_in_j,
+            outer_heat_in_j: s * receipt.outer_heat_in_j,
+            stream_enthalpy_in_j: s * receipt.boundary_stream_enthalpy_in_j,
+            water_out_kg,
+            oil_in_kg: s * oil_in,
+            condensed_kg,
+            mass_defect: receipt.mass_conservation_defect,
+            enthalpy_defect: receipt.enthalpy_conservation_defect,
+        })
+    }
+}
+
+/// A food run's samples.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoodTrace {
+    /// Sample times [s].
+    pub t_s: Vec<f64>,
+    /// First-cell temperature [K] (centre, or a one-sided slab's floor).
+    pub core_k: Vec<f64>,
+    /// Outer-cell temperature [K].
+    pub surface_k: Vec<f64>,
+    /// Warmest cell [K].
+    pub warmest_k: Vec<f64>,
+    /// Coldest cell [K].
+    pub coldest_k: Vec<f64>,
+    /// Water lost over water at the start.
+    pub water_loss_fraction: Vec<f64>,
+    /// Crust depth [mm].
+    pub crust_mm: Vec<f64>,
+    /// Mean heat into the food over the step ending at the sample [W].
+    pub heat_in_w: Vec<f64>,
+    /// Total heat into the food [J].
+    pub heat_in_j: f64,
+    /// Total enthalpy carried in by matter crossing the faces [J].
+    pub stream_enthalpy_in_j: f64,
+    /// Total water out [kg].
+    pub water_out_kg: f64,
+    /// Total oil taken up [kg].
+    pub oil_in_kg: f64,
+    /// Vapour condensed on headspace walls [kg].
+    pub condensate_kg: f64,
+    /// Final surface browning extent.
+    pub surface_browning: f64,
+    /// Final coldest-point pasteurization integral [s].
+    pub pasteurization_s: f64,
+    /// Final worst-cell danger-zone residence [s].
+    pub danger_zone_s: f64,
+    /// Largest solver mass defect of any step.
+    pub max_mass_defect: f64,
+    /// Largest solver enthalpy defect of any step.
+    pub max_enthalpy_defect: f64,
+    /// Load enthalpy change over the run [J].
+    pub enthalpy_change_j: f64,
+    /// Assumptions.
+    pub assumptions: Vec<String>,
+}
+
+/// Run a load of food through a piecewise-constant boundary schedule `(from_s, boundary)` for
+/// `horizon_s` in steps of `dt_s`.
+///
+/// # Errors
+/// The schedule is empty or unordered, or the body refuses a step.
+pub fn run_food_body(
+    spec: &FoodSpec,
+    t0_k: f64,
+    mass_kg: f64,
+    schedule: &[(f64, Boundary)],
+    horizon_s: f64,
+    dt_s: f64,
+    cx: &Cx<'_>,
+) -> FoodResult<FoodTrace> {
+    if schedule.is_empty() || schedule[0].0 > 0.0 {
+        return Err("the boundary schedule must start at t = 0".to_owned());
+    }
+    if schedule.windows(2).any(|w| w[1].0 <= w[0].0) {
+        return Err("boundary schedule times must increase".to_owned());
+    }
+    if !(horizon_s.is_finite() && horizon_s > 0.0 && dt_s.is_finite() && dt_s > 0.0) {
+        return Err(format!(
+            "horizon {horizon_s} s and step {dt_s} s must be positive"
+        ));
+    }
+    let mut body = FoodBody::new(spec, t0_k, mass_kg)?;
+    let h0 = body.enthalpy_j();
+    let mut trace = FoodTrace::default();
+    let mut t = 0.0_f64;
+    while t < horizon_s - 1.0e-9 {
+        let dt = dt_s.min(horizon_s - t);
+        let mut boundary = schedule[0].1;
+        for &(from, b) in schedule {
+            if t >= from - 1.0e-9 {
+                boundary = b;
+            }
+        }
+        let st = body.step(dt, boundary, cx)?;
+        t += dt;
+        trace.heat_in_j += st.heat_in_j;
+        trace.stream_enthalpy_in_j += st.stream_enthalpy_in_j;
+        trace.oil_in_kg += st.oil_in_kg;
+        trace.max_mass_defect = trace.max_mass_defect.max(st.mass_defect);
+        trace.max_enthalpy_defect = trace.max_enthalpy_defect.max(st.enthalpy_defect);
+        trace.t_s.push(t);
+        trace.core_k.push(body.core_k());
+        trace.surface_k.push(body.surface_k());
+        trace.warmest_k.push(body.warmest_k());
+        trace.coldest_k.push(body.coldest_k());
+        trace.water_loss_fraction.push(body.water_loss_fraction());
+        trace.crust_mm.push(body.crust_mm());
+        trace.heat_in_w.push(st.heat_in_j / dt);
+    }
+    trace.water_out_kg = body.water_out_kg();
+    trace.condensate_kg = body.condensate_kg;
+    trace.surface_browning = body.surface_browning();
+    trace.pasteurization_s = body.coldest_pasteurization_s();
+    trace.danger_zone_s = body.danger_zone_s();
+    trace.enthalpy_change_j = body.enthalpy_j() - h0;
+    trace.assumptions = body.assumptions;
+    Ok(trace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs_porous::{
+        AleDeformationSpec, CapillaryClosureSpec, KineticsPack,
+        solver1d::{ConstantThermalOverride, STANDARD_ATMOSPHERE_PA},
+    };
+
+    const POTATO: &str =
+        include_str!("../../../data/matdb/kitchen-v1/foods/potato-russet-fry-cut/constitutive.tsv");
+
+    fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
+        crate::kitchen_appliance::with_cx(2, f)
+    }
+
+    #[test]
+    fn card_parses_and_refuses_missing_parameters() {
+        let card = FoodCard::parse("potato-russet-fry-cut", POTATO).expect("card");
+        assert!((card.water_fraction().unwrap() - 0.786).abs() < 1e-12);
+        let cut: String = POTATO
+            .lines()
+            .filter(|l| !l.contains("\tvg_n\t"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = FoodCard::parse("cut", &cut).unwrap_err();
+        assert!(err.contains("proximate.vg_n"), "{err}");
+        assert!(find_food_card(Path::new("."), "../etc").is_err());
+        assert!(ClosureFamily::parse("fish").is_err());
+    }
+
+    /// Water-like constant-property slab, conduction only.
+    fn conduction_material() -> PorousMaterialSpec {
+        let mut mat = PorousMaterialSpec::potato_fry().expect("preset");
+        mat.proximate = ProximateComposition::new(
+            ProximateFractions {
+                water: 0.99,
+                protein: 0.01,
+                fat: 0.0,
+                carbohydrate: 0.0,
+                fiber: 0.0,
+                ash: 0.0,
+            },
+            0.0,
+            273.15,
+        )
+        .expect("water");
+        mat.initial_gas_volume_fraction = 0.01;
+        mat.capillary = CapillaryClosureSpec::zero_transport();
+        mat.ale = AleDeformationSpec::rigid();
+        mat.kinetics = KineticsPack::inert();
+        mat.constant_thermal_override = Some(ConstantThermalOverride {
+            cp_liquid_j_kg_k: 4_000.0,
+            cp_ice_j_kg_k: 2_000.0,
+            cp_solid_j_kg_k: 4_000.0,
+            k_liquid_w_m_k: 0.6,
+            k_ice_w_m_k: 2.2,
+            latent_fusion_j_kg: 0.0,
+            t_freeze_k: 250.0,
+            mushy_delta_t_k: 0.5,
+        });
+        mat
+    }
+
+    /// Centre of a slab of half-thickness L, insulated centre plane, convective face with Biot
+    /// number Bi: theta(0, Fo) = sum C_n exp(-zeta_n^2 Fo), zeta tan zeta = Bi, C_n = 4 sin z /
+    /// (2 z + sin 2 z) (Incropera eq. 5.39-5.40, all terms to 1e-15).
+    fn slab_centre_theta(bi: f64, fo: f64) -> f64 {
+        let mut sum = 0.0;
+        for n in 0..60 {
+            let (mut lo, mut hi) = (
+                n as f64 * std::f64::consts::PI,
+                (n as f64 + 0.5) * std::f64::consts::PI,
+            );
+            lo += 1e-12;
+            hi -= 1e-12;
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if mid * mid.tan() < bi {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let z = 0.5 * (lo + hi);
+            sum += 4.0 * z.sin() / (2.0 * z + (2.0 * z).sin()) * (-z * z * fo).exp();
+        }
+        sum
+    }
+
+    #[test]
+    fn conduction_limit_matches_the_series_solution() {
+        let l = 0.01; // half thickness
+        let (t0, t_inf, h) = (290.0, 330.0, 120.0);
+        let mut body = FoodBody::from_material(
+            conduction_material(),
+            FoodGeometry::Slab {
+                thickness_m: 2.0 * l,
+                area_m2: 1.0e-2,
+                both_faces: true,
+            },
+            40,
+            t0,
+            1.0,
+            Vec::new(),
+        )
+        .expect("body");
+        let rho = body.state().initial_mass_kg / body.state().initial_volume_m3;
+        let alpha = 0.6 / (rho * 4_000.0);
+        let bi = h * l / 0.6;
+        let t_end = 0.5 * l * l / alpha;
+        let dt = t_end / 400.0;
+        with_cx(|cx| {
+            let mut t = 0.0;
+            while t < t_end - 1e-9 {
+                body.step(
+                    dt,
+                    Boundary::all(
+                        Surface::Contact {
+                            t_k: t_inf,
+                            h_c_w_m2_k: h,
+                        },
+                        STANDARD_ATMOSPHERE_PA,
+                    ),
+                    cx,
+                )
+                .expect("step");
+                t += dt;
+            }
+        });
+        let fo = alpha * t_end / (l * l);
+        let exact = t_inf + (t0 - t_inf) * slab_centre_theta(bi, fo);
+        let err = (body.core_k() - exact).abs() / (t_inf - t0);
+        assert!(
+            err < 0.01,
+            "centre {} K vs series {exact} K (Fo {fo}, Bi {bi}): {err}",
+            body.core_k()
+        );
+    }
+
+    fn potato_fry(n: usize) -> FoodSpec {
+        FoodSpec {
+            card: FoodCard::parse("potato-russet-fry-cut", POTATO).expect("card"),
+            family: ClosureFamily::PlantTissue,
+            geometry: FoodGeometry::Slab {
+                thickness_m: 0.375 * 0.0254,
+                area_m2: 0.375 * 0.0254 * 3.0 * 0.0254,
+                both_faces: true,
+            },
+            n_cells: n,
+        }
+    }
+
+    #[test]
+    fn water_leaving_plus_water_held_is_the_water_at_the_start() {
+        let spec = potato_fry(10);
+        let mut body = FoodBody::new(&spec, 300.0, 0.5).expect("body");
+        let w0 = body.initial_water_kg();
+        // Kitchen air at 24 C and 50 % RH heated to 450 K: the same vapour at a far lower RH.
+        let rh = 0.5 * saturation_vapor_pressure_water_pa(297.15)
+            / saturation_vapor_pressure_water_pa(450.0);
+        with_cx(|cx| {
+            for _ in 0..120 {
+                body.step(
+                    1.0,
+                    Boundary::all(
+                        Surface::Air {
+                            t_k: 450.0,
+                            rh,
+                            h_w_m2_k: 40.0,
+                        },
+                        STANDARD_ATMOSPHERE_PA,
+                    ),
+                    cx,
+                )
+                .expect("step");
+            }
+        });
+        assert!(body.water_out_kg() > 0.0, "a hot oven dries the fry");
+        let residual = (body.water_out_kg() + body.water_kg() - w0).abs() / w0;
+        assert!(residual < 1e-9, "water books {residual}");
+    }
+
+    #[test]
+    fn a_frozen_fry_passes_through_the_latent_plateau() {
+        let spec = potato_fry(10);
+        let t_f = spec.card.get("proximate", "t_f_k").unwrap();
+        let trace = with_cx(|cx| {
+            run_food_body(
+                &spec,
+                255.37,
+                0.5,
+                &[(
+                    0.0,
+                    Boundary::all(
+                        Surface::Air {
+                            t_k: 293.15,
+                            rh: 0.5,
+                            h_w_m2_k: 15.0,
+                        },
+                        STANDARD_ATMOSPHERE_PA,
+                    ),
+                )],
+                3_600.0,
+                4.0,
+                cx,
+            )
+        })
+        .expect("thaw");
+        let time_in = |lo: f64, hi: f64| {
+            trace.core_k.iter().filter(|&&t| t >= lo && t < hi).count() as f64 * 4.0
+        };
+        let plateau = time_in(t_f - 2.0, t_f + 0.1);
+        let below = time_in(t_f - 10.1, t_f - 8.0);
+        assert!(
+            plateau > 3.0 * below,
+            "the core must linger near {t_f} K ({plateau} s) against {below} s for 2 K further down"
+        );
+    }
+
+    #[test]
+    fn heat_into_a_body_in_a_bath_is_its_enthalpy_change() {
+        let spec = potato_fry(8);
+        let trace = with_cx(|cx| {
+            run_food_body(
+                &spec,
+                278.0,
+                0.25,
+                &[(
+                    0.0,
+                    Boundary::all(
+                        Surface::Contact {
+                            t_k: 330.0,
+                            h_c_w_m2_k: 300.0,
+                        },
+                        STANDARD_ATMOSPHERE_PA,
+                    ),
+                )],
+                240.0,
+                1.0,
+                cx,
+            )
+        })
+        .expect("bath");
+        assert!(trace.heat_in_j > 0.0);
+        let residual = (trace.enthalpy_change_j - trace.heat_in_j - trace.stream_enthalpy_in_j)
+            .abs()
+            / trace.heat_in_j;
+        assert!(residual < 1e-9, "flux interface {residual}");
+        assert!(
+            trace.stream_enthalpy_in_j.abs() < 1e-2 * trace.heat_in_j,
+            "contact moves heat, not matter: stream {} J against heat {} J",
+            trace.stream_enthalpy_in_j,
+            trace.heat_in_j
+        );
+    }
+
+    #[test]
+    fn a_closed_box_saturates_and_condenses() {
+        let spec = potato_fry(8);
+        let headspace = Surface::Headspace {
+            volume_m3: 2.0e-3,
+            t_k: 330.0,
+            h_w_m2_k: 10.0,
+            exchanges_per_h: 0.5,
+            outside_t_k: 293.15,
+            outside_rh: 0.5,
+        };
+        let trace = with_cx(|cx| {
+            run_food_body(
+                &spec,
+                360.0,
+                0.15,
+                &[(0.0, Boundary::all(headspace, STANDARD_ATMOSPHERE_PA))],
+                900.0,
+                2.0,
+                cx,
+            )
+        })
+        .expect("box");
+        assert!(trace.water_out_kg > 0.0);
+        assert!(
+            trace.condensate_kg > 0.0,
+            "a hot fry in a small box fogs it"
+        );
+        assert!(trace.condensate_kg < trace.water_out_kg);
+    }
+
+    #[test]
+    fn a_small_box_beside_a_large_wet_load_never_runs_out_of_vapour() {
+        // Half a kilogram of hot fries in a 0.2 litre box: over a 2 s step their faces move far
+        // more than twice the vapour that shifts the box's pressure by their excess, which an
+        // explicit exchange cannot hold.
+        let spec = potato_fry(8);
+        let (box_k, volume_m3, dt) = (300.0, 2.0e-4, 2.0);
+        let headspace = Surface::Headspace {
+            volume_m3,
+            t_k: box_k,
+            h_w_m2_k: 20.0,
+            exchanges_per_h: 0.0,
+            outside_t_k: box_k,
+            outside_rh: 0.5,
+        };
+        let boundary = Boundary::all(headspace, STANDARD_ATMOSPHERE_PA);
+        let mut body = FoodBody::new(&spec, 350.0, 0.5).expect("body");
+        let k = R_VAPOR_J_KG_K * box_k / volume_m3;
+        let g: f64 = body
+            .headspace_faces(dt, boundary, true)
+            .expect("faces")
+            .iter()
+            .map(|&(g, _)| g)
+            .sum();
+        assert!(k * g > 2.0, "an explicitly unstable case: k g = {}", k * g);
+        let p_food = saturation_vapor_pressure_water_pa(350.0);
+        with_cx(|cx| {
+            for _ in 0..150 {
+                body.step(dt, boundary, cx).expect("step");
+                let m = body.headspace_vapor_kg.expect("box vapour");
+                assert!(m >= 0.0, "box vapour {m} kg");
+                assert!(
+                    m * k <= p_food,
+                    "box vapour pressure {} Pa above the food's {p_food} Pa",
+                    m * k
+                );
+            }
+        });
+    }
+}

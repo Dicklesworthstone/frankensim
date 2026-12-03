@@ -25,55 +25,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fs_alloc::{ArenaConfig, ArenaPool};
-use fs_convection::{
-    CorrelationError, CorrelationId, CorrelationInputs, evaluate as evaluate_convection,
-};
-use fs_em::induction_component::{
-    CookwareBaseSpec, InductionCoilComponent, InductionCoilConfig, InductionCoilState,
-    InductionDiagnosticStatus,
+use fs_cli::kitchen_appliance::{
+    BTU_J, EMISSIVITY_ALUMINIUM_BRIGHT, EMISSIVITY_STAINLESS_POLISHED, GasHob, HeatUp, INCH_M,
+    INDUCTION_FREQUENCY_HZ, INDUCTION_GAP_M, InductionHob, LB_KG, PotLoad,
+    commercial_induction_config, heat_up, lid_loss_w, side_loss_w,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
-use fs_gas::burner::{
-    BurnerConfig, BurnerThermochemBank, KITCHEN_GAS_SPECIES_COUNT, SEA_LEVEL_PRESSURE_PA, SLOT_CH4,
-    dry_air_mass_fractions,
-};
-use fs_material::gas::{GasSpec, GasState};
-use fs_ports::component::{Component, Proposal};
-use fs_qty::{Pressure, Temperature};
+use fs_qty::Pressure;
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
 };
-use fs_thermochem::water::if97::{If97Region, If97SaturationPair, If97State};
+use fs_thermochem::water::if97::If97SaturationPair;
 
-/// International avoirdupois pound [kg] (exact).
-const LB_KG: f64 = 0.453_592_37;
-/// International Table British thermal unit [J] (exact).
-const BTU_J: f64 = 1_055.055_852_62;
-/// Inch [m] (exact).
-const INCH_M: f64 = 0.0254;
 /// One Btu/(lb F) in J/(kg K) (exact, International Table).
 const BTU_PER_LB_F_J_PER_KG_K: f64 = 4_186.8;
-/// Standard gravity [m/s^2] (exact, CGPM 1901).
-const G0_M_S2: f64 = 9.806_65;
-/// Stefan-Boltzmann constant [W/(m^2 K^4)] (CODATA 2018, exact in the 2019 SI).
-const SIGMA_W_M2_K4: f64 = 5.670_374_419e-8;
-/// Molar masses [kg/mol], IUPAC 2021 standard atomic weights (H 1.008, C 12.011, O 15.999).
-const M_H2O_KG_MOL: f64 = 18.015e-3;
-const M_CH4_KG_MOL: f64 = 16.043e-3;
 /// KQ0 conservation ceiling used by every kitchen grade.
 const KQ0_LIMIT: f64 = 1.0e-9;
 /// Heat-up integration step [s] (Heun / explicit trapezoid on the load enthalpy).
-const STEP_S: f64 = 1.0;
+const STEP_S: f64 = fs_cli::kitchen_appliance::HEAT_UP_STEP_S;
 /// Two-sided 95% Student t quantiles for 1..=5 degrees of freedom (NIST/SEMATECH e-Handbook of
 /// Statistical Methods, Table 1.3.6.7.2), as F1521 uses for its replicate uncertainty.
 const T95: [f64; 5] = [12.706, 4.303, 3.182, 2.776, 2.571];
 /// ASTM F1521 results reporting: the uncertainty of each reported result must be within 10%.
 const F1521_UNCERTAINTY_CEILING: f64 = 0.10;
-/// Total hemispherical emissivity near 300 K, Incropera et al., Fundamentals of Heat and Mass
-/// Transfer, 6th ed., Table A.11: aluminium foil, bright, 0.07; stainless steel, typical polished,
-/// 0.17. Bright aluminium stands for a cleaned spun-aluminium stock pot.
-const EMISSIVITY_ALUMINIUM_BRIGHT: f64 = 0.07;
-const EMISSIVITY_STAINLESS_POLISHED: f64 = 0.17;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -251,263 +225,6 @@ fn utc_midnight_s(date: &str) -> i64 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Water, air and the lumped load
-// ---------------------------------------------------------------------------------------------
-
-fn water_liquid(p_pa: f64, t_k: f64) -> If97State {
-    If97State::at_pressure_temperature(
-        Pressure::new(p_pa),
-        Temperature::new(t_k),
-        If97Region::Region1,
-    )
-    .unwrap_or_else(|e| panic!("IF97 liquid water at {t_k} K, {p_pa} Pa: {e:?}"))
-}
-
-/// Water and pot at one temperature (F1521's lumped pot). Enthalpy is measured from the start.
-struct Load {
-    p_pa: f64,
-    water_kg: f64,
-    vessel_kg: f64,
-    vessel_cp: f64,
-    t_start_k: f64,
-    h_start_j_kg: f64,
-    /// IF97 saturation temperature at the site pressure [K].
-    t_boil_k: f64,
-}
-
-impl Load {
-    fn new(p_pa: f64, water_kg: f64, vessel_kg: f64, vessel_cp: f64, t_start_k: f64) -> Self {
-        let h_start_j_kg = water_liquid(p_pa, t_start_k).specific_enthalpy().value();
-        let t_boil_k = If97SaturationPair::at_pressure(Pressure::new(p_pa))
-            .expect("IF97 saturation at the site pressure")
-            .temperature()
-            .value();
-        Self {
-            p_pa,
-            water_kg,
-            vessel_kg,
-            vessel_cp,
-            t_start_k,
-            h_start_j_kg,
-            t_boil_k,
-        }
-    }
-
-    fn enthalpy_j(&self, t_k: f64) -> f64 {
-        self.water_kg
-            * (water_liquid(self.p_pa, t_k).specific_enthalpy().value() - self.h_start_j_kg)
-            + self.vessel_kg * self.vessel_cp * (t_k - self.t_start_k)
-    }
-
-    fn capacity_j_k(&self, t_k: f64) -> f64 {
-        self.water_kg * water_liquid(self.p_pa, t_k).cp().value() + self.vessel_kg * self.vessel_cp
-    }
-
-    /// Temperature holding enthalpy `h_j` (Newton on IF97 h(T); converges to 1e-11 K).
-    fn temperature_k(&self, h_j: f64, guess_k: f64) -> f64 {
-        let mut t = guess_k;
-        for _ in 0..60 {
-            let dt = (self.enthalpy_j(t) - h_j) / self.capacity_j_k(t);
-            t -= dt;
-            if dt.abs() < 1.0e-11 {
-                return t;
-            }
-        }
-        panic!("load temperature inversion did not converge at h = {h_j} J");
-    }
-}
-
-/// Natural-convection heat-transfer coefficient from the first correlation that admits the
-/// Rayleigh number. `None` only when every card refuses it as below its range, where the
-/// temperature difference is a fraction of a kelvin; any other refusal fails the test.
-fn natural_h(ids: &[CorrelationId], ra: f64, pr: f64, k: f64, l: f64) -> Option<f64> {
-    let on_ra = |violations: &[fs_convection::DomainViolation], below: bool| {
-        violations.iter().all(|v| {
-            v.axis == "Ra"
-                && v.value
-                    .is_some_and(|x| if below { x < v.low } else { x > v.high })
-        })
-    };
-    let mut all_below = true;
-    for &id in ids {
-        match evaluate_convection(id, CorrelationInputs::natural(ra, pr)) {
-            Ok(nu) => return Some(nu.evidence().value * k / l),
-            Err(CorrelationError::OutOfDomain { violations, .. }) if on_ra(&violations, true) => {}
-            Err(CorrelationError::OutOfDomain { violations, .. }) if on_ra(&violations, false) => {
-                all_below = false;
-            }
-            Err(e) => panic!("{id:?} refused Ra={ra:e}, Pr={pr}: {e:?}"),
-        }
-    }
-    assert!(
-        all_below,
-        "Ra={ra:e} lies above every admitted correlation {ids:?}"
-    );
-    None
-}
-
-/// Room-air film properties at the mean of wall and room (US Standard Atmosphere 1976 dry air).
-struct AirFilm {
-    k: f64,
-    pr: f64,
-    /// g beta / (nu alpha) [1/(K m^3)]; beta = 1/T for this ideal gas.
-    buoyancy: f64,
-}
-
-fn air_film(t_wall_k: f64, t_room_k: f64, p_pa: f64) -> AirFilm {
-    let t_film = 0.5 * (t_wall_k + t_room_k);
-    let air =
-        GasState::try_new(&GasSpec::dry_air_ussa1976(), t_film, p_pa).expect("USSA 1976 dry air");
-    let nu = air.dynamic_viscosity / air.density;
-    let alpha = air.thermal_conductivity / (air.density * air.specific_heat_cp);
-    AirFilm {
-        k: air.thermal_conductivity,
-        pr: air.prandtl,
-        buoyancy: G0_M_S2 / t_film / (nu * alpha),
-    }
-}
-
-/// Heat lost [W] by a horizontal upward-facing disc (the lid) to room air: natural convection by
-/// the ASHRAE/Lloyd-Moran plate cards (L = A/P) plus grey radiation to the room.
-fn lid_loss_w(t_k: f64, room_k: f64, d_m: f64, eps: f64, p_pa: f64, below: &mut usize) -> f64 {
-    let area = PI * d_m * d_m / 4.0;
-    let radiation = eps * SIGMA_W_M2_K4 * (t_k.powi(4) - room_k.powi(4)) * area;
-    let dt = t_k - room_k;
-    if dt == 0.0 {
-        return radiation;
-    }
-    let l = d_m / 4.0;
-    let air = air_film(t_k, room_k, p_pa);
-    let ra = air.buoyancy * dt.abs() * l.powi(3);
-    let cards: &[CorrelationId] = if dt > 0.0 {
-        &[
-            CorrelationId::HorizontalPlateUnstableLaminar,
-            CorrelationId::HorizontalPlateUnstableTurbulent,
-        ]
-    } else {
-        &[CorrelationId::HorizontalPlateStable]
-    };
-    match natural_h(cards, ra, air.pr, air.k, l) {
-        Some(h) => radiation + h * area * dt,
-        None => {
-            *below += 1;
-            radiation
-        }
-    }
-}
-
-/// Heat lost [W] by the pot's vertical side wall to room air: Churchill-Chu plate (L = height,
-/// valid while the diameter is large against the boundary layer) plus grey radiation.
-fn side_loss_w(
-    t_k: f64,
-    room_k: f64,
-    d_m: f64,
-    h_m: f64,
-    eps: f64,
-    p_pa: f64,
-    below: &mut usize,
-) -> f64 {
-    let area = PI * d_m * h_m;
-    let radiation = eps * SIGMA_W_M2_K4 * (t_k.powi(4) - room_k.powi(4)) * area;
-    let dt = t_k - room_k;
-    if dt == 0.0 {
-        return radiation;
-    }
-    let air = air_film(t_k, room_k, p_pa);
-    let ra = air.buoyancy * dt.abs() * h_m.powi(3);
-    match natural_h(
-        &[CorrelationId::ChurchillChuVerticalPlate],
-        ra,
-        air.pr,
-        air.k,
-        h_m,
-    ) {
-        Some(h) => radiation + h * area * dt,
-        None => {
-            *below += 1;
-            radiation
-        }
-    }
-}
-
-/// Result of one simulated heat-up.
-struct HeatUp {
-    /// Time at which the load reaches the target temperature [s].
-    time_to_target_s: f64,
-    /// Load temperature at the sample time [K].
-    temp_at_sample_k: f64,
-    /// `|H(T_end) - sum(Q dt)| / sum(Q dt)`: the load's final temperature against the heat its
-    /// books received. The appliance's own books (burner enthalpy, coil energy) are folded in by
-    /// the caller.
-    energy_residual_rel: f64,
-}
-
-/// Heat the load from its start temperature until it has passed both `target_k` and `sample_s`.
-/// Each step takes the appliance's heat into the load, `source(T)` [W], once, at the step's
-/// starting temperature, so a component with state commits exactly one step per step and the
-/// load receives exactly the heat its books release; the passive losses `loss(T)` [W] use
-/// Heun's rule. The crossing time interpolates enthalpy linearly inside the crossing step.
-///
-/// A model faster than the test can reach the boil before the sample time; the water then holds
-/// at the saturation temperature (the lidded pot boils at full input), and the loop stops there.
-fn heat_up(
-    load: &Load,
-    target_k: f64,
-    sample_s: f64,
-    mut source: impl FnMut(f64) -> f64,
-    mut loss: impl FnMut(f64) -> f64,
-) -> HeatUp {
-    let h_target = load.enthalpy_j(target_k);
-    let h_boil = load.enthalpy_j(load.t_boil_k);
-    assert!(
-        h_target < h_boil,
-        "target {target_k} K is not below the boil {} K",
-        load.t_boil_k
-    );
-    let (mut t_s, mut h, mut temp) = (0.0_f64, 0.0_f64, load.t_start_k);
-    let (mut crossing, mut sample) = (None, None);
-    while crossing.is_none() || sample.is_none() {
-        assert!(
-            t_s < 6.0 * 3_600.0,
-            "heat-up did not reach {target_k} K within six hours"
-        );
-        let s = source(temp);
-        let l1 = loss(temp);
-        let l2 = loss(load.temperature_k((h + STEP_S * (s - l1)).min(h_boil), temp));
-        let dh = STEP_S * (s - 0.5 * (l1 + l2));
-        assert!(
-            dh > 0.0,
-            "net heat must be positive while heating (got {dh} J at {temp} K)"
-        );
-        if crossing.is_none() && h + dh >= h_target {
-            crossing = Some(t_s + STEP_S * (h_target - h) / dh);
-        }
-        if h + dh >= h_boil {
-            // Crossing is already set: the target lies below the boil.
-            let boil_s = t_s + STEP_S * (h_boil - h) / dh;
-            let held = if sample_s <= boil_s {
-                load.temperature_k(h + dh * (sample_s - t_s) / STEP_S, temp)
-            } else {
-                load.t_boil_k
-            };
-            sample.get_or_insert(held);
-            break;
-        }
-        if sample.is_none() && t_s + STEP_S >= sample_s {
-            sample = Some(load.temperature_k(h + dh * (sample_s - t_s) / STEP_S, temp));
-        }
-        h += dh;
-        t_s += STEP_S;
-        temp = load.temperature_k(h, temp);
-    }
-    HeatUp {
-        time_to_target_s: crossing.unwrap(),
-        temp_at_sample_k: sample.unwrap(),
-        energy_residual_rel: (load.enthalpy_j(temp) - h).abs() / h,
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // Appliance models
 // ---------------------------------------------------------------------------------------------
 
@@ -523,50 +240,21 @@ struct Prediction {
 
 fn predict_gas(
     r: &Reference,
-    load: &Load,
+    load: &PotLoad,
     room_k: f64,
     target_k: f64,
     sample_s: f64,
 ) -> Prediction {
     let p = load.p_pa;
-    let bank = BurnerThermochemBank::new().expect("GRI-Mech 3.0 burner bank");
-    let mut fuel_y = [0.0; KITCHEN_GAS_SPECIES_COUNT];
-    fuel_y[SLOT_CH4] = 1.0;
-    let air_y = dry_air_mass_fractions();
-    let fuel_h = bank
-        .specific_enthalpy_janaf_j_kg(300.0, &fuel_y)
-        .expect("fuel enthalpy");
-    let air_h = bank
-        .specific_enthalpy_janaf_j_kg(300.0, &air_y)
-        .expect("air enthalpy");
-
     // Methane's LHV from the model, and HHV = LHV + water formed x IF97 latent heat at 25 C.
-    let mut cfg = BurnerConfig::commercial_open_top(r.vessel_d_m);
-    let probe = bank
-        .evaluate_operating_point(
-            &cfg,
-            fuel_h,
-            &fuel_y,
-            air_h,
-            &air_y,
-            load.t_start_k,
-            1.0,
-            p,
-            || false,
-        )
-        .expect("probe operating point");
-    let lhv_j_kg = probe.firing_rate_lhv_w / probe.fuel_mass_rate_kg_s;
-    let sat25 = If97SaturationPair::at_temperature(Temperature::new(298.15)).expect("IF97 at 25 C");
-    let h_fg_25 =
-        sat25.vapor().specific_enthalpy().value() - sat25.liquid().specific_enthalpy().value();
-    let hhv_over_lhv = 1.0 + 2.0 * M_H2O_KG_MOL / M_CH4_KG_MOL * h_fg_25 / lhv_j_kg;
-
-    // Fire at the report's measured input rate (HHV) at the site's pressure. The fixed-orifice
-    // law scales the sea-level rating by sqrt((p + dp_reg) / (p_sea + dp_reg)); invert it.
+    // The burner fires at the report's measured input rate (HHV) at the site's pressure; the
+    // fixed-orifice law scales the sea-level rating by sqrt((p + dp_reg) / (p_sea + dp_reg)),
+    // and `GasHob::open_top` inverts it.
     let measured_hhv_w = measured_input_w(r);
-    let firing_lhv_w = measured_hhv_w / hhv_over_lhv;
-    let dp = cfg.regulator_gauge_pressure_pa;
-    cfg.rated_input_w = firing_lhv_w / ((p + dp) / (SEA_LEVEL_PRESSURE_PA + dp)).sqrt();
+    let hob =
+        GasHob::open_top(r.vessel_d_m, measured_hhv_w, load.t_start_k, p).expect("open-top burner");
+    let (hhv_over_lhv, firing_lhv_w) = (hob.hhv_over_lhv, hob.firing_lhv_w);
+    let cfg = &hob.cfg;
 
     let (mut max_elemental, mut max_enthalpy, mut lid_below) = (0.0_f64, 0.0_f64, 0usize);
     let mut bottom: Vec<(f64, f64)> = Vec::new();
@@ -575,17 +263,15 @@ fn predict_gas(
         target_k,
         sample_s,
         |t| {
-            let op = bank
-                .evaluate_operating_point(&cfg, fuel_h, &fuel_y, air_h, &air_y, t, 1.0, p, || false)
-                .expect("burner operating point");
+            let op = hob.operating_point(t, 1.0, p)?;
             assert!(
                 (op.firing_rate_lhv_w / firing_lhv_w - 1.0).abs() < 1.0e-12,
                 "burner must fire at the measured input"
             );
-            max_elemental = max_elemental.max(op.max_relative_elemental_residual);
-            max_enthalpy = max_enthalpy.max(op.relative_enthalpy_residual);
-            bottom.push((op.pan_total_heat_w, op.exhaust_temp_k));
-            op.pan_total_heat_w
+            max_elemental = max_elemental.max(op.elemental_residual_rel);
+            max_enthalpy = max_enthalpy.max(op.enthalpy_residual_rel);
+            bottom.push((op.pan_heat_w, op.exhaust_temp_k));
+            Ok(op.pan_heat_w)
         },
         |t| {
             lid_loss_w(
@@ -597,7 +283,8 @@ fn predict_gas(
                 &mut lid_below,
             )
         },
-    );
+    )
+    .expect("gas heat-up");
     let (first, last) = (bottom[0], bottom[bottom.len() - 1]);
     let lid_end = lid_loss_w(
         target_k,
@@ -606,7 +293,8 @@ fn predict_gas(
         EMISSIVITY_ALUMINIUM_BRIGHT,
         p,
         &mut 0,
-    );
+    )
+    .expect("lid loss");
     let energy_j = measured_hhv_w * heat_up.time_to_target_s;
     let mut out = Prediction {
         energy_j,
@@ -663,13 +351,6 @@ fn predict_gas(
     out
 }
 
-/// Radial rings on the coil's pan-heat port (all at the lumped pot temperature here).
-const INDUCTION_RINGS: usize = 4;
-/// Inverter drive frequency [Hz] and coil-to-pot gap [m] (glass top plus air) fed to the coil
-/// component; the report states neither.
-const INDUCTION_FREQUENCY_HZ: f64 = 25_000.0;
-const INDUCTION_GAP_M: f64 = 0.004;
-
 fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     let gate = CancelGate::new_clock_free();
     ArenaPool::new(ArenaConfig::default()).scope(|arena| {
@@ -691,7 +372,7 @@ fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
 
 fn predict_induction(
     r: &Reference,
-    load: &Load,
+    load: &PotLoad,
     room_k: f64,
     target_k: f64,
     sample_s: f64,
@@ -699,10 +380,7 @@ fn predict_induction(
     let p = load.p_pa;
     let input_w = measured_input_w(r);
     let supply_v = num(&r.raw, "appliance.supply_v");
-    let config = InductionCoilConfig::commercial_3500w(
-        CookwareBaseSpec::tri_ply_stainless(r.vessel_d_m),
-        INDUCTION_RINGS,
-    );
+    let config = commercial_induction_config(r.vessel_d_m);
     let coil_preset = format!(
         "The hob is the coil component's {:.1} kW commercial preset ({:.0} mm outer and {:.0} mm \
          inner winding diameter, {} turns, {} ohm AC resistance at 20 C, inverter efficiency {}), \
@@ -733,9 +411,7 @@ fn predict_induction(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let coil = InductionCoilComponent::new(config).expect("induction coil preset");
-    let mut state = InductionCoilState::new(room_k);
-    let mut outputs = vec![0.0; INDUCTION_RINGS + 3];
+    let mut hob = InductionHob::new(config, room_k, supply_v).expect("induction coil preset");
     // Per committed step: electrical input [W], heat into the pot [W], coupling efficiency.
     let mut steps: Vec<(f64, f64, f64)> = Vec::new();
     let mut max_coil_imbalance = 0.0_f64;
@@ -748,38 +424,22 @@ fn predict_induction(
         target_k,
         sample_s,
         |t| {
-            let mut inputs = vec![supply_v, input_w, INDUCTION_FREQUENCY_HZ, INDUCTION_GAP_M];
-            inputs.extend([t; INDUCTION_RINGS]);
-            inputs.push(room_k);
-            let mut next = state.clone();
-            let proposal =
-                with_cx(|cx| coil.propose(&state, STEP_S, &inputs, &mut next, &mut outputs, cx))
-                    .expect("induction coil step");
-            let Proposal::Step(receipt) = proposal else {
-                panic!("the coil must take a plain step, got {proposal:?}");
-            };
-            assert!(
-                matches!(next.status, InductionDiagnosticStatus::Nominal),
-                "the coil left nominal operation ({:?}) at pot temperature {t} K",
-                next.status
-            );
-            let elec_w = supply_v * outputs[0];
-            let pan_w: f64 = outputs[1..=INDUCTION_RINGS].iter().map(|q| -q).sum();
-            let ambient_w = -outputs[1 + INDUCTION_RINGS];
-            let scale = (STEP_S * elec_w).max(1.0);
+            let st = with_cx(|cx| hob.step(STEP_S, t, input_w, room_k, cx))?;
+            let scale = (STEP_S * st.elec_w).max(1.0);
             max_coil_imbalance = max_coil_imbalance.max(
-                (STEP_S * elec_w - (STEP_S * (pan_w + ambient_w) + receipt.stored_change_j)).abs()
+                (STEP_S * st.elec_w - (STEP_S * (st.pan_w + st.ambient_w) + st.stored_change_j))
+                    .abs()
                     / scale,
             );
-            steps.push((elec_w, pan_w, next.last_coupling_efficiency));
-            state = next;
-            pan_w
+            steps.push((st.elec_w, st.pan_w, st.coupling));
+            Ok(st.pan_w)
         },
         |t| {
-            side_loss_w(t, room_k, d, h, eps, p, &mut side_below)
-                + lid_loss_w(t, room_k, d, eps, p, &mut lid_below)
+            Ok(side_loss_w(t, room_k, d, h, eps, p, &mut side_below)?
+                + lid_loss_w(t, room_k, d, eps, p, &mut lid_below)?)
         },
-    );
+    )
+    .expect("induction heat-up");
     // Electrical energy up to the crossing: whole steps, then the crossing step's fraction.
     let t_cross = heat_up.time_to_target_s;
     let energy_j: f64 = steps
@@ -822,16 +482,16 @@ fn predict_induction(
             ("pot_heat_w_at_end", last.1),
             ("coupling_efficiency_at_start", first.2),
             ("coupling_efficiency_at_end", last.2),
-            ("coil_temp_k_at_end", state.coil_temp_k),
-            ("skin_depth_m_at_end", state.last_skin_depth_m),
+            ("coil_temp_k_at_end", hob.state.coil_temp_k),
+            ("skin_depth_m_at_end", hob.state.last_skin_depth_m),
             (
                 "reflected_resistance_ohm_at_end",
-                state.last_reflected_resistance_ohm,
+                hob.state.last_reflected_resistance_ohm,
             ),
             ("side_and_lid_loss_w_at_target", {
                 let (mut a, mut b) = (0, 0);
-                side_loss_w(target_k, room_k, d, h, eps, p, &mut a)
-                    + lid_loss_w(target_k, room_k, d, eps, p, &mut b)
+                side_loss_w(target_k, room_k, d, h, eps, p, &mut a).expect("side loss")
+                    + lid_loss_w(target_k, room_k, d, eps, p, &mut b).expect("lid loss")
             }),
             (
                 "side_evaluations_below_correlation_range",
@@ -989,7 +649,7 @@ fn build_request(r: &Reference) -> (String, J) {
     let vessel = mean(r.runs.iter().map(|x| x.vessel_kg));
     let e_mean = mean(r.runs.iter().map(|x| x.energy_j));
     let p = barometric_pressure_pa(r.elevation_m).expect("ISA pressure");
-    let load = Load::new(p, r.water_kg, vessel, r.vessel_cp, t0);
+    let load = PotLoad::new(p, r.water_kg, vessel, r.vessel_cp, t0).expect("lumped pot");
 
     let pred = match r.appliance {
         Appliance::GasOpenTop => predict_gas(r, &load, room, t1, t_mean),

@@ -1,0 +1,138 @@
+{
+  "schema": "frankensim-kitchen-delivery-request-v1",
+  "site": {
+    "elevation_m": 30,
+    "kitchen_c": 26,
+    "kitchen_rh": 0.55,
+    "outside_c": 8,
+    "outside_rh": 0.75,
+    "trip_air_m_s": 4
+  },
+  "trip": {
+    "pack_min": 1.5,
+    "handover_min": 2,
+    "drive_km_h": 24,
+    "horizon_min": 40,
+    "step_s": 2,
+    "hot_until_c": 60
+  },
+  "items": [
+    {
+      "id": "fries",
+      "card": "potato-fry-shoestring-frozen",
+      "family": "plant-tissue",
+      "shape": "cylinder",
+      "size_mm": [
+        7,
+        70
+      ],
+      "portion_kg": 0.12,
+      "start_c": -18,
+      "fry": {
+        "oil_c": 177,
+        "h_w_m2_k": 600,
+        "min": 2.5
+      }
+    },
+    {
+      "id": "drumsticks",
+      "card": "chicken-drumstick",
+      "family": "muscle",
+      "shape": "cylinder",
+      "size_mm": [
+        38,
+        95
+      ],
+      "portion_kg": 0.4,
+      "start_c": 4,
+      "fry": {
+        "oil_c": 165,
+        "h_w_m2_k": 400,
+        "min": 13
+      }
+    }
+  ],
+  "containers": [
+    {
+      "id": "vented-pp-clamshell",
+      "interior_cm": [
+        20,
+        15,
+        7
+      ],
+      "wall": {
+        "card": "fsri-pp-unconditioned-2021",
+        "thickness_mm": 0.5,
+        "emissivity": 0.9
+      },
+      "exchanges_per_h": 120,
+      "bag": {
+        "interior_cm": [
+          40,
+          35,
+          30
+        ],
+        "wall": {
+          "card": "fsri-pe-foam-pipe-unconditioned-2022",
+          "thickness_mm": 8,
+          "emissivity": 0.85
+        },
+        "exchanges_per_h": 3
+      }
+    },
+    {
+      "id": "sealed-pp-tub",
+      "interior_cm": [
+        20,
+        15,
+        7
+      ],
+      "wall": {
+        "card": "fsri-pp-unconditioned-2021",
+        "thickness_mm": 0.8,
+        "emissivity": 0.9
+      },
+      "exchanges_per_h": 0.5,
+      "bag": {
+        "interior_cm": [
+          40,
+          35,
+          30
+        ],
+        "wall": {
+          "card": "fsri-pe-foam-pipe-unconditioned-2022",
+          "thickness_mm": 8,
+          "emissivity": 0.85
+        },
+        "exchanges_per_h": 3
+      }
+    },
+    {
+      "id": "foam-clamshell",
+      "interior_cm": [
+        20,
+        15,
+        7
+      ],
+      "wall": {
+        "card": "fsri-xps-board-unconditioned-2022",
+        "thickness_mm": 3,
+        "emissivity": 0.9
+      },
+      "exchanges_per_h": 10,
+      "bag": {
+        "interior_cm": [
+          40,
+          35,
+          30
+        ],
+        "wall": {
+          "card": "fsri-pe-foam-pipe-unconditioned-2022",
+          "thickness_mm": 8,
+          "emissivity": 0.85
+        },
+        "exchanges_per_h": 3
+      }
+    }
+  ]
+}
