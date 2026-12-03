@@ -1,0 +1,50 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "cold-chain-walkins-blast-chillers-and-ice-machines",
+  "calibration_window_end_utc_s": 1356998400,
+  "note": "One study (Food Protection Trends 33(1), 2013) cooled a tomato sauce in 2 in and 3 in deep uncovered pans in a walk-in freezer, a walk-in refrigerator and an ice bath. The one quantity the paper does not give, the air speed past the pans, is fitted on the three 2 in cases; the three 3 in cases (a different load, deeper sauce in deeper inserts, the same rooms) are locked holdouts. The paper has a single publication date, so the holdouts are marked unseen_menu rather than later in time.",
+  "scenarios": [
+    {
+      "id": "fpt2013-tomato-sauce-2in-walkin-freezer",
+      "partition": "calibration",
+      "timestamp_utc_s": 1356998400,
+      "dataset_sha256": "02e5da911812a2f2d0444fafce80428c91850d601caf8c5fc3f81cbb7a598569",
+      "unseen_menu": false
+    },
+    {
+      "id": "fpt2013-tomato-sauce-2in-ice-bath",
+      "partition": "calibration",
+      "timestamp_utc_s": 1356998400,
+      "dataset_sha256": "02e5da911812a2f2d0444fafce80428c91850d601caf8c5fc3f81cbb7a598569",
+      "unseen_menu": false
+    },
+    {
+      "id": "fpt2013-tomato-sauce-2in-walkin-refrigerator",
+      "partition": "calibration",
+      "timestamp_utc_s": 1356998400,
+      "dataset_sha256": "02e5da911812a2f2d0444fafce80428c91850d601caf8c5fc3f81cbb7a598569",
+      "unseen_menu": false
+    },
+    {
+      "id": "fpt2013-tomato-sauce-3in-walkin-freezer",
+      "partition": "holdout",
+      "timestamp_utc_s": 1356998400,
+      "dataset_sha256": "02e5da911812a2f2d0444fafce80428c91850d601caf8c5fc3f81cbb7a598569",
+      "unseen_menu": true
+    },
+    {
+      "id": "fpt2013-tomato-sauce-3in-ice-bath",
+      "partition": "holdout",
+      "timestamp_utc_s": 1356998400,
+      "dataset_sha256": "02e5da911812a2f2d0444fafce80428c91850d601caf8c5fc3f81cbb7a598569",
+      "unseen_menu": true
+    },
+    {
+      "id": "fpt2013-tomato-sauce-3in-walkin-refrigerator",
+      "partition": "holdout",
+      "timestamp_utc_s": 1356998400,
+      "dataset_sha256": "02e5da911812a2f2d0444fafce80428c91850d601caf8c5fc3f81cbb7a598569",
+      "unseen_menu": true
+    }
+  ]
+}

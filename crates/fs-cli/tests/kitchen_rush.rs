@@ -112,6 +112,11 @@ fn f_to_k(f: f64) -> f64 {
 /// reads a fixture's id and heating source), an 11:00-13:00 lunch from a 10:30 switch-on, and an
 /// 8-minute p90 target.
 fn request_text() -> String {
+    request_text_until(13.5)
+}
+
+/// The mall's lunch request with service ending at `end_h` hours (stations on at 10:30).
+fn request_text_until(end_h: f64) -> String {
     let mut assembly = read_json("assets/kitchens/exemplars/mall_qsr_400/mall_qsr_400.fsim.json");
     facings_from_scene3d(
         &mut assembly,
@@ -138,7 +143,7 @@ fn request_text() -> String {
         ("room_k", n(f_to_k(75.0))),
         ("site_elevation_m", n(30.0)),
         ("stations_on_s", n(10.5 * 3_600.0)),
-        ("end_s", n(13.5 * 3_600.0)),
+        ("end_s", n(end_h * 3_600.0)),
         ("p90_target_min", n(8.0)),
         (
             "cooks",
@@ -438,6 +443,82 @@ fn cli_replays_a_two_hour_mall_lunch() {
         num_or_nan(at(a, &["tickets_per_hour"])),
         num_or_nan(at(a, &["covers_per_hour"])),
         num(at(a, &["runs"])),
+    );
+}
+
+/// The bead's budget case: a four-hour service of 1,000 checks, one every 14.4 s from 10:30 (when
+/// the stations switch on) to 14:30, each a cheeseburger and fries with tenders on every fifth.
+/// That is more than the mall's line can cook, so checks are still open at the horizon; every
+/// one is accounted for either way. The wall time is logged against the bead's "runs in
+/// seconds"; a debug build on a shared worker is no place to assert it.
+#[test]
+fn cli_replays_a_thousand_checks_over_four_hours() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kitchen_rush_budget");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let (req, tickets, out) = (
+        dir.join("request.json"),
+        dir.join("tickets.csv"),
+        dir.join("out"),
+    );
+    let request = request_text_until(14.5);
+    let mut csv = String::from("Check,Opened,Item,Qty,Guests\n");
+    for i in 0..1_000u32 {
+        let (check, at) = (
+            format!("B{}", 1_001 + i),
+            stamp(10 * 3_600 + 1_800 + i * 72 / 5),
+        );
+        csv.push_str(&format!("{check},{at},Cheeseburger,1,1\n"));
+        csv.push_str(&format!("{check},{at},Fries,1,1\n"));
+        if i % 5 == 4 {
+            csv.push_str(&format!("{check},{at},Chicken Tenders,1,1\n"));
+        }
+    }
+    fs::write(&req, &request).expect("write request");
+    fs::write(&tickets, &csv).expect("write tickets");
+    let started = Instant::now();
+    let run = frankensim(&[
+        OsStr::new("kitchen-rush"),
+        req.as_os_str(),
+        tickets.as_os_str(),
+        routes_path().as_os_str(),
+        out.as_os_str(),
+    ]);
+    let wall_ms = started.elapsed().as_millis();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report =
+        parse_canonical_json(&fs::read_to_string(out.join(KITCHEN_RUSH_FILE)).expect("read"))
+            .expect("report parses");
+    let t = at(&report, &["tickets"]);
+    let (count, done, open) = (
+        num(at(t, &["count"])),
+        num(at(t, &["completed"])),
+        num(at(t, &["unfinished"])),
+    );
+    assert_eq!(count as usize, 1_000);
+    assert_eq!(
+        (done + open) as usize,
+        1_000,
+        "every check completes or is listed open"
+    );
+    assert_eq!(arr(at(&report, &["unfinished"])).len(), open as usize);
+    let intervals = arr(at(&report, &["intervals"]));
+    assert_eq!(intervals.len(), 16, "four hours of 15-minute rows");
+    let total: f64 = intervals.iter().map(|r| num(at(r, &["tickets"]))).sum();
+    assert_eq!(total as usize, 1_000);
+    println!(
+        "case=budget-1000-checks-4h inputs_blake3={}/{} completed={done} unfinished={open} \
+         p90_min={} achievable={} runs={} wall_ms={wall_ms}",
+        b3(&request),
+        b3(&csv),
+        num_or_nan(at(t, &["p90_min"])),
+        st(at(&report, &["achievable", "status"])),
+        num(at(&report, &["achievable", "runs"])),
     );
 }
 

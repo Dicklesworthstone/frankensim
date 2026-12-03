@@ -17,10 +17,10 @@ use std::process::Command;
 use std::time::Instant;
 
 use fs_blake3::hash_bytes;
-use fs_cli::kitchen_run::{KITCHEN_RUN_REQUEST_SCHEMA, screen_request};
+use fs_cli::kitchen_run::{KITCHEN_RUN_REQUEST_SCHEMA, report_metrics, screen_request};
 use fs_cli::kitchen_whatif::{
     KITCHEN_CHANGES_SCHEMA, KITCHEN_WHATIF_SCHEMA, OptionRun, facings_from_scene3d, html_escape,
-    whatif,
+    whatif, whatif_in,
 };
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
@@ -574,5 +574,81 @@ fn cli_refuses_an_unknown_fixture_by_op_index() {
         stderr.contains("option \\\"ghost\\\" op 0 (move_fixture)")
             && stderr.contains("unknown fixture id"),
         "{stderr}"
+    );
+}
+
+/// A weighted dollar objective (`frankensim-hzfis.3.2`) on the fast-casual exemplar's month at its
+/// time-of-use tariff: each option is scored by twelve months of its own energy and demand
+/// charges, and the ranking runs from the cheapest year.
+#[test]
+fn a_weighted_dollar_objective_ranks_the_fast_casual_options_by_their_year() {
+    let dir = root().join("crates/fs-cli/tests/kitchen_wasm_parity");
+    let request =
+        fs::read_to_string(dir.join("fast_casual_1100.request.json")).expect("read request");
+    let changes = format!(
+        r#"{{"schema":"{KITCHEN_CHANGES_SCHEMA}",
+        "objective":{{"dollars":[{{"metric":"bill.month.energy_cost","weight":12}},
+                                 {{"metric":"bill.month.demand_cost","weight":12}}]}},
+        "options":[
+          {{"name":"Demand charge rises to 25 USD per kW","ops":[{{"op":"set_operation","patch":{{"tariff":{{"demand_per_kw_month":25.0}}}}}}]}},
+          {{"name":"Open two fewer days a month","ops":[{{"op":"set_operation","patch":{{"schedule":{{"day_types":{{"open":{{"days_per_month":28.0}}}}}}}}}}]}},
+          {{"name":"Off-peak energy at 9 cents","ops":[{{"op":"set_operation","patch":{{"tariff":{{"energy_per_kwh":0.09}}}}}}]}}]}}"#
+    );
+    let start = Instant::now();
+    let w = whatif_in(&request, &changes, &dir).expect("whatif");
+    let year = |report: &JsonValue| {
+        let metrics = report_metrics(report);
+        let cost = |path: &str| {
+            metrics
+                .iter()
+                .find(|m| m.path == path)
+                .unwrap_or_else(|| panic!("no metric {path}"))
+                .value
+        };
+        12.0 * (cost("bill.month.energy_cost") + cost("bill.month.demand_cost"))
+    };
+    let base = year(&w.base_report);
+    let mut scored = Vec::new();
+    for o in &w.options {
+        let (before, after) = o.objective.expect("scored");
+        let (before, after) = (before.expect("base value"), after.expect("option value"));
+        println!(
+            "case=dollar-objective option={:?} rank={} year_before={before:.2} year_after={after:.2}",
+            o.name, o.rank
+        );
+        assert!(
+            (before - base).abs() < 1e-6 * base.abs().max(1.0),
+            "{before} {base}"
+        );
+        let own = year(&o.report);
+        assert!(
+            (after - own).abs() < 1e-6 * own.abs().max(1.0),
+            "{after} {own}"
+        );
+        scored.push((o.rank, after));
+    }
+    scored.sort_by_key(|&(rank, _)| rank);
+    assert!(
+        scored.windows(2).all(|p| p[0].1 <= p[1].1),
+        "ranked from the cheapest year: {scored:?}"
+    );
+    // A dearer demand charge on the same peak costs more; the other two cost less.
+    let last = &w.options[w.ranking()[2]];
+    assert_eq!(last.name, "Demand charge rises to 25 USD per kW");
+    assert!(
+        scored[2].1 > base && scored[0].1 < base && scored[1].1 < base,
+        "{scored:?} {base}"
+    );
+    let objective = at(&w.json, &["objective"]);
+    assert_eq!(st(at(objective, &["metric"])), "dollars");
+    assert_eq!(st(at(objective, &["better"])), "lower");
+    assert_eq!(arr(at(objective, &["terms"])).len(), 2);
+    assert!(w.html.contains(
+        "Ranked by a weighted dollar sum, 12 &times; <code>bill.month.energy_cost</code> + 12 \
+         &times; <code>bill.month.demand_cost</code>; lower is better"
+    ));
+    println!(
+        "case=dollar-objective base_year={base:.2} wall_ms={}",
+        start.elapsed().as_millis()
     );
 }

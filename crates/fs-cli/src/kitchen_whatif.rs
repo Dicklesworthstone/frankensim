@@ -73,7 +73,11 @@
 //! fixtures outside the room are results, not refusals: the diff shows them.
 //!
 //! Options are ranked by the objective metric (its registry direction decides
-//! whether lower or higher wins), ties by name; without an objective they are
+//! whether lower or higher wins), or by a weighted dollar sum of currency metrics,
+//! `"objective": {"dollars": [{"metric": "bill.month.total_cost", "weight": 12},
+//! {"metric": "oil.fryers[fryer-1].oil_cost_per_month", "weight": 12}]}`, where lower
+//! wins and a saving (a metric whose better direction is higher) counts against the
+//! sum; ties by name; without an objective they are
 //! listed by name. An option is marked `clears_all` only when the base had at
 //! least one flag and the option has none left; nothing is called recommended.
 
@@ -1204,11 +1208,65 @@ pub struct ChangeOption {
     pub ops: Vec<ChangeOp>,
 }
 
+/// What a change set ranks its options by.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjectiveSpec {
+    /// One registry metric (`{"metric": path}`), ranked in its own better direction.
+    Metric(String),
+    /// A weighted sum of currency metrics (`{"dollars": [{"metric": path, "weight": w}, ...]}`),
+    /// lower wins. The weights put the terms on one footing (12 for a monthly cost beside yearly
+    /// ones); a metric whose better direction is higher, a saving, counts against the sum.
+    Dollars(Vec<(String, f64)>),
+}
+
+/// The most terms a `dollars` objective may sum.
+const MAX_DOLLAR_TERMS: usize = 32;
+
+impl ObjectiveSpec {
+    fn parse(o: &Obj) -> Result<Self, String> {
+        only(o, &["metric", "dollars"]).map_err(|e| format!("objective: {e}"))?;
+        match (o.get("metric"), o.get("dollars")) {
+            (Some(_), None) => Ok(Self::Metric(
+                get_str(o, "metric").map_err(|e| format!("objective.{e}"))?,
+            )),
+            (None, Some(JsonValue::Array(terms))) => {
+                if terms.is_empty() || terms.len() > MAX_DOLLAR_TERMS {
+                    return Err(format!(
+                        "objective.dollars must name 1 to {MAX_DOLLAR_TERMS} metrics"
+                    ));
+                }
+                let mut out: Vec<(String, f64)> = Vec::with_capacity(terms.len());
+                for (i, t) in terms.iter().enumerate() {
+                    let p = format!("objective.dollars[{i}]");
+                    let m = obj_of(t, &p)?;
+                    only(m, &["metric", "weight"]).map_err(|e| format!("{p}: {e}"))?;
+                    let metric = get_str(m, "metric").map_err(|e| format!("{p}.{e}"))?;
+                    let weight = get_num(m, "weight").map_err(|e| format!("{p}.{e}"))?;
+                    if !(weight.is_finite() && weight > 0.0) {
+                        return Err(format!(
+                            "{p}.weight must be a positive number (a saving's sign comes from its \
+                             better direction)"
+                        ));
+                    }
+                    if out.iter().any(|(seen, _)| *seen == metric) {
+                        return Err(format!("{p}: metric {metric:?} is named twice"));
+                    }
+                    out.push((metric, weight));
+                }
+                Ok(Self::Dollars(out))
+            }
+            (None, Some(_)) => Err("objective.dollars must be an array".to_owned()),
+            (Some(_), Some(_)) => Err("objective names a metric or dollars, not both".to_owned()),
+            (None, None) => Err("objective needs metric or dollars".to_owned()),
+        }
+    }
+}
+
 /// A parsed `frankensim.kitchen_changes.v1` document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChangeSet {
-    /// The metric path options are ranked by, if any.
-    pub objective: Option<String>,
+    /// What options are ranked by, if anything.
+    pub objective: Option<ObjectiveSpec>,
     /// The options, in the order given.
     pub options: Vec<ChangeOption>,
 }
@@ -1228,10 +1286,7 @@ impl ChangeSet {
         }
         let objective = match get_obj(m, "objective")? {
             None => None,
-            Some(o) => {
-                only(&o, &["metric"]).map_err(|e| format!("objective: {e}"))?;
-                Some(get_str(&o, "metric").map_err(|e| format!("objective.{e}"))?)
-            }
+            Some(o) => Some(ObjectiveSpec::parse(&o)?),
         };
         let Some(JsonValue::Array(raw)) = m.get("options") else {
             return Err("options must be an array".to_owned());
@@ -1523,15 +1578,91 @@ pub struct OptionRun {
     pub rank: usize,
 }
 
-/// The ranking objective: a registry metric and its better direction.
+/// The ranking objective: a registry metric and its better direction, or a weighted dollar sum.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Objective {
-    /// Registry path.
+    /// Registry path; `dollars` for a weighted dollar sum.
     pub metric: String,
-    /// Which direction wins.
+    /// Which direction wins (lower for a dollar sum).
     pub better: Better,
     /// Unit.
     pub unit: &'static str,
+    /// A dollar sum's terms: each metric with its signed weight, a saving's negative; empty for
+    /// one metric.
+    pub terms: Vec<(String, f64)>,
+}
+
+impl Objective {
+    /// The objective in `report`, or `None` when a metric it needs is not computed there.
+    #[must_use]
+    pub fn value_in(&self, report: &JsonValue) -> Option<f64> {
+        let metrics = report_metrics(report);
+        let find = |path: &str| metrics.iter().find(|m| m.path == path).map(|m| m.value);
+        if self.terms.is_empty() {
+            return find(&self.metric);
+        }
+        self.terms
+            .iter()
+            .try_fold(0.0, |sum, (path, w)| find(path).map(|v| sum + w * v))
+    }
+}
+
+/// `spec` checked against the metrics `reports` (the base's and every option's) compute.
+fn resolve_objective(spec: &ObjectiveSpec, reports: &[&JsonValue]) -> Result<Objective, String> {
+    let find = |path: &str| {
+        reports
+            .iter()
+            .flat_map(|r| report_metrics(r))
+            .find(|m| m.path == path)
+            .ok_or_else(|| {
+                format!("objective metric {path:?} is not computed for the base or any option")
+            })
+    };
+    match spec {
+        ObjectiveSpec::Metric(path) => {
+            let found = find(path)?;
+            if found.better == Better::None {
+                return Err(format!(
+                    "objective metric {path:?} has no better direction; pick a metric marked lower or higher"
+                ));
+            }
+            Ok(Objective {
+                metric: path.clone(),
+                better: found.better,
+                unit: found.unit,
+                terms: Vec::new(),
+            })
+        }
+        ObjectiveSpec::Dollars(terms) => {
+            let mut signed = Vec::with_capacity(terms.len());
+            for (path, weight) in terms {
+                let found = find(path)?;
+                if found.unit != "currency" {
+                    return Err(format!(
+                        "objective.dollars: metric {path:?} is in {}, not currency",
+                        found.unit
+                    ));
+                }
+                let sign = match found.better {
+                    Better::Lower => 1.0,
+                    Better::Higher => -1.0,
+                    Better::None => {
+                        return Err(format!(
+                            "objective.dollars: metric {path:?} has no better direction, so it \
+                             is neither a cost nor a saving"
+                        ));
+                    }
+                };
+                signed.push((path.clone(), sign * weight));
+            }
+            Ok(Objective {
+                metric: "dollars".to_owned(),
+                better: Better::Lower,
+                unit: "currency",
+                terms: signed,
+            })
+        }
+    }
 }
 
 /// A finished what-if.
@@ -1651,34 +1782,14 @@ pub fn whatif_rush(
     }
     let objective = match &changes.objective {
         None => None,
-        Some(path) => {
-            let found = std::iter::once(&base_report)
+        Some(spec) => {
+            let reports: Vec<&JsonValue> = std::iter::once(&base_report)
                 .chain(screened.iter().map(|(_, report, _, _)| report))
-                .flat_map(report_metrics)
-                .find(|m| m.path == *path)
-                .ok_or_else(|| {
-                    format!("objective metric {path:?} is not computed for the base or any option")
-                })?;
-            if found.better == Better::None {
-                return Err(format!(
-                    "objective metric {path:?} has no better direction; pick a metric marked lower or higher"
-                ));
-            }
-            Some(Objective {
-                metric: path.clone(),
-                better: found.better,
-                unit: found.unit,
-            })
+                .collect();
+            Some(resolve_objective(spec, &reports)?)
         }
     };
-    let value_of = |report: &JsonValue| {
-        objective.as_ref().and_then(|o| {
-            report_metrics(report)
-                .into_iter()
-                .find(|m| m.path == o.metric)
-                .map(|m| m.value)
-        })
-    };
+    let value_of = |report: &JsonValue| objective.as_ref().and_then(|o| o.value_in(report));
     let base_flags = report_flags(&base_report);
     let base_value = value_of(&base_report);
     let mut options: Vec<OptionRun> = changes
@@ -1953,11 +2064,25 @@ fn whatif_json(
         (
             "objective",
             objective.map_or(JsonValue::Null, |o| {
-                jo(vec![
+                let mut row = vec![
                     ("metric", js(&o.metric)),
                     ("better", js(o.better.as_str())),
                     ("unit", js(o.unit)),
-                ])
+                ];
+                if !o.terms.is_empty() {
+                    let terms = o
+                        .terms
+                        .iter()
+                        .map(|(path, w)| {
+                            jo(vec![
+                                ("metric", js(path)),
+                                ("weight", JsonValue::Number(*w)),
+                            ])
+                        })
+                        .collect();
+                    row.push(("terms", JsonValue::Array(terms)));
+                }
+                jo(row)
             }),
         ),
         (
@@ -2303,6 +2428,27 @@ fn render_html(p: &Page<'_>) -> String {
         if p.options.len() == 1 { "" } else { "s" }
     );
     match p.objective {
+        Some(o) if !o.terms.is_empty() => {
+            let mut sum = String::new();
+            for (i, (path, w)) in o.terms.iter().enumerate() {
+                let sign = match (i, *w < 0.0) {
+                    (0, false) => "",
+                    (0, true) => "&minus;",
+                    (_, false) => " + ",
+                    (_, true) => " &minus; ",
+                };
+                let _ = write!(
+                    sum,
+                    "{sign}{} &times; <code>{}</code>",
+                    w.abs(),
+                    html_escape(path)
+                );
+            }
+            let _ = writeln!(
+                h,
+                "<p class=\"meta\">Ranked by a weighted dollar sum, {sum}; lower is better; ties by name.</p>"
+            );
+        }
         Some(o) => {
             let _ = writeln!(
                 h,
@@ -3039,6 +3185,80 @@ mod tests {
             panic!()
         };
         assert_eq!(embedded.len(), report_metrics(&w.base_report).len());
+    }
+
+    #[test]
+    fn a_dollar_objective_sums_weighted_costs_and_counts_savings_against_them() {
+        // A month's bill and its start-up card: twelve months of cost less twelve of saving.
+        let report = parse_canonical_json(
+            r#"{"bill":{"month":{"total_cost":1000,"fixed_cost":45,"electric_kwh":4000},
+            "startup_card":{"saved_per_month":50}}}"#,
+        )
+        .expect("report");
+        let spec = |objective: &str| {
+            ChangeSet::parse(&format!(
+                r#"{{"schema":"{KITCHEN_CHANGES_SCHEMA}","objective":{objective},"options":[{{"name":"a","ops":[]}}]}}"#
+            ))
+            .map(|c| c.objective.expect("objective"))
+        };
+        let dollars = |terms: &str| spec(&format!(r#"{{"dollars":{terms}}}"#));
+        let year = dollars(
+            r#"[{"metric":"bill.month.total_cost","weight":12},
+                {"metric":"bill.startup_card.saved_per_month","weight":12}]"#,
+        )
+        .expect("parse");
+        let o = resolve_objective(&year, &[&report]).expect("resolve");
+        assert_eq!(
+            (o.metric.as_str(), o.better, o.unit),
+            ("dollars", Better::Lower, "currency")
+        );
+        assert!((o.terms[0].1 - 12.0).abs() < 1e-12 && (o.terms[1].1 + 12.0).abs() < 1e-12);
+        let v = o.value_in(&report).expect("value");
+        assert!((v - (12.0 * 1_000.0 - 12.0 * 50.0)).abs() < 1e-9, "{v}");
+        // A report without one of the terms is not scored (it ranks after every scored one).
+        let no_card = parse_canonical_json(r#"{"bill":{"month":{"total_cost":900}}}"#).expect("r");
+        assert_eq!(o.value_in(&no_card), None);
+
+        let refused = |terms: &str| {
+            resolve_objective(&dollars(terms).expect("parse"), &[&report]).expect_err("refused")
+        };
+        let e = refused(r#"[{"metric":"bill.month.electric_kwh","weight":1}]"#);
+        assert!(e.contains("is in kWh, not currency"), "{e}");
+        let e = refused(r#"[{"metric":"bill.month.fixed_cost","weight":1}]"#);
+        assert!(e.contains("neither a cost nor a saving"), "{e}");
+        let e = refused(r#"[{"metric":"oil.fryers[f].oil_cost_per_month","weight":1}]"#);
+        assert!(
+            e.contains("is not computed for the base or any option"),
+            "{e}"
+        );
+        for (bad, want) in [
+            (
+                r#"[{"metric":"bill.month.total_cost","weight":0}]"#,
+                "positive number",
+            ),
+            (
+                r#"[{"metric":"bill.month.total_cost","weight":-1}]"#,
+                "positive number",
+            ),
+            (r#"[]"#, "1 to 32 metrics"),
+            (
+                r#"[{"metric":"bill.month.total_cost","weight":1},{"metric":"bill.month.total_cost","weight":2}]"#,
+                "named twice",
+            ),
+            (
+                r#"[{"metric":"bill.month.total_cost"}]"#,
+                "weight must be a number",
+            ),
+        ] {
+            let e = dollars(bad).expect_err(bad);
+            assert!(e.contains(want), "{bad}: {e}");
+        }
+        let e = spec(r#"{"metric":"bill.month.total_cost","dollars":[]}"#).expect_err("both");
+        assert!(e.contains("not both"), "{e}");
+        let e = spec("{}").expect_err("neither");
+        assert!(e.contains("needs metric or dollars"), "{e}");
+        let e = spec(r#"{"metrics":"x"}"#).expect_err("unknown");
+        assert!(e.contains("unknown field \"metrics\""), "{e}");
     }
 
     #[test]

@@ -1536,6 +1536,52 @@ mod tests {
     }
 
     #[test]
+    fn a_thicker_cut_holds_its_heat_longer_in_the_same_box() {
+        // One potato cut 7 mm and 12 mm across, each fried from frozen until its centre has
+        // boiled (2.5 and 6 minutes at 177 C), carried in the same vented clamshell.
+        let item = |id: &str, d_mm: f64, fry_min: f64| {
+            format!(
+                r#"{{"id":"{id}","card":"potato-fry-shoestring-frozen","family":"plant-tissue","shape":"cylinder","size_mm":[{d_mm},70],"portion_kg":0.12,"start_c":-18,"fry":{{"oil_c":177,"h_w_m2_k":600,"min":{fry_min}}}}}"#
+            )
+        };
+        let source = format!(
+            r#"{{"schema":"{KITCHEN_DELIVERY_REQUEST_SCHEMA}",
+              "site":{{"elevation_m":0,"kitchen_c":25,"kitchen_rh":0.5,"outside_c":10,"outside_rh":0.7,"trip_air_m_s":3}},
+              "trip":{{"pack_min":1,"handover_min":2,"drive_km_h":25,"horizon_min":20,"step_s":2,"hot_until_c":60}},
+              "items":[{},{}],
+              "containers":[{}]}}"#,
+            item("shoestring", 7.0, 2.5),
+            item("steak-cut", 12.0, 6.0),
+            container("pp", "fsri-pp-unconditioned-2021", 0.5, 30.0)
+        );
+        let r = parse_request(&source, here()).expect("request");
+        let run = |i: usize| {
+            with_cx(SEED, |cx| {
+                let (body, fried, _, _) = fry(&r, &r.items[i], cx)?;
+                let case = run_case(&r, &r.items[i], &body, &r.containers[0], cx)?;
+                Ok::<_, String>((fried, case))
+            })
+            .expect("run")
+        };
+        let ((thin_fried, thin), (thick_fried, thick)) = (run(0), run(1));
+        let end = |c: &CaseRun| *c.trace.centre_k.last().expect("samples");
+        println!(
+            "case=thicker-cut lift_c thin={:.1} thick={:.1} end_c thin={:.1} thick={:.1} \
+             hot_until_s thin={:.0} thick={:.0}",
+            thin_fried.centre_k - 273.15,
+            thick_fried.centre_k - 273.15,
+            end(&thin) - 273.15,
+            end(&thick) - 273.15,
+            thin.hot.end_s(r.site.horizon_s),
+            thick.hot.end_s(r.site.horizon_s)
+        );
+        // Both centres leave the oil hot.
+        assert!(thin_fried.centre_k > 343.15 && thick_fried.centre_k > 343.15);
+        assert!(end(&thick) > end(&thin) + 1.0);
+        assert!(thick.hot.end_s(r.site.horizon_s) > thin.hot.end_s(r.site.horizon_s));
+    }
+
+    #[test]
     fn the_report_is_deterministic_and_names_a_container() {
         let r = fries(&format!(
             "[{}]",
