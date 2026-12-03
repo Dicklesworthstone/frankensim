@@ -599,7 +599,7 @@ fn oblique_or_supported_slave_constraints_and_unsupported_body_refuse() {
             what: "assembled preload requires original global support coordinates"
         })
     ));
-    let free_body = crate::model(&mesh, &[]);
+    let free_body = self::model(&mesh, &[]);
     let field = free_body
         .prepare_thermal(&uniform(0.0, 4), || false)
         .unwrap();

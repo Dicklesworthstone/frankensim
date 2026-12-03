@@ -1,7 +1,7 @@
 //! G1/G3 original chemistry and moving phase/thermal owners share one clock.
 //! G4 temperature, late thermal and cancellation refusals publish no owner.
 use super::*;
-use crate::conduction::{film, joint_controls, thermal_controls, with_wall};
+use super::super::conduction::{film, joint_controls, thermal_controls, with_wall};
 use fs_couple::liquid_gas::evaporation::momentum::{
     MovingGasParcel, advance_liquid_with_moving_gas,
     conduction::advance_liquid_surfaces_with_moving_gas_and_radiative_conduction,

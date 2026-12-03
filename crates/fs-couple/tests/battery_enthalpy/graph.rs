@@ -40,8 +40,8 @@ use fs_thermal::enthalpy::CellId;
 use super::{
     IDS, LINK, R, bindings, controls, electrical, key, materials, native, parameters, point,
 };
-use crate::common;
-use crate::kernel::{CELLS, enthalpy_at, timeline, with_cx};
+use super::common;
+use super::kernel::{CELLS, enthalpy_at, timeline, with_cx};
 
 /// A loss channel's resistance, resolved as the module resolves it: the
 /// receiving cell's card at the phase state of the temperature the channel's

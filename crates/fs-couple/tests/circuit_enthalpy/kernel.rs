@@ -14,7 +14,7 @@ use fs_thermal::enthalpy::conduction::implicit::{
 use fs_thermal::enthalpy::conduction::{ConductionObserver, ConductiveLink, ConductivityLaw};
 use fs_thermal::enthalpy::{CellId, DepositionError, DepositionSimulation, MaterialId, ThermalLaw};
 
-use crate::common::sourced;
+use super::common::sourced;
 
 /// The fixture's cells, cell 30 then cell 10.
 pub const CELLS: [CellId; 2] = [CellId(30), CellId(10)];

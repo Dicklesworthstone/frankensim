@@ -1,6 +1,6 @@
 //! Original gas plumbing, chemistry, phase and heat share one native clock.
 use super::*;
-use crate::reactive::{reaction, reactive_controls};
+use super::super::reactive::{reaction, reactive_controls};
 use fs_couple::liquid_gas::evaporation::reactive::ReactiveLiquidPhaseError;
 use fs_lbm::material::free_surface::enthalpy::FreeSurfaceCellHeat;
 

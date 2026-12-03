@@ -1,7 +1,7 @@
 //! Actual finite-cell temperatures preserve loaded twist and all loss ledgers.
 
 use super::{DT, binding, controls as native_controls, events, ledgers, loaded_native, thermal};
-use crate::{angular_temperature as temperature, close};
+use super::super::super::{angular_temperature as temperature, close};
 use fs_couple::friction_heat::adhesive::snap::{
     JkrSnapHeatError, torsion::temperature::JkrTorsionTemperatureHeatError as Error,
 };

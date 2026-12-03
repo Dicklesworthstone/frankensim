@@ -5,7 +5,7 @@ mod acoustic;
 mod support_motion;
 
 use super::*;
-use crate::harmonic::relaxation::fixture as memory_fixture;
+use super::super::super::harmonic::relaxation::fixture as memory_fixture;
 use fs_couple::piezoelectric::spatial::transient::load::thermal::ThermalCeramicCell;
 use fs_material::piezoelectric::{
     tensor::relaxation::RelaxingTensorPiezoelectric,

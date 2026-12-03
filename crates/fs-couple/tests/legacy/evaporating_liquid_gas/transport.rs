@@ -6,7 +6,7 @@ mod reactive;
 mod regions;
 
 use super::*;
-use crate::conduction::{film, joint_controls, thermal_controls, with_wall};
+use super::conduction::{film, joint_controls, thermal_controls, with_wall};
 use fs_couple::liquid_gas::evaporation::{
     conduction::advance_liquid_surfaces_with_gas_and_radiative_conduction,
     transport::{TransportingLiquidGasError, advance_liquid_surfaces_with_gas_transport},

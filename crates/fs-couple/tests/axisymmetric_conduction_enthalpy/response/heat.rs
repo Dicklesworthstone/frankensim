@@ -21,7 +21,7 @@ const CONTACT_SLOPE: f64 = 0.002;
 const FRACTION: f64 = 0.25;
 
 fn joint(cards: &[MaterialCard; 2], thermal_resistance: f64) -> InterfaceSystemCard {
-    let original = crate::contacts::interface(cards, ELECTRICAL_RESISTANCE, CONTACT_SLOPE, 1000.0);
+    let original = super::super::contacts::interface(cards, ELECTRICAL_RESISTANCE, CONTACT_SLOPE, 1000.0);
     let mut claims = original.claims().clone();
     claims
         .insert_claim(PropertyClaim {
@@ -122,8 +122,8 @@ fn sourced_thermal_joint_controls_current_and_each_original_body_balance() {
     let mut final_currents = Vec::new();
     for resistance in [0.25, 2.0] {
         let card = joint(&cards, resistance);
-        let surface_context = crate::contacts::interface_context(300.0);
-        let electrical_binding = [crate::contacts::binding(
+        let surface_context = super::super::contacts::interface_context(300.0);
+        let electrical_binding = [super::super::contacts::binding(
             &cards,
             &card,
             &surface_context,

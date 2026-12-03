@@ -212,7 +212,7 @@ fn radial_solid_refuses_unresolved_geometry_foreign_sources_and_late_material_ex
 
 #[test]
 fn finite_radial_vapor_drives_native_shape_and_preserves_both_inputs_on_late_refusal() {
-    use crate::atmosphere::{atmosphere as gas, controls as air_controls, sorption};
+    use super::super::atmosphere::{atmosphere as gas, controls as air_controls, sorption};
     with_cx(|cx| {
         let air = gas(0.8, 1.0);
         let saved_air = air.clone();

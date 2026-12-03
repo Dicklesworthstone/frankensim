@@ -1,6 +1,6 @@
 //! Independent RLC, original contact and finite-capacity heat balances.
 use super::*;
-use crate::contacts::{binding, contact_mesh, interface, interface_context};
+use super::super::super::contacts::{binding, contact_mesh, interface, interface_context};
 use fs_em::conduction::ConductionContact;
 use fs_matdb::InterfaceSystemCard;
 use fs_material::electrical_interface::resolve_electrical_interface_state;

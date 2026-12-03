@@ -1,7 +1,7 @@
 //! Independent finite-gas decay and actual unequal radial inventories.
 
 use super::*;
-use crate::atmosphere::{
+use super::super::super::atmosphere::{
     atmosphere as gas, carrier_mass, controls as finite_controls, sorption as sorption_law,
 };
 use fs_couple::moisture::atmosphere::FiniteMoistureAtmosphere;

@@ -5,7 +5,7 @@ use fs_couple::render::plate::impact::relaxation::InitialMemory;
 use fs_phs::RelaxationBranch;
 
 fn update(young:f64,chi:Option<f64>)->ContactSourceUpdate {
-    ContactSourceUpdate {contact:"touch".into(),source:crate::common::source(young,chi)}
+    ContactSourceUpdate {contact:"touch".into(),source:super::super::common::source(young,chi)}
 }
 
 #[test]

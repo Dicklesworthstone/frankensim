@@ -1,6 +1,6 @@
 //! Authored radial specimens and native gas inventories; independent balances.
 use super::*;
-use crate::atmosphere::{
+use super::super::atmosphere::{
     atmosphere as gas, carrier_mass, controls as finite_controls, sorption as sorption_law,
 };
 use fs_couple::moisture::atmosphere::{
@@ -61,7 +61,7 @@ fn finite_radial_vapor_matches_analytic_uptake_desorption_and_continuation() {
         for finite_surface in [false, true] {
             let h = 0.004;
             let law = if finite_surface {
-                crate::surface::law([h; 2])
+                super::super::surface::law([h; 2])
             } else {
                 sorption_law(slope)
             };

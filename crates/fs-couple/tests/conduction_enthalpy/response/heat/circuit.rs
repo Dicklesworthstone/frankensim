@@ -1,6 +1,6 @@
 //! Shared circuit storage, nonlinear field, electrical/thermal contacts and radiation.
 use super::*;
-use crate::contacts::{
+use super::super::super::contacts::{
     binding as electrical_binding, contact_mesh, interface as electrical_interface,
     interface_context,
 };

@@ -40,9 +40,9 @@ use fs_system::elements::{Force, GapField, GapFieldState, Mass, Motion, SourceAc
 use fs_system::{NodeId, RouteTemperature, System, SystemBuilder, heat_sink};
 use fs_thermal::component::TimelineState;
 
-use crate::card::CardResistance;
-use crate::common::*;
-use crate::kernel::{CELLS, timeline, with_cx};
+use super::card::CardResistance;
+use super::common::*;
+use super::kernel::{CELLS, timeline, with_cx};
 
 /// The gap's admitted range [m], the module's and the element's.
 const LIMITS: [f64; 2] = [0.5, 1.5];
@@ -87,7 +87,7 @@ struct Row {
 }
 
 fn capacitor_storage() -> MaterialStorage {
-    let card = crate::source::scalar_card(
+    let card = super::source::scalar_card(
         ELECTRIC_PERMITTIVITY_PROPERTY,
         ELECTRIC_PERMITTIVITY_DIMS,
         1.0,
@@ -117,7 +117,7 @@ fn module_run(
     let resistors = coefficients(&thermal, cards, curves).unwrap().resistors;
     let (fluxes, charges, storage) = match fixture.field {
         Field::Capacitor => (vec![], vec![fixture.coordinate], capacitor_storage()),
-        Field::Inductor => (vec![fixture.coordinate], vec![], crate::gap_storage()),
+        Field::Inductor => (vec![fixture.coordinate], vec![], super::gap_storage()),
     };
     let circuit = MaterialCircuit::new_with_storage(
         fixture.netlist.clone(),
@@ -131,7 +131,7 @@ fn module_run(
     let mut model = MaterialFieldMotion::new(
         circuit,
         0,
-        crate::body(fixture.mass_kg),
+        super::body(fixture.mass_kg),
         fixture.velocity_m_s,
         LIMITS,
     )

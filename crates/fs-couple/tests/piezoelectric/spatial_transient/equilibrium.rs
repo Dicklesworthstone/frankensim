@@ -2,8 +2,8 @@
 //! Uniform fields give independent capacitor, Debye and Maxwell oracles. These
 //! authored SI sources make no experimental or nonlinear-material claim.
 use super::*;
-use crate::harmonic::thermal_memory_source;
-use crate::transient_load::resistor;
+use super::super::harmonic::thermal_memory_source;
+use super::super::transient_load::resistor;
 use fs_couple::piezoelectric::spatial::transient::load::ElectrodeDrive as Drive;
 
 const COUPLING: f64 = 12.0;

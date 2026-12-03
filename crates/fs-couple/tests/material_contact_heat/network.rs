@@ -248,7 +248,7 @@ fn late_network_refusal_rolls_back_material_refresh_motion_all_cells_and_observe
     let motion=s.mechanics().state().to_vec();let sources=s.mechanics().material_contacts().to_vec();
     let mut observer=MaterialObserver {fail_at:Some(2),..Default::default()};let saved=observer.clone();
     assert!(s.step_with_thermal_network(&mut thermal,&mut observer,&bindings(),thermal_config(5e-7),&[0.0;2],&gate,
-        |_,_|Ok(Some(crate::common::source(3e7,Some(0.4))))).is_err());
+        |_,_|Ok(Some(super::super::common::source(3e7,Some(0.4))))).is_err());
     assert_eq!(observer,saved);assert_eq!(thermal.cells(),&cells);assert_eq!(thermal.time_s(),0.0);
     assert_eq!(s.reservoirs(),stores);assert_eq!(s.mechanics().state(),motion);
     assert_eq!(s.mechanics().material_contacts(),sources);assert_eq!(s.mechanics().samples(),0);

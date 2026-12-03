@@ -146,7 +146,7 @@ fn finite_radial_sdirk_nonlinear_curved_surface_uses_each_stages_actual_humidity
         let air = gas(0.8, 0.4);
         let saved = air.clone();
         let dt = 0.1;
-        let faces = [None, Some(crate::surface::law([0.001, 0.005]))];
+        let faces = [None, Some(super::super::super::surface::law([0.001, 0.005]))];
         let candidate = air
             .advance_radial_sdirk2(
                 &field,

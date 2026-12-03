@@ -6,13 +6,13 @@ use fs_couple::friction_heat::rigid_cohesive::interval::*;
 fn stopping_then_static_hold_and_breakaway_keep_all_native_path_heat() {
     let (source, friction) = sources([0.6, 0.3], false);
     let incoming = 3.7e-4;
-    let mut owner = crate::interval::translation_fixture(&source, &friction, incoming);
-    let mut reference = crate::interval::translation_fixture(&source, &friction, incoming);
+    let mut owner = super::super::interval::translation_fixture(&source, &friction, incoming);
+    let mut reference = super::super::interval::translation_fixture(&source, &friction, incoming);
     let jump = v(owner.sites()[0].point().numerical().material().jump_m());
     let loads = balanced_load(Vec3::new(-0.4, 0.0, 0.0), jump);
     let duration = 0.02;
     let plain = reference
-        .advance_interval(loads, duration, crate::interval::controls())
+        .advance_interval(loads, duration, super::super::interval::controls())
         .unwrap();
     let initial = [10.0, 0.0];
     let mut heat = thermal(initial);
@@ -21,7 +21,7 @@ fn stopping_then_static_hold_and_breakaway_keep_all_native_path_heat() {
         &mut owner,
         loads,
         duration,
-        crate::interval::controls(),
+        super::super::interval::controls(),
         &mut heat,
         bodies(&source),
         &contact(&route),
@@ -85,7 +85,7 @@ fn stopping_then_static_hold_and_breakaway_keep_all_native_path_heat() {
         &mut owner,
         balanced_load(Vec3::new(-0.4, 0.2, 0.0), jump),
         0.007,
-        crate::interval::controls(),
+        super::super::interval::controls(),
         &mut heat,
         bodies(&source),
         &contact(&route),
@@ -110,7 +110,7 @@ fn stopping_then_static_hold_and_breakaway_keep_all_native_path_heat() {
         &mut owner,
         balanced_load(Vec3::new(-0.4, 0.3, 0.0), jump),
         0.002,
-        crate::interval::controls(),
+        super::super::interval::controls(),
         &mut heat,
         bodies(&source),
         &contact(&route),
@@ -136,7 +136,7 @@ fn stopping_then_static_hold_and_breakaway_keep_all_native_path_heat() {
 #[test]
 fn thermal_source_failure_after_native_stopping_restores_both_original_owners() {
     let (source, friction) = sources([0.6, 0.3], false);
-    let mut owner = crate::interval::translation_fixture(&source, &friction, 3.7e-4);
+    let mut owner = super::super::interval::translation_fixture(&source, &friction, 3.7e-4);
     let jump = v(owner.sites()[0].point().numerical().material().jump_m());
     let loads = balanced_load(Vec3::new(-0.4, 0.0, 0.0), jump);
     let mut heat = thermal([0.0; 2]);
@@ -153,7 +153,7 @@ fn thermal_source_failure_after_native_stopping_restores_both_original_owners() 
             &mut owner,
             loads,
             0.02,
-            crate::interval::controls(),
+            super::super::interval::controls(),
             &mut heat,
             bodies(&source),
             &contact(&route),
@@ -195,7 +195,7 @@ fn thermal_source_failure_after_native_stopping_restores_both_original_owners() 
         &mut owner,
         loads,
         0.02,
-        crate::interval::controls(),
+        super::super::interval::controls(),
         &mut heat,
         bodies(&source),
         &contact(&route),
@@ -238,7 +238,7 @@ fn an_intermediate_open_contact_cannot_hide_behind_a_closed_final_endpoint() {
     let jump = v(owner.sites()[0].point().numerical().material().jump_m());
     let loads = balanced_load(Vec3::new(-0.4, 0.0, 0.0), jump);
     let native = reference
-        .advance_interval(loads, 0.04, crate::interval::controls())
+        .advance_interval(loads, 0.04, super::super::interval::controls())
         .unwrap();
     assert!(native.sites[0].maximum_normal_jump_m > 0.0);
     assert!(reference.sites()[0].point().numerical().material().jump_m()[0] <= 0.0);
@@ -252,7 +252,7 @@ fn an_intermediate_open_contact_cannot_hide_behind_a_closed_final_endpoint() {
         &mut owner,
         loads,
         0.04,
-        crate::interval::controls(),
+        super::super::interval::controls(),
         &mut heat,
         bodies(&source),
         &contact(&route),

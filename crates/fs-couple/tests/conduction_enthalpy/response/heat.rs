@@ -1,7 +1,7 @@
 //! G1/G3/G4: nonlinear spatial material response and complete surface heat.
 //! All source numbers are manufactured; no empirical conductor claim is made.
 use super::*;
-use crate::{
+use super::super::{
     LINKS, REGIONS,
     heat::{interface, radiative},
 };

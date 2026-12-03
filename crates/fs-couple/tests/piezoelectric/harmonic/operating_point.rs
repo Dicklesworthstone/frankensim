@@ -21,7 +21,7 @@ const AREA: f64 = LENGTH * LENGTH;
 const VOLUME: f64 = AREA * LENGTH;
 
 fn thermal_model<'a>(cube: &'a Cube, temperature: f64, cx: &Cx<'_>) -> Model<'a> {
-    let (_, law) = crate::thermal_bias::source();
+    let (_, law) = super::super::thermal_bias::source();
     Model::assemble_thermal_materials(
         &cube.nodes,
         &cube.tets,
@@ -500,7 +500,7 @@ fn g1_acoustic_support_power_contains_only_motion_about_the_hot_dc_state() {
 
 #[test]
 fn g1_dc_shunt_supplies_storage_and_heat_are_separate_from_ac_power() {
-    use crate::transient_load::reactive::{capacitor, inductor};
+    use super::super::transient_load::reactive::{capacitor, inductor};
 
     with_cx(|cx, _| {
         let cube = cube(1);
@@ -520,12 +520,12 @@ fn g1_dc_shunt_supplies_storage_and_heat_are_separate_from_ac_power() {
             )
             .unwrap();
         let loads = [
-            HLoad::Resistive(crate::transient_load::resistor(resistance, [1, 0])),
+            HLoad::Resistive(super::super::transient_load::resistor(resistance, [1, 0])),
             HLoad::Reactive(ReactiveElectrodeLoad::SeriesRl {
                 electrodes: [1, 0],
                 inductor: inductor(inductance),
                 conductor: Some(
-                    crate::transient_load::resistor(winding_resistance, [1, 0]).conductor,
+                    super::super::transient_load::resistor(winding_resistance, [1, 0]).conductor,
                 ),
             }),
             HLoad::Reactive(ReactiveElectrodeLoad::Capacitor {

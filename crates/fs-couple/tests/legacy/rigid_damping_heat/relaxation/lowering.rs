@@ -14,11 +14,11 @@
 //! equilibrium spring beside the branch, against `memory_graph` with that spring.
 
 use super::*;
-use crate::graph::lowering::{
+use super::super::super::graph::lowering::{
     CurveLaw, admit, curve, curved, fixture_cards, fixture_laws, interface_card, lower,
     lowered_mass, module_curve, observe, pairing, sourced, temperature_bits, under,
 };
-use crate::graph::with_cx;
+use super::super::super::graph::with_cx;
 use fs_exec::CancelGate;
 use fs_matdb::{InterpolationPolicy, PropertyValue};
 use fs_material::visco::temperature::TemperatureShiftModel;

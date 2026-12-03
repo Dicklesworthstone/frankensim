@@ -1,7 +1,7 @@
 //! Physical finite-bath feedback and real unequal-shell temporal error scales.
 
 use super::*;
-use crate::{atmosphere as air, solution as bath};
+use super::super::super::{atmosphere as air, solution as bath};
 use fs_couple::moisture::solution::FiniteMoistureSolution;
 
 const WATER_DENSITY: f64 = 0.018 / bath::WATER_VOLUME;

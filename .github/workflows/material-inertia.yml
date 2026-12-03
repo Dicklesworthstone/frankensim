@@ -89,16 +89,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo test -p fs-solid --test frames_rods_shells -- frame2d_material:: frame2d_viscosity:: --test-threads=1
-          cargo test -p fs-couple --test frame_vibration --test frame_vibration_material --test frame_vibration_thermal --test coupled_damping_update --test coupled_coefficient_update -- --test-threads=1
+          cargo test -p fs-couple --test structural_frames_solids -- frame_vibration:: frame_vibration_material:: frame_vibration_thermal:: --test-threads=1
+          cargo test -p fs-couple --test modal_coupled -- coupled_damping_update:: coupled_coefficient_update:: --test-threads=1
           cargo build -p fs-couple --example frame_vibration
       - name: Source-bound normal contact through the original finite-patch law
         run: cargo test -p fs-contact --test source_point -- --test-threads=1
       - name: Contact work deposited in finite material thermal storage
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test material_contact_heat -- --test-threads=1
+        run: cargo test -p fs-couple --test adhesive_contact_friction material_contact_heat:: -- --test-threads=1
       - name: Source-bound contact in actual coupled impact dynamics
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test material_impact -- --test-threads=1
+        run: cargo test -p fs-couple --test adhesive_contact_friction material_impact:: -- --test-threads=1
       - name: Source envelope at actual implicit effort and endpoint publication
         if: ${{ !cancelled() }}
         run: cargo test -p fs-couple --lib render::plate::impact::material::tests -- --test-threads=1

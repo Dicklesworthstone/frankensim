@@ -1,6 +1,6 @@
 //! Solution activity drives actual native geometry and wet mechanical inertia.
 use super::*;
-use crate::{atmosphere as air, solution as bath};
+use super::super::super::{atmosphere as air, solution as bath};
 
 #[test]
 fn finite_solution_radial_uptake_drives_native_shape_and_wet_inertia() {

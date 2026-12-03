@@ -24,11 +24,11 @@ use fs_em::spatial::vector_potential::induction::hysteretic::{
 use fs_em::winding::nonlinear::resistors::GraphResistorMaterial;
 
 use super::*;
-use crate::hysteretic::data::{
+use super::super::hysteretic::data::{
     CAPACITY, DT, GRAPH_R, Mode, assert_field, circuit, controls, core_heat, cube, material,
     pinning_heat, voltage_endpoint,
 };
-use crate::hysteretic::{caloric, cells as module_cells, regions, thermal};
+use super::super::hysteretic::{caloric, cells as module_cells, regions, thermal};
 
 type PlayWinding = SpatialWinding<
     'static,

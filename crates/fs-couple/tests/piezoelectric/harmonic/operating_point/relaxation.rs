@@ -25,7 +25,7 @@ pub(crate) fn source(
     ResolvedThermalTensorPiezoelectric,
     RelaxingTensorPiezoelectric,
 ) {
-    let (original, _) = crate::thermal_bias::source();
+    let (original, _) = super::super::super::thermal_bias::source();
     let mut claims = original.claims().clone();
     let temperature = QuantitySpec::semantic(SemanticType::new(
         QuantityKind::AbsoluteTemperature,

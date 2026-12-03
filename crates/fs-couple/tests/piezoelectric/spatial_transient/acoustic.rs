@@ -56,7 +56,7 @@ fn g1_incident_sound_couples_motion_shunt_heat_and_intrinsic_memory_without_lost
         with_cx(|cx, _| {
             let cube = cube(1);
             let n = cube.nodes.len();
-            let (base, loss) = crate::harmonic::relaxation::fixture(
+            let (base, loss) = super::super::harmonic::relaxation::fixture(
                 Some((0.5, 0.7e-6)), Some((0.8 * EPSILON[2], 1e-6)), FRAME,
             );
             let materials = [base];
@@ -97,7 +97,7 @@ fn g1_incident_sound_couples_motion_shunt_heat_and_intrinsic_memory_without_lost
             let (tau_m, tau_p, dt, resistance) = (0.7e-6, 1e-6, 2e-7, 1e4);
             let h = 0.5 * dt;
             let z = medium.characteristic_impedance_pa_s_m() / (LENGTH * LENGTH);
-            let loads = [crate::transient_load::resistor(resistance, [1, 0])];
+            let loads = [super::super::transient_load::resistor(resistance, [1, 0])];
             let (mut x, mut v, mut voltage, mut polarization, mut maxwell_force) =
                 (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
             for incident in [1e5, -5e4, 0.0, 0.0] {

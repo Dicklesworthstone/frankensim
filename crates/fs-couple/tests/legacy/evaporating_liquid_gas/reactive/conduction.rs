@@ -1,6 +1,6 @@
 //! Chemistry, phase transfer, finite walls and native thermal/flow publish together.
 use super::*;
-use crate::conduction::{film, joint_controls, thermal_controls, with_wall};
+use super::super::conduction::{film, joint_controls, thermal_controls, with_wall};
 use fs_couple::liquid_gas::evaporation::conduction::advance_liquid_surfaces_with_gas_and_radiative_conduction;
 use fs_lbm::material::free_surface::enthalpy::{
     FreeSurfaceCellHeat,

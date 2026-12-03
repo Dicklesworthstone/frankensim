@@ -39,9 +39,9 @@
 #![allow(clippy::float_cmp)]
 
 use super::*;
-use crate::driven::{controls as pair_controls, effort, pair_input};
-use crate::driven_network::{cycle_bodies, cycle_links, cycle_routes, graph_controls, graph_input, held};
-use crate::graph::{ModuleLaw, node, run_counting, sink};
+use super::driven::{controls as pair_controls, effort, pair_input};
+use super::driven_network::{cycle_bodies, cycle_links, cycle_routes, graph_controls, graph_input, held};
+use super::graph::{ModuleLaw, node, run_counting, sink};
 use fs_couple::rigid_damping_heat::RigidDampingThermalReport;
 use fs_couple::rigid_damping_heat::driven::network::{
     DrivenNetworkDampingImplicitConfig, advance_candidate as advance_cycle,

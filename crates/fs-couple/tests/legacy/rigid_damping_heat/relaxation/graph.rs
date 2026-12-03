@@ -35,7 +35,7 @@
 
 use super::temperature::arrhenius;
 use super::*;
-use crate::graph::{node, run_counting, sink};
+use super::super::graph::{node, run_counting, sink};
 use fs_couple::rigid_damping_heat::relaxation::temperature::{
     CalibratedRelaxationDamping, advance_candidate as advance_shifted_memory,
     advance_implicit_candidate as advance_shifted_memory_implicit,

@@ -157,7 +157,7 @@ fn history_with_links<'a>(
                 },
                 boundary: fs_thermal::enthalpy::Boundary {
                     source_w: if i == 2 { source_w } else { 0.0 },
-                    ..crate::common::boundary()
+                    ..super::super::super::common::boundary()
                 },
             }),
         });
@@ -381,7 +381,7 @@ fn nonlinear_contacts_material_resistance_and_thermal_field_storage_share_one_en
             let material = MaterialNetwork {
                 cells: &cells,
                 resistors: &resistors,
-                links: &crate::LINKS,
+                links: &super::super::super::LINKS,
             };
             let contacts = [binding(&cards, &interface, &contact_context, FRACTION)];
             let mut thermal = history(&curves, &field_curve, 1.0);
@@ -511,7 +511,7 @@ fn nonlinear_field_trials_refuse_missing_owners_and_preserve_all_accepted_histor
     let material = MaterialNetwork {
         cells: &cells,
         resistors: &resistors,
-        links: &crate::LINKS,
+        links: &super::super::super::LINKS,
     };
     let thermal = history(&curves, &field_curve, 0.0);
     let contacts = [binding(&cards, &interface, &contact_context, FRACTION)];

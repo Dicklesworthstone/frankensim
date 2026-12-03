@@ -1,7 +1,7 @@
 //! G1/G3/G4: complete heat transfer and nonlinear material field storage.
 //! Manufactured sources verify coupled equations, not empirical material data.
 use super::*;
-use crate::{
+use super::super::super::super::{
     REGIONS,
     heat::{interface as thermal_interface, radiative},
 };

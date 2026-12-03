@@ -166,7 +166,7 @@ fn nonlinear_bulk_and_contact_temperature_response_share_current_and_voltage_hea
         let bulk = MaterialNetwork {
             cells: &cells,
             resistors: &[],
-            links: &crate::LINKS,
+            links: &super::super::LINKS,
         };
         let electrical = ElectricalContactNetwork {
             bulk: &bulk,
@@ -202,7 +202,7 @@ fn nonlinear_bulk_and_contact_temperature_response_share_current_and_voltage_hea
                     &original,
                     drive,
                     &bindings,
-                    &crate::REGIONS,
+                    &super::super::REGIONS,
                     1e-12,
                     limits(),
                     field_controls(),

@@ -727,13 +727,13 @@ fn accelerating_fiber_heat_uses_actual_material_midpoint_and_refusal_keeps_suppo
         let make = || {
             base(cx, gate, 7800.0)
                 .with_tensioned_fiber_ribbon(
-                    crate::fiber_ribbon::fibers(1, 1, 1300.0, 3e9, 50.0, 40.0, 48000, gate),
+                    super::super::fiber_ribbon::fibers(1, 1, 1300.0, 3e9, 50.0, 40.0, 48000, gate),
                     0.4,
                     ribbon_limits(),
                     gate,
                 )
                 .unwrap()
-                .with_fiber_support_motion(0.0, crate::fiber_ribbon::support_limits(), gate)
+                .with_fiber_support_motion(0.0, super::super::fiber_ribbon::support_limits(), gate)
                 .unwrap()
                 .with_bow_interface(0, dry_source(340.0))
                 .unwrap()

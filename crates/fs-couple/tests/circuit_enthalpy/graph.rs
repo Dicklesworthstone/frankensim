@@ -40,9 +40,9 @@ use fs_system::circuit::KirchhoffCircuit;
 use fs_system::{NodeId, RouteTemperature, System, SystemBuilder, heat_sink};
 use fs_thermal::component::TimelineState;
 
-use crate::card::CardResistance;
-use crate::common::*;
-use crate::kernel::{CELLS, timeline, with_cx};
+use super::card::CardResistance;
+use super::common::*;
+use super::kernel::{CELLS, timeline, with_cx};
 
 /// One accepted interval: the circuit's differential state (inductor flux
 /// linkages \[Wb\], then capacitor charges \[C\]), the two cells' temperatures

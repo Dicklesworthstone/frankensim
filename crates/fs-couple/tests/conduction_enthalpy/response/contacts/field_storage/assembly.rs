@@ -1,7 +1,7 @@
 //! A distinct finite native link reaches nonlinear current and field storage.
 //! Manufactured heat-law data; actual fluid implementations use this SAME trait.
 use super::*;
-use crate::REGIONS;
+use super::super::super::super::REGIONS;
 use fs_couple::circuit_enthalpy::{
     CircuitThermalCoefficients,
     conduction::{
@@ -139,7 +139,7 @@ fn fixture<R>(
     let bulk = MaterialNetwork {
         cells: &cells,
         resistors: &resistors,
-        links: &crate::LINKS,
+        links: &super::super::super::super::LINKS,
     };
     let electrical = ElectricalContactNetwork {
         bulk: &bulk,

@@ -30,7 +30,7 @@ fn material(cp:f64)->MaterialCard {
         process:"synthetic".into(),revision:0},claims,vec![]).unwrap()
 }
 fn interface(card:&MaterialCard)->InterfaceSystemCard {
-    crate::common::bind(card,card,Some(0.4),0.0).normal_state().elastic().interface().card().clone()
+    super::super::super::common::bind(card,card,Some(0.4),0.0).normal_state().elastic().interface().card().clone()
 }
 fn cards<'a>(card:&'a MaterialCard,interface:&'a InterfaceSystemCard)->PointContactMaterialCards<'a> {
     PointContactMaterialCards {surface_a:card,surface_b:card,interface,

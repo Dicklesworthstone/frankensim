@@ -1,7 +1,7 @@
 //! Curved-shell diffusion and the actual finite aqueous inventory.
 //! Authored analytical fixtures; no measured material-validation claim.
 use super::*;
-use crate::{atmosphere as air, solution as bath};
+use super::super::{atmosphere as air, solution as bath};
 use fs_couple::moisture::solution::{
     FiniteMoistureSolution, RadialMoistureParticipant, SolutionMoistureError,
 };

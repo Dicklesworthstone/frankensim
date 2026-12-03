@@ -32,9 +32,9 @@ use fs_thermal::enthalpy::conduction::ConductiveLink;
 use fs_thermal::enthalpy::conduction::implicit::contact::ImplicitContactLaw;
 
 use super::*;
-use crate::graph::{BodyResistor, Row, STEPS, TOLERANCE_J, graph_run, module_row};
-use crate::graph_caloric::closed;
-use crate::kernel::{CellConductors, conduction, graph, ledger_closes, timeline, with_cx};
+use super::super::super::graph::{BodyResistor, Row, STEPS, TOLERANCE_J, graph_run, module_row};
+use super::super::super::graph_caloric::closed;
+use super::super::super::kernel::{CellConductors, conduction, graph, ledger_closes, timeline, with_cx};
 
 /// Bounds of the kernel's states against heat.rs's closed forms on them,
 /// over every variant: the current \[A\], the sink's heat balance, the total

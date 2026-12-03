@@ -1,6 +1,6 @@
 //! Authored finite-solution/coating laws checked against independent balances.
 use super::*;
-use crate::solution as aqueous;
+use super::super::solution as aqueous;
 use fs_couple::moisture::{
     radial::{
         MoistureRadial, MoistureRadialGeometry, RadialMoistureSymmetry,

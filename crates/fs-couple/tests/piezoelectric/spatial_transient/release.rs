@@ -2,7 +2,7 @@
 //! The operation has no duration, impulse or work. Subsequent redistribution
 //! follows the same native constitutive/circuit memories, including thermal bias.
 use super::*;
-use crate::harmonic::thermal_memory_source;
+use super::super::harmonic::thermal_memory_source;
 use fs_couple::piezoelectric::spatial::transient::load::ElectrodeDrive as Drive;
 use fs_couple::piezoelectric::spatial::transient::load::reactive::{
     ReactiveElectrodeLoad as Reactive, ReactiveElectrodeState as Storage,
@@ -388,7 +388,7 @@ fn g3_g4_release_preserves_moving_supports_and_refuses_invalid_or_cancelled_chan
 
 #[test]
 fn g1_reactive_release_preserves_external_flux_charge_and_total_energy() {
-    use crate::transient_load::reactive::{capacitor, inductor};
+    use super::super::transient_load::reactive::{capacitor, inductor};
     with_cx(|cx, _| {
         let cube = cube(1);
         let (model, law) = thermal_model(&cube, cx);

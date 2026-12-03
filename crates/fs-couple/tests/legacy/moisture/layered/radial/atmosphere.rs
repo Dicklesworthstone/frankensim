@@ -1,6 +1,6 @@
 //! G1/G3 finite gas with original coated bodies and independent physical balances.
 use super::*;
-use crate::atmosphere::{atmosphere as gas, carrier_mass, controls as gas_controls};
+use super::super::super::atmosphere::{atmosphere as gas, carrier_mass, controls as gas_controls};
 use fs_couple::moisture::{
     atmosphere::AtmosphereMoistureError,
     radial::layered::atmosphere::LayeredRadialMoistureParticipant,

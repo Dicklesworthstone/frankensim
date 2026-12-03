@@ -2,8 +2,8 @@
 //! These reuse the explicit synthetic C0/epsilon_infinity source roles; no
 //! experimental loss, thermal receiver or broad-band material fit is inferred.
 use super::*;
-use crate::harmonic::relaxation::fixture;
-use crate::transient_load::{reactive::inductor, resistor};
+use super::super::harmonic::relaxation::fixture;
+use super::super::transient_load::{reactive::inductor, resistor};
 use fs_couple::piezoelectric::spatial::transient::load::{
     ElectrodeDrive as Drive,
     reactive::{

@@ -152,14 +152,14 @@ jobs:
         run: cargo run --manifest-path tools/bootstrap/Cargo.toml
       - name: Material multimode reeds and retained pressure feedback
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test modal_aperture -- --test-threads=1
+        run: cargo test -p fs-couple --test acoustics_wind_flue modal_aperture:: -- --test-threads=1
       - name: Interior and exterior gas at flanged modal openings
         if: ${{ !cancelled() }}
         run: |
           cargo test -p fs-duct --lib flanged:: -- --test-threads=1
       - name: Native source-file policy and unchanged physical audio
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test music_render_wind self_contained -- --test-threads=1
+        run: cargo test -p fs-couple --test acoustics_wind_flue music_render_wind::self_contained -- --test-threads=1
       - name: Current Nolle source feedback and transactional flute state
         if: ${{ !cancelled() }}
         run: |
@@ -167,7 +167,7 @@ jobs:
       - name: Matched exterior reaction and instrument pressure
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p fs-couple --test baffled_environment -- --test-threads=1
+          cargo test -p fs-couple --test acoustics_wind_flue baffled_environment:: -- --test-threads=1
           cargo check -p fs-couple --example two_sided_reed
           demo="$(mktemp -d)"
           cargo run -p fs-couple --example two_sided_reed -- "$demo/exterior293.wav" 0.12 900 293.15
@@ -175,7 +175,7 @@ jobs:
       - name: Nonlinear mouth loss and physical flute pressure
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p fs-couple --no-fail-fast --test contraction_loss --test flue_contraction -- --test-threads=1
+          cargo test -p fs-couple --no-fail-fast --test acoustics_wind_flue -- contraction_loss:: flue_contraction:: --test-threads=1
           cargo test -p fs-couple --lib flue_loop::mouth_loss:: -- --test-threads=1
           demo="$(mktemp -d)"
           cargo run -p fs-couple --example flue_contraction -- "$demo/linear.wav" none 101325 1
@@ -197,24 +197,26 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo test -p fs-vfit --no-fail-fast --test fractional_waveguide --test fractional_network --test waveguide_pair -- --test-threads=1
-          cargo test -p fs-couple --no-fail-fast --test fractional_tubes --test fractional_flue --test fractional_viscothermal --test two_sided_aperture --test two_sided_pressure -- --test-threads=1
+          cargo test -p fs-couple --no-fail-fast --test acoustics_wind_flue -- fractional_tubes:: fractional_flue:: fractional_viscothermal:: two_sided_aperture:: two_sided_pressure:: --test-threads=1
       - name: Material walls and multi-outlet flute pressure
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test material_duct_wall -- --test-threads=1
+        run: cargo test -p fs-couple --test strings_plates_percussion material_duct_wall:: -- --test-threads=1
       - name: Source-bound interfaces, string loads and plucks
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --no-fail-fast --test force_program --test modal_friction_interface --test material_bow_interface -- --test-threads=1
+        run: |
+          cargo test -p fs-couple --no-fail-fast --test adhesive_contact_friction -- force_program:: modal_friction_interface:: --test-threads=1
+          cargo test -p fs-couple --no-fail-fast --test strings_plates_percussion material_bow_interface:: -- --test-threads=1
       - name: Shared circular and slit momentum with coupled duct and flute feedback
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p fs-couple --no-fail-fast --test slit_channel --test circular_channel -- --test-threads=1
+          cargo test -p fs-couple --no-fail-fast --test acoustics_wind_flue -- slit_channel:: circular_channel:: --test-threads=1
           cargo test -p fs-couple --lib dg_port:: -- --test-threads=1
           cargo test -p fs-couple --lib flue_loop::dg::performance::tests::channels -- --test-threads=1
       - name: Two-sided material reed physics and exterior pressure
         if: ${{ !cancelled() }}
         run: |
           cargo test -p fs-vfit --test waveguide_pair -- --test-threads=1
-          cargo test -p fs-couple --no-fail-fast --test two_sided_aperture --test two_sided_pressure -- --test-threads=1
+          cargo test -p fs-couple --no-fail-fast --test acoustics_wind_flue -- two_sided_aperture:: two_sided_pressure:: --test-threads=1
           cargo check -p fs-couple --example two_sided_reed
       - name: Regional TMM gas ports and uniform parity
         if: ${{ !cancelled() }}
@@ -226,7 +228,7 @@ jobs:
           cargo test -p fs-couple --lib render::schedule::reed:: -- --test-threads=1
       - name: Gas reed wind and ensemble CLI PCM
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test reed_gas_mixture -- --test-threads=1
+        run: cargo test -p fs-couple --test acoustics_wind_flue reed_gas_mixture:: -- --test-threads=1
       - name: Uniform and regional material bending loss through coupled sound
         if: ${{ !cancelled() }}
         run: |
@@ -238,10 +240,12 @@ jobs:
           cargo test -p fs-material --no-fail-fast --test surfaces_interfaces_governance linear_interface:: -- --test-threads=1
       - name: Material torsion in surface bow contact and scheduled pressure
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test material_string_torsion -- --test-threads=1
+        run: cargo test -p fs-couple --test strings_plates_percussion material_string_torsion:: -- --test-threads=1
       - name: Simultaneous material bows and original friction playback
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --no-fail-fast --test modal_multi_friction --test material_multi_bow --test modal_friction --test music_render_friction -- --test-threads=1
+        run: |
+          cargo test -p fs-couple --no-fail-fast --test adhesive_contact_friction -- modal_multi_friction:: modal_friction:: --test-threads=1
+          cargo test -p fs-couple --no-fail-fast --test strings_plates_percussion -- material_multi_bow:: music_render_friction:: --test-threads=1
       - name: Independent hereditary blades and acoustic networks
         if: ${{ !cancelled() }}
         run: |
@@ -249,11 +253,10 @@ jobs:
       - name: Retained scalar and symmetric plate material physics
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p fs-couple --test plate_aperture -- --test-threads=1
-          cargo test -p fs-couple --test opposed_plate_aperture -- --test-threads=1
+          cargo test -p fs-couple --test acoustics_wind_flue -- plate_aperture:: opposed_plate_aperture:: --test-threads=1
       - name: Regional material geometry in shared string body and cavity mechanics
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test material_plate_chart_bank -- --test-threads=1
+        run: cargo test -p fs-couple --test strings_plates_percussion material_plate_chart_bank:: -- --test-threads=1
       - name: Named gas material admission and pressure response
         if: ${{ !cancelled() }}
         run: |
@@ -265,8 +268,8 @@ jobs:
       - name: Mixture wind and ensemble CLI PCM
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p fs-couple --test music_render_wind gas_mixture:: -- --test-threads=1
-          cargo test -p fs-couple --test music_render_wind material_modal:: -- --test-threads=1
+          cargo test -p fs-couple --test acoustics_wind_flue music_render_wind::gas_mixture:: -- --test-threads=1
+          cargo test -p fs-couple --test acoustics_wind_flue music_render_wind::material_modal:: -- --test-threads=1
       - name: Source-bound finite thermal storage gas and piston mechanics
         if: ${{ !cancelled() }}
         run: |
@@ -283,14 +286,14 @@ jobs:
         run: cargo test -p fs-solid --test frames_rods_shells valve_material_field:: -- --test-threads=1
       - name: Material-to-acoustic integration in an explicit gas
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test material_valve_assembly -- --test-threads=1
+        run: cargo test -p fs-couple --test strings_plates_percussion material_valve_assembly:: -- --test-threads=1
       - name: Shared homogeneous and layered bowed-string material physics
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test bowed_material_gas -- --test-threads=1
+        run: cargo test -p fs-couple --test strings_plates_percussion bowed_material_gas:: -- --test-threads=1
       - name: Shared-body sympathetic material strings
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p fs-couple --test material_string_bank -- --test-threads=1
+          cargo test -p fs-couple --test strings_plates_percussion material_string_bank:: -- --test-threads=1
           cargo test -p fs-couple --lib bowed_string::runtime::reciprocal::bank::interfaces:: -- --test-threads=1
       - name: Retained single-string reciprocal material tests
         if: ${{ !cancelled() }}
@@ -301,7 +304,7 @@ jobs:
         run: cargo test -p fs-couple --lib cavity_modal -- --test-threads=1
       - name: Reciprocal material strings bodies cavities and scheduled sound
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test reciprocal_cavity -- --test-threads=1
+        run: cargo test -p fs-couple --test acoustics_wind_flue reciprocal_cavity:: -- --test-threads=1
       - name: Upload complete native Cargo output
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

@@ -1,6 +1,6 @@
 //! Native current-dependent contact work heats both original finite bodies.
 use super::*;
-use crate::response::{boundary_response, controls};
+use super::super::response::{boundary_response, controls};
 use fs_couple::circuit_enthalpy::conduction::spatial::response::{
     SpatialConductionResponseEnthalpyCandidate, step_spatial_conduction_response_candidate,
 };

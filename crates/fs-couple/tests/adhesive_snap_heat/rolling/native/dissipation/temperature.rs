@@ -1,7 +1,7 @@
 //! Actual caloric temperatures retain the complete loaded native rolling cycle.
 
 use super::{DT, binding, controls as native_controls, events, fixture, thermal};
-use crate::{angular_temperature as temperature, close};
+use super::super::super::super::{angular_temperature as temperature, close};
 use fs_couple::friction_heat::adhesive::snap::{
     JkrSnapHeatError,
     rolling::dissipation::{

@@ -9,8 +9,8 @@ use fs_material::phase::ResolvedHeatCapacityCurve;
 use fs_material::state_point::MaterialPropertySelection;
 use fs_system::circuit::ResistanceLaw;
 
-use crate::common::point;
-use crate::kernel::enthalpy_at;
+use super::common::point;
+use super::kernel::enthalpy_at;
 
 /// The fixture's resistor, resolved as the module's `coefficients` resolves
 /// it: the card's conductor at the phase state of the cell, here the state

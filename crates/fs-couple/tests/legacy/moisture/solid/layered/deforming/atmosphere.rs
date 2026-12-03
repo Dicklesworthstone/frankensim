@@ -1,7 +1,7 @@
 //! Coupled finite-vapor/swelling references through the public native owners.
 //! The coefficients are authored numerical fixtures, not measured wood data.
 use super::*;
-use crate::atmosphere as air;
+use super::super::super::super::atmosphere as air;
 use fs_couple::moisture::atmosphere::AtmosphereMoistureError;
 use fs_couple::moisture::solid::MoistureSpatialAtmosphereControls;
 

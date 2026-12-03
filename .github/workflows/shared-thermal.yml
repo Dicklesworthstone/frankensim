@@ -136,7 +136,7 @@ jobs:
         run: cargo test -p fs-material --test laminate_sections sheet:: -- --test-threads=1
       - name: Independent sheet bending on the actual DKT and modal owners
         if: ${{ !cancelled() }}
-        run: cargo test -p fs-couple --test sheet_plate -- --test-threads=1
+        run: cargo test -p fs-couple --test strings_plates_percussion sheet_plate:: -- --test-threads=1
       - name: Textile catalog to native material pack and physical sheet
         if: ${{ !cancelled() }}
         shell: bash
@@ -171,7 +171,7 @@ jobs:
         shell: bash
         run: |
           cargo test -p fs-material --lib section_temperature -- --test-threads=1
-          cargo test -p fs-couple --test heated_constrained_section -- --test-threads=1
+          cargo test -p fs-couple --test conduction_enthalpy_area heated_constrained_section:: -- --test-threads=1
           cargo test -p fs-couple --example heated_section_sound -- --test-threads=1
       - name: Shared fallible material residual bridge
         if: ${{ !cancelled() }}
@@ -189,7 +189,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --no-fail-fast -p fs-couple --test circuit_enthalpy --test circuit_material_network --test conduction_enthalpy -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/circuit-thermal.log"
+          {
+            cargo test --no-fail-fast -p fs-couple --test electrothermal_circuits -- circuit_enthalpy:: circuit_material_network:: --test-threads=1
+            cargo test --no-fail-fast -p fs-couple --test conduction_enthalpy_area conduction_enthalpy:: -- --test-threads=1
+          } 2>&1 | tee "$RUNNER_TEMP/circuit-thermal.log"
       - name: Retain integration diagnostics and resolved dependency lock
         if: always()
         run: |

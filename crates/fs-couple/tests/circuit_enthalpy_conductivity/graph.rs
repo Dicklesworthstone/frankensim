@@ -44,9 +44,9 @@ use fs_system::circuit::{
 use fs_system::{NodeId, RouteTemperature, System, SystemBuilder, SystemError, heat_sink};
 use fs_thermal::component::TimelineState;
 
-use crate::common::{self, DESTINATIONS, config, initial, input, point};
-use crate::kernel::{CELLS, enthalpy_at, timeline, with_cx};
-use crate::{AXES, CURRENT_AXIS, CURRENT_DENSITY, coefficients, field_caloric, field_material};
+use super::common::{self, DESTINATIONS, config, initial, input, point};
+use super::kernel::{CELLS, enthalpy_at, timeline, with_cx};
+use super::{AXES, CURRENT_AXIS, CURRENT_DENSITY, coefficients, field_caloric, field_material};
 
 /// A resistor of the module's fixtures as its conductivity step resolves it:
 /// the seed conductor of the original circuit at the phase state of the
@@ -430,9 +430,9 @@ fn the_declared_graph_reproduces_field_and_temperature_feedback() {
     let fixture = Fixture::new(
         [a, b],
         [ca, cb],
-        &[crate::query(300.0), point(300.0)],
+        &[super::query(300.0), point(300.0)],
         [&AXES, &[]],
-        crate::conductivity_controls().into(),
+        super::conductivity_controls().into(),
     );
     // On the export of 1e611fdf33 with series 1-8 the two agree within
     // 3.5e-9 K, 9.2e-12 C and 9.9e-12 J at every interval: the module's
@@ -489,7 +489,7 @@ fn the_declared_graph_reproduces_a_steep_current_law_only_relaxed() {
     let start = point(300.0)
         .with_quantity("J", QuantitySpec::dimensional(CURRENT_DENSITY), 0.0)
         .unwrap();
-    let relaxed = crate::conductivity_controls().with_relaxation(0.5).unwrap();
+    let relaxed = super::conductivity_controls().with_relaxation(0.5).unwrap();
     let fixture = Fixture::new(
         [a, b],
         [ca, cb],
@@ -512,7 +512,7 @@ fn the_declared_graph_reproduces_a_steep_current_law_only_relaxed() {
     // the first interval: the module refuses its step, the kernel's circuit
     // its proposal.
     let unrelaxed = Fixture {
-        iteration: crate::conductivity_controls().into(),
+        iteration: super::conductivity_controls().into(),
         ..fixture
     };
     assert!(matches!(
