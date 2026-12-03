@@ -90,9 +90,8 @@ fn zeroed<T:Clone>(n:usize,value:T)->Result<Vec<T>,HelmholtzError> {
     let mut v=Vec::new();v.try_reserve_exact(n).map_err(|_|HelmholtzError::AllocationFailed{what:"reciprocal acoustic workspace"})?;
     v.resize(n,value);Ok(v)
 }
-fn add_symmetric(h:&mut [C64],n:usize,i:usize,j:usize,value:f64) {
-    let (a,b)=if i<=j {(i,j)}else{(j,i)};
-    h[a*n+b].re+=value;h[b*n+a]=h[a*n+b];
+fn add_upper_real(h: &mut [C64], n: usize, i: usize, j: usize, value: f64) {
+    h[i.min(j) * n + i.max(j)].re += value;
 }
 
 impl<'s> Prepared<'s> {
@@ -179,10 +178,12 @@ impl<'s> Prepared<'s> {
     fn assemble(&self,k:f64,cancelled:&mut impl FnMut()->bool)->Result<(Vec<C64>,Vec<Wave>),HelmholtzError> {
         let nf=self.facets.len();let nv=self.vertices;let n=self.unknowns();
         let mut h=zeroed(n*n,C64::ZERO)?;let mut at=0;
+        // Accumulate the original upper entries in pair order. The Gram
+        // assembly fills the lower triangle once after adding outgoing waves.
         for i in 0..nf {
             poll(cancelled)?;
             for a in 0..nv {
-                h[(nv+i)*n+a]=C64::from_re(self.k0[i*nv+a]);h[a*n+nv+i]=h[(nv+i)*n+a];
+                h[a * n + nv + i] = C64::from_re(self.k0[i * nv + a]);
             }
         }
         for i in 0..nf {for j in i..nf {
@@ -204,16 +205,18 @@ impl<'s> Prepared<'s> {
                     }
                 }
             }}
-            h[(nv+i)*n+nv+j]=C64::from_re(pair.single);h[(nv+j)*n+nv+i]=h[(nv+i)*n+nv+j];
+            h[(nv + i) * n + nv + j] = C64::from_re(pair.single);
             for u in 0..3 {
-                h[(nv+i)*n+b.ids[u]].re+=kij[u];h[b.ids[u]*n+nv+i]=h[(nv+i)*n+b.ids[u]];
-                if i!=j {h[(nv+j)*n+a.ids[u]].re+=kji[u];h[a.ids[u]*n+nv+j]=h[(nv+j)*n+a.ids[u]];}
+                h[b.ids[u] * n + nv + i].re += kij[u];
+                if i != j {
+                    h[a.ids[u] * n + nv + j].re += kji[u];
+                }
                 for v in 0..3 {
                     if i==j && v<u {continue;}
                     let moment=if i==j {0.5*pair.shape[u][v]+0.5*pair.shape[v][u]}else{pair.shape[u][v]};
                     let value=k*k*dot(a.normal,b.normal)*moment-dot(a.curl[u],b.curl[v])*pair.single;
                     let multiplicity=if i!=j && a.ids[u]==b.ids[v] {2.0}else{1.0};
-                    add_symmetric(&mut h,n,a.ids[u],b.ids[v],multiplicity*value);
+                    add_upper_real(&mut h, n, a.ids[u], b.ids[v], multiplicity * value);
                 }
             }
         }}
@@ -314,7 +317,10 @@ fn regular_real(k:f64,r:f64)->(f64,f64) {
     let z=k*r;let sine=det::sin(0.5*z);
     let numerator=if z.abs()<1e-3 {
         let z2=z*z;z2*(0.5+z2*(-0.125+z2/144.0))
-    }else{det::cos(z)+z*det::sin(z)-1.0};
+    } else {
+        let (sin_z, cos_z) = det::sin_cos(z);
+        cos_z + z * sin_z - 1.0
+    };
     (-2.0*sine*sine/(4.0*PI*r),numerator/(4.0*PI*r*r*r))
 }
 struct Wave {weight:f64,coefficients:Vec<C64>}
@@ -334,7 +340,8 @@ impl Prepared<'_> {
             let derivative=C64::new(0.0,-k*dot(f.normal,direction));
             for sample in &f.samples {
                 let phase=-k*dot(direction,sample.point);
-                let value=C64::new(det::cos(phase),det::sin(phase)).scale(sample.weight);
+                let (sine, cosine) = det::sin_cos(phase);
+                let value = C64::new(cosine, sine).scale(sample.weight);
                 out[self.vertices+i]=out[self.vertices+i]+value;
                 for a in 0..3 {out[f.ids[a]]=out[f.ids[a]]+(value*derivative).scale(sample.shape[a]);}
             }
