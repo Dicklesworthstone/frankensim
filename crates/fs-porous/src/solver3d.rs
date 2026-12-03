@@ -25,13 +25,12 @@ use crate::solver1d::{
     ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG, EnthalpyGaugeContract, FaceFluxMode,
     GAS_SATURATION_FLOOR, Geometry1d, OIL_FORMATION_ENTHALPY_298K_J_KG, POROSITY_MIN,
     PorousCellState, PorousMaterialSpec, PorousSolver1d, StepConfig1d,
-    saturation_vapor_pressure_ethanol_pa, saturation_vapor_pressure_water_pa,
+    saturation_vapor_pressure_ethanol_pa, saturation_vapor_pressure_water_pa, with_runoff_film,
 };
 use core::f64::consts::PI;
 use core::num::NonZeroUsize;
-use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
-use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_math::det::{exp, ln};
 use fs_ports::StableId;
 use fs_ports::component::{
@@ -1092,7 +1091,7 @@ impl PorousSolver3d {
         let (_, shrink_strains) = self.step_kinetics_all_cells(&mut cells, dt_s, cx)?;
 
         // Step B: Conservative 3D multiphase mass + Strang-split Luikov half-step + boundaries.
-        let (mut bdry_mass_in_kg, mut bdry_stream_h_in_j, k_luik_1) =
+        let (mut bdry_mass_in_kg, mut bdry_stream_h_in_j, k_luik_1, films) =
             self.step_mass_and_phase_change(&mut cells, &deformations, dt_s, bc, cx)?;
         total_krylov_iters += k_luik_1;
 
@@ -1105,7 +1104,8 @@ impl PorousSolver3d {
             dt_s,
         );
 
-        // Step D: Implicit 3D conduction solved via matrix-free Newton-FGMRES.
+        // Step D: Implicit 3D conduction solved via matrix-free Newton-FGMRES, with any
+        // condensate film running off a face in that face's heat transfer.
         let q_vol: Vec<f64> = match volumetric_heat_w {
             Some(slice) => slice.to_vec(),
             None => vec![0.0; self.n_cells()],
@@ -1116,6 +1116,7 @@ impl PorousSolver3d {
             &old_temps,
             dt_s,
             bc,
+            &films,
             &q_vol,
             cx,
         )?;
@@ -1454,7 +1455,7 @@ impl PorousSolver3d {
         dt_s: f64,
         bc: BoundaryCondition3d,
         cx: &Cx<'_>,
-    ) -> Result<(f64, f64, usize), PorousError> {
+    ) -> Result<(f64, f64, usize, Vec<Option<(f64, f64)>>), PorousError> {
         cx.checkpoint()?;
         let mut bdry_m = 0.0;
         let mut bdry_h = 0.0;
@@ -1474,7 +1475,8 @@ impl PorousSolver3d {
             self.step_interior_multiphase_fluxes_3d(cells, deformations, dt_s, cx)?;
         }
 
-        let (conv_m, conv_h) = self.step_convective_boundaries_3d(cells, deformations, dt_s, bc);
+        let (conv_m, conv_h, films) =
+            self.step_convective_boundaries_3d(cells, deformations, dt_s, bc);
         bdry_m += conv_m;
         bdry_h += conv_h;
 
@@ -1493,7 +1495,7 @@ impl PorousSolver3d {
             cell.m_w = m_w_new;
             cell.m_ice = m_ice_new;
         }
-        Ok((bdry_m, bdry_h, krylov_iters))
+        Ok((bdry_m, bdry_h, krylov_iters, films))
     }
 
     fn build_interior_faces(
@@ -2038,22 +2040,28 @@ impl PorousSolver3d {
         }
     }
 
+    /// Mass across the open faces, as the 1D solver's. Returns the mass and stream enthalpy in,
+    /// and each boundary face's condensate film (in [`Self::for_each_boundary_face`] order) for
+    /// the conduction solve.
     fn step_convective_boundaries_3d(
         &self,
         cells: &mut [PorousCellState],
         deformations: &[DeformationTensor3d],
         dt_s: f64,
         bc: BoundaryCondition3d,
-    ) -> (f64, f64) {
+    ) -> (f64, f64, Vec<Option<(f64, f64)>>) {
         let mut faces = Vec::new();
+        let mut n_faces = 0_usize;
         self.for_each_boundary_face(cells, deformations, bc, |bf| {
             if matches!(bf.mode, FaceFluxMode::Convective { .. }) && bf.area_m2 > 0.0 {
-                faces.push(bf);
+                faces.push((n_faces, bf));
             }
+            n_faces += 1;
         });
+        let mut films = vec![None; n_faces];
         let mut tot_m = 0.0;
         let mut tot_h = 0.0;
-        for bf in faces {
+        for (face, bf) in faces {
             if let FaceFluxMode::Convective {
                 h_mass_m_s,
                 t_ambient_k,
@@ -2064,7 +2072,7 @@ impl PorousSolver3d {
                 ..
             } = bf.mode
             {
-                let (m, h) = self.apply_convective_face_mass_3d(
+                let (m, h, film) = self.apply_convective_face_mass_3d(
                     bf.cell,
                     &mut cells[bf.cell],
                     bf.area_m2,
@@ -2079,9 +2087,10 @@ impl PorousSolver3d {
                 );
                 tot_m += m;
                 tot_h += h;
+                films[face] = film;
             }
         }
-        (tot_m, tot_h)
+        (tot_m, tot_h, films)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2098,12 +2107,13 @@ impl PorousSolver3d {
         p_ambient_pa: f64,
         surface_oil_film: bool,
         oil_conductance_m_per_pa_s: f64,
-    ) -> (f64, f64) {
+    ) -> (f64, f64, Option<(f64, f64)>) {
         let mut dm_sum = 0.0;
         let mut dh_sum = 0.0;
+        let mut film = None;
 
         if h_mass_m_s > 0.0 {
-            let (dm_v, dh_v) = self.apply_face_vapor_convection_3d(
+            let (dm_v, dh_v, f) = self.apply_face_vapor_convection_3d(
                 cell,
                 area_m2,
                 dt_s,
@@ -2113,6 +2123,7 @@ impl PorousSolver3d {
             );
             dm_sum += dm_v;
             dh_sum += dh_v;
+            film = f;
         }
         if h_mass_m_s > 0.0 || surface_oil_film {
             let (dm_vent, dh_vent) =
@@ -2137,7 +2148,7 @@ impl PorousSolver3d {
             dm_sum += dm_o;
             dh_sum += dh_o;
         }
-        (dm_sum, dh_sum)
+        (dm_sum, dh_sum, film)
     }
 
     fn apply_face_vapor_convection_3d(
@@ -2148,7 +2159,7 @@ impl PorousSolver3d {
         h_mass_m_s: f64,
         t_ambient_k: f64,
         p_vapor_ambient_pa: f64,
-    ) -> (f64, f64) {
+    ) -> (f64, f64, Option<(f64, f64)>) {
         let rho_s = self.material().solid_density_kg_m3;
         let (_, _, p_co2, p_etoh) = cell.gas_pressures_pa(rho_s);
         let t_film = 0.5 * (cell.temperature_k + t_ambient_k);
@@ -2166,6 +2177,15 @@ impl PorousSolver3d {
             (0.25 * phi * (s_g - GAS_SATURATION_FLOOR).max(0.0) * cell.volume_m3 * RHO_WATER_KG_M3)
                 .max(0.0);
         let dm_v = raw_dm_v.clamp(-max_out, max_cond);
+        // As the 1D face: what the pores cannot take condenses, gives up its heat, runs off.
+        let film = self.thermo.condensate_film(
+            cell,
+            raw_dm_v - dm_v.max(0.0),
+            area_m2,
+            dt_s,
+            t_ambient_k,
+            p_vapor_ambient_pa,
+        );
         if dm_v >= 0.0 {
             cell.m_w += dm_v;
         } else {
@@ -2205,7 +2225,7 @@ impl PorousSolver3d {
             dm_sum += dm_c;
             dh_sum += dm_c * h_c;
         }
-        (dm_sum, dh_sum)
+        (dm_sum, dh_sum, film)
     }
 
     fn apply_face_oil_imbibition_3d(
@@ -2406,6 +2426,7 @@ impl PorousSolver3d {
         old_temps: &[f64],
         dt_s: f64,
         bc: BoundaryCondition3d,
+        films: &[Option<(f64, f64)>],
         q_vol: &[f64],
         cx: &Cx<'_>,
     ) -> Result<ThermalSolveOut3d, PorousError> {
@@ -2415,7 +2436,7 @@ impl PorousSolver3d {
         let h_base: Vec<f64> = cells.iter().map(|c| c.total_enthalpy_j).collect();
 
         let (q_explicit, bdry_power_old) =
-            self.assemble_conduction_3d(cells, deformations, &int_faces, old_temps, bc);
+            self.assemble_conduction_3d(cells, deformations, &int_faces, old_temps, bc, films);
 
         let mut t: Vec<f64> = cells.iter().map(|c| c.temperature_k).collect();
         let h_scale = h_base
@@ -2431,8 +2452,14 @@ impl PorousSolver3d {
         for iter in 0..self.step_config.max_newton_iters {
             cx.checkpoint()?;
             newton_iters = iter + 1;
-            let (q_cur, _, diag_g, edges_g) =
-                self.assemble_conduction_with_jacobian_3d(cells, deformations, &int_faces, &t, bc);
+            let (q_cur, _, diag_g, edges_g) = self.assemble_conduction_with_jacobian_3d(
+                cells,
+                deformations,
+                &int_faces,
+                &t,
+                bc,
+                films,
+            );
             let mut res = vec![0.0; n];
             let mut diag = vec![0.0; n];
             residual_norm = 0.0;
@@ -2471,7 +2498,7 @@ impl PorousSolver3d {
 
         // Exact skew-symmetric conservative enthalpy projection!
         let (q_fin, bdry_power_fin) =
-            self.assemble_conduction_3d(cells, deformations, &int_faces, &t, bc);
+            self.assemble_conduction_3d(cells, deformations, &int_faces, &t, bc, films);
         for i in 0..n {
             let net_p = theta * q_fin[i] + (1.0 - theta) * q_explicit[i] + q_vol[i];
             let h_exact = h_base[i] + dt_s * net_p;
@@ -2499,12 +2526,22 @@ impl PorousSolver3d {
         int_faces: &[InteriorFace3d],
         temps: &[f64],
         bc: BoundaryCondition3d,
+        films: &[Option<(f64, f64)>],
     ) -> (Vec<f64>, f64) {
-        let (q, bdry_p, _, _) =
-            self.assemble_conduction_with_jacobian_3d(cells, deformations, int_faces, temps, bc);
+        let (q, bdry_p, _, _) = self.assemble_conduction_with_jacobian_3d(
+            cells,
+            deformations,
+            int_faces,
+            temps,
+            bc,
+            films,
+        );
         (q, bdry_p)
     }
 
+    /// Conduction power into each cell, the boundary's total, and the Jacobian's diagonal and
+    /// edge conductances. `films` holds each boundary face's condensate film, in
+    /// [`Self::for_each_boundary_face`] order (empty for none).
     fn assemble_conduction_with_jacobian_3d(
         &self,
         cells: &[PorousCellState],
@@ -2512,6 +2549,7 @@ impl PorousSolver3d {
         int_faces: &[InteriorFace3d],
         temps: &[f64],
         bc: BoundaryCondition3d,
+        films: &[Option<(f64, f64)>],
     ) -> (Vec<f64>, f64, Vec<f64>, Vec<(usize, usize, f64)>) {
         let n = cells.len();
         let k_cells: Vec<f64> = (0..n)
@@ -2536,9 +2574,12 @@ impl PorousSolver3d {
         }
 
         let mut bdry_power = 0.0;
+        let mut face = 0_usize;
         self.for_each_boundary_face(cells, deformations, bc, |bf| {
+            let mode = with_runoff_film(bf.mode, films.get(face).copied().flatten());
+            face += 1;
             let (g_b, t_ref, q_fix) =
-                thermal_face_bc_3d(bf.mode, bf.area_m2, bf.half_dx_m, k_cells[bf.cell]);
+                thermal_face_bc_3d(mode, bf.area_m2, bf.half_dx_m, k_cells[bf.cell]);
             let p_in = g_b * (t_ref - temps[bf.cell]) + q_fix;
             power[bf.cell] += p_in;
             diag_g[bf.cell] += g_b;
@@ -2874,31 +2915,6 @@ impl PorousBody3d {
     ) -> Result<Vec<f64>, PorousError> {
         let stage = self.prepare_stage(old, dt_s, inputs, cx)?;
         self.solve_stage_from_context(&stage, dt_s, cx)
-    }
-
-    fn prepare_stage_no_cancel(
-        &self,
-        old: &PorousBody3dState,
-        dt_s: f64,
-        inputs: &[f64],
-    ) -> Result<StageContext3d, PorousError> {
-        let gate = CancelGate::new_clock_free();
-        let pool = ArenaPool::new(ArenaConfig::default());
-        pool.scope(|arena| {
-            let cx = Cx::new(
-                &gate,
-                arena,
-                StreamKey {
-                    seed: 0x3D50_4F52,
-                    kernel_id: 2,
-                    tile: 0,
-                    iteration: 0,
-                },
-                Budget::INFINITE,
-                ExecMode::Deterministic,
-            );
-            self.prepare_stage(old, dt_s, inputs, &cx)
-        })
     }
 
     fn prepare_stage(
@@ -3727,6 +3743,7 @@ impl StageResidual for PorousBody3d {
         inputs: &[f64],
         z: &[f64],
         new: &mut Self::State,
+        cx: &Cx<'_>,
     ) -> Result<Receipt, Self::Error> {
         let n = self.solver.n_cells();
         if z.len() != n || !z.iter().all(|v| v.is_finite() && *v > 0.0) {
@@ -3735,7 +3752,7 @@ impl StageResidual for PorousBody3d {
                 reason: "z must have length n_cells with finite positive temperatures",
             });
         }
-        let stage = self.prepare_stage_no_cancel(old, dt_s, inputs)?;
+        let stage = self.prepare_stage(old, dt_s, inputs, cx)?;
         self.accept_with_stage(&stage, old, dt_s, z, new)
     }
 }
@@ -4003,6 +4020,7 @@ impl CoupledPanPorous3dDriver {
             &mut cur_inputs,
             newton_iters,
             krylov_iters,
+            cx,
         )
     }
 
@@ -4306,6 +4324,7 @@ impl CoupledPanPorous3dDriver {
         cur_inputs: &mut [f64],
         newton_iters: usize,
         krylov_iters: usize,
+        cx: &Cx<'_>,
     ) -> Result<
         (
             PorousBody3dState,
@@ -4335,7 +4354,7 @@ impl CoupledPanPorous3dDriver {
         .copy_from_slice(&q_iface_fin);
         let mut new_food = old_food.clone();
         self.body
-            .accept(old_food, dt_s, cur_inputs, z_food, &mut new_food)?;
+            .accept(old_food, dt_s, cur_inputs, z_food, &mut new_food, cx)?;
 
         let q_pan_fin = eval_graph_power(&self.pan_edges_g, t_pan);
         let mut pan_temps_fin = vec![0.0; n_pan];

@@ -1880,6 +1880,40 @@ impl PorousSolver1d {
         ((h_plus - h_minus) / denom).max(1.0e-6)
     }
 
+    /// The film that condensate a face cell's pores cannot take forms as it runs off. Of the
+    /// vapour the face condenses at the cell's temperature over `dt_s`, `excess_kg` found no
+    /// room in the open pores: it gives up its latent heat, and the heat of cooling to the
+    /// cell, on its way off. Returned as a heat-transfer coefficient on `area_m2` [W/(m^2 K)]
+    /// with the dew point of the ambient vapour [K]: the secant from the cell's temperature to
+    /// the dew point, where a film stops forming. The conduction solve applies it implicitly,
+    /// so condensation holds a steamed face near the dew point as it does in a steamer, rather
+    /// than the excess being lost with its heat. `None` without an excess or at or above the
+    /// dew point.
+    pub(crate) fn condensate_film(
+        &self,
+        cell: &PorousCellState,
+        excess_kg: f64,
+        area_m2: f64,
+        dt_s: f64,
+        t_ambient_k: f64,
+        p_vapor_ambient_pa: f64,
+    ) -> Option<(f64, f64)> {
+        if excess_kg <= 0.0 || area_m2 <= 0.0 || dt_s <= 0.0 {
+            return None;
+        }
+        let t_k = cell.temperature_k;
+        let (t_dew_k, _) = boiling_point_k(p_vapor_ambient_pa, 1.0);
+        let per_kg =
+            self.vapor_enthalpy_janaf_j_kg(t_ambient_k) - self.water_enthalpy_janaf_j_kg(t_k);
+        if t_dew_k <= t_k || per_kg <= 0.0 {
+            return None;
+        }
+        Some((
+            excess_kg * per_kg / (dt_s * area_m2 * (t_dew_k - t_k)),
+            t_dew_k,
+        ))
+    }
+
     /// Invert `H_i -> (T_i, m_w, m_ice)` to `< 1e-12` relative enthalpy accuracy
     /// using safeguarded Newton-bisection.
     pub fn invert_enthalpy_to_temperature(
@@ -2070,20 +2104,25 @@ impl PorousSolver1d {
 
         // Step B: Conservative multiphase mass transport + boundary streams + phase evaporation
         // (Strang-split first half-step for Luikov moisture diffusion so coupled T-X_w is O(dt^2)).
-        let (mut bdry_mass_in_kg, mut bdry_stream_h_in_j) =
+        let (mut bdry_mass_in_kg, mut bdry_stream_h_in_j, films) =
             self.step_mass_and_phase_change(&mut cells, dt_s, bc, direct_streams, cx)?;
 
         // Step C: ALE deformation (poroelastic denaturation shrinkage tracking expelled water +
         // viscoelastic dough oven-spring).
         self.step_ale_deformation(&mut cells, &shrink_strains, dt_s);
 
-        // Step D: Implicit second-order conservative conduction + enthalpy-temperature inversion.
+        // Step D: Implicit second-order conservative conduction + enthalpy-temperature inversion,
+        // with any condensate film running off a face in that face's heat transfer.
         let q_vol: Vec<f64> = match volumetric_heat_w {
             Some(slice) => slice.to_vec(),
             None => vec![0.0; self.n_cells],
         };
+        let heat_bc = BoundaryCondition1d {
+            inner: with_runoff_film(bc.inner, films[0]),
+            outer: with_runoff_film(bc.outer, films[1]),
+        };
         let thermal_out =
-            self.step_implicit_conduction(&mut cells, &old_temps, dt_s, bc, &q_vol, cx)?;
+            self.step_implicit_conduction(&mut cells, &old_temps, dt_s, heat_bc, &q_vol, cx)?;
 
         // Step D2: Strang-split second half-step for Luikov coupled moisture diffusion.
         if self.material.luikov.enabled {
@@ -2339,7 +2378,7 @@ impl PorousSolver1d {
         bc: BoundaryCondition1d,
         direct_streams: DirectBoundaryStreamIn,
         cx: &Cx<'_>,
-    ) -> Result<(f64, f64), PorousError> {
+    ) -> Result<(f64, f64, [Option<(f64, f64)>; 2]), PorousError> {
         cx.checkpoint()?;
         let n = cells.len();
         let vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
@@ -2369,7 +2408,7 @@ impl PorousSolver1d {
         }
 
         // 3. Convective boundary mass transfer (vapor/gas venting + post-fry oil imbibition).
-        let (conv_m, conv_h) =
+        let (conv_m, conv_h, films) =
             self.step_convective_mass_boundaries(cells, &faces, dt_s, bc, !boiling);
         bdry_mass_in += conv_m;
         bdry_enthalpy_in += conv_h;
@@ -2404,7 +2443,7 @@ impl PorousSolver1d {
             bdry_enthalpy_in += boil_h;
         }
 
-        Ok((bdry_mass_in, bdry_enthalpy_in))
+        Ok((bdry_mass_in, bdry_enthalpy_in, films))
     }
 
     fn step_luikov_moisture_diffusion(
@@ -2891,6 +2930,8 @@ impl PorousSolver1d {
 
     /// Mass across the open faces: vapour exchange with the surroundings, drip, oil uptake and,
     /// when `vent_gas`, pore gas venting (in the boiling regime the implicit gas step vents).
+    /// Returns the mass and stream enthalpy in, and the inner and outer faces' condensate films
+    /// for the conduction solve.
     fn step_convective_mass_boundaries(
         &self,
         cells: &mut [PorousCellState],
@@ -2898,9 +2939,10 @@ impl PorousSolver1d {
         dt_s: f64,
         bc: BoundaryCondition1d,
         vent_gas: bool,
-    ) -> (f64, f64) {
+    ) -> (f64, f64, [Option<(f64, f64)>; 2]) {
         let mut tot_m = 0.0;
         let mut tot_h = 0.0;
+        let mut films = [None; 2];
         let n = cells.len();
         if let FaceFluxMode::Convective {
             h_mass_m_s,
@@ -2913,7 +2955,7 @@ impl PorousSolver1d {
         } = bc.inner
         {
             let area = self.geometry.face_area_m2(faces[0]);
-            let (m, h) = self.apply_convective_face_mass(
+            let (m, h, film) = self.apply_convective_face_mass(
                 0,
                 &mut cells[0],
                 area,
@@ -2928,6 +2970,7 @@ impl PorousSolver1d {
             );
             tot_m += m;
             tot_h += h;
+            films[0] = film;
         }
         if let FaceFluxMode::Convective {
             h_mass_m_s,
@@ -2940,7 +2983,7 @@ impl PorousSolver1d {
         } = bc.outer
         {
             let area = self.geometry.face_area_m2(faces[n]);
-            let (m, h) = self.apply_convective_face_mass(
+            let (m, h, film) = self.apply_convective_face_mass(
                 n - 1,
                 &mut cells[n - 1],
                 area,
@@ -2955,8 +2998,9 @@ impl PorousSolver1d {
             );
             tot_m += m;
             tot_h += h;
+            films[1] = film;
         }
-        (tot_m, tot_h)
+        (tot_m, tot_h, films)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2973,9 +3017,9 @@ impl PorousSolver1d {
         surface_oil_film: bool,
         oil_conductance_m_per_pa_s: f64,
         vent_gas: bool,
-    ) -> (f64, f64) {
+    ) -> (f64, f64, Option<(f64, f64)>) {
         if area_m2 <= 0.0 {
-            return (0.0, 0.0);
+            return (0.0, 0.0, None);
         }
         let rho_s = self.material.solid_density_kg_m3;
         let (_, _, p_co2, p_etoh) = cell.gas_pressures_pa(rho_s);
@@ -2983,6 +3027,7 @@ impl PorousSolver1d {
         let rt = UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_film;
         let mut dm_sum = 0.0;
         let mut dh_sum = 0.0;
+        let mut film = None;
 
         // 1. Convective vapor exchange (positive INTO cell; bounded so m_v + m_w >= 0).
         //    Thermodynamic surface vapor pressure is strictly a_w * P_sat(T) (excess pore
@@ -3008,6 +3053,15 @@ impl PorousSolver1d {
                 * RHO_WATER_KG_M3)
                 .max(0.0);
             let dm_v = raw_dm_v.clamp(-max_out, max_condense);
+            // What the pores cannot take still condenses, gives up its heat and runs off.
+            film = self.condensate_film(
+                cell,
+                raw_dm_v - dm_v.max(0.0),
+                area_m2,
+                dt_s,
+                t_ambient_k,
+                p_vapor_ambient_pa,
+            );
             if dm_v >= 0.0 {
                 cell.m_w += dm_v; // condensation wets surface
             } else {
@@ -3082,7 +3136,7 @@ impl PorousSolver1d {
             dh_sum += dh_o;
         }
 
-        (dm_sum, dh_sum)
+        (dm_sum, dh_sum, film)
     }
 
     /// Darcy gas conductance [m^3/(s Pa)] from a face cell's centre out through an open face of
@@ -3976,6 +4030,41 @@ struct LinearThermalFaceBc {
 impl LinearThermalFaceBc {
     fn power_in(self, cell_temp_k: f64) -> f64 {
         self.conductance_w_k * (self.t_ref_k - cell_temp_k) + self.fixed_power_w
+    }
+}
+
+/// A convective face as its conduction sees it with a condensate `film` running off it (see
+/// [`PorousSolver1d::condensate_film`]): the film's coefficient to the dew point joins the
+/// face's own to the ambient, `h (T_inf - T) + h_c (T_dew - T) = (h + h_c) (T* - T)`. Any
+/// other face, or no film, is unchanged.
+pub(crate) fn with_runoff_film(mode: FaceFluxMode, film: Option<(f64, f64)>) -> FaceFluxMode {
+    match (mode, film) {
+        (
+            FaceFluxMode::Convective {
+                h_conv_w_m2_k,
+                t_ambient_k,
+                h_mass_m_s,
+                p_vapor_ambient_pa,
+                p_ambient_pa,
+                surface_oil_film,
+                oil_transfer_conductance_m_per_pa_s,
+                luikov_mass_transfer,
+            },
+            Some((h_c, t_dew_k)),
+        ) if h_c > 0.0 => {
+            let h = h_conv_w_m2_k + h_c;
+            FaceFluxMode::Convective {
+                h_conv_w_m2_k: h,
+                t_ambient_k: (h_conv_w_m2_k * t_ambient_k + h_c * t_dew_k) / h,
+                h_mass_m_s,
+                p_vapor_ambient_pa,
+                p_ambient_pa,
+                surface_oil_film,
+                oil_transfer_conductance_m_per_pa_s,
+                luikov_mass_transfer,
+            }
+        }
+        _ => mode,
     }
 }
 
