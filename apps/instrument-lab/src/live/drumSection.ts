@@ -561,6 +561,8 @@ class LiveDrumSection {
       if (this.assemblyClient) {
         void this.assemblyClient.reset().then(() => {
           this.hideRefusal();
+          this.strokePeak = 0;
+          this.stat('peak', '–');
           this.stage.rest();
           this.status('The generic assembly runtime was reset to t = 0.');
         }).catch((error: unknown) => this.refuse(error));
@@ -986,6 +988,7 @@ class LiveDrumSection {
   private strike(x: number, y: number, source: 'pointer' | 'keyboard'): void {
     if (this.assemblyClient) {
       this.strokePeak = 0;
+      this.stat('peak', '–');
       this.stage.showMarker(x, y);
       this.assemblyClient.strike().then(() => {
         this.hideRefusal();
