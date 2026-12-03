@@ -3574,3 +3574,79 @@ fn anchor_escapement_fsim_emerges_amplitude_from_card_and_geometry() {
         "expected unsupported :heat-partition-a refusal, got: {part_err}"
     );
 }
+
+#[test]
+fn precision_and_fidelity_ladder_populate_roundoff_and_model_form_budgets() {
+    let hickory =
+        include_bytes!("../../fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
+    let mylar =
+        include_bytes!("../../fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
+    let packs = CardPackSet::admit(vec![
+        RawCardPack {
+            kind: CardPackKind::Material,
+            source: "hickory".into(),
+            bytes: hickory.to_vec(),
+            expect: None,
+        },
+        RawCardPack {
+            kind: CardPackKind::Material,
+            source: "mylar".into(),
+            bytes: mylar.to_vec(),
+            expect: None,
+        },
+    ])
+    .unwrap();
+    let src = r#"(assembly "modal_note_budget_levers"
+  (version 1) (units "SI") (seed 0x155)
+  (precision mixed)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa :relative-humidity 0)
+  (time-plan :horizon 0.002s :dt 0.000020833333333333333s :sample-rate 48000Hz)
+  (part "stick" :kind rigid-body :geometry (sphere 0.015m) :material "carya-ovata"
+    :query-at (T 293.15K moisture_content 0.12) :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (-2m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "head" :kind shell :geometry (tensioned-disk :radius 0.1778m :thickness 0.00025m
+      :tension 2500N/m :radial-intervals 6 :azimuths 24)
+    :material "polyethylene-terephthalate" :query-temp 293.15K
+    :physics (mechanics) :fidelity (ladder (modal 1) (modal 3)) :relative-tol 0.25)
+  (interface "hit" :kind hertz-contact :a "stick" :b "head"
+    :maximum-force 100000N :maximum-penetration 0.01m :gap 0.0002m
+    :station-x 0.0889m :station-y 0m)
+  (probe "mic" :kind microphone :target "head" :position (0.08m 0.05m 0.35m) :sample-rate 48000Hz)
+  (requirement "peak_spl" :probe "mic" :stat max :relation at-most :limit 500Pa)
+)"#;
+    let ledger = Ledger::open(":memory:").unwrap();
+    let (out, _) = run_assembly(
+        &ledger,
+        src.as_bytes(),
+        &packs,
+        AssemblyAnalysisMode::Transient,
+        &mut step_clock(0.1),
+        AssemblyCancelPlan::default(),
+    )
+    .expect("run_assembly with precision mixed + modal ladder");
+    let exp = explain_assembly_run(&ledger, SolveRunId::parse_hex(&out.run).unwrap()).unwrap();
+    let plan_json = exp.plan_json.as_deref().unwrap();
+    assert!(
+        plan_json.contains("\"precision\":\"mixed\""),
+        "plan JSON missing precision: {plan_json}"
+    );
+    let qb = exp.qoi_budget_json.as_deref().unwrap();
+    for needle in [
+        "\"precision_f64_ref\"",
+        "\"next_fidelity_rung\"",
+        "\"kind\":\"roundoff\",\"state\":\"measured\"",
+        "measured mixed-vs-f64 discrepancy",
+        "\"kind\":\"model-form\",\"state\":\"measured\"",
+        "fidelity rung [stick=lumped, head=modal(1)] vs next rung up [stick=lumped, head=modal(3)]",
+    ] {
+        assert!(
+            qb.contains(needle),
+            "missing `{needle}` in QoI budget: {qb}"
+        );
+    }
+}

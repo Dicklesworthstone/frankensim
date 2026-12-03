@@ -847,6 +847,8 @@ pub(crate) struct AssemblyReportInputs<'a> {
     pub(crate) wall_budget_s: f64,
     pub(crate) mem_budget_bytes: u64,
     pub(crate) analysis: &'a str,
+    pub(crate) precision: &'a str,
+    pub(crate) chosen_rungs: &'a [(String, String)],
     pub(crate) lowering_hash: ContentHash,
     pub(crate) plan_hash: &'a str,
     pub(crate) plan_artifact: ContentHash,
@@ -940,11 +942,26 @@ pub(crate) fn build_assembly_report(
     } else {
         "projects retained stage receipts; Estimate-only authority, no 8-term QoI budget or experimental validation claimed"
     };
+    let rungs_summary: Vec<String> = inp
+        .chosen_rungs
+        .iter()
+        .map(|(p, r)| format!("{p}={r}"))
+        .collect();
+    let lever_stmt = format!(
+        "declared precision={}; fidelity rungs=[{}]",
+        inp.precision,
+        rungs_summary.join(", ")
+    );
     report = report
         .with_no_claim(NoClaimItem {
             component: "assembly-report".to_string(),
             status: "Estimate".to_string(),
             statement: no_claim_stmt.to_string(),
+        })
+        .with_no_claim(NoClaimItem {
+            component: "speed-levers".to_string(),
+            status: "Declared".to_string(),
+            statement: lever_stmt,
         })
         .with_replay_command(format!(
             "frankensim run <assembly.fsim> <ledger> --analysis {} # source {} run {run_hex}",

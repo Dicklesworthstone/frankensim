@@ -1,5 +1,24 @@
 # CONTRACT: fs-cli
 
+## Precision and fidelity-ladder budgets (`3gc12.15.5`)
+
+Assembly runs lower through `lowering_registry_for(admitted.precision, policy)`
+so declared `(precision f64|f32|mixed)` and `:fidelity (ladder ...)` reach
+`fs-system` directly. The engineering report emits a `"speed-levers"` item
+stating the active `BlockPrecision` and per-part chosen fidelity rungs.
+
+During eight-term QoI budget evaluation (`assembly_run/budget.rs`), non-`F64`
+transient runs add a `"precision_f64_ref"` comparison run whose measured QoI
+discrepancy populates `UncertaintyKind::Roundoff` (combining with the existing
+double-precision sensitivity floor). Assemblies with a registered ladder depth
+greater than one add a `"next_fidelity_rung"` comparison run (at
+`FidelitySelectionPolicy::LadderIndex(1)`) whose measured discrepancy populates
+`UncertaintyKind::ModelForm` when no explicit `model-form` envelope is
+declared. Coverage is in `tests/assembly_run.rs`
+(`precision_and_fidelity_ladder_populate_roundoff_and_model_form_budgets`).
+No-claim: comparing adjacent declared rungs bounds the discrepancy to the next
+registered rung up, not absolute physical continuum error.
+
 ## Assembly design and uncertainty studies (`3gc12.11.12`)
 
 `frankensim study <study.fsim> <ledger.db>` (plus `--resume`, `report`,

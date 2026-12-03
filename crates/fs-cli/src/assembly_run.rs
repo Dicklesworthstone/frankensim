@@ -36,8 +36,9 @@ use fs_system::acoustic::AcousticMicrophone;
 use fs_system::elements::Motion;
 use fs_system::lowering::Observed;
 use fs_system::{
-    AnalysisError, AnalysisOutcome, AnalysisRequest, LinearizeConfig, LoweredSystem,
-    LoweringRegistry, ModalConfig, NodeId, OutputChannel, StateMap, StationaryConfig, System,
+    AnalysisError, AnalysisOutcome, AnalysisRequest, BlockPrecision, FidelitySelectionPolicy,
+    LinearizeConfig, LoweredSystem, LoweringRegistry, ModalConfig, NodeId, OutputChannel, StateMap,
+    StationaryConfig, System, format_rung_label,
 };
 
 pub use fs_fsim::AssemblyAnalysisMode;
@@ -115,10 +116,22 @@ const ASSEMBLY_SCHEMA: PipelineSchema = PipelineSchema {
 /// The registry every assembly lowers through: the kernel defaults, then the
 /// owner groups (viscous networks, the thermal timeline, loss routes), which
 /// lower only drafts that name their card families or caloric laws.
-pub(crate) fn lowering_registry() -> LoweringRegistry {
-    let mut registry = LoweringRegistry::with_kernel_defaults();
+pub(crate) fn lowering_registry_for(
+    precision: BlockPrecision,
+    fidelity_policy: FidelitySelectionPolicy,
+) -> LoweringRegistry {
+    let mut registry = LoweringRegistry::with_kernel_defaults()
+        .with_precision(precision)
+        .with_fidelity_policy(fidelity_policy);
     fs_system::lowering::owners::register_owner_defaults(&mut registry);
     registry
+}
+
+pub(crate) fn lowering_registry() -> LoweringRegistry {
+    lowering_registry_for(
+        BlockPrecision::F64,
+        FidelitySelectionPolicy::FirstRegistered,
+    )
 }
 
 /// Same registry as [`lowering_registry`], additionally lowering named constant
@@ -929,16 +942,19 @@ impl StagePipeline for AssemblyPipeline<'_> {
                 })
             }
             AssemblyStage::Lower => {
-                let lowered = lowering_registry()
-                    .lower(&self.admitted.draft, &self.admitted.card_store)
-                    .map_err(|e| {
-                        staged_refusal(
-                            "cli-assembly-lower",
-                            "lower",
-                            format!("lowering failed: {e}"),
-                            "check assembly cards and domains",
-                        )
-                    })?;
+                let lowered = lowering_registry_for(
+                    self.admitted.precision,
+                    FidelitySelectionPolicy::FirstRegistered,
+                )
+                .lower(&self.admitted.draft, &self.admitted.card_store)
+                .map_err(|e| {
+                    staged_refusal(
+                        "cli-assembly-lower",
+                        "lower",
+                        format!("lowering failed: {e}"),
+                        "check assembly cards and domains",
+                    )
+                })?;
                 lowered.receipt.verify_completeness().map_err(|e| {
                     staged_refusal(
                         "cli-assembly-lower",
@@ -1215,6 +1231,27 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         )
                     })
                     .collect();
+                let chosen_rungs: Vec<(String, String)> = match ctx.lowered.as_ref() {
+                    Some(l) => l
+                        .receipt
+                        .components
+                        .iter()
+                        .map(|c| (c.part_name.clone(), format_rung_label(&c.chosen_fidelity)))
+                        .collect(),
+                    None => self
+                        .admitted
+                        .draft
+                        .input()
+                        .parts
+                        .iter()
+                        .filter_map(|p| {
+                            p.fidelity
+                                .rungs
+                                .first()
+                                .map(|r| (p.name.clone(), format_rung_label(r)))
+                        })
+                        .collect(),
+                };
                 let (receipt_json, side_artifacts) =
                     build_assembly_report(&AssemblyReportInputs {
                         run: self.run,
@@ -1226,6 +1263,8 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         wall_budget_s: self.admitted.wall_budget_s,
                         mem_budget_bytes: self.admitted.mem_budget_bytes,
                         analysis: self.analysis.as_str(),
+                        precision: self.admitted.precision.as_str(),
+                        chosen_rungs: &chosen_rungs,
                         lowering_hash: ctx
                             .lowering_hash
                             .ok_or_else(|| resume_identity("missing lowering hash"))?,
@@ -1518,9 +1557,12 @@ impl ResumeAttestor for AssemblyResumeAttestor {
                             && analysis == AssemblyAnalysisMode::Transient
                             && !admitted.requirements.is_empty())
                     {
-                        let lowered = lowering_registry()
-                            .lower(&admitted.draft, &admitted.card_store)
-                            .map_err(|e| resume_identity(format!("re-lowering failed: {e}")))?;
+                        let lowered = lowering_registry_for(
+                            admitted.precision,
+                            FidelitySelectionPolicy::FirstRegistered,
+                        )
+                        .lower(&admitted.draft, &admitted.card_store)
+                        .map_err(|e| resume_identity(format!("re-lowering failed: {e}")))?;
                         if lowered.receipt.receipt_hash != lh {
                             return Err(resume_identity(
                                 "resume re-lowering receipt hash diverged",
@@ -1872,9 +1914,12 @@ pub(crate) fn evaluate_admitted_assembly(
     admitted: &AdmittedAssembly,
     analysis: AssemblyAnalysisMode,
 ) -> Result<StudyEvalOutcome, SolveRefusal> {
-    let mut lowered = lowering_registry()
-        .lower(&admitted.draft, &admitted.card_store)
-        .map_err(|e| {
+    let mut lowered = lowering_registry_for(
+        admitted.precision,
+        FidelitySelectionPolicy::FirstRegistered,
+    )
+    .lower(&admitted.draft, &admitted.card_store)
+    .map_err(|e| {
             staged_refusal(
                 "cli-assembly-lower",
                 "lower",

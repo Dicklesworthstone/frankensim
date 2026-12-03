@@ -23,8 +23,9 @@ use fs_scenario::assembly::draft::{
     PrimitiveShape, ProbeKind, SourceTarget, StepPolicy, TimeHistory,
 };
 use fs_system::{
-    BlockSolveMode, BlockSolverPolicy, CardStore, LoweredSystem, LoweringReceipt, ModalMode,
-    MonolithicConfig, ParameterSource, SolveConfig,
+    BlockPrecision, BlockSolveMode, BlockSolverPolicy, CardStore, FidelitySelectionPolicy,
+    LoweredSystem, LoweringReceipt, ModalMode, MonolithicConfig, ParameterSource, SolveConfig,
+    format_rung_label, registered_ladder_depth,
 };
 
 use super::report::{EvaluatedProbe, RunTrace, UNIT_DIMS, evaluate_probes, plan_step_s};
@@ -493,7 +494,7 @@ fn relower_input(
 ) -> Result<LoweredSystem, String> {
     let scen = Scenario::new(&adm.name, adm.seed, inp.environment.base.clone());
     let draft = DraftAssembly::admit(inp, &scen).map_err(|e| format!("{e}"))?;
-    super::lowering_registry()
+    super::lowering_registry_for(adm.precision, FidelitySelectionPolicy::FirstRegistered)
         .lower(&draft, store)
         .map_err(|e| format!("{e}"))
 }
@@ -1048,9 +1049,10 @@ where
 }
 
 fn tight_system(adm: &AdmittedAssembly, t_rel: f64, t_mono: f64) -> Result<LoweredSystem, String> {
-    let mut ls = super::lowering_registry()
-        .lower(&adm.draft, &adm.card_store)
-        .map_err(|e| format!("{e}"))?;
+    let mut ls =
+        super::lowering_registry_for(adm.precision, FidelitySelectionPolicy::FirstRegistered)
+            .lower(&adm.draft, &adm.card_store)
+            .map_err(|e| format!("{e}"))?;
     let def_sc = SolveConfig::default();
     ls.system.set_config(SolveConfig {
         relative_tolerance: t_rel,
@@ -1148,9 +1150,102 @@ where
         metrics: Vec::new(),
     };
     let relower = || {
-        super::lowering_registry()
+        super::lowering_registry_for(adm.precision, FidelitySelectionPolicy::FirstRegistered)
             .lower(&adm.draft, &adm.card_store)
             .map_err(|e| format!("{e}"))
+    };
+    let prec_f64_ref = if adm.precision == BlockPrecision::F64 {
+        None
+    } else {
+        Some(run_extra(
+            &mut acc,
+            (
+                "precision_f64_ref",
+                "precision_f64_ref",
+                dt,
+                d_rel,
+                d_mono,
+                BudgetRun::Nominal,
+            ),
+            || {
+                super::lowering_registry_for(
+                    BlockPrecision::F64,
+                    FidelitySelectionPolicy::FirstRegistered,
+                )
+                .lower(&adm.draft, &adm.card_store)
+                .map_err(|e| format!("{e}"))
+            },
+            &mut run_case,
+        ))
+    };
+    let next_rung_ref = {
+        let reg =
+            super::lowering_registry_for(adm.precision, FidelitySelectionPolicy::FirstRegistered);
+        let depth = registered_ladder_depth(&reg, &adm.draft);
+        let chosen_map: BTreeMap<&str, String> = match rec {
+            Some(lr) => lr
+                .components
+                .iter()
+                .map(|c| (c.part_name.as_str(), format_rung_label(&c.chosen_fidelity)))
+                .collect(),
+            None => adm
+                .draft
+                .input()
+                .parts
+                .iter()
+                .filter_map(|p| {
+                    p.fidelity
+                        .rungs
+                        .first()
+                        .map(|r| (p.name.as_str(), format_rung_label(r)))
+                })
+                .collect(),
+        };
+        (depth > 1).then(|| {
+            let mut next_desc = String::new();
+            let res = run_extra(
+                &mut acc,
+                (
+                    "next_fidelity_rung",
+                    "next_fidelity_rung",
+                    dt,
+                    d_rel,
+                    d_mono,
+                    BudgetRun::Nominal,
+                ),
+                || {
+                    let ls = super::lowering_registry_for(
+                        adm.precision,
+                        FidelitySelectionPolicy::LadderIndex(1),
+                    )
+                    .lower(&adm.draft, &adm.card_store)
+                    .map_err(|e| format!("{e}"))?;
+                    let labels: Vec<String> = ls
+                        .receipt
+                        .components
+                        .iter()
+                        .map(|c| {
+                            format!("{}={}", c.part_name, format_rung_label(&c.chosen_fidelity))
+                        })
+                        .collect();
+                    next_desc = labels.join(", ");
+                    Ok(ls)
+                },
+                &mut run_case,
+            );
+            let chosen_labels: Vec<String> = adm
+                .draft
+                .input()
+                .parts
+                .iter()
+                .filter_map(|p| {
+                    chosen_map
+                        .get(p.name.as_str())
+                        .map(|r| format!("{}={r}", p.name))
+                })
+                .collect();
+            (chosen_labels.join(", "), next_desc, res)
+        })
     };
     let all_exact_1d = matches!(mode, BudgetMode::Stationary { .. })
         && reqs
@@ -1249,7 +1344,7 @@ where
     );
     let opt = |o: Option<f64>| o.map_or_else(|| "null".into(), |v| format!("{v:.17e}"));
     for (i, (r, (unit, dims, nom))) in reqs.iter().zip(&noms).enumerate() {
-        let (ro, ro_owner) = match mode {
+        let (mut ro, mut ro_owner) = match mode {
             BudgetMode::Transient { energy_defect_j } => (
                 roundoff_term(&r.probe, unit, adm, rec, energy_defect_j),
                 "window-ledger",
@@ -1295,6 +1390,52 @@ where
                 "linearised-analysis",
             ),
         };
+        if let Some(ref_res) = &prec_f64_ref {
+            let prec_lbl = adm.precision.as_str();
+            let de_note = match mode {
+                BudgetMode::Transient {
+                    energy_defect_j: Some(de),
+                } if de.is_finite() => format!("; ledger defect {de:.3e} J"),
+                _ => String::new(),
+            };
+            match ref_res {
+                Ok(v) => {
+                    let diff = (nom - v[i]).abs();
+                    ro = match ro.0 {
+                        TermValue::IntervalBound { upper: base, .. }
+                            if diff.is_finite() && (base + diff).is_finite() =>
+                        {
+                            (
+                                TermValue::interval(0.0, base + diff).unwrap(),
+                                format!(
+                                    "{}; measured {prec_lbl}-vs-f64 discrepancy {diff:.3e} {unit}",
+                                    ro.1
+                                ),
+                            )
+                        }
+                        _ if diff.is_finite() => {
+                            ro_owner = "precision-f64-ref";
+                            (
+                                TermValue::interval(0.0, diff).unwrap(),
+                                format!(
+                                    "measured {prec_lbl}-vs-f64 discrepancy {diff:.3e} {unit}{de_note}"
+                                ),
+                            )
+                        }
+                        _ => {
+                            ro_owner = "precision-f64-ref";
+                            nodata(format!(
+                                "{prec_lbl}-vs-f64 discrepancy is non-finite ({diff})"
+                            ))
+                        }
+                    };
+                }
+                Err(w) => {
+                    ro_owner = "precision-f64-ref";
+                    ro = nodata(format!("{prec_lbl}-vs-f64 reference failed: {w}"));
+                }
+            }
+        }
         let sol = match &tight {
             Ok(v) => (
                 TermValue::interval(0.0, (nom - v[i]).abs()).unwrap(),
@@ -1354,21 +1495,58 @@ where
             Err(w) => nodata(w),
         };
         let (par, g, b) = (pick(&param), pick(&geom), pick(&bc));
-        let m = match adm
+        let (m, m_owner) = match adm
             .envelopes
             .model_form
             .iter()
             .find(|e| e.target == r.probe)
         {
-            Some(e) if e.half_width.is_none() => {
-                verify_covered_by_source(mode, adm, rec, &r.probe, &e.source)?
-            }
-            _ => direct_term(
-                &adm.envelopes.model_form,
-                &r.probe,
-                *dims,
-                "no model-form discrepancy bound declared",
-            )?,
+            Some(e) if e.half_width.is_none() => (
+                verify_covered_by_source(mode, adm, rec, &r.probe, &e.source)?,
+                "model-form",
+            ),
+            Some(_) => (
+                direct_term(
+                    &adm.envelopes.model_form,
+                    &r.probe,
+                    *dims,
+                    "no model-form discrepancy bound declared",
+                )?,
+                "model-form",
+            ),
+            None => match &next_rung_ref {
+                Some((chosen_desc, next_desc, Ok(v))) => {
+                    let diff = (nom - v[i]).abs();
+                    if diff.is_finite() {
+                        (
+                            (
+                                TermValue::interval(0.0, diff).unwrap(),
+                                format!(
+                                    "fidelity rung [{chosen_desc}] vs next rung up [{next_desc}]: measured discrepancy {diff:.3e} {unit}"
+                                ),
+                            ),
+                            "fidelity-ladder",
+                        )
+                    } else {
+                        (
+                            nodata(format!(
+                                "fidelity rung [{chosen_desc}] vs [{next_desc}] discrepancy is non-finite ({diff})"
+                            )),
+                            "fidelity-ladder",
+                        )
+                    }
+                }
+                Some((_, _, Err(w))) => (nodata(w), "fidelity-ladder"),
+                None => (
+                    direct_term(
+                        &adm.envelopes.model_form,
+                        &r.probe,
+                        *dims,
+                        "no model-form discrepancy bound declared",
+                    )?,
+                    "model-form",
+                ),
+            },
         };
         let s = direct_term(
             &adm.envelopes.measurement,
@@ -1383,7 +1561,7 @@ where
             (Uk::Geometry, g.0, g.1, "geometry"),
             (Uk::Parameters, par.0, par.1, "card-store"),
             (Uk::BoundaryConditions, b.0, b.1, "boundary-conditions"),
-            (Uk::ModelForm, m.0, m.1, "model-form"),
+            (Uk::ModelForm, m.0, m.1, m_owner),
             (Uk::Measurement, s.0, s.1, "measurement"),
         ];
         let (item, terms, bh) = assess_one(r, unit, *nom, specs, adm.source_hash)?;

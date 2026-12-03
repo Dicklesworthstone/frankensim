@@ -314,6 +314,8 @@ pub(super) fn materialize_assembly(
         modal_max_modes: base.modal_max_modes,
         requirements: base.requirements.clone(),
         envelopes: base.envelopes.clone(),
+        precision: base.precision,
+        literal_warnings: base.literal_warnings.clone(),
     })
 }
 
@@ -802,8 +804,11 @@ pub(super) fn discover_card_uncertainties(
     study: &AdmittedStudy,
 ) -> Result<Vec<CardUncertaintyParam>> {
     let base = &study.base_assembly;
-    let lowered = crate::assembly_run::lowering_registry()
-        .lower(&base.draft, &base.card_store)
+    let lowered = crate::assembly_run::lowering_registry_for(
+        base.precision,
+        fs_system::FidelitySelectionPolicy::FirstRegistered,
+    )
+    .lower(&base.draft, &base.card_store)
         .map_err(|e| {
             Failure::refused(
                 "cli-assembly-study-uq",
