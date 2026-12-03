@@ -81,8 +81,11 @@ impl SiUnit {
     }
 }
 
-/// The ten canonical Kitchen Ruler physical metrics (plan §6.2 / bead KM8.1).
-/// Lower error value is always better across every metric.
+/// The Kitchen Ruler physical metrics: the ten of plan §6.2 / bead KM8.1, then the two of an
+/// appliance cooking test (ASTM F1361's heavy load: production capacity and cooking-energy
+/// efficiency), then a hood test's capture-and-containment exhaust rate (ASTM F1704). New kinds
+/// go at the end, so the order (and so the primary metric) of every existing request is
+/// unchanged. Lower error value is always better across every metric.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MetricKind {
     /// Core temperature trace RMSE `[C]` (= `[K]` delta).
@@ -105,6 +108,15 @@ pub enum MetricKind {
     DockOutP90Min,
     /// 4K virtual-frustum occupancy IoU gap (`|iou_cand - iou_ref|`, dimensionless).
     OccupancyIou,
+    /// Appliance production capacity (food cooked per hour at the test's end point) absolute
+    /// error `[kg/h]`.
+    ProductionCapacityKgH,
+    /// Appliance cooking-energy efficiency (energy to food over energy in) absolute error `[pct]`
+    /// (percentage points).
+    CookingEfficiencyPct,
+    /// Hood capture-and-containment exhaust rate (the least exhaust at which the hood captures
+    /// and contains the appliance's plume, ASTM F1704) absolute error `[cfm]`.
+    CaptureExhaustCfm,
 }
 
 impl MetricKind {
@@ -122,6 +134,9 @@ impl MetricKind {
             Self::HoodCapturePct => "hood_capture_pct",
             Self::DockOutP90Min => "dock_out_p90_min",
             Self::OccupancyIou => "occupancy_iou",
+            Self::ProductionCapacityKgH => "production_capacity_kg_h",
+            Self::CookingEfficiencyPct => "cooking_efficiency_pct",
+            Self::CaptureExhaustCfm => "capture_exhaust_cfm",
         }
     }
 
@@ -131,11 +146,13 @@ impl MetricKind {
         match self {
             Self::CoreRmseC | Self::SurfaceRmseC => "K",
             Self::RecoveryTimeS => "s",
-            Self::YieldLossPct | Self::HoodCapturePct => "pct",
+            Self::YieldLossPct | Self::HoodCapturePct | Self::CookingEfficiencyPct => "pct",
             Self::EnergyKwh => "kWh",
             Self::SogOutMin | Self::DockOutP90Min => "min",
             Self::WalkinPeakF => "degF",
             Self::OccupancyIou => "1",
+            Self::ProductionCapacityKgH => "kg/h",
+            Self::CaptureExhaustCfm => "cfm",
         }
     }
 }

@@ -1,0 +1,48 @@
+{
+  "schema": "frankensim-kitchen-checkup-spec-v1",
+  "appliance_id": "fryer-line-1",
+  "elevation_m": 100,
+  "elements": 3,
+  "model": {
+    "kind": "fryer",
+    "oil": "canola-refined",
+    "rated_w": 17000,
+    "element_rated_v": 240,
+    "supply_v": 208,
+    "active_oil_kg": 17.9,
+    "coldzone_oil_kg": 4.78,
+    "vat_width_m": 0.3556,
+    "vat_depth_m": 0.4572,
+    "vat_height_m": 0.1905,
+    "setpoint_k": 449.817,
+    "frypot_sheet_m": 0.00198374,
+    "thermostat_differential_k": 2.222,
+    "sensor_tau_s": 20
+  },
+  "standard_load": {
+    "food": {
+      "card": "potato-fry-shoestring-frozen",
+      "family": "plant-tissue",
+      "geometry": {
+        "shape": "cylinder",
+        "radius_m": 0.003175,
+        "length_m": 0.0762
+      },
+      "n_cells": 8
+    },
+    "mass_kg": 0.68,
+    "t0_k": 255.372,
+    "h_w_m2_k": 900,
+    "duration_s": 180
+  },
+  "operation": {
+    "preheats_per_year": 360,
+    "tariff": {
+      "currency": "USD",
+      "fixed_per_month": 0,
+      "energy_per_kwh": 0.16,
+      "demand_per_kw_month": 0,
+      "gas_per_therm": 1.2
+    }
+  }
+}

@@ -12,6 +12,18 @@
 //! vat's energy and mass audit, and the measured and predicted time, energy and idle loss for the
 //! record.
 //!
+//! The same report's idle test gives a second request per reference (`<id>-idle`): the fryer
+//! holding the test's average oil temperature in the test's room air, its idle energy rate graded
+//! as energy over `kitchengrade`'s 600 s grid. The candidate is the `kitchen_appliance` operating
+//! day (the same vat under an on/off thermostat), its mean electric power over the whole
+//! thermostat cycles that start between one and three hours after switch-on.
+//!
+//! The heavy-load test gives a third (`<id>-heavy-load`): production capacity and cooking-energy
+//! efficiency over five counted loads of frozen fries, graded against the means of the report's
+//! replicates. The candidate is a `kitchen_appliance::FryerRun` driven the way the standard runs
+//! the test: each basket of fries is a porous food body in the fry-zone oil, lifted when it has lost
+//! its target weight, and the next load goes in once the oil has recovered.
+//!
 //! As in `kitchen_f1521_grade.rs`, a reference with a committed request
 //! (`requests/<id>.request.json`) must match what the model computes now, number for number
 //! (relative 1e-9), and the committed receipts in `data/kitchens/grades/<family>/receipt.jsonl` are
@@ -25,31 +37,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fs_alloc::{ArenaConfig, ArenaPool};
-use fs_convection::{
-    CorrelationError, CorrelationId, CorrelationInputs, evaluate as evaluate_convection,
+use fs_cli::kitchen_appliance::{
+    DayAppliance, EMISSIVITY_STAINLESS_POLISHED, EMISSIVITY_WATER, FRYPOT_SHEET_14GA_M, FoodLoad,
+    FryerRun, FryerSpec, FryerVat, INCH_M, LB_KG, Lifted, LoadEnd, OperatingDay, run_day,
 };
+use fs_cli::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
-use fs_material::gas::{GasSpec, GasState};
-use fs_multiphase::{
-    LIQUID_STREAM_WIDTH, MultiphaseVesselComponent, MultiphaseVesselConfig, OilCardV1,
-    OpenVentSpecV1, VAPOR_STREAM_WIDTH, VesselInitialStateV1,
-};
-use fs_ports::component::{
-    Component, Proposal, audit_carried_reactions, audit_carried_step_with_production,
-    audit_mass_step, audit_step,
-};
+use fs_multiphase::OilCardV1;
+use fs_ports::component::Component;
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
 };
 
-/// International avoirdupois pound [kg] (exact).
-const LB_KG: f64 = 0.453_592_37;
-/// Inch [m] (exact).
-const INCH_M: f64 = 0.0254;
-/// Standard gravity [m/s^2] (exact, CGPM 1901).
-const G0_M_S2: f64 = 9.806_65;
-/// Stefan-Boltzmann constant [W/(m^2 K^4)] (CODATA 2018, exact in the 2019 SI).
-const SIGMA_W_M2_K4: f64 = 5.670_374_419e-8;
 /// KQ0 conservation ceiling used by every kitchen grade.
 const KQ0_LIMIT: f64 = 1.0e-9;
 /// Vat step [s]; the component may ask for a shorter one.
@@ -57,19 +56,6 @@ const STEP_S: f64 = 1.0;
 /// Loose ruler: the 10% ceiling ASTM F1521 puts on a reported result's uncertainty, the ruler the
 /// range-top grades use. The F1361 text was not at hand to check its own clause.
 const LOOSE_FRACTION: f64 = 0.10;
-/// Total hemispherical emissivity near 300 K, Incropera et al., Fundamentals of Heat and Mass
-/// Transfer, 6th ed., Table A.11: water, 0.96 (the table has no cooking oil; a thick layer of a
-/// non-metallic liquid radiates about as water does); stainless steel, typical polished, 0.17.
-const EMISSIVITY_WATER: f64 = 0.96;
-const EMISSIVITY_STAINLESS_POLISHED: f64 = 0.17;
-/// AISI 304 stainless: density and specific heat at 300 K and 400 K, Incropera et al., 6th ed.,
-/// Table A.1.
-const RHO_SS304_KG_M3: f64 = 7_900.0;
-const CP_SS304_300K_J_KG_K: f64 = 477.0;
-const CP_SS304_400K_J_KG_K: f64 = 515.0;
-/// 14-gauge stainless sheet, 0.0781 in (manufacturers' standard gauge for stainless steel). The
-/// report says only "stainless steel"; this is an assumption.
-const FRYPOT_SHEET_M: f64 = 0.0781 * INCH_M;
 /// The scenario fryer whose preset this grade uses, and the scenario file that holds it.
 const PRESET_ARCHETYPE: &str = "ARCH-FRYER-ELEC-50LB";
 const PRESET_SCENARIO: &str =
@@ -234,112 +220,6 @@ fn utc_midnight_s(date: &str) -> i64 {
 // Heat lost by the vat to room air
 // ---------------------------------------------------------------------------------------------
 
-/// Natural-convection heat-transfer coefficient from the first correlation that admits the
-/// Rayleigh number. `None` only when every card refuses it as below its range, where the
-/// temperature difference is a fraction of a kelvin; any other refusal fails the test.
-fn natural_h(ids: &[CorrelationId], ra: f64, pr: f64, k: f64, l: f64) -> Option<f64> {
-    let on_ra = |violations: &[fs_convection::DomainViolation], below: bool| {
-        violations.iter().all(|v| {
-            v.axis == "Ra"
-                && v.value
-                    .is_some_and(|x| if below { x < v.low } else { x > v.high })
-        })
-    };
-    let mut all_below = true;
-    for &id in ids {
-        match evaluate_convection(id, CorrelationInputs::natural(ra, pr)) {
-            Ok(nu) => return Some(nu.evidence().value * k / l),
-            Err(CorrelationError::OutOfDomain { violations, .. }) if on_ra(&violations, true) => {}
-            Err(CorrelationError::OutOfDomain { violations, .. }) if on_ra(&violations, false) => {
-                all_below = false;
-            }
-            Err(e) => panic!("{id:?} refused Ra={ra:e}, Pr={pr}: {e:?}"),
-        }
-    }
-    assert!(
-        all_below,
-        "Ra={ra:e} lies above every admitted correlation {ids:?}"
-    );
-    None
-}
-
-/// Room-air film properties at the mean of surface and room (US Standard Atmosphere 1976 dry air).
-struct AirFilm {
-    k: f64,
-    pr: f64,
-    /// g beta / (nu alpha) [1/(K m^3)]; beta = 1/T for this ideal gas.
-    buoyancy: f64,
-}
-
-fn air_film(t_wall_k: f64, t_room_k: f64, p_pa: f64) -> AirFilm {
-    let t_film = 0.5 * (t_wall_k + t_room_k);
-    let air =
-        GasState::try_new(&GasSpec::dry_air_ussa1976(), t_film, p_pa).expect("USSA 1976 dry air");
-    let nu = air.dynamic_viscosity / air.density;
-    let alpha = air.thermal_conductivity / (air.density * air.specific_heat_cp);
-    AirFilm {
-        k: air.thermal_conductivity,
-        pr: air.prandtl,
-        buoyancy: G0_M_S2 / t_film / (nu * alpha),
-    }
-}
-
-/// The vat's exposed surfaces: the oil's free surface and the frypot's side walls beside the
-/// active oil.
-#[derive(Clone, Copy)]
-struct VatGeometry {
-    width_m: f64,
-    depth_m: f64,
-    /// Height of the active oil column, which wets the side walls the loss is counted on [m].
-    wetted_h_m: f64,
-}
-
-/// Heat lost [W] at oil temperature `t_k`: the free surface by natural convection (ASHRAE
-/// horizontal-plate cards, L = A/P) and radiation; the frypot side walls beside the active oil, at
-/// the oil temperature, by natural convection (Churchill-Chu vertical plate, L = wetted height) and
-/// radiation. `below` counts evaluations where a surface sat below every card's Rayleigh range.
-fn vat_loss_w(t_k: f64, room_k: f64, g: VatGeometry, p_pa: f64, below: &mut usize) -> f64 {
-    let top = g.width_m * g.depth_m;
-    let perimeter = 2.0 * (g.width_m + g.depth_m);
-    let walls = perimeter * g.wetted_h_m;
-    let rad = |eps: f64, area: f64| eps * SIGMA_W_M2_K4 * (t_k.powi(4) - room_k.powi(4)) * area;
-    let mut loss = rad(EMISSIVITY_WATER, top) + rad(EMISSIVITY_STAINLESS_POLISHED, walls);
-    let dt = t_k - room_k;
-    if dt <= 0.0 {
-        // The oil starts at room temperature and only warms; a vat colder than the room never
-        // occurs in this test.
-        return loss;
-    }
-    let air = air_film(t_k, room_k, p_pa);
-    let l_top = top / perimeter;
-    let cards = [
-        CorrelationId::HorizontalPlateUnstableLaminar,
-        CorrelationId::HorizontalPlateUnstableTurbulent,
-    ];
-    match natural_h(
-        &cards,
-        air.buoyancy * dt * l_top.powi(3),
-        air.pr,
-        air.k,
-        l_top,
-    ) {
-        Some(h) => loss += h * top * dt,
-        None => *below += 1,
-    }
-    let l_wall = g.wetted_h_m;
-    match natural_h(
-        &[CorrelationId::ChurchillChuVerticalPlate],
-        air.buoyancy * dt * l_wall.powi(3),
-        air.pr,
-        air.k,
-        l_wall,
-    ) {
-        Some(h) => loss += h * walls * dt,
-        None => *below += 1,
-    }
-    loss
-}
-
 // ---------------------------------------------------------------------------------------------
 // The vat model
 // ---------------------------------------------------------------------------------------------
@@ -377,52 +257,39 @@ struct Prediction {
 
 #[allow(clippy::too_many_lines)]
 fn predict(r: &Reference, preset: &Preset, p_pa: f64, input_w: f64) -> Prediction {
-    let oil = OilCardV1::canola_refined();
-    let top = r.vat_w_m * r.vat_d_m;
-    let perimeter = 2.0 * (r.vat_w_m + r.vat_d_m);
-    let t0 = r.room_k;
-    let rho0 = oil.rho_ref_kg_m3 + oil.drho_dt_kg_m3_k * (t0 - oil.t_ref_k);
-    let geometry = VatGeometry {
-        width_m: r.vat_w_m,
-        depth_m: r.vat_d_m,
-        wetted_h_m: preset.active_kg / (rho0 * top),
+    // The preheat runs at the measured mean input, so the spec's nameplate, voltage and
+    // thermostat fields play no part here.
+    let spec = FryerSpec {
+        rated_w: preset.rated_w,
+        element_rated_v: 208.0,
+        supply_v: 208.0,
+        active_oil_kg: preset.active_kg,
+        coldzone_oil_kg: preset.coldzone_kg,
+        vat_width_m: r.vat_w_m,
+        vat_depth_m: r.vat_d_m,
+        vat_height_m: r.vat_h_m,
+        setpoint_k: preset.setpoint_k,
+        frypot_sheet_m: FRYPOT_SHEET_14GA_M,
+        thermostat_differential_k: 1.0,
+        sensor_tau_s: 1.0,
+        oil: OilCardV1::canola_refined(),
     };
-    // Frypot steel beside the active oil follows the oil (thin sheet, oil-side film far stronger
-    // than the air side); specific heat at the middle of the preheat's span, room to set point.
-    let t_mid = 0.5 * (t0 + preset.setpoint_k);
-    let cp_steel = CP_SS304_300K_J_KG_K
-        + (CP_SS304_400K_J_KG_K - CP_SS304_300K_J_KG_K) * (t_mid - 300.0) / 100.0;
-    let frypot_kg = RHO_SS304_KG_M3 * FRYPOT_SHEET_M * perimeter * geometry.wetted_h_m;
-    let frypot_c = frypot_kg * cp_steel;
+    let mut vat = FryerVat::new(&spec, r.room_k).expect("fryer vat");
+    let geometry = vat.geometry();
+    let (frypot_kg, frypot_c) = (vat.frypot_kg, vat.frypot_c_j_k);
+    let water_start = vat.state.m_h2o_liq_kg;
+    let stored = |v: &FryerVat| {
+        let e = v.vat().stored_energy_j(&v.state).expect("stored energy");
+        let m = v
+            .vat()
+            .stored_mass_kg(&v.state)
+            .expect("stored mass")
+            .expect("the vat reports its mass");
+        (e, m)
+    };
+    let (e_start, m_start) = stored(&vat);
 
-    let mut config = MultiphaseVesselConfig::deep_fryer_default(oil.clone());
-    config.base_area_m2 = top;
-    config.free_surface_area_m2 = top;
-    config.fond_area_m2 = top;
-    config.vessel_height_m = r.vat_h_m;
-    config.dry_vessel_heat_capacity_j_k = frypot_c;
-    let (baskets, cz_ua) = (config.immersed_batch_count, config.cold_zone_ua_w_k);
-    let vat = MultiphaseVesselComponent::new(config).expect("fryer vat");
-    let mut state = vat
-        .initial_state(VesselInitialStateV1::oil_fryer(
-            &oil,
-            preset.active_kg,
-            preset.coldzone_kg,
-            t0,
-            t0,
-        ))
-        .expect("cold vat at room temperature");
-    let water_start = state.m_h2o_liq_kg;
-    // The preheat runs with empty baskets.
-    let no_food = vec![0.0; baskets];
-    let mut outputs = vec![0.0; vat.layout().output_len()];
-    let e_start = vat.stored_energy_j(&state).expect("stored energy");
-    let m_start = vat
-        .stored_mass_kg(&state)
-        .expect("stored mass")
-        .expect("the vat reports its mass");
-
-    let (mut t_s, mut dt) = (0.0_f64, STEP_S);
+    let mut t_s = 0.0_f64;
     let (mut port_energy_j, mut port_mass_kg, mut heat_in_j) = (0.0_f64, 0.0_f64, 0.0_f64);
     let (mut crossing, mut sample) = (None, None);
     let (mut coldzone_at_sample, mut loss_at_sample) = (0.0_f64, 0.0_f64);
@@ -435,92 +302,19 @@ fn predict(r: &Reference, preset: &Preset, p_pa: f64, input_w: f64) -> Predictio
                 "the vat did not reach {} K within two hours",
                 r.final_k
             );
-            let temp = state.t_liq_k;
-            let loss = vat_loss_w(temp, r.room_k, geometry, p_pa, &mut below);
-            let inputs = vat
-                .open_vent_inputs(
-                    &state,
-                    dt,
-                    input_w - loss,
-                    &no_food,
-                    [0.0; LIQUID_STREAM_WIDTH],
-                    [0.0; VAPOR_STREAM_WIDTH],
-                    0.0,
-                    p_pa,
-                    OpenVentSpecV1::open_fryer(),
-                )
-                .expect("vat inputs");
-            let mut next = state.clone();
-            let receipt = match vat
-                .propose(&state, dt, &inputs, &mut next, &mut outputs, cx)
-                .expect("vat step")
-            {
-                Proposal::Step(receipt) => receipt,
-                Proposal::Shorten { dt_s } => {
-                    assert!(
-                        dt_s > 0.0 && dt_s < dt,
-                        "the vat asked for a step of {dt_s} s from {dt} s"
-                    );
-                    dt = dt_s;
-                    shortened += 1;
-                    continue;
-                }
-            };
-            // First law, mass, carried species and reaction stoichiometry of the committed step.
-            let (e_old, e_new) = (
-                vat.stored_energy_j(&state).expect("stored energy"),
-                vat.stored_energy_j(&next).expect("stored energy"),
-            );
-            let audit = audit_step(
-                vat.ports(),
-                vat.layout(),
-                dt,
-                &inputs,
-                &outputs,
-                &receipt,
-                e_old,
-                e_new,
-            )
-            .expect("vat first-law audit");
-            port_energy_j += audit.port_energy_in_j;
-            worst = worst.max(audit.balance_defect_j.abs() / (dt * input_w));
-            let mass = audit_mass_step(
-                vat.ports(),
-                vat.layout(),
-                dt,
-                &inputs,
-                &outputs,
-                vat.stored_mass_kg(&state).expect("stored mass"),
-                vat.stored_mass_kg(&next).expect("stored mass"),
-            )
-            .expect("vat mass audit")
-            .expect("the vat exposes its mass");
-            port_mass_kg += mass.port_mass_in_kg;
-            let mut productions = Vec::with_capacity(vat.layout().carried_len());
-            for carried in 0..vat.layout().carried_len() {
-                let production = vat
-                    .carried_production(&state, &next, dt, carried)
-                    .expect("carried production");
-                audit_carried_step_with_production(
-                    vat.ports(),
-                    vat.layout(),
-                    dt,
-                    &inputs,
-                    &outputs,
-                    carried,
-                    vat.stored_carried_quantity(&state, carried)
-                        .expect("carried inventory"),
-                    vat.stored_carried_quantity(&next, carried)
-                        .expect("carried inventory"),
-                    production,
-                )
-                .unwrap_or_else(|e| panic!("carried slot {carried}: {e:?}"));
-                productions.push(production);
-            }
-            audit_carried_reactions(vat.layout(), &productions, vat.reaction_basis())
-                .expect("hydrolysis closes mass and C/H/O");
+            // The preheat runs with empty baskets. `step` audits the first law, mass, carried
+            // species and hydrolysis stoichiometry of each committed step.
+            let st = vat
+                .step(STEP_S, input_w, &[], r.room_k, p_pa, cx)
+                .expect("vat step");
+            let dt = st.dt_s;
+            below += st.below;
+            shortened += st.shortened;
+            port_energy_j += st.port_energy_in_j;
+            worst = worst.max(st.balance_defect_j.abs() / (dt * input_w));
+            port_mass_kg += st.port_mass_in_kg;
 
-            let (a, b) = (state.t_liq_k, next.t_liq_k);
+            let (a, b) = (st.t_liq_before_k, st.t_liq_after_k);
             if crossing.is_none() && b >= r.final_k {
                 crossing = Some(if a >= r.final_k {
                     t_s
@@ -532,71 +326,39 @@ fn predict(r: &Reference, preset: &Preset, p_pa: f64, input_w: f64) -> Predictio
                 let f = (r.duration_s - t_s) / dt;
                 sample = Some(a + (b - a) * f);
                 coldzone_at_sample =
-                    state.t_coldzone_k + (next.t_coldzone_k - state.t_coldzone_k) * f;
-                loss_at_sample = loss;
+                    st.t_coldzone_before_k + (st.t_coldzone_after_k - st.t_coldzone_before_k) * f;
+                loss_at_sample = st.loss_w;
             }
             heat_in_j += input_w * dt;
-            state = next;
             t_s += dt;
             steps += 1;
-            dt = STEP_S;
         }
         worst
     });
-    let e_end = vat.stored_energy_j(&state).expect("stored energy");
-    let m_end = vat
-        .stored_mass_kg(&state)
-        .expect("stored mass")
-        .expect("the vat reports its mass");
+    let (e_end, m_end) = stored(&vat);
     let energy_residual_rel = ((e_end - e_start) - port_energy_j).abs() / heat_in_j;
     let mass_residual_rel = ((m_end - m_start) - port_mass_kg).abs() / m_start;
     let mut idle_below = 0usize;
-    let idle_loss_w = vat_loss_w(r.idle_oil_k, r.idle_room_k, geometry, p_pa, &mut idle_below);
+    let idle_loss_w = vat
+        .loss_w(r.idle_oil_k, r.idle_room_k, p_pa, &mut idle_below)
+        .expect("idle loss");
+    let state = &vat.state;
 
     Prediction {
         temp_at_sample_k: sample.unwrap(),
         time_to_final_s: crossing.unwrap(),
         energy_residual_rel: energy_residual_rel.max(max_rel_step_defect),
         mass_residual_rel,
-        assumptions: vec![
-            format!(
-                "The oil charge splits as the scenario's {PRESET_ARCHETYPE} preset splits it \
-                 ({PRESET_SCENARIO}): {} kg in the fry zone above the elements and {} kg in the \
-                 cold zone below them, {:.1} lb in all, the report's capacity. The report does not \
-                 give the split.",
-                preset.active_kg,
-                preset.coldzone_kg,
-                (preset.active_kg + preset.coldzone_kg) / LB_KG
-            ),
-            format!(
-                "The vat is the fs-multiphase deep-fryer preset: the two zones exchange heat \
-                 through a stratified conductance of {cz_ua} W/K, and the oil is its refined \
-                 canola card (the report does not name the frying medium)."
-            ),
-            format!(
-                "The elements put the whole input into the fry-zone oil; their own metal is not \
-                 modelled. The frypot side walls beside the fry-zone oil, {:.2} kg of 14-gauge \
-                 (0.0781 in) AISI 304 over the report's {} x {} in vat, follow the oil \
-                 temperature (specific heat {cp_steel:.1} J/(kg K), Incropera Table A.1 at the \
-                 preheat's mid-span {t_mid:.1} K). The sheet gauge is an assumption; the report \
-                 says only stainless steel.",
-                frypot_kg,
-                num(&r.raw, "appliance.vat_width_in"),
-                num(&r.raw, "appliance.vat_depth_in")
-            ),
-            format!(
-                "Heat lost to room air: the oil's free surface by natural convection (ASHRAE \
-                 horizontal-plate cards) and radiation (emissivity {EMISSIVITY_WATER}, water's, \
-                 Incropera Table A.11); the frypot side walls beside the fry-zone oil by natural \
-                 convection (Churchill-Chu vertical plate) and radiation (polished stainless, \
-                 {EMISSIVITY_STAINLESS_POLISHED}). The cabinet is not modelled (the walls see room \
-                 air); the cold-zone walls and the frypot above the oil line are not counted."
-            ),
-            "The input is held constant at the preheat's mean electrical power, the report's \
-             preheat energy over its duration: the report gives no power trace, and the \
-             thermostat may open shortly before the preheat ends."
-                .into(),
-        ],
+        assumptions: [
+            vat_assumptions(r, preset, &vat, "preheat's mid-span"),
+            vec![
+                "The input is held constant at the preheat's mean electrical power, the report's \
+                 preheat energy over its duration: the report gives no power trace, and the \
+                 thermostat may open shortly before the preheat ends."
+                    .into(),
+            ],
+        ]
+        .concat(),
         computed: vec![
             ("preheat_mean_input_w", input_w),
             (
@@ -618,6 +380,611 @@ fn predict(r: &Reference, preset: &Preset, p_pa: f64, input_w: f64) -> Predictio
             ("predicted_idle_loss_w", idle_loss_w),
             ("measured_idle_rate_w", r.idle_w),
         ],
+    }
+}
+
+/// What every F1361 grade request says about the vat: the oil split, the vat preset, the frypot
+/// steel (its specific heat taken at `mid_span`) and the heat lost to room air.
+fn vat_assumptions(r: &Reference, preset: &Preset, vat: &FryerVat, mid_span: &str) -> Vec<String> {
+    let (cz_ua, frypot_kg) = (vat.cold_zone_ua_w_k, vat.frypot_kg);
+    let (cp_steel, t_mid) = (vat.cp_steel_j_kg_k, vat.t_mid_k);
+    vec![
+        format!(
+            "The oil charge splits as the scenario's {PRESET_ARCHETYPE} preset splits it \
+             ({PRESET_SCENARIO}): {} kg in the fry zone above the elements and {} kg in the \
+             cold zone below them, {:.1} lb in all, the report's capacity. The report does not \
+             give the split.",
+            preset.active_kg,
+            preset.coldzone_kg,
+            (preset.active_kg + preset.coldzone_kg) / LB_KG
+        ),
+        format!(
+            "The vat is the fs-multiphase deep-fryer preset: the two zones exchange heat \
+             through a stratified conductance of {cz_ua} W/K, and the oil is its refined \
+             canola card (the report does not name the frying medium)."
+        ),
+        format!(
+            "The elements put the whole input into the fry-zone oil; their own metal is not \
+             modelled. The frypot side walls beside the fry-zone oil, {:.2} kg of 14-gauge \
+             (0.0781 in) AISI 304 over the report's {} x {} in vat, follow the oil \
+             temperature (specific heat {cp_steel:.1} J/(kg K), Incropera Table A.1 at the \
+             {mid_span} {t_mid:.1} K). The sheet gauge is an assumption; the report \
+             says only stainless steel.",
+            frypot_kg,
+            num(&r.raw, "appliance.vat_width_in"),
+            num(&r.raw, "appliance.vat_depth_in")
+        ),
+        format!(
+            "Heat lost to room air: the oil's free surface by natural convection (ASHRAE \
+             horizontal-plate cards) and radiation (emissivity {EMISSIVITY_WATER}, water's, \
+             Incropera Table A.11); the frypot side walls beside the fry-zone oil by natural \
+             convection (Churchill-Chu vertical plate) and radiation (polished stainless, \
+             {EMISSIVITY_STAINLESS_POLISHED}). The cabinet is not modelled (the walls see room \
+             air); the cold-zone walls and the frypot above the oil line are not counted."
+        ),
+    ]
+}
+
+// ---------------------------------------------------------------------------------------------
+// The idle test
+// ---------------------------------------------------------------------------------------------
+
+/// The idle day runs from switch-on; the oil settles for an hour after the preheat starts, and
+/// the rate is the mean over the whole thermostat cycles that start in the next two hours.
+const IDLE_SETTLE_S: f64 = 3_600.0;
+const IDLE_END_S: f64 = 10_800.0;
+/// Thermostat of the idle day: the report gives neither its differential nor its bulb lag.
+const IDLE_DIFFERENTIAL_F: f64 = 6.0;
+const IDLE_SENSOR_TAU_S: f64 = 30.0;
+/// `kitchengrade` runs the null baselines on a `[0, 600] s` grid when the reference has no
+/// trace, so a rate is graded as the energy it delivers over 600 s.
+const GRADER_WINDOW_S: f64 = 600.0;
+
+/// The day model's fryer holding the idle test's oil temperature.
+struct IdlePrediction {
+    /// Mean electric power over the whole cycles [W].
+    rate_w: f64,
+    /// The elements' input at the test voltage [W].
+    full_input_w: f64,
+    energy_residual_rel: f64,
+    mass_residual_rel: f64,
+    assumptions: Vec<String>,
+    computed: Vec<(&'static str, f64)>,
+}
+
+fn predict_idle(r: &Reference, preset: &Preset, p_pa: f64) -> IdlePrediction {
+    let supply_v = num(&r.raw, "idle.test_v");
+    let spec = FryerSpec {
+        rated_w: preset.rated_w,
+        element_rated_v: 208.0,
+        supply_v,
+        active_oil_kg: preset.active_kg,
+        coldzone_oil_kg: preset.coldzone_kg,
+        vat_width_m: r.vat_w_m,
+        vat_depth_m: r.vat_d_m,
+        vat_height_m: r.vat_h_m,
+        setpoint_k: r.idle_oil_k,
+        frypot_sheet_m: FRYPOT_SHEET_14GA_M,
+        thermostat_differential_k: IDLE_DIFFERENTIAL_F / 1.8,
+        sensor_tau_s: IDLE_SENSOR_TAU_S,
+        oil: OilCardV1::canola_refined(),
+    };
+    // The vat the day builds, for the numbers the assumptions quote.
+    let vat = FryerVat::new(&spec, r.idle_room_k).expect("fryer vat");
+    let day = OperatingDay {
+        horizon_s: IDLE_END_S,
+        step_s: STEP_S,
+        room_k: r.idle_room_k,
+        p_pa,
+        on: vec![(0.0, IDLE_END_S)],
+        setpoints: Vec::new(),
+        settings: Vec::new(),
+        loads: Vec::new(),
+    };
+    let trace =
+        with_cx(|cx| run_day(&DayAppliance::Fryer(spec.clone()), &day, cx)).expect("idle day");
+    let (start, end, cycles) = trace
+        .whole_cycles(&trace.electric_w, IDLE_SETTLE_S, IDLE_END_S)
+        .expect("the thermostat cycles at idle");
+    let rate_w = trace.mean_over(&trace.electric_w, start, end);
+    let totals = &trace.totals;
+    let preheat_s = trace
+        .preheats()
+        .next()
+        .expect("the fryer comes up to temperature");
+    IdlePrediction {
+        rate_w,
+        full_input_w: spec.full_input_w(),
+        energy_residual_rel: totals.energy_residual_rel.max(totals.max_step_defect_rel),
+        mass_residual_rel: totals.mass_residual_rel.expect("the vat audits its mass"),
+        assumptions: [
+            vat_assumptions(r, preset, &vat, "mid-span from room temperature to the set point,"),
+            vec![
+                format!(
+                    "The elements are rated {:.0} W at 208 V and the idle test ran at {supply_v:.0} V, \
+                     so the full input is {:.0} W (resistive elements scale with the square of \
+                     the voltage).",
+                    spec.rated_w,
+                    spec.full_input_w()
+                ),
+                format!(
+                    "The thermostat holds the fry-zone oil at the idle test's average oil \
+                     temperature with a {IDLE_DIFFERENTIAL_F} F switching differential (on {} F \
+                     below it, off {} F above), read through a {IDLE_SENSOR_TAU_S} s first-order \
+                     bulb lag. The report gives neither the differential nor the lag; the mean \
+                     power over whole cycles depends on them through the mean oil temperature, \
+                     given in model.computed.",
+                    IDLE_DIFFERENTIAL_F / 2.0,
+                    IDLE_DIFFERENTIAL_F / 2.0
+                ),
+                format!(
+                    "The day starts cold at switch-on in the idle test's room air. The rate is the \
+                     mean electric power over the whole thermostat cycles that start between \
+                     {IDLE_SETTLE_S} s and {IDLE_END_S} s after switch-on."
+                ),
+            ],
+        ]
+        .concat(),
+        computed: vec![
+            ("full_input_w", spec.full_input_w()),
+            ("supply_v", supply_v),
+            ("set_point_k", spec.setpoint_k),
+            ("preheat_s", preheat_s),
+            ("window_start_s", start),
+            ("window_end_s", end),
+            ("whole_cycles", cycles as f64),
+            ("predicted_idle_rate_w", rate_w),
+            ("measured_idle_rate_w", r.idle_w),
+            ("duty_fraction", rate_w / spec.full_input_w()),
+            (
+                "mean_oil_temp_k",
+                trace.mean_over(&trace.medium_k, start, end),
+            ),
+            (
+                "mean_heat_to_room_w",
+                trace.mean_over(&trace.room_heat_w, start, end),
+            ),
+            ("steps", trace.t_s.len() as f64),
+            ("max_step_defect_rel", totals.max_step_defect_rel),
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The heavy-load cooking test
+// ---------------------------------------------------------------------------------------------
+
+/// The fryer idles at its set point until an hour after switch-on, then the first load drops.
+const HEAVY_SETTLE_S: f64 = 3_600.0;
+/// Past these a load has not cooked, or the oil has not recovered: the model fails the procedure.
+const HEAVY_COOK_LIMIT_S: f64 = 1_200.0;
+const HEAVY_RECOVERY_LIMIT_S: f64 = 600.0;
+/// The fries: the frozen shoestring card, one piece in the porous solver.
+const FRY_CARD: &str = "potato-fry-shoestring-frozen";
+const FRY_CELLS: usize = 8;
+/// Length of the representative piece. Its ends are not heated, so the length only sets how many
+/// pieces the body stands for.
+const FRY_LENGTH_IN: f64 = 3.0;
+/// Surface heat-transfer coefficient while the fries give off steam: the middle of the
+/// 700-1100 W/(m^2 K) nucleate-boiling range (Farkas, Singh and Rumsey 1996), as the kitchen food
+/// tests fry at.
+const FRY_H_W_M2_K: f64 = 900.0;
+/// F1361's energy to food: water's latent heat of fusion and of vaporization [Btu/lb], and the
+/// temperature the fries' sensible heat runs to [F].
+const FUSION_BTU_LB: f64 = 144.0;
+const VAPORIZATION_BTU_LB: f64 = 970.0;
+const BOIL_F: f64 = 212.0;
+/// International Table Btu [J], and Btu/(lb F) in J/(kg K).
+const BTU_J: f64 = 1_055.055_852_62;
+const BTU_LB_F_J_KG_K: f64 = 4_186.8;
+/// Two-sided Student t at 0.975 for 1..=5 degrees of freedom (NIST/SEMATECH e-Handbook of
+/// Statistical Methods, Table 1.3.6.7.2), for the replicate U95 as the F1521 grade takes it.
+const T975: [f64; 5] = [12.706, 4.303, 3.182, 2.776, 2.571];
+
+fn mean(xs: &[f64]) -> f64 {
+    xs.iter().sum::<f64>() / xs.len() as f64
+}
+
+/// Replicate uncertainty `U95 = t(0.975, n-1) s / sqrt(n)`.
+fn u95(xs: &[f64]) -> f64 {
+    let n = xs.len();
+    assert!(
+        (2..=T975.len() + 1).contains(&n),
+        "U95 of {n} replicates: the t table covers 2 to {}",
+        T975.len() + 1
+    );
+    let m = mean(xs);
+    let var = xs.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (n - 1) as f64;
+    T975[n - 2] * var.sqrt() / (n as f64).sqrt()
+}
+
+/// F1361 energy to food [Btu]: the sensible heat of `initial_lb` of fries at `cp` from `t0_f` to
+/// 212 F, the latent heat of fusion of their water (initial moisture `moisture`, a fraction) and
+/// the latent heat of vaporization of the water that left.
+fn f1361_food_btu(initial_lb: f64, t0_f: f64, moisture: f64, cp: f64, water_out_lb: f64) -> f64 {
+    initial_lb * cp * (BOIL_F - t0_f)
+        + initial_lb * moisture * FUSION_BTU_LB
+        + water_out_lb * VAPORIZATION_BTU_LB
+}
+
+/// The report's heavy-load replicates: each one's production capacity [lb/h] and cooking-energy
+/// efficiency [%], checked against the raw numbers it prints beside them.
+fn heavy_replicates(r: &Reference) -> (Vec<f64>, Vec<f64>) {
+    let hl = |k: &str| num(&r.raw, &format!("heavy_load.{k}"));
+    let JsonValue::Array(reps) = at(&r.raw, "heavy_load.replicate_data") else {
+        panic!("{}: heavy_load.replicate_data must be an array", r.file)
+    };
+    assert_eq!(reps.len(), hl("replicates") as usize, "{}", r.file);
+    let counted_lb = (hl("loads") - 1.0) * hl("load_lb");
+    let (mut caps, mut effs) = (Vec::new(), Vec::new());
+    for (i, rep) in reps.iter().enumerate() {
+        let initial = num(rep, "initial_lb");
+        let (fin, test_min) = (num(rep, "final_lb"), num(rep, "test_time_min"));
+        assert!(
+            (initial - counted_lb).abs() < 1e-9,
+            "replicate {i}: {initial} lb weighed, five counted loads are {counted_lb} lb"
+        );
+        let cap = num(rep, "production_capacity_lb_h");
+        assert!(
+            (initial / test_min * 60.0 - cap).abs() <= 0.06,
+            "replicate {i}: {initial} lb over {test_min} min is not the printed {cap} lb/h"
+        );
+        let loss = 100.0 * (1.0 - fin / initial);
+        assert!(
+            (loss - num(rep, "weight_loss_pct")).abs() <= 0.06,
+            "replicate {i}: weight loss {loss:.2} %"
+        );
+        let water_out = initial * hl("fries_initial_moisture_pct") / 100.0
+            - fin * num(rep, "final_moisture_pct") / 100.0;
+        let food = f1361_food_btu(
+            initial,
+            hl("fries_initial_f"),
+            hl("fries_initial_moisture_pct") / 100.0,
+            hl("fries_cp_btu_lb_f"),
+            water_out,
+        );
+        let eff = num(rep, "efficiency_pct");
+        let from_raw = 100.0 * food / (num(rep, "energy_wh") * 3_600.0 / BTU_J);
+        assert!(
+            (from_raw - eff).abs() <= 0.1,
+            "replicate {i}: F1361 efficiency {from_raw:.2} % from the printed numbers, the report \
+             prints {eff}"
+        );
+        caps.push(cap);
+        effs.push(eff);
+    }
+    // The summary page prints the means and the U95 of these.
+    for (xs, avg, u, what) in [
+        (
+            &caps,
+            "production_capacity_lb_h",
+            "production_capacity_u95_lb_h",
+            "capacity",
+        ),
+        (
+            &effs,
+            "efficiency_pct",
+            "efficiency_u95_abs_pct",
+            "efficiency",
+        ),
+    ] {
+        assert!((mean(xs) - hl(avg)).abs() <= 0.051, "{what} mean");
+        assert!((u95(xs) - hl(u)).abs() <= 0.051, "{what} U95 {}", u95(xs));
+    }
+    (caps, effs)
+}
+
+/// The day model's fryer through the heavy-load test.
+struct HeavyPrediction {
+    /// The counted loads' initial weight over the test window [kg/s].
+    production_kg_s: f64,
+    /// F1361 energy to the model's fries over the electric energy in the window [%].
+    efficiency_pct: f64,
+    full_input_w: f64,
+    setpoint_k: f64,
+    /// Heated (curved) surface of the fries per kg [m^2/kg].
+    fry_area_m2_kg: f64,
+    energy_residual_rel: f64,
+    mass_residual_rel: f64,
+    assumptions: Vec<String>,
+    computed: Vec<(String, f64)>,
+}
+
+#[allow(clippy::too_many_lines)]
+fn predict_heavy(r: &Reference, preset: &Preset, p_pa: f64) -> HeavyPrediction {
+    let hl = |k: &str| num(&r.raw, &format!("heavy_load.{k}"));
+    let supply_v = hl("test_v");
+    let room_k = f_to_k(hl("ambient_f"));
+    let setpoint_k = f_to_k(hl("oil_f"));
+    let band_k = hl("recovery_band_f") / 1.8;
+    let target = hl("target_weight_loss_pct") / 100.0;
+    let (loads, baskets) = (hl("loads") as usize, hl("baskets_per_load") as usize);
+    let load_kg = hl("load_lb") * LB_KG;
+    let spec = FryerSpec {
+        rated_w: preset.rated_w,
+        element_rated_v: 208.0,
+        supply_v,
+        active_oil_kg: preset.active_kg,
+        coldzone_oil_kg: preset.coldzone_kg,
+        vat_width_m: r.vat_w_m,
+        vat_depth_m: r.vat_d_m,
+        vat_height_m: r.vat_h_m,
+        setpoint_k,
+        frypot_sheet_m: FRYPOT_SHEET_14GA_M,
+        thermostat_differential_k: IDLE_DIFFERENTIAL_F / 1.8,
+        sensor_tau_s: IDLE_SENSOR_TAU_S,
+        oil: OilCardV1::canola_refined(),
+    };
+    let vat = FryerVat::new(&spec, room_k).expect("fryer vat");
+    let (_, card_text) = find_food_card(&repo_root(), FRY_CARD).expect("fry card");
+    let card = FoodCard::parse(FRY_CARD, &card_text).expect("fry card parses");
+    let rho = card.get("proximate", "rho_ref_20c").expect("fry density");
+    let moisture = card.water_fraction().expect("fry water");
+    // A square cut of side a, heated on its four long faces, has the volume-to-surface ratio a/4
+    // of a cylinder of radius a/2 heated on its curved face.
+    let radius_m = 0.5 * hl("fries_cut_in") * INCH_M;
+    let basket_loads: Vec<FoodLoad> = (0..baskets)
+        .map(|basket| FoodLoad {
+            at_s: 0.0,
+            duration_s: 0.0,
+            basket,
+            food: FoodSpec {
+                card: card.clone(),
+                family: ClosureFamily::PlantTissue,
+                geometry: FoodGeometry::Cylinder {
+                    radius_m,
+                    length_m: FRY_LENGTH_IN * INCH_M,
+                },
+                n_cells: FRY_CELLS,
+            },
+            mass_kg: load_kg / baskets as f64,
+            t0_k: f_to_k(hl("fries_initial_f")),
+            h_w_m2_k: FRY_H_W_M2_K,
+        })
+        .collect();
+
+    let (drops, lifts, ready, lifted, trace) = with_cx(|cx| {
+        let mut run = FryerRun::new(&spec, room_k, p_pa).expect("fryer run");
+        assert!(
+            run.baskets() >= baskets,
+            "the vat has {} baskets",
+            run.baskets()
+        );
+        for l in &basket_loads {
+            run.check_load(l.basket, l).expect("fry load");
+        }
+        run.switch(true);
+        while run.t_s() < HEAVY_SETTLE_S - 1.0e-9 {
+            run.step(STEP_S, setpoint_k, cx).expect("preheat and idle");
+        }
+        let (mut drops, mut lifts, mut ready, mut lifted) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for load in 0..loads {
+            let dropped = run.t_s();
+            drops.push(dropped);
+            for l in &basket_loads {
+                run.drop_in(load * baskets + l.basket, l, LoadEnd::MassLoss(target))
+                    .expect("drop");
+            }
+            let mut out = Vec::new();
+            while out.len() < baskets {
+                out.extend(run.step(STEP_S, setpoint_k, cx).expect("fry"));
+                assert!(
+                    run.t_s() - dropped < HEAVY_COOK_LIMIT_S,
+                    "load {load} did not lose {target} of its mass in {HEAVY_COOK_LIMIT_S} s"
+                );
+            }
+            let out_at = run.t_s();
+            lifts.push(out_at);
+            // Ready to reload once the fry-zone oil is back within the band of the set point.
+            while run.oil_k() < setpoint_k - band_k {
+                run.step(STEP_S, setpoint_k, cx).expect("recover");
+                assert!(
+                    run.t_s() - out_at < HEAVY_RECOVERY_LIMIT_S,
+                    "the oil did not recover from load {load} in {HEAVY_RECOVERY_LIMIT_S} s"
+                );
+            }
+            ready.push(run.t_s());
+            lifted.extend(out);
+        }
+        (drops, lifts, ready, lifted, run.finish().expect("finish"))
+    });
+
+    // The first load stabilizes the fryer; the window runs from the second load's drop to the
+    // recovery after the last.
+    let counted: Vec<&Lifted> = lifted.iter().filter(|l| l.load >= baskets).collect();
+    assert_eq!(counted.len(), (loads - 1) * baskets);
+    let counted_kg = (loads - 1) as f64 * load_kg;
+    let (start, end) = (drops[1], ready[loads - 1]);
+    let window_s = end - start;
+    let production_kg_s = counted_kg / window_s;
+    let energy_j = trace.mean_over(&trace.electric_w, start, end) * window_s;
+    let water_out_kg: f64 = counted.iter().map(|l| l.account.water_out_kg).sum();
+    let food_btu = f1361_food_btu(
+        counted_kg / LB_KG,
+        hl("fries_initial_f"),
+        moisture,
+        hl("fries_cp_btu_lb_f"),
+        water_out_kg / LB_KG,
+    );
+    let efficiency_pct = 100.0 * food_btu * BTU_J / energy_j;
+    let final_kg: f64 = counted
+        .iter()
+        .map(|l| l.body.initial_mass_kg() * (1.0 - l.body.mass_loss_fraction()))
+        .sum();
+    let final_water_kg: f64 = counted.iter().map(|l| l.body.water_kg()).sum();
+    let heat_in_j: f64 = counted.iter().map(|l| l.account.heat_in_j).sum();
+    let oil_in_kg: f64 = counted.iter().map(|l| l.account.oil_in_kg).sum();
+    let food_j_per_kg = food_btu * BTU_J / counted_kg;
+    let low_k = |a: f64, b: f64| {
+        trace
+            .t_s
+            .iter()
+            .zip(&trace.medium_k)
+            .filter(|&(&t, _)| t > a && t <= b)
+            .map(|(_, &k)| k)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let cook: Vec<f64> = (0..loads).map(|i| lifts[i] - drops[i]).collect();
+    let recovery: Vec<f64> = (0..loads).map(|i| ready[i] - lifts[i]).collect();
+
+    let totals = &trace.totals;
+    let food_energy_rel = lifted
+        .iter()
+        .map(|l| l.energy_residual_rel().max(l.account.max_enthalpy_defect))
+        .fold(0.0, f64::max);
+    let food_mass_rel = lifted
+        .iter()
+        .map(|l| l.account.max_mass_defect)
+        .fold(0.0, f64::max);
+    let preheat_s = trace
+        .preheats()
+        .next()
+        .expect("the fryer comes up to temperature");
+    let to_lb_h = 3_600.0 / LB_KG;
+    let mut computed: Vec<(String, f64)> = vec![
+        ("full_input_w".into(), spec.full_input_w()),
+        ("supply_v".into(), supply_v),
+        ("set_point_k".into(), setpoint_k),
+        ("preheat_s".into(), preheat_s),
+        ("window_start_s".into(), start),
+        ("window_end_s".into(), end),
+    ];
+    for i in 0..loads {
+        let n = i + 1;
+        computed.push((format!("load_{n}_cook_s"), cook[i]));
+        computed.push((format!("load_{n}_recovery_s"), recovery[i]));
+        computed.push((format!("load_{n}_oil_low_k"), low_k(drops[i], ready[i])));
+    }
+    computed.extend([
+        ("mean_cook_s".into(), mean(&cook[1..])),
+        ("measured_cook_s".into(), hl("cook_time_min") * 60.0),
+        ("mean_recovery_s".into(), mean(&recovery[1..])),
+        ("measured_recovery_s".into(), hl("recovery_s")),
+        (
+            "predicted_production_lb_h".into(),
+            production_kg_s * to_lb_h,
+        ),
+        (
+            "measured_production_lb_h".into(),
+            hl("production_capacity_lb_h"),
+        ),
+        ("predicted_efficiency_pct".into(), efficiency_pct),
+        ("measured_efficiency_pct".into(), hl("efficiency_pct")),
+        ("predicted_energy_rate_w".into(), energy_j / window_s),
+        (
+            "measured_energy_rate_w".into(),
+            hl("energy_rate_kw") * 1_000.0,
+        ),
+        (
+            "predicted_energy_to_food_btu_lb".into(),
+            food_btu / (counted_kg / LB_KG),
+        ),
+        (
+            "measured_energy_to_food_btu_lb".into(),
+            hl("energy_to_food_btu_lb"),
+        ),
+        (
+            "predicted_energy_to_equipment_btu_lb".into(),
+            energy_j / BTU_J / (counted_kg / LB_KG),
+        ),
+        (
+            "measured_energy_to_equipment_btu_lb".into(),
+            hl("energy_to_equipment_btu_lb"),
+        ),
+        (
+            "weight_loss_pct".into(),
+            100.0 * (1.0 - final_kg / counted_kg),
+        ),
+        (
+            "final_moisture_pct".into(),
+            100.0 * final_water_kg / final_kg,
+        ),
+        ("initial_moisture_pct".into(), 100.0 * moisture),
+        ("oil_uptake_kg".into(), oil_in_kg),
+        ("heat_into_fries_j".into(), heat_in_j),
+        (
+            "input_limited_capacity_lb_h".into(),
+            spec.full_input_w() / food_j_per_kg * to_lb_h,
+        ),
+        ("fry_area_m2_per_kg".into(), 2.0 / (rho * radius_m)),
+        ("steps".into(), trace.t_s.len() as f64),
+        ("max_step_defect_rel".into(), totals.max_step_defect_rel),
+        ("max_food_energy_residual_rel".into(), food_energy_rel),
+    ]);
+
+    HeavyPrediction {
+        production_kg_s,
+        efficiency_pct,
+        full_input_w: spec.full_input_w(),
+        setpoint_k,
+        fry_area_m2_kg: 2.0 / (rho * radius_m),
+        energy_residual_rel: totals
+            .energy_residual_rel
+            .max(totals.max_step_defect_rel)
+            .max(food_energy_rel),
+        mass_residual_rel: totals
+            .mass_residual_rel
+            .expect("the vat audits its mass")
+            .max(food_mass_rel),
+        assumptions: [
+            vat_assumptions(
+                r,
+                preset,
+                &vat,
+                "mid-span from room temperature to the set point,",
+            ),
+            vec![
+                format!(
+                    "The elements are rated {:.0} W at 208 V and the heavy-load test ran at \
+                     {supply_v:.0} V, so the full input is {:.0} W.",
+                    spec.rated_w,
+                    spec.full_input_w()
+                ),
+                format!(
+                    "The thermostat holds the fry-zone oil at the test's calibrated {} F average \
+                     with the idle grade's {IDLE_DIFFERENTIAL_F} F switching differential and \
+                     {IDLE_SENSOR_TAU_S} s bulb lag (the report gives neither).",
+                    hl("oil_f")
+                ),
+                format!(
+                    "The fries are the {FRY_CARD} food card (USDA FoodData Central 170451, frozen \
+                     shoestring fries as purchased: {:.2} % water). Each {} in square-cut fry is \
+                     a cylinder of radius {} in heated on its curved face, the same \
+                     volume-to-surface ratio, in {FRY_CELLS} cells of the porous solver, at {} F \
+                     when it goes in. The oil reaches them through {FRY_H_W_M2_K} W/(m^2 K), the \
+                     middle of the nucleate-boiling range while they give off steam (Farkas, \
+                     Singh and Rumsey 1996), at the fry-zone oil temperature at the start of \
+                     each {STEP_S} s step.",
+                    100.0 * moisture,
+                    hl("fries_cut_in"),
+                    0.5 * hl("fries_cut_in"),
+                    hl("fries_initial_f")
+                ),
+                format!(
+                    "The procedure: switch-on cold in the test's {} F room air, idle until \
+                     {HEAVY_SETTLE_S} s, then {loads} loads of {} lb, each split between \
+                     {baskets} baskets. A basket comes out at the end of the first step in which \
+                     its fries have lost {} % of their mass (water out less oil taken up); the \
+                     next load goes in as soon as the fry-zone oil is back within {} F of the set \
+                     point. The first load stabilizes the fryer; the test window runs from the \
+                     second load's drop to the recovery after the last.",
+                    hl("ambient_f"),
+                    hl("load_lb"),
+                    hl("target_weight_loss_pct"),
+                    hl("recovery_band_f")
+                ),
+                "Production capacity is the counted loads' initial weight over the window. \
+                 Cooking-energy efficiency is F1361's energy to food for the model's fries (their \
+                 initial weight at the standard's 0.695 Btu/(lb F) from their initial temperature \
+                 to 212 F, the latent heat of fusion of their water at 144 Btu/lb, 970 Btu/lb for \
+                 the water the model drove off) over the electric energy in the window. The \
+                 heat the model's oil actually put into the fries is in model.computed."
+                    .to_string(),
+            ],
+        ]
+        .concat(),
+        computed,
     }
 }
 
@@ -923,6 +1290,360 @@ fn build_request(r: &Reference, preset: &Preset) -> (String, J) {
     (r.id.clone(), request)
 }
 
+/// The idle energy rate grade: the report's idle test against the day model's fryer holding the
+/// same oil temperature in the same room air.
+#[allow(clippy::too_many_lines)]
+fn build_idle_request(r: &Reference, preset: &Preset) -> (String, J) {
+    let p = barometric_pressure_pa(r.elevation_m).expect("ISA pressure");
+    let pred = predict_idle(r, preset, p);
+    let id = format!("{}-idle", r.id);
+    let to_kwh = GRADER_WINDOW_S / 3.6e6;
+
+    // The graded observable is the rate as energy over the grader's 600 s grid. One run gives no
+    // replicate spread. Strict ruler: the report prints the rate to 0.01 kW, +/- half a unit.
+    // Loose ruler: 10% of the measured rate, the convention the preheat grade uses.
+    let rulers = o(vec![(
+        "energy_kwh",
+        o(vec![
+            ("strict_bound", J::N(5.0 * to_kwh)),
+            ("loose_bound", J::N(LOOSE_FRACTION * r.idle_w * to_kwh)),
+        ]),
+    )]);
+
+    // Null baselines: a fryer held at its set point. The full input at the test voltage, at
+    // efficiency 1, the whole charge at the canola card's specific heat at the idle temperature,
+    // starting at and held at that temperature. Constant h and the FLDT slope follow the preheat
+    // grade's rules: h carries the full input at the start of a preheat from the idle room air,
+    // and the linear ramp to the set point at the same rate takes no time.
+    let oil = OilCardV1::canola_refined();
+    let cp_oil = oil.cp_ref_j_kg_k + oil.dcp_dt_j_kg_k2 * (r.idle_oil_k - oil.t_ref_k);
+    let eta = 1.0;
+    let full_w = pred.full_input_w;
+    let top = r.vat_w_m * r.vat_d_m;
+    let physical_inputs = o(vec![
+        ("is_heating", J::B(true)),
+        ("initial_temp_k", J::N(r.idle_oil_k)),
+        ("ambient_or_setpoint_k", J::N(r.idle_oil_k)),
+        ("rated_power_w", J::N(full_w)),
+        ("static_efficiency", J::N(eta)),
+        ("mass_kg", J::N(r.oil_kg)),
+        ("specific_heat_j_per_kg_k", J::N(cp_oil)),
+        (
+            "const_h_w_per_m2_k",
+            J::N(full_w * eta / (r.idle_oil_k - r.idle_room_k) / top),
+        ),
+        ("surface_area_m2", J::N(top)),
+        ("fldt_carrier_phi", J::N(1.0)),
+        ("fldt_decay_k_per_s", J::N(0.0)),
+        ("fldt_base_duration_s", J::N(0.0)),
+        ("fldt_slope_s_per_kg", J::N(0.0)),
+        ("fldt_static_yield_loss_pct", J::N(0.0)),
+        ("crew_count", J::I(0)),
+        ("turns", J::I(0)),
+        ("base_dock_out_min", J::N(0.0)),
+    ]);
+    let energy = |w: f64| o(vec![("energy_j", J::N(w * GRADER_WINDOW_S))]);
+
+    let mut computed: Vec<(String, J)> = pred
+        .computed
+        .iter()
+        .map(|(k, v)| (k.to_string(), J::N(*v)))
+        .collect();
+    computed.push(("site_pressure_pa".into(), J::N(p)));
+    computed.push(("grader_window_s".into(), J::N(GRADER_WINDOW_S)));
+
+    let request = o(vec![
+        ("schema", s("frankensim-kitchen-grade-request-v1")),
+        ("family", s(&r.family)),
+        ("scenario_id", s(&id)),
+        (
+            "scenario_timestamp_utc_s",
+            J::I(utc_midnight_s(&r.first_date)),
+        ),
+        ("qualification_tier", s("KQ1")),
+        (
+            "holdout_manifest",
+            J::S(format!("../manifests/{}.json", r.family)),
+        ),
+        ("reference_path", J::S(format!("../{}", r.file))),
+        ("calibration_used_ids", J::A(vec![])),
+        ("physical_inputs", physical_inputs),
+        ("reference", o(vec![("scalars", energy(r.idle_w))])),
+        ("candidate", o(vec![("scalars", energy(pred.rate_w))])),
+        (
+            "conservation",
+            o(vec![
+                ("energy_residual_rel", J::N(pred.energy_residual_rel)),
+                ("mass_residual_rel", J::N(pred.mass_residual_rel)),
+                ("elemental_residual_rel", J::Null),
+                ("kq0_limit", J::N(KQ0_LIMIT)),
+            ]),
+        ),
+        ("rulers", rulers),
+        (
+            "render_git_sha",
+            s("0000000000000000000000000000000000000000"),
+        ),
+        (
+            "model",
+            o(vec![
+                (
+                    "component",
+                    s(
+                        "fs-cli kitchen_appliance operating day: the fs-multiphase deep-fryer vat \
+                         (fry-zone oil with trace moisture, hydrolysis and venting, over a stably \
+                         stratified cold zone, on the janaf-298.15K-formation enthalpy datum) under \
+                         an on/off thermostat with a lagged bulb",
+                    ),
+                ),
+                (
+                    "assumptions",
+                    J::A(pred.assumptions.iter().map(|a| s(a)).collect()),
+                ),
+                ("computed", J::O(computed)),
+            ]),
+        ),
+        (
+            "notes",
+            J::A(vec![
+                J::S(format!(
+                    "Reference: the report's idle test, the fryer holding its oil at an average \
+                     {} F in {} F room air at {} V, drawing {} kW. The graded observable is that \
+                     rate as energy over {GRADER_WINDOW_S} s, the grid kitchengrade runs the nulls \
+                     on when the reference has no trace. The candidate is the day model's mean \
+                     electric power over its whole thermostat cycles, over the same {GRADER_WINDOW_S} s.",
+                    num(&r.raw, "idle.oil_f"),
+                    num(&r.raw, "idle.ambient_f"),
+                    num(&r.raw, "idle.test_v"),
+                    num(&r.raw, "idle.energy_rate_kw"),
+                )),
+                s(
+                    "Rulers: one run gives no replicate spread. Strict = the precision the report \
+                     prints the rate to, 0.01 kW +/- half a unit; loose = 10% of the rate, the \
+                     convention the preheat grade uses (the F1361 text was not at hand to check \
+                     for a stated idle-rate uncertainty). Both as energy over the grid.",
+                ),
+                J::S(format!(
+                    "Nulls: a fryer held at its set point. The full input at the test voltage, \
+                     {full_w:.0} W, at efficiency {eta}, the whole {} lb charge at the canola \
+                     card's specific heat at the idle temperature, {cp_oil:.1} J/(kg K), starting \
+                     at and held at {:.2} K. The static null and the constant-h null draw nothing \
+                     once the oil is at the set point (h is sized as in the preheat grade, so the \
+                     full input would flow at the start of a preheat from the idle room air; it \
+                     does not enter the energy). The FLDT stub's linear ramp to the set point at \
+                     the same rate takes no time, so it charges its one-second floor at full \
+                     input. None of them has a standby loss.",
+                    num(&r.raw, "appliance.oil_capacity_lb"),
+                    r.idle_oil_k
+                )),
+                s(
+                    "elemental_residual_rel is null: the vat's hydrolysis is checked step by \
+                     step (C/H/O and mass, fs-ports audit_carried_reactions), which reports \
+                     pass or fail, not a residual.",
+                ),
+            ]),
+        ),
+    ]);
+    (id, request)
+}
+
+/// The heavy-load cooking grade: the report's production capacity and cooking-energy efficiency
+/// against the day model's fryer cooking the same six loads of frozen fries.
+#[allow(clippy::too_many_lines)]
+fn build_heavy_request(r: &Reference, preset: &Preset) -> (String, J) {
+    let hl = |k: &str| num(&r.raw, &format!("heavy_load.{k}"));
+    let (caps, effs) = heavy_replicates(r);
+    let p = barometric_pressure_pa(r.elevation_m).expect("ISA pressure");
+    let pred = predict_heavy(r, preset, p);
+    let id = format!("{}-heavy-load", r.id);
+    let to_kg_h = LB_KG;
+
+    // Rulers from the report's four replicates: strict = their U95 (t-distribution), loose = 10% of
+    // their mean, the F1521 ceiling the other grades use.
+    let rulers = o(vec![
+        (
+            "production_capacity_kg_h",
+            o(vec![
+                ("strict_bound", J::N(u95(&caps) * to_kg_h)),
+                ("loose_bound", J::N(LOOSE_FRACTION * mean(&caps) * to_kg_h)),
+            ]),
+        ),
+        (
+            "cooking_efficiency_pct",
+            o(vec![
+                ("strict_bound", J::N(u95(&effs))),
+                ("loose_bound", J::N(LOOSE_FRACTION * mean(&effs))),
+            ]),
+        ),
+    ]);
+
+    // Null baselines: a cooking-test spreadsheet. One load at a time, the full input at the test
+    // voltage at efficiency 1, the load at F1361's specific heat for frozen fries from its initial
+    // temperature to the set point, through the model's surface coefficient over the load's fry
+    // surface. The FLDT stub's linear duration is the load's sensible heat over the input.
+    let cp = hl("fries_cp_btu_lb_f") * BTU_LB_F_J_KG_K;
+    let t0 = f_to_k(hl("fries_initial_f"));
+    let load_kg = hl("load_lb") * LB_KG;
+    let eta = 1.0;
+    let full_w = pred.full_input_w;
+    let physical_inputs = o(vec![
+        ("is_heating", J::B(true)),
+        ("initial_temp_k", J::N(t0)),
+        ("ambient_or_setpoint_k", J::N(pred.setpoint_k)),
+        ("rated_power_w", J::N(full_w)),
+        ("static_efficiency", J::N(eta)),
+        ("mass_kg", J::N(load_kg)),
+        ("specific_heat_j_per_kg_k", J::N(cp)),
+        ("const_h_w_per_m2_k", J::N(FRY_H_W_M2_K)),
+        ("surface_area_m2", J::N(load_kg * pred.fry_area_m2_kg)),
+        ("fldt_carrier_phi", J::N(1.0)),
+        ("fldt_decay_k_per_s", J::N(0.0)),
+        ("fldt_base_duration_s", J::N(0.0)),
+        (
+            "fldt_slope_s_per_kg",
+            J::N(cp * (pred.setpoint_k - t0) / (full_w * eta)),
+        ),
+        ("fldt_static_yield_loss_pct", J::N(0.0)),
+        ("crew_count", J::I(0)),
+        ("turns", J::I(0)),
+        ("base_dock_out_min", J::N(0.0)),
+    ]);
+    let scalars = |kg_s: f64, pct: f64| {
+        o(vec![
+            ("production_rate_kg_s", J::N(kg_s)),
+            ("cooking_efficiency_pct", J::N(pct)),
+        ])
+    };
+
+    let mut computed: Vec<(String, J)> = pred
+        .computed
+        .iter()
+        .map(|(k, v)| (k.clone(), J::N(*v)))
+        .collect();
+    computed.push(("site_pressure_pa".into(), J::N(p)));
+
+    let request = o(vec![
+        ("schema", s("frankensim-kitchen-grade-request-v1")),
+        ("family", s(&r.family)),
+        ("scenario_id", s(&id)),
+        (
+            "scenario_timestamp_utc_s",
+            J::I(utc_midnight_s(&r.first_date)),
+        ),
+        ("qualification_tier", s("KQ1")),
+        (
+            "holdout_manifest",
+            J::S(format!("../manifests/{}.json", r.family)),
+        ),
+        ("reference_path", J::S(format!("../{}", r.file))),
+        ("calibration_used_ids", J::A(vec![])),
+        ("physical_inputs", physical_inputs),
+        (
+            "reference",
+            o(vec![(
+                "scalars",
+                scalars(mean(&caps) * LB_KG / 3_600.0, mean(&effs)),
+            )]),
+        ),
+        (
+            "candidate",
+            o(vec![(
+                "scalars",
+                scalars(pred.production_kg_s, pred.efficiency_pct),
+            )]),
+        ),
+        (
+            "conservation",
+            o(vec![
+                ("energy_residual_rel", J::N(pred.energy_residual_rel)),
+                ("mass_residual_rel", J::N(pred.mass_residual_rel)),
+                ("elemental_residual_rel", J::Null),
+                ("kq0_limit", J::N(KQ0_LIMIT)),
+            ]),
+        ),
+        ("rulers", rulers),
+        (
+            "render_git_sha",
+            s("0000000000000000000000000000000000000000"),
+        ),
+        (
+            "model",
+            o(vec![
+                (
+                    "component",
+                    s(
+                        "fs-cli kitchen_appliance fryer run: the fs-multiphase deep-fryer vat \
+                         (fry-zone oil with trace moisture, hydrolysis and venting, over a stably \
+                         stratified cold zone, on the janaf-298.15K-formation enthalpy datum) under \
+                         an on/off thermostat with a lagged bulb, each basket of fries a \
+                         kitchen_food porous body (water, ice, vapour and oil uptake in a \
+                         plant-tissue matrix) exchanging heat with the fry-zone oil",
+                    ),
+                ),
+                (
+                    "assumptions",
+                    J::A(pred.assumptions.iter().map(|a| s(a)).collect()),
+                ),
+                ("computed", J::O(computed)),
+            ]),
+        ),
+        (
+            "notes",
+            J::A(vec![
+                J::S(format!(
+                    "Reference: means of the report's {} heavy-load replicates (pp. 6-7): \
+                     production capacity {:.3} lb/h and cooking-energy efficiency {:.3} %, from \
+                     {} lb of frozen fries per load cooked to {} % weight loss at a {} F average \
+                     oil temperature, {} V, {} F room air. Production capacity is graded as \
+                     kg/h, efficiency in percentage points.",
+                    caps.len(),
+                    mean(&caps),
+                    mean(&effs),
+                    hl("load_lb"),
+                    hl("target_weight_loss_pct"),
+                    hl("oil_f"),
+                    hl("test_v"),
+                    hl("ambient_f"),
+                )),
+                J::S(format!(
+                    "Rulers: strict = the replicate U95 (t-distribution, {} runs), {:.3} lb/h and \
+                     {:.3} percentage points, as the report prints them to 0.1; loose = 10% of the \
+                     mean, the ASTM F1521 ceiling on a reported result's uncertainty that the \
+                     other kitchen grades use.",
+                    caps.len(),
+                    u95(&caps),
+                    u95(&effs)
+                )),
+                J::S(format!(
+                    "Nulls: a cooking-test spreadsheet. The full input at the test voltage, \
+                     {full_w:.0} W, at efficiency {eta}, heats one {} lb load at F1361's {} \
+                     Btu/(lb F) for frozen fries ({cp:.1} J/(kg K)) from {} F to the {} F set \
+                     point, with no water driven off. The static null cooks it at the full input \
+                     and drops the next with no recovery; the constant-h null cooks it for one \
+                     time constant through {FRY_H_W_M2_K} W/(m^2 K) over the load's {:.3} m^2 of \
+                     fry surface and recovers for another; the FLDT stub takes the sensible heat \
+                     over the input, plus its 10% recovery stub. Their efficiency is the static \
+                     one (the FLDT stub's capped at the sensible heat over its draw).",
+                    hl("load_lb"),
+                    hl("fries_cp_btu_lb_f"),
+                    hl("fries_initial_f"),
+                    hl("oil_f"),
+                    load_kg * pred.fry_area_m2_kg
+                )),
+                s(
+                    "Conservation: the energy residual is the worst of the vat's audit over the \
+                     run, its worst step defect and each basket's food-side first law over its \
+                     time in the oil; the mass residual the worse of the vat's and the food \
+                     solver's worst step. elemental_residual_rel is null: the vat's hydrolysis is \
+                     checked step by step (C/H/O and mass, fs-ports audit_carried_reactions), \
+                     which reports pass or fail, not a residual.",
+                ),
+            ]),
+        ),
+    ]);
+    (id, request)
+}
+
 fn json_text(j: &J) -> String {
     let mut out = String::new();
     j.write(&mut out, 0);
@@ -986,9 +1707,15 @@ fn f1361_grade_requests_match_the_vat_model() {
     // Request id -> whether the committed request matches the model.
     let mut graded: BTreeMap<String, bool> = BTreeMap::new();
     let mut stale = Vec::new();
-    for path in refs {
-        let r = load_reference(&path);
-        let (id, request) = build_request(&r, &preset);
+    let requests = refs.iter().flat_map(|path| {
+        let r = load_reference(path);
+        [
+            build_request(&r, &preset),
+            build_idle_request(&r, &preset),
+            build_heavy_request(&r, &preset),
+        ]
+    });
+    for (id, request) in requests {
         let rendered = json_text(&request);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
         let committed_path = dir.join("requests").join(format!("{id}.request.json"));

@@ -1,0 +1,78 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "f2140-electric-cabinet-1650w-22ft3",
+  "family": "hot-holding-cabinets-and-cambros",
+  "standard": "ASTM F2140-11 (2019): the cabinet preheats from room temperature until its center reaches 150 F with the control calibrated to 150 F, then idles dry at 150 F with no food and the humidity system off; the idle energy rate is its mean electric power",
+  "source": {
+    "lab": "Frontier Energy, Inc. (Food Service Technology Center)",
+    "report": "501322028.00-R0",
+    "issued": "2023-01-19",
+    "library": "https://www.caenergywise.com/report-library/holding-cabinets/",
+    "pdf_sha256": "b3df4486afe0cc9ae9875187ef9eec9cfbe06dbd37ff85367a30f071385d9839",
+    "pdf_bytes": 2715751,
+    "pages": "4-6, 8"
+  },
+  "appliance": {
+    "kind": "full-height electric holding cabinet with humidity: welded stainless steel, one insulated door, separate air and humidity elements, removable tray slides",
+    "rated_input_w": 1650,
+    "measured_input_w": 1580,
+    "test_v": 120,
+    "interior_in": [
+      24.0,
+      26.5,
+      60.0
+    ],
+    "exterior_in": [
+      32.8,
+      33.5,
+      69.5
+    ],
+    "interior_volume_ft3": 22.1,
+    "liner_gauge": 22,
+    "skin_gauge": 20,
+    "doors": 1,
+    "construction": "welded single-unit stainless steel construction; 20 gauge polished exterior, 22 gauge stainless steel interior (specification sheet p.8). The report's own description (p.4) reads \"20 gauge stainless steel interior\"; the specification sheet's gauges are used, as for the other two cabinets of this maker",
+    "insulation": "high-density fiberglass (specification sheet p.8); thickness not stated"
+  },
+  "site": {
+    "place": "FSTC laboratory, San Ramon, CA (report p.4)",
+    "elevation_m": 148,
+    "elevation_source": "San Ramon city elevation, about 486 ft; the lab's own altitude is not stated"
+  },
+  "preheat": {
+    "ambient_f": 75.0,
+    "final_f": 150,
+    "duration_min": 17.4,
+    "duration_resolution_min": 0.1,
+    "energy_wh": 341.1,
+    "rate_f_per_min": 4.4
+  },
+  "idle": {
+    "ambient_f": 75.0,
+    "cabinet_f": 153.6,
+    "positions_f": [
+      150.8,
+      153.5,
+      156.6
+    ],
+    "energy_rate_w": 310,
+    "printed_resolution_w": 1.0,
+    "normalized_w_ft3": 14.0
+  },
+  "wet_idle": {
+    "cabinet_positions_f": [
+      150.7,
+      151.3,
+      156.7
+    ],
+    "water_gal_h": 0.2,
+    "energy_rate_w": 610,
+    "humidity_pct": 77
+  },
+  "notes": [
+    "The report gives its issue date, not the test dates; the issue date stands for both.",
+    "The report prints one ambient temperature for its tests; the preheat starts from it. Its printed average preheat rate is a little above the rise over the duration from that ambient (the report does not say over which span it is taken), so the cabinet may have started a degree or two below the room.",
+    "Exterior dimensions include the casters, handles and bumpers; the width is the dimension least affected.",
+    "The specification sheet gives two separate heating elements with separate controls, one for the air and one for the humidity; the preheat's mean power (1,176 W) is below the measured input rate (1,580 W)."
+  ]
+}

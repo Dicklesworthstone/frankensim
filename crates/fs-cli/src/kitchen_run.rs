@@ -24,6 +24,26 @@
 //!   the profile's door openings, against evaporator capacity.
 //! - **Demand:** exact 900 s rolling peak (`UtilityDemandMeterComponent`) from
 //!   the profile's duty schedule, or the connected-load ceiling without one.
+//! - **Ventilation** (with `operation.ventilation`): each hood's capture rate
+//!   over the operating days, the appliance order, end panels and canopy that
+//!   need the least exhaust above the code floor, and the year's make-up-air
+//!   and fan cost with and without demand control ([`crate::kitchen_vent`]).
+//! - **Cold rooms** (with `operation.cold_rooms`): each walk-in's and reach-in's
+//!   outage hold time per product class with a triage order, the daily kWh and
+//!   cost of its door habits, and its refrigeration and the ice machine at the
+//!   climate's hottest hour ([`crate::kitchen_cold`]).
+//! - **Heat** (with `operation.heat`): each standing station's air, globe, WBGT
+//!   and heat index hour by hour, against the request's indoor-heat thresholds
+//!   ([`crate::kitchen_heat`]).
+//! - **Oil** (with `operation.oil`): each fryer's total polar materials through
+//!   the operator's week, its discard day and oil cost a month, and the oil a
+//!   setback or switch-off saves ([`crate::kitchen_ops::oil_section`]).
+//!
+//! Every number above is also listed in the flat `metrics` array (path, value,
+//! unit, which direction is better, basis, evidence color) and every finding in
+//! `flags` (stable code and subject), so `kitchen-whatif` diffs any analysis
+//! without knowing its layout. The registry derives both from the sections, so
+//! a v1 report written before they existed still diffs the same.
 //!
 //! Nothing is defaulted silently: an analysis whose inputs are absent is
 //! reported under `not_computed` with the missing inputs named. Staff motion,
@@ -50,8 +70,9 @@ use fs_blake3::hash_bytes;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::{Component, Proposal};
 use fs_scenario::kitchen::{
-    DiagnosticSeverity, ExhaustHoodSpec, FixtureInstance, HeatingSourceKind, HoodType, JsonValue,
-    KitchenAssembly, parse_canonical_json, write_canonical_json,
+    CavityClass, DiagnosticSeverity, ExhaustHoodSpec, FixtureFacing, FixtureInstance,
+    HeatingSourceKind, HoodType, JsonValue, KitchenAssembly, parse_canonical_json,
+    write_canonical_json,
 };
 use fs_system::elements::kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
@@ -98,7 +119,7 @@ pub const AISLE_MAX_GAP_MM: f64 = 1_800.0;
 /// Shared span two edges need before their gap counts as an aisle [mm].
 pub const AISLE_MIN_SPAN_MM: f64 = 300.0;
 /// Placement tolerance for walls, adjacency and containment [mm].
-const TOL_MM: f64 = 25.0;
+pub(crate) const TOL_MM: f64 = 25.0;
 /// Largest gap between two appliances that still makes them one cook line [mm].
 pub const LINE_GAP_MM: f64 = 76.2;
 /// Analyses this command never runs (see the module docs).
@@ -109,7 +130,7 @@ const NOT_RUN: [&str; 3] = [
 ];
 
 const KITCHEN_RUN_USAGE: &str = "frankensim [--json] kitchen-run <request.json> <out_dir>";
-const CFM_TO_M3_S: f64 = 0.000_471_947_443;
+pub(crate) const CFM_TO_M3_S: f64 = 0.000_471_947_443;
 
 /// Run the CLI `frankensim kitchen-run ...` subcommand.
 #[must_use]
@@ -155,7 +176,11 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             return refusal(mode, exit::INPUT, &diag, None);
         }
     };
-    let report = match screen_request(&text) {
+    let request_dir = Path::new(request_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let report = match screen_request_in(&text, request_dir) {
         Ok(report) => report,
         Err(e) => {
             let diag = Diagnostic::new(
@@ -235,6 +260,17 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
 /// not validate, or a fixture has no `front_facing`. Brand and model names are
 /// allowed (Law V-L16 lifted by the owner, 2026-11-28).
 pub fn screen_request(text: &str) -> Result<JsonValue, String> {
+    screen_request_in(text, Path::new("."))
+}
+
+/// [`screen_request`] for a request read from `dir`: food cards named by an
+/// `operation.schedule` are found by walking up from `dir`. With a schedule
+/// the report gains a `bill` section ([`crate::kitchen_ops`]); without one it
+/// is the same report byte for byte.
+///
+/// # Errors
+/// As [`screen_request`], plus anything the bill refuses.
+pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
     let root = parse_canonical_json(text).map_err(|e| format!("request JSON: {e}"))?;
     let JsonValue::Object(top) = &root else {
         return Err("request must be a JSON object".to_owned());
@@ -247,34 +283,8 @@ pub fn screen_request(text: &str) -> Result<JsonValue, String> {
             ));
         }
     }
-    let assembly_value = top.get("assembly").ok_or("request.assembly is required")?;
-    let assembly =
-        KitchenAssembly::from_json_value(assembly_value).map_err(|e| format!("assembly: {e}"))?;
-    // Utility over-limit errors are screening findings (the circuits and gas
-    // sections report them); every other validation error refuses the run.
-    let load_findings: Vec<String> = match assembly.validate() {
-        Ok(()) => Vec::new(),
-        Err(diags) => {
-            let blocking: Vec<String> = diags
-                .iter()
-                .filter(|d| {
-                    d.severity == DiagnosticSeverity::Error
-                        && !LOAD_LIMIT_CODES.contains(&d.code.as_str())
-                })
-                .map(|d| format!("{} at {}: {}", d.code, d.field_path, d.explanation))
-                .collect();
-            if !blocking.is_empty() {
-                return Err(format!(
-                    "assembly does not validate: {}",
-                    blocking.join("; ")
-                ));
-            }
-            diags
-                .iter()
-                .map(|d| format!("{} at {}", d.code, d.field_path))
-                .collect()
-        }
-    };
+    let assembly = assembly_of(top)?;
+    let load_findings = load_findings(&assembly)?;
     let operation = Operation::parse(top.get("operation"))?;
     let missing: Vec<&str> = assembly
         .fixtures
@@ -291,7 +301,142 @@ pub fn screen_request(text: &str) -> Result<JsonValue, String> {
     let digest = assembly
         .content_hash()
         .map_err(|e| format!("assembly hash: {e}"))?;
-    Screen::new(&assembly, &operation).report(&digest.to_string(), &load_findings)
+    let screen = Screen::new(&assembly, &operation);
+    let lines = screen.hood_lines();
+    let (free, overhead) = screen.unhooded();
+    let doors = screen.door_fixtures();
+    let mut report = screen.report(&digest.to_string(), &load_findings)?;
+    let month = crate::kitchen_ops::operating_month(top.get("operation"), &assembly, dir)?;
+    let typed: BTreeMap<String, (f64, f64)> = operation
+        .heat_release
+        .iter()
+        .map(|(id, h)| (id.clone(), (h.plume_fraction, h.radiant_fraction)))
+        .collect();
+    let site = crate::kitchen_vent::Site {
+        room: [0.0, 0.0, assembly.shell.width_mm, assembly.shell.depth_mm],
+        rh: assembly.ambient.rh_amb,
+    };
+    let ventilation = crate::kitchen_vent::section(
+        top.get("operation"),
+        &lines,
+        &typed,
+        month.as_ref(),
+        &site,
+        dir,
+    )?;
+    let heat = crate::kitchen_heat::section(
+        top.get("operation"),
+        crate::kitchen_heat::Kitchen {
+            lines: &lines,
+            free: &free,
+            overhead: &overhead,
+            doors: &doors,
+            typed: &typed,
+            site: &site,
+        },
+        month.as_ref(),
+        dir,
+    )?;
+    let doors = walk_in_doors(&operation);
+    let cold =
+        crate::kitchen_cold::section(top.get("operation"), &assembly, &doors, month.as_ref(), dir)?;
+    if let JsonValue::Object(m) = &mut report {
+        if let Some(month) = &month {
+            let bill = crate::kitchen_ops::bill_section(top.get("operation"), month)?;
+            m.insert("bill".to_owned(), bill);
+            if let Some(oil) = crate::kitchen_ops::oil_section(top.get("operation"), month)? {
+                m.insert("oil".to_owned(), oil);
+            }
+        }
+        if let Some(v) = ventilation {
+            m.insert("ventilation".to_owned(), v);
+        }
+        if let Some(c) = cold {
+            m.insert("cold_rooms".to_owned(), c);
+        }
+        if let Some(h) = heat {
+            m.insert("heat".to_owned(), h);
+        }
+    }
+    Ok(with_registry(report))
+}
+
+/// The request's assembly.
+fn assembly_of(top: &BTreeMap<String, JsonValue>) -> Result<KitchenAssembly, String> {
+    let assembly_value = top.get("assembly").ok_or("request.assembly is required")?;
+    KitchenAssembly::from_json_value(assembly_value).map_err(|e| format!("assembly: {e}"))
+}
+
+/// The assembly's utility over-limit findings: those errors are screening findings (the
+/// circuits and gas sections report them); every other validation error refuses the run.
+fn load_findings(assembly: &KitchenAssembly) -> Result<Vec<String>, String> {
+    match assembly.validate() {
+        Ok(()) => Ok(Vec::new()),
+        Err(diags) => {
+            let blocking: Vec<String> = diags
+                .iter()
+                .filter(|d| {
+                    d.severity == DiagnosticSeverity::Error
+                        && !LOAD_LIMIT_CODES.contains(&d.code.as_str())
+                })
+                .map(|d| format!("{} at {}: {}", d.code, d.field_path, d.explanation))
+                .collect();
+            if !blocking.is_empty() {
+                return Err(format!(
+                    "assembly does not validate: {}",
+                    blocking.join("; ")
+                ));
+            }
+            Ok(diags
+                .iter()
+                .map(|d| format!("{} at {}", d.code, d.field_path))
+                .collect())
+        }
+    }
+}
+
+/// The walk-in doors of `operation.walk_in_doors`, as the cold rooms take them.
+fn walk_in_doors(operation: &Operation) -> BTreeMap<String, crate::kitchen_cold::Door> {
+    operation
+        .walk_in_doors
+        .iter()
+        .map(|(id, d)| {
+            (
+                id.clone(),
+                crate::kitchen_cold::Door {
+                    width_m: d.door_width_m,
+                    height_m: d.door_height_m,
+                    open_seconds: d.open_seconds,
+                    curtain_transmission: d.curtain_transmission,
+                    interior_rh: d.interior_rh,
+                },
+            )
+        })
+        .collect()
+}
+
+/// What a cold room needs from a kitchen-run request: the assembly, the walk-in doors and the
+/// operating month (when the request has a schedule).
+pub(crate) type ColdParts = (
+    KitchenAssembly,
+    BTreeMap<String, crate::kitchen_cold::Door>,
+    Option<crate::kitchen_ops::OperatingMonth>,
+);
+
+/// The [`ColdParts`] of a request's `assembly` and `operation`, read as `kitchen-run` reads
+/// them (food cards and climate files are found from `dir`).
+///
+/// # Errors
+/// A malformed or invalid assembly, or a malformed operation.
+pub(crate) fn cold_parts(
+    top: &BTreeMap<String, JsonValue>,
+    dir: &Path,
+) -> Result<ColdParts, String> {
+    let assembly = assembly_of(top)?;
+    load_findings(&assembly)?;
+    let operation = Operation::parse(top.get("operation"))?;
+    let month = crate::kitchen_ops::operating_month(top.get("operation"), &assembly, dir)?;
+    Ok((assembly, walk_in_doors(&operation), month))
 }
 
 /// Validation codes reported as findings rather than refusing the run.
@@ -342,21 +487,24 @@ struct Operation {
     duty: Option<DutyProfile>,
 }
 
-fn field<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a JsonValue> {
+pub(crate) fn field<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a JsonValue> {
     match m.get(key) {
         None | Some(JsonValue::Null) => None,
         Some(v) => Some(v),
     }
 }
 
-fn obj_of<'a>(v: &'a JsonValue, path: &str) -> Result<&'a BTreeMap<String, JsonValue>, String> {
+pub(crate) fn obj_of<'a>(
+    v: &'a JsonValue,
+    path: &str,
+) -> Result<&'a BTreeMap<String, JsonValue>, String> {
     match v {
         JsonValue::Object(m) => Ok(m),
         _ => Err(format!("{path} must be an object")),
     }
 }
 
-fn num_in(
+pub(crate) fn num_in(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
     path: &str,
@@ -370,7 +518,7 @@ fn num_in(
     }
 }
 
-fn opt_num_in(
+pub(crate) fn opt_num_in(
     m: &BTreeMap<String, JsonValue>,
     key: &str,
     path: &str,
@@ -591,19 +739,19 @@ fn is_powered_electric(fx: &FixtureInstance) -> bool {
 // Report construction
 // ---------------------------------------------------------------------------
 
-fn num(v: f64) -> JsonValue {
+pub(crate) fn num(v: f64) -> JsonValue {
     JsonValue::Number(if v.is_finite() { v } else { 0.0 })
 }
-fn text(v: &str) -> JsonValue {
+pub(crate) fn text(v: &str) -> JsonValue {
     JsonValue::String(v.to_owned())
 }
-fn strings<'a>(items: impl IntoIterator<Item = &'a str>) -> JsonValue {
+pub(crate) fn strings<'a>(items: impl IntoIterator<Item = &'a str>) -> JsonValue {
     JsonValue::Array(items.into_iter().map(text).collect())
 }
-fn object(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
+pub(crate) fn object(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
     JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
-fn round3(v: f64) -> f64 {
+pub(crate) fn round3(v: f64) -> f64 {
     (v * 1_000.0).round() / 1_000.0
 }
 
@@ -976,6 +1124,122 @@ impl<'a> Screen<'a> {
             })
             .collect();
         JsonValue::Array(rows)
+    }
+
+    /// Every hood with the floor fixtures standing under it and the powered fixtures resting on
+    /// each, for the ventilation optimizer (`kitchen_vent`).
+    /// A base floor fixture with the powered fixtures resting on it; `None` without a facing
+    /// (screen_request_in refuses that before any analysis runs).
+    fn member(&self, p: &Placed<'a>) -> Option<crate::kitchen_vent::Member> {
+        use crate::kitchen_vent::{Member, Side};
+        let front = match p.fx.front_facing? {
+            FixtureFacing::PosX => Side::XMax,
+            FixtureFacing::NegX => Side::XMin,
+            FixtureFacing::PosY => Side::YMax,
+            FixtureFacing::NegY => Side::YMin,
+        };
+        let riders = self
+            .floor
+            .iter()
+            .enumerate()
+            .filter(|(j, r)| {
+                !self.base.contains(j) && r.fx.rated_power_w > 0.0 && p.rect.contains(r.rect)
+            })
+            .map(|(_, r)| r.fx.fixture_id.clone())
+            .collect();
+        Some(Member {
+            fixture_id: p.fx.fixture_id.clone(),
+            rect: [p.rect.x0, p.rect.y0, p.rect.x1, p.rect.y1],
+            height_mm: p.fx.height_mm,
+            rated_w: p.fx.rated_power_w,
+            front,
+            riders,
+        })
+    }
+
+    /// Powered base floor fixtures under no hood, and the powered overhead fixtures (whose height
+    /// above the floor the assembly does not give).
+    fn unhooded(&self) -> (Vec<crate::kitchen_vent::Member>, Vec<String>) {
+        let hooded: Vec<&Placed<'a>> = self
+            .assembly
+            .hoods
+            .iter()
+            .flat_map(|h| self.under_hood(h))
+            .collect();
+        let free = self
+            .base
+            .iter()
+            .map(|&i| &self.floor[i])
+            .filter(|p| !hooded.iter().any(|u| std::ptr::eq(*u, *p)))
+            .filter_map(|p| self.member(p))
+            .filter(|m| m.rated_w > 0.0 || !m.riders.is_empty())
+            .collect();
+        let overhead = self
+            .assembly
+            .fixtures
+            .iter()
+            .filter(|f| is_overhead(f) && f.rated_power_w > 0.0)
+            .map(|f| f.fixture_id.clone())
+            .collect();
+        (free, overhead)
+    }
+
+    /// Fixtures that cook behind a front door (ovens, steamers): their radiant heat leaves by
+    /// the door; an open fryer vat, a skillet or an open top radiates upward.
+    fn door_fixtures(&self) -> BTreeSet<String> {
+        self.assembly
+            .fixtures
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.cavity_class,
+                    Some(
+                        CavityClass::CombiOven
+                            | CavityClass::ConvectionOven
+                            | CavityClass::DeckOven
+                            | CavityClass::Steamer
+                    )
+                )
+            })
+            .map(|f| f.fixture_id.clone())
+            .collect()
+    }
+
+    fn hood_lines(&self) -> Vec<crate::kitchen_vent::HoodLine> {
+        use crate::kitchen_vent::HoodLine;
+        self.assembly
+            .hoods
+            .iter()
+            .map(|hood| {
+                let under = self.under_hood(hood);
+                let members = self
+                    .base
+                    .iter()
+                    .map(|&i| &self.floor[i])
+                    .filter(|p| under.iter().any(|u| std::ptr::eq(*u, *p)))
+                    .filter_map(|p| self.member(p))
+                    .collect();
+                let island = self
+                    .assembly
+                    .fixtures
+                    .iter()
+                    .find(|f| f.fixture_id == hood.hood_id)
+                    .is_some_and(|f| f.archetype_id.contains("ISLAND"));
+                let op = self.op.hoods.get(&hood.hood_id);
+                HoodLine {
+                    hood_id: hood.hood_id.clone(),
+                    type_i: hood.hood_type == HoodType::TypeI,
+                    island,
+                    rect: [hood.x_min_mm, hood.y_min_mm, hood.x_max_mm, hood.y_max_mm],
+                    canopy_height_mm: hood.canopy_height_mm,
+                    exhaust_cfm: hood.exhaust_cfm,
+                    makeup_air_fraction: hood.makeup_air_fraction,
+                    members,
+                    crossdraft_m_s: op.map(|o| o.crossdraft_m_s),
+                    side_panel_fraction: op.map(|o| o.side_panel_fraction),
+                }
+            })
+            .collect()
     }
 
     /// Floor fixtures with at least half their footprint under `hood`.
@@ -1372,6 +1636,1114 @@ impl<'a> Screen<'a> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Metric registry (`frankensim-hzfis.3.2`)
+// ---------------------------------------------------------------------------
+
+/// Which direction of a metric is an improvement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Better {
+    /// Smaller is better (load, infiltration, utilization).
+    Lower,
+    /// Larger is better (capture efficiency, canopy overhang).
+    Higher,
+    /// A fact or an input echoed back; neither direction is better.
+    None,
+}
+
+impl Better {
+    /// Wire token: `lower`, `higher` or `none`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lower => "lower",
+            Self::Higher => "higher",
+            Self::None => "none",
+        }
+    }
+}
+
+/// One number the report computes, under a path that stays the same from run
+/// to run, so two reports can be diffed metric by metric.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Metric {
+    /// Stable path, e.g. `circuits[ckt-hot-1ph-50a].utilization`.
+    pub path: String,
+    /// The value, in `unit`.
+    pub value: f64,
+    /// SI or trade unit (`W`, `kW`, `kWh`, `cfm`, `mm`, `1` for a ratio).
+    pub unit: &'static str,
+    /// Which direction is an improvement.
+    pub better: Better,
+    /// `ungraded; <method>` for a screen, or `graded (<metric>: <verdict>)`
+    /// when a committed receipt grades the model behind it.
+    pub basis: String,
+    /// Evidence color; every kitchen-run number is `Estimated`.
+    pub color: &'static str,
+}
+
+impl Metric {
+    fn to_json(&self) -> JsonValue {
+        object(vec![
+            ("path", text(&self.path)),
+            ("value", num(self.value)),
+            ("unit", text(self.unit)),
+            ("better", text(self.better.as_str())),
+            ("basis", text(&self.basis)),
+            ("color", text(self.color)),
+        ])
+    }
+}
+
+/// A finding with a stable code and the subject it is about (a fixture,
+/// circuit, header or hood id; pairs and sides joined with `|`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Flag {
+    /// Stable code, e.g. `TYPE1_APPLIANCE_UNHOODED`.
+    pub code: &'static str,
+    /// What the flag is about.
+    pub subject: String,
+}
+
+impl Flag {
+    fn to_json(&self) -> JsonValue {
+        object(vec![
+            ("code", text(self.code)),
+            ("subject", text(&self.subject)),
+        ])
+    }
+}
+
+/// `(key, unit, better)`: one numeric field of a report row; a dotted key
+/// reaches into a nested object.
+type Field = (&'static str, &'static str, Better);
+
+/// One analysis in the registry: the metrics and the flags it contributes.
+/// A new analysis adds its report section and one entry to [`ANALYSES`].
+struct Analysis {
+    metrics: fn(&JsonValue, &mut Vec<Metric>),
+    flags: fn(&JsonValue, &mut Vec<Flag>),
+}
+
+const ANALYSES: [Analysis; 12] = [
+    Analysis {
+        metrics: layout_metrics,
+        flags: layout_flags,
+    },
+    Analysis {
+        metrics: circuit_metrics,
+        flags: circuit_flags,
+    },
+    Analysis {
+        metrics: gas_metrics,
+        flags: gas_flags,
+    },
+    Analysis {
+        metrics: hood_metrics,
+        flags: hood_flags,
+    },
+    Analysis {
+        metrics: walk_in_metrics,
+        flags: no_flags,
+    },
+    Analysis {
+        metrics: demand_metrics,
+        flags: demand_flags,
+    },
+    Analysis {
+        metrics: bill_metrics,
+        flags: bill_flags,
+    },
+    Analysis {
+        metrics: rush_metrics,
+        flags: rush_flags,
+    },
+    Analysis {
+        metrics: vent_metrics,
+        flags: vent_flags,
+    },
+    Analysis {
+        metrics: cold_metrics,
+        flags: cold_flags,
+    },
+    Analysis {
+        metrics: heat_metrics,
+        flags: heat_flags,
+    },
+    Analysis {
+        metrics: oil_metrics,
+        flags: oil_flags,
+    },
+];
+
+const BASIS_LAYOUT: &str =
+    "ungraded; footprints from each anchor and front_facing, aisles are 300-1800 mm clear gaps";
+const BASIS_CIRCUITS: &str =
+    "ungraded; NEC 210.20 continuous rating, 80 % of the breaker, 3-phase aware";
+const BASIS_GAS: &str = "ungraded; connected firing against the header's rated capacity";
+const BASIS_HOOD: &str = "ungraded; canopy footprint and the IMC 507.4.1 152.4 mm overhang";
+const BASIS_CAPTURE: &str = "ungraded; Heskestad plume capture (fs-airflow hood_plume)";
+const BASIS_WALK_IN: &str = "ungraded; Gosney-Olama door infiltration (fs-airflow opening)";
+const BASIS_DEMAND_METER: &str = "ungraded; exact 900 s rolling peak of the duty schedule";
+const BASIS_DEMAND_CEILING: &str = "ungraded; connected-load ceiling, no duty schedule";
+
+const CIRCUIT_FIELDS: [Field; 6] = [
+    ("phases", "count", Better::None),
+    ("voltage_v", "V", Better::None),
+    ("breaker_amps", "A", Better::None),
+    ("connected_w", "W", Better::None),
+    ("continuous_limit_w", "W", Better::None),
+    ("utilization", "1", Better::Lower),
+];
+const GAS_FIELDS: [Field; 3] = [
+    ("connected_firing_w", "W", Better::None),
+    ("capacity_w", "W", Better::None),
+    ("utilization", "1", Better::Lower),
+];
+const HOOD_FIELDS: [Field; 1] = [("exhaust_cfm", "cfm", Better::None)];
+const CAPTURE_FIELDS: [Field; 11] = [
+    ("capture.plume_convective_w", "W", Better::None),
+    ("capture.room_radiant_w", "W", Better::Lower),
+    ("capture.capture_ratio", "1", Better::Higher),
+    ("capture.capture_efficiency", "1", Better::Higher),
+    ("capture.captured_convective_w", "W", Better::None),
+    ("capture.spilled_convective_w", "W", Better::Lower),
+    ("capture.total_room_heat_load_w", "W", Better::Lower),
+    ("capture.makeup_air_supply_ratio", "1", Better::None),
+    ("capture.kitchen_pressure_deficit_pa", "Pa", Better::Lower),
+    ("capture.plume_rise_m", "m", Better::None),
+    ("capture.cookline_hydraulic_diameter_m", "m", Better::None),
+];
+const WALK_IN_FIELDS: [Field; 10] = [
+    ("door_open_load_w", "W", Better::Lower),
+    ("door_open_sensible_w", "W", Better::Lower),
+    ("door_open_latent_w", "W", Better::Lower),
+    ("door_open_frost_w", "W", Better::Lower),
+    ("door_open_seconds_per_hour", "s", Better::Lower),
+    ("infiltration_kwh_per_hour", "kWh", Better::Lower),
+    ("average_infiltration_w", "W", Better::Lower),
+    ("evaporator_capacity_w", "W", Better::None),
+    ("share_of_evaporator_capacity", "1", Better::Lower),
+    ("curtain_transmission", "1", Better::None),
+];
+const DEMAND_FIELDS: [Field; 4] = [
+    ("connected_electric_kw", "kW", Better::Lower),
+    ("peak_15min_kw", "kW", Better::Lower),
+    ("energy_kwh", "kWh", Better::Lower),
+    ("horizon_s", "s", Better::None),
+];
+const BASIS_BILL: &str = "sum of the bill's appliance rows, each with its own basis";
+const BILL_MONTH_FIELDS: [Field; 10] = [
+    ("electric_kwh", "kWh", Better::Lower),
+    ("gas_therm", "therm", Better::Lower),
+    ("peak_15min_kw", "kW", Better::Lower),
+    ("gas_peak_therm_per_h", "therm/h", Better::Lower),
+    ("energy_cost", "currency", Better::Lower),
+    ("demand_cost", "currency", Better::Lower),
+    ("gas_cost", "currency", Better::Lower),
+    ("gas_demand_cost", "currency", Better::Lower),
+    ("fixed_cost", "currency", Better::None),
+    ("total_cost", "currency", Better::Lower),
+];
+const BILL_DAY_FIELDS: [Field; 6] = [
+    ("days_per_month", "count", Better::None),
+    ("electric_kwh", "kWh", Better::Lower),
+    ("gas_therm", "therm", Better::Lower),
+    ("peak_15min_kw", "kW", Better::Lower),
+    ("energy_cost", "currency", Better::Lower),
+    ("gas_cost", "currency", Better::Lower),
+];
+const BILL_APPLIANCE_FIELDS: [Field; 9] = [
+    ("electric_kwh", "kWh", Better::Lower),
+    ("gas_therm", "therm", Better::Lower),
+    ("peak_share_kw", "kW", Better::Lower),
+    ("energy_cost", "currency", Better::Lower),
+    ("idle_hours", "h", Better::Lower),
+    ("preheat_kwh", "kWh", Better::Lower),
+    ("idle_kwh", "kWh", Better::Lower),
+    ("cooking_kwh", "kWh", Better::None),
+    ("cycles", "count", Better::None),
+];
+const BILL_STARTUP_FIELDS: [Field; 8] = [
+    ("all_on_at_arrival.peak_15min_kw", "kW", Better::None),
+    ("card.peak_15min_kw", "kW", Better::Lower),
+    ("day_peak_kw_saved", "kW", Better::Higher),
+    ("month_peak_kw_all_on", "kW", Better::None),
+    ("month_peak_kw_card", "kW", Better::Lower),
+    ("demand_saved_per_month", "currency", Better::Higher),
+    ("energy_saved_per_month", "currency", Better::Higher),
+    ("saved_per_month", "currency", Better::Higher),
+];
+const BILL_STARTUP_ROW_FIELDS: [Field; 3] = [
+    ("switch_on_s", "s", Better::None),
+    ("ready_s", "s", Better::None),
+    ("preheat_s", "s", Better::Lower),
+];
+const BILL_IDLE_FIELDS: [Field; 4] = [
+    ("idle_hours_per_year", "h", Better::Lower),
+    ("idle_kwh_per_year", "kWh", Better::Lower),
+    ("idle_therm_per_year", "therm", Better::Lower),
+    ("idle_cost_per_year", "currency", Better::Lower),
+];
+const BILL_SETBACK_FIELDS: [Field; 5] = [
+    ("gaps_per_month", "count", Better::None),
+    ("kwh_saved_per_year", "kWh", Better::Higher),
+    ("therm_saved_per_year", "therm", Better::Higher),
+    ("cost_saved_per_year", "currency", Better::Higher),
+    ("readiness_lost_min", "min", Better::Lower),
+];
+
+/// A `kitchen-rush` replay attached as the report's `rush` section (by `kitchen-whatif --rush`).
+const BASIS_RUSH: &str = "ungraded; POS tickets replayed through the stations and cooks \
+                          (kitchen-rush), fryer cooks from the vat and food physics";
+const RUSH_TICKET_FIELDS: [Field; 4] = [
+    ("p50_min", "min", Better::Lower),
+    ("p90_min", "min", Better::Lower),
+    ("max_min", "min", Better::Lower),
+    ("unfinished", "count", Better::Lower),
+];
+const RUSH_ACHIEVABLE_FIELDS: [Field; 2] = [
+    ("tickets_per_hour", "tickets/h", Better::Higher),
+    ("covers_per_hour", "covers/h", Better::Higher),
+];
+const RUSH_INTERVAL_FIELDS: [Field; 2] = [
+    ("p90_min", "min", Better::Lower),
+    ("binding_wait_min", "min", Better::Lower),
+];
+const RUSH_STATION_FIELDS: [Field; 5] = [
+    ("basket_utilization", "1", Better::None),
+    ("mean_cook_s", "s", Better::Lower),
+    ("max_cook_s", "s", Better::Lower),
+    ("oil_low_k", "K", Better::Higher),
+    ("cook_minutes", "min", Better::None),
+];
+const RUSH_COOK_FIELDS: [Field; 1] = [("utilization", "1", Better::None)];
+
+fn rush_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(rush) = key(r, "rush") else {
+        return;
+    };
+    if let Some(t) = key(rush, "tickets") {
+        push_fields(out, "rush.tickets", t, &RUSH_TICKET_FIELDS, BASIS_RUSH);
+    }
+    if let Some(a) = key(rush, "achievable") {
+        push_fields(
+            out,
+            "rush.achievable",
+            a,
+            &RUSH_ACHIEVABLE_FIELDS,
+            BASIS_RUSH,
+        );
+    }
+    for row in items(key(rush, "intervals")) {
+        if let Some(start) = string_of(key(row, "start")) {
+            let path = format!("rush.intervals[{start}]");
+            push_fields(out, &path, row, &RUSH_INTERVAL_FIELDS, BASIS_RUSH);
+        }
+    }
+    for row in items(key(rush, "stations")) {
+        if let (Some(id), Some(basis)) =
+            (string_of(key(row, "station")), string_of(key(row, "basis")))
+        {
+            let path = format!("rush.stations[{id}]");
+            push_fields(out, &path, row, &RUSH_STATION_FIELDS, basis);
+        }
+    }
+    for row in items(key(rush, "cooks")) {
+        if let Some(group) = string_of(key(row, "group")) {
+            let path = format!("rush.cooks[{group}]");
+            push_fields(out, &path, row, &RUSH_COOK_FIELDS, BASIS_RUSH);
+        }
+    }
+}
+
+fn rush_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    let Some(rush) = key(r, "rush") else {
+        return;
+    };
+    for row in items(key(rush, "unfinished")) {
+        if let Some(id) = string_of(key(row, "ticket")) {
+            out.push(Flag {
+                code: "RUSH_TICKET_UNFINISHED",
+                subject: id.to_owned(),
+            });
+        }
+    }
+    let Some(target) = number_of(dotted(rush, "achievable.p90_target_min")) else {
+        return;
+    };
+    for row in items(key(rush, "intervals")) {
+        let over = match key(row, "p90_min") {
+            Some(JsonValue::Number(p90)) => *p90 > target,
+            // An interval with an unfinished ticket has no finite p90.
+            _ => number_of(key(row, "unfinished")).is_some_and(|u| u > 0.0),
+        };
+        if let (true, Some(start)) = (over, string_of(key(row, "start"))) {
+            out.push(Flag {
+                code: "RUSH_P90_OVER_TARGET",
+                subject: start.to_owned(),
+            });
+        }
+    }
+}
+
+/// The `ventilation` section (`kitchen_vent`): each hood's installed, current and best rates,
+/// demand control, and the year's make-up-air and fan cost per scenario.
+const VENT_HOOD_FIELDS: [Field; 1] = [("installed_exhaust_cfm", "cfm", Better::None)];
+const VENT_ARRANGEMENT_FIELDS: [Field; 5] = [
+    ("capture_cfm", "cfm", Better::Lower),
+    ("idle_capture_cfm", "cfm", Better::Lower),
+    ("code_floor_cfm", "cfm", Better::None),
+    ("recommended_cfm", "cfm", Better::Lower),
+    ("capture_efficiency_at_installed", "1", Better::Higher),
+];
+const VENT_DCKV_FIELDS: [Field; 3] = [
+    ("floor_cfm", "cfm", Better::None),
+    ("design_cfm", "cfm", Better::Lower),
+    ("mean_running_cfm", "cfm", Better::Lower),
+];
+const VENT_COST_FIELDS: [Field; 5] = [
+    ("cfm_h", "cfm-h", Better::Lower),
+    ("heating", "currency", Better::Lower),
+    ("cooling", "currency", Better::Lower),
+    ("fans", "currency", Better::Lower),
+    ("total", "currency", Better::Lower),
+];
+
+fn vent_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(vent) = key(r, "ventilation") else {
+        return;
+    };
+    for hood in items(key(vent, "hoods")) {
+        let (Some(id), Some(basis)) = (
+            string_of(key(hood, "hood_id")),
+            string_of(key(hood, "basis")),
+        ) else {
+            continue;
+        };
+        let path = format!("ventilation.hoods[{id}]");
+        push_fields(out, &path, hood, &VENT_HOOD_FIELDS, basis);
+        for part in ["current", "best"] {
+            if let Some(a) = key(hood, part) {
+                let p = format!("{path}.{part}");
+                push_fields(out, &p, a, &VENT_ARRANGEMENT_FIELDS, basis);
+            }
+        }
+        if let Some(d) = key(hood, "dckv") {
+            push_fields(out, &format!("{path}.dckv"), d, &VENT_DCKV_FIELDS, basis);
+        }
+        if let Some(a) = key(hood, "annual") {
+            let cost_basis = string_of(key(a, "basis")).unwrap_or(basis);
+            for row in items(key(a, "scenarios")) {
+                if let Some(name) = string_of(key(row, "scenario")) {
+                    let p = format!("{path}.annual[{name}]");
+                    push_fields(out, &p, row, &VENT_COST_FIELDS, cost_basis);
+                }
+            }
+        }
+    }
+}
+
+fn vent_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    let Some(vent) = key(r, "ventilation") else {
+        return;
+    };
+    for hood in items(key(vent, "hoods")) {
+        let Some(id) = string_of(key(hood, "hood_id")) else {
+            continue;
+        };
+        for (field, code) in [
+            ("capture_below_code_floor", "CODE_FLOOR_ABOVE_CAPTURE"),
+            ("installed_below_capture", "INSTALLED_EXHAUST_BELOW_CAPTURE"),
+        ] {
+            if matches!(key(hood, field), Some(JsonValue::Bool(true))) {
+                out.push(Flag {
+                    code,
+                    subject: id.to_owned(),
+                });
+            }
+        }
+        if !items(key(hood, "back_panel_rows")).is_empty() {
+            out.push(Flag {
+                code: "HOOD_BACK_PANEL_ASSUMED",
+                subject: id.to_owned(),
+            });
+        }
+    }
+}
+
+/// The `cold_rooms` section (`kitchen_cold`): each room's outage hold times, door-discipline
+/// days and hottest-hour refrigeration, and the ice machine's harvest.
+const COLD_SCENARIO_FIELDS: [Field; 2] = [
+    ("air_min", "min", Better::Higher),
+    ("energy_closure", "1", Better::Lower),
+];
+const COLD_PRODUCT_FIELDS: [Field; 2] = [
+    ("core_min", "min", Better::Higher),
+    ("warmest_min", "min", Better::Higher),
+];
+const COLD_DAY_FIELDS: [Field; 6] = [
+    ("kwh", "kWh", Better::Lower),
+    ("cost", "currency", Better::Lower),
+    ("door_kwh", "kWh", Better::Lower),
+    ("door_cost", "currency", Better::Lower),
+    ("box_peak_k", "K", Better::Lower),
+    ("runtime", "1", Better::None),
+];
+const COLD_DOOR_FIELDS: [Field; 4] = [
+    ("curtain_kwh_saved_per_year", "kWh", Better::Higher),
+    ("curtain_saved_per_year", "currency", Better::Higher),
+    ("gasket_leak_kwh_per_year", "kWh", Better::Lower),
+    ("gasket_leak_cost_per_year", "currency", Better::Lower),
+];
+const COLD_SUMMER_FIELDS: [Field; 8] = [
+    ("condenser_ambient_k", "K", Better::None),
+    ("capacity_w", "W", Better::Higher),
+    ("compressor_w", "W", Better::Lower),
+    ("cop", "1", Better::Higher),
+    ("capacity_vs_rated", "1", Better::None),
+    ("peak_hour_load_w", "W", Better::Lower),
+    ("hours_to_carry_day", "h", Better::Lower),
+    ("rejection_w", "W", Better::None),
+];
+const COLD_ICE_FIELDS: [Field; 7] = [
+    ("rating.harvest_kg_per_day", "kg/d", Better::Higher),
+    ("rating.compressor_w", "W", Better::Lower),
+    ("summer.harvest_kg_per_day", "kg/d", Better::Higher),
+    ("summer.compressor_w", "W", Better::Lower),
+    ("summer.heat_rejected_w", "W", Better::Lower),
+    ("summer.derating", "1", Better::Lower),
+    ("summer.bin_fill_h", "h", Better::Lower),
+];
+
+fn cold_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(cold) = key(r, "cold_rooms") else {
+        return;
+    };
+    for room in items(key(cold, "rooms")) {
+        let (Some(id), Some(basis)) = (
+            string_of(key(room, "room_id")),
+            string_of(key(room, "basis")),
+        ) else {
+            continue;
+        };
+        let path = format!("cold_rooms.rooms[{id}]");
+        if let Some(o) = key(room, "outage") {
+            for scenario in ["door_shut", "planned_openings"] {
+                let Some(s) = key(o, scenario) else {
+                    continue;
+                };
+                let p = format!("{path}.outage.{scenario}");
+                push_fields(out, &p, s, &COLD_SCENARIO_FIELDS, basis);
+                for row in items(key(s, "products")) {
+                    if let Some(class) = string_of(key(row, "class")) {
+                        let pp = format!("{p}.products[{class}]");
+                        push_fields(out, &pp, row, &COLD_PRODUCT_FIELDS, basis);
+                    }
+                }
+            }
+        }
+        if let Some(d) = key(room, "door_discipline") {
+            let p = format!("{path}.door_discipline");
+            push_fields(out, &p, d, &COLD_DOOR_FIELDS, basis);
+            for row in items(key(d, "days")) {
+                if let Some(v) = string_of(key(row, "variant")) {
+                    push_fields(out, &format!("{p}[{v}]"), row, &COLD_DAY_FIELDS, basis);
+                }
+            }
+        }
+        if let Some(s) = key(room, "summer") {
+            let p = format!("{path}.summer");
+            push_fields(out, &p, s, &COLD_SUMMER_FIELDS, basis);
+        }
+    }
+    if let Some(ice) = key(cold, "ice_machine") {
+        if let (Some(id), Some(basis)) = (
+            string_of(key(ice, "fixture_id")),
+            string_of(key(ice, "basis")),
+        ) {
+            let p = format!("cold_rooms.ice_machine[{id}]");
+            push_fields(out, &p, ice, &COLD_ICE_FIELDS, basis);
+        }
+    }
+}
+
+fn cold_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    let Some(cold) = key(r, "cold_rooms") else {
+        return;
+    };
+    for room in items(key(cold, "rooms")) {
+        let Some(id) = string_of(key(room, "room_id")) else {
+            continue;
+        };
+        for (path, code) in [
+            ("summer.capacity_short", "COLD_ROOM_SHORT_AT_HOTTEST_HOUR"),
+            (
+                "door_discipline.above_limit_on_planned_day",
+                "COLD_ROOM_ABOVE_HOLD_LIMIT_ON_PLANNED_DAY",
+            ),
+        ] {
+            if matches!(dotted(room, path), Some(JsonValue::Bool(true))) {
+                out.push(Flag {
+                    code,
+                    subject: id.to_owned(),
+                });
+            }
+        }
+    }
+}
+
+const HEAT_ROOM_FIELDS: [Field; 4] = [
+    ("peak_air_k", "K", Better::Lower),
+    ("peak_rh", "1", Better::Lower),
+    ("peak_heat_w", "W", Better::Lower),
+    ("supply_dry_kg_s", "kg/s", Better::None),
+];
+
+const HEAT_STATION_FIELDS: [Field; 8] = [
+    ("peak.hour", "h", Better::None),
+    ("peak.wbgt_k", "K", Better::Lower),
+    ("peak.globe_k", "K", Better::Lower),
+    ("peak.air_k", "K", Better::Lower),
+    ("peak.heat_index_k", "K", Better::Lower),
+    ("hours_in_scope", "h", Better::Lower),
+    ("hours_high_radiant", "h", Better::Lower),
+    ("hours_control", "h", Better::Lower),
+];
+
+fn heat_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(heat) = key(r, "heat") else {
+        return;
+    };
+    let Some(basis) = string_of(key(heat, "basis")) else {
+        return;
+    };
+    for day in items(key(heat, "day_types")) {
+        let Some(d) = string_of(key(day, "day_type")) else {
+            continue;
+        };
+        if let Some(room) = key(day, "room") {
+            push_fields(
+                out,
+                &format!("heat[{d}].room"),
+                room,
+                &HEAT_ROOM_FIELDS,
+                basis,
+            );
+        }
+        for st in items(key(day, "stations")) {
+            if let Some(id) = string_of(key(st, "station_id")) {
+                let p = format!("heat[{d}].stations[{id}]");
+                push_fields(out, &p, st, &HEAT_STATION_FIELDS, basis);
+            }
+        }
+    }
+}
+
+fn heat_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    let Some(heat) = key(r, "heat") else {
+        return;
+    };
+    for day in items(key(heat, "day_types")) {
+        for st in items(key(day, "stations")) {
+            let Some(id) = string_of(key(st, "station_id")) else {
+                continue;
+            };
+            for (hours, code) in [
+                ("hours_in_scope", "INDOOR_HEAT_RULE_APPLIES"),
+                ("hours_high_radiant", "HIGH_RADIANT_HEAT_AREA"),
+                ("hours_control", "INDOOR_HEAT_CONTROL_MEASURES_REQUIRED"),
+            ] {
+                if number_of(key(st, hours)).is_some_and(|h| h > 0.0) {
+                    out.push(Flag {
+                        code,
+                        subject: id.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+const OIL_FIELDS: [Field; 6] = [
+    ("first_life_days", "d", Better::Higher),
+    ("mean_life_days", "d", Better::Higher),
+    ("tpm_at_change_pct", "%", Better::None),
+    ("changes_per_month", "count", Better::Lower),
+    ("oil_kg_per_month", "kg", Better::Lower),
+    ("oil_cost_per_month", "currency", Better::Lower),
+];
+
+const OIL_SAVED_FIELDS: [Field; 2] = [
+    ("oil_kg_saved_per_month", "kg", Better::Higher),
+    ("oil_cost_saved_per_month", "currency", Better::Higher),
+];
+
+fn oil_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(oil) = key(r, "oil") else {
+        return;
+    };
+    let Some(basis) = string_of(key(oil, "basis")) else {
+        return;
+    };
+    for fryer in items(key(oil, "fryers")) {
+        let Some(id) = string_of(key(fryer, "fixture_id")) else {
+            continue;
+        };
+        let p = format!("oil.fryers[{id}]");
+        push_fields(out, &p, fryer, &OIL_FIELDS, basis);
+        for alt in items(key(fryer, "alternatives")) {
+            if let Some(action) = string_of(key(alt, "action")) {
+                let ap = format!("{p}.alternatives[{action}]");
+                push_fields(out, &ap, alt, &OIL_FIELDS, basis);
+                push_fields(out, &ap, alt, &OIL_SAVED_FIELDS, basis);
+            }
+        }
+    }
+}
+
+fn oil_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    let Some(oil) = key(r, "oil") else {
+        return;
+    };
+    for fryer in items(key(oil, "fryers")) {
+        let Some(id) = string_of(key(fryer, "fixture_id")) else {
+            continue;
+        };
+        if matches!(
+            key(fryer, "passes_limit_in_one_day"),
+            Some(JsonValue::Bool(true))
+        ) {
+            out.push(Flag {
+                code: "FRYER_OIL_PASSES_DISCARD_LIMIT_IN_ONE_DAY",
+                subject: id.to_owned(),
+            });
+        }
+    }
+}
+
+/// Every number a kitchen-run report computes, in registry order. Derived
+/// from the report's sections, never from its own `metrics` array, so a v1
+/// report written before the array existed yields the same list.
+#[must_use]
+pub fn report_metrics(report: &JsonValue) -> Vec<Metric> {
+    let mut out = Vec::new();
+    for analysis in &ANALYSES {
+        (analysis.metrics)(report, &mut out);
+    }
+    out
+}
+
+/// Every finding in a kitchen-run report, sorted and de-duplicated.
+#[must_use]
+pub fn report_flags(report: &JsonValue) -> Vec<Flag> {
+    let mut out = Vec::new();
+    for analysis in &ANALYSES {
+        (analysis.flags)(report, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `report` with its `metrics` and `flags` arrays (re)computed from its sections.
+pub(crate) fn with_registry(mut report: JsonValue) -> JsonValue {
+    let metrics = JsonValue::Array(
+        report_metrics(&report)
+            .iter()
+            .map(Metric::to_json)
+            .collect(),
+    );
+    let flags = JsonValue::Array(report_flags(&report).iter().map(Flag::to_json).collect());
+    if let JsonValue::Object(m) = &mut report {
+        m.insert("metrics".to_owned(), metrics);
+        m.insert("flags".to_owned(), flags);
+    }
+    report
+}
+
+fn key<'a>(v: &'a JsonValue, k: &str) -> Option<&'a JsonValue> {
+    match v {
+        JsonValue::Object(m) => m.get(k).filter(|x| !matches!(x, JsonValue::Null)),
+        _ => None,
+    }
+}
+
+fn dotted<'a>(v: &'a JsonValue, path: &str) -> Option<&'a JsonValue> {
+    path.split('.').try_fold(v, |cur, k| key(cur, k))
+}
+
+fn items(v: Option<&JsonValue>) -> &[JsonValue] {
+    match v {
+        Some(JsonValue::Array(a)) => a,
+        _ => &[],
+    }
+}
+
+fn string_of(v: Option<&JsonValue>) -> Option<&str> {
+    match v {
+        Some(JsonValue::String(s)) => Some(s),
+        _ => None,
+    }
+}
+
+fn number_of(v: Option<&JsonValue>) -> Option<f64> {
+    match v {
+        Some(JsonValue::Number(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+fn is_true(v: Option<&JsonValue>) -> bool {
+    matches!(v, Some(JsonValue::Bool(true)))
+}
+
+/// The strings of a JSON array joined with `|`.
+fn joined(v: Option<&JsonValue>) -> String {
+    items(v)
+        .iter()
+        .filter_map(|x| string_of(Some(x)))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn push_fields(
+    out: &mut Vec<Metric>,
+    prefix: &str,
+    row: &JsonValue,
+    fields: &[Field],
+    basis: &str,
+) {
+    for &(k, unit, better) in fields {
+        if let Some(value) = number_of(dotted(row, k)) {
+            out.push(Metric {
+                path: format!("{prefix}.{k}"),
+                value,
+                unit,
+                better,
+                basis: basis.to_owned(),
+                color: "Estimated",
+            });
+        }
+    }
+}
+
+/// `fields` of every row of the array `section`, under `section[<id>]`.
+fn push_rows(
+    out: &mut Vec<Metric>,
+    report: &JsonValue,
+    section: &str,
+    id_key: &str,
+    fields: &[Field],
+    basis: &str,
+) {
+    for row in items(key(report, section)) {
+        if let Some(id) = string_of(key(row, id_key)) {
+            push_fields(out, &format!("{section}[{id}]"), row, fields, basis);
+        }
+    }
+}
+
+fn layout_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let room = items(dotted(r, "layout.room_mm"));
+    let layout = key(r, "layout");
+    let mut push = |path: String, value: Option<f64>, unit, better| {
+        if let Some(value) = value {
+            out.push(Metric {
+                path,
+                value,
+                unit,
+                better,
+                basis: BASIS_LAYOUT.to_owned(),
+                color: "Estimated",
+            });
+        }
+    };
+    push(
+        "layout.room_width_mm".to_owned(),
+        number_of(room.first()),
+        "mm",
+        Better::None,
+    );
+    push(
+        "layout.room_depth_mm".to_owned(),
+        number_of(room.get(1)),
+        "mm",
+        Better::None,
+    );
+    push(
+        "layout.floor_fixture_count".to_owned(),
+        layout.and_then(|l| number_of(key(l, "floor_fixture_count"))),
+        "count",
+        Better::None,
+    );
+    for a in items(dotted(r, "layout.aisles")) {
+        let id = format!(
+            "{}|{}",
+            joined(key(a, "between")),
+            string_of(key(a, "axis")).unwrap_or("")
+        );
+        push(
+            format!("layout.aisles[{id}].clear_mm"),
+            number_of(key(a, "clear_mm")),
+            "mm",
+            Better::Higher,
+        );
+    }
+    for ov in items(dotted(r, "layout.partial_overlaps")) {
+        let id = joined(key(ov, "fixtures"));
+        let mm = items(key(ov, "overlap_mm"));
+        push(
+            format!("layout.partial_overlaps[{id}].overlap_x_mm"),
+            number_of(mm.first()),
+            "mm",
+            Better::Lower,
+        );
+        push(
+            format!("layout.partial_overlaps[{id}].overlap_y_mm"),
+            number_of(mm.get(1)),
+            "mm",
+            Better::Lower,
+        );
+    }
+}
+
+fn layout_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    for id in items(dotted(r, "layout.outside_room")) {
+        if let Some(id) = string_of(Some(id)) {
+            out.push(Flag {
+                code: "FIXTURE_OUTSIDE_ROOM",
+                subject: id.to_owned(),
+            });
+        }
+    }
+    for ov in items(dotted(r, "layout.partial_overlaps")) {
+        out.push(Flag {
+            code: "FIXTURES_OVERLAP",
+            subject: joined(key(ov, "fixtures")),
+        });
+    }
+    for a in items(dotted(r, "layout.aisles")) {
+        if is_true(key(a, "below_min_aisle")) {
+            out.push(Flag {
+                code: "AISLE_BELOW_MINIMUM",
+                subject: format!(
+                    "{}|{}",
+                    joined(key(a, "between")),
+                    string_of(key(a, "axis")).unwrap_or("")
+                ),
+            });
+        }
+    }
+}
+
+fn circuit_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    push_rows(
+        out,
+        r,
+        "circuits",
+        "circuit_id",
+        &CIRCUIT_FIELDS,
+        BASIS_CIRCUITS,
+    );
+}
+
+fn circuit_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    for c in items(key(r, "circuits")) {
+        if is_true(key(c, "over_continuous_limit")) {
+            out.push(Flag {
+                code: "NEC_CONTINUOUS_LOAD_EXCEEDED",
+                subject: string_of(key(c, "circuit_id")).unwrap_or("").to_owned(),
+            });
+        }
+    }
+    for id in items(key(r, "powered_fixtures_without_circuit")) {
+        if let Some(id) = string_of(Some(id)) {
+            out.push(Flag {
+                code: "POWERED_FIXTURE_WITHOUT_CIRCUIT",
+                subject: id.to_owned(),
+            });
+        }
+    }
+}
+
+fn gas_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    push_rows(out, r, "gas_headers", "header_id", &GAS_FIELDS, BASIS_GAS);
+}
+
+fn gas_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    for h in items(key(r, "gas_headers")) {
+        if is_true(key(h, "over_capacity")) {
+            out.push(Flag {
+                code: "GAS_HEADER_CAPACITY_EXCEEDED",
+                subject: string_of(key(h, "header_id")).unwrap_or("").to_owned(),
+            });
+        }
+    }
+}
+
+fn hood_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    push_rows(out, r, "hoods", "hood_id", &HOOD_FIELDS, BASIS_HOOD);
+    push_rows(out, r, "hoods", "hood_id", &CAPTURE_FIELDS, BASIS_CAPTURE);
+    for hood in items(key(r, "hoods")) {
+        let hood_id = string_of(key(hood, "hood_id")).unwrap_or("");
+        for s in items(key(hood, "open_side_overhang_shortfalls")) {
+            let id = format!(
+                "{}|{}",
+                string_of(key(s, "fixture_id")).unwrap_or(""),
+                string_of(key(s, "side")).unwrap_or("")
+            );
+            push_fields(
+                out,
+                &format!("hoods[{hood_id}].open_side_overhang_shortfalls[{id}]"),
+                s,
+                &[("overhang_mm", "mm", Better::Higher)],
+                BASIS_HOOD,
+            );
+        }
+    }
+}
+
+fn hood_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    for id in items(key(r, "type1_appliances_without_type1_hood")) {
+        if let Some(id) = string_of(Some(id)) {
+            out.push(Flag {
+                code: "TYPE1_APPLIANCE_UNHOODED",
+                subject: id.to_owned(),
+            });
+        }
+    }
+    for hood in items(key(r, "hoods")) {
+        let hood_id = string_of(key(hood, "hood_id")).unwrap_or("");
+        for s in items(key(hood, "open_side_overhang_shortfalls")) {
+            out.push(Flag {
+                code: "IMC_CANOPY_OVERHANG_SHORT",
+                subject: format!(
+                    "{hood_id}|{}|{}",
+                    string_of(key(s, "fixture_id")).unwrap_or(""),
+                    string_of(key(s, "side")).unwrap_or("")
+                ),
+            });
+        }
+        if is_true(dotted(hood, "capture.negative_pressure_backdraft_warning")) {
+            out.push(Flag {
+                code: "NEGATIVE_PRESSURE_BACKDRAFT",
+                subject: hood_id.to_owned(),
+            });
+        }
+    }
+}
+
+/// Walk-in door infiltration raises no flag of its own.
+fn no_flags(_: &JsonValue, _: &mut Vec<Flag>) {}
+
+fn walk_in_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    push_rows(
+        out,
+        r,
+        "walk_ins",
+        "walkin_id",
+        &WALK_IN_FIELDS,
+        BASIS_WALK_IN,
+    );
+}
+
+fn demand_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(demand) = key(r, "demand") else {
+        return;
+    };
+    let basis = if string_of(key(demand, "basis")) == Some("duty_profile") {
+        BASIS_DEMAND_METER
+    } else {
+        BASIS_DEMAND_CEILING
+    };
+    push_fields(out, "demand", demand, &DEMAND_FIELDS, basis);
+}
+
+fn demand_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    if is_true(dotted(r, "demand.horizon_shorter_than_window")) {
+        out.push(Flag {
+            code: "DEMAND_HORIZON_UNDER_15_MIN",
+            subject: "demand".to_owned(),
+        });
+    }
+}
+
+/// The operating month (`frankensim-hzfis.4.2`-`.4.4`): month totals and costs, each day type,
+/// each appliance on it (under its own basis), the start-up card and the setback advisor.
+fn bill_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(bill) = key(r, "bill") else {
+        return;
+    };
+    if let Some(month) = key(bill, "month") {
+        push_fields(out, "bill.month", month, &BILL_MONTH_FIELDS, BASIS_BILL);
+    }
+    for day in items(key(bill, "day_types")) {
+        let Some(name) = string_of(key(day, "day_type")) else {
+            continue;
+        };
+        let prefix = format!("bill.day_types[{name}]");
+        push_fields(out, &prefix, day, &BILL_DAY_FIELDS, BASIS_BILL);
+        for row in items(key(day, "appliances")) {
+            if let (Some(id), Some(basis)) = (
+                string_of(key(row, "fixture_id")),
+                string_of(key(row, "basis")),
+            ) {
+                let path = format!("{prefix}.appliances[{id}]");
+                push_fields(out, &path, row, &BILL_APPLIANCE_FIELDS, basis);
+            }
+        }
+    }
+    if let Some(card) = key(bill, "startup_card") {
+        let p = "bill.startup_card";
+        push_fields(out, p, card, &BILL_STARTUP_FIELDS, BASIS_BILL);
+        for row in items(key(card, "rows")) {
+            if let Some(id) = string_of(key(row, "fixture_id")) {
+                let path = format!("{p}.rows[{id}]");
+                push_fields(out, &path, row, &BILL_STARTUP_ROW_FIELDS, BASIS_BILL);
+            }
+        }
+    }
+    if let Some(advisor) = key(bill, "setback_advisor") {
+        let p = "bill.setback_advisor";
+        for row in items(key(advisor, "idle")) {
+            if let (Some(id), Some(basis)) = (
+                string_of(key(row, "fixture_id")),
+                string_of(key(row, "basis")),
+            ) {
+                push_fields(
+                    out,
+                    &format!("{p}.idle[{id}]"),
+                    row,
+                    &BILL_IDLE_FIELDS,
+                    basis,
+                );
+            }
+        }
+        for row in items(key(advisor, "alternatives")) {
+            if let (Some(id), Some(action), Some(basis)) = (
+                string_of(key(row, "fixture_id")),
+                string_of(key(row, "action")),
+                string_of(key(row, "basis")),
+            ) {
+                let path = format!("{p}.alternatives[{id}|{action}]");
+                push_fields(out, &path, row, &BILL_SETBACK_FIELDS, basis);
+            }
+        }
+    }
+}
+
+fn bill_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    for id in items(dotted(r, "bill.fixtures_not_in_bill")) {
+        if let Some(id) = string_of(Some(id)) {
+            out.push(Flag {
+                code: "FIXTURE_NOT_IN_BILL",
+                subject: id.to_owned(),
+            });
+        }
+    }
+}
+
 fn with_cx<R>(seed: u64, f: impl FnOnce(&Cx<'_>) -> R) -> R {
     let gate = CancelGate::new_clock_free();
     ArenaPool::new(ArenaConfig::default()).scope(|arena| {
@@ -1391,7 +2763,7 @@ fn with_cx<R>(seed: u64, f: impl FnOnce(&Cx<'_>) -> R) -> R {
     })
 }
 
-fn read_bounded_utf8(path: &Path) -> Result<String, String> {
+pub(crate) fn read_bounded_utf8(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("cannot open `{}`: {e}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(MAX_PROJECT_BYTES + 1)

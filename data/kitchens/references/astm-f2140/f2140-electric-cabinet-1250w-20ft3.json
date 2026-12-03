@@ -1,0 +1,68 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "f2140-electric-cabinet-1250w-20ft3",
+  "family": "hot-holding-cabinets-and-cambros",
+  "standard": "ASTM F2140-11 (2019): the cabinet preheats from room temperature until its center reaches 150 F with the control calibrated to 150 F, then idles dry at 150 F with no food and the humidity system off; the idle energy rate is its mean electric power",
+  "source": {
+    "lab": "Frontier Energy, Inc. (Food Service Technology Center)",
+    "report": "501321083-R0",
+    "issued": "2021-12-31",
+    "library": "https://www.caenergywise.com/report-library/holding-cabinets/",
+    "pdf_sha256": "c0efdff280eac93f511f48e8601371dc7ba42855659deed512a9e8d2f2f8f721",
+    "pdf_bytes": 617214,
+    "pages": "4-6, 8"
+  },
+  "appliance": {
+    "kind": "full-height electric holding cabinet: welded stainless steel, one insulated door, element and blower heating the air inside, removable tray slides",
+    "rated_input_w": 1250,
+    "measured_input_w": 1200,
+    "test_v": 120,
+    "interior_in": [
+      23,
+      25.5,
+      58.5
+    ],
+    "exterior_in": [
+      32.75,
+      33.5,
+      69.5
+    ],
+    "interior_volume_ft3": 19.9,
+    "liner_gauge": 22,
+    "skin_gauge": 20,
+    "doors": 1,
+    "construction": "welded single-unit stainless steel construction; 20 gauge polished exterior, 22 gauge stainless steel interior (specification sheet p.8; the report's own description, p.4, gives the 22 gauge interior)",
+    "insulation": "high-density fiberglass throughout: top, back, bottom, sides and door (specification sheet p.8); thickness not stated"
+  },
+  "site": {
+    "place": "FSTC laboratory, San Ramon, CA (report p.4)",
+    "elevation_m": 148,
+    "elevation_source": "San Ramon city elevation, about 486 ft; the lab's own altitude is not stated"
+  },
+  "preheat": {
+    "ambient_f": 75.0,
+    "final_f": 150,
+    "duration_min": 13.92,
+    "duration_resolution_min": 0.01,
+    "energy_wh": 260.8,
+    "rate_f_per_min": 5.5
+  },
+  "idle": {
+    "ambient_f": 75.0,
+    "cabinet_f": 148.5,
+    "positions_f": [
+      148.6,
+      149.3,
+      147.6
+    ],
+    "energy_rate_w": 296.2,
+    "printed_resolution_w": 0.1,
+    "normalized_w_ft3": 14.9
+  },
+  "notes": [
+    "The report gives its issue date, not the test dates; the issue date stands for both.",
+    "The report prints one ambient temperature for its tests; the preheat starts from it. Its printed average preheat rate is a little above the rise over the duration from that ambient (the report does not say over which span it is taken), so the cabinet may have started a degree or two below the room.",
+    "Exterior dimensions include the casters, handles and bumpers; the width is the dimension least affected.",
+    "The wet idle test was not performed (report p.6, exclusions)."
+  ]
+}

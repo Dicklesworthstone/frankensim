@@ -1,0 +1,29 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "commercial-ovens-and-steamers",
+  "calibration_window_end_utc_s": 1664582400,
+  "note": "The oven's two hidden numbers are calibrated on its own convection preheat and idle: the idle rate over the cavity's rise above the room gives its conductance to the room, the preheat at its mean power the heat capacity heated with the cavity air. The heavy-load cooking test, a load the calibration never saw, is the locked holdout.",
+  "scenarios": [
+    {
+      "id": "f1496-electric-convection-oven-15kw-5-pan",
+      "partition": "calibration",
+      "timestamp_utc_s": 1664582400,
+      "dataset_sha256": "c4c53b3eb5d1bb790b8d3ce6a51f96472b0a2be64a554d9b1a890cf8f23cf916",
+      "unseen_menu": false
+    },
+    {
+      "id": "f1496-electric-convection-oven-15kw-5-pan-idle",
+      "partition": "calibration",
+      "timestamp_utc_s": 1664582400,
+      "dataset_sha256": "c4c53b3eb5d1bb790b8d3ce6a51f96472b0a2be64a554d9b1a890cf8f23cf916",
+      "unseen_menu": false
+    },
+    {
+      "id": "f1496-electric-convection-oven-15kw-5-pan-heavy-load",
+      "partition": "holdout",
+      "timestamp_utc_s": 1666656000,
+      "dataset_sha256": "c4c53b3eb5d1bb790b8d3ce6a51f96472b0a2be64a554d9b1a890cf8f23cf916",
+      "unseen_menu": true
+    }
+  ]
+}

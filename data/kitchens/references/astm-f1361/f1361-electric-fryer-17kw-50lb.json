@@ -49,10 +49,39 @@
     "efficiency_pct": 86.1,
     "efficiency_u95_abs_pct": 3.5,
     "production_capacity_lb_h": 57.7,
-    "production_capacity_u95_lb_h": 5.1
+    "production_capacity_u95_lb_h": 5.1,
+    "pages": "6-7",
+    "ambient_f": 75.7,
+    "test_v": 204,
+    "load_lb": 3,
+    "fries_initial_f": 0,
+    "fries_initial_moisture_pct": 64.6,
+    "fries_cp_btu_lb_f": 0.695,
+    "fries_cut_in": 0.25,
+    "oil_f": 350,
+    "target_weight_loss_pct": 30,
+    "loads": 6,
+    "baskets_per_load": 2,
+    "recovery_band_f": 10,
+    "cook_time_min": 2.86,
+    "recovery_s": 16,
+    "energy_rate_kw": 11.42,
+    "energy_to_food_btu_lb": 582,
+    "energy_to_equipment_btu_lb": 677,
+    "replicate_data": [
+      {"date": "2016-10-05", "ambient_f": 76.0, "initial_lb": 15.0, "final_lb": 10.57, "final_moisture_pct": 42.5, "cook_time_min": 2.75, "test_time_min": 14.69, "energy_wh": 2933, "weight_loss_pct": 29.5, "efficiency_pct": 86.4, "production_capacity_lb_h": 61.3, "recovery_s": 11},
+      {"date": "2016-10-05", "ambient_f": 75.9, "initial_lb": 15.0, "final_lb": 10.52, "final_moisture_pct": 41.3, "cook_time_min": 2.85, "test_time_min": 15.2, "energy_wh": 2910, "weight_loss_pct": 29.9, "efficiency_pct": 88.5, "production_capacity_lb_h": 59.2, "recovery_s": 11},
+      {"date": "2016-10-05", "ambient_f": 75.3, "initial_lb": 15.0, "final_lb": 10.525, "final_moisture_pct": 42.0, "cook_time_min": 2.92, "test_time_min": 16.04, "energy_wh": 2955, "weight_loss_pct": 29.8, "efficiency_pct": 86.4, "production_capacity_lb_h": 56.1, "recovery_s": 17},
+      {"date": "2016-10-10", "ambient_f": 77.6, "initial_lb": 15.0, "final_lb": 10.447, "final_moisture_pct": 41.6, "cook_time_min": 2.92, "test_time_min": 16.64, "energy_wh": 3097, "weight_loss_pct": 30.4, "efficiency_pct": 83.2, "production_capacity_lb_h": 54.1, "recovery_s": 25}
+    ],
+    "procedure": [
+      "ASTM F1361 heavy load: 3 lb of frozen 1/4 in shoestring french fries split evenly between two baskets, cooked to 30 +/- 1 % weight loss with the thermostat calibrated to a 350 F average oil temperature (the report sets the dial to 335 F to get it, p.4); a test is six loads in sequence, and the report weighs 15.000 lb per replicate, five 3 lb loads (p.7).",
+      "Recovery time runs from the baskets' removal until the oil is back within 10 F of the set temperature and the fryer is ready for the next load (the standard's definition). The report's test time is five cook-plus-recovery cycles: 5 x (2.75 min + 11 s) = 14.67 min against 14.69, 5 x (2.92 min + 25 s) = 16.68 min against 16.64 (p.7), so each load goes in as soon as the oil has recovered.",
+      "Energy to food (p.7): sensible heat of the initial weight at 0.695 Btu/(lb F) from the initial 0 F to 212 F, plus the latent heat of fusion of its water at 144 Btu/lb, plus 970 Btu/lb for the water that left (initial weight x initial moisture less final weight x final moisture). Replicate 1: 2,210 + 1,395 + 5,042 = 8,647 Btu over 2,933 Wh (10,010 Btu at 3.413 Btu/Wh) is 86.4 %. Production capacity is the initial weight over the test time: 15 lb / 14.69 min = 61.3 lb/h."
+    ]
   },
   "notes": [
     "The report runs the preheat once, starting from room temperature, and does not say on which day; the earliest test date it gives is the heavy-load test's, 2016-10-05.",
-    "The idle and heavy-load results are recorded for reference; only the preheat is graded."
+    "The preheat, the idle energy rate and the heavy-load cooking test are graded: the idle as f1361-electric-fryer-17kw-50lb-idle, the heavy load (production capacity and cooking-energy efficiency) as f1361-electric-fryer-17kw-50lb-heavy-load."
   ]
 }

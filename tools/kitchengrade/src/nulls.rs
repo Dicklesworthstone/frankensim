@@ -10,6 +10,13 @@
 //!    carrier stubs (`exp(-(k / phi^0.65) * t)`, 6-hour flat walk-in BTU spread, static
 //!    `cook_yield_ppm`) and `spatial_sim.rs` 5-waypoint linear congestion heuristic
 //!    (`yield_sec = crew_count * (turns + 1) * 2`).
+//!
+//! A hood's capture-and-containment exhaust has no thermal trajectory, so the nulls take the rates
+//! a designer reads off paper instead of modelling the plume: the hood's listed exhaust rate
+//! (`static-nameplate`), the mechanical code's rate for the appliance's duty (`lumped-const-h`),
+//! and the larger of the two, never undercutting either (`fldt-stub-v0`). Both rates are scenario
+//! inputs (`hood_listed_exhaust_m3_s`, `hood_code_exhaust_m3_s`); a scenario that grades the
+//! capture exhaust without them is refused.
 
 /// Physical operating parameters of a kitchen benchmark scenario used to compute all 3 null
 /// baselines deterministically from first inputs (never hardcoded answers).
@@ -49,6 +56,11 @@ pub struct ScenarioPhysicalInputs {
     pub turns: u32,
     /// Base uncontested dock-out time in minutes (for FLDT 5-waypoint heuristic).
     pub base_dock_out_min: f64,
+    /// The hood's listed exhaust rate `[m^3/s]` (its listing label), when a hood is graded.
+    pub hood_listed_exhaust_m3_s: Option<f64>,
+    /// The mechanical code's exhaust rate for the hood over this appliance `[m^3/s]`, when a hood
+    /// is graded.
+    pub hood_code_exhaust_m3_s: Option<f64>,
 }
 
 impl ScenarioPhysicalInputs {
@@ -92,7 +104,27 @@ impl ScenarioPhysicalInputs {
                 ));
             }
         }
+        for (name, val) in [
+            ("hood_listed_exhaust_m3_s", self.hood_listed_exhaust_m3_s),
+            ("hood_code_exhaust_m3_s", self.hood_code_exhaust_m3_s),
+        ] {
+            if let Some(v) = val
+                && (!v.is_finite() || v <= 0.0 || v > 100.0)
+            {
+                return Err(format!(
+                    "scenario physical input {name}={v} outside valid physical domain (0, 100]"
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// The capture-exhaust nulls' two paper rates `[m^3/s]`: listed and code.
+    fn hood_rates(&self) -> (f64, f64) {
+        (
+            self.hood_listed_exhaust_m3_s.unwrap_or(f64::NAN),
+            self.hood_code_exhaust_m3_s.unwrap_or(f64::NAN),
+        )
     }
 }
 
@@ -144,6 +176,14 @@ pub struct NullPrediction {
     pub dock_out_p90_min: f64,
     /// Predicted 4K station occupancy IoU in `[0, 1]`.
     pub occupancy_iou: f64,
+    /// Predicted production rate of a cooking test, loads of `mass_kg` cooked back to back
+    /// `[kg/s]` (zero when the load starts at the medium's temperature: nothing to cook).
+    pub production_rate_kg_s: f64,
+    /// Predicted cooking-energy efficiency, energy to food over energy in `[%]`.
+    pub cooking_efficiency_pct: f64,
+    /// Predicted hood capture-and-containment exhaust `[m^3/s]` (not a number when the scenario
+    /// gives no hood rates).
+    pub capture_exhaust_m3_s: f64,
 }
 
 /// Compute Null-1 (`static-nameplate`): nameplate power x static efficiency spreadsheet.
@@ -181,6 +221,14 @@ pub fn evaluate_static_nameplate(
     } else {
         duration_s
     };
+    // A cooking test at nameplate: each load comes up to the medium's temperature at the full
+    // net input with nothing lagging, and the next goes straight in (no recovery), so the rate is
+    // the net input over the load's sensible heat per kg; the efficiency is the static one.
+    let production_rate_kg_s = if ideal_delta_t > 0.0 {
+        net_power_w / (inputs.specific_heat_j_per_kg_k * ideal_delta_t)
+    } else {
+        0.0
+    };
 
     NullPrediction {
         kind: NullBaselineKind::StaticNameplate,
@@ -194,6 +242,10 @@ pub fn evaluate_static_nameplate(
         hood_capture_pct: 100.0 * inputs.static_efficiency,
         dock_out_p90_min: inputs.base_dock_out_min,
         occupancy_iou: 0.25,
+        production_rate_kg_s,
+        cooking_efficiency_pct: 100.0 * inputs.static_efficiency,
+        // The hood runs at its listed rate.
+        capture_exhaust_m3_s: inputs.hood_rates().0,
     }
 }
 
@@ -242,12 +294,22 @@ pub fn evaluate_lumped_const_h(
         let q0 = ua * (inputs.initial_temp_k - inputs.ambient_or_setpoint_k).abs();
         ((q0 - inputs.rated_power_w).max(0.0) / ua.max(1.0)).min(25.0)
     };
+    // A cooking test with a constant h: each load cooks for one time constant and the medium
+    // recovers over the recovery proxy before the next goes in; every joule drawn beyond the
+    // static efficiency's loss reaches the food, as in the energy above.
+    let recovery_time_s = tau_s.min(duration_s);
+    let production_rate_kg_s = if (inputs.ambient_or_setpoint_k - inputs.initial_temp_k).abs() > 0.0
+    {
+        inputs.mass_kg / (tau_s + recovery_time_s)
+    } else {
+        0.0
+    };
 
     NullPrediction {
         kind: NullBaselineKind::LumpedConstH,
         core_temp_k: temp_k.clone(),
         surface_temp_k: temp_k,
-        recovery_time_s: tau_s.min(duration_s),
+        recovery_time_s,
         yield_loss_pct: 0.5 * inputs.fldt_static_yield_loss_pct,
         energy_j,
         sog_out_s: 0.5 * duration_s,
@@ -255,6 +317,10 @@ pub fn evaluate_lumped_const_h(
         hood_capture_pct: 80.0,
         dock_out_p90_min: inputs.base_dock_out_min,
         occupancy_iou: 0.35,
+        production_rate_kg_s,
+        cooking_efficiency_pct: 100.0 * inputs.static_efficiency,
+        // The hood runs at the code's rate for the appliance's duty.
+        capture_exhaust_m3_s: inputs.hood_rates().1,
     }
 }
 
@@ -313,6 +379,17 @@ pub fn evaluate_fldt_stub_v0(
     // FLDT thermal.rs assumes fixed linear energy proportional to linear_dur_s clamped to horizon.
     let active_s = linear_dur_s.min(duration_s);
     let energy_j = inputs.rated_power_w * inputs.static_efficiency * active_s;
+    // A cooking test on the linear stubs: each load takes its linear duration plus the 10 %
+    // recovery stub, and the draw over the linear duration delivers the load's sensible heat.
+    let (production_rate_kg_s, cooking_efficiency_pct) = if total_sensible_j > 0.0 {
+        let drawn_j = inputs.rated_power_w * inputs.static_efficiency * linear_dur_s;
+        (
+            inputs.mass_kg / (1.1 * linear_dur_s),
+            100.0 * (total_sensible_j / drawn_j).min(1.0),
+        )
+    } else {
+        (0.0, 100.0 * inputs.static_efficiency)
+    };
 
     NullPrediction {
         kind: NullBaselineKind::FldtStubV0,
@@ -329,6 +406,17 @@ pub fn evaluate_fldt_stub_v0(
         dock_out_p90_min,
         // 5 static waypoints yield low spatial IoU.
         occupancy_iou: 0.42,
+        production_rate_kg_s,
+        cooking_efficiency_pct,
+        // The larger paper rate: never below the listing or the code (NaN when either is absent).
+        capture_exhaust_m3_s: {
+            let (listed, code) = inputs.hood_rates();
+            if listed.is_nan() || code.is_nan() {
+                f64::NAN
+            } else {
+                listed.max(code)
+            }
+        },
     }
 }
 
@@ -368,7 +456,27 @@ mod tests {
             crew_count: 4,
             turns: 3,
             base_dock_out_min: 40.0,
+            hood_listed_exhaust_m3_s: None,
+            hood_code_exhaust_m3_s: None,
         }
+    }
+
+    #[test]
+    fn capture_exhaust_nulls_read_the_listing_the_code_and_the_larger() {
+        let mut inputs = sample_inputs();
+        let [a, b, c] = evaluate_all_nulls(&inputs, &[0.0, 1.0]);
+        assert!(a.capture_exhaust_m3_s.is_nan());
+        assert!(b.capture_exhaust_m3_s.is_nan());
+        assert!(c.capture_exhaust_m3_s.is_nan());
+        inputs.hood_listed_exhaust_m3_s = Some(0.6);
+        inputs.hood_code_exhaust_m3_s = Some(0.9);
+        inputs.validate().expect("valid inputs");
+        let [a, b, c] = evaluate_all_nulls(&inputs, &[0.0, 1.0]);
+        assert!((a.capture_exhaust_m3_s - 0.6).abs() < 1.0e-15);
+        assert!((b.capture_exhaust_m3_s - 0.9).abs() < 1.0e-15);
+        assert!((c.capture_exhaust_m3_s - 0.9).abs() < 1.0e-15);
+        inputs.hood_code_exhaust_m3_s = Some(-1.0);
+        assert!(inputs.validate().is_err());
     }
 
     #[test]
@@ -385,5 +493,44 @@ mod tests {
         assert!((n2.core_temp_k[5] - n3.core_temp_k[5]).abs() > 1.0);
         // FLDT spatial heuristic: 4 * (3 + 1) * 2 = 32 s -> 40 + 32/60 min.
         assert!((n3.dock_out_p90_min - (40.0 + 32.0 / 60.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nulls_predict_a_cooking_tests_production_and_efficiency_from_their_own_physics() {
+        let inputs = sample_inputs();
+        let ts = [0.0, 600.0];
+        let [n1, n2, n3] = evaluate_all_nulls(&inputs, &ts);
+        let dt = inputs.ambient_or_setpoint_k - inputs.initial_temp_k;
+        let net_w = inputs.rated_power_w * inputs.static_efficiency;
+        // Nameplate: the net input over the sensible heat per kg, no recovery.
+        let rate = net_w / (inputs.specific_heat_j_per_kg_k * dt);
+        assert!((n1.production_rate_kg_s - rate).abs() <= 1e-15 * rate);
+        assert!((n1.cooking_efficiency_pct - 85.0).abs() < 1e-12);
+        // Constant h: one time constant of cooking and the recovery proxy per load, which is
+        // one time constant capped at the trace (600 s here, shorter than tau).
+        let tau = inputs.mass_kg * inputs.specific_heat_j_per_kg_k
+            / (inputs.const_h_w_per_m2_k * inputs.surface_area_m2);
+        let rate = inputs.mass_kg / (tau + tau.min(ts[1]));
+        assert!((n2.production_rate_kg_s - rate).abs() <= 1e-12 * rate);
+        assert!((n2.cooking_efficiency_pct - 85.0).abs() < 1e-12);
+        // FLDT: the linear duration plus its 10 % recovery stub; its draw over the linear
+        // duration (120 s + 180 s/kg x 1.5 kg = 390 s at 2975 W) exceeds the load's 929 kJ of
+        // sensible heat, so its efficiency is the ratio.
+        let dur = inputs.fldt_base_duration_s + inputs.fldt_slope_s_per_kg * inputs.mass_kg;
+        assert!((n3.production_rate_kg_s - inputs.mass_kg / (1.1 * dur)).abs() < 1e-15);
+        let sensible = inputs.mass_kg * inputs.specific_heat_j_per_kg_k * dt;
+        let eff = 100.0 * (sensible / (net_w * dur)).min(1.0);
+        assert!((n3.cooking_efficiency_pct - eff).abs() < 1e-12, "{eff}");
+        // A load already at the medium's temperature has nothing to cook.
+        let mut flat = inputs;
+        flat.initial_temp_k = flat.ambient_or_setpoint_k;
+        for n in evaluate_all_nulls(&flat, &ts) {
+            assert!(
+                n.production_rate_kg_s.abs() < f64::MIN_POSITIVE,
+                "{:?}",
+                n.kind
+            );
+            assert!(n.cooking_efficiency_pct.is_finite());
+        }
     }
 }

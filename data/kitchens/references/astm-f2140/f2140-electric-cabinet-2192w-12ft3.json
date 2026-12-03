@@ -1,0 +1,79 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "f2140-electric-cabinet-2192w-12ft3",
+  "family": "hot-holding-cabinets-and-cambros",
+  "standard": "ASTM F2140-11 (2019): the cabinet preheats from room temperature until its center reaches 150 F with the control calibrated to 150 F, then idles dry at 150 F with no food and the humidity system off; the idle energy rate is its mean electric power",
+  "source": {
+    "lab": "Frontier Energy, Inc. (Food Service Technology Center)",
+    "report": "501322051.00-R0",
+    "issued": "2023-03-01",
+    "library": "https://www.caenergywise.com/report-library/holding-cabinets/",
+    "pdf_sha256": "5ec868ad09008a6844db79ca4e3ea4f3d440bd0ac9d0b09142a2fa66e9bdaafb",
+    "pdf_bytes": 2629830,
+    "pages": "4-6, 8"
+  },
+  "appliance": {
+    "kind": "half-height electric holding cabinet with humidity: welded stainless steel, one insulated door, six sheet-pan slides, humidity reservoir",
+    "rated_input_w": 2192,
+    "measured_input_w": 2190,
+    "test_v": 120,
+    "interior_in": [
+      25.0,
+      27.75,
+      30.5
+    ],
+    "exterior_in": [
+      27.75,
+      32.25,
+      43.75
+    ],
+    "interior_volume_ft3": 12.2,
+    "liner_gauge": 22,
+    "skin_gauge": 20,
+    "doors": 1,
+    "construction": "welded single-unit stainless steel construction; 20 gauge polished exterior, 22 gauge stainless steel interior (report p.4 and specification sheet p.8)",
+    "insulation": "insulated top, back, bottom, sides and doors (specification sheet p.8); material thickness not stated"
+  },
+  "site": {
+    "place": "FSTC laboratory, San Ramon, CA (report p.4)",
+    "elevation_m": 148,
+    "elevation_source": "San Ramon city elevation, about 486 ft; the lab's own altitude is not stated"
+  },
+  "preheat": {
+    "ambient_f": 73.5,
+    "final_f": 150,
+    "duration_min": 9.9,
+    "duration_resolution_min": 0.01,
+    "energy_wh": 337.5,
+    "rate_f_per_min": 8.0
+  },
+  "idle": {
+    "ambient_f": 73.5,
+    "cabinet_f": 150.9,
+    "positions_f": [
+      150.4,
+      151.1,
+      151.4
+    ],
+    "energy_rate_w": 420,
+    "printed_resolution_w": 1.0,
+    "normalized_w_ft3": 34.3
+  },
+  "wet_idle": {
+    "cabinet_positions_f": [
+      150.9,
+      150.5,
+      151.1
+    ],
+    "water_gal_h": 0.2,
+    "energy_rate_w": 1110,
+    "humidity_pct": 85
+  },
+  "notes": [
+    "The report gives its issue date, not the test dates; the issue date stands for both.",
+    "The report prints one ambient temperature for its tests; the preheat starts from it. Its printed average preheat rate is a little above the rise over the duration from that ambient (the report does not say over which span it is taken), so the cabinet may have started a degree or two below the room.",
+    "Exterior dimensions include the casters, handles and bumpers; the width is the dimension least affected.",
+    "The minimum water holding capacity is 3.4 gal (report p.5); the dry tests ran with the humidity system off.",
+    "The report prints the interior volume as 12.20 ft3; its interior dimensions give 12.245 ft3, which its normalized idle rate (420 W over 34.3 W/ft3) follows."
+  ]
+}

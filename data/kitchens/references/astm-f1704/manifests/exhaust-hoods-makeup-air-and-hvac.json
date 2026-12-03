@@ -1,0 +1,29 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "exhaust-hoods-makeup-air-and-hvac",
+  "calibration_window_end_utc_s": 0,
+  "note": "No scenario was used to calibrate the capture model: the plume law, the capture factors and the hood geometry rule are fixed in fs-airflow and the hood-line model, and every rig input comes from the reference's own report, so each measured reference is a locked holdout and the calibration window is empty.",
+  "scenarios": [
+    {
+      "id": "f1704-gas-underfired-broiler-96k-idle",
+      "partition": "holdout",
+      "timestamp_utc_s": 875664000,
+      "dataset_sha256": "7d1b6c0d2cefca0d697e468ec2c62ec307d07e8c9083806d3bc67516727b2f53",
+      "unseen_menu": false
+    },
+    {
+      "id": "f1704-gas-hot-top-80k-idle",
+      "partition": "holdout",
+      "timestamp_utc_s": 944006400,
+      "dataset_sha256": "e42f85f7f97c9b61fd56e444a4585c61488de05897172e187d5ccaa299d5fac1",
+      "unseen_menu": false
+    },
+    {
+      "id": "f1704-electric-hot-top-22kw-idle",
+      "partition": "holdout",
+      "timestamp_utc_s": 944006400,
+      "dataset_sha256": "9dbc1bd1ede55255608157e8bacc8f83fc665b9d3b381366d236b9dce7328dfe",
+      "unseen_menu": false
+    }
+  ]
+}

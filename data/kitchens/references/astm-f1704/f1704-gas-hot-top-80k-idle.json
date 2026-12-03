@@ -1,0 +1,87 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "f1704-gas-hot-top-80k-idle",
+  "family": "exhaust-hoods-makeup-air-and-hvac",
+  "standard": "ASTM F1704-96, capture and containment of one appliance idling under an exhaust-only wall canopy: the exhaust is lowered until schlieren imaging shows the plume spilling past the front lip, then raised in fine increments until it is captured and contained; the energy balance (appliance input, exhaust energy net of the replacement air, heat gain to the space) is measured at that exhaust rate",
+  "source": {
+    "lab": "PG&E Food Service Technology Center, San Ramon, CA (Commercial Kitchen Ventilation laboratory), for EPRI",
+    "report": "TR-106493-V17",
+    "issued": "1999-12",
+    "library": "https://restservice.epri.com/publicdownload/TR-106493-V17/0/Product",
+    "pdf_sha256": "e1986499f564afd1488cadc8d1546ab3f19afa48946668daca6f8d1c1217bcd7",
+    "pdf_bytes": 479488,
+    "pages": "9, 19, 23, 26, 37"
+  },
+  "appliance": {
+    "kind": "gas hot top, four 20,000 Btu/h burners under a 1.75 in steel plate 34 x 24 in, oven off",
+    "rated_input_btu_h": 80000.0,
+    "surface_f": 600.0,
+    "footprint_w_in": 34.0,
+    "footprint_d_in": 39.25,
+    "footprint_note": "width: the canopy's 60 in less the stated ~13 in end overhang each side (the plate's width); depth: the stated overall depth",
+    "cook_surface_in": 37.0,
+    "setback_in": 6.0
+  },
+  "hood": {
+    "kind": "exhaust-only wall-mounted canopy, three 19-1/2 x 19-1/2 in baffle filters, 17 x 11 in duct",
+    "w_in": 60.0,
+    "d_in": 48.0,
+    "h_in": 24.0,
+    "lower_edge_in": 78.0,
+    "lower_edge_source": "6'-6\" floor-to-lower-edge dimension on the Figure 2-1 test set-up drawing of TR-106493-V18 (PDF p.21), the same laboratory hood; the other reports' drawings carry no legible height",
+    "side_panels": false,
+    "listed_exhaust_cfm": 1300.0,
+    "code_exhaust_cfm": 1500.0,
+    "rates_source": "the report's executive-summary table: the hood's listed rate and the mechanical code's rate for this appliance"
+  },
+  "site": {
+    "place": "San Ramon, CA",
+    "elevation_m": 148,
+    "elevation_source": "San Ramon populated-place elevation, 486 ft (USGS GNIS feature 1656275); the lab's own altitude is not stated",
+    "supply_air_f": [
+      75.0,
+      78.0
+    ],
+    "supply_air_source": "the laboratory tempers its replacement air to 75-78 F (PDF p.37)",
+    "crossdraft_m_s": 0.0,
+    "crossdraft_note": "none stated: the test area sits inside a larger building, with no cross-draft source named; taken as still air"
+  },
+  "runs": [
+    {
+      "test": 1,
+      "flow_scfm": 1550.0,
+      "appliance_kbtu_h": 37.2,
+      "exhaust_net_kbtu_h": 28.2,
+      "heat_gain_kbtu_h": 8.92,
+      "replacement_air_f": 74.9,
+      "exhaust_air_f": 89.4
+    },
+    {
+      "test": 2,
+      "flow_scfm": 1550.0,
+      "appliance_kbtu_h": 37.3,
+      "exhaust_net_kbtu_h": 28.4,
+      "heat_gain_kbtu_h": 8.87,
+      "replacement_air_f": 75.5,
+      "exhaust_air_f": 90.1
+    },
+    {
+      "test": 3,
+      "flow_scfm": 1550.0,
+      "appliance_kbtu_h": 37.6,
+      "exhaust_net_kbtu_h": 28.6,
+      "heat_gain_kbtu_h": 8.94,
+      "replacement_air_f": 75.2,
+      "exhaust_air_f": 89.8
+    }
+  ],
+  "reported": {
+    "idle_capture_scfm": 1550.0,
+    "idle_capture_scfm_per_ft": 310.0,
+    "heat_gain_at_capture_kbtu_h": 8.91,
+    "heat_gain_u95_pct": 0.95,
+    "cooking_capture_scfm": 1150.0,
+    "table": "Table 3-4 (PDF p.26): appliance, net exhaust and heat-gain energy at idle by exhaust rate"
+  },
+  "uncertainty_rule": "F1704: a heat-gain result is accepted only when its uncertainty is under 15% at 95% confidence; the capture-and-containment rate is the schlieren threshold found in fine increments, with no stated uncertainty"
+}

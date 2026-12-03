@@ -14,8 +14,8 @@ ungraded until `kitchengrade` runs its model against a published measured refere
 line itself. The first such receipts are the ASTM F1521 range-top grades,
 `data/kitchens/grades/gas-ranges-and-woks/receipt.jsonl` and
 `data/kitchens/grades/electric-and-induction-ranges/receipt.jsonl`, and the ASTM F1361 fryer preheat
-grade, `data/kitchens/grades/commercial-deep-fryers/receipt.jsonl`. Each sits at the path its withdrawn
-predecessor had (the table below), and `tools/kitchengrade/tests/committed_receipts.rs` re-grades it byte
+and idle-rate grades, the two lines of `data/kitchens/grades/commercial-deep-fryers/receipt.jsonl`. Each
+ledger sits at the path its withdrawn predecessor had (the table below), and `tools/kitchengrade/tests/committed_receipts.rs` re-grades it byte
 for byte from the request it names, under `data/kitchens/references/astm-f1521/requests/` or
 `data/kitchens/references/astm-f1361/requests/`.
 

@@ -21,13 +21,23 @@ mod frankenscript;
 pub mod frustum_parity;
 mod import;
 mod json_read;
+pub mod kitchen_appliance;
 pub mod kitchen_capex_demand;
+pub mod kitchen_checkup;
+pub mod kitchen_cold;
+pub mod kitchen_coldwatch;
 pub mod kitchen_exemplar_runner;
+pub mod kitchen_food;
+pub mod kitchen_heat;
 pub mod kitchen_motion;
 mod kitchen_opt_command;
+pub mod kitchen_ops;
 pub mod kitchen_run;
+pub mod kitchen_rush;
 pub mod kitchen_spatial;
+pub mod kitchen_vent;
 pub mod kitchen_wave4_portability;
+pub mod kitchen_whatif;
 mod ledger_audit;
 mod material_state_input;
 mod network_command;
@@ -150,9 +160,13 @@ enum Command {
     Assimilate(Vec<OsString>),
     FrustumParity(Vec<OsString>),
     KitchenCapex(Vec<OsString>),
+    KitchenCheckup(Vec<OsString>),
+    KitchenColdwatch(Vec<OsString>),
     KitchenExemplars(Vec<OsString>),
     KitchenMotion(Vec<OsString>),
     KitchenRun(Vec<OsString>),
+    KitchenRush(Vec<OsString>),
+    KitchenWhatif(Vec<OsString>),
     KitchenOpt(Vec<OsString>),
     KitchenSpatial(Vec<OsString>),
     KitchenWave4(Vec<OsString>),
@@ -330,7 +344,19 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::KitchenCapex(arguments) => {
             kitchen_capex_demand::run(&arguments, mode == OutputMode::Json)
         }
+        Command::KitchenCheckup(arguments) => {
+            kitchen_checkup::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenColdwatch(arguments) => {
+            kitchen_coldwatch::run(&arguments, mode == OutputMode::Json)
+        }
         Command::KitchenRun(arguments) => kitchen_run::run(&arguments, mode == OutputMode::Json),
+        Command::KitchenRush(arguments) => {
+            kitchen_rush::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenWhatif(arguments) => {
+            kitchen_whatif::run(&arguments, mode == OutputMode::Json)
+        }
         Command::KitchenExemplars(arguments) => {
             kitchen_exemplar_runner::run(&arguments, mode == OutputMode::Json)
         }
@@ -593,7 +619,17 @@ fn parse_args(
             Some(Command::FrustumParity(rest.to_vec()))
         }
         [verb, rest @ ..] if verb == "kitchen-capex" => Some(Command::KitchenCapex(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-checkup" => {
+            Some(Command::KitchenCheckup(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-coldwatch" => {
+            Some(Command::KitchenColdwatch(rest.to_vec()))
+        }
         [verb, rest @ ..] if verb == "kitchen-run" => Some(Command::KitchenRun(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-rush" => Some(Command::KitchenRush(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-whatif" => {
+            Some(Command::KitchenWhatif(rest.to_vec()))
+        }
         [verb, rest @ ..] if verb == "kitchen-exemplars" => {
             Some(Command::KitchenExemplars(rest.to_vec()))
         }

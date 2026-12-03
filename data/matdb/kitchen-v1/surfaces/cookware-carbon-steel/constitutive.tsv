@@ -11,6 +11,7 @@ parameter	surface	contact_conductance_dry	650	W/m^2/K
 parameter	surface	contact_conductance_oiled	2600	W/m^2/K
 parameter	surface	contact_resistance_dry	0.00153846	m^2*K/W
 parameter	surface	contact_resistance_oiled	0.00038462	m^2*K/W
+parameter	surface	contact_conductance_meat_patty	300	W/m^2/K
 parameter	surface	protein_adhesion_release_energy	0.24	J/m^2
 parameter	surface	surface_roughness_ra	1.2e-6	m
 parameter	surface	max_safe_temp_k	873.15	K

@@ -218,19 +218,17 @@ fn parse_sensor_kind(raw: &str) -> Result<PhysicalSensorKind, String> {
         "usb_pass_scale_weigh_receipt" => Ok(PhysicalSensorKind::UsbPassScaleWeighReceipt),
         "kds_timestamp" => Ok(PhysicalSensorKind::KdsTimestamp),
         "airlocked_texture_temp_flag" => Ok(PhysicalSensorKind::AirlockedTextureTempFlag),
+        "appliance_probe_thermometer" => Ok(PhysicalSensorKind::ApplianceProbeThermometer),
         other => Err(format!("unknown physical sensor_kind `{other}`")),
     }
 }
 
 fn parse_parameter_target(raw: &str) -> Result<EquipmentParameterKind, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "condenser_fouling_factor" => Ok(EquipmentParameterKind::CondenserFoulingFactor),
-        "walkin_ua_w_per_k" => Ok(EquipmentParameterKind::WalkInUaWPerK),
-        "gasket_infiltration_cd" => Ok(EquipmentParameterKind::GasketInfiltrationCd),
-        "burner_derating_factor" => Ok(EquipmentParameterKind::BurnerDeratingFactor),
-        "combi_humidity_bias" => Ok(EquipmentParameterKind::CombiHumidityBias),
-        other => Err(format!("unknown parameter_target `{other}`")),
-    }
+    let name = raw.trim().to_ascii_lowercase();
+    EquipmentParameterKind::ALL
+        .into_iter()
+        .find(|p| p.as_str() == name)
+        .ok_or_else(|| format!("unknown parameter_target `{name}`"))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -293,7 +291,9 @@ fn parse_assimilate_request(text: &str) -> Result<AssimilateRequest, (u8, &'stat
             (
                 exit::REFUSED,
                 "cli-assimilate-request-field",
-                "process_noise_q_per_hour must be an array of 5 numbers".to_string(),
+                format!(
+                    "process_noise_q_per_hour must be an array of {KITCHEN_PARAM_COUNT} numbers"
+                ),
             )
         })?;
         if items.len() != KITCHEN_PARAM_COUNT {

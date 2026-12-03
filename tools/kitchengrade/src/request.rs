@@ -45,7 +45,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "model",
 ];
 
-const METRICS: [MetricKind; 10] = [
+const METRICS: [MetricKind; 13] = [
     MetricKind::CoreRmseC,
     MetricKind::SurfaceRmseC,
     MetricKind::RecoveryTimeS,
@@ -56,6 +56,9 @@ const METRICS: [MetricKind; 10] = [
     MetricKind::HoodCapturePct,
     MetricKind::DockOutP90Min,
     MetricKind::OccupancyIou,
+    MetricKind::ProductionCapacityKgH,
+    MetricKind::CookingEfficiencyPct,
+    MetricKind::CaptureExhaustCfm,
 ];
 
 type Map = BTreeMap<String, JsonValue>;
@@ -186,6 +189,9 @@ fn parse_bundle(v: &JsonValue, what: &str) -> Result<ObservableBundle, String> {
             hood_capture_pct: opt_num(s, "hood_capture_pct", &sw)?,
             dock_out_p90_min: opt_num(s, "dock_out_p90_min", &sw)?,
             occupancy_iou: opt_num(s, "occupancy_iou", &sw)?,
+            production_rate_kg_s: opt_num(s, "production_rate_kg_s", &sw)?,
+            cooking_efficiency_pct: opt_num(s, "cooking_efficiency_pct", &sw)?,
+            capture_exhaust_m3_s: opt_num(s, "capture_exhaust_m3_s", &sw)?,
         },
     })
 }
@@ -201,6 +207,9 @@ fn is_scalar_key(key: &str) -> bool {
             | "hood_capture_pct"
             | "dock_out_p90_min"
             | "occupancy_iou"
+            | "production_rate_kg_s"
+            | "cooking_efficiency_pct"
+            | "capture_exhaust_m3_s"
     )
 }
 
@@ -227,6 +236,8 @@ fn parse_inputs(v: &JsonValue) -> Result<ScenarioPhysicalInputs, String> {
         crew_count: uint(m, "crew_count", w)?,
         turns: uint(m, "turns", w)?,
         base_dock_out_min: num(m, "base_dock_out_min", w)?,
+        hood_listed_exhaust_m3_s: opt_num(m, "hood_listed_exhaust_m3_s", w)?,
+        hood_code_exhaust_m3_s: opt_num(m, "hood_code_exhaust_m3_s", w)?,
     })
 }
 

@@ -1,0 +1,50 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "hot-holding-cabinets-and-cambros",
+  "calibration_window_end_utc_s": 1640908800,
+  "note": "The cabinet class is calibrated on the earliest report (2021-12): its dry idle gives the conductance around the door edges per metre of door perimeter, and its preheat gives the heat capacity of the fittings inside per unit interior volume. The two later reports (2023) of cabinets from the same maker and construction are locked holdouts, predicted with that class and their own dimensions, gauges and power.",
+  "scenarios": [
+    {
+      "id": "f2140-electric-cabinet-1250w-20ft3",
+      "partition": "calibration",
+      "timestamp_utc_s": 1640908800,
+      "dataset_sha256": "2eb939772fde09f1438ae63e08e26425b823c1087ecdc394c195ebaf8de35df4",
+      "unseen_menu": false
+    },
+    {
+      "id": "f2140-electric-cabinet-1250w-20ft3-idle",
+      "partition": "calibration",
+      "timestamp_utc_s": 1640908800,
+      "dataset_sha256": "2eb939772fde09f1438ae63e08e26425b823c1087ecdc394c195ebaf8de35df4",
+      "unseen_menu": false
+    },
+    {
+      "id": "f2140-electric-cabinet-1650w-22ft3",
+      "partition": "holdout",
+      "timestamp_utc_s": 1674086400,
+      "dataset_sha256": "3f33198323de1d7b5fed7863d6e045589b10bdece4cb510cba61a6101fcde80e",
+      "unseen_menu": false
+    },
+    {
+      "id": "f2140-electric-cabinet-1650w-22ft3-idle",
+      "partition": "holdout",
+      "timestamp_utc_s": 1674086400,
+      "dataset_sha256": "3f33198323de1d7b5fed7863d6e045589b10bdece4cb510cba61a6101fcde80e",
+      "unseen_menu": false
+    },
+    {
+      "id": "f2140-electric-cabinet-2192w-12ft3",
+      "partition": "holdout",
+      "timestamp_utc_s": 1677628800,
+      "dataset_sha256": "bc4aed16e02a083360a9a9e18c269d83533ad1c75e1cfb2fa4cb26a51b4f6e34",
+      "unseen_menu": false
+    },
+    {
+      "id": "f2140-electric-cabinet-2192w-12ft3-idle",
+      "partition": "holdout",
+      "timestamp_utc_s": 1677628800,
+      "dataset_sha256": "bc4aed16e02a083360a9a9e18c269d83533ad1c75e1cfb2fa4cb26a51b4f6e34",
+      "unseen_menu": false
+    }
+  ]
+}

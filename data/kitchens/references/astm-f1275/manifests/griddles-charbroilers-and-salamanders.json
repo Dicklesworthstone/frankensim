@@ -1,0 +1,29 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "griddles-charbroilers-and-salamanders",
+  "calibration_window_end_utc_s": 1438387200,
+  "note": "The griddle's two hidden numbers are calibrated on its own preheat and idle tests: its idle rate gives the conductance through the chassis (what the cooking surface does not lose), its preheat the heat capacity attached to the plate (elements and their covers). The heavy-load cooking test, frozen patties the calibration never saw, is the locked holdout.",
+  "scenarios": [
+    {
+      "id": "f1275-electric-griddle-11kw-36in",
+      "partition": "calibration",
+      "timestamp_utc_s": 1438387200,
+      "dataset_sha256": "ff3a77c42deb92cdbbf628d2202d0c3bda5990265265766564f200b04274fbd0",
+      "unseen_menu": false
+    },
+    {
+      "id": "f1275-electric-griddle-11kw-36in-idle",
+      "partition": "calibration",
+      "timestamp_utc_s": 1438387200,
+      "dataset_sha256": "ff3a77c42deb92cdbbf628d2202d0c3bda5990265265766564f200b04274fbd0",
+      "unseen_menu": false
+    },
+    {
+      "id": "f1275-electric-griddle-11kw-36in-heavy-load",
+      "partition": "holdout",
+      "timestamp_utc_s": 1438646400,
+      "dataset_sha256": "ff3a77c42deb92cdbbf628d2202d0c3bda5990265265766564f200b04274fbd0",
+      "unseen_menu": true
+    }
+  ]
+}

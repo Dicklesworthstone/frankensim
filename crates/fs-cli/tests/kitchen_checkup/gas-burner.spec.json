@@ -1,0 +1,28 @@
+{
+  "schema": "frankensim-kitchen-checkup-spec-v1",
+  "appliance_id": "range-burner-2",
+  "elevation_m": 229,
+  "model": {
+    "kind": "gas_hob",
+    "input_hhv_w": 8206.0,
+    "pilot_hhv_w": 168.8,
+    "pot": {
+      "water_kg": 9.0718,
+      "vessel_kg": 2.903,
+      "vessel_cp_j_kg_k": 921.1,
+      "diameter_m": 0.3302,
+      "height_m": 0.2286,
+      "emissivity": 0.07
+    }
+  },
+  "operation": {
+    "preheats_per_year": 720,
+    "tariff": {
+      "currency": "USD",
+      "fixed_per_month": 0,
+      "energy_per_kwh": 0.16,
+      "demand_per_kw_month": 0,
+      "gas_per_therm": 1.2
+    }
+  }
+}

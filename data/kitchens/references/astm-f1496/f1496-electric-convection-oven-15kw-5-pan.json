@@ -1,0 +1,182 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "f1496-electric-convection-oven-15kw-5-pan",
+  "family": "commercial-ovens-and-steamers",
+  "standard": "ASTM F1496-13 (2019): the oven preheats from room temperature until its cavity reaches 350 F, idles there, and takes a heavy load of whole russet potatoes on full-size sheet pans, every rack at once, cooked from room temperature until the monitored potatoes' centres reach 205 F; production capacity is the load's raw weight over the cook time, cooking-energy efficiency the energy to food and pans over the oven's energy",
+  "source": {
+    "lab": "Frontier Energy (Food Service Technology Center)",
+    "report": "501322014.02-R0",
+    "issued": "2022-10",
+    "library": "https://www.caenergywise.com/report-library/convection-ovens/",
+    "pdf_sha256": "887004b117d0b6d94c0f8b5606c3fe5d90c24c09ac2c1eb4c06275fffcf10ebe",
+    "pdf_bytes": 3456954,
+    "pages": "4-8"
+  },
+  "appliance": {
+    "kind": "full-size electric convection oven: one fan-stirred cavity, thermostatic control",
+    "rated_input_kw": 15.0,
+    "measured_input_kw": 14.46,
+    "test_v": 205,
+    "cavity_in": [
+      29,
+      23.5,
+      19
+    ],
+    "cavity_ft3": 7.49,
+    "external_in": [
+      38,
+      40,
+      25.5
+    ],
+    "construction": "stainless steel front, top and sides; dual-pane tempered window with a hinged inner glass",
+    "pan_capacity": 5
+  },
+  "site": {
+    "place": "FSTC laboratory, San Ramon, CA (report p.4)",
+    "elevation_m": 148,
+    "elevation_source": "San Ramon city elevation, about 486 ft; the lab's own altitude is not stated",
+    "ventilation": "4 ft deep canopy hood at 300 cfm per linear foot, 6 ft 6 in above the floor"
+  },
+  "preheat": {
+    "convection": {
+      "ambient_f": 75.1,
+      "final_f": 351,
+      "duration_min": 6.75,
+      "test_v": 206,
+      "energy_kwh": 1.49,
+      "rate_f_per_min": 41
+    }
+  },
+  "idle": {
+    "convection": {
+      "ambient_f": 76.6,
+      "cavity_f": 350,
+      "test_v": 207,
+      "energy_rate_kw": 1.31
+    }
+  },
+  "heavy_load": {
+    "convection": {
+      "food": "whole russet potatoes",
+      "pans": "five full-size 18 x 26 x 1 in aluminium sheet pans",
+      "pan_count": 5,
+      "pan_in": [
+        18,
+        26,
+        1
+      ],
+      "pan_metal": "aluminium",
+      "setpoint_f": 347,
+      "done_f": 205,
+      "replicates": [
+        {
+          "date": "2022-10-25",
+          "ambient_f": 77.7,
+          "pieces": 150,
+          "initial_lb": 72.362,
+          "final_lb": 63.039,
+          "initial_f": 78.2,
+          "final_f": 205,
+          "pans_lb": 16.656,
+          "test_min": 38.58,
+          "test_v": 205,
+          "energy_wh": 6683,
+          "specific_heat_btu_lb_f": 0.84,
+          "sensible_btu": 7707,
+          "latent_btu": 9043,
+          "energy_to_food_btu": 16750,
+          "energy_to_food_btu_lb": 231,
+          "energy_to_pans_btu": 465,
+          "equipment_btu": 22809,
+          "equipment_btu_lb": 315,
+          "efficiency_pct": 75.5,
+          "energy_rate_kw": 10.39,
+          "production_capacity_lb_h": 112.5
+        },
+        {
+          "date": "2022-10-26",
+          "ambient_f": 77.1,
+          "pieces": 150,
+          "initial_lb": 72.315,
+          "final_lb": 63.285,
+          "initial_f": 73.6,
+          "final_f": 205,
+          "pans_lb": 16.657,
+          "test_min": 38.67,
+          "test_v": 206,
+          "energy_wh": 6570,
+          "specific_heat_btu_lb_f": 0.84,
+          "sensible_btu": 7982,
+          "latent_btu": 8759,
+          "energy_to_food_btu": 16741,
+          "energy_to_food_btu_lb": 232,
+          "energy_to_pans_btu": 482,
+          "equipment_btu": 22423,
+          "equipment_btu_lb": 310,
+          "efficiency_pct": 76.8,
+          "energy_rate_kw": 10.19,
+          "production_capacity_lb_h": 112.2
+        },
+        {
+          "date": "2022-10-26",
+          "ambient_f": 76.5,
+          "pieces": 150,
+          "initial_lb": 72.004,
+          "final_lb": 63.38,
+          "initial_f": 74.1,
+          "final_f": 205,
+          "pans_lb": 16.662,
+          "test_min": 37.83,
+          "test_v": 205,
+          "energy_wh": 6675,
+          "specific_heat_btu_lb_f": 0.84,
+          "sensible_btu": 7917,
+          "latent_btu": 8365,
+          "energy_to_food_btu": 16282,
+          "energy_to_food_btu_lb": 226,
+          "energy_to_pans_btu": 480,
+          "equipment_btu": 22782,
+          "equipment_btu_lb": 316,
+          "efficiency_pct": 73.6,
+          "energy_rate_kw": 10.59,
+          "production_capacity_lb_h": 114.2
+        },
+        {
+          "date": "2022-10-27",
+          "ambient_f": 76.5,
+          "pieces": 150,
+          "initial_lb": 72.409,
+          "final_lb": 63.534,
+          "initial_f": 73.6,
+          "final_f": 205,
+          "pans_lb": 16.708,
+          "test_min": 37.17,
+          "test_v": 205,
+          "energy_wh": 6405,
+          "specific_heat_btu_lb_f": 0.84,
+          "sensible_btu": 7992,
+          "latent_btu": 8609,
+          "energy_to_food_btu": 16601,
+          "energy_to_food_btu_lb": 229,
+          "energy_to_pans_btu": 483,
+          "equipment_btu": 21860,
+          "equipment_btu_lb": 302,
+          "efficiency_pct": 78.2,
+          "energy_rate_kw": 10.34,
+          "production_capacity_lb_h": 116.9
+        }
+      ],
+      "efficiency_pct": 76.0,
+      "efficiency_u95_pct": 3.1,
+      "production_capacity_lb_h": 114.0,
+      "production_capacity_u95_lb_h": 3.4,
+      "cook_min": 38.06
+    }
+  },
+  "notes": [
+    "The report gives the month of issue; the preheat and idle tests carry no date of their own, so they stand at the first of that month. The heavy-load replicates carry their test dates.",
+    "The thermostat was set to 347 F for the cooking tests (report p.4); the idle ran at 350 F.",
+    "The cooking-energy efficiency counts the energy to the pans with the energy to food (report p.7: 75.5 % = (16,750 + 465) / 22,809 Btu).",
+    "The cooking- and browning-uniformity tests were not run (report p.8)."
+  ]
+}
