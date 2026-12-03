@@ -1,3 +1,6 @@
+# Nightly (the workspace's pinned toolchain): profile rustflags carry -Zlocation-detail below.
+cargo-features = ["profile-rustflags"]
+
 [package]
 name = "fs-kitchen-run-wasm"
 version = "0.1.0"
@@ -48,7 +51,13 @@ asupersync = { path = "../../../../asupersync", default-features = false, featur
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [profile.release]
-opt-level = 3
+# Size over speed: the module loads on phones, and its budget is the kitchen-lab page's own
+# module. IEEE arithmetic is the same at every level, so the reports stay byte-identical.
+opt-level = "z"
+# A panic in the browser aborts without a message either way (panic = "abort"): drop the source
+# paths and line numbers its location would carry. That also keeps the build machine's paths
+# out of the module, so its bytes do not depend on where it was built.
+rustflags = ["-Zlocation-detail=none"]
 lto = "fat"
 codegen-units = 1
 panic = "abort"
