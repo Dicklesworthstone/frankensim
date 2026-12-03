@@ -1,7 +1,7 @@
 {
   "schema": "frankensim-capability-maturity-v1",
   "staleness_days": 90,
-  "note": "Levels are defined in docs/MATURITY_LEVELS.md and enforced by `cargo run -p xtask -- check-maturity`. A capability sits at the highest level its RECORDED evidence meets, not the level anyone hopes it reaches. Promotions are events the claim-integrity gate (bead f85xj.2.3) inspects; demotions are always allowed. Nothing here is L4 or L5, because the external V&V corpus (e04) and any written support policy do not exist yet -- that is the honest state, not an oversight.",
+  "note": "Levels are defined in docs/MATURITY_LEVELS.md and enforced by `cargo run -p xtask -- check-maturity`. A capability sits at the highest level its RECORDED evidence meets, not the level anyone hopes it reaches. Promotions are events the claim-integrity gate (bead f85xj.2.3) inspects; demotions are always allowed. `cli.cooling-cht` holds the first L4 receipt against published flat-fin measurements (Pires-Fonseca 2024) over its stated laminar domain; nothing here is L5 because no written support policy exists yet.",
   "promotion_events": [
     {
       "capability": "thermal.conduction-solve",
@@ -26,6 +26,14 @@
       "date": "2026-11-24",
       "bead": "frankensim-rc-1109-root-3gc12.3.3",
       "reason": "Demoted to L2 and receipt flagged stale: spine-e2e-summary.json (2026-09-24, HEAD b98d4c1ff) predates cited lane scripts/ci/solve_stage_producers_e2e.sh commit 7115a1b63 and over 13k subsequent commits touching the solve path. Re-promotion to L3 requires a fresh retained lane receipt at a current HEAD."
+    },
+    {
+      "capability": "cli.cooling-cht",
+      "from": "L2",
+      "to": "L4",
+      "date": "2026-12-03",
+      "bead": "frankensim-rc-1109-root-3gc12.14.3",
+      "reason": "First L4 capability backed by both an executed e2e lane receipt (scripts/e2e/level_c_validation.sh -> data/vv-corpus/level-c/cooling-cht-e2e-receipt.json at HEAD a7e3da7497) and a retained passing Level-C corpus validation receipt (pires-fonseca-2024-flat-strip-fins in data/vv-corpus/level-c/receipts-v1.jsonl): 3-rung mesh ladder on laminar flat-strip aluminum fins (Re=820..2000), zero fitted parameters, max relative error 9.81% inside the 10.2%-14.5% combined experimental and digitization envelope, grid drift 0.025%, energy residual <= 8.2e-13."
     }
   ],
   "capabilities": [
@@ -518,9 +526,9 @@
     {
       "id": "cli.cooling-cht",
       "title": "Conjugate heat transfer CLI verb (frankensim cooling-cht)",
-      "level": "L2",
+      "level": "L4",
       "owner": "jemanuel",
-      "last_review": "2026-11-24",
+      "last_review": "2026-12-03",
       "crates": ["fs-cli", "fs-lbm", "fs-conduction", "fs-matdb"],
       "evidence": [
         {
@@ -538,9 +546,26 @@
         {
           "kind": "test",
           "ref": "crates/fs-cli/tests/cooling_cht.rs::pressure_opening_scene_drives_the_native_flow_and_thermal_reservoirs"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-vvreg/tests/level_c_receipts.rs::seeded_level_c_receipts_query_returns_all_three_passing_ladders"
+        },
+        {
+          "kind": "lane",
+          "ref": "scripts/e2e/level_c_validation.sh"
+        },
+        {
+          "kind": "receipt",
+          "ref": "data/vv-corpus/level-c/cooling-cht-e2e-receipt.json",
+          "stage": "cooling-cht-level-c"
+        },
+        {
+          "kind": "corpus",
+          "ref": "pires-fonseca-2024-flat-strip-fins"
         }
       ],
-      "notes": "L2: file-driven frankensim cooling-cht verb with card-backed material properties, graded boundary-layer convection, and pressure-opening reservoir tests. Not L3 or L4: no current retained L3 e2e receipt or external experimental validation corpus."
+      "notes": "Validated via `frankensim --json cooling-cht` on a 3-rung mesh ladder (12x(4+2)x8 to 27x(9+3)x15, grid drift 0.025%, energy residual <= 8.2e-13) against Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fins (Re in [820, 2000], zero fitted parameters): observed max relative error 9.81% sits inside the 10.2%-14.5% combined Table 4 and digitization envelope. Quantified model-form bias is +6.5% to +9.8% from modeling one periodic fin channel with an isothermal base and omitting the two outer adiabatic Plexiglas bypass walls. Does NOT cover turbulent transition (Re > 2000), micro-pin-fin wake arrays (markal-kul-2026), two-phase flow boiling (nunes-2023), or channel pressure-drop friction factor."
     },
     {
       "id": "cli.electrothermal",

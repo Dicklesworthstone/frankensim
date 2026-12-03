@@ -2203,16 +2203,15 @@ mod tests {
             "live capability-maturity.json must be clean: {:?}",
             report.violations
         );
-        // Live inventory after bead frankensim-rc-1109-root-3gc12.3.3 and the L2
-        // electrical.acnet-linear-phasor registration (bound to frankensim-qqdpt):
-        // 28 capabilities (L1=10 L2=18 L3=0 L4=0 L5=0); thermal.conduction-solve
-        // was demoted from L3 to L2 because spine-e2e-summary.json is stale.
+        // Live inventory after bead frankensim-rc-1109-root-3gc12.14.3 promoted
+        // cli.cooling-cht to L4 on its executed Level-C lane and corpus receipts:
+        // 28 capabilities (L1=10 L2=17 L3=0 L4=1 L5=0); thermal.conduction-solve
+        // remains demoted to L2 because spine-e2e-summary.json is stale.
         assert!(
-            report
-                .decisions
-                .iter()
-                .any(|note| note.verdict == "inventory" && note.detail.contains("L1=10 L2=18 L3=0")),
-            "the live registry must report the L1=10 L2=18 L3=0 inventory: {:?}",
+            report.decisions.iter().any(|note| {
+                note.verdict == "inventory" && note.detail.contains("L1=10 L2=17 L3=0 L4=1")
+            }),
+            "the live registry must report the L1=10 L2=17 L3=0 L4=1 inventory: {:?}",
             report.decisions
         );
         assert!(
@@ -2222,6 +2221,29 @@ mod tests {
                     && note.detail.contains("stage=conduction flagged stale")
             }),
             "thermal.conduction-solve must record its historical receipt as stale: {:?}",
+            report.decisions
+        );
+        assert!(
+            report.decisions.iter().any(|note| {
+                note.verdict == "executed-receipt"
+                    && note.crate_name == "cli.cooling-cht"
+                    && note
+                        .detail
+                        .contains("stage=cooling-cht-level-c verdict=executed")
+            }),
+            "the L4 must be admitted from an executed-stage lane receipt: {:?}",
+            report.decisions
+        );
+        assert!(
+            report.decisions.iter().any(|note| {
+                note.verdict == "corpus-receipt"
+                    && note.crate_name == "cli.cooling-cht"
+                    && note
+                        .detail
+                        .contains("dataset=pires-fonseca-2024-flat-strip-fins")
+                    && note.detail.contains("verdict=pass")
+            }),
+            "the L4 must be admitted from a passing Level-C corpus receipt: {:?}",
             report.decisions
         );
     }
