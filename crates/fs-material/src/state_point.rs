@@ -403,6 +403,8 @@ pub enum MaterialPropertySelection {
 pub struct ResolvedScalarProperty {
     requirement: ScalarPropertyRequirement,
     answer: MaterialAnswer,
+    // Captured at portable admission. The retained answer is immutable.
+    receipt_identity: ContentHash,
     // Derived only from the exact selected claim, already bound by the receipt
     // and card identities. A sampled value alone cannot establish these axes.
     source_axes: Vec<(String, Dims)>,
@@ -1278,7 +1280,7 @@ fn resolve_scalar_property_set(
                 admissibility: requirement.admissibility,
             });
         }
-        answer
+        let receipt_identity = answer
             .receipt
             .try_content_hash()
             .map_err(|source| MaterialStatePointError::Receipt {
@@ -1295,6 +1297,7 @@ fn resolve_scalar_property_set(
         properties.push(ResolvedScalarProperty {
             requirement,
             answer,
+            receipt_identity,
             source_axes,
         });
     }
@@ -3582,7 +3585,7 @@ fn resolved_identity(
         }
         property.requirement.admissibility.encode(&mut hasher);
         hasher.update(&property.value_si().to_bits().to_le_bytes());
-        hasher.update(property.answer.receipt.content_hash().as_bytes());
+        hasher.update(property.receipt_identity.as_bytes());
     }
     hasher.finalize()
 }
