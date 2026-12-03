@@ -135,8 +135,8 @@ fn reciprocal_directional_receivers_retain_linear_pressure_and_do_not_change_sur
         reciprocal::Budget {maximum_unknowns:128,maximum_cache_bytes:4*1024*1024,
             maximum_work:100_000_000,angular_refinement:0},||false).unwrap();
     let observers=scene.reciprocal(&owner,&gate).unwrap();
-    // Legacy finite/far observation must retain its original operation graph.
-    let legacy=[Receiver::FinitePoint([0.08,0.05,0.12]),Receiver::FarField([0.1,-0.04,0.12])];
+    // Keep the original far-field direction at a range beyond ten source radii.
+    let legacy=[Receiver::FinitePoint([0.08,0.05,0.12]),Receiver::FarField([0.2,-0.08,0.24])];
     let old=Scene::new(&surface,&legacy,radius(&b),medium,dt,&gate).unwrap();
     let old_observers=old.reciprocal(&owner,&gate).unwrap();
     for hz in [80.,320.,1000.] {
@@ -157,10 +157,11 @@ fn reciprocal_directional_receivers_retain_linear_pressure_and_do_not_change_sur
                 .observe(p,actual.particle_velocity_m_s[0],medium).unwrap();
             assert_eq!(a,expected);
             assert_eq!(solution.pressure,before);assert_eq!(solution.surface_power,power);
+            let angular_frequency=solution.k*medium.sound_speed;
             assert_eq!(old_frequency.response(0,solution).unwrap(),shift_to_enclosing_sphere(
-                solution.pressure_at(legacy[0].position()).unwrap(),w,-old.delay(0)));
+                solution.pressure_at(legacy[0].position()).unwrap(),angular_frequency,-old.delay(0)));
             assert_eq!(old_frequency.response(1,solution).unwrap(),shift_to_enclosing_sphere(
-                solution.far_field(legacy[1].position()).unwrap(),w,radius(&b)/medium.sound_speed));
+                solution.far_field(legacy[1].position()).unwrap(),angular_frequency,radius(&b)/medium.sound_speed));
         }
     }
 }
