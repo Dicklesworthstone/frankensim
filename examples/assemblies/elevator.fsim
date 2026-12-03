@@ -1,0 +1,117 @@
+(assembly "elevator"
+  (version 1) (units "SI") (seed 0x4f)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 600s) (mem 256MiB))
+  (capability :cores 1cores :mem 256MiB :wall 600s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.0224609375s :dt 0.00000095367431640625s :sample-rate 1048576Hz)
+  (part "platform" :kind rigid-body :geometry (box 0.1m 0.05m 0.05m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "fitting" :kind rigid-body :geometry (box 0.02m 0.02m 0.008m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (-1.0501122387449129m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "beam" :kind driven-body :geometry (box 0.1m 0.1m 0.1m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 1.15m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "rail" :kind driven-body :geometry (box 0.01m 0.01m 1m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0.03m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (joint "shaft" :kind prismatic :parent root :child "platform" :axis (0 0 -1))
+  (joint "lift" :kind prismatic :parent root :child "fitting" :axis (0 0 -1))
+  (interface "shoes" :kind mechanical-contact :a "platform" :b "rail"
+    :card "pure-PLA-FDM-circular-pattern" :family "dry-friction"
+    :normal-force 5N :initial-slip 0m/s :query-at (sliding_speed 0.0025m/s))
+  (interface "latch" :kind latch :a "fitting" :b "beam")
+  (source "cut" :interface "latch" :port "closed"
+    :history (step :t 0.000030517578125s :before 0% :after 100%))
+  (probe "fall" :kind field-quantity :target "platform"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 1048576Hz)
+  (requirement "caught" :probe "fall" :stat max :relation at-most :limit 0.0019m)
+  (part "pawl" :kind rigid-body :geometry (box 0.01182m 0.04m 0.004m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 0m) :orientation (0.9553289070829974 0.29554471623022743 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (joint "pin" :kind revolute :parent "platform" :child "pawl" :axis (1 0 0)
+    :stiffness 0.05N*m/rad :rest 0rad)
+  (probe "turn" :kind field-quantity :target "pawl"
+    :quantity "angle" :dims (0 0 0 0 0 0) :sample-rate 1048576Hz)
+  (part "strut-face" :kind driven-body :geometry (box 0.01m 0.01m 0.024m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0.005m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "retract-face" :kind driven-body :geometry (box 0.01m 0.01m 0.024m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m -0.005m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "plate0" :kind driven-body :geometry (box 0.01m 0.007m 0.0003m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m -0.0015m -0.01945672978251212m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "plate1" :kind driven-body :geometry (box 0.01m 0.007m 0.0003m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m -0.0015m -0.02195672978251212m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "plate2" :kind driven-body :geometry (box 0.01m 0.007m 0.0003m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m -0.0015m -0.02445672978251212m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "plate3" :kind driven-body :geometry (box 0.01m 0.007m 0.0003m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m -0.0015m -0.02695672978251212m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (interface "strut" :kind hertz-contact :a "pawl" :b "strut-face"
+    :point (0m 0.0014776010333066977m 0.00477668244562803m) :normal (0 -1 0)
+    :tip-radius 0.5m :restitution 0.05 :approach-speed 0.4m/s
+    :maximum-force 1000000N :maximum-penetration 0.001m :force-tolerance 1e-9N)
+  (interface "plate0" :kind hertz-contact :a "pawl" :b "plate0"
+    :point (0m -0.005910404133226791m -0.01910672978251212m) :normal (0 0 1)
+    :tip-radius 0.005m :restitution 0.8 :approach-speed 0.18m/s
+    :maximum-force 1000000N :maximum-penetration 0.001m :force-tolerance 1e-9N)
+  (interface "plate1" :kind hertz-contact :a "pawl" :b "plate1"
+    :point (0m -0.005910404133226791m -0.01910672978251212m) :normal (0 0 1)
+    :tip-radius 0.005m :restitution 0.8 :approach-speed 0.18m/s
+    :maximum-force 1000000N :maximum-penetration 0.001m :force-tolerance 1e-9N)
+  (interface "plate2" :kind hertz-contact :a "pawl" :b "plate2"
+    :point (0m -0.005910404133226791m -0.01910672978251212m) :normal (0 0 1)
+    :tip-radius 0.005m :restitution 0.8 :approach-speed 0.18m/s
+    :maximum-force 1000000N :maximum-penetration 0.001m :force-tolerance 1e-9N)
+  (interface "plate3" :kind hertz-contact :a "pawl" :b "plate3"
+    :point (0m -0.005910404133226791m -0.01910672978251212m) :normal (0 0 1)
+    :tip-radius 0.005m :restitution 0.8 :approach-speed 0.18m/s
+    :maximum-force 1000000N :maximum-penetration 0.001m :force-tolerance 1e-9N)
+  (interface "retract" :kind hertz-contact :a "pawl" :b "retract-face"
+    :point (0m 0.002823212366975177m 0.004126678074548392m) :normal (0 1 0)
+    :tip-radius 0.5m :restitution 0.05 :approach-speed 0.4m/s
+    :initial-closure 2.5655532281433635e-7m
+    :maximum-force 1000000N :maximum-penetration 0.001m :force-tolerance 1e-9N)
+  (interface "rope" :kind rope :a "pawl" :b "fitting"
+    :point (0m 0.004126678074548392m -0.002823212366975177m) :normal (0 0 1)
+    :diameter 0.003m :length 1.05m :maximum-force 4890N :material "wire-rope-6x19m-fc")
+)

@@ -1,0 +1,54 @@
+(assembly "pocket_watch_escapement"
+  (version 1) (units "SI") (seed 0x57)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 600s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 600s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 323.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 10.0s :dt 0.001s :sample-rate 1000Hz)
+  ; Self-sustaining card-backed pocket-watch escapement assembly (bead .13.2):
+  ; - Balance inertia (I = 1.30e-8 kg*m^2) and spiral hairspring stiffness (k = 5.858e-6 N*m/rad,
+  ;   f0 = 3.378 Hz / 24 325 vph) emerge from geometry + steel-music-wire-heptonstall-ligo-p1400229.
+  ; - Pivot viscous drag (c_theta = 2.089e-8 N*m*s/rad, zeta = 0.0379 at 323.15 K) emerges from
+  ;   shell-heat-transfer-oil-s2-2011 (rho * nu * J / h) with zero hard-coded damping.
+  ; - Anchor-escapement impulse efficiency (eta = 0.5906) and unlocking friction emerge from
+  ;   bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk (mu = 0.24 at 323.15 K).
+  ; - Started at half equilibrium velocity (16.7 rad/s), the escapement pumps the balance up to
+  ;   its emergent steady-state amplitude A* = 1.574 rad (90.2 deg each way).
+  (part "frame" :kind driven-body :geometry (box 0.02m 0.02m 0.002m)
+    :source "Watch movement mainplate reference frame (20x20x2 mm)"
+    :physics (mechanics) :fidelity lumped)
+  (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m)
+    :source "Watch balance wheel mass geometry (10x10x1 mm)"
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 16.7rad/s)))
+  (part "hairspring" :kind spring-beam :geometry (spiral-spring :inner-radius 0.0005m
+    :outer-radius 0.0025m :turns 12 :blade-thickness 0.00005m :blade-height 0.0003m)
+    :source "Flat spiral hairspring geometry (12 turns, 50x300 um blade)"
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped)
+  (joint "staff" :kind revolute :parent root :child "balance" :axis (0.0 0.0 1.0)
+    :spring "hairspring")
+  (interface "pivot_oil" :kind shear-film :a "balance" :b "frame"
+    :source "Lubricated balance-staff pivot shear film (A = 6 mm^2, gap = 5 um)"
+    :fluid "shell-heat-transfer-oil-s2-2011" :gap 0.000005m :area 0.000006m^2
+    :fluid-at (temperature 323.15K source-formulation-shell-s2-2011 1
+      phase-liquid 1 source-pressure-known 0 aged-oil 0))
+  ; Card pins bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk (CC BY 4.0)
+  (interface "escapement" :kind mechanical-contact :a "frame" :b "balance"
+    :source "Swiss-lever anchor escapement pallet geometry (lift 0.45 rad, draw 0.15 rad)"
+    :card "100Cr6 chrome bearing steel"
+    :family "anchor-escapement"
+    :query-at (T 323.15K normal_force 50N sliding_speed 0.40m/s test_duration 1800s)
+    :unlock-start -0.15rad :unlock-end -0.05rad
+    :impulse-start -0.05rad :impulse-end 0.25rad
+    :pallet-lift-angle 0.45rad :draw-angle 0.15rad :gear-ratio 0.5)
+  (source "mainspring" :interface "escapement" :port "escape"
+    :history (constant 0.000025N*m))
+  (probe "turn" :kind field-quantity :target "balance" :sample-rate 1000Hz
+    :quantity "angle" :dims (0 0 0 0 0 0))
+  ; Declared limit (illustrative) on peak angular amplitude (emergent A* = 1.574 rad ~ 90.2 deg)
+  (requirement "amplitude_cap" :probe "turn" :stat max :relation at-most :limit 2.5rad)
+)

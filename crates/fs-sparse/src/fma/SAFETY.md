@@ -4,7 +4,9 @@ Scope: `crates/fs-sparse/src/fma/mod.rs` (`spmv_x86`, `spmm_x86` and
 the format/product dispatchers, the direct LDLT solve dispatchers,
 the lower-triangular frontal rank-one and batched updates,
 and the positive-factor whitening dispatchers),
-compiled only on `target_arch = "x86_64"`.
+compiled only on `target_arch = "x86_64"`. The portable frontal kernel
+bodies and their unit tests live in `crates/fs-sparse/src/fma/frontal.rs`
+under `#![forbid(unsafe_code)]`.
 
 ## Invariants the `unsafe` calls rely on
 
