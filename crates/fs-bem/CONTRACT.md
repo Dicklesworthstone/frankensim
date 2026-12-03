@@ -2634,6 +2634,35 @@ zero-impedance wall retains its finite pressure-release limit in the iterative
 reflection owner. The observation window still has no authority to extend a
 physical loading domain.
 
+### Native aperture observation scenes
+
+The `reobserve_apertures` example reads optional `solver` and
+`obstacle_triangle` rows in the existing body TSV. A solver row gives the
+route (`iterative` or `directional`), the interpolation order or directional
+tolerance, the leaf capacity, and the GMRES tolerance. Omitting that row
+selects the original dense observer. The `iterative` route also accepts an
+optional M2L cache budget in bytes and uses the existing bounded, bitwise
+cache. Each obstacle row supplies nine
+coordinates in metres, in outward vertex order. The scene author supplies
+disjoint, non-self-intersecting closed components.
+
+`bake` and `harmonics` append the obstacle triangles to the lathed geometry,
+extend the original aperture velocity traces by zero, and bind the complete
+surface to the existing iterative observer with a rigid wall law. That owner
+admits the combined panel count, closed winding, receiver clearance and
+band resolution. The full surface and solver are part of the operator hash.
+The iterative solver spends the declared thread budget inside each frequency
+solve. A refused solve yields no transfer sample.
+
+`harmonics --sh-order L` projects the retained solution with the same
+complex aperture-flow drives as the receiver pressure. Its `sh` rows hold
+peak Pa·m in the existing orthonormal complex basis and include the angular
+power fraction retained per partial. `--sh-kernel-evaluations N` declares
+the per-partial far-field budget, which defaults to 20 million. This budget
+is separate from the adaptive near-receiver work envelope and the angular
+convergence check. The existing `bake` and `replay` commands carry the
+scene-bound receiver transfers through the same FIR declaration.
+
 ## Reciprocal complete source loads and matched receiver transfers
 
 `modal_loading::modal_radiation_loading_reciprocal` exposes the existing

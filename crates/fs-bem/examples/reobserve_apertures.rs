@@ -2,13 +2,24 @@
 //!
 //! `bake BODY RECEIVERS OUT [--threads N]` meshes a lathed body with named
 //! aperture patches (`fs_bem::lathed_apertures`), binds every aperture's unit
-//! volume flow and every receiver to `BemObservation`, solves the frequency
-//! samples in parallel, and runs the stock `bake_observation_transfers` over
-//! them. It writes OUT.kernels (pressure kernels only) and OUT.json.
+//! volume flow and every receiver, and bakes the solved frequency samples.
+//! It writes OUT.kernels (pressure kernels only) and OUT.json.
 //! A tab-separated `wall_binding\tprojected` body row selects area-projected
 //! cylindrical wall traces for both `bake` and `harmonics`.
 //! The optional `wall_refinement` row supplies levels, neighbor layers and a
 //! maximum panel count for those projected traces.
+//! The optional `solver\titerative\tORDER\tLEAF_CAPACITY\tGMRES_TOL` row
+//! selects the matrix-free exterior. Use `directional` in place of
+//! `iterative` and supply a directional tolerance in place of ORDER.
+//! An optional sixth field on the `iterative` row sets the M2L cache budget
+//! in bytes for the non-directional solver.
+//! Each `obstacle_triangle` row supplies three outward-wound xyz vertices
+//! (nine tab-separated coordinates in metres). Obstacles require a solver
+//! row and must be closed, disjoint from each other and from the lathed body.
+//! Both `bake` and `harmonics` solve them together with the apertures.
+//! `harmonics --sh-order L` also observes the coherent far-field coefficients
+//! of the same iterative solution. `--sh-kernel-evaluations N` declares the
+//! far-field work budget per partial (default 20 million).
 //!
 //! `replay KERNELS FLOWS BIND OUTDIR` reads an aperture-flow file written by
 //! `music_render wind --aperture-flows`, decimates its mechanical-rate flows to
@@ -18,16 +29,23 @@
 //!
 //! No source is changed: the flows are replayed exactly as solved. The body,
 //! receivers, band and DFT ladder are explicit inputs; nothing is defaulted.
-use fs_bem::helmholtz::{Medium, aperture::ApertureRefinement, with_dense_workers};
+use fs_bem::SpherePanels;
+use fs_bem::helmholtz::{
+    DirectivityProjectionOptions, DirectivityTable, IterativeOptions, MAX_SH_DEGREE, Medium,
+    aperture::ApertureRefinement, with_dense_workers,
+};
 use fs_bem::lathed_apertures::{
     LathedApertureBody, LathedApertureSpec, WallAperture, lathed_aperture_body,
     lathed_aperture_body_projected, lathed_aperture_body_projected_refined,
 };
 use fs_bem::observation_transfers::{
-    BemObservation, ProducerUncertainty, ReceiverSpec, SourceId, TransferDeclaration,
-    bake_observation_transfers,
+    BemObservation, IterativeBoundaryObservation, IterativeDirectivityOptions,
+    IterativeObservationOptions, LocalBoundary, LocalWall, ProducerUncertainty, ReceiverSpec,
+    SourceId, TransferDeclaration, bake_observation_transfers,
 };
+use fs_bem::panel3d::MAX_SURFACE_PANELS;
 use fs_exec::CancelGate;
+use fs_fmm::DirectionalOptions;
 use fs_math::c64::C64;
 use fs_vfit::observation::{FirKernel, MAX_OBSERVATION_ENTRIES, ObservationFir};
 use std::collections::BTreeMap;
@@ -37,6 +55,8 @@ use std::time::Instant;
 type Res<T> = Result<T, String>;
 const KERNELS_SCHEMA: &str = "frankensim-observation-kernels-v1";
 const FLOWS_SCHEMA: &str = "frankensim-aperture-flows-v1";
+const MAX_RECEIVER_KERNEL_EVALUATIONS: usize = 20_000_000;
+const DEFAULT_SH_KERNEL_EVALUATIONS: usize = 20_000_000;
 /// Decimation filter length at the mechanical clock; odd, so its delay is exact.
 const DECIMATION_TAPS: usize = 289;
 
@@ -64,6 +84,8 @@ struct Body {
     medium: Medium,
     project_wall: bool,
     wall_refinement: Option<ApertureRefinement>,
+    solver: Option<IterativeOptions>,
+    obstacles: Vec<[[f64; 3]; 3]>,
 }
 
 impl Body {
@@ -79,8 +101,179 @@ impl Body {
         } else {
             lathed_aperture_body(&self.spec)
         };
-        result.map_err(|e| format!("mesh: {e}"))
+        let mut mesh = result.map_err(|e| format!("mesh: {e}"))?;
+        if self.obstacles.is_empty() {
+            return Ok(mesh);
+        }
+        let lathed_triangles = mesh.surface.triangles().ok_or("missing lathed triangles")?;
+        let count = lathed_triangles.len() + self.obstacles.len();
+        if count > MAX_SURFACE_PANELS {
+            return Err(format!("mesh: {count} panels exceed {MAX_SURFACE_PANELS}"));
+        }
+        let mut triangles = Vec::with_capacity(count);
+        triangles.extend_from_slice(lathed_triangles);
+        triangles.extend_from_slice(&self.obstacles);
+        mesh.surface = SpherePanels::from_triangles(triangles).map_err(|e| format!("mesh: {e}"))?;
+        for trace in &mut mesh.traces {
+            trace.resize(count, 0.0);
+        }
+        Ok(mesh)
     }
+
+    fn observe<'a>(
+        &self,
+        surface: &'a SpherePanels,
+        sources: &[SourceId],
+        traces: &[Vec<f64>],
+        receivers: &[ReceiverSpec],
+        options: ObservationRun,
+    ) -> Res<Observer<'a>> {
+        let Some(mut solver) = self.solver.clone() else {
+            return BemObservation::new(
+                surface,
+                self.medium,
+                sources,
+                traces,
+                receivers,
+                options.clearance,
+            )
+            .map(Observer::Dense)
+            .map_err(|e| format!("observation: {e}"));
+        };
+        solver.workers = options.threads.max(1);
+        if let Some(directional) = &mut solver.directional {
+            directional.setup_workers = solver.workers;
+        }
+        let boundary = LocalBoundary::try_new_iterative(
+            self.medium,
+            vec![LocalWall::Rigid],
+            vec![0; surface.areas().len()],
+        )
+        .map_err(|e| format!("observation: {e}"))?;
+        IterativeBoundaryObservation::for_surface(
+            surface,
+            self.medium,
+            sources,
+            traces,
+            receivers,
+            boundary,
+            IterativeObservationOptions {
+                highest_omega: core::f64::consts::TAU * options.highest_hz,
+                minimum_clearance_m: options.clearance,
+                receiver_quadrature: fs_bem::near_field::Options {
+                    maximum_kernel_evaluations: MAX_RECEIVER_KERNEL_EVALUATIONS,
+                    ..Default::default()
+                },
+                solver,
+                lower_window: None,
+            },
+            &CancelGate::new_clock_free(),
+        )
+        .map(|observation| Observer::Iterative(Box::new(observation)))
+        .map_err(|e| format!("observation: {e}"))
+    }
+}
+
+struct ObservationRun {
+    clearance: f64,
+    highest_hz: f64,
+    threads: usize,
+}
+
+enum Observer<'a> {
+    Dense(BemObservation<'a>),
+    Iterative(Box<IterativeBoundaryObservation<'a>>),
+}
+
+impl Observer<'_> {
+    fn operator_hash(&self) -> fs_blake3::ContentHash {
+        match self {
+            Self::Dense(observer) => observer.operator_hash(),
+            Self::Iterative(observer) => observer.operator_hash(),
+        }
+    }
+
+    fn geometric_delays_s(&self) -> Vec<f64> {
+        match self {
+            Self::Dense(observer) => observer.geometric_delays_s(),
+            Self::Iterative(observer) => observer.geometric_delays_s(),
+        }
+    }
+
+    fn frequency_workers(&self, threads: usize) -> usize {
+        match self {
+            Self::Dense(_) => threads,
+            // The iterative owner spends the full budget inside each solve.
+            Self::Iterative(_) => 1,
+        }
+    }
+
+    fn sample(&self, omega: f64) -> Res<Vec<C64>> {
+        match self {
+            Self::Dense(observer) => observer.frequency_sample(omega).map_err(|e| e.to_string()),
+            Self::Iterative(observer) => observer
+                .physical_frequency_sample(omega, &CancelGate::new_clock_free())
+                .map(|sample| sample.transfer)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    fn harmonic(
+        &self,
+        omega: f64,
+        directivity: Option<(IterativeDirectivityOptions, &[C64])>,
+    ) -> Res<(Vec<C64>, Option<DirectivityTable>)> {
+        let Some((options, drives)) = directivity else {
+            return self.sample(omega).map(|row| (row, None));
+        };
+        let Self::Iterative(observer) = self else {
+            return Err("--sh-order requires a body solver row".into());
+        };
+        let gate = CancelGate::new_clock_free();
+        let response = observer
+            .solve_frequency(omega, MAX_OBSERVATION_ENTRIES, &gate)
+            .map_err(|e| e.to_string())?;
+        let row = response
+            .observe_receivers(&gate)
+            .map_err(|e| e.to_string())?;
+        let directivity = response
+            .coherent_directivity(drives, options, &gate)
+            .map_err(|e| e.to_string())?;
+        Ok((row.transfer, Some(directivity.table)))
+    }
+}
+
+fn parse_solver(fields: &[&str]) -> Res<IterativeOptions> {
+    let leaf_capacity = fields[3]
+        .parse()
+        .map_err(|_| "body: invalid leaf capacity")?;
+    let mut options = IterativeOptions {
+        leaf_capacity,
+        tol: num(fields[4], "GMRES tolerance")?,
+        ..Default::default()
+    };
+    match fields[1] {
+        "iterative" => {
+            options.fmm_order = fields[2].parse().map_err(|_| "body: invalid FMM order")?;
+            if let Some(bytes) = fields.get(5) {
+                options.m2l_cache_bytes = bytes
+                    .parse()
+                    .map_err(|_| "body: invalid M2L cache budget")?;
+            }
+        }
+        "directional" => {
+            if fields.len() == 6 {
+                return Err("body: M2L cache budget requires the iterative solver".into());
+            }
+            options.directional = Some(DirectionalOptions {
+                leaf_capacity,
+                ..DirectionalOptions::for_tolerance(num(fields[2], "directional tolerance")?)
+                    .map_err(|e| format!("body: {e}"))?
+            });
+        }
+        route => return Err(format!("body: unknown solver {route:?}")),
+    }
+    Ok(options)
 }
 
 fn parse_body(text: &str) -> Res<Body> {
@@ -94,6 +287,8 @@ fn parse_body(text: &str) -> Res<Body> {
     let (mut profile, mut wall, mut end) = (Vec::new(), Vec::new(), None);
     let mut project_wall = None;
     let mut wall_refinement = None;
+    let mut solver = None;
+    let mut obstacles = Vec::new();
     for line in lines {
         let f = fields(line);
         match (f[0], f.len()) {
@@ -124,6 +319,19 @@ fn parse_body(text: &str) -> Res<Body> {
                         .map_err(|_| "body: invalid wall refinement panel cap")?,
                 });
             }
+            ("solver", 5 | 6) if solver.is_none() => solver = Some(parse_solver(&f)?),
+            ("obstacle_triangle", 10) => {
+                if obstacles.len() == MAX_SURFACE_PANELS {
+                    return Err(format!(
+                        "body: obstacle panel cap {MAX_SURFACE_PANELS} exceeded"
+                    ));
+                }
+                let mut triangle = [[0.0; 3]; 3];
+                for (coordinate, field) in triangle.iter_mut().flatten().zip(&f[1..]) {
+                    *coordinate = num(field, "obstacle vertex")?;
+                }
+                obstacles.push(triangle);
+            }
             ("profile", 3) => profile.push((num(f[1], "profile x")?, num(f[2], "profile r")?)),
             ("wall", 5) => wall.push(WallAperture {
                 name: f[1].to_string(),
@@ -146,10 +354,15 @@ fn parse_body(text: &str) -> Res<Body> {
     if wall_refinement.is_some() && !project_wall {
         return Err("body: wall_refinement requires projected wall binding".into());
     }
+    if !obstacles.is_empty() && solver.is_none() {
+        return Err("body: obstacle triangles require a solver row".into());
+    }
     let missing = |what: &str| format!("body: {what} row required");
     Ok(Body {
         project_wall,
         wall_refinement,
+        solver,
+        obstacles,
         spec: LathedApertureSpec {
             profile,
             around: around.ok_or_else(|| missing("around"))?,
@@ -197,11 +410,11 @@ fn flag<'a>(args: &'a [String], name: &str) -> Res<&'a str> {
         .ok_or_else(|| format!("{name} needs a value"))
 }
 
-fn solve_frequencies(
+fn solve_frequencies<T: Send>(
     count: usize,
     threads: usize,
-    solve: impl Fn(usize) -> (usize, Res<Vec<C64>>) + Sync,
-) -> Vec<(usize, Res<Vec<C64>>)> {
+    solve: impl Fn(usize) -> (usize, Res<T>) + Sync,
+) -> Vec<(usize, Res<T>)> {
     let frequency_workers = threads.max(1).min(count);
     if frequency_workers == 0 {
         return Vec::new();
@@ -354,15 +567,17 @@ fn bake(args: &[String]) -> Res<()> {
         .iter()
         .map(|n| SourceId::ApertureVolumeFlow(n.clone()))
         .collect();
-    let obs = BemObservation::new(
+    let obs = body.observe(
         &mesh.surface,
-        body.medium,
         &sources,
         &mesh.traces,
         &receivers,
-        clearance,
-    )
-    .map_err(|e| format!("observation: {e}"))?;
+        ObservationRun {
+            clearance,
+            highest_hz: stop,
+            threads,
+        },
+    )?;
     let decl = TransferDeclaration {
         producer_hash: obs.operator_hash(),
         sources: sources.clone(),
@@ -414,12 +629,10 @@ fn bake(args: &[String]) -> Res<()> {
         .filter(|k| !cache.contains_key(k))
         .collect();
     eprintln!("cached samples {loaded}, to solve {}", todo.len());
-    let samples = solve_frequencies(todo.len(), threads, |index| {
+    let samples = solve_frequencies(todo.len(), obs.frequency_workers(threads), |index| {
         let key = todo[index];
         let omega = core::f64::consts::TAU * fs_hz * key as f64 / finest as f64;
-        let row = obs
-            .frequency_sample(omega)
-            .map_err(|e| format!("solve: {e}"));
+        let row = obs.sample(omega).map_err(|e| format!("solve: {e}"));
         eprintln!("bin {key} done at {:.0} s", t0.elapsed().as_secs_f64());
         (key, row)
     });
@@ -768,13 +981,16 @@ fn read_flows(path: &str) -> Res<(f64, Vec<String>, Vec<f64>)> {
 
 /// Steady-state partials only: the complex amplitude of every bound aperture's
 /// flow at each harmonic of the tone, and the exterior pressure those flows
-/// radiate to every receiver through the closed body, solved by the same dense
-/// Burton-Miller owner as `bake` but at the partial frequencies alone.
+/// radiate to every receiver through the same exterior as `bake` at the
+/// partial frequencies alone.
 fn harmonics(args: &[String]) -> Res<()> {
     let [body_path, receivers_path, flows_path, bind_path, out] =
         [&args[0], &args[1], &args[2], &args[3], &args[4]];
     let nominal = num(flag(args, "--f0-nominal")?, "--f0-nominal")?;
     let band = num(flag(args, "--band")?, "--band")?;
+    if nominal <= 0.0 || band <= 0.0 {
+        return Err("--f0-nominal and --band must be positive".into());
+    }
     let window: Vec<f64> = flag(args, "--window")?
         .split(',')
         .map(|v| num(v, "--window"))
@@ -783,6 +999,37 @@ fn harmonics(args: &[String]) -> Res<()> {
     let threads: usize = flag(args, "--threads")?.parse().map_err(|_| "--threads")?;
     let body_text = read_text(body_path)?;
     let body = parse_body(&body_text)?;
+    let has_sh_budget = args.iter().any(|a| a == "--sh-kernel-evaluations");
+    let directivity = if args.iter().any(|a| a == "--sh-order") {
+        if body.solver.is_none() {
+            return Err("--sh-order requires a body solver row".into());
+        }
+        let l_max = flag(args, "--sh-order")?
+            .parse::<usize>()
+            .ok()
+            .filter(|&l| l <= MAX_SH_DEGREE)
+            .ok_or_else(|| format!("--sh-order must be between 0 and {MAX_SH_DEGREE}"))?;
+        let maximum_kernel_evaluations = if has_sh_budget {
+            flag(args, "--sh-kernel-evaluations")?
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or("--sh-kernel-evaluations requires a positive integer")?
+        } else {
+            DEFAULT_SH_KERNEL_EVALUATIONS
+        };
+        Some(IterativeDirectivityOptions {
+            l_max,
+            angular: DirectivityProjectionOptions::default(),
+            maximum_kernel_evaluations,
+            maximum_combined_entries: MAX_OBSERVATION_ENTRIES,
+        })
+    } else {
+        if has_sh_budget {
+            return Err("--sh-kernel-evaluations requires --sh-order".into());
+        }
+        None
+    };
     let receivers = parse_receivers(&read_text(receivers_path)?)?;
     let mesh = body.mesh()?;
     let (rate, nodes, data) = read_flows(flows_path)?;
@@ -816,19 +1063,13 @@ fn harmonics(args: &[String]) -> Res<()> {
         .map(|&(_, a)| SourceId::ApertureVolumeFlow(mesh.names[a].clone()))
         .collect();
     let traces: Vec<Vec<f64>> = bound.iter().map(|&(_, a)| mesh.traces[a].clone()).collect();
-    let obs = BemObservation::new(
-        &mesh.surface,
-        body.medium,
-        &sources,
-        &traces,
-        &receivers,
-        clearance,
-    )
-    .map_err(|e| format!("observation: {e}"))?;
     // Hann-windowed DFT over the steady window, normalised to peak amplitude.
-    let (n0, n1) = ((window[0] * rate) as usize, (window[1] * rate) as usize);
+    let [start, end] = window.as_slice() else {
+        return Err("--window requires a start and end time".into());
+    };
+    let (n0, n1) = ((start * rate) as usize, (end * rate) as usize);
     let frames = data.len() / width;
-    if !(window.len() == 2 && n0 < n1 && n1 <= frames) {
+    if !(n0 < n1 && n1 <= frames) {
         return Err("--window must be two increasing times inside the flow record".into());
     }
     let len = n1 - n0;
@@ -871,8 +1112,25 @@ fn harmonics(args: &[String]) -> Res<()> {
         if guess > band {
             break;
         }
-        partials.push((k, peak(0.997 * guess, 1.003 * guess, 60)));
+        let frequency = peak(0.997 * guess, 1.003 * guess, 60);
+        // The exp(-i omega t) flow phasor is the conjugate of the DFT.
+        let drives: Vec<C64> = bound
+            .iter()
+            .map(|&(column, _)| dft(column, frequency).conj())
+            .collect();
+        partials.push((k, frequency, drives));
     }
+    let obs = body.observe(
+        &mesh.surface,
+        &sources,
+        &traces,
+        &receivers,
+        ObservationRun {
+            clearance,
+            highest_hz: partials.last().map_or(band, |(_, f, _)| *f),
+            threads,
+        },
+    )?;
     eprintln!(
         "panels {} sources {width} receivers {} f0 {f0:.4} Hz partials {}",
         mesh.surface.areas().len(),
@@ -880,10 +1138,13 @@ fn harmonics(args: &[String]) -> Res<()> {
         partials.len()
     );
     let t0 = Instant::now();
-    let solved = solve_frequencies(partials.len(), threads, |index| {
-        let (k, frequency) = partials[index];
+    let solved = solve_frequencies(partials.len(), obs.frequency_workers(threads), |index| {
+        let (k, frequency, drives) = &partials[index];
         let row = obs
-            .frequency_sample(core::f64::consts::TAU * frequency)
+            .harmonic(
+                core::f64::consts::TAU * frequency,
+                directivity.map(|options| (options, drives.as_slice())),
+            )
             .map_err(|e| format!("solve: {e}"));
         eprintln!("partial {k} done at {:.0} s", t0.elapsed().as_secs_f64());
         (index, row)
@@ -900,9 +1161,14 @@ fn harmonics(args: &[String]) -> Res<()> {
         window[0],
         window[1]
     );
-    for (i, &(k, f)) in partials.iter().enumerate() {
-        let row = rows[i].as_ref().ok_or("missing solve")?;
-        let q: Vec<C64> = bound.iter().map(|&(c, _)| dft(c, f).conj()).collect();
+    if let Some(options) = directivity {
+        text += &format!(
+            "# sh magnitudes are peak Pa m in the complex orthonormal basis. captured_fraction is angular power retained. kernel_evaluations_per_partial={}\n",
+            options.maximum_kernel_evaluations
+        );
+    }
+    for (i, (k, f, q)) in partials.iter().enumerate() {
+        let (row, directivity) = rows[i].as_ref().ok_or("missing solve")?;
         for (s, &(_, a)) in bound.iter().enumerate() {
             text += &format!(
                 "flow\t{k}\t{f:?}\t{}\t{:?}\t{:?}\n",
@@ -923,6 +1189,22 @@ fn harmonics(args: &[String]) -> Res<()> {
                 fs_math::det::atan2(p.im, p.re)
             );
         }
+        if let Some(table) = directivity {
+            text += &format!(
+                "# sh_partial {k} captured_fraction {:?}\n",
+                table.captured_fraction
+            );
+            for l in 0..=table.l_max {
+                for m in -(l as i64)..=l as i64 {
+                    let a = table.coefficient(l, m);
+                    text += &format!(
+                        "sh\t{k}\t{f:?}\tl={l} m={m}\t{:?}\t{:?}\n",
+                        a.norm_sq().sqrt(),
+                        fs_math::det::atan2(a.im, a.re)
+                    );
+                }
+            }
+        }
     }
     create(out)?
         .write_all(text.as_bytes())
@@ -937,7 +1219,7 @@ fn main() {
         Some("bake") if args.len() >= 4 => bake(&args[1..]),
         Some("replay") if args.len() == 5 => replay(&args[1..]),
         Some("harmonics") if args.len() >= 6 => harmonics(&args[1..]),
-        _ => Err("usage: reobserve_apertures bake BODY RECEIVERS OUT --fs HZ --pass HZ --stop HZ --latency N --fft N1,N2,N3,N4 --clearance M --threads N [--samples CACHE] [--only NAME,...]\n       reobserve_apertures replay KERNELS FLOWS BIND OUTDIR\n       reobserve_apertures harmonics BODY RECEIVERS FLOWS BIND OUT.tsv --f0-nominal HZ --band HZ --window S0,S1 --clearance M --threads N".into()),
+        _ => Err("usage: reobserve_apertures bake BODY RECEIVERS OUT --fs HZ --pass HZ --stop HZ --latency N --fft N1,N2,N3,N4 --clearance M --threads N [--samples CACHE] [--only NAME,...]\n       reobserve_apertures replay KERNELS FLOWS BIND OUTDIR\n       reobserve_apertures harmonics BODY RECEIVERS FLOWS BIND OUT.tsv --f0-nominal HZ --band HZ --window S0,S1 --clearance M --threads N [--sh-order L [--sh-kernel-evaluations N]]".into()),
     };
     if let Err(e) = result {
         eprintln!("reobserve_apertures: {e}");
