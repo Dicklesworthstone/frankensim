@@ -10,6 +10,7 @@ import { getContext, resumeContext } from '../audio';
 import {
   DRUM_PRESETS,
   LiveDrumClient,
+  resolveDrumEngineMode,
   type DrumCalibration,
   type DrumInfo,
   type DrumMonitor,
@@ -19,6 +20,11 @@ import {
   type DrumSnapshot,
   type DrumStats,
 } from './drumClient';
+import {
+  AssemblyDrumClient,
+  type AssemblyDrumSnapshot,
+  type AssemblyDrumStats,
+} from './assemblyDrumClient';
 import { LiveRefusal } from './liveAudio';
 import { DrumStage, type StageMode, type StageView } from './drumStage';
 
@@ -140,6 +146,7 @@ class LiveDrumSection {
   private readonly stage: DrumStage;
   private readonly stageEl: HTMLElement;
   private client: LiveDrumClient | null = null;
+  private assemblyClient: AssemblyDrumClient | null = null;
   private starting = false;
   private info: DrumInfo | null = null;
   private calibration: DrumCalibration | null = null;
@@ -177,7 +184,44 @@ class LiveDrumSection {
     this.buildModels();
     this.buildHonesty(null);
     this.wire();
+    if (resolveDrumEngineMode() === 'assembly') {
+      this.applyAssemblyModeChrome();
+    }
     this.updateHint();
+  }
+
+  private applyAssemblyModeChrome(): void {
+    setText(q(this.root, '.ld-note-title'), 'A drum assembly solved by the generic FrankenSim runtime.');
+    setText(
+      q(this.root, '.ld-note-text'),
+      'Running with ?engine=assembly: loads examples/assemblies/drum_strike.fsim and its three material packs through the generic fs-runtime-wasm binding with zero bespoke engine crate and zero hard-coded snapshot offsets.',
+    );
+    this.setLegacyControlsDisabled(true);
+    this.status('Assembly runtime mode (?engine=assembly): press Start to load drum_strike.fsim via fs-runtime-wasm. Legacy geometry, preset, and atmosphere controls are disabled.');
+  }
+
+  private buildAssemblyHonesty(assembly: AssemblyDrumClient): void {
+    const host = q<HTMLElement>(this.root, '.ld-honesty');
+    host.replaceChildren();
+    const details = el('details', 'evidence');
+    details.append(el('summary', undefined, 'What this generic assembly runtime is — and is not'));
+    const body = el('div', 'evidence-body ld-evidence');
+    const probes = assembly.ready.descriptor.probes.map((p) => `${p.name} (${p.kind}, ${p.unit})`).join(', ');
+    const inputs = assembly.ready.inputs.map((i) => `${i.name} (${i.unit})`).join(', ') || 'none';
+    body.append(
+      el(
+        'p',
+        undefined,
+        `Loaded ${assembly.ready.assemblyUrl} through the generic fs-runtime-wasm binding (precision: ${assembly.ready.precision}, sample rate: ${assembly.ready.sampleRateHz} Hz). Every input port (${inputs}) and probe offset (${probes}) comes dynamically from the assembly's SnapshotDescriptor with zero instrument-specific engine crate.`,
+      ),
+      el(
+        'p',
+        'muted',
+        'No-claim boundary: this ?engine=assembly session runs the fixed declared drum_strike.fsim assembly (two Mylar heads, N2 cavity, hickory stick, baffled-pressure microphones mb and mr). Head-mesh animation and geometry/tension/atmosphere sliders belong to the legacy engine-drum path and are disabled here.',
+      ),
+    );
+    details.append(body);
+    host.append(details);
   }
 
   // ------------------------------------------------------------ markup
@@ -514,6 +558,14 @@ class LiveDrumSection {
       });
     });
     q<HTMLButtonElement>(this.root, '.ld-reset').addEventListener('click', () => {
+      if (this.assemblyClient) {
+        void this.assemblyClient.reset().then(() => {
+          this.hideRefusal();
+          this.stage.rest();
+          this.status('The generic assembly runtime was reset to t = 0.');
+        }).catch((error: unknown) => this.refuse(error));
+        return;
+      }
       this.enqueue('Resetting…', async (client) => {
         await client.reset();
         this.hideRefusal();
@@ -542,7 +594,8 @@ class LiveDrumSection {
         const monitor = (button.dataset.monitor as DrumMonitor | undefined) ?? 'batter';
         this.monitor = monitor;
         this.pressOnly('[data-monitor]', button);
-        if (this.client) void this.client.setMonitor(monitor).catch((error: unknown) => this.refuse(error));
+        if (this.assemblyClient) void this.assemblyClient.setMonitor(monitor).catch((error: unknown) => this.refuse(error));
+        else if (this.client) void this.client.setMonitor(monitor).catch((error: unknown) => this.refuse(error));
       });
     }
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-preset]')) {
@@ -577,7 +630,7 @@ class LiveDrumSection {
 
     // Keyboard on the stage.
     this.stageEl.addEventListener('keydown', (event) => {
-      if (!this.client) return;
+      if (!this.client && !this.assemblyClient) return;
       const step = event.shiftKey ? 0.0025 : 0.01;
       let moved = false;
       if (event.key === ' ' || event.key === 'Enter') {
@@ -597,7 +650,7 @@ class LiveDrumSection {
     });
     this.stageEl.addEventListener('focus', () => {
       this.aimVisible = true;
-      this.stage.setAim(this.aim[0], this.aim[1], !!this.client);
+      this.stage.setAim(this.aim[0], this.aim[1], !!(this.client || this.assemblyClient));
     });
     this.stageEl.addEventListener('blur', () => {
       this.aimVisible = false;
@@ -605,7 +658,7 @@ class LiveDrumSection {
     });
 
     // Audio interruptions and page lifecycle.
-    const context = (): AudioContext | null => (this.client ? getContext() : null);
+    const context = (): AudioContext | null => (this.client || this.assemblyClient ? getContext() : null);
     document.addEventListener('visibilitychange', () => {
       const ctx = context();
       if (!document.hidden && ctx && ctx.state !== 'running') void resumeContext().catch(() => this.showResume());
@@ -619,17 +672,47 @@ class LiveDrumSection {
 
   // ------------------------------------------------------------ engine
   private async start(): Promise<void> {
-    if (this.client || this.starting) return;
+    if (this.client || this.assemblyClient || this.starting) return;
     this.starting = true;
+    const useAssembly = resolveDrumEngineMode() === 'assembly';
     const button = q<HTMLButtonElement>(this.root, '.ld-start');
     const note = q<HTMLElement>(this.root, '.ld-note-status');
     button.disabled = true;
     button.textContent = 'Starting…';
-    note.textContent = 'Loading the engine, meshing and eigen-solving both heads, measuring this device…';
+    note.textContent = useAssembly
+      ? 'Loading the generic fs-runtime-wasm binding and drum_strike.fsim assembly…'
+      : 'Loading the engine, meshing and eigen-solving both heads, measuring this device…';
     // Resume inside the gesture, before anything awaits.
     const resumed = resumeContext();
     try {
       const context = await resumed;
+      if (useAssembly) {
+        const assembly = await AssemblyDrumClient.create(context, {
+          monitor: this.monitor,
+          snapshotHz: 60,
+          autoStrike: false,
+        });
+        this.assemblyClient = assembly;
+        assembly.onSnapshot((snapshot) => this.onAssemblySnapshot(snapshot));
+        assembly.onStats((stats) => this.onAssemblyStats(stats));
+        assembly.onError((error) => this.refuse(error, true));
+        context.addEventListener('statechange', this.onContextState);
+        this.stat('rate', `${assembly.ready.sampleRateHz / 1000}`, 'generic fs-runtime-wasm kernel clock', 'kHz');
+        this.stat('fma', `${assembly.ready.precision}`, 'generic fs-runtime-wasm binding (zero engine crate)');
+        this.stat('rebuild', assembly.ready.buildMs.toFixed(0), 'assembly lower & plan time', 'ms');
+        this.stat('modes', `${assembly.ready.descriptor.probes.length} probes`);
+        this.stageEl.classList.remove('pan-y');
+        q<HTMLElement>(this.root, '.ld-note').hidden = true;
+        for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-strike-btn')) b.disabled = false;
+        this.setLegacyControlsDisabled(true);
+        this.buildAssemblyHonesty(assembly);
+        this.stage.setStarted(true);
+        this.stage.setAim(this.aim[0], this.aim[1], false);
+        this.stageEl.focus({ preventScroll: true });
+        this.status(`Loaded drum_strike.fsim via generic fs-runtime-wasm in ${assembly.ready.buildMs.toFixed(0)} ms (${assembly.ready.precision}, ${assembly.ready.descriptor.probes.length} dynamic probes). Legacy geometry/preset/atmosphere rebuild controls are disabled in assembly mode.`);
+        this.announce('Generic assembly drum ready. Press the head, or Space, to strike.', true);
+        return;
+      }
       const client = await LiveDrumClient.create(context, {
         params: { ...this.pending },
         autoCalibrate: true,
@@ -670,10 +753,22 @@ class LiveDrumSection {
   }
 
   private stop(message: string): void {
-    if (!this.client) return;
+    if (!this.client && !this.assemblyClient) return;
     getContext().removeEventListener('statechange', this.onContextState);
-    this.client.dispose();
-    this.client = null;
+    if (this.client) {
+      this.client.dispose();
+      this.client = null;
+    }
+    if (this.assemblyClient) {
+      this.assemblyClient.dispose();
+      this.assemblyClient = null;
+      if (resolveDrumEngineMode() === 'assembly') {
+        this.applyAssemblyModeChrome();
+      } else {
+        this.setLegacyControlsDisabled(false);
+        this.buildHonesty(null);
+      }
+    }
     this.stage.setStarted(false);
     this.stage.rest();
     this.stageEl.classList.add('pan-y');
@@ -687,13 +782,13 @@ class LiveDrumSection {
   }
 
   private readonly onContextState = (): void => {
-    if (!this.client) return;
+    if (!this.client && !this.assemblyClient) return;
     if (getContext().state === 'running') this.hideResume();
     else this.showResume();
   };
 
   private showResume(): void {
-    if (!this.client || this.root.querySelector('.ld-resume')) return;
+    if ((!this.client && !this.assemblyClient) || this.root.querySelector('.ld-resume')) return;
     const overlay = el('div', 'stage-note ld-resume');
     const body = el('div', 'ld-note-body');
     const button = el('button', 'btn live', 'Resume audio');
@@ -722,7 +817,30 @@ class LiveDrumSection {
     });
   }
 
+  private setLegacyControlsDisabled(disabled: boolean): void {
+    for (const slider of this.sliders.values()) {
+      slider.input.disabled = disabled;
+    }
+    for (const elNode of this.root.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(
+      '[data-preset], [data-gas], .ld-gas-apply, .ld-calibrate, [data-substeps]',
+    )) {
+      elNode.disabled = disabled;
+    }
+    if (!disabled) {
+      const comp = this.root.querySelector<HTMLInputElement>('[data-gas="composition"]');
+      const hum = this.root.querySelector<HTMLInputElement>('[data-gas="humidity"]');
+      if (comp && hum) hum.disabled = comp.value.trim() !== 'air';
+      for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-calibrate, [data-substeps]')) {
+        b.disabled = !this.client;
+      }
+    }
+  }
+
   private scheduleRebuild(): void {
+    if (this.assemblyClient) {
+      this.status('Geometry, preset, and atmosphere rebuilds apply only to the legacy engine-drum backend; ?engine=assembly runs the declared drum_strike.fsim assembly.');
+      return;
+    }
     if (!this.client) {
       this.status('These values will be used when the drum starts.');
       return;
@@ -866,6 +984,15 @@ class LiveDrumSection {
 
   // ----------------------------------------------------------- playing
   private strike(x: number, y: number, source: 'pointer' | 'keyboard'): void {
+    if (this.assemblyClient) {
+      this.strokePeak = 0;
+      this.stage.showMarker(x, y);
+      this.assemblyClient.strike().then(() => {
+        this.hideRefusal();
+      }).catch((error: unknown) => this.refuse(error));
+      if (source === 'keyboard') this.announce('Triggered drum_strike.fsim via generic fs-runtime-wasm.');
+      return;
+    }
     if (!this.client) return;
     this.aim = [x, y];
     this.clampAim();
@@ -944,6 +1071,43 @@ class LiveDrumSection {
     this.stat('latency', `${stats.latencyEstimateMs.toFixed(0)}`, 'queue + device output + anti-alias filter; acoustic travel to the microphone (about 1 ms) is physics, not latency', 'ms');
     this.stat('underruns', String(stats.underruns), stats.targetRaises > 0 ? `queue raised to ${stats.targetMs.toFixed(0)} ms after dropouts` : undefined);
     if (stats.mechanicalRateHz) this.stat('rate', `${stats.mechanicalRateHz / 1000}`, undefined, 'kHz');
+  }
+
+  private onAssemblySnapshot(s: AssemblyDrumSnapshot): void {
+    const mic = this.monitor === 'resonant' ? s.peakPa[1] : this.monitor === 'split' ? Math.max(s.peakPa[0], s.peakPa[1]) : s.peakPa[0];
+    if (mic > this.strokePeak) this.strokePeak = mic;
+    const now = performance.now();
+    if (now - this.lastDomUpdate < 50) return;
+    this.lastDomUpdate = now;
+    const totals = s.ledger?.totals;
+    if (totals) {
+      const residual = Number(totals.energy_residual_j ?? 0);
+      const storedChange = Number(totals.stored_change_j ?? 0);
+      const dissipated = Number(totals.dissipated_j ?? 0);
+      const boundaryIn = Number(totals.boundary_energy_in_j ?? 0);
+      const scale = Math.max(Math.abs(boundaryIn), Math.abs(storedChange) + Math.abs(dissipated));
+      const pct = (value: number): string => (scale > 0 ? `${Math.max(0, Math.min(100, (Math.abs(value) / scale) * 100)).toFixed(2)}%` : '0%');
+      const bar = this.root.querySelectorAll<HTMLElement>('.ld-ledger .ledger-bar i');
+      bar[0]?.style.setProperty('flex-basis', pct(storedChange));
+      bar[1]?.style.setProperty('flex-basis', pct(dissipated));
+      bar[2]?.style.setProperty('flex-basis', '0%');
+      setText(q(this.root, '[data-k="supplied"]'), joules(boundaryIn));
+      setText(q(this.root, '[data-k="stored"]'), joules(storedChange));
+      setText(q(this.root, '[data-k="dissipated"]'), joules(dissipated));
+      setText(q(this.root, '[data-k="recovered"]'), joules(0));
+      setText(q(this.root, '[data-k="residual"]'), `${residual.toExponential(2)} J`);
+      const colorTag = typeof s.ledger.overall_color === 'string'
+        ? s.ledger.overall_color
+        : s.ledger.overall_color?.color ?? 'unknown';
+      setText(q(this.root, '[data-k="relative"]'), `fs-runtime window ledger (${colorTag})`);
+    }
+    if (this.strokePeak > 0) this.stat('peak', `${this.strokePeak.toFixed(this.strokePeak < 10 ? 1 : 0)}`, undefined, 'Pa');
+  }
+
+  private onAssemblyStats(stats: AssemblyDrumStats): void {
+    this.stat('rtf', stats.realtimeFactor ? `${stats.realtimeFactor.toFixed(1)}×` : '–');
+    this.stat('latency', `${stats.latencyEstimateMs.toFixed(0)}`, 'queue + device output', 'ms');
+    this.stat('underruns', String(stats.underruns), stats.targetRaises > 0 ? `queue raised to ${stats.targetMs.toFixed(0)} ms after dropouts` : undefined);
   }
 
   private stat(key: string, value: string, title?: string, unit?: string): void {

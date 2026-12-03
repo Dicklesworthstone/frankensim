@@ -271,6 +271,8 @@ export interface DrumStats {
 /** Which microphone signal goes to the speakers. `sum` is a unit-gain sum of both. */
 export type DrumMonitor = 'batter' | 'resonant' | 'split' | 'sum';
 
+export { resolveDrumEngineMode, type DrumEngineBackend } from './assemblyRuntime.mjs';
+
 export interface LiveDrumOptions {
   /** Initial parameters overlaid on the reference defaults. */
   params?: DrumParamPatch;

@@ -9,6 +9,10 @@ public/img/
 public/data/
 public/viz/
 public/live/drum/engine*
+public/live/assembly/fs_runtime_wasm*
+public/live/assembly/*.fsim
+public/live/assembly/*.fsmatpk
+public/live/assembly/*.fsmcdpk
 public/live/piano/engine*
 public/live/kit/engine*
 engine-kit/target/
