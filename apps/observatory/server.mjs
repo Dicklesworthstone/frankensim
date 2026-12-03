@@ -1,6 +1,6 @@
 // Loopback-only companion. No packages, shell, network fetches, or general file API.
 import http from 'node:http';
-import {readFile, writeFile, mkdtemp, rm, access, stat} from 'node:fs/promises';
+import {readFile, writeFile, mkdtemp, realpath, rm, access, stat} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
@@ -96,6 +96,7 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000} 
       let dir, completed;
       try {
         dir = await mkdtemp(join(tmpdir(), 'frankensim-observatory-'));
+        dir = await realpath(dir);
         if (res.destroyed) return;
         if(system){
           const scene=join(dir,'scene.json');
