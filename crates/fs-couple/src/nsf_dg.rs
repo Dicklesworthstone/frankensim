@@ -639,6 +639,7 @@ fn solve_scalar_interval<L: Lattice3<27>, T>(
         let mut incoming = bracket[0];
         let mut last_residual = 0.0;
         let mut evaluations = 0;
+        let mut previous_near_endpoint = false;
         for evaluation in 1..=limits.maximum_evaluations {
             poll(gate)?;
             evaluations = evaluation;
@@ -680,15 +681,21 @@ fn solve_scalar_interval<L: Lattice3<27>, T>(
                 bracket[side] = incoming;
                 values[side] = residual;
             }
-            // A safeguarded secant proposal accelerates the nearly linear
-            // characteristic law. Only a strict interior point is evaluated;
-            // the physical amplitude is never clamped to a bracket endpoint.
+            // Keep the signed bracket. The uniform-pressure equation may take
+            // one near-endpoint secant after a central step. A repeated
+            // near-endpoint proposal falls back to the midpoint so the solver
+            // cannot repeatedly spend fluid trials on a stationary endpoint.
             let proposed = bracket[0] - values[0]
                 * ((bracket[1]-bracket[0]) / (values[1]-values[0]));
-            incoming = if proposed.is_finite()
+            let central = proposed.is_finite()
                 && proposed > bracket[0] + 0.1*(bracket[1]-bracket[0])
-                && proposed < bracket[1] - 0.1*(bracket[1]-bracket[0])
-            { proposed } else { f64::midpoint(bracket[0], bracket[1]) };
+                && proposed < bracket[1] - 0.1*(bracket[1]-bracket[0]);
+            let near_endpoint = !central && !previous_near_endpoint
+                && matches!(interface, ScalarInterface::UniformPressure { .. })
+                && proposed > bracket[0] && proposed < bracket[1];
+            incoming = if central || near_endpoint { proposed }
+                else { f64::midpoint(bracket[0], bracket[1]) };
+            previous_near_endpoint = near_endpoint;
             if incoming <= bracket[0] || incoming >= bracket[1] {
                 return Err(match interface {
                     ScalarInterface::Characteristic => NsfDgError::Resolution {
