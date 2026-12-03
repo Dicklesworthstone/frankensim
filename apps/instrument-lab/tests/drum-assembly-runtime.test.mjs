@@ -1,0 +1,218 @@
+// Real end-to-end Node integration tests proving `apps/instrument-lab`'s generic
+// assembly runtime binding (`src/live/assemblyRuntime.mjs`) drives `drum_strike.fsim`
+// through the compiled `fs-runtime-wasm` (`WasmRuntime`) with zero bespoke engine
+// crate and zero hard-coded snapshot offsets (bead frankensim-rc-1109-root-3gc12.11.9).
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+import {
+  AssemblyRuntimeError,
+  AssemblyRuntimeSession,
+  DRUM_STRIKE_ASSETS,
+  SNAPSHOT_DESCRIPTOR_SCHEMA,
+  WINDOW_LEDGER_SCHEMA,
+  framePacks,
+  parseRuntimeRefusal,
+  resolveDrumEngineMode,
+} from '../src/live/assemblyRuntime.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, '../../..');
+const pkgDir = process.env.FS_RUNTIME_WASM_PKG
+  ? path.resolve(process.env.FS_RUNTIME_WASM_PKG)
+  : path.resolve(repoRoot, 'crates/fs-runtime-wasm/pkg');
+
+const require = createRequire(import.meta.url);
+const wasmJsPath = path.join(pkgDir, 'fs_runtime_wasm.js');
+const hasWasmPkg = fs.existsSync(wasmJsPath);
+
+function loadDrumAssets() {
+  const fsim = new Uint8Array(fs.readFileSync(path.join(repoRoot, DRUM_STRIKE_ASSETS.assembly)));
+  const packs = DRUM_STRIKE_ASSETS.packs.map(
+    (rel) => new Uint8Array(fs.readFileSync(path.join(repoRoot, rel))),
+  );
+  return { fsim, packs };
+}
+
+const f64Bits = (v) => {
+  const buf = new ArrayBuffer(8);
+  new Float64Array(buf)[0] = v;
+  return new BigUint64Array(buf)[0];
+};
+
+const f32Bits = (arr, idx) => new Uint32Array(arr.buffer, arr.byteOffset, arr.length)[idx];
+
+test('framePacks and engine mode resolution behave cleanly', () => {
+  const a = new Uint8Array([1, 2, 3]);
+  const b = new Uint8Array([4, 5]);
+  const { bytes, lengths } = framePacks([a, b]);
+  assert.deepEqual([...lengths], [3, 2]);
+  assert.deepEqual([...bytes], [1, 2, 3, 4, 5]);
+  assert.equal(parseRuntimeRefusal('{"code":"invalid-dt","stage":"step","message":"bad"}').code, 'invalid-dt');
+  assert.equal(resolveDrumEngineMode(''), 'legacy');
+  assert.equal(resolveDrumEngineMode('?engine=assembly'), 'assembly');
+  assert.equal(resolveDrumEngineMode('?drumEngine=ASSEMBLY'), 'assembly');
+  assert.equal(resolveDrumEngineMode('?engine=legacy'), 'legacy');
+});
+
+test(
+  'drum_strike.fsim runs through apps/instrument-lab AssemblyRuntimeSession matching native Rust bits',
+  { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
+  () => {
+    const { WasmRuntime } = require(wasmJsPath);
+    const { fsim, packs } = loadDrumAssets();
+    let session;
+    let audioSession;
+    try {
+      session = AssemblyRuntimeSession.load(WasmRuntime, fsim, packs);
+      audioSession = AssemblyRuntimeSession.load(WasmRuntime, fsim, packs);
+      // Dynamic descriptor & input discovery (zero hard-coded offsets).
+      assert.equal(session.descriptor.schema, SNAPSHOT_DESCRIPTOR_SCHEMA);
+      assert.equal(session.descriptor.total_len, session.snapshotLen);
+      assert.equal(typeof session.descriptor.assembly, 'string');
+      assert.deepEqual(
+        session.inputs.map((i) => i.name),
+        ['amb1', 'amb2'],
+      );
+      const mb = session.probe(DRUM_STRIKE_ASSETS.batterProbe);
+      const mr = session.probe(DRUM_STRIKE_ASSETS.resonantProbe);
+      assert.equal(mb.kind, 'microphone');
+      assert.equal(mb.unit, 'Pa');
+      assert.equal(mr.kind, 'microphone');
+      assert.equal(mr.unit, 'Pa');
+      assert.notEqual(mb.offset, mr.offset);
+
+      // Unknown probe / input fail closed with typed errors.
+      assert.throws(
+        () => session.probe('nonexistent_probe'),
+        (err) => err instanceof AssemblyRuntimeError && err.code === 'unknown-probe',
+      );
+      assert.throws(
+        () => session.setInput('nonexistent_input', 1.0),
+        (err) => err instanceof AssemblyRuntimeError,
+      );
+      assert.throws(
+        () => session.setInput('amb1', Number.NaN),
+        (err) => err instanceof AssemblyRuntimeError && err.code === 'invalid-input-value',
+      );
+      assert.throws(
+        () => session.renderAudioBlock('mb', DRUM_STRIKE_ASSETS.dtS, 0, new Float32Array(4)),
+        (err) => err instanceof AssemblyRuntimeError && err.code === 'invalid-substeps',
+      );
+
+      // Step 240 frames @ 48 kHz and verify exact native parity pins + acoustic polarity.
+      const dt = DRUM_STRIKE_ASSETS.dtS;
+      const mbTrace = [];
+      const mrTrace = [];
+      for (let k = 0; k < 240; k += 1) {
+        assert.equal(session.step(dt), BigInt(k + 1));
+        const named = session.readNamedProbes();
+        mbTrace.push(named.mb);
+        mrTrace.push(named.mr);
+      }
+      assert.ok(mbTrace.slice(0, 48).every((v) => v === 0));
+      assert.ok(mrTrace.slice(0, 48).every((v) => v === 0));
+      const firstArrival = (xs) => {
+        const pk = xs.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+        return xs.find((v) => Math.abs(v) > 1e-3 * pk);
+      };
+      assert.ok(firstArrival(mbTrace) < 0 && firstArrival(mrTrace) > 0);
+      assert.ok(Math.abs(mbTrace[238] - -18.529363842422068) <= 1e-10);
+      assert.ok(Math.abs(mrTrace[238] - -12.80474246230435) <= 1e-10);
+
+      const ledger = session.ledger();
+      assert.equal(ledger.schema, WINDOW_LEDGER_SCHEMA);
+      assert.equal(typeof ledger.overall_color?.color, 'string');
+      assert.equal(typeof ledger.totals.stored_change_j, 'number');
+      assert.equal(typeof ledger.totals.boundary_energy_in_j, 'number');
+      assert.equal(typeof ledger.totals.dissipated_j, 'number');
+      assert.equal(typeof ledger.totals.sink_heat_j, 'number');
+      assert.ok(Math.abs(ledger.totals.energy_residual_j) < 1e-10);
+
+      // Same-ISA bit-for-bit f64 determinism across checkpoint retrigger.
+      session.retrigger();
+      for (let k = 0; k < 239; k += 1) session.step(dt);
+      const repeat238 = session.readNamedProbes();
+      assert.equal(f64Bits(repeat238.mb), f64Bits(mbTrace[238]));
+      assert.equal(f64Bits(repeat238.mr), f64Bits(mrTrace[238]));
+
+      // Zero-allocation mono AudioWorklet render_f32 matches native f32 pin bit-for-bit.
+      for (let k = 0; k < 100; k += 1) audioSession.step(dt);
+      const block = new Float32Array(16);
+      const res = audioSession.renderAudioBlock('mb', dt, 1, block);
+      assert.equal(res.frames, 16);
+      assert.equal(res.refusal, null);
+      assert.equal(f32Bits(block, 15), 0x41de6933);
+
+      // Checkpoint/restore retrigger reproduces the exact same strike bit-for-bit without reload.
+      audioSession.retrigger();
+      assert.equal(audioSession.steps(), 0n);
+      assert.equal(audioSession.timeS(), 0);
+      for (let k = 0; k < 100; k += 1) audioSession.step(dt);
+      const block2 = new Float32Array(16);
+      const res2 = audioSession.renderAudioBlock('mb', dt, 1, block2);
+      assert.equal(res2.frames, 16);
+      assert.deepEqual([...block2], [...block]);
+
+      // Dual-probe block renderer drives both mics with fullScale normalization and zero refusal.
+      session.retrigger();
+      const bBuf = new Float32Array(240);
+      const rBuf = new Float32Array(240);
+      const dual = session.renderDualProbeBlock('mb', 'mr', dt, bBuf, rBuf, DRUM_STRIKE_ASSETS.fullScalePa);
+      assert.equal(dual.frames, 240);
+      assert.equal(dual.refusal, null);
+      assert.ok(dual.peakFirst > 15, `expected batter mic peak > 15 Pa, got ${dual.peakFirst}`);
+      assert.ok(dual.peakSecond > 10, `expected resonant mic peak > 10 Pa, got ${dual.peakSecond}`);
+      assert.equal(bBuf[238], Math.fround(mbTrace[238] / DRUM_STRIKE_ASSETS.fullScalePa));
+      assert.equal(rBuf[238], Math.fround(mrTrace[238] / DRUM_STRIKE_ASSETS.fullScalePa));
+
+      // Live interactive input update (setInput) changes physical pressure evolution.
+      session.retrigger();
+      const baseAmb1 = session.input('amb1').default_value;
+      session.setInput('amb1', baseAmb1 + 200);
+      const bPerturbed = new Float32Array(240);
+      const rPerturbed = new Float32Array(240);
+      const pertRes = session.renderDualProbeBlock('mb', 'mr', dt, bPerturbed, rPerturbed, DRUM_STRIKE_ASSETS.fullScalePa);
+      assert.equal(pertRes.frames, 240);
+      assert.equal(pertRes.refusal, null);
+      assert.notEqual(
+        bPerturbed[238],
+        bBuf[238],
+        'perturbing declared input amb1 must change emitted batter microphone pressure',
+      );
+
+      // Refusal halts with exact silence and once-delivered refusal, then recovers cleanly via retrigger().
+      const bad = new Float32Array([1, 2, 3, 4]);
+      const badRes = session.renderAudioBlock('mb', -dt, 1, bad);
+      assert.equal(badRes.frames, 0);
+      assert.deepEqual([...bad], [0, 0, 0, 0]);
+      assert.equal(badRes.refusal?.code, 'invalid-dt');
+      assert.equal(session.isHalted(), true);
+      assert.equal(session.takeRefusal(), null);
+
+      session.retrigger();
+      assert.equal(session.isHalted(), false);
+      assert.equal(session.steps(), 0n);
+
+      // Dual-probe renderer also halts with exact silence on invalid dt and recovers cleanly.
+      const badFirst = new Float32Array([1, 2, 3, 4]);
+      const badSecond = new Float32Array([5, 6, 7, 8]);
+      const badDual = session.renderDualProbeBlock('mb', 'mr', -dt, badFirst, badSecond);
+      assert.equal(badDual.frames, 0);
+      assert.deepEqual([...badFirst], [0, 0, 0, 0]);
+      assert.deepEqual([...badSecond], [0, 0, 0, 0]);
+      assert.equal(badDual.refusal?.code, 'invalid-dt');
+      assert.equal(session.isHalted(), true);
+      session.retrigger();
+      assert.equal(session.isHalted(), false);
+    } finally {
+      session?.dispose();
+      audioSession?.dispose();
+    }
+  },
+);
