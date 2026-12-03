@@ -106,10 +106,10 @@ fn changed_spatial_inputs_deliver_impulse_and_replay_through_checkpoints() {
     let momentum = mass * (probe(&runtime, "lower_vx") + probe(&runtime, "upper_vx"));
     let spin = inertia * (probe(&runtime, "lower_spin") + probe(&runtime, "upper_spin"));
     assert!((momentum - (0.03 * 0.01 - 0.03 * 0.02)).abs() < 1.0e-11);
-    // The film's offset attachment arms let the pushes alone move the
-    // counter-rotating discs' spin sum (about -4.7e-11 here; nothing without
-    // the initial spins). So the torque's own impulse is the difference from a
-    // control run with the same pushes and no torque.
+    // With the discs counter-rotating, the pushes alone move their spin sum
+    // (about -4.7e-11 here; under 5e-15 without the initial spins). So the
+    // torque's own impulse is the difference from a control run with the
+    // same pushes and no torque.
     let mut control = AssemblyRuntime::load(&source, &[SENS_PACK, PG50_PACK], None).unwrap();
     control.set_input_by_name("spin", 0.0).unwrap();
     control.step(0.01).unwrap();

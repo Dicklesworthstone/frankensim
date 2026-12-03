@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(rt.render_f32(0, 1.0e-3, 1, &mut block), 8);
         assert_eq!(snap[0].to_bits(), 0x3f78_d8c3_5603_6c4c);
         // The same five pins as runtime.test.mjs and fs-runtime's native
-        // forced_oscillator_native_bits_match_wasm_pins (re-pinned there on 11-29).
+        // forced_oscillator_native_bits_match_wasm_pins (both set in 0c255017be).
         assert_eq!(snap[1].to_bits(), 0x3fcd_e0a2_9744_0182);
         assert_eq!(snap2[0].to_bits(), 0x3f85_f471_fa9d_6702);
         assert_eq!(snap2[1].to_bits(), 0x3fc1_a15b_df0f_7a34);
