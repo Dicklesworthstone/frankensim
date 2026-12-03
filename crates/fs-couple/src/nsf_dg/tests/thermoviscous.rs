@@ -282,6 +282,59 @@ fn late_projection_refusal_and_cancellation_preserve_every_original_owner() {
 }
 
 #[test]
+fn uniform_effort_matches_original_face_work_and_replays() {
+    let gate = CancelGate::new_clock_free();
+    let (mesh, unit) = kuhn_cube(1);
+    let gas = reference();
+    let drive = NsfDgDrive::Boundary(NsfBoundaryDrive::PressureOffset(0.0));
+    for high in [false, true] {
+        let fluid = || zone(GasSpec::dry_air_ussa1976(), gas, high, 3);
+        let mut replay = fluid();
+        let side = replay.law().dx_m;
+        let source = field_source(&mesh, &unit, side, gas);
+        let budget = NsfDgLimits {
+            projection_absolute_tolerance_j: 1e-16,
+            projection_relative_tolerance: 0.05,
+            ..limits(3)
+        };
+        let mut owner = NsfThermoviscousDg::new(fluid(),
+            ThermoviscousDgLoad::new(acoustic(&source, side * side,
+                1.0 / f64::from(RATE), DgBoundary::Closed), 2, &gate).unwrap(),
+            high, budget, &gate).unwrap();
+        let before = snapshot!(&owner);
+        assert!(matches!(owner.step_with_uniform_effort(drive, [100.0, 101.0], &gate),
+            Err(NsfDgError::NoBracket { .. })));
+        assert_eq!(before, snapshot!(&owner));
+        assert!(owner.load().system().last_frame().is_none());
+
+        let frame = owner.step_with_uniform_effort(drive, [-50.0, 50.0], &gate).unwrap();
+        let NsfBoundaryDrive::PressureOffset(pressure) = frame.coupled_boundary_drive else {
+            panic!("the frame must report the pressure applied to the original boundary");
+        };
+        assert!((-50.0..=50.0).contains(&pressure));
+        assert!(frame.evaluations <= budget.maximum_evaluations);
+        assert!(frame.projection_covariance_j.abs() <= 1e-23);
+        let work_scale = frame.field_exchange.acoustic_pressure_work_out_j.abs() + frame.inlet_work_j.abs();
+        assert!(frame.acoustic_work_residual_j.abs() <= 1e-16 + 0.05 * work_scale);
+        assert!(frame.acoustic_balance_residual_j.abs() <= frame.acoustic_balance_tolerance_j);
+        let mut drives = [NsfBoundaryDrive::PressureOffset(0.0); 2];
+        drives[usize::from(high)] = frame.coupled_boundary_drive;
+        let replay_trial = replay.preview_boundary_interval(drives, budget.substeps,
+            budget.maximum_cell_steps, || false).unwrap();
+        assert_eq!(*replay_trial.boundary_exchange(), frame.faces);
+        replay_trial.accept();
+        assert_eq!(replay.state_hash(), owner.zone().state_hash());
+
+        let before_cancel = snapshot!(&owner);
+        let cancelled = CancelGate::new_clock_free();
+        cancelled.request();
+        assert!(matches!(owner.step_with_uniform_effort(drive, [-50.0, 50.0], &cancelled),
+            Err(NsfDgError::Cancelled)));
+        assert_eq!(before_cancel, snapshot!(&owner));
+    }
+}
+
+#[test]
 fn resolved_binding_requires_the_original_gas_area_clock_and_cold_histories() {
     let gate = CancelGate::new_clock_free();
     let (mesh, unit) = kuhn_cube(1);

@@ -19,7 +19,7 @@ use super::{
     NsfDgDrive, NsfDgError, NsfDgLimits, NsfDgReservoirFrame, NsfFiniteReservoirFrame,
     NsfFiniteReservoirInventory, NsfFiniteReservoirLimits, coupled_exchange,
     finite_reservoir::{self, FiniteReservoir}, poll, same_clock,
-    solve_characteristic_interval, upstream as acoustic_interface,
+    solve_scalar_interval, ScalarInterface, upstream as acoustic_interface,
 };
 use crate::cavity_modal::interior::thermoviscous::dg::load::{
     ThermoviscousDgLoad, ThermoviscousDgLoadTrial,
@@ -52,7 +52,10 @@ pub use upstream::NsfThermoviscousDgUpstreamFrame;
 pub struct NsfThermoviscousDgFrame {
     pub step: u64,
     pub evaluations: usize,
+    /// Spatial and temporal mean of the accepted incoming characteristic [m/s].
     pub incoming_characteristic_m_s: f64,
+    /// Boundary control actually applied to the selected fluid interface.
+    pub coupled_boundary_drive: NsfBoundaryDrive,
     pub drive: NsfDgDrive,
     /// Complete upstream acoustic assembly and its source/interface account.
     /// Original fields remain in `upstream_load().system().last_frame()`.
@@ -310,6 +313,32 @@ impl<'a, 'c, L: Lattice3<27>> NsfThermoviscousDg<'a, 'c, L> {
     pub fn step_with_drive(&mut self, drive: NsfDgDrive, gate: &CancelGate)
         -> Result<NsfThermoviscousDgFrame, NsfDgError>
     {
+        self.step_with_interface(drive, ScalarInterface::Characteristic, gate)
+    }
+
+    /// Apply one uniform acoustic pressure offset at the resolved interface.
+    ///
+    /// Each original NSF cell's outgoing characteristic determines its local
+    /// flow. Its integrated work is conjugate to the integrated flow sent to
+    /// the complete field. This represents one uniform pressure mode across
+    /// the aperture and interval. The pressure bracket is in Pa and applies
+    /// only to this scalar interface. Joint exterior or upstream loads require
+    /// their own coupled pressure solve.
+    pub fn step_with_uniform_effort(&mut self, drive: NsfDgDrive, bracket_pa: [f64; 2],
+        gate: &CancelGate) -> Result<NsfThermoviscousDgFrame, NsfDgError>
+    {
+        poll(gate)?;
+        if self.joint.is_some() || !bracket_pa.iter().all(|p| p.is_finite())
+            || bracket_pa[0] >= bracket_pa[1]
+        {
+            return Err(NsfDgError::Input("uniform field effort requires a finite ordered scalar pressure bracket"));
+        }
+        self.step_with_interface(drive, ScalarInterface::UniformPressure { bracket_pa }, gate)
+    }
+
+    fn step_with_interface(&mut self, drive: NsfDgDrive, interface: ScalarInterface,
+        gate: &CancelGate) -> Result<NsfThermoviscousDgFrame, NsfDgError>
+    {
         poll(gate)?;
         if self.steps >= self.limits.maximum_steps {
             return Err(NsfDgError::Input("resolved field coupling exhausted its physical horizon"));
@@ -323,13 +352,24 @@ impl<'a, 'c, L: Lattice3<27>> NsfThermoviscousDg<'a, 'c, L> {
         let limits = self.limits;
         let side = usize::from(self.high);
         let reference = self.reference;
+        let area = self.area_m2;
         let step = self.steps + 1;
         let load = &mut self.load;
         let finite = &mut self.finite_reservoir;
-        let frame = solve_characteristic_interval(&mut self.zone, external, side,
-            self.patch_background, &reservoirs, relation, limits, gate,
-            |fluid, incoming, evaluations| accept(fluid, load, finite, side, relation, reference,
-                limits, incoming, drive, evaluations, step, gate),
+        let frame = solve_scalar_interval(&mut self.zone, external, side,
+            self.patch_background, &reservoirs, relation, limits, interface, gate,
+            |fluid, coordinate, evaluations| {
+                let incoming = match interface {
+                    ScalarInterface::Characteristic => coordinate,
+                    ScalarInterface::UniformPressure { .. } => {
+                        let exchange = coupled_exchange(&fluid, side)?;
+                        exchange.normal_volume_flow_m3_s / area
+                            - exchange.mean_acoustic_pressure_pa / (reference.density * reference.sound_speed)
+                    }
+                };
+                accept(fluid, load, finite, side, relation, reference,
+                    limits, incoming, drive, evaluations, step, gate)
+            },
         )?;
         self.steps += 1;
         Ok(frame)
@@ -370,12 +410,16 @@ fn accept_trial<L: Lattice3<27>>(
     let mass_change = fluid.grid().total_mass_kg() - fluid.previous_mass_kg();
     let energy_change = fluid.grid().total_energy_j() - fluid.previous_energy_j();
     let reservoir_mass = fluid.reservoir_mass_out_kg();
-    if ![mass_change, energy_change, reservoir_mass].iter().all(|x| x.is_finite()) {
+    if ![mass_change, energy_change, reservoir_mass, incoming].iter().all(|x| x.is_finite()) {
         return Err(NsfDgError::Input("resolved field source mass/energy account overflowed"));
     }
+    let coupled_boundary_drive = fluid.grid().characteristic_patch_drive_on(side != 0)
+        .or_else(|| fluid.grid().boundary_drives().map(|drives| drives[side]))
+        .ok_or(NsfDgError::Input("original field interface drive disappeared"))?;
     let chamber = finite_reservoir::prepare(finite.as_ref(), &fluid, drive, dt, gate)?;
     let mut frame = NsfThermoviscousDgFrame {
-        step, evaluations, incoming_characteristic_m_s: incoming, drive, upstream: None,
+        step, evaluations, incoming_characteristic_m_s: incoming, coupled_boundary_drive,
+        drive, upstream: None,
         faces: *fluid.boundary_exchange(),
         coupled_patch: fluid.patch_exchange_on(side != 0).copied(),
         source_patch: fluid.patch_exchange_on(side == 0).copied(), field_exchange: face,
