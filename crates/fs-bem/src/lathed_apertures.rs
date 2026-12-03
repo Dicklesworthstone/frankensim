@@ -2,13 +2,12 @@
 //! exterior observation of solved aperture volume flows.
 //!
 //! The body is the existing [`lathe_profile`] closed soup with axial stations
-//! refined around every wall aperture. An aperture is the union of panels whose
-//! centroid falls inside its footprint: a circle on the developed wall, or a
-//! centred disc on the +x end cap. Its edge is therefore resolved only to the
-//! panel scale, and that staircase is part of the panel-ladder error. Each
-//! aperture's trace is a uniform outward normal velocity that integrates to
-//! exactly one m^3/s over the SAME panel areas the solver uses. Every other
-//! panel is rigid. No chimney, riser, key cup, pad or player is represented.
+//! refined around every wall aperture. The default binding selects panels by
+//! centroid. The projected binding integrates circular footprints on
+//! cylindrical wall sections before averaging the velocity on each panel.
+//! Both normalize each outward trace to unit volume flow on the same panel
+//! areas the solver uses. Every other panel is rigid. No chimney, riser,
+//! key cup, pad or player is represented.
 use crate::{BemError, panel3d::SpherePanels, radiation_bake::lathe_profile};
 use fs_math::det;
 
@@ -42,7 +41,7 @@ pub struct LathedApertureBody {
     pub surface: SpherePanels,
     pub names: Vec<String>,
     pub traces: Vec<Vec<f64>>,
-    /// Summed area of each aperture's panels [m^2].
+    /// Aperture area on the faceted surface [m^2], weighted by panel coverage.
     pub patch_areas_m2: Vec<f64>,
 }
 
@@ -69,6 +68,31 @@ fn radius_at(profile: &[(f64, f64)], x: f64) -> f64 {
 /// A degenerate profile or nonadvancing step, an aperture outside the wall,
 /// an empty or overlapping aperture, or a surface the panel constructor refuses.
 pub fn lathed_aperture_body(spec: &LathedApertureSpec) -> Result<LathedApertureBody, BemError> {
+    mesh_and_bind(spec, false)
+}
+
+/// Mesh the body and bind circular wall apertures by area projection.
+///
+/// Each trace is the piecewise-constant projection of a uniform velocity on
+/// a circular footprint on the unfolded facets. The unfolded circumference
+/// is the sum of the facet chords, so the circle has its declared area on
+/// every mesh. A cut panel carries its covered fraction and resolves the
+/// velocity jump at panel scale. The end cap uses the default centroid binding.
+///
+/// # Errors
+/// The default geometry errors, a wall footprint crossing a taper in either
+/// the declared profile or its mesh, a footprint wrapping around the cylinder,
+/// or overlapping circular wall footprints.
+pub fn lathed_aperture_body_projected(
+    spec: &LathedApertureSpec,
+) -> Result<LathedApertureBody, BemError> {
+    mesh_and_bind(spec, true)
+}
+
+fn mesh_and_bind(
+    spec: &LathedApertureSpec,
+    project_wall: bool,
+) -> Result<LathedApertureBody, BemError> {
     let profile = &spec.profile;
     if profile.len() < 2
         || spec.around < 8
@@ -141,6 +165,17 @@ pub fn lathed_aperture_body(spec: &LathedApertureSpec) -> Result<LathedApertureB
         .iter()
         .map(|&x| (x, facet * radius_at(profile, x)))
         .collect();
+    let cylinders = if project_wall {
+        let chord_per_radian = 2.0 * det::sin(0.5 * angle) / angle;
+        Some(cylindrical_aperture_radii(
+            spec,
+            &stations,
+            facet,
+            chord_per_radian,
+        )?)
+    } else {
+        None
+    };
     let lathed = lathe_profile(&stations, spec.around)
         .map_err(|_| bad("profile", f64::NAN, "the lathe refused the stations"))?;
     let wall_panels = 2 * spec.around * (stations.len() - 1);
@@ -148,68 +183,88 @@ pub fn lathed_aperture_body(spec: &LathedApertureSpec) -> Result<LathedApertureB
     let surface = SpherePanels::from_triangles(lathed.triangles)?;
 
     let mut names = Vec::new();
-    let mut masks: Vec<Vec<bool>> = Vec::new();
-    for a in &spec.wall {
-        let mask = surface
-            .centroids()
+    let mut owner = vec![false; surface.areas().len()];
+    let mut traces = Vec::new();
+    let mut patch_areas_m2 = Vec::new();
+    let mut bind = |name: &str, mut coverage: Vec<f64>| -> Result<(), BemError> {
+        if project_wall && coverage.iter().any(|v| !v.is_finite()) {
+            return Err(bad(
+                "aperture",
+                f64::NAN,
+                "projection must have finite panel fractions",
+            ));
+        }
+        let area: f64 = coverage
             .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                if i >= wall_panels {
-                    return false;
+            .zip(surface.areas())
+            .filter(|(fraction, _)| **fraction > 0.0)
+            .map(|(fraction, area)| fraction * area)
+            .sum();
+        if !(area.is_finite() && area > 0.0 && area.recip().is_finite()) {
+            return Err(bad(
+                "aperture",
+                area,
+                "has positive finite coverage and unit-flow scale",
+            ));
+        }
+        if !project_wall {
+            for (taken, &fraction) in owner.iter_mut().zip(&coverage) {
+                let covered = fraction > 0.0;
+                if covered && *taken {
+                    return Err(bad("aperture", area, "apertures must not share panels"));
                 }
-                let mut d = det::atan2(c[2], c[1]) - a.azimuth_rad;
-                d -= core::f64::consts::TAU * (d / core::f64::consts::TAU).round();
-                let arc = radius_at(profile, c[0]) * d;
-                let dx = c[0] - a.axial_m;
-                dx * dx + arc * arc <= a.radius_m * a.radius_m
-            })
-            .collect();
-        names.push(a.name.clone());
-        masks.push(mask);
+                *taken |= covered;
+            }
+        }
+        for fraction in &mut coverage {
+            *fraction /= area;
+        }
+        names.push(name.to_owned());
+        traces.push(coverage);
+        patch_areas_m2.push(area);
+        Ok(())
+    };
+    for (index, a) in spec.wall.iter().enumerate() {
+        let coverage = if let Some(radii) = &cylinders {
+            let mut coverage = vec![0.0; surface.areas().len()];
+            let triangles = surface.triangles().expect("lathe retains triangles");
+            for (fraction, triangle) in coverage.iter_mut().zip(&triangles[..wall_panels]) {
+                *fraction = projected_wall_fraction(triangle, a, radii[index]);
+            }
+            coverage
+        } else {
+            surface
+                .centroids()
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i >= wall_panels {
+                        return 0.0;
+                    }
+                    let d = wrap_angle(det::atan2(c[2], c[1]) - a.azimuth_rad);
+                    let arc = radius_at(profile, c[0]) * d;
+                    let dx = c[0] - a.axial_m;
+                    f64::from(u8::from(dx * dx + arc * arc <= a.radius_m * a.radius_m))
+                })
+                .collect()
+        };
+        bind(&a.name, coverage)?;
     }
     if let Some((name, radius)) = &spec.end {
         if name.is_empty() || !(radius.is_finite() && *radius > 0.0) {
             return Err(bad("end aperture", *radius, "named, positive radius"));
         }
-        let mask = surface
+        let coverage = surface
             .centroids()
             .iter()
             .enumerate()
-            .map(|(i, c)| i >= mouth_start && det::hypot(c[1], c[2]) <= *radius)
+            .map(|(i, c)| {
+                f64::from(u8::from(
+                    i >= mouth_start && det::hypot(c[1], c[2]) <= *radius,
+                ))
+            })
             .collect();
-        names.push(name.clone());
-        masks.push(mask);
-    }
-    let mut owner = vec![false; surface.areas().len()];
-    let mut traces = Vec::with_capacity(masks.len());
-    let mut patch_areas_m2 = Vec::with_capacity(masks.len());
-    for mask in &masks {
-        let area: f64 = mask
-            .iter()
-            .zip(surface.areas())
-            .filter(|(m, _)| **m)
-            .map(|(_, a)| a)
-            .sum();
-        if !(area > 0.0) {
-            return Err(bad(
-                "aperture",
-                area,
-                "selects at least one panel; refine the steps",
-            ));
-        }
-        for (taken, &m) in owner.iter_mut().zip(mask) {
-            if m && *taken {
-                return Err(bad("aperture", area, "apertures must not share panels"));
-            }
-            *taken |= m;
-        }
-        traces.push(
-            mask.iter()
-                .map(|&m| if m { 1.0 / area } else { 0.0 })
-                .collect(),
-        );
-        patch_areas_m2.push(area);
+        bind(name, coverage)?;
     }
     Ok(LathedApertureBody {
         surface,
@@ -217,6 +272,153 @@ pub fn lathed_aperture_body(spec: &LathedApertureSpec) -> Result<LathedApertureB
         traces,
         patch_areas_m2,
     })
+}
+
+fn wrap_angle(angle: f64) -> f64 {
+    let turn = core::f64::consts::TAU;
+    angle - turn * (angle / turn).round()
+}
+
+fn cylindrical_aperture_radii(
+    spec: &LathedApertureSpec,
+    stations: &[(f64, f64)],
+    facet: f64,
+    chord_per_radian: f64,
+) -> Result<Vec<f64>, BemError> {
+    let mut radii = Vec::with_capacity(spec.wall.len());
+    for (index, a) in spec.wall.iter().enumerate() {
+        let radius = radius_at(&spec.profile, a.axial_m);
+        let left = a.axial_m - a.radius_m;
+        let right = a.axial_m + a.radius_m;
+        let crosses_taper = |profile: &[(f64, f64)], r: f64| {
+            profile
+                .windows(2)
+                .any(|w| w[0].0 < right && w[1].0 > left && (w[0].1 != r || w[1].1 != r))
+        };
+        if crosses_taper(&spec.profile, radius) || crosses_taper(stations, facet * radius) {
+            return Err(bad(
+                "wall aperture",
+                a.axial_m,
+                "projection requires a cylindrical footprint on the body and mesh",
+            ));
+        }
+        let chart_radius = chord_per_radian * (facet * radius);
+        if a.radius_m >= core::f64::consts::PI * chart_radius {
+            return Err(bad(
+                "wall aperture",
+                a.radius_m,
+                "projection radius must be smaller than half the circumference",
+            ));
+        }
+        for b in &spec.wall[..index] {
+            let dx = a.axial_m - b.axial_m;
+            let r_sum = a.radius_m + b.radius_m;
+            if dx.abs() >= r_sum {
+                continue;
+            }
+            let turn = core::f64::consts::TAU;
+            let arc = chart_radius
+                * wrap_angle(a.azimuth_rad.rem_euclid(turn) - b.azimuth_rad.rem_euclid(turn));
+            if det::hypot(dx, arc) < r_sum {
+                return Err(bad(
+                    "wall aperture",
+                    a.axial_m,
+                    "circular footprints must not overlap",
+                ));
+            }
+        }
+        radii.push(chart_radius);
+    }
+    Ok(radii)
+}
+
+fn projected_wall_fraction(triangle: &[[f64; 3]; 3], a: &WallAperture, radius: f64) -> f64 {
+    let axial = triangle.map(|p| p[0] - a.axial_m);
+    let size = a.radius_m;
+    if axial.iter().all(|&x| x >= size) || axial.iter().all(|&x| x <= -size) {
+        return 0.0;
+    }
+    let turn = core::f64::consts::TAU;
+    let theta = triangle.map(|p| det::atan2(p[2], p[1]));
+    let first = wrap_angle(theta[0] - a.azimuth_rad.rem_euclid(turn));
+    let azimuth = theta.map(|t| first + wrap_angle(t - theta[0]));
+    // One triangle spans less than half a turn. Include the two neighboring
+    // images when it crosses the cut opposite the aperture center.
+    [-turn, 0.0, turn]
+        .into_iter()
+        .map(|shift| {
+            let arc = azimuth.map(|t| radius * (t + shift));
+            if arc.iter().all(|&s| s >= size) || arc.iter().all(|&s| s <= -size) {
+                return 0.0;
+            }
+            unit_disk_fraction(core::array::from_fn(|i| [axial[i] / size, arc[i] / size]))
+        })
+        .sum::<f64>()
+        .clamp(0.0, 1.0)
+}
+
+fn cross2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn dot2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+/// Signed double area swept from the origin by an oriented edge clipped to
+/// the disk. Green's theorem gives a chord term inside and sector terms
+/// outside. The flag identifies edges with positive length inside the disk.
+fn disk_edge(a: [f64; 2], b: [f64; 2]) -> (f64, bool) {
+    let angle = |a, b| det::atan2(cross2(a, b), dot2(a, b));
+    let delta = sub2(b, a);
+    let d2 = dot2(delta, delta);
+    let cross = cross2(a, delta);
+    let discriminant = d2 - cross * cross;
+    if discriminant <= 0.0 {
+        return (angle(a, b), false);
+    }
+    let midpoint = -dot2(a, delta) / d2;
+    let half = det::sqrt(discriminant) / d2;
+    let start = (midpoint - half).clamp(0.0, 1.0);
+    let end = (midpoint + half).clamp(0.0, 1.0);
+    if start >= end {
+        return (angle(a, b), false);
+    }
+    let at = |t: f64| [a[0] + t * delta[0], a[1] + t * delta[1]];
+    let p = if start == 0.0 { a } else { at(start) };
+    let q = if end == 1.0 { b } else { at(end) };
+    (angle(a, p) + cross2(p, q) + angle(q, b), true)
+}
+
+fn unit_disk_fraction([a, b, c]: [[f64; 2]; 3]) -> f64 {
+    if [a, b, c].iter().all(|&p| dot2(p, p) <= 1.0) {
+        return 1.0;
+    }
+    let area = cross2(sub2(b, a), sub2(c, a)).abs();
+    if !(area.is_finite() && area > 0.0) {
+        return f64::NAN;
+    }
+    let edges = [(a, b), (b, c), (c, a)];
+    let mut swept = 0.0;
+    let mut chord = false;
+    for (from, to) in edges {
+        let (value, inside) = disk_edge(from, to);
+        swept += value;
+        chord |= inside;
+    }
+    if !chord {
+        let winding = edges.map(|(from, to)| cross2(from, to));
+        if winding.iter().all(|&v| v > 0.0) || winding.iter().all(|&v| v < 0.0) {
+            swept = core::f64::consts::TAU;
+        } else {
+            return 0.0;
+        }
+    }
+    (swept.abs() / area).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -245,6 +447,72 @@ mod tests {
             ],
             end: Some(("end".into(), 0.0095)),
         }
+    }
+
+    #[test]
+    fn disk_projection_covers_analytic_intersections() {
+        let quarter = [[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]];
+        let enclosing = [[-3.0, -2.0], [3.0, -2.0], [0.0, 3.0]];
+        for (triangle, expected) in [
+            (quarter, core::f64::consts::PI / 8.0),
+            (enclosing, core::f64::consts::PI / 15.0),
+            ([[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]], 1.0),
+            ([[0.5, 1.5], [1.5, 0.5], [2.0, 2.0]], 0.0),
+            ([[1.0, -1.0], [2.0, 0.0], [1.0, 1.0]], 0.0),
+        ] {
+            let [a, b, c] = triangle;
+            for ordering in [[a, b, c], [a, c, b]] {
+                let fraction = unit_disk_fraction(ordering);
+                assert!(
+                    (fraction - expected).abs() < 1e-14,
+                    "{fraction} vs {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn projected_apertures_preserve_area_and_unit_flow_on_both_mesh_axes() {
+        for around in [12, 20, 28] {
+            for step in [0.001, 0.0015] {
+                let mut declaration = spec(around, step);
+                declaration.wall[0].azimuth_rad = -0.019;
+                declaration.wall[1].azimuth_rad = core::f64::consts::PI + 0.019;
+                let centroid = lathed_aperture_body(&declaration).unwrap();
+                let body = lathed_aperture_body_projected(&declaration).unwrap();
+                assert_eq!(body.names, centroid.names);
+                assert_eq!(body.surface.triangles(), centroid.surface.triangles());
+                assert_eq!(body.traces[2], centroid.traces[2]);
+                for (index, a) in declaration.wall.iter().enumerate() {
+                    let area = body.patch_areas_m2[index];
+                    let exact_area = core::f64::consts::PI * a.radius_m * a.radius_m;
+                    assert!((area / exact_area - 1.0).abs() < 1e-12);
+                    let trace = &body.traces[index];
+                    assert!(trace.iter().any(|&v| v > 0.0 && v * area < 0.99));
+                    let flow: f64 = trace
+                        .iter()
+                        .zip(body.surface.areas())
+                        .map(|(v, a)| v * a)
+                        .sum();
+                    assert!((flow - 1.0).abs() < 1e-12, "{flow}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn projected_apertures_refuse_overlapping_circles_and_tapered_support() {
+        let mut overlapping = spec(16, 0.002);
+        overlapping.wall[1].axial_m = 0.101;
+        overlapping.wall[1].azimuth_rad += core::f64::consts::TAU;
+        assert!(lathed_aperture_body_projected(&overlapping).is_err());
+
+        let mut tapered = spec(16, 0.002);
+        tapered.profile.insert(1, (0.15, 0.01));
+        tapered.profile[2].1 = 0.015;
+        assert!(lathed_aperture_body_projected(&tapered).is_err());
+        tapered.wall[1].axial_m = 0.12;
+        assert!(lathed_aperture_body_projected(&tapered).is_ok());
     }
 
     /// Unit flow, disjoint apertures, the right count, and patch areas that

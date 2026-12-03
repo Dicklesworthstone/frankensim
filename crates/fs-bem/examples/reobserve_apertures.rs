@@ -5,6 +5,8 @@
 //! volume flow and every receiver to `BemObservation`, solves the frequency
 //! samples in parallel, and runs the stock `bake_observation_transfers` over
 //! them. It writes OUT.kernels (pressure kernels only) and OUT.json.
+//! A tab-separated `wall_binding\tprojected` body row selects area-projected
+//! cylindrical wall traces for both `bake` and `harmonics`.
 //!
 //! `replay KERNELS FLOWS BIND OUTDIR` reads an aperture-flow file written by
 //! `music_render wind --aperture-flows`, decimates its mechanical-rate flows to
@@ -14,8 +16,11 @@
 //!
 //! No source is changed: the flows are replayed exactly as solved. The body,
 //! receivers, band and DFT ladder are explicit inputs; nothing is defaulted.
-use fs_bem::helmholtz::Medium;
-use fs_bem::lathed_apertures::{LathedApertureSpec, WallAperture, lathed_aperture_body};
+use fs_bem::helmholtz::{Medium, with_dense_workers};
+use fs_bem::lathed_apertures::{
+    LathedApertureBody, LathedApertureSpec, WallAperture, lathed_aperture_body,
+    lathed_aperture_body_projected,
+};
 use fs_bem::observation_transfers::{
     BemObservation, ProducerUncertainty, ReceiverSpec, SourceId, TransferDeclaration,
     bake_observation_transfers,
@@ -54,6 +59,18 @@ fn json_str(s: &str) -> String {
 struct Body {
     spec: LathedApertureSpec,
     medium: Medium,
+    project_wall: bool,
+}
+
+impl Body {
+    fn mesh(&self) -> Res<LathedApertureBody> {
+        let result = if self.project_wall {
+            lathed_aperture_body_projected(&self.spec)
+        } else {
+            lathed_aperture_body(&self.spec)
+        };
+        result.map_err(|e| format!("mesh: {e}"))
+    }
 }
 
 fn parse_body(text: &str) -> Res<Body> {
@@ -65,6 +82,7 @@ fn parse_body(text: &str) -> Res<Body> {
     }
     let (mut density, mut speed, mut around, mut step, mut fine) = (None, None, None, None, None);
     let (mut profile, mut wall, mut end) = (Vec::new(), Vec::new(), None);
+    let mut project_wall = None;
     for line in lines {
         let f = fields(line);
         match (f[0], f.len()) {
@@ -75,6 +93,13 @@ fn parse_body(text: &str) -> Res<Body> {
             ("around", 2) => around = Some(f[1].parse::<usize>().map_err(|e| e.to_string())?),
             ("axial_step_m", 2) => step = Some(num(f[1], "axial step")?),
             ("aperture_step_m", 2) => fine = Some(num(f[1], "aperture step")?),
+            ("wall_binding", 2) if project_wall.is_none() => {
+                project_wall = Some(match f[1] {
+                    "centroid" => false,
+                    "projected" => true,
+                    _ => return Err(format!("body: unknown wall binding {:?}", f[1])),
+                });
+            }
             ("profile", 3) => profile.push((num(f[1], "profile x")?, num(f[2], "profile r")?)),
             ("wall", 5) => wall.push(WallAperture {
                 name: f[1].to_string(),
@@ -95,6 +120,7 @@ fn parse_body(text: &str) -> Res<Body> {
     }
     let missing = |what: &str| format!("body: {what} row required");
     Ok(Body {
+        project_wall: project_wall.unwrap_or(false),
         spec: LathedApertureSpec {
             profile,
             around: around.ok_or_else(|| missing("around"))?,
@@ -140,6 +166,43 @@ fn flag<'a>(args: &'a [String], name: &str) -> Res<&'a str> {
     args.get(i + 1)
         .map(String::as_str)
         .ok_or_else(|| format!("{name} needs a value"))
+}
+
+fn solve_frequencies(
+    count: usize,
+    threads: usize,
+    solve: impl Fn(usize) -> (usize, Res<Vec<C64>>) + Sync,
+) -> Vec<(usize, Res<Vec<C64>>)> {
+    let frequency_workers = threads.max(1).min(count);
+    if frequency_workers == 0 {
+        return Vec::new();
+    }
+    // Use the remaining budget inside each dense solve when there are fewer
+    // frequencies than workers. Every frequency retains its original solve.
+    let dense_workers = threads.max(1) / frequency_workers;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..frequency_workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    with_dense_workers(dense_workers, || {
+                        let mut completed = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if index >= count {
+                                return completed;
+                            }
+                            completed.push(solve(index));
+                        }
+                    })
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("solver thread"))
+            .collect()
+    })
 }
 
 const SAMPLES_SCHEMA: &str = "frankensim-observation-samples-v1";
@@ -236,7 +299,7 @@ fn bake(args: &[String]) -> Res<()> {
     let body = parse_body(&body_text)?;
     let receivers = parse_receivers(&read_text(receivers_path)?)?;
     let t0 = Instant::now();
-    let mut mesh = lathed_aperture_body(&body.spec).map_err(|e| format!("mesh: {e}"))?;
+    let mut mesh = body.mesh()?;
     // --only keeps the named apertures as sources; every other aperture stays
     // meshed (and refined) but rigid, exactly like the rest of the wall.
     if let Some(i) = args.iter().position(|a| a == "--only") {
@@ -322,30 +385,14 @@ fn bake(args: &[String]) -> Res<()> {
         .filter(|k| !cache.contains_key(k))
         .collect();
     eprintln!("cached samples {loaded}, to solve {}", todo.len());
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let samples: Vec<(usize, Res<Vec<C64>>)> = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..threads.max(1))
-            .map(|_| {
-                s.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&key) = todo.get(i) else { break };
-                        let omega = core::f64::consts::TAU * fs_hz * key as f64 / finest as f64;
-                        let row = obs
-                            .frequency_sample(omega)
-                            .map_err(|e| format!("solve: {e}"));
-                        eprintln!("bin {key} done at {:.0} s", t0.elapsed().as_secs_f64());
-                        done.push((key, row));
-                    }
-                    done
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().expect("solver thread"))
-            .collect()
+    let samples = solve_frequencies(todo.len(), threads, |index| {
+        let key = todo[index];
+        let omega = core::f64::consts::TAU * fs_hz * key as f64 / finest as f64;
+        let row = obs
+            .frequency_sample(omega)
+            .map_err(|e| format!("solve: {e}"));
+        eprintln!("bin {key} done at {:.0} s", t0.elapsed().as_secs_f64());
+        (key, row)
     });
     let solved = samples.len();
     for (key, row) in samples {
@@ -708,7 +755,7 @@ fn harmonics(args: &[String]) -> Res<()> {
     let body_text = read_text(body_path)?;
     let body = parse_body(&body_text)?;
     let receivers = parse_receivers(&read_text(receivers_path)?)?;
-    let mesh = lathed_aperture_body(&body.spec).map_err(|e| format!("mesh: {e}"))?;
+    let mesh = body.mesh()?;
     let (rate, nodes, data) = read_flows(flows_path)?;
     let width = nodes.len();
     // Bound apertures are the sources, in BIND order; the rest stays rigid.
@@ -804,31 +851,13 @@ fn harmonics(args: &[String]) -> Res<()> {
         partials.len()
     );
     let t0 = Instant::now();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let solved: Vec<(usize, Res<Vec<C64>>)> = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..threads.max(1))
-            .map(|_| {
-                s.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&(k, f)) = partials.get(i) else {
-                            break;
-                        };
-                        let row = obs
-                            .frequency_sample(core::f64::consts::TAU * f)
-                            .map_err(|e| format!("solve: {e}"));
-                        eprintln!("partial {k} done at {:.0} s", t0.elapsed().as_secs_f64());
-                        done.push((i, row));
-                    }
-                    done
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().expect("solver thread"))
-            .collect()
+    let solved = solve_frequencies(partials.len(), threads, |index| {
+        let (k, frequency) = partials[index];
+        let row = obs
+            .frequency_sample(core::f64::consts::TAU * frequency)
+            .map_err(|e| format!("solve: {e}"));
+        eprintln!("partial {k} done at {:.0} s", t0.elapsed().as_secs_f64());
+        (index, row)
     });
     let mut rows = vec![None; partials.len()];
     for (i, row) in solved {

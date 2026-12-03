@@ -844,7 +844,10 @@ impl<'a> IterativeRadiation<'a> {
         gate: &CancelGate,
     ) -> Result<Self, IterativeError> {
         poll(gate)?;
-        if formulation == Formulation::PlainCbie {
+        // The explicit rigid law already belongs to the Neumann operator.
+        if formulation == Formulation::PlainCbie
+            && !matches!(admittance, super::bc::Admittance::Rigid)
+        {
             return Err(IterativeError::Invalid {
                 what: "Robin boundaries keep the Burton-Miller iterative owner",
             });

@@ -196,6 +196,8 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
 grid_drift = abs(pf_ladder[-1]["mean_nu_computed"] - pf_ladder[-2]["mean_nu_computed"]) / pf_ladder[-1]["mean_nu_computed"]
 assert grid_drift <= 0.005, (grid_drift, pf_ladder)
 
+pf_min_env = round(min(p["envelope_rel"] for p in pf_finest_points), 6)
+pf_max_env = round(max(p["envelope_rel"] for p in pf_finest_points), 6)
 pf_hash = hashlib.sha256(json.dumps(pf_finest_points, sort_keys=True).encode()).hexdigest()
 pf_receipt = {
     "schema": "frankensim.level-c-validation-receipt.v1",
@@ -207,11 +209,15 @@ pf_receipt = {
     "verdict": "pass",
     "acceptance_envelope": {
         "basis": "Pires-Fonseca 2024 Table 4 (3.0% Nu + 5.2% Re propagated at Re^0.52) plus digitized.tsv half-widths (+-0.15 Nu, +-75 Re)",
-        "max_allowed_rel": round(max(p["envelope_rel"] for p in pf_finest_points), 6),
-        "min_allowed_rel": round(min(p["envelope_rel"] for p in pf_finest_points), 6),
+        "max_allowed_rel": pf_max_env,
+        "min_allowed_rel": pf_min_env,
         "observed_max_rel": pf_ladder[-1]["max_rel_err"],
     },
-    "model_form_discrepancy": "Single periodic aluminum fin channel with isothermal base omits the two outer adiabatic Plexiglas lateral bypass walls and base thickness resistance, yielding a quantified +6.5% to +9.8% positive Nu bias within the 10.0%-12.2% combined experimental and digitization envelope.",
+    "model_form_discrepancy": (
+        "Single periodic aluminum fin channel with isothermal base omits the two outer adiabatic Plexiglas "
+        "lateral bypass walls and base thickness resistance, yielding a quantified +6.5% to +9.8% positive "
+        f"Nu bias within the {pf_min_env * 100:.1f}%-{pf_max_env * 100:.1f}% combined experimental and digitization envelope."
+    ),
     "ladder": pf_ladder,
     "points": pf_finest_points,
     "grid_convergence_rel": round(grid_drift, 6),

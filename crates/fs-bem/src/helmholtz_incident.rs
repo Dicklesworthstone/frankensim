@@ -12,7 +12,7 @@
 //! motion at pressure nulls. Source stress, not a squared velocity phasor, is
 //! the input. The original body solve supplies the boundary response once.
 //! On a stationary wall, `v_total=-Y*p_total`, hence the scattered solve's
-//! drive is `-v_incident-Y*p_incident`. Both original BM rows receive it.
+//! drive is `-v_incident-Y*p_incident` through the declared boundary owner.
 //!
 //! The source may be outside any number of admitted closed components.
 //! Interior sources, surface-touching sources and singular receivers refuse.
@@ -1171,6 +1171,58 @@ mod tests {
         assert!(
             errors[2] < 0.02,
             "finite-source complex sphere error: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn rigid_cbie_incident_path_preserves_neumann_pressure_and_rigid_work() {
+        let surface = SpherePanels::icosphere(1.0, 3).unwrap();
+        let k = 0.7;
+        let medium = Medium::air();
+        let sources = [source([0.0, 0.0, 3.0])];
+        let incident = IncidentField::Monopoles(&sources);
+        let options = IterativeOptions {
+            tol: 1e-10,
+            leaf_capacity: 32,
+            ..IterativeOptions::default()
+        };
+        let gate = CancelGate::new_clock_free();
+        let (scattered, report, _) = solve_scattering_iterative(
+            &surface,
+            k,
+            medium,
+            Admittance::Rigid,
+            incident,
+            0.01,
+            Formulation::PlainCbie,
+            &options,
+            &gate,
+        )
+        .unwrap();
+        let drive = IncidentTraces::from_field(&surface, k, medium, incident, 0.01)
+            .unwrap()
+            .drive(Admittance::Rigid)
+            .unwrap();
+        let (direct, _, _) = crate::helmholtz::solve_radiation_iterative(
+            &surface,
+            k,
+            medium,
+            &drive,
+            Formulation::PlainCbie,
+            &options,
+            &gate,
+        )
+        .unwrap();
+
+        assert!(report.converged);
+        same_bits(&scattered.solution.scattered.pressure, &direct.pressure);
+        assert_eq!(scattered.solution.absorbed_power_w, 0.0);
+        assert!(
+            scattered
+                .solution
+                .total_normal_velocity_m_s()
+                .iter()
+                .all(|&v| v == C64::ZERO)
         );
     }
 

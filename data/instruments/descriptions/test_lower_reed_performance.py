@@ -255,6 +255,31 @@ class OptionalCardRows(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "is not one of the per-note keys"):
             lower.check_per_note_keys({"at.e3.observer.law": "none"}, {"e3"})
 
+    def test_per_area_mode_refuses_literal_reed_override_and_bad_interaction_mutual(self):
+        desc = description()
+        desc["at.e3.reed.mass_kg"] = "5e-6"
+        with self.assertRaisesRegex(SystemExit, "at.e3.reed.mass_kg"):
+            lower.reed_record(desc, "e3")
+        desc = description()
+        desc["tonehole.interaction_law"] = "tmmi"
+        desc["tonehole.interaction_epsilon"] = "2 bogus"
+        with self.assertRaisesRegex(SystemExit, "tonehole.interaction_epsilon"):
+            lower.tail_rows(desc, SEGMENTS, "e3")
+
+    def test_unknown_requested_fingering_on_cli_is_refused(self):
+        import subprocess
+        import sys
+        import tempfile
+        root = Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as out:
+            proc = subprocess.run(
+                [sys.executable, "-I", str(Path(__file__).with_name("lower_reed_performance.py")),
+                 "data/instruments/descriptions/bassoon/description.tsv", out, "d2,zz9"],
+                cwd=root, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("no fingering zz9", proc.stderr)
+
 
 class ClarinetCardsAreGenerated(unittest.TestCase):
     """The committed clarinet cards and their index are what the description lowers to, byte for byte."""
