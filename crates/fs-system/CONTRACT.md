@@ -344,6 +344,20 @@ constructors:
   A held force on a viscous bushing or film, a history that is not
   constant, a source in other units and two sources on one component are
   refused by name.
+  Bodies in either network accept external sources on `force_x`, `force_y`,
+  `force_z` (world-frame forces at the centre of mass, N) and `torque_x`,
+  `torque_y`, `torque_z` (body-frame torques, N m). Constant, step, harmonic,
+  and piecewise-linear histories supply the interval mean held by the native
+  owner for each accepted step. Step changes and table knots are scheduled
+  boundaries; coincident events are deduplicated, and sources on the same
+  body axis add in declaration order. The native conjugate rates book their
+  boundary work, including recovery. Unspecified axes are zero; a body has
+  a torque port only when a torque source is declared. Source-free networks
+  retain their original zero-force path. These ports do not change the
+  default one-dimensional lowering of bodies outside a bushing network.
+  The spatial-source lowering tests check total momentum against analytic
+  history integrals, rotated force/torque frames and recovered kinetic work,
+  exact event times, wrong-unit refusals and unchanged unforced motion.
 - `owners::thermal`: thermal solids whose material card names a registered
   caloric law lower to the cells of one fs-thermal `ThermalTimeline`. The
   card picks the path: a model-bearing card on a thermal-only `Solid` moves

@@ -15,8 +15,13 @@
 //! temperature and stays there (one-way coupling). The network checks impulse,
 //! work and speed to the bodies' shared absolute tolerance, relaxes at most
 //! their `max_work_units` pairs, and takes one source substep per step. Its
-//! body forces are bound to zero; a bushing's heat goes where its loss
-//! routes send it, all of it to `unallocated` when it has none.
+//! body forces are zero unless sources on `force_x`, `force_y`, `force_z`
+//! prescribe world-frame forces [N]. Sources on `torque_x`, `torque_y`,
+//! `torque_z` prescribe body-frame torques [N m]. Each native step holds
+//! the interval mean of the declared histories; step changes and table knots
+//! end a step, and sources on the same axis add in declaration order. A
+//! bushing's heat goes where its loss routes send it, all of it to
+//! `unallocated` when it has none.
 //!
 //! A relaxation bushing has a viscous bushing's damping and, for each branch
 //! `k = 0, 1, ...` while its card has `relaxation_time_<k>` (s), a diagonal
@@ -89,12 +94,13 @@ use super::{
     RELAXATION_BUSHING_FAMILY, Scoped, State, VISCOUS_BUSHING_FAMILY, family_entry, is_bushing,
     owning_part, route_bushing, route_state, slot, unallocated,
 };
+use crate::elements::Waveform;
 use crate::lowering::{
     AREA_DIMS, CardStore, DAMPING_DIMS, GroupLoweringContext, GroupSelection, INERTIA_DIMS,
     InterfaceCardEntry, LENGTH_DIMS, LoweredGroupOutput, LoweringError, LoweringGraph, MASS_DIMS,
     Observed, STIFFNESS_DIMS, SourceLoweringReceipt, TEMPERATURE_DIMS, TIME_DIMS,
     TORSIONAL_DAMPING_DIMS, TORSIONAL_STIFFNESS_DIMS, VOLUME_DIMS, geometry_volume_m3,
-    record_time_history_provenance,
+    record_time_history_provenance, time_history_to_waveform,
 };
 use crate::{NodeId, RouteTemperature, System};
 
@@ -114,6 +120,9 @@ type Memory = Vec<Bank>;
 /// A connector's held force and couple in its first body's axes, or `None`
 /// when it holds nothing.
 type Held = Option<[f64; 6]>;
+/// Each body's world-frame forces and body-frame torques; sources on one
+/// axis add in declaration order. An empty axis has zero effort.
+type BodyLoad = [Vec<Waveform>; 6];
 /// The network's damping law, when its bushings follow temperature.
 type Law = Option<Rc<dyn DampingLaw>>;
 /// A temperature shift's band: its reference, lowest and highest [K].
@@ -151,6 +160,10 @@ const BRANCH: [(&str, Dims, Dims); 6] = [
 const HELD: [&str; 6] = [
     "drive_x", "drive_y", "drive_z", "couple_x", "couple_y", "couple_z",
 ];
+/// External effort ports on a body already owned by this network.
+const BODY_LOAD: [&str; 6] = [
+    "force_x", "force_y", "force_z", "torque_x", "torque_y", "torque_z",
+];
 /// Working memory one network step may hold: a resource cap, not physics.
 const LIVE_BYTES: usize = 64 << 20;
 
@@ -173,15 +186,17 @@ pub(crate) fn select(
         };
         selection.parts.extend([a, b]);
     }
-    let held = |target: &SourceTarget| match target {
+    let prescribed = |target: &SourceTarget| match target {
         SourceTarget::Port { entity, port } => {
             let bushing = |&index: &usize| input.interfaces[index].entity == *entity;
-            HELD.contains(&port.as_str()) && selection.interfaces.iter().any(bushing)
+            (HELD.contains(&port.as_str()) && selection.interfaces.iter().any(bushing))
+                || (BODY_LOAD.contains(&port.as_str())
+                    && slot(input, &selection.parts, *entity).is_some())
         }
         SourceTarget::Parameter(_) => false,
     };
     let sources = input.sources.iter().enumerate();
-    let sources = sources.filter(|(_, source)| held(&source.target));
+    let sources = sources.filter(|(_, source)| prescribed(&source.target));
     selection.sources = sources.map(|(index, _)| index).collect();
     selection.parts.sort_unstable();
     selection.parts.dedup();
@@ -278,71 +293,137 @@ pub(crate) fn lower(
         gravity.map_err(|err| Scoped::new("environment", "gravity").invalid(format!("{err:?}")))?;
     let controls = controls(tolerance, properties.len(), links.len(), work);
     let entities: Vec<EntityId> = parts.iter().map(|&p| input.parts[p].entity).collect();
-    let held: &[_] = &holds(ctx, memory, &mut out)?;
-    let (bodies, bank) = ((properties, states), (links, memory.then_some(bank), held));
+    let (held, loads) = sources(ctx, memory, &mut out)?;
+    let torqued: Vec<usize> = loads
+        .iter()
+        .enumerate()
+        .filter(|(_, load)| load[3..].iter().any(|axis| !axis.is_empty()))
+        .map(|(body, _)| body)
+        .collect();
+    let (bodies, bank) = (
+        (properties, states),
+        (links, memory.then_some(bank), held.as_slice()),
+    );
     let law = damping(following, label)?;
-    let node = add_network(graph, &entities, bodies, bank, (gravity, controls, law))?;
+    let node = add_network(
+        graph,
+        (&entities, &torqued),
+        bodies,
+        bank,
+        (gravity, controls, law),
+    )?;
     for &entity in &entities[1..] {
         graph.entity_nodes.entry(entity).or_default().push(node);
     }
-    for body in 0..entities.len() {
-        let force = graph.port(node, &format!("force{body}"))?;
-        graph.bind_zero_boundary(force);
-    }
-    bushing_ports(ctx, graph, (node, held))?;
+    body_ports(graph, node, loads)?;
+    bushing_ports(ctx, graph, (node, &held))?;
     Ok(out)
 }
 
-/// Each connector's held force and couple in its first body's axes, from
-/// the constant sources on its bushing's ports (any other component 0), or
-/// `None` for a connector that holds nothing; one receipt per source.
-fn holds(
+/// The connectors' held wrenches and bodies' external effort programs,
+/// with receipts in exactly the selected sources' declaration order.
+fn sources(
     ctx: &GroupLoweringContext<'_>,
     memory: bool,
     out: &mut LoweredGroupOutput,
-) -> Result<Vec<Held>, LoweringError> {
+) -> Result<(Vec<Held>, Vec<BodyLoad>), LoweringError> {
     let input = ctx.draft.input();
     let interfaces = &ctx.selection.interfaces;
     let mut held: Vec<Option<[Option<f64>; 6]>> = vec![None; interfaces.len()];
+    let mut loads: Vec<BodyLoad> = (0..ctx.selection.parts.len())
+        .map(|_| core::array::from_fn(|_| Vec::new()))
+        .collect();
     for &index in &ctx.selection.sources {
         let source = &input.sources[index];
         let mut it = Scoped::new("source", &source.name);
         let SourceTarget::Port { entity, port } = &source.target else {
             return Err(it.invalid("a held force targets a bushing's port"));
         };
-        let bushing = |&i: &usize| input.interfaces[i].entity == *entity;
-        let link = interfaces.iter().position(bushing);
-        let (Some(link), Some(axis)) = (link, HELD.iter().position(|name| name == port)) else {
-            return Err(it.invalid("a held force targets a bushing's port"));
-        };
-        if !memory {
-            return Err(it.invalid("a held force needs a `relaxation-bushing` card"));
-        }
-        let TimeHistory::Constant(value) = &source.history else {
-            return Err(it.invalid("a held force is constant"));
-        };
         let kind = [
             PortKind::MechanicalForceVelocity,
             PortKind::RotationalTorqueAngularVelocity,
         ];
-        if value.dims != kind[axis / 3].canonical_effort_dimensions() {
-            let (what, unit) = [("a force", "N"), ("a couple", "N m")][axis / 3];
-            return Err(it.invalid(format!("`{port}` holds {what} [{unit}]")));
+        let dims = record_time_history_provenance(&it.item, &source.history, &mut it.r);
+        if let Some(axis) = BODY_LOAD.iter().position(|name| name == port) {
+            let body = slot(input, &ctx.selection.parts, *entity);
+            let body = body.ok_or_else(|| it.invalid("an external load targets a network body"))?;
+            if dims != kind[axis / 3].canonical_effort_dimensions() {
+                let frame = ["a world-frame force [N]", "a body-frame torque [N m]"][axis / 3];
+                return Err(it.invalid(format!("`{port}` prescribes {frame}")));
+            }
+            loads[body][axis].push(time_history_to_waveform(&it.item, &source.history)?);
+        } else {
+            let bushing = |&i: &usize| input.interfaces[i].entity == *entity;
+            let link = interfaces.iter().position(bushing);
+            let (Some(link), Some(axis)) = (link, HELD.iter().position(|name| name == port)) else {
+                return Err(it.invalid("a held force targets a bushing's port"));
+            };
+            if !memory {
+                return Err(it.invalid("a held force needs a `relaxation-bushing` card"));
+            }
+            let TimeHistory::Constant(value) = &source.history else {
+                return Err(it.invalid("a held force is constant"));
+            };
+            if dims != kind[axis / 3].canonical_effort_dimensions() {
+                let (what, unit) = [("a force", "N"), ("a couple", "N m")][axis / 3];
+                return Err(it.invalid(format!("`{port}` holds {what} [{unit}]")));
+            }
+            let wrench = held[link].get_or_insert([None; 6]);
+            if wrench[axis].replace(value.value).is_some() {
+                return Err(it.invalid(format!("a bushing holds one source on `{port}`")));
+            }
         }
-        let wrench = held[link].get_or_insert([None; 6]);
-        if wrench[axis].replace(value.value).is_some() {
-            return Err(it.invalid(format!("a bushing holds one source on `{port}`")));
-        }
-        record_time_history_provenance(&it.item, &source.history, &mut it.r);
         out.sources.push(SourceLoweringReceipt {
             source_name: source.name.clone(),
             target_description: format!("{}.{port}", entity.token()),
-            created_nodes: vec![RELAXATION.to_owned()],
+            created_nodes: vec![if memory { RELAXATION } else { NETWORK }.to_owned()],
             parameter_sources: it.r.finish().1,
         });
     }
     let zero = |wrench: [Option<f64>; 6]| wrench.map(|value| value.unwrap_or(0.0));
-    Ok(held.into_iter().map(|wrench| wrench.map(zero)).collect())
+    Ok((
+        held.into_iter().map(|wrench| wrench.map(zero)).collect(),
+        loads,
+    ))
+}
+
+/// Bind authored scalar effort programs to the owner's vector ports. The
+/// owner holds their interval means, so all impulse reaches the body; its
+/// native conjugate rate accounts for the work of that held effort.
+fn body_ports(
+    graph: &mut LoweringGraph,
+    node: NodeId,
+    loads: Vec<BodyLoad>,
+) -> Result<(), LoweringError> {
+    for (body, [fx, fy, fz, tx, ty, tz]) in loads.into_iter().enumerate() {
+        for (name, axes) in [("force", [fx, fy, fz]), ("torque", [tx, ty, tz])] {
+            let driven = axes.iter().any(|programs| !programs.is_empty());
+            if name == "torque" && !driven {
+                continue;
+            }
+            let port = graph.port(node, &format!("{name}{body}"))?;
+            if !driven {
+                graph.bind_zero_boundary(port);
+                continue;
+            }
+            let mut events: Vec<f64> = axes
+                .iter()
+                .flatten()
+                .flat_map(Waveform::event_times_s)
+                .collect();
+            events.sort_by(f64::total_cmp);
+            events.dedup();
+            let effort = move |t_s: f64, dt_s: f64, out: &mut [f64]| {
+                for (value, programs) in out.iter_mut().zip(&axes) {
+                    *value = programs.iter().map(|wave| wave.mean(t_s, dt_s)).sum();
+                }
+            };
+            graph
+                .builder_mut()
+                .scheduled_boundary(port, Box::new(effort), events)?;
+        }
+    }
+    Ok(())
 }
 
 /// Each bushing's ports on its entity: `heat`, whose heat goes to
@@ -399,7 +480,7 @@ fn bushing_ports(
 /// With `law`, its damping follows temperature.
 fn add_network(
     graph: &mut LoweringGraph,
-    entities: &[EntityId],
+    (entities, torqued): (&[EntityId], &[usize]),
     (properties, states): (Vec<MassProperties>, Vec<RigidBodyState>),
     (links, memory, held): (Vec<ViscousNetworkLink>, Option<Memory>, &[Held]),
     (gravity, controls, law): (Gravity, ViscousNetworkMotionControls, Law),
@@ -412,8 +493,13 @@ fn add_network(
             }
             None => ViscousNetwork::new(properties, links, gravity, controls),
         };
-        let network =
+        let mut network =
             network.map_err(|err| Scoped::new("network", NETWORK).invalid(format!("{err:?}")))?;
+        for &body in torqued {
+            network = network
+                .torqued(body)
+                .map_err(|err| Scoped::new("network", NETWORK).invalid(format!("{err:?}")))?;
+        }
         let node = graph.add(NETWORK, Some(entities[0]), network, states)?;
         observe_bodies(
             graph,
@@ -475,6 +561,9 @@ fn add_network(
         let all = all.ok_or_else(|| Scoped::new("network", RELAXATION).invalid(mixed))?;
         let law = Rc::new(CardShift(all));
         network = network.shifted(law).map_err(|err| fail(&err))?;
+    }
+    for &body in torqued {
+        network = network.torqued(body).map_err(|err| fail(&err))?;
     }
     let state = RelaxationState {
         bodies: states,
