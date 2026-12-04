@@ -64,7 +64,7 @@ async function fixture(t, body) {
   const source = [
     '#!/usr/bin/env node',
     "import assert from 'node:assert/strict';",
-    "import {readFileSync, writeFileSync} from 'node:fs';",
+    "import {readFileSync, renameSync, writeFileSync} from 'node:fs';",
     "import {isAbsolute, dirname} from 'node:path';",
     'const args = process.argv.slice(2);',
     'const output = ' + JSON.stringify(output) + ';',
@@ -75,7 +75,7 @@ async function fixture(t, body) {
     "  const source = readFileSync(args[2], 'utf8');",
     '  const scene = JSON.parse(source);',
     "  if (scene.schema === 'frankensim.system.v0') assert.equal(source.trim(), JSON.stringify(scene));",
-    '  writeFileSync(receipt, JSON.stringify({args, source, pid:process.pid}));',
+    "  writeFileSync(receipt + '.tmp', JSON.stringify({args, source, pid:process.pid})); renameSync(receipt + '.tmp', receipt);",
     body,
     '} else {',
     "  assert.equal(args[0], '--demo');",
