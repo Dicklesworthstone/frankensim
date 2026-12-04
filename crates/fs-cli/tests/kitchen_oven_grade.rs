@@ -46,11 +46,15 @@ use fs_cli::kitchen_appliance::{
     run_oven_cook, with_cx,
 };
 use fs_cli::kitchen_food::{
-    ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, find_food_card,
+    Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Skin, Surface,
+    find_food_card,
 };
+use fs_multiphase::MOLAR_MASS_H2O_KG_MOL;
+use fs_porous::solver1d::saturation_vapor_pressure_water_pa;
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
 };
+use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
 
 /// KQ0 conservation ceiling used by every kitchen grade.
 const KQ0_LIMIT: f64 = 1.0e-9;
@@ -1381,4 +1385,358 @@ fn potato_shape_factor_against_the_equal_volume_sphere() {
     let (coarse, fine) = (ratio_at(N), ratio_at(48));
     println!("case=potato-shape-grid aspect=1.8 bi={bi} n32={coarse:.5} n48={fine:.5}");
     assert!((coarse - fine).abs() < 0.005, "{coarse} vs {fine}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic (frankensim-jm0o9.1.12.6): F1496 heavy-load brackets, one factor at a time
+// ---------------------------------------------------------------------------------------------
+
+/// What one bracket arm of a convection heavy load did: model outputs only.
+#[derive(Debug, Clone, Copy)]
+struct Arm {
+    cook_s: f64,
+    mass_change: f64,
+    cavity_low_k: f64,
+    cook_electric_j: f64,
+    energy_residual_rel: f64,
+    /// Water the load gave off over the cook [kg] (negative: it took up condensate).
+    food_water_out_kg: f64,
+    /// Vapour the exhaust carried out of the cavity [kg].
+    vented_vapour_kg: f64,
+    /// Vapour the room air drawn in brought [kg].
+    room_vapour_in_kg: f64,
+    /// Vapour in the cavity at load-in and when the load is done [kg].
+    cavity_vapour_kg: [f64; 2],
+    /// Highest vapour mole fraction of the cavity gas.
+    peak_vapour_fraction: f64,
+    /// Heat through the load's faces [J].
+    food_face_heat_j: f64,
+    /// Enthalpy carried into the load by the water crossing its faces [J] (vapour leaving is
+    /// negative).
+    food_vapour_enthalpy_j: f64,
+}
+
+/// [`run_oven_cook`]'s loop for a convection load, step for step, with the cavity's vapour
+/// either held at the room's vapour pressure as the model holds it (an unlimited exhaust), or,
+/// with `vent_closed`, a moisture node at the site pressure: the load's water goes into it,
+/// expansion and that vapour push out gas of the cavity's own composition, contraction draws in
+/// room air, and the load's face sees rh = x_v p / p_sat(T_cavity), at most 1. At load-in the
+/// cavity holds room air (the door was open).
+#[allow(clippy::too_many_lines)]
+fn bracket_cook(spec: &OvenSpec, test: &OvenCookTest, vent_closed: bool) -> Result<Arm, String> {
+    with_cx(SEED, |cx| {
+        let (room_k, p_pa, dt, mode) = (test.room_k, test.p_pa, test.step_s, test.mode);
+        assert!(
+            mode == OvenMode::Convection,
+            "brackets run convection loads"
+        );
+        let mut oven = Oven::new(spec, room_k, p_pa)?;
+        let e_start = oven.stored_energy_j(mode)?;
+        let (mut t, mut input, mut port) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let limit = 4.0 * 3_600.0;
+        while oven.cavity_k() < test.setpoint_k {
+            if t > limit {
+                return Err("the oven did not preheat within four hours".to_owned());
+            }
+            let st = oven.step(mode, dt, test.setpoint_k, room_k, 0.0, 0.0, 0.0, false)?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.steam_out_j;
+            t += dt;
+        }
+        let settle_end = t + test.settle_s;
+        while t < settle_end - 1.0e-9 {
+            let st = oven.step(mode, dt, test.setpoint_k, room_k, 0.0, 0.0, 0.0, false)?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.steam_out_j;
+            t += dt;
+        }
+        let load_kg = test.piece_kg * test.pieces as f64;
+        let mut body = FoodBody::new(&test.food, test.food_t0_k, load_kg)?;
+        let h = spec.food_h_w_m2_k;
+        let pans_c = test.pans_kg * test.pans_cp_j_kg_k;
+        let mut pans_k = room_k;
+        let placed = t;
+        let room_x = test.room_rh * saturation_vapor_pressure_water_pa(room_k) / p_pa;
+        let gas_mol =
+            |t_k: f64| p_pa * spec.volume_m3() / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * t_k);
+        let mut n_gas = gas_mol(oven.cavity_k());
+        let mut n_vap = n_gas * room_x;
+        let mut arm = Arm {
+            cook_s: f64::NAN,
+            mass_change: f64::NAN,
+            cavity_low_k: f64::INFINITY,
+            cook_electric_j: 0.0,
+            energy_residual_rel: f64::NAN,
+            food_water_out_kg: 0.0,
+            vented_vapour_kg: 0.0,
+            room_vapour_in_kg: 0.0,
+            cavity_vapour_kg: [n_vap * MOLAR_MASS_H2O_KG_MOL, f64::NAN],
+            peak_vapour_fraction: room_x,
+            food_face_heat_j: 0.0,
+            food_vapour_enthalpy_j: 0.0,
+        };
+        loop {
+            let cooked = t - placed;
+            if cooked > test.max_cook_s {
+                return Err(format!(
+                    "the load's centre reached {:.2} K of {:.2} K in {cooked:.0} s",
+                    body.core_k(),
+                    test.done_k
+                ));
+            }
+            let cavity_k = oven.cavity_k();
+            let rh = if vent_closed {
+                (n_vap / n_gas * p_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0)
+            } else {
+                (test.room_rh * saturation_vapor_pressure_water_pa(room_k)
+                    / saturation_vapor_pressure_water_pa(cavity_k))
+                .min(1.0)
+            };
+            let surface = Surface::Air {
+                t_k: cavity_k,
+                rh,
+                h_w_m2_k: h,
+            };
+            let fs = body.step(dt, Boundary::all(surface, p_pa), cx)?;
+            arm.food_water_out_kg += fs.water_out_kg;
+            arm.food_face_heat_j += fs.heat_in_j;
+            arm.food_vapour_enthalpy_j += fs.stream_enthalpy_in_j;
+            let pans_j = if pans_c > 0.0 {
+                let tau = pans_c / (h * test.pans_m2).max(f64::MIN_POSITIVE);
+                let next = cavity_k + (pans_k - cavity_k) * (-dt / tau).exp();
+                let j = pans_c * (next - pans_k);
+                pans_k = next;
+                j
+            } else {
+                0.0
+            };
+            let st = oven.step(
+                mode,
+                dt,
+                test.setpoint_k,
+                room_k,
+                fs.heat_in_j,
+                0.0,
+                pans_j,
+                false,
+            )?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.food_j - st.pans_j - st.steam_out_j;
+            arm.cook_electric_j += st.electric_j;
+            t += dt;
+            arm.cavity_low_k = arm.cavity_low_k.min(oven.cavity_k());
+            // The cavity's gas at its new temperature.
+            let held = gas_mol(oven.cavity_k());
+            if vent_closed {
+                let added = fs.water_out_kg / MOLAR_MASS_H2O_KG_MOL;
+                n_vap += added;
+                let mixed = n_gas + added;
+                if mixed > held {
+                    let out = (mixed - held) * n_vap / mixed;
+                    n_vap -= out;
+                    arm.vented_vapour_kg += out * MOLAR_MASS_H2O_KG_MOL;
+                } else {
+                    let room_in = (held - mixed) * room_x;
+                    n_vap += room_in;
+                    arm.room_vapour_in_kg += room_in * MOLAR_MASS_H2O_KG_MOL;
+                }
+            } else {
+                // The unlimited exhaust: every gram the load gives off leaves, and the cavity
+                // keeps the room's vapour fraction.
+                arm.vented_vapour_kg += fs.water_out_kg;
+                let room_in = (held - n_gas) * room_x;
+                n_vap += room_in;
+                if room_in > 0.0 {
+                    arm.room_vapour_in_kg += room_in * MOLAR_MASS_H2O_KG_MOL;
+                } else {
+                    arm.vented_vapour_kg -= room_in * MOLAR_MASS_H2O_KG_MOL;
+                }
+            }
+            n_gas = held;
+            arm.peak_vapour_fraction = arm.peak_vapour_fraction.max(n_vap / n_gas);
+            if body.core_k() >= test.done_k {
+                break;
+            }
+        }
+        arm.cook_s = t - placed;
+        arm.mass_change = -body.mass_loss_fraction();
+        arm.cavity_vapour_kg[1] = n_vap * MOLAR_MASS_H2O_KG_MOL;
+        arm.energy_residual_rel =
+            ((oven.stored_energy_j(mode)? - e_start) - port).abs() / input.max(f64::MIN_POSITIVE);
+        Ok(arm)
+    })
+}
+
+/// frankensim-jm0o9.1.12.6: the F1496 heavy load as labelled brackets, one factor at a time,
+/// with the 2x2 of face mass transfer and venting declared on the bead before the run:
+///
+/// - A0, the model as it is;
+/// - A1, the cavity coefficient at 40 W/(m^2 K) (food and pans, as the model uses it);
+/// - A2, the card's skin removed (the face exchanges vapour through the air film alone);
+/// - A3, the face's mass transfer suppressed (the skin's permeances at 1e-12 m/s);
+/// - A4, the vent closed (the cavity's own moisture node instead of the room's vapour);
+/// - A5, A3 and A4 together.
+///
+/// Planted checks: with the vent as it is, the replica of the cook loop reproduces
+/// [`run_oven_cook`] (relative 1e-12) in every arm; the card edits do what they say; A5 equals
+/// A3, since with no vapour exchange the vent route has nothing to act on; every arm's oven
+/// energy books and the closed cavity's water books close. Model outputs only: no measured value
+/// is read or printed, and no value is adopted from these brackets.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn oven_brackets_on_the_f1496_heavy_load() {
+    let load = &LOADS[0];
+    assert_eq!(load.reference, CONVECTION_OVEN);
+    let r = load_reference(load.dir, load.reference);
+    let class = calibrate(&r);
+    let reps = replicates(&r, load.key);
+    let base = spec(&r, class, element_w(&r));
+    let mut h40 = base.clone();
+    h40.food_h_w_m2_k = 40.0;
+
+    // The card as the model reads it, without its skin, and with its skin sealed.
+    let (_, card_text) = find_food_card(&repo_root(), load.card).expect("potato card");
+    let is_skin_row = |l: &str| l.split('\t').nth(1) == Some("skin");
+    assert!(
+        card_text.lines().filter(|l| is_skin_row(l)).count() >= 4,
+        "the russet card carries a skin"
+    );
+    let mut bare_text = String::new();
+    for l in card_text.lines().filter(|l| !is_skin_row(l)) {
+        bare_text.push_str(l);
+        bare_text.push('\n');
+    }
+    let sealed_text: String = card_text
+        .lines()
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            if f.len() == 5
+                && f[0] == "parameter"
+                && f[1] == "skin"
+                && f[2].starts_with("permeance_")
+            {
+                format!("{}\t{}\t{}\t1e-12\t{}\n", f[0], f[1], f[2], f[4])
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    let with_card = |text: &str| {
+        let mut test = cook_test(&r, load, &reps);
+        test.food.card = FoodCard::parse(load.card, text).expect("edited card parses");
+        test
+    };
+    let skin = cook_test(&r, load, &reps);
+    let (bare, sealed) = (with_card(&bare_text), with_card(&sealed_text));
+    let skin_of = |t: &OvenCookTest| Skin::from_card(&t.food.card).expect("skin rows");
+    assert!(skin_of(&skin).is_some(), "the model's card has its skin");
+    assert!(skin_of(&bare).is_none(), "the bare card has no skin");
+    let sealed_skin = skin_of(&sealed).expect("the sealed card keeps a skin");
+    assert!(
+        sealed_skin.permeance_m_s(300.0) <= 1e-12 && sealed_skin.permeance_m_s(400.0) <= 1e-12,
+        "the sealed skin passes nothing"
+    );
+
+    let arms: [(&str, &str, &OvenSpec, &OvenCookTest, bool); 6] = [
+        ("A0", "model", &base, &skin, false),
+        ("A1", "h=40", &h40, &skin, false),
+        ("A2", "skin-removed", &base, &bare, false),
+        ("A3", "face-mass-transfer-suppressed", &base, &sealed, false),
+        ("A4", "vent-closed", &base, &skin, true),
+        ("A5", "suppressed+vent-closed", &base, &sealed, true),
+    ];
+    let mut done: Vec<(&str, Option<Arm>)> = Vec::new();
+    for (name, factor, s, test, vent_closed) in arms {
+        let arm = bracket_cook(s, test, vent_closed);
+        if !vent_closed {
+            let model = with_cx(SEED, |cx| run_oven_cook(s, test, cx));
+            match (&arm, &model) {
+                (Ok(a), Ok(m)) => {
+                    for (what, x, y) in [
+                        ("cook", a.cook_s, m.cook_s),
+                        ("mass change", a.mass_change, m.food_mass_change),
+                        ("cavity low", a.cavity_low_k, m.cavity_low_k),
+                        ("electricity", a.cook_electric_j, m.cook_electric_j),
+                    ] {
+                        assert!(
+                            (x - y).abs() <= 1e-12 * y.abs(),
+                            "{name}: the replica's {what} {x} is not the model's {y}"
+                        );
+                    }
+                }
+                (Err(a), Err(m)) => assert_eq!(a, m, "{name}: the replica fails differently"),
+                _ => panic!(
+                    "{name}: replica {arm:?} against model {:?}",
+                    model.as_ref().map(|m| m.cook_s)
+                ),
+            }
+        }
+        match arm {
+            Ok(a) => {
+                println!(
+                    "case=oven-bracket arm={name} factor={factor} cook_min={:.2} \
+                     mass_change={:.5} cavity_low_k={:.2} kwh={:.4} residual={:.2e} \
+                     food_water_out_kg={:.4} vented_kg={:.4} room_vapour_in_kg={:.5} \
+                     cavity_vapour_kg={:.5}..{:.5} peak_x_v={:.4} face_heat_mj={:.4} \
+                     vapour_enthalpy_mj={:.4}",
+                    a.cook_s / 60.0,
+                    a.mass_change,
+                    a.cavity_low_k,
+                    a.cook_electric_j / 3.6e6,
+                    a.energy_residual_rel,
+                    a.food_water_out_kg,
+                    a.vented_vapour_kg,
+                    a.room_vapour_in_kg,
+                    a.cavity_vapour_kg[0],
+                    a.cavity_vapour_kg[1],
+                    a.peak_vapour_fraction,
+                    a.food_face_heat_j / 1e6,
+                    a.food_vapour_enthalpy_j / 1e6
+                );
+                assert!(
+                    a.energy_residual_rel < KQ0_LIMIT,
+                    "{name}: oven books {}",
+                    a.energy_residual_rel
+                );
+                let water = a.cavity_vapour_kg[0] + a.food_water_out_kg + a.room_vapour_in_kg
+                    - a.vented_vapour_kg
+                    - a.cavity_vapour_kg[1];
+                assert!(water.abs() <= 1e-9, "{name}: cavity water books {water} kg");
+                done.push((name, Some(a)));
+            }
+            Err(e) => {
+                println!("case=oven-bracket arm={name} factor={factor} did-not-finish=\"{e}\"");
+                done.push((name, None));
+            }
+        }
+    }
+    let get = |name: &str| done.iter().find(|(n, _)| *n == name).and_then(|(_, a)| *a);
+    let a0 = get("A0").expect("the model's own arm finishes");
+    for (name, a) in &done {
+        if let Some(a) = a {
+            println!(
+                "case=oven-bracket-change arm={name} cook_pct={:+.2} mass_change_ratio={:.3} \
+                 cavity_low_dk={:+.2}",
+                100.0 * (a.cook_s / a0.cook_s - 1.0),
+                a.mass_change / a0.mass_change,
+                a.cavity_low_k - a0.cavity_low_k
+            );
+        }
+    }
+    let (a3, a4, a5) = (
+        get("A3").expect("A3 finishes"),
+        get("A4").expect("A4 finishes"),
+        get("A5").expect("A5 finishes"),
+    );
+    assert!(
+        (a5.cook_s - a3.cook_s).abs() <= STEP_S && (a5.mass_change - a3.mass_change).abs() <= 1e-9,
+        "with no vapour exchange the vent changed the cook: {a5:?} against {a3:?}"
+    );
+    println!(
+        "case=oven-bracket-2x2 vent_effect_with_skin_pct={:+.3} vent_effect_suppressed_pct={:+.3} \
+         interaction_pct={:+.3}",
+        100.0 * (a4.cook_s / a0.cook_s - 1.0),
+        100.0 * (a5.cook_s / a3.cook_s - 1.0),
+        100.0 * ((a4.cook_s / a0.cook_s) - (a5.cook_s / a3.cook_s))
+    );
 }
