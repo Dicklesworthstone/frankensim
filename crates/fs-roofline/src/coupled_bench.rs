@@ -199,6 +199,7 @@ enum JVal {
 }
 
 struct MiniJson<'a> {
+    src: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -206,6 +207,7 @@ struct MiniJson<'a> {
 impl<'a> MiniJson<'a> {
     const fn new(src: &'a str) -> Self {
         Self {
+            src,
             bytes: src.as_bytes(),
             pos: 0,
         }
@@ -260,7 +262,19 @@ impl<'a> MiniJson<'a> {
             return Err(format!("expected '\"' at offset {}", self.pos));
         }
         self.pos += 1;
-        let mut out = String::new();
+        let start = self.pos;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b == b'"' {
+                let out = self.src[start..self.pos].to_owned();
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                break;
+            }
+            self.pos += 1;
+        }
+        let mut out = String::from(&self.src[start..self.pos]);
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             self.pos += 1;
@@ -282,18 +296,15 @@ impl<'a> MiniJson<'a> {
                     b't' => out.push('\t'),
                     _ => return Err(format!("unsupported escape at offset {}", self.pos)),
                 }
-            } else if b < 0x80 {
-                out.push(char::from(b));
             } else {
-                let start = self.pos - 1;
-                let tail = std::str::from_utf8(&self.bytes[start..])
-                    .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
-                let ch = tail
-                    .chars()
-                    .next()
-                    .ok_or_else(|| "empty UTF-8".to_string())?;
-                out.push(ch);
-                self.pos = start + ch.len_utf8();
+                let chunk_start = self.pos - 1;
+                while let Some(&next) = self.bytes.get(self.pos) {
+                    if next == b'"' || next == b'\\' {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                out.push_str(&self.src[chunk_start..self.pos]);
             }
         }
         Err("unterminated JSON string".to_string())
@@ -309,8 +320,7 @@ impl<'a> MiniJson<'a> {
         {
             self.pos += 1;
         }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| "non-UTF-8 number".to_string())?;
+        let s = &self.src[start..self.pos];
         let v = s
             .parse::<f64>()
             .map_err(|_| format!("invalid number {s:?}"))?;

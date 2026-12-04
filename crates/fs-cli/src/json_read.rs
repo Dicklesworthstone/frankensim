@@ -73,6 +73,7 @@ impl JsonValue {
             });
         }
         let mut parser = Parser {
+            text,
             bytes: text.as_bytes(),
             pos: 0,
         };
@@ -159,6 +160,7 @@ impl JsonValue {
 }
 
 struct Parser<'a> {
+    text: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -310,8 +312,7 @@ impl Parser<'_> {
                 self.pos += 1;
             }
         }
-        let raw = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| self.error("number bytes are not UTF-8"))?;
+        let raw = &self.text[start..self.pos];
         let value: f64 = raw
             .parse()
             .map_err(|_| self.error(format!("number `{raw}` does not parse")))?;
@@ -326,7 +327,23 @@ impl Parser<'_> {
 
     fn string(&mut self) -> Result<String, JsonReadError> {
         self.pos += 1; // opening quote
-        let mut out = String::new();
+        let start = self.pos;
+        // Fast path: scan contiguous plain UTF-8 bytes up to `"`, `\`, or control
+        // byte (< 0x20). Every stop byte is ASCII (< 0x80), so `start..self.pos`
+        // always lies on UTF-8 char boundaries inside `self.text` without
+        // re-validating the remainder of the document.
+        while let Some(&byte) = self.bytes.get(self.pos) {
+            if byte == b'"' {
+                let out = self.text[start..self.pos].to_owned();
+                self.pos += 1;
+                return Ok(out);
+            }
+            if byte == b'\\' || byte < 0x20 {
+                break;
+            }
+            self.pos += 1;
+        }
+        let mut out = String::from(&self.text[start..self.pos]);
         loop {
             let Some(byte) = self.peek() else {
                 return Err(self.error("unterminated string"));
@@ -383,13 +400,14 @@ impl Parser<'_> {
                 }
                 0x00..=0x1F => return Err(self.error("raw control character in string")),
                 _ => {
-                    // Copy one UTF-8 scalar; the input is a `&str`, so the
-                    // sequence is valid by construction.
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                        .map_err(|_| self.error("string bytes are not UTF-8"))?;
-                    let ch = rest.chars().next().expect("non-empty remainder");
-                    out.push(ch);
-                    self.pos += ch.len_utf8();
+                    let chunk_start = self.pos;
+                    while let Some(&b) = self.bytes.get(self.pos) {
+                        if b == b'"' || b == b'\\' || b < 0x20 {
+                            break;
+                        }
+                        self.pos += 1;
+                    }
+                    out.push_str(&self.text[chunk_start..self.pos]);
                 }
             }
         }
@@ -498,5 +516,33 @@ mod tests {
     fn resolves_escapes_and_surrogates() {
         let value = JsonValue::parse(r#""a\"b\\c\n\u00e9\ud83d\ude00""#).expect("parses");
         assert_eq!(value.as_str(), Some("a\"b\\c\né😀"));
+    }
+
+    #[test]
+    fn parses_multibyte_strings_control_errors_and_large_string_heavy_json_linearly() {
+        let utf8 = JsonValue::parse(r#"{"k":"café Ω 😀","after":"x\nΩy","empty":""}"#)
+            .expect("parses utf8");
+        assert_eq!(utf8.str_field("k"), Some("café Ω 😀"));
+        assert_eq!(utf8.str_field("after"), Some("x\nΩy"));
+        assert_eq!(utf8.str_field("empty"), Some(""));
+
+        let err = JsonValue::parse("\"ab\x07cd\"").unwrap_err();
+        assert_eq!(err.offset, 3);
+
+        // Regression for O(N^2) UTF-8 tail re-validation in `Parser::string`:
+        // ~1.5 MiB of string-heavy JSON must parse cleanly in linear time.
+        let mut big = String::with_capacity(1_600_000);
+        big.push('[');
+        for i in 0..25_000 {
+            if i > 0 {
+                big.push(',');
+            }
+            big.push_str("{\"probe\":\"platform.position\",\"val\":0.0018405,\"unit\":\"m\"}");
+        }
+        big.push(']');
+        let parsed = JsonValue::parse(&big).expect("parses large string-heavy array");
+        let items = parsed.as_array().expect("array");
+        assert_eq!(items.len(), 25_000);
+        assert_eq!(items[24_999].str_field("probe"), Some("platform.position"));
     }
 }

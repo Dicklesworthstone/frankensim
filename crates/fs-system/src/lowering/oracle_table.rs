@@ -498,6 +498,7 @@ fn required_f64(
 }
 
 struct JsonParser<'a> {
+    src: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -505,6 +506,7 @@ struct JsonParser<'a> {
 impl<'a> JsonParser<'a> {
     const fn new(src: &'a str) -> Self {
         Self {
+            src,
             bytes: src.as_bytes(),
             pos: 0,
         }
@@ -644,7 +646,19 @@ impl<'a> JsonParser<'a> {
 
     fn parse_string(&mut self) -> Result<String, LoweringError> {
         self.expect_byte(b'"')?;
-        let mut out = String::new();
+        let start = self.pos;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b == b'"' {
+                let out = self.src[start..self.pos].to_owned();
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' || b < 0x20 {
+                break;
+            }
+            self.pos += 1;
+        }
+        let mut out = String::from(&self.src[start..self.pos]);
         while let Some(&b) = self.bytes.get(self.pos) {
             self.pos += 1;
             match b {
@@ -675,16 +689,14 @@ impl<'a> JsonParser<'a> {
                     return Err(parse_err("unescaped control character in JSON string"));
                 }
                 _ => {
-                    // Preserve full UTF-8 slice cleanly.
-                    let start = self.pos - 1;
-                    let tail = std::str::from_utf8(&self.bytes[start..])
-                        .map_err(|_| parse_err("invalid UTF-8 in JSON string"))?;
-                    let ch = tail
-                        .chars()
-                        .next()
-                        .ok_or_else(|| parse_err("empty UTF-8 char in JSON string"))?;
-                    out.push(ch);
-                    self.pos = start + ch.len_utf8();
+                    let chunk_start = self.pos - 1;
+                    while let Some(&next) = self.bytes.get(self.pos) {
+                        if next == b'"' || next == b'\\' || next < 0x20 {
+                            break;
+                        }
+                        self.pos += 1;
+                    }
+                    out.push_str(&self.src[chunk_start..self.pos]);
                 }
             }
         }
@@ -703,8 +715,7 @@ impl<'a> JsonParser<'a> {
                 break;
             }
         }
-        let slice = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| parse_err("invalid UTF-8 in JSON number"))?;
+        let slice = &self.src[start..self.pos];
         let val = slice
             .parse::<f64>()
             .map_err(|_| parse_err(format!("invalid JSON number '{slice}'")))?;
