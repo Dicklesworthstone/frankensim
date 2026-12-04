@@ -459,21 +459,8 @@ struct IdlePrediction {
 
 fn predict_idle(r: &Reference, preset: &Preset, p_pa: f64) -> IdlePrediction {
     let supply_v = num(&r.raw, "idle.test_v");
-    let spec = FryerSpec {
-        rated_w: preset.rated_w,
-        element_rated_v: 208.0,
-        supply_v,
-        active_oil_kg: preset.active_kg,
-        coldzone_oil_kg: preset.coldzone_kg,
-        vat_width_m: r.vat_w_m,
-        vat_depth_m: r.vat_d_m,
-        vat_height_m: r.vat_h_m,
-        setpoint_k: r.idle_oil_k,
-        frypot_sheet_m: FRYPOT_SHEET_14GA_M,
-        thermostat_differential_k: IDLE_DIFFERENTIAL_F / 1.8,
-        sensor_tau_s: IDLE_SENSOR_TAU_S,
-        oil: OilCardV1::canola_refined(),
-    };
+    let offset_k = declared_idle_offset_k(r, preset, p_pa);
+    let spec = idle_spec(r, preset, r.idle_oil_k + offset_k);
     // The vat the day builds, for the numbers the assumptions quote.
     let vat = FryerVat::new(&spec, r.idle_room_k).expect("fryer vat");
     let day = OperatingDay {
@@ -513,14 +500,19 @@ fn predict_idle(r: &Reference, preset: &Preset, p_pa: f64) -> IdlePrediction {
                     spec.full_input_w()
                 ),
                 format!(
-                    "The thermostat holds the fry-zone oil at the idle test's average oil \
-                     temperature with a {IDLE_DIFFERENTIAL_F} F switching differential (on {} F \
-                     below it, off {} F above), read through a {IDLE_SENSOR_TAU_S} s first-order \
-                     bulb lag. The report gives neither the differential nor the lag; the mean \
-                     power over whole cycles depends on them through the mean oil temperature, \
-                     given in model.computed.",
+                    "The thermostat switches with a {IDLE_DIFFERENTIAL_F} F differential (on {} F \
+                     below its set point, off {} F above), read through a {IDLE_SENSOR_TAU_S} s \
+                     first-order bulb lag. The report gives neither the differential nor the lag.",
                     IDLE_DIFFERENTIAL_F / 2.0,
                     IDLE_DIFFERENTIAL_F / 2.0
+                ),
+                format!(
+                    "The idle test's average oil temperature, {} F, is a reported test condition \
+                     and the model is held to it: the set point is offset by {offset_k:+.4} K, \
+                     found by bisection, so that the mean fry-zone oil over the graded whole \
+                     cycles equals it (model.computed.mean_oil_temp_k). The offset is matched to \
+                     the oil temperature, never to the graded rate (frankensim-jm0o9.1.10).",
+                    num(&r.raw, "idle.oil_f")
                 ),
                 format!(
                     "The day starts cold at switch-on in the idle test's room air. The rate is the \
@@ -534,6 +526,8 @@ fn predict_idle(r: &Reference, preset: &Preset, p_pa: f64) -> IdlePrediction {
             ("full_input_w", spec.full_input_w()),
             ("supply_v", supply_v),
             ("set_point_k", spec.setpoint_k),
+            ("set_point_offset_k", offset_k),
+            ("report_oil_temp_k", r.idle_oil_k),
             ("preheat_s", preheat_s),
             ("window_start_s", start),
             ("window_end_s", end),
@@ -1954,6 +1948,32 @@ fn idle_spec(r: &Reference, preset: &Preset, setpoint_k: f64) -> FryerSpec {
     }
 }
 
+/// The declared test condition of the idle grade (frankensim-jm0o9.1.10): the set-point offset
+/// [K] that brings the model's mean fry-zone oil over the graded whole cycles to the report's
+/// average oil temperature, by bisection over +/-10 K, the thermostat otherwise unchanged. It is
+/// matched to the report's oil temperature, a test condition; the measured rate is never read.
+fn declared_idle_offset_k(r: &Reference, preset: &Preset, p_pa: f64) -> f64 {
+    let excess = |offset: f64| {
+        let spec = idle_spec(r, preset, r.idle_oil_k + offset);
+        idle_day(&spec, r.idle_room_k, p_pa).3 - r.idle_oil_k
+    };
+    let (mut a, mut b) = (-10.0_f64, 10.0_f64);
+    assert!(
+        excess(a) < 0.0 && excess(b) > 0.0,
+        "{}: +/-10 K does not bracket the report's oil temperature",
+        r.id
+    );
+    for _ in 0..20 {
+        let mid = 0.5 * (a + b);
+        if excess(mid) > 0.0 {
+            b = mid;
+        } else {
+            a = mid;
+        }
+    }
+    0.5 * (a + b)
+}
+
 /// The idle day of [`predict_idle`] at `spec`: the whole-cycle window and, over it, the mean
 /// electric power and the mean fry-zone oil temperature.
 fn idle_day(spec: &FryerSpec, room_k: f64, p_pa: f64) -> (f64, f64, f64, f64) {
@@ -1983,14 +2003,13 @@ fn idle_day(spec: &FryerSpec, room_k: f64, p_pa: f64) -> (f64, f64, f64, f64) {
 /// frankensim-jm0o9.1.10: the F1361 idle day's cold zone, and the declared test condition.
 ///
 /// The day is driven step by step through the vat itself with `FryerRun::step`'s thermostat and
-/// no food, which reads the cold-zone temperature the day trace does not carry. Planted check: its
-/// electric power and fry-zone oil equal `run_day`'s, step for step, and its rate equals the
-/// graded prediction's. Then the declared test condition (on the bead before the run): the set
-/// point is offset, by bisection, until the model's mean fry-zone oil over the graded window equals
-/// the report's average oil temperature (idle.oil_f), the thermostat otherwise unchanged. That
-/// matches the report's condition, never the graded rate: the measured rate is not read. The
-/// committed request is unchanged; the declared condition lands with the regrade after the
-/// before-baseline.
+/// no food, which reads the cold-zone temperature the day trace does not carry, with the set point
+/// at the report's oil temperature. Planted check: its electric power and fry-zone oil equal
+/// `run_day`'s, step for step. Then the declared test condition (on the bead before the run): the
+/// set point is offset, by bisection, until the model's mean fry-zone oil over the graded window
+/// equals the report's average oil temperature (idle.oil_f), the thermostat otherwise unchanged
+/// ([`declared_idle_offset_k`]). That matches the report's condition, never the graded rate: the
+/// measured rate is not read. The graded prediction runs at the declared condition, checked here.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn idle_cold_zone_and_the_declared_oil_temperature() {
@@ -2063,12 +2082,6 @@ fn idle_cold_zone_and_the_declared_oil_temperature() {
             assert!(a.to_bits() == b.to_bits(), "{}: oil at step {i}", r.id);
         }
         let (start, end, rate_w, mean_oil_k) = idle_day(&spec, r.idle_room_k, p);
-        assert!(
-            (rate_w - graded.rate_w).abs() <= 1e-9 * graded.rate_w,
-            "{}: {rate_w} against the graded {}",
-            r.id,
-            graded.rate_w
-        );
 
         // The cold zone over the bead's window.
         let (w0, w1) = COLD_ZONE_WINDOW_S;
@@ -2115,27 +2128,10 @@ fn idle_cold_zone_and_the_declared_oil_temperature() {
             r.idle_oil_k,
             mean_oil_k - r.idle_oil_k
         );
-        let excess = |offset: f64| {
-            let s = idle_spec(&r, &preset, r.idle_oil_k + offset);
-            let (_, _, rate, mean) = idle_day(&s, r.idle_room_k, p);
-            (mean - r.idle_oil_k, rate)
-        };
-        let (mut a, mut b) = (-10.0_f64, 0.0_f64);
-        assert!(
-            excess(a).0 < 0.0 && mean_oil_k > r.idle_oil_k,
-            "{}: no bracket",
-            r.id
-        );
-        for _ in 0..16 {
-            let mid = 0.5 * (a + b);
-            if excess(mid).0 > 0.0 {
-                b = mid;
-            } else {
-                a = mid;
-            }
-        }
-        let offset = 0.5 * (a + b);
-        let (left, declared_rate_w) = excess(offset);
+        let offset = declared_idle_offset_k(&r, &preset, p);
+        let declared = idle_spec(&r, &preset, r.idle_oil_k + offset);
+        let (_, _, declared_rate_w, declared_oil_k) = idle_day(&declared, r.idle_room_k, p);
+        let left = declared_oil_k - r.idle_oil_k;
         println!(
             "case=fryer-idle-declared id={} offset_k={offset:+.4} \
              mean_oil_minus_report_k={left:+.5} rate_w={declared_rate_w:.2} change_w={:+.2}",
@@ -2143,5 +2139,16 @@ fn idle_cold_zone_and_the_declared_oil_temperature() {
             declared_rate_w - rate_w
         );
         assert!(left.abs() < 0.01, "{}: the offset leaves {left} K", r.id);
+        assert!(
+            declared_rate_w.to_bits() == graded.rate_w.to_bits()
+                && graded
+                    .computed
+                    .contains(&("set_point_k", declared.setpoint_k)),
+            "{}: the graded idle ({} W) does not run at the declared condition ({declared_rate_w} \
+             W at {} K)",
+            r.id,
+            graded.rate_w,
+            declared.setpoint_k
+        );
     }
 }
