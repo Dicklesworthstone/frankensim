@@ -283,6 +283,34 @@ impl Geometry1d {
         }
     }
 
+    /// Node coordinate [m] of the cell between faces `r_lo` < `r_hi`: the cell's volume
+    /// centroid. A cell's state is its volume mean, so its node sits at the mean coordinate of
+    /// its volume, which every distance to a neighbour or a face is measured from. For a slab
+    /// this is the midpoint. A curved cell's centroid lies outward of its midpoint; a sphere's
+    /// centre ball (`r_lo` = 0) has it at 3/4 of its radius and a cylinder's at 2/3, not 1/2.
+    /// The factored forms avoid cancellation in thin shells.
+    #[must_use]
+    pub fn node_coord_m(&self, r_lo: f64, r_hi: f64) -> f64 {
+        let (a, b) = (r_lo, r_hi);
+        match *self {
+            Self::Slab { .. } => 0.5 * (a + b),
+            // (2/3) (b^3 - a^3) / (b^2 - a^2)
+            Self::Cylinder { .. } => (2.0 / 3.0) * (a * a + a * b + b * b) / (a + b),
+            // (3/4) (b^4 - a^4) / (b^3 - a^3)
+            Self::Sphere { .. } => 0.75 * (a + b) * (a * a + b * b) / (a * a + a * b + b * b),
+        }
+    }
+
+    /// Node coordinates [m] of every cell from its `N + 1` face coordinates
+    /// (see [`Self::node_coord_m`]).
+    #[must_use]
+    pub fn node_coords(&self, faces: &[f64]) -> Vec<f64> {
+        faces
+            .windows(2)
+            .map(|f| self.node_coord_m(f[0], f[1]))
+            .collect()
+    }
+
     /// Reconstruct outer face coordinate `r_hi` from `r_lo` and exact cell volume `v_m3`.
     #[must_use]
     pub fn next_face_coord_m(&self, r_lo: f64, v_m3: f64) -> f64 {
@@ -1307,7 +1335,8 @@ impl PorousState1d {
 pub enum FaceFluxMode {
     /// Zero heat and zero mass flux (adiabatic / symmetry axis).
     Insulated,
-    /// Prescribed surface temperature `t_surface_k` [K] (exact half-cell Dirichlet)
+    /// Prescribed surface temperature `t_surface_k` [K] (exact Dirichlet over the face cell's
+    /// node-to-face distance)
     /// and optional prescribed dry-basis surface moisture `x_w_surface` (for Luikov).
     Dirichlet {
         /// Surface temperature [K].
@@ -2128,9 +2157,7 @@ impl PorousSolver1d {
         if self.material.luikov.enabled {
             let vols_mid: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
             let faces_mid = self.geometry.face_coords_from_volumes(&vols_mid);
-            let centers_mid: Vec<f64> = (0..self.n_cells)
-                .map(|i| 0.5 * (faces_mid[i] + faces_mid[i + 1]))
-                .collect();
+            let centers_mid = self.geometry.node_coords(&faces_mid);
             let (lm2, lh2) = self.step_luikov_moisture_diffusion(
                 &mut cells,
                 &faces_mid,
@@ -2383,7 +2410,7 @@ impl PorousSolver1d {
         let n = cells.len();
         let vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
         let faces = self.geometry.face_coords_from_volumes(&vols);
-        let centers: Vec<f64> = (0..n).map(|i| 0.5 * (faces[i] + faces[i + 1])).collect();
+        let centers = self.geometry.node_coords(&faces);
 
         let mut bdry_mass_in = 0.0;
         let mut bdry_enthalpy_in = 0.0;
@@ -3620,7 +3647,7 @@ impl PorousSolver1d {
         let n = cells.len();
         let vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
         let faces = self.geometry.face_coords_from_volumes(&vols);
-        let centers: Vec<f64> = (0..n).map(|i| 0.5 * (faces[i] + faces[i + 1])).collect();
+        let centers = self.geometry.node_coords(&faces);
         let h_base: Vec<f64> = cells.iter().map(|c| c.total_enthalpy_j).collect();
 
         // Explicit (1 - theta) conduction fluxes evaluated at step start temperatures.

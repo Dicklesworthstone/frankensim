@@ -1477,3 +1477,259 @@ fn planted_negative_domain_refusals_and_cancellation() {
         ));
     });
 }
+
+/// Constant-property conduction body for the curved-cell oracle: water-like, inert and rigid,
+/// with no moisture or gas transport.
+fn curved_conduction_material() -> PorousMaterialSpec {
+    let mut mat = PorousMaterialSpec::potato_fry().expect("preset");
+    mat.proximate = fs_thermochem::caloric::proximate::ProximateComposition::new(
+        fs_thermochem::caloric::proximate::ProximateFractions {
+            water: 0.99,
+            protein: 0.01,
+            fat: 0.0,
+            carbohydrate: 0.0,
+            fiber: 0.0,
+            ash: 0.0,
+        },
+        0.0,
+        273.15,
+    )
+    .expect("water");
+    mat.initial_gas_volume_fraction = 0.01;
+    mat.capillary = CapillaryClosureSpec::zero_transport();
+    mat.ale = AleDeformationSpec::rigid();
+    mat.kinetics = KineticsPack::inert();
+    mat.constant_thermal_override = Some(ConstantThermalOverride {
+        cp_liquid_j_kg_k: 4_000.0,
+        cp_ice_j_kg_k: 2_000.0,
+        cp_solid_j_kg_k: 4_000.0,
+        k_liquid_w_m_k: 0.6,
+        k_ice_w_m_k: 2.2,
+        latent_fusion_j_kg: 0.0,
+        t_freeze_k: 250.0,
+        mushy_delta_t_k: 0.5,
+    });
+    mat
+}
+
+/// A sphere of radius R whose face is held at `T_face` from Fo = alpha t / R^2 = 0: the mean
+/// of theta = (T - T_face) / (T_0 - T_face) over the ball r < a, the classical series
+/// sum_n 2 (-1)^(n+1) exp(-(n pi)^2 Fo) 3 (sin x - x cos x) / x^3 with x = n pi a / R.
+fn sphere_ball_theta_fixed_face(fo: f64, a_over_r: f64) -> f64 {
+    let mut sum = 0.0;
+    for n in 1..=200_i32 {
+        let z = f64::from(n) * PI;
+        let x = z * a_over_r;
+        let ball = if x < 1.0e-6 {
+            1.0
+        } else {
+            3.0 * (sin(x) - x * fs_math::det::cos(x)) / (x * x * x)
+        };
+        let sign = if n % 2 == 1 { 2.0 } else { -2.0 };
+        sum += sign * exp(-z * z * fo) * ball;
+    }
+    sum
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn g1_curved_centre_cells_on_a_graded_grid_track_the_series_and_the_refined_grid() {
+    // A cell's state is its volume mean, so its node sits at its volume centroid. On the
+    // kitchen's grid (cells grown inward from a 0.25 mm face cell) a 25 mm sphere's or
+    // cylinder's centre cell at 12 cells is a 6.6 mm ball or disc, where a node at the
+    // midpoint, half its radius, puts the conductance to its neighbour well off.
+    with_cx(|cx| {
+        const R_M: f64 = 0.025;
+        const T0_K: f64 = 297.15;
+        const T_FACE_K: f64 = 372.15;
+        const T_TARGET_K: f64 = 363.15;
+        let theta = (T_TARGET_K - T_FACE_K) / (T0_K - T_FACE_K);
+        let bc = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Dirichlet {
+                t_surface_k: T_FACE_K,
+                x_w_surface: None,
+            },
+        };
+        // The crossing of T_TARGET_K [s], interpolated within the step, by the centre cell or,
+        // given `mean_r_m`, by the volume mean over r < mean_r_m (a cell straddling it counted
+        // for its part inside); the centre cell's outer radius over R; and the solver's
+        // diffusivity k V / C at T0_K.
+        let run = |geometry: Geometry1d,
+                   n_cells: usize,
+                   dt: f64,
+                   mean_r_m: Option<f64>|
+         -> (f64, f64, f64) {
+            let solver = PorousSolver1d::new(
+                geometry,
+                n_cells,
+                curved_conduction_material(),
+                StepConfig1d {
+                    theta: 1.0,
+                    ..StepConfig1d::default()
+                },
+            )
+            .and_then(|s| s.with_graded_cells(None, Some(2.5e-4)))
+            .expect("graded curved solver");
+            let mut state = solver.initial_uniform_state(T0_K, 0.0).expect("init");
+            let cell = &state.cells[0];
+            let alpha = solver.cell_thermal_conductivity_w_m_k(cell, T0_K) * cell.volume_m3
+                / solver.cell_heat_capacity_j_k(cell, T0_K);
+            let r1 = geometry.face_coords_from_volumes(solver.initial_cell_volumes())[1] / R_M;
+            let (mut t, mut before) = (0.0, T0_K);
+            loop {
+                let (next, _) = solver
+                    .advance_step(&state, dt, bc, None, cx)
+                    .expect("conduction step");
+                state = next;
+                t += dt;
+                let now = match mean_r_m {
+                    None => state.cells[0].temperature_k,
+                    Some(r_m) => {
+                        let volumes: Vec<f64> = state.cells.iter().map(|c| c.volume_m3).collect();
+                        let faces = geometry.face_coords_from_volumes(&volumes);
+                        let (mut v_sum, mut tv_sum) = (0.0, 0.0);
+                        for (i, c) in state.cells.iter().enumerate() {
+                            if faces[i] >= r_m {
+                                break;
+                            }
+                            let v = geometry.cell_volume_m3(faces[i], faces[i + 1].min(r_m));
+                            v_sum += v;
+                            tv_sum += v * c.temperature_k;
+                        }
+                        tv_sum / v_sum
+                    }
+                };
+                if now >= T_TARGET_K {
+                    return (t - dt * (now - T_TARGET_K) / (now - before), r1, alpha);
+                }
+                before = now;
+                assert!(t < 7_200.0, "the centre cell did not reach {T_TARGET_K} K");
+            }
+        };
+        // The series' time for the mean over the centre cell's ball.
+        let series_s = |r1: f64, alpha: f64| -> f64 {
+            let (mut lo, mut hi) = (1.0e-6, 10.0);
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if sphere_ball_theta_fixed_face(mid, r1) > theta {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi) * R_M * R_M / alpha
+        };
+
+        let sphere = Geometry1d::Sphere { radius_m: R_M };
+        let mut sphere_ratios = Vec::new();
+        for (n_cells, dt) in [(12, 1.0), (96, 0.25)] {
+            let (t_model, r1, alpha) = run(sphere, n_cells, dt, None);
+            let t_series = series_s(r1, alpha);
+            let ratio = t_model / t_series;
+            println!(
+                "case=g1-curved geometry=sphere cells={n_cells} dt_s={dt} first_cell_r_mm={:.3} \
+                 alpha_m2_s={alpha:.6e} t_model={t_model:.1} t_series={t_series:.1} \
+                 ratio={ratio:.5}",
+                r1 * R_M * 1.0e3
+            );
+            sphere_ratios.push(ratio);
+        }
+
+        // A cylinder has no series here. Its reference is the 96-cell run (the sphere shows 96
+        // cells track the series) averaged over the same disc as the 12-cell centre cell: a
+        // cell's state is its volume mean, so the 96-cell centre cell, 0.27 mm across, is a
+        // different quantity from a 6.6 mm disc's mean and crosses later (frankensim-jm0o9.1.12.1).
+        let cylinder = Geometry1d::Cylinder {
+            radius_m: R_M,
+            length_m: 0.1,
+        };
+        let (t12, r1, _) = run(cylinder, 12, 1.0, None);
+        let (t96_disc, _, _) = run(cylinder, 96, 0.25, Some(r1 * R_M));
+        let (t96_centre, _, _) = run(cylinder, 96, 0.25, None);
+        println!(
+            "case=g1-curved geometry=cylinder first_cell_r_mm={:.3} t_12={t12:.1} \
+             t_96_same_disc={t96_disc:.1} ratio={:.5} t_96_centre_cell={t96_centre:.1}",
+            r1 * R_M * 1.0e3,
+            t12 / t96_disc
+        );
+        assert!(
+            (sphere_ratios[0] - 1.0).abs() < 0.01,
+            "sphere at 12 graded cells against the series: {sphere_ratios:?}"
+        );
+        assert!(
+            (sphere_ratios[1] - 1.0).abs() < 0.005,
+            "sphere at 96 cells against the series: {sphere_ratios:?}"
+        );
+        assert!(
+            (t12 / t96_disc - 1.0).abs() < 0.01,
+            "cylinder at 12 graded cells against 96 over the same disc: {t12} s, {t96_disc} s"
+        );
+    });
+}
+
+#[test]
+fn curved_cell_nodes_sit_at_volume_centroids() {
+    let slab = Geometry1d::Slab {
+        area_m2: 1.0,
+        thickness_m: 1.0,
+    };
+    let cylinder = Geometry1d::Cylinder {
+        radius_m: 1.0,
+        length_m: 1.0,
+    };
+    let sphere = Geometry1d::Sphere { radius_m: 1.0 };
+    // A slab's node is its midpoint; the centre disc's and ball's are 2/3 and 3/4 out.
+    assert_eq!(
+        slab.node_coord_m(0.2, 0.5).to_bits(),
+        (0.5 * (0.2 + 0.5_f64)).to_bits()
+    );
+    assert!((cylinder.node_coord_m(0.0, 0.3) - 0.2).abs() < 1.0e-15);
+    assert!((sphere.node_coord_m(0.0, 0.4) - 0.3).abs() < 1.0e-15);
+    // The factored forms equal the volume-weighted mean radius, integrated here by composite
+    // three-point parabolic quadrature (exact for these polynomial weights up to rounding).
+    for (a, b) in [(0.0, 0.01), (0.003, 0.004), (0.2, 0.9), (0.0249, 0.025)] {
+        for (geometry, spherical) in [(cylinder, false), (sphere, true)] {
+            let n = 100;
+            let (mut num, mut den) = (0.0, 0.0);
+            for k in 0..=n {
+                let r = a + (b - a) * f64::from(k) / f64::from(n);
+                let w = if spherical { r * r } else { r };
+                let simpson = if k == 0 || k == n {
+                    1.0
+                } else if k % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                num += simpson * r * w;
+                den += simpson * w;
+            }
+            let node = geometry.node_coord_m(a, b);
+            assert!(
+                (node - num / den).abs() < 1.0e-12 * b,
+                "{geometry:?} [{a}, {b}]: node {node}, integrated {}",
+                num / den
+            );
+            assert!(
+                node > 0.5 * (a + b) && node < b,
+                "{geometry:?} [{a}, {b}]: {node}"
+            );
+        }
+    }
+    // A thin shell far out keeps its node inside it.
+    let (a, b) = (1.0, 1.0 + 1.0e-9);
+    for geometry in [cylinder, sphere] {
+        let node = geometry.node_coord_m(a, b);
+        assert!(node >= a && node <= b, "{geometry:?}: {node}");
+    }
+    let faces = [0.0, 0.1, 0.25, 0.3];
+    assert_eq!(
+        sphere.node_coords(&faces),
+        vec![
+            sphere.node_coord_m(0.0, 0.1),
+            sphere.node_coord_m(0.1, 0.25),
+            sphere.node_coord_m(0.25, 0.3)
+        ]
+    );
+}

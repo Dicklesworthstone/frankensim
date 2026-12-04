@@ -1763,10 +1763,9 @@ mod tests {
     }
 
     /// frankensim-jm0o9.1.12.1, step 1 at the oven's resolution (12 cells, 1 s): within 1 % of
-    /// the series. Open: fs-porous places each conduction node at its cell's face midpoint, and
-    /// on the oven's graded grid (a 6.6 mm centre ball) the first cell crosses about 4 % late.
+    /// the series. With each node at its cell's face midpoint the oven's graded grid (a 6.6 mm
+    /// centre ball) crossed about 4 % late; fs-porous now puts nodes at volume centroids.
     #[test]
-    #[ignore = "frankensim-jm0o9.1.12.1 is open: conduction nodes at face midpoints"]
     fn fixed_face_sphere_at_the_ovens_resolution_is_within_one_percent() {
         let ratio = constant_sphere_ratio(12, 1.0);
         assert!((ratio - 1.0).abs() < 0.01, "step 1 at 12 cells: {ratio}");
@@ -1774,9 +1773,11 @@ mod tests {
 
     /// frankensim-jm0o9.1.12.1, step 2 (a constitutive sensitivity): the yukon card's
     /// temperature-dependent properties, within 3 % of the series at the run's averaged alpha.
-    /// Open: the bead diagnoses step 2 only after step 1 passes at the oven's resolution.
+    /// Open: with step 1 passing, the potato reaches the end point about 8.4 % sooner than the
+    /// series at its averaged alpha (0.9165 at 12 cells, 0.9159 at 48), a gap the grid does not
+    /// move, so it is constitutive and still to be diagnosed.
     #[test]
-    #[ignore = "frankensim-jm0o9.1.12.1 is open: step 2 waits for step 1"]
+    #[ignore = "frankensim-jm0o9.1.12.1 is open: step 2 misses by about 8 %, a constitutive gap"]
     fn fixed_face_potato_sphere_is_within_three_percent() {
         let ratio = potato_sphere_ratio();
         assert!((ratio - 1.0).abs() < 0.03, "step 2: {ratio}");

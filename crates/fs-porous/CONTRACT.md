@@ -130,10 +130,14 @@ with zero external runtime crates and zero dependencies on `fs-couple` or
 5. **Gordon-Taylor wet-basis contract:** Crust glass-transition temperature
    `T_g(w_w)` always evaluates on wet-basis moisture mass fraction
    `w_w = X_w / (1 + X_w)`, never raw water activity `a_w`.
-6. **Second-order spatial discretization (`G1`):** Centered harmonic-mean interior
-   fluxes, half-cell boundary distances, and Crank-Nicolson time integration
-   achieve order-2 spatial convergence across refinable `N = 8 -> 16 -> 32 -> 64`
-   with verified axis liveness.
+6. **Second-order spatial discretization (`G1`):** Harmonic-mean interior
+   fluxes between nodes at the cells' volume centroids (`Geometry1d::node_coord_m`:
+   the midpoint of a slab cell, 2/3 and 3/4 of the radius for a cylinder's and a
+   sphere's centre cell), node-to-face boundary distances, and Crank-Nicolson time
+   integration achieve order-2 spatial convergence across refinable
+   `N = 8 -> 16 -> 32 -> 64` with verified axis liveness. On curved cells graded
+   inward from a 0.25 mm face cell, the centre cell at 12 cells crosses a fixed
+   temperature within 1 % of the analytic sphere series and of a 96-cell cylinder.
 
 ## Error model
 
@@ -183,7 +187,10 @@ mutating accepted states.
   2.5x dough oven-spring, and deep freezing (`S_g > 0` invariant).
 - `G1` 1D Stefan freezing/thawing and Luikov coupled heat-mass drying benchmarks
   achieving order-2 spatial convergence across `N = 8 -> 16 -> 32 -> 64` with
-  axis liveness.
+  axis liveness; a constant-property sphere and cylinder on a graded 12-cell grid
+  whose centre cell crosses a fixed temperature within 1 % of the analytic series
+  (sphere) and of 96 cells averaged over the same disc (cylinder); and the
+  volume-centroid node coordinates against composite parabolic quadrature.
 - `G2`/`KQ2` culinary oracles: USDA FSIS Appendix A beef/poultry `P_{T_ref}^z`
   dwell tables, Datta/Farkas potato deep-frying crust/moisture/post-lift oil
   imbibition, Zhang/Datta bread-baking core-T and oven-spring, and insulated food

@@ -22,7 +22,7 @@
 //!
 //! The heavy load then runs as the test does, from cold: the preheat, an idle, and the load at
 //! once, one F1 food body standing for every potato, its face in the cavity at the oven's
-//! apparent coefficient (fan-forced ovens, Carson, Willix & North 2006), the pans one lumped
+//! apparent coefficient (fan-forced ovens, Journal of Food Engineering 2006), the pans one lumped
 //! node at the same coefficient. The graded observables are the production capacity (the
 //! load's raw weight over the model's cook time) and the cooking-energy efficiency (the lab's
 //! ASTM energy to food and pans per pound, over the model's electricity).
@@ -78,8 +78,8 @@ const SETTLE_S: f64 = 900.0;
 /// Thermostat switching differential [K]. The reports give none.
 const DIFFERENTIAL_K: f64 = 2.0;
 /// Apparent (convective plus radiative) coefficient from a fan-forced cavity to food on its
-/// racks [W/(m^2 K)]: the middle of the 15 to 40 W/(m^2 K) Carson, Willix & North (2006)
-/// measured in fan-forced convection ovens, fixed before any heavy load was run.
+/// racks [W/(m^2 K)]: the middle of the 15 to 40 W/(m^2 K) measured in fan-forced convection
+/// ovens (Journal of Food Engineering, 2006), fixed before any heavy load was run.
 const CAVITY_H_W_M2_K: f64 = 27.5;
 /// Seed of the deterministic execution context.
 const SEED: u64 = 1_496;
@@ -785,9 +785,9 @@ fn heavy_request(
             "Potatoes: the {} card, whole, as spheres of the measured mean weight ({:.4} kg over \
              {} pieces) at the card's density, without a skin; one food body stands for every \
              piece, its whole surface in the cavity at {CAVITY_H_W_M2_K} W/(m^2 K), the middle of \
-             the 15 to 40 W/(m^2 K) apparent coefficients Carson, Willix & North (2006) measured \
-             in fan-forced convection ovens: the pans' shading of the potatoes and their contact \
-             are not modelled.",
+             the 15 to 40 W/(m^2 K) apparent coefficients measured in fan-forced convection ovens \
+             (Journal of Food Engineering, 2006): the pans' shading of the potatoes and their \
+             contact are not modelled.",
             load.card, test.piece_kg, test.pieces
         ),
         format!(
