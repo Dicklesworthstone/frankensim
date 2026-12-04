@@ -45,7 +45,9 @@ use fs_cli::kitchen_appliance::{
     OvenCookTest, OvenMode, OvenSpec, SteamGenerator, f_to_k, k_to_f, oven_preheat_s,
     run_oven_cook, with_cx,
 };
-use fs_cli::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
+use fs_cli::kitchen_food::{
+    ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, find_food_card,
+};
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
 };
@@ -1076,4 +1078,307 @@ fn oven_heavy_load_requests_match_the_oven_model() {
         }
     }
     assert!(stale_all.is_empty(), "{}", stale_all.join("\n"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic (frankensim-jm0o9.1.12.8): the potato's shape against the equal-volume sphere
+// ---------------------------------------------------------------------------------------------
+
+/// Steam mode's whole-cook equivalent face coefficient [W/(m^2 K)] at the saturation temperature:
+/// the constant face that gives the model's own steam cook time (EV-110 on the bead). The model
+/// itself runs the sensible coefficient with condensation, under a cavity that sags at load-in.
+const STEAM_EQUIVALENT_H_W_M2_K: f64 = 165.0;
+
+/// Centre temperature of a sphere of Biot number Bi = hR/k at Fourier number `fo`, as a fraction
+/// of its start excess: theta = sum C_n exp(-z_n^2 Fo), 1 - z cot z = Bi, C_n = 4 (sin z - z cos
+/// z) / (2 z - sin 2 z) (the classical series for a sphere with a convective face).
+fn sphere_centre_theta(bi: f64, fo: f64) -> f64 {
+    let mut sum = 0.0;
+    for n in 1..=80 {
+        let (mut lo, mut hi) = (f64::from(n - 1) * PI + 1e-12, f64::from(n) * PI - 1e-12);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if 1.0 - mid / mid.tan() < bi {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let z = 0.5 * (lo + hi);
+        sum += 4.0 * (z.sin() - z * z.cos()) / (2.0 * z - (2.0 * z).sin()) * (-z * z * fo).exp();
+    }
+    sum
+}
+
+/// The Fourier number at which the sphere's centre falls to `theta`.
+fn sphere_centre_fo(bi: f64, theta: f64) -> f64 {
+    let (mut lo, mut hi) = (1e-6, 10.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if sphere_centre_theta(bi, mid) > theta {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// LU factors of a banded matrix in place, without pivoting (the matrices here are symmetric
+/// and diagonally dominant). Row `r` holds columns `r - bw ..= r + bw` at offsets `0 ..= 2 bw`.
+fn band_lu(band: &mut [f64], m: usize, bw: usize) {
+    let w = 2 * bw + 1;
+    for k in 0..m {
+        let pivot = band[k * w + bw];
+        for r in (k + 1)..(k + bw + 1).min(m) {
+            let f = band[r * w + bw + k - r] / pivot;
+            band[r * w + bw + k - r] = f;
+            for col in (k + 1)..(k + bw + 1).min(m) {
+                band[r * w + bw + col - r] -= f * band[k * w + bw + col - k];
+            }
+        }
+    }
+}
+
+/// Solves with the factors of [`band_lu`], overwriting `x`.
+fn band_solve(lu: &[f64], m: usize, bw: usize, x: &mut [f64]) {
+    let w = 2 * bw + 1;
+    for r in 0..m {
+        let mut s = x[r];
+        for k in r.saturating_sub(bw)..r {
+            s -= lu[r * w + bw + k - r] * x[k];
+        }
+        x[r] = s;
+    }
+    for r in (0..m).rev() {
+        let mut s = x[r];
+        for col in (r + 1)..(r + bw + 1).min(m) {
+            s -= lu[r * w + bw + col - r] * x[col];
+        }
+        x[r] = s / lu[r * w + bw];
+    }
+}
+
+/// A prolate spheroid of the unit sphere's volume (k = 1, rho c = 1), `aspect` its long over its
+/// short semi-axis, starting at theta = 1 and cooled towards theta = 0 through a face of Biot
+/// number `bi` (h R / k on the equal-volume radius R = 1). Returns the Fourier number at which its
+/// centre falls to `theta_end`, interpolated within the step.
+///
+/// Finite volumes on prolate spheroidal coordinates, which follow the surface exactly: xi from
+/// the focal segment to the surface in `n` cells uniform in sinh xi, eta from the pole to the
+/// equator (a symmetry plane) in `n` cells. With z = c cosh xi cos eta and r = c sinh xi sin eta,
+/// the scale factors are h_xi = h_eta = c (sinh^2 xi + sin^2 eta)^1/2 and h_phi = c sinh xi sin
+/// eta, so the cell volumes, the face conductances and the surface areas are exact integrals.
+/// BDF2 in Fourier time, backward Euler for the first step.
+#[allow(clippy::too_many_lines)]
+fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) -> f64 {
+    let (b, a) = (aspect.powf(-1.0 / 3.0), aspect.powf(2.0 / 3.0));
+    let c = (a * a - b * b).sqrt();
+    let xi0 = (b / a).atanh();
+    let nf = n as f64;
+    let xf: Vec<f64> = (0..=n)
+        .map(|i| (i as f64 / nf * xi0.sinh()).asinh())
+        .collect();
+    let ef: Vec<f64> = (0..=n).map(|j| j as f64 / nf * 0.5 * PI).collect();
+    let xc: Vec<f64> = (0..n).map(|i| 0.5 * (xf[i] + xf[i + 1])).collect();
+    let ec: Vec<f64> = (0..n).map(|j| 0.5 * (ef[j] + ef[j + 1])).collect();
+    let sh3 = |x: f64| x.cosh().powi(3) / 3.0 - x.cosh();
+    let sn3 = |e: f64| e.cos().powi(3) / 3.0 - e.cos();
+    let idx = |i: usize, j: usize| i * n + j;
+    let m = n * n;
+    let mut vol = vec![0.0; m];
+    for i in 0..n {
+        for j in 0..n {
+            let (s3, s1) = (sh3(xf[i + 1]) - sh3(xf[i]), xf[i + 1].cosh() - xf[i].cosh());
+            let (e1, e3) = (ef[j].cos() - ef[j + 1].cos(), sn3(ef[j + 1]) - sn3(ef[j]));
+            vol[idx(i, j)] = 2.0 * PI * c.powi(3) * (s3 * e1 + s1 * e3);
+        }
+    }
+    // The upper half: (2/3) pi a b^2 = 2 pi / 3.
+    let total: f64 = vol.iter().sum();
+    assert!((total / (2.0 * PI / 3.0) - 1.0).abs() < 1e-12, "{total}");
+    // Surface: 2 pi c^2 sinh xi0 times the integral of (B - u^2)^1/2 in u = cos eta, with
+    // B = cosh^2 xi0; the half spheroid's area is pi b^2 (1 + a asin(e) / (b e)).
+    let big_b = xi0.cosh().powi(2);
+    let prim = |u: f64| 0.5 * u * (big_b - u * u).sqrt() + 0.5 * big_b * (u / big_b.sqrt()).asin();
+    let area: Vec<f64> = (0..n)
+        .map(|j| 2.0 * PI * c * c * xi0.sinh() * (prim(ef[j].cos()) - prim(ef[j + 1].cos())))
+        .collect();
+    let e = (1.0 - b * b / (a * a)).sqrt();
+    let half_area = PI * b * b * (1.0 + a * e.asin() / (b * e));
+    let area_sum: f64 = area.iter().sum();
+    assert!(
+        (area_sum / half_area - 1.0).abs() < 1e-9,
+        "{area_sum} vs {half_area}"
+    );
+
+    let bw = n;
+    let w = 2 * bw + 1;
+    let build = |s: f64| {
+        let mut band = vec![0.0; m * w];
+        let mut couple = |p: usize, q: usize, g: f64| {
+            band[p * w + bw] += g;
+            band[q * w + bw] += g;
+            band[p * w + bw + q - p] -= g;
+            band[q * w + bw + p - q] -= g;
+        };
+        for i in 0..n {
+            for j in 0..n {
+                if i + 1 < n {
+                    let g = 2.0 * PI * c * xf[i + 1].sinh() * (ef[j].cos() - ef[j + 1].cos())
+                        / (xc[i + 1] - xc[i]);
+                    couple(idx(i, j), idx(i + 1, j), g);
+                }
+                if j + 1 < n {
+                    let g = 2.0 * PI * c * ef[j + 1].sin() * (xf[i + 1].cosh() - xf[i].cosh())
+                        / (ec[j + 1] - ec[j]);
+                    couple(idx(i, j), idx(i, j + 1), g);
+                }
+            }
+        }
+        for j in 0..n {
+            let p = idx(n - 1, j);
+            let half =
+                2.0 * PI * c * xi0.sinh() * (ef[j].cos() - ef[j + 1].cos()) / (xi0 - xc[n - 1]);
+            band[p * w + bw] += 1.0 / (1.0 / half + 1.0 / (bi * area[j]));
+        }
+        for (p, v) in vol.iter().enumerate() {
+            band[p * w + bw] += s * v / dfo;
+        }
+        band_lu(&mut band, m, bw);
+        band
+    };
+    let (euler, bdf2) = (build(1.0), build(1.5));
+    let centre = idx(0, n - 1);
+    let (mut old, mut now) = (vec![1.0; m], vec![1.0; m]);
+    let (mut fo, mut first) = (0.0_f64, true);
+    loop {
+        let mut next: Vec<f64> = (0..m)
+            .map(|p| {
+                let x = if first {
+                    now[p]
+                } else {
+                    2.0 * now[p] - 0.5 * old[p]
+                };
+                vol[p] / dfo * x
+            })
+            .collect();
+        band_solve(if first { &euler } else { &bdf2 }, m, bw, &mut next);
+        first = false;
+        fo += dfo;
+        let (before, after) = (now[centre], next[centre]);
+        if after <= theta_end {
+            return fo - dfo * (theta_end - after) / (before - after);
+        }
+        assert!(fo < 20.0, "the centre never fell to {theta_end}");
+        old = std::mem::replace(&mut now, next);
+    }
+}
+
+/// frankensim-jm0o9.1.12.8: the centre time of a prolate spheroid against the equal-volume sphere
+/// the ovens use, at fixed face conditions, for each heavy load from its own request's inputs:
+/// the piece radius, the start and done temperatures, and the face (the set point at the cavity
+/// coefficient in convection; the site's saturation temperature in steam). Conductivity and
+/// diffusivity come from the potato card through the food solver itself, at the mean of the
+/// start and done temperatures. With constant properties the ratio depends only on the aspect,
+/// the Biot number and the dimensionless end point.
+///
+/// The steam face is the model's whole-cook equivalent, not its step-by-step sag and recovery.
+/// Three more steam faces bracket it: the model's sensible coefficient alone (no condensation),
+/// and two condensing limits. Aspects are declared on the bead before the run: russets 1.80 and
+/// 2.20 (a published russet population's mean and its long check variety), red potatoes 1.15
+/// and 1.30 (a free choice; no numeric source found).
+///
+/// Planted checks: the metric integrals give the spheroid's volume and surface. At aspect 1.0001
+/// the solver matches the analytic sphere series within 1 % on every face. A finer grid moves the
+/// ratio by under 0.005. Inputs only: no measured outcome is read or printed.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn potato_shape_factor_against_the_equal_volume_sphere() {
+    const N: usize = 32;
+    const DFO: f64 = 1.0e-3;
+    let russet: &[f64] = &[1.80, 2.20];
+    let red: &[f64] = &[1.15, 1.30];
+    for load in &LOADS {
+        let r = load_reference(load.dir, load.reference);
+        let reps = replicates(&r, load.key);
+        let test = cook_test(&r, load, &reps);
+        let FoodGeometry::Sphere { radius_m } = test.food.geometry else {
+            panic!("the oven food is a sphere");
+        };
+        let body = FoodBody::new(&test.food, test.food_t0_k, test.piece_kg).expect("potato body");
+        let t_mean = 0.5 * (test.food_t0_k + test.done_k);
+        let cell = &body.state().cells[0];
+        let solver = body.solver();
+        let k = solver.cell_thermal_conductivity_w_m_k(cell, t_mean);
+        let alpha = k * cell.volume_m3 / solver.cell_heat_capacity_j_k(cell, t_mean);
+        let (faces, aspects): (Vec<(&str, f64, f64)>, &[f64]) = match load.mode {
+            OvenMode::Convection => (
+                vec![("convection", test.setpoint_k, CAVITY_H_W_M2_K)],
+                russet,
+            ),
+            OvenMode::Steam => {
+                let oven = Oven::new(
+                    &spec(&r, calibrate(&r), element_w(&r)),
+                    test.room_k,
+                    test.p_pa,
+                )
+                .expect("oven");
+                let t_sat = oven.saturation_k();
+                (
+                    vec![
+                        ("steam", t_sat, STEAM_EQUIVALENT_H_W_M2_K),
+                        ("steam-bracket", t_sat, CAVITY_H_W_M2_K),
+                        ("steam-limit", t_sat, 1_000.0),
+                        ("steam-limit", t_sat, 5_000.0),
+                    ],
+                    red,
+                )
+            }
+        };
+        for (regime, face_k, h) in faces {
+            let bi = h * radius_m / k;
+            let theta_end = (test.done_k - face_k) / (test.food_t0_k - face_k);
+            let to_s = |fo: f64| fo * radius_m * radius_m / alpha;
+            let sphere = spheroid_centre_fo(1.0001, bi, theta_end, N, DFO);
+            let series = sphere_centre_fo(bi, theta_end);
+            println!(
+                "case=potato-shape-check id={}{} regime={regime} radius_mm={:.2} \
+                 face_k={face_k:.2} h={h} k={k:.4} alpha={alpha:.4e} bi={bi:.3} \
+                 theta_end={theta_end:.4} fo_solver={sphere:.5} fo_series={series:.5} ratio={:.5}",
+                load.reference,
+                load.suffix,
+                radius_m * 1e3,
+                sphere / series
+            );
+            assert!(
+                (sphere / series - 1.0).abs() < 0.01,
+                "{regime}: {sphere} vs {series}"
+            );
+            let mut last = 1.0;
+            for &aspect in aspects {
+                let shape = spheroid_centre_fo(aspect, bi, theta_end, N, DFO);
+                let ratio = shape / sphere;
+                println!(
+                    "case=potato-shape id={}{} regime={regime} h={h} aspect={aspect} \
+                     t_sphere={:.0} t_shape={:.0} ratio={ratio:.4}",
+                    load.reference,
+                    load.suffix,
+                    to_s(sphere),
+                    to_s(shape)
+                );
+                assert!(ratio < last, "{regime} aspect {aspect}: {ratio}");
+                last = ratio;
+            }
+        }
+    }
+    // Grid check on a convection-like face: 48 cells each way move the ratio by little.
+    let (bi, theta_end) = (1.8, 0.52);
+    let ratio_at = |n: usize| {
+        spheroid_centre_fo(1.8, bi, theta_end, n, DFO)
+            / spheroid_centre_fo(1.0001, bi, theta_end, n, DFO)
+    };
+    let (coarse, fine) = (ratio_at(N), ratio_at(48));
+    println!("case=potato-shape-grid aspect=1.8 bi={bi} n32={coarse:.5} n48={fine:.5}");
+    assert!((coarse - fine).abs() < 0.005, "{coarse} vs {fine}");
 }
