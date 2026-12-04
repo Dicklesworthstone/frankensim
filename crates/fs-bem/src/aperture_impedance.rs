@@ -31,7 +31,7 @@ use super::{
     surface_fingerprint,
 };
 use crate::panel3d::SpherePanels;
-use crate::reciprocal_radiation::{Budget, Prepared};
+use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers};
 use fs_exec::CancelGate;
 use fs_math::{c64::C64, det};
 
@@ -168,6 +168,11 @@ pub(super) fn mix(hash: u64, word: u64) -> u64 {
 
 /// Build the aperture matrix of `surface` at every `omegas` entry.
 ///
+/// The reciprocal route shares one prepared geometry. Within
+/// [`super::with_dense_workers`] it can solve several frequencies concurrently,
+/// each with its own dense matrix, factor and angular basis. Rows and refusals
+/// are returned in frequency order for every worker count.
+///
 /// # Errors
 /// Invalid apertures (wrong length, nonfinite or all-zero shapes, non-unit
 /// reference normals), an empty or non-increasing band, any refusal of the
@@ -200,13 +205,13 @@ pub fn aperture_impedance(
     for &v in omegas.iter().chain([&medium.density, &medium.sound_speed]) {
         declaration = mix(declaration, v.to_bits());
     }
-    let fields: Vec<Vec<C64>> = apertures
-        .iter()
-        .map(|a| a.shape.iter().map(|&v| C64::from_re(v)).collect())
-        .collect();
     let mut rows = Vec::with_capacity(omegas.len());
     match route {
         ApertureRoute::Collocation { iterative } => {
+            let fields: Vec<Vec<C64>> = apertures
+                .iter()
+                .map(|a| a.shape.iter().map(|&v| C64::from_re(v)).collect())
+                .collect();
             declaration = mix(declaration, 1);
             if let Some(o) = iterative.as_ref().filter(|_| panels > MAX_DENSE_PANELS) {
                 for word in [
@@ -267,14 +272,26 @@ pub fn aperture_impedance(
             let highest_k = omegas[omegas.len() - 1] / medium.sound_speed;
             let prepared = Prepared::new(surface, highest_k, *budget, || gate.is_requested())?;
             let shapes: Vec<&[f64]> = apertures.iter().map(|a| a.shape.as_slice()).collect();
-            for &omega in omegas {
+            let solve = |_, omega, cancelled: &mut dyn FnMut() -> bool| {
                 let ports = prepared.solve_velocity_ports(
                     omega / medium.sound_speed,
                     medium,
                     &shapes,
-                    || gate.is_requested(),
+                    cancelled,
                 )?;
-                rows.push(row(omega, ports.impedance().to_vec(), n, "galerkin"));
+                Ok::<_, HelmholtzError>(row(omega, ports.impedance().to_vec(), n, "galerkin"))
+            };
+            let workers = super::dense_workers().min(omegas.len());
+            if workers > 1 {
+                for outcome in
+                    on_frequency_workers(omegas, workers, &mut || gate.is_requested(), &solve)?
+                {
+                    rows.push(outcome?);
+                }
+            } else {
+                for (index, &omega) in omegas.iter().enumerate() {
+                    rows.push(solve(index, omega, &mut || gate.is_requested())?);
+                }
             }
         }
     }

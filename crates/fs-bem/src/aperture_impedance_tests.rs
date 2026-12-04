@@ -495,6 +495,51 @@ fn aperture_inputs_refuse_before_solving() {
 }
 
 #[test]
+fn reciprocal_aperture_sweep_keeps_row_bits_across_worker_counts() {
+    let surface = SpherePanels::icosphere(1.0, 0).unwrap();
+    let apertures = partition(&surface);
+    let omegas = [0.3, 0.6, 0.9];
+    let medium = Medium {
+        density: 1.0,
+        sound_speed: 1.0,
+    };
+    let route = ApertureRoute::Galerkin { budget: budget() };
+    let gate = CancelGate::new_clock_free();
+    let solve = |workers, gate| {
+        crate::helmholtz::with_dense_workers(workers, || {
+            aperture_impedance(&surface, &apertures, &omegas, medium, &route, gate)
+        })
+    };
+    let bits = |bake: &ApertureImpedance| {
+        let rows: Vec<_> = bake
+            .rows
+            .iter()
+            .flat_map(|row| {
+                [row.omega, row.reciprocity_defect, row.passivity_margin]
+                    .into_iter()
+                    .chain(row.impedance.iter().flat_map(|z| [z.re, z.im]))
+                    .map(f64::to_bits)
+            })
+            .collect();
+        let gains: Vec<_> = bake
+            .volume_gains
+            .iter()
+            .map(|gain| gain.to_bits())
+            .collect();
+        (bake.declaration, rows, gains)
+    };
+    let serial = bits(&solve(1, &gate).unwrap());
+    for workers in [2, 4] {
+        assert_eq!(bits(&solve(workers, &gate).unwrap()), serial);
+    }
+    gate.request();
+    assert!(matches!(
+        solve(4, &gate),
+        Err(ApertureError::Helmholtz(HelmholtzError::Cancelled))
+    ));
+}
+
+#[test]
 fn aperture_matrix_declaration_binding_and_bitwise_repeat() {
     let surface = SpherePanels::icosphere(1.0, 0).unwrap();
     let apertures = partition(&surface);

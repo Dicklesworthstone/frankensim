@@ -40,6 +40,8 @@ pub use field::Solution;
 mod ports;
 pub use ports::{CoherentPortFieldLimits, CoherentRadiationPower, CoherentVelocityPortField,
     VelocityPortSolution};
+mod frequencies;
+pub(crate) use frequencies::on_frequency_workers;
 mod receivers;
 pub use receivers::{ReceiverGeometry,PreparedReceivers};
 

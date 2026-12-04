@@ -1,7 +1,7 @@
 //! Original reciprocal P1/P0 source, under the same matrix admission, its direct-row
 //! reciprocity bound and passivity floor scaled to the dense solve ([`dense_reciprocity_bound`]).
 use super::*;
-use crate::reciprocal_radiation::{Budget, Prepared};
+use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers};
 
 /// Numerical diagnostics from the actual variational source, not collocation
 /// condition probes. Flux/residual checks concern this discrete operator.
@@ -178,7 +178,7 @@ pub fn modal_radiation_loading_reciprocal(
     };
     let workers = helmholtz::dense_workers().min(omegas.len());
     let mut solved = if workers > 1 {
-        on_workers(omegas,workers,&mut cancelled,&frequency)?
+        on_frequency_workers(omegas,workers,&mut cancelled,&frequency)?
     } else { Vec::new() }.into_iter();
     for (index,&omega) in omegas.iter().enumerate() {
         let (checks,row) = if workers > 1 {
@@ -225,60 +225,6 @@ pub fn reciprocal_loading_declaration(
         hash.update(&value.to_bits().to_le_bytes());
     }
     Ok(hash.finalize())
-}
-
-/// `solve` every frequency on `workers` scoped threads, each taking the lowest
-/// unclaimed frequency. Outcomes return in frequency order, up to and including
-/// the first failure. That is the failure the serial loop returns: a failure
-/// abandons only higher frequencies. Spare workers go to each frequency's
-/// factorization. This thread polls the caller's cancellation while it waits;
-/// a cancellation stops every frequency and returns `Cancelled`.
-fn on_workers<T:Send>(omegas:&[f64],workers:usize,cancelled:&mut impl FnMut()->bool,
-    solve:&(impl Fn(usize,f64,&mut dyn FnMut()->bool)->Result<T,ModalLoadingError>+Sync))
-    ->Result<Vec<Result<T,ModalLoadingError>>,ModalLoadingError> {
-    use std::sync::atomic::{AtomicBool,AtomicUsize,Ordering::Relaxed};
-    use std::sync::mpsc::{RecvTimeoutError,channel};
-    let (next,first_failure,stop)=(AtomicUsize::new(0),AtomicUsize::new(usize::MAX),AtomicBool::new(false));
-    let (next,first_failure,stop)=(&next,&first_failure,&stop);
-    let inner=helmholtz::dense_workers()/workers;
-    let mut outcomes:Vec<Option<Result<T,ModalLoadingError>>>=omegas.iter().map(|_|None).collect();
-    std::thread::scope(|scope| {
-        // Nothing is sent: the channel disconnects when every worker is done.
-        let (running,finished)=channel::<()>();
-        let handles:Vec<_>=(0..workers).map(|_| {
-            let running=running.clone();
-            scope.spawn(move || {
-                let _running=running;
-                let mut mine=Vec::new();
-                loop {
-                    let index=next.fetch_add(1,Relaxed);
-                    if index>=omegas.len() || index>first_failure.load(Relaxed) {break mine;}
-                    let outcome=helmholtz::with_dense_workers(inner,||
-                        solve(index,omegas[index],&mut || stop.load(Relaxed) || index>first_failure.load(Relaxed)));
-                    if outcome.is_err() {first_failure.fetch_min(index,Relaxed);}
-                    mine.push((index,outcome));
-                }
-            })
-        }).collect();
-        drop(running);
-        loop {
-            if !stop.load(Relaxed) && cancelled() {stop.store(true,Relaxed);}
-            if let Err(RecvTimeoutError::Disconnected)=finished.recv_timeout(std::time::Duration::from_millis(20)) {break;}
-        }
-        for handle in handles {
-            let mine=handle.join().unwrap_or_else(|panic|std::panic::resume_unwind(panic));
-            for (index,outcome) in mine {outcomes[index]=Some(outcome);}
-        }
-    });
-    if stop.load(Relaxed) {return Err(HelmholtzError::Cancelled.into());}
-    let mut ordered=Vec::with_capacity(omegas.len());
-    for outcome in outcomes {
-        let outcome=outcome.expect("every frequency below the first failure ran");
-        let failed=outcome.is_err();
-        ordered.push(outcome);
-        if failed {break;}
-    }
-    Ok(ordered)
 }
 
 #[cfg(test)]
