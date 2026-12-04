@@ -19,6 +19,8 @@
 //! once every reference has been rendered
 //! (`cargo test -p fs-cli --test kitchen_f1521_grade -- --nocapture`).
 
+mod kitchen_grade_pin;
+
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
@@ -912,22 +914,25 @@ fn f1521_grade_requests_match_the_component_models() {
         let rendered = json_text(&request);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
         let committed_path = dir.join("requests").join(format!("{id}.request.json"));
-        let fresh = match fs::read_to_string(&committed_path) {
-            Ok(raw) => {
-                let committed = parse_canonical_json(&raw).expect("committed request is JSON");
-                let mut diffs = Vec::new();
-                same(&request, &committed, "", &mut diffs);
-                if !diffs.is_empty() {
-                    stale.push(format!(
-                        "{} no longer matches the model:\n{}",
-                        committed_path.display(),
-                        diffs.join("\n")
-                    ));
-                }
-                diffs.is_empty()
+        let fresh = match kitchen_grade_pin::pin(&dir, &id, &rendered, |committed| {
+            let mut diffs = Vec::new();
+            same(&request, committed, "", &mut diffs);
+            diffs
+        }) {
+            Ok(Some(diffs)) if diffs.is_empty() => true,
+            Ok(Some(diffs)) => {
+                stale.push(format!(
+                    "{} no longer matches the model:\n{}",
+                    committed_path.display(),
+                    diffs.join("\n")
+                ));
+                false
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => panic!("read {}: {e}", committed_path.display()),
+            Ok(None) => false,
+            Err(e) => {
+                stale.push(e);
+                false
+            }
         };
         if !fresh {
             println!("--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---");

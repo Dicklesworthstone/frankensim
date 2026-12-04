@@ -38,6 +38,8 @@
 //! `--- BEGIN` and `--- END` lines, and a stale one fails the test once all have been rendered
 //! (`cargo test -p fs-cli --test kitchen_cooling_grade -- --nocapture`).
 
+mod kitchen_grade_pin;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -591,7 +593,10 @@ fn physical_inputs(study: &Study, case: &Case, trace: &PanTrace) -> J {
         ("is_heating", J::B(false)),
         ("initial_temp_k", J::N(t0)),
         ("ambient_or_setpoint_k", J::N(medium)),
-        ("rated_power_w", J::N(NULL_H_W_M2_K * area_m2 * (t0 - medium))),
+        (
+            "rated_power_w",
+            J::N(NULL_H_W_M2_K * area_m2 * (t0 - medium)),
+        ),
         ("static_efficiency", J::N(1.0)),
         ("mass_kg", J::N(trace.food_kg)),
         ("specific_heat_j_per_kg_k", J::N(trace.cp_j_kg_k)),
@@ -672,7 +677,10 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
         ("medium_peak_k", J::N(r.trace.air_peak_k)),
         ("stage1_rate_k_s", J::N(rates[0])),
         ("total_rate_k_s", J::N(rates[1])),
-        ("max_food_enthalpy_defect", J::N(r.trace.max_enthalpy_defect)),
+        (
+            "max_food_enthalpy_defect",
+            J::N(r.trace.max_enthalpy_defect),
+        ),
         ("max_food_mass_defect", J::N(r.trace.max_mass_defect)),
     ];
     for (key, x) in [
@@ -719,7 +727,10 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
         ("schema", s("frankensim-kitchen-grade-request-v1")),
         ("family", s(FAMILY)),
         ("scenario_id", s(&case.id)),
-        ("scenario_timestamp_utc_s", J::I(utc_midnight_s(&study.issued))),
+        (
+            "scenario_timestamp_utc_s",
+            J::I(utc_midnight_s(&study.issued)),
+        ),
         ("qualification_tier", s("KQ1")),
         (
             "holdout_manifest",
@@ -733,11 +744,17 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
         ("physical_inputs", physical_inputs(study, case, &r.trace)),
         (
             "reference",
-            trace("measured probe temperature (the paper's mean crossing times)", measured),
+            trace(
+                "measured probe temperature (the paper's mean crossing times)",
+                measured,
+            ),
         ),
         (
             "candidate",
-            trace("model probe temperature, mid-depth in the pan's centre", r.at_k),
+            trace(
+                "model probe temperature, mid-depth in the pan's centre",
+                r.at_k,
+            ),
         ),
         (
             "conservation",
@@ -776,7 +793,12 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
                 ("assumptions", J::A(assumptions)),
                 (
                     "computed",
-                    J::O(computed.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()),
+                    J::O(
+                        computed
+                            .into_iter()
+                            .map(|(k, v)| (k.to_owned(), v))
+                            .collect(),
+                    ),
                 ),
             ]),
         ),
@@ -868,7 +890,11 @@ fn the_calibration_fits_the_two_inch_cases_inside_its_bracket() {
                 k.at_k[2] - ZERO_C_K
             );
         }
-        assert!((r.at_k[0] - c_to_k(START_C)).abs() < 1.0e-6, "{}", r.at_k[0]);
+        assert!(
+            (r.at_k[0] - c_to_k(START_C)).abs() < 1.0e-6,
+            "{}",
+            r.at_k[0]
+        );
         assert!(
             r.trace.max_enthalpy_defect < KQ0_LIMIT && r.trace.max_mass_defect < KQ0_LIMIT,
             "{}: defects {:e} {:e}",
@@ -901,23 +927,28 @@ fn cooling_grade_requests_match_the_model() {
         let req = request(&study, case, u, &r, &cal_ids);
         let rendered = json_text(&req);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
-        let committed_path = dir.join("requests").join(format!("{}.request.json", case.id));
-        let fresh = match fs::read_to_string(&committed_path) {
-            Ok(raw) => {
-                let committed = parse_canonical_json(&raw).expect("committed request is JSON");
-                let mut diffs = Vec::new();
-                same(&req, &committed, "", &mut diffs);
-                if !diffs.is_empty() {
-                    stale.push(format!(
-                        "{} no longer matches the model:\n{}",
-                        committed_path.display(),
-                        diffs.join("\n")
-                    ));
-                }
-                diffs.is_empty()
+        let committed_path = dir
+            .join("requests")
+            .join(format!("{}.request.json", case.id));
+        let fresh = match kitchen_grade_pin::pin(&dir, &case.id, &rendered, |committed| {
+            let mut diffs = Vec::new();
+            same(&req, committed, "", &mut diffs);
+            diffs
+        }) {
+            Ok(Some(diffs)) if diffs.is_empty() => true,
+            Ok(Some(diffs)) => {
+                stale.push(format!(
+                    "{} no longer matches the model:\n{}",
+                    committed_path.display(),
+                    diffs.join("\n")
+                ));
+                false
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => panic!("read {}: {e}", committed_path.display()),
+            Ok(None) => false,
+            Err(e) => {
+                stale.push(e);
+                false
+            }
         };
         if !fresh {
             println!(

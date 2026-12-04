@@ -21,6 +21,8 @@
 //! once every reference has been rendered
 //! (`cargo test -p fs-cli --test kitchen_f1704_grade -- --nocapture`).
 
+mod kitchen_grade_pin;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -694,22 +696,25 @@ fn f1704_grade_requests_match_the_capture_model() {
             cap.geometry_factor
         );
         let committed_path = dir.join("requests").join(format!("{id}.request.json"));
-        let fresh = match fs::read_to_string(&committed_path) {
-            Ok(raw) => {
-                let committed = parse_canonical_json(&raw).expect("committed request is JSON");
-                let mut diffs = Vec::new();
-                same(&request, &committed, "", &mut diffs);
-                if !diffs.is_empty() {
-                    stale.push(format!(
-                        "{} no longer matches the model:\n{}",
-                        committed_path.display(),
-                        diffs.join("\n")
-                    ));
-                }
-                diffs.is_empty()
+        let fresh = match kitchen_grade_pin::pin(&dir, &id, &rendered, |committed| {
+            let mut diffs = Vec::new();
+            same(&request, committed, "", &mut diffs);
+            diffs
+        }) {
+            Ok(Some(diffs)) if diffs.is_empty() => true,
+            Ok(Some(diffs)) => {
+                stale.push(format!(
+                    "{} no longer matches the model:\n{}",
+                    committed_path.display(),
+                    diffs.join("\n")
+                ));
+                false
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => panic!("read {}: {e}", committed_path.display()),
+            Ok(None) => false,
+            Err(e) => {
+                stale.push(e);
+                false
+            }
         };
         if !fresh {
             println!("--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---");
@@ -722,4 +727,57 @@ fn f1704_grade_requests_match_the_capture_model() {
         "make these requests and their receipts again (the model's requests are printed above):\n{}",
         stale.join("\n\n")
     );
+}
+
+/// The pin test's comparison: a model request against a committed one, as `same` reports it.
+fn compare(m: &J) -> impl FnOnce(&JsonValue) -> Vec<String> + '_ {
+    move |committed| {
+        let mut diffs = Vec::new();
+        same(m, committed, "", &mut diffs);
+        diffs
+    }
+}
+
+/// The pin rule every grade test shares, on a scratch reference: a holdout whose request is not
+/// committed fails, naming the file; a calibration scenario without one passes unpinned; a
+/// committed request is compared, and a changed number is a difference.
+#[test]
+fn a_holdout_without_its_committed_request_fails_naming_the_file() {
+    let reference = Path::new(env!("CARGO_TARGET_TMPDIR")).join("kitchen_grade_pin_reference");
+    fs::create_dir_all(reference.join("manifests")).expect("scratch manifests directory");
+    fs::create_dir_all(reference.join("requests")).expect("scratch requests directory");
+    fs::write(
+        reference.join("manifests").join("family.json"),
+        "{\"schema\": \"frankensim-kitchen-holdout-manifest-v1\", \"scenarios\": [\
+         {\"id\": \"cal\", \"partition\": \"calibration\"}, \
+         {\"id\": \"held\", \"partition\": \"holdout\"}, \
+         {\"id\": \"pinned\", \"partition\": \"holdout\"}]}",
+    )
+    .expect("scratch manifest");
+    let model = o(vec![("x", J::N(1.5))]);
+    let rendered = json_text(&model);
+    fs::write(
+        reference.join("requests").join("pinned.request.json"),
+        &rendered,
+    )
+    .expect("scratch request");
+    let missing = reference.join("requests").join("held.request.json");
+    assert!(!missing.exists(), "nothing writes the held request");
+    let err = kitchen_grade_pin::pin(&reference, "held", &rendered, compare(&model))
+        .expect_err("a holdout without its committed request fails");
+    println!("case=pin-missing-holdout error={err}");
+    assert!(err.contains(&missing.display().to_string()), "{err}");
+    assert_eq!(
+        kitchen_grade_pin::pin(&reference, "cal", &rendered, compare(&model)),
+        Ok(None)
+    );
+    assert_eq!(
+        kitchen_grade_pin::pin(&reference, "pinned", &rendered, compare(&model)),
+        Ok(Some(Vec::new()))
+    );
+    let moved = o(vec![("x", J::N(1.5 * (1.0 + 1.0e-6)))]);
+    let diffs = kitchen_grade_pin::pin(&reference, "pinned", &json_text(&moved), compare(&moved))
+        .expect("a committed request is read")
+        .expect("and compared");
+    assert_eq!(diffs.len(), 1, "{diffs:?}");
 }

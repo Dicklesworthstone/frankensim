@@ -34,6 +34,8 @@
 //! fails the test once all have been rendered
 //! (`cargo test -p fs-cli --test kitchen_oven_grade -- --nocapture`).
 
+mod kitchen_grade_pin;
+
 use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1053,19 +1055,18 @@ fn oven_heavy_load_requests_match_the_oven_model() {
         let rendered = json_text(&request);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
         let committed_path = r.dir.join("requests").join(format!("{id}.request.json"));
-        let stale = match fs::read_to_string(&committed_path) {
-            Ok(raw) => {
-                let committed = parse_canonical_json(&raw).expect("committed request is JSON");
-                let mut diffs = Vec::new();
-                same(&request, &committed, "", &mut diffs);
-                diffs
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => panic!("read {}: {e}", committed_path.display()),
-        };
-        if !committed_path.exists() || !stale.is_empty() {
+        let pinned = kitchen_grade_pin::pin(&r.dir, &id, &rendered, |committed| {
+            let mut diffs = Vec::new();
+            same(&request, committed, "", &mut diffs);
+            diffs
+        });
+        if !matches!(&pinned, Ok(Some(d)) if d.is_empty()) {
             println!("--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---");
         }
+        let stale = match pinned {
+            Ok(diffs) => diffs.unwrap_or_default(),
+            Err(e) => vec![e],
+        };
         if !stale.is_empty() {
             stale_all.push(format!(
                 "{} no longer matches the model (its request is printed above):\n{}",
