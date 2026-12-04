@@ -5174,6 +5174,27 @@ mod tests {
         );
     }
 
+    /// The before-baseline of the deep-physics work (frankensim-jm0o9.1.1), counted from GRADED.
+    /// A model change that moves a verdict, or a new grade, has to restate it here.
+    #[test]
+    fn graded_table_tallies_the_before_baseline() {
+        let mut tally = std::collections::BTreeMap::new();
+        for g in GRADED {
+            *tally.entry(g.verdict).or_insert(0_usize) += 1;
+        }
+        println!("case=graded-tally rows={} verdicts={tally:?}", GRADED.len());
+        assert_eq!(GRADED.len(), 19);
+        assert_eq!(
+            tally.into_iter().collect::<Vec<_>>(),
+            [
+                ("failed-null-baseline", 2),
+                ("outside", 14),
+                ("verified-inside", 1),
+                ("verified-loose-only", 2),
+            ]
+        );
+    }
+
     #[test]
     fn graded_table_matches_the_committed_receipts() {
         use fs_scenario::kitchen::{JsonValue, parse_canonical_json};
