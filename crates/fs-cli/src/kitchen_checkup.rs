@@ -70,8 +70,9 @@ use fs_scenario::kitchen::{
 
 use crate::kitchen_appliance::{
     DayAppliance, DayEvent, FoodLoad, FryerRun, FryerSpec, GRADED, GasHob, HEAT_UP_STEP_S,
-    InductionHob, LoadEnd, PotLoad, PotSpec, THERM_J, basis_for, commercial_induction_config,
-    f_to_k, heat_up, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
+    HobBurner, InductionHob, LoadEnd, PotLoad, PotSpec, THERM_J, basis_for,
+    commercial_induction_config, f_to_k, heat_up, k_to_f, lid_loss_w, pot_trace, side_loss_w,
+    with_cx,
 };
 use crate::kitchen_food::FoodCard;
 use crate::kitchen_ops::{DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, req, str_in};
@@ -133,12 +134,14 @@ pub enum Appliance {
         /// Its heating-element count, when known.
         elements: Option<usize>,
     },
-    /// A gas open-top burner under a lidded pot of water, read in the water.
+    /// A gas burner under a lidded pot of water, read in the water.
     GasHob {
         /// Nameplate input, higher heating value [W].
         input_hhv_w: f64,
         /// The pot.
         pot: PotSpec,
+        /// Burner head and fuel.
+        burner: HobBurner,
     },
     /// An induction hob under a lidded pot of water, read in the water.
     InductionHob {
@@ -158,8 +161,15 @@ impl Appliance {
         match a {
             DayAppliance::Fryer(spec) => Self::Fryer { spec, elements },
             DayAppliance::GasHob {
-                input_hhv_w, pot, ..
-            } => Self::GasHob { input_hhv_w, pot },
+                input_hhv_w,
+                pot,
+                burner,
+                ..
+            } => Self::GasHob {
+                input_hhv_w,
+                pot,
+                burner,
+            },
             DayAppliance::InductionHob {
                 input_w,
                 supply_v,
@@ -180,6 +190,17 @@ impl Appliance {
             Self::Fryer { .. } => "commercial-deep-fryers",
             Self::GasHob { .. } => "gas-ranges-and-woks",
             Self::InductionHob { .. } => "electric-and-induction-ranges",
+        }
+    }
+
+    /// The family whose committed grade may label this checkup: none (`""`) for a gas burner
+    /// other than the graded open top on natural gas, so `basis_for` gives `ungraded` and no
+    /// grade's error is borrowed.
+    #[must_use]
+    pub fn grade_family(&self) -> &'static str {
+        match self {
+            Self::GasHob { burner, .. } if !burner.is_reference() => "",
+            _ => self.family(),
         }
     }
 
@@ -223,7 +244,9 @@ impl Appliance {
         GRADED
             .iter()
             .find(|g| {
-                g.family == self.family() && g.metric == self.graded_metric() && g.error_unit == "K"
+                g.family == self.grade_family()
+                    && g.metric == self.graded_metric()
+                    && g.error_unit == "K"
             })
             .map(|g| g.error)
     }
@@ -529,8 +552,13 @@ pub fn trace(
                 first_open_s: first_open,
             })
         }
-        Appliance::GasHob { input_hhv_w, pot } => {
-            let hob = GasHob::open_top(
+        Appliance::GasHob {
+            input_hhv_w,
+            pot,
+            burner,
+        } => {
+            let hob = GasHob::new(
+                *burner,
                 pot.diameter_m,
                 p.fraction * input_hhv_w,
                 cond.room_k,
@@ -1425,8 +1453,13 @@ fn heat_to(
                 ))
             })
         }
-        Appliance::GasHob { input_hhv_w, pot } => {
-            let hob = GasHob::open_top(
+        Appliance::GasHob {
+            input_hhv_w,
+            pot,
+            burner,
+        } => {
+            let hob = GasHob::new(
+                *burner,
                 pot.diameter_m,
                 p.fraction * input_hhv_w,
                 cond.room_k,
@@ -2290,7 +2323,7 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         ),
     ]);
 
-    let basis = basis_for("checkup", app.family());
+    let basis = basis_for("checkup", app.grade_family());
     let mut fit_fields = vec![
         ("delivered_fraction", estimate_json(&f, 1.0, 0.0)),
         ("delivered_w", estimate_json(&f, nameplate, 0.0)),
@@ -3050,6 +3083,7 @@ mod tests {
                 height_m: 0.23,
                 emissivity: 0.07,
             },
+            burner: HobBurner::default(),
         };
         assert!(top(&gas, &est(0.6, 0.05)).starts_with("Under-firing"));
         assert!(top(&gas, &est(1.0, 0.05)).starts_with("Firing at its nameplate"));

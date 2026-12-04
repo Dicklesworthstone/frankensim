@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fs_cli::kitchen_appliance::{
-    DayAppliance, DayTrace, FRYPOT_SHEET_14GA_M, FoodLoad, FryerSpec, INCH_M, LB_KG, OperatingDay,
-    PotSpec, f_to_k, k_to_f, run_day, with_cx,
+    BurnerFuel, BurnerStyle, DayAppliance, DayTrace, FRYPOT_SHEET_14GA_M, FoodLoad, FryerSpec,
+    HobBurner, INCH_M, LB_KG, OperatingDay, PotSpec, f_to_k, k_to_f, run_day, with_cx,
 };
 use fs_cli::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use fs_multiphase::OilCardV1;
@@ -303,17 +303,70 @@ fn sixteen_hour_days_for_fryer_gas_and_induction() {
     let mut g = day(16.0 * HOUR, 10.0);
     g.on = vec![(1.0 * HOUR, 7.0 * HOUR)];
     g.settings = vec![(0.0, 1.0), (1.0 * HOUR + 1_200.0, 0.1)];
-    let gas = DayAppliance::GasHob {
+    let gas_hob = |burner| DayAppliance::GasHob {
         input_hhv_w: 29_296.0 * 1_055.055_852_62 / 3_600.0,
         pilot_hhv_w: 576.0 * 1_055.055_852_62 / 3_600.0,
         pot: stock_pot(),
+        burner,
     };
-    let gas_day = run("gas-open-top-16h", &gas, &g);
+    let gas_day = run("gas-open-top-16h", &gas_hob(HobBurner::default()), &g);
     assert!(
         gas_day.totals.standby_gas_therm > 0.0,
         "the pilot burns while off"
     );
     assert!(gas_day.totals.flue_kwh > 0.0);
+
+    // The same day on each other burner head and fuel `fs-gas` models (ungraded: no reference
+    // measured them). Each fires the same input, so its heat into the pot, how soon the pot
+    // boils and what its exhaust carries come from its own flame and heat transfer. Printed, not
+    // asserted: these are model outputs with nothing measured to hold them to.
+    for (case, style, fuel) in [
+        (
+            "gas-open-top-propane-16h",
+            BurnerStyle::OpenTop,
+            BurnerFuel::Propane,
+        ),
+        ("gas-sealed-16h", BurnerStyle::Sealed, BurnerFuel::Methane),
+        (
+            "gas-infrared-16h",
+            BurnerStyle::Infrared,
+            BurnerFuel::Methane,
+        ),
+        (
+            "gas-infrared-propane-16h",
+            BurnerStyle::Infrared,
+            BurnerFuel::Propane,
+        ),
+    ] {
+        let day = run(case, &gas_hob(HobBurner { style, fuel }), &g);
+        let (a, b) = (gas_day.totals, day.totals);
+        let (xa, xb) = (
+            a.burner_exhaust.expect("an open top's exhaust"),
+            b.burner_exhaust.expect("a gas hob's exhaust"),
+        );
+        println!(
+            "case={case}-against-open-top therm={:.4}->{:.4} preheat_kwh={:.3}->{:.3} \
+             pot_kwh={:.3}->{:.3} boiled_kg={:.3}->{:.3} co2_kg={:.3}->{:.3} \
+             h2o_kg={:.3}->{:.3}",
+            a.gas_therm,
+            b.gas_therm,
+            a.preheat_kwh,
+            b.preheat_kwh,
+            a.food_kwh,
+            b.food_kwh,
+            a.boiled_off_kg,
+            b.boiled_off_kg,
+            xa.co2_kg,
+            xb.co2_kg,
+            xa.h2o_kg,
+            xb.h2o_kg,
+        );
+        assert!(xb.co2_kg > 0.0 && xb.h2o_kg > 0.0, "{case}: {xb:?}");
+        assert!(
+            b.food_kwh > 0.0 && b.boiled_off_kg > 0.0,
+            "{case}: the pot boiled"
+        );
+    }
 
     // Induction: hold a pot of water at 185 F for sauces, 3 K proportional band.
     let mut i = day(16.0 * HOUR, 10.0);

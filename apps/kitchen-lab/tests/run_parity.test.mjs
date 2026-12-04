@@ -19,7 +19,10 @@
  * on fails that rule, and more oil in the fryer moves the digest and its preheat.
  * `commissary_fried_3200` adds baskets of frozen fries to that fryer, run from the food cards
  * compiled into the module (frankensim-jm0o9.2.2); a model with loads on a day type must show
- * cooking energy that day.
+ * cooking energy that day. `commissary_lpg_3200` puts the range on infrared heads burning propane
+ * (frankensim-jm0o9.2.11): a gas hob's row must carry its burner's exhaust, ungraded, with carbon
+ * dioxide on any day it fired, and a burner or fuel no reference measured must not carry its
+ * family's grade.
  */
 
 import test from "node:test";
@@ -41,9 +44,11 @@ const EXEMPLARS = [
   "commissary_catering_3200",
   "commissary_models_3200",
   "commissary_fried_3200",
+  "commissary_lpg_3200",
 ];
 const PHYSICS_EXEMPLAR = "commissary_models_3200";
-const PHYSICS_EXEMPLARS = [PHYSICS_EXEMPLAR, "commissary_fried_3200"];
+const LPG_EXEMPLAR = "commissary_lpg_3200";
+const PHYSICS_EXEMPLARS = [PHYSICS_EXEMPLAR, "commissary_fried_3200", LPG_EXEMPLAR];
 // One therm [kWh], and the report's three-decimal rounding over a book of four phases and the
 // electric meter (half a Wh each) and the gas meter (half a millitherm), as natively.
 const THERM_KWH = 105_505_585.2576 / 3.6e6;
@@ -61,8 +66,12 @@ function physicsCoverage(request, report) {
   if (!Array.isArray(days)) throw new Error("the report has no bill.day_types");
   const ran = [];
   for (const id of Object.keys(models).sort()) {
+    const model = models[id];
+    const gasHob = model.kind === "gas_hob";
+    const unmeasured =
+      ![undefined, "open_top"].includes(model.burner) || ![undefined, "natural_gas"].includes(model.fuel);
     let [operated, steps, cycles, preheatKwh, meteredKwh] = [false, 0, 0, 0, 0];
-    let [loads, cookingKwh] = [0, 0];
+    let [loads, cookingKwh, co2Kg] = [0, 0, 0];
     for (const day of days) {
       if (typeof day.day_type !== "string") throw new Error("a bill day type has no name");
       if (!Array.isArray(day.appliances)) throw new Error("a bill day type has no appliances");
@@ -86,6 +95,21 @@ function physicsCoverage(request, report) {
       if (dayLoads > 0 && c <= 0) {
         throw new Error(`${id}: ${dayLoads} loads on ${day.day_type} but no cooking energy, so no food ran`);
       }
+      if (unmeasured && row.basis !== "ungraded") {
+        throw new Error(`${id}: no reference measured its burner, but its row is labelled ${JSON.stringify(row.basis)}`);
+      }
+      if (gasHob) {
+        const x = row.burner_exhaust;
+        if (!x) throw new Error(`${id}: a gas hob's row has no burner_exhaust`);
+        if (x.basis !== "ungraded") {
+          throw new Error(`${id}: its burner exhaust is labelled ${JSON.stringify(x.basis)}, not ungraded`);
+        }
+        if (typeof x.co2_kg !== "number") throw new Error(`${id}: its burner exhaust has no co2_kg`);
+        if (p > 0 && x.co2_kg <= 0) {
+          throw new Error(`${id}: its burner fired on ${day.day_type} but its exhaust carries no CO2`);
+        }
+        co2Kg += x.co2_kg;
+      }
       operated ||= p > 0 && n > 0;
       steps += dayTypeSteps;
       loads += dayLoads;
@@ -99,7 +123,8 @@ function physicsCoverage(request, report) {
     }
     ran.push(
       `${id}:steps=${steps}:cycles=${cycles}:loads=${loads}:preheat_kwh=${preheatKwh.toFixed(3)}` +
-        `:cooking_kwh=${cookingKwh.toFixed(3)}:metered_kwh=${meteredKwh.toFixed(3)}`,
+        `:cooking_kwh=${cookingKwh.toFixed(3)}:metered_kwh=${meteredKwh.toFixed(3)}` +
+        (gasHob ? `:co2_kg=${co2Kg.toFixed(3)}` : ""),
     );
   }
   return ran;
@@ -227,4 +252,49 @@ test("more fryer oil moves the digest and the fryer preheat", async () => {
   );
   assert.notEqual(sha256(a), sha256(b));
   assert.ok(pb > pa * 1.05, `preheat ${pa} kWh -> ${pb} kWh with a quarter more oil`);
+});
+
+test("the range exhaust carries its fuel's carbon and an unmeasured burner is ungraded", async () => {
+  const { kitchenRun } = await load();
+  const rowsOf = (report, id) =>
+    report.bill.day_types.map((d) => d.appliances.find((r) => r.fixture_id === id)).filter(Boolean);
+  // 44.009 g of CO2 per mole of carbon over the fuel's standard gross heat of combustion at 25 C.
+  const cases = [
+    [PHYSICS_EXEMPLAR, 1, 890.6e3],
+    [LPG_EXEMPLAR, 3, 2_219.2e3],
+  ];
+  const seen = [];
+  for (const [name, carbons, grossJMol] of cases) {
+    const request = fixtureRequest(name);
+    const report = JSON.parse(kitchenRun(JSON.stringify(request)));
+    const range = request.operation.schedule.models["range-6b-1"];
+    const pilotsKwhPerDay = (range.units * range.pilot_hhv_w * DAY_S) / 3.6e6;
+    let [firedKwh, co2Kg] = [0, 0];
+    const rows = rowsOf(report, "range-6b-1");
+    for (const row of rows) {
+      firedKwh += row.gas_therm * THERM_KWH - pilotsKwhPerDay;
+      co2Kg += row.burner_exhaust.co2_kg;
+    }
+    const perKwh = co2Kg / firedKwh;
+    const expected = ((carbons * 44.009e-3) / grossJMol) * 3.6e6;
+    console.log(
+      `case=kitchen-wasm-burner-carbon side=wasm exemplar=${name} fired_kwh=${firedKwh.toFixed(3)}` +
+        ` co2_kg=${co2Kg.toFixed(3)} co2_kg_per_kwh=${perKwh.toFixed(5)} stoichiometric=${expected.toFixed(5)}` +
+        ` range_basis=${JSON.stringify(rows[0].basis)}`,
+    );
+    assert.ok(firedKwh > 1, `${name}: the range fired ${firedKwh} kWh`);
+    assert.ok(Math.abs(perKwh / expected - 1) < 0.01, `${name}: ${perKwh} kg CO2/kWh against the fuel's ${expected}`);
+    seen.push({ request, report, basis: rows[0].basis });
+  }
+  const [open, lpg] = seen;
+  assert.ok(open.basis.startsWith("graded ("), open.basis);
+  assert.equal(lpg.basis, "ungraded");
+  assert.deepEqual(rowsOf(open.report, "fryer-twin-1"), rowsOf(lpg.report, "fryer-twin-1"));
+  assert.throws(
+    () => physicsCoverage(lpg.request, open.report),
+    (e) => {
+      console.log(`case=kitchen-wasm-parity-negative-burner side=wasm error=${e.message}`);
+      return e.message.startsWith("range-6b-1: no reference measured its burner");
+    },
+  );
 });

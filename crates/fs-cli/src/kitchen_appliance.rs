@@ -58,9 +58,11 @@ use fs_em::induction_component::{
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_gas::burner::{
-    BurnerConfig, BurnerThermochemBank, KITCHEN_GAS_SPECIES_COUNT, SEA_LEVEL_PRESSURE_PA, SLOT_CH4,
-    dry_air_mass_fractions,
+    BurnerConfig, BurnerThermochemBank, KITCHEN_GAS_SPECIES_COUNT, SEA_LEVEL_PRESSURE_PA,
+    SLOT_C3H8, SLOT_CH4, SLOT_CO2, SLOT_H2O, dry_air_mass_fractions,
 };
+/// The burner heads and fuels a [`HobBurner`] names.
+pub use fs_gas::burner::{BurnerFuel, BurnerStyle};
 use fs_material::gas::{GasSpec, GasState};
 use fs_multiphase::{
     LIQUID_STREAM_WIDTH, MultiphaseVesselComponent, MultiphaseVesselConfig, MultiphaseVesselState,
@@ -95,6 +97,8 @@ pub const SIGMA_W_M2_K4: f64 = 5.670_374_419e-8;
 pub const M_H2O_KG_MOL: f64 = 18.015e-3;
 /// Methane molar mass [kg/mol].
 pub const M_CH4_KG_MOL: f64 = 16.043e-3;
+/// Propane molar mass [kg/mol] (the value `fs-gas` builds its LPG streams from).
+pub const M_C3H8_KG_MOL: f64 = 44.097e-3;
 /// Total hemispherical emissivity near 300 K, Incropera et al., Fundamentals of Heat and Mass
 /// Transfer, 6th ed., Table A.11: water 0.96 (a thick layer of a non-metallic liquid such as
 /// cooking oil radiates about as water does).
@@ -1272,20 +1276,84 @@ pub struct GasOperatingPoint {
     pub elemental_residual_rel: f64,
     /// Enthalpy residual of the operating point.
     pub enthalpy_residual_rel: f64,
+    /// Carbon monoxide mole fraction of the exhaust leaving the pot bottom (wet).
+    pub y_co_exhaust: f64,
+    /// Exhaust leaving the pot bottom [kg/s].
+    pub exhaust_kg_s: f64,
+    /// Exhaust mass fractions in `fs-gas`'s `kitchen_gas_v1` slot order.
+    pub exhaust_mass_fractions: [f64; KITCHEN_GAS_SPECIES_COUNT],
 }
 
-/// A commercial open-top gas burner (`fs-gas`, GRI-Mech 3.0 equilibrium flame, impinging-jet
-/// convection and gas radiation into the pot bottom) firing pure methane.
+/// The burner head and fuel of a gas hob (`fs-gas`'s commercial presets). The default, an open
+/// top on natural gas, is the burner the graded F1521 gas range runs; any other is ungraded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HobBurner {
+    /// Burner head: open top (star or ring grate), sealed, or porous-ceramic infrared.
+    pub style: BurnerStyle,
+    /// Fuel: natural gas (as methane) or LPG (as propane).
+    pub fuel: BurnerFuel,
+}
+
+impl Default for HobBurner {
+    fn default() -> Self {
+        Self {
+            style: BurnerStyle::OpenTop,
+            fuel: BurnerFuel::Methane,
+        }
+    }
+}
+
+impl HobBurner {
+    /// Whether this is the graded reference burner (open top on natural gas).
+    #[must_use]
+    pub fn is_reference(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Words for reports and refusals, for example `infrared burner on propane`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let style = match self.style {
+            BurnerStyle::OpenTop => "open-top burner",
+            BurnerStyle::Sealed => "sealed burner",
+            BurnerStyle::Infrared => "infrared burner",
+        };
+        let fuel = match self.fuel {
+            BurnerFuel::Methane => "natural gas".to_owned(),
+            BurnerFuel::Propane => "propane".to_owned(),
+            BurnerFuel::MethanePropaneBlend { ch4_mole_fraction } => {
+                format!("a methane-propane blend ({ch4_mole_fraction} methane)")
+            }
+        };
+        format!("{style} on {fuel}")
+    }
+
+    /// Water formed per kg of fuel burned [kg/kg]: two moles per mole of methane, four per mole
+    /// of propane, weighted by the fuel's mass fractions.
+    fn water_per_fuel_kg(fuel_y: &[f64; KITCHEN_GAS_SPECIES_COUNT]) -> f64 {
+        fuel_y[SLOT_CH4] * (2.0 * M_H2O_KG_MOL / M_CH4_KG_MOL)
+            + fuel_y[SLOT_C3H8] * (4.0 * M_H2O_KG_MOL / M_C3H8_KG_MOL)
+    }
+}
+
+/// A commercial gas burner (`fs-gas`, GRI-Mech 3.0 equilibrium flame, impinging-jet convection,
+/// gas radiation and, for the infrared head, plaque radiation into the pot bottom): by default an
+/// open top firing natural gas as methane.
 pub struct GasHob {
     bank: BurnerThermochemBank,
-    /// Burner configuration (the open-top preset, rated so it fires at the requested input at
-    /// the site pressure).
+    /// Burner configuration (the head's preset on its fuel, rated so it fires at the requested
+    /// input at the site pressure).
     pub cfg: BurnerConfig,
+    /// The burner head and fuel.
+    pub burner: HobBurner,
+    /// Lower heating value of the fuel [J/kg].
+    pub lhv_j_kg: f64,
     fuel_y: [f64; KITCHEN_GAS_SPECIES_COUNT],
     air_y: [f64; KITCHEN_GAS_SPECIES_COUNT],
     fuel_h: f64,
     air_h: f64,
-    /// HHV/LHV of the fuel from methane stoichiometry and IF97's latent heat at 25 C.
+    /// HHV/LHV of the fuel: the water its combustion forms per kg (two moles per mole of
+    /// methane, four per mole of propane) times IF97's latent heat at 25 C, over the LHV.
     pub hhv_over_lhv: f64,
     /// Firing rate at full input, LHV [W].
     pub firing_lhv_w: f64,
@@ -1294,9 +1362,7 @@ pub struct GasHob {
 }
 
 impl GasHob {
-    /// An open-top burner under a pot of diameter `vessel_d_m` that fires `input_hhv_w` (higher
-    /// heating value) at full input at site pressure `p_pa`. The fixed-orifice law scales the
-    /// sea-level rating by `sqrt((p + dp_reg) / (p_sea + dp_reg))`; the rating is inverted from it.
+    /// An open-top burner on natural gas: [`GasHob::new`] with the graded reference burner.
     ///
     /// # Errors
     /// The burner bank or a probe operating point fails.
@@ -1306,11 +1372,34 @@ impl GasHob {
         t_start_k: f64,
         p_pa: f64,
     ) -> ApplianceResult<Self> {
+        Self::new(
+            HobBurner::default(),
+            vessel_d_m,
+            input_hhv_w,
+            t_start_k,
+            p_pa,
+        )
+    }
+
+    /// The `burner` head on its fuel under a pot of diameter `vessel_d_m`, firing `input_hhv_w`
+    /// (higher heating value) at full input at site pressure `p_pa`. The fixed-orifice law scales
+    /// the sea-level rating by `sqrt((p + dp_reg) / (p_sea + dp_reg))`, with the fuel's own
+    /// regulator pressure; the rating is inverted from it. How much of the fire reaches the pot
+    /// (and so the efficiency) comes from the head's flame and heat transfer, never a typed number.
+    ///
+    /// # Errors
+    /// The burner bank or a probe operating point fails.
+    pub fn new(
+        burner: HobBurner,
+        vessel_d_m: f64,
+        input_hhv_w: f64,
+        t_start_k: f64,
+        p_pa: f64,
+    ) -> ApplianceResult<Self> {
         let p = p_pa;
         let bank =
             BurnerThermochemBank::new().map_err(|e| format!("GRI-Mech 3.0 burner bank: {e:?}"))?;
-        let mut fuel_y = [0.0; KITCHEN_GAS_SPECIES_COUNT];
-        fuel_y[SLOT_CH4] = 1.0;
+        let fuel_y = burner.fuel.mass_fractions();
         let air_y = dry_air_mass_fractions();
         let fuel_h = bank
             .specific_enthalpy_janaf_j_kg(300.0, &fuel_y)
@@ -1318,7 +1407,12 @@ impl GasHob {
         let air_h = bank
             .specific_enthalpy_janaf_j_kg(300.0, &air_y)
             .map_err(|e| format!("air enthalpy: {e:?}"))?;
-        let mut cfg = BurnerConfig::commercial_open_top(vessel_d_m);
+        let mut cfg = match burner.style {
+            BurnerStyle::OpenTop => BurnerConfig::commercial_open_top(vessel_d_m),
+            BurnerStyle::Sealed => BurnerConfig::commercial_sealed(vessel_d_m),
+            BurnerStyle::Infrared => BurnerConfig::commercial_infrared(vessel_d_m),
+        }
+        .with_fuel(burner.fuel);
         let probe = bank
             .evaluate_operating_point(
                 &cfg,
@@ -1331,19 +1425,21 @@ impl GasHob {
                 p,
                 || false,
             )
-            .map_err(|e| format!("probe operating point: {e:?}"))?;
+            .map_err(|e| format!("{} probe operating point: {e:?}", burner.describe()))?;
         let lhv_j_kg = probe.firing_rate_lhv_w / probe.fuel_mass_rate_kg_s;
         let sat25 = If97SaturationPair::at_temperature(Temperature::new(298.15))
             .map_err(|e| format!("IF97 at 25 C: {e:?}"))?;
         let h_fg_25 =
             sat25.vapor().specific_enthalpy().value() - sat25.liquid().specific_enthalpy().value();
-        let hhv_over_lhv = 1.0 + 2.0 * M_H2O_KG_MOL / M_CH4_KG_MOL * h_fg_25 / lhv_j_kg;
+        let hhv_over_lhv = 1.0 + HobBurner::water_per_fuel_kg(&fuel_y) * h_fg_25 / lhv_j_kg;
         let firing_lhv_w = input_hhv_w / hhv_over_lhv;
         let dp = cfg.regulator_gauge_pressure_pa;
         cfg.rated_input_w = firing_lhv_w / ((p + dp) / (SEA_LEVEL_PRESSURE_PA + dp)).sqrt();
         Ok(Self {
             bank,
             cfg,
+            burner,
+            lhv_j_kg,
             fuel_y,
             air_y,
             fuel_h,
@@ -1384,6 +1480,9 @@ impl GasHob {
             exhaust_temp_k: op.exhaust_temp_k,
             elemental_residual_rel: op.max_relative_elemental_residual,
             enthalpy_residual_rel: op.relative_enthalpy_residual,
+            y_co_exhaust: op.y_co_exhaust,
+            exhaust_kg_s: op.exhaust_mass_rate_kg_s,
+            exhaust_mass_fractions: op.exhaust_mass_fractions,
         })
     }
 }
@@ -3840,7 +3939,7 @@ pub struct PotSpec {
 pub enum DayAppliance {
     /// Electric open fryer with an on/off thermostat.
     Fryer(FryerSpec),
-    /// Gas open-top burner under a lidded pot of water, fired at the day's settings.
+    /// Gas burner under a lidded pot of water, fired at the day's settings.
     GasHob {
         /// Full input, higher heating value [W].
         input_hhv_w: f64,
@@ -3848,6 +3947,8 @@ pub enum DayAppliance {
         pilot_hhv_w: f64,
         /// The pot on the burner.
         pot: PotSpec,
+        /// Burner head and fuel (open top on natural gas unless the request names another).
+        burner: HobBurner,
     },
     /// Induction hob under a lidded pot of water, holding the setpoint by proportional power.
     InductionHob {
@@ -3959,6 +4060,39 @@ pub struct DayTotals {
     /// [%]: the vat's thermo-oxidative and polymerisation aging at every step's oil temperature.
     /// `None` on a range top.
     pub oil_tpm_pct: Option<f64>,
+    /// What a gas hob's main burner put into the kitchen or its hood over the day, from its
+    /// equilibrium flame at every firing step. `None` off a gas hob. The standing pilot's
+    /// products are not modelled.
+    pub burner_exhaust: Option<BurnerExhaust>,
+}
+
+/// A gas burner's exhaust over a day: the masses it put out.
+///
+/// Carbon monoxide is not booked. The operating point's exhaust is the equilibrium at the
+/// post-pan exhaust temperature, which holds essentially none (under 0.05 ppm for every burner
+/// head and fuel), while a range burner's carbon monoxide is formed in its rich inner cone and
+/// frozen in as the gases cool: crates/fs-cli/tests/kitchen_burner_co.rs prints that cone's CO
+/// beside the exhaust's. A carbon monoxide output needs that quench modelled first.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BurnerExhaust {
+    /// Exhaust [kg].
+    pub exhaust_kg: f64,
+    /// Carbon dioxide [kg].
+    pub co2_kg: f64,
+    /// Water vapour formed by combustion [kg].
+    pub h2o_kg: f64,
+}
+
+impl BurnerExhaust {
+    /// Book `dt` seconds of the operating point `op`.
+    fn add(&mut self, op: &GasOperatingPoint, dt: f64) {
+        let kg = op.exhaust_kg_s * dt;
+        let y = &op.exhaust_mass_fractions;
+        self.exhaust_kg += kg;
+        self.co2_kg += kg * y[SLOT_CO2];
+        // The exhaust's water is all combustion water: the burner draws dry air.
+        self.h2o_kg += kg * y[SLOT_H2O];
+    }
 }
 
 /// A computed day.
@@ -4146,10 +4280,12 @@ pub fn run_day(
             input_hhv_w,
             pilot_hhv_w,
             pot,
+            burner,
         } => run_hob_day(
             HobKind::Gas {
                 input_hhv_w: *input_hhv_w,
                 pilot_hhv_w: *pilot_hhv_w,
+                burner: *burner,
             },
             pot,
             day,
@@ -4804,6 +4940,7 @@ enum HobKind {
     Gas {
         input_hhv_w: f64,
         pilot_hhv_w: f64,
+        burner: HobBurner,
     },
     Induction {
         input_w: f64,
@@ -4842,8 +4979,13 @@ fn run_hob_day(
         day.room_k,
     )?;
     let (gas, mut induction, ready_band_k) = match kind {
-        HobKind::Gas { input_hhv_w, .. } => (
-            Some(GasHob::open_top(
+        HobKind::Gas {
+            input_hhv_w,
+            burner,
+            ..
+        } => (
+            Some(GasHob::new(
+                burner,
                 pot.diameter_m,
                 input_hhv_w,
                 day.room_k,
@@ -4875,6 +5017,10 @@ fn run_hob_day(
         sat.vapor().specific_enthalpy().value() - sat.liquid().specific_enthalpy().value()
     };
     let mut trace = DayTrace::new();
+    if gas.is_some() {
+        // A gas hob that never fires still reports its (empty) exhaust.
+        trace.totals.burner_exhaust = Some(BurnerExhaust::default());
+    }
     let mut switch = Switch {
         on_at: None,
         ready: false,
@@ -4907,6 +5053,9 @@ fn run_hob_day(
                         .totals
                         .max_step_defect_rel
                         .max(op.enthalpy_residual_rel);
+                    if let Some(x) = trace.totals.burner_exhaust.as_mut() {
+                        x.add(&op, dt);
+                    }
                 }
                 if !on {
                     trace.totals.standby_gas_therm += pilot_hhv_w * dt / THERM_J;
@@ -5007,6 +5156,7 @@ fn run_hob_day(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs_gas::burner::SLOT_CO;
 
     fn fryer() -> FryerSpec {
         FryerSpec {
@@ -5235,6 +5385,86 @@ mod tests {
                 ("verified-inside", 1),
                 ("verified-loose-only", 2),
             ]
+        );
+    }
+
+    /// Every burner head `fs-gas` models, on each fuel, firing 28,000 Btu/h (HHV) at sea level
+    /// under a 13 in pot of water heated from 70 F to 200 F (frankensim-jm0o9.2.11). The fuel's
+    /// HHV per kg (its LHV from the GRI-Mech 3.0 enthalpies plus the latent heat of the water it
+    /// forms) is its standard gross heat of combustion at 25 C within 0.5 % (methane 890.6 kJ/mol,
+    /// propane 2219.2 kJ/mol); the exhaust carries the fuel's carbon at every pot temperature; the
+    /// open top on natural gas heats the pot at an efficiency inside the 35-45 % band of ASTM
+    /// F1521 tests of open-top range burners. The other heads' efficiencies are printed only:
+    /// nothing measured holds them.
+    #[test]
+    fn burner_heads_and_fuels_burn_their_own_chemistry() {
+        const M_C: f64 = 12.011e-3;
+        let input_hhv_w = 28_000.0 * BTU_J / 3_600.0;
+        let (t0, t1, n) = (f_to_k(70.0), f_to_k(200.0), 16_u32);
+        let p = SEA_LEVEL_PRESSURE_PA;
+        let mut reference_efficiency = None;
+        for style in [
+            BurnerStyle::OpenTop,
+            BurnerStyle::Sealed,
+            BurnerStyle::Infrared,
+        ] {
+            for fuel in [BurnerFuel::Methane, BurnerFuel::Propane] {
+                let burner = HobBurner { style, fuel };
+                let hob = GasHob::new(burner, 13.0 * INCH_M, input_hhv_w, t0, p).expect("burner");
+                let (m_fuel, gross_j_mol, carbons) = match fuel {
+                    BurnerFuel::Methane => (M_CH4_KG_MOL, 890.6e3, 1.0),
+                    _ => (M_C3H8_KG_MOL, 2_219.2e3, 3.0),
+                };
+                let hhv_j_kg = hob.lhv_j_kg * hob.hhv_over_lhv;
+                let gross_j_kg = gross_j_mol / m_fuel;
+                assert!(
+                    (hhv_j_kg / gross_j_kg - 1.0).abs() < 0.005,
+                    "{}: HHV {hhv_j_kg} J/kg against {gross_j_kg} J/kg",
+                    burner.describe()
+                );
+                // The heat-up's fire over its heat into the pot: each kelvin takes the pot's heat
+                // capacity over the pan heat, at the fire's HHV rate.
+                let dt_k = (t1 - t0) / f64::from(n);
+                let mut fire_per_kelvin = 0.0;
+                let mut co_ppm_max = 0.0_f64;
+                for k in 0..n {
+                    let t = t0 + (f64::from(k) + 0.5) * dt_k;
+                    let op = hob.operating_point(t, 1.0, p).expect("operating point");
+                    let fire_w = op.firing_rate_lhv_w * hob.hhv_over_lhv;
+                    fire_per_kelvin += fire_w / op.pan_heat_w * dt_k;
+                    let y = op.exhaust_mass_fractions;
+                    let carbon_out = op.exhaust_kg_s
+                        * (y[SLOT_CO2] * M_C / 44.009e-3
+                            + y[SLOT_CO] * M_C / 28.010e-3
+                            + y[SLOT_CH4] * M_C / M_CH4_KG_MOL
+                            + y[SLOT_C3H8] * 3.0 * M_C / M_C3H8_KG_MOL);
+                    let carbon_in = op.firing_rate_lhv_w / hob.lhv_j_kg * carbons * M_C / m_fuel;
+                    assert!(
+                        (carbon_out / carbon_in - 1.0).abs() < 1.0e-3,
+                        "{} at {t} K: carbon {carbon_out} kg/s out of {carbon_in} kg/s in",
+                        burner.describe()
+                    );
+                    assert!(op.y_co_exhaust.is_finite() && op.y_co_exhaust >= 0.0);
+                    co_ppm_max = co_ppm_max.max(op.y_co_exhaust * 1.0e6);
+                }
+                let efficiency = (t1 - t0) / fire_per_kelvin;
+                println!(
+                    "case=burner-head burner={:?} hhv_mj_kg={:.3} gross_mj_kg={:.3} \
+                     hhv_over_lhv={:.4} heat_up_efficiency={efficiency:.4} co_ppm_max={co_ppm_max:.1}",
+                    burner.describe(),
+                    hhv_j_kg / 1.0e6,
+                    gross_j_kg / 1.0e6,
+                    hob.hhv_over_lhv
+                );
+                if burner.is_reference() {
+                    reference_efficiency = Some(efficiency);
+                }
+            }
+        }
+        let e = reference_efficiency.expect("the open top on natural gas ran");
+        assert!(
+            (0.35..=0.45).contains(&e),
+            "open-top natural gas heat-up efficiency {e}"
         );
     }
 

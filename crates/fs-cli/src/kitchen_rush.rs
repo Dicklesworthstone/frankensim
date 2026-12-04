@@ -774,7 +774,7 @@ fn prepare(rush: Rush, routes: Routes, tickets: Tickets) -> Result<Inputs, Strin
                 ));
             }
             let model = rush.models.get(f);
-            family = family.or(model.map(Model::family));
+            family = family.or(model.map(Model::grade_family));
             if let Some((DayAppliance::Fryer(spec), m)) = model.map(|m| (&m.appliance, m)) {
                 fryers.push((spec.clone(), m.units as usize));
             }

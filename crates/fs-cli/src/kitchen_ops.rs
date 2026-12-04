@@ -49,8 +49,8 @@ use fs_scenario::kitchen::{
 use fs_system::elements::kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::kitchen_appliance::{
-    DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec, GRADED, OperatingDay, PotSpec,
-    THERM_J, basis_for, k_to_f, run_day, with_cx,
+    BurnerFuel, BurnerStyle, DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec,
+    GRADED, HobBurner, OperatingDay, PotSpec, THERM_J, basis_for, k_to_f, run_day, with_cx,
 };
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, strings, text};
@@ -84,13 +84,24 @@ pub struct Model {
 }
 
 impl Model {
-    /// Kitchen family whose committed grades label this model's outputs.
+    /// Kitchen family of this model.
     #[must_use]
     pub const fn family(&self) -> &'static str {
         match self.appliance {
             DayAppliance::Fryer(_) => "commercial-deep-fryers",
             DayAppliance::GasHob { .. } => "gas-ranges-and-woks",
             DayAppliance::InductionHob { .. } => "electric-and-induction-ranges",
+        }
+    }
+
+    /// The family whose committed grades may label this model's outputs: its own, except a gas
+    /// burner other than the graded open top on natural gas, which no reference measured and
+    /// so has none (`""`, which `basis_for` labels `ungraded`).
+    #[must_use]
+    pub fn grade_family(&self) -> &'static str {
+        match &self.appliance {
+            DayAppliance::GasHob { burner, .. } if !burner.is_reference() => "",
+            _ => self.family(),
         }
     }
 
@@ -511,6 +522,7 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
             input_hhv_w: num_in(m, "input_hhv_w", p, 100.0, 1.0e6)?,
             pilot_hhv_w: num_in(m, "pilot_hhv_w", p, 0.0, 1.0e4)?,
             pot: parse_pot(req(m, "pot", p)?, &format!("{p}.pot"))?,
+            burner: parse_burner(m, p)?,
         },
         "induction_hob" => DayAppliance::InductionHob {
             input_w: num_in(m, "input_w", p, 100.0, 1.0e5)?,
@@ -525,6 +537,34 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
         }
     };
     Ok(appliance)
+}
+
+/// A gas hob's burner: `burner` (`open_top`, `sealed` or `infrared`) and `fuel` (`natural_gas`
+/// or `propane`), each optional. Left out, they are the graded open top on natural gas.
+fn parse_burner(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<HobBurner, String> {
+    let mut b = HobBurner::default();
+    if field(m, "burner").is_some() {
+        b.style = match str_in(m, "burner", p)? {
+            "open_top" => BurnerStyle::OpenTop,
+            "sealed" => BurnerStyle::Sealed,
+            "infrared" => BurnerStyle::Infrared,
+            other => {
+                return Err(format!(
+                    "{p}.burner {other:?} is not open_top, sealed or infrared"
+                ));
+            }
+        };
+    }
+    if field(m, "fuel").is_some() {
+        b.fuel = match str_in(m, "fuel", p)? {
+            "natural_gas" => BurnerFuel::Methane,
+            "propane" => BurnerFuel::Propane,
+            other => {
+                return Err(format!("{p}.fuel {other:?} is not natural_gas or propane"));
+            }
+        };
+    }
+    Ok(b)
 }
 
 /// Parse the food at `fp` (card, closure family, geometry, cells), reading each card once.
@@ -986,7 +1026,7 @@ fn model_series(id: &str, model: &Model, trace: DayTrace, n: usize) -> Result<Fi
     }
     Ok(FixtureDay {
         fixture_id: id.to_owned(),
-        basis: basis_for("appliance-day", model.family()),
+        basis: basis_for("appliance-day", model.grade_family()),
         electric_w: trace.electric_w.iter().map(|w| w * model.units).collect(),
         gas_w: trace.gas_w.iter().map(|w| w * model.units).collect(),
         trace: Some(trace),
@@ -1896,7 +1936,7 @@ pub fn setback_advice(
     };
     for (id, &setback) in &req.appliances {
         let model = &schedule.models[id];
-        let fam_basis = idle_basis(model.family());
+        let fam_basis = idle_basis(model.grade_family());
         let mut idle = IdleCost {
             fixture_id: id.clone(),
             basis: fam_basis.clone(),
@@ -2169,6 +2209,20 @@ fn appliance_row(f: &FixtureDay, share_kw: f64, step_s: f64, cost: Option<f64>) 
             ("standby_kwh", num(round3(f.units * tot.standby_kwh))),
             ("cycles", num(tot.cycles as f64)),
         ]);
+        // A gas hob's main-burner exhaust, for the hood and the room. No reference measured a
+        // burner's emissions, so it carries no family's grade. Its carbon monoxide is left out:
+        // see `BurnerExhaust`.
+        if let Some(x) = &tot.burner_exhaust {
+            pairs.push((
+                "burner_exhaust",
+                object(vec![
+                    ("basis", text(&basis_for("burner-exhaust", ""))),
+                    ("exhaust_kg", num(round3(f.units * x.exhaust_kg))),
+                    ("co2_kg", num(round3(f.units * x.co2_kg))),
+                    ("h2o_kg", num(round3(f.units * x.h2o_kg))),
+                ]),
+            ));
+        }
     }
     object(pairs)
 }
