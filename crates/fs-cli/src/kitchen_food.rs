@@ -893,6 +893,19 @@ impl FoodBody {
             .fold(f64::NEG_INFINITY, f64::max)
     }
 
+    /// Volume-mean temperature of the representative body [K]: each cell's temperature weighted
+    /// by its current volume.
+    #[must_use]
+    pub fn volume_mean_k(&self) -> f64 {
+        let cells = &self.state.cells;
+        let total: f64 = cells.iter().map(|c| c.volume_m3).sum();
+        cells
+            .iter()
+            .map(|c| c.volume_m3 * c.temperature_k)
+            .sum::<f64>()
+            / total
+    }
+
     /// Temperature `fraction` of the way through the body's volume from its first cell [K],
     /// linear between cell centres and flat beyond the end ones: for a slab, the depth from
     /// the first face, so a one-sided slab's mid-depth is `0.5`.
@@ -1767,6 +1780,56 @@ mod tests {
     fn fixed_face_potato_sphere_is_within_three_percent() {
         let ratio = potato_sphere_ratio();
         assert!((ratio - 1.0).abs() < 0.03, "step 2: {ratio}");
+    }
+
+    /// The volume mean is the cells' volume-weighted mean: the start temperature on a uniform
+    /// body, between the coldest and warmest cell once one face is heated, and not the first
+    /// cell or the mid-depth reading.
+    #[test]
+    fn volume_mean_is_the_volume_weighted_cell_mean() {
+        let mut body = FoodBody::from_material(
+            conduction_material(),
+            FoodGeometry::Slab {
+                thickness_m: 0.02,
+                area_m2: 1.0e-2,
+                both_faces: false,
+            },
+            20,
+            290.0,
+            1.0,
+            Vec::new(),
+        )
+        .expect("body");
+        assert!((body.volume_mean_k() - 290.0).abs() < 1e-9);
+        with_cx(|cx| {
+            for _ in 0..60 {
+                let boundary = Boundary {
+                    inner: Surface::Contact {
+                        t_k: 350.0,
+                        h_c_w_m2_k: 500.0,
+                    },
+                    outer: Surface::Insulated,
+                    p_pa: STANDARD_ATMOSPHERE_PA,
+                };
+                body.step(5.0, boundary, cx).expect("step");
+            }
+        });
+        let cells = &body.state().cells;
+        let v: f64 = cells.iter().map(|c| c.volume_m3).sum();
+        let by_hand = cells
+            .iter()
+            .map(|c| c.volume_m3 * c.temperature_k)
+            .sum::<f64>()
+            / v;
+        let mean = body.volume_mean_k();
+        println!(
+            "case=volume-mean mean_k={mean:.3} first_cell_k={:.3} mid_k={:.3} coldest_k={:.3}",
+            body.core_k(),
+            body.slab_temperature_at_k(0.5),
+            body.coldest_k()
+        );
+        assert!((mean - by_hand).abs() < 1e-12);
+        assert!(body.coldest_k() < mean && mean < body.core_k());
     }
 
     fn potato_fry(n: usize) -> FoodSpec {

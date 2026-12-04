@@ -3182,6 +3182,25 @@ pub struct GriddleLoad {
     pub water_loss: f64,
     /// Heat the plate gave the load [J].
     pub food_j: f64,
+    /// At removal, the mid-depth temperature of the coolest and the warmest zone's patty [K]
+    /// (frankensim-jm0o9.1.12.3).
+    pub removal_mid_k: [f64; 2],
+    /// At removal, the volume-mean temperature of the coolest and the warmest zone's patty [K].
+    pub removal_mean_k: [f64; 2],
+    /// At removal, the first cell (`core_k`) of the coolest and the warmest zone's patty [K]: on
+    /// this one-sided slab it is the face that started on the plate and faces the air after
+    /// the turn, not the centre.
+    pub removal_first_cell_k: [f64; 2],
+}
+
+/// The lowest and highest of `f` over `bodies`.
+fn body_span(bodies: &[FoodBody], f: impl Fn(&FoodBody) -> f64) -> [f64; 2] {
+    bodies
+        .iter()
+        .map(f)
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], v| {
+            [lo.min(v), hi.max(v)]
+        })
 }
 
 /// A griddle driven through a [`GriddleCookTest`].
@@ -3416,6 +3435,9 @@ pub fn run_griddle_cook(
             low_k: g.coolest_centre_k(),
             water_loss: 0.0,
             food_j: 0.0,
+            removal_mid_k: [f64::NAN; 2],
+            removal_mean_k: [f64::NAN; 2],
+            removal_first_cell_k: [f64::NAN; 2],
         };
         let mut turned = false;
         loop {
@@ -3488,6 +3510,9 @@ pub fn run_griddle_cook(
             }
         }
         load.removed_s = t;
+        load.removal_mid_k = body_span(&bodies, |b| b.slab_temperature_at_k(0.5));
+        load.removal_mean_k = body_span(&bodies, FoodBody::volume_mean_k);
+        load.removal_first_cell_k = body_span(&bodies, FoodBody::core_k);
         if g.coolest_centre_k() >= test.ready_k {
             load.recovery_s = 0.0;
         }
@@ -6537,6 +6562,26 @@ mod tests {
                 l.water_loss >= test.water_loss_end && l.food_j > 0.0,
                 "{l:?}"
             );
+            // frankensim-jm0o9.1.12.3: the patty's mid-depth and volume-mean temperatures at
+            // removal, beside the first cell `core_k` reports (the face that started on the
+            // plate, in the air since the turn). Coolest and warmest zone.
+            println!(
+                "case=griddle-removal load={k} mid_f={:.1}..{:.1} mean_f={:.1}..{:.1} \
+                 first_cell_f={:.1}..{:.1}",
+                k_to_f(l.removal_mid_k[0]),
+                k_to_f(l.removal_mid_k[1]),
+                k_to_f(l.removal_mean_k[0]),
+                k_to_f(l.removal_mean_k[1]),
+                k_to_f(l.removal_first_cell_k[0]),
+                k_to_f(l.removal_first_cell_k[1]),
+            );
+            for t in [l.removal_mid_k, l.removal_mean_k, l.removal_first_cell_k] {
+                assert!(t[0] <= t[1], "{l:?}");
+                assert!(
+                    t[0] > test.food_t0_k && t[1] < test.setpoint_k + 10.0,
+                    "{l:?}"
+                );
+            }
         }
         let [start, end] = run.test_s;
         println!(
