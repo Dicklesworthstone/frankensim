@@ -118,7 +118,7 @@ impl System {
                         self.drivers[input].value(&self.outputs, &self.boundary_values);
                 }
             }
-            if let Some(shorter) = self.propose(node, dt_s, cx)? {
+            if let Some(shorter) = self.probe_in_block(node, dt_s, cx)? {
                 return Ok(Err(shorter));
             }
         }

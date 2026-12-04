@@ -3892,6 +3892,74 @@ impl System {
         }
     }
 
+    /// Whether `node` can be probed via [`StageResidual::residual`] during a
+    /// looped block's intermediate iterations and committed once via
+    /// [`StageResidual::accept`] on convergence: non-line, declared tangent
+    /// (so never differenced), and zero internal stage unknowns (`z = []`).
+    fn is_condensed_zero_unknown(&self, node: usize) -> bool {
+        self.line_of[node].0 == usize::MAX
+            && self.nodes[node].has_tangent()
+            && self.nodes[node].has_stage_residual()
+            && self.nodes[node].stage_unknowns() == 0
+    }
+
+    /// Evaluate `node`'s port outputs during a looped block solve. Components
+    /// satisfying [`Self::is_condensed_zero_unknown`] run their lightweight
+    /// zero-unknown [`StageResidual::residual`] during iterations and defer
+    /// accepted state/receipt construction to
+    /// [`Self::accept_condensed_zero_unknown`] once the block converges.
+    pub(super) fn probe_in_block(
+        &mut self,
+        node: usize,
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<Option<f64>, SystemError> {
+        if !self.is_condensed_zero_unknown(node) {
+            return self.propose(node, dt_s, cx);
+        }
+        let (inputs, outputs) = (self.node_inputs(node), self.node_outputs(node));
+        self.nodes[node]
+            .stage_residual(
+                self.accepted[node].as_ref(),
+                dt_s,
+                &self.inputs[inputs],
+                &[],
+                &mut [],
+                &mut self.outputs[outputs],
+                cx,
+            )
+            .map(|()| None)
+            .map_err(|error| self.refused(node, error, cx))
+    }
+
+    /// Commit accepted states and receipts once at convergence for every node
+    /// probed via [`Self::probe_in_block`].
+    fn accept_condensed_zero_unknown(
+        &mut self,
+        nodes: &[usize],
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<(), SystemError> {
+        for &node in nodes {
+            if !self.is_condensed_zero_unknown(node) {
+                continue;
+            }
+            let inputs = self.node_inputs(node);
+            let receipt = self.nodes[node]
+                .stage_accept(
+                    self.accepted[node].as_ref(),
+                    dt_s,
+                    &self.inputs[inputs],
+                    &[],
+                    self.candidate[node].as_mut(),
+                    cx,
+                )
+                .map_err(|error| self.refused(node, error, cx))?;
+            self.receipts[node] = receipt;
+        }
+        Ok(())
+    }
+
     /// Propose `node` at the current inputs. `Ok(Some(dt))` asks to shorten.
     fn propose(&mut self, node: usize, dt_s: f64, cx: &Cx<'_>) -> Result<Option<f64>, SystemError> {
         let (inputs, outputs) = (self.node_inputs(node), self.node_outputs(node));
@@ -4661,7 +4729,7 @@ impl System {
                         iterations,
                         worst_prev,
                     )?;
-                    match self.propose(node, dt_s, cx) {
+                    match self.probe_in_block(node, dt_s, cx) {
                         Ok(Some(shorter)) => return Ok(Err(shorter)),
                         Ok(None) => {}
                         Err(error) => {
@@ -4904,6 +4972,7 @@ impl System {
                 }
             }
             if converged {
+                self.accept_condensed_zero_unknown(nodes, dt_s, cx)?;
                 for (row, &index) in unknowns.iter().enumerate() {
                     self.input_allowance[index] = allowance[row];
                 }
@@ -5133,6 +5202,7 @@ impl System {
                             return Ok(Err(shorter));
                         }
                     }
+                    self.accept_condensed_zero_unknown(nodes, dt_s, cx)?;
                     // The audit is told the rounding of this iterate, which
                     // the assembly above has just estimated. The allowance
                     // the first test used was formed before it and has

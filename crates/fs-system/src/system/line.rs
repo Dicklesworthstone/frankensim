@@ -385,7 +385,7 @@ impl System {
             if self.line_of[node].0 == block {
                 continue;
             }
-            if let Some(shorter) = self.propose(node, dt_s, cx)? {
+            if let Some(shorter) = self.probe_in_block(node, dt_s, cx)? {
                 return Ok(Some(shorter));
             }
             let inputs = self.node_inputs(node);
@@ -523,7 +523,7 @@ impl System {
                 if node == line.node {
                     continue;
                 }
-                if let Some(shorter) = self.propose(node, dt_s, cx)? {
+                if let Some(shorter) = self.probe_in_block(node, dt_s, cx)? {
                     return Ok(Some(shorter));
                 }
                 let inputs = self.node_inputs(node);
@@ -551,7 +551,7 @@ impl System {
             if node == line.node {
                 continue;
             }
-            if let Some(shorter) = self.propose(node, dt_s, cx)? {
+            if let Some(shorter) = self.probe_in_block(node, dt_s, cx)? {
                 return Ok(Some(shorter));
             }
             let inputs = self.node_inputs(node);

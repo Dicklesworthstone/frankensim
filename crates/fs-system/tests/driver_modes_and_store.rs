@@ -1722,3 +1722,216 @@ fn opt_in_block_timing_accumulates_wall_ns_without_changing_physics() {
     sys_on.reset_block_timings();
     assert!(sys_on.block_timings_ns().iter().all(|&ns| ns == 0));
 }
+
+#[test]
+fn condensed_zero_unknown_stage_residual_probes_and_accepts_once_in_interface_newton() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct CountingDamper {
+        inner: StageDamper,
+        propose_calls: Rc<Cell<usize>>,
+        residual_calls: Rc<Cell<usize>>,
+        accept_calls: Rc<Cell<usize>>,
+    }
+
+    impl Component for CountingDamper {
+        type State = ();
+        type Error = StageOwnerRefusal;
+        fn ports(&self) -> &[PortSpec] {
+            self.inner.ports()
+        }
+        fn class(&self) -> Class {
+            self.inner.class()
+        }
+        fn stored_energy_j(&self, s: &()) -> Result<f64, StageOwnerRefusal> {
+            self.inner.stored_energy_j(s)
+        }
+        fn propose(
+            &self,
+            old: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            new: &mut (),
+            outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<Proposal, StageOwnerRefusal> {
+            self.propose_calls.set(self.propose_calls.get() + 1);
+            self.inner.propose(old, dt_s, inputs, new, outputs, cx)
+        }
+    }
+
+    impl PortTangent for CountingDamper {
+        fn jvp(
+            &self,
+            old: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            d_inputs: &[f64],
+            d_outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<(), StageOwnerRefusal> {
+            self.inner.jvp(old, dt_s, inputs, d_inputs, d_outputs, cx)
+        }
+        fn vjp(
+            &self,
+            old: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            bar_outputs: &[f64],
+            bar_inputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<(), StageOwnerRefusal> {
+            self.inner
+                .vjp(old, dt_s, inputs, bar_outputs, bar_inputs, cx)
+        }
+    }
+
+    impl StageResidual for CountingDamper {
+        fn unknowns(&self) -> usize {
+            0
+        }
+        fn initial_guess(
+            &self,
+            old: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            z: &mut [f64],
+        ) -> Result<(), StageOwnerRefusal> {
+            self.inner.initial_guess(old, dt_s, inputs, z)
+        }
+        fn residual(
+            &self,
+            old: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            z: &[f64],
+            r: &mut [f64],
+            outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<(), StageOwnerRefusal> {
+            self.residual_calls.set(self.residual_calls.get() + 1);
+            self.inner.residual(old, dt_s, inputs, z, r, outputs, cx)
+        }
+        fn jvp_z(
+            &self,
+            old: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            z: &[f64],
+            dz: &[f64],
+            dr: &mut [f64],
+            d_outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<(), StageOwnerRefusal> {
+            self.inner
+                .jvp_z(old, dt_s, inputs, z, dz, dr, d_outputs, cx)
+        }
+        fn vjp_z(
+            &self,
+            old: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            z: &[f64],
+            bar_r: &[f64],
+            bar_outputs: &[f64],
+            bar_z: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<(), StageOwnerRefusal> {
+            self.inner
+                .vjp_z(old, dt_s, inputs, z, bar_r, bar_outputs, bar_z, cx)
+        }
+        fn accept(
+            &self,
+            old: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            z: &[f64],
+            new: &mut (),
+            cx: &Cx<'_>,
+        ) -> Result<Receipt, StageOwnerRefusal> {
+            self.accept_calls.set(self.accept_calls.get() + 1);
+            self.inner.accept(old, dt_s, inputs, z, new, cx)
+        }
+    }
+
+    let build = |with_stage_residual: bool| {
+        let propose_calls = Rc::new(Cell::new(0_usize));
+        let residual_calls = Rc::new(Cell::new(0_usize));
+        let accept_calls = Rc::new(Cell::new(0_usize));
+        let mut b = SystemBuilder::new();
+        // Nonlinear Duffing spring forces multiple InterfaceNewton iterations per step.
+        let m1 = b
+            .add_with_tangent("m1", StageMass::new(1.0), 1.5_f64)
+            .unwrap();
+        let s1 = b
+            .add_with_tangent("s1", StageDuffingSpring::new(40.0, 200.0), 0.3_f64)
+            .unwrap();
+        let m2 = b
+            .add_with_tangent("m2", StageMass::new(0.8), -0.4_f64)
+            .unwrap();
+        let damper_comp = CountingDamper {
+            inner: StageDamper::new(2.0),
+            propose_calls: Rc::clone(&propose_calls),
+            residual_calls: Rc::clone(&residual_calls),
+            accept_calls: Rc::clone(&accept_calls),
+        };
+        let damper = if with_stage_residual {
+            b.add_with_tangent_and_stage_residual("damper", damper_comp, ())
+                .unwrap()
+        } else {
+            b.add_with_tangent("damper", damper_comp, ()).unwrap()
+        };
+        let body = b
+            .add_with_tangent("body", StageThermalBody::new(50.0), 300.0_f64)
+            .unwrap();
+        b.common_flow(
+            b.port(m1, "p").unwrap(),
+            &[b.port(s1, "a").unwrap(), b.port(damper, "a").unwrap()],
+        )
+        .unwrap();
+        b.common_flow(
+            b.port(m2, "p").unwrap(),
+            &[b.port(s1, "b").unwrap(), b.port(damper, "b").unwrap()],
+        )
+        .unwrap();
+        let dh = b.port(damper, "heat").unwrap();
+        b.bond(dh, b.port(body, "heat").unwrap()).unwrap();
+        let mut sys = b.seal().unwrap();
+        assert!(sys.guess(dh, &[300.0]));
+        sys.set_solver_policy(BlockSolverPolicy::InterfaceNewton);
+        (sys, [m1, s1, m2, body], propose_calls, residual_calls, accept_calls)
+    };
+
+    let gate = CancelGate::new_clock_free();
+    let (mut sys_sr, nodes_sr, p_sr, r_sr, a_sr) = build(true);
+    let (mut sys_ref, nodes_ref, p_ref, r_ref, a_ref) = build(false);
+
+    for step in 1..=5 {
+        with_cx(&gate, |cx| sys_sr.step(0.01, cx)).expect("sr step");
+        with_cx(&gate, |cx| sys_ref.step(0.01, cx)).expect("ref step");
+        for i in 0..nodes_sr.len() {
+            assert_eq!(
+                sys_sr.state::<f64>(nodes_sr[i]).unwrap().to_bits(),
+                sys_ref.state::<f64>(nodes_ref[i]).unwrap().to_bits(),
+                "state {i} drifted at step {step}"
+            );
+        }
+        assert_eq!(
+            sys_sr.ledger().energy_residual_j().to_bits(),
+            sys_ref.ledger().energy_residual_j().to_bits(),
+            "ledger energy residual drifted at step {step}"
+        );
+        assert_eq!(p_sr.get(), 0, "condensed node must never call propose in looped solve");
+        assert_eq!(a_sr.get(), step, "condensed node must call accept exactly once per step");
+        assert!(
+            r_sr.get() > a_sr.get(),
+            "nonlinear loop must probe residual multiple times per step ({} vs {})",
+            r_sr.get(),
+            a_sr.get()
+        );
+        assert_eq!(r_ref.get(), 0);
+        assert_eq!(a_ref.get(), 0);
+        assert_eq!(p_ref.get(), r_sr.get());
+    }
+}
