@@ -143,6 +143,7 @@
         </dl>
 
         <div class="top-actions">
+          <a id="btn-engine-switch" class="engine-pill mono" href="?engine=assembly" title="Switch between legacy engine-watch and generic fs-runtime-wasm (.fsim) kernel">Core .fsim</a>
           <div id="hud-status-pill" class="status-pill status-ok" role="status" title="Running — chronometer certified">
             <span class="status-dot" aria-hidden="true"></span>
             <span class="status-head">Running</span>
@@ -322,6 +323,34 @@
         <div class="inspector-body" id="inspector-body">
           <!-- BENCH -->
           <section role="tabpanel" id="panel-bench" class="panel" aria-labelledby="tab-bench">
+            <div id="assembly-card" class="card assembly-card hidden">
+              <div class="card-head">
+                <h3>Core .fsim Kernel</h3>
+                <span class="badge mono">fs-runtime-wasm</span>
+              </div>
+              <p class="assembly-summary">
+                Running <code>pocket_watch_escapement.fsim</code> with compiled material &amp; interface cards
+                (<code>steel-music-wire</code>, <code>shell-heat-transfer-oil-s2</code>, <code>bougoffa-2024</code>)
+                through the generic runtime binding — zero bespoke <code>engine-watch</code> code.
+              </p>
+              <div class="chips" role="group" aria-label="Card-backed thermal regime">
+                <span class="chips-label">Card regime</span>
+                <button data-assembly-regime="nominal_323k" class="chip active" type="button" aria-pressed="true">323 K Nominal</button>
+                <button data-assembly-regime="hot_pallet_473k" class="chip" type="button" aria-pressed="false">473 K Hot Pallet</button>
+                <button data-assembly-regime="cold_oil_293k" class="chip" type="button" aria-pressed="false">293 K Cold Oil</button>
+              </div>
+              <div class="btn-row">
+                <button id="btn-assembly-ff" class="btn btn-gold btn-sm" type="button">
+                  <svg aria-hidden="true"><use href="#i-fast" /></svg>Fast-forward +5 s
+                </button>
+                <span id="lbl-assembly-regime" class="mono muted">Bougoffa μ=0.24 · Shell S2 oil 323 K</span>
+              </div>
+              <p class="assembly-origin">
+                <strong>Origin:</strong> <em>Core solve</em> — balance, hairspring, pivot shear film, anchor escapement &amp; conservation ledger (<code>fs-runtime-wasm</code>).
+                <em>Display kinematics</em> — hands, going train &amp; tourbillon cage projected from emergent beats.
+                <em>Inactive here</em> — legacy torch, LN₂, HV arc, magnet &amp; mic bench tools.
+              </p>
+            </div>
             <div class="panel-intro">
               <p>Pick a tool, then drag across the watch to aim it. Every response (melting, freezing, rate change) is solved by the engine, not scripted.</p>
               <button id="btn-stop-perturbations" class="btn btn-danger btn-sm hidden" type="button" title="Turn every perturbation off (X)">

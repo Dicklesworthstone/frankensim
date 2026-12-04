@@ -33,10 +33,12 @@ shattered sapphire crystal, warped balance wheel & drooping hairspring, and 3D P
 
 ```bash
 cd apps/pocket-watch
-npm run wasm      # Rebuilds the Rust -> WASM engine (engine-watch)
-npm test          # Runs the Node WASM integration tests
-npm run build     # Typechecks (tsc --noEmit) and builds the production Vite bundle
-npm run dev       # Launches the interactive 3D + 48 kHz WebAudio laboratory
+npm run wasm            # Rebuilds the legacy Rust -> WASM engine (engine-watch)
+npm run wasm:assembly   # Builds generic fs-runtime-wasm + stages pocket_watch_escapement.fsim & 3 packs into public/assembly/
+npm test                # Runs the legacy engine-watch Node WASM tests
+npm run test:assembly   # Runs the generic fs-runtime-wasm Node tests (zero engine-watch code)
+npm run build           # Typechecks (tsc --noEmit) and builds the production Vite bundle
+npm run dev             # Launches the interactive 3D lab (?engine=assembly runs the core .fsim kernel)
 ```
 
 ## Origin of each subsystem
@@ -71,7 +73,7 @@ All Rust engine files are in [`engine-watch/src`](engine-watch/src).
 | Shock | **component model** (half-sine impulse integrated in the movement; direction and case spin are scripted) | `horology.rs`: `apply_mechanical_shock`, `add_shock_loads` | — |
 | Beat sound, torch audio, and microphone | **core solve** (single unified `ModalAcousticTimeModel` anchored on FEM `fs_plate::shell` case modes, Zener TED, Stokes air damping, and `fs_duct` aperture impedance; clamped `1/r` microphone transfer) | `acoustics.rs`: `WatchAcousticSynth` | `fs_modal`, `fs_plate`, `fs_material`, `fs_vkplate`, `fs_duct`, `fs_aeroac` |
 | Loudness meter | **core solve** (ITU-R BS.1770 K-weighting filter tables) | `acoustics.rs` | `fs_psycho` |
-| Card-backed escapement assembly (generic binding, `.11.9`/`.13.2`) | **core solve** (`examples/assemblies/pocket_watch_escapement.fsim` + 3 real material/interface packs driven through `fs-runtime-wasm` with dynamic `SnapshotDescriptor` lookup and zero `engine-watch` code; verified by `npm run test:assembly`) | `src/assemblyRuntime.mjs`, `test/pocketWatchAssembly.test.mjs` | `fs_runtime_wasm`, `fs_runtime`, `fs_system` |
+| Card-backed escapement assembly (generic binding, `.11.9`/`.13.2`, `?engine=assembly`) | **core solve** (`examples/assemblies/pocket_watch_escapement.fsim` + 3 real material/interface packs driven through `fs-runtime-wasm` with dynamic `SnapshotDescriptor` lookup, live 323 K / 473 K / 293 K card regimes, live `WindowLedgerTotals`, and zero `engine-watch` code; hands/going-train/tourbillon angles in the 3D scene are display-only projections of emergent beats; legacy torch/LN₂/HV/magnet/mic bench tools are inactive in this mode) | `src/assemblyRuntime.mjs`, `src/assemblyWatchAdapter.mjs`, `tools/build-runtime-wasm.sh`, `test/pocketWatchAssembly.test.mjs`, `src/main.ts` (`?engine=assembly`) | `fs_runtime_wasm`, `fs_runtime`, `fs_system` |
 
 ## Not modelled
 

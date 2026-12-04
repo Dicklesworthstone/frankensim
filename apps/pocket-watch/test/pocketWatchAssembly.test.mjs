@@ -23,6 +23,12 @@ import {
   measureTailAmplitudeRad,
   measureTailFrequencyHz,
 } from '../src/assemblyRuntime.mjs';
+import {
+  ASSEMBLY_WATCH_FREE_FREQUENCY_HZ,
+  ASSEMBLY_WATCH_REGIMES,
+  AssemblyWatchAdapter,
+  applyAssemblyWatchRegime,
+} from '../src/assemblyWatchAdapter.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../..');
@@ -161,6 +167,102 @@ test(
       nomSession?.dispose();
       hotSession?.dispose();
       coldSession?.dispose();
+    }
+  },
+);
+
+test(
+  'AssemblyWatchAdapter drives WatchSnapshot, live ledger, reset, and card-backed regime switching through compiled fs-runtime-wasm',
+  { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
+  () => {
+    const { WasmRuntime } = require(wasmJsPath);
+    const { fsimText, packs } = loadWatchAssets();
+
+    // Fail-closed regime rewriter rejects unknown regime names and missing tokens.
+    assert.throws(() => applyAssemblyWatchRegime(fsimText, 'unknown_regime'), RangeError);
+    assert.throws(() => applyAssemblyWatchRegime('(assembly "empty")', 'hot_pallet_473k'), RangeError);
+    assert.equal(ASSEMBLY_WATCH_REGIMES.length, 3);
+
+    const adapter = new AssemblyWatchAdapter(WasmRuntime, fsimText, packs);
+    try {
+      assert.equal(adapter.isAssemblyEngine(), true);
+      assert.equal(adapter.assemblyName(), 'pocket_watch_escapement');
+      assert.match(adapter.status_label(), /CORE \.FSIM.*323 K NOMINAL/);
+
+      // t = 0 snapshot starts aligned (zero initial clock drift, 12 display nodes).
+      const snap0 = adapter.watchSnapshot();
+      assert.equal(snap0.nodes.length, 12);
+      assert.equal(snap0.watchDisplayedTimeS - snap0.labTimeS, 0);
+      assert.equal(adapter.ledger_steps(), 0n);
+
+      // Step 10 s at 50 ms frame chunks (exact 1 ms kernel steps inside fs-runtime-wasm).
+      for (let i = 0; i < 200; i += 1) {
+        adapter.step(0.05);
+      }
+      const snapNom = adapter.watchSnapshot();
+      assert.equal(adapter.ledger_steps(), 10_000n);
+      assert.ok(Math.abs(adapter.ledger_energy_residual_j()) <= 1e-12);
+      assert.ok(adapter.ledger_dissipated_j() > 0);
+      assert.ok(adapter.mechanical_heat_w() > 0);
+      assert.ok(snapNom.totalBeats >= 60, `expected >= 60 beats, got ${snapNom.totalBeats}`);
+      assert.ok(
+        Math.abs(snapNom.balanceAmplitudeDeg - 90.2) < 2.0,
+        `expected nominal emergent amplitude ~90.2 deg, got ${snapNom.balanceAmplitudeDeg}`,
+      );
+      const freqNom = adapter.observedFrequencyHz();
+      assert.ok(
+        freqNom !== null && freqNom < ASSEMBLY_WATCH_FREE_FREQUENCY_HZ && snapNom.measuredRateSPerDay < 0,
+        `expected Airy negative rate shift, got freq=${freqNom}, rate=${snapNom.measuredRateSPerDay} s/d`,
+      );
+
+      // Honest silent audio (no synthetic tick fabrication without a microphone probe).
+      const audio = adapter.render_audio_block(256);
+      assert.equal(audio.length, 256);
+      assert.ok(audio.every((s) => s === 0));
+
+      // Bit-for-bit checkpoint reset restores t = 0 and reproduces the exact same angle.
+      const digestBeforeReset = adapter.state_digest_hex();
+      adapter.reset();
+      assert.equal(adapter.ledger_steps(), 0n);
+      assert.equal(adapter.watchSnapshot().totalBeats, 0);
+      for (let i = 0; i < 200; i += 1) {
+        adapter.step(0.05);
+      }
+      assert.equal(
+        f64Bits(adapter.watchSnapshot().balanceAngleRad),
+        f64Bits(snapNom.balanceAngleRad),
+        'reset() must reproduce balanceAngleRad bit-for-bit',
+      );
+      assert.equal(adapter.state_digest_hex(), digestBeforeReset);
+
+      // Switch to 473 K Hot Pallet regime (Bougoffa mu=0.39) -> emergent amplitude drops.
+      adapter.setRegime('hot_pallet_473k');
+      assert.equal(adapter.ledger_steps(), 0n);
+      assert.match(adapter.status_label(), /473 K PALLET/);
+      for (let i = 0; i < 200; i += 1) {
+        adapter.step(0.05);
+      }
+      const ampHotDeg = adapter.watchSnapshot().balanceAmplitudeDeg;
+      assert.ok(
+        ampHotDeg < snapNom.balanceAmplitudeDeg - 15.0 && ampHotDeg > 55.0,
+        `hot pallet amplitude ${ampHotDeg} deg should drop sharply below nominal ${snapNom.balanceAmplitudeDeg} deg`,
+      );
+      assert.ok(Math.abs(adapter.ledger_energy_residual_j()) <= 1e-12);
+
+      // Switch to 293 K Cold Shell S2 Oil regime -> emergent amplitude drops further.
+      adapter.setRegime('cold_oil_293k');
+      assert.match(adapter.status_label(), /293 K COLD OIL/);
+      for (let i = 0; i < 200; i += 1) {
+        adapter.step(0.05);
+      }
+      const ampColdDeg = adapter.watchSnapshot().balanceAmplitudeDeg;
+      assert.ok(
+        ampColdDeg < ampHotDeg - 15.0 && ampColdDeg > 20.0,
+        `cold oil amplitude ${ampColdDeg} deg should drop sharply below hot pallet ${ampHotDeg} deg`,
+      );
+      assert.ok(Math.abs(adapter.ledger_energy_residual_j()) <= 1e-12);
+    } finally {
+      adapter.dispose();
     }
   },
 );
