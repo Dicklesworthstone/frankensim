@@ -46,7 +46,7 @@ use fs_airflow::wbgt::{STEFAN_BOLTZMANN_W_M2_K4, WbgtInputs, solve_indoor_wbgt};
 use fs_math::det;
 use fs_scenario::kitchen::JsonValue;
 
-use crate::kitchen_appliance::{basis, f_to_k, k_to_f};
+use crate::kitchen_appliance::{basis_for, f_to_k, k_to_f};
 use crate::kitchen_ops::{OperatingMonth, req, str_in};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, opt_num_in, round3, strings, text};
 use crate::kitchen_vent::{
@@ -878,7 +878,7 @@ pub(crate) fn section(
         ])
     });
     Ok(Some(object(vec![
-        ("basis", text(&basis(FAMILY))),
+        ("basis", text(&basis_for("station-heat", FAMILY))),
         ("source_bases", strings(sources.iter().map(String::as_str))),
         ("heights_m", JsonValue::Array(HEIGHTS_M.map(num).to_vec())),
         (

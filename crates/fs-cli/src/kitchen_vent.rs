@@ -91,7 +91,7 @@ fn basis_capture() -> String {
     format!(
         "{}; Heskestad plume per appliance at the canopy lip and the fs-airflow hood_plume \
          capture-and-containment flow, summed over the hood",
-        crate::kitchen_appliance::basis(VENT_FAMILY)
+        crate::kitchen_appliance::basis_for("hood-capture", VENT_FAMILY)
     )
 }
 const BASIS_COST: &str = "ungraded; exhausted dry air replaced by outdoor air tempered to the \

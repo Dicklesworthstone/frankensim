@@ -295,8 +295,51 @@ pub const GRADED: &[GradedMetric] = &[
     },
 ];
 
-/// `basis` label for an output computed by a model of `family`: `graded (<metric>: <verdict>)`
-/// for each distinct metric and verdict among the family's committed grades, else `ungraded`.
+/// The outputs whose physics a family's committed grades measured: `(output, family)`. Only these
+/// carry the family's grade text (`basis_for`); every other output is `ungraded`, whatever its
+/// family. A new appliance model, burner style, pan, emission or result shares a family with a
+/// graded model without sharing its grade (a salamander is not the F1275 griddle), so it starts
+/// out unlisted and is listed here only once a grade measures it.
+pub const GRADED_OUTPUTS: &[(&str, &str)] = &[
+    // The appliance-day models (fryer, gas hob, induction hob): preheat, idle and load energy.
+    ("appliance-day", "commercial-deep-fryers"),
+    ("appliance-day", "gas-ranges-and-woks"),
+    ("appliance-day", "electric-and-induction-ranges"),
+    // Idle energy and what a setback saves: the fryer's idle-energy-rate grade.
+    ("idle-energy", "commercial-deep-fryers"),
+    // A checkup reads the test the family's grade measured (cold-oil preheat, water heat-up).
+    ("checkup", "commercial-deep-fryers"),
+    ("checkup", "gas-ranges-and-woks"),
+    ("checkup", "electric-and-induction-ranges"),
+    // A rush station's cook and recovery times come from the same appliance-day models.
+    ("rush-station", "commercial-deep-fryers"),
+    ("rush-station", "gas-ranges-and-woks"),
+    ("rush-station", "electric-and-induction-ranges"),
+    // Pans cooling in walk-ins, blast chillers and ice baths.
+    (
+        "pan-cooling",
+        "cold-chain-walkins-blast-chillers-and-ice-machines",
+    ),
+    // Pans held hot: the cabinet that holds them (its preheat and idle) is what F2140 graded.
+    ("hot-holding", "hot-holding-cabinets-and-cambros"),
+    // The capture-and-containment exhaust flow of a hood.
+    ("hood-capture", "exhaust-hoods-makeup-air-and-hvac"),
+];
+
+/// `basis` label for `output`, computed by a model of `family`: the family's grades (`basis`)
+/// when `GRADED_OUTPUTS` lists the pair, else `ungraded`. Every report's `basis` goes through
+/// here; a test fails if a kitchen module calls `basis` directly.
+#[must_use]
+pub fn basis_for(output: &str, family: &str) -> String {
+    if GRADED_OUTPUTS.contains(&(output, family)) {
+        basis(family)
+    } else {
+        "ungraded".to_owned()
+    }
+}
+
+/// The grade text of `family`: `graded (<metric>: <verdict>)` for each distinct metric and verdict
+/// among its committed grades, else `ungraded`. Reports label their outputs with `basis_for`.
 #[must_use]
 pub fn basis(family: &str) -> String {
     // Several references may grade one metric; each "metric: verdict" is named once.
@@ -5193,6 +5236,101 @@ mod tests {
                 ("verified-loose-only", 2),
             ]
         );
+    }
+
+    /// A new output, or a new model in a graded family, is `ungraded` until `GRADED_OUTPUTS`
+    /// lists it: a salamander shares the griddle family's id, not its F1275 grade.
+    #[test]
+    fn new_outputs_and_models_default_to_ungraded() {
+        let griddles = "griddles-charbroilers-and-salamanders";
+        assert!(basis(griddles).starts_with("graded (astm-f1275-heavy-load"));
+        assert_eq!(basis_for("appliance-day", griddles), "ungraded");
+        assert_eq!(basis_for("salamander-top-browning", griddles), "ungraded");
+        assert_eq!(
+            basis_for("burner-co-emission", "gas-ranges-and-woks"),
+            "ungraded"
+        );
+        assert_eq!(
+            basis_for("appliance-day", "commercial-deep-fryers"),
+            basis("commercial-deep-fryers")
+        );
+        for (output, family) in GRADED_OUTPUTS {
+            assert!(
+                GRADED.iter().any(|g| g.family == *family),
+                "{output}: {family} has no committed grade to carry"
+            );
+            assert_eq!(basis_for(output, family), basis(family));
+        }
+    }
+
+    /// Every `basis` a kitchen report writes goes through `basis_for` with a literal output key, so
+    /// what may carry a family's grade is the `GRADED_OUTPUTS` list and nothing else: a direct
+    /// `basis(...)` call in another kitchen module fails here, naming its file and line.
+    #[test]
+    fn kitchen_reports_label_their_outputs_through_basis_for() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<_> = std::fs::read_dir(&src)
+            .expect("fs-cli src")
+            .map(|e| e.expect("dir entry").path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("kitchen_"))
+                    && p.extension().is_some_and(|x| x == "rs")
+                    && !p.ends_with("kitchen_appliance.rs")
+            })
+            .collect();
+        files.sort();
+        let mut direct = Vec::new();
+        let mut keys = std::collections::BTreeSet::new();
+        for path in &files {
+            let text = std::fs::read_to_string(path).expect("kitchen module");
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+            // Comments may name `basis(family)`; only code counts.
+            let code: Vec<&str> = text
+                .lines()
+                .map(|l| l.find("//").map_or(l, |i| &l[..i]))
+                .collect();
+            for (i, line) in code.iter().enumerate() {
+                for (at, _) in line.match_indices("basis(") {
+                    let before = &line[..at];
+                    let prev = before.chars().next_back();
+                    let ident = prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                    if !ident && prev != Some('.') && !before.trim_end().ends_with("fn") {
+                        direct.push(format!("{name}:{}", i + 1));
+                    }
+                }
+            }
+            let joined = code.join("\n");
+            for (at, _) in joined.match_indices("basis_for(") {
+                let rest = joined[at + "basis_for(".len()..].trim_start();
+                let key = rest
+                    .strip_prefix('"')
+                    .and_then(|r| r.split_once('"'))
+                    .map(|(k, _)| k);
+                match key {
+                    Some(k) => {
+                        keys.insert(k.to_owned());
+                    }
+                    None => direct.push(format!("{name}: basis_for without a literal output key")),
+                }
+            }
+        }
+        println!(
+            "case=basis-lint files={} output_keys={keys:?} listed={}",
+            files.len(),
+            GRADED_OUTPUTS.len()
+        );
+        assert!(
+            direct.is_empty(),
+            "label outputs with basis_for(\"<output>\", family): {direct:?}"
+        );
+        for (output, _) in GRADED_OUTPUTS {
+            assert!(
+                keys.contains(*output),
+                "GRADED_OUTPUTS lists {output}, which no kitchen report writes"
+            );
+        }
     }
 
     #[test]

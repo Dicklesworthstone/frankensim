@@ -44,8 +44,8 @@ use fs_thermochem::water::if97::regions::If97FluidState;
 use fs_thermochem::water::transport::If97TransportState;
 
 use crate::kitchen_appliance::{
-    CabinetDay, CabinetSpec, SIGMA_W_M2_K4, basis, k_to_f, natural_h, run_cabinet, water_liquid,
-    with_cx,
+    CabinetDay, CabinetSpec, SIGMA_W_M2_K4, basis_for, k_to_f, natural_h, run_cabinet,
+    water_liquid, with_cx,
 };
 use crate::kitchen_cold::{Door, RoomModel, room_model, thermostat};
 use crate::kitchen_food::{
@@ -1818,7 +1818,7 @@ pub(crate) fn section(
             c.id
         ));
     }
-    let cooling_basis = basis(COOLING_FAMILY);
+    let cooling_basis = basis_for("pan-cooling", COOLING_FAMILY);
     let mut runs = Vec::new();
     let mut singles = Vec::new();
     let mut batch_rows = Vec::new();
@@ -1920,7 +1920,7 @@ pub(crate) fn section(
             batch_rows.push(object(row));
         }
         if let Some(h) = &r.hold {
-            let holding_basis = basis(HOLDING_FAMILY);
+            let holding_basis = basis_for("hot-holding", HOLDING_FAMILY);
             for case in &h.cases {
                 let holder = &h.holders[case.holder];
                 let (p, c) = (

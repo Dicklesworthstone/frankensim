@@ -70,8 +70,8 @@ use fs_scenario::kitchen::{
 
 use crate::kitchen_appliance::{
     DayAppliance, DayEvent, FoodLoad, FryerRun, FryerSpec, GRADED, GasHob, HEAT_UP_STEP_S,
-    InductionHob, LoadEnd, PotLoad, PotSpec, THERM_J, basis, commercial_induction_config, f_to_k,
-    heat_up, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
+    InductionHob, LoadEnd, PotLoad, PotSpec, THERM_J, basis_for, commercial_induction_config,
+    f_to_k, heat_up, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
 };
 use crate::kitchen_food::FoodCard;
 use crate::kitchen_ops::{DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, req, str_in};
@@ -2290,7 +2290,7 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         ),
     ]);
 
-    let basis = basis(app.family());
+    let basis = basis_for("checkup", app.family());
     let mut fit_fields = vec![
         ("delivered_fraction", estimate_json(&f, 1.0, 0.0)),
         ("delivered_w", estimate_json(&f, nameplate, 0.0)),

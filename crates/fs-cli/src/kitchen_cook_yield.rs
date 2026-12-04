@@ -44,7 +44,7 @@ use fs_scenario::kitchen::{
 use fs_thermochem::water::if97::If97SaturationPair;
 
 use crate::kitchen_appliance::{
-    INCH_M, Oven, OvenMode, OvenSpec, SteamGenerator, basis, f_to_k, with_cx,
+    INCH_M, Oven, OvenMode, OvenSpec, SteamGenerator, basis_for, f_to_k, with_cx,
 };
 use crate::kitchen_delivery::{Piece, food_rad_h};
 use crate::kitchen_food::{
@@ -1334,7 +1334,7 @@ fn cook_yield_report(
         ("schema", text(COOK_YIELD_SCHEMA)),
         ("authority", text(KITCHEN_RUN_AUTHORITY)),
         ("evidence_color", text("Estimated")),
-        ("basis", text(&basis(COOK_YIELD_FAMILY))),
+        ("basis", text(&basis_for("cook-yield", COOK_YIELD_FAMILY))),
         ("model", text("porous")),
         ("request_blake3", text(request_digest)),
         ("assumptions", strings(ASSUMPTIONS)),

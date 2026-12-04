@@ -50,7 +50,7 @@ use fs_system::elements::kitchen::{UtilityDemandMeterComponent, UtilityDemandMet
 
 use crate::kitchen_appliance::{
     DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec, GRADED, OperatingDay, PotSpec,
-    THERM_J, basis, k_to_f, run_day, with_cx,
+    THERM_J, basis_for, k_to_f, run_day, with_cx,
 };
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, strings, text};
@@ -986,7 +986,7 @@ fn model_series(id: &str, model: &Model, trace: DayTrace, n: usize) -> Result<Fi
     }
     Ok(FixtureDay {
         fixture_id: id.to_owned(),
-        basis: basis(model.family()),
+        basis: basis_for("appliance-day", model.family()),
         electric_w: trace.electric_w.iter().map(|w| w * model.units).collect(),
         gas_w: trace.gas_w.iter().map(|w| w * model.units).collect(),
         trace: Some(trace),
@@ -1762,7 +1762,7 @@ pub fn idle_basis(family: &str) -> String {
         .iter()
         .any(|g| g.family == family && g.metric.contains("idle"))
     {
-        basis(family)
+        basis_for("idle-energy", family)
     } else {
         "ungraded".to_owned()
     }
@@ -3192,7 +3192,7 @@ pub fn oil_section(
         Vec::new()
     };
     Ok(Some(object(vec![
-        ("basis", text(&basis(OIL_FAMILY))),
+        ("basis", text(&basis_for("oil-aging", OIL_FAMILY))),
         (
             "week",
             JsonValue::Array(

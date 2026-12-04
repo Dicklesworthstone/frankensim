@@ -51,7 +51,7 @@ use fs_scenario::kitchen::{
 };
 
 use crate::kitchen_appliance::{
-    DayAppliance, FoodLoad, FryerRun, FryerSpec, LoadEnd, basis, k_to_f, with_cx,
+    DayAppliance, FoodLoad, FryerRun, FryerSpec, LoadEnd, basis_for, k_to_f, with_cx,
 };
 use crate::kitchen_food::{FoodCard, FoodSpec};
 use crate::kitchen_ops::{DAY_S, Model, clock, parse_food, parse_model, req, str_in, whole_in};
@@ -1465,7 +1465,10 @@ fn station_rows(inp: &Inputs, o: &Outcome, window_s: f64) -> Vec<JsonValue> {
                         ("vats_k", JsonValue::Array(trace)),
                     ]),
                 ),
-                ("basis", text(&basis(st.family.unwrap_or("")))),
+                (
+                    "basis",
+                    text(&basis_for("rush-station", st.family.unwrap_or(""))),
+                ),
             ]);
         } else {
             f.push(("cook_minutes", num(round3(so.busy_s / 60.0))));
