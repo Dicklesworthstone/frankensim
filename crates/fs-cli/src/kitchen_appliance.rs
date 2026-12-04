@@ -1491,10 +1491,67 @@ impl GasHob {
 /// coil under a tri-ply stainless pot base of diameter `vessel_d_m`.
 #[must_use]
 pub fn commercial_induction_config(vessel_d_m: f64) -> InductionCoilConfig {
-    InductionCoilConfig::commercial_3500w(
-        CookwareBaseSpec::tri_ply_stainless(vessel_d_m),
-        INDUCTION_RINGS,
-    )
+    induction_config(PanBase::default(), vessel_d_m)
+}
+
+/// The component's 3.5 kW commercial coil under `pan`, whose base has the pot's diameter
+/// `vessel_d_m` unless the pan names its own. The coil's gap and frequency stay fixed
+/// ([`INDUCTION_GAP_M`], [`INDUCTION_FREQUENCY_HZ`]): a pan is the operator's, the coil is not.
+#[must_use]
+pub fn induction_config(pan: PanBase, vessel_d_m: f64) -> InductionCoilConfig {
+    let d = pan.diameter_m.unwrap_or(vessel_d_m);
+    let base = match pan.material {
+        PanMaterial::TriPlyStainless => CookwareBaseSpec::tri_ply_stainless(d),
+        PanMaterial::CastIron => CookwareBaseSpec::cast_iron(d),
+        PanMaterial::PureAluminum => CookwareBaseSpec::pure_aluminum(d),
+    };
+    InductionCoilConfig::commercial_3500w(base, INDUCTION_RINGS)
+}
+
+/// What a pan's base is made of (`fs-em`'s cookware presets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanMaterial {
+    /// Induction-ready tri-ply: 0.6 mm ferritic 430 stainless under a 1.8 mm aluminium core and a
+    /// 0.5 mm 304 stainless inner wall. The pan the graded F1521 induction hob runs.
+    #[default]
+    TriPlyStainless,
+    /// 4 mm cast iron.
+    CastIron,
+    /// 3 mm pure aluminium: too little impedance for the inverter, which cuts out.
+    PureAluminum,
+}
+
+/// The pan on an induction hob: its base's material and, when it differs from the pot's, its
+/// conducting diameter. The default (tri-ply at the pot's diameter) is the graded F1521 pan; any
+/// other is ungraded.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PanBase {
+    /// Base material.
+    pub material: PanMaterial,
+    /// Conducting base diameter [m], when not the pot's.
+    pub diameter_m: Option<f64>,
+}
+
+impl PanBase {
+    /// Whether this is the graded reference pan (tri-ply at the pot's diameter).
+    #[must_use]
+    pub fn is_reference(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Words for reports and refusals, for example `cast-iron pan`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let material = match self.material {
+            PanMaterial::TriPlyStainless => "tri-ply stainless",
+            PanMaterial::CastIron => "cast-iron",
+            PanMaterial::PureAluminum => "pure aluminium",
+        };
+        match self.diameter_m {
+            Some(d) => format!("{material} pan with a {:.0} mm base", d * 1_000.0),
+            None => format!("{material} pan"),
+        }
+    }
 }
 
 /// One committed induction-coil step.
@@ -3960,6 +4017,9 @@ pub enum DayAppliance {
         band_k: f64,
         /// The pot on the hob.
         pot: PotSpec,
+        /// The pot's base over the coil (tri-ply at the pot's diameter unless the request names
+        /// another).
+        pan: PanBase,
     },
 }
 
@@ -4296,11 +4356,13 @@ pub fn run_day(
             supply_v,
             band_k,
             pot,
+            pan,
         } => run_hob_day(
             HobKind::Induction {
                 input_w: *input_w,
                 supply_v: *supply_v,
                 band_k: *band_k,
+                pan: *pan,
             },
             pot,
             day,
@@ -4946,6 +5008,7 @@ enum HobKind {
         input_w: f64,
         supply_v: f64,
         band_k: f64,
+        pan: PanBase,
     },
 }
 
@@ -4995,18 +5058,20 @@ fn run_hob_day(
             0.5,
         ),
         HobKind::Induction {
-            supply_v, band_k, ..
+            supply_v,
+            band_k,
+            pan,
+            ..
         } => {
             if !(band_k.is_finite() && band_k > 0.0) {
                 return Err(format!("induction band must be positive, got {band_k} K"));
             }
             (
                 None,
-                Some(InductionHob::new(
-                    commercial_induction_config(pot.diameter_m),
-                    day.room_k,
-                    supply_v,
-                )?),
+                Some(
+                    InductionHob::new(induction_config(pan, pot.diameter_m), day.room_k, supply_v)
+                        .map_err(|e| format!("{}: {e}", pan.describe()))?,
+                ),
                 band_k.max(0.5),
             )
         }
@@ -5063,14 +5128,21 @@ fn run_hob_day(
             }
             (
                 HobKind::Induction {
-                    input_w, band_k, ..
+                    input_w,
+                    band_k,
+                    pan,
+                    ..
                 },
                 _,
                 Some(hob),
             ) => {
                 let u = ((setpoint - temp) / band_k).clamp(0.0, 1.0) * setting;
                 if u > 0.0 {
-                    let st = hob.step(dt, temp, u * input_w, day.room_k, cx)?;
+                    // A pan the coil cannot drive (pure aluminium, too small a base) trips the
+                    // inverter's cutout: the day is refused, naming the pan.
+                    let st = hob
+                        .step(dt, temp, u * input_w, day.room_k, cx)
+                        .map_err(|e| format!("{}: {e}", pan.describe()))?;
                     elec_w = st.elec_w;
                     pot_w = st.pan_w;
                     room_w += st.ambient_w;
@@ -5386,6 +5458,71 @@ mod tests {
                 ("verified-loose-only", 2),
             ]
         );
+    }
+
+    /// The pan sets the induction coupling (frankensim-jm0o9.2.10). On the F1521 coil at its
+    /// 3.5 kW rated input from 240 V, a 0.25 m base over a pot at 350 K: tri-ply and cast iron
+    /// couple better than a thin ferritic sheet (the tri-ply's 430 stainless bottom alone, cut to
+    /// 0.25 mm), and pure aluminium trips the inverter's cutout, refused by name. The default pan
+    /// builds exactly the coil the F1521 induction grade runs.
+    #[test]
+    fn the_pan_base_sets_the_induction_coupling() {
+        assert_eq!(
+            induction_config(PanBase::default(), 0.25),
+            InductionCoilConfig::commercial_3500w(
+                CookwareBaseSpec::tri_ply_stainless(0.25),
+                INDUCTION_RINGS
+            )
+        );
+        let couple = |config: InductionCoilConfig, name: &str| -> ApplianceResult<f64> {
+            let mut hob = InductionHob::new(config, 298.15, 240.0)?;
+            let st = with_cx(3, |cx| hob.step(1.0, 350.0, 3_500.0, 298.15, cx))
+                .map_err(|e| format!("{name}: {e}"))?;
+            println!(
+                "case=induction-pan pan={name} coupling={:.4} pan_w={:.0} elec_w={:.0} \
+                 ambient_w={:.0}",
+                st.coupling, st.pan_w, st.elec_w, st.ambient_w
+            );
+            Ok(st.coupling)
+        };
+        let pan = |material| PanBase {
+            material,
+            diameter_m: None,
+        };
+        let tri = couple(
+            induction_config(pan(PanMaterial::TriPlyStainless), 0.25),
+            "tri-ply",
+        )
+        .expect("tri-ply couples");
+        let iron = couple(
+            induction_config(pan(PanMaterial::CastIron), 0.25),
+            "cast-iron",
+        )
+        .expect("cast iron couples");
+        let mut sheet = CookwareBaseSpec::tri_ply_stainless(0.25);
+        sheet.layers.truncate(1);
+        sheet.layers[0].thickness_m = 0.000_25;
+        let thin = couple(
+            InductionCoilConfig::commercial_3500w(sheet, INDUCTION_RINGS),
+            "thin-ferritic",
+        )
+        .expect("a thin ferritic sheet couples");
+        // Tri-ply and cast iron couple inside fs-em's own 0.84-0.90 band. The thin sheet (the
+        // tri-ply's ferritic bottom alone, 0.25 mm) is printed, not ordered against them; fs-em
+        // couples it slightly above tri-ply. Its eddy currents are confined to about one skin
+        // depth, which raises its resistance, while some of the field reaches the tri-ply's
+        // aluminium core under 0.6 mm of ferritic steel and lowers that base's resistance.
+        for (name, c) in [("tri-ply", tri), ("cast iron", iron)] {
+            assert!((0.84..=0.90).contains(&c), "{name} coupling {c}");
+        }
+        assert!(thin > 0.0 && thin < 1.0, "thin ferritic coupling {thin}");
+        let err = couple(
+            induction_config(pan(PanMaterial::PureAluminum), 0.25),
+            "pure-aluminium",
+        )
+        .expect_err("a pure aluminium base trips the cutout");
+        println!("case=induction-pan-refused error={err}");
+        assert!(err.contains("left nominal operation"), "{err}");
     }
 
     /// Every burner head `fs-gas` models, on each fuel, firing 28,000 Btu/h (HHV) at sea level

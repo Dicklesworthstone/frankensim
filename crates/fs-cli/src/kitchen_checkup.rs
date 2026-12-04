@@ -70,9 +70,8 @@ use fs_scenario::kitchen::{
 
 use crate::kitchen_appliance::{
     DayAppliance, DayEvent, FoodLoad, FryerRun, FryerSpec, GRADED, GasHob, HEAT_UP_STEP_S,
-    HobBurner, InductionHob, LoadEnd, PotLoad, PotSpec, THERM_J, basis_for,
-    commercial_induction_config, f_to_k, heat_up, k_to_f, lid_loss_w, pot_trace, side_loss_w,
-    with_cx,
+    HobBurner, InductionHob, LoadEnd, PanBase, PotLoad, PotSpec, THERM_J, basis_for, f_to_k,
+    heat_up, induction_config, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
 };
 use crate::kitchen_food::FoodCard;
 use crate::kitchen_ops::{DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, req, str_in};
@@ -151,6 +150,8 @@ pub enum Appliance {
         supply_v: f64,
         /// The pot.
         pot: PotSpec,
+        /// The pot's base over the coil.
+        pan: PanBase,
     },
 }
 
@@ -174,11 +175,13 @@ impl Appliance {
                 input_w,
                 supply_v,
                 pot,
+                pan,
                 ..
             } => Self::InductionHob {
                 input_w,
                 supply_v,
                 pot,
+                pan,
             },
         }
     }
@@ -194,12 +197,13 @@ impl Appliance {
     }
 
     /// The family whose committed grade may label this checkup: none (`""`) for a gas burner
-    /// other than the graded open top on natural gas, so `basis_for` gives `ungraded` and no
-    /// grade's error is borrowed.
+    /// other than the graded open top on natural gas or an induction pan other than the graded
+    /// tri-ply, so `basis_for` gives `ungraded` and no grade's error is borrowed.
     #[must_use]
     pub fn grade_family(&self) -> &'static str {
         match self {
             Self::GasHob { burner, .. } if !burner.is_reference() => "",
+            Self::InductionHob { pan, .. } if !pan.is_reference() => "",
             _ => self.family(),
         }
     }
@@ -607,9 +611,10 @@ pub fn trace(
             input_w,
             supply_v,
             pot,
+            pan,
         } => {
             let mut hob = InductionHob::new(
-                commercial_induction_config(pot.diameter_m),
+                induction_config(*pan, pot.diameter_m),
                 cond.room_k,
                 *supply_v,
             )?;
@@ -1502,9 +1507,10 @@ fn heat_to(
             input_w,
             supply_v,
             pot,
+            pan,
         } => {
             let mut hob = InductionHob::new(
-                commercial_induction_config(pot.diameter_m),
+                induction_config(*pan, pot.diameter_m),
                 cond.room_k,
                 *supply_v,
             )?;

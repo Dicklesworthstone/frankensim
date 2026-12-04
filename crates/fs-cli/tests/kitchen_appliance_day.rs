@@ -17,7 +17,8 @@ use std::time::Instant;
 
 use fs_cli::kitchen_appliance::{
     BurnerFuel, BurnerStyle, DayAppliance, DayTrace, FRYPOT_SHEET_14GA_M, FoodLoad, FryerSpec,
-    HobBurner, INCH_M, LB_KG, OperatingDay, PotSpec, f_to_k, k_to_f, run_day, with_cx,
+    HobBurner, INCH_M, LB_KG, OperatingDay, PanBase, PanMaterial, PotSpec, f_to_k, k_to_f, run_day,
+    with_cx,
 };
 use fs_cli::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use fs_multiphase::OilCardV1;
@@ -371,7 +372,7 @@ fn sixteen_hour_days_for_fryer_gas_and_induction() {
     // Induction: hold a pot of water at 185 F for sauces, 3 K proportional band.
     let mut i = day(16.0 * HOUR, 10.0);
     i.setpoints = vec![(0.0, f_to_k(185.0))];
-    let induction = DayAppliance::InductionHob {
+    let induction_on = |material| DayAppliance::InductionHob {
         input_w: 2_600.0,
         supply_v: 208.0,
         band_k: 3.0,
@@ -379,12 +380,51 @@ fn sixteen_hour_days_for_fryer_gas_and_induction() {
             emissivity: 0.17,
             ..stock_pot()
         },
+        pan: PanBase {
+            material,
+            diameter_m: None,
+        },
     };
-    let induction_day = run("induction-hold-16h", &induction, &i);
+    let induction_day = run(
+        "induction-hold-16h",
+        &induction_on(PanMaterial::TriPlyStainless),
+        &i,
+    );
     let held = induction_day.mean_over(&induction_day.medium_k, 4.0 * HOUR, 16.0 * HOUR);
     assert!(
         (held - f_to_k(185.0)).abs() < 3.0,
         "the hob holds its setpoint, {:.1} F",
         k_to_f(held)
     );
+
+    // The same hold on a cast-iron pan (ungraded: no reference measured it). It holds the same
+    // setpoint; the coil's coupling with the pan sets what the hold draws. A pure aluminium pan
+    // trips the inverter's cutout, so its day is refused, naming the pan.
+    let iron_day = run(
+        "induction-hold-cast-iron-16h",
+        &induction_on(PanMaterial::CastIron),
+        &i,
+    );
+    let iron_held = iron_day.mean_over(&iron_day.medium_k, 4.0 * HOUR, 16.0 * HOUR);
+    println!(
+        "case=induction-hold-cast-iron-against-tri-ply kwh={:.3}->{:.3} preheat_kwh={:.3}->{:.3} \
+         held_f={:.2}->{:.2}",
+        induction_day.totals.electric_kwh,
+        iron_day.totals.electric_kwh,
+        induction_day.totals.preheat_kwh,
+        iron_day.totals.preheat_kwh,
+        k_to_f(held),
+        k_to_f(iron_held)
+    );
+    assert!(
+        (iron_held - f_to_k(185.0)).abs() < 3.0,
+        "the hob holds its setpoint under cast iron, {:.1} F",
+        k_to_f(iron_held)
+    );
+    let err = with_cx(1_361, |cx| {
+        run_day(&induction_on(PanMaterial::PureAluminum), &i, cx)
+    })
+    .expect_err("a pure aluminium pan trips the cutout");
+    println!("case=induction-hold-pure-aluminium refused={err}");
+    assert!(err.starts_with("pure aluminium pan: "), "{err}");
 }

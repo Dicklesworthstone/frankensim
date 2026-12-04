@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use fs_cli::kitchen_appliance::{
     BTU_J, EMISSIVITY_ALUMINIUM_BRIGHT, EMISSIVITY_STAINLESS_POLISHED, FRYPOT_SHEET_14GA_M,
-    FryerSpec, HobBurner, INCH_M, LB_KG, PotSpec, f_to_k, k_to_f,
+    FryerSpec, HobBurner, INCH_M, LB_KG, PanBase, PotSpec, f_to_k, k_to_f,
 };
 use fs_cli::kitchen_checkup::{
     Appliance, CHECKUP_READINGS_SCHEMA, Conditions, KITCHEN_CHECKUP_FILE, KITCHEN_CHECKUP_HTML,
@@ -209,6 +209,7 @@ fn f1521_runs(id: &str, assert_width: bool) {
                 input_w: nameplate_w,
                 supply_v: num(&r, "appliance.supply_v"),
                 pot,
+                pan: PanBase::default(),
             }
         };
         let cond = Conditions {

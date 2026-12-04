@@ -25,6 +25,9 @@
 //! (the infrared heads boil a 20 lb fill dry before the range's day ends, which kitchen-run
 //! refuses): a gas hob's row must carry its burner's exhaust, ungraded, with carbon dioxide on any
 //! day it fired, and a burner or fuel no reference measured must not carry its family's grade.
+//! `commissary_induction_3200` replaces that range with a six-zone induction range under cast-iron
+//! pans (frankensim-jm0o9.2.10): the induction family's own fixture, and a pan no reference
+//! measured is ungraded too.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -37,7 +40,7 @@ use fs_cli::kitchen_run::KITCHEN_RUN_REPORT_FILE;
 use fs_cli::kitchen_whatif::{KITCHEN_WHATIF_FILE, KITCHEN_WHATIF_HTML};
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
-const EXEMPLARS: [&str; 8] = [
+const EXEMPLARS: [&str; 9] = [
     "mall_qsr_400",
     "freestanding_qsr_1450",
     "fast_casual_1100",
@@ -46,6 +49,7 @@ const EXEMPLARS: [&str; 8] = [
     "commissary_models_3200",
     "commissary_fried_3200",
     "commissary_lpg_3200",
+    "commissary_induction_3200",
 ];
 
 /// The exemplar whose appliances run their physics models.
@@ -54,9 +58,17 @@ const PHYSICS_EXEMPLAR: &str = "commissary_models_3200";
 /// The exemplar whose range burns propane on infrared heads.
 const LPG_EXEMPLAR: &str = "commissary_lpg_3200";
 
+/// The exemplar whose range is an induction range under cast-iron pans.
+const INDUCTION_EXEMPLAR: &str = "commissary_induction_3200";
+
 /// The exemplars that run a fryer and a range model (the second with fried loads, the third with
-/// an infrared propane range).
-const PHYSICS_EXEMPLARS: [&str; 3] = [PHYSICS_EXEMPLAR, "commissary_fried_3200", LPG_EXEMPLAR];
+/// an infrared propane range, the fourth with an induction range).
+const PHYSICS_EXEMPLARS: [&str; 4] = [
+    PHYSICS_EXEMPLAR,
+    "commissary_fried_3200",
+    LPG_EXEMPLAR,
+    INDUCTION_EXEMPLAR,
+];
 
 /// One therm [kWh] (105.505585 MJ, the HHV therm the bill uses).
 const THERM_KWH: f64 = 105_505_585.257_6 / 3.6e6;
@@ -96,7 +108,8 @@ fn object_mut<'a>(v: &'a mut JsonValue, path: &[&str]) -> &'a mut BTreeMap<Strin
 /// and on some day type a preheat and at least one thermostat or burner cycle. A day type that
 /// gives a model food loads must show that model cooking that day. A gas hob's row carries its
 /// burner's exhaust, labelled `ungraded`, with carbon dioxide on any day it preheated; a burner
-/// head or fuel other than the graded open top on natural gas labels its whole row `ungraded`.
+/// head or fuel other than the graded open top on natural gas, or an induction pan other than the
+/// graded tri-ply at the pot's diameter, labels its whole row `ungraded`.
 #[allow(clippy::too_many_lines)]
 fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<String>, String> {
     let schedule = key(request, "operation").and_then(|o| key(o, "schedule"));
@@ -128,7 +141,9 @@ fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<Strin
         };
         let gas_hob = word("kind") == Some("gas_hob");
         let unmeasured = !matches!(word("burner"), None | Some("open_top"))
-            || !matches!(word("fuel"), None | Some("natural_gas"));
+            || !matches!(word("fuel"), None | Some("natural_gas"))
+            || !matches!(word("pan"), None | Some("tri_ply_stainless"))
+            || key(model, "pan_base_diameter_m").is_some();
         let (mut operated, mut cycles, mut preheat_kwh, mut metered_kwh) = (false, 0.0, 0.0, 0.0);
         let (mut steps, mut loads, mut cooking_kwh, mut co2_kg) = (0.0, 0, 0.0, 0.0);
         for day in days {
@@ -175,7 +190,7 @@ fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<Strin
             let ungraded = |v: &JsonValue| matches!(key(v, "basis"), Some(JsonValue::String(b)) if b == "ungraded");
             if unmeasured && !ungraded(row) {
                 return Err(format!(
-                    "{id}: no reference measured its burner, but its row is labelled {:?}",
+                    "{id}: no reference measured its burner or pan, but its row is labelled {:?}",
                     key(row, "basis")
                 ));
             }
@@ -246,6 +261,22 @@ fn run_report(case: &str, request: &JsonValue) -> Vec<u8> {
 
 fn report_of(bytes: &[u8]) -> JsonValue {
     parse_canonical_json(std::str::from_utf8(bytes).expect("utf-8 report")).expect("report JSON")
+}
+
+/// The bill rows of fixture `id`, one per day type.
+fn rows_of(report: &JsonValue, id: &str) -> Vec<JsonValue> {
+    let Some(JsonValue::Array(days)) = key(report, "bill").and_then(|b| key(b, "day_types")) else {
+        panic!("bill.day_types");
+    };
+    days.iter()
+        .filter_map(|d| match key(d, "appliances") {
+            Some(JsonValue::Array(rows)) => rows
+                .iter()
+                .find(|r| matches!(key(r, "fixture_id"), Some(JsonValue::String(f)) if f == id))
+                .cloned(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Schema of `parity.json`.
@@ -469,21 +500,6 @@ fn more_fryer_oil_moves_the_digest_and_the_fryer_preheat() {
 /// name. The fryer's rows do not move.
 #[test]
 fn the_range_exhaust_carries_its_fuels_carbon_and_an_unmeasured_burner_is_ungraded() {
-    let rows_of = |report: &JsonValue, id: &str| -> Vec<JsonValue> {
-        let Some(JsonValue::Array(days)) = key(report, "bill").and_then(|b| key(b, "day_types"))
-        else {
-            panic!("bill.day_types");
-        };
-        days.iter()
-            .filter_map(|d| match key(d, "appliances") {
-                Some(JsonValue::Array(rows)) => rows
-                    .iter()
-                    .find(|r| matches!(key(r, "fixture_id"), Some(JsonValue::String(f)) if f == id))
-                    .cloned(),
-                _ => None,
-            })
-            .collect()
-    };
     let number = |v: Option<&JsonValue>| match v {
         Some(JsonValue::Number(x)) => *x,
         other => panic!("not a number: {other:?}"),
@@ -538,6 +554,117 @@ fn the_range_exhaust_carries_its_fuels_carbon_and_an_unmeasured_burner_is_ungrad
     println!("case=kitchen-wasm-parity-negative-burner error={err}");
     assert!(
         err.starts_with("range-6b-1: no reference measured its burner"),
+        "{err}"
+    );
+}
+
+/// The coil and the pan in the books (frankensim-jm0o9.2.10). The induction range draws only
+/// electricity and carries no burner exhaust. Bringing its six pots of 20 lb of water to the boil
+/// takes at least the heat the water and pots absorb over 60 K of the rise (the first law's
+/// floor; they start at the room's 24 C) and under 0.7 of what the open-top gas range of the
+/// physics exemplar burns bringing the same water to the boil: the coil puts 84-90 % of its input
+/// into the pan, an open top about 40 % (ASTM F1521). Under cast iron (no reference measured it)
+/// the range's row is ungraded; with the pan left out (the graded tri-ply) it carries its
+/// family's grade, and read against that report the cast-iron request fails the grade-label rule
+/// by name. The fryer's energy books match the gas-range exemplar's.
+#[test]
+fn the_induction_range_heats_on_electricity_alone_and_an_unmeasured_pan_is_ungraded() {
+    let number = |v: Option<&JsonValue>| match v {
+        Some(JsonValue::Number(x)) => *x,
+        other => panic!("not a number: {other:?}"),
+    };
+    let basis = |rows: &[JsonValue]| match key(&rows[0], "basis") {
+        Some(JsonValue::String(b)) => b.clone(),
+        other => panic!("basis {other:?}"),
+    };
+    let sum = |rows: &[JsonValue], k: &str| rows.iter().map(|r| number(key(r, k))).sum::<f64>();
+    let cast_request = json_file(&fixtures().join(format!("{INDUCTION_EXEMPLAR}.request.json")));
+    let mut tri_request = cast_request.clone();
+    object_mut(
+        &mut tri_request,
+        &["operation", "schedule", "models", "range-6b-1"],
+    )
+    .remove("pan")
+    .expect("the fixture names its pan");
+    let gas_request = json_file(&fixtures().join(format!("{PHYSICS_EXEMPLAR}.request.json")));
+    let cast = report_of(&run_report("induction-cast-iron", &cast_request));
+    let tri = report_of(&run_report("induction-tri-ply", &tri_request));
+    let gas = report_of(&run_report("induction-against-gas", &gas_request));
+    let (cast_rows, tri_rows, gas_rows) = (
+        rows_of(&cast, "range-6b-1"),
+        rows_of(&tri, "range-6b-1"),
+        rows_of(&gas, "range-6b-1"),
+    );
+
+    let range = key(&cast_request, "operation")
+        .and_then(|o| key(o, "schedule"))
+        .and_then(|s| key(s, "models"))
+        .and_then(|m| key(m, "range-6b-1"))
+        .expect("the range model");
+    let pot = key(range, "pot").expect("the range's pot");
+    let heat_per_k = number(key(pot, "water_kg")) * 4_186.0
+        + number(key(pot, "vessel_kg")) * number(key(pot, "vessel_cp_j_kg_k"));
+    let floor_kwh = number(key(range, "units")) * heat_per_k * 60.0 / 3.6e6;
+    for (name, rows) in [("cast-iron", &cast_rows), ("tri-ply", &tri_rows)] {
+        let (preheat, gas_preheat) = (sum(rows, "preheat_kwh"), sum(&gas_rows, "preheat_kwh"));
+        println!(
+            "case=kitchen-wasm-induction-range pan={name} basis={:?} electric_kwh={:.3} \
+             gas_therm={:.3} preheat_kwh={preheat:.3} first_law_floor_kwh={floor_kwh:.3} \
+             gas_range_preheat_kwh={gas_preheat:.3} ratio={:.3}",
+            basis(rows),
+            sum(rows, "electric_kwh"),
+            sum(rows, "gas_therm"),
+            preheat / gas_preheat
+        );
+        assert!(sum(rows, "electric_kwh") > 0.0, "{name}: no electricity");
+        assert!(
+            sum(rows, "gas_therm").abs() <= 0.0,
+            "{name}: an induction range burned gas"
+        );
+        assert!(
+            rows.iter().all(|r| key(r, "burner_exhaust").is_none()),
+            "{name}: an induction range has burner exhaust"
+        );
+        assert!(
+            preheat >= floor_kwh,
+            "{name}: {preheat} kWh brought the pots to the boil, under the {floor_kwh} kWh they absorb"
+        );
+        assert!(
+            preheat < 0.7 * gas_preheat,
+            "{name}: induction preheat {preheat} kWh against the gas range's {gas_preheat} kWh"
+        );
+    }
+    assert_eq!(basis(&cast_rows), "ungraded");
+    assert!(
+        basis(&tri_rows).starts_with("graded ("),
+        "{}",
+        basis(&tri_rows)
+    );
+    // The fryer's own books; its share of the kitchen's demand peak moves with the range's load.
+    let books = |report: &JsonValue| -> Vec<Vec<f64>> {
+        rows_of(report, "fryer-twin-1")
+            .iter()
+            .map(|r| {
+                [
+                    "electric_kwh",
+                    "preheat_kwh",
+                    "idle_kwh",
+                    "cooking_kwh",
+                    "standby_kwh",
+                    "cycles",
+                ]
+                .iter()
+                .map(|k| number(key(r, k)))
+                .collect()
+            })
+            .collect()
+    };
+    assert_eq!(books(&cast), books(&gas));
+    let err = physics_coverage(&cast_request, &tri)
+        .expect_err("an unmeasured pan under a graded label is caught");
+    println!("case=kitchen-wasm-parity-negative-pan error={err}");
+    assert!(
+        err.starts_with("range-6b-1: no reference measured its burner or pan"),
         "{err}"
     );
 }

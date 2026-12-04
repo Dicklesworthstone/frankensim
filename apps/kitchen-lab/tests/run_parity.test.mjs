@@ -22,7 +22,9 @@
  * cooking energy that day. `commissary_lpg_3200` puts the range on infrared heads burning propane
  * (frankensim-jm0o9.2.11): a gas hob's row must carry its burner's exhaust, ungraded, with carbon
  * dioxide on any day it fired, and a burner or fuel no reference measured must not carry its
- * family's grade.
+ * family's grade. `commissary_induction_3200` replaces that range with a six-zone induction range
+ * under cast-iron pans (frankensim-jm0o9.2.10): the induction family's own fixture, and a pan no
+ * reference measured is ungraded too.
  */
 
 import test from "node:test";
@@ -45,10 +47,12 @@ const EXEMPLARS = [
   "commissary_models_3200",
   "commissary_fried_3200",
   "commissary_lpg_3200",
+  "commissary_induction_3200",
 ];
 const PHYSICS_EXEMPLAR = "commissary_models_3200";
 const LPG_EXEMPLAR = "commissary_lpg_3200";
-const PHYSICS_EXEMPLARS = [PHYSICS_EXEMPLAR, "commissary_fried_3200", LPG_EXEMPLAR];
+const INDUCTION_EXEMPLAR = "commissary_induction_3200";
+const PHYSICS_EXEMPLARS = [PHYSICS_EXEMPLAR, "commissary_fried_3200", LPG_EXEMPLAR, INDUCTION_EXEMPLAR];
 // One therm [kWh], and the report's three-decimal rounding over a book of four phases and the
 // electric meter (half a Wh each) and the gas meter (half a millitherm), as natively.
 const THERM_KWH = 105_505_585.2576 / 3.6e6;
@@ -69,7 +73,10 @@ function physicsCoverage(request, report) {
     const model = models[id];
     const gasHob = model.kind === "gas_hob";
     const unmeasured =
-      ![undefined, "open_top"].includes(model.burner) || ![undefined, "natural_gas"].includes(model.fuel);
+      ![undefined, "open_top"].includes(model.burner) ||
+      ![undefined, "natural_gas"].includes(model.fuel) ||
+      ![undefined, "tri_ply_stainless"].includes(model.pan) ||
+      model.pan_base_diameter_m !== undefined;
     let [operated, steps, cycles, preheatKwh, meteredKwh] = [false, 0, 0, 0, 0];
     let [loads, cookingKwh, co2Kg] = [0, 0, 0];
     for (const day of days) {
@@ -96,7 +103,9 @@ function physicsCoverage(request, report) {
         throw new Error(`${id}: ${dayLoads} loads on ${day.day_type} but no cooking energy, so no food ran`);
       }
       if (unmeasured && row.basis !== "ungraded") {
-        throw new Error(`${id}: no reference measured its burner, but its row is labelled ${JSON.stringify(row.basis)}`);
+        throw new Error(
+          `${id}: no reference measured its burner or pan, but its row is labelled ${JSON.stringify(row.basis)}`,
+        );
       }
       if (gasHob) {
         const x = row.burner_exhaust;
@@ -295,6 +304,61 @@ test("the range exhaust carries its fuel's carbon and an unmeasured burner is un
     (e) => {
       console.log(`case=kitchen-wasm-parity-negative-burner side=wasm error=${e.message}`);
       return e.message.startsWith("range-6b-1: no reference measured its burner");
+    },
+  );
+});
+
+test("the induction range heats on electricity alone and an unmeasured pan is ungraded", async () => {
+  const { kitchenRun } = await load();
+  const rowsOf = (report, id) =>
+    report.bill.day_types.map((d) => d.appliances.find((r) => r.fixture_id === id)).filter(Boolean);
+  const sum = (rows, k) => rows.map((r) => r[k]).reduce((a, b) => a + b, 0);
+  const castRequest = fixtureRequest(INDUCTION_EXEMPLAR);
+  const triRequest = structuredClone(castRequest);
+  assert.ok(triRequest.operation.schedule.models["range-6b-1"].pan, "the fixture names its pan");
+  delete triRequest.operation.schedule.models["range-6b-1"].pan;
+  const run = (request) => JSON.parse(kitchenRun(JSON.stringify(request)));
+  const [cast, tri, gas] = [run(castRequest), run(triRequest), run(fixtureRequest(PHYSICS_EXEMPLAR))];
+  const range = castRequest.operation.schedule.models["range-6b-1"];
+  // The first law's floor: the heat the water and the pots absorb over 60 K of the rise.
+  const heatPerK = range.pot.water_kg * 4_186 + range.pot.vessel_kg * range.pot.vessel_cp_j_kg_k;
+  const floorKwh = (range.units * heatPerK * 60) / 3.6e6;
+  const gasPreheat = sum(rowsOf(gas, "range-6b-1"), "preheat_kwh");
+  for (const [name, report] of [
+    ["cast-iron", cast],
+    ["tri-ply", tri],
+  ]) {
+    const rows = rowsOf(report, "range-6b-1");
+    const preheat = sum(rows, "preheat_kwh");
+    console.log(
+      `case=kitchen-wasm-induction-range side=wasm pan=${name} basis=${JSON.stringify(rows[0].basis)}` +
+        ` electric_kwh=${sum(rows, "electric_kwh").toFixed(3)} gas_therm=${sum(rows, "gas_therm").toFixed(3)}` +
+        ` preheat_kwh=${preheat.toFixed(3)} first_law_floor_kwh=${floorKwh.toFixed(3)}` +
+        ` gas_range_preheat_kwh=${gasPreheat.toFixed(3)} ratio=${(preheat / gasPreheat).toFixed(3)}`,
+    );
+    assert.ok(sum(rows, "electric_kwh") > 0, `${name}: no electricity`);
+    assert.equal(sum(rows, "gas_therm"), 0, `${name}: an induction range burned gas`);
+    assert.ok(
+      rows.every((r) => r.burner_exhaust === undefined),
+      `${name}: an induction range has burner exhaust`,
+    );
+    assert.ok(preheat >= floorKwh, `${name}: ${preheat} kWh brought the pots to the boil, under ${floorKwh} kWh`);
+    assert.ok(preheat < 0.7 * gasPreheat, `${name}: induction preheat ${preheat} kWh against the gas range's ${gasPreheat}`);
+  }
+  assert.equal(rowsOf(cast, "range-6b-1")[0].basis, "ungraded");
+  const triBasis = rowsOf(tri, "range-6b-1")[0].basis;
+  assert.ok(triBasis.startsWith("graded ("), triBasis);
+  // The fryer's own books; its share of the kitchen's demand peak moves with the range's load.
+  const books = (report) =>
+    rowsOf(report, "fryer-twin-1").map((r) =>
+      ["electric_kwh", "preheat_kwh", "idle_kwh", "cooking_kwh", "standby_kwh", "cycles"].map((k) => r[k]),
+    );
+  assert.deepEqual(books(cast), books(gas));
+  assert.throws(
+    () => physicsCoverage(castRequest, tri),
+    (e) => {
+      console.log(`case=kitchen-wasm-parity-negative-pan side=wasm error=${e.message}`);
+      return e.message.startsWith("range-6b-1: no reference measured its burner or pan");
     },
   );
 });

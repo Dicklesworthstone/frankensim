@@ -50,7 +50,8 @@ use fs_system::elements::kitchen::{UtilityDemandMeterComponent, UtilityDemandMet
 
 use crate::kitchen_appliance::{
     BurnerFuel, BurnerStyle, DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec,
-    GRADED, HobBurner, OperatingDay, PotSpec, THERM_J, basis_for, k_to_f, run_day, with_cx,
+    GRADED, HobBurner, OperatingDay, PanBase, PanMaterial, PotSpec, THERM_J, basis_for, k_to_f,
+    run_day, with_cx,
 };
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, strings, text};
@@ -95,12 +96,14 @@ impl Model {
     }
 
     /// The family whose committed grades may label this model's outputs: its own, except a gas
-    /// burner other than the graded open top on natural gas, which no reference measured and
-    /// so has none (`""`, which `basis_for` labels `ungraded`).
+    /// burner other than the graded open top on natural gas, or an induction pan other than the
+    /// graded tri-ply at the pot's diameter, which no reference measured and so have none (`""`,
+    /// which `basis_for` labels `ungraded`).
     #[must_use]
     pub fn grade_family(&self) -> &'static str {
         match &self.appliance {
             DayAppliance::GasHob { burner, .. } if !burner.is_reference() => "",
+            DayAppliance::InductionHob { pan, .. } if !pan.is_reference() => "",
             _ => self.family(),
         }
     }
@@ -529,6 +532,7 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
             supply_v: num_in(m, "supply_v", p, 100.0, 1_000.0)?,
             band_k: num_in(m, "band_k", p, 0.1, 50.0)?,
             pot: parse_pot(req(m, "pot", p)?, &format!("{p}.pot"))?,
+            pan: parse_pan(m, p)?,
         },
         other => {
             return Err(format!(
@@ -565,6 +569,29 @@ fn parse_burner(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<HobBurner, S
         };
     }
     Ok(b)
+}
+
+/// An induction hob's pan: `pan` (`tri_ply_stainless`, `cast_iron` or `pure_aluminum`) and
+/// `pan_base_diameter_m` (its conducting base, when not the pot's diameter), each optional. Left
+/// out, they are the graded tri-ply base at the pot's diameter.
+fn parse_pan(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<PanBase, String> {
+    let mut pan = PanBase::default();
+    if field(m, "pan").is_some() {
+        pan.material = match str_in(m, "pan", p)? {
+            "tri_ply_stainless" => PanMaterial::TriPlyStainless,
+            "cast_iron" => PanMaterial::CastIron,
+            "pure_aluminum" => PanMaterial::PureAluminum,
+            other => {
+                return Err(format!(
+                    "{p}.pan {other:?} is not tri_ply_stainless, cast_iron or pure_aluminum"
+                ));
+            }
+        };
+    }
+    if field(m, "pan_base_diameter_m").is_some() {
+        pan.diameter_m = Some(num_in(m, "pan_base_diameter_m", p, 0.02, 0.6)?);
+    }
+    Ok(pan)
 }
 
 /// Parse the food at `fp` (card, closure family, geometry, cells), reading each card once.
