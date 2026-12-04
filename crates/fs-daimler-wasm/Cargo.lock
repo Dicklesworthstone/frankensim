@@ -582,23 +582,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-feec"
-version = "0.0.1"
-dependencies = [
- "fs-exec",
- "fs-ivl",
- "fs-la",
- "fs-math",
- "fs-modal",
- "fs-phs",
- "fs-qty",
- "fs-query",
- "fs-rep-mesh",
- "fs-soa",
- "fs-sparse",
-]
-
-[[package]]
 name = "fs-fft"
 version = "0.0.1"
 dependencies = [
@@ -866,7 +849,6 @@ name = "fs-solver"
 version = "0.0.1"
 dependencies = [
  "fs-exec",
- "fs-feec",
  "fs-la",
  "fs-math",
  "fs-sparse",
