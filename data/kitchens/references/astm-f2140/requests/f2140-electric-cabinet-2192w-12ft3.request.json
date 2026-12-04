@@ -1,0 +1,98 @@
+{
+  "schema": "frankensim-kitchen-grade-request-v1",
+  "family": "hot-holding-cabinets-and-cambros",
+  "scenario_id": "f2140-electric-cabinet-2192w-12ft3",
+  "scenario_timestamp_utc_s": 1677628800,
+  "qualification_tier": "KQ1",
+  "holdout_manifest": "../manifests/hot-holding-cabinets-and-cambros.json",
+  "reference_path": "../f2140-electric-cabinet-2192w-12ft3.json",
+  "calibration_used_ids": [
+    "f2140-electric-cabinet-1250w-20ft3",
+    "f2140-electric-cabinet-1250w-20ft3-idle"
+  ],
+  "physical_inputs": {
+    "is_heating": true,
+    "initial_temp_k": 296.2055555555555,
+    "ambient_or_setpoint_k": 338.7055555555555,
+    "rated_power_w": 2045.4545454545455,
+    "static_efficiency": 1.0,
+    "mass_kg": 63.216939559693074,
+    "specific_heat_j_per_kg_k": 491.7081111111111,
+    "const_h_w_per_m2_k": 13.523636090586812,
+    "surface_area_m2": 3.558831509780809,
+    "fldt_carrier_phi": 1.0,
+    "fldt_decay_k_per_s": 0.0,
+    "fldt_base_duration_s": 0.0,
+    "fldt_slope_s_per_kg": 10.216601864197532,
+    "fldt_static_yield_loss_pct": 0.0,
+    "crew_count": 0,
+    "turns": 0,
+    "base_dock_out_min": 0.0
+  },
+  "reference": {
+    "core_temp_k": {
+      "label": "measured cabinet temperature",
+      "timestamps_s": [0.0, 594.0],
+      "values": [296.2055555555555, 338.7055555555555],
+      "unit": "K"
+    },
+    "scalars": {}
+  },
+  "candidate": {
+    "core_temp_k": {
+      "label": "model cabinet inside temperature",
+      "timestamps_s": [0.0, 594.0],
+      "values": [296.2055555555555, 381.7828576759111],
+      "unit": "K"
+    },
+    "scalars": {}
+  },
+  "conservation": {
+    "energy_residual_rel": 5.729806396383532e-14,
+    "mass_residual_rel": 0.0,
+    "elemental_residual_rel": null,
+    "kq0_limit": 1e-9
+  },
+  "rulers": {
+    "core_rmse_c": {
+      "strict_bound": 0.19798084479727368,
+      "loose_bound": 3.005203820042827
+    }
+  },
+  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "model": {
+    "component": "fs-cli kitchen_appliance HoldingCabinet: the inside (air, liner, fittings) as one blower-mixed node, eight insulation cells from liner to skin, the skin's natural-convection and radiation film, and the door-edge conductance, backward Euler at 1 s",
+    "assumptions": [
+      "Cabinet class calibrated on f2140-electric-cabinet-1250w-20ft3 (report 501321083-R0): the door-edge conductance, 1.332330 W/(m K) per metre of door perimeter, is what its dry idle rate leaves after the model's steady conduction through its walls; the fittings inside, 528.1 J/(K m^3) of interior volume, make its preheat at its mean power reach 150 F at its measured time. Both carry over to this cabinet unchanged.",
+      "Insulation: the glass-fiber card (data/matdb/seed-v1/glass-fiber-insulation-cfast/properties.tsv: k = 0.04 W/(m K), cp = 720 J/(kg K), density 105 kg/m^3), 33.18 mm thick all round: half the exterior width less the interior width, less the 0.792 mm liner and 0.952 mm skin. The reports give no thickness.",
+      "The blower keeps the air, liner and fittings inside at one temperature; the reports give no circulation speed.",
+      "Each door opens the interior's width and height; 1 door(s).",
+      "The skin is polished stainless (emissivity 0.17) and loses heat by natural convection (Churchill-Chu sides, horizontal-plate top and underside) and radiation to room air at the report's ambient temperature.",
+      "The dry tests run with the humidity system off and no door opening: no vapour moves."
+    ],
+    "computed": {
+      "interior_volume_m3": 0.34674003232499995,
+      "insulation_m": 0.033180019999999984,
+      "liner_kg": 18.600989448269278,
+      "skin_kg": 26.779317403223143,
+      "insulation_kg": 11.359519368956056,
+      "inside_capacity_j_k": 9737.820418289837,
+      "cabinet_capacity_j_k": 31084.281941121957,
+      "door_perimeter_m": 2.8194,
+      "door_edge_w_m_k": 1.3323304836726986,
+      "fittings_j_k_m3": 528.131000458476,
+      "preheat_mean_input_w": 2045.4545454545455,
+      "measured_time_s": 594.0,
+      "predicted_time_s": 255.0216926702597,
+      "measured_energy_j": 1215000.0,
+      "predicted_energy_j": 521635.2804618949,
+      "max_step_defect_rel": 2.7402785974656646e-11,
+      "site_pressure_pa": 99559.67079683281
+    }
+  },
+  "notes": [
+    "Reference: report 501322051.00-R0's preheat, 73.5 F to 150 F in 9.9 min using 337.5 Wh. The graded observable is the cabinet's temperature at the measured time; both the model and the nulls are driven at the preheat's mean power (2045.5 W, energy over duration), the model's element on throughout.",
+    "Nulls: the whole cabinet (inside, insulation and skin) as one lump of AISI 304 at the model's heat capacity, heated at the mean power toward the final temperature.",
+    "All three reports were read before the model was written; the calibration choice (one cabinet, the earliest; door-edge conductance per metre and fittings per unit volume) was fixed before the holdouts were run through it."
+  ]
+}

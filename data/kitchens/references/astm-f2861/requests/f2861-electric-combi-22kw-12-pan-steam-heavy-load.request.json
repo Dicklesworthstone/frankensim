@@ -1,0 +1,103 @@
+{
+  "schema": "frankensim-kitchen-grade-request-v1",
+  "family": "commercial-ovens-and-steamers",
+  "scenario_id": "f2861-electric-combi-22kw-12-pan-steam-heavy-load",
+  "scenario_timestamp_utc_s": 1671494400,
+  "qualification_tier": "KQ1",
+  "holdout_manifest": "../manifests/commercial-ovens-and-steamers.json",
+  "reference_path": "../f2861-electric-combi-22kw-12-pan.json",
+  "calibration_used_ids": [
+    "f2861-electric-combi-22kw-12-pan",
+    "f2861-electric-combi-22kw-12-pan-idle",
+    "f2861-electric-combi-22kw-12-pan-steam-idle"
+  ],
+  "physical_inputs": {
+    "is_heating": true,
+    "initial_temp_k": 297.1222222222222,
+    "ambient_or_setpoint_k": 372.63260175427934,
+    "rated_power_w": 18000.0,
+    "static_efficiency": 1.0,
+    "mass_kg": 42.7346381490875,
+    "specific_heat_j_per_kg_k": 3642.516,
+    "const_h_w_per_m2_k": 27.5,
+    "surface_area_m2": 4.924897828948139,
+    "fldt_carrier_phi": 1.0,
+    "fldt_decay_k_per_s": 0.0,
+    "fldt_base_duration_s": 0.0,
+    "fldt_slope_s_per_kg": 13.473936499999995,
+    "fldt_static_yield_loss_pct": 0.0,
+    "crew_count": 0,
+    "turns": 0,
+    "base_dock_out_min": 0.0
+  },
+  "reference": {
+    "scalars": {
+      "production_rate_kg_s": 0.03549045300548612,
+      "cooking_efficiency_pct": 64.3
+    }
+  },
+  "candidate": {
+    "scalars": {
+      "production_rate_kg_s": 0.027749765031875002,
+      "cooking_efficiency_pct": 74.50616573155004
+    }
+  },
+  "conservation": {
+    "energy_residual_rel": 3.21139798277827e-14,
+    "mass_residual_rel": 9.442491004326063e-16,
+    "elemental_residual_rel": null,
+    "kq0_limit": 1e-9
+  },
+  "rulers": {
+    "production_capacity_kg_h": {
+      "strict_bound": 10.296546799,
+      "loose_bound": 12.777697062900002
+    },
+    "cooking_efficiency_pct": {
+      "strict_bound": 2.7,
+      "loose_bound": 6.43
+    }
+  },
+  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "model": {
+    "component": "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) with a wall conductance to the room and a thermostat, in steam mode a generator and the saturated cavity's held, condensing, leaked, vented and drained steam by IF97; the pans one lumped node; the load one F1 food body of potato spheres at the cavity's apparent coefficient, 1 s steps",
+    "assumptions": [
+      "Calibrated on this oven's own preheat and idle: the conductance from the cavity to the room, 6.893064 W/K, is the convection idle rate over the cavity's rise above the room; the heat capacity heated with the cavity air, 9486.7 J/K, makes the convection preheat, driven at its mean power, reach its final temperature at the measured time.",
+      "Thermostat: one bulb in the cavity air, switching over 2 K (the reports give no differential), opening within the step at the setpoint; elements at the measured input, 21600 W.",
+      "Potatoes: the potato-yukon-gold card, whole, as spheres of the measured mean weight (0.0685 kg over 624 pieces) at the card's density, without a skin; one food body stands for every piece, its whole surface in the cavity at 27.5 W/(m^2 K), the middle of the 15 to 40 W/(m^2 K) apparent coefficients Carson, Willix & North (2006) measured in fan-forced convection ovens: the pans' shading of the potatoes and their contact are not modelled.",
+      "Pans: 12 stainless steel pans, 12 x 20 x 2.5 in, 14.4801 kg in all (measured), 496 J/(kg K), as one lumped node at the same coefficient over both faces of their bottoms and walls less the potatoes' footprint (4.9623 m^2).",
+      "The run: switch-on from cold, the preheat, 900 s idle, and the whole load in at once at its measured start temperature (the door's opening for loading is not modelled); the cook ends when the load's centre reaches 195 F.",
+      "Steam: the generator at 18000 W (the maker's rating scaled as the measured convection input is to its rating) boils supply water at 297.76 K (the steam idle's room; the report gives none) and switches off within the step as the cavity saturates; the cavity gas is saturated steam-air at the cavity temperature, at most pure steam at the site's saturation temperature; steam condenses on the potatoes as their faces draw it; the leak, 1.134129e-4 kg/s of pure steam scaled by the steam's share of the cavity gas, is what the steam idle rate leaves after the walls' loss at the model's own steady steam idle; the rest condenses on the walls and drains at the cavity temperature, or is vented once the cavity is saturated."
+    ],
+    "computed": {
+      "ua_w_k": 6.893063583815029,
+      "cavity_j_k": 9486.68831681796,
+      "leak_kg_s": 0.00011341293146019792,
+      "element_w": 18000.0,
+      "piece_kg": 0.06848499703379407,
+      "piece_radius_m": 0.025061172493451026,
+      "pans_kg": 14.4801426256025,
+      "pans_cp_j_kg_k": 496.0,
+      "pans_m2": 4.962311542762965,
+      "preheat_s": 66.9151121038662,
+      "cook_s": 1540.0,
+      "cook_electric_j": 14512543.759847997,
+      "cavity_low_k": 331.3820064772758,
+      "model_heat_to_food_j": 11667336.320400208,
+      "model_heat_to_pans_j": 537074.8013506376,
+      "astm_energy_to_food_and_pans_j_kg": 253020.50921441935,
+      "food_mass_change": 0.014457102249386455,
+      "measured_food_mass_change": 0.009330886508638947,
+      "water_in_kg": 5.643712570929902,
+      "max_step_defect_rel": 2.952892605164386e-12,
+      "max_food_enthalpy_defect": 6.574960159182176e-16,
+      "site_pressure_pa": 99559.67079683281,
+      "steam_out_kg": [0.6178190333118478, 0.13976397954184497, 1.0306388076370975e-15, 4.887146131657183, -0.0010165735809696402]
+    }
+  },
+  "notes": [
+    "Reference: report 501322027.00-R0's steam heavy-load test, 4 replicates: production capacity 281.7 lb/h +/- 22.7, cooking-energy efficiency 64.3 % +/- 2.7. The candidate's capacity is the load's raw weight over the model's cook time; its efficiency the lab's ASTM energy to food and pans per pound of load (253020.5 J/kg) times that weight over the model's electricity.",
+    "Nulls: the full input at efficiency 1, the potatoes at the report's specific heat from their start temperature to the cavity temperature through the cavity coefficient over their surface.",
+    "The report was read before the model was written; the calibration (wall conductance from the idle, cavity capacity from the preheat, the steam leak from the steam idle) and the cavity coefficient were fixed before the heavy loads were run through it."
+  ]
+}

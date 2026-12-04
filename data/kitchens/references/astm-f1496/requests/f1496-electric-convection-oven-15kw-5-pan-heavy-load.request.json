@@ -1,0 +1,102 @@
+{
+  "schema": "frankensim-kitchen-grade-request-v1",
+  "family": "commercial-ovens-and-steamers",
+  "scenario_id": "f1496-electric-convection-oven-15kw-5-pan-heavy-load",
+  "scenario_timestamp_utc_s": 1666656000,
+  "qualification_tier": "KQ1",
+  "holdout_manifest": "../manifests/commercial-ovens-and-steamers.json",
+  "reference_path": "../f1496-electric-convection-oven-15kw-5-pan.json",
+  "calibration_used_ids": [
+    "f1496-electric-convection-oven-15kw-5-pan",
+    "f1496-electric-convection-oven-15kw-5-pan-idle"
+  ],
+  "physical_inputs": {
+    "is_heating": true,
+    "initial_temp_k": 296.96944444444443,
+    "ambient_or_setpoint_k": 448.15,
+    "rated_power_w": 14460.0,
+    "static_efficiency": 1.0,
+    "mass_kg": 32.782254560824995,
+    "specific_heat_j_per_kg_k": 3516.912,
+    "const_h_w_per_m2_k": 27.5,
+    "surface_area_m2": 2.5523162862219366,
+    "fldt_carrier_phi": 1.0,
+    "fldt_decay_k_per_s": 0.0,
+    "fldt_base_duration_s": 0.0,
+    "fldt_slope_s_per_kg": 17.582533195020737,
+    "fldt_static_yield_loss_pct": 0.0,
+    "crew_count": 0,
+    "turns": 0,
+    "base_dock_out_min": 0.0
+  },
+  "reference": {
+    "scalars": {
+      "production_rate_kg_s": 0.014357458489305554,
+      "cooking_efficiency_pct": 76.025
+    }
+  },
+  "candidate": {
+    "scalars": {
+      "production_rate_kg_s": 0.009616384441427104,
+      "cooking_efficiency_pct": 74.47991093567792
+    }
+  },
+  "conservation": {
+    "energy_residual_rel": 2.01387130984326e-15,
+    "mass_residual_rel": 0.0,
+    "elemental_residual_rel": null,
+    "kq0_limit": 1e-9
+  },
+  "rulers": {
+    "production_capacity_kg_h": {
+      "strict_bound": 1.542214058,
+      "loose_bound": 5.1709530180000005
+    },
+    "cooking_efficiency_pct": {
+      "strict_bound": 3.1,
+      "loose_bound": 7.6000000000000005
+    }
+  },
+  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "model": {
+    "component": "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) with a wall conductance to the room and a thermostat, in steam mode a generator and the saturated cavity's held, condensing, leaked, vented and drained steam by IF97; the pans one lumped node; the load one F1 food body of potato spheres at the cavity's apparent coefficient, 1 s steps",
+    "assumptions": [
+      "Calibrated on this oven's own preheat and idle: the conductance from the cavity to the room, 8.624726 W/K, is the convection idle rate over the cavity's rise above the room; the heat capacity heated with the cavity air, 33218.2 J/K, makes the convection preheat, driven at its mean power, reach its final temperature at the measured time.",
+      "Thermostat: one bulb in the cavity air, switching over 2 K (the reports give no differential), opening within the step at the setpoint; elements at the measured input, 14460 W.",
+      "Potatoes: the potato-russet-whole card, whole, as spheres of the measured mean weight (0.2185 kg over 150 pieces) at the card's density, without a skin; one food body stands for every piece, its whole surface in the cavity at 27.5 W/(m^2 K), the middle of the 15 to 40 W/(m^2 K) apparent coefficients Carson, Willix & North (2006) measured in fan-forced convection ovens: the pans' shading of the potatoes and their contact are not modelled.",
+      "Pans: 5 aluminium pans, 18 x 26 x 1 in, 7.5617 kg in all (measured), 900 J/(kg K), as one lumped node at the same coefficient over both faces of their bottoms and walls less the potatoes' footprint (2.9490 m^2).",
+      "The run: switch-on from cold, the preheat, 900 s idle, and the whole load in at once at its measured start temperature (the door's opening for loading is not modelled); the cook ends when the load's centre reaches 205 F.",
+      "Convection: the vent holds the cavity air at the room's vapour pressure (0.5 relative humidity at the room temperature; the report gives none), so the potatoes' water leaves through it; the thermostat set to 347 F."
+    ],
+    "computed": {
+      "ua_w_k": 8.62472567666423,
+      "cavity_j_k": 33218.178230311205,
+      "leak_kg_s": 0.0,
+      "element_w": 14460.0,
+      "piece_kg": 0.2185483637388333,
+      "piece_radius_m": 0.036797361920214246,
+      "pans_kg": 7.5617250021775,
+      "pans_cp_j_kg_k": 900.0,
+      "pans_m2": 2.9490105284445156,
+      "preheat_s": 362.0,
+      "cook_s": 3409.0,
+      "cook_electric_j": 24182169.7069838,
+      "cavity_low_k": 438.83898826947944,
+      "model_heat_to_food_j": 18820247.758015443,
+      "model_heat_to_pans_j": 1014165.7024613889,
+      "astm_energy_to_food_and_pans_j_kg": 549408.7792728909,
+      "food_mass_change": -0.1303809222031047,
+      "measured_food_mass_change": -0.12401186496460345,
+      "water_in_kg": 0.0,
+      "max_step_defect_rel": 6.866085929183163e-13,
+      "max_food_enthalpy_defect": 7.900714983758153e-16,
+      "site_pressure_pa": 99559.67079683281,
+      "steam_out_kg": [0.0, 0.0, 0.0, 0.0, 0.0]
+    }
+  },
+  "notes": [
+    "Reference: report 501322014.02-R0's convection heavy-load test, 4 replicates: production capacity 114 lb/h +/- 3.4, cooking-energy efficiency 76 % +/- 3.1. The candidate's capacity is the load's raw weight over the model's cook time; its efficiency the lab's ASTM energy to food and pans per pound of load (549408.8 J/kg) times that weight over the model's electricity.",
+    "Nulls: the full input at efficiency 1, the potatoes at the report's specific heat from their start temperature to the cavity temperature through the cavity coefficient over their surface.",
+    "The report was read before the model was written; the calibration (wall conductance from the idle, cavity capacity from the preheat, the steam leak from the steam idle) and the cavity coefficient were fixed before the heavy loads were run through it."
+  ]
+}

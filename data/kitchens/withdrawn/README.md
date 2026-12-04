@@ -11,13 +11,26 @@ a kitchen.
 They are kept here, byte for byte, so the history is easy to read. Nothing reads this folder. With them
 gone from `data/kitchens/grades/`, `data/kitchens/wave2b/grades/` and `data/kitchens/wave2c/`, a family is
 ungraded until `kitchengrade` runs its model against a published measured reference and writes the sealed
-line itself. The first such receipts are the ASTM F1521 range-top grades,
-`data/kitchens/grades/gas-ranges-and-woks/receipt.jsonl` and
-`data/kitchens/grades/electric-and-induction-ranges/receipt.jsonl`, and the ASTM F1361 fryer preheat
-and idle-rate grades, the two lines of `data/kitchens/grades/commercial-deep-fryers/receipt.jsonl`. Each
-ledger sits at the path its withdrawn predecessor had (the table below), and `tools/kitchengrade/tests/committed_receipts.rs` re-grades it byte
-for byte from the request it names, under `data/kitchens/references/astm-f1521/requests/` or
-`data/kitchens/references/astm-f1361/requests/`.
+line itself. The ledgers written that way hold one line per graded scenario; where one replaces a
+withdrawn file it sits at that file's path (the table below). Under `data/kitchens/grades/`:
+
+- `gas-ranges-and-woks/receipt.jsonl` and `electric-and-induction-ranges/receipt.jsonl`: ASTM F1521
+  water heat-up on a gas open-top burner and an induction hob (one line each);
+- `commercial-deep-fryers/receipt.jsonl`: ASTM F1361 preheat, idle energy rate and heavy load (three
+  lines);
+- `griddles-charbroilers-and-salamanders/receipt.jsonl`: ASTM F1275 heavy load (one line);
+- `commercial-ovens-and-steamers/receipt.jsonl`: ASTM F1496 convection-oven heavy load and ASTM F2861
+  combination-oven heavy loads in convection and in steam (three lines);
+- `exhaust-hoods-makeup-air-and-hvac/receipt.jsonl`: ASTM F1704 capture-and-containment exhaust rates
+  over three idling appliances (three lines);
+- `hot-holding-cabinets-and-cambros/receipt.jsonl`: ASTM F2140 preheat and idle energy rate of two
+  cabinets (four lines);
+- `cold-chain-walkins-blast-chillers-and-ice-machines/receipt.jsonl`: 3 in pans of tomato sauce cooled
+  in a walk-in refrigerator, a walk-in freezer and an ice bath (Food Protection Trends 2013; three
+  lines).
+
+`tools/kitchengrade/tests/committed_receipts.rs` re-grades every line byte for byte from the request it
+names, under `data/kitchens/references/<reference>/requests/`.
 
 The proposed claims patches (`wave1_claims_patch.json`, `wave2a_claims_patch.json`,
 `wave2b_claims_patch.json`, `wave2c_claims_patch.json`) were never applied to `kitchen-claims.json`; each

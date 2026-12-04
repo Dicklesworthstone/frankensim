@@ -1,0 +1,106 @@
+{
+  "schema": "frankensim-kitchen-grade-request-v1",
+  "family": "cold-chain-walkins-blast-chillers-and-ice-machines",
+  "scenario_id": "fpt2013-tomato-sauce-3in-walkin-refrigerator",
+  "scenario_timestamp_utc_s": 1356998400,
+  "qualification_tier": "KQ1",
+  "holdout_manifest": "../manifests/cold-chain-walkins-blast-chillers-and-ice-machines.json",
+  "reference_path": "../fpt2013-tomato-sauce-pans.json",
+  "calibration_used_ids": [
+    "fpt2013-tomato-sauce-2in-walkin-freezer",
+    "fpt2013-tomato-sauce-2in-ice-bath",
+    "fpt2013-tomato-sauce-2in-walkin-refrigerator"
+  ],
+  "physical_inputs": {
+    "is_heating": false,
+    "initial_temp_k": 330.34999999999997,
+    "ambient_or_setpoint_k": 277.04999999999995,
+    "rated_power_w": 165.16604,
+    "static_efficiency": 1.0,
+    "mass_kg": 12.204654788,
+    "specific_heat_j_per_kg_k": 3831.52747421684,
+    "const_h_w_per_m2_k": 10.0,
+    "surface_area_m2": 0.30988,
+    "fldt_carrier_phi": 1.0,
+    "fldt_decay_k_per_s": 6.626681591348351e-5,
+    "fldt_base_duration_s": 0.0,
+    "fldt_slope_s_per_kg": 0.0,
+    "fldt_static_yield_loss_pct": 0.0,
+    "crew_count": 0,
+    "turns": 0,
+    "base_dock_out_min": 0.0
+  },
+  "reference": {
+    "core_temp_k": {
+      "label": "measured probe temperature (the paper's mean crossing times)",
+      "timestamps_s": [0.0, 17160.0, 51360.0],
+      "values": [330.34999999999997, 294.25, 278.15],
+      "unit": "K"
+    },
+    "scalars": {}
+  },
+  "candidate": {
+    "core_temp_k": {
+      "label": "model probe temperature, mid-depth in the pan's centre",
+      "timestamps_s": [0.0, 17160.0, 51360.0],
+      "values": [330.34999999999997, 291.2968984956928, 277.4997327563787],
+      "unit": "K"
+    },
+    "scalars": {}
+  },
+  "conservation": {
+    "energy_residual_rel": 6.150653819058582e-16,
+    "mass_residual_rel": 5.790523961354573e-16,
+    "elemental_residual_rel": null,
+    "kq0_limit": 1e-9
+  },
+  "rulers": {
+    "core_rmse_c": {
+      "strict_bound": 0.5970656839911268,
+      "loose_bound": 1.2987459762237028
+    }
+  },
+  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "model": {
+    "component": "fs-cli kitchen_cooling: one pan alone in its medium, the sauce an F1 one-sided slab through its depth (16 cells) with evaporation from its top, its floor in the room's air or the bath's water, 60 s steps",
+    "assumptions": [
+      "The food in a pan is its centre column: a one-sided F1 slab through the food's depth, floor to top. The pan's side walls are not modelled: in the hours the rule allows, their cooling reaches a few centimetres into the food, short of the centre of a hotel pan, so the centre's times stand while the pan's heat release near its walls is understated.",
+      "The food cools by conduction and moisture transport; stirring and natural convection inside thin liquids (stock, thin soup) are not modelled, so those cool faster than shown.",
+      "The pan's metal adds no resistance or heat capacity: a hotel pan's wall conducts at under 1e-4 m^2 K/W and holds a few per cent of the food's heat.",
+      "Air faces: forced flow along the pan's long side (flat plate, laminar below Re 5e5) and horizontal-plate natural convection combined as a cube sum (Churchill 1977), plus grey radiation to surroundings at the air's temperature; a face below every natural-convection card's range conducts with Nu = 1.",
+      "A lid's gap convects as a horizontal air layer heated from below (Hollands) where that card admits it, and otherwise as the food's top and the lid's underside, each an isolated unstable plate across half the difference, in series; never below conduction. It radiates between the food and the lid, in series with the lid's outer film, the lid midway between the food's top and the air; the gap's vapour is the food body's headspace.",
+      "The food's vapour loads the coil with IF97's latent heat at the air's temperature, plus the heat of fusion below the ice point.",
+      "A walk-in's air is the cold-room node of operation.cold_rooms on its planned day (door openings, defrost, fans and thermostat) at its set point when the pans go in; the room's stock adds no heat capacity. A held-air device's air stays at its logged temperature, as in a large room with its door shut.",
+      "A blast chiller's air and structure are one node at its set point when the pans go in, losing to the kitchen through its cabinet conductance; its coil gives the card's capacity at the kitchen air, at the card's nearest box temperature while the air is outside the card's range; defrost is not run.",
+      "An ice bath holds the pan's floor in still water at the ice point until its ice is gone, then the water warms; the bath gains from the air around it (the kitchen's unless the request names another, such as a walk-in's) through its insert pan's floor and four walls at the bath's temperature, each by natural convection (a horizontal plate below, Churchill-Chu on the walls) combined with forced flow at the device's air speed, plus radiation; the food's top is in that air. The water touches the floor only. The floor's coefficient is horizontal-plate natural convection in IF97 water (IAPWS industrial viscosity and conductivity), stable or unstable by the sign of the density difference across the film.",
+      "Holding: a cabinet is the ASTM F2140 model run from cold to its set point and then loaded, the food reading its air without heating it; a carrier's air and liner are one node losing through its walls and air changes, and the food's top sees its closed air.",
+      "The sauce goes into its pan uniform at 85 C (the paper does not give it) and the clock starts when the model's probe, mid-depth in the pan's centre, crosses 57.2 C, as the study's did.",
+      "The freezer and refrigerator hold their air at the paper's mean room temperatures (doors shut, at most four pans in a room 80% full) at 0.8 relative humidity; one air speed past the pans, calibrated on the 2 in cases, serves both rooms and the air around the bath.",
+      "The bath is the paper's 7.6 L of cubed ice at 0.55 kg/L and 3.8 L of water at the ice point, in the paper's insert pan under the sauce pan's floor, in the refrigerator's air.",
+      "Pans and inserts are polished stainless (emissivity 0.17); the sauce's top radiates at 0.95; the sauce pan is the counter pan that holds the depth and nests in the insert (2.5 in, 4 in); standard sea-level pressure."
+    ],
+    "computed": {
+      "calibrated_air_speed_m_s": 2.988,
+      "kettle_temp_k": 358.15,
+      "model_time_to_start_s": 6110.970988897743,
+      "measured_stage1_s": 17160.0,
+      "measured_total_s": 51360.0,
+      "food_kg": 12.204654788,
+      "food_cp_j_kg_k": 3831.52747421684,
+      "medium_start_k": 277.04999999999995,
+      "medium_peak_k": 277.04999999999995,
+      "stage1_rate_k_s": 0.001133663373803097,
+      "total_rate_k_s": 8.843740129873196e-5,
+      "max_food_enthalpy_defect": 6.150653819058582e-16,
+      "max_food_mass_defect": 5.790523961354573e-16,
+      "predicted_stage1_s": 14731.877299635873,
+      "predicted_total_s": 45627.31999614244,
+      "ice_left_kg": null
+    }
+  },
+  "notes": [
+    "Reference: Food Protection Trends 33(1):27-31 (2013), Table 2: meatless tomato sauce, USDA school recipe G-07, cooked in a steam-jacketed kettle at 7.6 cm in an uncovered 30.5 x 50.8 cm stainless pan, walk-in refrigerator; from 57.2 C to 21.1 C in 286 +/- 14 min and to 5 C in 856 +/- 76 min (three replicates). The graded observable is the probe's temperature at those two times.",
+    "Nulls: the sauce as one lump of the card's heat capacity, cooling through its top and floor at a constant 10 W/(m^2 K) toward the medium it first sees.",
+    "The paper was read in full before this grade was written; the calibration (one air speed past the pans, shared by both rooms and the bath's surroundings, fitted on the three 2 in cases) was fixed before the 3 in cases were run through the model."
+  ]
+}

@@ -1,0 +1,88 @@
+{
+  "schema": "frankensim-kitchen-grade-request-v1",
+  "family": "commercial-deep-fryers",
+  "scenario_id": "f1361-electric-fryer-17kw-50lb-idle",
+  "scenario_timestamp_utc_s": 1475625600,
+  "qualification_tier": "KQ1",
+  "holdout_manifest": "../manifests/commercial-deep-fryers.json",
+  "reference_path": "../f1361-electric-fryer-17kw-50lb.json",
+  "calibration_used_ids": [],
+  "physical_inputs": {
+    "is_heating": true,
+    "initial_temp_k": 450.3722222222222,
+    "ambient_or_setpoint_k": 450.3722222222222,
+    "rated_power_w": 17000.0,
+    "static_efficiency": 1.0,
+    "mass_kg": 22.6796185,
+    "specific_heat_j_per_kg_k": 2327.5,
+    "const_h_w_per_m2_k": 681.6901924795726,
+    "surface_area_m2": 0.16258031999999997,
+    "fldt_carrier_phi": 1.0,
+    "fldt_decay_k_per_s": 0.0,
+    "fldt_base_duration_s": 0.0,
+    "fldt_slope_s_per_kg": 0.0,
+    "fldt_static_yield_loss_pct": 0.0,
+    "crew_count": 0,
+    "turns": 0,
+    "base_dock_out_min": 0.0
+  },
+  "reference": {
+    "scalars": {
+      "energy_j": 444000.0
+    }
+  },
+  "candidate": {
+    "scalars": {
+      "energy_j": 509015.29778701917
+    }
+  },
+  "conservation": {
+    "energy_residual_rel": 6.573573580895113e-13,
+    "mass_residual_rel": 2.980361919079096e-17,
+    "elemental_residual_rel": null,
+    "kq0_limit": 1e-9
+  },
+  "rulers": {
+    "energy_kwh": {
+      "strict_bound": 0.0008333333333333333,
+      "loose_bound": 0.012333333333333333
+    }
+  },
+  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "model": {
+    "component": "fs-cli kitchen_appliance operating day: the fs-multiphase deep-fryer vat (fry-zone oil with trace moisture, hydrolysis and venting, over a stably stratified cold zone, on the janaf-298.15K-formation enthalpy datum) under an on/off thermostat with a lagged bulb",
+    "assumptions": [
+      "The oil charge splits as the scenario's ARCH-FRYER-ELEC-50LB preset splits it (data/kitchens/appliances/wave2a/kx_fryer_01_commercial_fryers.fsim.json): 18 kg in the fry zone above the elements and 4.7 kg in the cold zone below them, 50.0 lb in all, the report's capacity. The report does not give the split.",
+      "The vat is the fs-multiphase deep-fryer preset: the two zones exchange heat through a stratified conductance of 0.2 W/K, and the oil is its refined canola card (the report does not name the frying medium).",
+      "The elements put the whole input into the fry-zone oil; their own metal is not modelled. The frypot side walls beside the fry-zone oil, 3.08 kg of 14-gauge (0.0781 in) AISI 304 over the report's 14 x 18 in vat, follow the oil temperature (specific heat 505.0 J/(kg K), Incropera Table A.1 at the mid-span from room temperature to the set point, 373.7 K). The sheet gauge is an assumption; the report says only stainless steel.",
+      "Heat lost to room air: the oil's free surface by natural convection (ASHRAE horizontal-plate cards) and radiation (emissivity 0.96, water's, Incropera Table A.11); the frypot side walls beside the fry-zone oil by natural convection (Churchill-Chu vertical plate) and radiation (polished stainless, 0.17). The cabinet is not modelled (the walls see room air); the cold-zone walls and the frypot above the oil line are not counted.",
+      "The elements are rated 17000 W at 208 V and the idle test ran at 208 V, so the full input is 17000 W (resistive elements scale with the square of the voltage).",
+      "The thermostat holds the fry-zone oil at the idle test's average oil temperature with a 6 F switching differential (on 3 F below it, off 3 F above), read through a 30 s first-order bulb lag. The report gives neither the differential nor the lag; the mean power over whole cycles depends on them through the mean oil temperature, given in model.computed.",
+      "The day starts cold at switch-on in the idle test's room air. The rate is the mean electric power over the whole thermostat cycles that start between 3600 s and 10800 s after switch-on."
+    ],
+    "computed": {
+      "full_input_w": 17000.0,
+      "supply_v": 208.0,
+      "set_point_k": 450.3722222222222,
+      "preheat_s": 371.0,
+      "window_start_s": 3955.0,
+      "window_end_s": 10688.0,
+      "whole_cycles": 12.0,
+      "predicted_idle_rate_w": 848.358829645032,
+      "measured_idle_rate_w": 740.0,
+      "duty_fraction": 0.04990346056735482,
+      "mean_oil_temp_k": 453.2682297993739,
+      "mean_heat_to_room_w": 821.383896674698,
+      "steps": 10800.0,
+      "max_step_defect_rel": 6.573573580895113e-13,
+      "site_pressure_pa": 99559.67079683281,
+      "grader_window_s": 600.0
+    }
+  },
+  "notes": [
+    "Reference: the report's idle test, the fryer holding its oil at an average 351 F in 74.9 F room air at 208 V, drawing 0.74 kW. The graded observable is that rate as energy over 600 s, the grid kitchengrade runs the nulls on when the reference has no trace. The candidate is the day model's mean electric power over its whole thermostat cycles, over the same 600 s.",
+    "Rulers: one run gives no replicate spread. Strict = the precision the report prints the rate to, 0.01 kW +/- half a unit; loose = 10% of the rate, the convention the preheat grade uses (the F1361 text was not at hand to check for a stated idle-rate uncertainty). Both as energy over the grid.",
+    "Nulls: a fryer held at its set point. The full input at the test voltage, 17000 W, at efficiency 1, the whole 50 lb charge at the canola card's specific heat at the idle temperature, 2327.5 J/(kg K), starting at and held at 450.37 K. The static null and the constant-h null draw nothing once the oil is at the set point (h is sized as in the preheat grade, so the full input would flow at the start of a preheat from the idle room air; it does not enter the energy). The FLDT stub's linear ramp to the set point at the same rate takes no time, so it charges its one-second floor at full input. None of them has a standby loss.",
+    "elemental_residual_rel is null: the vat's hydrolysis is checked step by step (C/H/O and mass, fs-ports audit_carried_reactions), which reports pass or fail, not a residual."
+  ]
+}
