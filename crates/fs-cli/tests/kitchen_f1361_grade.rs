@@ -43,13 +43,16 @@ use fs_cli::kitchen_appliance::{
     DayAppliance, EMISSIVITY_STAINLESS_POLISHED, EMISSIVITY_WATER, FRYPOT_SHEET_14GA_M, FoodLoad,
     FryerRun, FryerSpec, FryerVat, INCH_M, LB_KG, Lifted, LoadEnd, OperatingDay, run_day,
 };
-use fs_cli::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
+use fs_cli::kitchen_food::{
+    Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Surface, find_food_card,
+};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
-use fs_multiphase::OilCardV1;
+use fs_multiphase::{MOLAR_MASS_H2O_KG_MOL, OilCardV1};
 use fs_ports::component::Component;
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
 };
+use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
 
 /// KQ0 conservation ceiling used by every kitchen grade.
 const KQ0_LIMIT: f64 = 1.0e-9;
@@ -690,6 +693,17 @@ struct HeavyPrediction {
     mass_residual_rel: f64,
     assumptions: Vec<String>,
     computed: Vec<(String, f64)>,
+    /// The run's fryer, pressure and load weight, and its trace: each load's drop and lift, the
+    /// step end times, the fry-zone oil at each step end and the food's in-oil steam over each
+    /// step (frankensim-jm0o9.1.12.2 replays the bubble coefficient from these).
+    spec: FryerSpec,
+    p_pa: f64,
+    load_kg: f64,
+    drops: Vec<f64>,
+    lifts: Vec<f64>,
+    trace_t_s: Vec<f64>,
+    trace_medium_k: Vec<f64>,
+    trace_vapour_kg_s: Vec<f64>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -987,6 +1001,14 @@ fn predict_heavy(r: &Reference, preset: &Preset, p_pa: f64) -> HeavyPrediction {
         ]
         .concat(),
         computed,
+        p_pa,
+        load_kg,
+        trace_t_s: trace.t_s.clone(),
+        trace_medium_k: trace.medium_k.clone(),
+        trace_vapour_kg_s: trace.vapour_kg_s.clone(),
+        drops,
+        lifts,
+        spec,
     }
 }
 
@@ -1752,4 +1774,156 @@ fn f1361_grade_requests_match_the_vat_model() {
         "make these requests and their receipts again (the model's requests are printed above):\n{}",
         stale.join("\n\n")
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic: the bubble coefficient replayed from the heavy-load trace
+// ---------------------------------------------------------------------------------------------
+
+/// The single fry piece's fixed oil temperature [K].
+const PIECE_OIL_K: f64 = 450.0;
+/// The single fry piece's second coefficient [W/(m^2 K)], declared on frankensim-jm0o9.1.12.2
+/// before the run: the middle of the food-area basis's 460-530.
+const PIECE_SECOND_H_W_M2_K: f64 = 500.0;
+
+/// frankensim-jm0o9.1.12.2. The vessel's bubble-agitated immersed coefficient
+/// (`effective_immersed_htc_w_m2_k`) replayed from one run of the committed heavy-load procedure:
+/// at each step, the fry-zone oil and the fries' in-oil steam of the step before (the one-step
+/// lag), j_g = steam / (rho_v A) with rho_v as the vessel computes it, under the vat free-surface
+/// area and under the load's fry area. Then one fry piece in fixed oil at two coefficients, the
+/// food solver's own rate apart from the appliance. A labelled sensitivity: nothing is adopted
+/// into the graded model and no measured outcome is read.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn fry_trace_replays_the_bubble_coefficient_under_both_jg_conventions() {
+    let path = repo_root()
+        .join("data/kitchens/references/astm-f1361")
+        .join("f1361-electric-fryer-17kw-50lb.json");
+    let r = load_reference(&path);
+    let preset = load_preset();
+    let p = barometric_pressure_pa(r.elevation_m).expect("ISA pressure");
+    let pred = predict_heavy(&r, &preset, p);
+    let vat = FryerVat::new(&pred.spec, pred.spec.setpoint_k).expect("fryer vat");
+    let free_surface_m2 = vat.vat().config().free_surface_area_m2;
+    let food_area_m2 = pred.load_kg * pred.fry_area_m2_kg;
+    let h_at = |t_k: f64, j_g: f64| {
+        let mut state = vat.state.clone();
+        state.t_liq_k = t_k;
+        vat.vat().effective_immersed_htc_w_m2_k(&state, 0.0, j_g)
+    };
+    let set_k = pred.spec.setpoint_k;
+    let (h_still, h_saturated) = (h_at(set_k, 0.0), h_at(set_k, 1.0e3));
+    println!(
+        "case=fry-trace-frame free_surface_m2={free_surface_m2:.4} food_area_m2={food_area_m2:.4} \
+         h_no_steam={h_still:.1} h_saturated={h_saturated:.1} steps={}",
+        pred.trace_t_s.len()
+    );
+    let (t, oil, steam) = (
+        &pred.trace_t_s,
+        &pred.trace_medium_k,
+        &pred.trace_vapour_kg_s,
+    );
+    assert!(t.len() == oil.len() && t.len() == steam.len() && t.len() > 1);
+    let mut counted_means = Vec::new();
+    for (conv, area_m2) in [("vat", free_surface_m2), ("food", food_area_m2)] {
+        let mut per_load = Vec::new();
+        for (k, (&drop, &lift)) in pred.drops.iter().zip(&pred.lifts).enumerate() {
+            let (mut h_time, mut lo_time, mut hi_time) = (0.0, 0.0, 0.0);
+            let (mut time, mut steam_kg, mut peak_jg) = (0.0, 0.0, 0.0_f64);
+            for i in 1..t.len() {
+                if t[i] <= drop + 1.0e-9 || t[i] > lift + 1.0e-9 {
+                    continue;
+                }
+                let dt = t[i] - t[i - 1];
+                let t_oil = oil[i - 1];
+                let rho_v = (pred.p_pa * MOLAR_MASS_H2O_KG_MOL
+                    / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * t_oil))
+                    .max(0.05);
+                let j_g = steam[i - 1] / (rho_v * area_m2);
+                h_time += h_at(t_oil, j_g) * dt;
+                lo_time += h_at(t_oil, 0.0) * dt;
+                hi_time += h_at(t_oil, 1.0e3) * dt;
+                time += dt;
+                steam_kg += steam[i] * dt;
+                peak_jg = peak_jg.max(j_g);
+            }
+            assert!(time > 0.0, "load {} has no steps in the oil", k + 1);
+            let h_avg = h_time / time;
+            println!(
+                "case=fry-trace conv={conv} load={} cook_s={time:.0} steam_kg={steam_kg:.4} \
+                 peak_jg_m_s={peak_jg:.5} h_avg={h_avg:.1}",
+                k + 1
+            );
+            // Between the same steps' still-oil and saturated-bubbling coefficients.
+            assert!(
+                h_avg >= lo_time / time - 1.0e-9 && h_avg <= hi_time / time + 1.0e-9,
+                "{conv} load {}: {h_avg}",
+                k + 1
+            );
+            per_load.push(h_avg);
+        }
+        let counted = mean(&per_load[1..]);
+        println!(
+            "case=fry-trace conv={conv} h_avg={counted:.1} loads=2..{} all_loads_h_avg={:.1}",
+            per_load.len(),
+            mean(&per_load)
+        );
+        counted_means.push(counted);
+    }
+    // The fry area is several times the vat's free surface, so the same steam bubbles slower.
+    assert!(food_area_m2 > free_surface_m2 && counted_means[1] < counted_means[0]);
+
+    let (_, card_text) = find_food_card(&repo_root(), FRY_CARD).expect("fry card");
+    let card = FoodCard::parse(FRY_CARD, &card_text).expect("fry card parses");
+    let rho = card.get("proximate", "rho_ref_20c").expect("fry density");
+    let (radius_m, length_m) = (0.125 * INCH_M, FRY_LENGTH_IN * INCH_M);
+    let piece = FoodSpec {
+        card,
+        family: ClosureFamily::PlantTissue,
+        geometry: FoodGeometry::Cylinder { radius_m, length_m },
+        n_cells: FRY_CELLS,
+    };
+    let piece_kg = rho * std::f64::consts::PI * radius_m * radius_m * length_m;
+    let t0_k = f_to_k(num(&r.raw, "heavy_load.fries_initial_f"));
+    let target = num(&r.raw, "heavy_load.target_weight_loss_pct") / 100.0;
+    let mut t30 = Vec::new();
+    for h in [FRY_H_W_M2_K, PIECE_SECOND_H_W_M2_K] {
+        let mut body = FoodBody::new(&piece, t0_k, piece_kg).expect("fry piece");
+        let mut curve = Vec::new();
+        let (mut steps, mut prev, mut crossed) = (0_usize, 0.0_f64, f64::NAN);
+        with_cx(|cx| {
+            while crossed.is_nan() {
+                let t_s = steps as f64 * STEP_S;
+                assert!(
+                    t_s < HEAVY_COOK_LIMIT_S,
+                    "the piece at h {h} did not lose {target}"
+                );
+                let surface = Surface::Oil {
+                    t_k: PIECE_OIL_K,
+                    h_w_m2_k: h,
+                };
+                body.step(STEP_S, Boundary::all(surface, p), cx)
+                    .expect("fry step");
+                steps += 1;
+                let loss = body.mass_loss_fraction();
+                if loss >= target {
+                    crossed = t_s + STEP_S * (target - prev) / (loss - prev);
+                }
+                if steps % 10 == 0 {
+                    curve.push(format!("{:.0}:{loss:.3}", t_s + STEP_S));
+                }
+                prev = loss;
+            }
+        });
+        println!(
+            "case=fry-piece h={h:.0} oil_k={PIECE_OIL_K} t30={crossed:.1} mass_loss_at_s={}",
+            curve.join(",")
+        );
+        t30.push(crossed);
+    }
+    let ratio = t30[1] / t30[0];
+    let elasticity = ratio.ln() / (PIECE_SECOND_H_W_M2_K / FRY_H_W_M2_K).ln();
+    println!("case=fry-piece-elasticity t30_ratio={ratio:.3} dln_t30_dln_h={elasticity:.3}");
+    // Less heat in, a slower cook.
+    assert!(ratio > 1.0 && elasticity < 0.0);
 }
