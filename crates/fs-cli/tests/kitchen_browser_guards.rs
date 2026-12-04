@@ -281,12 +281,9 @@ fn blank_cfg_test(code: &str) -> String {
     String::from_utf8(out).expect("blanking keeps UTF-8")
 }
 
+/// The 1-based line of byte offset `off`, which always starts a token or an ASCII delimiter.
 fn line_of(code: &str, off: usize) -> usize {
-    code.as_bytes()[..off]
-        .iter()
-        .filter(|&&c| c == b'\n')
-        .count()
-        + 1
+    code[..off].matches('\n').count() + 1
 }
 
 fn source_line(source: &str, line: usize) -> &str {

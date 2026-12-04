@@ -1,0 +1,99 @@
+{
+  "schema": "frankensim-kitchen-grade-request-v1",
+  "family": "griddles-charbroilers-and-salamanders",
+  "scenario_id": "f1275-electric-griddle-11kw-36in-heavy-load",
+  "scenario_timestamp_utc_s": 1438646400,
+  "qualification_tier": "KQ1",
+  "holdout_manifest": "../manifests/griddles-charbroilers-and-salamanders.json",
+  "reference_path": "../f1275-electric-griddle-11kw-36in.json",
+  "calibration_used_ids": [
+    "f1275-electric-griddle-11kw-36in",
+    "f1275-electric-griddle-11kw-36in-idle"
+  ],
+  "physical_inputs": {
+    "is_heating": true,
+    "initial_temp_k": 255.3722222222222,
+    "ambient_or_setpoint_k": 463.7055555555555,
+    "rated_power_w": 11000.0,
+    "static_efficiency": 1.0,
+    "mass_kg": 2.736169974144445,
+    "specific_heat_j_per_kg_k": 3014.4959999999996,
+    "const_h_w_per_m2_k": 300.0,
+    "surface_area_m2": 0.27438209993129503,
+    "fldt_carrier_phi": 1.0,
+    "fldt_decay_k_per_s": 0.0,
+    "fldt_base_duration_s": 0.0,
+    "fldt_slope_s_per_kg": 57.09272727272726,
+    "fldt_static_yield_loss_pct": 0.0,
+    "crew_count": 0,
+    "turns": 0,
+    "base_dock_out_min": 0.0
+  },
+  "reference": {
+    "scalars": {
+      "production_rate_kg_s": 0.005149113385370371,
+      "cooking_efficiency_pct": 74.5
+    }
+  },
+  "candidate": {
+    "scalars": {
+      "production_rate_kg_s": 0.0037731601574044287,
+      "cooking_efficiency_pct": 76.76117271031015
+    }
+  },
+  "conservation": {
+    "energy_residual_rel": 4.308686442819701e-16,
+    "mass_residual_rel": 0.0,
+    "elemental_residual_rel": null,
+    "kq0_limit": 1e-9
+  },
+  "rulers": {
+    "production_capacity_kg_h": {
+      "strict_bound": 0.952543977,
+      "loose_bound": 1.8551927933
+    },
+    "cooking_efficiency_pct": {
+      "strict_bound": 4.7,
+      "loose_bound": 7.45
+    }
+  },
+  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "model": {
+    "component": "fs-cli kitchen_appliance Griddle: the steel plate in cells across its width and depth and two layers through its thickness, one element and thermostat per zone, natural convection and radiation from the cooking surface, a chassis conductance, and F1 food bodies on the plate through a contact boundary, 1 s steps",
+    "assumptions": [
+      "Calibrated on this griddle's own idle and preheat: the conductance from the plate to the room other than through its cooking surface, 7.074273 W/(m^2 K) of plate, is what the idle rate leaves after the cooking surface's natural convection and radiation at the idle temperature; the heat capacity attached to the plate, 38248.0 J/(K m^2), makes the preheat at its mean power reach 350 F at the measured time.",
+      "Plate: 36 x 23.999999999999996 in, 0.7499999999999999 in thick, on the AISI 1018 card (data/matdb/seed-v1/steel-1018-onlinemetals-reference/properties.tsv: k = 51.922039991141716 W/(m K), density 7861.092937697686 kg/m^3, cp = 460.548 J/(kg K)); the maker's high-carbon plate has no card of its own. Surface emissivity 0.078 (the maker's rating, specification sheet p.11).",
+      "Thermostats: one per zone, the bulb under the zone's centre, switching over 5 F (the maker's stated accuracy); the report gives no differential.",
+      "Patties: the beef-ground-80-20-patty card, 4.75 in across (US patent 4,521,435's quarter-pound patty; the report does not give it), 0.1140 kg each (the measured weight over 144 patties), its thickness from that weight and the card's density; frozen at 0 F; the contact conductance is the pan-to-patty value of the cookware-carbon-steel surface card (data/matdb/kitchen-v1/surfaces/cookware-carbon-steel/constitutive.tsv: single-sided frying of ground beef patties, Ngadi & Hwang 2007), steam boiling at that face venting along the plate.",
+      "Each zone carries one food body for its 8 patties on the zone's mean surface temperature; their top faces lose heat and water to the room air (0.5 relative humidity, which the report does not give) by natural convection and radiation.",
+      "A load is turned after half the previous load's cook time (the first load, at half its water loss) and comes off at 0.4468 of its water lost, the replicates' mean from their weights and moistures: the model drips no fat, so the 35 % weight loss is matched through the water.",
+      "The run: switch-on from cold, the preheat, 900 s idle, 2 warm-up loads and 6 measured ones; a load goes on 30 s after the last came off at the earliest and once every zone's surface centre reads 350 F."
+    ],
+    "computed": {
+      "chassis_w_m2_k": 7.074272946228421,
+      "attached_j_k_m2": 38247.98380476802,
+      "plate_kg": 83.47551103583999,
+      "heat_capacity_j_k": 59764.60347253633,
+      "patty_kg": 0.11400708225601854,
+      "patty_thickness_m": 0.010214714915451473,
+      "contact_w_m2_k": 300.0,
+      "water_loss_end": 0.44683432741265366,
+      "preheat_s": 878.630007168052,
+      "test_s": 4351.0,
+      "test_electric_j": 23573000.000000004,
+      "test_food_kg": 16.41701984486667,
+      "model_heat_to_food_j": 18871458.36176687,
+      "astm_energy_to_food_j_kg": 1102204.3838644316,
+      "mean_cook_s": 695.1666666666666,
+      "mean_recovery_s": 0.0,
+      "max_step_defect_rel": 7.378744831369049e-11,
+      "max_food_enthalpy_defect": 6.25814021126633e-16,
+      "site_pressure_pa": 99559.67079683281
+    }
+  },
+  "notes": [
+    "Reference: report 501311437-R0's heavy-load test, three replicates: production capacity 40.9 lb/h +/- 2.1, cooking-energy efficiency 74.5 % +/- 4.7. The candidate's capacity is the measured loads' raw weight over the model's test time; its efficiency the lab's ASTM energy to food per pound (1102204.4 J/kg) times that weight over the model's electricity.",
+    "Nulls: one load at a time at the full input and efficiency 1, the patties at the report's specific heat from frozen to the 375 F setpoint through the contact conductance over the load's contact area.",
+    "The report and the maker's sheet were read before the model was written; the calibration (chassis conductance from the idle, attached capacity from the preheat) was fixed before the heavy load was run through it."
+  ]
+}

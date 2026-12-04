@@ -165,17 +165,148 @@ pub const GRADED: &[GradedMetric] = &[
         error: 6.140_366_056,
         error_unit: "K",
     },
+    GradedMetric {
+        family: "cold-chain-walkins-blast-chillers-and-ice-machines",
+        metric: "fpt-2013-pan-cooling",
+        reference: "fpt2013-tomato-sauce-3in-ice-bath",
+        verdict: "verified-inside",
+        error: 7.331_389_223e-1,
+        error_unit: "K",
+    },
+    GradedMetric {
+        family: "cold-chain-walkins-blast-chillers-and-ice-machines",
+        metric: "fpt-2013-pan-cooling",
+        reference: "fpt2013-tomato-sauce-3in-walkin-freezer",
+        verdict: "failed-null-baseline",
+        error: 1.078_319_236,
+        error_unit: "K",
+    },
+    GradedMetric {
+        family: "cold-chain-walkins-blast-chillers-and-ice-machines",
+        metric: "fpt-2013-pan-cooling",
+        reference: "fpt2013-tomato-sauce-3in-walkin-refrigerator",
+        verdict: "outside",
+        error: 1.745_819_386,
+        error_unit: "K",
+    },
+    GradedMetric {
+        family: "commercial-deep-fryers",
+        metric: "astm-f1361-heavy-load",
+        reference: "f1361-electric-fryer-17kw-50lb-heavy-load",
+        verdict: "outside",
+        error: 1.837_358_366e1,
+        error_unit: "kg/h",
+    },
+    GradedMetric {
+        family: "commercial-deep-fryers",
+        metric: "astm-f1361-idle-energy-rate",
+        reference: "f1361-electric-fryer-17kw-50lb-idle",
+        verdict: "outside",
+        error: 1.805_980_494e-2,
+        error_unit: "kWh",
+    },
+    GradedMetric {
+        family: "commercial-ovens-and-steamers",
+        metric: "astm-f1496-heavy-load",
+        reference: "f1496-electric-convection-oven-15kw-5-pan-heavy-load",
+        verdict: "outside",
+        error: 1.706_786_657e1,
+        error_unit: "kg/h",
+    },
+    GradedMetric {
+        family: "commercial-ovens-and-steamers",
+        metric: "astm-f2861-heavy-load",
+        reference: "f2861-electric-combi-22kw-12-pan-convection-heavy-load",
+        verdict: "outside",
+        error: 2.368_215_742e1,
+        error_unit: "kg/h",
+    },
+    GradedMetric {
+        family: "commercial-ovens-and-steamers",
+        metric: "astm-f2861-heavy-load",
+        reference: "f2861-electric-combi-22kw-12-pan-steam-heavy-load",
+        verdict: "outside",
+        error: 2.786_647_671e1,
+        error_unit: "kg/h",
+    },
+    GradedMetric {
+        family: "exhaust-hoods-makeup-air-and-hvac",
+        metric: "astm-f1704-capture-exhaust",
+        reference: "f1704-electric-hot-top-22kw-idle",
+        verdict: "outside",
+        error: 4.125_939_263e2,
+        error_unit: "cfm",
+    },
+    GradedMetric {
+        family: "exhaust-hoods-makeup-air-and-hvac",
+        metric: "astm-f1704-capture-exhaust",
+        reference: "f1704-gas-hot-top-80k-idle",
+        verdict: "outside",
+        error: 7.971_694_463e2,
+        error_unit: "cfm",
+    },
+    GradedMetric {
+        family: "exhaust-hoods-makeup-air-and-hvac",
+        metric: "astm-f1704-capture-exhaust",
+        reference: "f1704-gas-underfired-broiler-96k-idle",
+        verdict: "outside",
+        error: 6.764_781_341e2,
+        error_unit: "cfm",
+    },
+    GradedMetric {
+        family: "griddles-charbroilers-and-salamanders",
+        metric: "astm-f1275-heavy-load",
+        reference: "f1275-electric-griddle-11kw-36in-heavy-load",
+        verdict: "outside",
+        error: 4.953_431_621,
+        error_unit: "kg/h",
+    },
+    GradedMetric {
+        family: "hot-holding-cabinets-and-cambros",
+        metric: "astm-f2140-idle-energy-rate",
+        reference: "f2140-electric-cabinet-1650w-22ft3-idle",
+        verdict: "verified-loose-only",
+        error: 4.171_625_137e-3,
+        error_unit: "kWh",
+    },
+    GradedMetric {
+        family: "hot-holding-cabinets-and-cambros",
+        metric: "astm-f2140-idle-energy-rate",
+        reference: "f2140-electric-cabinet-2192w-12ft3-idle",
+        verdict: "outside",
+        error: 2.100_738_169e-2,
+        error_unit: "kWh",
+    },
+    GradedMetric {
+        family: "hot-holding-cabinets-and-cambros",
+        metric: "astm-f2140-preheat",
+        reference: "f2140-electric-cabinet-1650w-22ft3",
+        verdict: "outside",
+        error: 4.318_261_607,
+        error_unit: "K",
+    },
+    GradedMetric {
+        family: "hot-holding-cabinets-and-cambros",
+        metric: "astm-f2140-preheat",
+        reference: "f2140-electric-cabinet-2192w-12ft3",
+        verdict: "outside",
+        error: 3.046_025_244e1,
+        error_unit: "K",
+    },
 ];
 
 /// `basis` label for an output computed by a model of `family`: `graded (<metric>: <verdict>)`
-/// for each committed grade of the family, else `ungraded`.
+/// for each distinct metric and verdict among the family's committed grades, else `ungraded`.
 #[must_use]
 pub fn basis(family: &str) -> String {
-    let grades: Vec<String> = GRADED
-        .iter()
-        .filter(|g| g.family == family)
-        .map(|g| format!("{}: {}", g.metric, g.verdict))
-        .collect();
+    // Several references may grade one metric; each "metric: verdict" is named once.
+    let mut grades: Vec<String> = Vec::new();
+    for g in GRADED.iter().filter(|g| g.family == family) {
+        let label = format!("{}: {}", g.metric, g.verdict);
+        if !grades.contains(&label) {
+            grades.push(label);
+        }
+    }
     if grades.is_empty() {
         "ungraded".to_owned()
     } else {

@@ -20,6 +20,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use fs_blake3::hash_bytes;
+use fs_cli::kitchen_appliance::basis;
 use fs_cli::kitchen_run::KITCHEN_RUN_REQUEST_SCHEMA;
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
@@ -653,7 +654,11 @@ fn catering_day_pans_chillers_and_holders() {
             truth(at(r, &["passes"])),
             num(at(r, &["air_peak_k"])),
         );
-        assert!(st(at(r, &["basis"])).starts_with("ungraded"));
+        // The cold-chain family's committed grades (the 2013 pan-cooling study's holdouts).
+        assert_eq!(
+            st(at(r, &["basis"])),
+            basis("cold-chain-walkins-blast-chillers-and-ice-machines")
+        );
     }
     for b in arr(at(&report, &["cooling", "batches"])) {
         eprintln!(

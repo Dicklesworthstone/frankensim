@@ -1,0 +1,129 @@
+{
+  "schema": "frankensim-kitchen-grade-request-v1",
+  "family": "commercial-deep-fryers",
+  "scenario_id": "f1361-electric-fryer-17kw-50lb-heavy-load",
+  "scenario_timestamp_utc_s": 1475625600,
+  "qualification_tier": "KQ1",
+  "holdout_manifest": "../manifests/commercial-deep-fryers.json",
+  "reference_path": "../f1361-electric-fryer-17kw-50lb.json",
+  "calibration_used_ids": [],
+  "physical_inputs": {
+    "is_heating": true,
+    "initial_temp_k": 255.3722222222222,
+    "ambient_or_setpoint_k": 449.8166666666666,
+    "rated_power_w": 16352.440828402365,
+    "static_efficiency": 1.0,
+    "mass_kg": 1.3607771100000001,
+    "specific_heat_j_per_kg_k": 2909.826,
+    "const_h_w_per_m2_k": 900.0,
+    "surface_area_m2": 0.7973641713605915,
+    "fldt_carrier_phi": 1.0,
+    "fldt_decay_k_per_s": 0.0,
+    "fldt_base_duration_s": 0.0,
+    "fldt_slope_s_per_kg": 34.60030865956532,
+    "fldt_static_yield_loss_pct": 0.0,
+    "crew_count": 0,
+    "turns": 0,
+    "base_dock_out_min": 0.0
+  },
+  "reference": {
+    "scalars": {
+      "production_rate_kg_s": 0.007266927761041667,
+      "cooking_efficiency_pct": 86.125
+    }
+  },
+  "candidate": {
+    "scalars": {
+      "production_rate_kg_s": 0.012370701000000001,
+      "cooking_efficiency_pct": 95.88987824086868
+    }
+  },
+  "conservation": {
+    "energy_residual_rel": 6.821860651665012e-13,
+    "mass_residual_rel": 2.9956458263564244e-17,
+    "elemental_residual_rel": null,
+    "kq0_limit": 1e-9
+  },
+  "rulers": {
+    "production_capacity_kg_h": {
+      "strict_bound": 2.309611357510828,
+      "loose_bound": 2.6160939939750003
+    },
+    "cooking_efficiency_pct": {
+      "strict_bound": 3.4793464016248783,
+      "loose_bound": 8.6125
+    }
+  },
+  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "model": {
+    "component": "fs-cli kitchen_appliance fryer run: the fs-multiphase deep-fryer vat (fry-zone oil with trace moisture, hydrolysis and venting, over a stably stratified cold zone, on the janaf-298.15K-formation enthalpy datum) under an on/off thermostat with a lagged bulb, each basket of fries a kitchen_food porous body (water, ice, vapour and oil uptake in a plant-tissue matrix) exchanging heat with the fry-zone oil",
+    "assumptions": [
+      "The oil charge splits as the scenario's ARCH-FRYER-ELEC-50LB preset splits it (data/kitchens/appliances/wave2a/kx_fryer_01_commercial_fryers.fsim.json): 18 kg in the fry zone above the elements and 4.7 kg in the cold zone below them, 50.0 lb in all, the report's capacity. The report does not give the split.",
+      "The vat is the fs-multiphase deep-fryer preset: the two zones exchange heat through a stratified conductance of 0.2 W/K, and the oil is its refined canola card (the report does not name the frying medium).",
+      "The elements put the whole input into the fry-zone oil; their own metal is not modelled. The frypot side walls beside the fry-zone oil, 3.08 kg of 14-gauge (0.0781 in) AISI 304 over the report's 14 x 18 in vat, follow the oil temperature (specific heat 505.0 J/(kg K), Incropera Table A.1 at the mid-span from room temperature to the set point, 373.6 K). The sheet gauge is an assumption; the report says only stainless steel.",
+      "Heat lost to room air: the oil's free surface by natural convection (ASHRAE horizontal-plate cards) and radiation (emissivity 0.96, water's, Incropera Table A.11); the frypot side walls beside the fry-zone oil by natural convection (Churchill-Chu vertical plate) and radiation (polished stainless, 0.17). The cabinet is not modelled (the walls see room air); the cold-zone walls and the frypot above the oil line are not counted.",
+      "The elements are rated 17000 W at 208 V and the heavy-load test ran at 204 V, so the full input is 16352 W.",
+      "The thermostat holds the fry-zone oil at the test's calibrated 350 F average with the idle grade's 6 F switching differential and 30 s bulb lag (the report gives neither).",
+      "The fries are the potato-fry-shoestring-frozen food card (USDA FoodData Central 170451, frozen shoestring fries as purchased: 64.51 % water). Each 0.25 in square-cut fry is a cylinder of radius 0.125 in heated on its curved face, the same volume-to-surface ratio, in 8 cells of the porous solver, at 0 F when it goes in. The oil reaches them through 900 W/(m^2 K), the middle of the nucleate-boiling range while they give off steam (Farkas, Singh and Rumsey 1996), at the fry-zone oil temperature at the start of each 1 s step.",
+      "The procedure: switch-on cold in the test's 75.7 F room air, idle until 3600 s, then 6 loads of 3 lb, each split between 2 baskets. A basket comes out at the end of the first step in which its fries have lost 30 % of their mass (water out less oil taken up); the next load goes in as soon as the fry-zone oil is back within 10 F of the set point. The first load stabilizes the fryer; the test window runs from the second load's drop to the recovery after the last.",
+      "Production capacity is the counted loads' initial weight over the window. Cooking-energy efficiency is F1361's energy to food for the model's fries (their initial weight at the standard's 0.695 Btu/(lb F) from their initial temperature to 212 F, the latent heat of fusion of their water at 144 Btu/lb, 970 Btu/lb for the water the model drove off) over the electric energy in the window. The heat the model's oil actually put into the fries is in model.computed."
+    ],
+    "computed": {
+      "full_input_w": 16352.440828402365,
+      "supply_v": 204.0,
+      "set_point_k": 449.8166666666666,
+      "preheat_s": 383.0,
+      "window_start_s": 3704.0,
+      "window_end_s": 4254.0,
+      "load_1_cook_s": 82.0,
+      "load_1_recovery_s": 22.0,
+      "load_1_oil_low_k": 431.47311913966286,
+      "load_2_cook_s": 84.0,
+      "load_2_recovery_s": 26.0,
+      "load_2_oil_low_k": 429.90665763642767,
+      "load_3_cook_s": 84.0,
+      "load_3_recovery_s": 26.0,
+      "load_3_oil_low_k": 429.90291285277783,
+      "load_4_cook_s": 84.0,
+      "load_4_recovery_s": 26.0,
+      "load_4_oil_low_k": 429.9000733417208,
+      "load_5_cook_s": 84.0,
+      "load_5_recovery_s": 26.0,
+      "load_5_oil_low_k": 429.8979651990369,
+      "load_6_cook_s": 84.0,
+      "load_6_recovery_s": 26.0,
+      "load_6_oil_low_k": 429.896557292891,
+      "mean_cook_s": 84.0,
+      "measured_cook_s": 171.6,
+      "mean_recovery_s": 26.0,
+      "measured_recovery_s": 16.0,
+      "predicted_production_lb_h": 98.18181818181819,
+      "measured_production_lb_h": 57.7,
+      "predicted_efficiency_pct": 95.88987824086868,
+      "measured_efficiency_pct": 86.1,
+      "predicted_energy_rate_w": 16352.440828402418,
+      "measured_energy_rate_w": 11420.0,
+      "predicted_energy_to_food_btu_lb": 544.9433195695801,
+      "measured_energy_to_food_btu_lb": 582.0,
+      "predicted_energy_to_equipment_btu_lb": 568.3011904559108,
+      "measured_energy_to_equipment_btu_lb": 677.0,
+      "weight_loss_pct": 29.14078536078325,
+      "final_moisture_pct": 46.70962772322698,
+      "initial_moisture_pct": 64.51,
+      "oil_uptake_kg": 0.15461866085185244,
+      "heat_into_fries_j": 8538596.836217113,
+      "input_limited_capacity_lb_h": 102.39017921703058,
+      "fry_area_m2_per_kg": 0.5859623633444212,
+      "steps": 4254.0,
+      "max_step_defect_rel": 6.821860651665012e-13,
+      "max_food_energy_residual_rel": 3.2721620562775925e-15,
+      "site_pressure_pa": 99559.67079683281
+    }
+  },
+  "notes": [
+    "Reference: means of the report's 4 heavy-load replicates (pp. 6-7): production capacity 57.675 lb/h and cooking-energy efficiency 86.125 %, from 3 lb of frozen fries per load cooked to 30 % weight loss at a 350 F average oil temperature, 204 V, 75.7 F room air. Production capacity is graded as kg/h, efficiency in percentage points.",
+    "Rulers: strict = the replicate U95 (t-distribution, 4 runs), 5.092 lb/h and 3.479 percentage points, as the report prints them to 0.1; loose = 10% of the mean, the ASTM F1521 ceiling on a reported result's uncertainty that the other kitchen grades use.",
+    "Nulls: a cooking-test spreadsheet. The full input at the test voltage, 16352 W, at efficiency 1, heats one 3 lb load at F1361's 0.695 Btu/(lb F) for frozen fries (2909.8 J/(kg K)) from 0 F to the 350 F set point, with no water driven off. The static null cooks it at the full input and drops the next with no recovery; the constant-h null cooks it for one time constant through 900 W/(m^2 K) over the load's 0.797 m^2 of fry surface and recovers for another; the FLDT stub takes the sensible heat over the input, plus its 10% recovery stub. Their efficiency is the static one (the FLDT stub's capped at the sensible heat over its draw).",
+    "Conservation: the energy residual is the worst of the vat's audit over the run, its worst step defect and each basket's food-side first law over its time in the oil; the mass residual the worse of the vat's and the food solver's worst step. elemental_residual_rel is null: the vat's hydrolysis is checked step by step (C/H/O and mass, fs-ports audit_carried_reactions), which reports pass or fail, not a residual."
+  ]
+}
