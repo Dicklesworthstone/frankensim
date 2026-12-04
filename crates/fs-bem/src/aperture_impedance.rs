@@ -271,7 +271,10 @@ pub fn aperture_impedance(
             declaration = mix(declaration, 2);
             declaration = mix(declaration, u64::from(budget.angular_refinement));
             let highest_k = omegas[omegas.len() - 1] / medium.sound_speed;
-            let prepared = Prepared::new(surface, highest_k, *budget, || gate.is_requested())?;
+            let prepared =
+                Prepared::new_for_velocity_ports(surface, highest_k, *budget, n, || {
+                    gate.is_requested()
+                })?;
             let shapes: Vec<&[f64]> = apertures.iter().map(|a| a.shape.as_slice()).collect();
             let solve = |_, omega, cancelled: &mut dyn FnMut() -> bool| {
                 let ports = prepared.solve_velocity_ports(

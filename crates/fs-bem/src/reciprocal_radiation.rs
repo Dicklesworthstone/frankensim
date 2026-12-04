@@ -104,7 +104,27 @@ impl<'s> Prepared<'s> {
     /// Open/nonconforming surfaces, unresolved/high bands, exceeded budgets,
     /// nonfinite moments, allocation failure or cooperative cancellation.
     pub fn new(surface:&'s SpherePanels,highest_k:f64,budget:Budget,
-        mut cancelled:impl FnMut()->bool)->Result<Self,HelmholtzError> {
+        cancelled:impl FnMut()->bool)->Result<Self,HelmholtzError> {
+        Self::prepare(surface, highest_k, budget, None, cancelled)
+    }
+
+    pub(crate) fn new_for_velocity_ports(
+        surface: &'s SpherePanels,
+        highest_k: f64,
+        budget: Budget,
+        port_count: usize,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, HelmholtzError> {
+        Self::prepare(surface, highest_k, budget, Some(port_count), cancelled)
+    }
+
+    fn prepare(
+        surface: &'s SpherePanels,
+        highest_k: f64,
+        budget: Budget,
+        velocity_port_count: Option<usize>,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, HelmholtzError> {
         poll(&mut cancelled)?;
         let nf=surface.areas().len();
         if !(4..=MAX_RECIPROCAL_PANELS).contains(&nf) || !(1..=MAX_RECIPROCAL_UNKNOWNS).contains(&budget.maximum_unknowns)
@@ -113,7 +133,7 @@ impl<'s> Prepared<'s> {
             return Err(bad("invalid reciprocal geometry/frequency/work envelope"));
         }
         // Same longest-edge wavelength floor as the collocation owner.
-        let ppw=crate::helmholtz::admit_resolution(surface,highest_k)?;
+        let ppw = crate::helmholtz::admit_resolution_with_cap(surface, highest_k, MAX_RECIPROCAL_PANELS)?;
         if !ppw.is_finite() {
             return Err(HelmholtzError::TooCoarse{panels_per_wavelength:ppw});
         }
@@ -123,7 +143,12 @@ impl<'s> Prepared<'s> {
         // Reuse the geometry owner's component/orientation admission. This
         // point is beyond the bounding box; no observer is retained or solved.
         let mut outside=facets[0].triangle[0];outside[0]+=2.0*length;
-        let _closed=crate::near_field::Geometry::new(surface,&[outside],64.0*f64::EPSILON*length)?;
+        crate::near_field::admit_exterior_points(
+            surface,
+            &[outside],
+            64.0 * f64::EPSILON * length,
+            MAX_RECIPROCAL_PANELS,
+        )?;
         let slab=widths.into_iter().fold(f64::INFINITY,f64::min);
         if slab<=0.0 || (highest_k*slab).next_up()>=PI.next_down()
             || highest_k*length>4.0*f64::from(1_u32<<budget.angular_refinement) {
@@ -135,14 +160,17 @@ impl<'s> Prepared<'s> {
         if bytes>budget.maximum_cache_bytes {
             return Err(HelmholtzError::CacheBudget{required_bytes:bytes,maximum_bytes:budget.maximum_cache_bytes});
         }
-        let mut pairs=Vec::new();pairs.try_reserve_exact(pair_count).map_err(|_|
-            HelmholtzError::AllocationFailed{what:"reciprocal static triangle pairs"})?;
-        let mut k0=zeroed(nf*vertices,0.0)?;
-        // Preflight frequency work before integrating a static table. A later
-        // batch repeats this check with its actual source count.
+        // Admit the source solve and any known port projection before reserving
+        // or integrating the static tables.
         let mut out=Self {surface,facets,vertices,length,highest_k,ppw_at_highest:ppw,
             budget,pairs:Vec::new(),k0:Vec::new(),bytes};
         out.admit_work(1)?;
+        if let Some(port_count) = velocity_port_count {
+            out.admit_velocity_port_work(port_count)?;
+        }
+        let mut pairs=Vec::new();pairs.try_reserve_exact(pair_count).map_err(|_|
+            HelmholtzError::AllocationFailed{what:"reciprocal static triangle pairs"})?;
+        let mut k0=zeroed(nf*vertices,0.0)?;
         for i in 0..nf {
             for a in out.facets[i].ids {k0[i*vertices+a]-=out.facets[i].area/6.0;}
             for j in i..nf {

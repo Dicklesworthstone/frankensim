@@ -16,6 +16,29 @@ fn impedance(s:&SpherePanels,v:&[Vec<C64>],p:&[Solution<'_,'_>])->Vec<C64> {
 }
 
 #[test]
+fn port_projection_work_refuses_before_static_pair_integration() {
+    let surface = SpherePanels::icosphere(1.0, 0).unwrap();
+    let geometry = Prepared::new(&surface, 0.9, budget(), || false).unwrap();
+    let solve = geometry.frequency_work(2).unwrap();
+    let complete = geometry.velocity_port_work(2).unwrap();
+    assert!(complete > solve);
+
+    let limited = Budget { maximum_work: solve, ..budget() };
+    let mut polls = 0;
+    let refused = Prepared::new_for_velocity_ports(&surface, 0.9, limited, 2, || {
+        polls += 1;
+        false
+    });
+    assert!(matches!(refused, Err(HelmholtzError::BadParameter {
+        what: "velocity-port solve/projection exceeds declared work budget"
+    })));
+    assert_eq!(polls, 1);
+
+    let exact = Budget { maximum_work: complete, ..budget() };
+    assert!(Prepared::new_for_velocity_ports(&surface, 0.9, exact, 2, || false).is_ok());
+}
+
+#[test]
 fn g1_sphere_impedance_and_point_pressure_converge_without_authored_resistance() {
     let mut previous=f64::INFINITY;
     for level in [0,1] {
