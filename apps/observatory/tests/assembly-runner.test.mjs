@@ -319,7 +319,20 @@ test(
     assert.ok(Math.abs(cfOmega / omegaExpected - 2.0) < 1e-6, `4x k must double omega_n, ratio=${cfOmega / omegaExpected}`);
     assert.equal(await readFile(join(repoRoot, 'examples/assemblies/forced_oscillator.fsim'), 'utf8'), trackedDiskBefore);
 
-    // 4. Real solver refusal on out-of-certificate counterfactual returns 400 with diagnostic and releases busy slot.
+    // 4. Real drum_strike.fsim coupled transient (Mylar heads + N2 cavity + hickory strike + baffled mics).
+    const drumRes = await app.runAssembly({id: 'drum_strike', analysis: 'transient'});
+    assert.equal(drumRes.status, 200, await drumRes.clone().text());
+    const drumData = await drumRes.json();
+    const drumSnap = readAnalysisReport(drumData.report, 'Two-head Mylar drum strike · transient');
+    assert.equal(drumSnap.analysis.kind, 'transient');
+    const mb = drumSnap.analysis.probes.find(p => p.name === 'mb');
+    const mr = drumSnap.analysis.probes.find(p => p.name === 'mr');
+    assert.ok(mb && mr && mb.count === 240 && mr.count === 240);
+    assert.equal(mb.values[0], 0, 'causal silence before acoustic arrival at batter mic');
+    assert.equal(mr.values[0], 0, 'causal silence before acoustic arrival at resonant mic');
+    assert.ok(mb.values.some(v => v < -1.0) && mr.values.some(v => v > 1.0), 'opposite arrival polarity expected');
+
+    // 5. Real solver refusal on out-of-certificate counterfactual returns 400 with diagnostic and releases busy slot.
     const srmSrc = (await (await fetch(app.url + '/api/assemblies/srm1453_slab')).json()).source;
     const badSrm = srmSrc.replace('307.15K', '309.15K');
     assert.notEqual(badSrm, srmSrc);
