@@ -5,3 +5,4 @@ dist-cf/
 .vercel/
 .env*.local
 engine-watch/target/
+public/assembly/

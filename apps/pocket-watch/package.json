@@ -13,6 +13,8 @@
     "lint": "tsc --noEmit",
     "test": "node --test test/watchEngine.test.mjs",
     "test:assembly": "node --test test/pocketWatchAssembly.test.mjs",
+    "wasm:assembly": "bash tools/build-runtime-wasm.sh web",
+    "wasm:assembly:node": "bash tools/build-runtime-wasm.sh nodejs",
     "wasm": "RUSTFLAGS=\"--force-warn=dead_code\" CARGO_TARGET_DIR=${TMPDIR:-/tmp}/rch_target_frankensim_watch /Users/jemanuel/.cargo/bin/cargo lbuild --offline --manifest-path engine-watch/Cargo.toml --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir src/wasm-pkg ${TMPDIR:-/tmp}/rch_target_frankensim_watch/wasm32-unknown-unknown/release/fs_pocket_watch.wasm"
   },
   "devDependencies": {
