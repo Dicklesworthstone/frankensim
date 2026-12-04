@@ -1548,6 +1548,227 @@ mod tests {
         );
     }
 
+    /// A sphere of radius R heated from a face of Biot number Bi = hR/k: the mean of theta over
+    /// the ball r < `r1` (`r1` = 0 is the centre), theta = sum C_n exp(-z_n^2 Fo) 3 (sin x -
+    /// x cos x) / x^3 with x = z_n r1 / R, where 1 - z cot z = Bi and C_n = 4 (sin z - z cos z) /
+    /// (2 z - sin 2 z) (the classical series for a sphere with a convective face; the ball mean
+    /// integrates sin(z r/R)/(z r/R) over the ball).
+    fn sphere_ball_theta(bi: f64, fo: f64, r1_over_r: f64) -> f64 {
+        let pi = std::f64::consts::PI;
+        let mut sum = 0.0;
+        for n in 1..=80 {
+            let (mut lo, mut hi) = (f64::from(n - 1) * pi + 1e-12, f64::from(n) * pi - 1e-12);
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if 1.0 - mid / mid.tan() < bi {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let z = 0.5 * (lo + hi);
+            let x = z * r1_over_r;
+            let ball = if x < 1e-6 {
+                1.0
+            } else {
+                3.0 * (x.sin() - x * x.cos()) / (x * x * x)
+            };
+            sum += 4.0 * (z.sin() - z * z.cos()) / (2.0 * z - (2.0 * z).sin())
+                * (-z * z * fo).exp()
+                * ball;
+        }
+        sum
+    }
+
+    /// The Fourier number at which the ball mean falls to `theta`.
+    fn sphere_fo_at(bi: f64, theta: f64, r1_over_r: f64) -> f64 {
+        let (mut lo, mut hi) = (1e-6, 10.0);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if sphere_ball_theta(bi, mid, r1_over_r) > theta {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// Steps `body` with every face at `surface` until its first cell reaches `target_k`; the
+    /// crossing time [s], interpolated within the step.
+    fn first_cell_crossing_s(
+        body: &mut FoodBody,
+        surface: Surface,
+        p_pa: f64,
+        dt: f64,
+        target_k: f64,
+    ) -> f64 {
+        with_cx(|cx| {
+            let (mut t, mut before) = (0.0, body.core_k());
+            while t < 7_200.0 {
+                body.step(dt, Boundary::all(surface, p_pa), cx)
+                    .expect("step");
+                t += dt;
+                let now = body.core_k();
+                if now >= target_k {
+                    return t - dt * (now - target_k) / (now - before);
+                }
+                before = now;
+            }
+            panic!("the first cell did not reach {target_k} K in two hours");
+        })
+    }
+
+    /// The first cell's outer radius over the piece's: the graded cells grow inward from the
+    /// 0.25 mm surface cell, so the first cell is a ball, not a point.
+    fn first_cell_radius_fraction(body: &FoodBody, radius_m: f64) -> f64 {
+        let v = body.solver().initial_cell_volumes();
+        let total: f64 = v.iter().sum();
+        let sphere = 4.0 / 3.0 * std::f64::consts::PI * radius_m.powi(3);
+        assert!(
+            (total - sphere).abs() <= 1e-9 * sphere,
+            "{total} vs {sphere}"
+        );
+        (v[0] / total).cbrt()
+    }
+
+    /// Thermal diffusivity [m^2/s] the solver itself evaluates for the body's first cell at
+    /// `t_k`: k V / C_app (the cell's conductivity over its apparent heat capacity per volume).
+    fn solver_alpha(body: &FoodBody, t_k: f64) -> f64 {
+        let cell = &body.state().cells[0];
+        let solver = body.solver();
+        solver.cell_thermal_conductivity_w_m_k(cell, t_k) * cell.volume_m3
+            / solver.cell_heat_capacity_j_k(cell, t_k)
+    }
+
+    // frankensim-jm0o9.1.12.1's sphere: the oven's yukon potato with its face held at the site's
+    // saturation temperature. Inputs only (the F2861 steam heavy-load request's piece radius,
+    // start temperature and site pressure); no measured outcome is read.
+    const SPHERE_RADIUS_M: f64 = 0.025_061_172_493_451_026;
+    const SPHERE_T0_K: f64 = 297.122_222_222_222_2;
+    const SPHERE_P_SITE_PA: f64 = 99_559.670_796_832_81;
+    const SPHERE_FACE_K: f64 = 372.63;
+    const SPHERE_H_C: f64 = 1.0e5;
+
+    /// Steps `body` with its face held at the site's saturation temperature until its first cell
+    /// reaches 195 F, and returns that time over the analytic series' time for the mean over the
+    /// same ball at diffusivity `alpha`. The true centre's series time is logged beside it.
+    fn sphere_ratio(stage: &str, cells: usize, dt: f64, body: &mut FoodBody, alpha: f64) -> f64 {
+        let target_k = (195.0 - 32.0) / 1.8 + 273.15;
+        let theta = (target_k - SPHERE_FACE_K) / (SPHERE_T0_K - SPHERE_FACE_K);
+        let face = Surface::Contact {
+            t_k: SPHERE_FACE_K,
+            h_c_w_m2_k: SPHERE_H_C,
+        };
+        // Bi from the solver's conductivity at the run's mean temperature; at Bi of a few
+        // thousand the series barely depends on it.
+        let k = body.solver().cell_thermal_conductivity_w_m_k(
+            &body.state().cells[0],
+            0.5 * (SPHERE_T0_K + SPHERE_FACE_K),
+        );
+        let bi = SPHERE_H_C * SPHERE_RADIUS_M / k;
+        let r1 = first_cell_radius_fraction(body, SPHERE_RADIUS_M);
+        let t_model = first_cell_crossing_s(body, face, SPHERE_P_SITE_PA, dt, target_k);
+        let r2 = SPHERE_RADIUS_M * SPHERE_RADIUS_M;
+        let t_ball = sphere_fo_at(bi, theta, r1) * r2 / alpha;
+        let t_centre = sphere_fo_at(bi, theta, 0.0) * r2 / alpha;
+        let ratio = t_model / t_ball;
+        println!(
+            "case=fixed-face-sphere stage={stage} cells={cells} dt_s={dt} \
+             first_cell_r_mm={:.3} bi={bi:.0} alpha_m2_s={alpha:.6e} t_model={t_model:.1} \
+             t_analytic={t_ball:.1} t_analytic_centre={t_centre:.1} ratio={ratio:.5}",
+            r1 * SPHERE_RADIUS_M * 1e3
+        );
+        ratio
+    }
+
+    /// Step 1's run: constant properties (the conduction material) on `cells` cells, against the
+    /// series at the solver's own alpha (k V / C_app at the start).
+    fn constant_sphere_ratio(cells: usize, dt: f64) -> f64 {
+        let mut body = FoodBody::from_material(
+            conduction_material(),
+            FoodGeometry::Sphere {
+                radius_m: SPHERE_RADIUS_M,
+            },
+            cells,
+            SPHERE_T0_K,
+            1.0,
+            Vec::new(),
+        )
+        .expect("body");
+        let alpha = solver_alpha(&body, SPHERE_T0_K);
+        sphere_ratio("constant", cells, dt, &mut body, alpha)
+    }
+
+    /// Step 2's run: the yukon card as the oven runs it (12 cells, 1 s), against the series at
+    /// alpha averaged over the run's temperatures from the solver's own properties.
+    fn potato_sphere_ratio() -> f64 {
+        let yukon = FoodSpec {
+            card: FoodCard::parse(
+                "potato-yukon-gold",
+                embedded_food_card("potato-yukon-gold").expect("embedded yukon card"),
+            )
+            .expect("card"),
+            family: ClosureFamily::PlantTissue,
+            geometry: FoodGeometry::Sphere {
+                radius_m: SPHERE_RADIUS_M,
+            },
+            n_cells: 12,
+        };
+        let mut body = FoodBody::new(&yukon, SPHERE_T0_K, 0.068_5).expect("yukon body");
+        let temps: Vec<f64> = (0..=15)
+            .map(|i| SPHERE_T0_K + (SPHERE_FACE_K - SPHERE_T0_K) * f64::from(i) / 15.0)
+            .collect();
+        let alphas: Vec<f64> = temps.iter().map(|&t| solver_alpha(&body, t)).collect();
+        let mean = alphas.windows(2).map(|w| 0.5 * (w[0] + w[1])).sum::<f64>() / 15.0;
+        println!(
+            "case=fixed-face-sphere stage=potato-properties alpha_start={:.6e} alpha_face={:.6e} \
+             alpha_mean={mean:.6e}",
+            alphas[0], alphas[15]
+        );
+        sphere_ratio("potato", 12, 1.0, &mut body, mean)
+    }
+
+    /// frankensim-jm0o9.1.12.1, step 1 (a solver check): the food solver's first cell against
+    /// the analytic series' mean over the same ball, at constant properties. Refined to 192
+    /// cells at 0.1 s the solver is within 1 % of the series, and its error falls as the grid is
+    /// refined from the oven's 12 cells through 48 to 192. The oven's own resolution is held to
+    /// 1 % by the ignored test below. Step 2 (the potato card) is printed here and held by the
+    /// other ignored test.
+    #[test]
+    fn fixed_face_sphere_converges_to_the_analytic_series() {
+        let errors: Vec<f64> = [(12, 1.0), (48, 0.25), (192, 0.1)]
+            .into_iter()
+            .map(|(cells, dt)| (constant_sphere_ratio(cells, dt) - 1.0).abs())
+            .collect();
+        assert!(errors[2] < 0.01, "step 1 at 192 cells: errors {errors:?}");
+        assert!(
+            errors[0] > errors[1] && errors[1] > errors[2],
+            "step 1 does not converge with the grid: errors {errors:?}"
+        );
+        potato_sphere_ratio();
+    }
+
+    /// frankensim-jm0o9.1.12.1, step 1 at the oven's resolution (12 cells, 1 s): within 1 % of
+    /// the series. Open: fs-porous places each conduction node at its cell's face midpoint, and
+    /// on the oven's graded grid (a 6.6 mm centre ball) the first cell crosses about 4 % late.
+    #[test]
+    #[ignore = "frankensim-jm0o9.1.12.1 is open: conduction nodes at face midpoints"]
+    fn fixed_face_sphere_at_the_ovens_resolution_is_within_one_percent() {
+        let ratio = constant_sphere_ratio(12, 1.0);
+        assert!((ratio - 1.0).abs() < 0.01, "step 1 at 12 cells: {ratio}");
+    }
+
+    /// frankensim-jm0o9.1.12.1, step 2 (a constitutive sensitivity): the yukon card's
+    /// temperature-dependent properties, within 3 % of the series at the run's averaged alpha.
+    /// Open: the bead diagnoses step 2 only after step 1 passes at the oven's resolution.
+    #[test]
+    #[ignore = "frankensim-jm0o9.1.12.1 is open: step 2 waits for step 1"]
+    fn fixed_face_potato_sphere_is_within_three_percent() {
+        let ratio = potato_sphere_ratio();
+        assert!((ratio - 1.0).abs() < 0.03, "step 2: {ratio}");
+    }
+
     fn potato_fry(n: usize) -> FoodSpec {
         FoodSpec {
             card: FoodCard::parse("potato-russet-fry-cut", POTATO).expect("card"),
