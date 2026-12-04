@@ -39,6 +39,31 @@ fn port_projection_work_refuses_before_static_pair_integration() {
 }
 
 #[test]
+fn parallel_regular_assembly_matches_serial_after_cancellation() {
+    let surface = SpherePanels::icosphere(1.0, 1).unwrap();
+    let prepared = Prepared::new(&surface, 0.9, budget(), || false).unwrap();
+    let (serial, _) = prepared.assemble(0.9, &mut || false).unwrap();
+
+    let mut polls = 0;
+    let cancelled = crate::helmholtz::with_dense_workers(2, || {
+        prepared.assemble(0.9, &mut || {
+            polls += 1;
+            polls > surface.areas().len()
+        })
+    });
+    assert!(matches!(cancelled, Err(HelmholtzError::Cancelled)));
+
+    let (parallel, _) = crate::helmholtz::with_dense_workers(2, || {
+        prepared.assemble(0.9, &mut || false)
+    }).unwrap();
+    assert_eq!(serial.len(), parallel.len());
+    for (a, b) in serial.iter().zip(&parallel) {
+        assert_eq!(a.re.to_bits(), b.re.to_bits());
+        assert_eq!(a.im.to_bits(), b.im.to_bits());
+    }
+}
+
+#[test]
 fn g1_sphere_impedance_and_point_pressure_converge_without_authored_resistance() {
     let mut previous=f64::INFINITY;
     for level in [0,1] {

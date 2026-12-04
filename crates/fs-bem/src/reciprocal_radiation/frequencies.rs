@@ -13,12 +13,25 @@ pub(crate) fn on_frequency_workers<T: Send, E: From<HelmholtzError> + Send>(
     cancelled: &mut impl FnMut() -> bool,
     solve: &(impl Fn(usize, f64, &mut dyn FnMut() -> bool) -> Result<T, E> + Sync),
 ) -> Result<Vec<Result<T, E>>, E> {
+    on_ordered_workers(omegas.len(), workers, cancelled, &|index, cancelled| {
+        solve(index, omegas[index], cancelled)
+    })
+}
+
+/// Compute independent jobs on scoped workers and return in index order
+/// through the first failure.
+pub(super) fn on_ordered_workers<T: Send, E: From<HelmholtzError> + Send>(
+    count: usize,
+    workers: usize,
+    cancelled: &mut impl FnMut() -> bool,
+    solve: &(impl Fn(usize, &mut dyn FnMut() -> bool) -> Result<T, E> + Sync),
+) -> Result<Vec<Result<T, E>>, E> {
     let next = AtomicUsize::new(0);
     let first_failure = AtomicUsize::new(usize::MAX);
     let stop = AtomicBool::new(false);
     let (next, first_failure, stop) = (&next, &first_failure, &stop);
     let inner_workers = dense_workers() / workers;
-    let mut outcomes: Vec<Option<Result<T, E>>> = omegas.iter().map(|_| None).collect();
+    let mut outcomes: Vec<Option<Result<T, E>>> = (0..count).map(|_| None).collect();
     std::thread::scope(|scope| {
         // The channel disconnects once all workers finish.
         let (running, finished) = channel::<()>();
@@ -30,11 +43,11 @@ pub(crate) fn on_frequency_workers<T: Send, E: From<HelmholtzError> + Send>(
                     let mut mine = Vec::new();
                     loop {
                         let index = next.fetch_add(1, Relaxed);
-                        if index >= omegas.len() || index > first_failure.load(Relaxed) {
+                        if index >= count || index > first_failure.load(Relaxed) {
                             break mine;
                         }
                         let outcome = with_dense_workers(inner_workers, || {
-                            solve(index, omegas[index], &mut || {
+                            solve(index, &mut || {
                                 stop.load(Relaxed) || index > first_failure.load(Relaxed)
                             })
                         });
@@ -69,9 +82,9 @@ pub(crate) fn on_frequency_workers<T: Send, E: From<HelmholtzError> + Send>(
     if stop.load(Relaxed) {
         return Err(HelmholtzError::Cancelled.into());
     }
-    let mut ordered = Vec::with_capacity(omegas.len());
+    let mut ordered = Vec::with_capacity(count);
     for outcome in outcomes {
-        let outcome = outcome.expect("every frequency below the first failure ran");
+        let outcome = outcome.expect("every job below the first failure ran");
         let failed = outcome.is_err();
         ordered.push(outcome);
         if failed {

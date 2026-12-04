@@ -97,6 +97,36 @@ fn add_upper_real(h: &mut [C64], n: usize, i: usize, j: usize, value: f64) {
     h[i.min(j) * n + i.max(j)].re += value;
 }
 
+type RegularPair = (Pair, [f64; 3], [f64; 3]);
+
+fn integrate_regular_pair(a: &Facet, b: &Facet, k: f64, same: bool, mut pair: Pair) -> RegularPair {
+    let mut kij = [0.0; 3];
+    let mut kji = [0.0; 3];
+    for x in &a.samples {
+        for y in &b.samples {
+            let d = sub(x.point, y.point);
+            let r = norm(d);
+            let weight = x.weight * y.weight;
+            let (g, derivative) = regular_real(k, r);
+            pair.single += weight * g;
+            for u in 0..3 {
+                for v in 0..3 {
+                    pair.shape[u][v] += weight * x.shape[u] * y.shape[v] * g;
+                }
+            }
+            if !same {
+                let forward = weight * derivative * dot(b.normal, d);
+                let reverse = weight * derivative * dot(a.normal, d);
+                for u in 0..3 {
+                    kij[u] += forward * y.shape[u];
+                    kji[u] -= reverse * x.shape[u];
+                }
+            }
+        }
+    }
+    (pair, kij, kji)
+}
+
 impl<'s> Prepared<'s> {
     /// Prepare the same supplied closed triangles, without changing geometry.
     /// Cancellation is checked before allocation and between triangle pairs.
@@ -208,7 +238,7 @@ impl<'s> Prepared<'s> {
 
     fn assemble(&self,k:f64,cancelled:&mut impl FnMut()->bool)->Result<(Vec<C64>,Vec<Wave>),HelmholtzError> {
         let nf=self.facets.len();let nv=self.vertices;let n=self.unknowns();
-        let mut h=zeroed(n*n,C64::ZERO)?;let mut at=0;
+        let mut h=zeroed(n*n,C64::ZERO)?;
         // Accumulate the original upper entries in pair order. The Gram
         // assembly fills the lower triangle once after adding outgoing waves.
         for i in 0..nf {
@@ -217,40 +247,7 @@ impl<'s> Prepared<'s> {
                 h[a * n + nv + i] = C64::from_re(self.k0[i * nv + a]);
             }
         }
-        for i in 0..nf {for j in i..nf {
-            poll(cancelled)?;
-            let a=&self.facets[i];let b=&self.facets[j];
-            let mut pair=self.pairs[at];at+=1;
-            let mut kij=[0.0;3];let mut kji=[0.0;3];
-            for x in &a.samples {for y in &b.samples {
-                let d=sub(x.point,y.point);let r=norm(d);let weight=x.weight*y.weight;
-                let (g,derivative)=regular_real(k,r);
-                pair.single+=weight*g;
-                for u in 0..3 {for v in 0..3 {pair.shape[u][v]+=weight*x.shape[u]*y.shape[v]*g;}}
-                if i!=j {
-                    let forward=weight*derivative*dot(b.normal,d);
-                    let reverse=weight*derivative*dot(a.normal,d);
-                    for u in 0..3 {
-                        kij[u]+=forward*y.shape[u];
-                        kji[u]-=reverse*x.shape[u];
-                    }
-                }
-            }}
-            h[(nv + i) * n + nv + j] = C64::from_re(pair.single);
-            for u in 0..3 {
-                h[b.ids[u] * n + nv + i].re += kij[u];
-                if i != j {
-                    h[a.ids[u] * n + nv + j].re += kji[u];
-                }
-                for v in 0..3 {
-                    if i==j && v<u {continue;}
-                    let moment=if i==j {0.5*pair.shape[u][v]+0.5*pair.shape[v][u]}else{pair.shape[u][v]};
-                    let value=k*k*dot(a.normal,b.normal)*moment-dot(a.curl[u],b.curl[v])*pair.single;
-                    let multiplicity=if i!=j && a.ids[u]==b.ids[v] {2.0}else{1.0};
-                    add_upper_real(&mut h, n, a.ids[u], b.ids[v], multiplicity * value);
-                }
-            }
-        }}
+        self.assemble_regular(k, &mut h, cancelled)?;
         let waves=self.waves(k,cancelled)?;
         add_gram(&mut h,n,k,&waves,cancelled)?;
         for row in h.chunks_exact(n) {
@@ -258,6 +255,97 @@ impl<'s> Prepared<'s> {
             if row.iter().any(|v|!finite(*v)) {return Err(bad("nonfinite reciprocal frequency operator"));}
         }
         Ok((h,waves))
+    }
+
+    fn assemble_regular(
+        &self,
+        k: f64,
+        matrix: &mut [C64],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), HelmholtzError> {
+        let panels = self.facets.len();
+        // At most 32 rows in flight. The retained static cache is unchanged.
+        let workers = if cfg!(target_arch = "wasm32") {
+            1
+        } else {
+            crate::helmholtz::dense_workers().min(panels).min(32)
+        };
+        if workers == 1 {
+            let mut index = 0;
+            for i in 0..panels {
+                for j in i..panels {
+                    poll(cancelled)?;
+                    let update = integrate_regular_pair(
+                        &self.facets[i], &self.facets[j], k, i == j, self.pairs[index],
+                    );
+                    self.add_regular_pair(matrix, k, i, j, update);
+                    index += 1;
+                }
+            }
+            return Ok(());
+        }
+
+        // Pair integration is independent. Add each row in the original i,j
+        // order because pairs can share vertex entries in the dense matrix.
+        for first in (0..panels).step_by(workers) {
+            let count = (panels - first).min(workers);
+            let integrate = |row, cancelled: &mut dyn FnMut() -> bool| {
+                let i = first + row;
+                let offset = i * (2 * panels - i + 1) / 2;
+                let mut updates = Vec::new();
+                updates.try_reserve_exact(panels - i).map_err(|_| {
+                    HelmholtzError::AllocationFailed { what: "reciprocal regular pair row" }
+                })?;
+                for j in i..panels {
+                    if cancelled() {
+                        return Err(HelmholtzError::Cancelled);
+                    }
+                    updates.push(integrate_regular_pair(
+                        &self.facets[i], &self.facets[j], k, i == j, self.pairs[offset + j - i],
+                    ));
+                }
+                Ok(updates)
+            };
+            let rows = frequencies::on_ordered_workers(count, count, cancelled, &integrate)?;
+            for (row, updates) in rows.into_iter().enumerate() {
+                poll(cancelled)?;
+                let i = first + row;
+                for (j, update) in (i..panels).zip(updates?) {
+                    self.add_regular_pair(matrix, k, i, j, update);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_regular_pair(&self, matrix: &mut [C64], k: f64, i: usize, j: usize, update: RegularPair) {
+        let (pair, kij, kji) = update;
+        let unknowns = self.unknowns();
+        let vertices = self.vertices;
+        let a = &self.facets[i];
+        let b = &self.facets[j];
+
+        matrix[(vertices + i) * unknowns + vertices + j] = C64::from_re(pair.single);
+        for u in 0..3 {
+            matrix[b.ids[u] * unknowns + vertices + i].re += kij[u];
+            if i != j {
+                matrix[a.ids[u] * unknowns + vertices + j].re += kji[u];
+            }
+            for v in 0..3 {
+                if i == j && v < u {
+                    continue;
+                }
+                let moment = if i == j {
+                    0.5 * pair.shape[u][v] + 0.5 * pair.shape[v][u]
+                } else {
+                    pair.shape[u][v]
+                };
+                let value = k * k * dot(a.normal, b.normal) * moment
+                    - dot(a.curl[u], b.curl[v]) * pair.single;
+                let multiplicity = if i != j && a.ids[u] == b.ids[v] { 2.0 } else { 1.0 };
+                add_upper_real(matrix, unknowns, a.ids[u], b.ids[v], multiplicity * value);
+            }
+        }
     }
 
     /// Solve a whole source batch with one complex symmetric operator/factor.
