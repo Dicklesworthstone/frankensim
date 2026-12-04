@@ -17,6 +17,9 @@
  * energy books (preheat, idle, cooking and standby kWh) closing on the metered electricity and gas,
  * and on some day a preheat and a thermostat or burner cycle. A model declared but never switched
  * on fails that rule, and more oil in the fryer moves the digest and its preheat.
+ * `commissary_fried_3200` adds baskets of frozen fries to that fryer, run from the food cards
+ * compiled into the module (frankensim-jm0o9.2.2); a model with loads on a day type must show
+ * cooking energy that day.
  */
 
 import test from "node:test";
@@ -37,8 +40,10 @@ const EXEMPLARS = [
   "fine_dining_950",
   "commissary_catering_3200",
   "commissary_models_3200",
+  "commissary_fried_3200",
 ];
 const PHYSICS_EXEMPLAR = "commissary_models_3200";
+const PHYSICS_EXEMPLARS = [PHYSICS_EXEMPLAR, "commissary_fried_3200"];
 // One therm [kWh], and the report's three-decimal rounding over a book of four phases and the
 // electric meter (half a Wh each) and the gas meter (half a millitherm), as natively.
 const THERM_KWH = 105_505_585.2576 / 3.6e6;
@@ -57,7 +62,9 @@ function physicsCoverage(request, report) {
   const ran = [];
   for (const id of Object.keys(models).sort()) {
     let [operated, steps, cycles, preheatKwh, meteredKwh] = [false, 0, 0, 0, 0];
+    let [loads, cookingKwh] = [0, 0];
     for (const day of days) {
+      if (typeof day.day_type !== "string") throw new Error("a bill day type has no name");
       if (!Array.isArray(day.appliances)) throw new Error("a bill day type has no appliances");
       const row = day.appliances.find((r) => r.fixture_id === id);
       if (!row) throw new Error(`${id}: no appliance row on a day type`);
@@ -75,17 +82,24 @@ function physicsCoverage(request, report) {
       if (Math.abs(phases - metered) > BOOK_SLACK_KWH) {
         throw new Error(`${id}: its phases add to ${phases.toFixed(3)} kWh against ${metered.toFixed(3)} kWh metered`);
       }
+      const dayLoads = schedule.day_types?.[day.day_type]?.appliances?.[id]?.loads?.length ?? 0;
+      if (dayLoads > 0 && c <= 0) {
+        throw new Error(`${id}: ${dayLoads} loads on ${day.day_type} but no cooking energy, so no food ran`);
+      }
       operated ||= p > 0 && n > 0;
       steps += dayTypeSteps;
+      loads += dayLoads;
       cycles += n;
       preheatKwh += p;
+      cookingKwh += c;
       meteredKwh += metered;
     }
     if (!operated) {
       throw new Error(`${id}: its model is declared but never ran (no preheat and no cycle on any day type)`);
     }
     ran.push(
-      `${id}:steps=${steps}:cycles=${cycles}:preheat_kwh=${preheatKwh.toFixed(3)}:metered_kwh=${meteredKwh.toFixed(3)}`,
+      `${id}:steps=${steps}:cycles=${cycles}:loads=${loads}:preheat_kwh=${preheatKwh.toFixed(3)}` +
+        `:cooking_kwh=${cookingKwh.toFixed(3)}:metered_kwh=${meteredKwh.toFixed(3)}`,
     );
   }
   return ran;
@@ -144,7 +158,7 @@ for (const name of EXEMPLARS) {
       report_html_sha256: sha256(html),
     };
     const physics = physicsCoverage(JSON.parse(request), JSON.parse(run));
-    if (name === PHYSICS_EXEMPLAR) assert.equal(physics.length, 2, `a fryer and a range model: ${physics}`);
+    if (PHYSICS_EXEMPLARS.includes(name)) assert.equal(physics.length, 2, `a fryer and a range model: ${physics}`);
     console.log(
       `case=kitchen-wasm-parity side=wasm exemplar=${name}` +
         ` kitchen_run native=${want.kitchen_run_sha256} wasm=${got.kitchen_run_sha256} bytes=${bytes(run)}` +
@@ -178,6 +192,19 @@ test("a declared model that never runs fails the physics check", async () => {
     (e) => {
       console.log(`case=kitchen-wasm-parity-negative side=wasm error=${e.message}`);
       return e.message.startsWith("range-6b-2: ");
+    },
+  );
+});
+
+test("loads without cooking energy fail the physics check", async () => {
+  const { kitchenRun } = await load();
+  const fried = fixtureRequest("commissary_fried_3200");
+  const report = JSON.parse(kitchenRun(JSON.stringify(fixtureRequest(PHYSICS_EXEMPLAR))));
+  assert.throws(
+    () => physicsCoverage(fried, report),
+    (e) => {
+      console.log(`case=kitchen-wasm-parity-negative-food side=wasm error=${e.message}`);
+      return e.message.startsWith("fryer-twin-1: 32 loads on production but no cooking energy");
     },
   );
 });

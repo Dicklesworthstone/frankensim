@@ -168,8 +168,13 @@ impl FoodCard {
 /// A request kept outside the repository (a temporary directory, a build host's scratch) still
 /// finds the cards of the repository it runs in.
 ///
+/// A card no ancestor holds falls back to the build's own copy ([`EMBEDDED_FOOD_CARDS`]), so a
+/// build without the repository (the browser's, which has no file system) still runs the foods
+/// the kitchen uses; a card file on disk always wins, so a native run reads the same bytes.
+///
 /// # Errors
-/// The id is not a plain card name, or no ancestor of either holds the card.
+/// The id is not a plain card name, or no ancestor of either holds the card and the build does
+/// not carry it.
 pub fn find_food_card(start: &Path, id: &str) -> FoodResult<(PathBuf, String)> {
     if id.is_empty()
         || !id
@@ -197,12 +202,72 @@ pub fn find_food_card(start: &Path, id: &str) -> FoodResult<(PathBuf, String)> {
             dir = d.parent();
         }
     }
+    if let Some(text) = embedded_food_card(id) {
+        let path = Path::new("data/matdb/kitchen-v1/foods")
+            .join(id)
+            .join("constitutive.tsv");
+        return Ok((path, text.to_owned()));
+    }
     Err(format!(
         "no data/matdb/kitchen-v1/foods/{id}/constitutive.tsv above `{}` or the working \
-         directory `{}`",
+         directory `{}`, and this build carries only {}",
         start.display(),
-        cwd.display()
+        cwd.display(),
+        EMBEDDED_FOOD_CARDS
+            .iter()
+            .map(|(k, _)| *k)
+            .collect::<Vec<_>>()
+            .join(", ")
     ))
+}
+
+/// `(id, card text)` for each food card in the build, in id order.
+macro_rules! food_cards {
+    ($($id:literal),* $(,)?) => {
+        &[$((
+            $id,
+            include_str!(concat!(
+                "../../../data/matdb/kitchen-v1/foods/",
+                $id,
+                "/constitutive.tsv"
+            )),
+        )),*]
+    };
+}
+
+/// The food cards compiled into the build (bead `frankensim-jm0o9.2.2`), byte for byte the
+/// files under `data/matdb/kitchen-v1/foods/`: the 19 of the 70 that the repository's kitchens,
+/// references and tests name (21,483 bytes of text). [`find_food_card`] falls back to them when
+/// no card file is on disk.
+pub const EMBEDDED_FOOD_CARDS: &[(&str, &str)] = food_cards![
+    "beef-brisket-flat",
+    "beef-ground-80-20-patty",
+    "beef-ribeye-steak",
+    "beef-top-sirloin",
+    "bread-dough-lean-70pct",
+    "carrot-raw",
+    "cheese-cheddar-aged",
+    "chicken-breast-skinless",
+    "chicken-drumstick",
+    "chicken-thigh-skin-on",
+    "chicken-wing-whole",
+    "potato-fry-shoestring-frozen",
+    "potato-russet-fry-cut",
+    "potato-russet-whole",
+    "potato-yukon-gold",
+    "rice-long-grain-cooked",
+    "salmon-atlantic-fillet",
+    "sauce-marinara-tomato",
+    "shrimp-raw-peeled",
+];
+
+/// The build's copy of food card `id`, if it carries one.
+#[must_use]
+pub fn embedded_food_card(id: &str) -> Option<&'static str> {
+    EMBEDDED_FOOD_CARDS
+        .binary_search_by(|(k, _)| (*k).cmp(id))
+        .ok()
+        .map(|i| EMBEDDED_FOOD_CARDS[i].1)
 }
 
 /// Which `fs-porous` preset supplies the closures a food card does not carry.
@@ -1334,6 +1399,44 @@ mod tests {
         assert!(err.contains("proximate.vg_n"), "{err}");
         assert!(find_food_card(Path::new("."), "../etc").is_err());
         assert!(ClosureFamily::parse("fish").is_err());
+    }
+
+    /// Every card the build carries is its file byte for byte and parses; the list is in id
+    /// order (the lookup bisects it); a card that is neither on disk nor in the build is refused
+    /// with the list of the cards the build does carry.
+    #[test]
+    fn embedded_food_cards_are_their_files_byte_for_byte() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut bytes = 0;
+        for (i, (id, text)) in EMBEDDED_FOOD_CARDS.iter().enumerate() {
+            let path = root
+                .join("data/matdb/kitchen-v1/foods")
+                .join(id)
+                .join("constitutive.tsv");
+            let file = std::fs::read_to_string(&path).expect("card file");
+            assert_eq!(
+                *text,
+                file,
+                "{id}: the build's copy differs from {}",
+                path.display()
+            );
+            FoodCard::parse(id, text).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(embedded_food_card(id), Some(*text), "{id}");
+            if i > 0 {
+                assert!(EMBEDDED_FOOD_CARDS[i - 1].0 < *id, "{id} is out of order");
+            }
+            bytes += text.len();
+        }
+        println!(
+            "case=embedded-food-cards cards={} bytes={bytes}",
+            EMBEDDED_FOOD_CARDS.len()
+        );
+        assert_eq!(embedded_food_card("no-such-food"), None);
+        let err = find_food_card(Path::new("."), "no-such-food").unwrap_err();
+        assert!(
+            err.contains("this build carries only beef-brisket-flat, "),
+            "{err}"
+        );
     }
 
     /// Water-like constant-property slab, conduction only.

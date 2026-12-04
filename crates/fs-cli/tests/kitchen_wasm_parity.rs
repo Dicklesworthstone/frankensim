@@ -18,6 +18,9 @@
 //! (preheat, idle, cooking and standby kWh) closing on the metered electricity and gas, and on
 //! some day a preheat and a thermostat or burner cycle. A declared model that never ran fails that
 //! check, and more oil in the fryer moves both the digest and the fryer's preheat energy.
+//! `commissary_fried_3200` adds baskets of frozen fries to that fryer: the food cards compiled into
+//! the build (frankensim-jm0o9.2.2) let the browser run them, and a model with loads on a day type
+//! must show cooking energy that day (the food was in the oil).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,17 +33,21 @@ use fs_cli::kitchen_run::KITCHEN_RUN_REPORT_FILE;
 use fs_cli::kitchen_whatif::{KITCHEN_WHATIF_FILE, KITCHEN_WHATIF_HTML};
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
-const EXEMPLARS: [&str; 6] = [
+const EXEMPLARS: [&str; 7] = [
     "mall_qsr_400",
     "freestanding_qsr_1450",
     "fast_casual_1100",
     "fine_dining_950",
     "commissary_catering_3200",
     "commissary_models_3200",
+    "commissary_fried_3200",
 ];
 
 /// The exemplar whose appliances run their physics models.
 const PHYSICS_EXEMPLAR: &str = "commissary_models_3200";
+
+/// The exemplars that run a fryer and a range model (the second with fried loads).
+const PHYSICS_EXEMPLARS: [&str; 2] = [PHYSICS_EXEMPLAR, "commissary_fried_3200"];
 
 /// One therm [kWh] (105.505585 MJ, the HHV therm the bill uses).
 const THERM_KWH: f64 = 105_505_585.257_6 / 3.6e6;
@@ -77,9 +84,20 @@ fn object_mut<'a>(v: &'a mut JsonValue, path: &[&str]) -> &'a mut BTreeMap<Strin
 /// did not run. Every fixture `operation.schedule.models` names needs, on every day type, a row
 /// with its model's step count (one step per schedule step over the whole day) and its energy
 /// books (preheat, idle, cooking and standby kWh, adding up to the metered electricity and gas),
-/// and on some day type a preheat and at least one thermostat or burner cycle.
+/// and on some day type a preheat and at least one thermostat or burner cycle. A day type that
+/// gives a model food loads must show that model cooking that day.
 fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<String>, String> {
     let schedule = key(request, "operation").and_then(|o| key(o, "schedule"));
+    let loads_on = |day_type: &str, id: &str| match schedule
+        .and_then(|s| key(s, "day_types"))
+        .and_then(|d| key(d, day_type))
+        .and_then(|d| key(d, "appliances"))
+        .and_then(|a| key(a, id))
+        .and_then(|a| key(a, "loads"))
+    {
+        Some(JsonValue::Array(loads)) => loads.len(),
+        _ => 0,
+    };
     let Some(JsonValue::Object(models)) = schedule.and_then(|s| key(s, "models")) else {
         return Ok(Vec::new());
     };
@@ -93,8 +111,11 @@ fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<Strin
     let mut ran = Vec::new();
     for id in models.keys() {
         let (mut operated, mut cycles, mut preheat_kwh, mut metered_kwh) = (false, 0.0, 0.0, 0.0);
-        let mut steps = 0.0;
+        let (mut steps, mut loads, mut cooking_kwh) = (0.0, 0, 0.0);
         for day in days {
+            let Some(JsonValue::String(day_type)) = key(day, "day_type") else {
+                return Err("a bill day type has no name".to_owned());
+            };
             let Some(JsonValue::Array(rows)) = key(day, "appliances") else {
                 return Err("a bill day type has no appliances".to_owned());
             };
@@ -126,10 +147,18 @@ fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<Strin
                     "{id}: its phases add to {phases:.3} kWh against {metered:.3} kWh metered"
                 ));
             }
+            let day_loads = loads_on(day_type, id);
+            if day_loads > 0 && c <= 0.0 {
+                return Err(format!(
+                    "{id}: {day_loads} loads on {day_type} but no cooking energy, so no food ran"
+                ));
+            }
             operated |= p > 0.0 && n > 0.0;
             steps += day_type_steps;
+            loads += day_loads;
             cycles += n;
             preheat_kwh += p;
+            cooking_kwh += c;
             metered_kwh += metered;
         }
         if !operated {
@@ -138,8 +167,8 @@ fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<Strin
             ));
         }
         ran.push(format!(
-            "{id}:steps={steps}:cycles={cycles}:preheat_kwh={preheat_kwh:.3}:\
-             metered_kwh={metered_kwh:.3}"
+            "{id}:steps={steps}:cycles={cycles}:loads={loads}:preheat_kwh={preheat_kwh:.3}:\
+             cooking_kwh={cooking_kwh:.3}:metered_kwh={metered_kwh:.3}"
         ));
     }
     Ok(ran)
@@ -228,7 +257,7 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
         );
         let physics = physics_coverage(&json_file(&request), &report_of(&run_json))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        if name == PHYSICS_EXEMPLAR {
+        if PHYSICS_EXEMPLARS.contains(&name) {
             assert_eq!(
                 physics.len(),
                 2,
@@ -317,6 +346,21 @@ fn a_declared_model_that_never_runs_fails_the_physics_check() {
     let err = physics_coverage(&request, &report).expect_err("a model that never ran is caught");
     println!("case=kitchen-wasm-parity-negative error={err}");
     assert!(err.starts_with("range-6b-2: "), "{err}");
+}
+
+/// The planted negative of the food rule: the fried exemplar's loads read against the report of
+/// the same kitchen without them (no basket went in, so the fryer never cooked) fail by name.
+#[test]
+fn loads_without_cooking_energy_fail_the_physics_check() {
+    let fried = json_file(&fixtures().join("commissary_fried_3200.request.json"));
+    let plain = json_file(&fixtures().join(format!("{PHYSICS_EXEMPLAR}.request.json")));
+    let report = report_of(&run_report("no-food", &plain));
+    let err = physics_coverage(&fried, &report).expect_err("loads that never cooked are caught");
+    println!("case=kitchen-wasm-parity-negative-food error={err}");
+    assert!(
+        err.starts_with("fryer-twin-1: 32 loads on production but no cooking energy"),
+        "{err}"
+    );
 }
 
 /// The magnitude check: a quarter more oil in each vat moves the report's digest and the fryer's
