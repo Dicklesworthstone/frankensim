@@ -35,6 +35,7 @@ pub mod newton;
 pub mod predicates;
 pub mod power;
 pub mod taylor;
+pub mod triangle;
 
 /// Exponential attenuation without a libm error assumption.
 ///

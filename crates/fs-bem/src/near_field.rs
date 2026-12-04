@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path="near_field_velocity.rs"]
 mod velocity;
 pub use velocity::{FirstOrder, VectorObservation};
+mod scene;
+pub use scene::validate_scene_components;
 // The same near-field kernels, with three linearly interpolated source values.
 // Only the reciprocal owner binds these rows to its P1/P0 solution identity.
 pub(crate) mod linear;

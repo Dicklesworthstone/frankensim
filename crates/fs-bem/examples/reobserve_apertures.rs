@@ -16,6 +16,8 @@
 //! Each `obstacle_triangle` row supplies three outward-wound xyz vertices
 //! (nine tab-separated coordinates in metres). Obstacles require a solver
 //! row and must be closed, disjoint from each other and from the lathed body.
+//! An optional `obstacle_clearance_m` row supplies the minimum surface gap
+//! between these components, inclusive, in metres.
 //! Both `bake` and `harmonics` solve them together with the apertures.
 //! An optional `rigid_floor` row supplies a point on the plane, its inward
 //! unit normal, and the positive scene clearance in metres, all tab-separated.
@@ -91,6 +93,7 @@ struct Body {
     wall_refinement: Option<ApertureRefinement>,
     solver: Option<IterativeOptions>,
     obstacles: Vec<[[f64; 3]; 3]>,
+    obstacle_clearance_m: f64,
     floor: Option<Floor>,
 }
 
@@ -129,6 +132,10 @@ impl Body {
         let mut triangles = Vec::with_capacity(total);
         triangles.extend_from_slice(lathed_triangles);
         triangles.extend_from_slice(&self.obstacles);
+        if !self.obstacles.is_empty() {
+            fs_bem::near_field::validate_scene_components(&triangles, self.obstacle_clearance_m)
+                .map_err(|e| format!("mesh: {e}"))?;
+        }
         if let Some(floor) = &self.floor {
             for i in 0..count {
                 let triangle = triangles[i];
@@ -399,6 +406,7 @@ fn parse_body(text: &str) -> Res<Body> {
     let mut wall_refinement = None;
     let mut solver = None;
     let mut obstacles = Vec::new();
+    let mut obstacle_clearance = None;
     let mut floor = None;
     for line in lines {
         let f = fields(line);
@@ -431,6 +439,13 @@ fn parse_body(text: &str) -> Res<Body> {
                 });
             }
             ("solver", 5..=7) if solver.is_none() => solver = Some(parse_solver(&f)?),
+            ("obstacle_clearance_m", 2) if obstacle_clearance.is_none() => {
+                let gap = num(f[1], "obstacle clearance")?;
+                if gap <= 0.0 {
+                    return Err("body: obstacle clearance must be positive".into());
+                }
+                obstacle_clearance = Some(gap);
+            }
             ("rigid_floor", 8) if floor.is_none() => {
                 let mut values = [0.0; 7];
                 for (value, field) in values.iter_mut().zip(&f[1..]) {
@@ -490,6 +505,7 @@ fn parse_body(text: &str) -> Res<Body> {
         wall_refinement,
         solver,
         obstacles,
+        obstacle_clearance_m: obstacle_clearance.unwrap_or(0.0),
         floor,
         spec: LathedApertureSpec {
             profile,

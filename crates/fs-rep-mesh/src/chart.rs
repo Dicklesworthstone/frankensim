@@ -269,6 +269,30 @@ impl Bvh {
         dx * dx + dy * dy + dz * dz
     }
 
+    /// Visit original triangle indices in leaves that meet `bounds`. The
+    /// visitor checks the precise triangle and can terminate early with `Break`.
+    pub fn visit_box<B>(
+        &self,
+        bounds: &Aabb,
+        mut visit: impl FnMut(usize) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        let mut stack = vec![0u32];
+        while let Some(ni) = stack.pop() {
+            let node = &self.nodes[ni as usize];
+            if node.bounds.intersection(bounds).is_none() {
+                continue;
+            }
+            if node.leaf_count == 0 {
+                stack.extend([node.a, node.b]);
+            } else {
+                for i in node.a..node.a + node.leaf_count {
+                    visit(self.order[i as usize] as usize)?;
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
     /// Closest distance from `p` to any triangle (branch-and-bound).
     #[must_use]
     pub fn closest_distance(&self, soup: &Soup, p: Point3) -> f64 {

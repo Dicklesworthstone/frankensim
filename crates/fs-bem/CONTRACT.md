@@ -2643,8 +2643,11 @@ tolerance, the leaf capacity, and the GMRES tolerance. Omitting that row
 selects the original dense observer. The `iterative` route accepts optional
 M2L and near-pair cache budgets in bytes, in that order. The existing caches
 reuse evaluated kernels when they fit the declared budgets. Each obstacle row
-supplies nine coordinates in metres, in outward vertex order. The scene author supplies
-disjoint, non-self-intersecting closed components.
+supplies nine coordinates in metres, in outward vertex order. Each component
+is a closed, non-self-intersecting solid. Scene preparation checks for crossing,
+touching and nesting between components with the shared exact triangle
+predicate and the mesh bounding-volume tree. An optional `obstacle_clearance_m`
+row imposes a positive, inclusive triangle-surface gap in metres.
 
 `bake` and `harmonics` append the obstacle triangles to the lathed geometry,
 extend the original aperture velocity traces by zero, and bind the complete
