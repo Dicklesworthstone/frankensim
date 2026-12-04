@@ -1927,3 +1927,221 @@ fn fry_trace_replays_the_bubble_coefficient_under_both_jg_conventions() {
     // Less heat in, a slower cook.
     assert!(ratio > 1.0 && elasticity < 0.0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic (frankensim-jm0o9.1.10): the idle day's cold zone, and the declared test condition
+// ---------------------------------------------------------------------------------------------
+
+/// Where the diagnostic reads the cold zone [s]: the bead's window.
+const COLD_ZONE_WINDOW_S: (f64, f64) = (3_955.0, 10_688.0);
+
+/// The fryer of [`predict_idle`], its set point at `setpoint_k`.
+fn idle_spec(r: &Reference, preset: &Preset, setpoint_k: f64) -> FryerSpec {
+    FryerSpec {
+        rated_w: preset.rated_w,
+        element_rated_v: 208.0,
+        supply_v: num(&r.raw, "idle.test_v"),
+        active_oil_kg: preset.active_kg,
+        coldzone_oil_kg: preset.coldzone_kg,
+        vat_width_m: r.vat_w_m,
+        vat_depth_m: r.vat_d_m,
+        vat_height_m: r.vat_h_m,
+        setpoint_k,
+        frypot_sheet_m: FRYPOT_SHEET_14GA_M,
+        thermostat_differential_k: IDLE_DIFFERENTIAL_F / 1.8,
+        sensor_tau_s: IDLE_SENSOR_TAU_S,
+        oil: OilCardV1::canola_refined(),
+    }
+}
+
+/// The idle day of [`predict_idle`] at `spec`: the whole-cycle window and, over it, the mean
+/// electric power and the mean fry-zone oil temperature.
+fn idle_day(spec: &FryerSpec, room_k: f64, p_pa: f64) -> (f64, f64, f64, f64) {
+    let day = OperatingDay {
+        horizon_s: IDLE_END_S,
+        step_s: STEP_S,
+        room_k,
+        p_pa,
+        on: vec![(0.0, IDLE_END_S)],
+        setpoints: Vec::new(),
+        settings: Vec::new(),
+        loads: Vec::new(),
+    };
+    let trace =
+        with_cx(|cx| run_day(&DayAppliance::Fryer(spec.clone()), &day, cx)).expect("idle day");
+    let (start, end, _) = trace
+        .whole_cycles(&trace.electric_w, IDLE_SETTLE_S, IDLE_END_S)
+        .expect("the thermostat cycles at idle");
+    (
+        start,
+        end,
+        trace.mean_over(&trace.electric_w, start, end),
+        trace.mean_over(&trace.medium_k, start, end),
+    )
+}
+
+/// frankensim-jm0o9.1.10: the F1361 idle day's cold zone, and the declared test condition.
+///
+/// The day is driven step by step through the vat itself with `FryerRun::step`'s thermostat and
+/// no food, which reads the cold-zone temperature the day trace does not carry. Planted check: its
+/// electric power and fry-zone oil equal `run_day`'s, step for step, and its rate equals the
+/// graded prediction's. Then the declared test condition (on the bead before the run): the set
+/// point is offset, by bisection, until the model's mean fry-zone oil over the graded window equals
+/// the report's average oil temperature (idle.oil_f), the thermostat otherwise unchanged. That
+/// matches the report's condition, never the graded rate: the measured rate is not read. The
+/// committed request is unchanged; the declared condition lands with the regrade after the
+/// before-baseline.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn idle_cold_zone_and_the_declared_oil_temperature() {
+    let dir = repo_root().join("data/kitchens/references/astm-f1361");
+    let mut refs: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("references directory")
+        .map(|e| e.expect("dir entry").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    refs.sort();
+    assert!(!refs.is_empty(), "no F1361 references");
+    let preset = load_preset();
+    for path in &refs {
+        let r = load_reference(path);
+        let p = barometric_pressure_pa(r.elevation_m).expect("ISA pressure");
+        let spec = idle_spec(&r, &preset, r.idle_oil_k);
+        let graded = predict_idle(&r, &preset, p);
+
+        // The replica: the vat stepped as FryerRun::step steps it for an idle day.
+        let (mut t_s, mut electric_w, mut oil_k, mut cold_k, mut cz_w) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut ua_w_k = f64::NAN;
+        with_cx(|cx| {
+            let mut vat = FryerVat::new(&spec, r.idle_room_k).expect("fryer vat");
+            ua_w_k = vat.cold_zone_ua_w_k;
+            let (full_w, half) = (spec.full_input_w(), 0.5 * spec.thermostat_differential_k);
+            let (mut sensor_k, mut heater_on, mut t) = (r.idle_room_k, false, 0.0_f64);
+            while t < IDLE_END_S - 1.0e-9 {
+                let dt = STEP_S.min(IDLE_END_S - t);
+                if sensor_k <= spec.setpoint_k - half {
+                    heater_on = true;
+                } else if sensor_k >= spec.setpoint_k + half {
+                    heater_on = false;
+                }
+                let heater_w = if heater_on { full_w } else { 0.0 };
+                let st = vat
+                    .step(dt, heater_w, &[], r.idle_room_k, p, cx)
+                    .expect("vat step");
+                assert!(
+                    (st.dt_s - dt).abs() <= 1e-12,
+                    "the vat shortened an idle step"
+                );
+                t += dt;
+                sensor_k = st.t_liq_after_k
+                    + (sensor_k - st.t_liq_after_k) * (-dt / spec.sensor_tau_s).exp();
+                t_s.push(t);
+                electric_w.push(heater_w);
+                oil_k.push(st.t_liq_after_k);
+                cold_k.push(st.t_coldzone_after_k);
+                cz_w.push(vat.cold_zone_ua_w_k * (st.t_liq_after_k - st.t_coldzone_after_k));
+            }
+        });
+        let day = OperatingDay {
+            horizon_s: IDLE_END_S,
+            step_s: STEP_S,
+            room_k: r.idle_room_k,
+            p_pa: p,
+            on: vec![(0.0, IDLE_END_S)],
+            setpoints: Vec::new(),
+            settings: Vec::new(),
+            loads: Vec::new(),
+        };
+        let trace =
+            with_cx(|cx| run_day(&DayAppliance::Fryer(spec.clone()), &day, cx)).expect("idle day");
+        assert_eq!(trace.t_s.len(), t_s.len(), "{}: step count", r.id);
+        for (i, (a, b)) in trace.electric_w.iter().zip(&electric_w).enumerate() {
+            assert!(a.to_bits() == b.to_bits(), "{}: power at step {i}", r.id);
+        }
+        for (i, (a, b)) in trace.medium_k.iter().zip(&oil_k).enumerate() {
+            assert!(a.to_bits() == b.to_bits(), "{}: oil at step {i}", r.id);
+        }
+        let (start, end, rate_w, mean_oil_k) = idle_day(&spec, r.idle_room_k, p);
+        assert!(
+            (rate_w - graded.rate_w).abs() <= 1e-9 * graded.rate_w,
+            "{}: {rate_w} against the graded {}",
+            r.id,
+            graded.rate_w
+        );
+
+        // The cold zone over the bead's window.
+        let (w0, w1) = COLD_ZONE_WINDOW_S;
+        let in_window: Vec<usize> = (0..t_s.len())
+            .filter(|&i| t_s[i] > w0 && t_s[i] <= w1)
+            .collect();
+        let pick = |v: &[f64]| in_window.iter().map(|&i| v[i]).collect::<Vec<f64>>();
+        let (cold, heat) = (pick(&cold_k), pick(&cz_w));
+        let n = cold.len() as f64;
+        let (lo, hi) = cold
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| {
+                (a.min(x), b.max(x))
+            });
+        let samples: Vec<String> = in_window
+            .iter()
+            .filter(|&&i| (t_s[i] - w0).rem_euclid(900.0) < 0.5 * STEP_S)
+            .map(|&i| format!("{:.0}:{:.2}", t_s[i], cold_k[i]))
+            .collect();
+        println!(
+            "case=fryer-idle-cold-zone id={} window_s={w0}..{w1} cold_zone_k_min={lo:.2} \
+             mean={:.2} max={hi:.2} first={:.2} last={:.2} heat_into_cold_zone_w_mean={:.2} \
+             ua_w_k={ua_w_k} samples={}",
+            r.id,
+            cold.iter().sum::<f64>() / n,
+            cold[0],
+            cold[cold.len() - 1],
+            heat.iter().sum::<f64>() / n,
+            samples.join(",")
+        );
+        assert!(
+            lo > r.idle_room_k && hi < r.idle_oil_k,
+            "{}: cold zone {lo}..{hi}",
+            r.id
+        );
+
+        // The declared test condition: the set point offset that brings the mean oil over the
+        // graded window to the report's average oil temperature.
+        println!(
+            "case=fryer-idle-oil id={} setpoint_k={:.3} mean_oil_k={mean_oil_k:.3} \
+             report_oil_k={:.3} excess_k={:+.3} rate_w={rate_w:.2} window_s={start:.0}..{end:.0}",
+            r.id,
+            spec.setpoint_k,
+            r.idle_oil_k,
+            mean_oil_k - r.idle_oil_k
+        );
+        let excess = |offset: f64| {
+            let s = idle_spec(&r, &preset, r.idle_oil_k + offset);
+            let (_, _, rate, mean) = idle_day(&s, r.idle_room_k, p);
+            (mean - r.idle_oil_k, rate)
+        };
+        let (mut a, mut b) = (-10.0_f64, 0.0_f64);
+        assert!(
+            excess(a).0 < 0.0 && mean_oil_k > r.idle_oil_k,
+            "{}: no bracket",
+            r.id
+        );
+        for _ in 0..16 {
+            let mid = 0.5 * (a + b);
+            if excess(mid).0 > 0.0 {
+                b = mid;
+            } else {
+                a = mid;
+            }
+        }
+        let offset = 0.5 * (a + b);
+        let (left, declared_rate_w) = excess(offset);
+        println!(
+            "case=fryer-idle-declared id={} offset_k={offset:+.4} \
+             mean_oil_minus_report_k={left:+.5} rate_w={declared_rate_w:.2} change_w={:+.2}",
+            r.id,
+            declared_rate_w - rate_w
+        );
+        assert!(left.abs() < 0.01, "{}: the offset leaves {left} K", r.id);
+    }
+}
