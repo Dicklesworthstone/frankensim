@@ -27,7 +27,7 @@
     <main id="workspace" tabindex="-1">
       <section class="page-heading"><div><p class="eyebrow">THE LOCAL PHYSICS WORKSPACE</p><h1>Make the invisible visible<span>.</span></h1>
         <p class="lede">Explore a specimen. Follow the energy. Hear the difference.</p></div>
-        <div class="import-actions"><button id="run-system" class="button secondary">▶ Run system scene</button><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
+        <div class="import-actions"><button id="run-assembly" class="button secondary">▶ Run assembly</button><button id="run-system" class="button secondary">▶ Run system scene</button><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
       <div class="workspace-grid">
         <aside class="panel inspector" aria-labelledby="experiment-heading">
           <div class="panel-heading"><span class="eyebrow">01 / EXPERIMENT</span><span class="tag">NATIVE RUST</span></div>
@@ -56,6 +56,7 @@
                 <thead><tr><th>Part</th><th>Origin</th></tr></thead>
                 <tbody>
                   <tr><th>Temperatures, stress &amp; pressure</th><td>Core solve (<code>fs-couple</code> <code>heated_section_sound</code>; <code>server.mjs</code>)</td></tr>
+                  <tr><th>Canonical <code>.fsim</code> gallery runs</th><td>Core solve (<code>fs-cli run</code> + <code>explain</code> with pinned tracked packs; <code>server.mjs</code>, <code>assembly-gallery.mjs</code>)</td></tr>
                   <tr><th>Imported mesh fields</th><td>Data from <code>fs-viz</code> VTU writer, verbatim (<code>import-vtu.mjs</code>)</td></tr>
                   <tr><th>Cutaway, traces &amp; playback</th><td>Display &amp; signal analysis only (<code>app.mjs</code>, <code>visuals.mjs</code>)</td></tr>
                   <tr><th>Test fixtures</th><td>Test doubles, not physics evidence (<code>tests/</code>)</td></tr>

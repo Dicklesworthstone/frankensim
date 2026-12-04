@@ -1,7 +1,8 @@
 # FrankenSim Observatory
 
 A local browser workspace for physical results. Native experiments run `fs-couple`'s
-existing `heated_section_sound` executable or self-contained `fs-cli` system scenes;
+existing `heated_section_sound` executable, self-contained `fs-cli` system scenes, or
+tracked canonical `.fsim` gallery assemblies via `frankensim run` + `explain`;
 there is no JavaScript physics surrogate. JSON/CSV visualization also works without
 a Rust toolchain.
 
@@ -11,7 +12,8 @@ a Rust toolchain.
 |---|---|---|
 | Layer temperatures and stresses, the receiver pressure | core solve: fs-couple's `heated_section_sound` example, run as one native child process | `server.mjs` (runs it), `protocol.mjs` (parses its output) |
 | Native system channels and full report | core solve: `fs-cli` executes the authored system scene; the report is retained unchanged while selected channels are plotted | `server.mjs`, `system-scene.mjs`, `import-files.mjs` |
-| Generic assembly analysis | imported native `explain` or probe-series output, preserving every probe value and the original report | `analysis-data.mjs`, `analysis-ui.mjs` |
+| Canonical `.fsim` gallery runs | core solve: `fs-cli run` + `explain` executed locally on tracked `examples/assemblies/*.fsim` files with server-pinned tracked card packs | `server.mjs`, `assembly-gallery.mjs`, `analysis-data.mjs` |
+| Generic assembly analysis | local or imported native `explain` or probe-series output, preserving every probe value and the original report | `analysis-data.mjs`, `analysis-ui.mjs` |
 | Imported mesh fields | ASCII VTU/VTR values and explicitly timed PVD collections, displayed as recorded | `import-vtu.mjs`, `import-files.mjs`, `MESH_FIELDS.md` |
 | Cutaway, traces, spectrum, listening | display and signal analysis only. The cutaway's cross-section is exaggerated and each layer shows one uniform value | `app.mjs`, `visuals.mjs` |
 | Test fixtures | test doubles, not physics evidence | `tests/` |
@@ -71,8 +73,9 @@ Errors and cancellation preserve the previous accepted result and the scene draf
 This route supports small self-contained mechanical, electrical, thermal, control
 and scalar hydraulic models. Examples include `examples/system/dc_motor.json`,
 `parallel_rlc.json`, `heated_body.json`, `feedback_position.json` and
-`driven_oscillator.json`. Canonical `.fsim` assemblies, external material packs and
-rigid networks use the native CLI separately. Admission is bounded to a 1 MiB scene,
+`driven_oscillator.json`. Tracked canonical `.fsim` gallery assemblies run directly
+through **Run assembly** (below); arbitrary external material pack paths and custom
+CLI workflows use the native CLI separately. Admission is bounded to a 1 MiB scene,
 64 elements, 256 connections, 100,000 planned steps, 32,768 samples and a conservative
 200,000 recorded-value forecast. The complete native report is limited to 8 MiB.
 
@@ -92,10 +95,27 @@ also retain their full report within the existing 3 MiB browser-storage budget;
 restored reports are validated and remain labeled **Restored**, not authenticated
 native results. Export the full report for durable retention.
 
-## Inspect canonical assembly analyses
+## Run and inspect canonical `.fsim` assemblies
 
-The generic `.fsim` path can produce transient, modal, harmonic and stationary
-analyses. After running an assembly with the native CLI, save its explanation:
+Choose **Run assembly** above the workspace (or in the command palette) to execute any
+of the 20 tracked gallery assemblies under `examples/assemblies/*.fsim` directly
+through the local `frankensim` executable (`fs-cli`):
+
+- The server owns a static allow-list (`assembly-gallery.mjs`) mapping each gallery ID
+  to its tracked `.fsim` file, allowed analysis modes (`transient`, `modal`, `harmonic`,
+  `stationary`), and server-pinned tracked card packs (`.fsmcdpk`, `.fsintpk`, `.fsmatpk`).
+  The browser never supplies filesystem or pack paths.
+- You can inspect or edit the `.fsim` text in the dialog to run counterfactuals
+  (for example changing spring stiffness, removing the Otis leaf spring, or changing
+  pocket-watch oil temperature) inside a private temporary directory without modifying
+  repository files.
+- `POST /api/assembly/run` executes `frankensim --json run` followed by
+  `frankensim --json explain` under the shared single-job slot, cancellation handler,
+  and 60-second execution budget, validates the returned explanation, and opens it
+  directly in the Analysis Workspace (labeled **Local engine**) with full probe charts,
+  8-term requirement verdicts, baseline pinning, and raw report export.
+
+You can also run an assembly manually with the native CLI and save its explanation:
 
 ```sh
 frankensim --json run examples/assemblies/forced_oscillator.fsim assembly.db
