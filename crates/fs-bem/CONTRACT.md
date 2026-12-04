@@ -2636,6 +2636,11 @@ physical loading domain.
 
 ### Native aperture observation scenes
 
+The `wall_binding` value `projected_with_end_rim` uses projected wall apertures
+and meshes a centred end aperture with a fitted rim. Its driven disc has the
+declared area and the surrounding annulus is rigid. The same binding works
+with local wall refinement, `bake`, and `harmonics`.
+
 The `reobserve_apertures` example reads optional `solver` and
 `obstacle_triangle` rows in the existing body TSV. A solver row gives the
 route (`iterative` or `directional`), the interpolation order or directional

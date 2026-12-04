@@ -6,6 +6,7 @@
 //! It writes OUT.kernels (pressure kernels only) and OUT.json.
 //! A tab-separated `wall_binding\tprojected` body row selects area-projected
 //! cylindrical wall traces for both `bake` and `harmonics`.
+//! `projected_with_end_rim` also fits the end-cap mesh to the declared mouth radius.
 //! The optional `wall_refinement` row supplies levels, neighbor layers and a
 //! maximum panel count for those projected traces.
 //! The optional `solver\titerative\tORDER\tLEAF_CAPACITY\tGMRES_TOL` row
@@ -43,6 +44,7 @@ use fs_bem::helmholtz::{
 use fs_bem::lathed_apertures::{
     LathedApertureBody, LathedApertureSpec, WallAperture, lathed_aperture_body,
     lathed_aperture_body_projected, lathed_aperture_body_projected_refined,
+    lathed_aperture_body_with_end_rim,
 };
 use fs_bem::observation_transfers::{
     BemObservation, IterativeBoundaryObservation, IterativeDirectivityOptions,
@@ -89,12 +91,19 @@ fn json_str(s: &str) -> String {
 struct Body {
     spec: LathedApertureSpec,
     medium: Medium,
-    project_wall: bool,
+    wall_binding: WallBinding,
     wall_refinement: Option<ApertureRefinement>,
     solver: Option<IterativeOptions>,
     obstacles: Vec<[[f64; 3]; 3]>,
     obstacle_clearance_m: f64,
     floor: Option<Floor>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WallBinding {
+    Centroid,
+    Projected,
+    ProjectedWithEndRim,
 }
 
 struct Floor {
@@ -104,16 +113,19 @@ struct Floor {
 
 impl Body {
     fn mesh(&self) -> Res<LathedApertureBody> {
-        let result = if let Some(refinement) = self.wall_refinement {
-            lathed_aperture_body_projected_refined(
+        let result = match (self.wall_binding, self.wall_refinement) {
+            (WallBinding::Centroid, _) => lathed_aperture_body(&self.spec),
+            (WallBinding::Projected, None) => lathed_aperture_body_projected(&self.spec),
+            (WallBinding::Projected, Some(refinement)) => lathed_aperture_body_projected_refined(
                 &self.spec,
                 refinement,
                 &CancelGate::new_clock_free(),
-            )
-        } else if self.project_wall {
-            lathed_aperture_body_projected(&self.spec)
-        } else {
-            lathed_aperture_body(&self.spec)
+            ),
+            (WallBinding::ProjectedWithEndRim, refinement) => lathed_aperture_body_with_end_rim(
+                &self.spec,
+                refinement,
+                &CancelGate::new_clock_free(),
+            ),
         };
         let mut mesh = result.map_err(|e| format!("mesh: {e}"))?;
         if self.obstacles.is_empty() && self.floor.is_none() {
@@ -402,7 +414,7 @@ fn parse_body(text: &str) -> Res<Body> {
     }
     let (mut density, mut speed, mut around, mut step, mut fine) = (None, None, None, None, None);
     let (mut profile, mut wall, mut end) = (Vec::new(), Vec::new(), None);
-    let mut project_wall = None;
+    let mut wall_binding = None;
     let mut wall_refinement = None;
     let mut solver = None;
     let mut obstacles = Vec::new();
@@ -418,10 +430,11 @@ fn parse_body(text: &str) -> Res<Body> {
             ("around", 2) => around = Some(f[1].parse::<usize>().map_err(|e| e.to_string())?),
             ("axial_step_m", 2) => step = Some(num(f[1], "axial step")?),
             ("aperture_step_m", 2) => fine = Some(num(f[1], "aperture step")?),
-            ("wall_binding", 2) if project_wall.is_none() => {
-                project_wall = Some(match f[1] {
-                    "centroid" => false,
-                    "projected" => true,
+            ("wall_binding", 2) if wall_binding.is_none() => {
+                wall_binding = Some(match f[1] {
+                    "centroid" => WallBinding::Centroid,
+                    "projected" => WallBinding::Projected,
+                    "projected_with_end_rim" => WallBinding::ProjectedWithEndRim,
                     _ => return Err(format!("body: unknown wall binding {:?}", f[1])),
                 });
             }
@@ -489,8 +502,8 @@ fn parse_body(text: &str) -> Res<Body> {
             _ => return Err(format!("body: unknown or malformed row {line:?}")),
         }
     }
-    let project_wall = project_wall.unwrap_or(false);
-    if wall_refinement.is_some() && !project_wall {
+    let wall_binding = wall_binding.unwrap_or(WallBinding::Centroid);
+    if wall_refinement.is_some() && wall_binding == WallBinding::Centroid {
         return Err("body: wall_refinement requires projected wall binding".into());
     }
     if !obstacles.is_empty() && solver.is_none() {
@@ -501,7 +514,7 @@ fn parse_body(text: &str) -> Res<Body> {
     }
     let missing = |what: &str| format!("body: {what} row required");
     Ok(Body {
-        project_wall,
+        wall_binding,
         wall_refinement,
         solver,
         obstacles,

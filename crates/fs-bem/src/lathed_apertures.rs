@@ -1,7 +1,7 @@
 //! Closed lathed exterior bodies carrying named aperture patches, for the
 //! exterior observation of solved aperture volume flows.
 //!
-//! The body is the existing [`lathe_profile`] closed soup with axial stations
+//! The body is the existing [`crate::radiation_bake::lathe_profile`] closed soup with axial stations
 //! refined around every wall aperture. The default binding selects panels by
 //! centroid. The projected binding integrates circular footprints on
 //! cylindrical wall sections before averaging the velocity on each panel.
@@ -12,7 +12,7 @@ use crate::helmholtz::{
     HelmholtzError,
     aperture::{Aperture, ApertureRefinement, refine_aperture_supports},
 };
-use crate::{BemError, panel3d::SpherePanels, radiation_bake::lathe_profile};
+use crate::{BemError, panel3d::SpherePanels, radiation_bake::lathe_profile_with_mouth};
 use fs_exec::CancelGate;
 use fs_math::det;
 
@@ -73,7 +73,7 @@ fn radius_at(profile: &[(f64, f64)], x: f64) -> f64 {
 /// A degenerate profile or nonadvancing step, an aperture outside the wall,
 /// an empty or overlapping aperture, or a surface the panel constructor refuses.
 pub fn lathed_aperture_body(spec: &LathedApertureSpec) -> Result<LathedApertureBody, BemError> {
-    mesh_and_bind(spec, false)
+    mesh_and_bind(spec, Binding::Centroid)
 }
 
 /// Mesh the body and bind circular wall apertures by area projection.
@@ -91,7 +91,28 @@ pub fn lathed_aperture_body(spec: &LathedApertureSpec) -> Result<LathedApertureB
 pub fn lathed_aperture_body_projected(
     spec: &LathedApertureSpec,
 ) -> Result<LathedApertureBody, BemError> {
-    mesh_and_bind(spec, true)
+    mesh_and_bind(spec, Binding::Projected)
+}
+
+/// Mesh projected wall apertures and a centred end aperture with a fitted rim.
+/// The cap is split into a driven disc of the declared area and a rigid
+/// annulus. Optional local refinement uses the same wall support refiner.
+///
+/// # Errors
+/// Invalid geometry, a mouth beyond the end cap, a refinement budget refusal,
+/// or cooperative cancellation.
+pub fn lathed_aperture_body_with_end_rim(
+    spec: &LathedApertureSpec,
+    refinement: Option<ApertureRefinement>,
+    gate: &CancelGate,
+) -> Result<LathedApertureBody, BemError> {
+    check_refinement_cancel(gate)?;
+    let body = mesh_and_bind(spec, Binding::ProjectedWithEndRim)?;
+    check_refinement_cancel(gate)?;
+    match refinement {
+        Some(options) => refine_projected_body(spec, body, options, gate),
+        None => Ok(body),
+    }
 }
 
 /// Model circular wall apertures on a locally refined closed body.
@@ -108,13 +129,27 @@ pub fn lathed_aperture_body_projected_refined(
     options: ApertureRefinement,
     gate: &CancelGate,
 ) -> Result<LathedApertureBody, BemError> {
-    const OPERATION: &str = "lathed aperture refinement";
+    check_refinement_cancel(gate)?;
+    refine_projected_body(spec, lathed_aperture_body_projected(spec)?, options, gate)
+}
+
+const REFINEMENT: &str = "lathed aperture refinement";
+
+fn check_refinement_cancel(gate: &CancelGate) -> Result<(), BemError> {
     if gate.is_requested() {
         return Err(BemError::Cancelled {
-            operation: OPERATION,
+            operation: REFINEMENT,
         });
     }
-    let mut body = lathed_aperture_body_projected(spec)?;
+    Ok(())
+}
+
+fn refine_projected_body(
+    spec: &LathedApertureSpec,
+    mut body: LathedApertureBody,
+    options: ApertureRefinement,
+    gate: &CancelGate,
+) -> Result<LathedApertureBody, BemError> {
     let mut ports = Vec::with_capacity(body.traces.len());
     for (a, shape) in spec.wall.iter().zip(body.traces.drain(..spec.wall.len())) {
         let (sine, cosine) = det::sin_cos(a.azimuth_rad);
@@ -138,10 +173,10 @@ pub fn lathed_aperture_body_projected_refined(
         refine_aperture_supports(&body.surface, &ports, &selected, options, gate).map_err(
             |error| match error {
                 HelmholtzError::Cancelled => BemError::Cancelled {
-                    operation: OPERATION,
+                    operation: REFINEMENT,
                 },
                 HelmholtzError::WorkCap { panels } => BemError::WorkEnvelopeExceeded {
-                    operation: OPERATION,
+                    operation: REFINEMENT,
                     requested: panels,
                     max: options.maximum_panels,
                 },
@@ -174,7 +209,7 @@ pub fn lathed_aperture_body_projected_refined(
         {
             if index % 256 == 0 && gate.is_requested() {
                 return Err(BemError::Cancelled {
-                    operation: OPERATION,
+                    operation: REFINEMENT,
                 });
             }
             if *fraction > 0.0 {
@@ -197,11 +232,7 @@ pub fn lathed_aperture_body_projected_refined(
         }
         *area = normalize_coverage(&mut port.shape, surface.areas())?;
     }
-    if gate.is_requested() {
-        return Err(BemError::Cancelled {
-            operation: OPERATION,
-        });
-    }
+    check_refinement_cancel(gate)?;
     body.surface = surface;
     body.traces = ports.into_iter().map(|port| port.shape).collect();
     Ok(body)
@@ -234,10 +265,18 @@ fn normalize_coverage(coverage: &mut [f64], areas: &[f64]) -> Result<f64, BemErr
     Ok(area)
 }
 
+#[derive(PartialEq, Eq)]
+enum Binding {
+    Centroid,
+    Projected,
+    ProjectedWithEndRim,
+}
+
 fn mesh_and_bind(
     spec: &LathedApertureSpec,
-    project_wall: bool,
+    binding: Binding,
 ) -> Result<LathedApertureBody, BemError> {
+    let project_wall = binding != Binding::Centroid;
     let profile = &spec.profile;
     if profile.len() < 2
         || spec.around < 8
@@ -258,6 +297,18 @@ fn mesh_and_bind(
         }
     }
     let (x0, x1) = (profile[0].0, profile[profile.len() - 1].0);
+    let end_radius = profile[profile.len() - 1].1;
+    if binding == Binding::ProjectedWithEndRim {
+        if let Some((_, radius)) = &spec.end {
+            if !radius.is_finite() || *radius <= 0.0 || *radius > end_radius {
+                return Err(bad(
+                    "end aperture",
+                    *radius,
+                    "positive and inside the lathed end",
+                ));
+            }
+        }
+    }
     for a in &spec.wall {
         if a.name.is_empty()
             || !(a.radius_m.is_finite() && a.radius_m > 0.0 && a.azimuth_rad.is_finite())
@@ -321,7 +372,10 @@ fn mesh_and_bind(
     } else {
         None
     };
-    let lathed = lathe_profile(&stations, spec.around)
+    let mouth_radius = spec.end.as_ref().and_then(|(_, radius)| {
+        (binding == Binding::ProjectedWithEndRim && *radius < end_radius).then_some(facet * radius)
+    });
+    let lathed = lathe_profile_with_mouth(&stations, spec.around, mouth_radius)
         .map_err(|_| bad("profile", f64::NAN, "the lathe refused the stations"))?;
     let wall_panels = 2 * spec.around * (stations.len() - 1);
     let mouth_start = lathed.mouth_start;
@@ -383,7 +437,9 @@ fn mesh_and_bind(
             .enumerate()
             .map(|(i, c)| {
                 f64::from(u8::from(
-                    i >= mouth_start && det::hypot(c[1], c[2]) <= *radius,
+                    i >= mouth_start
+                        && (binding == Binding::ProjectedWithEndRim
+                            || det::hypot(c[1], c[2]) <= *radius),
                 ))
             })
             .collect();
@@ -625,6 +681,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fitted_end_rim_has_the_declared_area_and_closed_winding() {
+        let gate = CancelGate::new_clock_free();
+        let radius = 0.00635;
+        let area = core::f64::consts::PI * radius * radius;
+        for (around, step) in [(12, 0.003), (20, 0.002), (28, 0.0015)] {
+            let mut declaration = spec(around, step);
+            declaration.profile = vec![(0.0, 0.00955), (0.3, 0.00955)];
+            declaration.end = Some(("end".into(), radius));
+            let body = lathed_aperture_body_with_end_rim(&declaration, None, &gate).unwrap();
+            assert!((body.patch_areas_m2[2] / area - 1.0).abs() < 1e-12);
+            let mut flow = 0.0;
+            for (i, &velocity) in body.traces[2].iter().enumerate() {
+                if velocity > 0.0 {
+                    assert_eq!(body.surface.normals()[i], [1.0, 0.0, 0.0]);
+                    assert!((velocity * area - 1.0).abs() < 1e-12);
+                    flow += velocity * body.surface.areas()[i];
+                }
+            }
+            assert!((flow - 1.0).abs() < 1e-12);
+            let triangles = body.surface.triangles().unwrap();
+            assert_eq!(crate::near_field::components(triangles).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn fitted_full_end_keeps_the_original_panels_and_trace() {
+        let mut declaration = spec(16, 0.002);
+        declaration.end = Some(("end".into(), 0.01));
+        let old = lathed_aperture_body_projected(&declaration).unwrap();
+        let gate = CancelGate::new_clock_free();
+        let body = lathed_aperture_body_with_end_rim(&declaration, None, &gate).unwrap();
+        assert_eq!(old.surface.triangles(), body.surface.triangles());
+        assert_eq!(old.traces, body.traces);
+        declaration.end = Some(("end".into(), 0.011));
+        assert!(lathed_aperture_body_with_end_rim(&declaration, None, &gate).is_err());
     }
 
     #[test]

@@ -346,6 +346,17 @@ pub fn lathe_profile(
     profile: &[(f64, f64)],
     circumferential: usize,
 ) -> Result<LathedBell, HelmholtzError> {
+    lathe_profile_with_mouth(profile, circumferential, None)
+}
+
+/// Close the mouth with a driven disc and a rigid annulus on the same plane.
+/// `mouth_radius` is the radius of the faceted rim, in the profile's units.
+/// The driven panels are still the final suffix of the triangle soup.
+pub(crate) fn lathe_profile_with_mouth(
+    profile: &[(f64, f64)],
+    circumferential: usize,
+    mouth_radius: Option<f64>,
+) -> Result<LathedBell, HelmholtzError> {
     if profile.len() < 2 || circumferential < 8 {
         return Err(HelmholtzError::BadParameter {
             what: "lathe needs >= 2 profile stations and >= 8 around",
@@ -357,6 +368,13 @@ pub fn lathe_profile(
     {
         return Err(HelmholtzError::BadParameter {
             what: "profile x must increase and radii stay positive",
+        });
+    }
+    let (mouth_x, outer_radius) = profile[profile.len() - 1];
+    let driven_radius = mouth_radius.unwrap_or(outer_radius);
+    if !(driven_radius > 0.0 && driven_radius <= outer_radius) {
+        return Err(HelmholtzError::BadParameter {
+            what: "lathe mouth rim must lie inside the end cap",
         });
     }
     let ring = |x: f64, r: f64| -> Vec<[f64; 3]> {
@@ -386,29 +404,32 @@ pub fn lathe_profile(
     // every BM row's Re Z negative by a near-constant offset).
     let mean_axial_step =
         (profile[profile.len() - 1].0 - profile[0].0) / (profile.len() - 1) as f64;
-    let cap = |x: f64, r_cap: f64, outward_plus_x: bool, triangles: &mut Vec<[[f64; 3]; 3]>| {
-        let m = ((r_cap / mean_axial_step.max(1e-9)).ceil() as usize).max(1);
-        // Preserve the declared wall rim exactly: (r_cap * m) / m can
-        // differ by one ulp, leaving an open seam in the triangle topology.
+    let cap = |x: f64,
+               r_cap: f64,
+               r_driven: f64,
+               outward_plus_x: bool,
+               triangles: &mut Vec<[[f64; 3]; 3]>| {
+        let radial_step = mean_axial_step.max(1e-9);
+        let inside = ((r_driven / radial_step).ceil() as usize).max(1);
+        let outside = ((r_cap - r_driven) / radial_step).ceil() as usize;
+        let m = inside + outside;
+        // Keep both rims exact. The outer rim must share the wall's vertices.
         let radii: Vec<f64> = (0..=m)
             .map(|i| {
                 if i == m {
                     r_cap
+                } else if i == inside {
+                    r_driven
+                } else if i < inside {
+                    r_driven * i as f64 / inside as f64
                 } else {
-                    r_cap * i as f64 / m as f64
+                    r_driven + (r_cap - r_driven) * (i - inside) as f64 / outside as f64
                 }
             })
             .collect();
-        let ring_at = |r: f64| -> Vec<[f64; 3]> {
-            (0..circumferential)
-                .map(|j| {
-                    let th = core::f64::consts::TAU * j as f64 / circumferential as f64;
-                    [x, r * th.cos(), r * th.sin()]
-                })
-                .collect()
-        };
+        let start = triangles.len();
         let center = [x, 0.0, 0.0];
-        let inner = ring_at(radii[1]);
+        let inner = ring(x, radii[1]);
         for j in 0..circumferential {
             let jn = (j + 1) % circumferential;
             if outward_plus_x {
@@ -418,8 +439,8 @@ pub fn lathe_profile(
             }
         }
         for i in 1..m {
-            let a = ring_at(radii[i]);
-            let b = ring_at(radii[i + 1]);
+            let a = ring(x, radii[i]);
+            let b = ring(x, radii[i + 1]);
             for j in 0..circumferential {
                 let jn = (j + 1) % circumferential;
                 if outward_plus_x {
@@ -431,18 +452,21 @@ pub fn lathe_profile(
                 }
             }
         }
+        let driven = (2 * inside - 1) * circumferential;
+        if outside != 0 {
+            triangles[start..].rotate_left(driven);
+        }
+        triangles.len() - driven
     };
     // Throat cap at min x, outward normal -x.
-    cap(profile[0].0, profile[0].1, false, &mut triangles);
-    // Mouth cap at max x, outward normal +x — the DRIVEN piston, kept
-    // LAST so the mask is a suffix.
-    let mouth_start = triangles.len();
     cap(
-        profile[profile.len() - 1].0,
-        profile[profile.len() - 1].1,
-        true,
+        profile[0].0,
+        profile[0].1,
+        profile[0].1,
+        false,
         &mut triangles,
     );
+    let mouth_start = cap(mouth_x, outer_radius, driven_radius, true, &mut triangles);
     Ok(LathedBell {
         triangles,
         mouth_start,
