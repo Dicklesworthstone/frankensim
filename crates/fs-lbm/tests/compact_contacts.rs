@@ -60,6 +60,10 @@ fn source_contact(
         QuantitySpec, Temperature,
         semantic::{QuantityKind, SemanticType, ValueForm},
     };
+    let kelvin = QuantitySpec::semantic(SemanticType::new(
+        QuantityKind::AbsoluteTemperature,
+        ValueForm::Static,
+    ));
     let mut claims = ClaimSet::new();
     claims
         .insert_claim(PropertyClaim {
@@ -72,9 +76,11 @@ fn source_contact(
                     .to_vec(),
                 dims: DIMS,
             },
+            // Typed as the query point types TA and TB: fs-matdb does not
+            // treat an untyped axis as a wildcard for a typed query.
             validity: ValidityDomain::unconstrained()
-                .with("TA", case_span[0], case_span[1])
-                .with("TB", outside_span[0], outside_span[1]),
+                .with_quantity("TA", kelvin, case_span[0], case_span[1])
+                .with_quantity("TB", kelvin, outside_span[0], outside_span[1]),
             interpolation: InterpolationPolicy::LinearInside,
             uncertainty: UncertaintyModel::Unstated,
             observations: vec![],
@@ -112,10 +118,6 @@ fn source_contact(
         vec![],
     )
     .unwrap();
-    let kelvin = QuantitySpec::semantic(SemanticType::new(
-        QuantityKind::AbsoluteTemperature,
-        ValueForm::Static,
-    ));
     let point = QueryPoint::new()
         .with_quantity(
             "TA",
