@@ -367,11 +367,16 @@ fn add_gram(h:&mut [C64],n:usize,k:f64,waves:&[Wave],cancelled:&mut impl FnMut()
         for j0 in (i0..n).step_by(GRAM_TILE) {
             poll(cancelled)?;
             let j1=(j0+GRAM_TILE).min(n);
+            let rows = &mut h[i0 * n..i1 * n];
             for (wave,&scale) in waves.iter().zip(&scales) {
-                let c=&wave.coefficients;
-                for i in i0..i1 {
-                    let ci=c[i].conj();
-                    for j in j0.max(i)..j1 {h[i*n+j].im+=scale*(ci*c[j]).re;}
+                let coefficients = &wave.coefficients;
+                for (offset, row) in rows.chunks_exact_mut(n).enumerate() {
+                    let i = i0 + offset;
+                    let first = j0.max(i);
+                    let ci = coefficients[i].conj();
+                    for (entry, &cj) in row[first..j1].iter_mut().zip(&coefficients[first..j1]) {
+                        entry.im += scale * (ci * cj).re;
+                    }
                 }
             }
         }
