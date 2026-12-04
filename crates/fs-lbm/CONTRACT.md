@@ -4964,6 +4964,116 @@ directly on `crate::conjugate::fv_natural_convection`:
   on staircase voxels (`O(dx)`); makes no transient LES/DNS vortex-shedding or
   mesh-independent certification claim from a single coarse grid.
 
+## BiCGStab acceptance at the residual rounding floor (`conjugate::krylov`)
+
+`bicgstab_ilu0` and `bicgstab_ilu0_prepared` still accept only a recomputed
+true residual, and the iteration is unchanged. The rounding floor at an
+iterate `x` is `eps * || |b| + |A| |x| ||_2 / ||b||_2` with
+`eps = f64::EPSILON`: the size of the rounding uncertainty of evaluating
+`b - A x`, summed row by row in index order with fused multiply-adds and
+`fs_math::det::sqrt`, so the decision is deterministic. If that bound
+overflows there is no allowance. When the iteration budget ends with a finite
+true relative residual that misses the tolerance but lies within the floor,
+the solve now returns Ok instead of `SolverNotConverged`. The outcome reports
+the attained relative residual, which then exceeds the tolerance. The
+tolerance comparison is made first, so a solve that meets its tolerance returns
+the same iterate, iteration count and residual as before; a non-finite residual
+still refuses.
+
+Before this, fs-cli `cooling_cht` (debug test profile on Apple Silicon,
+`EnergyConfig::default().tolerance = 1e-12`) had 12 energy solves refuse after
+50,000 iterations, at true relative residuals from 1.1e-12 to 8.8e-11 against
+floors from 1.0e-11 to 1.9e-10 (1.67e-12 against 1.09e-11 with 192 unknowns).
+With the rule it went from 62 passed and 13 failed to 74 and 1, and its test
+time from 26 s to 268 s: the tests that now pass run to the end, and a solve
+accepted at its floor spends its whole budget. The remaining failure is an
+input refusal (`convection_exponential`, an inlet that points out of the
+domain). In fs-lbm's conjugate test targets, failures went from 31 to 29:
+`conjugate::sealed_enclosure_exchanges_by_the_two_surface_formula` (refused
+at 1.5e-11 against 1e-12) and
+`temperature_convection::g1_g3_oblique_temperature_convection_refines_and_reverses`
+(4.1e-16 against 1e-16) now pass. No test that passed before fails there, in
+fs-lbm's lib, in `lbm_material_freesurface` or in fs-cli's electrothermal
+tests. A shadow build (the original rule, logging each refusal the floor would
+accept) ran fs-airflow's lib and test targets, fs-cli's lib and 33 of its test
+targets (every one that runs `cooling-cht` or `electrothermal`), fs-em
+`material_flow` and fs-mbd-material; it logged only the 12 `cooling_cht`
+refusals. fs-couple was not run.
+
+There is no early stop at the floor, because a solve can be within the floor
+at a true-residual check and still meet its tolerance later. With the original
+acceptance, an fs-lbm lib momentum solve (36 unknowns, tolerance 1e-15) was
+within the floor at iteration 3 and reached 1.9e-16 at iteration 4, and
+cooling_cht energy solves (192 unknowns, tolerance 1e-12) were first within it
+at iteration 12 and met 1e-12 at iterations 113, 155 and 176. Stopping at the
+first such check would change those results; how many later checks would make a
+stop safe was not measured. A solve accepted at the floor therefore still spends
+its whole budget (50,000 iterations for the energy solve). A stagnation stop
+could save that work, but it must not stop solves like those above, which keep
+improving after they enter the floor; it is left undecided.
+
+No claim: the floor estimates the evaluation uncertainty; it is smaller than a
+worst-case componentwise bound, which grows with the `m` entries of a row
+(fs-conduction's steady residual floor in `solve.rs` uses
+`(2m + 2) eps / (1 - (2m + 2) eps)` per row). Acceptance at the floor makes no
+forward-error claim.
+
+Every direct call site propagates `SolverNotConverged` with `?`, and no test
+outside fs-lbm pins its message. For a solve accepted at the floor:
+
+- The energy solve publishes the attained residual in its report; its local
+  heat residual check, where it applies, can still refuse.
+- Free-surface represented enthalpy rechecks the stored enthalpies against its
+  absolute plus relative allowance and passes only within it.
+- Nonlinear tensor conduction rechecks the Newton correction's true linear
+  residual against the same relative tolerance, so it refuses as
+  `nonlinear tensor true linear residual` unless that recheck passes. The
+  adaptive caloric tensor stepper
+  (`tensor_conduction/nonlinear/caloric/adaptive.rs`) rejects a step and
+  retries with a smaller dt on any `SolverNotConverged` from that solve; when
+  the recheck refuses, the step is rejected as before, and only the refusal's
+  label and count differ.
+- Linear tensor conduction tightens its inner Krylov target below its own
+  tolerance after a missed heat check. A later Krylov solve accepted at the
+  floor can then meet that tolerance and return Ok, where before the Krylov
+  refusal ended the solve. Otherwise the solve still refuses, now as
+  `tensor conduction physical heat`.
+- The flow projection publishes the attained residual in its
+  `ProjectionReport`. Electric, SIMPLE momentum and pressure,
+  density, species and momentum transport use the outcome only for its
+  iteration count.
+- Four loops tighten an inner energy-solve tolerance after a failed outer
+  check, and a Krylov refusal at the floor used to end each of them. In the
+  energy conductivity loop (`energy.rs`), a round that leaves its iterate
+  unchanged (no new temperature, or a line search that rejects it) re-solves
+  the same system from the same start; only BiCGStab's restarts, which fire
+  when the recurrence estimate meets the tolerance, depend on the tighter
+  tolerance. That loop now stops in such a round when the inner solve reports
+  a residual above its requested tolerance, which an accepted solve does only
+  at its floor, and refuses with the unchanged endpoint residual. A floor
+  solve whose proposal the line search accepts is used, and so is a seed
+  solve accepted at its floor, so the loop can now converge where the Krylov
+  refusal ended it before. Without the stop,
+  `conjugate::nonlinear_robin_conduction_crosses_table_knots_on_a_graded_slab`
+  (red before and after) spent 12.00 s in tighter re-solves instead of 0.06 s
+  and refused identically (one test, debug test profile). Limited convection
+  (`energy/constant_cp.rs`), transient compact storage (`transient.rs`) and
+  fs-cli's electrothermal source loop re-linearize at the new temperature
+  each round, so they keep their rounds: stopping limited convection the same
+  way turned
+  `temperature_convection::g1_g3_oblique_temperature_convection_refines_and_reverses`
+  and fs-cli `native_convection_admits_limited_heat_without_a_source_caloric_field`
+  back into refusals. Each of their rounds at the floor still spends the full
+  Krylov budget: g1_g3 now passes in 108 s instead of failing in 2.1 s (one
+  test, debug test profile).
+
+Tests: `conjugate::krylov::tests` (a 64-unknown nonsymmetric M-matrix). With a
+1e-30 tolerance and a 200-iteration budget, the solve spends the budget and
+returns Ok with a residual above 1e-30 and within the floor. It agrees with
+the 1e-10 solution to 1e-8 of its largest component. A one-iteration budget
+still refuses an unconverged iterate, and a NaN start still refuses before any
+iteration.
+
 ## Parts
 
 | Part | Bytes | `##` sections | First section | Last section |
