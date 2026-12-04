@@ -42,6 +42,7 @@ pub use ports::{CoherentPortFieldLimits, CoherentRadiationPower, CoherentVelocit
     VelocityPortSolution};
 mod frequencies;
 pub(crate) use frequencies::on_frequency_workers;
+mod gram;
 mod receivers;
 pub use receivers::{ReceiverGeometry,PreparedReceivers};
 
@@ -370,17 +371,7 @@ fn add_gram(h:&mut [C64],n:usize,k:f64,waves:&[Wave],cancelled:&mut impl FnMut()
             poll(cancelled)?;
             let j1=(j0+GRAM_TILE).min(n);
             let rows = &mut h[i0 * n..i1 * n];
-            for (wave,&scale) in waves.iter().zip(&scales) {
-                let coefficients = &wave.coefficients;
-                for (offset, row) in rows.chunks_exact_mut(n).enumerate() {
-                    let i = i0 + offset;
-                    let first = j0.max(i);
-                    let ci = coefficients[i].conj();
-                    for (entry, &cj) in row[first..j1].iter_mut().zip(&coefficients[first..j1]) {
-                        entry.im += scale * (ci * cj).re;
-                    }
-                }
-            }
+            gram::accumulate_tile(rows, n, i0, j0..j1, waves, &scales);
         }
     }
     for i in 0..n {

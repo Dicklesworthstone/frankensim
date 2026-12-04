@@ -32,6 +32,7 @@
 {"crate": "fs-la", "module": "crates/fs-la/src/eigen/jacobi_fma.rs", "safety_md": "crates/fs-la/src/eigen/SAFETY.md"},
 {"crate": "fs-la", "module": "crates/fs-la/src/eigen_complex/cancellable/fma/mod.rs", "safety_md": "crates/fs-la/src/eigen_complex/cancellable/fma/SAFETY.md"},
 {"crate": "fs-fmm", "module": "crates/fs-fmm/src/complex/avx2/mod.rs", "safety_md": "crates/fs-fmm/src/complex/avx2/SAFETY.md"},
+{"crate": "fs-bem", "module": "crates/fs-bem/src/reciprocal_radiation/gram/mod.rs", "safety_md": "crates/fs-bem/src/reciprocal_radiation/gram/SAFETY.md"},
 {"crate": "fs-lbm", "module": "crates/fs-lbm/src/d3q19/fma/mod.rs", "safety_md": "crates/fs-lbm/src/d3q19/fma/SAFETY.md"},
 {"crate": "fs-phs", "module": "crates/fs-phs/src/linear_exact/gramian/avx/mod.rs", "safety_md": "crates/fs-phs/src/linear_exact/gramian/avx/SAFETY.md"}
 ]
