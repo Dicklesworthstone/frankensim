@@ -40,7 +40,7 @@ use fs_solver::{CheckedCgConfig, CheckedCgError, CsrOp, checked_cg, norm2};
 use fs_sparse::Csr;
 
 use crate::assemble::{AssembledSystem, assemble_operator_scaled_with_interfaces, reduce_matrix_and_lift, DofMap};
-use crate::solve::{energy_balance, spd_preconditioner};
+use crate::solve::{SymmetricCsrRef, energy_balance, spd_preconditioner};
 use crate::{ConductionError, ConductionMesh, ConductionProblem, InterfaceFlux, LinearConfig,
     RobinFlux, ThermalInterfaces};
 use super::{assemble_capacitance, assemble_capacitance_from, assemble_nodal_capacitance, axpy_csr, MaterialHeatCapacity,
@@ -499,7 +499,7 @@ fn solve(cx: &Cx<'_>, matrix: &Csr, rhs: &[f64], config: LinearConfig)
 {
     poll(cx, 0)?;
     if rhs.iter().all(|&v| v == 0.0) { return Ok((vec![0.0; rhs.len()], 0.0, 0)); }
-    let op = CsrOp::symmetric(matrix.clone());
+    let op = SymmetricCsrRef(matrix);
     let pre = spd_preconditioner(matrix);
     // A recursive CG stop can miss the recomputed gate by roundoff even
     // with work left (the 319.6 K transient-fan sizing regression). Repair

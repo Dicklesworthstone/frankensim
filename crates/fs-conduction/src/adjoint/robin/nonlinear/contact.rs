@@ -59,7 +59,8 @@ impl super::super::RobinResponse {
         // The source-law owner adds only dK_contact/dT * T, exactly once.
         let (matrix, nonlinear) = prepare(cx, problem, Some(interfaces), temperature, &dofs)?;
         let response = Self { temperature:temperature.to_vec(), robin_fluxes,
-            matrix, dofs, ports, linear, nonlinear:Some(nonlinear) }
+            matrix, dofs, ports, linear, nonlinear:Some(nonlinear),
+            preconditioner: std::sync::OnceLock::new() }
             .with_contact_temperature_feedback(cx, contact)?;
         poll(cx, 0)?;
         Ok((response, residual_norm_w, energy, reactions))
@@ -95,8 +96,9 @@ impl super::super::RobinResponse {
         // R'(T) makes contact nonsymmetric even with a constant bulk tensor.
         // Preserve the old material smoothness gate; do not fall back to PCG.
         let smooth = self.has_smooth_material_tangent();
-        self.nonlinear = Some(TangentSystem { transpose: ops::transpose(&matrix), smooth });
+        self.nonlinear = Some(TangentSystem::new(ops::transpose(&matrix), smooth));
         self.matrix = matrix;
+        self.preconditioner = std::sync::OnceLock::new();
         poll(cx, n)?;
         Ok(self)
     }

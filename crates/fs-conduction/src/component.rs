@@ -56,8 +56,9 @@
 //! sheet conduction, or a solver whose storage is more than its matrix.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fs_blake3::DomainHasher;
 use fs_exec::Cx;
@@ -66,12 +67,15 @@ use fs_ports::StableId;
 use fs_ports::component::{
     Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt, StageResidual,
 };
+use fs_sparse::Csr;
 
+use crate::adjoint::robin::RobinResponse;
 use crate::assemble::assemble_operator_scaled_with_interfaces;
 use crate::interface::InterfaceResistance;
 use crate::interface::nonmatching::{
     NonmatchingOptions, TraceFace, degree_two_weights, trace_overlaps,
 };
+use crate::material::TemperatureSpan;
 use crate::transient::VolumetricHeatCapacity;
 use crate::transient::backward_euler::{
     BackwardEuler, NonlinearStepConfig, StepConfig, StepLinearization, StepSolution,
@@ -142,11 +146,14 @@ struct Trace {
 }
 
 impl Trace {
-    /// The outward flux `q` [W/m²] at the points with `M q = -loads`.
-    fn outward_flux(&self, loads: &[f64]) -> Vec<f64> {
+    /// The outward flux `q` [W/m²] at the points with `M q = -loads`, written
+    /// into a caller-supplied scratch buffer (zero allocation on warm calls).
+    fn outward_flux_into(&self, loads: &[f64], q: &mut Vec<f64>) {
         let n = self.vertices.len();
         let l = &self.mass_factor;
-        let mut q: Vec<f64> = loads.iter().map(|load| -load).collect();
+        q.clear();
+        q.reserve(n.saturating_sub(q.capacity()));
+        q.extend(loads.iter().map(|load| -load));
         for i in 0..n {
             let mut sum = q[i];
             for j in 0..i {
@@ -161,6 +168,12 @@ impl Trace {
             }
             q[i] = sum / l[i * n + i];
         }
+    }
+
+    /// The outward flux `q` [W/m²] at the points with `M q = -loads`.
+    fn outward_flux(&self, loads: &[f64]) -> Vec<f64> {
+        let mut q = Vec::with_capacity(self.vertices.len());
+        self.outward_flux_into(loads, &mut q);
         q
     }
 }
@@ -255,6 +268,98 @@ impl ProblemStore<'_> {
     }
 }
 
+#[derive(Default)]
+struct BodyCache {
+    /// Cached constant-conductivity stiffness operator `K` (populated once when
+    /// `ConductionBody::nonlinear` is `None`). Every admitted boundary region is
+    /// pure Neumann (plus optional T-independent sheet conduction), so `K` is
+    /// invariant across all steps and port inputs.
+    linear_operator: OnceLock<Csr>,
+    inner: Mutex<MutableBodyCache>,
+}
+
+impl fmt::Debug for BodyCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BodyCache")
+            .field(
+                "linear_operator_cached",
+                &self.linear_operator.get().is_some(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct MutableBodyCache {
+    stage_jacobian: Option<CachedStageJacobian>,
+    stage_scratch: Option<StageScratch>,
+    last_primal: Option<CachedPrimal>,
+    last_response: Option<CachedResponse>,
+}
+
+#[derive(Default)]
+struct StageScratch {
+    load: Vec<f64>,
+    delta: Vec<f64>,
+    storage: Vec<f64>,
+    flux: Vec<f64>,
+}
+
+struct CachedStageJacobian {
+    dt_bits: u64,
+    /// Empty for linear bodies (depends only on `dt_bits`); vertex-ordered
+    /// temperature bits for nonlinear bodies.
+    z_bits: Vec<u64>,
+    matrix: Arc<Csr>,
+}
+
+struct CachedPrimal {
+    dt_bits: u64,
+    old_bits: Vec<u64>,
+    inputs_bits: Vec<u64>,
+    step: Option<StepSolution>,
+}
+
+struct CachedResponse {
+    dt_bits: u64,
+    /// Populated for nonlinear bodies; empty for linear bodies (guarded by
+    /// validated `last_primal` key or unbounded linear admission before reuse).
+    old_bits: Vec<u64>,
+    inputs_bits: Vec<u64>,
+    response: Arc<RobinResponse>,
+    /// Cached `jvp` outputs for exact standard-basis inputs `e_j` (`1.0` at
+    /// `j`, `+0.0` elsewhere) on linear bodies (`nonlinear.is_none()`).
+    unit_jvp_columns: Vec<Option<Vec<f64>>>,
+}
+
+fn unit_basis_index(values: &[f64]) -> Option<usize> {
+    let mut hit = None;
+    for (index, &value) in values.iter().enumerate() {
+        if value.to_bits() == 0.0_f64.to_bits() {
+            continue;
+        }
+        if value.to_bits() == 1.0_f64.to_bits() && hit.is_none() {
+            hit = Some(index);
+        } else {
+            return None;
+        }
+    }
+    hit
+}
+
+fn slices_match_bits(bits: &[u64], values: &[f64]) -> bool {
+    bits.len() == values.len()
+        && bits
+            .iter()
+            .zip(values)
+            .all(|(&saved, value)| saved == value.to_bits())
+}
+
+fn write_bits(dst: &mut Vec<u64>, values: &[f64]) {
+    dst.clear();
+    dst.extend(values.iter().map(|value| value.to_bits()));
+}
+
 /// A backward-Euler finite-element body whose ports are named boundary patches.
 ///
 /// Port `i` has the id of region `ports[i]` and [`PortRole::FlowIn`]. A mean
@@ -275,12 +380,18 @@ pub struct ConductionBody<'m> {
     /// depends on temperature: every step and tangent is then the owner's
     /// `advance_nonlinear`.
     nonlinear: Option<NonlinearStepConfig>,
+    /// True when conductivity, sheet conduction, and heat capacity are all
+    /// temperature-independent with `TemperatureSpan::Unbounded`, so the
+    /// linear response operator `C/dt + K` and its unit-basis JVP columns
+    /// depend only on `dt_s` for any finite `(old, inputs)`.
+    unbounded_linear: bool,
     ports: Vec<PortSpec>,
     patches: Vec<Patch>,
     /// Entries of all ports together, in the inputs and in the outputs.
     width: usize,
     /// `C 1`: the stored energy of a field `T` is `Σ_v weight_v T_v`.
     weights: Vec<f64>,
+    cache: BodyCache,
 }
 
 impl ConductionBody<'static> {
@@ -427,6 +538,27 @@ impl<'m> ConductionBody<'m> {
             }
             _ => {}
         }
+        let unbounded_linear = nonlinear.is_none()
+            && solver.is_plain()
+            && problem
+                .boundary
+                .surface_heat_conduction()
+                .iter()
+                .all(|sheet| matches!(sheet.temperature_span(), TemperatureSpan::Unbounded))
+            && match problem.element_materials {
+                Some(materials) => (0..problem.mesh.element_count()).try_fold(true, |all, e| {
+                    Ok::<_, ConductionError>(
+                        all && matches!(
+                            materials.model_for(e)?.temperature_span(),
+                            TemperatureSpan::Unbounded
+                        ),
+                    )
+                })?,
+                None => matches!(
+                    problem.material.temperature_span(),
+                    TemperatureSpan::Unbounded
+                ),
+            };
         let (specs, patches, width) = admit_ports(&problem, ports)?;
         let ones = vec![1.0; problem.mesh.vertex_count()];
         let mut weights = vec![0.0; ones.len()];
@@ -436,10 +568,12 @@ impl<'m> ConductionBody<'m> {
             problem: store,
             config,
             nonlinear,
+            unbounded_linear,
             ports: specs,
             patches,
             width,
             weights,
+            cache: BodyCache::default(),
         })
     }
 
@@ -709,6 +843,463 @@ impl<'m> ConductionBody<'m> {
     /// nodal flux whose consistent loads they are.
     fn boundary_for(&self, inputs: &[f64]) -> Result<ThermalBoundary, ConductionError> {
         boundary_for(&self.patches, &self.problem(), inputs)
+    }
+
+    fn take_stage_scratch(&self) -> StageScratch {
+        self.cache
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stage_scratch
+            .take()
+            .unwrap_or_default()
+    }
+
+    fn return_stage_scratch(&self, scratch: StageScratch) {
+        self.cache
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stage_scratch = Some(scratch);
+    }
+
+    /// Assemble pure-Neumann port loads directly into `load` (zero allocation
+    /// on warm calls), matching `boundary_for` + `assemble_boundary`.
+    fn accumulate_patch_loads(
+        &self,
+        inputs: &[f64],
+        load: &mut Vec<f64>,
+        flux: &mut Vec<f64>,
+    ) -> Result<(), ConductionError> {
+        let n = self.weights.len();
+        load.resize(n, 0.0);
+        load.fill(0.0);
+        for patch in &self.patches {
+            match &patch.trace {
+                None => {
+                    let q = -inputs[patch.offset] / patch.area_m2;
+                    if !q.is_finite() {
+                        return Err(ConductionError::NonFinite {
+                            field: "port outward flux",
+                            bits: q.to_bits(),
+                        });
+                    }
+                    for &(verts, area) in &patch.faces {
+                        for a in 0..3 {
+                            let mut acc = 0.0_f64;
+                            for b in 0..3 {
+                                let w = if a == b { area / 6.0 } else { area / 12.0 };
+                                acc = w.mul_add(q, acc);
+                            }
+                            load[verts[a]] -= acc;
+                        }
+                    }
+                }
+                Some(trace) => {
+                    let loads = &inputs[patch.offset..patch.offset + trace.vertices.len()];
+                    for &v in loads {
+                        if !v.is_finite() {
+                            return Err(ConductionError::NonFinite {
+                                field: "port heat load",
+                                bits: v.to_bits(),
+                            });
+                        }
+                    }
+                    trace.outward_flux_into(loads, flux);
+                    for &q in flux.iter() {
+                        if !q.is_finite() {
+                            return Err(ConductionError::NonFinite {
+                                field: "port outward flux",
+                                bits: q.to_bits(),
+                            });
+                        }
+                    }
+                    for (&(verts, area), &local) in patch.faces.iter().zip(&trace.faces) {
+                        let outward_flux = [flux[local[0]], flux[local[1]], flux[local[2]]];
+                        for a in 0..3 {
+                            let mut acc = 0.0_f64;
+                            for (b, &value) in outward_flux.iter().enumerate() {
+                                let w = if a == b { area / 6.0 } else { area / 12.0 };
+                                acc = w.mul_add(value, acc);
+                            }
+                            load[verts[a]] -= acc;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Total outward Neumann heat [W] across all port patches (zero allocation
+    /// on warm calls), matching `boundary_for` + `energy_balance`.
+    fn patches_neumann_out_w(
+        &self,
+        inputs: &[f64],
+        flux: &mut Vec<f64>,
+    ) -> Result<f64, ConductionError> {
+        let mut neumann_out_w = 0.0_f64;
+        for patch in &self.patches {
+            match &patch.trace {
+                None => {
+                    let q = -inputs[patch.offset] / patch.area_m2;
+                    if !q.is_finite() {
+                        return Err(ConductionError::NonFinite {
+                            field: "port outward flux",
+                            bits: q.to_bits(),
+                        });
+                    }
+                    for &(_, area) in &patch.faces {
+                        let mean = (q + q + q) / 3.0;
+                        neumann_out_w = area.mul_add(mean, neumann_out_w);
+                    }
+                }
+                Some(trace) => {
+                    let loads = &inputs[patch.offset..patch.offset + trace.vertices.len()];
+                    for &v in loads {
+                        if !v.is_finite() {
+                            return Err(ConductionError::NonFinite {
+                                field: "port heat load",
+                                bits: v.to_bits(),
+                            });
+                        }
+                    }
+                    trace.outward_flux_into(loads, flux);
+                    for &q in flux.iter() {
+                        if !q.is_finite() {
+                            return Err(ConductionError::NonFinite {
+                                field: "port outward flux",
+                                bits: q.to_bits(),
+                            });
+                        }
+                    }
+                    for (&(_, area), &local) in patch.faces.iter().zip(&trace.faces) {
+                        let mean = (flux[local[0]] + flux[local[1]] + flux[local[2]]) / 3.0;
+                        neumann_out_w = area.mul_add(mean, neumann_out_w);
+                    }
+                }
+            }
+        }
+        Ok(neumann_out_w)
+    }
+
+    /// Cached constant-conductivity stiffness operator `K` for linear bodies.
+    fn linear_operator(
+        &self,
+        cx: &Cx<'_>,
+        sample_temperature: &[f64],
+    ) -> Result<&Csr, ConductionError> {
+        debug_assert!(self.nonlinear.is_none());
+        if let Some(op) = self.cache.linear_operator.get() {
+            return Ok(op);
+        }
+        let problem = self.problem();
+        let system = assemble_operator_scaled_with_interfaces(
+            cx,
+            problem.mesh,
+            problem.boundary,
+            problem.material,
+            problem.source,
+            sample_temperature,
+            None,
+            None,
+            problem.element_materials,
+        )?;
+        let _ = self.cache.linear_operator.set(system.operator);
+        Ok(self
+            .cache
+            .linear_operator
+            .get()
+            .expect("linear stiffness operator initialized above"))
+    }
+
+    /// Cached monolithic stage Jacobian `C + dt J(z)`.
+    ///
+    /// For constant-conductivity bodies this depends only on `dt_s` (reused
+    /// across all GMRES matvecs and all steps at constant `dt_s`); for
+    /// nonlinear bodies it is keyed on `(dt_s, z)` (reused across all GMRES
+    /// matvecs at the same Newton iterate).
+    fn stage_jacobian_for(
+        &self,
+        cx: &Cx<'_>,
+        z: &[f64],
+        dt_s: f64,
+    ) -> Result<Arc<Csr>, ConductionError> {
+        let problem = self.problem();
+        if !dt_s.is_finite() {
+            return Ok(Arc::new(
+                self.solver.assemble_stage_jacobian(cx, problem, z, dt_s)?,
+            ));
+        }
+        let dt_bits = dt_s.to_bits();
+        if self.nonlinear.is_none() {
+            self.solver
+                .validate_linear_jacobian_temperature(cx, problem, z)?;
+            {
+                let guard = self
+                    .cache
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = &guard.stage_jacobian
+                    && entry.dt_bits == dt_bits
+                {
+                    return Ok(Arc::clone(&entry.matrix));
+                }
+            }
+            let linear_k = self.linear_operator(cx, z)?;
+            let matrix = Arc::new(self.solver.stage_jacobian_from_operator(linear_k, dt_s));
+            let mut guard = self
+                .cache
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.stage_jacobian = Some(CachedStageJacobian {
+                dt_bits,
+                z_bits: Vec::new(),
+                matrix: Arc::clone(&matrix),
+            });
+            return Ok(matrix);
+        }
+
+        cx.checkpoint().map_err(|_| ConductionError::Cancelled {
+            stage: "stage-jacobian-cache",
+            at: 0,
+        })?;
+        {
+            let guard = self
+                .cache
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = &guard.stage_jacobian
+                && entry.dt_bits == dt_bits
+                && slices_match_bits(&entry.z_bits, z)
+            {
+                return Ok(Arc::clone(&entry.matrix));
+            }
+        }
+        let matrix = Arc::new(self.solver.assemble_stage_jacobian(cx, problem, z, dt_s)?);
+        let mut guard = self
+            .cache
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &mut guard.stage_jacobian {
+            Some(entry) => {
+                entry.dt_bits = dt_bits;
+                write_bits(&mut entry.z_bits, z);
+                entry.matrix = Arc::clone(&matrix);
+            }
+            None => {
+                let mut z_bits = Vec::with_capacity(z.len());
+                write_bits(&mut z_bits, z);
+                guard.stage_jacobian = Some(CachedStageJacobian {
+                    dt_bits,
+                    z_bits,
+                    matrix: Arc::clone(&matrix),
+                });
+            }
+        }
+        Ok(matrix)
+    }
+
+    /// Record a validated forward step from `propose` so an immediate `jvp`/`vjp`
+    /// sweep at the same `(old, dt_s, inputs)` reuses the primal/response without
+    /// re-running the forward solve.
+    fn record_primal(&self, old: &[f64], dt_s: f64, inputs: &[f64], step: StepSolution) {
+        let dt_bits = dt_s.to_bits();
+        let mut guard = self
+            .cache
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let keep_step = self.nonlinear.is_some()
+            || guard
+                .last_response
+                .as_ref()
+                .is_none_or(|resp| resp.dt_bits != dt_bits);
+        let stored_step = if keep_step { Some(step) } else { None };
+        match &mut guard.last_primal {
+            Some(entry) => {
+                entry.dt_bits = dt_bits;
+                write_bits(&mut entry.old_bits, old);
+                write_bits(&mut entry.inputs_bits, inputs);
+                entry.step = stored_step;
+            }
+            None => {
+                let mut old_bits = Vec::with_capacity(old.len());
+                write_bits(&mut old_bits, old);
+                let mut inputs_bits = Vec::with_capacity(inputs.len());
+                write_bits(&mut inputs_bits, inputs);
+                guard.last_primal = Some(CachedPrimal {
+                    dt_bits,
+                    old_bits,
+                    inputs_bits,
+                    step: stored_step,
+                });
+            }
+        }
+    }
+
+    /// Zero-allocation admissibility check for reusing a cached linear
+    /// `RobinResponse` (and its unit-basis JVP columns) at the same `dt_s` on
+    /// an unbounded linear body. Returns `false` on any invalid or unusual
+    /// input so the full owner `linearize_step` path produces its exact refusal.
+    fn fast_unbounded_linear_inputs_valid(&self, old: &[f64], dt_s: f64, inputs: &[f64]) -> bool {
+        let inv_dt = 1.0 / dt_s;
+        if !(self.unbounded_linear
+            && dt_s.is_finite()
+            && dt_s > 0.0
+            && inv_dt.is_finite()
+            && old.len() == self.weights.len()
+            && inputs.len() == self.width
+            && old.iter().all(|v| v.is_finite())
+            && self
+                .weights
+                .iter()
+                .zip(old)
+                .all(|(w, t)| (w * t).is_finite() && (inv_dt * (w * t)).is_finite())
+            && self.energy_j(old).is_ok())
+        {
+            return false;
+        }
+        let mut scratch = self.take_stage_scratch();
+        let ok = self
+            .patches_neumann_out_w(inputs, &mut scratch.flux)
+            .is_ok();
+        self.return_stage_scratch(scratch);
+        ok
+    }
+
+    /// Memoized `RobinResponse` for `jvp` and `vjp` at `(old, dt_s, inputs)`.
+    fn response_for(
+        &self,
+        old: &[f64],
+        dt_s: f64,
+        inputs: &[f64],
+        cx: &Cx<'_>,
+    ) -> Result<Arc<RobinResponse>, ConductionError> {
+        cx.checkpoint().map_err(|_| ConductionError::Cancelled {
+            stage: "conduction-body-response",
+            at: 0,
+        })?;
+        self.check_width("inputs", inputs.len())?;
+        let dt_bits = dt_s.to_bits();
+        let unbounded_ok = self.fast_unbounded_linear_inputs_valid(old, dt_s, inputs);
+        let cached_step = {
+            let guard = self
+                .cache
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let primal_matches = guard.last_primal.as_ref().is_some_and(|p| {
+                p.dt_bits == dt_bits
+                    && slices_match_bits(&p.old_bits, old)
+                    && slices_match_bits(&p.inputs_bits, inputs)
+            });
+            if let Some(resp) = &guard.last_response {
+                let hit = if self.nonlinear.is_some() {
+                    resp.dt_bits == dt_bits
+                        && slices_match_bits(&resp.old_bits, old)
+                        && slices_match_bits(&resp.inputs_bits, inputs)
+                } else {
+                    resp.dt_bits == dt_bits && (unbounded_ok || primal_matches)
+                };
+                if hit {
+                    return Ok(Arc::clone(&resp.response));
+                }
+            }
+            if primal_matches {
+                guard
+                    .last_primal
+                    .as_ref()
+                    .and_then(|p| p.step.as_ref())
+                    .cloned()
+            } else {
+                None
+            }
+        };
+
+        let lin = match cached_step {
+            Some(primal) => {
+                let boundary = self.boundary_for(inputs)?;
+                let problem = ConductionProblem {
+                    boundary: &boundary,
+                    ..self.problem()
+                };
+                self.solver.linearize_primal(
+                    cx,
+                    problem,
+                    None,
+                    old,
+                    dt_s,
+                    self.config,
+                    &[],
+                    primal,
+                )?
+            }
+            None => self.linearize(old, dt_s, inputs, cx)?,
+        };
+        let response = Arc::new(lin.into_response());
+        let mut guard = self
+            .cache
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &mut guard.last_primal {
+            Some(entry) => {
+                entry.dt_bits = dt_bits;
+                write_bits(&mut entry.old_bits, old);
+                write_bits(&mut entry.inputs_bits, inputs);
+                entry.step = None;
+            }
+            None => {
+                let mut old_bits = Vec::with_capacity(old.len());
+                write_bits(&mut old_bits, old);
+                let mut inputs_bits = Vec::with_capacity(inputs.len());
+                write_bits(&mut inputs_bits, inputs);
+                guard.last_primal = Some(CachedPrimal {
+                    dt_bits,
+                    old_bits,
+                    inputs_bits,
+                    step: None,
+                });
+            }
+        }
+        if self.nonlinear.is_some() {
+            match &mut guard.last_response {
+                Some(entry) => {
+                    entry.dt_bits = dt_bits;
+                    write_bits(&mut entry.old_bits, old);
+                    write_bits(&mut entry.inputs_bits, inputs);
+                    entry.response = Arc::clone(&response);
+                    entry.unit_jvp_columns.clear();
+                }
+                None => {
+                    let mut old_bits = Vec::with_capacity(old.len());
+                    write_bits(&mut old_bits, old);
+                    let mut inputs_bits = Vec::with_capacity(inputs.len());
+                    write_bits(&mut inputs_bits, inputs);
+                    guard.last_response = Some(CachedResponse {
+                        dt_bits,
+                        old_bits,
+                        inputs_bits,
+                        response: Arc::clone(&response),
+                        unit_jvp_columns: Vec::new(),
+                    });
+                }
+            }
+        } else {
+            guard.last_response = Some(CachedResponse {
+                dt_bits,
+                old_bits: Vec::new(),
+                inputs_bits: Vec::new(),
+                response: Arc::clone(&response),
+                unit_jvp_columns: vec![None; self.width],
+            });
+        }
+        Ok(response)
     }
 
     /// The owner's tangent at `old` under the held port inputs.
@@ -1299,6 +1890,7 @@ impl Component for ConductionBody<'_> {
         let receipt = self.step_receipt(cx, problem, old, dt_s, inputs, &step)?;
         new.clear();
         new.extend_from_slice(&step.temperature);
+        self.record_primal(old, dt_s, inputs, step);
         Ok(Proposal::Step(receipt))
     }
 }
@@ -1317,18 +1909,23 @@ impl ConductionBody<'_> {
     ) -> Result<Receipt, ConductionError> {
         // The operator the owner's energy equation uses at the endpoint.
         let end = &step.temperature;
-        let system = assemble_operator_scaled_with_interfaces(
-            cx,
-            problem.mesh,
-            problem.boundary,
-            problem.material,
-            problem.source,
-            end,
-            None,
-            None,
-            problem.element_materials,
-        )?;
-        let generated_j_per_k = body_generation_j_k(cx, &system.operator, end, dt_s)?;
+        let generated_j_per_k = if self.nonlinear.is_none() {
+            let operator = self.linear_operator(cx, end)?;
+            body_generation_j_k(cx, operator, end, dt_s)?
+        } else {
+            let system = assemble_operator_scaled_with_interfaces(
+                cx,
+                problem.mesh,
+                problem.boundary,
+                problem.material,
+                problem.source,
+                end,
+                None,
+                None,
+                problem.element_materials,
+            )?;
+            body_generation_j_k(cx, &system.operator, end, dt_s)?
+        };
         let heat_j = heat_in_j(&self.patches, dt_s, inputs);
         let stored_old_j = self.stored_energy_j(old)?;
         let stored_new_j = self.stored_energy_j(&step.temperature)?;
@@ -1387,6 +1984,31 @@ impl StageResidual for ConductionBody<'_> {
     ) -> Result<(), ConductionError> {
         self.check_width("inputs", inputs.len())?;
         self.check_width("outputs", outputs.len())?;
+        if self.nonlinear.is_none()
+            && let Some(linear_k) = self.cache.linear_operator.get()
+        {
+            let mut scratch = self.take_stage_scratch();
+            let result = (|| {
+                self.accumulate_patch_loads(inputs, &mut scratch.load, &mut scratch.flux)?;
+                self.solver.stage_residual_with_operator_scratch(
+                    cx,
+                    self.problem(),
+                    linear_k,
+                    old,
+                    z,
+                    dt_s,
+                    self.config,
+                    &scratch.load,
+                    &mut scratch.delta,
+                    &mut scratch.storage,
+                    r,
+                )
+            })();
+            self.return_stage_scratch(scratch);
+            result?;
+            self.port_readings(z, outputs);
+            return Ok(());
+        }
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
@@ -1399,6 +2021,9 @@ impl StageResidual for ConductionBody<'_> {
             return Err(invalid("a residual needs one entry per vertex".into()));
         }
         r.copy_from_slice(&residual);
+        if self.nonlinear.is_none() {
+            let _ = self.linear_operator(cx, z);
+        }
         self.port_readings(z, outputs);
         Ok(())
     }
@@ -1415,9 +2040,15 @@ impl StageResidual for ConductionBody<'_> {
         cx: &Cx<'_>,
     ) -> Result<(), ConductionError> {
         self.check_width("tangent outputs", d_outputs.len())?;
+        let n = self.weights.len();
+        if dz.len() != n || dr.len() != n {
+            return Err(invalid(
+                "a stage direction and its product need one entry per vertex".into(),
+            ));
+        }
         // The port loads enter `b` alone: the derivative holds no input.
-        let solver = &self.solver;
-        solver.stage_jacobian_apply(cx, self.problem(), z, dt_s, false, dz, dr)?;
+        let full = self.stage_jacobian_for(cx, z, dt_s)?;
+        BackwardEuler::apply_stage_jacobian(cx, &full, false, dz, dr)?;
         self.port_readings(dz, d_outputs);
         Ok(())
     }
@@ -1434,8 +2065,14 @@ impl StageResidual for ConductionBody<'_> {
         cx: &Cx<'_>,
     ) -> Result<(), ConductionError> {
         self.check_width("adjoint outputs", bar_outputs.len())?;
-        let solver = &self.solver;
-        solver.stage_jacobian_apply(cx, self.problem(), z, dt_s, true, bar_r, bar_z)?;
+        let n = self.weights.len();
+        if bar_r.len() != n || bar_z.len() != n {
+            return Err(invalid(
+                "a stage direction and its product need one entry per vertex".into(),
+            ));
+        }
+        let full = self.stage_jacobian_for(cx, z, dt_s)?;
+        BackwardEuler::apply_stage_jacobian(cx, &full, true, bar_r, bar_z)?;
         reading_weights(&self.patches, bar_outputs, bar_z);
         Ok(())
     }
@@ -1450,6 +2087,44 @@ impl StageResidual for ConductionBody<'_> {
         cx: &Cx<'_>,
     ) -> Result<Receipt, ConductionError> {
         self.check_width("inputs", inputs.len())?;
+        if self.nonlinear.is_none() {
+            let mut scratch = self.take_stage_scratch();
+            let outcome = (|| {
+                let neumann_out_w = self.patches_neumann_out_w(inputs, &mut scratch.flux)?;
+                let stored_change_j = self.solver.stage_endpoint_stored_change_pure_neumann(
+                    cx,
+                    self.problem(),
+                    old,
+                    z,
+                    dt_s,
+                    self.config,
+                    neumann_out_w,
+                    &mut scratch.delta,
+                    &mut scratch.storage,
+                )?;
+                let operator = self.linear_operator(cx, z)?;
+                let generated_j_per_k = body_generation_j_k(cx, operator, z, dt_s)?;
+                let heat_j = heat_in_j(&self.patches, dt_s, inputs);
+                let stored_old_j = self.energy_j(old)?;
+                let stored_new_j = self.energy_j(z)?;
+                let units = (self.weights.len() + 16) as f64 * f64::EPSILON;
+                Ok::<_, ConductionError>(Receipt {
+                    stored_change_j,
+                    dissipated_j: 0.0,
+                    numerical_loss_j: heat_j - stored_change_j,
+                    entropy_generated_j_per_k: generated_j_per_k,
+                    energy_tolerance_j: units
+                        * (stored_old_j.abs() + stored_new_j.abs() + heat_j.abs()),
+                    residual: 0.0,
+                    tolerance: self.config.linear.tolerance,
+                })
+            })();
+            self.return_stage_scratch(scratch);
+            let receipt = outcome?;
+            new.clear();
+            new.extend_from_slice(z);
+            return Ok(receipt);
+        }
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
@@ -1475,13 +2150,60 @@ impl PortTangent for ConductionBody<'_> {
         d_outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), ConductionError> {
+        self.check_width("inputs", inputs.len())?;
         self.check_width("tangent inputs", d_inputs.len())?;
         self.check_width("tangent outputs", d_outputs.len())?;
-        let step = self.linearize(old, dt_s, inputs, cx)?;
-        let mut direction = step.zero_direction();
+        let unit_col = self
+            .nonlinear
+            .is_none()
+            .then(|| unit_basis_index(d_inputs))
+            .flatten();
+        if let Some(col_idx) = unit_col {
+            cx.checkpoint().map_err(|_| ConductionError::Cancelled {
+                stage: "conduction-body-response",
+                at: 0,
+            })?;
+            let dt_bits = dt_s.to_bits();
+            let unbounded_ok = self.fast_unbounded_linear_inputs_valid(old, dt_s, inputs);
+            let guard = self
+                .cache
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(resp) = &guard.last_response
+                && resp.dt_bits == dt_bits
+            {
+                let hit = unbounded_ok
+                    || guard.last_primal.as_ref().is_some_and(|p| {
+                        p.dt_bits == dt_bits
+                            && slices_match_bits(&p.old_bits, old)
+                            && slices_match_bits(&p.inputs_bits, inputs)
+                    });
+                if hit && let Some(Some(col)) = resp.unit_jvp_columns.get(col_idx) {
+                    d_outputs.copy_from_slice(col);
+                    return Ok(());
+                }
+            }
+        }
+        let response = self.response_for(old, dt_s, inputs, cx)?;
+        let mut direction = response.zero_direction();
         self.nodal_loads(d_inputs, &mut direction.nodal_load_w);
-        let change = step.apply(cx, &direction)?;
+        let change = response.apply(cx, &direction)?;
         self.port_readings(&change.temperature_k, d_outputs);
+        if let Some(col_idx) = unit_col {
+            let dt_bits = dt_s.to_bits();
+            let mut guard = self
+                .cache
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(resp) = &mut guard.last_response
+                && resp.dt_bits == dt_bits
+                && col_idx < resp.unit_jvp_columns.len()
+            {
+                resp.unit_jvp_columns[col_idx] = Some(d_outputs.to_vec());
+            }
+        }
         Ok(())
     }
 
@@ -1496,13 +2218,13 @@ impl PortTangent for ConductionBody<'_> {
     ) -> Result<(), ConductionError> {
         self.check_width("adjoint outputs", bar_outputs.len())?;
         self.check_width("adjoint inputs", bar_inputs.len())?;
-        let step = self.linearize(old, dt_s, inputs, cx)?;
+        let response = self.response_for(old, dt_s, inputs, cx)?;
         // The readings are the transpose of the nodal loads: a mean port's
         // up to its patch's area, weights `A_f / (3 A_p)` on its vertices,
         // a trace port's exactly, one on each of its points.
         let mut weights = vec![0.0; self.weights.len()];
         reading_weights(&self.patches, bar_outputs, &mut weights);
-        let gradient = step.pullback(cx, &weights, &[], &[])?;
+        let gradient = response.pullback(cx, &weights, &[], &[])?;
         input_bars(&self.patches, &gradient.nodal_load, bar_inputs);
         Ok(())
     }

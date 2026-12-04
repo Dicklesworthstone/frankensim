@@ -169,7 +169,7 @@ impl BackwardEuler<'_> {
     // Only an in-crate residual- and energy-checked state reaches this helper;
     // a caller-constructed StepSolution is never accepted.
     #[allow(clippy::too_many_arguments)]
-    fn linearize_primal<'a>(
+    pub(crate) fn linearize_primal<'a>(
         &'a self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
         interfaces: Option<&ThermalInterfaces>, old: &[f64], dt_s: f64,
         config: StepConfig, regions: &[&str], primal: StepSolution,
@@ -210,6 +210,10 @@ impl StepLinearization<'_> {
     /// The actual residual- and energy-checked transient primal.
     #[must_use]
     pub const fn primal(&self) -> &StepSolution { &self.primal }
+
+    /// Extract the owned response operator (with its cached preconditioner slot).
+    #[cfg(feature = "component")]
+    pub(crate) fn into_response(self) -> RobinResponse { self.response }
 
     /// Differentiate a nodal-temperature goal through complete mean-Robin feedback.
     ///

@@ -2,12 +2,14 @@
 //! The residual, K'(T) assembly, preconditioner and Krylov algorithm all come
 //! from the production conduction/solver stack; no second nonlinear model.
 
+use std::sync::OnceLock;
+
 use fs_solver::{FgmresState, LinearOp};
 use fs_sparse::{Csr, ops};
 
 use super::{
-    ConductionError, ConductionProblem, Cx, DofMap, LinearConfig, ThermalInterfaces, checked,
-    failed, invalid, poll, true_residual,
+    ChosenPrecond, ConductionError, ConductionProblem, Cx, DofMap, LinearConfig, ThermalInterfaces,
+    checked, failed, invalid, poll, true_residual,
 };
 use crate::assemble::{assemble_jacobian_with_optional_interfaces, reduce_matrix_and_lift};
 
@@ -22,6 +24,19 @@ mod prescribed;
 pub(super) struct TangentSystem {
     transpose: Csr,
     pub(super) smooth: bool,
+    forward_precond: OnceLock<ChosenPrecond>,
+    transpose_precond: OnceLock<ChosenPrecond>,
+}
+
+impl TangentSystem {
+    pub(super) fn new(transpose: Csr, smooth: bool) -> Self {
+        Self {
+            transpose,
+            smooth,
+            forward_precond: OnceLock::new(),
+            transpose_precond: OnceLock::new(),
+        }
+    }
 }
 
 pub(crate) fn material_is_smooth(
@@ -68,7 +83,7 @@ pub(super) fn prepare(
     poll(cx, 0)?;
     let transpose = ops::transpose(&jacobian);
     poll(cx, 0)?;
-    Ok((jacobian, TangentSystem { transpose, smooth }))
+    Ok((jacobian, TangentSystem::new(transpose, smooth)))
 }
 
 impl super::RobinResponse {
@@ -167,10 +182,10 @@ impl super::RobinResponse {
                     "transient tangent requires a positive FGMRES restart",
                 ));
             }
-            Some(TangentSystem {
-                transpose: ops::transpose(&matrix),
-                smooth: material_is_smooth(cx, problem, &primal.temperature)?,
-            })
+            Some(TangentSystem::new(
+                ops::transpose(&matrix),
+                material_is_smooth(cx, problem, &primal.temperature)?,
+            ))
         } else {
             None
         };
@@ -183,6 +198,7 @@ impl super::RobinResponse {
             ports,
             linear,
             nonlinear,
+            preconditioner: OnceLock::new(),
         })
     }
 }
@@ -242,7 +258,13 @@ impl TangentSystem {
                 reverse: &self.transpose,
             }
         };
-        let preconditioner = crate::solve::spd_preconditioner(operator.forward);
+        let preconditioner = if transposed {
+            self.transpose_precond
+                .get_or_init(|| crate::solve::spd_preconditioner(&self.transpose))
+        } else {
+            self.forward_precond
+                .get_or_init(|| crate::solve::spd_preconditioner(jacobian))
+        };
         // At most 64 Arnoldi columns between checkpoint boundaries. This is
         // a ceiling on the caller's restart, not a silent larger work budget.
         let restart = config.restart.min(dofs.n()).min(64);
@@ -253,7 +275,7 @@ impl TangentSystem {
             // FGMRES retains only the iterate across cycles; shortening the
             // final cycle enforces the exact INNER-iteration budget.
             state.restart = restart.min(config.max_iterations - before);
-            state.run(&operator, &preconditioner, &normalized, config.tolerance, 1);
+            state.run(&operator, preconditioner, &normalized, config.tolerance, 1);
             if state.iters == before {
                 break;
             }

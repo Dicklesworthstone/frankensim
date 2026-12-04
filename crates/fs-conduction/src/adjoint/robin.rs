@@ -19,12 +19,14 @@ mod flux;
 pub use flux::{PrescribedFluxControls, PrescribedFluxGradient};
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use fs_exec::Cx;
-use fs_solver::{CheckedCgConfig, CheckedCgError, CsrOp, checked_cg, norm2};
+use fs_solver::{CheckedCgConfig, CheckedCgError, checked_cg, norm2};
 use fs_sparse::Csr;
 
 use crate::assemble::{DofMap, assemble_operator_scaled_with_interfaces, reduce};
+use crate::solve::{ChosenPrecond, SymmetricCsrRef};
 use crate::{ConductionError, ConductionProblem, ConductionSolution, LinearConfig, ScalarField,
     SolveConfig, ThermalBc, ThermalInterfaces};
 
@@ -96,6 +98,7 @@ pub struct RobinResponse {
     ports: Vec<RobinPort>,
     linear: LinearConfig,
     nonlinear: Option<nonlinear::TangentSystem>,
+    preconditioner: OnceLock<ChosenPrecond>,
 }
 
 /// An owned operator bound to a newly solved and residual-checked STEADY primal.
@@ -169,7 +172,8 @@ impl RobinLinearization {
         } else { (matrix, None) };
         poll(cx, 0)?;
         let response = RobinResponse { temperature: primal.temperature.clone(),
-            robin_fluxes: primal.report.robin_fluxes.clone(), matrix, dofs, ports, linear, nonlinear };
+            robin_fluxes: primal.report.robin_fluxes.clone(), matrix, dofs, ports, linear, nonlinear,
+            preconditioner: OnceLock::new() };
         Ok(Self { primal, response })
     }
 
@@ -306,14 +310,16 @@ impl RobinResponse {
         let scale = rhs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if scale == 0.0 { return Ok((vec![0.0; self.temperature.len()], 0.0, 0)); }
         let normalized: Vec<f64> = rhs.iter().map(|v| v / scale).collect();
-        let op = CsrOp::symmetric(self.matrix.clone());
-        let pre = crate::solve::spd_preconditioner(&self.matrix);
+        let op = SymmetricCsrRef(&self.matrix);
+        let pre = self
+            .preconditioner
+            .get_or_init(|| crate::solve::spd_preconditioner(&self.matrix));
         // A recursive CG stop can miss the recomputed gate below by roundoff
         // with budget left. Backward Euler and the theta adjoint repair that
         // defect with the shared checked driver; so does this response. Its
         // first attempt is the former CG run, at most two defect solves share
         // the original iteration budget, and the gate and tolerance are unchanged.
-        let solved = checked_cg(&op, &pre, &normalized, CheckedCgConfig {
+        let solved = checked_cg(&op, pre, &normalized, CheckedCgConfig {
             tolerance: self.linear.tolerance,
             max_iterations: self.linear.max_iterations,
             max_corrections: 2,

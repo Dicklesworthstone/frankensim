@@ -101,6 +101,7 @@ impl super::super::RobinResponse {
             ports,
             linear,
             nonlinear: Some(nonlinear),
+            preconditioner: std::sync::OnceLock::new(),
         };
         if let Some(contact) = contact {
             response = response.with_contact_temperature_feedback(cx, contact)?;

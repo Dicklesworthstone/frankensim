@@ -221,6 +221,7 @@ impl<'m> LinearGoalAnalyzer<'m> {
             ports: Vec::new(),
             linear,
             nonlinear: None,
+            preconditioner: std::sync::OnceLock::new(),
         };
         let (free_dual, dual_relative_residual, dual_iterations) =
             bounded_solve(cx, &response.matrix, &weights, linear, true)?;

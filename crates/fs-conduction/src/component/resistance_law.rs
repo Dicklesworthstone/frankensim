@@ -37,6 +37,26 @@ use crate::interface::InterfaceResistance;
 use crate::interface::temperature::TemperatureContactCoordinates;
 use crate::interface::temperature::tangent::newton_segment_slope;
 
+/// Which trace temperature coordinate drives a [`Slope::Curve`] claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CurveCoordinate {
+    Mean,
+    SideA,
+    SideB,
+}
+
+/// The pinned claim's validity bounds on the law's declared temperature axes.
+///
+/// All non-temperature axes, axis descriptors, property dims, and claim-pin
+/// checks stay invariant after [`TraceResistanceLaw::bind`], so checking the
+/// changing temperature coordinate(s) against these bounds decides in-domain
+/// membership without rebuilding a `QueryPoint` or `PropertyUsageReceipt`.
+#[derive(Debug, Clone, PartialEq)]
+enum TemperatureBounds {
+    Mean(Option<(f64, f64)>),
+    TwoSided([Option<(f64, f64)>; 2]),
+}
+
 /// How the pinned claim's resistance moves with the two trace temperatures.
 #[derive(Debug, Clone, PartialEq)]
 enum Slope {
@@ -47,6 +67,7 @@ enum Slope {
     /// of either trace's temperature in that coordinate.
     Curve {
         axis: String,
+        coordinate: CurveCoordinate,
         knots: Vec<(f64, f64)>,
         shares: [f64; 2],
     },
@@ -61,6 +82,7 @@ pub struct TraceResistanceLaw {
     reference_point: QueryPoint,
     coordinates: TemperatureContactCoordinates,
     reference: InterfaceResistance,
+    bounds: TemperatureBounds,
     slope: Slope,
 }
 
@@ -92,18 +114,32 @@ impl TraceResistanceLaw {
             .claims()
             .claim(reference.receipt().selected)
             .ok_or_else(|| refused(&name, "the selected contact claim is missing"))?;
-        let shares = |axis: &str| -> [f64; 2] {
+        let bounds = match &coordinates {
+            TemperatureContactCoordinates::Mean(axis) => {
+                TemperatureBounds::Mean(claim.validity.bound(axis))
+            }
+            TemperatureContactCoordinates::TwoSided([axis_a, axis_b]) => {
+                TemperatureBounds::TwoSided([
+                    claim.validity.bound(axis_a),
+                    claim.validity.bound(axis_b),
+                ])
+            }
+        };
+        let curve_coordinate = |axis: &str| -> Option<(CurveCoordinate, [f64; 2])> {
             match &coordinates {
-                TemperatureContactCoordinates::Mean(temperature) => {
-                    if axis == temperature {
-                        [0.5; 2]
+                TemperatureContactCoordinates::Mean(temperature) if axis == temperature => {
+                    Some((CurveCoordinate::Mean, [0.5; 2]))
+                }
+                TemperatureContactCoordinates::TwoSided([axis_a, axis_b]) => {
+                    if axis == axis_a {
+                        Some((CurveCoordinate::SideA, [1.0, 0.0]))
+                    } else if axis == axis_b {
+                        Some((CurveCoordinate::SideB, [0.0, 1.0]))
                     } else {
-                        [0.0; 2]
+                        None
                     }
                 }
-                TemperatureContactCoordinates::TwoSided(axes) => axes
-                    .each_ref()
-                    .map(|temperature| if axis == temperature { 1.0 } else { 0.0 }),
+                _ => None,
             }
         };
         // Whether a claim's axis is one of the law's temperature coordinates.
@@ -118,11 +154,12 @@ impl TraceResistanceLaw {
                 },
                 InterpolationPolicy::LinearInside,
             ) => {
-                if follows(abscissa) {
+                if let Some((coordinate, shares)) = curve_coordinate(abscissa) {
                     Slope::Curve {
                         axis: abscissa.clone(),
+                        coordinate,
                         knots: knots.clone(),
-                        shares: shares(abscissa),
+                        shares,
                     }
                 } else {
                     Slope::Level
@@ -146,6 +183,7 @@ impl TraceResistanceLaw {
             reference_point: point.clone(),
             coordinates,
             reference,
+            bounds,
             slope,
         })
     }
@@ -178,6 +216,89 @@ impl TraceResistanceLaw {
     /// and finite, and for a state the pinned claim has no answer for, with
     /// the reason fs-matdb gave.
     pub fn factor(&self, kelvin_a: f64, kelvin_b: f64) -> Result<(f64, [f64; 2]), ConductionError> {
+        if let Some(fast) = self.factor_in_domain(kelvin_a, kelvin_b)? {
+            return Ok(fast);
+        }
+        self.factor_slow(kelvin_a, kelvin_b)
+    }
+
+    /// Zero-allocation fast path for positive, in-domain temperatures.
+    ///
+    /// [`Self::bind`] already admitted the card, property, pinned claim,
+    /// non-temperature coordinates, axis descriptors, and portable receipt
+    /// shape. Only the declared temperature coordinate(s) move here; any
+    /// invalid, out-of-validity, or out-of-knot-span state returns `Ok(None)`
+    /// so [`Self::factor_slow`] returns fs-matdb's exact refusal verbatim.
+    fn factor_in_domain(
+        &self,
+        kelvin_a: f64,
+        kelvin_b: f64,
+    ) -> Result<Option<(f64, [f64; 2])>, ConductionError> {
+        if !(kelvin_a.is_finite() && kelvin_a > 0.0 && kelvin_b.is_finite() && kelvin_b > 0.0) {
+            return Ok(None);
+        }
+        let in_bound = |value: f64, bound: Option<(f64, f64)>| -> bool {
+            bound.is_none_or(|(lo, hi)| value >= lo && value <= hi)
+        };
+        let mean_k = match self.bounds {
+            TemperatureBounds::Mean(bound) => {
+                // Bit-identical to `TemperatureContactCoordinates::query_point_at`.
+                let mean = 0.5 * kelvin_a + 0.5 * kelvin_b;
+                if !(mean.is_finite() && mean > 0.0 && in_bound(mean, bound)) {
+                    return Ok(None);
+                }
+                mean
+            }
+            TemperatureBounds::TwoSided([bound_a, bound_b]) => {
+                if !(in_bound(kelvin_a, bound_a) && in_bound(kelvin_b, bound_b)) {
+                    return Ok(None);
+                }
+                0.0
+            }
+        };
+        match &self.slope {
+            Slope::Level => Ok(Some((1.0, [0.0; 2]))),
+            Slope::Curve {
+                coordinate,
+                knots,
+                shares,
+                ..
+            } => {
+                let value = match coordinate {
+                    CurveCoordinate::Mean => mean_k,
+                    CurveCoordinate::SideA => kelvin_a,
+                    CurveCoordinate::SideB => kelvin_b,
+                };
+                if knots.len() < 2 || value < knots[0].0 || value > knots[knots.len() - 1].0 {
+                    return Ok(None);
+                }
+                // Bit-identical to `fs_matdb::query::evaluate` (`LinearInside`).
+                let idx = knots.partition_point(|&(kx, _)| kx < value);
+                let resistance = if knots[idx].0.to_bits() == value.to_bits() {
+                    knots[idx].1
+                } else {
+                    let (x0, y0) = knots[idx - 1];
+                    let (x1, y1) = knots[idx];
+                    let t = (value - x0) / (x1 - x0);
+                    y0 + t * (y1 - y0)
+                };
+                if !(resistance.is_finite() && resistance > 0.0) {
+                    return Ok(None);
+                }
+                let factor = self.reference.value_m2_k_per_w() / resistance;
+                let slope = newton_segment_slope(&self.name, knots, value)?;
+                // d(R_ref / R) = -(R_ref / R) dR / R.
+                let partials = shares.map(|share| -(share * slope / resistance) * factor);
+                Ok(Some((factor, partials)))
+            }
+        }
+    }
+
+    fn factor_slow(
+        &self,
+        kelvin_a: f64,
+        kelvin_b: f64,
+    ) -> Result<(f64, [f64; 2]), ConductionError> {
         let point = self.coordinates.query_point_at(
             &self.name,
             &self.reference_point,
@@ -197,6 +318,7 @@ impl TraceResistanceLaw {
                 axis,
                 knots,
                 shares,
+                ..
             } => {
                 let value = *point.axes().get(axis).ok_or_else(|| {
                     refused(
@@ -243,5 +365,221 @@ fn refused(name: &str, what: &str) -> ConductionError {
         interface: name.into(),
         what: what.into(),
         fix: "bind the law to a claim that is a constant scalar or a linear curve over the declared temperature coordinate, and keep both traces inside it".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fs_evidence::ValidityDomain;
+    use fs_matdb::{
+        ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialStateId, PropertyClaim,
+        PropertyKey, PropertyValue, Provenance, QueryPoint, SelectionPolicy, SurfaceSpec,
+        SystemContext, UncertaintyModel,
+    };
+
+    use super::*;
+    use crate::{
+        AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS, AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
+        TEMPERATURE_DIMS,
+    };
+
+    fn make_card(
+        value: PropertyValue,
+        interpolation: InterpolationPolicy,
+        validity: ValidityDomain,
+    ) -> InterfaceSystemCard {
+        let surface = |name: &str| SurfaceSpec {
+            material: MaterialStateId {
+                chemistry: name.into(),
+                phase: "solid".into(),
+                process: "as-fixtured".into(),
+                revision: 0,
+            },
+            texture_frame: "normal".into(),
+        };
+        let mut claims = ClaimSet::new();
+        claims
+            .insert_claim(PropertyClaim {
+                key: PropertyKey::new(
+                    AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
+                    AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
+                ),
+                value,
+                validity,
+                uncertainty: UncertaintyModel::Unstated,
+                interpolation,
+                observations: Vec::new(),
+                provenance: Provenance {
+                    source: "unit test".into(),
+                    license: "internal-test-use".into(),
+                    artifact: None,
+                },
+            })
+            .unwrap();
+        InterfaceSystemCard::assemble(
+            surface("a"),
+            surface("b"),
+            SystemContext {
+                medium: "dry".into(),
+                third_body: None,
+                environment: "vacuum".into(),
+                history: "unaged".into(),
+            },
+            claims,
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    fn assert_fast_matches_slow(law: &TraceResistanceLaw, samples: &[(f64, f64)]) {
+        for &(a, b) in samples {
+            let fast = law.factor(a, b);
+            let slow = law.factor_slow(a, b);
+            match (fast, slow) {
+                (Ok((ff, fp)), Ok((sf, sp))) => {
+                    assert_eq!(
+                        ff.to_bits(),
+                        sf.to_bits(),
+                        "factor bits differ at ({a}, {b})"
+                    );
+                    assert_eq!(
+                        fp.map(f64::to_bits),
+                        sp.map(f64::to_bits),
+                        "partials bits differ at ({a}, {b})"
+                    );
+                }
+                (Err(fe), Err(se)) => {
+                    assert_eq!(
+                        fe.to_string(),
+                        se.to_string(),
+                        "refusal differs at ({a}, {b})"
+                    );
+                }
+                (fast, slow) => {
+                    panic!("fast/slow outcome mismatch at ({a}, {b}): {fast:?} vs {slow:?}")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_path_is_bit_and_refusal_identical_to_slow_path() {
+        let knots = vec![(280.0, 1.4e-3), (345.0, 8.0e-4), (430.0, 5.0e-4)];
+        // Wider validity than knot span exercises the OutsideKnotSpan fallback too.
+        let curve_card = make_card(
+            PropertyValue::Curve {
+                abscissa: "T".into(),
+                abscissa_dims: TEMPERATURE_DIMS,
+                knots: knots.clone(),
+                dims: AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
+            },
+            InterpolationPolicy::LinearInside,
+            ValidityDomain::unconstrained().with("T", 260.0, 450.0),
+        );
+        let mean_law = TraceResistanceLaw::bind(
+            "mean-curve",
+            &curve_card,
+            &QueryPoint::new().with("T", 320.0).unwrap(),
+            TemperatureContactCoordinates::Mean("T".into()),
+            SelectionPolicy::SingleClaimOnly,
+        )
+        .unwrap();
+        assert_fast_matches_slow(
+            &mean_law,
+            &[
+                (280.0, 280.0),
+                (345.0, 345.0),
+                (430.0, 430.0),
+                (310.5, 329.5),
+                (391.25, 412.75),
+                (270.0, 270.0), // inside validity, outside knot span
+                (440.0, 440.0), // inside validity, outside knot span
+                (250.0, 250.0), // outside validity
+                (460.0, 460.0), // outside validity
+                (0.0, 300.0),
+                (-1.0, 300.0),
+                (f64::NAN, 300.0),
+                (f64::INFINITY, 300.0),
+            ],
+        );
+
+        // Two-sided curve over side B, plus validity on both sides.
+        let kelvin = fs_qty::QuantitySpec::semantic(fs_qty::semantic::SemanticType::new(
+            fs_qty::semantic::QuantityKind::AbsoluteTemperature,
+            fs_qty::semantic::ValueForm::Static,
+        ));
+        let side_b_card = make_card(
+            PropertyValue::Curve {
+                abscissa: "TB".into(),
+                abscissa_dims: TEMPERATURE_DIMS,
+                knots,
+                dims: AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
+            },
+            InterpolationPolicy::LinearInside,
+            ValidityDomain::unconstrained()
+                .with_quantity("TA", kelvin, 250.0, 450.0)
+                .with_quantity("TB", kelvin, 280.0, 430.0),
+        );
+        let side_b_law = TraceResistanceLaw::bind(
+            "side-b-curve",
+            &side_b_card,
+            &QueryPoint::new()
+                .with_quantity("TA", kelvin, 320.0)
+                .unwrap()
+                .with_quantity("TB", kelvin, 320.0)
+                .unwrap(),
+            TemperatureContactCoordinates::TwoSided(["TA".into(), "TB".into()]),
+            SelectionPolicy::SingleClaimOnly,
+        )
+        .unwrap();
+        assert_fast_matches_slow(
+            &side_b_law,
+            &[
+                (250.0, 280.0),
+                (450.0, 430.0),
+                (333.3, 345.0),
+                (300.0, 387.25),
+                (249.0, 320.0), // TA out of validity
+                (300.0, 431.0), // TB out of validity
+                (300.0, -5.0),
+            ],
+        );
+
+        // Level claim: curve over pressure with temperature validity.
+        let pressure_card = make_card(
+            PropertyValue::Curve {
+                abscissa: "normal_pressure".into(),
+                abscissa_dims: fs_qty::Pressure::DIMS,
+                knots: vec![(1.0e5, 2.0e-3), (1.0e7, 5.0e-4)],
+                dims: AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
+            },
+            InterpolationPolicy::LinearInside,
+            ValidityDomain::unconstrained()
+                .with("T", 270.0, 420.0)
+                .with("normal_pressure", 1.0e5, 1.0e7),
+        );
+        let level_law = TraceResistanceLaw::bind(
+            "pressure-level",
+            &pressure_card,
+            &QueryPoint::new()
+                .with("T", 300.0)
+                .unwrap()
+                .with("normal_pressure", 2.0e6)
+                .unwrap(),
+            TemperatureContactCoordinates::Mean("T".into()),
+            SelectionPolicy::SingleClaimOnly,
+        )
+        .unwrap();
+        assert_fast_matches_slow(
+            &level_law,
+            &[
+                (270.0, 270.0),
+                (305.0, 290.0),
+                (420.0, 420.0),
+                (269.0, 270.0),
+                (421.0, 420.0),
+                (0.0, 300.0),
+            ],
+        );
     }
 }

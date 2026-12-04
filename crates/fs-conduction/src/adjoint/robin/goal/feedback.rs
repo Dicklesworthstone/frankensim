@@ -141,6 +141,7 @@ impl RobinGoalLinearization {
             ports,
             linear: inner,
             nonlinear,
+            preconditioner: std::sync::OnceLock::new(),
         };
         poll(cx, 0)?;
         Ok(Self {

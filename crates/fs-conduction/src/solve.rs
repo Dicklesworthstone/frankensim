@@ -507,7 +507,7 @@ impl LegacySolverStateV1 for ConductionState {
 /// apply time, and never a divide by zero: a zero diagonal falls back to
 /// `1.0`, which is the identity on that row rather than an infinity.
 #[derive(Debug, Clone)]
-struct Jacobi {
+pub(crate) struct Jacobi {
     inv_diag: Vec<f64>,
 }
 
@@ -535,7 +535,7 @@ impl Precond for Jacobi {
     }
 }
 
-enum ChosenPrecond {
+pub(crate) enum ChosenPrecond {
     Incomplete(Box<Ilu0>),
     Diagonal(Jacobi),
 }
@@ -549,10 +549,48 @@ impl Precond for ChosenPrecond {
     }
 }
 
+/// Zero-clone borrowed symmetric CSR operator adapter for [`fs_solver::LinearOp`].
+/// Bit-identical to [`CsrOp::symmetric`] (`spmv` uses the same row-ascending `mul_add` order).
+pub(crate) struct SymmetricCsrRef<'a>(pub(crate) &'a Csr);
+
+impl fs_solver::LinearOp for SymmetricCsrRef<'_> {
+    fn n(&self) -> usize {
+        self.0.nrows()
+    }
+
+    fn apply(&self, x: &[f64], y: &mut [f64]) {
+        self.0.spmv(x, y);
+    }
+
+    fn apply_transpose(&self, x: &[f64], y: &mut [f64]) {
+        self.0.spmv(x, y);
+    }
+
+    fn apply_controlled(
+        &self,
+        x: &[f64],
+        y: &mut [f64],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), fs_solver::OperatorApplyError> {
+        self.0
+            .spmv_with_checkpoint(x, y, || if cancelled() { Err(()) } else { Ok(()) })
+            .map_err(fs_solver::OperatorApplyError::from)
+    }
+
+    fn apply_transpose_controlled(
+        &self,
+        x: &[f64],
+        y: &mut [f64],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), fs_solver::OperatorApplyError> {
+        self.apply_controlled(x, y, cancelled)
+    }
+}
+
 /// ILU(0) where the factorization exists, Jacobi where it breaks down.
 /// Both are deterministic and the choice is a pure function of the
 /// matrix, so a replayed solve picks the same one.
-pub(crate) fn spd_preconditioner(a: &Csr) -> impl Precond + use<> {
+pub(crate) fn spd_preconditioner(a: &Csr) -> ChosenPrecond {
     match ilu0(a) {
         Ok(p) => ChosenPrecond::Incomplete(Box::new(p)),
         Err(_) => ChosenPrecond::Diagonal(Jacobi::new(a)),
@@ -1449,8 +1487,12 @@ pub(crate) fn energy_balance(
 
     let robin_fluxes = robin_region_fluxes(boundary, &robin_regions);
 
-    let r = full_residual(system, temperature);
-    let dirichlet_in_w: f64 = dofs.fixed().iter().map(|&v| r[v]).sum();
+    let dirichlet_in_w: f64 = if dofs.fixed().is_empty() {
+        0.0
+    } else {
+        let r = full_residual(system, temperature);
+        dofs.fixed().iter().map(|&v| r[v]).sum()
+    };
     let closure_w = source_w + dirichlet_in_w - neumann_out_w - robin_out_w;
     let scale_w = source_w
         .abs()

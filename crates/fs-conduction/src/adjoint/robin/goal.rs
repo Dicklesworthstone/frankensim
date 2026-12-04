@@ -153,6 +153,7 @@ pub fn compare_discrete_goal(
         ports: Vec::new(),
         linear,
         nonlinear,
+        preconditioner: std::sync::OnceLock::new(),
     };
     let (lambda, dual_relative_residual, dual_iterations) =
         response.solve_rhs(cx, full_nodal_weights, true)?;

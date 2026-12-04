@@ -1487,3 +1487,209 @@ fn owned_conduction_body_refuses_temperature_dependent_and_dirichlet() {
         ));
     });
 }
+
+#[test]
+fn cached_linear_body_matches_cold_body_bit_for_bit_and_preserves_refusals() {
+    use fs_ports::component::{PortTangent, Proposal, StageResidual};
+
+    with_cx(|cx| {
+        let extent = [LENGTH_M, 0.02, 0.02];
+        let cap = VolumetricHeatCapacity::declared(RHO_C_J_M3_K).unwrap();
+        let mat = ConductivityModel::isotropic_declared(CONDUCTIVITY_W_M_K).unwrap();
+        let build = || {
+            let (mesh, boundary) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+            ConductionBody::owned(
+                cx,
+                mesh,
+                boundary,
+                mat.clone(),
+                cap,
+                &[PatchPort::Trace("right")],
+                config(),
+            )
+            .unwrap()
+        };
+
+        let warm = build();
+        let n = warm.vertex_count();
+        let width = 9;
+        let old_1: Vec<f64> = (0..n).map(|i| 300.0 + 0.25 * (i as f64)).collect();
+        let old_2: Vec<f64> = (0..n).map(|i| 315.0 - 0.1 * (i as f64)).collect();
+        let inputs_1: Vec<f64> = (0..width).map(|i| 0.4 + 0.1 * (i as f64)).collect();
+        let inputs_2: Vec<f64> = (0..width).map(|i| -0.6 + 0.2 * (i as f64)).collect();
+
+        // Warm caches at dt = 0.5 with old_1 / inputs_1: propose, residual,
+        // accept, and unit-basis jvp columns.
+        let mut z_1 = vec![0.0; n];
+        let mut out_warm = vec![0.0; width];
+        warm.propose(&old_1, 0.5, &inputs_1, &mut z_1, &mut out_warm, cx)
+            .unwrap();
+        let mut r_warm = vec![0.0; n];
+        warm.residual(&old_1, 0.5, &inputs_1, &z_1, &mut r_warm, &mut out_warm, cx)
+            .unwrap();
+        let mut new_warm = vec![0.0; n];
+        warm.accept(&old_1, 0.5, &inputs_1, &z_1, &mut new_warm, cx)
+            .unwrap();
+        for j in 0..width {
+            let mut e_j = vec![0.0; width];
+            e_j[j] = 1.0;
+            let mut d_out = vec![0.0; width];
+            warm.jvp(&old_1, 0.5, &inputs_1, &e_j, &mut d_out, cx)
+                .unwrap();
+        }
+
+        // Now evaluate on DIFFERENT (old_2, inputs_2) at the SAME dt = 0.5 AND
+        // compare every cached path bit-for-bit against a fresh cold body.
+        let cold = build();
+        let (mut z_2_w, mut z_2_c) = (vec![0.0; n], vec![0.0; n]);
+        let (mut p_w, mut p_c) = (vec![0.0; width], vec![0.0; width]);
+        let Proposal::Step(pr_w) = warm
+            .propose(&old_2, 0.5, &inputs_2, &mut z_2_w, &mut p_w, cx)
+            .unwrap()
+        else {
+            panic!("warm propose");
+        };
+        let Proposal::Step(pr_c) = cold
+            .propose(&old_2, 0.5, &inputs_2, &mut z_2_c, &mut p_c, cx)
+            .unwrap()
+        else {
+            panic!("cold propose");
+        };
+        assert_eq!(
+            z_2_w.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            z_2_c.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            pr_w.entropy_generated_j_per_k.to_bits(),
+            pr_c.entropy_generated_j_per_k.to_bits()
+        );
+        let (mut acc_w, mut acc_c) = (vec![0.0; n], vec![0.0; n]);
+        let ar_w = warm
+            .accept(&old_2, 0.5, &inputs_2, &z_2_w, &mut acc_w, cx)
+            .unwrap();
+        let ar_c = cold
+            .accept(&old_2, 0.5, &inputs_2, &z_2_c, &mut acc_c, cx)
+            .unwrap();
+        assert_eq!(
+            ar_w.stored_change_j.to_bits(),
+            ar_c.stored_change_j.to_bits()
+        );
+        assert_eq!(
+            ar_w.entropy_generated_j_per_k.to_bits(),
+            ar_c.entropy_generated_j_per_k.to_bits()
+        );
+        assert_eq!(
+            ar_w.numerical_loss_j.to_bits(),
+            ar_c.numerical_loss_j.to_bits()
+        );
+        assert_eq!(
+            ar_w.energy_tolerance_j.to_bits(),
+            ar_c.energy_tolerance_j.to_bits()
+        );
+
+        let (mut r_w, mut r_c) = (vec![0.0; n], vec![0.0; n]);
+        let (mut o_w, mut o_c) = (vec![0.0; width], vec![0.0; width]);
+        warm.residual(&old_2, 0.5, &inputs_2, &old_1, &mut r_w, &mut o_w, cx)
+            .unwrap();
+        cold.residual(&old_2, 0.5, &inputs_2, &old_1, &mut r_c, &mut o_c, cx)
+            .unwrap();
+        assert_eq!(
+            r_w.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            r_c.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            o_w.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            o_c.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+
+        let dz: Vec<f64> = (0..n).map(|i| 0.05 * ((i % 7) as f64 - 3.0)).collect();
+        let (mut dr_w, mut dr_c) = (vec![0.0; n], vec![0.0; n]);
+        let (mut do_w, mut do_c) = (vec![0.0; width], vec![0.0; width]);
+        warm.jvp_z(
+            &old_2, 0.5, &inputs_2, &old_1, &dz, &mut dr_w, &mut do_w, cx,
+        )
+        .unwrap();
+        cold.jvp_z(
+            &old_2, 0.5, &inputs_2, &old_1, &dz, &mut dr_c, &mut do_c, cx,
+        )
+        .unwrap();
+        assert_eq!(
+            dr_w.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            dr_c.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            do_w.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            do_c.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+
+        let bar_out: Vec<f64> = (0..width).map(|i| 0.3 * (i as f64) - 1.0).collect();
+        let (mut bz_w, mut bz_c) = (vec![0.0; n], vec![0.0; n]);
+        warm.vjp_z(&old_2, 0.5, &inputs_2, &old_1, &dz, &bar_out, &mut bz_w, cx)
+            .unwrap();
+        cold.vjp_z(&old_2, 0.5, &inputs_2, &old_1, &dz, &bar_out, &mut bz_c, cx)
+            .unwrap();
+        assert_eq!(
+            bz_w.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            bz_c.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+
+        // Unit-basis jvp column hits on different (old_2, inputs_2) match cold bit-for-bit.
+        for j in [0, 4, 8] {
+            let mut e_j = vec![0.0; width];
+            e_j[j] = 1.0;
+            let (mut d_w, mut d_c) = (vec![0.0; width], vec![0.0; width]);
+            warm.jvp(&old_2, 0.5, &inputs_2, &e_j, &mut d_w, cx)
+                .unwrap();
+            cold.jvp(&old_2, 0.5, &inputs_2, &e_j, &mut d_c, cx)
+                .unwrap();
+            assert_eq!(
+                d_w.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                d_c.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+        }
+
+        // Changing dt invalidates cached unit-basis columns and matches cold bit-for-bit.
+        let mut e0 = vec![0.0; width];
+        e0[0] = 1.0;
+        let (mut d_w2, mut d_c2) = (vec![0.0; width], vec![0.0; width]);
+        warm.jvp(&old_2, 0.25, &inputs_2, &e0, &mut d_w2, cx)
+            .unwrap();
+        cold.jvp(&old_2, 0.25, &inputs_2, &e0, &mut d_c2, cx)
+            .unwrap();
+        assert_eq!(
+            d_w2.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            d_c2.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        // dt = 0.25 must actually differ from dt = 0.5.
+        let mut d_half = vec![0.0; width];
+        warm.jvp(&old_2, 0.5, &inputs_2, &e0, &mut d_half, cx)
+            .unwrap();
+        assert_ne!(d_w2[0].to_bits(), d_half[0].to_bits());
+
+        // Refusal fidelity on warm cache: NaN old, huge overflowing old, NaN input, non-positive dt, NaN direction.
+        let mut bad_old = old_2.clone();
+        bad_old[0] = f64::NAN;
+        assert!(
+            warm.jvp(&bad_old, 0.5, &inputs_2, &e0, &mut d_w2, cx)
+                .is_err()
+        );
+        let huge_old = vec![1.0e308; n];
+        assert!(
+            warm.jvp(&huge_old, 0.5, &inputs_2, &e0, &mut d_w2, cx)
+                .is_err()
+        );
+        let mut bad_in = inputs_2.clone();
+        bad_in[0] = f64::INFINITY;
+        assert!(warm.jvp(&old_2, 0.5, &bad_in, &e0, &mut d_w2, cx).is_err());
+        assert!(
+            warm.jvp(&old_2, 0.0, &inputs_2, &e0, &mut d_w2, cx)
+                .is_err()
+        );
+        let mut bad_dir = e0.clone();
+        bad_dir[1] = f64::NAN;
+        assert!(
+            warm.jvp(&old_2, 0.5, &inputs_2, &bad_dir, &mut d_w2, cx)
+                .is_err()
+        );
+    });
+}
