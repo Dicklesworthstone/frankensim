@@ -1366,6 +1366,14 @@ async function boot(): Promise<void> {
         activeAssembly.setRegime(nextId);
         timegrapher.reset();
         syncAssemblyRegimeUi();
+        const updatedUrl = new URL(window.location.href);
+        updatedUrl.searchParams.set("engine", "assembly");
+        updatedUrl.searchParams.set("regime", nextId);
+        window.history.replaceState(
+          null,
+          "",
+          `${updatedUrl.pathname}${updatedUrl.search}${updatedUrl.hash}`,
+        );
         lastHudMs = 0;
         const reg = activeAssembly.regime();
         announce(`Loaded core .fsim regime: ${reg.label} (${reg.detail})`);
@@ -1774,10 +1782,14 @@ async function boot(): Promise<void> {
     "VISCOUS OIL FLOOD OVERDAMPING": "Oil flood",
     "MICRO-SPOT-WELDED BY HV ARC": "Arc welded",
     "WARPED / MELTED MOVEMENT": "Melted",
+    "CORE .FSIM (323 K NOMINAL)": "323 K .fsim",
+    "CORE .FSIM (473 K PALLET)": "473 K .fsim",
+    "CORE .FSIM (293 K COLD OIL)": "293 K .fsim",
   };
   const parseStatus = (label: string): [string, string] => {
     const [head, detail] = label.split(" — ");
-    const cap = (s: string): string => (s ? s.charAt(0) + s.slice(1).toLowerCase() : "");
+    const cap = (s: string): string =>
+      s ? (s.charAt(0) + s.slice(1).toLowerCase()).replace(/\b(\d+)\s*k\b/g, "$1 K") : "";
     return [cap(head ?? label), cap(detail ?? "")];
   };
 
@@ -2126,6 +2138,10 @@ async function boot(): Promise<void> {
       window.setTimeout(() => splash.remove(), 700);
     }
   };
+
+  window.addEventListener("pagehide", () => {
+    assemblySim?.dispose();
+  });
 
   // Pause everything while the page is hidden: no GPU work, no audio, no physics catch-up burst.
   document.addEventListener("visibilitychange", () => {

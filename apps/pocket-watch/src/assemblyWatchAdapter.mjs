@@ -200,7 +200,13 @@ export class AssemblyWatchAdapter {
       this._encoder.encode(fsimText),
       this._packs,
     );
-    const turnDesc = nextSession.probe(POCKET_WATCH_ASSETS.turnProbe);
+    let turnDesc;
+    try {
+      turnDesc = nextSession.probe(POCKET_WATCH_ASSETS.turnProbe);
+    } catch (err) {
+      nextSession.dispose();
+      throw err;
+    }
     if (this._session) {
       this._session.dispose();
     }
@@ -258,12 +264,17 @@ export class AssemblyWatchAdapter {
     }
 
     // Zero-crossing beat detection (linear interpolation across one 1 ms step).
+    // When the assembly starts right on theta = 0 at t = 0 (`_samplesSeen === 1`),
+    // that first departure anchors the cycle epoch without counting as an elapsed beat.
     if ((prev <= 0 && angle > 0) || (prev >= 0 && angle < 0)) {
       const denom = angle - prev;
       const frac = denom !== 0 ? -prev / denom : 0.5;
       const crossS = timeS - dt + frac * dt;
       const dir = angle > prev ? 1 : -1;
-      this._totalBeats += 1;
+      const isInitialEpoch = this._samplesSeen === 1 && prev === 0;
+      if (!isInitialEpoch) {
+        this._totalBeats += 1;
+      }
       if (dir > 0) {
         this._upCrossingsS.push(crossS);
         if (this._upCrossingsS.length > MAX_STORED_CROSSINGS) {
@@ -379,6 +390,11 @@ export class AssemblyWatchAdapter {
     return sum / count;
   }
 
+  _measuredRateSDay() {
+    const freqHz = this.observedFrequencyHz();
+    return freqHz !== null ? (freqHz / ASSEMBLY_WATCH_FREE_FREQUENCY_HZ - 1.0) * 86_400.0 : 0.0;
+  }
+
   /**
    * Construct a typed `WatchSnapshot` for the 3D scene & HUD directly from
    * dynamic `SnapshotDescriptor` probes and `WindowLedgerTotals` (zero 176-f64 layout).
@@ -386,9 +402,7 @@ export class AssemblyWatchAdapter {
   watchSnapshot() {
     const kernelTimeS = this._session ? this._session.timeS() : 0;
     const labTimeS = INITIAL_WATCH_DISPLAY_S + kernelTimeS;
-    const freqHz = this.observedFrequencyHz();
-    const rateSDay =
-      freqHz !== null ? (freqHz / ASSEMBLY_WATCH_FREE_FREQUENCY_HZ - 1.0) * 86_400.0 : 0.0;
+    const rateSDay = this._measuredRateSDay();
     const ampRad = this.observedAmplitudeRad();
     const ampDeg = ampRad * RAD_TO_DEG;
 
@@ -539,11 +553,11 @@ export class AssemblyWatchAdapter {
   }
 
   rate_interval_lo_s_day() {
-    return this.watchSnapshot().measuredRateSPerDay;
+    return this._measuredRateSDay();
   }
 
   rate_interval_hi_s_day() {
-    return this.watchSnapshot().measuredRateSPerDay;
+    return this._measuredRateSDay();
   }
 
   cosc_e_value() {

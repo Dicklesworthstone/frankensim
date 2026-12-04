@@ -195,8 +195,14 @@ test(
       assert.equal(snap0.watchDisplayedTimeS - snap0.labTimeS, 0);
       assert.equal(adapter.ledger_steps(), 0n);
 
-      // Step 10 s at 50 ms frame chunks (exact 1 ms kernel steps inside fs-runtime-wasm).
-      for (let i = 0; i < 200; i += 1) {
+      // Stepping 1 ms off theta = 0 anchors the cycle epoch without counting a spurious beat.
+      adapter.step(0.001);
+      assert.equal(adapter.ledger_steps(), 1n);
+      assert.equal(adapter.watchSnapshot().totalBeats, 0);
+
+      // Step the remaining 9.999 s at 50 ms chunks (exact 1 ms kernel steps inside fs-runtime-wasm).
+      adapter.step(0.049);
+      for (let i = 1; i < 200; i += 1) {
         adapter.step(0.05);
       }
       const snapNom = adapter.watchSnapshot();
@@ -205,6 +211,10 @@ test(
       assert.ok(adapter.ledger_dissipated_j() > 0);
       assert.ok(adapter.mechanical_heat_w() > 0);
       assert.ok(snapNom.totalBeats >= 60, `expected >= 60 beats, got ${snapNom.totalBeats}`);
+      assert.ok(
+        snapNom.watchDisplayedTimeS - snapNom.labTimeS < 0,
+        `Airy negative rate shift must yield negative clock drift, got ${snapNom.watchDisplayedTimeS - snapNom.labTimeS} s`,
+      );
       assert.ok(
         Math.abs(snapNom.balanceAmplitudeDeg - 90.2) < 2.0,
         `expected nominal emergent amplitude ~90.2 deg, got ${snapNom.balanceAmplitudeDeg}`,
@@ -261,6 +271,23 @@ test(
         `cold oil amplitude ${ampColdDeg} deg should drop sharply below hot pallet ${ampHotDeg} deg`,
       );
       assert.ok(Math.abs(adapter.ledger_energy_residual_j()) <= 1e-12);
+
+      // Failed setRegime on a bad assembly missing the `turn` probe must throw cleanly
+      // and leave the existing live session intact (no leaked or broken handle).
+      const savedBase = adapter._baseFsimText;
+      adapter._baseFsimText = savedBase.replaceAll('"turn"', '"renamed_turn"');
+      try {
+        assert.throws(
+          () => adapter.setRegime('nominal_323k'),
+          (err) => err instanceof AssemblyRuntimeError && err.code === 'unknown-probe',
+        );
+      } finally {
+        adapter._baseFsimText = savedBase;
+      }
+      assert.equal(adapter.regime().id, 'cold_oil_293k');
+      assert.equal(adapter.ledger_steps(), 10_000n);
+      adapter.step(0.001);
+      assert.equal(adapter.ledger_steps(), 10_001n);
     } finally {
       adapter.dispose();
     }
