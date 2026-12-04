@@ -2641,6 +2641,13 @@ and meshes a centred end aperture with a fitted rim. Its driven disc has the
 declared area and the surrounding annulus is rigid. The same binding works
 with local wall refinement, `bake`, and `harmonics`.
 
+The `projected_aligned` binding uses the fitted rim and places axial stations
+at profile knots and the boundaries of merged aperture windows. The declared
+aperture step bounds spacing inside each window. The background step bounds
+spacing elsewhere. The initial wall and both caps count toward the declared
+panel budget before the lathe allocates triangles. The same wall-refinement
+row applies to this binding in `bake` and `harmonics`.
+
 The `reobserve_apertures` example reads optional `solver` and
 `obstacle_triangle` rows in the existing body TSV. A solver row gives the
 route (`iterative` or `directional`), the interpolation order or directional

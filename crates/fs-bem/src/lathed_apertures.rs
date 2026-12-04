@@ -12,7 +12,11 @@ use crate::helmholtz::{
     HelmholtzError,
     aperture::{Aperture, ApertureRefinement, refine_aperture_faces, refine_aperture_supports},
 };
-use crate::{BemError, panel3d::SpherePanels, radiation_bake::lathe_profile_with_mouth};
+use crate::{
+    BemError,
+    panel3d::{MAX_SURFACE_PANELS, SpherePanels},
+    radiation_bake::lathe_profile_with_mouth,
+};
 use fs_exec::CancelGate;
 use fs_math::det;
 
@@ -106,8 +110,42 @@ pub fn lathed_aperture_body_with_end_rim(
     refinement: Option<ApertureRefinement>,
     gate: &CancelGate,
 ) -> Result<LathedApertureBody, BemError> {
+    projected_rim_body(spec, Binding::ProjectedWithEndRim, refinement, gate)
+}
+
+/// Mesh projected apertures and a fitted end rim with aligned axial stations.
+///
+/// Profile knots and the boundaries of the combined aperture windows are
+/// explicit stations. The aperture step bounds intervals inside those windows
+/// and the background step bounds intervals elsewhere.
+///
+/// # Errors
+/// Invalid profile or aperture geometry, unrepresentable stations, exceeded
+/// panel budget, local refinement refusal, or cooperative cancellation.
+pub fn lathed_aperture_body_with_aligned_stations(
+    spec: &LathedApertureSpec,
+    refinement: Option<ApertureRefinement>,
+    gate: &CancelGate,
+) -> Result<LathedApertureBody, BemError> {
+    let maximum_panels = refinement.map_or(MAX_SURFACE_PANELS, |options| {
+        options.maximum_panels.min(MAX_SURFACE_PANELS)
+    });
+    projected_rim_body(
+        spec,
+        Binding::ProjectedAligned { maximum_panels },
+        refinement,
+        gate,
+    )
+}
+
+fn projected_rim_body(
+    spec: &LathedApertureSpec,
+    binding: Binding,
+    refinement: Option<ApertureRefinement>,
+    gate: &CancelGate,
+) -> Result<LathedApertureBody, BemError> {
     check_refinement_cancel(gate)?;
-    let body = mesh_and_bind(spec, Binding::ProjectedWithEndRim)?;
+    let body = mesh_and_bind(spec, binding)?;
     check_refinement_cancel(gate)?;
     match refinement {
         Some(options) => refine_projected_body(spec, body, options, gate),
@@ -306,6 +344,7 @@ enum Binding {
     Centroid,
     Projected,
     ProjectedWithEndRim,
+    ProjectedAligned { maximum_panels: usize },
 }
 
 fn mesh_and_bind(
@@ -313,6 +352,10 @@ fn mesh_and_bind(
     binding: Binding,
 ) -> Result<LathedApertureBody, BemError> {
     let project_wall = binding != Binding::Centroid;
+    let fit_end_rim = matches!(
+        binding,
+        Binding::ProjectedWithEndRim | Binding::ProjectedAligned { .. }
+    );
     let profile = &spec.profile;
     if profile.len() < 2
         || spec.around < 8
@@ -334,7 +377,7 @@ fn mesh_and_bind(
     }
     let (x0, x1) = (profile[0].0, profile[profile.len() - 1].0);
     let end_radius = profile[profile.len() - 1].1;
-    if binding == Binding::ProjectedWithEndRim {
+    if fit_end_rim {
         if let Some((_, radius)) = &spec.end {
             if !radius.is_finite() || *radius <= 0.0 || *radius > end_radius {
                 return Err(bad(
@@ -369,30 +412,19 @@ fn mesh_and_bind(
             )
         })
         .collect();
-    let mut xs = vec![x0];
-    loop {
-        let x = xs[xs.len() - 1];
-        let fine = zones
-            .iter()
-            .any(|&(a, b)| x + spec.axial_step_m > a && x < b);
-        let step = if fine {
-            spec.aperture_step_m
-        } else {
-            spec.axial_step_m
-        };
-        let next = x + step;
-        if next >= x1 - 0.25 * step {
-            xs.push(x1);
-            break;
-        }
-        if next <= x {
-            return Err(bad("axial step", step, "must advance the axial coordinate"));
-        }
-        xs.push(next);
-    }
     // Equal-area faceting: each ring polygon encloses the circle's area.
     let angle = core::f64::consts::TAU / spec.around as f64;
     let facet = det::sqrt(angle / det::sin(angle));
+    let mouth_radius = spec
+        .end
+        .as_ref()
+        .and_then(|(_, radius)| (fit_end_rim && *radius < end_radius).then_some(facet * radius));
+    let xs = match binding {
+        Binding::ProjectedAligned { maximum_panels } => {
+            aligned_axial_stations(spec, zones, maximum_panels)?
+        }
+        _ => stepped_axial_stations(spec, &zones, x0, x1)?,
+    };
     let stations: Vec<(f64, f64)> = xs
         .iter()
         .map(|&x| (x, facet * radius_at(profile, x)))
@@ -408,11 +440,19 @@ fn mesh_and_bind(
     } else {
         None
     };
-    let mouth_radius = spec.end.as_ref().and_then(|(_, radius)| {
-        (binding == Binding::ProjectedWithEndRim && *radius < end_radius).then_some(facet * radius)
-    });
-    let lathed = lathe_profile_with_mouth(&stations, spec.around, mouth_radius)
-        .map_err(|_| bad("profile", f64::NAN, "the lathe refused the stations"))?;
+    let maximum_panels = match binding {
+        Binding::ProjectedAligned { maximum_panels } => Some(maximum_panels),
+        _ => None,
+    };
+    let lathed = lathe_profile_with_mouth(&stations, spec.around, mouth_radius, maximum_panels)
+        .map_err(|error| match error {
+            HelmholtzError::WorkCap { panels } => BemError::WorkEnvelopeExceeded {
+                operation: "aligned axial mesh",
+                requested: panels,
+                max: maximum_panels.unwrap_or(MAX_SURFACE_PANELS),
+            },
+            _ => bad("profile", f64::NAN, "the lathe refused the stations"),
+        })?;
     let wall_panels = 2 * spec.around * (stations.len() - 1);
     let mouth_start = lathed.mouth_start;
     let surface = SpherePanels::from_triangles(lathed.triangles)?;
@@ -473,9 +513,7 @@ fn mesh_and_bind(
             .enumerate()
             .map(|(i, c)| {
                 f64::from(u8::from(
-                    i >= mouth_start
-                        && (binding == Binding::ProjectedWithEndRim
-                            || det::hypot(c[1], c[2]) <= *radius),
+                    i >= mouth_start && (fit_end_rim || det::hypot(c[1], c[2]) <= *radius),
                 ))
             })
             .collect();
@@ -487,6 +525,109 @@ fn mesh_and_bind(
         traces,
         patch_areas_m2,
     })
+}
+
+fn stepped_axial_stations(
+    spec: &LathedApertureSpec,
+    zones: &[(f64, f64)],
+    x0: f64,
+    x1: f64,
+) -> Result<Vec<f64>, BemError> {
+    let mut xs = vec![x0];
+    loop {
+        let x = xs[xs.len() - 1];
+        let fine = zones
+            .iter()
+            .any(|&(a, b)| x + spec.axial_step_m > a && x < b);
+        let step = if fine {
+            spec.aperture_step_m
+        } else {
+            spec.axial_step_m
+        };
+        let next = x + step;
+        if next >= x1 - 0.25 * step {
+            xs.push(x1);
+            return Ok(xs);
+        }
+        if next <= x {
+            return Err(bad("axial step", step, "must advance the axial coordinate"));
+        }
+        xs.push(next);
+    }
+}
+
+fn aligned_axial_stations(
+    spec: &LathedApertureSpec,
+    mut zones: Vec<(f64, f64)>,
+    maximum_panels: usize,
+) -> Result<Vec<f64>, BemError> {
+    let x0 = spec.profile[0].0;
+    let x1 = spec.profile[spec.profile.len() - 1].0;
+    zones.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut windows: Vec<(f64, f64)> = Vec::new();
+    for (start, end) in zones {
+        let (start, end) = (start.max(x0), end.min(x1));
+        if let Some(previous) = windows.last_mut()
+            && start <= previous.1
+        {
+            previous.1 = previous.1.max(end);
+        } else {
+            windows.push((start, end));
+        }
+    }
+    let mut knots: Vec<_> = spec.profile.iter().map(|&(x, _)| x).collect();
+    knots.extend(windows.iter().flat_map(|&(a, b)| [a, b]));
+    knots.sort_unstable_by(f64::total_cmp);
+    knots.dedup_by(|a, b| *a == *b);
+
+    let segments: Vec<_> = knots
+        .windows(2)
+        .map(|interval| {
+            let [start, end] = [interval[0], interval[1]];
+            let index = windows.partition_point(|&(_, b)| b <= start);
+            let fine = windows
+                .get(index)
+                .is_some_and(|&(a, b)| a <= start && end <= b);
+            let step = if fine {
+                spec.aperture_step_m
+            } else {
+                spec.axial_step_m
+            };
+            ((end - start) / step).ceil().max(1.0) as usize
+        })
+        .collect();
+    let intervals = segments
+        .iter()
+        .copied()
+        .fold(0_usize, usize::saturating_add);
+    // Count the wall and the two minimum cap fans before allocating stations.
+    // The lathe preflights the exact annular count once it has the stations.
+    let panels = intervals
+        .saturating_add(1)
+        .saturating_mul(2)
+        .saturating_mul(spec.around);
+    if panels > maximum_panels {
+        return Err(BemError::WorkEnvelopeExceeded {
+            operation: "aligned axial mesh",
+            requested: panels,
+            max: maximum_panels,
+        });
+    }
+
+    let mut xs = Vec::with_capacity(intervals + 1);
+    xs.push(x0);
+    for (interval, count) in knots.windows(2).zip(segments) {
+        let (start, end) = (interval[0], interval[1]);
+        for i in 1..count {
+            let x = start + (end - start) * (i as f64 / count as f64);
+            if x <= xs[xs.len() - 1] || x >= end {
+                return Err(bad("axial station", x, "must be inside its mesh interval"));
+            }
+            xs.push(x);
+        }
+        xs.push(end);
+    }
+    Ok(xs)
 }
 
 fn wrap_angle(angle: f64) -> f64 {
@@ -666,6 +807,68 @@ mod tests {
             ],
             end: Some(("end".into(), 0.0095)),
         }
+    }
+
+    #[test]
+    fn aligned_stations_keep_window_bounds_and_the_fitted_rim() {
+        let mut declaration = spec(16, 0.002);
+        declaration.profile.insert(1, (0.037, 0.01));
+        declaration.axial_step_m = 0.024;
+        let gate = CancelGate::new_clock_free();
+        let legacy = lathed_aperture_body_with_end_rim(&declaration, None, &gate).unwrap();
+        let aligned =
+            lathed_aperture_body_with_aligned_stations(&declaration, None, &gate).unwrap();
+        assert!(aligned.surface.areas().len() < legacy.surface.areas().len());
+        let mut xs: Vec<_> = aligned
+            .surface
+            .triangles()
+            .unwrap()
+            .iter()
+            .flatten()
+            .map(|p| p[0])
+            .collect();
+        xs.sort_unstable_by(f64::total_cmp);
+        xs.dedup_by(|a, b| *a == *b);
+        assert!(xs.contains(&0.037));
+        for hole in &declaration.wall {
+            let start = hole.axial_m - hole.radius_m - declaration.aperture_step_m;
+            let end = hole.axial_m + hole.radius_m + declaration.aperture_step_m;
+            assert!(xs.contains(&start) && xs.contains(&end));
+            assert!(xs.windows(2).all(|x| {
+                x[0] < start || x[1] > end || x[1] - x[0] <= declaration.aperture_step_m + 1e-15
+            }));
+        }
+        for (trace, &patch_area) in aligned.traces.iter().zip(&aligned.patch_areas_m2) {
+            let gain: f64 = trace
+                .iter()
+                .zip(aligned.surface.areas())
+                .map(|(v, a)| v * a)
+                .sum();
+            assert!(patch_area > 0.0 && (gain - 1.0).abs() < 4e-14);
+        }
+        for (&a, &b) in aligned.patch_areas_m2.iter().zip(&legacy.patch_areas_m2) {
+            assert!((a / b - 1.0).abs() < 4e-14);
+        }
+    }
+
+    #[test]
+    fn aligned_station_budget_includes_both_cap_meshes() {
+        let declaration = spec(16, 0.002);
+        let gate = CancelGate::new_clock_free();
+        let count = lathed_aperture_body_with_aligned_stations(&declaration, None, &gate)
+            .unwrap()
+            .surface
+            .areas()
+            .len();
+        let options = ApertureRefinement {
+            levels: 1,
+            neighbor_layers: 0,
+            maximum_panels: count - 1,
+        };
+        let result = lathed_aperture_body_with_aligned_stations(&declaration, Some(options), &gate);
+        assert!(matches!(result, Err(BemError::WorkEnvelopeExceeded {
+            operation: "aligned axial mesh", requested, max,
+        }) if requested == count && max == count - 1));
     }
 
     #[test]

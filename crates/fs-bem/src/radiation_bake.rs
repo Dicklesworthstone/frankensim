@@ -346,7 +346,7 @@ pub fn lathe_profile(
     profile: &[(f64, f64)],
     circumferential: usize,
 ) -> Result<LathedBell, HelmholtzError> {
-    lathe_profile_with_mouth(profile, circumferential, None)
+    lathe_profile_with_mouth(profile, circumferential, None, None)
 }
 
 /// Close the mouth with a driven disc and a rigid annulus on the same plane.
@@ -356,6 +356,7 @@ pub(crate) fn lathe_profile_with_mouth(
     profile: &[(f64, f64)],
     circumferential: usize,
     mouth_radius: Option<f64>,
+    maximum_panels: Option<usize>,
 ) -> Result<LathedBell, HelmholtzError> {
     if profile.len() < 2 || circumferential < 8 {
         return Err(HelmholtzError::BadParameter {
@@ -376,6 +377,27 @@ pub(crate) fn lathe_profile_with_mouth(
         return Err(HelmholtzError::BadParameter {
             what: "lathe mouth rim must lie inside the end cap",
         });
+    }
+    let axial_intervals = profile.len() - 1;
+    let radial_step = ((mouth_x - profile[0].0) / axial_intervals as f64).max(1e-9);
+    let cap_rings = |cap_radius: f64, drive_radius: f64| {
+        (
+            ((drive_radius / radial_step).ceil() as usize).max(1),
+            ((cap_radius - drive_radius) / radial_step).ceil() as usize,
+        )
+    };
+    if let Some(maximum) = maximum_panels {
+        let (throat_rings, _) = cap_rings(profile[0].1, profile[0].1);
+        let (mouth_rings, rim_rings) = cap_rings(outer_radius, driven_radius);
+        let panels = axial_intervals
+            .saturating_add(throat_rings.saturating_sub(1))
+            .saturating_add(mouth_rings)
+            .saturating_add(rim_rings)
+            .saturating_mul(2)
+            .saturating_mul(circumferential);
+        if panels > maximum {
+            return Err(HelmholtzError::WorkCap { panels });
+        }
     }
     let ring = |x: f64, r: f64| -> Vec<[f64; 3]> {
         (0..circumferential)
@@ -402,16 +424,12 @@ pub(crate) fn lathe_profile_with_mouth(
     // whose centroid quadrature drives the known Burton-Miller
     // resistance artifact (executed: a 60 mm single-fan mouth turned
     // every BM row's Re Z negative by a near-constant offset).
-    let mean_axial_step =
-        (profile[profile.len() - 1].0 - profile[0].0) / (profile.len() - 1) as f64;
     let cap = |x: f64,
                r_cap: f64,
                r_driven: f64,
                outward_plus_x: bool,
                triangles: &mut Vec<[[f64; 3]; 3]>| {
-        let radial_step = mean_axial_step.max(1e-9);
-        let inside = ((r_driven / radial_step).ceil() as usize).max(1);
-        let outside = ((r_cap - r_driven) / radial_step).ceil() as usize;
+        let (inside, outside) = cap_rings(r_cap, r_driven);
         let m = inside + outside;
         // Keep both rims exact. The outer rim must share the wall's vertices.
         let radii: Vec<f64> = (0..=m)
