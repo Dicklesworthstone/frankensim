@@ -417,6 +417,26 @@ if [[ -f "crates/fs-flyer-wasm/Cargo.toml" ]]; then
   fi
 fi
 
+# ---- kitchen-lab engine-run wasm32 guard (bead frankensim-jm0o9.2.4): engine-run
+# compiles fs-cli's kitchen files unchanged through #[path], so a native edit can
+# break the browser build. Runs inside engine-run so its own .cargo/config.toml
+# applies, with its committed lock. The native half (crates, crate:: paths, no
+# clock, thread or cfg switch) is crates/fs-cli/tests/kitchen_browser_guards.rs. ----
+KITCHEN_W32_LOG="$LOG_DIR/kitchen-engine-run-wasm32.log"
+if [[ -f "apps/kitchen-lab/engine-run/Cargo.toml" ]]; then
+  if ! rustup target list --installed 2>/dev/null | grep -q '^wasm32-unknown-unknown$'; then
+    printf '%s\n' "required Rust target wasm32-unknown-unknown is not installed" >"$KITCHEN_W32_LOG"
+    row "kitchen-engine-run-wasm32" "fail" "wasm32-unknown-unknown target missing" "$KITCHEN_W32_LOG"
+    FAILURES=$((FAILURES + 1))
+  elif (cd apps/kitchen-lab/engine-run && env CARGO_TARGET_DIR="$QUALITY_TARGET_DIR" \
+      cargo check --locked --target wasm32-unknown-unknown) >"$KITCHEN_W32_LOG" 2>&1; then
+    row "kitchen-engine-run-wasm32" "pass" "kitchen modules check clean on wasm32" "$KITCHEN_W32_LOG"
+  else
+    row "kitchen-engine-run-wasm32" "fail" "kitchen browser build broken on wasm32 — see full log" "$KITCHEN_W32_LOG"
+    FAILURES=$((FAILURES + 1))
+  fi
+fi
+
 # ---- fs-flyer-wasm: Wright Flyer browser boundary (bead wf-root-guzez.1.3) ----
 # Same standalone-workspace doctrine as fs-wasm: native tests + a nested-lock
 # drift gate (a build that mutates the reviewed lock fails the lane).
