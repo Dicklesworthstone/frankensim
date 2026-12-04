@@ -3934,7 +3934,7 @@ impl System {
 
     /// Commit accepted states and receipts once at convergence for every node
     /// probed via [`Self::probe_in_block`].
-    fn accept_condensed_zero_unknown(
+    pub(super) fn accept_condensed_zero_unknown(
         &mut self,
         nodes: &[usize],
         dt_s: f64,

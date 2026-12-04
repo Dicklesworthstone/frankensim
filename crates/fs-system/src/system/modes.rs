@@ -200,7 +200,7 @@ impl System {
                         worst_prev
                     },
                 )?;
-                if let Some(shorter) = self.propose(node, dt_s, cx)? {
+                if let Some(shorter) = self.probe_in_block(node, dt_s, cx)? {
                     return Ok(Err(shorter));
                 }
             }
@@ -249,6 +249,7 @@ impl System {
             }
 
             if converged {
+                self.accept_condensed_zero_unknown(nodes, dt_s, cx)?;
                 for (row, &index) in unknowns.iter().enumerate() {
                     self.input_allowance[index] = work.allowance[row];
                 }

@@ -1749,7 +1749,7 @@ impl System {
         loop {
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
             for &node in &sub.nodes {
-                if let Some(shorter) = self.propose(node, dt_g, cx)? {
+                if let Some(shorter) = self.probe_in_block(node, dt_g, cx)? {
                     return Ok(SubBlockOutcome::Shorten { dt_s: shorter });
                 }
             }
@@ -1791,6 +1791,7 @@ impl System {
                 }
             }
             if converged {
+                self.accept_condensed_zero_unknown(&sub.nodes, dt_g, cx)?;
                 for (row, &idx) in sub.unknowns.iter().enumerate() {
                     self.input_allowance[idx] = allowance[row];
                 }

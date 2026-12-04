@@ -23,7 +23,7 @@ use fs_ports::component::{
     Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt, StageResidual,
 };
 use fs_ports::{PortKind, StableId};
-use fs_system::elements::{Damper, HeatCapacity, Mass, Motion, Spring};
+use fs_system::elements::{Damper, HeatCapacity, Mass, Motion, Slider, Slip, Spring};
 use fs_system::{
     AcceptedStateCache, AdaptiveConfig, AitkenConfig, BlockSolveMode, BlockSolverPolicy,
     BudgetKind, ErrorNorm, ErrorTolerance, FixedPointMethod, IqnIlsConfig, MonolithicConfig,
@@ -644,7 +644,8 @@ impl StageResidual for StageDamper {
     ) -> Result<Receipt, StageOwnerRefusal> {
         let dv = inputs[0] - inputs[1];
         let t_k = inputs[2];
-        let diss_j = dt_s * self.c * dv * dv;
+        let p_diss = self.c * dv * dv;
+        let diss_j = dt_s * p_diss;
         Ok(Receipt {
             stored_change_j: 0.0,
             dissipated_j: diss_j,
@@ -1855,17 +1856,17 @@ fn condensed_zero_unknown_stage_residual_probes_and_accepts_once_in_interface_ne
         }
     }
 
-    let build = |with_stage_residual: bool| {
+    let build = |with_stage_residual: bool, with_load_line: bool, policy: BlockSolverPolicy| {
         let propose_calls = Rc::new(Cell::new(0_usize));
         let residual_calls = Rc::new(Cell::new(0_usize));
         let accept_calls = Rc::new(Cell::new(0_usize));
         let mut b = SystemBuilder::new();
-        // Nonlinear Duffing spring forces multiple InterfaceNewton iterations per step.
+        // Nonlinear Duffing spring forces multiple iterations per step.
         let m1 = b
             .add_with_tangent("m1", StageMass::new(1.0), 1.5_f64)
             .unwrap();
         let s1 = b
-            .add_with_tangent("s1", StageDuffingSpring::new(40.0, 200.0), 0.3_f64)
+            .add_with_tangent("s1", StageDuffingSpring::new(18.0, 25.0), 0.3_f64)
             .unwrap();
         let m2 = b
             .add_with_tangent("m2", StageMass::new(0.8), -0.4_f64)
@@ -1890,48 +1891,144 @@ fn condensed_zero_unknown_stage_residual_probes_and_accepts_once_in_interface_ne
             &[b.port(s1, "a").unwrap(), b.port(damper, "a").unwrap()],
         )
         .unwrap();
-        b.common_flow(
-            b.port(m2, "p").unwrap(),
-            &[b.port(s1, "b").unwrap(), b.port(damper, "b").unwrap()],
-        )
-        .unwrap();
         let dh = b.port(damper, "heat").unwrap();
-        b.bond(dh, b.port(body, "heat").unwrap()).unwrap();
+        let mut sh = None;
+        if with_load_line {
+            // Add a dry-friction load-line slider so the block enters
+            // BlockSolveMode::LoadLineNewton (exercising find_lent_single and
+            // line_flows alongside the condensed zero-unknown StageResidual).
+            let slider = b
+                .add_on_line(
+                    "slider",
+                    Slider::new(5.0, 0.4, 0.3).unwrap(),
+                    Slip::sliding(0.4),
+                )
+                .unwrap();
+            b.common_flow(
+                b.port(m2, "p").unwrap(),
+                &[
+                    b.port(s1, "b").unwrap(),
+                    b.port(damper, "b").unwrap(),
+                    b.port(slider, "a").unwrap(),
+                ],
+            )
+            .unwrap();
+            b.boundary(
+                b.port(slider, "b").unwrap(),
+                Box::new(|_, _, out| out[0] = 0.0),
+            )
+            .unwrap();
+            let slider_heat = b.port(slider, "heat").unwrap();
+            b.common_effort(b.port(body, "heat").unwrap(), &[dh, slider_heat])
+                .unwrap();
+            sh = Some(slider_heat);
+        } else {
+            b.common_flow(
+                b.port(m2, "p").unwrap(),
+                &[b.port(s1, "b").unwrap(), b.port(damper, "b").unwrap()],
+            )
+            .unwrap();
+            b.bond(dh, b.port(body, "heat").unwrap()).unwrap();
+        }
         let mut sys = b.seal().unwrap();
         assert!(sys.guess(dh, &[300.0]));
-        sys.set_solver_policy(BlockSolverPolicy::InterfaceNewton);
-        (sys, [m1, s1, m2, body], propose_calls, residual_calls, accept_calls)
+        if let Some(slider_heat) = sh {
+            assert!(sys.guess(slider_heat, &[300.0]));
+        }
+        sys.set_solver_policy(policy);
+        (
+            sys,
+            [m1, s1, m2, body],
+            propose_calls,
+            residual_calls,
+            accept_calls,
+        )
     };
 
     let gate = CancelGate::new_clock_free();
-    let (mut sys_sr, nodes_sr, p_sr, r_sr, a_sr) = build(true);
-    let (mut sys_ref, nodes_ref, p_ref, r_ref, a_ref) = build(false);
+    let cases = [
+        (
+            false,
+            BlockSolverPolicy::InterfaceNewton,
+            BlockSolveMode::InterfaceNewton,
+        ),
+        (
+            true,
+            BlockSolverPolicy::InterfaceNewton,
+            BlockSolveMode::LoadLineNewton,
+        ),
+        (
+            false,
+            BlockSolverPolicy::FixedPointAitken(AitkenConfig::default()),
+            BlockSolveMode::FixedPointAitken,
+        ),
+        (
+            false,
+            BlockSolverPolicy::FixedPointIqnIls(IqnIlsConfig::default()),
+            BlockSolveMode::FixedPointIqnIls,
+        ),
+    ];
+    for (with_load_line, policy, expected_mode) in cases {
+        let (mut sys_sr, nodes_sr, p_sr, r_sr, a_sr) = build(true, with_load_line, policy);
+        let (mut sys_ref, nodes_ref, p_ref, r_ref, a_ref) = build(false, with_load_line, policy);
 
-    for step in 1..=5 {
-        with_cx(&gate, |cx| sys_sr.step(0.01, cx)).expect("sr step");
-        with_cx(&gate, |cx| sys_ref.step(0.01, cx)).expect("ref step");
-        for i in 0..nodes_sr.len() {
-            assert_eq!(
-                sys_sr.state::<f64>(nodes_sr[i]).unwrap().to_bits(),
-                sys_ref.state::<f64>(nodes_ref[i]).unwrap().to_bits(),
-                "state {i} drifted at step {step}"
+        for step in 1..=5 {
+            let (_, diag_sr) =
+                with_cx(&gate, |cx| sys_sr.step_diagnosed(0.01, cx)).expect("sr step");
+            let (_, diag_ref) =
+                with_cx(&gate, |cx| sys_ref.step_diagnosed(0.01, cx)).expect("ref step");
+            assert!(
+                diag_sr.blocks.iter().any(|diag| diag.mode == expected_mode),
+                "expected {expected_mode:?}, got {:?}",
+                diag_sr.blocks
             );
+            assert_eq!(
+                diag_sr.to_jsonl(),
+                diag_ref.to_jsonl(),
+                "step diagnostics/receipts drifted at step {step} ({expected_mode:?})"
+            );
+            for i in 0..nodes_sr.len() {
+                assert_eq!(
+                    sys_sr.state::<f64>(nodes_sr[i]).unwrap().to_bits(),
+                    sys_ref.state::<f64>(nodes_ref[i]).unwrap().to_bits(),
+                    "state {i} drifted at step {step} ({expected_mode:?})"
+                );
+            }
+            assert_eq!(
+                sys_sr.ledger().energy_residual_j().to_bits(),
+                sys_ref.ledger().energy_residual_j().to_bits(),
+                "ledger energy residual drifted at step {step} ({expected_mode:?})"
+            );
+            assert_eq!(
+                p_sr.get(),
+                0,
+                "condensed node must never call propose in looped solve ({expected_mode:?})"
+            );
+            assert_eq!(
+                a_sr.get(),
+                step,
+                "condensed node must call accept exactly once per step ({expected_mode:?})"
+            );
+            assert!(
+                r_sr.get() > a_sr.get(),
+                "nonlinear loop must probe residual multiple times per step ({} vs {}, {expected_mode:?})",
+                r_sr.get(),
+                a_sr.get()
+            );
+            assert_eq!(r_ref.get(), 0);
+            assert_eq!(a_ref.get(), 0);
+            assert_eq!(p_ref.get(), r_sr.get());
         }
+
+        // Cancelled trial must never call accept on condensed zero-unknown nodes.
+        let cancelled = CancelGate::new_clock_free();
+        cancelled.request();
+        let err = with_cx(&cancelled, |cx| sys_sr.step(0.01, cx)).expect_err("cancelled step");
+        assert!(matches!(err, SystemError::Cancelled));
         assert_eq!(
-            sys_sr.ledger().energy_residual_j().to_bits(),
-            sys_ref.ledger().energy_residual_j().to_bits(),
-            "ledger energy residual drifted at step {step}"
+            a_sr.get(),
+            5,
+            "cancelled trial must not invoke accept ({expected_mode:?})"
         );
-        assert_eq!(p_sr.get(), 0, "condensed node must never call propose in looped solve");
-        assert_eq!(a_sr.get(), step, "condensed node must call accept exactly once per step");
-        assert!(
-            r_sr.get() > a_sr.get(),
-            "nonlinear loop must probe residual multiple times per step ({} vs {})",
-            r_sr.get(),
-            a_sr.get()
-        );
-        assert_eq!(r_ref.get(), 0);
-        assert_eq!(a_ref.get(), 0);
-        assert_eq!(p_ref.get(), r_sr.get());
     }
 }
