@@ -329,7 +329,8 @@ pub const GRADED_OUTPUTS: &[(&str, &str)] = &[
     ),
     // Pans held hot: the cabinet that holds them (its preheat and idle) is what F2140 graded.
     ("hot-holding", "hot-holding-cabinets-and-cambros"),
-    // The capture-and-containment exhaust flow of a hood.
+    // A hood's capture flow (its plume-heat capture point), graded against F1704's measured
+    // capture-and-containment flows.
     ("hood-capture", "exhaust-hoods-makeup-air-and-hvac"),
 ];
 

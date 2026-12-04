@@ -230,7 +230,7 @@ pub struct ExemplarScenarioOutcome {
     pub max_relative_elemental_defect: f64,
     /// Worst relative energy defect across all epoch transitions and retirement.
     pub max_relative_energy_defect: f64,
-    /// Evaluated hood capture-and-containment & Heskestad plume solution.
+    /// Evaluated hood capture (plume-heat capture efficiency) and Heskestad plume solution.
     pub hood_solution: HoodCaptureSolution,
     /// Evaluated ISO 7243 indoor WBGT solution on the hot cookline.
     pub wbgt_solution: WbgtSolution,

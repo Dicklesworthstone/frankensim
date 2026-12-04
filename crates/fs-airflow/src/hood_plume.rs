@@ -252,11 +252,15 @@ pub struct HoodCaptureSolution {
     pub geometry_factor: f64,
     /// Cross-draft spillage penalty multiplier (`>= 1.0`).
     pub crossdraft_factor: f64,
-    /// Effective required capture-and-containment exhaust volume flow `V_req` [m³/s].
+    /// Exhaust volume flow `V_req` [m³/s] at capture ratio 1: the plume volume flow at the
+    /// canopy lip times the geometry and cross-draft factors. There the smooth-min efficiency is
+    /// `2^(-1/k)` (0.841 at the default `k = 4`), so `V_req` is a plume-heat capture point, not
+    /// a measured capture-and-containment (no-spill) flow, which the model does not compute.
     pub required_exhaust_volume_flow_m3_s: f64,
     /// Dimensionless capture ratio `V_hood / V_req` (`0.0` when plume is dormant).
     pub capture_ratio: f64,
-    /// Smooth mass-bounded capture-and-containment efficiency `eta_cc` in `[0.0, 1.0]`.
+    /// Smooth mass-bounded plume-heat capture efficiency `eta_cc` in `[0.0, 1.0]`: `2^(-1/k)`
+    /// at `V_hood = V_req`, approaching 1 only as `V_hood / V_req` grows.
     pub capture_efficiency: f64,
     /// Convective appliance heat captured into the exhaust duct `eta_cc * Q_c` [W].
     pub captured_convective_power_w: f64,

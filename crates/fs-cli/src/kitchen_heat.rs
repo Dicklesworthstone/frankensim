@@ -7,8 +7,8 @@
 //! plant delivers, plus transfer air from the building for the exhaust the make-up air units do
 //! not replace) takes the place of the hoods' installed exhaust and carries out:
 //! - the plume heat the hoods miss (the fs-airflow capture model at the installed exhaust and the
-//!   present end panels, the exhaust shared among a hood's appliances by their
-//!   capture-and-containment flows, as `kitchen_vent` does);
+//!   present end panels, the exhaust shared among a hood's appliances by their capture flows,
+//!   the plume-heat capture points, as `kitchen_vent` does);
 //! - every radiant watt (absorbed by the room's surfaces and given back to the air);
 //! - the crew's and the lighting's heat over the shift.
 //!

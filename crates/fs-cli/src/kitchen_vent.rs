@@ -12,7 +12,10 @@
 //!   convective heat with the same buoyancy flux, `m_v (c_p T (M_air / M_water - 1) + c_p,v
 //!   (T_sat - T))`. A powered fixture resting on another adds its heat to its host's plume.
 //! - **Capture** per appliance: the Heskestad plume over its footprint at the canopy lip and the
-//!   capture-and-containment flow of `fs-airflow` [`evaluate_hood_capture`], with the side
+//!   flow at which `fs-airflow`'s [`evaluate_hood_capture`] reaches its capture ratio of 1, where
+//!   its smooth capture efficiency is `2^(-1/k)` (84 % at the default `k = 4`): a plume-heat
+//!   capture point, not a capture-and-containment (no-spill) rate (see [`capture_point_pct`]),
+//!   with the side
 //!   enclosure and overhang of the appliance's own place in its row. A side is closed when the
 //!   next appliance of the row stands within `kitchen-run`'s cook-line gap
 //!   ([`LINE_GAP_MM`]); a row end is closed by a wall or by the hood's end panels (the panel
@@ -60,6 +63,7 @@ use fs_airflow::hood_plume::{
 use fs_airflow::opening::{
     MoistAirState, evaluate_moist_air, saturation_vapor_pressure_moist_air_pa,
 };
+use fs_math::det;
 use fs_scenario::kitchen::JsonValue;
 
 use crate::kitchen_appliance::{DayPhase, THERM_J};
@@ -86,12 +90,32 @@ pub const VENT_FAMILY: &str = "exhaust-hoods-makeup-air-and-hvac";
 /// Standard air [kg/m3] (0.075 lb/ft3), the density a hood test's scfm is reported at.
 pub const STANDARD_AIR_KG_M3: f64 = 0.075 * 0.453_592_37 / (0.3048 * 0.3048 * 0.3048);
 
-/// The capture flow's `basis`: the family's committed grades, then how it is computed.
+/// The band, at one decimal, of measured capture-and-containment flow over this module's capture
+/// flow (the plume over the appliance footprint, as `kitchen-run` computes it, driven by the
+/// grade's input-based heat split) across the three graded F1704 appliances
+/// (frankensim-jm0o9.1.8). `tests/kitchen_f1704_grade.rs` checks it is those appliances' band.
+pub const MEASURED_CC_OVER_CAPTURE_FLOW: (f64, f64) = (1.6, 2.2);
+
+/// The capture efficiency [%] at the flow the reports call `capture_cfm`: `2^(-1/k)` of the
+/// hood geometry's smooth capture transition (84 % at `fs-airflow`'s default `k = 4`).
+#[must_use]
+pub fn capture_point_pct() -> f64 {
+    let k = HoodGeometry::standard_type_i(1.0, 1.0, 1.0, 0.0, 0.0).capture_transition_sharpness;
+    100.0 * det::pow(2.0, -1.0 / k)
+}
+
+/// The capture flow's `basis`: the family's committed grades, then what the flow is (a
+/// plume-heat capture point, not a capture-and-containment rate) and how it is computed.
 fn basis_capture() -> String {
+    let (lo, hi) = MEASURED_CC_OVER_CAPTURE_FLOW;
     format!(
-        "{}; Heskestad plume per appliance at the canopy lip and the fs-airflow hood_plume \
-         capture-and-containment flow, summed over the hood",
-        crate::kitchen_appliance::basis_for("hood-capture", VENT_FAMILY)
+        "{}; the flow at {:.0} % plume-heat capture, not a capture-and-containment (no-spill) \
+         rate: Heskestad plume per appliance over its footprint at the canopy lip and the \
+         fs-airflow hood_plume flow at which the smooth capture efficiency reaches that share, \
+         summed over the hood. Measured capture-and-containment flows of the three graded F1704 \
+         appliances were {lo:.1} to {hi:.1} times this flow computed the same way",
+        crate::kitchen_appliance::basis_for("hood-capture", VENT_FAMILY),
+        capture_point_pct()
     )
 }
 const BASIS_COST: &str = "ungraded; exhausted dry air replaced by outdoor air tempered to the \
@@ -1233,7 +1257,8 @@ impl<'a> Model<'a> {
         .map_err(|e| format!("hood {} capture over {}: {e}", line.hood_id, u.id))
     }
 
-    /// Capture-and-containment flow [m3/s] of `unit` in slot `s` at heat `(qc, qr)`, and the
+    /// Capture flow [m3/s] (the plume-heat capture point, [`capture_point_pct`]) of `unit` in
+    /// slot `s` at heat `(qc, qr)`, and the
     /// capture efficiency at `exhaust_m3_s` of exhaust given to it.
     fn capture(
         &self,
@@ -2286,6 +2311,11 @@ pub struct HoodRig {
     pub appliance_w_mm: f64,
     /// Appliance footprint depth [mm].
     pub appliance_d_mm: f64,
+    /// Width of the heated cooking surface the plume rises from (a plate or a grate) [mm]: it
+    /// sets the plume's hydraulic diameter. The footprint keeps the fit and the overhangs.
+    pub source_w_mm: f64,
+    /// Depth of the heated cooking surface [mm].
+    pub source_d_mm: f64,
     /// Cooking surface above the floor [mm].
     pub cook_height_mm: f64,
     /// The appliance's front set back behind the canopy's front lip [mm].
@@ -2307,7 +2337,8 @@ pub struct HoodRig {
 /// What the line model computes for a [`HoodRig`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RigCapture {
-    /// Capture-and-containment exhaust at the plume's bulk temperature [m3/s].
+    /// Capture flow (the plume-heat capture point, [`capture_point_pct`]) at the plume's bulk
+    /// temperature [m3/s]. Not a capture-and-containment (no-spill) rate.
     pub required_m3_s: f64,
     /// The same mass flow as standard air ([`STANDARD_AIR_KG_M3`]) [m3/s]: a test's scfm.
     pub required_standard_m3_s: f64,
@@ -2319,7 +2350,7 @@ pub struct RigCapture {
     pub side_enclosure: f64,
     /// Overhang the capture flow uses: the least of the front lip and the open ends [mm].
     pub overhang_mm: f64,
-    /// Hydraulic diameter of the appliance footprint [m].
+    /// Hydraulic diameter of the heated cooking surface [m].
     pub hydraulic_diameter_m: f64,
     /// Plume rise from the cooking surface to the canopy lip [m].
     pub rise_m: f64,
@@ -2334,11 +2365,16 @@ pub struct RigCapture {
 
 /// The capture flow of one appliance in a hood test rig, through the hood-line model a
 /// `kitchen-run` hood goes through (its place in a one-appliance row, the canopy's end and front
-/// overhang, its plume over the footprint).
+/// overhang), with one difference (frankensim-jm0o9.1.8, scope b): the rig's plume rises over
+/// the heated cooking surface, as the test sets the appliance up, where `kitchen-run`'s rises
+/// over the footprint, since kitchen fixtures carry footprints only (a larger plume flow, so the
+/// product's figure errs toward more exhaust). Give the footprint as the source to reproduce the
+/// product path.
 ///
 /// # Errors
 /// A rig that does not fit (the appliance wider than the canopy, deeper than its set-back
-/// allows, or not below the lip), or a plume or capture model refusal.
+/// allows, or not below the lip; a heated surface larger than the footprint), or a plume or
+/// capture model refusal.
 pub fn rig_capture(rig: &HoodRig) -> Result<RigCapture, String> {
     let inputs = [
         rig.canopy_w_mm,
@@ -2346,6 +2382,8 @@ pub fn rig_capture(rig: &HoodRig) -> Result<RigCapture, String> {
         rig.canopy_height_mm,
         rig.appliance_w_mm,
         rig.appliance_d_mm,
+        rig.source_w_mm,
+        rig.source_d_mm,
         rig.cook_height_mm,
         rig.setback_mm,
         rig.side_panel_fraction,
@@ -2364,6 +2402,13 @@ pub fn rig_capture(rig: &HoodRig) -> Result<RigCapture, String> {
     if rig.appliance_d_mm <= 0.0 || rig.setback_mm + rig.appliance_d_mm > rig.canopy_d_mm {
         return Err("the rig's appliance must fit under the canopy behind its set-back".to_owned());
     }
+    if rig.source_w_mm <= 0.0
+        || rig.source_d_mm <= 0.0
+        || rig.source_w_mm > rig.appliance_w_mm
+        || rig.source_d_mm > rig.appliance_d_mm
+    {
+        return Err("the rig's heated surface must lie within its footprint".to_owned());
+    }
     if rig.side_panel_fraction > 1.0 {
         return Err("the rig's side-panel fraction must be in [0, 1]".to_owned());
     }
@@ -2371,7 +2416,7 @@ pub fn rig_capture(rig: &HoodRig) -> Result<RigCapture, String> {
     if rise_m <= 0.0 {
         return Err("the rig's cooking surface must be below the canopy lip".to_owned());
     }
-    let (w, d) = (rig.appliance_w_mm / 1_000.0, rig.appliance_d_mm / 1_000.0);
+    let (w, d) = (rig.source_w_mm / 1_000.0, rig.source_d_mm / 1_000.0);
     let u0 = 0.5 * (rig.canopy_w_mm - rig.appliance_w_mm);
     // Humidity does not enter a heat-only plume's capture flow: dry lab air.
     let air = Air::new(rig.room_k, rig.pressure_pa, 0.0)?;
@@ -2556,8 +2601,9 @@ fn appliance_heat(
 
 /// What every powered floor fixture gives the kitchen on day type `day` (an index into the
 /// operating month's runs): under a hood, its plume at the hood's installed exhaust and present
-/// end panels, the exhaust shared among the hood's appliances by their capture-and-containment
-/// flows (as `capture_efficiency_at_installed`); a `free` fixture (under no hood) gives the room
+/// end panels, the exhaust shared among the hood's appliances by their capture flows (the
+/// plume-heat capture points, as `capture_efficiency_at_installed`); a `free` fixture (under no
+/// hood) gives the room
 /// its whole plume. Radiant heat always reaches the room.
 ///
 /// # Errors
@@ -2783,6 +2829,28 @@ mod tests {
     use super::*;
 
     const HOUR: f64 = 3_600.0;
+
+    /// frankensim-jm0o9.1.8: the capture flow is labelled as the 84 % plume-heat capture point,
+    /// with the figure computed from fs-airflow's sharpness, never as a capture-and-containment
+    /// flow.
+    #[test]
+    fn the_capture_flow_is_labelled_the_plume_heat_capture_point() {
+        let pct = capture_point_pct();
+        assert!((pct - 100.0 * 2_f64.powf(-0.25)).abs() < 1e-12, "{pct}");
+        assert_eq!(format!("{pct:.0} %"), "84 %");
+        let basis = basis_capture();
+        assert!(
+            basis.contains("the flow at 84 % plume-heat capture, not a capture-and-containment"),
+            "{basis}"
+        );
+        assert!(!basis.contains("capture-and-containment flow,"), "{basis}");
+        let (lo, hi) = MEASURED_CC_OVER_CAPTURE_FLOW;
+        assert!(1.0 < lo && lo <= hi, "{lo} {hi}");
+        assert!(
+            basis.contains(&format!("{lo:.1} to {hi:.1} times this flow")),
+            "{basis}"
+        );
+    }
 
     fn air() -> Air {
         Air::new(297.15, 101_325.0, 0.5).expect("air")
