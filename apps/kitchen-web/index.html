@@ -2225,7 +2225,7 @@
             <div>
               <p class="kick"><span class="joint on" aria-hidden="true"></span>Under the hood</p>
               <h2 class="d2" id="arch-title">One model of each kitchen, <em class="g">from drawing to physics</em>.</h2>
-              <p class="kicker">The kitchens on this page are built from the same files the Rust engine reads. The stove, oven, walk-in and delivery-box figures run four of its solvers; the figures after them run models written for this page, each with its sources under How it's computed.</p>
+              <p class="kicker">The kitchens on this page are built from the same files the Rust engine reads. The stove, oven, walk-in and delivery-box figures run TypeScript copies of four of its solvers (parity-checked against the Rust reference kernels); the figures after them run models written for this page, each with its sources under How it's computed.</p>
             </div>
           </div>
 
@@ -2259,9 +2259,9 @@
               <p class="tags"><span>0 overlaps</span><span>Same hashes twice</span><span>BLAKE3</span></p>
             </li>
             <li class="reveal">
-              <h3>Pure Rust underneath</h3>
-              <p>Thermal, gas, solid and motion modules plug together through typed ports and run without C or Fortran libraries or a CAD kernel.</p>
-              <p class="tags"><span>fs-thermal</span><span>fs-gas</span><span>fs-solid</span><span>fs-mbd</span><span>fs-couple</span></p>
+              <h3>In-app browser models &amp; pure-Rust repo</h3>
+              <p>The live widgets on this page run deterministic TypeScript in-app models in <code>src/sim/</code> (ported from and parity-checked against <code>apps/kitchen-lab</code>'s standalone Rust WASM engines; this page does not execute Rust crates directly). Full native solves run in the repository's pure-Rust crates via <code>fs-cli</code>.</p>
+              <p class="tags"><span>In-app TS models</span><span>Zero Math.random</span><span>Parity-checked</span></p>
             </li>
             <li class="reveal">
               <h3>Clear about its limits</h3>
@@ -2269,6 +2269,26 @@
               <p class="tags"><span>Refuses out of range</span><span>Fitted values named</span><span>No brand names</span></p>
             </li>
           </ul>
+          <details class="reveal" style="margin-top: 1.5rem; font-size: 0.9rem;">
+            <summary style="cursor: pointer; font-weight: 600;">Where each part comes from (Origin table)</summary>
+            <div style="overflow-x: auto; margin-top: 0.75rem;">
+              <table style="width: 100%; border-collapse: collapse; text-align: left;">
+                <thead>
+                  <tr style="border-bottom: 1px solid rgba(255,255,255,0.16);">
+                    <th style="padding: 6px 10px 6px 0;">Subsystem</th>
+                    <th style="padding: 6px 10px;">Origin</th>
+                    <th style="padding: 6px 0 6px 10px;">Where</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td style="padding: 5px 10px 5px 0;">Stove, oven, walk-in &amp; delivery-carrier kernels</td><td style="padding: 5px 10px;">In-app model (TS port; fitted constants marked)</td><td style="padding: 5px 0 5px 10px;"><code>src/sim/physicsKernels.ts</code>, <code>carrierFastEstimate.ts</code></td></tr>
+                  <tr><td style="padding: 5px 10px 5px 0;">Shift, rush, week, cooling, holding, boil &amp; hood labs</td><td style="padding: 5px 10px;">In-app model (deterministic TS &amp; Web Workers)</td><td style="padding: 5px 0 5px 10px;"><code>src/sim/*.ts</code>, <code>src/sim/*.worker.ts</code></td></tr>
+                  <tr><td style="padding: 5px 10px 5px 0;">3D kitchen rooms, equipment, crew &amp; charts</td><td style="padding: 5px 10px;">Display only (Three.js + DOM)</td><td style="padding: 5px 0 5px 10px;"><code>src/three/*.ts</code>, <code>src/main.ts</code></td></tr>
+                  <tr><td style="padding: 5px 10px 5px 0;">Kitchen layouts &amp; preset scenarios</td><td style="padding: 5px 10px;">Scripted inputs</td><td style="padding: 5px 0 5px 10px;"><code>src/sim/exemplars.ts</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
         </div>
       </section>
 

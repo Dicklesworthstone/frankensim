@@ -493,6 +493,30 @@
                 <div class="group-title">8-Node Thermal Network &amp; Norton Creep</div>
                 <div class="metric-grid" id="grid-thermal"></div>
               </div>
+              <details class="control-group" style="margin-top:8px;">
+                <summary class="group-title" style="cursor:pointer;">Where Each Subsystem Comes From (Origin)</summary>
+                <p class="hint-text" style="margin:6px 0;">
+                  Generic 50 MW unit — not any manufacturer's machine. Fitted constants (base stage efficiencies 0.835/0.905/0.920, labyrinth bypass 1.8%/1.4%, generator amortisseur 15 pu) are disclosed in <code>README.md</code>.
+                </p>
+                <div style="overflow-x:auto;">
+                  <table style="width:100%; border-collapse:collapse; font-size:11px; line-height:1.4;">
+                    <thead>
+                      <tr style="text-align:left; border-bottom:1px solid rgba(255,255,255,0.14);">
+                        <th style="padding:4px 6px 4px 0;">Subsystem</th>
+                        <th style="padding:4px 6px;">Origin</th>
+                        <th style="padding:4px 0 4px 6px;">Where</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr><td style="padding:3px 6px 3px 0;">12-component plant graph &amp; ledger</td><td style="padding:3px 6px;">Core solve</td><td style="padding:3px 0 3px 6px;"><code>fs-ports</code>, <code>fs-system</code> (<code>engine-turbine/src/</code>)</td></tr>
+                      <tr><td style="padding:3px 6px 3px 0;">IF97 steam, condenser, bearings, 4-DOF rotor, governor, FEM shell, L2 CAD, CMA-ES</td><td style="padding:3px 6px;">Core solve</td><td style="padding:3px 0 3px 6px;"><code>fs-thermochem</code>, <code>fs-multiphase</code>, <code>fs-tribo</code>, <code>fs-mbd</code>, <code>fs-control</code>, <code>fs-plate</code>, <code>fs-duct</code>, <code>fs-dfo</code>, <code>fs-rep-*</code></td></tr>
+                      <tr><td style="padding:3px 6px 3px 0;">17-stage meanline, 2D FVM thermal/stress PDE, generator swing, acoustic mix</td><td style="padding:3px 6px;">In-app model + core leaf laws</td><td style="padding:3px 0 3px 6px;"><code>engine-turbine/src/stage_meanline.rs</code>, <code>thermal_field.rs</code>, <code>fs-phs</code>, <code>fs-modal</code>, <code>fs-aeroac</code></td></tr>
+                      <tr><td style="padding:3px 6px 3px 0;">HDR PBR scene, colormaps, vector arrows, orbit ×250</td><td style="padding:3px 6px;">Display only</td><td style="padding:3px 0 3px 6px;"><code>src/scene.ts</code>, <code>src/main.ts</code></td></tr>
+                      <tr><td style="padding:3px 6px 3px 0;">Guided experiments</td><td style="padding:3px 6px;">Scripted inputs only</td><td style="padding:3px 0 3px 6px;"><code>src/main.ts</code> (responses emergent)</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
             </section>
 
             <!-- RIGHT TAB 5: Trend recorder, event log and CSV export -->

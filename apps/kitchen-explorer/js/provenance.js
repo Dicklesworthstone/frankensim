@@ -106,6 +106,31 @@ export async function render(root) {
               )
             )
           : empty('No absent-hunt corpus rows loaded in this build.')
+      ),
+      h(
+        'section.panel',
+        null,
+        h('h2', null, 'Where each part comes from (Subsystem Origin)'),
+        h(
+          'div.tablewrap',
+          null,
+          h(
+            'table',
+            null,
+            h('thead', null, h('tr', null, ['Subsystem', 'Origin', 'Where', 'Notes'].map((t) => h('th', null, t)))),
+            h(
+              'tbody',
+              null,
+              [
+                ['Appliance & shift benchmark scores', 'core solve', 'Committed kitchengrade JSON receipts on origin/main', 'Read-only static presentation of receipts produced by fs-cli / physics crates'],
+                ['Dashboard views & charts', 'scripted', 'apps/kitchen-explorer/js/*.js', 'Pure static rendering and badge recomputation from receipt numbers; no browser physics stepping'],
+                ['Static build & redaction publisher', 'scripted', 'apps/kitchen-explorer/tools/{build,publish,serve}.py', 'Deterministic bundler and Law V-L16 private-name/path audit'],
+              ].map(([sub, orig, where, notes]) =>
+                h('tr', null, h('td', null, sub), h('td', null, orig), h('td.mono.small', null, where), h('td.small.muted', null, notes))
+              )
+            )
+          )
+        )
       )
     )
   );
