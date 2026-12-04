@@ -134,7 +134,7 @@ pub fn from_packs(
         .map_err(|error| failure("mixture construction", error))?;
     let mut model = ThermochemicalGasModel::new(thermodynamics, transport, water)?;
     receipts.sort_by(|a, b| a.species.cmp(&b.species));
-    model.source_packs = receipts;
+    model.inner_mut().source_packs = receipts;
     Ok(model)
 }
 

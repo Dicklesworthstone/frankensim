@@ -44,10 +44,13 @@
 
 use core::num::NonZeroUsize;
 use std::fmt::Write;
+use std::sync::{Arc, Mutex};
 
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
-use fs_material::thermochemical_gas::energy::parcel::discrete_gradient::GasDiscreteGradientCandidate;
+use fs_material::thermochemical_gas::energy::parcel::discrete_gradient::{
+    GasDiscreteGradientTrial, PreparedGasDiscreteGradient,
+};
 use fs_material::thermochemical_gas::energy::parcel::transfer::species::boundary::{
     GasSpeciesBoundarySolve, GasSpeciesBoundaryStep, SpeciesBoundaryTransfer,
 };
@@ -78,13 +81,27 @@ fn pair(values: &[f64]) -> Result<[f64; 2], GasEnergyError> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CachedGasTrial {
+    old_volume_bits: u64,
+    old_temp_bits: u64,
+    old_pressure_bits: u64,
+    old_mass_bits: u64,
+    dt_bits: u64,
+    compression_bits: u64,
+    heat_rate_bits: u64,
+    stored_old: f64,
+    volume: f64,
+    heat: f64,
+    trial: GasDiscreteGradientTrial,
+}
+
 /// Source-backed closed gas with conservative pressure-work and heat ports.
 ///
 /// Its [`Component::State`] is the original [`ClosedGasParcel`]. The immutable
 /// reference fixes only an energy datum and the admitted inventory/source
 /// identity. Measured energy is the original caloric increment from that
 /// reference, so large formation-energy constants cannot erase small work.
-#[derive(Clone, Debug)]
 pub struct GasCavity {
     reference: ClosedGasParcel,
     controls: GasEnergySolve,
@@ -95,6 +112,39 @@ pub struct GasCavity {
     insulated: bool,
     /// Set by [`Self::publishing`]: accepted-state observations follow the physical ports.
     published: bool,
+    /// Prepared caloric-branch and transport-domain context for closed-cavity trials.
+    prepared: Arc<PreparedGasDiscreteGradient>,
+    /// Memoized last closed-cavity trial shared across back-to-back
+    /// `residual` / `propose` -> `jvp` / `vjp` -> `accept` calls on identical inputs.
+    last_trial: Mutex<Option<CachedGasTrial>>,
+}
+
+impl core::fmt::Debug for GasCavity {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GasCavity")
+            .field("reference", &self.reference)
+            .field("controls", &self.controls)
+            .field("ports", &self.ports)
+            .field("stream", &self.stream)
+            .field("insulated", &self.insulated)
+            .field("published", &self.published)
+            .finish()
+    }
+}
+
+impl Clone for GasCavity {
+    fn clone(&self) -> Self {
+        Self {
+            reference: self.reference.clone(),
+            controls: self.controls,
+            ports: self.ports.clone(),
+            stream: self.stream.clone(),
+            insulated: self.insulated,
+            published: self.published,
+            prepared: Arc::clone(&self.prepared),
+            last_trial: Mutex::new(None),
+        }
+    }
 }
 
 /// What a streaming cavity needs besides its parcel: the species of its
@@ -215,6 +265,7 @@ impl GasCavity {
         controls: GasEnergySolve,
     ) -> Result<Self, GasEnergyError> {
         reference.discrete_gradient_heat_volume(reference.volume_m3(), 0.0, controls, || false)?;
+        let prepared = Arc::new(PreparedGasDiscreteGradient::new(&reference, controls)?);
         Ok(Self {
             reference,
             controls,
@@ -235,6 +286,8 @@ impl GasCavity {
             stream: None,
             insulated: false,
             published: false,
+            prepared,
+            last_trial: Mutex::new(None),
         })
     }
 
@@ -410,17 +463,45 @@ impl GasCavity {
         }
     }
 
-    fn trial(
+    fn trial_numeric(
         &self,
         old: &ClosedGasParcel,
         dt_s: f64,
         inputs: &[f64],
         cx: &Cx<'_>,
-    ) -> Result<(GasDiscreteGradientCandidate, f64), GasEnergyError> {
+    ) -> Result<(GasDiscreteGradientTrial, f64, f64, f64), GasEnergyError> {
         poll(cx)?;
         let [compression, heat_rate] = self.held(inputs)?;
         if !(dt_s.is_finite() && dt_s > 0.0) {
             return Err(invalid("gas cavity requires a positive finite timestep"));
+        }
+        let matches_ref = old.mass_kg().to_bits() == self.reference.mass_kg().to_bits()
+            && self.prepared.matches_reference_context(old);
+        let old_vol_bits = old.volume_m3().to_bits();
+        let old_temp_bits = old.state().state().temperature.to_bits();
+        let old_press_bits = old.state().state().pressure.to_bits();
+        let old_mass_bits = old.mass_kg().to_bits();
+        let dt_bits = dt_s.to_bits();
+        let comp_bits = compression.to_bits();
+        let heat_bits = heat_rate.to_bits();
+        if matches_ref {
+            let guard = self
+                .last_trial
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = *guard
+                && cached.old_volume_bits == old_vol_bits
+                && cached.old_temp_bits == old_temp_bits
+                && cached.old_pressure_bits == old_press_bits
+                && cached.old_mass_bits == old_mass_bits
+                && cached.dt_bits == dt_bits
+                && cached.compression_bits == comp_bits
+                && cached.heat_rate_bits == heat_bits
+            {
+                drop(guard);
+                poll(cx)?;
+                return Ok((cached.trial, cached.stored_old, cached.volume, cached.heat));
+            }
         }
         // This also checks unchanged mass, composition, complete source model
         // and auxiliary query coordinates before the native proposal.
@@ -439,10 +520,29 @@ impl GasCavity {
                 "gas cavity volume or heat increment is unrepresentable",
             ));
         }
-        let trial = old.discrete_gradient_heat_volume(volume, heat, self.controls, || {
-            cx.is_cancel_requested()
-        })?;
-        Ok((trial, stored_old))
+        let trial = self
+            .prepared
+            .evaluate_trial(old, volume, heat, || cx.is_cancel_requested())?;
+        if matches_ref {
+            let mut guard = self
+                .last_trial
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = Some(CachedGasTrial {
+                old_volume_bits: old_vol_bits,
+                old_temp_bits,
+                old_pressure_bits: old_press_bits,
+                old_mass_bits,
+                dt_bits,
+                compression_bits: comp_bits,
+                heat_rate_bits: heat_bits,
+                stored_old,
+                volume,
+                heat,
+                trial,
+            });
+        }
+        Ok((trial, stored_old, volume, heat))
     }
 
     /// What `old` holds once `entered_j` of enthalpy and the species masses
@@ -626,22 +726,18 @@ impl GasCavity {
         Ok(Proposal::Step(receipt))
     }
 
-    /// The native closed-cavity candidate and its complete account, shared by
-    /// proposal and the locally condensed stage tier. Nothing is published here.
-    fn closed_step(
+    /// Receipt construction shared by closed-cavity trials, proposals, and acceptance.
+    fn closed_receipt(
         &self,
         old: &ClosedGasParcel,
-        dt_s: f64,
-        inputs: &[f64],
+        trial: &GasDiscreteGradientTrial,
+        stored_old: f64,
+        stored_new: f64,
         cx: &Cx<'_>,
-    ) -> Result<(GasDiscreteGradientCandidate, Receipt), GasEnergyError> {
-        let (trial, stored_old) = self.trial(old, dt_s, inputs, cx)?;
-        let step = trial.step();
+    ) -> Result<Receipt, GasEnergyError> {
+        let step = &trial.step;
         let pressure = step.work_pressure_pa;
-        let theta = trial.thermodynamic_mean().state().temperature;
-        let stored_new = self
-            .reference
-            .stored_energy_change_to(trial.endpoint(), || cx.is_cancel_requested())?;
+        let theta = trial.mean_temperature_k;
         let budget = old.mass_kg() * self.controls.energy_tolerance_j_kg;
         // Include p*V: forming V1=V0-dt*f rounds the represented displacement,
         // while the kernel independently books the prescribed dt*f on the wire.
@@ -678,18 +774,39 @@ impl GasCavity {
             tolerance: budget.next_up().min(f64::MAX),
         };
         poll(cx)?;
-        Ok((trial, receipt))
+        Ok(receipt)
+    }
+
+    /// The native closed-cavity accepted endpoint and its complete account,
+    /// shared by `propose` and `accept`. Builds a full receipt-bearing
+    /// [`ClosedGasParcel`] for the accepted endpoint.
+    fn closed_step_commit(
+        &self,
+        old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        cx: &Cx<'_>,
+    ) -> Result<(ClosedGasParcel, GasDiscreteGradientTrial, Receipt), GasEnergyError> {
+        let (trial, stored_old, volume, heat) = self.trial_numeric(old, dt_s, inputs, cx)?;
+        let endpoint = self
+            .prepared
+            .build_endpoint(old, volume, heat, &trial, || cx.is_cancel_requested())?;
+        let stored_new = self
+            .reference
+            .stored_energy_change_to(&endpoint, || cx.is_cancel_requested())?;
+        let receipt = self.closed_receipt(old, &trial, stored_old, stored_new, cx)?;
+        Ok((endpoint, trial, receipt))
     }
 
     fn closed_outputs(
         &self,
         old: &ClosedGasParcel,
-        trial: &GasDiscreteGradientCandidate,
+        trial: &GasDiscreteGradientTrial,
         outputs: &mut [f64],
     ) {
-        outputs[0] = trial.step().work_pressure_pa;
+        outputs[0] = trial.step.work_pressure_pa;
         if !self.insulated {
-            outputs[1] = trial.thermodynamic_mean().state().temperature;
+            outputs[1] = trial.mean_temperature_k;
         }
         self.publish(old, outputs);
     }
@@ -716,9 +833,9 @@ impl GasCavity {
         inputs: &[f64],
         cx: &Cx<'_>,
     ) -> Result<[[f64; 2]; 2], GasEnergyError> {
-        let (trial, _) = self.trial(old, dt_s, inputs, cx)?;
-        let step = trial.step();
-        let theta = trial.thermodynamic_mean().state().temperature;
+        let (trial, _, _, _) = self.trial_numeric(old, dt_s, inputs, cx)?;
+        let step = &trial.step;
+        let theta = trial.mean_temperature_k;
         let pressure = step.work_pressure_pa;
         let pressure_q = step.pressure_heat_derivative_pa_j;
         // The native ideal-gas residual is e(T1)+R ln(V1/V0) theta(T1)-Q/m.
@@ -850,9 +967,8 @@ impl Component for GasCavity {
         if outputs.len() != self.output_width() {
             return Err(invalid("gas cavity output extent must match its physical and signal ports"));
         }
-        let (trial, receipt) = self.closed_step(old, dt_s, inputs, cx)?;
+        let (endpoint, trial, receipt) = self.closed_step_commit(old, dt_s, inputs, cx)?;
         self.closed_outputs(old, &trial, outputs);
-        let (endpoint, _) = trial.into_parts();
         *new = endpoint;
         Ok(Proposal::Step(receipt))
     }
@@ -922,6 +1038,9 @@ impl Component for GasCavity {
             stream,
             insulated,
             published,
+            // Derived from `reference` and `controls`, plus ephemeral trial memo.
+            prepared: _,
+            last_trial: _,
         } = self;
         let GasEnergySolve {
             minimum_temperature_k,
@@ -982,7 +1101,13 @@ impl StageResidual for GasCavity {
                 "condensed gas stage residual/output extent mismatch",
             ));
         }
-        let (trial, _) = self.closed_step(old, dt_s, inputs, cx)?;
+        let (trial, stored_old, _, _) = self.trial_numeric(old, dt_s, inputs, cx)?;
+        let stored_new = self.prepared.stored_energy_change_to_temperature(
+            &self.reference,
+            trial.endpoint_temperature_k,
+            || cx.is_cancel_requested(),
+        )?;
+        let _receipt = self.closed_receipt(old, &trial, stored_old, stored_new, cx)?;
         self.closed_outputs(old, &trial, outputs);
         Ok(())
     }
@@ -1043,8 +1168,8 @@ impl StageResidual for GasCavity {
     ) -> Result<Receipt, GasEnergyError> {
         poll(cx)?;
         self.admit_stage(dt_s, inputs, z)?;
-        let (trial, receipt) = self.closed_step(old, dt_s, inputs, cx)?;
-        *new = trial.into_parts().0;
+        let (endpoint, _, receipt) = self.closed_step_commit(old, dt_s, inputs, cx)?;
+        *new = endpoint;
         Ok(receipt)
     }
 }

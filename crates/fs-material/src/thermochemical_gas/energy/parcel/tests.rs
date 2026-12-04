@@ -174,7 +174,7 @@ fn g1_stored_endpoint_increment_retains_variable_cv_work_under_formation_datums(
                 species_with_energy_reference("B", 0.004, 2.5, 0.0, datum)],
             original.thermodynamics().declared_composition().clone(),
         ).unwrap();
-        let source = ThermochemicalGasModel::new(thermo, original.transport.clone(), None).unwrap();
+        let source = ThermochemicalGasModel::new(thermo, original.transport_materials().to_vec(), None).unwrap();
         let before = ClosedGasParcel::new(source,
             point(500.0, 100000.0).with("material-lot", 12.0).unwrap(), 0.01).unwrap();
         let (after, _) = before.at_temperature(500.0 + 1e-7).unwrap();

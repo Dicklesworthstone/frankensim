@@ -2160,3 +2160,86 @@ fn n2_material_card_pack_matches_seed_v1_records_bit_for_bit_and_builds_cavity()
         MaterialCard::assemble(bad_id, card.claims().clone(), card.models().to_vec()).unwrap();
     assert!(parcel_from_material_card(&bad, pt, 1.0e-3).is_err());
 }
+
+#[test]
+fn gas_cavity_memoized_trials_match_cold_bit_for_bit_and_keep_accepted_receipts() {
+    use fs_ports::component::StageResidual;
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        let old = parcel(0.002, 0.0);
+        let foreign = parcel(0.0, 0.0);
+        let warm = GasCavity::new(old.clone(), controls()).unwrap();
+        let cold = GasCavity::new(old.clone(), controls()).unwrap();
+        let dt = 0.001;
+        let inputs = [0.025, 7.5];
+
+        // Sequence matching monolithic Newton-Krylov: residual -> jvp -> vjp -> accept.
+        let mut out_w = [f64::NAN; 2];
+        let mut out_c = [f64::NAN; 2];
+        warm.residual(&old, dt, &inputs, &[], &mut [], &mut out_w, cx)
+            .unwrap();
+        cold.residual(&old, dt, &inputs, &[], &mut [], &mut out_c, cx)
+            .unwrap();
+        assert_eq!(out_w.map(f64::to_bits), out_c.map(f64::to_bits));
+
+        let mut jvp_w = [0.0; 2];
+        let mut jvp_c = [0.0; 2];
+        warm.jvp(&old, dt, &inputs, &[1.0, -0.5], &mut jvp_w, cx)
+            .unwrap();
+        cold.clone()
+            .jvp(&old, dt, &inputs, &[1.0, -0.5], &mut jvp_c, cx)
+            .unwrap();
+        assert_eq!(jvp_w.map(f64::to_bits), jvp_c.map(f64::to_bits));
+
+        let mut vjp_w = [0.0; 2];
+        let mut vjp_c = [0.0; 2];
+        warm.vjp(&old, dt, &inputs, &[0.3, -1.2], &mut vjp_w, cx)
+            .unwrap();
+        cold.clone()
+            .vjp(&old, dt, &inputs, &[0.3, -1.2], &mut vjp_c, cx)
+            .unwrap();
+        assert_eq!(vjp_w.map(f64::to_bits), vjp_c.map(f64::to_bits));
+
+        let mut accepted_w = old.clone();
+        let mut accepted_c = old.clone();
+        let rcpt_w = warm
+            .accept(&old, dt, &inputs, &[], &mut accepted_w, cx)
+            .unwrap();
+        let rcpt_c = cold
+            .clone()
+            .accept(&old, dt, &inputs, &[], &mut accepted_c, cx)
+            .unwrap();
+        assert_eq!(accepted_w, accepted_c);
+        assert_eq!(rcpt_w.stored_change_j.to_bits(), rcpt_c.stored_change_j.to_bits());
+        assert_eq!(rcpt_w.numerical_loss_j.to_bits(), rcpt_c.numerical_loss_j.to_bits());
+        assert_eq!(rcpt_w.energy_tolerance_j.to_bits(), rcpt_c.energy_tolerance_j.to_bits());
+        assert_eq!(rcpt_w.residual.to_bits(), rcpt_c.residual.to_bits());
+
+        // Accepted endpoint MUST retain full live transport receipts at the new state.
+        assert_eq!(accepted_w.state().components().len(), 1);
+        let resolved_t = accepted_w.state().state().temperature;
+        assert_ne!(resolved_t.to_bits(), old.state().state().temperature.to_bits());
+        let receipt_t = accepted_w.state().components()[0]
+            .query()
+            .axes()
+            .get("temperature")
+            .copied()
+            .unwrap();
+        assert_eq!(receipt_t.to_bits(), resolved_t.to_bits());
+
+        // Adversarial foreign parcel with identical (V, T, p, m) bits MUST NOT hit cache.
+        assert_eq!(foreign.volume_m3().to_bits(), old.volume_m3().to_bits());
+        assert_eq!(
+            foreign.state().state().temperature.to_bits(),
+            old.state().state().temperature.to_bits()
+        );
+        assert_eq!(
+            foreign.state().state().pressure.to_bits(),
+            old.state().state().pressure.to_bits()
+        );
+        assert!(warm.jvp(&foreign, dt, &inputs, &[1.0, 0.0], &mut jvp_w, cx).is_err());
+        assert!(
+            warm.residual(&foreign, dt, &inputs, &[], &mut [], &mut out_w, cx)
+                .is_err()
+        );
+    });
+}

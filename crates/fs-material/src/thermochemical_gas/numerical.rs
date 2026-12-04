@@ -164,7 +164,7 @@ mod tests {
         let fixed_context = |t, p| point(t, p).with("fixture_batch", 3.0).unwrap();
         let reference = fixed_context(300.0, 100_000.0);
         let mut gas = model(vec![0.71, 0.29], 0.001);
-        for (index, binding) in gas.transport.iter_mut().enumerate() {
+        for (index, binding) in gas.inner_mut().transport.iter_mut().enumerate() {
             let mut claims = ClaimSet::new();
             for name in ["dynamic_viscosity", THERMAL_CONDUCTIVITY_PROPERTY] {
                 let mut claim = binding.material.claims_for(name)[0].1.clone();

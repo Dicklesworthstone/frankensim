@@ -104,7 +104,7 @@ fn with_entropy_reference(offset: f64) -> ThermochemicalGasModel {
     }).collect();
     let mixture = FrozenIdealGasMixtureModelV1::new(components,
         original.thermodynamics().declared_composition().clone()).unwrap();
-    ThermochemicalGasModel::new(mixture, original.transport.clone(), None).unwrap()
+    ThermochemicalGasModel::new(mixture, original.transport_materials().to_vec(), None).unwrap()
 }
 
 #[test]

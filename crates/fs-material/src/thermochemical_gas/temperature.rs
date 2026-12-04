@@ -39,7 +39,7 @@ impl ThermochemicalGasModel {
         bulk: &ResolvedThermochemicalGasState,
     ) -> Result<Self, MaterialError> {
         let receipt = bulk.thermodynamics().receipt();
-        let bank = self.thermodynamics.components();
+        let bank = self.thermodynamics().components();
         if receipt
             .species()
             .iter()
@@ -60,13 +60,14 @@ impl ThermochemicalGasModel {
         let composition = fs_thermochem::Composition::new(receipt.declared_basis(), fractions)
             .map_err(|e| failure("snapshot composition", e))?;
         let mut model = self.with_composition(composition)?;
-        if model.transport.len() != bulk.components.len() || model.source_packs != bulk.source_packs
+        if model.transport_materials().len() != bulk.components.len()
+            || model.source_packs() != bulk.source_packs.as_slice()
         {
             return Err(invalid(
                 "property source bank differs from the original active gas sources",
             ));
         }
-        for (data, resolved) in model.transport.iter_mut().zip(&bulk.components) {
+        for (data, resolved) in model.inner_mut().transport.iter_mut().zip(&bulk.components) {
             if data.material.content_hash() != resolved.card_identity() {
                 return Err(invalid(
                     "property source bank changes a gas transport material",

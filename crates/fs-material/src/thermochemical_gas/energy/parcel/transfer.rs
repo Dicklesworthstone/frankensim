@@ -127,7 +127,7 @@ pub(in crate::thermochemical_gas) fn inventory(model: &ThermochemicalGasModel, m
         }).collect()
 }
 fn water(model: &ThermochemicalGasModel) -> Option<SpeciesId> {
-    model.water_component.map(|i| model.thermodynamics().components()[i].species().clone())
+    model.water_species().cloned()
 }
 
 // Each portion is an extensive mass with its ORIGINAL source model. Both the
@@ -208,7 +208,7 @@ pub(in crate::thermochemical_gas) fn mixed_model_from_portions(
             }
         }
     }
-    model.source_packs = receipts.into_values().collect();
+    model.inner_mut().source_packs = receipts.into_values().collect();
     Ok(model)
 }
 

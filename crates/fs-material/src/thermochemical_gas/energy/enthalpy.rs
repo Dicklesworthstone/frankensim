@@ -89,7 +89,7 @@ impl ThermochemicalGasModel {
             components, self.thermodynamics().declared_composition().clone(),
         ).map_err(conversion_error)?;
         let mut reconciled = self.clone();
-        reconciled.thermodynamics = thermodynamics;
+        reconciled.inner_mut().thermodynamics = thermodynamics;
         Ok(reconciled)
     }
     /// Reconstruct temperature at the explicitly typed pressure in context.

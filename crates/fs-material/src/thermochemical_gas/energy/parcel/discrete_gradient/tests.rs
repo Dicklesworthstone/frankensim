@@ -212,3 +212,87 @@ fn g4_noop_and_refusals_preserve_the_original_parcel() {
         assert_eq!(old, saved);
     }
 }
+
+#[test]
+fn prepared_trial_and_build_endpoint_match_full_path_bit_for_bit() {
+    let old = parcel(0.002);
+    let prepared = PreparedGasDiscreteGradient::new(&old, controls()).unwrap();
+    assert!(
+        prepared.transport_gate.is_some(),
+        "fixture single-claim curve transport must activate the zero-alloc transport gate"
+    );
+    // Compression, expansion, heating, cooling, combined, tiny-step, large compression, and unchanged.
+    for (volume, heat) in [
+        (old.volume_m3(), 0.0),
+        (0.0005, 0.0),
+        (0.0018, 0.0),
+        (0.0023, 0.0),
+        (0.002, 2.5),
+        (0.002, -1.75),
+        (0.00175, 4.2),
+        (0.00225, -3.1),
+        (old.volume_m3() * (1.0 + 1e-10), 1e-7),
+    ] {
+        let slow = old
+            .discrete_gradient_heat_volume(volume, heat, controls(), || false)
+            .unwrap();
+        let fast = prepared
+            .evaluate_trial(&old, volume, heat, || false)
+            .unwrap();
+        assert_eq!(
+            fast.endpoint_temperature_k.to_bits(),
+            slow.endpoint().state().state().temperature.to_bits()
+        );
+        assert_eq!(
+            fast.endpoint_pressure_pa.to_bits(),
+            slow.endpoint().state().state().pressure.to_bits()
+        );
+        assert_eq!(
+            fast.mean_temperature_k.to_bits(),
+            slow.thermodynamic_mean().state().temperature.to_bits()
+        );
+        assert_eq!(fast.step, *slow.step());
+        let rebuilt = prepared
+            .build_endpoint(&old, volume, heat, &fast, || false)
+            .unwrap();
+        assert_eq!(rebuilt, *slow.endpoint());
+        // Accepted endpoint keeps live source-backed transport receipts.
+        assert!(!rebuilt.state().components().is_empty());
+        assert_eq!(
+            prepared
+                .stored_energy_change_to_temperature(&old, fast.endpoint_temperature_k, || false)
+                .unwrap()
+                .to_bits(),
+            old.stored_energy_change_to(slow.endpoint(), || false)
+                .unwrap()
+                .to_bits()
+        );
+    }
+    // Foreign-context parcel falls back to full path and still matches bit-for-bit.
+    let other = parcel(0.0);
+    assert!(!prepared.matches_reference_context(&other));
+    let slow_other = other
+        .discrete_gradient_heat_volume(0.0008, 1.25, controls(), || false)
+        .unwrap();
+    let fast_other = prepared
+        .evaluate_trial(&other, 0.0008, 1.25, || false)
+        .unwrap();
+    assert_eq!(fast_other.step, *slow_other.step());
+    // Refusal parity on out-of-domain / invalid inputs.
+    for (volume, heat) in [
+        (0.0, 0.0),
+        (-0.001, 0.0),
+        (0.00001, 0.0),
+        (0.001, 1e9),
+        (0.001, -1e9),
+        (0.001, f64::NAN),
+    ] {
+        let slow = old.discrete_gradient_heat_volume(volume, heat, controls(), || false);
+        let fast = prepared.evaluate_trial(&old, volume, heat, || false);
+        assert_eq!(
+            fast.unwrap_err().to_string(),
+            slow.unwrap_err().to_string(),
+            "refusal mismatch at ({volume}, {heat})"
+        );
+    }
+}

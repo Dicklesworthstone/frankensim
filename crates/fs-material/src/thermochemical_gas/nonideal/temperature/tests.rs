@@ -191,7 +191,7 @@ fn shared_mechanics_still_admit_original_sources_and_property_domains() {
     let saved = bulk.clone();
     // Sharing mechanical storage cannot exempt the caloric/transport sources.
     let mut changed_source = bank.clone();
-    changed_source.source.transport[0] =
+    changed_source.source.inner_mut().transport[0] =
         crate::thermochemical_gas::tests::transport("A", 2.0e-5, 0.03);
     assert!(Arc::ptr_eq(&changed_source.mechanics, &bulk.law));
     assert!(
