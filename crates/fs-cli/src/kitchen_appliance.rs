@@ -41,7 +41,9 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::sync::OnceLock;
 
 use fs_airflow::opening::{
     DoorwaySpec, MoistAirState, evaluate_moist_air, saturation_vapor_pressure_moist_air_pa,
@@ -56,6 +58,7 @@ use fs_em::induction_component::{
     CookwareBaseSpec, InductionCoilComponent, InductionCoilConfig, InductionCoilState,
     InductionDiagnosticStatus,
 };
+use fs_evidence::ValidityDomain;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_gas::burner::{
     BurnerConfig, BurnerThermochemBank, KITCHEN_GAS_SPECIES_COUNT, SEA_LEVEL_PRESSURE_PA,
@@ -359,6 +362,310 @@ pub fn basis(family: &str) -> String {
     } else {
         format!("graded ({})", grades.join("; "))
     }
+}
+
+/// The grade-envelope declaration (frankensim-jm0o9.1.6), compiled in so built binaries (WASM
+/// included) label their outputs without repository access.
+const GRADE_ENVELOPES_JSON: &str =
+    include_str!("../../../data/kitchens/references/grade_envelopes.json");
+
+/// Where one appliance sits, for the grade-envelope label: numeric axes in SI units and
+/// categories, named as in `data/kitchens/references/grade_envelopes.json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EnvelopePoint {
+    /// Numeric axes (`input_w`, `oil_kg`, `setpoint_k`, `water_kg`, ...).
+    pub axes: BTreeMap<String, f64>,
+    /// Categories (`heating`, `burner`, `fuel`, `pan`, ...).
+    pub categories: BTreeMap<String, String>,
+}
+
+impl EnvelopePoint {
+    /// This point with numeric axis `name` at `value`.
+    #[must_use]
+    pub fn axis(mut self, name: &str, value: f64) -> Self {
+        self.axes.insert(name.to_owned(), value);
+        self
+    }
+
+    /// This point with category `name` at `value`.
+    #[must_use]
+    pub fn category(mut self, name: &str, value: &str) -> Self {
+        self.categories.insert(name.to_owned(), value.to_owned());
+        self
+    }
+}
+
+/// One graded reference's envelope: its numeric box and the categories its test covered.
+#[derive(Debug, Clone, PartialEq)]
+struct GradeEnvelope {
+    reference: String,
+    family: String,
+    metric: String,
+    bounds: Vec<(String, f64, f64)>,
+    categories: Vec<(String, Vec<String>)>,
+}
+
+/// The compiled-in envelopes, parsed once; a declaration that does not parse labels every output
+/// it would have graded `ungraded`, with the reason.
+fn grade_envelopes() -> Result<&'static [GradeEnvelope], &'static str> {
+    static PARSED: OnceLock<Result<Vec<GradeEnvelope>, String>> = OnceLock::new();
+    PARSED
+        .get_or_init(|| parse_grade_envelopes(GRADE_ENVELOPES_JSON))
+        .as_deref()
+        .map_err(String::as_str)
+}
+
+fn parse_grade_envelopes(text: &str) -> Result<Vec<GradeEnvelope>, String> {
+    use fs_scenario::kitchen::{JsonValue, parse_canonical_json};
+    fn get<'a>(v: &'a JsonValue, k: &str) -> Option<&'a JsonValue> {
+        match v {
+            JsonValue::Object(m) => m.get(k),
+            _ => None,
+        }
+    }
+    fn string(v: &JsonValue, k: &str, at: &str) -> Result<String, String> {
+        match get(v, k) {
+            Some(JsonValue::String(s)) => Ok(s.clone()),
+            _ => Err(format!("{at}: no {k}")),
+        }
+    }
+    let doc = parse_canonical_json(text).map_err(|e| format!("{e:?}"))?;
+    let Some(JsonValue::Array(list)) = get(&doc, "envelopes") else {
+        return Err("no envelopes".to_owned());
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for e in list {
+        let reference = string(e, "reference", "an envelope")?;
+        let family = string(e, "family", &reference)?;
+        let metric = string(e, "metric", &reference)?;
+        let Some(JsonValue::Array(axes)) = get(e, "axes") else {
+            return Err(format!("{reference}: no axes"));
+        };
+        let mut bounds = Vec::with_capacity(axes.len());
+        for a in axes {
+            let name = string(a, "axis", &reference)?;
+            let (Some(JsonValue::Number(lo)), Some(JsonValue::Number(hi))) =
+                (get(a, "lo"), get(a, "hi"))
+            else {
+                return Err(format!("{reference}: axis {name} has no lo and hi"));
+            };
+            bounds.push((name, *lo, *hi));
+        }
+        let Some(JsonValue::Object(cats)) = get(e, "categories") else {
+            return Err(format!("{reference}: no categories"));
+        };
+        let mut categories = Vec::with_capacity(cats.len());
+        for (name, values) in cats {
+            let JsonValue::Array(values) = values else {
+                return Err(format!("{reference}: category {name} is not a list"));
+            };
+            let values = values
+                .iter()
+                .map(|v| match v {
+                    JsonValue::String(s) => Ok(s.clone()),
+                    _ => Err(format!("{reference}: category {name} holds a non-string")),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            categories.push((name.clone(), values));
+        }
+        out.push(GradeEnvelope {
+            reference,
+            family,
+            metric,
+            bounds,
+            categories,
+        });
+    }
+    Ok(out)
+}
+
+/// Why `point` is outside `envelope`, or `None` when it is inside. Axes and categories every
+/// envelope of the family names (`common_*`) must be given; the others (a load axis only the
+/// heavy-load test has) are checked when given. The box is an `fs_evidence::ValidityDomain`, so a
+/// missing or non-finite coordinate fails closed.
+fn envelope_miss(
+    envelope: &GradeEnvelope,
+    point: &EnvelopePoint,
+    common_axes: &BTreeSet<&str>,
+    common_categories: &BTreeSet<&str>,
+) -> Option<String> {
+    let checked: Vec<&(String, f64, f64)> = envelope
+        .bounds
+        .iter()
+        .filter(|(name, ..)| common_axes.contains(name.as_str()) || point.axes.contains_key(name))
+        .collect();
+    if checked.is_empty() {
+        // An empty domain holds no point; say why rather than "outside".
+        return Some("none of its axes given".to_owned());
+    }
+    let domain = checked
+        .iter()
+        .fold(ValidityDomain::unconstrained(), |d, (name, lo, hi)| {
+            d.with(name.clone(), *lo, *hi)
+        });
+    if !domain.contains(&point.axes) {
+        for (name, lo, hi) in &checked {
+            match point.axes.get(name) {
+                None => return Some(format!("{name} not given")),
+                Some(v) if !(*lo..=*hi).contains(v) => {
+                    return Some(format!("{name} {v:.3} not in [{lo:.3}, {hi:.3}]"));
+                }
+                Some(_) => {}
+            }
+        }
+        return Some("outside its box".to_owned());
+    }
+    for (name, values) in &envelope.categories {
+        if !common_categories.contains(name.as_str()) && !point.categories.contains_key(name) {
+            continue;
+        }
+        match point.categories.get(name) {
+            None => return Some(format!("{name} not given")),
+            Some(v) if !values.contains(v) => {
+                return Some(format!("{name} {v} is not {}", values.join(" or ")));
+            }
+            Some(_) => {}
+        }
+    }
+    None
+}
+
+/// The label from `envelopes` (the family's, in any order) for appliances at `points`: the
+/// `metric: verdict` of every committed grade whose reference's envelope holds every point, in
+/// `GRADED` order, so no card order or precedence promotes a favourable verdict; else `ungraded`
+/// with why each envelope missed.
+fn envelope_label(family: &str, envelopes: &[&GradeEnvelope], points: &[EnvelopePoint]) -> String {
+    fn common<'a>(
+        envelopes: &[&'a GradeEnvelope],
+        names: impl Fn(&'a GradeEnvelope) -> Vec<&'a str>,
+    ) -> BTreeSet<&'a str> {
+        let mut sets = envelopes
+            .iter()
+            .map(|&e| names(e).into_iter().collect::<BTreeSet<_>>());
+        let first = sets.next().unwrap_or_default();
+        sets.fold(first, |a, b| a.intersection(&b).copied().collect())
+    }
+    if points.is_empty() || envelopes.is_empty() {
+        return "ungraded (no appliance inside a graded envelope)".to_owned();
+    }
+    let common_axes = common(envelopes, |e| {
+        e.bounds.iter().map(|(n, ..)| n.as_str()).collect()
+    });
+    let common_categories = common(envelopes, |e| {
+        e.categories.iter().map(|(n, _)| n.as_str()).collect()
+    });
+    // Each (reference, metric) envelope is its own card: inside any one lends that grade.
+    let mut inside = BTreeSet::new();
+    let mut misses = BTreeSet::new();
+    for e in envelopes {
+        match points
+            .iter()
+            .find_map(|p| envelope_miss(e, p, &common_axes, &common_categories))
+        {
+            None => {
+                inside.insert((e.reference.as_str(), e.metric.as_str()));
+            }
+            Some(why) => {
+                misses.insert(format!("{}: {why}", e.reference));
+            }
+        }
+    }
+    let mut grades: Vec<String> = Vec::new();
+    for g in GRADED
+        .iter()
+        .filter(|g| g.family == family && inside.contains(&(g.reference, g.metric)))
+    {
+        let label = format!("{}: {}", g.metric, g.verdict);
+        if !grades.contains(&label) {
+            grades.push(label);
+        }
+    }
+    if grades.is_empty() {
+        let why: Vec<&str> = misses.iter().map(String::as_str).collect();
+        format!(
+            "ungraded (outside every graded envelope: {})",
+            why.join("; ")
+        )
+    } else {
+        format!("graded ({})", grades.join("; "))
+    }
+}
+
+/// `basis` label for `output`, computed by a model of `family` for the appliances at `points`
+/// (frankensim-jm0o9.2.5): `ungraded` unless `GRADED_OUTPUTS` lists the pair; then the grades of
+/// the family's references whose declared envelope holds every point. A grade is lent only to
+/// appliances inside its reference's envelope: a 30 kW fryer does not carry the 17 kW F1361 grade.
+/// Alternative references combine by union, each lending its own verdict, `outside` included.
+#[must_use]
+pub fn basis_at_all(output: &str, family: &str, points: &[EnvelopePoint]) -> String {
+    if !GRADED_OUTPUTS.contains(&(output, family)) {
+        return "ungraded".to_owned();
+    }
+    match grade_envelopes() {
+        Ok(all) => {
+            let of_family: Vec<&GradeEnvelope> =
+                all.iter().filter(|e| e.family == family).collect();
+            envelope_label(family, &of_family, points)
+        }
+        Err(e) => format!("ungraded (the grade envelopes do not parse: {e})"),
+    }
+}
+
+/// [`basis_at_all`] for one appliance.
+#[must_use]
+pub fn basis_at(output: &str, family: &str, point: &EnvelopePoint) -> String {
+    basis_at_all(output, family, std::slice::from_ref(point))
+}
+
+/// An electric fryer's envelope point: full input at its supply (the element's rating scaled by
+/// the supply voltage squared), all its oil, its set point.
+#[must_use]
+pub fn fryer_envelope_point(spec: &FryerSpec) -> EnvelopePoint {
+    let v = spec.supply_v / spec.element_rated_v;
+    EnvelopePoint::default()
+        .axis("input_w", spec.rated_w * v * v)
+        .axis("oil_kg", spec.active_oil_kg + spec.coldzone_oil_kg)
+        .axis("setpoint_k", spec.setpoint_k)
+        .category("heating", "electric resistance")
+}
+
+/// A gas hob burner's envelope point: its HHV input, the water in its pot, its head and fuel.
+#[must_use]
+pub fn gas_hob_envelope_point(burner: HobBurner, input_hhv_w: f64, pot: &PotSpec) -> EnvelopePoint {
+    let style = match burner.style {
+        BurnerStyle::OpenTop => "open_top",
+        BurnerStyle::Sealed => "sealed",
+        BurnerStyle::Infrared => "infrared",
+    };
+    let fuel = match burner.fuel {
+        BurnerFuel::Methane => "natural_gas",
+        BurnerFuel::Propane => "propane",
+        BurnerFuel::MethanePropaneBlend { .. } => "methane_propane_blend",
+    };
+    EnvelopePoint::default()
+        .axis("input_hhv_w", input_hhv_w)
+        .axis("water_kg", pot.water_kg)
+        .category("burner", style)
+        .category("fuel", fuel)
+}
+
+/// An induction zone's envelope point: its input, the water in its pot, its pan.
+#[must_use]
+pub fn induction_envelope_point(input_w: f64, pot: &PotSpec, pan: PanBase) -> EnvelopePoint {
+    let material = match pan.material {
+        PanMaterial::TriPlyStainless => "tri_ply_stainless",
+        PanMaterial::CastIron => "cast_iron",
+        PanMaterial::PureAluminum => "pure_aluminum",
+    };
+    let base = pan.diameter_m.map_or_else(
+        || "the pot's own".to_owned(),
+        |d| format!("a {:.0} mm base", d * 1_000.0),
+    );
+    EnvelopePoint::default()
+        .axis("input_w", input_w)
+        .axis("water_kg", pot.water_kg)
+        .category("pan", material)
+        .category("pan_base_diameter", &base)
 }
 
 /// Fahrenheit to kelvin.
@@ -4023,6 +4330,26 @@ pub enum DayAppliance {
     },
 }
 
+impl DayAppliance {
+    /// Where one unit of this appliance sits for the grade-envelope label
+    /// (frankensim-jm0o9.2.5).
+    #[must_use]
+    pub fn envelope_point(&self) -> EnvelopePoint {
+        match self {
+            Self::Fryer(spec) => fryer_envelope_point(spec),
+            Self::GasHob {
+                input_hhv_w,
+                pot,
+                burner,
+                ..
+            } => gas_hob_envelope_point(*burner, *input_hhv_w, pot),
+            Self::InductionHob {
+                input_w, pot, pan, ..
+            } => induction_envelope_point(*input_w, pot, *pan),
+        }
+    }
+}
+
 /// An event in a day.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DayEvent {
@@ -5630,9 +5957,163 @@ mod tests {
         }
     }
 
-    /// Every `basis` a kitchen report writes goes through `basis_for` with a literal output key, so
-    /// what may carry a family's grade is the `GRADED_OUTPUTS` list and nothing else: a direct
-    /// `basis(...)` call in another kitchen module fails here, naming its file and line.
+    /// A grade is lent only inside its reference's envelope (frankensim-jm0o9.2.5): the 17 kW,
+    /// 50 lb F1361 fryer carries the family's grades; a 30 kW fryer, a 120 lb vat, a fryer with no
+    /// oil given and one with a non-finite input do not, and each label says what missed.
+    #[test]
+    fn a_fryer_outside_the_f1361_envelopes_is_ungraded() {
+        let envelopes = grade_envelopes().expect("the committed envelopes parse");
+        assert_eq!(envelopes.len(), GRADED.len());
+        let family = "commercial-deep-fryers";
+        let graded = basis_at("appliance-day", family, &fryer_envelope_point(&fryer()));
+        assert_eq!(graded, basis(family));
+        println!("case=grade-envelope fryer=17kW basis={graded}");
+
+        let big = FryerSpec {
+            rated_w: 30_000.0,
+            ..fryer()
+        };
+        let label = basis_at("appliance-day", family, &fryer_envelope_point(&big));
+        println!("case=grade-envelope fryer=30kW basis={label}");
+        assert!(label.starts_with("ungraded (outside every graded envelope: "));
+        assert!(label.contains("input_w 30000.000 not in [11600.000, 26100.000]"));
+        // Three fryer envelopes, three reasons, none of them a verdict.
+        assert_eq!(label.matches("f1361-electric-fryer").count(), 3);
+        for g in GRADED.iter().filter(|g| g.family == family) {
+            assert!(
+                !label.contains(&format!("{}: {}", g.metric, g.verdict)),
+                "{label}"
+            );
+        }
+
+        let deep = FryerSpec {
+            active_oil_kg: 50.0,
+            ..fryer()
+        };
+        let label = basis_at("idle-energy", family, &fryer_envelope_point(&deep));
+        assert!(label.contains("oil_kg"), "{label}");
+
+        let mut no_oil = fryer_envelope_point(&fryer());
+        no_oil.axes.remove("oil_kg");
+        let label = basis_at("appliance-day", family, &no_oil);
+        assert!(label.contains("oil_kg not given"), "{label}");
+
+        let nan = fryer_envelope_point(&fryer()).axis("input_w", f64::NAN);
+        let label = basis_at("appliance-day", family, &nan);
+        assert!(label.starts_with("ungraded (outside"), "{label}");
+
+        // The heavy-load envelope's load axis, given, is checked; absent, it is not.
+        let heavy = fryer_envelope_point(&fryer()).axis("load_over_oil", 0.5);
+        let label = basis_at("appliance-day", family, &heavy);
+        assert!(!label.contains("astm-f1361-heavy-load"), "{label}");
+        assert!(label.contains("astm-f1361-preheat"), "{label}");
+
+        // A pair `GRADED_OUTPUTS` does not list is ungraded whatever the point.
+        let label = basis_at("oil-aging", family, &fryer_envelope_point(&fryer()));
+        assert_eq!(label, "ungraded");
+
+        // A gas hob is the F1521 open top's only at its input and water; an induction zone only
+        // with the graded tri-ply pan.
+        let pot = PotSpec {
+            water_kg: 9.07,
+            vessel_kg: 2.9,
+            vessel_cp: 460.0,
+            diameter_m: 0.32,
+            height_m: 0.19,
+            emissivity: 0.17,
+        };
+        let open_top = HobBurner::default();
+        let gas = "gas-ranges-and-woks";
+        let hob = |w: f64| basis_at("checkup", gas, &gas_hob_envelope_point(open_top, w, &pot));
+        assert_eq!(hob(10_250.0), basis(gas));
+        assert!(hob(20_000.0).starts_with("ungraded (outside"));
+        let electric = "electric-and-induction-ranges";
+        let zone = |pan| {
+            basis_at(
+                "checkup",
+                electric,
+                &induction_envelope_point(2_600.0, &pot, pan),
+            )
+        };
+        assert_eq!(zone(PanBase::default()), basis(electric));
+        let wide = PanBase {
+            diameter_m: Some(0.28),
+            ..PanBase::default()
+        };
+        assert!(zone(wide).contains("pan_base_diameter a 280 mm base is not"));
+    }
+
+    fn envelope(reference: &str, lo: f64, hi: f64) -> GradeEnvelope {
+        GradeEnvelope {
+            reference: reference.to_owned(),
+            family: "cold-chain-walkins-blast-chillers-and-ice-machines".to_owned(),
+            metric: "fpt-2013-pan-cooling".to_owned(),
+            bounds: vec![("x".to_owned(), lo, hi)],
+            categories: vec![("medium".to_owned(), vec!["any".to_owned()])],
+        }
+    }
+
+    /// Alternative references combine by union, each lending its own verdict: two disjoint
+    /// envelopes, an output inside one, the other, neither; two overlapping envelopes whose
+    /// verdicts disagree report both, in `GRADED` order, whatever the card order.
+    #[test]
+    fn alternative_envelopes_union_and_carry_their_own_verdicts() {
+        let family = "cold-chain-walkins-blast-chillers-and-ice-machines";
+        // The committed verdicts these references carry.
+        let fridge = "fpt2013-tomato-sauce-3in-walkin-refrigerator"; // outside
+        let bath = "fpt2013-tomato-sauce-3in-ice-bath"; // verified-inside
+        let at = |x: f64| {
+            EnvelopePoint::default()
+                .axis("x", x)
+                .category("medium", "any")
+        };
+        let label = |cards: &[GradeEnvelope], x: f64| {
+            let refs: Vec<&GradeEnvelope> = cards.iter().collect();
+            envelope_label(family, &refs, &[at(x)])
+        };
+
+        let disjoint = [envelope(fridge, 0.0, 1.0), envelope(bath, 2.0, 3.0)];
+        let first = label(&disjoint, 0.5);
+        let second = label(&disjoint, 2.5);
+        let neither = label(&disjoint, 1.5);
+        println!("case=grade-envelope-union first={first} second={second} neither={neither}");
+        // Inside the reference whose verdict is outside: it says outside, not a bare graded.
+        assert_eq!(first, "graded (fpt-2013-pan-cooling: outside)");
+        assert_eq!(second, "graded (fpt-2013-pan-cooling: verified-inside)");
+        assert!(neither.starts_with("ungraded (outside every graded envelope: "));
+        assert!(neither.contains(&format!("{fridge}: x 1.500 not in [0.000, 1.000]")));
+        assert!(neither.contains(&format!("{bath}: x 1.500 not in [2.000, 3.000]")));
+        // An output whose pair no grade measured.
+        assert_eq!(
+            basis_at_all("no-such-output", family, &[at(0.5)]),
+            "ungraded"
+        );
+        // Several appliances: inside only when every one is.
+        let refs: Vec<&GradeEnvelope> = disjoint.iter().collect();
+        assert!(envelope_label(family, &refs, &[at(0.5), at(2.5)]).starts_with("ungraded"));
+        assert!(envelope_label(family, &refs, &[]).starts_with("ungraded"));
+
+        let overlap = [envelope(fridge, 0.0, 2.0), envelope(bath, 1.0, 3.0)];
+        let both = label(&overlap, 1.5);
+        let reversed = label(&[overlap[1].clone(), overlap[0].clone()], 1.5);
+        println!("case=grade-envelope-overlap both={both}");
+        assert_eq!(
+            both,
+            "graded (fpt-2013-pan-cooling: verified-inside; fpt-2013-pan-cooling: outside)"
+        );
+        assert_eq!(both.as_bytes(), reversed.as_bytes());
+        // A category the point gives must be one the reference measured.
+        let wrong = EnvelopePoint::default()
+            .axis("x", 1.5)
+            .category("medium", "other");
+        let refs: Vec<&GradeEnvelope> = overlap.iter().collect();
+        assert!(envelope_label(family, &refs, &[wrong]).contains("medium other is not any"));
+    }
+
+    /// Every `basis` a kitchen report writes goes through `basis_for` (or the envelope-aware
+    /// `basis_at`) with a literal output key, so what may carry a family's grade is the
+    /// `GRADED_OUTPUTS` list and nothing else: a direct `basis(...)` call in another kitchen
+    /// module fails here, naming its file and line.
     #[test]
     fn kitchen_reports_label_their_outputs_through_basis_for() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -5669,17 +6150,25 @@ mod tests {
                 }
             }
             let joined = code.join("\n");
-            for (at, _) in joined.match_indices("basis_for(") {
-                let rest = joined[at + "basis_for(".len()..].trim_start();
-                let key = rest
-                    .strip_prefix('"')
-                    .and_then(|r| r.split_once('"'))
-                    .map(|(k, _)| k);
-                match key {
-                    Some(k) => {
-                        keys.insert(k.to_owned());
+            for call in ["basis_for(", "basis_at(", "basis_at_all("] {
+                for (at, _) in joined.match_indices(call) {
+                    let before = joined[..at].chars().next_back();
+                    if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                        || joined[..at].trim_end().ends_with("fn")
+                    {
+                        continue;
                     }
-                    None => direct.push(format!("{name}: basis_for without a literal output key")),
+                    let rest = joined[at + call.len()..].trim_start();
+                    let key = rest
+                        .strip_prefix('"')
+                        .and_then(|r| r.split_once('"'))
+                        .map(|(k, _)| k);
+                    match key {
+                        Some(k) => {
+                            keys.insert(k.to_owned());
+                        }
+                        None => direct.push(format!("{name}: {call} without a literal output key")),
+                    }
                 }
             }
         }

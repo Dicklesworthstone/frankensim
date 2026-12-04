@@ -69,9 +69,10 @@ use fs_scenario::kitchen::{
 };
 
 use crate::kitchen_appliance::{
-    DayAppliance, DayEvent, FoodLoad, FryerRun, FryerSpec, GRADED, GasHob, HEAT_UP_STEP_S,
-    HobBurner, InductionHob, LoadEnd, PanBase, PotLoad, PotSpec, THERM_J, basis_for, f_to_k,
-    heat_up, induction_config, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
+    DayAppliance, DayEvent, EnvelopePoint, FoodLoad, FryerRun, FryerSpec, GRADED, GasHob,
+    HEAT_UP_STEP_S, HobBurner, InductionHob, LoadEnd, PanBase, PotLoad, PotSpec, THERM_J, basis_at,
+    f_to_k, fryer_envelope_point, gas_hob_envelope_point, heat_up, induction_config,
+    induction_envelope_point, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
 };
 use crate::kitchen_food::FoodCard;
 use crate::kitchen_ops::{DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, req, str_in};
@@ -198,13 +199,30 @@ impl Appliance {
 
     /// The family whose committed grade may label this checkup: none (`""`) for a gas burner
     /// other than the graded open top on natural gas or an induction pan other than the graded
-    /// tri-ply, so `basis_for` gives `ungraded` and no grade's error is borrowed.
+    /// tri-ply, so `basis_at` gives `ungraded` and no grade's error is borrowed.
     #[must_use]
     pub fn grade_family(&self) -> &'static str {
         match self {
             Self::GasHob { burner, .. } if !burner.is_reference() => "",
             Self::InductionHob { pan, .. } if !pan.is_reference() => "",
             _ => self.family(),
+        }
+    }
+
+    /// Where this appliance sits for the grade-envelope label (frankensim-jm0o9.2.5): its
+    /// nameplate, not what a checkup infers it delivers.
+    #[must_use]
+    pub fn envelope_point(&self) -> EnvelopePoint {
+        match self {
+            Self::Fryer { spec, .. } => fryer_envelope_point(spec),
+            Self::GasHob {
+                input_hhv_w,
+                pot,
+                burner,
+            } => gas_hob_envelope_point(*burner, *input_hhv_w, pot),
+            Self::InductionHob {
+                input_w, pot, pan, ..
+            } => induction_envelope_point(*input_w, pot, *pan),
         }
     }
 
@@ -2329,7 +2347,7 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         ),
     ]);
 
-    let basis = basis_for("checkup", app.grade_family());
+    let basis = basis_at("checkup", app.grade_family(), &app.envelope_point());
     let mut fit_fields = vec![
         ("delivered_fraction", estimate_json(&f, 1.0, 0.0)),
         ("delivered_w", estimate_json(&f, nameplate, 0.0)),

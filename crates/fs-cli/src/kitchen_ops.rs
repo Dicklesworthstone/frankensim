@@ -50,8 +50,8 @@ use fs_system::elements::kitchen::{UtilityDemandMeterComponent, UtilityDemandMet
 
 use crate::kitchen_appliance::{
     BurnerFuel, BurnerStyle, DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec,
-    GRADED, HobBurner, OperatingDay, PanBase, PanMaterial, PotSpec, THERM_J, basis_for, k_to_f,
-    run_day, with_cx,
+    GRADED, HobBurner, OperatingDay, PanBase, PanMaterial, PotSpec, THERM_J, basis_at, basis_for,
+    k_to_f, run_day, with_cx,
 };
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, strings, text};
@@ -1053,7 +1053,11 @@ fn model_series(id: &str, model: &Model, trace: DayTrace, n: usize) -> Result<Fi
     }
     Ok(FixtureDay {
         fixture_id: id.to_owned(),
-        basis: basis_for("appliance-day", model.grade_family()),
+        basis: basis_at(
+            "appliance-day",
+            model.grade_family(),
+            &model.appliance.envelope_point(),
+        ),
         electric_w: trace.electric_w.iter().map(|w| w * model.units).collect(),
         gas_w: trace.gas_w.iter().map(|w| w * model.units).collect(),
         trace: Some(trace),
@@ -1822,14 +1826,16 @@ pub struct AltTrace {
     pub trace: DayTrace,
 }
 
-/// Basis of idle-energy numbers: the family's grades when one of them is an idle-rate grade.
+/// Basis of a model's idle-energy numbers: its family's grades when one of them is an idle-rate
+/// grade, lent only inside their envelopes (frankensim-jm0o9.2.5).
 #[must_use]
-pub fn idle_basis(family: &str) -> String {
+pub fn idle_basis(model: &Model) -> String {
+    let family = model.grade_family();
     if GRADED
         .iter()
         .any(|g| g.family == family && g.metric.contains("idle"))
     {
-        basis_for("idle-energy", family)
+        basis_at("idle-energy", family, &model.appliance.envelope_point())
     } else {
         "ungraded".to_owned()
     }
@@ -1963,7 +1969,7 @@ pub fn setback_advice(
     };
     for (id, &setback) in &req.appliances {
         let model = &schedule.models[id];
-        let fam_basis = idle_basis(model.grade_family());
+        let fam_basis = idle_basis(model);
         let mut idle = IdleCost {
             fixture_id: id.clone(),
             basis: fam_basis.clone(),
@@ -3302,7 +3308,7 @@ pub fn oil_section(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kitchen_appliance::{FRYPOT_SHEET_14GA_M, INCH_M, LB_KG, f_to_k};
+    use crate::kitchen_appliance::{FRYPOT_SHEET_14GA_M, INCH_M, LB_KG, basis_for, f_to_k};
     use std::path::PathBuf;
 
     const STEP: f64 = 3.0;
@@ -3666,7 +3672,12 @@ mod tests {
         assert!(off.kwh_saved_per_year > 0.0);
         assert!(off.readiness_lost_min < 0.5, "{}", off.readiness_lost_min);
         assert!(off.readiness_lost_min < setback.readiness_lost_min);
-        assert_eq!(a.idle[0].basis, idle_basis("commercial-deep-fryers"));
+        // The 17 kW, 50 lb fryer at 350 F sits inside the F1361 envelopes: the family's grades.
+        assert_eq!(a.idle[0].basis, idle_basis(&s.models["fry"]));
+        assert_eq!(
+            a.idle[0].basis,
+            basis_for("idle-energy", "commercial-deep-fryers")
+        );
         let costs: Vec<f64> = a
             .alternatives
             .iter()

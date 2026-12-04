@@ -44,8 +44,8 @@ use fs_thermochem::water::if97::regions::If97FluidState;
 use fs_thermochem::water::transport::If97TransportState;
 
 use crate::kitchen_appliance::{
-    CabinetDay, CabinetSpec, SIGMA_W_M2_K4, basis_for, k_to_f, natural_h, run_cabinet,
-    water_liquid, with_cx,
+    CabinetDay, CabinetSpec, EnvelopePoint, SIGMA_W_M2_K4, basis_at_all, basis_for, k_to_f,
+    natural_h, run_cabinet, water_liquid, with_cx,
 };
 use crate::kitchen_cold::{Door, RoomModel, room_model, thermostat};
 use crate::kitchen_food::{
@@ -1069,6 +1069,31 @@ enum Medium<'a> {
 }
 
 impl Medium<'_> {
+    /// Where a pan of `p` in `c` cooled in this medium sits for the grade-envelope label
+    /// (frankensim-jm0o9.2.5): its food depth, the air of the room it cools in (an ice bath's is
+    /// the air around the bath), the medium, the food and whether it is lidded. A walk-in below
+    /// the ice point is a freezer.
+    fn envelope_point(&self, c: &Container, p: &Product) -> EnvelopePoint {
+        let (medium, room_air_k) = match self {
+            Self::WalkIn { t_k, .. } if *t_k < ICE_POINT_K => ("walk_in_freezer", *t_k),
+            Self::WalkIn { t_k, .. } => ("walk_in_refrigerator", *t_k),
+            Self::Chiller { t_k, .. } => ("blast_chiller", *t_k),
+            Self::Held { t_k, .. } => ("held_air", *t_k),
+            Self::Bath { around_k, .. } => ("ice_bath", *around_k),
+        };
+        let covered = if c.lid_exchanges_per_h.is_some() {
+            "yes"
+        } else {
+            "no"
+        };
+        EnvelopePoint::default()
+            .axis("product_depth_m", c.food_depth_m)
+            .axis("room_air_k", room_air_k)
+            .category("medium", medium)
+            .category("food_card", &p.card.id)
+            .category("covered", covered)
+    }
+
     fn t_k(&self) -> f64 {
         match self {
             Self::WalkIn { t_k, .. }
@@ -1818,7 +1843,9 @@ pub(crate) fn section(
             c.id
         ));
     }
-    let cooling_basis = basis_for("pan-cooling", COOLING_FAMILY);
+    // A run's grade is lent only when every pan in it sits inside a graded envelope.
+    let cooling_basis =
+        |points: &[EnvelopePoint]| basis_at_all("pan-cooling", COOLING_FAMILY, points);
     let mut runs = Vec::new();
     let mut singles = Vec::new();
     let mut batch_rows = Vec::new();
@@ -1838,6 +1865,7 @@ pub(crate) fn section(
                         container: ci,
                         pans: 1,
                     };
+                    let basis = cooling_basis(&[m.envelope_point(c, &r.products[pi])]);
                     let run = run_device(&r, &site, d.air_speed_m_s, m, &[load], true, cx)?;
                     let pan = &run.pans[0];
                     let (mut row, ok) = load_fields(&r, pan);
@@ -1851,7 +1879,7 @@ pub(crate) fn section(
                     if run.clamped > 0 {
                         row.push(("coil_card_clamped_steps", num(run.clamped as f64)));
                     }
-                    row.push(("basis", text(&cooling_basis)));
+                    row.push(("basis", text(&basis)));
                     runs.push(object(row));
                     singles.push(Single {
                         load,
@@ -1883,6 +1911,12 @@ pub(crate) fn section(
                 ));
                 continue;
             };
+            let points: Vec<EnvelopePoint> = b
+                .loads
+                .iter()
+                .map(|l| m.envelope_point(&r.containers[l.container], &r.products[l.product]))
+                .collect();
+            let basis = cooling_basis(&points);
             let run = run_device(&r, &site, d.air_speed_m_s, m, &b.loads, true, cx)?;
             let mut all = true;
             let mut food_kg = 0.0;
@@ -1916,7 +1950,7 @@ pub(crate) fn section(
             if run.clamped > 0 {
                 row.push(("coil_card_clamped_steps", num(run.clamped as f64)));
             }
-            row.push(("basis", text(&cooling_basis)));
+            row.push(("basis", text(&basis)));
             batch_rows.push(object(row));
         }
         if let Some(h) = &r.hold {

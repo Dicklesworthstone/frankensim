@@ -20,7 +20,6 @@ use std::process::Command;
 use std::time::Instant;
 
 use fs_blake3::hash_bytes;
-use fs_cli::kitchen_appliance::basis;
 use fs_cli::kitchen_run::KITCHEN_RUN_REQUEST_SCHEMA;
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
@@ -654,12 +653,39 @@ fn catering_day_pans_chillers_and_holders() {
             truth(at(r, &["passes"])),
             num(at(r, &["air_peak_k"])),
         );
-        // The cold-chain family's committed grades (the 2013 pan-cooling study's holdouts).
-        assert_eq!(
-            st(at(r, &["basis"])),
-            basis("cold-chain-walkins-blast-chillers-and-ice-machines")
-        );
+        // The grade-envelope label (frankensim-jm0o9.2.5): the 2013 pan-cooling study graded
+        // uncovered marinara 3 in deep in a walk-in refrigerator, a walk-in freezer and an ice
+        // bath standing in the refrigerator. Only marinara in an open pan 2 or 3 in deep in this
+        // 3 C walk-in is inside an envelope (the refrigerator reference's), and it carries that
+        // reference's verdict alone; the rice, the lidded pan, the 0.75 in sheet, the blast
+        // chillers and the ice bath standing in 22 C kitchen air are outside every envelope.
+        let label = st(at(r, &["basis"]));
+        let inside = st(at(r, &["product"])) == "marinara"
+            && st(at(r, &["device"])) == "walk-in"
+            && matches!(st(at(r, &["container"])), "open-2in" | "open-3in");
+        if inside {
+            assert_eq!(label, "graded (fpt-2013-pan-cooling: outside)");
+        } else {
+            assert!(
+                label.starts_with("ungraded (outside every graded envelope: "),
+                "{label}"
+            );
+        }
+        eprintln!("cooling case=grade-envelope inside={inside} basis={label}");
     }
+    // A run outside names what missed: the food, the lid.
+    let rice = run_row(&report, "rice", "open-3in", "walk-in");
+    assert!(
+        st(at(rice, &["basis"])).contains("food_card rice-long-grain-cooked is not"),
+        "{}",
+        st(at(rice, &["basis"]))
+    );
+    let lidded = run_row(&report, "marinara", "lid-2in", "walk-in");
+    assert!(
+        st(at(lidded, &["basis"])).contains("covered yes is not no"),
+        "{}",
+        st(at(lidded, &["basis"]))
+    );
     for b in arr(at(&report, &["cooling", "batches"])) {
         eprintln!(
             "cooling case=catering digest={digest} batch={} device={} food_kg={:.1} \
