@@ -10,7 +10,7 @@
 //! key cup, pad or player is represented.
 use crate::helmholtz::{
     HelmholtzError,
-    aperture::{Aperture, ApertureRefinement, refine_aperture_supports},
+    aperture::{Aperture, ApertureRefinement, refine_aperture_faces, refine_aperture_supports},
 };
 use crate::{BemError, panel3d::SpherePanels, radiation_bake::lathe_profile_with_mouth};
 use fs_exec::CancelGate;
@@ -118,8 +118,8 @@ pub fn lathed_aperture_body_with_end_rim(
 /// Model circular wall apertures on a locally refined closed body.
 ///
 /// The shared conforming refiner splits facets around the wall trace supports.
-/// Each child receives a fresh area projection of the circle in its parent's
-/// unfolded plane. The end-cap trace is transferred with the original refiner.
+/// Each pass projects the circle onto its children. Further passes target the
+/// newly cut faces, and the end-cap trace is transferred by the same refiner.
 ///
 /// # Errors
 /// Invalid projected body, local refinement refusal, out-of-budget work,
@@ -146,8 +146,41 @@ fn check_refinement_cancel(gate: &CancelGate) -> Result<(), BemError> {
 
 fn refine_projected_body(
     spec: &LathedApertureSpec,
+    body: LathedApertureBody,
+    options: ApertureRefinement,
+    gate: &CancelGate,
+) -> Result<LathedApertureBody, BemError> {
+    let one_pass = ApertureRefinement {
+        levels: options.levels.min(1),
+        ..options
+    };
+    let mut body = refine_projected_body_pass(spec, body, one_pass, None, gate)?;
+    for _ in 1..options.levels {
+        check_refinement_cancel(gate)?;
+        let mut marked = vec![false; body.surface.areas().len()];
+        for (trace, &area) in body.traces[..spec.wall.len()]
+            .iter()
+            .zip(&body.patch_areas_m2)
+        {
+            check_refinement_cancel(gate)?;
+            let full_coverage = 1.0 / area;
+            for (selected, &velocity) in marked.iter_mut().zip(trace) {
+                *selected |= velocity > 0.0 && velocity < full_coverage;
+            }
+        }
+        if !marked.iter().any(|&selected| selected) {
+            break;
+        }
+        body = refine_projected_body_pass(spec, body, one_pass, Some(&marked), gate)?;
+    }
+    Ok(body)
+}
+
+fn refine_projected_body_pass(
+    spec: &LathedApertureSpec,
     mut body: LathedApertureBody,
     options: ApertureRefinement,
+    marked: Option<&[bool]>,
     gate: &CancelGate,
 ) -> Result<LathedApertureBody, BemError> {
     let mut ports = Vec::with_capacity(body.traces.len());
@@ -168,28 +201,31 @@ fn refine_projected_body(
             normal: [1.0, 0.0, 0.0],
         });
     }
-    let selected: Vec<_> = (0..spec.wall.len()).collect();
-    let (surface, mut ports) =
-        refine_aperture_supports(&body.surface, &ports, &selected, options, gate).map_err(
-            |error| match error {
-                HelmholtzError::Cancelled => BemError::Cancelled {
-                    operation: REFINEMENT,
-                },
-                HelmholtzError::WorkCap { panels } => BemError::WorkEnvelopeExceeded {
-                    operation: REFINEMENT,
-                    requested: panels,
-                    max: options.maximum_panels,
-                },
-                HelmholtzError::BadParameter { what } | HelmholtzError::ShapeMismatch { what } => {
-                    bad("wall refinement", f64::from(options.levels), what)
-                }
-                _ => bad(
-                    "wall refinement",
-                    f64::from(options.levels),
-                    "valid bounded support refinement",
-                ),
-            },
-        )?;
+    let (surface, mut ports) = match marked {
+        Some(marked) => refine_aperture_faces(&body.surface, &ports, marked, options, gate),
+        None => {
+            let selected: Vec<_> = (0..spec.wall.len()).collect();
+            refine_aperture_supports(&body.surface, &ports, &selected, options, gate)
+        }
+    }
+    .map_err(|error| match error {
+        HelmholtzError::Cancelled => BemError::Cancelled {
+            operation: REFINEMENT,
+        },
+        HelmholtzError::WorkCap { panels } => BemError::WorkEnvelopeExceeded {
+            operation: REFINEMENT,
+            requested: panels,
+            max: options.maximum_panels,
+        },
+        HelmholtzError::BadParameter { what } | HelmholtzError::ShapeMismatch { what } => {
+            bad("wall refinement", f64::from(options.levels), what)
+        }
+        _ => bad(
+            "wall refinement",
+            f64::from(options.levels),
+            "valid bounded support refinement",
+        ),
+    })?;
     let triangles = surface.triangles().expect("refinement retains triangles");
     let angle = core::f64::consts::TAU / spec.around as f64;
     let facet = det::sqrt(angle / det::sin(angle));
@@ -804,6 +840,61 @@ mod tests {
         }
         // Mirrored offline: 10.1 % then 1.7 % for these two rungs.
         assert!(errors[1] < errors[0] && errors[1] < 0.05, "{errors:?}");
+    }
+
+    #[test]
+    fn further_refinement_splits_the_newly_cut_wall_faces() {
+        let declaration = spec(12, 0.002);
+        let gate = CancelGate::new_clock_free();
+        let options = ApertureRefinement {
+            levels: 1,
+            neighbor_layers: 0,
+            maximum_panels: 4_096,
+        };
+        let first = lathed_aperture_body_projected_refined(&declaration, options, &gate).unwrap();
+        let second_options = ApertureRefinement {
+            levels: 2,
+            ..options
+        };
+        let second =
+            lathed_aperture_body_projected_refined(&declaration, second_options, &gate).unwrap();
+        let triangle_bits =
+            |triangle: &[[f64; 3]; 3]| triangle.map(|vertex| vertex.map(f64::to_bits));
+        let second_triangles: std::collections::BTreeSet<_> = second
+            .surface
+            .triangles()
+            .unwrap()
+            .iter()
+            .map(triangle_bits)
+            .collect();
+        let first_triangles = first.surface.triangles().unwrap();
+        for i in 0..declaration.wall.len() {
+            let full = 1.0 / first.patch_areas_m2[i];
+            let mut cut = 0;
+            for (&velocity, triangle) in first.traces[i].iter().zip(first_triangles) {
+                if velocity > 0.0 && velocity < full {
+                    cut += 1;
+                    assert!(!second_triangles.contains(&triangle_bits(triangle)));
+                }
+            }
+            assert!(cut > 0);
+            let projected_area = second.patch_areas_m2[i];
+            let volume_flow = second.traces[i]
+                .iter()
+                .zip(second.surface.areas())
+                .map(|(velocity, area)| velocity * area)
+                .sum::<f64>();
+            assert!((projected_area / first.patch_areas_m2[i] - 1.0).abs() < 1e-12);
+            assert!((volume_flow - 1.0).abs() < 1e-12);
+        }
+        let capped = ApertureRefinement {
+            maximum_panels: first.surface.areas().len(),
+            ..second_options
+        };
+        assert!(matches!(
+            lathed_aperture_body_projected_refined(&declaration, capped, &gate),
+            Err(BemError::WorkEnvelopeExceeded { .. })
+        ));
     }
 
     #[test]

@@ -59,16 +59,52 @@ pub fn refine_aperture_supports(
     options: ApertureRefinement,
     gate: &CancelGate,
 ) -> Result<(SpherePanels, Vec<Aperture>), HelmholtzError> {
+    refine(
+        surface,
+        apertures,
+        Marking::Supports(selected_apertures),
+        options,
+        gate,
+    )
+}
+
+/// Split geometry-selected faces once and transfer the source fields to their children.
+pub(crate) fn refine_aperture_faces(
+    surface: &SpherePanels,
+    apertures: &[Aperture],
+    marked: &[bool],
+    options: ApertureRefinement,
+    gate: &CancelGate,
+) -> Result<(SpherePanels, Vec<Aperture>), HelmholtzError> {
+    refine(surface, apertures, Marking::Faces(marked), options, gate)
+}
+
+#[derive(Clone, Copy)]
+enum Marking<'a> {
+    Supports(&'a [usize]),
+    Faces(&'a [bool]),
+}
+
+fn refine(
+    surface: &SpherePanels,
+    apertures: &[Aperture],
+    marking: Marking<'_>,
+    options: ApertureRefinement,
+    gate: &CancelGate,
+) -> Result<(SpherePanels, Vec<Aperture>), HelmholtzError> {
     poll(gate)?;
     let triangles = surface
         .triangles()
         .ok_or(bad("aperture refinement requires retained triangles"))?;
     admit_apertures(surface, apertures)?;
+    let valid_marking = match marking {
+        Marking::Supports(ports) => !ports.is_empty() && ports.iter().all(|&i| i < apertures.len()),
+        Marking::Faces(marked) => options.levels == 1 && marked.len() == triangles.len(),
+    };
     if options.levels == 0
         || options.maximum_panels < triangles.len()
         || options.maximum_panels > MAX_SURFACE_PANELS
-        || selected_apertures.is_empty()
-        || selected_apertures.iter().any(|&i| i >= apertures.len())
+        || !valid_marking
     {
         return Err(bad("invalid aperture refinement selection or panel budget"));
     }
@@ -113,21 +149,29 @@ pub fn refine_aperture_supports(
                 }
             }
         }
-        let mut marked = vec![false; faces.len()];
+        let mut marked = match marking {
+            Marking::Supports(_) => vec![false; faces.len()],
+            Marking::Faces(selected) => selected.to_vec(),
+        };
         for &[first, second] in edge_faces.values() {
             let (Some(i), Some(j)) = (first, second) else {
                 return Err(bad("aperture refinement requires a closed mesh"));
             };
-            if selected_apertures.iter().any(|&port| {
-                let shape = &apertures[port].shape;
-                (shape[faces[i].source_panel] != 0.0) != (shape[faces[j].source_panel] != 0.0)
-            }) {
+            if let Marking::Supports(ports) = marking
+                && ports.iter().any(|&port| {
+                    let shape = &apertures[port].shape;
+                    (shape[faces[i].source_panel] != 0.0) != (shape[faces[j].source_panel] != 0.0)
+                })
+            {
                 marked[i] = true;
                 marked[j] = true;
             }
         }
         if !marked.iter().any(|&value| value) {
-            return Err(bad("selected apertures have no support boundary"));
+            return Err(bad(match marking {
+                Marking::Supports(_) => "selected apertures have no support boundary",
+                Marking::Faces(_) => "no faces selected for refinement",
+            }));
         }
         for _ in 0..options.neighbor_layers {
             poll(gate)?;

@@ -37,6 +37,7 @@ use fs_math::{c64::C64, det};
 
 #[path = "aperture_refinement.rs"]
 mod refinement;
+pub(crate) use refinement::refine_aperture_faces;
 pub use refinement::{ApertureRefinement, refine_aperture_supports};
 
 /// One declared aperture on a closed radiating body.
