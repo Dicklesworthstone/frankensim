@@ -208,6 +208,19 @@ branch, no per-task branch, and no scratch worktree.
 
 ---
 
+## RULE 3: NEVER USE GITHUB ACTIONS — ONLY EVER USE `/dsr`
+
+**We NEVER use GitHub Actions for CI, release builds, or ANYTHING ELSE. We ONLY ever use `/dsr` (`dsr`).**
+
+- Never create, edit, trigger, wait on, poll, or cite GitHub Actions workflows
+  (`.github/workflows/*`, `gh run`, `gh workflow`) for CI, verification,
+  release builds, or any other purpose.
+- Always use `dsr` (`/dsr`) for repo-level quality gates and release builds.
+- Existing `.github/workflows/*` files must not be deleted without explicit
+  written permission (RULE 1), and must never be used or cited as CI.
+
+---
+
 ## Project Truth Sources
 
 The code and its tests say what exists. Documents say what was intended. Where
@@ -711,11 +724,12 @@ feature sets the change touches. Operating rule 3 requires it before a push.
 
 ---
 
-## DSR - Required CI and Release Runner
+## DSR - Only Allowed CI and Release Runner (NEVER GitHub Actions)
 
-GitHub Actions is not the CI source of truth for this repository. The account is
-throttled/cut off, so agents must always use DSR in preference to GitHub
-Actions for repo-level verification, release builds, and fallback release work.
+**We NEVER use GitHub Actions for CI, release builds, or ANYTHING ELSE. We ONLY
+ever use `/dsr` (`dsr`).** Do not create, modify, trigger, wait on, poll, or
+cite GitHub Actions workflows (`.github/workflows/*`, `gh run`, `gh workflow`)
+for any purpose.
 
 - Use `dsr` if it is on `PATH`; otherwise use
   `/Users/jemanuel/projects/doodlestein_self_releaser/dsr`.
@@ -730,9 +744,9 @@ Actions for repo-level verification, release builds, and fallback release work.
   release fallback work.
 - Use `dsr doctor` and `dsr health all` for DSR/host diagnostics.
 
-Do not wait on, poll, or cite GitHub Actions as required proof unless the user
-explicitly asks for that. The workflow files are retained as manual specs and
-historical gate documentation, not as automatic merge/release criteria.
+Any existing workflow files under `.github/workflows/` are dead historical
+artifacts only (do not delete them without explicit written permission per
+RULE 1, and never use or reference them as CI or merge/release criteria).
 
 When reporting verification, include the exact DSR command, pass/fail status,
 and any run log or artifact path DSR prints. If DSR is unavailable, report the
