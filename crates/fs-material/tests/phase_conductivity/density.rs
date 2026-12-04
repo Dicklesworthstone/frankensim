@@ -131,7 +131,7 @@ fn original_phase_volume_tangent_clips_consistently_and_drives_implicit_latent_h
             ImplicitConductionControls {
                 maximum_dt_s: 1.0,
                 maximum_halvings: 0,
-                cell_tolerance_j: 1e-10,
+                cell_tolerance_j: 1e-12,
                 total_tolerance_j: 1e-9,
                 ..ImplicitConductionControls::default()
             },

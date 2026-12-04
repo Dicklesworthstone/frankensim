@@ -8,7 +8,7 @@ use fs_matdb::{
 use fs_material::phase::{EnthalpyPhaseKnot, EquilibriumEnthalpyPhaseCurve, SolidLiquidPhase};
 use fs_material::state_point::THERMAL_CONDUCTIVITY_DIMS as KD;
 use fs_material::thermal::conduction::phase::{PhaseConductivityError, PreparedPhaseConductivity};
-use fs_material::thermal::source::ThermalMaterialPoint;
+use fs_material::thermal::source::{ThermalMaterialError, ThermalMaterialPoint};
 use fs_qty::{Dims, QuantitySpec, Temperature};
 use fs_thermal::enthalpy::conduction::ConductivityLaw;
 use fs_thermal::enthalpy::conduction::implicit::ImplicitConductionLaw;
@@ -342,9 +342,40 @@ fn source_changes_holes_negative_interior_and_unowned_phase_paths_refuse() {
         [0.0, 100.0],
         || Ok(()),
     );
+    // `ordinary` reads k at f, an axis this caller does not own: the source
+    // admission refuses it before any caloric segment is compiled.
     assert!(matches!(
         missing_axis,
-        Err(PhaseConductivityError::Invalid(_))
+        Err(PhaseConductivityError::Material(ThermalMaterialError::Invalid(what)))
+            if what.contains("owned thermal coordinates")
+    ));
+    // A k(T) source passes that admission. Crossing a latent segment without an
+    // evolving liquid fraction axis is then refused by the latent gate itself.
+    let thermal_only = card(vec![claim(
+        PropertyValue::Curve {
+            abscissa: "T".into(),
+            abscissa_dims: Temperature::DIMS,
+            knots: vec![(300.0, 2.0), (800.0, 3.0)],
+            dims: KD,
+        },
+        [0.0, 1.0],
+    )]);
+    let thermal_chart = caloric(&thermal_only);
+    assert!(matches!(
+        PreparedPhaseConductivity::new(
+            &thermal_chart,
+            ThermalMaterialPoint {
+                material: &thermal_only,
+                context: &context(),
+                temperature_axis: "T",
+                liquid_fraction_axis: None,
+            },
+            &PropertyKey::new("k", KD),
+            ClaimSelection::Policy(SelectionPolicy::SingleClaimOnly),
+            [0.0, 100.0],
+            || Ok(()),
+        ),
+        Err(PhaseConductivityError::Invalid(what)) if what.contains("latent transport")
     ));
     let foreign = curve(
         ContentHash([0xaa; 32]),

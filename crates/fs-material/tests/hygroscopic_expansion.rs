@@ -43,12 +43,18 @@ fn card(reference: f64, count: usize, maximum: f64) -> MaterialCard {
             293.15,
             293.15,
         );
-    let make = |key, value| PropertyClaim {
+    // fs-matdb refuses LinearInside on a scalar (no knot span); the datum is
+    // a plateau over the validity box.
+    let make = |key, value: PropertyValue| PropertyClaim {
         key,
+        interpolation: if matches!(value, PropertyValue::Scalar { .. }) {
+            InterpolationPolicy::ConstantWithinValidity
+        } else {
+            InterpolationPolicy::LinearInside
+        },
         value,
         validity: validity.clone(),
         uncertainty: UncertaintyModel::Unstated,
-        interpolation: InterpolationPolicy::LinearInside,
         observations: vec![],
         provenance: Provenance {
             source: "authored analytic hygroscopic derivative/datum".into(),

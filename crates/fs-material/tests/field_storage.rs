@@ -80,7 +80,19 @@ mod nonlinear_magnetics {
             .unwrap()
     }
 
+    // point() types B, and fs-matdb matches a claim's value axis only against
+    // the same declared quantity: an untyped claim axis is not a wildcard.
+    fn flux_validity(lo: f64, hi: f64) -> ValidityDomain {
+        ValidityDomain::unconstrained().with_quantity(
+            "B",
+            QuantitySpec::dimensional(FLUX_DENSITY_DIMS),
+            lo,
+            hi,
+        )
+    }
+
     fn curve(knots: Vec<(f64, f64)>) -> MaterialCard {
+        let validity = flux_validity(knots[0].0, knots[knots.len() - 1].0);
         card(
             REVERSIBLE_FIELD_STRENGTH_PROPERTY,
             FIELD_STRENGTH_DIMS,
@@ -90,7 +102,7 @@ mod nonlinear_magnetics {
                 knots,
                 dims: FIELD_STRENGTH_DIMS,
             },
-            ValidityDomain::unconstrained(),
+            validity,
         )
     }
 
@@ -199,7 +211,12 @@ mod nonlinear_magnetics {
                 triangles: vec![[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]],
                 dims: FIELD_STRENGTH_DIMS,
             },
-            ValidityDomain::unconstrained(),
+            flux_validity(0.0, 2.0).with_quantity(
+                "T",
+                QuantitySpec::dimensional(Temperature::DIMS),
+                200.0,
+                400.0,
+            ),
         );
         check_source_and_inverse(&source, 2.0);
         let law = resolve(&source, 2.0);
@@ -321,7 +338,12 @@ mod permanent_recoil_refresh {
             set.insert_claim(PropertyClaim {
                 key: PropertyKey::new(name, dims),
                 value: payload,
-                validity: ValidityDomain::unconstrained().with("T", 300.0, 400.0),
+                validity: ValidityDomain::unconstrained().with_quantity(
+                    "T",
+                    QuantitySpec::dimensional(Temperature::DIMS),
+                    300.0,
+                    400.0,
+                ),
                 interpolation: if is_curve {
                     InterpolationPolicy::LinearInside
                 } else {
