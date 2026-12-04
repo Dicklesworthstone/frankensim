@@ -2050,7 +2050,7 @@ const BILL_DAY_FIELDS: [Field; 6] = [
     ("energy_cost", "currency", Better::Lower),
     ("gas_cost", "currency", Better::Lower),
 ];
-const BILL_APPLIANCE_FIELDS: [Field; 9] = [
+const BILL_APPLIANCE_FIELDS: [Field; 10] = [
     ("electric_kwh", "kWh", Better::Lower),
     ("gas_therm", "therm", Better::Lower),
     ("peak_share_kw", "kW", Better::Lower),
@@ -2059,6 +2059,7 @@ const BILL_APPLIANCE_FIELDS: [Field; 9] = [
     ("preheat_kwh", "kWh", Better::Lower),
     ("idle_kwh", "kWh", Better::Lower),
     ("cooking_kwh", "kWh", Better::None),
+    ("standby_kwh", "kWh", Better::Lower),
     ("cycles", "count", Better::None),
 ];
 const BILL_STARTUP_FIELDS: [Field; 8] = [

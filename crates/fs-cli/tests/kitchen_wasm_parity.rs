@@ -7,6 +7,17 @@
 //! `apps/kitchen-lab/tests/run_parity.test.mjs` checks the WASM build's output against: equal
 //! digests on both sides mean byte-identical reports. One log line per exemplar (digests, bytes,
 //! wall ms); on a mismatch the test prints the digests it computed as `parity.json`.
+//!
+//! Equal digests alone could certify the same fallback on both sides, so the physics has to be
+//! seen running first (frankensim-jm0o9.2.1). The five exemplars run every appliance on a duty
+//! fraction; `commissary_models_3200` is the commissary with its twin fryer made electric and an
+//! appliance-day model for it and for a six-burner range, so the fryer's thermostat, sensor lag
+//! and vat audit and the range's burners and pot run on both sides. Before its digests are
+//! compared, every model its request declares must have run: on every day type a row with the
+//! model's step count (every step of the day on the schedule's grid) and its energy books
+//! (preheat, idle, cooking and standby kWh) closing on the metered electricity and gas, and on
+//! some day a preheat and a thermostat or burner cycle. A declared model that never ran fails that
+//! check, and more oil in the fryer moves both the digest and the fryer's preheat energy.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,15 +28,146 @@ use std::time::Instant;
 use fs_cli::frustum_parity::sha256_hex;
 use fs_cli::kitchen_run::KITCHEN_RUN_REPORT_FILE;
 use fs_cli::kitchen_whatif::{KITCHEN_WHATIF_FILE, KITCHEN_WHATIF_HTML};
-use fs_scenario::kitchen::{JsonValue, write_canonical_json};
+use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
-const EXEMPLARS: [&str; 5] = [
+const EXEMPLARS: [&str; 6] = [
     "mall_qsr_400",
     "freestanding_qsr_1450",
     "fast_casual_1100",
     "fine_dining_950",
     "commissary_catering_3200",
+    "commissary_models_3200",
 ];
+
+/// The exemplar whose appliances run their physics models.
+const PHYSICS_EXEMPLAR: &str = "commissary_models_3200";
+
+/// One therm [kWh] (105.505585 MJ, the HHV therm the bill uses).
+const THERM_KWH: f64 = 105_505_585.257_6 / 3.6e6;
+
+/// The report rounds kWh and therms to three decimals: a book of four phases and the electric
+/// meter carries five half-Wh roundings and the gas meter one half-millitherm.
+const BOOK_SLACK_KWH: f64 = 5.0 * 0.000_5 + 0.000_5 * THERM_KWH;
+
+/// A day [s].
+const DAY_S: f64 = 86_400.0;
+
+fn key<'a>(v: &'a JsonValue, k: &str) -> Option<&'a JsonValue> {
+    match v {
+        JsonValue::Object(m) => m.get(k),
+        _ => None,
+    }
+}
+
+fn object_mut<'a>(v: &'a mut JsonValue, path: &[&str]) -> &'a mut BTreeMap<String, JsonValue> {
+    let mut v = v;
+    for k in path {
+        let JsonValue::Object(m) = v else {
+            panic!("{k}: not inside an object");
+        };
+        v = m.get_mut(*k).unwrap_or_else(|| panic!("no {k}"));
+    }
+    match v {
+        JsonValue::Object(m) => m,
+        _ => panic!("{path:?} is not an object"),
+    }
+}
+
+/// What each appliance model the request schedules did, read from the report's bill, or why it
+/// did not run. Every fixture `operation.schedule.models` names needs, on every day type, a row
+/// with its model's step count (one step per schedule step over the whole day) and its energy
+/// books (preheat, idle, cooking and standby kWh, adding up to the metered electricity and gas),
+/// and on some day type a preheat and at least one thermostat or burner cycle.
+fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<String>, String> {
+    let schedule = key(request, "operation").and_then(|o| key(o, "schedule"));
+    let Some(JsonValue::Object(models)) = schedule.and_then(|s| key(s, "models")) else {
+        return Ok(Vec::new());
+    };
+    let Some(JsonValue::Number(step_s)) = schedule.and_then(|s| key(s, "step_s")) else {
+        return Err("the request's schedule has no step_s".to_owned());
+    };
+    let day_steps = (DAY_S / step_s).ceil();
+    let Some(JsonValue::Array(days)) = key(report, "bill").and_then(|b| key(b, "day_types")) else {
+        return Err("the report has no bill.day_types".to_owned());
+    };
+    let mut ran = Vec::new();
+    for id in models.keys() {
+        let (mut operated, mut cycles, mut preheat_kwh, mut metered_kwh) = (false, 0.0, 0.0, 0.0);
+        let mut steps = 0.0;
+        for day in days {
+            let Some(JsonValue::Array(rows)) = key(day, "appliances") else {
+                return Err("a bill day type has no appliances".to_owned());
+            };
+            let row = rows
+                .iter()
+                .find(|r| matches!(key(r, "fixture_id"), Some(JsonValue::String(f)) if f == id))
+                .ok_or_else(|| format!("{id}: no appliance row on a day type"))?;
+            let book = |k: &str| match key(row, k) {
+                Some(JsonValue::Number(x)) => Ok(*x),
+                _ => Err(format!("{id}: its row has no {k}, so no model ran it")),
+            };
+            let day_type_steps = book("steps")?;
+            if (day_type_steps - day_steps).abs() > 0.5 {
+                return Err(format!(
+                    "{id}: its model ran {day_type_steps} steps of a {day_steps}-step day"
+                ));
+            }
+            let (p, i, c, s, n) = (
+                book("preheat_kwh")?,
+                book("idle_kwh")?,
+                book("cooking_kwh")?,
+                book("standby_kwh")?,
+                book("cycles")?,
+            );
+            let metered = book("electric_kwh")? + book("gas_therm")? * THERM_KWH;
+            let phases = p + i + c + s;
+            if (phases - metered).abs() > BOOK_SLACK_KWH {
+                return Err(format!(
+                    "{id}: its phases add to {phases:.3} kWh against {metered:.3} kWh metered"
+                ));
+            }
+            operated |= p > 0.0 && n > 0.0;
+            steps += day_type_steps;
+            cycles += n;
+            preheat_kwh += p;
+            metered_kwh += metered;
+        }
+        if !operated {
+            return Err(format!(
+                "{id}: its model is declared but never ran (no preheat and no cycle on any day type)"
+            ));
+        }
+        ran.push(format!(
+            "{id}:steps={steps}:cycles={cycles}:preheat_kwh={preheat_kwh:.3}:\
+             metered_kwh={metered_kwh:.3}"
+        ));
+    }
+    Ok(ran)
+}
+
+fn json_file(path: &Path) -> JsonValue {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    parse_canonical_json(&text).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()))
+}
+
+/// `kitchen-run` on `request`, written to a scratch directory under `case`: the report's bytes.
+fn run_report(case: &str, request: &JsonValue) -> Vec<u8> {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kitchen_wasm_parity_physics");
+    fs::create_dir_all(&dir).expect("scratch directory");
+    let path = dir.join(format!("{case}.request.json"));
+    fs::write(
+        &path,
+        write_canonical_json(request).expect("encode request"),
+    )
+    .expect("write request");
+    let out = dir.join(case);
+    frankensim(&[Path::new("kitchen-run"), &path, &out]);
+    file(&out, KITCHEN_RUN_REPORT_FILE)
+}
+
+fn report_of(bytes: &[u8]) -> JsonValue {
+    parse_canonical_json(std::str::from_utf8(bytes).expect("utf-8 report")).expect("report JSON")
+}
 
 /// Schema of `parity.json`.
 const PARITY_SCHEMA: &str = "frankensim.kitchen_wasm_parity.v1";
@@ -67,7 +209,10 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
     for name in EXEMPLARS {
         let request = dir.join(format!("{name}.request.json"));
         let changes = dir.join(format!("{name}.changes.json"));
-        let (run_dir, whatif_dir) = (out_root.join(name).join("run"), out_root.join(name).join("whatif"));
+        let (run_dir, whatif_dir) = (
+            out_root.join(name).join("run"),
+            out_root.join(name).join("whatif"),
+        );
         let started = Instant::now();
         frankensim(&[Path::new("kitchen-run"), &request, &run_dir]);
         let run_ms = started.elapsed().as_millis();
@@ -77,11 +222,24 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
         let run_json = file(&run_dir, KITCHEN_RUN_REPORT_FILE);
         let whatif_json = file(&whatif_dir, KITCHEN_WHATIF_FILE);
         let html = file(&whatif_dir, KITCHEN_WHATIF_HTML);
-        let (req_bytes, changes_bytes) = (fs::read(&request).expect("request"), fs::read(&changes).expect("changes"));
+        let (req_bytes, changes_bytes) = (
+            fs::read(&request).expect("request"),
+            fs::read(&changes).expect("changes"),
+        );
+        let physics = physics_coverage(&json_file(&request), &report_of(&run_json))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        if name == PHYSICS_EXEMPLAR {
+            assert_eq!(
+                physics.len(),
+                2,
+                "{name} runs a fryer and a range model: {physics:?}"
+            );
+        }
         println!(
             "case=kitchen-wasm-parity side=native exemplar={name} request_sha256={} \
              kitchen_run_sha256={} whatif_sha256={} report_html_sha256={} kitchen_run_bytes={} \
-             whatif_bytes={} report_html_bytes={} run_ms={run_ms} whatif_ms={whatif_ms}",
+             whatif_bytes={} report_html_bytes={} run_ms={run_ms} whatif_ms={whatif_ms} \
+             physics={}",
             sha256_hex(&req_bytes),
             sha256_hex(&run_json),
             sha256_hex(&whatif_json),
@@ -89,6 +247,11 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
             run_json.len(),
             whatif_json.len(),
             html.len(),
+            if physics.is_empty() {
+                "duty-fractions-only".to_owned()
+            } else {
+                physics.join(",")
+            },
         );
         let case: BTreeMap<String, JsonValue> = [
             ("request_sha256", digest(&req_bytes)),
@@ -107,7 +270,10 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
     }
     let parity = JsonValue::Object(
         [
-            ("schema".to_owned(), JsonValue::String(PARITY_SCHEMA.to_owned())),
+            (
+                "schema".to_owned(),
+                JsonValue::String(PARITY_SCHEMA.to_owned()),
+            ),
             ("cases".to_owned(), JsonValue::Object(cases)),
         ]
         .into_iter()
@@ -122,5 +288,80 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
         committed.trim_end(),
         computed,
         "the native reports' digests differ from tests/kitchen_wasm_parity/parity.json"
+    );
+}
+
+/// The planted negative: a gas-hob model declared for the second range, which no day type
+/// switches on, fails the physics check by name, although kitchen-run reports it.
+#[test]
+fn a_declared_model_that_never_runs_fails_the_physics_check() {
+    let mut request = json_file(&fixtures().join(format!("{PHYSICS_EXEMPLAR}.request.json")));
+    let range =
+        object_mut(&mut request, &["operation", "schedule", "models"])["range-6b-1"].clone();
+    object_mut(&mut request, &["operation", "schedule", "models"])
+        .insert("range-6b-2".to_owned(), range);
+    object_mut(
+        &mut request,
+        &[
+            "operation",
+            "schedule",
+            "day_types",
+            "production",
+            "typed_duty",
+            "fixtures",
+        ],
+    )
+    .remove("range-6b-2")
+    .expect("the second range runs a duty fraction in the fixture");
+    let report = report_of(&run_report("declared-never-run", &request));
+    let err = physics_coverage(&request, &report).expect_err("a model that never ran is caught");
+    println!("case=kitchen-wasm-parity-negative error={err}");
+    assert!(err.starts_with("range-6b-2: "), "{err}");
+}
+
+/// The magnitude check: a quarter more oil in each vat moves the report's digest and the fryer's
+/// preheat energy (more oil to heat to the set point).
+#[test]
+fn more_fryer_oil_moves_the_digest_and_the_fryer_preheat() {
+    let base = json_file(&fixtures().join(format!("{PHYSICS_EXEMPLAR}.request.json")));
+    let mut more = base.clone();
+    let fryer = object_mut(
+        &mut more,
+        &["operation", "schedule", "models", "fryer-twin-1"],
+    );
+    let JsonValue::Number(kg) = fryer["active_oil_kg"] else {
+        panic!("active_oil_kg is a number");
+    };
+    fryer.insert("active_oil_kg".to_owned(), JsonValue::Number(kg * 1.25));
+    let preheat = |report: &JsonValue| -> f64 {
+        let Some(JsonValue::Array(days)) = key(report, "bill").and_then(|b| key(b, "day_types"))
+        else {
+            panic!("bill.day_types");
+        };
+        days.iter()
+            .filter_map(|d| match key(d, "appliances") {
+                Some(JsonValue::Array(rows)) => rows.iter().find(|r| {
+                    matches!(key(r, "fixture_id"), Some(JsonValue::String(f)) if f == "fryer-twin-1")
+                }),
+                _ => None,
+            })
+            .filter_map(|r| match key(r, "preheat_kwh") {
+                Some(JsonValue::Number(x)) => Some(*x),
+                _ => None,
+            })
+            .sum()
+    };
+    let (a, b) = (run_report("base", &base), run_report("more-oil", &more));
+    let (pa, pb) = (preheat(&report_of(&a)), preheat(&report_of(&b)));
+    println!(
+        "case=kitchen-wasm-parity-magnitude oil_kg={kg}->{} sha256={}->{} fryer_preheat_kwh={pa}->{pb}",
+        kg * 1.25,
+        sha256_hex(&a),
+        sha256_hex(&b)
+    );
+    assert_ne!(sha256_hex(&a), sha256_hex(&b));
+    assert!(
+        pb > pa * 1.05,
+        "preheat {pa} kWh -> {pb} kWh with a quarter more oil"
     );
 }

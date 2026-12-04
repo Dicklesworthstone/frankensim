@@ -2155,13 +2155,18 @@ fn appliance_row(f: &FixtureDay, share_kw: f64, step_s: f64, cost: Option<f64>) 
         ("peak_share_kw", num(round3(share_kw))),
         ("energy_cost", opt_money(cost)),
     ];
+    // A modelled appliance's day: how many steps its model ran and its energy by phase. The four
+    // phases (standby is switched off, its pilots burning) add up to the metered energy, so a
+    // reader can see the model ran and that its books close.
     if let Some(t) = &f.trace {
         let tot = &t.totals;
         pairs.extend([
+            ("steps", num(t.t_s.len() as f64)),
             ("idle_hours", num(round3(tot.idle_s / 3_600.0))),
             ("preheat_kwh", num(round3(f.units * tot.preheat_kwh))),
             ("idle_kwh", num(round3(f.units * tot.idle_kwh))),
             ("cooking_kwh", num(round3(f.units * tot.cooking_kwh))),
+            ("standby_kwh", num(round3(f.units * tot.standby_kwh))),
             ("cycles", num(tot.cycles as f64)),
         ]);
     }

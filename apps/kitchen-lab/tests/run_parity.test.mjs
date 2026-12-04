@@ -8,7 +8,15 @@
  * files against. Equal digests mean byte-identical reports. Also checks the module's size against
  * the kitchen twin module the lab page already loads.
  *
- * One log line per exemplar: native digest, WASM digest, bytes, ms.
+ * One log line per exemplar: native digest, WASM digest, bytes, ms, and what each appliance
+ * model ran. Equal digests alone could certify the same fallback on both sides
+ * (frankensim-jm0o9.2.1), so `commissary_models_3200` (the commissary with its twin fryer made
+ * electric and an appliance-day model for it and for a six-burner range) must show both models
+ * running in the WASM build's own report, by the rule kitchen_wasm_parity.rs applies natively: on
+ * every day type a row with the model's step count (the whole day on the schedule's grid) and its
+ * energy books (preheat, idle, cooking and standby kWh) closing on the metered electricity and gas,
+ * and on some day a preheat and a thermostat or burner cycle. A model declared but never switched
+ * on fails that rule, and more oil in the fryer moves the digest and its preheat.
  */
 
 import test from "node:test";
@@ -28,7 +36,62 @@ const EXEMPLARS = [
   "fast_casual_1100",
   "fine_dining_950",
   "commissary_catering_3200",
+  "commissary_models_3200",
 ];
+const PHYSICS_EXEMPLAR = "commissary_models_3200";
+// One therm [kWh], and the report's three-decimal rounding over a book of four phases and the
+// electric meter (half a Wh each) and the gas meter (half a millitherm), as natively.
+const THERM_KWH = 105_505_585.2576 / 3.6e6;
+const BOOK_SLACK_KWH = 5 * 0.0005 + 0.0005 * THERM_KWH;
+const DAY_S = 86_400;
+
+/** What each appliance model the request schedules did, or throws why one did not run. */
+function physicsCoverage(request, report) {
+  const schedule = request?.operation?.schedule;
+  const models = schedule?.models;
+  if (!models) return [];
+  if (typeof schedule.step_s !== "number") throw new Error("the request's schedule has no step_s");
+  const daySteps = Math.ceil(DAY_S / schedule.step_s);
+  const days = report?.bill?.day_types;
+  if (!Array.isArray(days)) throw new Error("the report has no bill.day_types");
+  const ran = [];
+  for (const id of Object.keys(models).sort()) {
+    let [operated, steps, cycles, preheatKwh, meteredKwh] = [false, 0, 0, 0, 0];
+    for (const day of days) {
+      if (!Array.isArray(day.appliances)) throw new Error("a bill day type has no appliances");
+      const row = day.appliances.find((r) => r.fixture_id === id);
+      if (!row) throw new Error(`${id}: no appliance row on a day type`);
+      const book = (k) => {
+        if (typeof row[k] !== "number") throw new Error(`${id}: its row has no ${k}, so no model ran it`);
+        return row[k];
+      };
+      const dayTypeSteps = book("steps");
+      if (Math.abs(dayTypeSteps - daySteps) > 0.5) {
+        throw new Error(`${id}: its model ran ${dayTypeSteps} steps of a ${daySteps}-step day`);
+      }
+      const [p, i, c, s, n] = ["preheat_kwh", "idle_kwh", "cooking_kwh", "standby_kwh", "cycles"].map(book);
+      const metered = book("electric_kwh") + book("gas_therm") * THERM_KWH;
+      const phases = p + i + c + s;
+      if (Math.abs(phases - metered) > BOOK_SLACK_KWH) {
+        throw new Error(`${id}: its phases add to ${phases.toFixed(3)} kWh against ${metered.toFixed(3)} kWh metered`);
+      }
+      operated ||= p > 0 && n > 0;
+      steps += dayTypeSteps;
+      cycles += n;
+      preheatKwh += p;
+      meteredKwh += metered;
+    }
+    if (!operated) {
+      throw new Error(`${id}: its model is declared but never ran (no preheat and no cycle on any day type)`);
+    }
+    ran.push(
+      `${id}:steps=${steps}:cycles=${cycles}:preheat_kwh=${preheatKwh.toFixed(3)}:metered_kwh=${meteredKwh.toFixed(3)}`,
+    );
+  }
+  return ran;
+}
+
+const fixtureRequest = (name) => JSON.parse(readFileSync(path.join(FIXTURES, `${name}.request.json`), "utf8"));
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const bytes = (text) => Buffer.byteLength(text, "utf8");
@@ -80,12 +143,15 @@ for (const name of EXEMPLARS) {
       kitchen_whatif_sha256: sha256(json),
       report_html_sha256: sha256(html),
     };
+    const physics = physicsCoverage(JSON.parse(request), JSON.parse(run));
+    if (name === PHYSICS_EXEMPLAR) assert.equal(physics.length, 2, `a fryer and a range model: ${physics}`);
     console.log(
       `case=kitchen-wasm-parity side=wasm exemplar=${name}` +
         ` kitchen_run native=${want.kitchen_run_sha256} wasm=${got.kitchen_run_sha256} bytes=${bytes(run)}` +
         ` whatif native=${want.kitchen_whatif_sha256} wasm=${got.kitchen_whatif_sha256} bytes=${bytes(json)}` +
         ` report_html native=${want.report_html_sha256} wasm=${got.report_html_sha256} bytes=${bytes(html)}` +
-        ` run_ms=${runMs.toFixed(1)} whatif_ms=${whatifMs.toFixed(1)}`,
+        ` run_ms=${runMs.toFixed(1)} whatif_ms=${whatifMs.toFixed(1)}` +
+        ` physics=${physics.length ? physics.join(",") : "duty-fractions-only"}`,
     );
     assert.equal(bytes(run), want.kitchen_run_bytes, "kitchen_run.json bytes");
     assert.equal(got.kitchen_run_sha256, want.kitchen_run_sha256, "kitchen_run.json");
@@ -98,4 +164,40 @@ test("a malformed request is refused with kitchen-run's own message", async () =
   const { kitchenRun } = await load();
   assert.throws(() => kitchenRun("{}"), /request schema must be/);
   assert.throws(() => kitchenRun("not json"), /request JSON/);
+});
+
+test("a declared model that never runs fails the physics check", async () => {
+  const { kitchenRun } = await load();
+  const request = fixtureRequest(PHYSICS_EXEMPLAR);
+  const schedule = request.operation.schedule;
+  schedule.models["range-6b-2"] = structuredClone(schedule.models["range-6b-1"]);
+  delete schedule.day_types.production.typed_duty.fixtures["range-6b-2"];
+  const report = JSON.parse(kitchenRun(JSON.stringify(request)));
+  assert.throws(
+    () => physicsCoverage(request, report),
+    (e) => {
+      console.log(`case=kitchen-wasm-parity-negative side=wasm error=${e.message}`);
+      return e.message.startsWith("range-6b-2: ");
+    },
+  );
+});
+
+test("more fryer oil moves the digest and the fryer preheat", async () => {
+  const { kitchenRun } = await load();
+  const base = fixtureRequest(PHYSICS_EXEMPLAR);
+  const more = structuredClone(base);
+  const kg = more.operation.schedule.models["fryer-twin-1"].active_oil_kg;
+  more.operation.schedule.models["fryer-twin-1"].active_oil_kg = kg * 1.25;
+  const preheat = (report) =>
+    report.bill.day_types
+      .map((d) => d.appliances.find((r) => r.fixture_id === "fryer-twin-1")?.preheat_kwh ?? 0)
+      .reduce((a, b) => a + b, 0);
+  const [a, b] = [kitchenRun(JSON.stringify(base)), kitchenRun(JSON.stringify(more))];
+  const [pa, pb] = [preheat(JSON.parse(a)), preheat(JSON.parse(b))];
+  console.log(
+    `case=kitchen-wasm-parity-magnitude side=wasm oil_kg=${kg}->${kg * 1.25}` +
+      ` sha256=${sha256(a)}->${sha256(b)} fryer_preheat_kwh=${pa}->${pb}`,
+  );
+  assert.notEqual(sha256(a), sha256(b));
+  assert.ok(pb > pa * 1.05, `preheat ${pa} kWh -> ${pb} kWh with a quarter more oil`);
 });
