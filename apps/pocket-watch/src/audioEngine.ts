@@ -2,7 +2,9 @@
 // synthesizes the structure-borne + airborne pressure at the probe; this module plays it through an
 // AudioWorklet ring buffer (ScriptProcessor fallback) and draws a triggered oscilloscope.
 
-import type { PocketWatchSim } from "./wasm-pkg/fs_pocket_watch";
+export interface AudioBlockSource {
+  render_audio_block(frames: number): Float32Array;
+}
 
 export const AUDIO_SAMPLE_RATE = 48_000;
 const SCOPE_RING = 16_384; // power of two, ~341 ms: always holds at least one full beat (200 ms)
@@ -46,7 +48,7 @@ export class VirtualMicrophoneAudio {
     return this.underruns;
   }
 
-  public async toggle(sim: PocketWatchSim): Promise<boolean> {
+  public async toggle(sim: AudioBlockSource): Promise<boolean> {
     if (this.active) {
       this.stop();
       return false;
@@ -55,7 +57,7 @@ export class VirtualMicrophoneAudio {
     return this.active;
   }
 
-  public async start(sim: PocketWatchSim): Promise<void> {
+  public async start(sim: AudioBlockSource): Promise<void> {
     if (!this.ctx) {
       const Ctor =
         window.AudioContext ??
@@ -98,7 +100,7 @@ export class VirtualMicrophoneAudio {
   }
 
   /** Fallback for browsers without AudioWorklet: pull blocks on the audio callback. */
-  private installScriptProcessor(sim: PocketWatchSim): void {
+  private installScriptProcessor(sim: AudioBlockSource): void {
     if (!this.ctx) return;
     const proc = this.ctx.createScriptProcessor(1024, 0, 2);
     proc.onaudioprocess = (ev: AudioProcessingEvent) => {
@@ -158,7 +160,7 @@ export class VirtualMicrophoneAudio {
    * `dtRealS * 48 kHz` samples so the oscilloscope and the engine's loudness meters stay live.
    * The ScriptProcessor fallback pulls on the audio thread instead, so this is a no-op there.
    */
-  public pump(sim: PocketWatchSim, dtRealS: number): void {
+  public pump(sim: AudioBlockSource, dtRealS: number): void {
     if (this.active && this.outputMode === "script") return;
     let frames: number;
     if (this.active && this.node) {

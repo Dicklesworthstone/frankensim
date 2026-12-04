@@ -38,6 +38,7 @@ export interface TimegrapherReadings {
 }
 
 export class HorologicalTimegrapher {
+  private readonly nominalBeatS: number;
   private points: BeatPoint[] = [];
   private t0 = 0;
   private k = 0;
@@ -54,6 +55,10 @@ export class HorologicalTimegrapher {
   private cssH = 0;
   private dpr = 0;
   private lastLabT = 0;
+
+  constructor(nominalBeatS: number = NOMINAL_BEAT_S) {
+    this.nominalBeatS = Number.isFinite(nominalBeatS) && nominalBeatS > 0 ? nominalBeatS : NOMINAL_BEAT_S;
+  }
 
   public reset(): void {
     this.points = [];
@@ -139,10 +144,10 @@ export class HorologicalTimegrapher {
       this.k = 0;
       this.hasRef = true;
     } else {
-      this.k += Math.max(1, Math.round((t - this.lastBeatT) / NOMINAL_BEAT_S));
+      this.k += Math.max(1, Math.round((t - this.lastBeatT) / this.nominalBeatS));
     }
     this.lastBeatT = t;
-    this.points.push({ t, devS: t - this.t0 - this.k * NOMINAL_BEAT_S, side, energy });
+    this.points.push({ t, devS: t - this.t0 - this.k * this.nominalBeatS, side, energy });
     if (this.points.length > MAX_POINTS) this.points.splice(0, this.points.length - MAX_POINTS);
     this.fitDirty = true;
   }
@@ -284,7 +289,7 @@ export class HorologicalTimegrapher {
     // instead of a line pinned to the chart edge. The reference is the run's first beat, so the
     // bands only scroll sideways.
     const wrap = scaleMs === 0;
-    const beatMs = NOMINAL_BEAT_S * 1000;
+    const beatMs = this.nominalBeatS * 1000;
     if (wrap) scaleMs = beatMs / 2;
     const centre = wrap ? 0 : mean;
     const devMs = (devS: number): number => {
