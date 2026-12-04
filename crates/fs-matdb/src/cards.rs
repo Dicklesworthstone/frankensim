@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::OnceLock;
 
 use fs_blake3::{ContentHash, hash_domain};
 use fs_evidence::ValidityDomain;
@@ -452,13 +453,54 @@ impl fmt::Display for MaterialStateId {
 /// [`MaterialCard::supersede`] (revision n+1 linking the predecessor's
 /// content hash) — both validate everything; there is no mutable
 /// access afterward.
-#[derive(Debug, Clone, PartialEq)]
 pub struct MaterialCard {
     id: MaterialStateId,
     schema_version: u32,
     supersedes: Option<ContentHash>,
     claims: ClaimSet,
     models: Vec<ConstitutiveModelCard>,
+    /// Lazy memo of [`Self::content_hash`]. Safe because every semantic field
+    /// is private and immutable after construction.
+    cached_hash: OnceLock<ContentHash>,
+}
+
+impl fmt::Debug for MaterialCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MaterialCard")
+            .field("id", &self.id)
+            .field("schema_version", &self.schema_version)
+            .field("supersedes", &self.supersedes)
+            .field("claims", &self.claims)
+            .field("models", &self.models)
+            .finish()
+    }
+}
+
+impl Clone for MaterialCard {
+    fn clone(&self) -> Self {
+        let cached_hash = OnceLock::new();
+        if let Some(&hash) = self.cached_hash.get() {
+            let _ = cached_hash.set(hash);
+        }
+        Self {
+            id: self.id.clone(),
+            schema_version: self.schema_version,
+            supersedes: self.supersedes,
+            claims: self.claims.clone(),
+            models: self.models.clone(),
+            cached_hash,
+        }
+    }
+}
+
+impl PartialEq for MaterialCard {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.schema_version == other.schema_version
+            && self.supersedes == other.supersedes
+            && self.claims == other.claims
+            && self.models == other.models
+    }
 }
 
 impl MaterialCard {
@@ -618,6 +660,7 @@ impl MaterialCard {
             supersedes: None,
             claims,
             models,
+            cached_hash: OnceLock::new(),
         })
     }
 
@@ -650,6 +693,7 @@ impl MaterialCard {
             supersedes: Some(predecessor.content_hash()),
             claims,
             models,
+            cached_hash: OnceLock::new(),
         })
     }
 
@@ -704,6 +748,10 @@ impl MaterialCard {
     /// transitive content.
     #[must_use]
     pub fn content_hash(&self) -> ContentHash {
+        *self.cached_hash.get_or_init(|| self.compute_content_hash())
+    }
+
+    fn compute_content_hash(&self) -> ContentHash {
         let mut payload = Vec::new();
         let mut push = |part: &[u8]| {
             payload.extend_from_slice(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
