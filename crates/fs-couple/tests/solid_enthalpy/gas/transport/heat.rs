@@ -25,8 +25,15 @@ fn radiating_card(slope: f64, emissivity: f64) -> (MaterialCard, ResolvedHeatCap
                 value: emissivity,
                 dims: EMISSIVITY_DIMS,
             },
+            // T typed as the card's other claims and point() type it: fs-matdb
+            // does not treat an untyped axis as a wildcard for a typed query.
             validity: ValidityDomain::unconstrained()
-                .with("T", 280.0, 600.0)
+                .with_quantity(
+                    "T",
+                    QuantitySpec::dimensional(Temperature::DIMS),
+                    280.0,
+                    600.0,
+                )
                 .with("lot", 7.0, 7.0),
             uncertainty: UncertaintyModel::Unstated,
             interpolation: InterpolationPolicy::ConstantWithinValidity,

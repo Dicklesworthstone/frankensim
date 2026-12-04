@@ -41,6 +41,9 @@ fn directional_card(values: [f64; 3]) -> MaterialCard {
         claim.key = PropertyKey::new(key, MOISTURE_DIFFUSIVITY_DIMS);
         claim.value = if value == 0.0 {
             // An explicitly impermeable principal direction, independent of M.
+            // A scalar is a plateau over the template's validity box: fs-matdb
+            // refuses the curve's LinearInside on it (no knot span).
+            claim.interpolation = InterpolationPolicy::ConstantWithinValidity;
             PropertyValue::Scalar {
                 value,
                 dims: MOISTURE_DIFFUSIVITY_DIMS,
