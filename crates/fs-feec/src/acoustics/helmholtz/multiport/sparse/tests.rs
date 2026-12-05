@@ -1,6 +1,7 @@
 use super::*;
 use crate::acoustics::helmholtz::{Medium, multiport::InteriorMultiport};
 use crate::fixtures::single_tet;
+use fs_math::det;
 
 const AIR: Medium = Medium {
     density_kg_m3: 1.2,
@@ -241,4 +242,185 @@ fn grouped_pressure_impedance_matches_separate_columns_and_cancels() {
         ));
         assert_eq!(prepared.impedance(&|| false).unwrap(), expected);
     }
+}
+
+#[test]
+fn sparse_robin_matches_dense_pressure_scattering_and_separate_wall_work() {
+    let (mesh, positions) = single_tet();
+    let positions: Vec<_> = positions.iter().map(|x| x.map(|v| 0.1 * v)).collect();
+    let fe = HelmholtzFe::new(&mesh, &positions, 2, AIR).unwrap();
+    let faces = fe.boundary_faces();
+    let modes = ports(faces[0]);
+    let wall = SparseInteriorWall {
+        faces: &faces[1..],
+        transport: TRANSPORT,
+        geometry: GEOMETRY,
+    };
+    let frequency = 570.0;
+    let reference = [7.0e4_f64, 1.6e5_f64];
+    let incident = [C64::new(0.12, -0.42), C64::new(-0.21, 0.22)];
+    let compare = |actual: &[C64], oracle: &[C64]| {
+        assert_eq!(actual.len(), oracle.len());
+        let scale = oracle.iter().map(|z| z.abs()).fold(0.0_f64, f64::max);
+        for (&value, &expected) in actual.iter().zip(oracle) {
+            assert!(
+                (value - expected).abs() <= 3e-11 * scale,
+                "{value:?} {expected:?}"
+            );
+        }
+    };
+    for wall in [None, Some(wall)] {
+        let dense = match wall {
+            Some(wall) => InteriorMultiport::new_full_with_boundary_layers(
+                &fe,
+                &modes,
+                fe.ndof(),
+                wall.faces,
+                wall.transport,
+                wall.geometry,
+                &|| false,
+            ),
+            None => InteriorMultiport::new_full(&fe, &modes, fe.ndof(), &|| false),
+        }
+        .unwrap();
+        let oracle = dense
+            .prepare_scattering(frequency, &reference, &|| false)
+            .unwrap();
+        let sparse = SparseInteriorMultiport::new(&fe, &modes, wall, LIMITS, &|| false).unwrap();
+        let prepared = sparse
+            .prepare_scattering(frequency, &reference, &|| false)
+            .unwrap();
+        assert_eq!(prepared.factor_stats().n, 2 * (fe.ndof() + modes.len()));
+        let expected = oracle.response(&incident, &|| false).unwrap();
+        let actual = prepared.response(&incident, &|| false).unwrap();
+        compare(&actual.field.pressure_pa, &expected.pressure_pa);
+        compare(&actual.field.inward_flow_m3_s, &expected.inward_flow_m3_s);
+        let complex_amplitudes = |rows: &[[f64; 2]]| {
+            rows.iter()
+                .map(|&[re, im]| C64::new(re, im))
+                .collect::<Vec<_>>()
+        };
+        compare(
+            &complex_amplitudes(&actual.field.amplitudes),
+            &complex_amplitudes(&expected.amplitudes),
+        );
+        let scattering = prepared.scattering(&|| false).unwrap();
+        compare(&scattering, &oracle.scattering(&|| false).unwrap());
+        assert!((scattering[1] - scattering[2]).abs() <= 3e-11);
+        let mut wave_work = 0.0;
+        for (i, &resistance) in reference.iter().enumerate() {
+            let root = det::sqrt(resistance);
+            let p = actual.field.pressure_pa[i].scale(root.recip());
+            let q = actual.field.inward_flow_m3_s[i].scale(root);
+            assert!((p + q - incident[i].scale(2.0)).abs() <= 3e-11);
+            let reflected = (p - q).scale(0.5);
+            assert!(
+                (reflected - scattering[i * 2] * incident[0] - scattering[i * 2 + 1] * incident[1])
+                    .abs()
+                    <= 3e-11
+            );
+            wave_work += 0.5 * (incident[i].norm_sq() - reflected.norm_sq());
+        }
+        let expected_work = dense
+            .boundary_layer_power(frequency, &expected.amplitudes)
+            .unwrap();
+        let work = actual.wall_power;
+        assert!(
+            (work.viscous_w - expected_work.viscous_w).abs() <= 3e-10 * expected_work.viscous_w
+        );
+        assert!(
+            (work.thermal_w - expected_work.thermal_w).abs() <= 3e-10 * expected_work.thermal_w
+        );
+        assert!((actual.field.input_power_w() - wave_work).abs() <= 3e-11);
+        assert!((wave_work - work.viscous_w - work.thermal_w).abs() <= 3e-11);
+        if wall.is_some() {
+            assert!(work.viscous_w > 0.0 && work.thermal_w > 0.0);
+        }
+        assert!(actual.backward_error <= LIMITS.residual_tolerance);
+        let calls = std::cell::Cell::new(0);
+        assert!(matches!(
+            prepared.response(&incident, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 9
+            }),
+            Err(SparseInteriorError::Acoustic(AcousticFeError::Cancelled)),
+        ));
+        assert_eq!(
+            prepared
+                .response(&incident, &|| false)
+                .unwrap()
+                .field
+                .amplitudes,
+            actual.field.amplitudes
+        );
+    }
+}
+
+#[test]
+fn sparse_robin_lifts_the_coupled_analytic_tetrahedron_pole() {
+    let (mesh, positions) = single_tet();
+    let fe = HelmholtzFe::new(&mesh, &positions, 1, AIR).unwrap();
+    let face = [1, 2, 3];
+    let incident = [C64::new(0.11, -0.27)];
+    let reference = [1.3e3_f64];
+    // For the unit right P1 tetrahedron, v=(-3,1,1,1) is the simple
+    // generalized stiffness eigenvector at k^2=80. Its trace on this face
+    // is constant, so the uniform port couples and the signed one is dark.
+    let frequency = det::sqrt(80.0) * AIR.sound_speed_m_s / core::f64::consts::TAU;
+    let uniform = BoundaryMode::uniform(&[face]);
+    let model = SparseInteriorMultiport::new(&fe, &[uniform], None, LIMITS, &|| false).unwrap();
+    assert!(matches!(
+        model.prepare(frequency, &|| false),
+        Err(SparseInteriorError::Acoustic(AcousticFeError::Factor(
+            LdltError::PivotBreakdown { .. }
+        ))),
+    ));
+    let prepared = model
+        .prepare_scattering(frequency, &reference, &|| false)
+        .unwrap();
+    let response = prepared.response(&incident, &|| false).unwrap();
+    let expected = incident[0].scale(2.0 * det::sqrt(reference[0]));
+    let scale = expected.abs();
+    for (&[re, im], component) in response.field.amplitudes.iter().zip([-3.0, 1.0, 1.0, 1.0]) {
+        assert!((C64::new(re, im) - expected.scale(component)).abs() <= 2e-12 * scale);
+    }
+    assert!((response.field.pressure_pa[0] - expected).abs() <= 2e-12 * scale);
+    assert!(response.field.inward_flow_m3_s[0].abs() * reference[0] <= 2e-12 * scale);
+    assert!((prepared.scattering(&|| false).unwrap()[0] - C64::ONE).abs() <= 2e-12);
+
+    let dark = BoundaryMode {
+        traces: vec![(face, [1.0, 0.0, -1.0])],
+    };
+    let dark = SparseInteriorMultiport::new(&fe, &[dark], None, LIMITS, &|| false).unwrap();
+    assert!(matches!(
+        dark.prepare_scattering(frequency, &reference, &|| false),
+        Err(SparseInteriorError::Acoustic(AcousticFeError::Factor(
+            LdltError::PivotBreakdown { .. }
+        ))),
+    ));
+    for reference in [&[][..], &[0.0][..], &[f64::INFINITY][..]] {
+        assert!(
+            model
+                .prepare_scattering(frequency, reference, &|| false)
+                .is_err()
+        );
+    }
+    let limits = SparseInteriorLimits {
+        max_factor_bytes: 1,
+        ..LIMITS
+    };
+    let small = SparseInteriorMultiport::new(
+        &fe,
+        &[BoundaryMode::uniform(&[face])],
+        None,
+        limits,
+        &|| false,
+    )
+    .unwrap();
+    assert!(matches!(
+        small.prepare_scattering(frequency, &reference, &|| false),
+        Err(SparseInteriorError::Acoustic(AcousticFeError::Factor(
+            LdltError::FactorBudget { cap: 1, .. }
+        ))),
+    ));
 }

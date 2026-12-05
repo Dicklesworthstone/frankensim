@@ -1,10 +1,10 @@
-//! Sparse, full-space frequency-domain pressure solves for imposed port flows.
+//! Sparse, full-space frequency-domain pressure solves for spatial ports.
 //!
 //! The projected coordinates and exp(+i omega t) convention are the same as
 //! InteriorMultiport. The pressure space and wall matrices remain sparse.
 //! A lossy complex symmetric operator A+iB is factored as the real symmetric
-//! operator [A,-B;-B,-A], with the imaginary RHS sign reversed. No normal
-//! equations, diagonal shift, or artificial loss is introduced.
+//! operator [A,-B;-B,-A], with the imaginary RHS sign reversed. This embedding
+//! retains the original operator and physical loss terms.
 
 use super::super::boundary_layer::{
     BoundaryLayerGeometry, BoundaryLayerPower, BoundaryLayerTransport, wall_forms,
@@ -16,6 +16,9 @@ use fs_sparse::direct::{
     DirectLimits, DirectOrdering, FactorStats, LdltError, LdltFactor, LdltOptions, SymbolicLdlt,
 };
 use fs_sparse::{Coo, Csr};
+
+mod scattering;
+pub use scattering::PreparedSparseScattering;
 
 /// Sparse factor limits and the original pressure-coordinate ceiling.
 /// The limits bound native matrix work and payload. Mesh storage and process
@@ -217,6 +220,15 @@ impl<'f, 'c> SparseInteriorMultiport<'f, 'c> {
         frequency_hz: f64,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<PreparedSparseInterior<'_, 'f, 'c>, SparseInteriorError> {
+        self.prepare_system(frequency_hz, None, cancelled)
+    }
+
+    fn prepare_system(
+        &self,
+        frequency_hz: f64,
+        robin_roots: Option<&[f64]>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<PreparedSparseInterior<'_, 'f, 'c>, SparseInteriorError> {
         poll(cancelled)?;
         let medium = self.fe.medium();
         let omega = core::f64::consts::TAU * frequency_hz;
@@ -232,19 +244,31 @@ impl<'f, 'c> SparseInteriorMultiport<'f, 'c> {
             }
             None => (0.0, 0.0),
         };
-        let embedded = viscous != 0.0 || thermal != 0.0;
+        let embedded = viscous != 0.0 || thermal != 0.0 || robin_roots.is_some();
         let stiffness = self.fe.stiffness();
         let mass = self.fe.mass();
-        let dimension = self.fe.ndof() * if embedded { 2 } else { 1 };
+        let border_size = robin_roots.map_or(0, <[f64]>::len);
+        let dimension = self
+            .fe
+            .ndof()
+            .checked_add(border_size)
+            .and_then(|n| n.checked_mul(if embedded { 2 } else { 1 }))
+            .ok_or_else(|| invalid("sparse pressure system dimension overflow"))?;
         let mut entries = stiffness.nnz().saturating_add(mass.nnz());
-        if let Some(wall) = &self.wall {
-            if embedded {
-                entries = entries.saturating_mul(2).saturating_add(
+        if embedded {
+            entries = entries.saturating_mul(2);
+            if let Some(wall) = &self.wall {
+                entries = entries.saturating_add(
                     wall.stiffness
                         .nnz()
                         .saturating_add(wall.mass.nnz())
                         .saturating_mul(4),
                 );
+            }
+        }
+        if robin_roots.is_some() {
+            for load in &self.loads {
+                entries = entries.saturating_add(load.len().saturating_mul(4).saturating_add(2));
             }
         }
         let cap = self.limits.direct.max_symbolic_entries;
@@ -279,6 +303,9 @@ impl<'f, 'c> SparseInteriorMultiport<'f, 'c> {
                     cancelled,
                 )?;
             }
+        }
+        if let Some(roots) = robin_roots {
+            self.add_robin_border(&mut builder, omega_rho, roots, cancelled)?;
         }
         let matrix = builder.assemble();
         drop(builder);
@@ -525,19 +552,33 @@ impl PreparedSparseInterior<'_, '_, '_> {
         let mut worst: f64 = 0.0;
         for (row, &load) in rhs.iter().enumerate() {
             poll(cancelled)?;
-            let (columns, values) = self.matrix.row(row);
-            let mut absolute = load.abs();
-            let mut applied = 0.0;
-            for (&column, &value) in columns.iter().zip(values) {
-                let pressure = solution[column];
-                applied = value.mul_add(pressure, applied);
-                absolute += (value * pressure).abs();
-            }
-            if !applied.is_finite() || !absolute.is_finite() {
-                return Err(invalid("sparse pressure solution or residual overflow").into());
-            }
-            worst = worst.max((load - applied).abs() / absolute.max(f64::MIN_POSITIVE));
+            let (residual, absolute) = self.row_residual(row, load, solution)?;
+            worst = worst.max(residual.abs() / absolute.max(f64::MIN_POSITIVE));
         }
+        self.check_backward_error(worst)
+    }
+
+    fn row_residual(
+        &self,
+        row: usize,
+        load: f64,
+        solution: &[f64],
+    ) -> Result<(f64, f64), SparseInteriorError> {
+        let (columns, values) = self.matrix.row(row);
+        let mut absolute = load.abs();
+        let mut applied = 0.0;
+        for (&column, &value) in columns.iter().zip(values) {
+            let pressure = solution[column];
+            applied = value.mul_add(pressure, applied);
+            absolute += (value * pressure).abs();
+        }
+        if !applied.is_finite() || !absolute.is_finite() {
+            return Err(invalid("sparse pressure solution or residual overflow").into());
+        }
+        Ok((load - applied, absolute))
+    }
+
+    fn check_backward_error(&self, worst: f64) -> Result<f64, SparseInteriorError> {
         let maximum = self.model.limits.residual_tolerance;
         if !worst.is_finite() || worst > maximum {
             return Err(SparseInteriorError::Residual {
