@@ -182,6 +182,22 @@ impl BoundaryLayerTransport {
             wavelength_ratio,
         })
     }
+
+    pub(super) fn isothermal_coefficients(
+        self,
+        medium: Medium,
+        geometry: BoundaryLayerGeometry,
+        frequency_hz: f64,
+    ) -> Result<(f64, f64), AcousticFeError> {
+        let scales = self.scales(medium, geometry, frequency_hz)?;
+        let k = 2.0 * core::f64::consts::PI * frequency_hz / medium.sound_speed_m_s;
+        let viscous = 0.5 * scales.viscous_depth_m;
+        let thermal = 0.5 * k * k * (self.heat_capacity_ratio - 1.0) * scales.thermal_depth_m;
+        if !viscous.is_finite() || !thermal.is_finite() {
+            return Err(invalid("boundary-layer coefficient overflow"));
+        }
+        Ok((viscous, thermal))
+    }
 }
 
 impl BoundaryLayerGeometry {
@@ -337,6 +353,45 @@ pub(super) struct ReducedBoundaryLayer {
     thermal_wall: ThermalWall,
 }
 
+pub(super) fn wall_forms(
+    fe: &HelmholtzFe<'_>,
+    faces: &[[u32; 3]],
+    ports: &[&[[u32; 3]]],
+    transport: BoundaryLayerTransport,
+    geometry: BoundaryLayerGeometry,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Csr, Csr), AcousticFeError> {
+    transport.frequency_band_hz(fe.medium, geometry)?;
+    if faces.is_empty() {
+        return Err(invalid("empty thermoviscous wall"));
+    }
+    let port_faces: BTreeSet<[u32; 3]> = ports
+        .iter()
+        .flat_map(|faces| faces.iter())
+        .map(|face| {
+            let mut key = *face;
+            key.sort_unstable();
+            key
+        })
+        .collect();
+    for face in faces {
+        if cancelled() {
+            return Err(AcousticFeError::Cancelled);
+        }
+        let mut key = *face;
+        key.sort_unstable();
+        if port_faces.contains(&key) {
+            return Err(invalid("thermoviscous wall overlaps an acoustic port"));
+        }
+    }
+    let stiffness = fe.boundary_tangential_stiffness_controlled(faces, cancelled)?;
+    let mass = fe.boundary_mass(faces)?;
+    if cancelled() {
+        return Err(AcousticFeError::Cancelled);
+    }
+    Ok((stiffness, mass))
+}
+
 impl ReducedBoundaryLayer {
     pub(super) fn new(
         fe: &HelmholtzFe<'_>,
@@ -346,28 +401,7 @@ impl ReducedBoundaryLayer {
         geometry: BoundaryLayerGeometry,
         project: &impl Fn(&Csr) -> Vec<f64>,
     ) -> Result<Self, AcousticFeError> {
-        transport.frequency_band_hz(fe.medium, geometry)?;
-        if faces.is_empty() {
-            return Err(invalid("empty thermoviscous wall"));
-        }
-        let port_faces: BTreeSet<[u32; 3]> = ports
-            .iter()
-            .flat_map(|faces| faces.iter())
-            .map(|face| {
-                let mut key = *face;
-                key.sort_unstable();
-                key
-            })
-            .collect();
-        for face in faces {
-            let mut key = *face;
-            key.sort_unstable();
-            if port_faces.contains(&key) {
-                return Err(invalid("thermoviscous wall overlaps an acoustic port"));
-            }
-        }
-        let stiffness = fe.boundary_tangential_stiffness(faces)?;
-        let mass = fe.boundary_mass(faces)?;
+        let (stiffness, mass) = wall_forms(fe, faces, ports, transport, geometry, &|| false)?;
         let surface_stiffness = project(&stiffness);
         let surface_mass = project(&mass);
         if surface_stiffness
@@ -391,15 +425,8 @@ impl ReducedBoundaryLayer {
         medium: Medium,
         frequency_hz: f64,
     ) -> Result<(f64, f64), AcousticFeError> {
-        let scales = self.transport.scales(medium, self.geometry, frequency_hz)?;
-        let k = 2.0 * core::f64::consts::PI * frequency_hz / medium.sound_speed_m_s;
-        let viscous = 0.5 * scales.viscous_depth_m;
-        let thermal =
-            0.5 * k * k * (self.transport.heat_capacity_ratio - 1.0) * scales.thermal_depth_m;
-        if !viscous.is_finite() || !thermal.is_finite() {
-            return Err(invalid("boundary-layer coefficient overflow"));
-        }
-        Ok((viscous, thermal))
+        self.transport
+            .isothermal_coefficients(medium, self.geometry, frequency_hz)
     }
 
     pub(super) fn add_operator(

@@ -29,6 +29,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::contact_interface_hertz_force_displacement_and_order"
     },
     {
+      "component": "fs_em::conduction::eddy_brake_component::EddyCurrentBrake",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000510,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::eddy_current_brake_feec_order_live_card_and_lowering"
+    },
+    {
       "component": "fs_gas::component::GasCavity",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
@@ -45,6 +54,15 @@
       "observed_order": 2.000024,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::ohmic_resistor_joule_heating_and_runaway_order"
+    },
+    {
+      "component": "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999183,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::zener_thermoelastic_beam_loss_peak_order2_and_lowering"
     },
     {
       "component": "fs_mbd::component::RigidBody",
@@ -81,6 +99,15 @@
       "observed_order": 1.999909,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::modal_structure_damped_harmonic_temporal_order"
+    },
+    {
+      "component": "fs_porous::component::PorousBody1d",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.992309,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::luikov_porous_body_order2_and_lowering"
     },
     {
       "component": "fs_runtime::live_source::LiveSource",
@@ -182,6 +209,15 @@
       "test_path": "crates/fs-system/tests/component_order_oracles.rs::electrical_rc_and_rlc_storage_admittance_order"
     },
     {
+      "component": "fs_system::elements::chain_bank::LumpedChainBank",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.997613,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::lumped_chain_bank_coupled_modes_temporal_order"
+    },
+    {
       "component": "fs_system::elements::conductance_matrix::ConductanceMatrix",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
@@ -234,6 +270,15 @@
       "observed_order": 2.000000,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/component_order_oracles.rs::lookup_signal_chord_interpolation_order"
+    },
+    {
+      "component": "fs_system::elements::modal_bank::ModalBank",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.985164,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::modal_bank_damped_harmonic_temporal_order"
     },
     {
       "component": "fs_system::elements::multiport_inertia::MultiportInertia",
@@ -333,6 +378,15 @@
       "observed_order": 2.004055,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::thermal_timeline_sdirk2_and_be_temporal_order"
+    },
+    {
+      "component": "fs_tribo::journal::component::JournalBearing",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000417,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::sommerfeld_journal_bearing_conformance_order_live_card_and_lowering"
     }
   ]
 }

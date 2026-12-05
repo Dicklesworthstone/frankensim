@@ -228,6 +228,28 @@ impl PorousBody1d {
         })
     }
 
+    /// Construct a spatially varying initial [`PorousBodyState`] from per-cell
+    /// temperatures [K] and dry-basis moisture contents `X_w = m_w / m_s`.
+    pub fn initial_profile_state(
+        &self,
+        temps_k: &[f64],
+        dry_basis_water: &[f64],
+        oil_mass_per_solid: Option<&[f64]>,
+    ) -> Result<PorousBodyState, PorousError> {
+        let inner =
+            self.solver
+                .initial_profile_state(temps_k, dry_basis_water, oil_mass_per_solid)?;
+        let total_air: f64 = inner.cells.iter().map(|c| c.m_a).sum();
+        let initial_total_mass_kg = inner.initial_mass_kg;
+        Ok(PorousBodyState {
+            inner,
+            aux_gas_kg: [0.233 * total_air, 0.767 * total_air, 0.0, 0.0, 0.0, 0.0],
+            aux_liq_kg: [0.0; AUX_LIQ_COUNT],
+            initial_total_mass_kg,
+            cumulative_ferm_sugar_consumed_kg: 0.0,
+        })
+    }
+
     /// Look up the index of `surface_heat_inner`, if configured.
     #[must_use]
     pub const fn inner_heat_port_index(&self) -> Option<usize> {
@@ -717,6 +739,29 @@ impl Component for PorousBody1d {
         words.push(u64::from(mat.ale.shrinkage_enabled));
         words.push(u64::from(mat.ale.dough_expansion_enabled));
         words.push(u64::from(mat.ale.freezing_expansion_enabled));
+        words.push(u64::from(mat.luikov.enabled));
+        words.push(mat.luikov.moisture_diffusivity_m2_s.to_bits());
+        words.push(mat.luikov.thermogradient_coeff_1_per_k.to_bits());
+        words.push(mat.luikov.phase_change_criterion.to_bits());
+        words.push(mat.luikov.latent_vaporization_j_kg.to_bits());
+        match mat.constant_thermal_override {
+            None => words.push(0),
+            Some(ov) => {
+                words.push(1);
+                for v in [
+                    ov.cp_liquid_j_kg_k,
+                    ov.cp_ice_j_kg_k,
+                    ov.cp_solid_j_kg_k,
+                    ov.k_liquid_w_m_k,
+                    ov.k_ice_w_m_k,
+                    ov.latent_fusion_j_kg,
+                    ov.t_freeze_k,
+                    ov.mushy_delta_t_k,
+                ] {
+                    words.push(v.to_bits());
+                }
+            }
+        }
     }
 }
 

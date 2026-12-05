@@ -665,9 +665,11 @@ fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
         NodeKind::Symbol(s) if s == "lumped" => Ok(FidelityRung::Lumped),
         NodeKind::List(v) if !v.is_empty() => match as_sym(&v[0], "fidelity")? {
             "one-d-field" if v.len() == 2 => match v[1].kind {
-                NodeKind::Int(1) => Ok(FidelityRung::OneDField { cells: 1 }),
+                NodeKind::Int(n) if n > 0 => u32::try_from(n)
+                    .map(|cells| FidelityRung::OneDField { cells })
+                    .map_err(|_| err(format!("{scope}: :fidelity (one-d-field {n}) exceeds u32"))),
                 NodeKind::Int(n) => Err(err(format!(
-                    "{scope}: :fidelity (one-d-field {n}) unsupported"
+                    "{scope}: :fidelity (one-d-field {n}) requires positive cells"
                 ))),
                 _ => Err(err(format!(
                     "{scope}: :fidelity (one-d-field ...) needs integer cells"
@@ -929,7 +931,20 @@ fn parse_geom(n: &Node) -> Result<DraftGeometrySource, SolveRefusal> {
 fn parse_history(n: &Node) -> Result<TimeHistory, SolveRefusal> {
     let v = as_list(n, "history")?;
     match as_sym(&v[0], "history")? {
-        "constant" if v.len() == 2 => Ok(TimeHistory::Constant(as_qty(&v[1], "constant")?)),
+        "constant" if v.len() == 2 => {
+            let qty = match &v[1].kind {
+                NodeKind::Qty { .. } => as_qty(&v[1], "constant")?,
+                NodeKind::Float(_) | NodeKind::Int(_) => {
+                    QtyAny::dimensionless(as_f64(&v[1], "constant")?)
+                }
+                _ => {
+                    return Err(err(
+                        "expected dimensioned quantity or number for constant".to_string(),
+                    ));
+                }
+            };
+            Ok(TimeHistory::Constant(qty))
+        }
         "harmonic" => {
             let kw = kwargs(
                 &v[1..],
@@ -2496,6 +2511,7 @@ pub fn admit_assembly_source_with_policy(
                     o => return Err(err(format!("{scope} unsupported kind `{o}`"))),
                 };
                 let contact = matches!(kind, DraftInterfaceKind::MechanicalContact { .. });
+                let shear_film = matches!(kind, DraftInterfaceKind::ShearFilm { .. });
                 for flag in [
                     "memory",
                     "normal-force",
@@ -2512,7 +2528,8 @@ pub fn admit_assembly_source_with_policy(
                     "draw-angle",
                     "gear-ratio",
                 ] {
-                    if kw.contains_key(flag) && !contact {
+                    let ok = contact || (shear_film && flag == "query-at");
+                    if kw.contains_key(flag) && !ok {
                         return Err(err(format!("{scope}: :{flag} needs a mechanical contact")));
                     }
                 }
@@ -3609,7 +3626,7 @@ mod tests {
         for (e, f, n) in [
             (":query-at (T 300K) :query-temp 300K", "lumped", "not both"),
             (":query-at (T)", "lumped", "pairs keys"),
-            (":query-at (T 300K)", "(one-d-field 2)", "(one-d-field 2)"),
+            (":query-at (T 300K)", "(one-d-field 0)", "(one-d-field 0)"),
             (":query-at (T 300K)", "modal", "`modal`"),
             (
                 ":query-at (T 300K)",

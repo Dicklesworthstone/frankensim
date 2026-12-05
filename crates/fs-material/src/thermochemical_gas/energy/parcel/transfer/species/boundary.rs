@@ -295,11 +295,13 @@ impl ClosedGasParcel {
         }
         let point = super::super::updated_point(self.point(), temperature_k, pressure)?;
         let state = model.evaluate(&point)?;
-        let mut parcel = self.parcel.clone();
-        parcel.model = model;
-        parcel.point = point;
-        parcel.state = state;
-        parcel.mass_kg = mass;
+        let parcel = crate::thermochemical_gas::energy::IsochoricGasParcel::from_resolved(
+            model,
+            point,
+            state,
+            mass,
+            self.volume_m3(),
+        );
         Ok(Self::from_isochoric(parcel))
     }
 

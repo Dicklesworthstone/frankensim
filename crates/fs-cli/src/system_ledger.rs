@@ -537,80 +537,95 @@ fn execute_and_seal(scene_path: &Path, ledger_path: &Path) -> Result<SealedRun, 
         json_f64(scene.duration_s()),
         json_f64(scene.step_s()),
     );
-    let seed = 0u64.to_le_bytes();
-    let op_hash = op_ir(scene_hash);
-    ledger.begin()?;
-    let sealed = (|| -> Result<String, Failure> {
-        let op = ledger.begin_op(
-            Some(scene_hash.as_bytes()),
-            &op_hash,
-            &FiveExplicits {
-                seed: &seed,
-                versions: &versions,
-                budget: &budget_json,
-                capability: "{\"ops\":[\"system.admit\",\"system.lower\",\"system.plan\",\"system.step\",\"system.report\",\"system.package\"]}",
-            },
-            0,
-        )?;
-        let source_art = ledger.put_artifact(SOURCE_KIND, &source_bytes, None)?;
-        ledger.link(op, &source_art.hash, EdgeRole::In)?;
-        let result_art = ledger.put_artifact(RESULT_KIND, result_json.as_bytes(), None)?;
-        ledger.link(op, &result_art.hash, EdgeRole::Out)?;
-        let html_art = ledger.put_artifact(REPORT_HTML_KIND, report_html.as_bytes(), None)?;
-        ledger.link(op, &html_art.hash, EdgeRole::Out)?;
-        let rjson_art = ledger.put_artifact(REPORT_JSON_KIND, report_json.as_bytes(), None)?;
-        ledger.link(op, &rjson_art.hash, EdgeRole::Out)?;
-        let pkg_art = ledger.put_artifact(PACKAGE_KIND, package_json.as_bytes(), None)?;
-        ledger.link(op, &pkg_art.hash, EdgeRole::Out)?;
+    let mut tears_json = String::from("[");
+    for (idx, (u, k)) in loop_tears.iter().enumerate() {
+        if idx > 0 {
+            tears_json.push(',');
+        }
+        let _ = write!(tears_json, "{{\"unknowns\":{u},\"kept\":{k}}}");
+    }
+    tears_json.push(']');
 
-        let mut tears_json = String::from("[");
-        for (idx, (u, k)) in loop_tears.iter().enumerate() {
-            if idx > 0 {
-                tears_json.push(',');
+    let source_hash = hash_bytes(&source_bytes);
+    let result_hash = hash_bytes(result_json.as_bytes());
+    let html_hash = hash_bytes(report_html.as_bytes());
+    let rjson_hash = hash_bytes(report_json.as_bytes());
+    let pkg_hash = hash_bytes(package_json.as_bytes());
+    let receipt = format!(
+        "{{\"schema\":{},\"driver\":{},\"scene_hash\":{},\"source\":{},\"result_json\":{},\"report_html\":{},\"report_json\":{},\"package\":{},\"package_root\":{},\"plan\":{{\"blocks\":{blocks},\"loops\":{loops},\"loop_tears\":{tears_json}}},\"time_s\":{},\"duration_s\":{},\"steps\":{},\"iterations\":{},\"shortenings\":{},\"element_count\":{},\"connection_count\":{},\"stages\":[\"system-admit\",\"system-lower\",\"system-plan\",\"system-step\",\"system-report\",\"system-package\"],\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        quote(SYSTEM_RUN_RECEIPT_SCHEMA),
+        quote(DRIVER),
+        quote(&scene_hash.to_hex()),
+        quote(&source_hash.to_hex()),
+        quote(&result_hash.to_hex()),
+        quote(&html_hash.to_hex()),
+        quote(&rjson_hash.to_hex()),
+        quote(&pkg_hash.to_hex()),
+        quote(&package_root.to_hex()),
+        json_f64(scene.time_s()),
+        json_f64(scene.duration_s()),
+        scene.steps(),
+        scene.iterations(),
+        scene.shortenings(),
+        scene.element_count(),
+        scene.connection_count(),
+        quote(&scene.no_claim()),
+    );
+    let receipt_hash = hash_bytes(receipt.as_bytes());
+    let existing_run_id = format!("system-{}", receipt_hash.to_hex());
+
+    let run_id = if ledger.artifact_output_seal(&receipt_hash)?.is_some() {
+        // Deterministic replay into the same ledger: verify the sealed receipt
+        // and all linked artifacts/edges are intact, and reuse the existing
+        // sealed run without minting a duplicate producer op.
+        let _loaded = load_system_run(&ledger, &existing_run_id)?;
+        existing_run_id
+    } else {
+        let seed = 0u64.to_le_bytes();
+        let op_hash = op_ir(scene_hash);
+        ledger.begin()?;
+        let sealed = (|| -> Result<String, Failure> {
+            let op = ledger.begin_op(
+                Some(scene_hash.as_bytes()),
+                &op_hash,
+                &FiveExplicits {
+                    seed: &seed,
+                    versions: &versions,
+                    budget: &budget_json,
+                    capability: "{\"ops\":[\"system.admit\",\"system.lower\",\"system.plan\",\"system.step\",\"system.report\",\"system.package\"]}",
+                },
+                0,
+            )?;
+            let source_art = ledger.put_artifact(SOURCE_KIND, &source_bytes, None)?;
+            ledger.link(op, &source_art.hash, EdgeRole::In)?;
+            let result_art = ledger.put_artifact(RESULT_KIND, result_json.as_bytes(), None)?;
+            ledger.link(op, &result_art.hash, EdgeRole::Out)?;
+            let html_art = ledger.put_artifact(REPORT_HTML_KIND, report_html.as_bytes(), None)?;
+            ledger.link(op, &html_art.hash, EdgeRole::Out)?;
+            let rjson_art = ledger.put_artifact(REPORT_JSON_KIND, report_json.as_bytes(), None)?;
+            ledger.link(op, &rjson_art.hash, EdgeRole::Out)?;
+            let pkg_art = ledger.put_artifact(PACKAGE_KIND, package_json.as_bytes(), None)?;
+            ledger.link(op, &pkg_art.hash, EdgeRole::Out)?;
+            let receipt_art = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
+            ledger.link(op, &receipt_art.hash, EdgeRole::Out)?;
+            if ledger.artifact_output_seal(&receipt_art.hash)?.is_none() {
+                ledger.seal_artifact_output(&receipt_art.hash, op)?;
             }
-            let _ = write!(tears_json, "{{\"unknowns\":{u},\"kept\":{k}}}");
-        }
-        tears_json.push(']');
-
-        let receipt = format!(
-            "{{\"schema\":{},\"driver\":{},\"scene_hash\":{},\"source\":{},\"result_json\":{},\"report_html\":{},\"report_json\":{},\"package\":{},\"package_root\":{},\"plan\":{{\"blocks\":{blocks},\"loops\":{loops},\"loop_tears\":{tears_json}}},\"time_s\":{},\"duration_s\":{},\"steps\":{},\"iterations\":{},\"shortenings\":{},\"element_count\":{},\"connection_count\":{},\"stages\":[\"system-admit\",\"system-lower\",\"system-plan\",\"system-step\",\"system-report\",\"system-package\"],\"authority\":\"Estimated\",\"no_claim\":{}}}",
-            quote(SYSTEM_RUN_RECEIPT_SCHEMA),
-            quote(DRIVER),
-            quote(&scene_hash.to_hex()),
-            quote(&source_art.hash.to_hex()),
-            quote(&result_art.hash.to_hex()),
-            quote(&html_art.hash.to_hex()),
-            quote(&rjson_art.hash.to_hex()),
-            quote(&pkg_art.hash.to_hex()),
-            quote(&package_root.to_hex()),
-            json_f64(scene.time_s()),
-            json_f64(scene.duration_s()),
-            scene.steps(),
-            scene.iterations(),
-            scene.shortenings(),
-            scene.element_count(),
-            scene.connection_count(),
-            quote(&scene.no_claim()),
-        );
-        let receipt_art = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
-        ledger.link(op, &receipt_art.hash, EdgeRole::Out)?;
-        if ledger.artifact_output_seal(&receipt_art.hash)?.is_none() {
-            ledger.seal_artifact_output(&receipt_art.hash, op)?;
-        }
-        ledger.finish_op(op, OpOutcome::Ok, None, 1)?;
-        Ok(format!("system-{}", receipt_art.hash.to_hex()))
-    })();
-    let run_id = match sealed {
-        Ok(id) => {
-            if let Err(error) = ledger.commit() {
+            ledger.finish_op(op, OpOutcome::Ok, None, 1)?;
+            Ok(format!("system-{}", receipt_art.hash.to_hex()))
+        })();
+        match sealed {
+            Ok(id) => {
+                if let Err(error) = ledger.commit() {
+                    let _ = ledger.rollback();
+                    return Err(error.into());
+                }
+                id
+            }
+            Err(error) => {
                 let _ = ledger.rollback();
-                return Err(error.into());
+                return Err(error);
             }
-            id
-        }
-        Err(error) => {
-            let _ = ledger.rollback();
-            return Err(error);
         }
     };
 

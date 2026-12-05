@@ -134,7 +134,7 @@ fn drum_strike_f32_and_mixed_vs_f64_bounded_and_ledger_disclosed() {
     let dt_s = 1.0 / 48_000.0;
     let steps = 240; // full 5 ms horizon of drum_strike.fsim
 
-    let (rt64, y64, _) = render_runtime_series(
+    let (rt64, y64, us64) = render_runtime_series(
         DRUM_FSIM,
         &packs,
         RuntimeConfig {
@@ -144,7 +144,7 @@ fn drum_strike_f32_and_mixed_vs_f64_bounded_and_ledger_disclosed() {
         dt_s,
         steps,
     );
-    let (rt32, y32, _) = render_runtime_series(
+    let (rt32, y32, us32) = render_runtime_series(
         DRUM_FSIM,
         &packs,
         RuntimeConfig {
@@ -154,7 +154,7 @@ fn drum_strike_f32_and_mixed_vs_f64_bounded_and_ledger_disclosed() {
         dt_s,
         steps,
     );
-    let (rtmix, ymix, _) = render_runtime_series(
+    let (rtmix, ymix, usmix) = render_runtime_series(
         DRUM_FSIM,
         &packs,
         RuntimeConfig {
@@ -199,8 +199,12 @@ fn drum_strike_f32_and_mixed_vs_f64_bounded_and_ledger_disclosed() {
         .abs()
         .max(rtmix.ledger().largest_absolute_energy_defect_j());
 
+    let audio_us = dt_s * 1.0e6;
     eprintln!(
-        "DRUM_PRECISION peak64={peak64:.3e} Pa | f32: abs={abs32:.3e} rel={rel32:.3e} ledger_defect={defect32:.3e} J | mixed: abs={absm:.3e} rel={relm:.3e} ledger_defect={defectm:.3e} J"
+        "DRUM_PRECISION peak64={peak64:.3e} Pa | f64: {us64:.2} us/step ({:.2}x RT) | f32: {us32:.2} us/step ({:.2}x RT) abs={abs32:.3e} rel={rel32:.3e} ledger_defect={defect32:.3e} J | mixed: {usmix:.2} us/step ({:.2}x RT) abs={absm:.3e} rel={relm:.3e} ledger_defect={defectm:.3e} J",
+        us64 / audio_us,
+        us32 / audio_us,
+        usmix / audio_us,
     );
 
     assert!(rel32 > 0.0, "f32 drum run must genuinely differ from f64");

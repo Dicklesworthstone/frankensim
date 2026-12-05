@@ -1,0 +1,19 @@
+(assembly "joule_heated_wire"
+  (version 1) (units "SI") (seed 0x1118)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 15.0s :dt 0.25s :sample-rate 4Hz)
+  (part "wire" :kind solid :geometry (box 1.0m 0.0005m 0.0004m)
+    :material "Nickel 200, UNS N02200"
+    :query-at (temperature 293.15K engineering-reference-model 1
+               source-specimens-matched 0 annealed-material 1
+               source-constant-temperature-known 0
+               source-constant-heat-treatment-known 0)
+    :physics (thermal electromagnetics) :fidelity lumped)
+  (source "supply" :part "wire" :port "voltage" :history (constant 1.0V))
+  (probe "wire_temp" :kind thermocouple :target "wire" :sample-rate 4Hz)
+  (requirement "wire_within_linear_segment" :probe "wire_temp" :stat final :relation at-most :limit 330K)
+)

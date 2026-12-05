@@ -10,6 +10,7 @@ layer = "L3"
 
 [dependencies]
 fs-exec = { path = "../fs-exec", optional = true }
+fs-matdb = { path = "../fs-matdb", optional = true }
 fs-material = { path = "../fs-material" }
 fs-math = { path = "../fs-math" }
 fs-ports = { path = "../fs-ports", optional = true }
@@ -27,7 +28,7 @@ fs-evidence = { path = "../fs-evidence" }
 # a Hertz patch between two bodies. All on the composition contract of
 # fs-ports. Off by default, so the crate's ordinary build takes no
 # kernel-facing dependency.
-component = ["dep:fs-ports", "dep:fs-exec"]
+component = ["dep:fs-ports", "dep:fs-exec", "dep:fs-matdb"]
 # Benchmark tangential laws (M4.2-W4). Only dev-dependencies may enable it;
 # tests/benchmark_laws.rs asserts that no crate does so in [dependencies].
 benchmark-laws = []

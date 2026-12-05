@@ -1616,6 +1616,14 @@ impl Update {
 
     fn add_to_front(&self, map: &[usize], front: &mut NumericFront) {
         let ordered = map.is_sorted();
+        // Keep bounded stack scratch for the long contiguous portions. Extra
+        // runs fall through to the same indexed additions as short ones.
+        let mut run_buffer = [(0, 0); 32];
+        let mut runs = if ordered {
+            contiguous_front_runs(map, &mut run_buffer)
+        } else {
+            &[]
+        };
         let mut data = self.delayed.as_slice();
         for (child_col, &col) in map.iter().enumerate() {
             if data.is_empty() {
@@ -1626,9 +1634,33 @@ impl Update {
             let rows = &map[child_col..];
             if ordered {
                 let target = front.lower_column_mut(col);
-                for (&row, &value) in rows.iter().zip(coefficients) {
-                    target[row - col] += value;
+                while runs.first().is_some_and(|&(_, end)| end <= child_col) {
+                    runs = &runs[1..];
                 }
+                let mut cursor = child_col;
+                for &(start, end) in runs {
+                    let start = start.max(child_col);
+                    add_indexed_front_rows(
+                        target,
+                        col,
+                        &map[cursor..start],
+                        &coefficients[cursor - child_col..start - child_col],
+                    );
+                    let offset = map[start] - col;
+                    for (entry, &value) in target[offset..offset + (end - start)]
+                        .iter_mut()
+                        .zip(&coefficients[start - child_col..end - child_col])
+                    {
+                        *entry += value;
+                    }
+                    cursor = end;
+                }
+                add_indexed_front_rows(
+                    target,
+                    col,
+                    &map[cursor..],
+                    &coefficients[cursor - child_col..],
+                );
             } else {
                 for (&row, &value) in rows.iter().zip(coefficients) {
                     // Delayed variables can change order in the parent.
@@ -1636,6 +1668,40 @@ impl Update {
                 }
             }
         }
+    }
+}
+
+fn contiguous_front_runs<'a>(
+    map: &[usize],
+    buffer: &'a mut [(usize, usize); 32],
+) -> &'a [(usize, usize)] {
+    const MIN_CONTIGUOUS: usize = 16;
+    if map.len() < MIN_CONTIGUOUS {
+        return &[];
+    }
+    let mut start = 0;
+    let mut count = 0;
+    let gaps = map
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| (pair[1] - pair[0] != 1).then_some(i + 1));
+    for end in gaps.chain(core::iter::once(map.len())) {
+        if end - start >= MIN_CONTIGUOUS {
+            buffer[count] = (start, end);
+            count += 1;
+            if count == buffer.len() {
+                break;
+            }
+        }
+        start = end;
+    }
+    &buffer[..count]
+}
+
+#[inline]
+fn add_indexed_front_rows(target: &mut [f64], col: usize, rows: &[usize], coefficients: &[f64]) {
+    for (&row, &value) in rows.iter().zip(coefficients) {
+        target[row - col] += value;
     }
 }
 
@@ -1671,6 +1737,17 @@ pub struct LdltFactor {
     snodes: Vec<SnodeNum>,
     inertia: Inertia,
     stats: FactorStats,
+}
+
+#[inline(always)]
+fn update_rhs_columns<const COLUMNS: usize>(
+    target: &mut [f64; COLUMNS],
+    multiplier: f64,
+    source: [f64; COLUMNS],
+) {
+    for (target, value) in target.iter_mut().zip(source) {
+        *target = multiplier.mul_add(-value, *target);
+    }
 }
 
 impl LdltFactor {
@@ -1723,11 +1800,29 @@ impl LdltFactor {
         crate::fma::direct_solve_in_place_dispatch(self, values);
     }
 
+    /// Solve four independent right-hand sides in one traversal of the factor.
+    /// Each array contains the four values for one original variable. All four
+    /// results use the same arithmetic and reduction order as separate solves.
+    ///
+    /// # Panics
+    /// The row count differs from the factored dimension.
+    pub fn solve_four_in_place(&self, values: &mut [[f64; 4]]) {
+        crate::fma::direct_solve_four_in_place_dispatch(self, values);
+    }
+
+    #[inline(always)]
+    pub(crate) fn solve_in_place_body(&self, values: &mut [f64]) {
+        self.solve_columns_in_place_body(values.as_chunks_mut::<1>().0);
+    }
+
     // The gathered original solve below remains a separate parity oracle.
     // Direct updates preserve its block/panel reduction order: those variable
     // lists are disjoint within each front, including delayed pivots.
     #[inline(always)]
-    pub(crate) fn solve_in_place_body(&self, values: &mut [f64]) {
+    pub(crate) fn solve_columns_in_place_body<const COLUMNS: usize>(
+        &self,
+        values: &mut [[f64; COLUMNS]],
+    ) {
         assert_eq!(
             values.len(),
             self.n,
@@ -1755,11 +1850,11 @@ impl LdltFactor {
                 let vk = values[s.block_vars[k]];
                 for i in k + 1..w {
                     let value = &mut values[s.block_vars[i]];
-                    *value = s.l[i + k * m].mul_add(-vk, *value);
+                    update_rhs_columns(value, s.l[i + k * m], vk);
                 }
                 for (i, &variable) in s.panel_vars.iter().enumerate() {
                     let value = &mut values[variable];
-                    *value = s.l[w + i + k * m].mul_add(-vk, *value);
+                    update_rhs_columns(value, s.l[w + i + k * m], vk);
                 }
             }
         }
@@ -1769,15 +1864,22 @@ impl LdltFactor {
             for block in &s.d {
                 match *block {
                     DBlock::Single(d) => {
-                        values[s.block_vars[k]] /= d;
+                        for value in &mut values[s.block_vars[k]] {
+                            *value /= d;
+                        }
                         k += 1;
                     }
                     DBlock::Pair(d11, d21, d22) => {
                         let det = d11 * d22 - d21 * d21;
-                        let z1 = values[s.block_vars[k]];
-                        let z2 = values[s.block_vars[k + 1]];
-                        values[s.block_vars[k]] = (d22 * z1 - d21 * z2) / det;
-                        values[s.block_vars[k + 1]] = (d11 * z2 - d21 * z1) / det;
+                        let mut z1 = values[s.block_vars[k]];
+                        let mut z2 = values[s.block_vars[k + 1]];
+                        for (z1, z2) in z1.iter_mut().zip(&mut z2) {
+                            let (first, second) = (*z1, *z2);
+                            *z1 = (d22 * first - d21 * second) / det;
+                            *z2 = (d11 * second - d21 * first) / det;
+                        }
+                        values[s.block_vars[k]] = z1;
+                        values[s.block_vars[k + 1]] = z2;
                         k += 2;
                     }
                 }
@@ -1790,10 +1892,10 @@ impl LdltFactor {
             for k in (0..w).rev() {
                 let mut acc = values[s.block_vars[k]];
                 for i in k + 1..w {
-                    acc = s.l[i + k * m].mul_add(-values[s.block_vars[i]], acc);
+                    update_rhs_columns(&mut acc, s.l[i + k * m], values[s.block_vars[i]]);
                 }
                 for (i, &variable) in s.panel_vars.iter().enumerate() {
-                    acc = s.l[w + i + k * m].mul_add(-values[variable], acc);
+                    update_rhs_columns(&mut acc, s.l[w + i + k * m], values[variable]);
                 }
                 values[s.block_vars[k]] = acc;
             }
@@ -1935,6 +2037,52 @@ mod tests {
     }
 
     #[test]
+    fn packed_update_extends_contiguous_runs_with_gaps_and_bounded_scratch() {
+        let mixed: Vec<_> = [0, 5]
+            .into_iter()
+            .chain(11..36)
+            .chain(42..66)
+            .chain([70])
+            .collect();
+        let more_than_buffer: Vec<_> = (0..33)
+            .flat_map(|run| (run * 17)..(run * 17 + 16))
+            .collect();
+        for map in [mixed, more_than_buffer] {
+            let width = map.last().unwrap() + 1;
+            let coefficients: Vec<_> = (0..packed_update_entries(map.len()))
+                .map(|index| (index as f64 - 89.0) * 0.25)
+                .collect();
+            let (delayed, panel) = coefficients.split_at(packed_run_entries(map.len(), 2));
+            let update = Update {
+                vars: (0..map.len()).collect(),
+                delayed: delayed.to_vec(),
+                panel: panel.to_vec(),
+            };
+            let mut actual = NumericFront::new(width, 3);
+            let mut expected = NumericFront::new(width, 3);
+            actual.pivots.fill(8.0);
+            actual.panel.fill(-8.0);
+            expected.pivots.fill(8.0);
+            expected.panel.fill(-8.0);
+            let positions = map
+                .iter()
+                .enumerate()
+                .flat_map(|(index, &col)| map[index..].iter().map(move |&row| (row, col)));
+            for ((row, col), &value) in positions.zip(&coefficients) {
+                *expected.entry_mut(row, col) += value;
+            }
+            update.add_to_front(&map, &mut actual);
+            let same_bits = |left: &[f64], right: &[f64]| {
+                left.iter()
+                    .map(|v| v.to_bits())
+                    .eq(right.iter().map(|v| v.to_bits()))
+            };
+            assert!(same_bits(&actual.pivots, &expected.pivots));
+            assert!(same_bits(&actual.panel, &expected.panel));
+        }
+    }
+
+    #[test]
     fn packed_update_extends_into_a_reordered_lower_triangle() {
         let update = Update {
             vars: vec![0, 1, 2],
@@ -2059,6 +2207,32 @@ mod tests {
                 expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
                 "{name} changed the original direct-solve arithmetic"
             );
+        }
+        let columns: Vec<_> = rhs
+            .iter()
+            .zip(rhs.iter().rev())
+            .map(|(&value, &reversed)| [value, -value, reversed * 0.5, -0.0])
+            .collect();
+        let mut batched = columns.clone();
+        let mut portable_batched = columns.clone();
+        factor.solve_four_in_place(&mut batched);
+        factor.solve_columns_in_place_body(&mut portable_batched);
+        for column in 0..4 {
+            let column_rhs: Vec<_> = columns.iter().map(|row| row[column]).collect();
+            let expected = factor.solve(&column_rhs);
+            for (name, result) in [
+                ("batched", &batched),
+                ("portable batched", &portable_batched),
+            ] {
+                assert_eq!(
+                    result
+                        .iter()
+                        .map(|x| x[column].to_bits())
+                        .collect::<Vec<_>>(),
+                    expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    "{name} changed direct-solve arithmetic in column {column}"
+                );
+            }
         }
     }
 

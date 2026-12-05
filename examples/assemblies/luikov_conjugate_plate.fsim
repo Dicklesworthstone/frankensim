@@ -1,0 +1,38 @@
+;; 1-D Luikov coupled heat-and-moisture conjugate slab with Soret thermodiffusion.
+;;
+;; Lowers `(Solid, {Thermal, Fluid}, OneDField { cells: 16 })` onto
+;; `fs_porous::component::PorousBody1d` with thermophysical properties queried
+;; from NASA/TP-2010-216435 Type 316 stainless steel and declared Luikov
+;; moisture diffusivity `D_m = 4e-6 m^2/s`, Soret thermogradient coefficient
+;; `delta_T = 0.005 K^-1`, and initial dry-basis moisture `X_0 = 0.20`.
+;; Heating the outer face (`400 W`, insulated inner face & impermeable gas
+;; boundary) creates a 1-D thermal gradient that drives Soret moisture
+;; migration from the heated face toward the cooler interior while conserving
+;; total moisture mass and closing the System energy ledger.
+(assembly "luikov_conjugate_plate"
+  (version 1) (units "SI") (seed 0x141F)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 300K :ambient-pressure 101325Pa)
+  (time-plan :horizon 20s :dt 0.5s :sample-rate 2Hz :scheme sdirk2)
+
+  (part "slab" :kind solid
+    :geometry (box 0.04m 0.10m 0.10m)
+    :material "Type 316 stainless steel, generic"
+    :query-at (temperature 300K source-generic-316-identity 1
+      source-uns-designation-known 0 source-heat-treatment-known 0
+      source-product-form-known 0 source-pressure-known 0)
+    :physics (thermal fluid)
+    :fidelity (one-d-field 16)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+      :temperature 300K))
+
+  (source "diffusivity" :part "slab" :port "moisture-diffusivity" :history (constant 4e-6m^2/s))
+  (source "soret" :part "slab" :port "thermogradient-coeff" :history (constant 5e-3K^-1))
+  (source "init_moisture" :part "slab" :port "initial-moisture" :history (constant 0.20))
+  (source "outer_heater" :part "slab" :port "thermal" :history (constant 400W))
+
+  (probe "outer_surface_temp" :kind thermocouple :target "slab" :sample-rate 2Hz))

@@ -18,6 +18,11 @@
 use crate::{TriboError, positive_finite};
 use fs_math::det;
 
+/// Executable `fs-ports::Component` adapter for concentric and Sommerfeld
+/// eccentric hydrodynamic journal bearings.
+#[cfg(feature = "component")]
+pub mod component;
+
 /// Explicit curved-wall slip and separate liquid/interface dissipation.
 pub mod slip;
 pub mod yield_stress;

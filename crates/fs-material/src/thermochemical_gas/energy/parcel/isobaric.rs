@@ -73,7 +73,7 @@ impl ClosedGasParcel {
         }
         let old = &self.parcel;
         let (mass, volume0) = (old.mass_kg, old.volume_m3);
-        let (t0, pressure) = (old.state.state().temperature, old.state.state().pressure);
+        let (t0, pressure) = (old.gas_state().temperature, old.gas_state().pressure);
         let mut report = GasIsobaricStep {
             pressure_pa: pressure, mass_kg: mass,
             initial_temperature_k: t0, final_temperature_k: t0,
@@ -89,7 +89,7 @@ impl ClosedGasParcel {
             return Err(GasEnergyError::Invalid("isobaric heat or Joule tolerance is unrepresentable"));
         }
         let solved = old.model.reconstruct_pressure_enthalpy_increment(
-            &old.point, change, controls, &mut cancelled,
+            old.point(), change, controls, &mut cancelled,
         )?;
         let endpoint = solved.state().state();
         let t1 = endpoint.temperature;
@@ -116,7 +116,7 @@ impl ClosedGasParcel {
                 "isobaric endpoint did not close represented enthalpy, storage and volume work",
             ));
         }
-        let point = updated_point(&old.point, t1, endpoint.pressure)?;
+        let point = updated_point(old.point(), t1, endpoint.pressure)?;
         report.final_temperature_k = t1;
         report.final_volume_m3 = volume1;
         report.enthalpy_change_j = enthalpy;
@@ -127,8 +127,7 @@ impl ClosedGasParcel {
         report.entropy_change_j_k = entropy;
         report.iterations = solved.iterations();
         poll(&mut cancelled)?;
-        self.parcel.state = solved.into_state();
-        self.parcel.point = point;
+        self.parcel.replace_resolved(point, solved.into_state());
         self.parcel.volume_m3 = volume1;
         Ok(report)
     }

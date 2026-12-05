@@ -1,0 +1,37 @@
+(assembly "eddy_current_brake"
+  (version 1) (units "SI") (seed 0xeb01)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.08s :dt 0.001s :sample-rate 1000Hz)
+  ; First-principles 2-D FEEC motional eddy-current brake with live Nickel 200 sigma(T)
+  ; (bead frankensim-rc-1109-root-3gc12.11.18):
+  ; - Annealed Nickel 200 conducting plate (160 x 100 x 4 mm, m = 0.569 kg, C_th = 259.45 J/K)
+  ;   moving at v0 = 30 m/s past a centered 60 x 50 mm magnetic pole (B_z = 0.6 T).
+  ; - fs_em::conduction::PlanarConduction::solve_with_motion solves the 2-D current-continuity
+  ;   PDE div(-grad V + e_x x B) = 0 with insulating plate edges to extract the exact return-path
+  ;   braking factor G_em (zero fitted constants).
+  ; - Live rho(T) from Nickel 200 refreshes sigma(T) = 1/rho(T) at the plate's live temperature,
+  ;   closing kinetic energy -> Joule heat <= 1e-12 J.
+  (part "plate" :kind solid :geometry (box 0.16m 0.10m 0.004m)
+    :material "Nickel 200, UNS N02200"
+    :query-at (temperature 293.15K engineering-reference-model 1
+               source-specimens-matched 0 annealed-material 1
+               source-constant-temperature-known 0
+               source-constant-heat-treatment-known 0)
+    :physics (mechanics thermal electromagnetics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (30m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 293.15K))
+  (source "magnet" :part "plate" :port "magnetic-flux-density" :history (constant 0.6T))
+  (source "pole_x" :part "plate" :port "pole-length-x" :history (constant 0.06m))
+  (source "pole_y" :part "plate" :port "pole-width-y" :history (constant 0.05m))
+  (probe "plate_vel" :kind field-quantity :target "plate"
+    :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 1000Hz)
+  (probe "plate_temp" :kind thermocouple :target "plate" :sample-rate 1000Hz)
+  ; Plate must brake below 15 m/s within 80 ms and stay cleanly inside Nickel 200 validity window
+  (requirement "braked_speed" :probe "plate_vel" :stat final :relation at-most :limit 15m/s)
+  (requirement "plate_temp_ceiling" :probe "plate_temp" :stat max :relation at-most :limit 310K)
+)

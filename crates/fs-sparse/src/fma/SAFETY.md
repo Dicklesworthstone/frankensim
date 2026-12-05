@@ -60,6 +60,12 @@ existing residual fixtures compare both solve entries bitwise, including
 indefinite and delayed-pivot factors. The factor stays immutable; each caller
 owns its output slice, and no mutable shared workspace is introduced.
 
+The four-column entry uses the same checked dispatch and in-place body as
+the scalar entry. Permutations move arrays of four independent RHS values
+in original variable order. Every lane applies the same scalar pivot and
+fused updates in the same order. The portable and dispatched paths are
+compared with each independent solve on the existing pivot and RHS fixtures.
+
 ## Sparse frontal rank-one update
 
 The dispatcher checks AVX2 availability before calling the private

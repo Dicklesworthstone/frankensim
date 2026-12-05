@@ -31,6 +31,9 @@ pub use matrix::{
     PlanarMixedConductanceControls,
 };
 pub mod motion;
+/// Executable `fs-ports::Component` adapter for 2-D FEEC motional eddy-current brakes.
+#[cfg(feature = "component")]
+pub mod eddy_brake_component;
 /// Memoryless source response at the actual spatial electric/current fields.
 pub mod response;
 /// Direct simultaneous ideal-terminal controls on the original sparse operator.

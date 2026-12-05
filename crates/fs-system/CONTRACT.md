@@ -6108,3 +6108,87 @@ and remain bidirectionally coupled (`linear_core_cached = false`), while still
 reusing per-column `Class::ExactLinear` tangents on neighbouring linear
 components. No claim: splitting a single SCC into separate outer time-stepping
 blocks when thermal receipts still read midpoint temperature.
+
+## Contiguous SoA `ModalBank` and `LumpedChainBank` components (bead `frankensim-rc-1109-root-3gc12.15.8`)
+
+`elements::ModalBank` integrates `M >= 1` harmonic modes `(m_k, k_k, c_k)` in
+contiguous SoA `f64` arrays across `P >= 1` effort-input power ports
+`p0..p{P-1}` with row-major participation matrix `phi` (`P x M`), plus an
+optional `heat` port when any `c_k > 0`. It steps by the exact implicit
+midpoint rule (`EndOfStep::Midpoint`, exact discrete energy and entropy closure,
+zero warm allocations, 4-wide unrolled SIMD-friendly sweeps, analytic
+`PortTangent` + zero-unknown `StageResidual`,
+`STATE_CHARTER = "fs-system::elements::ModalBank"`). Undamped banks declare
+`Class::ExactLinear` (full affine LU caching); damped banks declare
+`output_input_mask` / `output_nonlinear_mask` so power flows stay linear-cached
+(`linear_core_cached = true`) and independent of thermal port temperature.
+Acoustic string lowering fuses into `ModalBank` when `mode_count >= 2` is
+declared on a string member (uncoupled or coupled via a bridge spring).
+
+`elements::LumpedChainBank` integrates an `N >= 1` mass-spring-damper chain
+`(m_i, k_i, c_i)` in contiguous SoA arrays (`grounded` with `"a"` + optional
+`"heat"`, or `two_port` with `"a"`, `"b"`, and optional `"heat"`) via the exact
+`O(N)` SPD tridiagonal Thomas implicit midpoint solve (stack scratch for
+`N <= 256` -> zero warm allocations, exact analytic `PortTangent` `jvp`/`vjp`,
+zero-unknown `StageResidual`, `STATE_CHARTER = "fs-system::elements::LumpedChainBank"`,
+and `output_input_mask`/`output_nonlinear_mask` for `linear_core_cached`).
+
+`System::step` also precomputes immutable `audit_group_members` and
+`audit_group_has_heat_remainder` at `seal()` and caches `accepted_energy_j`
+keyed by `accepted_generation` (invalidated automatically on any `restore`,
+`snapshot`, `multirate`, `events`, or `analysis` state mutation) to eliminate
+redundant per-step `stored_energy_j` and topology-deduplication work without
+changing a single audit bit. No claim: geometric nonlinearity, mode-shape
+drift, or temperature-dependent modal/chain damping.
+
+## Sommerfeld journal bearing lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+`lowering::owners::journal` registers `(InterfaceKindTag::MechanicalContact,
+JOURNAL_BEARING_FAMILY)` against the tracked oracle row for
+`fs_tribo::journal::component::JournalBearing`. Any `DraftInterfaceKind::ShearFilm`
+carrying `inner_radius` (or `inner-radius`), `length`, radial clearance `gap`,
+and optional `eccentricity_ratio in [0, 1)` dispatches to `owners::journal`
+(excluded from `owners::mbd`'s flat-disk bushing selector), constructs
+`JournalBearing::from_card` with live `mu(T)` refresh (`dynamic_viscosity` or
+`density * kinematic_viscosity`) and analytic `PortTangent`, attaches
+rotational endpoints, and routes viscous heat through `route_dissipated_heat`.
+Out-of-domain film temperatures and invalid eccentricity ratios (`< 0` or `>= 1`)
+refuse loudly. No claim: cavitation, squeeze-film radial dynamics, or axial end
+leakage.
+
+## FEEC motional eddy-current brake lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+`lowering::owners::eddy_brake` registers `(DraftPartKind::Solid,
+{Mechanics, Thermal, Electromagnetics}, FidelityRungKind::Lumped)` against the
+tracked oracle row for `fs_em::conduction::eddy_brake_component::EddyCurrentBrake`
+(plus `Mass` and `HeatCapacity`). A conducting `Box { lx, ly, lz }` rail/plate
+with a material card providing `density`, `specific-heat-capacity` (or
+`specific_heat_capacity`), and `electrical-resistivity` / `electrical-conductivity`
+and a constant `:port "magnetic-flux-density"` [T] source (with optional
+`"pole-length-x"` [m] and `"pole-width-y"` [m] sources, defaulting to
+`lx / 3` and `ly / 2`) lowers to `EddyCurrentBrake::from_card` wired to the
+plate's translational `Mass` on a common-flow hub and its `HeatCapacity` on a
+common-effort thermal hub (exposing `"mechanical"` and `"thermal"`). Live
+`sigma(T)` refresh reduces braking force as Joule heating warms a metallic
+plate and refuses outside the card's temperature validity domain. No claim:
+high-`Rm` inductive armature reaction, skin depth, Hall effect, or spatial
+temperature gradients across the plate.
+
+## 1-D Luikov coupled heat-and-moisture porous body lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+`lowering::owners::porous` registers `(DraftPartKind::Solid,
+{Thermal, Fluid}, FidelityRungKind::OneDField)` (`cells in 2..=512`) against
+the tracked oracle row for `fs_porous::component::PorousBody1d`. A `Box`,
+`Cylinder`, or `Sphere` with a material card supplying `density`,
+`specific_heat_capacity` (or `specific-heat-capacity`), and
+`thermal_conductivity` (or `thermal-conductivity`), plus a required constant
+`:port "moisture-diffusivity"` `[m^2/s]` source (and optional
+`"thermogradient-coeff"` `[1/K]`, `"initial-moisture"` dimensionless, and
+`"phase-change-criterion"` dimensionless sources) lowers directly to
+`PorousBody1d` with Crank-Nicolson Luikov moisture + Soret thermodiffusion
+coupling (`theta = 0.5`). Exposes `"thermal"` (`"x_max"` on `Slab`) and
+`"x_min"` / `"inner-thermal"` (on `Slab`), falls back to zero-flux insulated /
+impermeable boundaries when unconnected, and registers an outer-surface
+`Observed::Cell` temperature observer. No claim: 2-D/3-D porous moisture
+gradients, capillary wicking when Luikov mode is selected, or structural
+shrinkage.

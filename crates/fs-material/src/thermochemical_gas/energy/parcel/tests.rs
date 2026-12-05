@@ -209,8 +209,16 @@ fn g0_stored_endpoint_increment_preserves_inventory_sources_conditions_and_cance
         match mutation {
             0 => foreign.parcel.mass_kg *= 1.01,
             1 => foreign.parcel.model = model(vec![0.75, 0.25], 0.0),
-            2 => foreign.parcel.point = foreign.parcel.point.with("material-lot", 13.0).unwrap(),
-            _ => foreign.parcel.point = foreign.parcel.point.with("unowned-condition", 1.0).unwrap(),
+            2 => {
+                let pt = foreign.point().clone().with("material-lot", 13.0).unwrap();
+                let st = foreign.state().clone();
+                foreign.parcel.replace_resolved(pt, st);
+            }
+            _ => {
+                let pt = foreign.point().clone().with("unowned-condition", 1.0).unwrap();
+                let st = foreign.state().clone();
+                foreign.parcel.replace_resolved(pt, st);
+            }
         }
         assert!(matches!(before.stored_energy_change_to(&foreign, || false),
             Err(GasEnergyError::Invalid(_))));

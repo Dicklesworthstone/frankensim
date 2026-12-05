@@ -331,7 +331,7 @@ impl StateMap for LoweredStateMap {
                         .state::<ClosedGasParcel>(*n)
                         .ok_or(inv("missing gas"))?;
                     out[i] = g.volume_m3();
-                    out[i + 1] = g.state().state().temperature;
+                    out[i + 1] = g.gas_state().temperature;
                     i += 2;
                 }
             }
@@ -527,7 +527,7 @@ impl AssemblyPipeline<'_> {
                             s.position_m = Some(v);
                         }
                     } else if let Some(g) = sys.state::<ClosedGasParcel>(node) {
-                        s.temperature_k = Some(g.state().state().temperature);
+                        s.temperature_k = Some(g.gas_state().temperature);
                     }
                 }
                 if let Some(vec) = ents.get_mut(&part.name) {
@@ -902,10 +902,12 @@ impl StagePipeline for AssemblyPipeline<'_> {
                 let inp = self.admitted.draft.input();
                 if self.analysis != AssemblyAnalysisMode::Stationary
                     && let Some(p) = inp.parts.iter().find(|p| {
-                        p.fidelity
-                            .rungs
-                            .iter()
-                            .any(|r| matches!(r, FidelityRung::OneDField { .. }))
+                        p.physics.len() == 1
+                            && p.physics.contains(&PhysicsDomain::Thermal)
+                            && p.fidelity
+                                .rungs
+                                .iter()
+                                .any(|r| matches!(r, FidelityRung::OneDField { cells: 1 }))
                     })
                 {
                     let m = self.analysis.as_str();

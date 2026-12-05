@@ -17,6 +17,17 @@
 
 ## New sections (newest first)
 
+### Sparse pressure on shared curved radiation facets
+
+`cavity_modal::interior::exterior::SparseRadiatingInterior` binds original FE
+pressure to exact matching outward BEM facets, including curved patches.
+The native exterior uses the signed area mean of the FE trace on each facet.
+Both sides use the same geometric support areas to convert the complete
+exterior load to work-conjugate pressure and volume flow. The sparse Robin
+factor and the existing modal closure are retained per frequency. The
+response recovers every original pressure coordinate and audits driven flow,
+exterior pressure, radiation work, and separate isothermal wall work.
+
 ### Contact-loss heat on the kernel impact graph (`rc-1109 .6.4`)
 
 `ImpactGraph` admits the obstacle's existing Hunt–Crossley loss and routes

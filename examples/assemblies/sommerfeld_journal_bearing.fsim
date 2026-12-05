@@ -1,0 +1,44 @@
+(assembly "sommerfeld_journal_bearing"
+  (version 1) (units "SI") (seed 0x50)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 323.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.25s :dt 0.0025s :sample-rate 400Hz)
+  ; Two-way coupled thermo-hydrodynamic Sommerfeld (1904) eccentric journal bearing
+  ; (bead frankensim-rc-1109-root-3gc12.11.18):
+  ; - Pure-Al cylinder shaft (r_i = 25 mm, L = 50 mm, I_z = 8.2835e-5 kg*m^2) spinning at
+  ;   omega_0 = 200 rad/s on a revolute spindle inside a stationary bearing (c = 0.2 mm,
+  ;   r_o = 25.2 mm, eccentricity ratio epsilon = 0.5 -> M(0.5) = 1.5396007).
+  ; - Shell Heat Transfer Oil S2 (May 2011 TDS) refreshes mu(T) = rho(T) * nu(T) live at
+  ;   the bearing housing's temperature, lowering drag as viscous dissipation warms the oil.
+  ; - Window ledger closes energy <= 1e-12 J: 0.5*I*(w0^2 - wf^2) = C_th*(Tf - T0).
+  (part "frame" :kind driven-body :geometry (box 0.08m 0.08m 0.06m)
+    :source "Stationary journal bearing housing reference frame (80x80x60 mm)"
+    :physics (mechanics) :fidelity lumped)
+  (part "shaft" :kind rigid-body :geometry (cylinder 0.025m 0.05m)
+    :material "aluminum-pure-nbs-c447" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 200rad/s)))
+  (part "housing" :kind solid :geometry (box 0.01m 0.01m 0.005m)
+    :material "aluminum-pure-nbs-c447" :query-temp 293.15K
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 323.15K))
+  (joint "spindle" :kind revolute :parent root :child "shaft" :axis (0 0 1))
+  (interface "bearing" :kind shear-film :a "shaft" :b "frame"
+    :fluid "shell-heat-transfer-oil-s2-2011" :gap 0.0002m
+    :fluid-at (temperature 323.15K source-formulation-shell-s2-2011 1
+               phase-liquid 1 source-pressure-known 0 aged-oil 0)
+    :query-at (inner_radius 0.025m length 0.05m eccentricity_ratio 0.5))
+  (interface "bearing_heat" :kind heat-route :a "shaft" :b "housing" :fraction 1.0)
+  (probe "shaft_spin" :kind field-quantity :target "shaft"
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0) :sample-rate 400Hz)
+  (probe "housing_temp" :kind field-quantity :target "housing"
+    :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 400Hz)
+  ; Oil must stay well below Shell S2 473.15 K upper validity bound and above initial 323.15 K
+  (requirement "oil_temp_ceiling" :probe "housing_temp" :stat max :relation at-most :limit 330K)
+)

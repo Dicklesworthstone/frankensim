@@ -27,6 +27,9 @@ use fs_math::det;
 mod spectrum;
 pub use spectrum::{SlabPronySpectrum, SlabPronyTerm};
 
+#[cfg(feature = "component")]
+pub mod component;
+
 /// Complete thermal diffusion loss sum per unit relaxation strength:
 /// `sum_n 96/[pi^4(2n+1)^4] omega tau_n/[1+(omega tau_n)^2]`.
 ///

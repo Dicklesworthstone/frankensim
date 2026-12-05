@@ -1413,6 +1413,29 @@ is checked around projection, between modes, and in the original LU/substitution
 no partially prepared factor or extracted matrix is returned. The existing
 volume assembly/static-enrichment cancellation granularity is unchanged.
 
+`acoustics::helmholtz::multiport::sparse::SparseInteriorMultiport` retains the
+complete original pressure FE for prescribed complex port flows, with the same
+ordered signed traces and work normalization. It reuses the original CSR
+volume forms and disjoint isothermal thin-layer wall forms. A real sparse LDL
+factor is retained per frequency. Lossless pressure uses its original real
+dimension. Active wall loss uses the symmetric real embedding of the complex
+operator and reports the separate physical wall work. Caller caps include
+pressure DOFs, native symbolic and numeric work and factor bytes. A failed
+pivot, residual check or cancellation refuses without returning partial data.
+The prescribed-flow solve is subject to unloaded cavity poles. The sparse
+`prepare_scattering` route factors a scaled Robin border with one complex
+auxiliary coordinate per spatial port. A regular loaded operator admits a
+port-coupled pole. The response returns the original pressure amplitudes,
+inward flow and separate wall work. The residual includes the Robin equations,
+and the native budgets include the bordered real dimension and structural
+entries. A failed loaded residual can trigger up to two corrections with the
+retained factor before the original tolerance is checked again. The wall model
+retains its thin-layer validity limits.
+Impedance extraction groups four independent port right-hand sides through
+one factor traversal. Each column retains its pressure residual and wall-work
+checks. Remaining columns and arbitrary simultaneous drives use the single-RHS
+solve.
+
 `new_with_boundary_layers` and `with_thermal_wall` attach the same viscous and
 gas/solid thermal operators to these spatial ports. Port and wall faces cannot
 overlap. The original `boundary_layer_power` closes their work using the same

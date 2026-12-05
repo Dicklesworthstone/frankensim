@@ -26,9 +26,13 @@ pub mod transfer;
 /// Source-bound durable states whose mass and species inventory may change.
 pub mod snapshot;
 
+use std::sync::Arc;
+
 use super::entropy::{GasEntropyError, GasEntropySolve, map_context};
 use super::{GasEnergyError, GasEnergySolve, GasHeatStep, IsochoricGasParcel,
     ResolvedThermochemicalGasState, ThermochemicalGasModel, poll, positive, updated_point};
+use crate::fluid_transport::FluidTransportState;
+use crate::gas::GasState;
 use fs_matdb::QueryPoint;
 
 /// Closed, variable-volume gas. Storage and heating retain the existing owner;
@@ -100,7 +104,25 @@ impl ClosedGasParcel {
     pub fn into_isochoric(self) -> IsochoricGasParcel { self.parcel }
     /// Common gas state for momentum, thermal and acoustic consumers.
     #[must_use]
-    pub const fn state(&self) -> &ResolvedThermochemicalGasState { self.parcel.state() }
+    pub fn state(&self) -> &ResolvedThermochemicalGasState { self.parcel.state() }
+    /// Verified numerical gas state without materializing full transport receipts.
+    #[must_use]
+    pub const fn gas_state(&self) -> &GasState { self.parcel.gas_state() }
+    /// Verified mass-specific internal energy [J/kg], including the declared reference.
+    #[must_use]
+    pub const fn specific_internal_energy_j_kg(&self) -> f64 {
+        self.parcel.specific_internal_energy_j_kg()
+    }
+    /// Verified mass-specific enthalpy [J/kg], including the declared reference.
+    #[must_use]
+    pub const fn specific_enthalpy_j_kg(&self) -> f64 {
+        self.parcel.specific_enthalpy_j_kg()
+    }
+    /// Verified fluid transport state without materializing full transport receipts.
+    #[must_use]
+    pub const fn fluid_transport_state(&self) -> FluidTransportState {
+        self.parcel.fluid_transport_state()
+    }
     /// Conserved mass [kg].
     #[must_use]
     pub const fn mass_kg(&self) -> f64 { self.parcel.mass_kg() }
@@ -109,7 +131,7 @@ impl ClosedGasParcel {
     pub const fn volume_m3(&self) -> f64 { self.parcel.volume_m3() }
     /// Updated T/p and all retained external material conditions.
     #[must_use]
-    pub const fn point(&self) -> &QueryPoint { self.parcel.point() }
+    pub fn point(&self) -> &QueryPoint { self.parcel.point() }
     /// Original active species, caloric/transport sources and composition.
     /// Immutable access lets reaction/flow consumers validate common laws
     /// without introducing a second gas state or changing accepted storage.
@@ -138,17 +160,19 @@ impl ClosedGasParcel {
                 .filter(|(axis, _)| axis.as_str() != "temperature" && axis.as_str() != "pressure")
                 .map(|(axis, value)| (axis.as_str(), value.to_bits()))
         }
+        let same_context = Arc::ptr_eq(&self.parcel.base_point, &after.parcel.base_point)
+            || (self.parcel.base_point.axis_quantities() == after.parcel.base_point.axis_quantities()
+                && auxiliary(&self.parcel.base_point).eq(auxiliary(&after.parcel.base_point)));
         if self.mass_kg().to_bits() != after.mass_kg().to_bits()
             || self.model() != after.model()
-            || self.point().axis_quantities() != after.point().axis_quantities()
-            || !auxiliary(self.point()).eq(auxiliary(after.point()))
+            || !same_context
         {
             return Err(GasEnergyError::Invalid(
                 "stored gas increment needs unchanged mass, source model and auxiliary conditions",
             ));
         }
-        let before_t = self.state().state().temperature;
-        let after_t = after.state().state().temperature;
+        let before_t = self.gas_state().temperature;
+        let after_t = after.gas_state().temperature;
         let change = self.mass_kg() * self.model().thermodynamics()
             .specific_internal_energy_change(
                 fs_qty::Temperature::new(before_t), fs_qty::Temperature::new(after_t),
@@ -228,12 +252,12 @@ impl ClosedGasParcel {
             ));
         }
         let solved = old.model.reconstruct_density_internal_energy_increment(
-            &old.point, density, requested, controls, &mut cancelled,
+            old.point(), density, requested, controls, &mut cancelled,
         )?;
         let state = solved.state();
         let stored = old.mass_kg * old.model.thermodynamics()
             .specific_internal_energy_change(
-                fs_qty::Temperature::new(old.state.state().temperature),
+                fs_qty::Temperature::new(old.gas_state().temperature),
                 fs_qty::Temperature::new(state.state().temperature),
             ).map_err(|error| crate::thermochemical_gas::failure(
                 "frozen volume/energy coordinate", error,
@@ -243,10 +267,14 @@ impl ClosedGasParcel {
                 "frozen endpoint does not retain the original caloric increment",
             ));
         }
-        let mut parcel = old.clone();
-        parcel.point = updated_point(&old.point, state.state().temperature, state.state().pressure)?;
-        parcel.state = state.clone();
-        parcel.volume_m3 = volume_m3;
+        let point = updated_point(old.point(), state.state().temperature, state.state().pressure)?;
+        let parcel = IsochoricGasParcel::from_resolved(
+            old.model.clone(),
+            point,
+            state.clone(),
+            old.mass_kg,
+            volume_m3,
+        );
         poll(&mut cancelled)?;
         Ok((Self::from_isochoric(parcel), stored))
     }
@@ -270,7 +298,7 @@ impl ClosedGasParcel {
         controls.validate()?;
         poll(&mut cancelled).map_err(map_context)?;
         let old = &self.parcel;
-        let temperature = old.state.state().temperature;
+        let temperature = old.gas_state().temperature;
         if !positive(volume_m3) || temperature < controls.minimum_temperature_k
             || temperature > controls.maximum_temperature_k
         {
@@ -293,7 +321,7 @@ impl ClosedGasParcel {
         if !positive(density) || density == old.mass_kg / old.volume_m3 {
             return Err(GasEntropyError::Invalid("volume change does not give a representable positive density change"));
         }
-        let solved = old.model.reconstruct_density_entropy_change(&old.point, density,
+        let solved = old.model.reconstruct_density_entropy_change(old.point(), density,
             0.0, controls, &mut cancelled)?;
         let stored = old.mass_kg * old.model.thermodynamics().specific_internal_energy_change(
             fs_qty::Temperature::new(temperature),
@@ -308,15 +336,14 @@ impl ClosedGasParcel {
         {
             return Err(GasEntropyError::Invalid("isentropic volume work or entropy balance is unrepresentable/inconsistent"));
         }
-        let point = updated_point(&old.point, solved.state().state().temperature,
+        let point = updated_point(old.point(), solved.state().state().temperature,
             solved.state().state().pressure).map_err(map_context)?;
         report.stored_energy_change_j = stored;
         report.work_by_gas_j = -stored;
         report.entropy_change_j_k = entropy_change;
         report.iterations = solved.iterations();
         poll(&mut cancelled).map_err(map_context)?;
-        self.parcel.state = solved.into_state();
-        self.parcel.point = point;
+        self.parcel.replace_resolved(point, solved.into_state());
         self.parcel.volume_m3 = volume_m3;
         Ok(report)
     }

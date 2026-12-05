@@ -91,6 +91,21 @@ pub const LOWERING_RECEIPT_SCHEMA: &str = "frankensim.lowering_receipt.v1";
 pub const HEAT_ROUTE_FAMILY: &str = "heat-route";
 /// Dispatch family of a card-less [`DraftInterfaceKind::ShearFilm`].
 pub const SHEAR_FILM_FAMILY: &str = "shear-film";
+
+/// Dispatch family of a cylindrical/Sommerfeld journal bearing declared on
+/// [`DraftInterfaceKind::ShearFilm`] via `inner_radius` (or `inner-radius`).
+pub const JOURNAL_BEARING_FAMILY: &str = "journal-bearing";
+
+/// Whether a [`DraftInterfaceKind::ShearFilm`] carries cylindrical journal
+/// bearing geometry (`inner_radius` / `inner-radius`) rather than a flat shear
+/// area.
+pub(crate) fn is_journal_bearing_shear_film(
+    state: &[(fs_scenario::assembly::ParameterKey, QtyAny)],
+) -> bool {
+    state
+        .iter()
+        .any(|(k, _)| matches!(k.name.as_str(), "inner_radius" | "inner-radius"))
+}
 /// Dispatch family of a card-less [`DraftInterfaceKind::TemperatureSource`].
 pub const TEMPERATURE_SOURCE_FAMILY: &str = "temperature-source";
 /// Dispatch family of a card-less [`DraftInterfaceKind::PistonFace`].
@@ -1796,6 +1811,13 @@ impl LoweringGraph {
     #[must_use]
     pub fn builder(&self) -> &SystemBuilder {
         &self.builder
+    }
+
+    /// Mark a declared source index as consumed natively by a part or owner
+    /// constructor, recording its [`SourceLoweringReceipt`] directly.
+    #[cfg_attr(not(feature = "slices"), allow(dead_code))]
+    pub(crate) fn consume_source(&mut self, index: usize, receipt: SourceLoweringReceipt) {
+        self.consumed_sources.insert(index, receipt);
     }
 
     /// Take a live value for a declared constant source. Only owner constructors
@@ -3767,9 +3789,13 @@ impl LoweringRegistry {
                         ResolvedInterfaceCard::None,
                         None,
                     ),
-                    DraftInterfaceKind::ShearFilm { third_body, .. } => (
+                    DraftInterfaceKind::ShearFilm { third_body, state } => (
                         None,
-                        SHEAR_FILM_FAMILY.to_owned(),
+                        if is_journal_bearing_shear_film(state) {
+                            JOURNAL_BEARING_FAMILY.to_owned()
+                        } else {
+                            SHEAR_FILM_FAMILY.to_owned()
+                        },
                         ResolvedInterfaceCard::None,
                         Some(third_body.material_card),
                     ),
@@ -4991,8 +5017,9 @@ fn resolve_linear_expansion_scale(
     Ok(Some(lambda))
 }
 
-/// `[rho, vol]` about the unit axis `n` of its joint `joint`: a box, whose inertia
-/// `J` about its centroid, its pivot, is closed-form along its body axes.
+/// `[rho, vol]` about the unit axis `n` of its joint `joint`: a primitive
+/// solid (`Box`, `Cylinder`, or `Sphere`) whose principal inertia tensor `J`
+/// about its centroidal pivot is closed-form along its body axes.
 fn revolute_mass(
     ctx: &PartLoweringContext<'_>,
     [rho, vol]: [f64; 2],
@@ -5002,31 +5029,51 @@ fn revolute_mass(
     scope: &str,
     recorder: &mut ProvenanceRecorder,
 ) -> Result<Mass, LoweringError> {
-    let DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }) = &ctx.part.geometry
-    else {
-        return Err(LoweringError::Invalid {
-            item: scope.to_owned(),
-            detail: "a revolute child needs a box, whose inertia about its centroid, its \
-                     pivot, is closed-form"
-                .to_owned(),
-        });
+    let (j, j_formula, j_scaled_formula) = match &ctx.part.geometry {
+        DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }) => {
+            let [x, y, z] = [lx.value, ly.value, lz.value].map(|l| l * l);
+            (
+                [y + z, x + z, x + y].map(|s| vol * s / 12.0),
+                "I = density * n^T J n, J = V diag(ly^2 + lz^2, lx^2 + lz^2, lx^2 + ly^2) / 12",
+                "I = lambda^2 * density * n^T J n, J = V diag(ly^2 + lz^2, lx^2 + lz^2, lx^2 + ly^2) / 12",
+            )
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { radius, height }) => {
+            let r2 = radius.value * radius.value;
+            let h2 = height.value * height.value;
+            let j_trans = vol * (3.0 * r2 + h2) / 12.0;
+            let j_axial = 0.5 * vol * r2;
+            (
+                [j_trans, j_trans, j_axial],
+                "I = density * n^T J n, J = V diag((3 r^2 + h^2)/12, (3 r^2 + h^2)/12, r^2/2)",
+                "I = lambda^2 * density * n^T J n, J = V diag((3 r^2 + h^2)/12, (3 r^2 + h^2)/12, r^2/2)",
+            )
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Sphere { radius }) => {
+            let j_iso = 0.4 * vol * radius.value * radius.value;
+            (
+                [j_iso, j_iso, j_iso],
+                "I = density * (2/5) V r^2",
+                "I = lambda^2 * density * (2/5) V r^2",
+            )
+        }
+        _ => {
+            return Err(LoweringError::Invalid {
+                item: scope.to_owned(),
+                detail: "a revolute child needs a box, cylinder, or sphere whose inertia about \
+                         its centroid, its pivot, is closed-form"
+                    .to_owned(),
+            });
+        }
     };
     for (i, n_i) in n.iter().enumerate() {
         let (name, field) = (format!("axis_unit[{i}]"), format!("axis[{i}]"));
         recorder.record_declared_field(name, *n_i, Dims::NONE, joint, field);
     }
-    let [x, y, z] = [lx.value, ly.value, lz.value].map(|l| l * l);
-    let j = [y + z, x + z, x + y].map(|s| vol * s / 12.0);
     let base_inertia = rho * j.iter().zip(n).map(|(j, n)| j * n * n).sum::<f64>();
     let (inertia, inertia_formula) = match scale {
-        Some(lambda) => (
-            base_inertia * lambda * lambda,
-            "I = lambda^2 * density * n^T J n, J = V diag(ly^2 + lz^2, lx^2 + lz^2, lx^2 + ly^2) / 12",
-        ),
-        None => (
-            base_inertia,
-            "I = density * n^T J n, J = V diag(ly^2 + lz^2, lx^2 + lz^2, lx^2 + ly^2) / 12",
-        ),
+        Some(lambda) => (base_inertia * lambda * lambda, j_scaled_formula),
+        None => (base_inertia, j_formula),
     };
     recorder.record_geometry_derived(
         "moment_of_inertia",
@@ -7391,7 +7438,7 @@ fn first_power_port(
         .or_else(|| graph.resolve_entity_port(catalog, entity, "b"))
 }
 
-fn attach_mech_endpoint(
+pub(crate) fn attach_mech_endpoint(
     graph: &mut LoweringGraph,
     catalog: &EntityCatalog,
     entity: EntityId,
@@ -7522,6 +7569,131 @@ fn lower_acoustic_string_family(
     let tension_n = acoustic_param(ctx.member, "tension_n", &mut recorder)?;
     let linear_density = acoustic_param(ctx.member, "linear_density_kg_m", &mut recorder)?;
     let damping = acoustic_param(ctx.member, "modal_damping_n_s_m", &mut recorder)?;
+
+    // Multi-mode SoA ModalBank fusion when `mode_count >= 2` is declared on an
+    // uncoupled string member (bead frankensim-rc-1109-root-3gc12.15.8).
+    if let Some(&(count_f, _)) = ctx.member.parameters.get("mode_count") {
+        if !(count_f.is_finite()
+            && count_f >= 1.0
+            && count_f <= 512.0
+            && (count_f - count_f.round()).abs() <= 1.0e-12)
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("mode_count must be an integer in 1..=512, got {count_f}"),
+            });
+        }
+        let mode_count = count_f.round() as usize;
+        if mode_count >= 2 {
+            if ctx.member.coupled_to.is_some() {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "multi-mode ModalBank string lowering currently supports uncoupled strings only"
+                        .to_owned(),
+                });
+            }
+            let pluck_fraction = match ctx.member.parameters.get("pluck_fraction") {
+                Some(&(val, dims)) => {
+                    if !(val.is_finite() && val > 0.0 && val < 1.0) {
+                        return Err(LoweringError::Invalid {
+                            item: scope,
+                            detail: format!(
+                                "pluck_fraction must lie strictly in (0, 1), got {val}"
+                            ),
+                        });
+                    }
+                    recorder.record_declared_field(
+                        "pluck_fraction",
+                        val,
+                        dims,
+                        &scope,
+                        "pluck_fraction",
+                    );
+                    val
+                }
+                None => 0.5,
+            };
+            let m_mode = 0.5 * linear_density * length_m;
+            let k1 = 0.5 * PI * PI * tension_n / length_m;
+            let mut masses = Vec::with_capacity(mode_count);
+            let mut stiffnesses = Vec::with_capacity(mode_count);
+            let mut dampings = Vec::with_capacity(mode_count);
+            let mut participation = Vec::with_capacity(mode_count);
+            for n in 1..=mode_count {
+                let nf = n as f64;
+                masses.push(m_mode);
+                stiffnesses.push(nf * nf * k1);
+                dampings.push(damping);
+                participation.push((nf * PI * pluck_fraction).sin());
+            }
+            let bank = crate::elements::ModalBank::new(
+                PortKind::MechanicalForceVelocity,
+                masses,
+                stiffnesses,
+                dampings,
+                participation,
+            )
+            .map_err(|source| LoweringError::Element {
+                item: scope.clone(),
+                source,
+            })?;
+            let state = bank.zero_state();
+            let has_heat = bank.has_heat();
+            let bank_name = format!("{}.modal_bank", ctx.member.name);
+            let bank_node =
+                graph.add_with_tangent_and_residual(&bank_name, None, bank, state)?;
+            let bank_p0 = graph.port(bank_node, "p0")?;
+            let is_coupled_target = ctx
+                .spec
+                .members
+                .iter()
+                .any(|other| other.coupled_to.as_deref() == Some(ctx.member.name.as_str()));
+            if let Some(target_name) = &ctx.member.coupled_to {
+                let target_port =
+                    ctx.member_ports
+                        .get(target_name)
+                        .copied()
+                        .ok_or_else(|| LoweringError::Invalid {
+                            item: scope.clone(),
+                            detail: format!(
+                                "coupled acoustic member '{target_name}' has not been lowered yet"
+                            ),
+                        })?;
+                let k_bridge = 0.5 * PI * PI * tension_n / length_m;
+                let b_name = format!("{}.bridge_spring", ctx.member.name);
+                let b_node = graph.add_with_tangent_and_residual(
+                    &b_name,
+                    None,
+                    Spring::new(k_bridge, 0.0).map_err(|source| LoweringError::Element {
+                        item: scope.clone(),
+                        source,
+                    })?,
+                    0.0,
+                )?;
+                let (ba, bb) = (graph.port(b_node, "a")?, graph.port(b_node, "b")?);
+                graph.attach_common_flow(bank_p0, ba, 1.0);
+                graph.attach_common_flow(target_port, bb, 1.0);
+            } else if !is_coupled_target {
+                graph.bind_zero_boundary(bank_p0);
+            }
+            if has_heat {
+                let b_heat = graph.port(bank_node, "heat")?;
+                graph.add_heat_route(
+                    b_heat,
+                    Vec::new(),
+                    Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+                    RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+                );
+            }
+            let (property_receipts, parameter_sources) = recorder.finish();
+            return Ok(LoweredAcousticMemberOutput {
+                created_nodes: vec![bank_name],
+                exposed_port: Some(bank_p0),
+                property_receipts,
+                parameter_sources,
+            });
+        }
+    }
 
     // Fundamental pinned-string modal mass (0.5 * mu * L) and stiffness (pi^2 * T / (2 * L)).
     let m_eff = 0.5 * linear_density * length_m;

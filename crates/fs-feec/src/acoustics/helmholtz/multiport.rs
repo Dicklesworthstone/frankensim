@@ -27,6 +27,8 @@ use fs_math::c64::C64;
 use fs_math::det;
 
 mod sources;
+/// Bounded sparse full-pressure solves for prescribed spatial port flows.
+pub mod sparse;
 
 /// Explicit cap on retained boundary modes. Exceeding it refuses, never truncates.
 pub const MAX_PORT_MODES: usize = 64;
@@ -51,6 +53,25 @@ impl BoundaryMode {
         Self {
             traces: faces.iter().map(|&face| (face, [1.0; 3])).collect(),
         }
+    }
+
+    fn normalized_load(
+        &self,
+        fe: &HelmholtzFe<'_>,
+    ) -> Result<(Vec<f64>, Vec<[u32; 3]>, f64), AcousticFeError> {
+        let mut load = fe.boundary_linear_load(&self.traces)?;
+        let faces: Vec<_> = self.traces.iter().map(|(face, _)| *face).collect();
+        let (_, area) = fe.boundary_load(&faces)?;
+        if !area.is_finite() || area <= 0.0 || load.iter().all(|&v| v == 0.0) {
+            return Err(invalid("interior port has no area or unresolved zero trace"));
+        }
+        for value in &mut load {
+            *value /= area;
+        }
+        if load.iter().any(|v| !v.is_finite()) || load.iter().all(|&v| v == 0.0) {
+            return Err(invalid("complete pressure port normalization is unrepresentable"));
+        }
+        Ok((load, faces, area))
     }
 }
 
@@ -240,18 +261,7 @@ impl InteriorMultiport {
         let mut physical_modes = Vec::with_capacity(ports.len());
         for port in ports {
             poll(cancelled)?;
-            let mut load = fe.boundary_linear_load(&port.traces)?;
-            let selected: Vec<_> = port.traces.iter().map(|(face, _)| *face).collect();
-            let (_, a) = fe.boundary_load(&selected)?;
-            if !a.is_finite() || a <= 0.0 || load.iter().all(|&v| v == 0.0) {
-                return Err(invalid("interior port has no area or unresolved zero trace"));
-            }
-            for value in &mut load {
-                *value /= a;
-            }
-            if load.iter().any(|v| !v.is_finite()) || load.iter().all(|&v| v == 0.0) {
-                return Err(invalid("complete pressure port normalization is unrepresentable"));
-            }
+            let (load, selected, a) = port.normalized_load(fe)?;
             physical_modes.push(physical_trace(fe, port)?);
             faces.push(selected);
             b_r.push(load);

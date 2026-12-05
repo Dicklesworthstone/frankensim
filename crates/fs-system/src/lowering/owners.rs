@@ -36,16 +36,20 @@ use crate::{HeatSink, PortRef, RouteTemperature, heat_sink};
 #[cfg(feature = "conduction-slices")]
 pub mod conduction;
 pub mod contact;
+pub mod eddy_brake;
 pub mod escapement;
 pub use escapement::ANCHOR_ESCAPEMENT_FAMILY;
 pub mod gas;
+pub mod journal;
 pub mod latch;
 pub mod mbd;
 pub mod ohmic;
 #[cfg(feature = "plate-slices")]
 pub mod plate;
+pub mod porous;
 pub mod rope;
 pub mod thermal;
+pub mod thermoelastic;
 
 /// Card family of a passive viscous bushing between two rigid bodies (a
 /// `MechanicalContact` interface).
@@ -104,6 +108,10 @@ pub fn try_register_owners(
         "fs_thermal::component::ThermalTimeline",
         "fs_gas::component::GasCavity",
         "fs_material::conductor::component::OhmicResistor",
+        "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
+        "fs_em::conduction::eddy_brake_component::EddyCurrentBrake",
+        "fs_porous::component::PorousBody1d",
+        "fs_tribo::journal::component::JournalBearing",
         "fs_dcontact::component::ContactInterface",
         "fs_system::elements::pose_gap::PoseGap",
         "fs_system::elements::electrical::IdealSwitch",
@@ -137,6 +145,10 @@ pub fn try_register_owners(
     conduction::register(registry)?;
     gas::register(registry)?;
     ohmic::register(registry)?;
+    eddy_brake::register(registry)?;
+    journal::register(registry)?;
+    porous::register(registry)?;
+    thermoelastic::register(registry)?;
     contact::register(registry)?;
     rope::register(registry)?;
     latch::register(registry)?;
@@ -379,9 +391,12 @@ pub(crate) fn is_bushing(
     {
         return true;
     }
-    let DraftInterfaceKind::ShearFilm { .. } = iface.kind else {
+    let DraftInterfaceKind::ShearFilm { state, .. } = &iface.kind else {
         return false;
     };
+    if crate::lowering::is_journal_bearing_shear_film(state) {
+        return false;
+    }
     let is_free_rigid = |end| {
         let Some(idx) = owning_part(input, end) else {
             return false;
@@ -437,10 +452,14 @@ fn select_loss_routes(
     draft: &DraftAssembly,
     _cards: &CardStore,
 ) -> Result<Vec<GroupSelection>, LoweringError> {
+    let input = draft.input();
     let mut selection = GroupSelection::default();
-    let routes = draft.input().interfaces.iter().enumerate();
+    let routes = input.interfaces.iter().enumerate();
     let source = |iface: &DraftInterfaceDecl| iface.kind == DraftInterfaceKind::TemperatureSource;
-    let routes = routes.filter(|(_, iface)| route_state(iface).is_some() || source(iface));
+    let routes = routes.filter(|(_, iface)| {
+        (route_state(iface).is_some() && !journal::is_journal_heat_route(input, iface))
+            || source(iface)
+    });
     let routes = routes.map(|(index, _)| index);
     selection.interfaces = routes.collect();
     let found = !selection.interfaces.is_empty();

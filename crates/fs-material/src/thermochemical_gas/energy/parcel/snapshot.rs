@@ -151,13 +151,13 @@ impl ClosedGasParcel {
                 "open gas snapshot density disagrees with its mass and volume",
             ));
         }
-        let state = Self::from_isochoric(IsochoricGasParcel {
+        let state = Self::from_isochoric(IsochoricGasParcel::from_resolved(
             model,
             point,
-            state: resolved,
-            mass_kg: mass,
-            volume_m3: volume,
-        });
+            resolved,
+            mass,
+            volume,
+        ));
         let mut rebuilt = Vec::with_capacity(words.len());
         self.encode_inventory_state(&state, &mut rebuilt)?;
         if rebuilt != words {

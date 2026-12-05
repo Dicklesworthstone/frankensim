@@ -1029,6 +1029,30 @@ impl PorousMaterialSpec {
         })
     }
 
+    /// Rigid, inert 99%-water Stefan phase-change slab preset with freezing
+    /// point `t_freeze_k` [K] and zero capillary/ALE/reaction transport.
+    pub fn stefan_water_slab(t_freeze_k: f64) -> Result<Self, PorousError> {
+        let mut mat = Self::lean_beef()?;
+        mat.proximate = ProximateComposition::new(
+            ProximateFractions {
+                water: 0.99,
+                protein: 0.01,
+                fat: 0.0,
+                carbohydrate: 0.0,
+                fiber: 0.0,
+                ash: 0.0,
+            },
+            0.0,
+            t_freeze_k,
+        )?;
+        mat.initial_gas_volume_fraction = 0.01;
+        mat.capillary = CapillaryClosureSpec::zero_transport();
+        mat.ale = AleDeformationSpec::rigid();
+        mat.kinetics = KineticsPack::inert();
+        mat.luikov = LuikovCouplingSpec::disabled();
+        Ok(mat)
+    }
+
     /// Yeast bread dough preset (42% water, 9% protein, 2% fat, 45% carb, 1% fiber, 1% ash,
     /// 6% fermentable glucose of dry solids, initial air porosity 0.18).
     pub fn bread_dough() -> Result<Self, PorousError> {

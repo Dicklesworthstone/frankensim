@@ -86,6 +86,8 @@ use crate::ledger::Sum;
 
 mod affine_signal;
 pub use affine_signal::AffineSignal;
+mod chain_bank;
+pub use chain_bank::{LumpedChainBank, LumpedChainState};
 mod node;
 pub use node::HeatNode;
 mod conductance_matrix;
@@ -110,6 +112,8 @@ mod gap_field;
 pub use gap_field::{GapField, GapFieldState};
 mod lookup_signal;
 pub use lookup_signal::LookupSignal;
+mod modal_bank;
+pub use modal_bank::{ModalBank, ModalBankState};
 mod modulated_transformer;
 pub use modulated_transformer::ModulatedTransformer;
 mod multiport_inertia;

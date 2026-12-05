@@ -16,7 +16,8 @@ use fs_ports::component::{
 };
 use fs_ports::{PortKind, StableId};
 use fs_system::elements::{
-    Damper, Force, HeatCapacity, Mass, Motion, Slider, Slip, SourceAccount, Spring, Waveform,
+    Damper, Force, HeatCapacity, LumpedChainBank, LumpedChainState, Mass, ModalBank,
+    ModalBankState, Motion, Slider, Slip, SourceAccount, Spring, Waveform,
 };
 use fs_system::{
     AitkenConfig, BlockSolverPolicy, IqnIlsConfig, RouteTemperature, System, SystemBuilder,
@@ -605,6 +606,112 @@ fn conformance_zero_alloc_gate_passes_clean_elements_and_catches_allocating_fixt
             cx,
         )
         .expect("Damper::propose allocates zero bytes");
+
+        // Contiguous SoA ModalBank (64 damped modes) + sealed System zero-alloc gate (.15.8).
+        let n_modes = 64;
+        let bank = ModalBank::new(
+            PortKind::MechanicalForceVelocity,
+            vec![1.0; n_modes],
+            (0..n_modes).map(|k| 100.0 * ((k + 1) as f64).powi(2)).collect(),
+            vec![0.05; n_modes],
+            vec![1.0; n_modes],
+        )
+        .unwrap();
+        let bank_s0 = ModalBankState::zeros(n_modes);
+        let bank_stale = ModalBankState::new(vec![0.1; n_modes], vec![-0.2; n_modes]).unwrap();
+        check_zero_alloc_propose(
+            &bank,
+            &Case {
+                state: &bank_s0,
+                stale: &bank_stale,
+                dt_s: DT_S,
+                inputs: &[2.5, 300.0],
+            },
+            2,
+            50,
+            |f| allocations_of(f),
+            cx,
+        )
+        .expect("ModalBank::propose allocates zero bytes");
+        {
+            let mut b = SystemBuilder::new();
+            let mb = b.add_with_tangent_and_stage_residual("mb", bank, bank_s0).unwrap();
+            let drv = b
+                .add_with_tangent_and_stage_residual(
+                    "drv",
+                    Force::new(Waveform::constant(1.5).unwrap()),
+                    SourceAccount::default(),
+                )
+                .unwrap();
+            let hc = b
+                .add_with_tangent_and_stage_residual("hc", HeatCapacity::new(500.0).unwrap(), 300.0)
+                .unwrap();
+            b.bond(b.port(mb, "p0").unwrap(), b.port(drv, "p").unwrap()).unwrap();
+            b.bond(b.port(mb, "heat").unwrap(), b.port(hc, "heat").unwrap()).unwrap();
+            let mut sys = b.seal().unwrap();
+            assert!(sys.guess(sys.port(mb, "heat").unwrap(), &[300.0]));
+            assert!(sys.execution_plan().blocks[0].linear_core_cached);
+            for _ in 0..3 {
+                sys.step(DT_S, cx).unwrap();
+            }
+            let allocs = allocations_of(|| {
+                for _ in 0..20 {
+                    sys.step(DT_S, cx).unwrap();
+                }
+            });
+            assert_eq!(allocs, 0, "damped ModalBank warm System::step must allocate zero bytes");
+        }
+
+        // Contiguous SoA LumpedChainBank (48 damped masses, O(N) Thomas solve) zero-alloc gate (.15.8).
+        let n_chain = 48;
+        let chain = LumpedChainBank::grounded(
+            PortKind::MechanicalForceVelocity,
+            vec![0.25; n_chain],
+            vec![1_000.0; n_chain],
+            vec![0.5; n_chain],
+        )
+        .unwrap();
+        let chain_s0 = LumpedChainState::zeros(n_chain);
+        let chain_stale =
+            LumpedChainState::new(vec![0.01; n_chain], vec![0.2; n_chain], vec![0.0; n_chain])
+                .unwrap();
+        check_zero_alloc_propose(
+            &chain,
+            &Case {
+                state: &chain_s0,
+                stale: &chain_stale,
+                dt_s: DT_S,
+                inputs: &[0.5, 300.0],
+            },
+            2,
+            50,
+            |f| allocations_of(f),
+            cx,
+        )
+        .expect("LumpedChainBank::propose allocates zero bytes");
+        {
+            let mut b = SystemBuilder::new();
+            let cb = b
+                .add_with_tangent_and_stage_residual("cb", chain, chain_s0)
+                .unwrap();
+            let hc = b
+                .add_with_tangent_and_stage_residual("hc", HeatCapacity::new(500.0).unwrap(), 300.0)
+                .unwrap();
+            b.boundary(b.port(cb, "a").unwrap(), Box::new(|_, _, v| v[0] = 0.25))
+                .unwrap();
+            b.bond(b.port(cb, "heat").unwrap(), b.port(hc, "heat").unwrap()).unwrap();
+            let mut sys = b.seal().unwrap();
+            assert!(sys.guess(sys.port(cb, "heat").unwrap(), &[300.0]));
+            for _ in 0..3 {
+                sys.step(DT_S, cx).unwrap();
+            }
+            let allocs = allocations_of(|| {
+                for _ in 0..20 {
+                    sys.step(DT_S, cx).unwrap();
+                }
+            });
+            assert_eq!(allocs, 0, "damped LumpedChainBank warm System::step must allocate zero bytes");
+        }
 
         // Deliberately allocating fixture MUST fail the conformance-kit gate.
         let leaky = AllocatingDamper::new(1.5);
