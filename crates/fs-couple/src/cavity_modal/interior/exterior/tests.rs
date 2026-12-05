@@ -753,9 +753,24 @@ fn full_pressure_cap_and_source_gas_are_enforced_before_binding() {
     let gate = CancelGate::new();
     let mut limit = budget();
     limit.maximum_pressure_dofs = fe.ndof() - 1;
+    const PRESSURE_CAP: &str = "original pressure field exceeds its declared DOF limit";
     assert!(matches!(
         RadiatingInterior::new(&fe, &ports, &[2, 3, 4], &exterior, &gas, None, limit, &gate),
-        Err(RadiationError::Interior(_))
+        Err(RadiationError::Invalid(PRESSURE_CAP))
+    ));
+    assert!(matches!(
+        SparseRadiatingInterior::new(
+            &fe,
+            &ports,
+            &[2, 3, 4],
+            &exterior,
+            &gas,
+            None,
+            limit,
+            sparse_limits(),
+            &gate
+        ),
+        Err(RadiationError::Invalid(PRESSURE_CAP))
     ));
     let warmer = GasState::try_new(&GasSpec::dry_air_ussa1976(), 310.15, 101325.0).unwrap();
     assert!(matches!(
