@@ -396,8 +396,10 @@ fn exhausted_coupling_and_late_electrical_refusals_publish_no_heated_state() {
 #[test]
 fn current_feedback_and_spatial_conduction_match_a_three_cell_energy_system() {
     let (domain, solids, electric, k) = bar();
-    let law = EquilibriumEnthalpyPhaseCurve::try_new(
+    // A solid-only chart: try_new admits only curves that end fully liquid.
+    let law = EquilibriumEnthalpyPhaseCurve::try_single_phase(
         ContentHash([0xE3; 32]),
+        SolidLiquidPhase::Solid,
         [(-200.0, 200.0), (400.0, 500.0)]
             .map(
                 |(specific_enthalpy_j_kg, temperature_k)| EnthalpyPhaseKnot {
@@ -573,8 +575,10 @@ fn radiating_current_feedback_closes_latent_contact_and_thermostat_energy() {
 fn radiating_electrothermal_endpoint_matches_independent_quartic_balance() {
     let (domain, solids, electric, k, mut setup, radiation) = exposed_bar();
     setup.fixed_temperature.extend([(0, 300.0), (2, 300.0)]);
-    let law = EquilibriumEnthalpyPhaseCurve::try_new(
+    // A solid-only chart: try_new admits only curves that end fully liquid.
+    let law = EquilibriumEnthalpyPhaseCurve::try_single_phase(
         ContentHash([0xE4; 32]),
+        SolidLiquidPhase::Solid,
         [(-200.0, 200.0), (400.0, 500.0)]
             .map(
                 |(specific_enthalpy_j_kg, temperature_k)| EnthalpyPhaseKnot {

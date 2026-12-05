@@ -174,6 +174,8 @@ fn card_with_swelling(diffusivity: [f64; 2], elastic_upper: f64, beta: [f64; 3])
     for (key,value) in fs_material::state_point::ORTHOTROPIC_HYGROSCOPIC_EXPANSION_PROPERTIES.into_iter().zip(beta) {
         add(key, Dims::NONE, value, value, 0.0, 0.3);
     }
+    // fs-matdb refuses LinearInside on a scalar (no knot span); the datum is
+    // a plateau over its validity box.
     claims.insert_claim(PropertyClaim {
         key: PropertyKey::with_quantity(fs_material::state_point::HYGROSCOPIC_REFERENCE_MOISTURE_PROPERTY,
             qty(QuantityKind::Moisture(MoistureBasis::DryMass))),
@@ -181,7 +183,7 @@ fn card_with_swelling(diffusivity: [f64; 2], elastic_upper: f64, beta: [f64; 3])
         validity: ValidityDomain::unconstrained().with_quantity("moisture_content",
             qty(QuantityKind::Moisture(MoistureBasis::DryMass)), 0.0, 0.3)
             .with_quantity("temperature", qty(QuantityKind::AbsoluteTemperature),293.15,293.15),
-        uncertainty: UncertaintyModel::Unstated, interpolation: InterpolationPolicy::LinearInside,
+        uncertainty: UncertaintyModel::Unstated, interpolation: InterpolationPolicy::ConstantWithinValidity,
         observations: vec![], provenance: Provenance { source: "authored stress-free moisture datum".into(),
             license: "CC0-1.0".into(), artifact: None },
     }).unwrap();

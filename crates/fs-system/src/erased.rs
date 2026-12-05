@@ -134,6 +134,8 @@ pub(crate) trait Node {
     fn state_dimensions(&self) -> Option<Dims>;
     fn class(&self) -> Class;
     fn end_of_step(&self, port: usize) -> EndOfStep;
+    fn output_input_mask(&self, output_port: usize) -> u64;
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64;
     fn has_tangent(&self) -> bool;
     fn clone_state(&self, state: &dyn Any) -> Result<Box<dyn Any>, OwnerError>;
     /// The charter of the component's state codec, if it declares one.
@@ -328,6 +330,14 @@ macro_rules! mandatory_tier {
 
         fn end_of_step(&self, port: usize) -> EndOfStep {
             self.0.end_of_step(port)
+        }
+
+        fn output_input_mask(&self, output_port: usize) -> u64 {
+            self.0.output_input_mask(output_port)
+        }
+
+        fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+            self.0.output_nonlinear_mask(output_port)
         }
 
         fn clone_state(&self, state: &dyn Any) -> Result<Box<dyn Any>, OwnerError> {

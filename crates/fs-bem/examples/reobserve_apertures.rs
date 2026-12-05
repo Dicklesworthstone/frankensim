@@ -7,6 +7,7 @@
 //! A tab-separated `wall_binding\tprojected` body row selects area-projected
 //! cylindrical wall traces for both `bake` and `harmonics`.
 //! `projected_with_end_rim` also fits the end-cap mesh to the declared mouth radius.
+//! `projected_aligned` also places axial stations on the aperture-window boundaries.
 //! The optional `wall_refinement` row supplies levels, neighbor layers and a
 //! maximum panel count for those projected traces.
 //! The optional `solver\titerative\tORDER\tLEAF_CAPACITY\tGMRES_TOL` row
@@ -44,7 +45,7 @@ use fs_bem::helmholtz::{
 use fs_bem::lathed_apertures::{
     LathedApertureBody, LathedApertureSpec, WallAperture, lathed_aperture_body,
     lathed_aperture_body_projected, lathed_aperture_body_projected_refined,
-    lathed_aperture_body_with_end_rim,
+    lathed_aperture_body_with_aligned_stations, lathed_aperture_body_with_end_rim,
 };
 use fs_bem::observation_transfers::{
     BemObservation, IterativeBoundaryObservation, IterativeDirectivityOptions,
@@ -104,6 +105,7 @@ enum WallBinding {
     Centroid,
     Projected,
     ProjectedWithEndRim,
+    ProjectedAligned,
 }
 
 struct Floor {
@@ -126,6 +128,13 @@ impl Body {
                 refinement,
                 &CancelGate::new_clock_free(),
             ),
+            (WallBinding::ProjectedAligned, refinement) => {
+                lathed_aperture_body_with_aligned_stations(
+                    &self.spec,
+                    refinement,
+                    &CancelGate::new_clock_free(),
+                )
+            }
         };
         let mut mesh = result.map_err(|e| format!("mesh: {e}"))?;
         if self.obstacles.is_empty() && self.floor.is_none() {
@@ -435,6 +444,7 @@ fn parse_body(text: &str) -> Res<Body> {
                     "centroid" => WallBinding::Centroid,
                     "projected" => WallBinding::Projected,
                     "projected_with_end_rim" => WallBinding::ProjectedWithEndRim,
+                    "projected_aligned" => WallBinding::ProjectedAligned,
                     _ => return Err(format!("body: unknown wall binding {:?}", f[1])),
                 });
             }

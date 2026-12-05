@@ -37,7 +37,7 @@ fs-exec = { path = "../fs-exec" }
 fs-gas = { path = "../fs-gas", features = ["component"], optional = true }
 fs-la = { path = "../fs-la" }
 fs-matdb = { path = "../fs-matdb" }
-fs-material = { path = "../fs-material", optional = true }
+fs-material = { path = "../fs-material", features = ["component"], optional = true }
 fs-math = { path = "../fs-math" }
 fs-mbd = { path = "../fs-mbd", optional = true }
 fs-modal = { path = "../fs-modal", optional = true }

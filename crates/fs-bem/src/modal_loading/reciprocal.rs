@@ -1,7 +1,9 @@
 //! Original reciprocal P1/P0 source, under the same matrix admission, its direct-row
 //! reciprocity bound and passivity floor scaled to the dense solve ([`dense_reciprocity_bound`]).
 use super::*;
-use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers};
+use crate::reciprocal_radiation::{
+    Budget, ReciprocalPreparation, on_frequency_workers, reciprocal_frequency_workers,
+};
 
 /// Numerical diagnostics from the actual variational source, not collocation
 /// condition probes. Flux/residual checks concern this discrete operator.
@@ -9,12 +11,25 @@ use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers};
 pub struct ReciprocalLoadingDiagnostics {
     pub angular_refinement: u32,
     pub unknowns: usize,
+    /// Logical static cache size for the admitted geometry.
     pub cache_bytes: usize,
     pub frequency_work: u64,
     pub sweep_work: u64,
     pub minimum_panels_per_wavelength: f64,
     pub maximum_backward_residual: f64,
     pub maximum_flux_balance: f64,
+}
+
+impl ReciprocalLoadingDiagnostics {
+    fn include_checks(&mut self, checks: &[[f64; 3]]) {
+        for &[panels_per_wavelength, backward_residual, flux_balance] in checks {
+            self.minimum_panels_per_wavelength = self
+                .minimum_panels_per_wavelength
+                .min(panels_per_wavelength);
+            self.maximum_backward_residual = self.maximum_backward_residual.max(backward_residual);
+            self.maximum_flux_balance = self.maximum_flux_balance.max(flux_balance);
+        }
+    }
 }
 
 /// Complete unchanged impedance rows and the owner that computed their work.
@@ -102,15 +117,16 @@ fn kept_frequency(entry:&[u8],identity:&ContentHash,index:usize,ports:usize) -> 
 /// This is the original owner's bounded, below-resonance chart, with no fallback.
 ///
 /// Inside [`helmholtz::with_dense_workers`] the frequencies are solved on the
-/// declared workers; the result, and the refusal returned, are bit-identical
-/// for every count. Each frequency in flight holds its own dense operator and
+/// declared workers. Large factorizations can retain multiple workers per
+/// frequency. The result and refusal are bit-identical for every count.
+/// Each frequency in flight holds its own dense operator and
 /// factor, about 32 n^2 bytes for n [`ReciprocalLoadingDiagnostics::unknowns`].
 /// The caller's cancellation is then polled about every 20 ms while they run.
 ///
 /// With `kept`, each frequency's solve is kept under its [`sweep_frequency_key`] once solved, and read in
-/// place of solving it again, so a stopped sweep resumes. Every check and refusal runs on the kept bits as
-/// on a fresh solve's, so the result and the refusal are the one-run sweep's. An entry that does not
-/// decode completely refuses, and nothing is solved behind it.
+/// place of solving it again, so a stopped sweep resumes. The complete kept prefix is admitted before
+/// static pair integration. A fully kept sweep needs only geometry admission and the original row
+/// checks. An entry that does not decode completely refuses, and nothing is solved behind it.
 #[allow(clippy::too_many_arguments)]
 pub fn modal_radiation_loading_reciprocal(
     surface: &SpherePanels, shapes: &[Vec<f64>], omegas: &[f64], medium: Medium,
@@ -134,9 +150,9 @@ pub fn modal_radiation_loading_reciprocal(
     }
     fs_la::eigen::admit_jacobi_eigh(modes).map_err(|_|
         ModalLoadingError::Invalid("modal resistance eigenproblem exceeds work envelope"))?;
-    let owner = Prepared::new(surface,omegas[omegas.len()-1]/medium.sound_speed,
+    let preparation = ReciprocalPreparation::admit(surface,omegas[omegas.len()-1]/medium.sound_speed,
         budget,&mut cancelled)?;
-    let frequency_work = owner.velocity_port_work(modes)?;
+    let frequency_work = preparation.velocity_port_work(modes)?;
     if frequency_work > budget.maximum_work {
         return Err(ModalLoadingError::Invalid("complete reciprocal source exceeds per-frequency allowance"));
     }
@@ -144,62 +160,87 @@ pub fn modal_radiation_loading_reciprocal(
         .ok_or(ModalLoadingError::Invalid("reciprocal sweep work overflow"))?;
     let declaration_hash = reciprocal_loading_declaration(surface,shapes,omegas,medium,
         budget.angular_refinement,provenance,maximum_matrix_entries)?;
-    let refs: Vec<_> = shapes.iter().map(Vec::as_slice).collect();
+    let unknowns = preparation.unknowns();
     let mut diagnostics = ReciprocalLoadingDiagnostics {
-        angular_refinement:budget.angular_refinement,unknowns:owner.unknowns(),
-        cache_bytes:owner.cache_bytes(),frequency_work,sweep_work,
+        angular_refinement:budget.angular_refinement,unknowns,
+        cache_bytes:preparation.cache_bytes(),frequency_work,sweep_work,
         minimum_panels_per_wavelength:f64::INFINITY,
         maximum_backward_residual:0.0,maximum_flux_balance:0.0,
     };
     let mut rows = reserved(omegas.len())?;
-    let read = std::sync::atomic::AtomicUsize::new(0);
-    // One frequency's whole work: its solve or the one kept for it, its solutions' checks, in order, and its row.
-    let frequency = |index:usize,omega:f64,cancelled:&mut dyn FnMut()->bool|
-        -> Result<(Vec<[f64;3]>,ModalLoadingRow),ModalLoadingError> {
-        let key = kept.map(|store|(store,sweep_frequency_key(&declaration_hash,index)));
-        let entry = match key {Some((store,key)) => store.load(&key).map_err(ModalLoadingError::Store)?, None => None};
-        let (checks,impedance) = if let Some(entry) = entry {
-            read.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-            kept_frequency(&entry,&declaration_hash,index,modes).ok_or(ModalLoadingError::Invalid(
-                "a kept sweep frequency is damaged, incomplete or another sweep's"))?
-        } else {
-            let source = owner.solve_velocity_ports(omega/medium.sound_speed,medium,&refs,cancelled)?;
-            let checks:Vec<_> = source.solutions().iter().map(|solution|
-                [solution.panels_per_wavelength,solution.backward_residual,solution.flux_balance]).collect();
-            if let Some((store,key)) = key {
-                store.keep(&key,&frequency_entry(&declaration_hash,index,&checks,source.impedance()))
-                    .map_err(ModalLoadingError::Store)?;
-            }
-            (checks,source.impedance().to_vec())
-        };
-        // The dense solve's own unknown count scales the direct-row reciprocity
-        // bound and passivity floor.
-        Ok((checks,assess(omega,impedance,modes,None,owner.unknowns())?))
+    let load = |store: &dyn SweepFrequencyStore, key: &ContentHash, index| {
+        store.load(key).map_err(ModalLoadingError::Store)?.map(|entry| {
+            kept_frequency(&entry, &declaration_hash, index, modes).ok_or(ModalLoadingError::Invalid(
+                "a kept sweep frequency is damaged, incomplete or another sweep's",
+            ))
+        }).transpose()
     };
-    let workers = helmholtz::dense_workers().min(omegas.len());
-    let mut solved = if workers > 1 {
-        on_frequency_workers(omegas,workers,&mut cancelled,&frequency)?
-    } else { Vec::new() }.into_iter();
-    for (index,&omega) in omegas.iter().enumerate() {
-        let (checks,row) = if workers > 1 {
-            solved.next().expect("every frequency up to the first failure has its outcome")?
-        } else {
+
+    if let Some(store) = kept {
+        for (index, &omega) in omegas.iter().enumerate() {
             poll(&mut cancelled)?;
-            frequency(index,omega,&mut cancelled)?
-        };
-        for [panels_per_wavelength,backward_residual,flux_balance] in checks {
-            diagnostics.minimum_panels_per_wavelength = diagnostics.minimum_panels_per_wavelength
-                .min(panels_per_wavelength);
-            diagnostics.maximum_backward_residual = diagnostics.maximum_backward_residual
-                .max(backward_residual);
-            diagnostics.maximum_flux_balance = diagnostics.maximum_flux_balance.max(flux_balance);
+            let key = sweep_frequency_key(&declaration_hash, index);
+            let Some((checks, impedance)) = load(store, &key, index)? else {
+                break;
+            };
+            rows.push(assess(omega, impedance, modes, None, unknowns)?);
+            diagnostics.include_checks(&checks);
         }
-        rows.push(row);
     }
+
+    let first_pending = rows.len();
+    let pending = &omegas[first_pending..];
+    let mut kept_frequencies = first_pending;
+    if !pending.is_empty() {
+        let owner = preparation.build(&mut cancelled)?;
+        let refs: Vec<_> = shapes.iter().map(Vec::as_slice).collect();
+        let read = std::sync::atomic::AtomicUsize::new(0);
+        let frequency = |offset: usize, omega: f64, cancelled: &mut dyn FnMut() -> bool|
+            -> Result<(Vec<[f64; 3]>, ModalLoadingRow), ModalLoadingError> {
+            let index = first_pending + offset;
+            let key = kept.map(|store| (store, sweep_frequency_key(&declaration_hash, index)));
+            let entry = match key {
+                Some((store, key)) => load(store, &key, index)?,
+                None => None,
+            };
+            let (checks, impedance) = if let Some(data) = entry {
+                read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                data
+            } else {
+                let source = owner.solve_velocity_ports(omega / medium.sound_speed, medium, &refs, cancelled)?;
+                let checks: Vec<_> = source.solutions().iter().map(|solution| [
+                    solution.panels_per_wavelength, solution.backward_residual, solution.flux_balance,
+                ]).collect();
+                if let Some((store, key)) = key {
+                    store.keep(&key, &frequency_entry(&declaration_hash, index, &checks, source.impedance()))
+                        .map_err(ModalLoadingError::Store)?;
+                }
+                (checks, source.impedance().to_vec())
+            };
+            Ok((checks, assess(omega, impedance, modes, None, unknowns)?))
+        };
+        let workers = reciprocal_frequency_workers(unknowns, pending.len());
+        let mut solved = if workers > 1 {
+            on_frequency_workers(pending, workers, &mut cancelled, &frequency)?
+        } else {
+            Vec::new()
+        }.into_iter();
+        for (offset, &omega) in pending.iter().enumerate() {
+            let (checks, row) = if workers > 1 {
+                solved.next().expect("every frequency up to the first failure has its outcome")?
+            } else {
+                poll(&mut cancelled)?;
+                frequency(offset, omega, &mut cancelled)?
+            };
+            diagnostics.include_checks(&checks);
+            rows.push(row);
+        }
+        kept_frequencies += read.load(std::sync::atomic::Ordering::Relaxed);
+    }
+
     poll(&mut cancelled)?;
     Ok(ReciprocalLoadingBake {
-        loading:ModalLoadingBake {modes,declaration_hash,rows},diagnostics,
-        kept_frequencies:read.load(std::sync::atomic::Ordering::Relaxed),
+        loading:ModalLoadingBake {modes,declaration_hash,rows},diagnostics,kept_frequencies,
     })
 }
 
@@ -230,6 +271,7 @@ pub fn reciprocal_loading_declaration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reciprocal_radiation::Prepared;
     #[test]
     fn independent_localized_ports_keep_original_reciprocal_work_without_repair() {
         let sphere = SpherePanels::icosphere(0.1,0).unwrap();
@@ -241,9 +283,21 @@ mod tests {
             maximum_work:100_000_000,angular_refinement:1};
         let omega = [300.0,900.0];
         let medium = Medium::air();
-        let bake = modal_radiation_loading_reciprocal(&surface,&shapes,&omega,medium,budget,
-            fs_blake3::hash_domain("reciprocal-loading-test",b"independent original faces"),8,None,||false).unwrap();
         let owner = Prepared::new(&surface,omega[1]/medium.sound_speed,budget,||false).unwrap();
+        let source_work = owner.frequency_work(shapes.len()).unwrap();
+        let complete_work = owner.velocity_port_work(shapes.len()).unwrap();
+        let provenance = fs_blake3::hash_domain("reciprocal-loading-test", b"independent original faces");
+        assert!(complete_work > source_work);
+
+        let mut polls = 0;
+        let refused = modal_radiation_loading_reciprocal(&surface, &shapes, &omega, medium,
+            Budget { maximum_work: source_work, ..budget }, provenance, 8, None, || { polls += 1; false });
+        assert_eq!(refused.unwrap_err(),
+            ModalLoadingError::Invalid("complete reciprocal source exceeds per-frequency allowance"));
+        assert_eq!(polls, 2, "refusal before any static pair is integrated");
+
+        let bake = modal_radiation_loading_reciprocal(&surface, &shapes, &omega, medium,
+            Budget { maximum_work: complete_work, ..budget }, provenance, 8, None, || false).unwrap();
         let refs: Vec<_> = shapes.iter().map(Vec::as_slice).collect();
         for (index,row) in bake.loading.rows().iter().enumerate() {
             let original = owner.solve_velocity_ports(omega[index]/medium.sound_speed,medium,&refs,||false).unwrap();
@@ -332,9 +386,19 @@ mod tests {
         let resumed = helmholtz::with_dense_workers(3,|| bake(Some(&store),&mut ||false)).unwrap();
         assert_eq!(bits(&resumed),bits(&one_run));
         assert_eq!((resumed.kept_frequencies,store.1.load(Relaxed),store.0.lock().unwrap().len()),(2,5,5));
-        // Every frequency kept: nothing is solved.
-        let read = bake(Some(&store),&mut ||false).unwrap();
+        // A complete store only polls at admission, once per row, and at return.
+        let mut warm_polls = 0;
+        let read = bake(Some(&store), &mut || {
+            warm_polls += 1;
+            warm_polls > omega.len() + 3
+        }).unwrap();
+        assert_eq!(warm_polls, omega.len() + 3);
         assert_eq!((bits(&read),read.kept_frequencies,store.1.load(Relaxed)),(bits(&one_run),5,5));
+        // Rows after a missing entry keep their absolute indexes and can still be reused.
+        assert!(store.0.lock().unwrap().remove(&key(1)).is_some());
+        let gapped = helmholtz::with_dense_workers(3, || bake(Some(&store), &mut || false)).unwrap();
+        assert_eq!((bits(&gapped), gapped.kept_frequencies, store.1.load(Relaxed)),
+            (bits(&one_run), 4, 6));
         // An entry with a byte changed, cut short, or another frequency's entry under its key refuses.
         let entry = store.0.lock().unwrap()[&key(3)].clone();
         let mut changed = entry.clone();

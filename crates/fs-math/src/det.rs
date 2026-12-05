@@ -328,6 +328,10 @@ fn cos_core(r: f64) -> f64 {
 /// Accurate while |x|·ulp(π/2 error) stays below the core's tolerance —
 /// the documented |x| ≤ 2²⁰ domain.
 fn reduce_pio2(x: f64) -> (f64, u8) {
+    if x.abs() < std::f64::consts::FRAC_PI_4 {
+        // The rounded quadrant index is zero. Keep the old sum's +0.0 at zero.
+        return (x + 0.0, 0);
+    }
     // fdlibm's classic 33-bit split of π/2 as EXACT bit patterns (trailing
     // zeros make j·PIO2_* exact for |j| ≤ 2²⁰); summed they carry ~99 bits,
     // so the residual reduction error stays ≈ 2⁻⁷⁹ — far below core needs.

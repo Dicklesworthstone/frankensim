@@ -78,8 +78,10 @@ fn directional_material(
         vec![],
     )
     .unwrap();
-    let curve = EquilibriumEnthalpyPhaseCurve::try_new(
+    // A solid-only chart: try_new admits only curves that end fully liquid.
+    let curve = EquilibriumEnthalpyPhaseCurve::try_single_phase(
         card.content_hash(),
+        SolidLiquidPhase::Solid,
         vec![
             EnthalpyPhaseKnot {
                 specific_enthalpy_j_kg: 0.,

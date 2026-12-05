@@ -11,7 +11,9 @@
 .system-file-row .small{overflow-wrap:anywhere;min-width:0}
 #dialog-content textarea{display:block;resize:vertical;width:100%;min-height:180px;border:1px solid var(--line);border-radius:7px;padding:12px;background:var(--input);color:var(--text);font:11px/1.65 var(--mono);tab-size:2}
 #dialog-content .error-text{color:var(--hot)}
-#system-run{margin-top:12px}
+#system-run,#assembly-run{margin-top:12px}
+.assembly-pick-grid{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:10px;margin:12px 0}
+@media(max-width:520px){.assembly-pick-grid{grid-template-columns:1fr}}
 .system-completed{border-top:1px solid var(--line);margin-top:20px;padding-top:2px}
 .system-support{border-top:1px solid var(--line-soft);margin-top:20px;padding-top:14px}
 .system-support summary{cursor:pointer;color:var(--text)}

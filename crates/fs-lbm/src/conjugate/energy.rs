@@ -349,7 +349,9 @@ pub struct EnergyReport {
     /// BiCGStab iterations, summed over all native conductivity passes.
     pub iterations: usize,
     /// Recomputed residual of the row-scaled temperature-increment system.
-    /// Linear solves report its relative norm. Unchanged endpoint probes
+    /// Linear solves report its relative norm, which exceeds the tolerance
+    /// only when the Krylov budget ended with it inside the solver's rounding
+    /// floor (`conjugate::krylov`). Unchanged endpoint probes
     /// report the roundoff-adjusted residual: `max(norm - Kelvin_roundoff, 0)`
     /// divided by the load norm (absolute when the load is zero). Authored
     /// k(T) uses the original nonlinear operator. See [`EnergyConfig::tolerance`].
@@ -1009,6 +1011,14 @@ pub(crate) fn solve_energy_inner(
         // A loose inner solve can return the unchanged warm start while a
         // local heat defect remains. Tighten only its algebraic tolerance;
         // the original physical gate and Krylov budget are never widened.
+        // An inner solve above its tolerance was accepted at its rounding
+        // floor when its Krylov budget ended (`krylov`). Stop as a Krylov
+        // refusal would: the next round re-solves this same system from the
+        // same start. The iterate is unchanged, so the refusal below reports
+        // its endpoint residual.
+        if next.report.relative_residual > linear_config.tolerance {
+            break;
+        }
         let tighter = 0.1 * linear_config.tolerance;
         if tighter == 0.0 { break; }
         linear_config.tolerance = tighter;

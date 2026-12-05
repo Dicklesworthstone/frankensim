@@ -429,12 +429,10 @@ impl System {
             // accepted state and the step only.
             let values = &self.scratch_outputs[..self.node_outputs(node).len()];
             work.found.keep_column(column, values);
-            let reading = &work.readers[work.column_readers[column].clone()];
-            for (&(_, offset, slope), &slot) in
-                reading.iter().zip(&work.slots[work.slot_start[column]..])
-            {
+            for e in work.col_active_ranges[column].clone() {
+                let (_, offset, slope) = work.readers[work.col_active_readers[e]];
                 work.condensed
-                    .subtract(slot, slope * self.scratch_outputs[offset]);
+                    .subtract(work.slots[e], slope * self.scratch_outputs[offset]);
             }
         }
         // Singular or not finite: the other components do not say what
@@ -595,11 +593,12 @@ impl System {
             }
             let values = &self.scratch_outputs[..self.node_outputs(node).len()];
             work.found.keep_column(column, values);
-            let reading = &work.readers[work.column_readers[column].clone()];
-            for (&(_, offset, slope), &slot) in reading
+            let active_ids = &work.col_active_readers[work.col_active_ranges[column].clone()];
+            for (&r_idx, &slot) in active_ids
                 .iter()
                 .zip(&work.line_slots[work.line_slot_start[column]..])
             {
+                let (_, offset, slope) = work.readers[r_idx];
                 work.line_condensed
                     .subtract(slot, slope * self.scratch_outputs[offset]);
             }

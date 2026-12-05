@@ -34,6 +34,13 @@ impl<'s> Prepared<'s> {
         solve.checked_add(extra).ok_or_else(|| bad("velocity-port work overflow"))
     }
 
+    pub(super) fn admit_velocity_port_work(&self, ports: usize) -> Result<(), HelmholtzError> {
+        if self.velocity_port_work(ports)? > self.budget.maximum_work {
+            return Err(bad("velocity-port solve/projection exceeds declared work budget"));
+        }
+        Ok(())
+    }
+
     /// Solve and project one immutable real source basis, once per frequency.
     /// `rows[j][panel]` converts generalized velocity j to outward panel velocity.
     /// Rows are physical shape coefficients, not normalized acoustic amplitudes.
@@ -52,9 +59,7 @@ impl<'s> Prepared<'s> {
     {
         poll(&mut cancelled)?;
         let n = rows.len();
-        if self.velocity_port_work(n)? > self.budget.maximum_work {
-            return Err(bad("velocity-port solve/projection exceeds declared work budget"));
-        }
+        self.admit_velocity_port_work(n)?;
         if rows.iter().any(|row| row.len() != self.facets.len()
             || row.iter().any(|v| !v.is_finite())) {
             return Err(bad("velocity ports require complete finite real panel rows"));

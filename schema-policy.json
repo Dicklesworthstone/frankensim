@@ -1029,6 +1029,18 @@
       "reason": "query receipt returned through the API; retained by a caller, not exchanged as a promised file"
     },
     {
+      "constant": "SURFACE_MATDB_EVALUATOR_VERSION",
+      "location": "crates/fs-matdb/src/query.rs",
+      "reason_class": "internal-wire",
+      "reason": "identifies the in-tree 2-D surface evaluator implementation"
+    },
+    {
+      "constant": "SURFACE_PROPERTY_USAGE_RECEIPT_IDENTITY_VERSION",
+      "location": "crates/fs-matdb/src/query.rs",
+      "reason_class": "identity-domain",
+      "reason": "content-hash domain separator for a 2-D surface usage receipt"
+    },
+    {
       "constant": "TYPED_AXIS_PROPERTY_USAGE_RECEIPT_IDENTITY_VERSION",
       "location": "crates/fs-matdb/src/query.rs",
       "reason_class": "identity-domain",
@@ -1153,6 +1165,12 @@
       "location": "crates/fs-scenario/src/rans_validation.rs",
       "reason_class": "internal-wire",
       "reason": "low-Re RANS validation sidecar behind the rans-rung gate; internal wire until the lane freezes a public promise"
+    },
+    {
+      "constant": "SCENE3D_SCHEMA_VERSION",
+      "location": "crates/fs-scenario/src/scene3d.rs",
+      "reason_class": "internal-wire",
+      "reason": "kitchen 3-D scene manifest (fs.kitchen.scene3d.v1) with no registered maturity claim; internal until a public schema promise is frozen"
     },
     {
       "constant": "SENSOR_EXTENSION_SCHEMA_VERSION",

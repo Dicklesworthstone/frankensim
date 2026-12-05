@@ -5,6 +5,11 @@ import "@fontsource/jetbrains-mono/600.css";
 import "./styles.css";
 
 import initWasm, { PocketWatchSim } from "./wasm-pkg/fs_pocket_watch";
+import {
+  ASSEMBLY_WATCH_REGIMES,
+  loadBrowserAssemblyWatch,
+  type AssemblyWatchAdapter,
+} from "./assemblyWatchAdapter.mjs";
 import { decodeWatchSnapshot, formatHorologicalTime, type WatchSnapshot } from "./snapshotLayout";
 import { VirtualMicrophoneAudio } from "./audioEngine";
 import { HorologicalTimegrapher, renderNodeLedgerTable } from "./timegrapher";
@@ -119,10 +124,30 @@ function detectQualityTier(): QualityTier {
 async function boot(): Promise<void> {
   const splash = $("#boot-splash");
   const bootStatus = $("#boot-status");
+  const params = new URLSearchParams(window.location.search);
+  const useAssemblyEngine = params.get("engine") === "assembly";
+  const initialRegime = params.get("regime") ?? "nominal_323k";
+
+  let assemblySim: AssemblyWatchAdapter | null = null;
+  let legacySim: PocketWatchSim | null = null;
   try {
-    await initWasm();
+    if (useAssemblyEngine) {
+      setText(bootStatus, "Loading generic fs-runtime-wasm & pocket_watch_escapement.fsim…");
+      const validRegime = ASSEMBLY_WATCH_REGIMES.some((r) => r.id === initialRegime)
+        ? initialRegime
+        : "nominal_323k";
+      assemblySim = await loadBrowserAssemblyWatch(import.meta.env.BASE_URL, { regimeId: validRegime });
+    } else {
+      await initWasm();
+      legacySim = new PocketWatchSim();
+    }
   } catch (err) {
-    setText(bootStatus, "This browser could not start the WebAssembly physics engine.");
+    setText(
+      bootStatus,
+      useAssemblyEngine
+        ? "Could not load generic fs-runtime-wasm bundle (run `npm run wasm:assembly` to stage public/assembly/)."
+        : "This browser could not start the WebAssembly physics engine.",
+    );
     console.error(err);
     return;
   }
@@ -130,12 +155,31 @@ async function boot(): Promise<void> {
 
   const root = document.documentElement;
   const shell = $("#app-shell");
-  const sim = new PocketWatchSim();
+  const sim: PocketWatchSim | AssemblyWatchAdapter = assemblySim ?? legacySim!;
+  const readWatchSnapshot = (): WatchSnapshot =>
+    assemblySim ? assemblySim.watchSnapshot() : decodeWatchSnapshot(legacySim!.snapshot());
   const ext = sim as unknown as OptionalEngineApi;
   const hasEscState = typeof ext.escapement_state === "function";
   const hasDrain = typeof ext.timegrapher_drain === "function";
   const micAudio = new VirtualMicrophoneAudio();
-  const timegrapher = new HorologicalTimegrapher();
+  const timegrapher = new HorologicalTimegrapher(assemblySim ? assemblySim.nominalBeatS() : undefined);
+
+  root.classList.toggle("is-assembly-engine", useAssemblyEngine);
+  const engineSwitchLink = $<HTMLAnchorElement>("#btn-engine-switch");
+  const switchUrl = new URL(window.location.href);
+  if (useAssemblyEngine) {
+    switchUrl.searchParams.delete("engine");
+    switchUrl.searchParams.delete("regime");
+    engineSwitchLink.href = switchUrl.search || switchUrl.pathname;
+    setText(engineSwitchLink, "Legacy Engine");
+    engineSwitchLink.title = "Switch back to legacy engine-watch interactive bench";
+    setText($(".brand-sub"), "pocket_watch_escapement.fsim · fs-runtime-wasm · 24,325 vph");
+  } else {
+    switchUrl.searchParams.set("engine", "assembly");
+    engineSwitchLink.href = switchUrl.search;
+    setText(engineSwitchLink, "Core .fsim");
+    engineSwitchLink.title = "Run card-backed pocket_watch_escapement.fsim through generic fs-runtime-wasm";
+  }
 
   const reducedMotionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
   const compactMq = window.matchMedia(COMPACT_QUERY);
@@ -300,7 +344,10 @@ async function boot(): Promise<void> {
   if (!hasLedger) ledgerCard.classList.add("hidden");
   else {
     const nComp = ext.ledger_component_count?.() ?? 7;
-    setText(ledgerBadge, `fs-system · ${nComp} components`);
+    setText(
+      ledgerBadge,
+      assemblySim ? `fs-runtime-wasm · ${nComp} components` : `fs-system · ${nComp} components`,
+    );
     const f1 = ext.case_shell_fundamental_hz?.();
     const femOk = ext.case_shell_fem_certified?.();
     if (f1 !== undefined && Number.isFinite(f1)) {
@@ -308,6 +355,8 @@ async function boot(): Promise<void> {
         ledgerFemF1,
         femOk === undefined ? `${f1.toFixed(0)} Hz` : `${f1.toFixed(0)} Hz · ${femOk ? "FEM" : "fallback"}`,
       );
+    } else if (assemblySim) {
+      setText(ledgerFemF1, "n/a (lumped .fsim)");
     }
   }
 
@@ -901,6 +950,10 @@ async function boot(): Promise<void> {
   const toolButtons = $$<HTMLButtonElement>(".tool-btn[data-tool]");
 
   const selectToolMode = (mode: ActiveToolMode, autoArm = true): void => {
+    if (assemblySim && mode !== "inspect") {
+      announce("Legacy bench tools are inactive in core .fsim mode — switch to Legacy Engine");
+      return;
+    }
     activeToolMode = mode;
     for (const b of toolButtons) {
       const on = b.dataset.tool === mode;
@@ -1026,6 +1079,12 @@ async function boot(): Promise<void> {
     }
   };
   for (const b of audioButtons) {
+    if (assemblySim) {
+      b.disabled = true;
+      b.title = "Virtual microphone unavailable: pocket_watch_escapement.fsim declares no microphone probe";
+      setAttr(b, "aria-label", "Virtual microphone unavailable in core .fsim mode");
+      continue;
+    }
     b.addEventListener("click", async () => {
       await micAudio.toggle(sim);
       syncAudioButtons();
@@ -1034,12 +1093,20 @@ async function boot(): Promise<void> {
   }
 
   const windCrown = (): void => {
+    if (assemblySim) {
+      announce("Crown winding is inactive in core .fsim mode — switch to Legacy Engine");
+      return;
+    }
     sim.wind_crown(1.5);
     heavyPollNow = true;
     lastHudMs = 0;
     announce("Crown wound one and a half turns");
   };
   const shock = (): void => {
+    if (assemblySim) {
+      announce("Drop shock is inactive in core .fsim mode — switch to Legacy Engine");
+      return;
+    }
     sim.trigger_mechanical_shock(500.0);
     lastHudMs = 0;
     announce("500 g drop shock delivered");
@@ -1273,6 +1340,53 @@ async function boot(): Promise<void> {
     announce("Stopped; the watch continues in real time from here");
   });
 
+  if (assemblySim) {
+    const activeAssembly = assemblySim;
+    const assemblyCard = $("#assembly-card");
+    const lblAssemblyRegime = $("#lbl-assembly-regime");
+    const regimeButtons = $$<HTMLButtonElement>("[data-assembly-regime]");
+    assemblyCard.classList.remove("hidden");
+
+    const syncAssemblyRegimeUi = (): void => {
+      const reg = activeAssembly.regime();
+      setText(lblAssemblyRegime, reg.detail);
+      for (const btn of regimeButtons) {
+        const active = btn.dataset.assemblyRegime === reg.id;
+        btn.classList.toggle("active", active);
+        setAttr(btn, "aria-pressed", String(active));
+      }
+    };
+    syncAssemblyRegimeUi();
+
+    for (const btn of regimeButtons) {
+      btn.addEventListener("click", () => {
+        const nextId = btn.dataset.assemblyRegime;
+        if (!nextId) return;
+        cancelFastForward();
+        activeAssembly.setRegime(nextId);
+        timegrapher.reset();
+        syncAssemblyRegimeUi();
+        const updatedUrl = new URL(window.location.href);
+        updatedUrl.searchParams.set("engine", "assembly");
+        updatedUrl.searchParams.set("regime", nextId);
+        window.history.replaceState(
+          null,
+          "",
+          `${updatedUrl.pathname}${updatedUrl.search}${updatedUrl.hash}`,
+        );
+        lastHudMs = 0;
+        const reg = activeAssembly.regime();
+        announce(`Loaded core .fsim regime: ${reg.label} (${reg.detail})`);
+      });
+    }
+
+    $("#btn-assembly-ff").addEventListener("click", () => {
+      cancelFastForward();
+      // 100 chunks x 50 ms = 5.0 s of exact 1 ms kernel steps through fs-runtime-wasm.
+      startFastForward(`Core .fsim (${activeAssembly.regime().label})`, [{ steps: 100, dt: 0.05 }]);
+    });
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Lay the watch in a chosen pose (gravity in the watch frame) and light the matching chip.
   const setPose = (vec: Vec3, label: string): void => {
@@ -1289,6 +1403,10 @@ async function boot(): Promise<void> {
   const runPreset = (preset: string): void => {
     dismissCoach();
     cancelFastForward();
+    if (assemblySim && preset !== "chronometer") {
+      announce("Legacy bench presets are inactive in core .fsim mode — use Card Regime controls in Bench");
+      return;
+    }
     // Each experiment starts from a clean view; the ones that need an overlay turn it on below.
     for (const layer of ["heat", "convection", "magnetic", "acoustic", "stress"] as const) {
       scene.setVectorFieldVisible(layer, false);
@@ -1326,7 +1444,7 @@ async function boot(): Promise<void> {
         break;
 
       case "melt-then-ln2": {
-        const curSnap = decodeWatchSnapshot(sim.snapshot());
+        const curSnap = readWatchSnapshot();
         const phases: FfPhase[] = [];
         if ((curSnap.nodes[3]?.temperatureK ?? 0) < 950) {
           phases.push({
@@ -1664,10 +1782,14 @@ async function boot(): Promise<void> {
     "VISCOUS OIL FLOOD OVERDAMPING": "Oil flood",
     "MICRO-SPOT-WELDED BY HV ARC": "Arc welded",
     "WARPED / MELTED MOVEMENT": "Melted",
+    "CORE .FSIM (323 K NOMINAL)": "323 K .fsim",
+    "CORE .FSIM (473 K PALLET)": "473 K .fsim",
+    "CORE .FSIM (293 K COLD OIL)": "293 K .fsim",
   };
   const parseStatus = (label: string): [string, string] => {
     const [head, detail] = label.split(" — ");
-    const cap = (s: string): string => (s ? s.charAt(0) + s.slice(1).toLowerCase() : "");
+    const cap = (s: string): string =>
+      s ? (s.charAt(0) + s.slice(1).toLowerCase()).replace(/\b(\d+)\s*k\b/g, "$1 K") : "";
     return [cap(head ?? label), cap(detail ?? "")];
   };
 
@@ -1699,7 +1821,21 @@ async function boot(): Promise<void> {
     );
     const amp = snap.balanceAmplitudeDeg;
     setText(hudAmp, `${amp.toFixed(0)}°`);
-    setAttr(hudAmp, "data-tone", amp >= 220 && amp <= 320 ? "ok" : amp >= 150 ? "warn" : "bad");
+    setAttr(
+      hudAmp,
+      "data-tone",
+      assemblySim
+        ? amp >= 75 && amp <= 115
+          ? "ok"
+          : amp >= 45
+            ? "warn"
+            : "bad"
+        : amp >= 220 && amp <= 320
+          ? "ok"
+          : amp >= 150
+            ? "warn"
+            : "bad",
+    );
     const beatStr = stopped ? "—" : `${beatErr.toFixed(1)} ms`;
     setText(hudBeatError, beatStr);
     setAttr(hudBeatError, "data-tone", stopped ? "bad" : beatErr < 0.6 ? "ok" : beatErr < 1.5 ? "warn" : "bad");
@@ -1741,7 +1877,12 @@ async function boot(): Promise<void> {
         : `${reservePct}% of the slip turns wound · ${reserveH.toFixed(1)} h until the amplitude falls below ~150°`,
     );
     hudPowerReserveBar.style.width = `${reservePct}%`;
-    setText(hudBarrelTorque, `${(snap.mainspringTorqueNm * 1000).toFixed(2)} mN·m`);
+    setText(
+      hudBarrelTorque,
+      snap.mainspringTorqueNm < 1e-4
+        ? `${(snap.mainspringTorqueNm * 1e6).toFixed(1)} µN·m`
+        : `${(snap.mainspringTorqueNm * 1000).toFixed(2)} mN·m`,
+    );
     setText(hudBalanceAmp, `${amp.toFixed(1)}°`);
     setText(hudPivotClearance, `${snap.minPivotClearanceUm.toFixed(2)} µm`);
     setText(hudTotalBeats, Math.floor(snap.totalBeats).toLocaleString("en-US"));
@@ -1928,7 +2069,7 @@ async function boot(): Promise<void> {
       const drained = ext.timegrapher_drain!();
       if (drained.length >= 3) timegrapher.ingestImpacts(drained);
     }
-    const snap = decodeWatchSnapshot(sim.snapshot());
+    const snap = readWatchSnapshot();
     if (!hasDrain) timegrapher.ingestBalance(snap.labTimeS, snap.balanceAngleRad, snap.balanceOmegaRadS);
     if (hasEscState) {
       lastEsc = ext.escapement_state!();
@@ -1965,11 +2106,11 @@ async function boot(): Promise<void> {
       gravityGVec,
       micPosMm,
       micVisible: activeToolMode === "mic" || micAudio.isRunning() || panelVisible("metrology"),
-      caseShellData: heavy ? sim.case_shell_snapshot() : undefined,
-      spatialGridData: heavy ? sim.spatial_grid_snapshot() : undefined,
+      caseShellData: heavy && legacySim ? legacySim.case_shell_snapshot() : undefined,
+      spatialGridData: heavy && legacySim ? legacySim.spatial_grid_snapshot() : undefined,
       spatialEffectsData: heavy ? ext.spatial_grid_effects_snapshot?.() : undefined,
       damageArcState: lastDamageArc ?? undefined,
-      mainspringCoilsMm: heavy ? sim.mainspring_coils_mm() : undefined,
+      mainspringCoilsMm: heavy && legacySim ? legacySim.mainspring_coils_mm() : undefined,
       clickLeverAngleRad: sim.click_lever_angle_rad(),
       crownWheelAngleRad: sim.crown_wheel_angle_rad(),
     });
@@ -1997,6 +2138,10 @@ async function boot(): Promise<void> {
       window.setTimeout(() => splash.remove(), 700);
     }
   };
+
+  window.addEventListener("pagehide", () => {
+    assemblySim?.dispose();
+  });
 
   // Pause everything while the page is hidden: no GPU work, no audio, no physics catch-up burst.
   document.addEventListener("visibilitychange", () => {

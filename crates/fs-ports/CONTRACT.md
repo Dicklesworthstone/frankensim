@@ -186,6 +186,22 @@ is unspecified. It is pure: equal arguments give bitwise-equal results and
 nothing else changes. `admit` is the last refusal, after every partner proposed.
 A component may answer `Proposal::Shorten { dt_s }` instead of stepping.
 
+**Port-level output sparsity and linearity.** `Component::output_input_mask(output_port)`
+returns a 64-bit mask of input port indices that may affect `output_port`'s
+values (default `u64::MAX`), and `Component::output_nonlinear_mask(output_port)`
+returns the subset of input port indices on which `output_port` depends
+*nonlinearly* (default `0` when `class() == Class::ExactLinear`, otherwise
+`output_input_mask(output_port)`). Components with `<= 64` ports whose outputs
+do not depend on an input port — or whose mechanical/electrical outputs depend
+only linearly on their inputs while their thermal output is quadratic (such as a
+constant-viscosity damper or constant-conductance admittance) — may clear those
+bits so the driver omits zero-effect Jacobian columns and caches linear
+Schur-complement LU factors across iterations and constant-`dt_s` steps.
+`check_component` verifies both: perturbing any cleared `output_input_mask` bit
+must leave `output_port` bitwise unchanged, and any active bit cleared in
+`output_nonlinear_mask` must have a constant directional slope across perturbed
+operating points (including cross-term shifts of other inputs).
+
 **Snapshot codec.** A component may declare a codec of its state (bead
 `frankensim-rc-1109-root-3gc12.5.4`):
 - `Component::STATE_CHARTER`, an fs-exec `StateIdentityCharterV2`, `None` by default.

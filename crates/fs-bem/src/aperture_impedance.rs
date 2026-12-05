@@ -31,7 +31,7 @@ use super::{
     surface_fingerprint,
 };
 use crate::panel3d::SpherePanels;
-use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers};
+use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers, reciprocal_frequency_workers};
 use fs_exec::CancelGate;
 use fs_math::{c64::C64, det};
 
@@ -271,7 +271,10 @@ pub fn aperture_impedance(
             declaration = mix(declaration, 2);
             declaration = mix(declaration, u64::from(budget.angular_refinement));
             let highest_k = omegas[omegas.len() - 1] / medium.sound_speed;
-            let prepared = Prepared::new(surface, highest_k, *budget, || gate.is_requested())?;
+            let prepared =
+                Prepared::new_for_velocity_ports(surface, highest_k, *budget, n, || {
+                    gate.is_requested()
+                })?;
             let shapes: Vec<&[f64]> = apertures.iter().map(|a| a.shape.as_slice()).collect();
             let solve = |_, omega, cancelled: &mut dyn FnMut() -> bool| {
                 let ports = prepared.solve_velocity_ports(
@@ -282,7 +285,7 @@ pub fn aperture_impedance(
                 )?;
                 Ok::<_, HelmholtzError>(row(omega, ports.impedance().to_vec(), n, "galerkin"))
             };
-            let workers = super::dense_workers().min(omegas.len());
+            let workers = reciprocal_frequency_workers(prepared.unknowns(), omegas.len());
             if workers > 1 {
                 for outcome in
                     on_frequency_workers(omegas, workers, &mut || gate.is_requested(), &solve)?

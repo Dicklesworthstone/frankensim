@@ -1423,3 +1423,126 @@ fn zero_alloc_propose_hook_accepts_zero_and_refuses_nonzero_allocations() {
         }
     ));
 }
+
+#[test]
+fn output_input_mask_passes_truthful_and_catches_lying_component() {
+    let ports = [
+        PortSpec::power(
+            StableId::new("a").unwrap(),
+            PortKind::MechanicalForceVelocity,
+            PortRole::FlowIn,
+            NonZeroUsize::MIN,
+        )
+        .unwrap(),
+        PortSpec::heat(StableId::new("heat").unwrap(), PortRole::EffortIn).unwrap(),
+    ];
+    struct MaskedDamperLike {
+        ports: [PortSpec; 2],
+        lie_dep: bool,
+        lie_linear: bool,
+    }
+    impl Component for MaskedDamperLike {
+        type State = ();
+        type Error = &'static str;
+        fn ports(&self) -> &[PortSpec] {
+            &self.ports
+        }
+        fn class(&self) -> Class {
+            Class::Smooth
+        }
+        fn stored_energy_j(&self, _: &()) -> Result<f64, Self::Error> {
+            Ok(0.0)
+        }
+        fn output_input_mask(&self, _output_port: usize) -> u64 {
+            // Claims neither output depends on port 1 (`heat` temperature).
+            1_u64 << 0
+        }
+        fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+            if self.lie_linear {
+                // Falsely claims quadratic heat output (port 1) is also linear.
+                0
+            } else if output_port == 0 {
+                // Mechanical force `f = c * v` is exact linear in `v`.
+                0
+            } else {
+                // Heat `q = c * v^2` is nonlinear in `v`.
+                1_u64 << 0
+            }
+        }
+        fn propose(
+            &self,
+            _: &(),
+            dt_s: f64,
+            inputs: &[f64],
+            new: &mut (),
+            outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<Proposal, Self::Error> {
+            cx.checkpoint().map_err(|_| "cancelled")?;
+            *new = ();
+            let v = inputs[0];
+            let t = inputs[1];
+            let c = if self.lie_dep { 2.0 + 0.01 * (t - 300.0) } else { 2.0 };
+            let f = c * v;
+            let q = f * v;
+            outputs[0] = f;
+            outputs[1] = -q;
+            let diss = q * dt_s;
+            Ok(Proposal::Step(Receipt {
+                stored_change_j: 0.0,
+                dissipated_j: diss,
+                numerical_loss_j: 0.0,
+                entropy_generated_j_per_k: diss / t,
+                energy_tolerance_j: 1.0e-12,
+                residual: 0.0,
+                tolerance: 0.0,
+            }))
+        }
+    }
+
+    let gate = CancelGate::new_clock_free();
+    let inputs = [1.5_f64, 300.0];
+    let c = Case {
+        state: &(),
+        stale: &(),
+        dt_s: 0.01,
+        inputs: &inputs,
+    };
+    let truthful = MaskedDamperLike {
+        ports: ports.clone(),
+        lie_dep: false,
+        lie_linear: false,
+    };
+    with_cx(&gate, |cx| check_component(&truthful, &c, cx))
+        .expect("truthful sparse + partial-linear masks must pass conformance");
+
+    let lying_dep = MaskedDamperLike {
+        ports: ports.clone(),
+        lie_dep: true,
+        lie_linear: false,
+    };
+    let err = with_cx(&gate, |cx| check_component(&lying_dep, &c, cx))
+        .expect_err("lying output_input_mask must fail conformance");
+    assert!(matches!(
+        err,
+        Failure::Law {
+            law: "output_input_mask cleared bit must not depend on that input port",
+            ..
+        }
+    ));
+
+    let lying_linear = MaskedDamperLike {
+        ports,
+        lie_dep: false,
+        lie_linear: true,
+    };
+    let err = with_cx(&gate, |cx| check_component(&lying_linear, &c, cx))
+        .expect_err("lying output_nonlinear_mask must fail conformance");
+    assert!(matches!(
+        err,
+        Failure::Law {
+            law: "output_nonlinear_mask cleared bit must have constant slope",
+            ..
+        }
+    ));
+}

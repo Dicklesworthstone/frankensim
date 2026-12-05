@@ -41,6 +41,7 @@ pub use escapement::ANCHOR_ESCAPEMENT_FAMILY;
 pub mod gas;
 pub mod latch;
 pub mod mbd;
+pub mod ohmic;
 #[cfg(feature = "plate-slices")]
 pub mod plate;
 pub mod rope;
@@ -102,6 +103,7 @@ pub fn try_register_owners(
         "fs_mbd::component::relaxation::RelaxationNetwork",
         "fs_thermal::component::ThermalTimeline",
         "fs_gas::component::GasCavity",
+        "fs_material::conductor::component::OhmicResistor",
         "fs_dcontact::component::ContactInterface",
         "fs_system::elements::pose_gap::PoseGap",
         "fs_system::elements::electrical::IdealSwitch",
@@ -134,6 +136,7 @@ pub fn try_register_owners(
     #[cfg(feature = "conduction-slices")]
     conduction::register(registry)?;
     gas::register(registry)?;
+    ohmic::register(registry)?;
     contact::register(registry)?;
     rope::register(registry)?;
     latch::register(registry)?;

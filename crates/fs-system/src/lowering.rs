@@ -118,13 +118,13 @@ pub const POWER_PORT_SCHEMA_HASH_DOMAIN: &str =
 
 const MASS_DIMS: Dims = Dims([0, 1, 0, 0, 0, 0]);
 const INERTIA_DIMS: Dims = Dims([2, 1, 0, 0, 0, 0]);
-const LENGTH_DIMS: Dims = Dims([1, 0, 0, 0, 0, 0]);
+pub(crate) const LENGTH_DIMS: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const VOLUME_DIMS: Dims = Dims([3, 0, 0, 0, 0, 0]);
 const STIFFNESS_DIMS: Dims = Dims([0, 1, -2, 0, 0, 0]);
 const TORSIONAL_STIFFNESS_DIMS: Dims = Dims([2, 1, -2, 0, 0, 0]);
 const DAMPING_DIMS: Dims = Dims([0, 1, -1, 0, 0, 0]);
 const TORSIONAL_DAMPING_DIMS: Dims = Dims([2, 1, -1, 0, 0, 0]);
-const HEAT_CAPACITY_DIMS: Dims = Dims([2, 1, -2, -1, 0, 0]);
+pub(crate) const HEAT_CAPACITY_DIMS: Dims = Dims([2, 1, -2, -1, 0, 0]);
 const CONDUCTANCE_DIMS: Dims = Dims([2, 1, -3, -1, 0, 0]);
 const THERMAL_CONDUCTIVITY_DIMS: Dims = Dims([1, 1, -3, -1, 0, 0]);
 const AREA_DIMS: Dims = Dims([2, 0, 0, 0, 0, 0]);
@@ -5112,7 +5112,7 @@ fn revolute_initial_motion(
     })
 }
 
-fn lumped_initial_temp(
+pub(crate) fn lumped_initial_temp(
     ctx: &PartLoweringContext<'_>,
     scope: &str,
     rec: &mut ProvenanceRecorder,

@@ -140,6 +140,8 @@ pub(super) fn interface_card(
             knots: vec![(300.0, scale), (500.0, 2.0 * scale)],
             dims: RESISTANCE_DIMS,
         },
+        // meanT, the curve's abscissa, is typed over its knot span as the
+        // interface query types it: an untyped axis is no wildcard.
         validity: ValidityDomain::unconstrained()
             .with_quantity(
                 "liquidT",
@@ -149,6 +151,12 @@ pub(super) fn interface_card(
             )
             .with_quantity(
                 "solidT",
+                QuantitySpec::dimensional(Temperature::DIMS),
+                300.0,
+                500.0,
+            )
+            .with_quantity(
+                "meanT",
                 QuantitySpec::dimensional(Temperature::DIMS),
                 300.0,
                 500.0,
@@ -174,6 +182,12 @@ pub(super) fn interface_card(
             )
             .with_quantity(
                 "solidT",
+                QuantitySpec::dimensional(Temperature::DIMS),
+                300.0,
+                500.0,
+            )
+            .with_quantity(
+                "meanT",
                 QuantitySpec::dimensional(Temperature::DIMS),
                 300.0,
                 500.0,

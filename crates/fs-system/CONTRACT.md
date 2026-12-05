@@ -6025,3 +6025,86 @@ queried from the bound `InterfaceSystemCard` at `:query-at`. No claim:
 escape-wheel rotational inertia, pallet-fork bounce/impact acoustics, banking
 pin compliance, live state-varying `mu(T, v)` during stepping, or smoothed
 unilateral disengagement when a compliant drive crosses `tau_e = 0` mid-impulse.
+
+## Smooth Newton watchdog, energy-rate merit floor, and current-iterate rounding (bead `frankensim-y2uab`)
+
+Smooth interface-Newton blocks retain frozen-scale Armijo backtracking for
+explosive overshoots and out-of-domain proposals, with three zero-allocation
+guards against Zeno backtracking stalls:
+
+1. **Bounded watchdog (`MAX_WATCHDOG_STEPS = 2`, `WATCHDOG_MERIT_CAP = 100.0`):**
+   up to two non-explosive full Newton steps (`update_fraction == 1.0`,
+   `trial_merit <= 100.0 * preceding_merit.max(1.0)`, with the second step
+   halving `watchdog_prev_merit`) are permitted across quadratic zero-crossings
+   or `C^0` donor-rule stream reversals while keeping the pre-watchdog
+   `(update_start, correction, search_scale, search_floor, preceding_merit)`
+   frozen. Any failure (budget, lack of descent, proposal refusal, or singular
+   factorization/solve) resets `assembled = false` and `rounding = 0` and rolls
+   back onto the pre-watchdog backtracking ray.
+2. **Energy-rate merit scale:** `search_scale` floors energy-rate wires
+   (`input_is_energy_rate`) by the block's `power_scale` (matching the existing
+   convergence allowance), and leaves identically zero non-energy-rate wires
+   (`scale[row] == 0.0`) unscaled until opened so `O(sqrt(eps))` forward
+   differencing noise cannot trap backtracking.
+3. **Current-iterate rounding refresh:** whenever `assembled` is true,
+   `rounding[row]` is recomputed from `slopes` at the current iterate's
+   `self.inputs` before judging convergence, matching `carried_beyond`.
+
+No claim: global convergence of non-monotone Newton on arbitrary non-convex
+maps beyond the configured `max_iterations` budget.
+
+## Banded and bordered-block-diagonal kept solver (bead `frankensim-rc-1109-root-3gc12.15.6`)
+
+`solve::Condensed` analyzes the exact structural sparsity of the kept
+Schur-complement system `S` at sealing time (`Condensed::plan`). When `kept >= 8`,
+high-degree global hubs (`deg > max(4, kept / 2)`, up to `kept / 2` border
+unknowns) are placed last, Reverse Cuthill–McKee (two-sweep George–Liu
+pseudo-peripheral search) orders each core connected component, and when the
+resulting bordered-banded factorization cuts estimated work by at least 2x over
+dense LU (`stride = 2*kl + ku + 1 < core`), `Condensed` uses a pre-allocated
+zero-allocation banded-with-border LU backend (`A_cc` banded partial pivoting
+with threshold `1e-3` against `A_bc` + exact `A_bb` Schur complement) and
+sparse kept-column scatter (`O(nnz(S))`). If a core pivot is small relative to
+a border row, factorization falls back cleanly to full dense partial pivoting.
+No claim: sparse general fill-in ordering (AMD/supernodal) for wide-bandwidth
+3-D FE meshes; wide blocks stay on the dense backend.
+
+## Lumped electro-thermal Ohmic wire lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+`lowering::owners::ohmic` registers `(DraftPartKind::Solid, {Thermal,
+Electromagnetics}, FidelityRungKind::Lumped)` against the tracked oracle table
+for `fs_material::conductor::component::OhmicResistor` and
+`fs_system::elements::HeatCapacity`. A `Cylinder { radius, height }` or
+`Box { lx, ly, lz }` lowers to a `MaterialOhmicNode`-backed `OhmicResistor`
+(with analytic `PortTangent`, live `R(T) = rho(T) L / A` re-evaluation over
+the pinned claim's exact temperature validity interval, and typed refusal if
+temperature leaves that interval) joined on a common-effort thermal hub to the
+wire's lumped `HeatCapacity`. Drive mode is selected declaratively from sources
+on the part (`:port "current"` -> `Terminals::Current`; `:port "voltage"` or
+default -> `Terminals::Voltage`; declaring both refuses). The `"thermal"` port
+remains exposed for ambient cooling, contacts, and thermocouple probes.
+No claim: inductance, capacitance, skin effect, contact resistance, thermal
+expansion geometry updates, radiation, or axial temperature gradients.
+
+## Port-level structural sparsity and linear-core factor caching (bead `frankensim-rc-1109-root-3gc12.15.7`)
+
+`BlockWork::plan` filters each column's Jacobian pattern and readers through
+`Component::output_input_mask` (omitting zero-effect columns such as a
+constant-damping `Damper`'s or constant-conductance `Admittance`'s thermal
+temperature input) and classifies each active `(row, col)` entry through
+`Component::output_nonlinear_mask`, `Driver::Linear`, and `has_tangent`.
+`Condensed::reaches_kept` computes exact reachability from every row to the
+kept Schur-complement unknowns `follow..m`. When every dynamic (nonlinear or
+varying-driver) entry lies strictly in the feedforward follower tail
+(`!reaches_kept[row]`), the block sets `BlockPlan::linear_core_cached = true`
+(hashed into `ExecutionPlan::plan_hash` and reported in `explain()` and
+canonical JSON): the kept Schur-complement LU factors, all static-linear
+entries in `Condensed`, and the static-linear prefix of `slopes` are assembled
+and factored once per `dt_s` and reused bit-for-bit across Newton iterations
+and constant-`dt_s` steps with zero warm allocations, refreshing only the
+dynamic follower tail. Components whose outputs depend on temperature (such as
+`Damper::following(law)` or `OhmicResistor`) keep `output_input_mask = u64::MAX`
+and remain bidirectionally coupled (`linear_core_cached = false`), while still
+reusing per-column `Class::ExactLinear` tangents on neighbouring linear
+components. No claim: splitting a single SCC into separate outer time-stepping
+blocks when thermal receipts still read midpoint temperature.

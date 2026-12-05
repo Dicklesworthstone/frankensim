@@ -4,7 +4,8 @@ import {MESH_SCHEMA, validateMeshSnapshot} from './mesh-data.mjs';
 import {importKind, readImport} from './import-files.mjs';
 import {MeshWorkspace} from './mesh-ui.mjs';
 import {SYSTEM_BUILD, SYSTEM_LIMITS, SYSTEM_KINDS, readSystemScene, readSystemReport} from './system-scene.mjs';
-import {ANALYSIS_SCHEMA, validateAnalysisSnapshot} from './analysis-data.mjs';
+import {ASSEMBLY_GALLERY, ASSEMBLY_LIMITS, galleryEntry} from './assembly-gallery.mjs';
+import {ANALYSIS_SCHEMA, readAnalysisReport, validateAnalysisSnapshot} from './analysis-data.mjs';
 import {AnalysisWorkspace} from './analysis-ui.mjs';
 const validateSnapshot = raw => raw?.schema === MESH_SCHEMA ? validateMeshSnapshot(raw)
   : raw?.schema === ANALYSIS_SCHEMA ? validateAnalysisSnapshot(raw) : validateSignalSnapshot(raw);
@@ -16,6 +17,10 @@ let engine = {ready: false, material: 'synthetic'}, job = null, runs = [], curre
 let importing = false;
 let systemLoading = false;
 const systemDraft = {text: '', name: 'Native system scene', completed: null, notice: '', error: false};
+const assemblyDraft = {
+  id: ASSEMBLY_GALLERY[0].id, analysis: ASSEMBLY_GALLERY[0].defaultAnalysis,
+  baseSource: '', source: '', loadedId: null, loading: false, notice: '', error: false, seq: 0,
+};
 let state = 'hot', layer = 0, group = 'Pa', hidden = new Set(), cursorIndex = 0, plotLayout = null;
 let audio = null, audioSource = null, audioGeneration = 0, noticeTimer, rendering = false;
 const fftCache = new WeakMap();
@@ -77,8 +82,10 @@ function syncRunControls() {
   $('run').disabled = !engine.ready || blocked;
   // The scene dialog remains reachable while a native job runs, including its cancel action.
   $('run-system').disabled = importing || systemLoading;
+  $('run-assembly').disabled = importing || systemLoading;
   for (const id of ['import', 'import-folder', 'import-nav', 'file-input', 'folder-input']) $(id).disabled = blocked;
   refreshSystemDialog();
+  refreshAssemblyDialog();
 }
 // Analysis data is derived from its retained report at every import/restore.
 // Store that source once instead of duplicating every probe value in JSON.
@@ -348,13 +355,173 @@ function systemSceneDialog() {
   completed.append(element('h3', 'Completed native report'), completedName,
     element('p', 'The full report includes the native ledger, final states and every reported channel. It stays available here if you dismiss channel selection. Export it to keep a durable copy.'), reportActions);
   const details = element('details', null, 'system-support'); details.append(element('summary', 'Supported scenes and local limits'),
-    element('p', 'Use self-contained mechanical, electrical, thermal, control or scalar hydraulic elements. Canonical .fsim assemblies, external material packs and rigid networks use the native CLI separately.'),
+    element('p', 'Use self-contained mechanical, electrical, thermal, control or scalar hydraulic elements. Tracked canonical .fsim gallery assemblies run directly via Run assembly; arbitrary external material packs and custom CLI workflows use the native CLI separately.'),
     element('p', 'Repository examples: examples/system/dc_motor.json, parallel_rlc.json, heated_body.json, feedback_position.json and driven_oscillator.json.'),
     element('p', `Limits: 1 MiB scene, ${SYSTEM_LIMITS.elements} elements, ${SYSTEM_LIMITS.connections} connections, ${SYSTEM_LIMITS.steps.toLocaleString()} planned steps, ${SYSTEM_LIMITS.samples.toLocaleString()} samples and ${SYSTEM_LIMITS.sampledValues.toLocaleString()} recorded values. Execution is limited to 60 seconds. Set sample_every in v1 or sample_every_s in v0 to control recorded output.`),
     element('p', 'Supported element kinds:'), element('code', SYSTEM_KINDS.join(', ')),
     element('p', 'The native kernel checks the physical model. Scene parameters and recorded times are never adjusted by the viewer. Drafts and unselected reports remain available for this page session.'));
   box.append(controls, label, editor, notice, engineState, setup, run, cancel, completed, details);
   refreshSystemDialog(); void status();
+}
+function refreshAssemblyDialog() {
+  const select = $('assembly-select'); if (!select) return;
+  const entry = galleryEntry(assemblyDraft.id) ?? ASSEMBLY_GALLERY[0];
+  const blocked = !!job || importing || systemLoading;
+  const modified = assemblyDraft.loadedId === entry.id && assemblyDraft.source !== assemblyDraft.baseSource;
+  if (select.value !== entry.id) select.value = entry.id;
+  select.disabled = blocked;
+  const analysisSelect = $('assembly-analysis');
+  const existingModes = Array.from(analysisSelect.options).map(o => o.value).join(',');
+  if (existingModes !== entry.analyses.join(',')) {
+    analysisSelect.replaceChildren(...entry.analyses.map(mode => new Option(mode, mode)));
+  }
+  if (!entry.analyses.includes(assemblyDraft.analysis)) assemblyDraft.analysis = entry.defaultAnalysis;
+  analysisSelect.value = assemblyDraft.analysis;
+  analysisSelect.disabled = blocked || entry.analyses.length <= 1;
+  $('assembly-summary').textContent = `${entry.summary} (${entry.file} · ${entry.materials.length + entry.interfaces.length} pinned card ${entry.materials.length + entry.interfaces.length === 1 ? 'pack' : 'packs'})`;
+  const editor = $('assembly-source');
+  if (editor.value !== assemblyDraft.source) editor.value = assemblyDraft.source;
+  editor.disabled = blocked || assemblyDraft.loading || assemblyDraft.loadedId !== entry.id;
+  $('assembly-reset').disabled = blocked || assemblyDraft.loading || !modified;
+  $('assembly-edit-state').textContent = assemblyDraft.loading ? 'Loading tracked .fsim source…'
+    : modified ? 'Edited local copy · runs with this entry’s pinned tracked card packs'
+      : assemblyDraft.loadedId === entry.id ? 'Matches tracked gallery file'
+        : 'Ready to run tracked gallery file';
+  $('assembly-run').disabled = blocked || assemblyDraft.loading || !engine.system_ready;
+  $('assembly-cancel').hidden = !job;
+  $('assembly-engine-state').textContent = job ? 'A native experiment is running. You can close this dialog and return while it completes.'
+    : engine.system_ready ? 'Local frankensim CLI ready.' : 'Build frankensim (fs-cli) to run canonical .fsim assemblies locally.';
+  $('assembly-setup').hidden = !!engine.system_ready;
+  $('assembly-notice').textContent = assemblyDraft.notice || 'Choose any tracked gallery assembly and analysis mode. Edit the .fsim text to test counterfactuals without changing files on disk.';
+  $('assembly-notice').classList.toggle('error-text', assemblyDraft.error);
+}
+async function loadAssemblySource(id) {
+  const entry = galleryEntry(id); if (!entry) return;
+  const seq = ++assemblyDraft.seq;
+  assemblyDraft.loading = true; assemblyDraft.notice = ''; assemblyDraft.error = false;
+  refreshAssemblyDialog();
+  try {
+    const res = await fetch('/api/assemblies/' + encodeURIComponent(entry.id));
+    const data = await res.json();
+    if (seq !== assemblyDraft.seq) return;
+    if (!res.ok) throw new Error(data.error || 'Could not load tracked gallery source.');
+    assemblyDraft.baseSource = data.source;
+    assemblyDraft.source = data.source;
+    assemblyDraft.loadedId = entry.id;
+  } catch (error) {
+    if (seq !== assemblyDraft.seq) return;
+    assemblyDraft.baseSource = ''; assemblyDraft.source = ''; assemblyDraft.loadedId = null;
+    assemblyDraft.notice = error.message; assemblyDraft.error = true;
+  } finally {
+    if (seq === assemblyDraft.seq) {assemblyDraft.loading = false; refreshAssemblyDialog();}
+  }
+}
+function assemblyDialog() {
+  if (importing || systemLoading) return notify('Finish reading or selecting the current file first.');
+  const box = modal('Run canonical .fsim assembly');
+  box.append(element('p', 'Execute a tracked gallery assembly directly through frankensim run + explain with its pinned measured material packs, then inspect probes and 8-term verdicts in the Analysis Workspace.'));
+  const grid = element('div', null, 'assembly-pick-grid');
+  const pickWrap = element('div');
+  const pickLabel = element('label', 'Tracked gallery assembly'); pickLabel.htmlFor = 'assembly-select';
+  const select = element('select'); select.id = 'assembly-select';
+  for (const entry of ASSEMBLY_GALLERY) select.append(new Option(`${entry.title} (${entry.id}.fsim)`, entry.id));
+  pickWrap.append(pickLabel, select);
+  const modeWrap = element('div');
+  const modeLabel = element('label', 'Analysis mode'); modeLabel.htmlFor = 'assembly-analysis';
+  const analysisSelect = element('select'); analysisSelect.id = 'assembly-analysis';
+  modeWrap.append(modeLabel, analysisSelect);
+  grid.append(pickWrap, modeWrap);
+  const summary = element('p', '', 'small muted'); summary.id = 'assembly-summary';
+  const row = element('div', null, 'system-file-row');
+  const reset = element('button', 'Reset to tracked file', 'small-button'); reset.id = 'assembly-reset';
+  const editState = element('span', '', 'small muted'); editState.id = 'assembly-edit-state';
+  row.append(reset, editState);
+  const srcLabel = element('label', 'Assembly source (.fsim)'); srcLabel.htmlFor = 'assembly-source';
+  const editor = element('textarea'); editor.id = 'assembly-source'; editor.rows = 12; editor.spellcheck = false;
+  editor.setAttribute('aria-describedby', 'assembly-notice');
+  const notice = element('p'); notice.id = 'assembly-notice'; notice.setAttribute('role', 'status');
+  const engineState = element('p'); engineState.id = 'assembly-engine-state'; engineState.setAttribute('role', 'status');
+  const setup = element('div', null, 'setup'); setup.id = 'assembly-setup';
+  const refresh = element('button', 'Refresh engine status', 'text-button'); refresh.addEventListener('click', () => status(true));
+  setup.append(element('strong', 'Enable canonical .fsim execution'), element('code', SYSTEM_BUILD), refresh);
+  const run = element('button', 'Run assembly locally', 'button primary'); run.id = 'assembly-run'; run.addEventListener('click', runAssemblyGallery);
+  const cancel = element('button', 'Cancel experiment', 'button danger'); cancel.id = 'assembly-cancel'; cancel.addEventListener('click', () => job?.abort());
+  const details = element('details', null, 'system-support');
+  details.append(element('summary', 'Execution contract & security boundary'),
+    element('p', `Each gallery entry uses a server-pinned list of tracked material/interface packs from examples/assemblies/ and crates/fs-vkplate/packs/. Local edits stay in an isolated temporary directory and never modify files in the repository. Source limit: ${ASSEMBLY_LIMITS.bytes / 1024} KiB; report limit: 8 MiB; wall budget: 60 seconds.`),
+    element('p', 'Arbitrary external pack paths and custom CLI flags remain native-CLI only.'));
+  select.addEventListener('change', () => {
+    const entry = galleryEntry(select.value); if (!entry) return;
+    assemblyDraft.id = entry.id; assemblyDraft.analysis = entry.defaultAnalysis;
+    void loadAssemblySource(entry.id);
+  });
+  analysisSelect.addEventListener('change', () => {
+    assemblyDraft.analysis = analysisSelect.value; refreshAssemblyDialog();
+  });
+  editor.addEventListener('input', () => {
+    assemblyDraft.source = editor.value; assemblyDraft.notice = ''; assemblyDraft.error = false;
+    refreshAssemblyDialog();
+  });
+  reset.addEventListener('click', () => {
+    assemblyDraft.source = assemblyDraft.baseSource; assemblyDraft.notice = 'Restored tracked gallery file.'; assemblyDraft.error = false;
+    refreshAssemblyDialog();
+  });
+  box.append(grid, summary, row, srcLabel, editor, notice, engineState, setup, run, cancel, details);
+  refreshAssemblyDialog(); void status();
+  if (assemblyDraft.loadedId !== assemblyDraft.id && !assemblyDraft.loading) void loadAssemblySource(assemblyDraft.id);
+}
+async function runAssemblyGallery() {
+  if (job || importing || systemLoading || assemblyDraft.loading) return;
+  const readDraft = () => {
+    const entry = galleryEntry(assemblyDraft.id);
+    if (!entry) return null;
+    const analysis = entry.analyses.includes(assemblyDraft.analysis) ? assemblyDraft.analysis : entry.defaultAnalysis;
+    const modified = assemblyDraft.loadedId === entry.id && assemblyDraft.source !== assemblyDraft.baseSource;
+    return {entry, analysis, modified, source: modified ? assemblyDraft.source : null};
+  };
+  const initial = readDraft(); if (!initial) return;
+  if (initial.modified) {
+    if (!initial.source.trim()) {assemblyDraft.notice = 'Assembly source must be non-empty UTF-8 text.'; assemblyDraft.error = true; refreshAssemblyDialog(); return;}
+    if (new TextEncoder().encode(initial.source).length > ASSEMBLY_LIMITS.bytes) {
+      assemblyDraft.notice = `Assembly source exceeds the ${ASSEMBLY_LIMITS.bytes / 1024} KiB limit.`; assemblyDraft.error = true; refreshAssemblyDialog(); return;
+    }
+  }
+  await status(); if (job || importing || systemLoading || assemblyDraft.loading) return;
+  if (!engine.system_ready) {assemblyDraft.notice = 'Build frankensim (fs-cli), then refresh its status.'; assemblyDraft.error = true; refreshAssemblyDialog(); return;}
+  const draftNow = readDraft(); if (!draftNow) return;
+  if (draftNow.modified) {
+    if (!draftNow.source.trim()) {assemblyDraft.notice = 'Assembly source must be non-empty UTF-8 text.'; assemblyDraft.error = true; refreshAssemblyDialog(); return;}
+    if (new TextEncoder().encode(draftNow.source).length > ASSEMBLY_LIMITS.bytes) {
+      assemblyDraft.notice = `Assembly source exceeds the ${ASSEMBLY_LIMITS.bytes / 1024} KiB limit.`; assemblyDraft.error = true; refreshAssemblyDialog(); return;
+    }
+  }
+  const {entry, analysis, modified, source} = draftNow;
+  stopAudio(); const controller = new AbortController(); job = controller;
+  $('cancel').hidden = false; $('parameters').disabled = true; document.body.classList.add('busy'); syncRunControls(); library();
+  const start = performance.now();
+  const ticker = setInterval(() => {$('activity').textContent = `Native assembly (${entry.id} · ${analysis}) running · ${((performance.now() - start) / 1000).toFixed(1)} s elapsed · no partial result published`;}, 250);
+  const timeout = setTimeout(() => controller.abort('client-timeout'), 65000);
+  try {
+    const payload = modified ? {id: entry.id, analysis, source} : {id: entry.id, analysis};
+    const res = await fetch('/api/assembly/run', {method: 'POST', headers: {'Content-Type': 'application/json', 'x-observatory-token': engine.token},
+      body: JSON.stringify(payload), signal: controller.signal});
+    const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Native assembly execution failed.');
+    const title = `${entry.title} · ${analysis}${data.modified ? ' (edited)' : ''}`;
+    const snapshot = readAnalysisReport(data.report, title);
+    job = null;
+    addRun(snapshot, 'Local engine');
+    assemblyDraft.notice = `Completed ${entry.id} (${analysis}) in ${((performance.now() - start) / 1000).toFixed(2)} s wall time.`;
+    assemblyDraft.error = false;
+    if ($('assembly-select')) $('dialog').close();
+    notify(`Accepted native assembly result (${entry.id} · ${analysis}) in ${((performance.now() - start) / 1000).toFixed(2)} s.`);
+  } catch (error) {
+    assemblyDraft.notice = controller.signal.aborted ? (controller.signal.reason === 'client-timeout' ? 'Execution timed out. Previous results and draft retained.' : 'Experiment cancelled. Previous results and draft retained.')
+      : `${error.message} Previous results and draft retained.`;
+    assemblyDraft.error = true; notify(assemblyDraft.notice, true);
+  } finally {
+    clearTimeout(timeout); clearInterval(ticker); job = null; $('cancel').hidden = true; $('parameters').disabled = false;
+    document.body.classList.remove('busy'); await status(); library();
+  }
 }
 async function runSystemScene() {
   if (job || importing || systemLoading) return;
@@ -445,11 +612,12 @@ function modal(title) {
 }
 function help() {
   const box = modal('Your local physics workspace');
-  box.append(element('p', 'Run the real heated-section example, execute a system scene, or import existing results. Everything runs on this machine; no account, remote service or dependency download is needed to open the viewer.'));
+  box.append(element('p', 'Run the real heated-section example, execute tracked canonical .fsim gallery assemblies or system scenes, or import existing results. Everything runs on this machine; no account, remote service or dependency download is needed to open the viewer.'));
   box.append(element('h3', 'Enable the native experiment'), element('code', BUILD), element('p', 'Use the normal repository setup with pinned sibling crates. Then refresh the engine indicator. Parameters marked as edited are drafts, not new simulation results.'));
+  box.append(element('h3', 'Run a canonical .fsim assembly'), element('code', SYSTEM_BUILD), element('p', 'Choose Run assembly to execute any of the 20 tracked gallery assemblies in examples/assemblies/*.fsim with server-pinned measured material packs (or test local counterfactual edits), opening straight into the Analysis Workspace with probes and 8-term requirement verdicts.'));
   box.append(element('h3', 'Run a system scene'), element('code', SYSTEM_BUILD), element('p', 'Choose Run system scene to open or edit self-contained system JSON. A completed native report can supply up to twelve plotted channels and remains downloadable in full, including its ledger and final states. Closing channel selection keeps the report available in that dialog.'));
   box.append(element('h3', 'Bring your own data'), element('p', 'Drop a snapshot JSON or numeric CSV up to 8 MiB. CSV starts with time_s followed by 1–12 unique channel names; suffixes such as _pa, _k and _n declare units. Times must strictly increase. Missing values and non-finite data are rejected, never filled in.'));
-  box.append(element('h3', 'Inspect generic assembly results'), element('p', 'Import the JSON from frankensim --json explain <run-id> <ledger>, or an assembly-probe-series report. The analysis workspace shows modal frequencies and damping, stationary quantities, and exact probe values. Plots use recorded indices: transient reports omit timestamps, and harmonic reports omit frequencies and phase. Index comparisons do not establish time, frequency or physical mode alignment. Export source report preserves the complete original input.'));
+  box.append(element('h3', 'Inspect generic assembly results'), element('p', 'Run a gallery assembly directly or import the JSON from frankensim --json explain <run-id> <ledger>, or an assembly-probe-series report. The analysis workspace shows modal frequencies and damping, stationary quantities, and exact probe values. Plots use recorded indices: transient reports omit timestamps, and harmonic reports omit frequencies and phase. Index comparisons do not establish time, frequency or physical mode alignment. Export source report preserves the complete original input.'));
   box.append(element('h3', 'Explore mesh fields'), element('p', 'Import ASCII VTU from fs-viz, VTR from cooling runs, or recorded mesh JSON. Select a PVD collection with its frame files, or use Import folder for nested paths. The total input limit is 32 MiB. VTK requires coordinate units; PVD also requires recorded time units. Pick points or cells, inspect vector components, and replay recorded frames. Color limits span the whole record; no intermediate physics is synthesized. Use Shift-drag to pan the mesh and the frame controls to inspect time.'));
   box.append(element('h3', 'Move quickly'));
   const table = element('table', null, 'evidence-table');
@@ -464,7 +632,8 @@ function appendOriginTable(box) {
   for (const [part, origin] of [
     ['Temperatures, stress & receiver pressure', 'Core solve — fs-couple heated_section_sound run as a local native process (server.mjs, protocol.mjs)'],
     ['Native system channels & full report', 'Core solve — fs-cli system scene executed locally. The viewer selects recorded channels; the complete native report is retained unchanged (server.mjs, system-scene.mjs, import-files.mjs)'],
-    ['Assembly analysis probes', 'Imported fs-cli assembly-probe-series or explain output. Values, units and row order are preserved; missing coordinates and mode shapes are not inferred (analysis-data.mjs, analysis-ui.mjs)'],
+    ['Canonical .fsim gallery runs', 'Core solve — fs-cli run + explain executed locally with server-pinned tracked card packs, opening directly in the Analysis Workspace (server.mjs, assembly-gallery.mjs, analysis-data.mjs)'],
+    ['Assembly analysis probes', 'Local or imported fs-cli assembly-probe-series or explain output. Values, units and row order are preserved; missing coordinates and mode shapes are not inferred (analysis-data.mjs, analysis-ui.mjs)'],
     ['Imported mesh fields', 'Data from fs-viz VTU writer, displayed verbatim without inventing values (import-vtu.mjs)'],
     ['Cutaway, traces, spectrum & listening', 'Display and signal analysis only; cutaway transverse scale is exaggerated and each layer is uniform (app.mjs, visuals.mjs)'],
     ['Test fixtures', 'Test doubles, not physics evidence (tests/)'],
@@ -495,7 +664,7 @@ function evidence() {
 function commands() {
   const box = modal('Jump to an action'), input = element('input'), list = element('div');
   input.placeholder = 'Search actions…'; input.setAttribute('aria-label', 'Search workspace actions'); box.append(input, list);
-  const actions = [['Run experiment', 'R', () => $('experiment-form').requestSubmit()], ['Run system scene', '', systemSceneDialog], ['Import a run or PVD collection', 'I', () => $('file-input').click()], ['Import a results folder', '', () => $('folder-input').click()],
+  const actions = [['Run experiment', 'R', () => $('experiment-form').requestSubmit()], ['Run canonical .fsim assembly', '', assemblyDialog], ['Run system scene', '', systemSceneDialog], ['Import a run or PVD collection', 'I', () => $('file-input').click()], ['Import a results folder', '', () => $('folder-input').click()],
     ['Inspect evidence', '', evidence], ['Export current snapshot', '', exportJSON], [current?.snapshot.analysis ? 'Export original assembly report' : 'Export native report', '', exportNativeReport], ['Pin current run as baseline', '', pin],
     [analysisWorkspace.active ? 'Reset analysis view' : 'Reset camera', '0', () => analysisWorkspace.active ? analysisWorkspace.reset() : activeView().reset()], ['Switch color theme', '', theme], ['Help and shortcuts', '?', help]];
   function populate() {
@@ -647,6 +816,7 @@ for (const id of ['voltage', 'duration', 'resistivity']) {
 }
 for (const id of ['support', 'strain', 'limit']) $(id).addEventListener('input', draft);
 $('experiment-form').addEventListener('submit', runExperiment);
+$('run-assembly').addEventListener('click', assemblyDialog);
 $('run-system').addEventListener('click', systemSceneDialog);
 $('cancel').addEventListener('click', () => job?.abort());
 $('engine-status').addEventListener('click', () => status(true));

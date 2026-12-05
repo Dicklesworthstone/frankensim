@@ -1533,6 +1533,31 @@ impl Component for Damper {
         Class::Smooth
     }
 
+    fn output_input_mask(&self, _output_port: usize) -> u64 {
+        if self.law.is_none() {
+            // Constant damping: forces and heat rate depend only on end
+            // velocities (ports 0 and 1); port 2 (temperature) enters only
+            // entropy accounting in the receipt.
+            (1_u64 << 0) | (1_u64 << 1)
+        } else {
+            u64::MAX
+        }
+    }
+
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+        if self.law.is_none() {
+            // End forces (ports 0, 1) are linear in end velocities; only the
+            // dissipated heat rate (port 2) is quadratic in velocity difference.
+            if output_port == 2 {
+                (1_u64 << 0) | (1_u64 << 1)
+            } else {
+                0
+            }
+        } else {
+            u64::MAX
+        }
+    }
+
     fn stored_energy_j(&self, _state: &()) -> Result<f64, ElementError> {
         Ok(0.0)
     }
@@ -1826,6 +1851,23 @@ impl Component for Admittance {
 
     fn class(&self) -> Class {
         Class::Smooth
+    }
+
+    fn output_input_mask(&self, _output_port: usize) -> u64 {
+        // Constant conductance: currents and Joule heat rate depend only on
+        // terminal voltages (ports 0 and 1); port 2 (temperature) enters only
+        // entropy accounting in the receipt.
+        (1_u64 << 0) | (1_u64 << 1)
+    }
+
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+        // Terminal currents (ports 0, 1) are linear in terminal voltages; only
+        // Joule heat (port 2) is quadratic in voltage difference.
+        if output_port == 2 {
+            (1_u64 << 0) | (1_u64 << 1)
+        } else {
+            0
+        }
     }
 
     fn stored_energy_j(&self, _state: &()) -> Result<f64, ElementError> {

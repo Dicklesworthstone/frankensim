@@ -132,12 +132,17 @@ fn fixture(
             chemistry: "synthetic membrane".into(),
             phase: "solid".into(),
             process: "finite-strain relaxation heat test".into(),
-            revision,
+            revision: 0,
         },
         claims,
         vec![model],
     )
     .unwrap();
+    // fs-matdb assembles revision 0 only; a later revision is a successor card
+    // with the same numbers and its own identity.
+    let card = (0..revision).fold(card, |card, _| {
+        MaterialCard::supersede(&card, card.claims().clone(), card.models().to_vec()).unwrap()
+    });
     let query = QueryPoint::new().with("T", 300.0).unwrap();
     let sheet = resolve_sheet(
         &card,

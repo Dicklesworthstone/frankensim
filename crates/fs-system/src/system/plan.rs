@@ -211,6 +211,11 @@ pub struct BlockPlan {
     /// Whether the block's load-line neighbour factors, compliance matrix, and
     /// Woodbury basis `Z = M^-1 B` are cached across identical step lengths.
     pub affine_line_cached: bool,
+    /// Whether port-level structural sparsity proved every dynamic (nonlinear
+    /// or varying-driver) entry stays in the feedforward follower tail, so the
+    /// kept Schur-complement LU factors and static-linear Jacobian entries are
+    /// cached across Newton iterations and constant-`dt_s` steps.
+    pub linear_core_cached: bool,
     /// Name of the load-line component in this block, if any.
     pub load_line_node: Option<String>,
     /// Total scalar interface unknowns inside the loop (`0` when acyclic).
@@ -375,13 +380,14 @@ impl ExecutionPlan {
             };
             let _ = writeln!(
                 out,
-                "    unknowns={} (kept={}, substituted={}, stage_z={}) caches(affine={}, affine_line={}) timescale={} (limit_dt={})",
+                "    unknowns={} (kept={}, substituted={}, stage_z={}) caches(affine={}, affine_line={}, linear_core={}) timescale={} (limit_dt={})",
                 block.total_unknowns,
                 block.kept_unknowns,
                 block.substituted_count,
                 block.stage_unknowns,
                 block.affine_cached,
                 block.affine_line_cached,
+                block.linear_core_cached,
                 block.time_scale_tier,
                 dt_str,
             );
@@ -518,8 +524,8 @@ impl ExecutionPlan {
             push_json_kv_str(&mut out, "tear_strategy", b.tear_strategy.as_str(), false);
             let _ = write!(
                 out,
-                ",\"looped\":{},\"affine_cached\":{},\"affine_line_cached\":{},\"load_line_node\":",
-                b.looped, b.affine_cached, b.affine_line_cached,
+                ",\"looped\":{},\"affine_cached\":{},\"affine_line_cached\":{},\"linear_core_cached\":{},\"load_line_node\":",
+                b.looped, b.affine_cached, b.affine_line_cached, b.linear_core_cached,
             );
             match &b.load_line_node {
                 Some(name) => push_json_str(&mut out, name),
@@ -955,6 +961,8 @@ impl System {
                 tear_strategy,
                 work.affine,
                 work.affine_line,
+                work.linear_core_cached,
+                work.dynamic_cols.len(),
                 work.condensed.nnz(),
                 work.line_condensed.kept(),
                 work.line_condensed.nnz(),
@@ -982,6 +990,7 @@ impl System {
                 looped,
                 affine_cached: looped && work.affine,
                 affine_line_cached: looped && work.affine_line,
+                linear_core_cached: looped && work.linear_core_cached,
                 load_line_node,
                 total_unknowns,
                 kept_unknowns,
@@ -1296,6 +1305,8 @@ fn estimate_block_cost(
     tear_strategy: TearStrategy,
     affine_cached: bool,
     affine_line_cached: bool,
+    linear_core_cached: bool,
+    dynamic_col_count: usize,
     condensed_nnz: usize,
     line_kept: usize,
     line_nnz: usize,
@@ -1348,7 +1359,7 @@ fn estimate_block_cost(
             let k = kept_unknowns as u64;
             let nnz = condensed_nnz as u64;
             let k2 = k.saturating_mul(k);
-            let factor_flops = if affine_cached {
+            let factor_flops = if affine_cached || linear_core_cached {
                 0
             } else {
                 (2_u64.saturating_mul(k2).saturating_mul(k) / 3).max(k)
@@ -1358,6 +1369,10 @@ fn estimate_block_cost(
                 .saturating_add(2_u64.saturating_mul(k2));
             let evals = if affine_cached {
                 nodes.saturating_mul(2)
+            } else if linear_core_cached {
+                nodes
+                    .saturating_mul(3)
+                    .saturating_add((dynamic_col_count as u64).saturating_mul(2))
             } else {
                 nodes
                     .saturating_mul(3)
@@ -1445,6 +1460,7 @@ fn compute_plan_hash(
         push_field(&mut preimage, &[u8::from(b.looped)]);
         push_field(&mut preimage, &[u8::from(b.affine_cached)]);
         push_field(&mut preimage, &[u8::from(b.affine_line_cached)]);
+        push_field(&mut preimage, &[u8::from(b.linear_core_cached)]);
         match &b.load_line_node {
             Some(name) => push_field(&mut preimage, name.as_bytes()),
             None => push_field(&mut preimage, &[]),

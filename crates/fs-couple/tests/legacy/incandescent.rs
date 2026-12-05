@@ -144,9 +144,18 @@ fn thermal_source_fixture(
             .insert_claim(PropertyClaim {
                 key: PropertyKey::new(name, dims),
                 value,
-                validity: ValidityDomain::unconstrained()
-                    .with("T", 300.0, 900.0)
-                    .with_quantity("pressure", pressure_quantity(), 1e5, 2e5),
+                validity: {
+                    let validity = ValidityDomain::unconstrained()
+                        .with("T", 300.0, 900.0)
+                        .with_quantity("pressure", pressure_quantity(), 1e5, 2e5);
+                    // A curve over f types f as the query does (and as the
+                    // source claim above does): an untyped axis is no wildcard.
+                    if phase_curve {
+                        validity.with_quantity("f", QuantitySpec::dimensional(Dims::NONE), 0.0, 1.0)
+                    } else {
+                        validity
+                    }
+                },
                 interpolation: if phase_curve {
                     InterpolationPolicy::LinearInside
                 } else {

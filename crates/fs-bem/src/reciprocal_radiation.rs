@@ -41,7 +41,8 @@ mod ports;
 pub use ports::{CoherentPortFieldLimits, CoherentRadiationPower, CoherentVelocityPortField,
     VelocityPortSolution};
 mod frequencies;
-pub(crate) use frequencies::on_frequency_workers;
+pub(crate) use frequencies::{on_frequency_workers, reciprocal_frequency_workers};
+mod gram;
 mod receivers;
 pub use receivers::{ReceiverGeometry,PreparedReceivers};
 
@@ -77,6 +78,11 @@ pub struct Prepared<'s> {
     highest_k:f64, ppw_at_highest:f64, budget:Budget,
     pairs:Vec<Pair>, k0:Vec<f64>, bytes:usize,
 }
+
+/// Admitted reciprocal geometry and workspace, before static pair integration.
+/// The inner boundary becomes available to solvers only through `build`.
+pub(crate) struct ReciprocalPreparation<'s>(Prepared<'s>);
+
 fn bad(what:&'static str)->HelmholtzError {HelmholtzError::BadParameter{what}}
 fn finite(v:C64)->bool {v.re.is_finite() && v.im.is_finite()}
 fn poll(cancelled:&mut impl FnMut()->bool)->Result<(),HelmholtzError> {
@@ -96,14 +102,43 @@ fn add_upper_real(h: &mut [C64], n: usize, i: usize, j: usize, value: f64) {
     h[i.min(j) * n + i.max(j)].re += value;
 }
 
-impl<'s> Prepared<'s> {
-    /// Prepare the same supplied closed triangles, without changing geometry.
-    /// Cancellation is checked before allocation and between triangle pairs.
-    /// # Errors
-    /// Open/nonconforming surfaces, unresolved/high bands, exceeded budgets,
-    /// nonfinite moments, allocation failure or cooperative cancellation.
-    pub fn new(surface:&'s SpherePanels,highest_k:f64,budget:Budget,
-        mut cancelled:impl FnMut()->bool)->Result<Self,HelmholtzError> {
+type RegularPair = (Pair, [f64; 3], [f64; 3]);
+
+fn integrate_regular_pair(a: &Facet, b: &Facet, k: f64, same: bool, mut pair: Pair) -> RegularPair {
+    let mut kij = [0.0; 3];
+    let mut kji = [0.0; 3];
+    for x in &a.samples {
+        for y in &b.samples {
+            let d = sub(x.point, y.point);
+            let r = norm(d);
+            let weight = x.weight * y.weight;
+            let (g, derivative) = regular_real(k, r);
+            pair.single += weight * g;
+            for u in 0..3 {
+                for v in 0..3 {
+                    pair.shape[u][v] += weight * x.shape[u] * y.shape[v] * g;
+                }
+            }
+            if !same {
+                let forward = weight * derivative * dot(b.normal, d);
+                let reverse = weight * derivative * dot(a.normal, d);
+                for u in 0..3 {
+                    kij[u] += forward * y.shape[u];
+                    kji[u] -= reverse * x.shape[u];
+                }
+            }
+        }
+    }
+    (pair, kij, kji)
+}
+
+impl<'s> ReciprocalPreparation<'s> {
+    pub(crate) fn admit(
+        surface: &'s SpherePanels,
+        highest_k: f64,
+        budget: Budget,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, HelmholtzError> {
         poll(&mut cancelled)?;
         let nf=surface.areas().len();
         if !(4..=MAX_RECIPROCAL_PANELS).contains(&nf) || !(1..=MAX_RECIPROCAL_UNKNOWNS).contains(&budget.maximum_unknowns)
@@ -112,7 +147,7 @@ impl<'s> Prepared<'s> {
             return Err(bad("invalid reciprocal geometry/frequency/work envelope"));
         }
         // Same longest-edge wavelength floor as the collocation owner.
-        let ppw=crate::helmholtz::admit_resolution(surface,highest_k)?;
+        let ppw = crate::helmholtz::admit_resolution_with_cap(surface, highest_k, MAX_RECIPROCAL_PANELS)?;
         if !ppw.is_finite() {
             return Err(HelmholtzError::TooCoarse{panels_per_wavelength:ppw});
         }
@@ -122,7 +157,12 @@ impl<'s> Prepared<'s> {
         // Reuse the geometry owner's component/orientation admission. This
         // point is beyond the bounding box; no observer is retained or solved.
         let mut outside=facets[0].triangle[0];outside[0]+=2.0*length;
-        let _closed=crate::near_field::Geometry::new(surface,&[outside],64.0*f64::EPSILON*length)?;
+        crate::near_field::admit_exterior_points(
+            surface,
+            &[outside],
+            64.0 * f64::EPSILON * length,
+            MAX_RECIPROCAL_PANELS,
+        )?;
         let slab=widths.into_iter().fold(f64::INFINITY,f64::min);
         if slab<=0.0 || (highest_k*slab).next_up()>=PI.next_down()
             || highest_k*length>4.0*f64::from(1_u32<<budget.angular_refinement) {
@@ -134,14 +174,36 @@ impl<'s> Prepared<'s> {
         if bytes>budget.maximum_cache_bytes {
             return Err(HelmholtzError::CacheBudget{required_bytes:bytes,maximum_bytes:budget.maximum_cache_bytes});
         }
+        let out=Prepared {surface,facets,vertices,length,highest_k,ppw_at_highest:ppw,
+            budget,pairs:Vec::new(),k0:Vec::new(),bytes};
+        out.admit_work(1)?;
+        Ok(Self(out))
+    }
+
+    pub(crate) fn unknowns(&self) -> usize {
+        self.0.unknowns()
+    }
+
+    pub(crate) fn cache_bytes(&self) -> usize {
+        self.0.cache_bytes()
+    }
+
+    pub(crate) fn frequency_work(&self, fields: usize) -> Result<u64, HelmholtzError> {
+        self.0.frequency_work(fields)
+    }
+
+    pub(crate) fn velocity_port_work(&self, ports: usize) -> Result<u64, HelmholtzError> {
+        self.0.velocity_port_work(ports)
+    }
+
+    pub(crate) fn build(self, mut cancelled: impl FnMut() -> bool) -> Result<Prepared<'s>, HelmholtzError> {
+        let mut out = self.0;
+        let nf = out.facets.len();
+        let vertices = out.vertices;
+        let pair_count = nf * (nf + 1) / 2;
         let mut pairs=Vec::new();pairs.try_reserve_exact(pair_count).map_err(|_|
             HelmholtzError::AllocationFailed{what:"reciprocal static triangle pairs"})?;
         let mut k0=zeroed(nf*vertices,0.0)?;
-        // Preflight frequency work before integrating a static table. A later
-        // batch repeats this check with its actual source count.
-        let mut out=Self {surface,facets,vertices,length,highest_k,ppw_at_highest:ppw,
-            budget,pairs:Vec::new(),k0:Vec::new(),bytes};
-        out.admit_work(1)?;
         for i in 0..nf {
             for a in out.facets[i].ids {k0[i*vertices+a]-=out.facets[i].area/6.0;}
             for j in i..nf {
@@ -159,6 +221,31 @@ impl<'s> Prepared<'s> {
         }
         out.pairs=pairs;out.k0=k0;poll(&mut cancelled)?;Ok(out)
     }
+}
+
+impl<'s> Prepared<'s> {
+    /// Prepare the same supplied closed triangles, without changing geometry.
+    /// Cancellation is checked before allocation and between triangle pairs.
+    /// # Errors
+    /// Open/nonconforming surfaces, unresolved/high bands, exceeded budgets,
+    /// nonfinite moments, allocation failure or cooperative cancellation.
+    pub fn new(surface:&'s SpherePanels,highest_k:f64,budget:Budget,
+        mut cancelled:impl FnMut()->bool)->Result<Self,HelmholtzError> {
+        ReciprocalPreparation::admit(surface, highest_k, budget, &mut cancelled)?.build(cancelled)
+    }
+
+    pub(crate) fn new_for_velocity_ports(
+        surface: &'s SpherePanels,
+        highest_k: f64,
+        budget: Budget,
+        port_count: usize,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, HelmholtzError> {
+        let preparation = ReciprocalPreparation::admit(surface, highest_k, budget, &mut cancelled)?;
+        preparation.0.admit_velocity_port_work(port_count)?;
+        preparation.build(cancelled)
+    }
+
     /// P1 plus P0 unknown count, not the number of mechanical sources.
     pub fn unknowns(&self)->usize {self.vertices+self.facets.len()}
     /// Logical retained bytes; LU/solutions allocate additional bounded storage.
@@ -179,7 +266,7 @@ impl<'s> Prepared<'s> {
 
     fn assemble(&self,k:f64,cancelled:&mut impl FnMut()->bool)->Result<(Vec<C64>,Vec<Wave>),HelmholtzError> {
         let nf=self.facets.len();let nv=self.vertices;let n=self.unknowns();
-        let mut h=zeroed(n*n,C64::ZERO)?;let mut at=0;
+        let mut h=zeroed(n*n,C64::ZERO)?;
         // Accumulate the original upper entries in pair order. The Gram
         // assembly fills the lower triangle once after adding outgoing waves.
         for i in 0..nf {
@@ -188,40 +275,7 @@ impl<'s> Prepared<'s> {
                 h[a * n + nv + i] = C64::from_re(self.k0[i * nv + a]);
             }
         }
-        for i in 0..nf {for j in i..nf {
-            poll(cancelled)?;
-            let a=&self.facets[i];let b=&self.facets[j];
-            let mut pair=self.pairs[at];at+=1;
-            let mut kij=[0.0;3];let mut kji=[0.0;3];
-            for x in &a.samples {for y in &b.samples {
-                let d=sub(x.point,y.point);let r=norm(d);let weight=x.weight*y.weight;
-                let (g,derivative)=regular_real(k,r);
-                pair.single+=weight*g;
-                for u in 0..3 {for v in 0..3 {pair.shape[u][v]+=weight*x.shape[u]*y.shape[v]*g;}}
-                if i!=j {
-                    let forward=weight*derivative*dot(b.normal,d);
-                    let reverse=weight*derivative*dot(a.normal,d);
-                    for u in 0..3 {
-                        kij[u]+=forward*y.shape[u];
-                        kji[u]-=reverse*x.shape[u];
-                    }
-                }
-            }}
-            h[(nv + i) * n + nv + j] = C64::from_re(pair.single);
-            for u in 0..3 {
-                h[b.ids[u] * n + nv + i].re += kij[u];
-                if i != j {
-                    h[a.ids[u] * n + nv + j].re += kji[u];
-                }
-                for v in 0..3 {
-                    if i==j && v<u {continue;}
-                    let moment=if i==j {0.5*pair.shape[u][v]+0.5*pair.shape[v][u]}else{pair.shape[u][v]};
-                    let value=k*k*dot(a.normal,b.normal)*moment-dot(a.curl[u],b.curl[v])*pair.single;
-                    let multiplicity=if i!=j && a.ids[u]==b.ids[v] {2.0}else{1.0};
-                    add_upper_real(&mut h, n, a.ids[u], b.ids[v], multiplicity * value);
-                }
-            }
-        }}
+        self.assemble_regular(k, &mut h, cancelled)?;
         let waves=self.waves(k,cancelled)?;
         add_gram(&mut h,n,k,&waves,cancelled)?;
         for row in h.chunks_exact(n) {
@@ -229,6 +283,97 @@ impl<'s> Prepared<'s> {
             if row.iter().any(|v|!finite(*v)) {return Err(bad("nonfinite reciprocal frequency operator"));}
         }
         Ok((h,waves))
+    }
+
+    fn assemble_regular(
+        &self,
+        k: f64,
+        matrix: &mut [C64],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), HelmholtzError> {
+        let panels = self.facets.len();
+        // At most 32 rows in flight. The retained static cache is unchanged.
+        let workers = if cfg!(target_arch = "wasm32") {
+            1
+        } else {
+            crate::helmholtz::dense_workers().min(panels).min(32)
+        };
+        if workers == 1 {
+            let mut index = 0;
+            for i in 0..panels {
+                for j in i..panels {
+                    poll(cancelled)?;
+                    let update = integrate_regular_pair(
+                        &self.facets[i], &self.facets[j], k, i == j, self.pairs[index],
+                    );
+                    self.add_regular_pair(matrix, k, i, j, update);
+                    index += 1;
+                }
+            }
+            return Ok(());
+        }
+
+        // Pair integration is independent. Add each row in the original i,j
+        // order because pairs can share vertex entries in the dense matrix.
+        for first in (0..panels).step_by(workers) {
+            let count = (panels - first).min(workers);
+            let integrate = |row, cancelled: &mut dyn FnMut() -> bool| {
+                let i = first + row;
+                let offset = i * (2 * panels - i + 1) / 2;
+                let mut updates = Vec::new();
+                updates.try_reserve_exact(panels - i).map_err(|_| {
+                    HelmholtzError::AllocationFailed { what: "reciprocal regular pair row" }
+                })?;
+                for j in i..panels {
+                    if cancelled() {
+                        return Err(HelmholtzError::Cancelled);
+                    }
+                    updates.push(integrate_regular_pair(
+                        &self.facets[i], &self.facets[j], k, i == j, self.pairs[offset + j - i],
+                    ));
+                }
+                Ok(updates)
+            };
+            let rows = frequencies::on_ordered_workers(count, count, cancelled, &integrate)?;
+            for (row, updates) in rows.into_iter().enumerate() {
+                poll(cancelled)?;
+                let i = first + row;
+                for (j, update) in (i..panels).zip(updates?) {
+                    self.add_regular_pair(matrix, k, i, j, update);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_regular_pair(&self, matrix: &mut [C64], k: f64, i: usize, j: usize, update: RegularPair) {
+        let (pair, kij, kji) = update;
+        let unknowns = self.unknowns();
+        let vertices = self.vertices;
+        let a = &self.facets[i];
+        let b = &self.facets[j];
+
+        matrix[(vertices + i) * unknowns + vertices + j] = C64::from_re(pair.single);
+        for u in 0..3 {
+            matrix[b.ids[u] * unknowns + vertices + i].re += kij[u];
+            if i != j {
+                matrix[a.ids[u] * unknowns + vertices + j].re += kji[u];
+            }
+            for v in 0..3 {
+                if i == j && v < u {
+                    continue;
+                }
+                let moment = if i == j {
+                    0.5 * pair.shape[u][v] + 0.5 * pair.shape[v][u]
+                } else {
+                    pair.shape[u][v]
+                };
+                let value = k * k * dot(a.normal, b.normal) * moment
+                    - dot(a.curl[u], b.curl[v]) * pair.single;
+                let multiplicity = if i != j && a.ids[u] == b.ids[v] { 2.0 } else { 1.0 };
+                add_upper_real(matrix, unknowns, a.ids[u], b.ids[v], multiplicity * value);
+            }
+        }
     }
 
     /// Solve a whole source batch with one complex symmetric operator/factor.
@@ -370,17 +515,7 @@ fn add_gram(h:&mut [C64],n:usize,k:f64,waves:&[Wave],cancelled:&mut impl FnMut()
             poll(cancelled)?;
             let j1=(j0+GRAM_TILE).min(n);
             let rows = &mut h[i0 * n..i1 * n];
-            for (wave,&scale) in waves.iter().zip(&scales) {
-                let coefficients = &wave.coefficients;
-                for (offset, row) in rows.chunks_exact_mut(n).enumerate() {
-                    let i = i0 + offset;
-                    let first = j0.max(i);
-                    let ci = coefficients[i].conj();
-                    for (entry, &cj) in row[first..j1].iter_mut().zip(&coefficients[first..j1]) {
-                        entry.im += scale * (ci * cj).re;
-                    }
-                }
-            }
+            gram::accumulate_tile(rows, n, i0, j0..j1, waves, &scales);
         }
     }
     for i in 0..n {

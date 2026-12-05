@@ -233,6 +233,21 @@ where
             EndOfStep::Untold
         }
     }
+    fn output_input_mask(&self, output_port: usize) -> u64 {
+        if output_port < self.inner.ports().len() {
+            self.inner.output_input_mask(output_port)
+        } else {
+            // Appended SignalOut ports observe accepted `old` state only.
+            0
+        }
+    }
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+        if output_port < self.inner.ports().len() {
+            self.inner.output_nonlinear_mask(output_port)
+        } else {
+            0
+        }
+    }
     fn propose(
         &self,
         old: &Self::State,

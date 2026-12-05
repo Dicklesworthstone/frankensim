@@ -9,7 +9,7 @@ use fs_lbm::conjugate::{
     TensorNonlinearConfig, ThermalFace, ThermalSetup, Voxel, VoxelDomain,
     advance_caloric_tensor_conduction_adaptive,
 };
-use fs_material::phase::{EnthalpyPhaseKnot, EquilibriumEnthalpyPhaseCurve};
+use fs_material::phase::{EnthalpyPhaseKnot, EquilibriumEnthalpyPhaseCurve, SolidLiquidPhase};
 
 fn config(absolute: f64) -> TensorCaloricAdaptiveConfig {
     TensorCaloricAdaptiveConfig {
@@ -35,8 +35,10 @@ fn tensor(k: f64) -> ConductivityTensor {
 }
 
 fn sensible() -> EquilibriumEnthalpyPhaseCurve {
-    EquilibriumEnthalpyPhaseCurve::try_new(
+    // A solid-only chart: try_new admits only curves that end fully liquid.
+    EquilibriumEnthalpyPhaseCurve::try_single_phase(
         ContentHash([0xB1; 32]),
+        SolidLiquidPhase::Solid,
         [(-100.0, 200.0), (100.0, 400.0)]
             .map(|(e, t)| EnthalpyPhaseKnot {
                 specific_enthalpy_j_kg: e,

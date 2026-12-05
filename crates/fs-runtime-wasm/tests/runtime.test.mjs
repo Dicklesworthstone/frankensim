@@ -188,3 +188,124 @@ test("drum_strike.fsim wasm matches native Rust (f32 bit-for-bit, f64 <= 1e-10 P
     rt2.free();
   }
 });
+
+test("elevator.fsim wasm arrests falling platform from pawl-rack contact and free-falls when leaf spring is edited out (.13.1)", () => {
+  const rd = (rel) => fs.readFileSync(path.join(repoRoot, rel));
+  const fsimText = fs.readFileSync(path.join(repoRoot, "examples/assemblies/elevator.fsim"), "utf8");
+  const noLeafText = fsimText.replace(" :stiffness 0.05N*m/rad :rest 0rad", "");
+  assert.notEqual(noLeafText, fsimText, "expected leaf-spring clause in elevator.fsim");
+
+  const p1 = rd("examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk");
+  const p2 = rd("examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk");
+  const p3 = rd("examples/assemblies/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk");
+  const packs = Buffer.concat([p1, p2, p3]);
+  const lens = new Uint32Array([p1.length, p2.length, p3.length]);
+  const enc = new TextEncoder();
+  const dt = 1.0 / 1048576.0; // 2^-20 s, exact binary floating point
+  const totalSteps = 23552; // 0.0224609375 s horizon
+
+  const rt = WasmRuntime.load(enc.encode(fsimText), packs, lens, undefined);
+  const rtNoLeaf = WasmRuntime.load(enc.encode(noLeafText), packs, lens, undefined);
+  let ckpt;
+  try {
+    // Dynamic SnapshotDescriptor discovery (zero hard-coded snapshot offsets).
+    const desc = JSON.parse(rt.probes());
+    assert.equal(desc.schema, "frankensim.runtime.snapshot_descriptor.v1");
+    assert.equal(desc.assembly, "elevator");
+    const fall = desc.probes.find((p) => p.name === "fall");
+    const turn = desc.probes.find((p) => p.name === "turn");
+    assert.ok(fall && turn && fall.offset !== turn.offset);
+    assert.equal(fall.unit, "m");
+    assert.equal(turn.unit, "1");
+
+    const snap = new Float64Array(rt.snapshot_len());
+    let heldMaxM = 0;
+    let maxFallM = 0;
+    let maxFallStep = 0;
+    let minTurnRad = Infinity;
+    let maxTurnRad = -Infinity;
+    let arrestedFallM = 0;
+    let ckptTargetFallBits = 0n;
+    let ckptTargetTurnBits = 0n;
+
+    for (let k = 1; k <= totalSteps; k++) {
+      rt.step(dt);
+      if (k === 20000) {
+        ckpt = rt.checkpoint();
+      }
+      if (k <= 32 || (k >= 21000 && k <= 22000) || k % 64 === 0 || k === 20500 || k === totalSteps) {
+        assert.equal(rt.read_probes(snap), rt.snapshot_len());
+        const f = snap[fall.offset];
+        const a = snap[turn.offset];
+        if (k <= 32) heldMaxM = Math.max(heldMaxM, Math.abs(f));
+        if (f > maxFallM) {
+          maxFallM = f;
+          maxFallStep = k;
+        }
+        if (a < minTurnRad) minTurnRad = a;
+        if (a > maxTurnRad) maxTurnRad = a;
+        if (k === 20500) {
+          ckptTargetFallBits = f64Bits(snap, fall.offset);
+          ckptTargetTurnBits = f64Bits(snap, turn.offset);
+        }
+        if (k === totalSteps) arrestedFallM = f;
+      }
+    }
+
+    // 1. Held stationary before the rope cut at step 32 (30.5 us).
+    assert.ok(heldMaxM < 1e-9, `platform moved before rope cut: ${heldMaxM} m`);
+    // 2. Pawl swings out and steel-on-steel Hertz contact arrests fall near 1.8405 mm (<= 1.9 mm).
+    assert.ok(
+      maxTurnRad - minTurnRad > 0.05,
+      `pawl must swing dynamically after cut (span ${maxTurnRad - minTurnRad} rad)`,
+    );
+    assert.ok(
+      maxFallM > 0.0017 && maxFallM <= 0.0019,
+      `expected emergent arrest near 1.84 mm <= 1.9 mm, got ${maxFallM * 1e3} mm`,
+    );
+    assert.equal(
+      maxFallStep,
+      21403,
+      `wasm peak arrest step ${maxFallStep} drifted from native step 21403`,
+    );
+    assert.ok(
+      Math.abs(maxFallM - 0.001840496) < 1e-6,
+      `wasm arrest ${maxFallM * 1e3} mm drifted from native 1.840496 mm`,
+    );
+    assert.ok(
+      arrestedFallM <= 0.0019,
+      `platform must remain arrested at horizon, got ${arrestedFallM * 1e3} mm`,
+    );
+    const ledger = JSON.parse(rt.ledger());
+    assert.equal(ledger.schema, "frankensim.window_ledger.v1");
+    assert.ok(
+      Math.abs(ledger.totals.energy_residual_j) < 1e-11,
+      `elevator ledger residual too large: ${ledger.totals.energy_residual_j} J`,
+    );
+
+    // 3. Bit-for-bit checkpoint rewind determinism across pawl-rack Hertz impact steps.
+    rt.restore(ckpt);
+    for (let k = 20001; k <= 20500; k++) rt.step(dt);
+    rt.read_probes(snap);
+    assert.equal(f64Bits(snap, fall.offset), ckptTargetFallBits);
+    assert.equal(f64Bits(snap, turn.offset), ckptTargetTurnBits);
+
+    // 4. Counterfactual assembly edit (Do 3): removing the leaf spring prevents arrest -> free fall.
+    const descNoLeaf = JSON.parse(rtNoLeaf.probes());
+    const fallNoLeaf = descNoLeaf.probes.find((p) => p.name === "fall");
+    const snapNoLeaf = new Float64Array(rtNoLeaf.snapshot_len());
+    for (let k = 1; k <= totalSteps; k++) rtNoLeaf.step(dt);
+    rtNoLeaf.read_probes(snapNoLeaf);
+    const freeFallM = snapNoLeaf[fallNoLeaf.offset];
+    assert.ok(
+      freeFallM > 0.0022,
+      `without leaf spring platform must fall freely past 2.2 mm, got ${freeFallM * 1e3} mm`,
+    );
+    const noLeafLedger = JSON.parse(rtNoLeaf.ledger());
+    assert.ok(Math.abs(noLeafLedger.totals.energy_residual_j) < 1e-11);
+  } finally {
+    ckpt?.free();
+    rt.free();
+    rtNoLeaf.free();
+  }
+});

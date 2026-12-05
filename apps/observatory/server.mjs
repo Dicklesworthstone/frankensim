@@ -9,6 +9,8 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {MAX_BYTES, parseNative, validateInputs} from './protocol.mjs';
 import {SYSTEM_BUILD, SYSTEM_LIMITS, SYSTEM_V1, readSystemScene, readSystemReport} from './system-scene.mjs';
+import {readAnalysisReport} from './analysis-data.mjs';
+import {ASSEMBLY_LIMITS, galleryCatalog, galleryEntry, readAssemblyRequest} from './assembly-gallery.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 export const BUILD = 'cargo build --release -p fs-couple --example heated_section_sound';
 const assets = {'/': 'index.html', '/index.html': 'index.html', '/styles.css': 'styles.css',
@@ -16,10 +18,12 @@ const assets = {'/': 'index.html', '/index.html': 'index.html', '/styles.css': '
   '/mesh-data.mjs': 'mesh-data.mjs', '/import-vtu.mjs': 'import-vtu.mjs', '/import-files.mjs': 'import-files.mjs',
   '/mesh-ui.mjs': 'mesh-ui.mjs', '/mesh-view.mjs': 'mesh-view.mjs', '/mesh.css': 'mesh.css', '/mesh-raster.mjs': 'mesh-raster.mjs',
   '/mesh-section.mjs': 'mesh-section.mjs', '/system-scene.mjs': 'system-scene.mjs',
+  '/assembly-gallery.mjs': 'assembly-gallery.mjs',
   '/analysis-data.mjs': 'analysis-data.mjs', '/analysis-ui.mjs': 'analysis-ui.mjs', '/analysis.css': 'analysis.css',
   '/requirement-data.mjs': 'requirement-data.mjs', '/requirement-ui.mjs': 'requirement-ui.mjs'};
 const types = {html: 'text/html', css: 'text/css', mjs: 'text/javascript'};
 async function ready(engine) { try { await access(engine, constants.X_OK); return (await stat(engine)).isFile(); } catch { return false; } }
+async function readableFile(file) { try { await access(file, constants.R_OK); return (await stat(file)).isFile(); } catch { return false; } }
 async function body(req, limit=4096) {
   let size = 0; const chunks = [];
   for await (const chunk of req) {
@@ -29,11 +33,13 @@ async function body(req, limit=4096) {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-export function createObservatory({engine, cli, packs = null, deadline = 60000} = {}) {
-  engine = resolve(engine || join(here, '../../target/release/examples/heated_section_sound' + (process.platform === 'win32' ? '.exe' : '')));
-  cli = resolve(cli || join(here, '../../target/release/frankensim' + (process.platform === 'win32' ? '.exe' : '')));
+export function createObservatory({engine, cli, packs = null, deadline = 60000, repoRoot} = {}) {
+  const root = resolve(repoRoot || join(here, '../..'));
+  engine = resolve(engine || join(root, 'target/release/examples/heated_section_sound' + (process.platform === 'win32' ? '.exe' : '')));
+  cli = resolve(cli || join(root, 'target/release/frankensim' + (process.platform === 'win32' ? '.exe' : '')));
   const token = randomBytes(32).toString('hex'); let active = false; let cancelActive = () => {};
-  const execute = (executable,args,dir,res,stdoutLimit) => new Promise((accept,reject)=>{
+  const execute = (executable,args,dir,res,stdoutLimit,budgetMs=Math.min(deadline,60000)) => new Promise((accept,reject)=>{
+    if (budgetMs <= 0) return reject(new Error('Experiment exceeded its 60-second execution budget.'));
     const child=spawn(executable,args,{cwd:dir,shell:false,windowsHide:true,stdio:['ignore','pipe','pipe']});
     const stdout=[],stderr=[];let outSize=0,errSize=0,reason=null,killTimer;
     const stop=message=>{
@@ -44,7 +50,7 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000} 
     cancelActive=()=>stop('Experiment cancelled.');
     const disconnected=()=>{if(!res.writableEnded)stop('Browser disconnected; experiment cancelled.');};
     res.once('close',disconnected);
-    const timer=setTimeout(()=>stop('Experiment exceeded its 60-second execution budget.'),Math.min(deadline,60000));
+    const timer=setTimeout(()=>stop('Experiment exceeded its 60-second execution budget.'),budgetMs);
     child.stdout.on('data',chunk=>{outSize+=chunk.length;if(outSize>stdoutLimit)stop('Native output exceeds its byte budget. Reduce the recorded sample count.');else stdout.push(chunk);});
     child.stderr.on('data',chunk=>{errSize+=chunk.length;if(errSize>256*1024)stop('Native diagnostics exceeded 256 KiB.');else stderr.push(chunk);});
     child.once('error',error=>{reason=error;});
@@ -75,22 +81,51 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000} 
       if (req.method === 'GET' && path === '/api/status') return send(200, {ready: await ready(engine),
         system_ready: await ready(cli), system_build:SYSTEM_BUILD,
         busy: active, material: packs ? 'packs' : 'synthetic', token, build: BUILD});
+      if (req.method === 'GET' && path === '/api/assemblies') return send(200, {
+        ready: await ready(cli), build: SYSTEM_BUILD, assemblies: galleryCatalog()});
+      if (req.method === 'GET' && path.startsWith('/api/assemblies/')) {
+        const entry = galleryEntry(path.slice('/api/assemblies/'.length));
+        if (!entry) return send(404, {error: 'Unknown gallery assembly.'});
+        const filePath = resolve(root, entry.file);
+        if (!await readableFile(filePath)) return send(503, {error: `Tracked gallery file unavailable: ${entry.file}`});
+        const source = await readFile(filePath, 'utf8');
+        return send(200, {id: entry.id, title: entry.title, file: entry.file, analyses: [...entry.analyses],
+          defaultAnalysis: entry.defaultAnalysis, summary: entry.summary,
+          packCount: entry.materials.length + entry.interfaces.length, source});
+      }
       if (req.method === 'GET' && Object.hasOwn(assets, path)) {
         const file = assets[path]; const bytes = await readFile(join(here, file));
         res.writeHead(200, {'Content-Type': `${types[file.split('.').at(-1)]}; charset=utf-8`}); return res.end(bytes);
       }
-      if (!['/api/run','/api/system/run'].includes(path) || req.method !== 'POST') return send(404, {error: 'Not found.'});
+      if (!['/api/run','/api/system/run','/api/assembly/run'].includes(path) || req.method !== 'POST') return send(404, {error: 'Not found.'});
       if (req.headers['x-observatory-token'] !== token) return send(403, {error: 'Missing local session token. Reload the page.'});
       if (req.headers['content-type']?.split(';')[0] !== 'application/json') return send(415, {error: 'Use application/json.'});
       if (active) return send(409, {error: 'Another experiment is still running. Cancel it or wait for completion.'});
-      const system=path==='/api/system/run';
+      const system=path==='/api/system/run', assembly=path==='/api/assembly/run';
       // A JSON string can take six bytes to encode one control character.
-      const raw=await body(req,system?SYSTEM_LIMITS.bytes*6+64:4096);
+      const bodyLimit=system?SYSTEM_LIMITS.bytes*6+64:assembly?ASSEMBLY_LIMITS.bytes*6+1024:4096;
+      const raw=await body(req,bodyLimit);
       if(system&&(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>k!=='scene')))
         throw new Error('Expected one system scene; executable paths and process options are not accepted.');
-      const input=system?readSystemScene(raw.scene).scene:validateInputs(raw);
-      if (!system && packs && input.resistivity !== 1) throw new Error('Pack materials cannot be rescaled. Set resistivity scale to 1.');
-      if (!await ready(system?cli:engine)) return send(503, {error: `Native engine is unavailable. Run: ${system?SYSTEM_BUILD:BUILD}`});
+      const input=system?readSystemScene(raw.scene).scene:assembly?readAssemblyRequest(raw):validateInputs(raw);
+      if (!system && !assembly && packs && input.resistivity !== 1) throw new Error('Pack materials cannot be rescaled. Set resistivity scale to 1.');
+      if (!await ready((system||assembly)?cli:engine)) return send(503, {error: `Native engine is unavailable. Run: ${(system||assembly)?SYSTEM_BUILD:BUILD}`});
+      let assemblySource = null, materialPaths = null, interfacePaths = null;
+      if (assembly) {
+        const {entry, source} = input;
+        materialPaths = entry.materials.map(rel => resolve(root, rel));
+        interfacePaths = entry.interfaces.map(rel => resolve(root, rel));
+        for (const packPath of [...materialPaths, ...interfacePaths]) {
+          if (!await readableFile(packPath)) return send(503, {error: `Tracked material pack unavailable for ${entry.id}.`});
+        }
+        if (source !== null) {
+          assemblySource = source;
+        } else {
+          const trackedPath = resolve(root, entry.file);
+          if (!await readableFile(trackedPath)) return send(503, {error: `Tracked gallery file unavailable: ${entry.file}`});
+          assemblySource = await readFile(trackedPath, 'utf8');
+        }
+      }
       if (active) return send(409, {error: 'Another experiment started while this request was being admitted.'});
       active = true;
       let dir, completed;
@@ -98,7 +133,32 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000} 
         dir = await mkdtemp(join(tmpdir(), 'frankensim-observatory-'));
         dir = await realpath(dir);
         if (res.destroyed) return;
-        if(system){
+        if (assembly) {
+          const {entry, analysis, source} = input;
+          const fsimPath = join(dir, entry.id + '.fsim');
+          const ledgerPath = join(dir, 'ledger.db');
+          await writeFile(fsimPath, assemblySource, {flag: 'wx'});
+          const budgetEnd = Date.now() + Math.min(deadline, 60000);
+          const remaining = () => Math.max(0, budgetEnd - Date.now());
+          const runArgs = ['--json', 'run', fsimPath, ledgerPath];
+          for (const pack of materialPaths) runArgs.push('--materials', pack);
+          for (const pack of interfacePaths) runArgs.push('--interfaces', pack);
+          runArgs.push('--analysis', analysis);
+          const runOut = await execute(cli, runArgs, dir, res, 256 * 1024, remaining());
+          if (res.destroyed) return;
+          let runMeta;
+          try { runMeta = JSON.parse(runOut.stdout); }
+          catch { throw new Error('Native assembly runner returned invalid JSON.'); }
+          if (!runMeta || runMeta.schema !== 'frankensim.cli.result.v1' || runMeta.command !== 'run'
+            || runMeta.status !== 'completed' || typeof runMeta.run !== 'string'
+            || !runMeta.run.trim() || runMeta.run.length > 200 || /[\s/\\]/.test(runMeta.run)) {
+            throw new Error('Native assembly runner did not return a completed run identifier.');
+          }
+          const explainOut = await execute(cli, ['--json', 'explain', runMeta.run, ledgerPath], dir, res, MAX_BYTES, remaining());
+          if (res.destroyed) return;
+          readAnalysisReport(explainOut.stdout, entry.title);
+          completed = {report: explainOut.stdout, run: runMeta.run, id: entry.id, analysis, modified: source !== null};
+        } else if(system){
           const scene=join(dir,'scene.json');
           // v1 rejects duplicate keys before this point. Retain its exact source
           // bytes because the native scene digest includes whitespace and order.
