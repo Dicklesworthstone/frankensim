@@ -41,7 +41,7 @@ mod ports;
 pub use ports::{CoherentPortFieldLimits, CoherentRadiationPower, CoherentVelocityPortField,
     VelocityPortSolution};
 mod frequencies;
-pub(crate) use frequencies::on_frequency_workers;
+pub(crate) use frequencies::{on_frequency_workers, reciprocal_frequency_workers};
 mod gram;
 mod receivers;
 pub use receivers::{ReceiverGeometry,PreparedReceivers};

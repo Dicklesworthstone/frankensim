@@ -31,7 +31,7 @@ use super::{
     surface_fingerprint,
 };
 use crate::panel3d::SpherePanels;
-use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers};
+use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers, reciprocal_frequency_workers};
 use fs_exec::CancelGate;
 use fs_math::{c64::C64, det};
 
@@ -285,7 +285,7 @@ pub fn aperture_impedance(
                 )?;
                 Ok::<_, HelmholtzError>(row(omega, ports.impedance().to_vec(), n, "galerkin"))
             };
-            let workers = super::dense_workers().min(omegas.len());
+            let workers = reciprocal_frequency_workers(prepared.unknowns(), omegas.len());
             if workers > 1 {
                 for outcome in
                     on_frequency_workers(omegas, workers, &mut || gate.is_requested(), &solve)?

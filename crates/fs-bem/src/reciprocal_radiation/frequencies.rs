@@ -4,6 +4,22 @@ use std::time::Duration;
 
 use crate::helmholtz::{HelmholtzError, dense_workers, with_dense_workers};
 
+/// Keep the blocked LU path available when a large reciprocal sweep would
+/// otherwise give each frequency one worker. The threshold is the smallest
+/// native matrix with a measured gain from four workers per solve.
+pub(crate) fn reciprocal_frequency_workers(unknowns: usize, frequencies: usize) -> usize {
+    const BLOCKED_SWEEP_MIN_UNKNOWNS: usize = 3_818;
+    const WORKERS_PER_LARGE_FACTOR: usize = 4;
+
+    let workers = dense_workers();
+    let concurrent = workers.min(frequencies);
+    if unknowns >= BLOCKED_SWEEP_MIN_UNKNOWNS && concurrent > 1 && workers / concurrent == 1 {
+        (workers / WORKERS_PER_LARGE_FACTOR).max(1)
+    } else {
+        concurrent
+    }
+}
+
 /// Solve on scoped workers and return outcomes in frequency order through
 /// the first failure. Higher frequencies can stop at that failure while
 /// earlier ones finish. The caller monitors cancellation and drains the workers.
@@ -92,4 +108,25 @@ pub(super) fn on_ordered_workers<T: Send, E: From<HelmholtzError> + Send>(
         }
     }
     Ok(ordered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_frequency_sweeps_keep_workers_for_blocked_lu() {
+        assert_eq!(reciprocal_frequency_workers(7_994, 5), 1);
+        with_dense_workers(4, || {
+            assert_eq!(reciprocal_frequency_workers(3_817, 3), 3);
+            assert_eq!(reciprocal_frequency_workers(3_818, 1), 1);
+            assert_eq!(reciprocal_frequency_workers(3_818, 2), 2);
+            assert_eq!(reciprocal_frequency_workers(3_818, 3), 1);
+            assert_eq!(reciprocal_frequency_workers(7_994, 5), 1);
+        });
+        with_dense_workers(8, || {
+            assert_eq!(reciprocal_frequency_workers(7_994, 3), 3);
+            assert_eq!(reciprocal_frequency_workers(7_994, 5), 2);
+        });
+    }
 }

@@ -1,7 +1,7 @@
 //! Original reciprocal P1/P0 source, under the same matrix admission, its direct-row
 //! reciprocity bound and passivity floor scaled to the dense solve ([`dense_reciprocity_bound`]).
 use super::*;
-use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers};
+use crate::reciprocal_radiation::{Budget, Prepared, on_frequency_workers, reciprocal_frequency_workers};
 
 /// Numerical diagnostics from the actual variational source, not collocation
 /// condition probes. Flux/residual checks concern this discrete operator.
@@ -102,8 +102,9 @@ fn kept_frequency(entry:&[u8],identity:&ContentHash,index:usize,ports:usize) -> 
 /// This is the original owner's bounded, below-resonance chart, with no fallback.
 ///
 /// Inside [`helmholtz::with_dense_workers`] the frequencies are solved on the
-/// declared workers; the result, and the refusal returned, are bit-identical
-/// for every count. Each frequency in flight holds its own dense operator and
+/// declared workers. Large factorizations can retain multiple workers per
+/// frequency. The result and refusal are bit-identical for every count.
+/// Each frequency in flight holds its own dense operator and
 /// factor, about 32 n^2 bytes for n [`ReciprocalLoadingDiagnostics::unknowns`].
 /// The caller's cancellation is then polled about every 20 ms while they run.
 ///
@@ -176,7 +177,7 @@ pub fn modal_radiation_loading_reciprocal(
         // bound and passivity floor.
         Ok((checks,assess(omega,impedance,modes,None,owner.unknowns())?))
     };
-    let workers = helmholtz::dense_workers().min(omegas.len());
+    let workers = reciprocal_frequency_workers(owner.unknowns(), omegas.len());
     let mut solved = if workers > 1 {
         on_frequency_workers(omegas,workers,&mut cancelled,&frequency)?
     } else { Vec::new() }.into_iter();
