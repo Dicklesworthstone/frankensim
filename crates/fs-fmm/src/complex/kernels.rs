@@ -148,6 +148,8 @@ pub(super) struct Radial {
 
 /// G'=(ik-1/r)G; G''=(ik-1/r)G'+G/r². Scaled norm avoids
 /// underflowing r² for otherwise representable, small separations.
+// Each layer needs a different subset of the radial terms.
+#[inline(always)]
 pub(super) fn radial(k: f64, x: [f64; 3], y: [f64; 3]) -> Option<Radial> {
     let d = [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
     let scale = d[0].abs().max(d[1].abs()).max(d[2].abs());
