@@ -193,3 +193,52 @@ fn sparse_full_pressure_refuses_invalid_work_and_preserves_the_factor_on_cancel(
         expected.field.amplitudes
     );
 }
+
+#[test]
+fn grouped_pressure_impedance_matches_separate_columns_and_cancels() {
+    let (mesh, positions) = single_tet();
+    let positions: Vec<_> = positions.iter().map(|x| x.map(|v| 0.1 * v)).collect();
+    let fe = HelmholtzFe::new(&mesh, &positions, 2, AIR).unwrap();
+    let faces = fe.boundary_faces();
+    let face = faces[0];
+    let modes = [
+        [1.0, 1.0, 1.0],
+        [-1.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0],
+        [1.0, 2.0, 1.0],
+        [0.0, -0.5, -1.0],
+    ]
+    .map(|trace| BoundaryMode {
+        traces: vec![(face, trace)],
+    });
+    let wall = SparseInteriorWall {
+        faces: &faces[1..],
+        transport: TRANSPORT,
+        geometry: GEOMETRY,
+    };
+    let count = modes.len();
+    for wall in [None, Some(wall)] {
+        let model = SparseInteriorMultiport::new(&fe, &modes, wall, LIMITS, &|| false).unwrap();
+        let prepared = model.prepare(570.0, &|| false).unwrap();
+        let expected = prepared.impedance(&|| false).unwrap();
+        for column in 0..count {
+            let mut flows = vec![C64::ZERO; count];
+            flows[column] = C64::ONE;
+            let result = prepared.response(&flows, &|| false).unwrap();
+            for (row, pressure) in result.field.pressure_pa.iter().enumerate() {
+                let value = expected[row * count + column];
+                assert_eq!(value.re.to_bits(), pressure.re.to_bits());
+                assert_eq!(value.im.to_bits(), pressure.im.to_bits());
+            }
+        }
+        let calls = std::cell::Cell::new(0);
+        assert!(matches!(
+            prepared.impedance(&|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 47
+            }),
+            Err(SparseInteriorError::Acoustic(AcousticFeError::Cancelled)),
+        ));
+        assert_eq!(prepared.impedance(&|| false).unwrap(), expected);
+    }
+}

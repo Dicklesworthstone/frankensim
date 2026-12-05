@@ -1673,6 +1673,17 @@ pub struct LdltFactor {
     stats: FactorStats,
 }
 
+#[inline(always)]
+fn update_rhs_columns<const COLUMNS: usize>(
+    target: &mut [f64; COLUMNS],
+    multiplier: f64,
+    source: [f64; COLUMNS],
+) {
+    for (target, value) in target.iter_mut().zip(source) {
+        *target = multiplier.mul_add(-value, *target);
+    }
+}
+
 impl LdltFactor {
     /// Sylvester inertia of A (sign counts of D). `zero` is structurally
     /// absent: singular pivots refuse during factorization.
@@ -1723,11 +1734,29 @@ impl LdltFactor {
         crate::fma::direct_solve_in_place_dispatch(self, values);
     }
 
+    /// Solve four independent right-hand sides in one traversal of the factor.
+    /// Each array contains the four values for one original variable. All four
+    /// results use the same arithmetic and reduction order as separate solves.
+    ///
+    /// # Panics
+    /// The row count differs from the factored dimension.
+    pub fn solve_four_in_place(&self, values: &mut [[f64; 4]]) {
+        crate::fma::direct_solve_four_in_place_dispatch(self, values);
+    }
+
+    #[inline(always)]
+    pub(crate) fn solve_in_place_body(&self, values: &mut [f64]) {
+        self.solve_columns_in_place_body(values.as_chunks_mut::<1>().0);
+    }
+
     // The gathered original solve below remains a separate parity oracle.
     // Direct updates preserve its block/panel reduction order: those variable
     // lists are disjoint within each front, including delayed pivots.
     #[inline(always)]
-    pub(crate) fn solve_in_place_body(&self, values: &mut [f64]) {
+    pub(crate) fn solve_columns_in_place_body<const COLUMNS: usize>(
+        &self,
+        values: &mut [[f64; COLUMNS]],
+    ) {
         assert_eq!(
             values.len(),
             self.n,
@@ -1755,11 +1784,11 @@ impl LdltFactor {
                 let vk = values[s.block_vars[k]];
                 for i in k + 1..w {
                     let value = &mut values[s.block_vars[i]];
-                    *value = s.l[i + k * m].mul_add(-vk, *value);
+                    update_rhs_columns(value, s.l[i + k * m], vk);
                 }
                 for (i, &variable) in s.panel_vars.iter().enumerate() {
                     let value = &mut values[variable];
-                    *value = s.l[w + i + k * m].mul_add(-vk, *value);
+                    update_rhs_columns(value, s.l[w + i + k * m], vk);
                 }
             }
         }
@@ -1769,15 +1798,22 @@ impl LdltFactor {
             for block in &s.d {
                 match *block {
                     DBlock::Single(d) => {
-                        values[s.block_vars[k]] /= d;
+                        for value in &mut values[s.block_vars[k]] {
+                            *value /= d;
+                        }
                         k += 1;
                     }
                     DBlock::Pair(d11, d21, d22) => {
                         let det = d11 * d22 - d21 * d21;
-                        let z1 = values[s.block_vars[k]];
-                        let z2 = values[s.block_vars[k + 1]];
-                        values[s.block_vars[k]] = (d22 * z1 - d21 * z2) / det;
-                        values[s.block_vars[k + 1]] = (d11 * z2 - d21 * z1) / det;
+                        let mut z1 = values[s.block_vars[k]];
+                        let mut z2 = values[s.block_vars[k + 1]];
+                        for (z1, z2) in z1.iter_mut().zip(&mut z2) {
+                            let (first, second) = (*z1, *z2);
+                            *z1 = (d22 * first - d21 * second) / det;
+                            *z2 = (d11 * second - d21 * first) / det;
+                        }
+                        values[s.block_vars[k]] = z1;
+                        values[s.block_vars[k + 1]] = z2;
                         k += 2;
                     }
                 }
@@ -1790,10 +1826,10 @@ impl LdltFactor {
             for k in (0..w).rev() {
                 let mut acc = values[s.block_vars[k]];
                 for i in k + 1..w {
-                    acc = s.l[i + k * m].mul_add(-values[s.block_vars[i]], acc);
+                    update_rhs_columns(&mut acc, s.l[i + k * m], values[s.block_vars[i]]);
                 }
                 for (i, &variable) in s.panel_vars.iter().enumerate() {
-                    acc = s.l[w + i + k * m].mul_add(-values[variable], acc);
+                    update_rhs_columns(&mut acc, s.l[w + i + k * m], values[variable]);
                 }
                 values[s.block_vars[k]] = acc;
             }
@@ -2059,6 +2095,32 @@ mod tests {
                 expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
                 "{name} changed the original direct-solve arithmetic"
             );
+        }
+        let columns: Vec<_> = rhs
+            .iter()
+            .zip(rhs.iter().rev())
+            .map(|(&value, &reversed)| [value, -value, reversed * 0.5, -0.0])
+            .collect();
+        let mut batched = columns.clone();
+        let mut portable_batched = columns.clone();
+        factor.solve_four_in_place(&mut batched);
+        factor.solve_columns_in_place_body(&mut portable_batched);
+        for column in 0..4 {
+            let column_rhs: Vec<_> = columns.iter().map(|row| row[column]).collect();
+            let expected = factor.solve(&column_rhs);
+            for (name, result) in [
+                ("batched", &batched),
+                ("portable batched", &portable_batched),
+            ] {
+                assert_eq!(
+                    result
+                        .iter()
+                        .map(|x| x[column].to_bits())
+                        .collect::<Vec<_>>(),
+                    expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    "{name} changed direct-solve arithmetic in column {column}"
+                );
+            }
         }
     }
 

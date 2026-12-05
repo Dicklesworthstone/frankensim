@@ -1424,7 +1424,11 @@ pressure DOFs, native symbolic and numeric work and factor bytes. A failed
 pivot, residual check or cancellation refuses without returning partial data.
 The prescribed-flow solve is subject to unloaded cavity poles. The existing
 Robin-loaded scattering owner handles those poles when the loaded operator is
-regular. The sparse solve does not change the wall model's thin-layer domain.
+regular. The wall model retains its thin-layer validity limits.
+Impedance extraction groups four independent port right-hand sides through
+one factor traversal. Each column retains its pressure residual and wall-work
+checks. Remaining columns and arbitrary simultaneous drives use the single-RHS
+solve.
 
 `new_with_boundary_layers` and `with_thermal_wall` attach the same viscous and
 gas/solid thermal operators to these spatial ports. Port and wall faces cannot

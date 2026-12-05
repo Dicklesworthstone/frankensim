@@ -348,6 +348,33 @@ impl PreparedSparseInterior<'_, '_, '_> {
         inward_flow_m3_s: &[C64],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<SparseInteriorResponse, SparseInteriorError> {
+        let rhs = self.source_rhs(inward_flow_m3_s, cancelled)?;
+        let mut solved = rhs.clone();
+        let mut backward_error: f64 = 0.0;
+        for (load, response) in rhs
+            .chunks_exact(self.matrix.nrows())
+            .zip(solved.chunks_exact_mut(self.matrix.nrows()))
+        {
+            poll(cancelled)?;
+            self.factor.solve_in_place(response);
+            backward_error = backward_error.max(self.backward_error(load, response, cancelled)?);
+        }
+        self.form_response(inward_flow_m3_s, &solved, backward_error, cancelled)
+    }
+
+    fn solution_indices(&self, dof: usize) -> (usize, usize) {
+        if self.embedded {
+            (2 * dof, 2 * dof + 1)
+        } else {
+            (dof, self.model.fe.ndof() + dof)
+        }
+    }
+
+    fn source_rhs(
+        &self,
+        inward_flow_m3_s: &[C64],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<f64>, SparseInteriorError> {
         poll(cancelled)?;
         if inward_flow_m3_s.len() != self.model.loads.len()
             || inward_flow_m3_s.iter().any(|&value| !finite(value))
@@ -355,20 +382,13 @@ impl PreparedSparseInterior<'_, '_, '_> {
             return Err(invalid("interior modal flow shape or nonfinite value").into());
         }
         let n = self.model.fe.ndof();
-        let index = |dof| {
-            if self.embedded {
-                (2 * dof, 2 * dof + 1)
-            } else {
-                (dof, n + dof)
-            }
-        };
         let mut rhs = vec![0.0; 2 * n];
         for (load, &flow) in self.model.loads.iter().zip(inward_flow_m3_s) {
             poll(cancelled)?;
             let re = -self.omega_rho * flow.im;
             let im = self.omega_rho * flow.re;
             for &(dof, weight) in load {
-                let (i, j) = index(dof);
+                let (i, j) = self.solution_indices(dof);
                 rhs[i] += re * weight;
                 rhs[j] += im * weight;
             }
@@ -381,19 +401,19 @@ impl PreparedSparseInterior<'_, '_, '_> {
         if rhs.iter().any(|value| !value.is_finite()) {
             return Err(invalid("sparse interior source overflow").into());
         }
-        let mut solved = rhs.clone();
-        let mut backward_error: f64 = 0.0;
-        for (load, response) in rhs
-            .chunks_exact(self.matrix.nrows())
-            .zip(solved.chunks_exact_mut(self.matrix.nrows()))
-        {
-            poll(cancelled)?;
-            self.factor.solve_in_place(response);
-            backward_error = backward_error.max(self.backward_error(load, response, cancelled)?);
-        }
-        let amplitudes: Vec<_> = (0..n)
+        Ok(rhs)
+    }
+
+    fn form_response(
+        &self,
+        inward_flow_m3_s: &[C64],
+        solved: &[f64],
+        backward_error: f64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SparseInteriorResponse, SparseInteriorError> {
+        let amplitudes: Vec<_> = (0..self.model.fe.ndof())
             .map(|dof| {
-                let (i, j) = index(dof);
+                let (i, j) = self.solution_indices(dof);
                 [solved[i], solved[j]]
             })
             .collect();
@@ -431,15 +451,69 @@ impl PreparedSparseInterior<'_, '_, '_> {
         let count = self.model.loads.len();
         let mut matrix = vec![C64::ZERO; count * count];
         let mut flows = vec![C64::ZERO; count];
-        for column in 0..count {
-            flows[column] = C64::ONE;
-            let response = self.response(&flows, cancelled)?;
-            flows[column] = C64::ZERO;
+        let mut store = |column, response: SparseInteriorResponse| {
             for (row, value) in response.field.pressure_pa.into_iter().enumerate() {
                 matrix[row * count + column] = value;
             }
+        };
+        let grouped = count / 4 * 4;
+        if grouped != 0 {
+            self.impedance_groups(grouped, &mut flows, &mut store, cancelled)?;
+        }
+        for column in grouped..count {
+            flows[column] = C64::ONE;
+            let response = self.response(&flows, cancelled)?;
+            flows[column] = C64::ZERO;
+            store(column, response);
         }
         Ok(matrix)
+    }
+
+    fn impedance_groups(
+        &self,
+        end: usize,
+        flows: &mut [C64],
+        store: &mut impl FnMut(usize, SparseInteriorResponse),
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), SparseInteriorError> {
+        poll(cancelled)?;
+        let size = 2 * self.model.fe.ndof();
+        let mut solutions = vec![[0.0; 4]; size];
+        let mut solution = vec![0.0; size];
+        for start in (0..end).step_by(4) {
+            let mut loads: [Vec<f64>; 4] = Default::default();
+            for (lane, load) in loads.iter_mut().enumerate() {
+                flows[start + lane] = C64::ONE;
+                *load = self.source_rhs(flows, cancelled)?;
+                flows[start + lane] = C64::ZERO;
+                for (row, &value) in solutions.iter_mut().zip(load.iter()) {
+                    row[lane] = value;
+                }
+            }
+            for rows in solutions.chunks_exact_mut(self.matrix.nrows()) {
+                poll(cancelled)?;
+                self.factor.solve_four_in_place(rows);
+            }
+            for (lane, load) in loads.iter().enumerate() {
+                for (row, value) in solutions.iter().zip(&mut solution) {
+                    *value = row[lane];
+                }
+                let mut backward_error: f64 = 0.0;
+                for (load, response) in load
+                    .chunks_exact(self.matrix.nrows())
+                    .zip(solution.chunks_exact(self.matrix.nrows()))
+                {
+                    backward_error =
+                        backward_error.max(self.backward_error(load, response, cancelled)?);
+                }
+                let column = start + lane;
+                flows[column] = C64::ONE;
+                let response = self.form_response(flows, &solution, backward_error, cancelled)?;
+                flows[column] = C64::ZERO;
+                store(column, response);
+            }
+        }
+        Ok(())
     }
 
     fn backward_error(
