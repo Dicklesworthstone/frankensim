@@ -49,6 +49,7 @@ pub mod plate;
 pub mod porous;
 pub mod rope;
 pub mod thermal;
+pub mod thermoelastic;
 
 /// Card family of a passive viscous bushing between two rigid bodies (a
 /// `MechanicalContact` interface).
@@ -107,6 +108,7 @@ pub fn try_register_owners(
         "fs_thermal::component::ThermalTimeline",
         "fs_gas::component::GasCavity",
         "fs_material::conductor::component::OhmicResistor",
+        "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
         "fs_em::conduction::eddy_brake_component::EddyCurrentBrake",
         "fs_porous::component::PorousBody1d",
         "fs_tribo::journal::component::JournalBearing",
@@ -146,6 +148,7 @@ pub fn try_register_owners(
     eddy_brake::register(registry)?;
     journal::register(registry)?;
     porous::register(registry)?;
+    thermoelastic::register(registry)?;
     contact::register(registry)?;
     rope::register(registry)?;
     latch::register(registry)?;

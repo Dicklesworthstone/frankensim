@@ -2923,3 +2923,762 @@ fn luikov_porous_body_order2_and_lowering() {
         lowered.system.ledger().energy_residual_j()
     );
 }
+
+// ============================================================================
+// 14. Neumann (1860) Stefan freezing/melting front on PorousBody1d + lowering
+// ============================================================================
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn neumann_stefan_melting_front_order2_and_lowering() {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use fs_matdb::NormalizedMaterialCardPack;
+    use fs_math::det::{erf, erfc, exp, sqrt};
+    use fs_porous::component::{PorousBody1d, PorousBody1dConfig, PorousBodyState};
+    use fs_porous::solver1d::{
+        ConstantThermalOverride, Geometry1d, PorousMaterialSpec, StepConfig1d,
+    };
+    use fs_ports::component::conformance::{LadderSide, OrderGate, RefinementLadder};
+    use fs_qty::{Dims, QtyAny};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget, StepPolicy,
+        TimeHistory, TimePlan, TimeScheme,
+    };
+    use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+    use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, Scenario};
+    use fs_system::elements::Conductance;
+    use fs_system::lowering::CardStore;
+
+    // Exact Neumann (1860) two-phase transcendental root:
+    //   Ste_s / (exp(lam^2) erf(lam)) - Ste_l / (nu * exp(nu^2 lam^2) erfc(nu lam)) = lam * sqrt(pi)
+    fn solve_neumann_lambda(ste_s: f64, ste_l: f64, nu: f64) -> f64 {
+        let f = |lam: f64| -> f64 {
+            let t1 = ste_s / (exp(lam * lam) * erf(lam));
+            let t2 = ste_l / (nu * exp(nu * nu * lam * lam) * erfc(nu * lam));
+            t1 - t2 - lam * sqrt(PI)
+        };
+        let (mut lo, mut hi) = (1.0e-5, 2.0);
+        for _ in 0..100 {
+            let mid = 0.5 * (lo + hi);
+            if f(mid) > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    let water_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk");
+    let water_pack = NormalizedMaterialCardPack::from_bytes(
+        &std::fs::read(&water_path).expect("read IAPWS water pack"),
+    )
+    .expect("decode IAPWS water pack");
+    let water_hash = water_pack.card().content_hash();
+
+    let mut cards = CardStore::new();
+    cards.insert_material(water_pack.card().clone());
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut reg).expect("register owner defaults");
+
+    let len_dims = Dims([1, 0, 0, 0, 0, 0]);
+    let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
+    let press_dims = Dims([-1, 1, -2, 0, 0, 0]);
+    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+    let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let spec_e_dims = Dims([2, 0, -2, 0, 0, 0]);
+    let spec_cp_dims = Dims([2, 0, -2, -1, 0, 0]);
+    let k_dims = Dims([1, 1, -3, -1, 0, 0]);
+    let htc_dims = Dims([0, 1, -3, -1, 0, 0]);
+
+    let l_m = 0.06;
+    let t_init = 283.15;
+    let t_cold = 253.15;
+    let t_m = 273.15;
+    let cp_ice = 2_100.0;
+    let k_ice = 2.20;
+    let l_f = 333_600.0;
+
+    let build_and_run_lowered = |n_cells: u32, latent_j_kg: f64, t_final_s: f64| -> (f64, f64, f64, f64, f64, f64) {
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("neumann_stefan_draft"))
+            .unwrap();
+        let slab_id = catalog.declare(EntityDeclaration::part(root, "slab")).unwrap();
+        let mut env = DraftEnvironment::earth_lab_air();
+        env.base.ambient_temperature = QtyAny::new(t_init, temp_dims);
+        env.base.ambient_pressure = QtyAny::new(100_000.0, press_dims);
+        let scenario = Scenario::new("neumann_stefan_draft", 0x57EF, env.base.clone());
+
+        let draft = DraftAssembly::admit(
+            DraftAssemblyInput {
+                name: "neumann_stefan_draft".into(),
+                root,
+                catalog,
+                reference_state: Some(ReferenceState::Assembled),
+                environment: env,
+                time_plan: TimePlan {
+                    horizon: QtyAny::new(t_final_s, Dims([0, 0, 1, 0, 0, 0])),
+                    step_policy: StepPolicy::Fixed {
+                        dt: QtyAny::new(1.0, Dims([0, 0, 1, 0, 0, 0])),
+                    },
+                    default_sample_rate: QtyAny::new(1.0, Dims([0, 0, -1, 0, 0, 0])),
+                    scheme: TimeScheme::Explicit,
+                },
+                parts: vec![DraftPartDecl {
+                    entity: slab_id,
+                    name: "slab".into(),
+                    kind: DraftPartKind::Solid,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(l_m, len_dims),
+                        ly: QtyAny::new(0.10, len_dims),
+                        lz: QtyAny::new(0.10, len_dims),
+                    }),
+                    materials: vec![MaterialRef {
+                        card: water_hash,
+                        query_point: vec![
+                            (
+                                ParameterKey::new("temperature", temp_dims),
+                                QtyAny::new(t_init, temp_dims),
+                            ),
+                            (
+                                ParameterKey::new("pressure", press_dims),
+                                QtyAny::new(100_000.0, press_dims),
+                            ),
+                            (
+                                ParameterKey::new("phase-liquid", Dims::NONE),
+                                QtyAny::dimensionless(1.0),
+                            ),
+                        ],
+                        frame: FrameId(0),
+                        layer: None,
+                        unknown: vec![],
+                    }],
+                    physics: BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Fluid]),
+                    fidelity: FidelityPolicy {
+                        rungs: vec![FidelityRung::OneDField { cells: n_cells }],
+                        error_budget: FidelityErrorBudget {
+                            relative_tol: 1.0e-6,
+                            absolute_tol: QtyAny::dimensionless(1.0e-12),
+                            max_work_units: Some(128),
+                        },
+                    },
+                    uncertainty: vec![],
+                    initial: Some(DraftInitialState {
+                        position: [QtyAny::new(0.0, len_dims); 3],
+                        orientation: [1.0, 0.0, 0.0, 0.0],
+                        linear_velocity: [QtyAny::new(0.0, vel_dims); 3],
+                        angular_velocity: [QtyAny::new(0.0, ang_vel_dims); 3],
+                        temperature: Some(QtyAny::new(t_init, temp_dims)),
+                    }),
+                }],
+                joints: Vec::new(),
+                gear_meshes: Vec::new(),
+                interfaces: Vec::new(),
+                sources: vec![
+                    SourceDecl {
+                        name: "latent_fusion".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "latent-fusion".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(latent_j_kg, spec_e_dims)),
+                    },
+                    SourceDecl {
+                        name: "melting_temp".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "melting-temp".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(t_m, temp_dims)),
+                    },
+                    SourceDecl {
+                        name: "mushy_width".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "mushy-delta-t".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(0.25, temp_dims)),
+                    },
+                    SourceDecl {
+                        name: "ice_cp".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "solid-specific-heat".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(cp_ice, spec_cp_dims)),
+                    },
+                    SourceDecl {
+                        name: "ice_k".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "solid-conductivity".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(k_ice, k_dims)),
+                    },
+                    SourceDecl {
+                        name: "cold_wall_temp".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "x_min-temp".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(t_cold, temp_dims)),
+                    },
+                    SourceDecl {
+                        name: "cold_wall_htc".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "x_min-htc".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(50_000.0, htc_dims)),
+                    },
+                    SourceDecl {
+                        name: "warm_wall_temp".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "x_max-temp".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(t_init, temp_dims)),
+                    },
+                    SourceDecl {
+                        name: "warm_wall_htc".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "x_max-htc".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(50_000.0, htc_dims)),
+                    },
+                ],
+                probes: Vec::new(),
+                controllers: Vec::new(),
+            },
+            &scenario,
+        )
+        .expect("admit Stefan draft");
+
+        let mut lowered = reg.lower(&draft, &cards).expect("lower Stefan draft");
+        lowered
+            .receipt
+            .verify_completeness()
+            .expect("Stefan lowering provenance receipt must be complete");
+        let p_node = lowered.node_map["slab.porous"];
+        let st0 = lowered.system.state::<PorousBodyState>(p_node).unwrap();
+        let m0 = st0.total_mass_kg();
+        let h0 = st0.inner.total_enthalpy_j();
+        let rho_eff = m0 / (l_m * 0.01);
+        let n_steps = t_final_s.round() as usize;
+        with_cx(1401, |cx| {
+            for _ in 0..n_steps {
+                lowered.system.step(1.0, cx).expect("lowered Stefan step");
+            }
+        });
+        let st_end = lowered.system.state::<PorousBodyState>(p_node).unwrap();
+        let dx = l_m / f64::from(n_cells);
+        let mut s_num = 0.0;
+        for i in 0..(n_cells as usize - 1) {
+            let t0_c = st_end.inner.cells[i].temperature_k;
+            let t1_c = st_end.inner.cells[i + 1].temperature_k;
+            if t0_c <= t_m && t1_c >= t_m {
+                let frac = (t_m - t0_c) / (t1_c - t0_c).max(1.0e-12);
+                s_num = ((i as f64) + 0.5 + frac) * dx;
+                break;
+            }
+        }
+        let mass_err = (st_end.total_mass_kg() - m0).abs();
+        let e_res = lowered.system.ledger().energy_residual_j().abs();
+        (s_num, rho_eff, m0, h0, mass_err, e_res)
+    };
+
+    // 1. Exact Neumann (1860) freezing front through full declarative lowering on N = 64 cells.
+    let t_final = 120.0;
+    let (s_num, rho_eff, m0, h0, mass_err, e_res) = build_and_run_lowered(64, l_f, t_final);
+    // IAPWS SR6-08 liquid water properties at 283.15 K (from the card).
+    let cp_liq = 4_195.142_262_509_76;
+    let k_liq = 0.578_787_260_736_538;
+    let alpha_ice = k_ice / (rho_eff * cp_ice);
+    let alpha_liq = k_liq / (rho_eff * cp_liq);
+    let ste_ice = cp_ice * (t_m - t_cold) / (0.99 * l_f);
+    let ste_liq = cp_liq * (t_init - t_m) / (0.99 * l_f);
+    let nu = sqrt(alpha_ice / alpha_liq);
+    let lam = solve_neumann_lambda(ste_ice, ste_liq, nu);
+    let s_exact = 2.0 * lam * sqrt(alpha_ice * t_final);
+    let rel_front_err = (s_num - s_exact).abs() / s_exact;
+    assert!(
+        rel_front_err < 0.035,
+        "declarative Neumann Stefan front mismatch: s_num={s_num:.5} m vs s_exact={s_exact:.5} m (rel={rel_front_err:.4})"
+    );
+    assert!(mass_err <= 1.0e-11 * m0.max(1.0), "mass drift {mass_err}");
+    assert!(
+        e_res <= 1.0e-11 * h0.abs().max(1.0),
+        "Stefan enthalpy ledger residual {e_res:.3e} J (H0={h0:.3e} J)"
+    );
+
+    // 2. Planted ablation: collapsing latent fusion to 1.0 J/kg over-advances the front > 30%.
+    let (s_ablated, _, _, _, _, _) = build_and_run_lowered(64, 1.0, t_final);
+    assert!(
+        s_ablated > 1.30 * s_exact,
+        "ablating latent heat must advance 273.15 K isotherm far past Neumann front: s_ablated={s_ablated:.5} m vs s_exact={s_exact:.5} m"
+    );
+
+    // 3. Strict 2nd-order spatial convergence through PorousBody1d inside System (N = 8, 16, 32, 64 vs 256).
+    let run_smooth_stefan_system = |n_cells: usize| -> Vec<f64> {
+        let mut mat = PorousMaterialSpec::stefan_water_slab(t_m).expect("stefan preset");
+        mat.solid_density_kg_m3 = 999.7;
+        mat.constant_thermal_override = Some(ConstantThermalOverride {
+            cp_liquid_j_kg_k: 4_180.0,
+            cp_ice_j_kg_k: cp_ice,
+            cp_solid_j_kg_k: 4_180.0,
+            k_liquid_w_m_k: 0.58,
+            k_ice_w_m_k: k_ice,
+            latent_fusion_j_kg: l_f,
+            t_freeze_k: t_m,
+            mushy_delta_t_k: 5.0,
+        });
+        let body = PorousBody1d::new(PorousBody1dConfig {
+            geometry: Geometry1d::Slab {
+                area_m2: 1.0,
+                thickness_m: l_m,
+            },
+            n_cells,
+            material: mat,
+            step_config: StepConfig1d {
+                theta: 0.5,
+                max_newton_iters: 32,
+                thermal_rel_tol: 1.0e-12,
+            },
+            include_inner_heat_port: true,
+            include_liquid_stream: false,
+            include_volumetric_heat: false,
+        })
+        .expect("smooth stefan body");
+        let dx = l_m / (n_cells as f64);
+        let mut t0 = Vec::with_capacity(n_cells);
+        let mut x0 = Vec::with_capacity(n_cells);
+        for i in 0..n_cells {
+            let xc = ((i as f64) + 0.5) * dx;
+            t0.push(t_cold + (t_init - t_cold) * (0.5 * PI * xc / l_m).sin());
+            x0.push(99.0);
+        }
+        let st0 = body.initial_profile_state(&t0, &x0, None).expect("init profile");
+        let mut b = SystemBuilder::new();
+        let pn = b.add("slab", body, st0).unwrap();
+        let c_in = b
+            .add_with_tangent_and_stage_residual("c_in", Conductance::new(50_000.0).unwrap(), ())
+            .unwrap();
+        let c_out = b
+            .add_with_tangent_and_stage_residual("c_out", Conductance::new(50_000.0).unwrap(), ())
+            .unwrap();
+        b.boundary(b.port(c_in, "a").unwrap(), Box::new(move |_, _, v| v[0] = t_cold))
+            .unwrap();
+        b.boundary(b.port(c_out, "a").unwrap(), Box::new(move |_, _, v| v[0] = t_init))
+            .unwrap();
+        b.bond(b.port(c_in, "b").unwrap(), b.port(pn, "surface_heat_inner").unwrap())
+            .unwrap();
+        b.bond(b.port(c_out, "b").unwrap(), b.port(pn, "surface_heat_outer").unwrap())
+            .unwrap();
+        b.boundary(
+            b.port(pn, "surface_gas_stream").unwrap(),
+            Box::new(|_, _, v| v.fill(0.0)),
+        )
+        .unwrap();
+        let mut sys = b.seal().unwrap();
+        with_cx(1402, |cx| {
+            for _ in 0..40 {
+                sys.step(0.5, cx).expect("smooth stefan step");
+            }
+        });
+        sys.state::<PorousBodyState>(pn)
+            .unwrap()
+            .inner
+            .cells
+            .iter()
+            .map(|c| c.temperature_k)
+            .collect()
+    };
+    let t_ref = run_smooth_stefan_system(256);
+    let mut hs = Vec::new();
+    let mut errs = Vec::new();
+    for n in [8_usize, 16, 32, 64] {
+        let tn = run_smooth_stefan_system(n);
+        let ratio = 256 / n;
+        let mut l2_sq = 0.0;
+        for i in 0..n {
+            let ref_avg: f64 =
+                t_ref[i * ratio..(i + 1) * ratio].iter().sum::<f64>() / (ratio as f64);
+            let diff = tn[i] - ref_avg;
+            l2_sq += diff * diff / (n as f64);
+        }
+        hs.push(l_m / (n as f64));
+        errs.push(l2_sq.sqrt());
+    }
+    let ladder = RefinementLadder::new(hs, errs).expect("Stefan refinement ladder");
+    let verdict = OrderGate { theoretical: 2.0 }
+        .check("neumann-stefan-mushy-spatial", LadderSide::Primal, &ladder)
+        .expect("Stefan PorousBody1d spatial ladder must converge at order 2");
+    log_verdict("fs_porous::component::PorousBody1d", "neumann-stefan-mushy-spatial", &verdict);
+    eprintln!(
+        "ORACLE_ROW neumann_stefan_melting_front observed_order={:.6} s_num={s_num:.5} s_exact={s_exact:.5} rel_err={rel_front_err:.4}",
+        verdict.fit.observed
+    );
+    assert!(
+        OrderGate { theoretical: 3.0 }
+            .check("neumann-stefan-neg-order3", LadderSide::Primal, &ladder)
+            .is_err(),
+        "order-3 negative control must refuse"
+    );
+}
+
+// ============================================================================
+// 15. fs_material::visco::slab_ted::component::ZenerThermoelasticBeam
+// ============================================================================
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn zener_thermoelastic_beam_loss_peak_order2_and_lowering() {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use fs_matdb::NormalizedMaterialCardPack;
+    use fs_material::visco::slab_ted::component::{
+        ZenerBeamSpec, ZenerBeamState, ZenerThermoelasticBeam,
+    };
+    use fs_ports::component::conformance::{
+        Case, LadderSide, OrderGate, RefinementLadder, check_component, check_port_tangent,
+        check_stage_residual,
+    };
+    use fs_qty::{Dims, QtyAny};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, StepPolicy, TimePlan, TimeScheme,
+    };
+    use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+    use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, Scenario};
+    use fs_system::elements::{HeatCapacity, Mass, Motion};
+    use fs_system::lowering::CardStore;
+
+    let name = canonical_component_name::<ZenerThermoelasticBeam>();
+    assert_eq!(
+        name,
+        "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam"
+    );
+
+    // NASA TN D-6448 Aluminum 2024-T3 properties at 300 K.
+    let e_pa = 72.4e9;
+    let nu = 0.33;
+    let alpha = 23.0e-6;
+    let rho = 2_705.0;
+    let cp = 840.0;
+    let k_th = 126.0;
+    let t0 = 300.0;
+    let len_m = 0.098;
+    let width_m = 0.010;
+    let thick_m = 0.001;
+    let lambda1 = 1.875_104_068_711_961_3_f64;
+    let m_eff = 0.25 * rho * width_m * thick_m * len_m;
+    let k_iso = (lambda1.powi(4) / 48.0) * e_pa * width_m * thick_m.powi(3) / len_m.powi(3);
+    let c_th = rho * cp * width_m * thick_m * len_m;
+    let omega1 = (k_iso / m_eff).sqrt();
+
+    let base_spec = ZenerBeamSpec {
+        young_modulus_pa: e_pa,
+        poisson_ratio: nu,
+        thermal_expansion_per_k: alpha,
+        density_kg_m3: rho,
+        specific_heat_j_kg_k: cp,
+        conductivity_w_m_k: k_th,
+        reference_temperature_k: t0,
+        thickness_m: thick_m,
+        isothermal_stiffness_n_m: k_iso,
+        band_rad_s: (0.0, 20.0 * omega1),
+        truncation_tolerance: 1.0e-4,
+        max_branches: 12,
+    };
+
+    // 1. Planted bad parameter refusals.
+    assert!(
+        ZenerThermoelasticBeam::new(ZenerBeamSpec {
+            thickness_m: 0.0,
+            ..base_spec
+        })
+        .is_err()
+    );
+    assert!(
+        ZenerThermoelasticBeam::new(ZenerBeamSpec {
+            poisson_ratio: 0.5,
+            ..base_spec
+        })
+        .is_err()
+    );
+    assert!(
+        ZenerThermoelasticBeam::new(ZenerBeamSpec {
+            max_branches: 0,
+            ..base_spec
+        })
+        .is_err()
+    );
+
+    let beam = ZenerThermoelasticBeam::new(base_spec).expect("admit Zener beam");
+    let tau0 = beam.first_relaxation_time_s();
+
+    // 2. Full conformance kit: Component, PortTangent, StageResidual.
+    let s0 = ZenerBeamState::at_displacement(1.0e-3, beam.branch_count()).unwrap();
+    let mut stale = ZenerBeamState::at_displacement(-2.0e-3, beam.branch_count()).unwrap();
+    stale.branch_stretch_m[0] = 5.0e-4;
+    let case = Case {
+        state: &s0,
+        stale: &stale,
+        dt_s: 5.0e-4,
+        inputs: &[0.25, 300.0],
+    };
+    with_cx(1501, |cx| {
+        check_component(&beam, &case, cx).expect("ZenerThermoelasticBeam Component conformance");
+        check_port_tangent(&beam, &case, 1.0e-6, 1.0e-5, cx)
+            .expect("ZenerThermoelasticBeam PortTangent conformance");
+        check_stage_residual(&beam, &case, &[], 1.0e-6, 1.0e-5, cx)
+            .expect("ZenerThermoelasticBeam StageResidual conformance");
+    });
+
+    // 3. Exact Zener (1937) / Lifshitz-Roukes (2000) loss-factor spectrum & peak at omega*tau0 ~ 1.
+    let q_low = beam.loss_factor(0.1 / tau0);
+    let q_peak = beam.loss_factor(1.0 / tau0);
+    let q_high = beam.loss_factor(10.0 / tau0);
+    assert!(
+        q_peak > 4.0 * q_low && q_peak > 4.0 * q_high,
+        "Zener Debye loss peak must occur near omega*tau0=1: low={q_low:.3e}, peak={q_peak:.3e}, high={q_high:.3e}"
+    );
+    for factor in [0.1, 0.5, 1.0, 2.0, 10.0] {
+        let omega = factor / tau0;
+        let prony = beam.loss_factor(omega);
+        let exact = beam.exact_slab_loss_factor(omega);
+        let rel = (prony - exact).abs() / exact;
+        assert!(
+            rel < 1.0e-3,
+            "Zener loss mismatch at omega*tau0={factor}: prony={prony:.6e} vs exact={exact:.6e} (rel={rel:.3e})"
+        );
+    }
+
+    // 4. Planted ablation: alpha = 0 collapses thermoelastic dissipation to exact zero.
+    let beam_zero_alpha = ZenerThermoelasticBeam::new(ZenerBeamSpec {
+        thermal_expansion_per_k: 0.0,
+        ..base_spec
+    })
+    .expect("zero-alpha ablation beam");
+    assert_eq!(beam_zero_alpha.relaxation_strength(), 0.0);
+    assert_eq!(beam_zero_alpha.loss_factor(1.0 / tau0), 0.0);
+
+    // 5. Coupled Mass + ZenerThermoelasticBeam + HeatCapacity: linear_core_cached + 2nd-order temporal ladder.
+    let run_coupled = |beam_inst: ZenerThermoelasticBeam, dt_s: f64, n_steps: usize| -> (f64, f64, f64, bool, f64) {
+        let v0 = 1.0;
+        let z0 = beam_inst.zero_state();
+        let mut b = SystemBuilder::new();
+        let mn = b
+            .add_with_tangent_and_stage_residual(
+                "mass",
+                Mass::new(m_eff).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: v0,
+                },
+            )
+            .unwrap();
+        let bn = b
+            .add_with_tangent_and_stage_residual("beam", beam_inst, z0)
+            .unwrap();
+        let tn = b
+            .add_with_tangent_and_stage_residual("therm", HeatCapacity::new(c_th).unwrap(), t0)
+            .unwrap();
+        b.bond(b.port(mn, "p").unwrap(), b.port(bn, "a").unwrap())
+            .unwrap();
+        b.bond(b.port(tn, "heat").unwrap(), b.port(bn, "heat").unwrap())
+            .unwrap();
+        let mut sys = b.seal().unwrap();
+        assert!(sys.guess(sys.port(bn, "heat").unwrap(), &[t0]));
+        let cached = sys.execution_plan().blocks[0].linear_core_cached;
+        with_cx(1502, |cx| {
+            for _ in 0..n_steps {
+                sys.step(dt_s, cx).expect("coupled zener beam step");
+            }
+        });
+        let m_end = *sys.state::<Motion>(mn).unwrap();
+        let t_end = *sys.state::<f64>(tn).unwrap();
+        let res = sys.ledger().energy_residual_j().abs();
+        (m_end.position_m, m_end.velocity_m_s, t_end, cached, res)
+    };
+
+    let horizon = 0.02;
+    let (q_ref, v_ref, t_ref, cached_ref, res_ref) =
+        run_coupled(beam.clone(), horizon / 2048.0, 2048);
+    assert!(
+        cached_ref,
+        "ZenerThermoelasticBeam + Mass + HeatCapacity must enable linear_core_cached"
+    );
+    assert!(res_ref <= 1.0e-12, "reference energy residual {res_ref}");
+    assert!(
+        t_ref > t0,
+        "coupled Zener ring-down must heat the beam: t_ref={t_ref} vs t0={t0}"
+    );
+    let (_, _, t_ablate, _, _) = run_coupled(beam_zero_alpha, horizon / 128.0, 128);
+    assert!(
+        (t_ablate - t0).abs() <= 1.0e-15,
+        "alpha=0 ablation must produce zero heating: t_ablate={t_ablate}"
+    );
+
+    let mut hs = Vec::new();
+    let mut errs = Vec::new();
+    for n in [32_usize, 64, 128, 256] {
+        let dt = horizon / (n as f64);
+        let (q_n, v_n, _, cached, res) = run_coupled(beam.clone(), dt, n);
+        assert!(cached);
+        assert!(res <= 1.0e-12, "energy residual {res} at n={n}");
+        let err = ((q_n - q_ref).powi(2) + ((v_n - v_ref) / omega1).powi(2)).sqrt();
+        hs.push(dt);
+        errs.push(err);
+    }
+    let ladder = RefinementLadder::new(hs, errs).expect("Zener refinement ladder");
+    let verdict = OrderGate { theoretical: 2.0 }
+        .check("zener-thermoelastic-midpoint", LadderSide::Primal, &ladder)
+        .expect("ZenerThermoelasticBeam midpoint ring-down must converge at order 2");
+    log_verdict(&name, "zener-thermoelastic-midpoint", &verdict);
+    eprintln!(
+        "ORACLE_ROW ZenerThermoelasticBeam observed_order={:.6} q_peak={q_peak:.6e} delta_T={:.3e} K",
+        verdict.fit.observed,
+        t_ref - t0
+    );
+    assert!(
+        OrderGate { theoretical: 3.0 }
+            .check("zener-neg-order3", LadderSide::Primal, &ladder)
+            .is_err(),
+        "order-3 negative control must refuse"
+    );
+
+    // 6. End-to-end declarative DraftAssembly lowering with real NASA TN D-6448 pack.
+    let al_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies/packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk");
+    let al_pack = NormalizedMaterialCardPack::from_bytes(
+        &std::fs::read(&al_path).expect("read NASA TN D-6448 pack"),
+    )
+    .expect("decode NASA TN D-6448 pack");
+    let al_hash = al_pack.card().content_hash();
+
+    let mut cards = CardStore::new();
+    cards.insert_material(al_pack.card().clone());
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut reg).expect("register owner defaults including thermoelastic");
+
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("zener_beam_draft"))
+        .unwrap();
+    let beam_id = catalog.declare(EntityDeclaration::part(root, "beam")).unwrap();
+    let len_dims = Dims([1, 0, 0, 0, 0, 0]);
+    let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
+    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+    let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+
+    let mut env = DraftEnvironment::earth_lab_air();
+    env.base.ambient_temperature = QtyAny::new(t0, temp_dims);
+    let scenario = Scenario::new("zener_beam_draft", 0x2E4E, env.base.clone());
+    let draft = DraftAssembly::admit(
+        DraftAssemblyInput {
+            name: "zener_beam_draft".into(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Assembled),
+            environment: env,
+            time_plan: TimePlan {
+                horizon: QtyAny::new(0.1, Dims([0, 0, 1, 0, 0, 0])),
+                step_policy: StepPolicy::Fixed {
+                    dt: QtyAny::new(5.0e-4, Dims([0, 0, 1, 0, 0, 0])),
+                },
+                default_sample_rate: QtyAny::new(2_000.0, Dims([0, 0, -1, 0, 0, 0])),
+                scheme: TimeScheme::Explicit,
+            },
+            parts: vec![DraftPartDecl {
+                entity: beam_id,
+                name: "beam".into(),
+                kind: DraftPartKind::Solid,
+                geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                    lx: QtyAny::new(len_m, len_dims),
+                    ly: QtyAny::new(width_m, len_dims),
+                    lz: QtyAny::new(thick_m, len_dims),
+                }),
+                materials: vec![MaterialRef {
+                    card: al_hash,
+                    query_point: vec![(ParameterKey::new("T", temp_dims), QtyAny::new(t0, temp_dims))],
+                    frame: FrameId(0),
+                    layer: None,
+                    unknown: vec![],
+                }],
+                physics: BTreeSet::from([PhysicsDomain::Mechanics, PhysicsDomain::Thermal]),
+                fidelity: FidelityPolicy {
+                    rungs: vec![FidelityRung::Modal { mode_count: 6 }],
+                    error_budget: FidelityErrorBudget {
+                        relative_tol: 1.0e-6,
+                        absolute_tol: QtyAny::dimensionless(1.0e-12),
+                        max_work_units: Some(128),
+                    },
+                },
+                uncertainty: vec![],
+                initial: Some(DraftInitialState {
+                    position: [QtyAny::new(0.0, len_dims); 3],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    linear_velocity: [
+                        QtyAny::new(0.0, vel_dims),
+                        QtyAny::new(0.0, vel_dims),
+                        QtyAny::new(1.0, vel_dims),
+                    ],
+                    angular_velocity: [QtyAny::new(0.0, ang_vel_dims); 3],
+                    temperature: Some(QtyAny::new(t0, temp_dims)),
+                }),
+            }],
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: Vec::new(),
+            sources: Vec::new(),
+            probes: Vec::new(),
+            controllers: Vec::new(),
+        },
+        &scenario,
+    )
+    .expect("admit Zener beam draft");
+
+    let mut lowered = reg.lower(&draft, &cards).expect("lower Zener beam draft");
+    lowered
+        .receipt
+        .verify_completeness()
+        .expect("Zener lowering provenance receipt must be complete");
+    let m_node = lowered.node_map["beam.mass"];
+    let t_node = lowered.node_map["beam.thermal"];
+    let z_node = lowered.node_map["beam.zener"];
+    let e_mech_0 = 0.5 * m_eff * 1.0_f64.powi(2);
+    with_cx(1503, |cx| {
+        for _ in 0..200 {
+            lowered.system.step(5.0e-4, cx).expect("lowered Zener step");
+        }
+    });
+    let m_end = *lowered.system.state::<Motion>(m_node).unwrap();
+    let t_end = *lowered.system.state::<f64>(t_node).unwrap();
+    let z_end = *lowered.system.state::<ZenerBeamState>(z_node).unwrap();
+    let e_kin_end = 0.5 * m_eff * m_end.velocity_m_s * m_end.velocity_m_s;
+    let e_pot_end = 0.5 * k_iso * z_end.displacement_m * z_end.displacement_m;
+    let heated_j = c_th * (t_end - t0);
+    assert!(
+        heated_j > 0.05 * e_mech_0 && e_kin_end + e_pot_end < 0.95 * e_mech_0,
+        "Zener thermoelastic ring-down over 0.1 s (~9 cycles at peak) must dissipate > 5% mechanical energy into beam heat: heated_j={heated_j:.6e}, e_mech_0={e_mech_0:.6e}"
+    );
+    assert!(
+        lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12,
+        "lowered Zener beam energy residual {} J",
+        lowered.system.ledger().energy_residual_j()
+    );
+    assert!(
+        lowered.system.ledger().entropy_generated_j_per_k() > 0.0,
+        "lowered Zener beam must produce strictly positive entropy"
+    );
+}
