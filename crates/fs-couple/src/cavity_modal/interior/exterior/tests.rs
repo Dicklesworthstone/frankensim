@@ -270,12 +270,40 @@ fn sparse_planar_radiation_reuses_the_dense_port_and_wall_work() {
     let dense = dense
         .prepare(FREQUENCY, &[reference; 5], &route(), &gate)
         .unwrap();
+    let retained = sparse.prepare_exterior(FREQUENCY, &route(), &gate).unwrap();
+    let reused = sparse
+        .prepare_with_exterior(&retained, &[reference; 5], &gate)
+        .unwrap();
     let sparse = sparse
         .prepare(FREQUENCY, &[reference; 5], &route(), &gate)
         .unwrap();
     let drives = [C64::new(1e-6, -0.3e-6), C64::new(0.4e-6, 0.7e-6)];
     let expected = dense.response(&drives, &gate).unwrap();
     let actual = sparse.response(&drives, &gate).unwrap();
+    let reused_response = reused.response(&drives, &gate).unwrap();
+    assert_eq!(retained.source().declaration, sparse.source().declaration);
+    assert!(core::ptr::eq(retained.source(), reused.source()));
+    assert_eq!(reused.reaction_impedance(), sparse.reaction_impedance());
+    assert_eq!(
+        actual.interior.amplitudes.len(),
+        reused_response.interior.amplitudes.len()
+    );
+    for (a, b) in actual
+        .interior
+        .amplitudes
+        .iter()
+        .zip(&reused_response.interior.amplitudes)
+    {
+        assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits));
+    }
+    assert_eq!(
+        actual.radiation_power_w.to_bits(),
+        reused_response.radiation_power_w.to_bits()
+    );
+    assert_eq!(
+        actual.boundary_layer_power.viscous_w.to_bits(),
+        reused_response.boundary_layer_power.viscous_w.to_bits()
+    );
     assert_eq!(actual.interior.amplitudes.len(), fe.ndof());
     assert_eq!(sparse.reaction_impedance(), dense.reaction_impedance());
     for (&[ar, ai], &[er, ei]) in actual
@@ -308,6 +336,92 @@ fn sparse_planar_radiation_reuses_the_dense_port_and_wall_work() {
         actual.boundary_layer_power.viscous_w > 0.0 && actual.boundary_layer_power.thermal_w > 0.0
     );
     assert!(actual.power_balance_residual_w.abs() < 2e-8 * scale);
+}
+
+#[test]
+fn prepared_exterior_requires_the_original_surface_gas_and_ordered_apertures() {
+    let gas = gas();
+    let (mesh, points) = kuhn_cube(1);
+    let points: Vec<_> = points
+        .iter()
+        .map(|p| [p[0] * LENGTH, p[1] * WIDTH, p[2] * WIDTH])
+        .collect();
+    let p1 = HelmholtzFe::new(&mesh, &points, 1, medium(&gas)).unwrap();
+    let p2 = HelmholtzFe::new(&mesh, &points, 2, medium(&gas)).unwrap();
+    let ports = ports(&p1);
+    let exterior = surface(&p1);
+    let duplicate = surface(&p1);
+    let gate = CancelGate::new();
+    let reference = gas.density * gas.sound_speed / (WIDTH * WIDTH);
+    let retained = {
+        let original = SparseRadiatingInterior::new(
+            &p1,
+            &ports,
+            &[2, 3, 4],
+            &exterior,
+            &gas,
+            None,
+            budget(),
+            sparse_limits(),
+            &gate,
+        )
+        .unwrap();
+        original
+            .prepare_exterior(FREQUENCY, &route(), &gate)
+            .unwrap()
+    };
+
+    let changed_gas = GasState::try_new(&GasSpec::dry_air_ussa1976(), 310.15, 101325.0).unwrap();
+    let other = HelmholtzFe::new(&mesh, &points, 2, medium(&changed_gas)).unwrap();
+    for (fe, gas, surface, radiation) in [
+        (&p2, &gas, &duplicate, [2, 3, 4]),
+        (&p2, &gas, &exterior, [4, 3, 2]),
+        (&other, &changed_gas, &exterior, [2, 3, 4]),
+    ] {
+        let mismatch = SparseRadiatingInterior::new(
+            fe,
+            &ports,
+            &radiation,
+            surface,
+            gas,
+            None,
+            budget(),
+            sparse_limits(),
+            &gate,
+        )
+        .unwrap();
+        assert!(matches!(
+            mismatch.prepare_with_exterior(&retained, &[reference; 5], &gate),
+            Err(RadiationError::Invalid(_))
+        ));
+    }
+
+    let changed_basis = SparseRadiatingInterior::new(
+        &p2,
+        &ports,
+        &[2, 3, 4],
+        &exterior,
+        &gas,
+        None,
+        budget(),
+        sparse_limits(),
+        &gate,
+    )
+    .unwrap();
+    let reused = changed_basis
+        .prepare_with_exterior(&retained, &[reference; 5], &gate)
+        .unwrap();
+    let response = reused
+        .response(&[C64::from_re(1e-6), C64::ZERO], &gate)
+        .unwrap();
+    assert_eq!(response.interior.amplitudes.len(), p2.ndof());
+    assert!(response.radiation_power_w > 0.0);
+    assert!(response.power_balance_residual_w.abs() < 1e-8 * response.source_power_w);
+    gate.request();
+    assert!(matches!(
+        changed_basis.prepare_with_exterior(&retained, &[reference; 5], &gate),
+        Err(RadiationError::Cancelled)
+    ));
 }
 
 #[test]

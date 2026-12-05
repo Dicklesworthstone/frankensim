@@ -2,14 +2,15 @@
 
 use super::{
     Aperture, ApertureImpedance, ApertureRoute, BoundOpenings, BoundaryLayerGeometry, BoundaryMode,
-    CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, GasState, HelmholtzFe, OpeningGeometry,
-    RadiationBudget, RadiationClosure, RadiationError, RadiationResponse, SpherePanels,
+    CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, GasState, HelmholtzFe, Medium, OpeningGeometry,
+    RadiationBudget, RadiationClosure, RadiationError, RadiationResponse, SpherePanels, bad,
     bind_opening_geometry, boundary_layer_transport, poll,
 };
 use fs_feec::acoustics::helmholtz::multiport::sparse::{
     PreparedSparseScattering, SparseInteriorLimits, SparseInteriorMultiport, SparseInteriorWall,
 };
 use fs_math::c64::C64;
+use std::sync::Arc;
 
 /// Original sparse pressure coordinates coupled to native exterior radiation.
 /// Each radiating trace uses identical, outward-oriented FE and BEM facets.
@@ -17,6 +18,45 @@ use fs_math::c64::C64;
 pub struct SparseRadiatingInterior<'f, 'c, 'surface> {
     interior: SparseInteriorMultiport<'f, 'c>,
     openings: BoundOpenings<'surface>,
+}
+
+/// A native harmonic exterior load bound to one surface, gas and ordered
+/// aperture bank. It retains no FE pressure coordinates or factors.
+pub struct PreparedExteriorRadiation<'surface> {
+    surface: &'surface SpherePanels,
+    apertures: Arc<[Aperture]>,
+    medium: Medium,
+    frequency_hz: f64,
+    source: Arc<ApertureImpedance>,
+}
+
+impl PreparedExteriorRadiation<'_> {
+    /// The complete native BEM impedance and its diagnostics.
+    pub fn source(&self) -> &ApertureImpedance {
+        &self.source
+    }
+
+    fn matches(&self, openings: &BoundOpenings<'_>) -> bool {
+        core::ptr::eq(self.surface, openings.surface)
+            && self.medium.density.to_bits() == openings.gas.density.to_bits()
+            && self.medium.sound_speed.to_bits() == openings.gas.sound_speed.to_bits()
+            && (Arc::ptr_eq(&self.apertures, &openings.apertures)
+                || (self.apertures.len() == openings.apertures.len()
+                    && self
+                        .apertures
+                        .iter()
+                        .zip(openings.apertures.iter())
+                        .all(|(a, b)| {
+                            a.reference_point.map(f64::to_bits)
+                                == b.reference_point.map(f64::to_bits)
+                                && a.normal.map(f64::to_bits) == b.normal.map(f64::to_bits)
+                                && a.shape.len() == b.shape.len()
+                                && a.shape
+                                    .iter()
+                                    .zip(&b.shape)
+                                    .all(|(x, y)| x.to_bits() == y.to_bits())
+                        })))
+    }
 }
 
 /// Retained sparse Robin factor, full exterior impedance and modal closure at
@@ -69,7 +109,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
                 gas: *gas,
                 radiating_modes: radiating_modes.to_vec(),
                 driven_modes,
-                apertures,
+                apertures: apertures.into(),
             },
         })
     }
@@ -102,16 +142,76 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         route: &ApertureRoute,
         gate: &CancelGate,
     ) -> Result<PreparedSparseRadiatingInterior<'_, 'f, 'c, 'surface>, RadiationError> {
+        self.prepare_at(
+            frequency_hz,
+            reference_resistance,
+            || self.openings.native_source(frequency_hz, route, gate),
+            gate,
+        )
+    }
+
+    /// Evaluate the native exterior once for this immutable surface and its
+    /// ordered aperture traces. The resulting load can outlive this FE model.
+    pub fn prepare_exterior(
+        &self,
+        frequency_hz: f64,
+        route: &ApertureRoute,
+        gate: &CancelGate,
+    ) -> Result<PreparedExteriorRadiation<'surface>, RadiationError> {
+        let source = self.openings.native_source(frequency_hz, route, gate)?;
+        poll(gate)?;
+        Ok(PreparedExteriorRadiation {
+            surface: self.openings.surface,
+            apertures: Arc::clone(&self.openings.apertures),
+            medium: Medium {
+                density: self.openings.gas.density,
+                sound_speed: self.openings.gas.sound_speed,
+            },
+            frequency_hz,
+            source,
+        })
+    }
+
+    /// Factor this pressure model at the retained exterior frequency.
+    /// Reuse requires the same surface instance, exterior density, sound
+    /// speed and ordered aperture projections. The interior basis, walls
+    /// and wave references may vary.
+    pub fn prepare_with_exterior(
+        &self,
+        exterior: &PreparedExteriorRadiation<'_>,
+        reference_resistance: &[f64],
+        gate: &CancelGate,
+    ) -> Result<PreparedSparseRadiatingInterior<'_, 'f, 'c, 'surface>, RadiationError> {
+        poll(gate)?;
+        if !exterior.matches(&self.openings) {
+            return Err(bad(
+                "prepared exterior requires matching surface, medium and aperture traces",
+            ));
+        }
+        self.prepare_at(
+            exterior.frequency_hz,
+            reference_resistance,
+            || Ok(Arc::clone(&exterior.source)),
+            gate,
+        )
+    }
+
+    fn prepare_at(
+        &self,
+        frequency_hz: f64,
+        reference_resistance: &[f64],
+        source: impl FnOnce() -> Result<Arc<ApertureImpedance>, RadiationError>,
+        gate: &CancelGate,
+    ) -> Result<PreparedSparseRadiatingInterior<'_, 'f, 'c, 'surface>, RadiationError> {
         poll(gate)?;
         let cancelled = || gate.is_requested();
         let interior =
             self.interior
                 .prepare_scattering(frequency_hz, reference_resistance, &cancelled)?;
-        let coupling = self.openings.prepare(
-            frequency_hz,
+        let coupling = self.openings.prepare_with_source(
+            source()?,
             reference_resistance,
             self.interior.port_areas_m2(),
-            route,
             || interior.scattering(&cancelled).map_err(Into::into),
             gate,
         )?;

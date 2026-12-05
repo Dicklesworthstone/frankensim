@@ -29,7 +29,9 @@
 /// Source-bound BEM bake, native rational realization and full-field time closure.
 pub mod causal;
 mod sparse;
-pub use sparse::{PreparedSparseRadiatingInterior, SparseRadiatingInterior};
+pub use sparse::{
+    PreparedExteriorRadiation, PreparedSparseRadiatingInterior, SparseRadiatingInterior,
+};
 
 use super::{BoundaryLayerGeometry, GasState, HelmholtzFe, boundary_layer_transport};
 use fs_bem::helmholtz::aperture::{
@@ -52,6 +54,7 @@ use fs_la::eigen_complex::{LuComplex, LuComplexError, lu_complex_with_cancel};
 use fs_math::c64::C64;
 use fs_math::det;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Default relative backward-error ceiling for the original physical port
 /// constraints, measured in the declared real-reference power coordinates.
@@ -144,7 +147,7 @@ struct BoundOpenings<'surface> {
     gas: GasState,
     radiating_modes: Vec<usize>,
     driven_modes: Vec<usize>,
-    apertures: Vec<Aperture>,
+    apertures: Arc<[Aperture]>,
 }
 
 /// One original loaded FE factor, one full BEM row and one small port closure.
@@ -157,7 +160,7 @@ pub struct PreparedRadiatingInterior<'model, 'surface> {
 }
 
 struct RadiationClosure {
-    source: ApertureImpedance,
+    source: Arc<ApertureImpedance>,
     reaction_impedance: Vec<C64>,
     roots: Vec<f64>,
     factor: LuComplex,
@@ -439,7 +442,7 @@ impl<'surface> RadiatingInterior<'surface> {
                 gas: *gas,
                 radiating_modes: radiating_modes.to_vec(),
                 driven_modes,
-                apertures,
+                apertures: apertures.into(),
             },
         })
     }
@@ -506,6 +509,17 @@ impl BoundOpenings<'_> {
         scattering: impl FnOnce() -> Result<Vec<C64>, RadiationError>,
         gate: &CancelGate,
     ) -> Result<RadiationClosure, RadiationError> {
+        let source = self.native_source(frequency_hz, route, gate)?;
+        self.prepare_with_source(source, reference_resistance, areas, scattering, gate)
+    }
+
+    fn native_source(
+        &self,
+        frequency_hz: f64,
+        route: &ApertureRoute,
+        gate: &CancelGate,
+    ) -> Result<Arc<ApertureImpedance>, RadiationError> {
+        poll(gate)?;
         let omega = core::f64::consts::TAU * frequency_hz;
         let source = aperture_impedance(
             self.surface,
@@ -525,6 +539,19 @@ impl BoundOpenings<'_> {
                 "original exterior radiation matrix has a resolved passivity deficit",
             ));
         }
+        Ok(Arc::new(source))
+    }
+
+    fn prepare_with_source(
+        &self,
+        source: Arc<ApertureImpedance>,
+        reference_resistance: &[f64],
+        areas: &[f64],
+        scattering: impl FnOnce() -> Result<Vec<C64>, RadiationError>,
+        gate: &CancelGate,
+    ) -> Result<RadiationClosure, RadiationError> {
+        poll(gate)?;
+        let row = &source.rows[0];
         let nr = self.radiating_modes.len();
         // Preserve native dimensionless shape and N s/m artifact units. The
         // work-conjugate FE pressure/volume coordinates require TWO geometric

@@ -28,6 +28,12 @@ factor and the existing modal closure are retained per frequency. The
 response recovers every original pressure coordinate and audits driven flow,
 exterior pressure, radiation work, and separate isothermal wall work.
 
+`PreparedExteriorRadiation` shares the immutable native matrix and aperture
+bank across sparse pressure models on the same exterior surface. Reuse
+checks the exterior gas density and sound speed and the ordered aperture
+shapes, reference points and normals. Pressure coordinates, wall models
+and wave references are prepared for each interior.
+
 ### Contact-loss heat on the kernel impact graph (`rc-1109 .6.4`)
 
 `ImpactGraph` admits the obstacle's existing Hunt–Crossley loss and routes
