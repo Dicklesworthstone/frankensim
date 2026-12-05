@@ -1,4 +1,4 @@
-//! Executable Component contract, version 0.
+//! Executable Component contract, version 1 (frozen).
 //!
 //! A Component is one physics owner seen from outside: ports, an accepted
 //! state the system owns, and a pure step from an accepted state to a
@@ -6,13 +6,18 @@
 //! code written for one pairing.
 //!
 //! The contract is tiered because most owners offer "accepted state in,
-//! candidate and receipt out" and only some offer derivatives:
+//! candidate and receipt out" and only some offer derivatives or set-valued
+//! load-line solves:
 //!
-//! - [`Component`] is mandatory: `propose` and `admit`.
-//! - [`PortTangent`] adds the derivative of the port map, for interface Newton
-//!   and for adjoints.
+//! - [`Component`] is mandatory: `propose`, `admit`, inventories, sparsity
+//!   masks, snapshot charters, and optional hybrid event guards/resets.
+//! - [`PortTangent`] adds the derivative of the port map (`jvp`/`vjp`), for
+//!   interface Newton, cached linear cores, and adjoints.
+//! - [`LoadLine`] adds set-valued complementarity solves on the neighbour load
+//!   line (`flow = released - compliance * effort`), for stick-slip friction
+//!   and unilateral contact.
 //! - [`StageResidual`] adds a residual in the component's own unknowns, for
-//!   monolithic solves.
+//!   monolithic Newton-Krylov and condensed-unknown solves.
 //!
 //! # Port values during one step
 //!
@@ -28,12 +33,12 @@
 //!
 //! Sign: flow, heat rate and a stream's rates are positive into the owner.
 //!
-//! # What v0 does not cover
+//! # Stability rule (v1)
 //!
-//! Entropy carried by streams, multistage port values, and snapshot identity
-//! are later beads
-//! (`frankensim-rc-1109-root-3gc12.5.2`, `.5.4`). The contract stays v0 until
-//! the five kernel slices pass on it.
+//! Frozen after kernel Slices A–E (`frankensim-rc-1109-root-3gc12.6.7`; see
+//! `docs/COMPONENT_CONTRACT_V1.md`). Any breaking or semantic change requires
+//! a written decision record, a migration note, a bump of
+//! [`COMPONENT_CONTRACT_VERSION`], and matching conformance-kit tests.
 
 pub mod conformance;
 mod observed;
@@ -95,8 +100,9 @@ impl AsRef<str> for RefrigerantSpecies {
     }
 }
 
-/// Version of the executable Component contract.
-pub const COMPONENT_CONTRACT_VERSION: u16 = 0;
+/// Version of the executable Component contract (frozen at v1; see
+/// `docs/COMPONENT_CONTRACT_V1.md`).
+pub const COMPONENT_CONTRACT_VERSION: u16 = 1;
 
 /// What a port carries during one step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

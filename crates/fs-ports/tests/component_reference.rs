@@ -1546,3 +1546,8 @@ fn output_input_mask_passes_truthful_and_catches_lying_component() {
         }
     ));
 }
+
+#[test]
+fn component_contract_version_is_frozen_at_v1() {
+    assert_eq!(fs_ports::component::COMPONENT_CONTRACT_VERSION, 1);
+}
