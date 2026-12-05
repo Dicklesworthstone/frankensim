@@ -3,8 +3,9 @@
 use super::{
     Aperture, ApertureImpedance, ApertureRoute, BoundOpenings, BoundaryLayerGeometry, BoundaryMode,
     CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, GasState, HelmholtzFe, Medium, OpeningGeometry,
-    RadiationBudget, RadiationClosure, RadiationError, RadiationResponse, SpherePanels, bad,
-    bind_opening_geometry, boundary_layer_transport, checked_exterior_source, poll,
+    OpeningProjection, RadiationBudget, RadiationClosure, RadiationError, RadiationResponse,
+    SpherePanels, bad, bind_opening_geometry, boundary_layer_transport, checked_exterior_source,
+    poll,
 };
 use fs_bem::helmholtz::aperture::multipole::QualifiedApertureMultipoles;
 use fs_bem::reciprocal_radiation::Budget as GalerkinBudget;
@@ -15,8 +16,8 @@ use fs_math::c64::C64;
 use std::sync::Arc;
 
 /// Original sparse pressure coordinates coupled to native exterior radiation.
-/// Each radiating trace uses identical, outward-oriented FE and BEM facets.
-/// The shared surface may be curved.
+/// Radiating traces may share exact outward facets or use explicitly charted
+/// overlapping support on independently triangulated curved surfaces.
 pub struct SparseRadiatingInterior<'f, 'c, 'surface> {
     interior: SparseInteriorMultiport<'f, 'c>,
     openings: BoundOpenings<'surface>,
@@ -85,6 +86,67 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         sparse_limits: SparseInteriorLimits,
         gate: &CancelGate,
     ) -> Result<Self, RadiationError> {
+        Self::bind(
+            fe,
+            ports,
+            radiating_modes,
+            surface,
+            gas,
+            walls,
+            budget,
+            sparse_limits,
+            OpeningGeometry::MatchingFacets,
+            gate,
+        )
+    }
+
+    /// Bind independently triangulated physical openings via explicit outward
+    /// charts. In `radiating_modes` order, the charts declare the original
+    /// exterior panels that can receive each signed FE normal-velocity trace.
+    ///
+    /// # Errors
+    /// Refuses ambiguous, insufficiently covered or separated charts, excessive
+    /// pair work, cancellation, and the usual full-pressure admission errors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_projected(
+        fe: &'f HelmholtzFe<'c>,
+        ports: &[BoundaryMode],
+        radiating_modes: &[usize],
+        surface: &'surface SpherePanels,
+        gas: &GasState,
+        walls: Option<(&[[u32; 3]], BoundaryLayerGeometry)>,
+        budget: RadiationBudget,
+        sparse_limits: SparseInteriorLimits,
+        projection: OpeningProjection<'_>,
+        gate: &CancelGate,
+    ) -> Result<Self, RadiationError> {
+        Self::bind(
+            fe,
+            ports,
+            radiating_modes,
+            surface,
+            gas,
+            walls,
+            budget,
+            sparse_limits,
+            OpeningGeometry::Projected(projection),
+            gate,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind(
+        fe: &'f HelmholtzFe<'c>,
+        ports: &[BoundaryMode],
+        radiating_modes: &[usize],
+        surface: &'surface SpherePanels,
+        gas: &GasState,
+        walls: Option<(&[[u32; 3]], BoundaryLayerGeometry)>,
+        budget: RadiationBudget,
+        sparse_limits: SparseInteriorLimits,
+        geometry: OpeningGeometry<'_>,
+        gate: &CancelGate,
+    ) -> Result<Self, RadiationError> {
         let (driven_modes, apertures) = bind_opening_geometry(
             fe,
             ports,
@@ -92,7 +154,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
             surface,
             gas,
             budget,
-            OpeningGeometry::MatchingFacets,
+            geometry,
             gate,
         )?;
         let transport = boundary_layer_transport(gas)?;
@@ -131,7 +193,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         &self.openings.driven_modes
     }
 
-    /// P0 area means of the original signed FE trace on each matched facet.
+    /// P0 area means of the original signed FE trace on the exterior mesh.
     pub fn apertures(&self) -> &[Aperture] {
         &self.openings.apertures
     }

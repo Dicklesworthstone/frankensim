@@ -67,6 +67,7 @@ fs-flux = { path = "../fs-flux", optional = true, default-features = false }
 fs-ga = { path = "../fs-ga" }
 fs-gas = { path = "../fs-gas", optional = true, features = ["experimental-euler"] }
 fs-geom = { path = "../fs-geom" }
+fs-ivl = { path = "../fs-ivl" }
 fs-iface = { path = "../fs-iface" }
 fs-la = { path = "../fs-la" }
 fs-lbm = { path = "../fs-lbm", features = ["enthalpy-coupling"] }
@@ -101,7 +102,6 @@ fs-tribo = { path = "../fs-tribo" }
 fs-vfit = { path = "../fs-vfit" }
 
 [dev-dependencies]
-fs-ivl = { path = "../fs-ivl" }
 fs-modalid = { path = "../fs-modalid" }
 fs-ladder = { path = "../fs-ladder" }
 fs-io = { path = "../fs-io" }

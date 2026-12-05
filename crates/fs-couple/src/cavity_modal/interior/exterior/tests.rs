@@ -7,6 +7,7 @@ use fs_material::gas::GasSpec;
 use fs_sparse::direct::{DirectLimits, DirectOrdering};
 
 mod compact;
+mod projected;
 mod sources;
 
 const LENGTH: f64 = 0.06;

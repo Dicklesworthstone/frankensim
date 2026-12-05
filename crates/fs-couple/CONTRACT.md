@@ -42,6 +42,15 @@ supplied Galerkin budget and the same exterior passivity admission.
 Compact qualification measures the full impedance matrix. Relative
 radiated-power accuracy for weakly radiating modes requires its own check.
 
+`SparseRadiatingInterior::new_projected` binds independently triangulated
+openings through a declared outward orthographic chart for each mode. It
+integrates signed P1 traces over their overlap with the original exterior
+panels. The transfer uses physical FE area for flux and physical BEM area
+for the resulting panel mean. The existing geometric-area normalization
+and the transpose of that velocity map give conjugate pressure work.
+Each chart requires two facing sheets with complete interior coverage.
+The caller supplies the maximum surface gap and triangle-pair work.
+
 ### Contact-loss heat on the kernel impact graph (`rc-1109 .6.4`)
 
 `ImpactGraph` admits the obstacle's existing Hunt–Crossley loss and routes

@@ -28,7 +28,9 @@
 
 /// Source-bound BEM bake, native rational realization and full-field time closure.
 pub mod causal;
+mod projection;
 mod sparse;
+pub use projection::{ApertureChart, OpeningProjection};
 pub use sparse::{
     PreparedExteriorRadiation, PreparedSparseRadiatingInterior, SparseRadiatingInterior,
 };
@@ -226,10 +228,11 @@ fn bind_openings(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OpeningGeometry {
+#[derive(Clone, Copy)]
+enum OpeningGeometry<'a> {
     Planar,
     MatchingFacets,
+    Projected(OpeningProjection<'a>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -240,7 +243,7 @@ fn bind_opening_geometry(
     surface: &SpherePanels,
     gas: &GasState,
     budget: RadiationBudget,
-    geometry: OpeningGeometry,
+    geometry: OpeningGeometry<'_>,
     gate: &CancelGate,
 ) -> Result<(Vec<usize>, Vec<Aperture>), RadiationError> {
     poll(gate)?;
@@ -319,6 +322,18 @@ fn bind_opening_geometry(
     let triangles = surface
         .triangles()
         .ok_or_else(|| bad("exterior requires original retained triangles"))?;
+    if let OpeningGeometry::Projected(projection) = geometry {
+        let apertures = projection::bind(
+            fe,
+            ports,
+            radiating_modes,
+            surface,
+            triangles,
+            projection,
+            gate,
+        )?;
+        return Ok((driven_modes, apertures));
+    }
     let mut panel_by_triangle = BTreeMap::new();
     for (i, &triangle) in triangles.iter().enumerate() {
         poll(gate)?;
@@ -343,7 +358,7 @@ fn bind_opening_geometry(
                 .get(&triangle_key(points))
                 .ok_or_else(|| bad("opening FE triangle is absent from original exterior"))?;
             let (_, face_normal, _) = fe.boundary_geometry(face)?;
-            if geometry == OpeningGeometry::Planar {
+            if matches!(geometry, OpeningGeometry::Planar) {
                 if face_normal
                     .iter()
                     .zip(normal)
