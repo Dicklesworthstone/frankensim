@@ -78,6 +78,11 @@ pub struct Prepared<'s> {
     highest_k:f64, ppw_at_highest:f64, budget:Budget,
     pairs:Vec<Pair>, k0:Vec<f64>, bytes:usize,
 }
+
+/// Admitted reciprocal geometry and workspace, before static pair integration.
+/// The inner boundary becomes available to solvers only through `build`.
+pub(crate) struct ReciprocalPreparation<'s>(Prepared<'s>);
+
 fn bad(what:&'static str)->HelmholtzError {HelmholtzError::BadParameter{what}}
 fn finite(v:C64)->bool {v.re.is_finite() && v.im.is_finite()}
 fn poll(cancelled:&mut impl FnMut()->bool)->Result<(),HelmholtzError> {
@@ -127,32 +132,11 @@ fn integrate_regular_pair(a: &Facet, b: &Facet, k: f64, same: bool, mut pair: Pa
     (pair, kij, kji)
 }
 
-impl<'s> Prepared<'s> {
-    /// Prepare the same supplied closed triangles, without changing geometry.
-    /// Cancellation is checked before allocation and between triangle pairs.
-    /// # Errors
-    /// Open/nonconforming surfaces, unresolved/high bands, exceeded budgets,
-    /// nonfinite moments, allocation failure or cooperative cancellation.
-    pub fn new(surface:&'s SpherePanels,highest_k:f64,budget:Budget,
-        cancelled:impl FnMut()->bool)->Result<Self,HelmholtzError> {
-        Self::prepare(surface, highest_k, budget, None, cancelled)
-    }
-
-    pub(crate) fn new_for_velocity_ports(
+impl<'s> ReciprocalPreparation<'s> {
+    pub(crate) fn admit(
         surface: &'s SpherePanels,
         highest_k: f64,
         budget: Budget,
-        port_count: usize,
-        cancelled: impl FnMut() -> bool,
-    ) -> Result<Self, HelmholtzError> {
-        Self::prepare(surface, highest_k, budget, Some(port_count), cancelled)
-    }
-
-    fn prepare(
-        surface: &'s SpherePanels,
-        highest_k: f64,
-        budget: Budget,
-        velocity_port_count: Option<usize>,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Self, HelmholtzError> {
         poll(&mut cancelled)?;
@@ -190,14 +174,33 @@ impl<'s> Prepared<'s> {
         if bytes>budget.maximum_cache_bytes {
             return Err(HelmholtzError::CacheBudget{required_bytes:bytes,maximum_bytes:budget.maximum_cache_bytes});
         }
-        // Admit the source solve and any known port projection before reserving
-        // or integrating the static tables.
-        let mut out=Self {surface,facets,vertices,length,highest_k,ppw_at_highest:ppw,
+        let out=Prepared {surface,facets,vertices,length,highest_k,ppw_at_highest:ppw,
             budget,pairs:Vec::new(),k0:Vec::new(),bytes};
         out.admit_work(1)?;
-        if let Some(port_count) = velocity_port_count {
-            out.admit_velocity_port_work(port_count)?;
-        }
+        Ok(Self(out))
+    }
+
+    pub(crate) fn unknowns(&self) -> usize {
+        self.0.unknowns()
+    }
+
+    pub(crate) fn cache_bytes(&self) -> usize {
+        self.0.cache_bytes()
+    }
+
+    pub(crate) fn frequency_work(&self, fields: usize) -> Result<u64, HelmholtzError> {
+        self.0.frequency_work(fields)
+    }
+
+    pub(crate) fn velocity_port_work(&self, ports: usize) -> Result<u64, HelmholtzError> {
+        self.0.velocity_port_work(ports)
+    }
+
+    pub(crate) fn build(self, mut cancelled: impl FnMut() -> bool) -> Result<Prepared<'s>, HelmholtzError> {
+        let mut out = self.0;
+        let nf = out.facets.len();
+        let vertices = out.vertices;
+        let pair_count = nf * (nf + 1) / 2;
         let mut pairs=Vec::new();pairs.try_reserve_exact(pair_count).map_err(|_|
             HelmholtzError::AllocationFailed{what:"reciprocal static triangle pairs"})?;
         let mut k0=zeroed(nf*vertices,0.0)?;
@@ -218,6 +221,31 @@ impl<'s> Prepared<'s> {
         }
         out.pairs=pairs;out.k0=k0;poll(&mut cancelled)?;Ok(out)
     }
+}
+
+impl<'s> Prepared<'s> {
+    /// Prepare the same supplied closed triangles, without changing geometry.
+    /// Cancellation is checked before allocation and between triangle pairs.
+    /// # Errors
+    /// Open/nonconforming surfaces, unresolved/high bands, exceeded budgets,
+    /// nonfinite moments, allocation failure or cooperative cancellation.
+    pub fn new(surface:&'s SpherePanels,highest_k:f64,budget:Budget,
+        mut cancelled:impl FnMut()->bool)->Result<Self,HelmholtzError> {
+        ReciprocalPreparation::admit(surface, highest_k, budget, &mut cancelled)?.build(cancelled)
+    }
+
+    pub(crate) fn new_for_velocity_ports(
+        surface: &'s SpherePanels,
+        highest_k: f64,
+        budget: Budget,
+        port_count: usize,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, HelmholtzError> {
+        let preparation = ReciprocalPreparation::admit(surface, highest_k, budget, &mut cancelled)?;
+        preparation.0.admit_velocity_port_work(port_count)?;
+        preparation.build(cancelled)
+    }
+
     /// P1 plus P0 unknown count, not the number of mechanical sources.
     pub fn unknowns(&self)->usize {self.vertices+self.facets.len()}
     /// Logical retained bytes; LU/solutions allocate additional bounded storage.

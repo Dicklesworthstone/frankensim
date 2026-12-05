@@ -2,7 +2,7 @@
 //! Reuse common source/declaration/FIR admission, but observe its actual mixed
 //! layer densities. Panel pressure means belong to work, not to this field.
 use super::*;
-use crate::reciprocal_radiation::{Budget,Prepared};
+use crate::reciprocal_radiation::{Budget, Prepared, ReciprocalPreparation};
 use crate::near_field::Options;
 use std::cell::RefCell;
 
@@ -29,11 +29,12 @@ impl<'a> ReciprocalBemObservation<'a> {
         quadrature.validate()?;
         let declaration = BemObservation::new_admitted(surface,medium,sources,traces,
             receivers,minimum_clearance_m,true)?;
-        let boundary = Prepared::new(surface,highest_omega/medium.sound_speed,
+        let preparation = ReciprocalPreparation::admit(surface,highest_omega/medium.sound_speed,
             budget,&mut cancelled)?;
-        if boundary.frequency_work(sources.len())? > budget.maximum_work {
+        if preparation.frequency_work(sources.len())? > budget.maximum_work {
             return Err(TransferError::Invalid("complete observation source exceeds reciprocal work allowance"));
         }
+        let boundary = preparation.build(cancelled)?;
         Ok(Self {declaration,boundary,highest_omega,
             angular_refinement:budget.angular_refinement,quadrature})
     }
@@ -128,10 +129,20 @@ mod tests {
         let budget=Budget {maximum_unknowns:64,maximum_cache_bytes:1_000_000,
             maximum_work:100_000_000,angular_refinement:1};
         let quadrature=Options::default();let medium=Medium::air();let omega=500.0;
-        let observed=ReciprocalBemObservation::new(&surface,medium,&sources,&traces,
-            &points,0.01,omega,budget,quadrature,||false).unwrap();
-        let actual=observed.frequency_sample(omega,||false).unwrap();
         let original=Prepared::new(&surface,omega/medium.sound_speed,budget,||false).unwrap();
+        let single_work = original.frequency_work(1).unwrap();
+        let exact_work = original.frequency_work(sources.len()).unwrap();
+        let mut polls = 0;
+        let refused = ReciprocalBemObservation::new(&surface, medium, &sources, &traces,
+            &points, 0.01, omega, Budget { maximum_work: single_work, ..budget }, quadrature,
+            || { polls += 1; false });
+        assert!(matches!(refused, Err(TransferError::Invalid(
+            "complete observation source exceeds reciprocal work allowance"))));
+        assert_eq!(polls, 2, "refusal before any static pair is integrated");
+
+        let observed = ReciprocalBemObservation::new(&surface, medium, &sources, &traces,
+            &points, 0.01, omega, Budget { maximum_work: exact_work, ..budget }, quadrature, || false).unwrap();
+        let actual=observed.frequency_sample(omega,||false).unwrap();
         let receivers=original.receivers(&[points[0].position_m],0.01).unwrap();
         let row=receivers.prepare(omega/medium.sound_speed,medium,quadrature,true,||false).unwrap();
         let refs:Vec<_>=traces.iter().map(Vec::as_slice).collect();

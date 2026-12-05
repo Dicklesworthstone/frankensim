@@ -2717,6 +2717,11 @@ that does not decode completely refuses, and nothing is solved behind it; a
 store's own failure is `ModalLoadingError::Store`. The key cannot see a change
 to the solver, so a store holds one build's solves.
 
+Geometry, cache capacity and complete source work are admitted before static
+integration. A complete kept sweep replays its checked rows using only that
+admitted geometry. A missing entry triggers one static preparation reused by
+the rest of the sweep. The reported cache size is its logical cold requirement.
+
 `observation_transfers::ReciprocalBemObservation` observes the same retained
 P1 pressure and P0 auxiliary density through the original adaptive near-field
 receiver, including pressure gradients from that field's particle velocity.
@@ -2724,8 +2729,8 @@ It reuses the existing source/receiver declaration and causal FIR realization.
 Cross-wired declarations, out-of-band requests, original geometry/resonance
 exclusions, work limits and cancellation refuse. The existing continuum and
 finite-band limitations remain; algebraic reciprocity does not establish
-measured acoustic accuracy. Focused original-owner equality regressions are
-authored; native execution remains pending.
+measured acoustic accuracy. The complete receiver source solve budget is
+checked before the static pair tables are allocated.
 
 ## Source-owned molecular exterior reaction and receivers
 
