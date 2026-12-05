@@ -176,11 +176,14 @@ fn lower_cavity(
     graph.observers.insert(
         ctx.part.entity,
         Box::new(move |sys| {
-            sys.state::<ClosedGasParcel>(node).map(|g| Observed::Gas {
-                temperature_k: g.state().state().temperature,
-                pressure_pa: g.state().state().pressure,
-                volume_m3: g.volume_m3(),
-                internal_energy_j: g.mass_kg() * g.state().specific_internal_energy_j_kg(),
+            sys.state::<ClosedGasParcel>(node).map(|g| {
+                let gas = g.gas_state();
+                Observed::Gas {
+                    temperature_k: gas.temperature,
+                    pressure_pa: gas.pressure,
+                    volume_m3: g.volume_m3(),
+                    internal_energy_j: g.mass_kg() * g.specific_internal_energy_j_kg(),
+                }
             })
         }),
     );

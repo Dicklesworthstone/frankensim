@@ -307,13 +307,13 @@ impl ThermochemicalGasModel {
         {
             return Err(GasIsochoricEquilibriumError::Balance(balance));
         }
-        let parcel = ClosedGasParcel::from_isochoric(IsochoricGasParcel {
+        let parcel = ClosedGasParcel::from_isochoric(IsochoricGasParcel::from_resolved(
             model,
             point,
             state,
-            mass_kg: mass,
-            volume_m3: volume.value(),
-        });
+            mass,
+            volume.value(),
+        ));
         poll(&mut cancelled)?;
         Ok(GasIsochoricEquilibriumChamber {
             equilibrium,

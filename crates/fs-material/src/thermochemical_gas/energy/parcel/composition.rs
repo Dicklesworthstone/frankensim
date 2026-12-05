@@ -115,7 +115,7 @@ impl ClosedGasParcel {
         if !positive(mass) || !positive(volume) {
             return Err(GasEnergyError::Invalid("positive represented parcel mass and volume required"));
         }
-        let initial = self.parcel.state.clone();
+        let initial = self.parcel.state().clone();
         let specific_u = initial.specific_internal_energy_j_kg();
         let exchange = heat_j - work_by_gas_j;
         let specific_exchange = exchange / mass;
@@ -137,7 +137,7 @@ impl ClosedGasParcel {
             return Err(GasEnergyError::Invalid("parcel endpoint density is unrepresentable"));
         }
         let solution = model.reconstruct_density_energy(
-            &self.parcel.point,
+            self.parcel.point(),
             density,
             target_u,
             controls,
@@ -155,15 +155,14 @@ impl ClosedGasParcel {
             ));
         }
         let point = updated_point(
-            &self.parcel.point,
+            self.parcel.point(),
             final_state.state().temperature,
             final_state.state().pressure,
         )?;
         let iterations = solution.iterations();
         poll(&mut cancelled)?;
         self.parcel.model = model;
-        self.parcel.point = point;
-        self.parcel.state = final_state.clone();
+        self.parcel.replace_resolved(point, final_state.clone());
         self.parcel.volume_m3 = volume;
         Ok(GasCompositionStep {
             initial,

@@ -138,14 +138,18 @@ fn remaining(
     )?;
     let residual = solved.residual_j_kg_k();
     let iterations = solved.iterations();
-    let mut parcel = old.parcel.clone();
-    parcel.point = updated_point(
+    let point = updated_point(
         old.point(),
         solved.state().state().temperature,
         solved.state().state().pressure,
     )?;
-    parcel.state = solved.into_state();
-    parcel.mass_kg = mass;
+    let parcel = super::super::super::super::IsochoricGasParcel::from_resolved(
+        old.model().clone(),
+        point,
+        solved.into_state(),
+        mass,
+        old.volume_m3(),
+    );
     Ok((
         ClosedGasParcel::from_isochoric(parcel),
         residual,

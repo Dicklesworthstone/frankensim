@@ -165,7 +165,7 @@ const NO_STAGE_RESIDUAL: &str =
 
 /// Internal energy [J] of `parcel` in its species' own datum.
 fn absolute_energy_j(parcel: &ClosedGasParcel) -> f64 {
-    parcel.mass_kg() * parcel.state().specific_internal_energy_j_kg()
+    parcel.mass_kg() * parcel.specific_internal_energy_j_kg()
 }
 
 /// Hex keeps arbitrary species/convention text unambiguous inside a StableId.
@@ -435,9 +435,10 @@ impl GasCavity {
     fn publish(&self, old: &ClosedGasParcel, outputs: &mut [f64]) {
         if self.published {
             let start = outputs.len() - 4;
+            let gas = old.gas_state();
             outputs[start..].copy_from_slice(&[
-                old.state().state().pressure,
-                old.state().state().temperature,
+                gas.pressure,
+                gas.temperature,
                 old.mass_kg(),
                 old.volume_m3(),
             ]);
@@ -477,9 +478,10 @@ impl GasCavity {
         }
         let matches_ref = old.mass_kg().to_bits() == self.reference.mass_kg().to_bits()
             && self.prepared.matches_reference_context(old);
+        let old_gas = old.gas_state();
         let old_vol_bits = old.volume_m3().to_bits();
-        let old_temp_bits = old.state().state().temperature.to_bits();
-        let old_press_bits = old.state().state().pressure.to_bits();
+        let old_temp_bits = old_gas.temperature.to_bits();
+        let old_press_bits = old_gas.pressure.to_bits();
         let old_mass_bits = old.mass_kg().to_bits();
         let dt_bits = dt_s.to_bits();
         let comp_bits = compression.to_bits();
@@ -643,8 +645,8 @@ impl GasCavity {
         let crossing = &inputs[2..];
         let rates = &crossing[STREAM_CARRIED..];
         // What the cavity holds is like when the step begins.
-        let pressure_old = old.state().state().pressure;
-        let enthalpy_old = old.state().specific_enthalpy_j_kg();
+        let pressure_old = old.gas_state().pressure;
+        let enthalpy_old = old.specific_enthalpy_j_kg();
         let fractions = stream.fractions(old)?;
         let stored_old = absolute_energy_j(old);
 
@@ -845,7 +847,7 @@ impl GasCavity {
         // including the coincident-state limit and source-region quadrature.
         // These identities are specific to ClosedGasParcel's ideal-gas law.
         let theta_q = (theta / pressure) * pressure_q;
-        let theta_v = -(old.mass_kg() * old.state().state().specific_gas_constant * theta
+        let theta_v = -(old.mass_kg() * old.gas_state().specific_gas_constant * theta
             / step.final_volume_m3)
             * theta_q;
         let matrix = [
@@ -1063,6 +1065,22 @@ impl Component for GasCavity {
         if *published {
             words.push(u64::from_le_bytes(*b"gaspub01"));
         }
+    }
+
+    fn output_input_mask(&self, output_port: usize) -> u64 {
+        if self.stream.is_some() {
+            return u64::MAX;
+        }
+        let physical = if self.insulated { 1 } else { 2 };
+        if output_port < physical {
+            if self.insulated { 0b1 } else { 0b11 }
+        } else {
+            0
+        }
+    }
+
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+        self.output_input_mask(output_port)
     }
 }
 

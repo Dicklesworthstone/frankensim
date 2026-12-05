@@ -216,13 +216,16 @@ fn endpoint(
     old: &ClosedGasParcel, model: ThermochemicalGasModel, mass: f64, specific_change: f64,
     controls: GasEnergySolve, cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(ClosedGasParcel, usize), GasEnergyError> {
-    let solved = model.solve_energy_change(&old.parcel.point, mass / old.volume_m3(),
-        old.state().specific_internal_energy_j_kg(), specific_change, controls, cancelled)?;
-    let mut parcel = old.parcel.clone();
-    parcel.point = updated_point(&old.parcel.point, solved.state().state().temperature, solved.state().state().pressure)?;
-    parcel.state = solved.state().clone();
-    parcel.model = model;
-    parcel.mass_kg = mass;
+    let solved = model.solve_energy_change(old.point(), mass / old.volume_m3(),
+        old.specific_internal_energy_j_kg(), specific_change, controls, cancelled)?;
+    let point = updated_point(old.point(), solved.state().state().temperature, solved.state().state().pressure)?;
+    let parcel = super::super::IsochoricGasParcel::from_resolved(
+        model,
+        point,
+        solved.state().clone(),
+        mass,
+        old.volume_m3(),
+    );
     Ok((ClosedGasParcel::from_isochoric(parcel), solved.iterations()))
 }
 fn stored_change(old: &ClosedGasParcel, next: &ClosedGasParcel) -> f64 {

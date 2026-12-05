@@ -224,15 +224,18 @@ pub(super) fn relative_endpoint(
         controls,
         cancelled,
     )?;
-    let mut parcel = old.parcel.clone();
-    parcel.point = updated_point(
+    let point = updated_point(
         old.point(),
         solved.state().state().temperature,
         solved.state().state().pressure,
     )?;
-    parcel.state = solved.state().clone();
-    parcel.model = model;
-    parcel.mass_kg = mass;
+    let parcel = crate::thermochemical_gas::energy::IsochoricGasParcel::from_resolved(
+        model,
+        point,
+        solved.state().clone(),
+        mass,
+        old.volume_m3(),
+    );
     Ok((ClosedGasParcel::from_isochoric(parcel), solved.iterations()))
 }
 

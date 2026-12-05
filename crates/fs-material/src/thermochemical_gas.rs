@@ -103,11 +103,12 @@ struct GasThermodynamics {
     gamma: f64,
 }
 
-struct GasTransportFields {
-    state: GasState,
-    transport: FluidTransportState,
-    internal_energy: f64,
-    enthalpy: f64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::thermochemical_gas) struct GasTransportFields {
+    pub(in crate::thermochemical_gas) state: GasState,
+    pub(in crate::thermochemical_gas) transport: FluidTransportState,
+    pub(in crate::thermochemical_gas) internal_energy: f64,
+    pub(in crate::thermochemical_gas) enthalpy: f64,
 }
 
 fn invalid(what: impl Into<String>) -> MaterialError {

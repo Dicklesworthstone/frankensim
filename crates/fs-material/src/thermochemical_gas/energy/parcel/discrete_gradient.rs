@@ -24,6 +24,8 @@
 //! Maschke, https://arxiv.org/abs/2303.08034. This is the explicit frozen,
 //! uniform ideal-gas specialization above, not that paper's general theorem.
 
+use std::sync::Arc;
+
 use super::ClosedGasParcel;
 use super::super::{
     GasEnergyError, GasEnergySolve, IsochoricGasParcel, ResolvedThermochemicalGasState,
@@ -32,7 +34,7 @@ use super::super::{
 use crate::state_point::{
     MaterialPropertySelection, THERMAL_CONDUCTIVITY_DIMS, THERMAL_CONDUCTIVITY_PROPERTY,
 };
-use crate::thermochemical_gas::{coordinates, failure};
+use crate::thermochemical_gas::{GasTransportFields, coordinates, failure};
 use fs_matdb::{InterpolationPolicy, PropertyValue, QueryPoint};
 use fs_qty::{DynViscosity, Pressure, QuantitySpec, Temperature};
 
@@ -240,6 +242,10 @@ pub struct GasDiscreteGradientTrial {
     pub mean_temperature_k: f64,
     /// Complete discrete-gradient balances and sensitivities.
     pub step: GasDiscreteGradientStep,
+    /// Verified endpoint transport/thermodynamic fields when admitted by
+    /// `FastTransportGate`; enables zero-allocation accepted parcel construction
+    /// with lazy full receipt materialization on demand.
+    pub(in crate::thermochemical_gas) endpoint_fields: Option<GasTransportFields>,
 }
 
 const MAX_FAST_SPECIES: usize = 8;
@@ -489,7 +495,7 @@ impl FastTransportGate {
         temperature_k: f64,
         pressure_pa: f64,
         expected_density: f64,
-    ) -> Option<f64> {
+    ) -> Option<GasTransportFields> {
         if !positive(temperature_k) || !positive(pressure_pa) {
             return None;
         }
@@ -562,8 +568,8 @@ impl FastTransportGate {
         if !positive(k_mix) {
             return None;
         }
-        let _fields = model.gas_transport_fields(&gas, mu_mix, k_mix).ok()?;
-        Some(gas.pressure.value())
+        let fields = model.gas_transport_fields(&gas, mu_mix, k_mix).ok()?;
+        Some(fields)
     }
 }
 
@@ -589,7 +595,7 @@ fn auxiliary_axes_eq(a: &QueryPoint, b: &QueryPoint) -> bool {
 #[derive(Clone, Debug)]
 pub struct PreparedGasDiscreteGradient {
     model: ThermochemicalGasModel,
-    reference_point: QueryPoint,
+    reference_base_point: Arc<QueryPoint>,
     controls: GasEnergySolve,
     minimum_cv: Option<f64>,
     transport_gate: Option<FastTransportGate>,
@@ -619,7 +625,7 @@ impl PreparedGasDiscreteGradient {
         let transport_gate = FastTransportGate::try_prepare(reference.model(), reference.point());
         Ok(Self {
             model: reference.model().clone(),
-            reference_point: reference.point().clone(),
+            reference_base_point: Arc::clone(&reference.parcel.base_point),
             controls,
             minimum_cv,
             transport_gate,
@@ -630,9 +636,14 @@ impl PreparedGasDiscreteGradient {
     /// and fixed auxiliary material coordinates.
     #[must_use]
     pub fn matches_reference_context(&self, parcel: &ClosedGasParcel) -> bool {
-        parcel.model() == &self.model
-            && parcel.point().axis_quantities() == self.reference_point.axis_quantities()
-            && auxiliary_axes_eq(parcel.point(), &self.reference_point)
+        if parcel.model() != &self.model {
+            return false;
+        }
+        if Arc::ptr_eq(&parcel.parcel.base_point, &self.reference_base_point) {
+            return true;
+        }
+        parcel.parcel.base_point.axis_quantities() == self.reference_base_point.axis_quantities()
+            && auxiliary_axes_eq(&parcel.parcel.base_point, &self.reference_base_point)
     }
 
     /// Evaluate the exact same discrete-gradient trial as
@@ -653,17 +664,18 @@ impl PreparedGasDiscreteGradient {
             let candidate =
                 parcel.discrete_gradient_heat_volume(volume_m3, heat_j, self.controls, cancelled)?;
             return Ok(GasDiscreteGradientTrial {
-                endpoint_temperature_k: candidate.endpoint().state().state().temperature,
-                endpoint_pressure_pa: candidate.endpoint().state().state().pressure,
+                endpoint_temperature_k: candidate.endpoint().gas_state().temperature,
+                endpoint_pressure_pa: candidate.endpoint().gas_state().pressure,
                 mean_temperature_k: candidate.thermodynamic_mean().state().temperature,
                 step: *candidate.step(),
+                endpoint_fields: None,
             });
         }
         let controls = self.controls;
         controls.validate()?;
         poll(&mut cancelled)?;
         let old = &parcel.parcel;
-        let t0 = old.state.state().temperature;
+        let t0 = old.numeric.state.temperature;
         if !positive(volume_m3)
             || !heat_j.is_finite()
             || t0 < controls.minimum_temperature_k
@@ -674,7 +686,7 @@ impl PreparedGasDiscreteGradient {
             ));
         }
         let mass = old.mass_kg;
-        let r = old.state.state().specific_gas_constant;
+        let r = old.numeric.state.specific_gas_constant;
         let dv = volume_m3 - old.volume_m3;
         let logarithm = log_ratio(volume_m3, old.volume_m3);
         let (a, da) = inverse_volume_mean(old.volume_m3, volume_m3, logarithm);
@@ -713,57 +725,63 @@ impl PreparedGasDiscreteGradient {
         if !positive(mean_density) {
             return Err(invalid("thermodynamic mean density is unrepresentable"));
         }
-        let (endpoint_temperature_k, endpoint_pressure_pa, mean_temperature_k, work_pressure_pa) =
-            if unchanged {
-                (
-                    t0,
-                    old.state.state().pressure,
-                    old.state.state().temperature,
-                    old.state.state().pressure,
-                )
-            } else {
-                let p1 = density * r * t1;
-                let p_mean = mean_density * r * c.temperature;
-                let endpoint_ok = self
-                    .transport_gate
-                    .as_ref()
-                    .and_then(|gate| gate.admit_state(&old.model, t1, p1, density));
-                let ep_p = match endpoint_ok {
-                    Some(p) => p,
-                    None => {
-                        let point = updated_point(&old.point, t1, p1)?;
-                        let state = old.model.evaluate(&point)?;
-                        if !((state.state().density / density - 1.0).abs()
-                            <= 64.0 * f64::EPSILON)
-                        {
-                            return Err(invalid(
-                                "discrete gas material states did not retain their conserved density",
-                            ));
-                        }
-                        state.state().pressure
+        let (
+            endpoint_temperature_k,
+            endpoint_pressure_pa,
+            mean_temperature_k,
+            work_pressure_pa,
+            endpoint_fields,
+        ) = if unchanged {
+            (
+                t0,
+                old.numeric.state.pressure,
+                old.numeric.state.temperature,
+                old.numeric.state.pressure,
+                Some(old.numeric),
+            )
+        } else {
+            let p1 = density * r * t1;
+            let p_mean = mean_density * r * c.temperature;
+            let endpoint_ok = self
+                .transport_gate
+                .as_ref()
+                .and_then(|gate| gate.admit_state(&old.model, t1, p1, density));
+            let (ep_p, ep_fields) = match endpoint_ok {
+                Some(fields) => (fields.state.pressure, Some(fields)),
+                None => {
+                    let point = updated_point(&old.base_point, t1, p1)?;
+                    let state = old.model.evaluate(&point)?;
+                    if !((state.state().density / density - 1.0).abs()
+                        <= 64.0 * f64::EPSILON)
+                    {
+                        return Err(invalid(
+                            "discrete gas material states did not retain their conserved density",
+                        ));
                     }
-                };
-                poll(&mut cancelled)?;
-                let mean_ok = self.transport_gate.as_ref().and_then(|gate| {
-                    gate.admit_state(&old.model, c.temperature, p_mean, mean_density)
-                });
-                let (mean_t, mean_p) = match mean_ok {
-                    Some(p) => (c.temperature, p),
-                    None => {
-                        let mean_point = updated_point(&old.point, c.temperature, p_mean)?;
-                        let mean = old.model.evaluate(&mean_point)?;
-                        if !((mean.state().density / mean_density - 1.0).abs()
-                            <= 64.0 * f64::EPSILON)
-                        {
-                            return Err(invalid(
-                                "discrete gas material states did not retain their conserved density",
-                            ));
-                        }
-                        (mean.state().temperature, mean.state().pressure)
-                    }
-                };
-                (t1, ep_p, mean_t, mean_p)
+                    (state.state().pressure, None)
+                }
             };
+            poll(&mut cancelled)?;
+            let mean_ok = self.transport_gate.as_ref().and_then(|gate| {
+                gate.admit_state(&old.model, c.temperature, p_mean, mean_density)
+            });
+            let (mean_t, mean_p) = match mean_ok {
+                Some(fields) => (c.temperature, fields.state.pressure),
+                None => {
+                    let mean_point = updated_point(&old.base_point, c.temperature, p_mean)?;
+                    let mean = old.model.evaluate(&mean_point)?;
+                    if !((mean.state().density / mean_density - 1.0).abs()
+                        <= 64.0 * f64::EPSILON)
+                    {
+                        return Err(invalid(
+                            "discrete gas material states did not retain their conserved density",
+                        ));
+                    }
+                    (mean.state().temperature, mean.state().pressure)
+                }
+            };
+            (t1, ep_p, mean_t, mean_p, ep_fields)
+        };
         let step = assemble_discrete_gradient_step(
             old,
             volume_m3,
@@ -783,13 +801,18 @@ impl PreparedGasDiscreteGradient {
             endpoint_pressure_pa,
             mean_temperature_k,
             step,
+            endpoint_fields,
         })
     }
 
-    /// Construct the full receipt-bearing accepted [`ClosedGasParcel`] for a
-    /// verified [`GasDiscreteGradientTrial`], preserving bit-identity on
-    /// unchanged steps and invoking [`ThermochemicalGasModel::evaluate`] once
-    /// at the accepted endpoint.
+    /// Construct the accepted [`ClosedGasParcel`] for a verified
+    /// [`GasDiscreteGradientTrial`], preserving bit-identity on unchanged steps.
+    ///
+    /// When the trial was admitted by the exact zero-allocation transport gate,
+    /// constructs the parcel with zero heap allocations and materializes full
+    /// transport receipts lazily if [`ClosedGasParcel::state`] or
+    /// [`ClosedGasParcel::point`] is requested. Otherwise invokes
+    /// [`ThermochemicalGasModel::evaluate`] eagerly at the accepted endpoint.
     pub fn build_endpoint(
         &self,
         parcel: &ClosedGasParcel,
@@ -804,8 +827,24 @@ impl PreparedGasDiscreteGradient {
             return Ok(parcel.clone());
         }
         let density = old.mass_kg / volume_m3;
+        if let Some(fields) = trial.endpoint_fields
+            && self.matches_reference_context(parcel)
+            && fields.state.temperature.to_bits() == trial.endpoint_temperature_k.to_bits()
+            && fields.state.pressure.to_bits() == trial.endpoint_pressure_pa.to_bits()
+            && (fields.state.density / density - 1.0).abs() <= 64.0 * f64::EPSILON
+        {
+            return Ok(ClosedGasParcel::from_isochoric(
+                IsochoricGasParcel::from_verified_fast(
+                    old.model.clone(),
+                    Arc::clone(&old.base_point),
+                    fields,
+                    old.mass_kg,
+                    volume_m3,
+                ),
+            ));
+        }
         let point = updated_point(
-            &old.point,
+            &old.base_point,
             trial.endpoint_temperature_k,
             trial.endpoint_pressure_pa,
         )?;
@@ -816,13 +855,15 @@ impl PreparedGasDiscreteGradient {
             ));
         }
         poll(&mut cancelled)?;
-        Ok(ClosedGasParcel::from_isochoric(IsochoricGasParcel {
-            model: old.model.clone(),
-            point,
-            state,
-            mass_kg: old.mass_kg,
-            volume_m3,
-        }))
+        Ok(ClosedGasParcel::from_isochoric(
+            IsochoricGasParcel::from_resolved(
+                old.model.clone(),
+                point,
+                state,
+                old.mass_kg,
+                volume_m3,
+            ),
+        ))
     }
 
     /// Zero-allocation exact counterpart of [`ClosedGasParcel::stored_energy_change_to`]
@@ -834,7 +875,7 @@ impl PreparedGasDiscreteGradient {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<f64, GasEnergyError> {
         poll(&mut cancelled)?;
-        let before_t = reference.state().state().temperature;
+        let before_t = reference.gas_state().temperature;
         let change = reference.mass_kg()
             * reference
                 .model()
@@ -955,7 +996,7 @@ fn assemble_discrete_gradient_step(
     iterations: usize,
 ) -> Result<GasDiscreteGradientStep, GasEnergyError> {
     let mass = old.mass_kg;
-    let r = old.state.state().specific_gas_constant;
+    let r = old.numeric.state.specific_gas_constant;
     let work = work_pressure_pa * dv;
     let stored = mass * c.energy;
     let entropy = mass * (c.entropy + k);
@@ -1026,14 +1067,14 @@ impl ClosedGasParcel {
         controls.validate()?;
         poll(&mut cancelled)?;
         let old = &self.parcel;
-        let t0 = old.state.state().temperature;
+        let t0 = old.numeric.state.temperature;
         if !positive(volume_m3) || !heat_j.is_finite()
             || t0 < controls.minimum_temperature_k || t0 > controls.maximum_temperature_k
         {
             return Err(invalid("positive volume, finite heat and bracket containing old temperature required"));
         }
         let mass = old.mass_kg;
-        let r = old.state.state().specific_gas_constant;
+        let r = old.numeric.state.specific_gas_constant;
         let dv = volume_m3 - old.volume_m3;
         let logarithm = log_ratio(volume_m3, old.volume_m3);
         let (a, da) = inverse_volume_mean(old.volume_m3, volume_m3, logarithm);
@@ -1065,24 +1106,24 @@ impl ClosedGasParcel {
         if !positive(mean_density) {
             return Err(invalid("thermodynamic mean density is unrepresentable"));
         }
-        let (endpoint, mean) = if unchanged { (self.clone(), old.state.clone()) } else {
-            let point = updated_point(&old.point, t1, density * r * t1)?;
+        let (endpoint, mean) = if unchanged { (self.clone(), old.state().clone()) } else {
+            let point = updated_point(&old.base_point, t1, density * r * t1)?;
             let state = old.model.evaluate(&point)?;
             poll(&mut cancelled)?;
-            let mean_point = updated_point(&old.point, c.temperature, mean_density * r * c.temperature)?;
+            let mean_point = updated_point(&old.base_point, c.temperature, mean_density * r * c.temperature)?;
             let mean = old.model.evaluate(&mean_point)?;
             if (state.state().density / density - 1.0).abs() > 64.0 * f64::EPSILON
                 || (mean.state().density / mean_density - 1.0).abs() > 64.0 * f64::EPSILON
             {
                 return Err(invalid("discrete gas material states did not retain their conserved density"));
             }
-            let parcel = IsochoricGasParcel {
-                model: old.model.clone(),
+            let parcel = IsochoricGasParcel::from_resolved(
+                old.model.clone(),
                 point,
                 state,
-                mass_kg: old.mass_kg,
+                old.mass_kg,
                 volume_m3,
-            };
+            );
             (Self::from_isochoric(parcel), mean)
         };
         let work_pressure_pa = mean.state().pressure;

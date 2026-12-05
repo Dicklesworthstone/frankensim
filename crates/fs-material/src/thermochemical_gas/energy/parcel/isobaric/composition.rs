@@ -60,13 +60,13 @@ impl ClosedGasParcel {
         if !heat_j.is_finite() {
             return Err(GasEnergyError::Invalid("finite isobaric composition heat required"));
         }
-        let initial = self.parcel.state.clone();
+        let initial = self.parcel.state().clone();
         if model == self.parcel.model {
             let step = self.add_heat_at_constant_pressure(heat_j, controls, &mut cancelled)?;
             return Ok(GasIsobaricCompositionStep {
                 pressure_pa: step.pressure_pa,
                 energy: GasCompositionStep {
-                    initial, final_state: self.parcel.state.clone(), mass_kg: step.mass_kg,
+                    initial, final_state: self.parcel.state().clone(), mass_kg: step.mass_kg,
                     initial_volume_m3: step.initial_volume_m3, volume_m3: step.final_volume_m3,
                     supplied_heat_j: heat_j, work_by_gas_j: step.work_by_gas_j,
                     stored_energy_change_j: step.stored_energy_change_j,
@@ -109,7 +109,7 @@ impl ClosedGasParcel {
             controls.energy_tolerance_j_kg, controls.maximum_iterations, evaluate, &mut cancelled)
             .map_err(map_root)?;
         poll(&mut cancelled)?;
-        let point = updated_point(&old.point, solved.temperature_k, pressure)?;
+        let point = updated_point(old.point(), solved.temperature_k, pressure)?;
         let final_state = model.evaluate(&point)?;
         let volume1 = mass / final_state.state().density;
         let work = pressure * (volume1 - volume0);
@@ -144,8 +144,7 @@ impl ClosedGasParcel {
         };
         poll(&mut cancelled)?;
         self.parcel.model = model;
-        self.parcel.point = point;
-        self.parcel.state = final_state;
+        self.parcel.replace_resolved(point, final_state);
         self.parcel.volume_m3 = volume1;
         Ok(report)
     }

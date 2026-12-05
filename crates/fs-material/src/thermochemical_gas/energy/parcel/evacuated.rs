@@ -265,13 +265,13 @@ impl EvacuatedGasVolume {
             state.state().temperature,
             state.state().pressure,
         )?;
-        let gas = ClosedGasParcel::from_isochoric(IsochoricGasParcel {
+        let gas = ClosedGasParcel::from_isochoric(IsochoricGasParcel::from_resolved(
             model,
             point,
             state,
-            mass_kg: mass,
-            volume_m3: self.volume_m3,
-        });
+            mass,
+            self.volume_m3,
+        ));
         let represented = inventory(gas.model(), mass)?;
         let mut represented_mass = Dd::ZERO;
         let mut stored_energy = Dd::ZERO;

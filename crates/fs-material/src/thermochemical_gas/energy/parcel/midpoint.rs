@@ -99,7 +99,7 @@ impl ClosedGasParcel {
         controls.validate()?;
         poll(&mut cancelled)?;
         let old = &self.parcel;
-        let temperature = old.state.state().temperature;
+        let temperature = old.gas_state().temperature;
         if !positive(volume_m3) || !heat_j.is_finite()
             || temperature < controls.minimum_temperature_k || temperature > controls.maximum_temperature_k {
             return Err(invalid("positive finite volume, finite heat and bracket containing old temperature required"));
@@ -126,7 +126,7 @@ impl ClosedGasParcel {
                 .map_err(|error| super::super::super::failure("midpoint energy increment", error).into())
         };
         let (midpoint, midpoint_iterations) = if unchanged {
-            (old.state.clone(), 0)
+            (old.state().clone(), 0)
         } else {
             let thermal = |t: f64| -> Result<root::Sample, GasEnergyError> {
                 let reference = old.model.thermodynamics().components()[0].convention().reference_pressure();
@@ -142,7 +142,7 @@ impl ClosedGasParcel {
             let solved = root::solve(inner.minimum_temperature_k, inner.maximum_temperature_k,
                 inner.energy_tolerance_j_kg, inner.maximum_iterations, thermal, &mut cancelled).map_err(map_root)?;
             poll(&mut cancelled)?;
-            let state = old.model.evaluate(&updated_point(&old.point, solved.temperature_k, solved.sample.pressure_pa)?)?;
+            let state = old.model.evaluate(&updated_point(old.point(), solved.temperature_k, solved.sample.pressure_pa)?)?;
             if (state.state().density / density - 1.0).abs() > 64.0 * f64::EPSILON {
                 return Err(invalid("midpoint EOS did not retain the conserved mass/volume density"));
             }
@@ -159,19 +159,23 @@ impl ClosedGasParcel {
         }
         let (endpoint, endpoint_iterations) = if let Some(branch) = branch {
             let solved = branch.reconstruct_density_internal_energy_increment(
-                &old.point, old.mass_kg / volume_m3, change, &mut cancelled)?;
-            let mut parcel = old.clone();
-            parcel.point = updated_point(&old.point, solved.state().state().temperature, solved.state().state().pressure)?;
-            parcel.state = solved.state().clone();
-            parcel.volume_m3 = volume_m3;
+                old.point(), old.mass_kg / volume_m3, change, &mut cancelled)?;
+            let point = updated_point(old.point(), solved.state().state().temperature, solved.state().state().pressure)?;
+            let parcel = super::super::IsochoricGasParcel::from_resolved(
+                old.model.clone(),
+                point,
+                solved.state().clone(),
+                old.mass_kg,
+                volume_m3,
+            );
             (ClosedGasParcel::from_isochoric(parcel), solved.iterations())
         } else { (self.clone(), 0) };
-        let du = increment(endpoint.state().state().temperature)?;
+        let du = increment(endpoint.gas_state().temperature)?;
         let stored = old.mass_kg * du;
         let residual = (stored + work) - heat_j;
         let stage_residual = 2.0 * increment(midpoint.state().temperature)? - du;
         let entropy_change = old.mass_kg * old.model.specific_entropy_change_j_kg_k(
-            &old.point, endpoint.point())?;
+            old.point(), endpoint.point())?;
         if !stored.is_finite() || !residual.is_finite() || residual.abs() > tolerance_j
             || !stage_residual.is_finite() || stage_residual.abs() > controls.energy_tolerance_j_kg
             || !entropy_change.is_finite() {

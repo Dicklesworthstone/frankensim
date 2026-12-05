@@ -283,9 +283,9 @@ impl ThermochemicalGasModel {
                 "unrepresentable chamber volume or mass",
             ));
         }
-        let parcel = ClosedGasParcel::from_isochoric(IsochoricGasParcel {
-            model, point, state, mass_kg: mass, volume_m3: volume,
-        });
+        let parcel = ClosedGasParcel::from_isochoric(IsochoricGasParcel::from_resolved(
+            model, point, state, mass, volume,
+        ));
         poll(cancelled)?;
         Ok((parcel, correction))
     }
