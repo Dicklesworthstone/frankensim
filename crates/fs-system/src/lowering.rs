@@ -7523,6 +7523,98 @@ fn lower_acoustic_string_family(
     let linear_density = acoustic_param(ctx.member, "linear_density_kg_m", &mut recorder)?;
     let damping = acoustic_param(ctx.member, "modal_damping_n_s_m", &mut recorder)?;
 
+    // Multi-mode SoA ModalBank fusion when `mode_count >= 2` is declared on an
+    // uncoupled string member (bead frankensim-rc-1109-root-3gc12.15.8).
+    if let Some(&(count_f, _)) = ctx.member.parameters.get("mode_count") {
+        if !(count_f.is_finite()
+            && count_f >= 1.0
+            && count_f <= 512.0
+            && (count_f - count_f.round()).abs() <= 1.0e-12)
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("mode_count must be an integer in 1..=512, got {count_f}"),
+            });
+        }
+        let mode_count = count_f.round() as usize;
+        if mode_count >= 2 {
+            if ctx.member.coupled_to.is_some() {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "multi-mode ModalBank string lowering currently supports uncoupled strings only"
+                        .to_owned(),
+                });
+            }
+            let pluck_fraction = match ctx.member.parameters.get("pluck_fraction") {
+                Some(&(val, dims)) => {
+                    if !(val.is_finite() && val > 0.0 && val < 1.0) {
+                        return Err(LoweringError::Invalid {
+                            item: scope,
+                            detail: format!(
+                                "pluck_fraction must lie strictly in (0, 1), got {val}"
+                            ),
+                        });
+                    }
+                    recorder.record_declared_field(
+                        "pluck_fraction",
+                        val,
+                        dims,
+                        &scope,
+                        "pluck_fraction",
+                    );
+                    val
+                }
+                None => 0.5,
+            };
+            let m_mode = 0.5 * linear_density * length_m;
+            let k1 = 0.5 * PI * PI * tension_n / length_m;
+            let mut masses = Vec::with_capacity(mode_count);
+            let mut stiffnesses = Vec::with_capacity(mode_count);
+            let mut dampings = Vec::with_capacity(mode_count);
+            let mut participation = Vec::with_capacity(mode_count);
+            for n in 1..=mode_count {
+                let nf = n as f64;
+                masses.push(m_mode);
+                stiffnesses.push(nf * nf * k1);
+                dampings.push(damping);
+                participation.push((nf * PI * pluck_fraction).sin());
+            }
+            let bank = crate::elements::ModalBank::new(
+                PortKind::MechanicalForceVelocity,
+                masses,
+                stiffnesses,
+                dampings,
+                participation,
+            )
+            .map_err(|source| LoweringError::Element {
+                item: scope.clone(),
+                source,
+            })?;
+            let state = bank.zero_state();
+            let has_heat = bank.has_heat();
+            let bank_name = format!("{}.modal_bank", ctx.member.name);
+            let bank_node =
+                graph.add_with_tangent_and_residual(&bank_name, None, bank, state)?;
+            let bank_p0 = graph.port(bank_node, "p0")?;
+            if has_heat {
+                let b_heat = graph.port(bank_node, "heat")?;
+                graph.add_heat_route(
+                    b_heat,
+                    Vec::new(),
+                    Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+                    RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+                );
+            }
+            let (property_receipts, parameter_sources) = recorder.finish();
+            return Ok(LoweredAcousticMemberOutput {
+                created_nodes: vec![bank_name],
+                exposed_port: Some(bank_p0),
+                property_receipts,
+                parameter_sources,
+            });
+        }
+    }
+
     // Fundamental pinned-string modal mass (0.5 * mu * L) and stiffness (pi^2 * T / (2 * L)).
     let m_eff = 0.5 * linear_density * length_m;
     let k_eff = 0.5 * PI * PI * tension_n / length_m;

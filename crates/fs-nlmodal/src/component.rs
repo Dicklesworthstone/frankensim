@@ -597,6 +597,32 @@ impl Component for ModalStructure {
         }
     }
 
+    fn output_input_mask(&self, _output_port: usize) -> u64 {
+        if self.ports.len() <= 64 {
+            // Attachment mean flows, viscous heat rate, and optional end-of-step
+            // flows depend only on the attachment effort ports `0..widths.len()`;
+            // the `heat` port temperature enters entropy accounting only.
+            (1_u64 << self.widths.len()) - 1
+        } else {
+            u64::MAX
+        }
+    }
+
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+        if self.ports.len() > 64 {
+            return u64::MAX;
+        }
+        // Attachment mean flows (`0..widths.len()`) and end-of-step flows
+        // (`widths.len() + 1..`) have constant mobility derivatives at fixed
+        // `dt_s` (independent of operating point and state); only `heat`
+        // (`output_port == widths.len()`) is quadratic in the attachment efforts.
+        if output_port == self.widths.len() {
+            (1_u64 << self.widths.len()) - 1
+        } else {
+            0
+        }
+    }
+
     fn propose(
         &self,
         old: &Vec<ModalAcousticState>,

@@ -6108,3 +6108,19 @@ and remain bidirectionally coupled (`linear_core_cached = false`), while still
 reusing per-column `Class::ExactLinear` tangents on neighbouring linear
 components. No claim: splitting a single SCC into separate outer time-stepping
 blocks when thermal receipts still read midpoint temperature.
+
+## Contiguous SoA `ModalBank` component (bead `frankensim-rc-1109-root-3gc12.15.8`)
+
+`elements::ModalBank` integrates `M >= 1` harmonic modes `(m_k, k_k, c_k)` in
+contiguous SoA `f64` arrays across `P >= 1` effort-input power ports
+`p0..p{P-1}` with row-major participation matrix `phi` (`P x M`), plus an
+optional `heat` port when any `c_k > 0`. It steps by the exact implicit
+midpoint rule (`EndOfStep::Midpoint`, exact discrete energy and entropy closure,
+zero warm allocations, analytic `PortTangent` + zero-unknown `StageResidual`,
+`STATE_CHARTER = "fs-system::elements::ModalBank"`). Undamped banks declare
+`Class::ExactLinear` (full affine LU caching); damped banks declare
+`output_input_mask` / `output_nonlinear_mask` so power flows stay linear-cached
+(`linear_core_cached = true`) and independent of thermal port temperature.
+Acoustic string lowering fuses into `ModalBank` when `mode_count >= 2` is
+declared on an uncoupled string member. No claim: geometric nonlinearity,
+mode-shape drift, or temperature-dependent modal damping.

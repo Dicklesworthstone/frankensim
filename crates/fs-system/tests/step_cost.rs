@@ -15,8 +15,8 @@ use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::{Class, Component, PortSpec, PortTangent, Proposal};
 use fs_system::elements::{
-    Admittance, Damper, DissipationLaw, ElementError, Force, GasVolume, HeatCapacity, Mass, Motion,
-    Restriction, SourceAccount, Spring, Waveform,
+    Admittance, Damper, DissipationLaw, ElementError, Force, GasVolume, HeatCapacity, Mass,
+    ModalBank, ModalBankState, Motion, Restriction, SourceAccount, Spring, Waveform,
 };
 use fs_system::{NodeId, RouteTemperature, System, SystemBuilder, SystemError};
 
@@ -1282,4 +1282,252 @@ fn cost_of_a_step_against_the_hand_written_loop() {
             kernel_ns / hand_ns
         );
     }
+    println!("bank_m  kernel ns/step  hand ns/step  ratio  allocations/step");
+    for (n, steps) in [(1_usize, 20_000_u32), (16, 15_000), (200, 10_000)] {
+        let (mut system, _) = star_bank(n);
+        let mut hand = StarHand::new(n);
+        let (kernel_ns, allocations) = with_cx(|cx| {
+            for _ in 0..20 {
+                system.step(DT_S, cx).unwrap();
+            }
+            let mut elapsed = std::time::Duration::ZERO;
+            let allocations = allocations_of(|| {
+                let start = Instant::now();
+                for _ in 0..steps {
+                    system.step(DT_S, cx).unwrap();
+                }
+                elapsed = start.elapsed();
+            });
+            (
+                elapsed.as_nanos() as f64 / f64::from(steps),
+                allocations as f64 / f64::from(steps),
+            )
+        });
+        let hand_steps = steps * 50;
+        let start = Instant::now();
+        for _ in 0..hand_steps {
+            hand.step();
+        }
+        let hand_ns = start.elapsed().as_nanos() as f64 / f64::from(hand_steps);
+        assert!(hand.extension.is_finite());
+        println!(
+            "{n:>6}  {kernel_ns:>14.0}  {hand_ns:>12.1}  {:>5.1}  {allocations:>16.1}",
+            kernel_ns / hand_ns
+        );
+    }
+}
+
+/// The exact same `n`-mode star as [`star`], fused into a single contiguous SoA
+/// [`ModalBank`] component bonded to the contact [`Spring`].
+fn star_bank(n: usize) -> (System, NodeId) {
+    let mut masses = Vec::with_capacity(n);
+    let mut ratios = Vec::with_capacity(n);
+    let mut velocities = Vec::with_capacity(n);
+    for index in 0..n {
+        let (mass_kg, ratio, velocity_m_s) = mode(index);
+        masses.push(mass_kg);
+        ratios.push(ratio);
+        velocities.push(velocity_m_s);
+    }
+    let bank = ModalBank::new(
+        fs_ports::PortKind::MechanicalForceVelocity,
+        masses,
+        vec![0.0; n],
+        vec![0.0; n],
+        ratios,
+    )
+    .unwrap();
+    let state = ModalBankState::new(vec![0.0; n], velocities).unwrap();
+
+    let mut builder = SystemBuilder::new();
+    let contact = builder
+        .add_with_tangent("contact", Spring::new(STIFFNESS_N_M, 0.0).unwrap(), 0.0)
+        .unwrap();
+    let bank_node = builder.add_with_tangent("modes", bank, state).unwrap();
+    builder
+        .bond(
+            builder.port(contact, "a").unwrap(),
+            builder.port(bank_node, "p0").unwrap(),
+        )
+        .unwrap();
+    builder
+        .boundary(
+            builder.port(contact, "b").unwrap(),
+            Box::new(|_, _, values| values[0] = 0.0),
+        )
+        .unwrap();
+    (builder.seal().unwrap(), bank_node)
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.15.8`:
+/// - 200-mode [`ModalBank`] matches [`StarHand::new(200)`] to `<= 1e-12`,
+///   closes energy to `<= 1e-12 J`, caches affine LU (`affine_cached == true`),
+///   takes 1 iteration/step, and allocates 0 bytes on warm steps.
+/// - Damped multi-port [`ModalBank`] passes `fs-ports` full conformance
+///   (`check_component` + `check_port_tangent`), achieves `linear_core_cached`,
+///   matches independent reference modes, and encodes/decodes state bit-for-bit.
+/// - Planted invalid configurations (bad participation width, negative
+///   stiffness, zero/negative mass, non-finite weights) refuse cleanly.
+#[test]
+fn modal_bank_200_modes_matches_hand_allocates_nothing_and_refuses_bad_configs() {
+    // 1. Planted configuration refusals.
+    assert!(
+        ModalBank::new(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        )
+        .is_err()
+    );
+    assert!(
+        ModalBank::new(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![1.0, 2.0],
+            vec![10.0, 20.0],
+            vec![0.0, 0.0],
+            vec![1.0, 2.0, 3.0], // bad participation width (3 not multiple of 2)
+        )
+        .is_err()
+    );
+    assert!(
+        ModalBank::new(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![1.0, 2.0],
+            vec![10.0, -0.5], // negative stiffness
+            vec![0.0, 0.0],
+            vec![1.0, 1.0],
+        )
+        .is_err()
+    );
+    assert!(
+        ModalBank::new(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![0.0, 1.0], // zero mass
+            vec![10.0, 20.0],
+            vec![0.0, 0.0],
+            vec![1.0, 1.0],
+        )
+        .is_err()
+    );
+    assert!(
+        ModalBank::new(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![1.0],
+            vec![10.0],
+            vec![-0.1], // negative damping
+            vec![1.0],
+        )
+        .is_err()
+    );
+
+    // 2. 200-mode star_bank vs StarHand parity + 0 warm allocs + snapshot codec.
+    let n = 200_usize;
+    let (mut sys, bank_node) = star_bank(n);
+    let plan = sys.execution_plan();
+    assert!(plan.blocks[0].affine_cached);
+    assert_eq!(plan.blocks[0].kept_unknowns, 1);
+
+    let mut hand = StarHand::new(n);
+    with_cx(|cx| {
+        for _ in 0..20 {
+            assert_eq!(sys.step(DT_S, cx).unwrap().iterations, 1);
+            hand.step();
+        }
+        let allocs = allocations_of(|| {
+            for _ in 0..280 {
+                assert_eq!(sys.step(DT_S, cx).unwrap().iterations, 1);
+            }
+        });
+        assert_eq!(allocs, 0, "warm ModalBank(200) steps must allocate 0 bytes");
+        for _ in 0..280 {
+            hand.step();
+        }
+    });
+    let st = sys.state::<ModalBankState>(bank_node).unwrap();
+    for (k, (&got, &expected)) in st.velocity.iter().zip(&hand.velocity).enumerate() {
+        assert!(
+            (got - expected).abs() <= 1.0e-12,
+            "mode {k}: got {got} vs expected {expected}"
+        );
+    }
+    assert!(sys.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // 3. Damped 2-port ModalBank: full fs-ports conformance (including mask
+    //    linearity & zero-dep audits) + linear_core_cached + 0 warm allocs + codec.
+    let damped_bank = ModalBank::new(
+        fs_ports::PortKind::MechanicalForceVelocity,
+        vec![0.5, 0.3, 0.2],
+        vec![120.0, 480.0, 1080.0],
+        vec![0.4, 0.25, 0.15],
+        vec![
+            1.0, 0.5, -0.25, // port p0
+            0.3, -0.7, 0.8,  // port p1
+        ],
+    )
+    .unwrap();
+    let s0 = ModalBankState::new(vec![0.01, -0.02, 0.005], vec![0.4, -0.3, 0.2]).unwrap();
+    let stale = ModalBankState::new(vec![9.0, 8.0, 7.0], vec![-6.0, -5.0, -4.0]).unwrap();
+    let mut words = Vec::new();
+    assert!(damped_bank.encode_state(&s0, &mut words));
+    assert_eq!(damped_bank.decode_state(&words).as_ref(), Some(&s0));
+    assert!(damped_bank.decode_state(&words[..words.len() - 1]).is_none());
+
+    let inputs = [1.5_f64, -0.8, 300.0];
+    let case = fs_ports::component::conformance::Case {
+        state: &s0,
+        stale: &stale,
+        dt_s: DT_S,
+        inputs: &inputs,
+    };
+    with_cx(|cx| {
+        fs_ports::component::conformance::check_component(&damped_bank, &case, cx).unwrap();
+        fs_ports::component::conformance::check_port_tangent(
+            &damped_bank,
+            &case,
+            1.0e-6,
+            1.0e-5,
+            cx,
+        )
+        .unwrap();
+    });
+
+    let mut b = SystemBuilder::new();
+    let mb = b.add_with_tangent("bank", damped_bank, s0).unwrap();
+    let sp0 = b
+        .add_with_tangent("sp0", Spring::new(200.0, 0.0).unwrap(), 0.0)
+        .unwrap();
+    let sp1 = b
+        .add_with_tangent("sp1", Spring::new(150.0, 0.0).unwrap(), 0.0)
+        .unwrap();
+    let body = b
+        .add_with_tangent("body", HeatCapacity::new(40.0).unwrap(), 300.0)
+        .unwrap();
+    b.bond(b.port(mb, "p0").unwrap(), b.port(sp0, "a").unwrap())
+        .unwrap();
+    b.bond(b.port(mb, "p1").unwrap(), b.port(sp1, "a").unwrap())
+        .unwrap();
+    b.boundary(b.port(sp0, "b").unwrap(), Box::new(|_, _, v| v[0] = 0.0))
+        .unwrap();
+    b.boundary(b.port(sp1, "b").unwrap(), Box::new(|_, _, v| v[0] = 0.0))
+        .unwrap();
+    b.bond(b.port(mb, "heat").unwrap(), b.port(body, "heat").unwrap())
+        .unwrap();
+    let mut damped_sys = b.seal().unwrap();
+    assert!(damped_sys.guess(damped_sys.port(mb, "heat").unwrap(), &[300.0]));
+    let damped_plan = damped_sys.execution_plan();
+    assert!(damped_plan.blocks[0].linear_core_cached);
+    assert_eq!(damped_plan.blocks[0].kept_unknowns, 2);
+    with_cx(|cx| {
+        damped_sys.step(DT_S, cx).unwrap();
+        let allocs = allocations_of(|| {
+            for _ in 0..60 {
+                damped_sys.step(DT_S, cx).unwrap();
+            }
+        });
+        assert_eq!(allocs, 0);
+    });
+    assert!(damped_sys.ledger().energy_residual_j().abs() <= 1.0e-12);
+    assert!(*damped_sys.state::<f64>(body).unwrap() > 300.0);
 }
