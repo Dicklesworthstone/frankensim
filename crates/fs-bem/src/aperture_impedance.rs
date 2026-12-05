@@ -7,7 +7,8 @@
 //! `a` per unit generalized velocity of aperture `b` [N s/m]. The body force is
 //! `-Z v`, and a mass load has a negative imaginary part. Every row is
 //! projected from the same surface-pressure owners as single radiation solves.
-//! Nothing is symmetrized, clipped or diagonally loaded. Each frequency row
+//! Neither surface-pressure owner symmetrizes, clips or diagonally loads its
+//! output. Each frequency row
 //! reports its reciprocity defect and the smallest eigenvalue of its Hermitian
 //! part, so a consumer sees how far the discretization is from the exact
 //! reciprocal, passive operator.
@@ -24,6 +25,8 @@
 //!   infinite rigid baffle. Self terms come from the closed-form owner; mutual
 //!   terms are the Rayleigh double integral on a spectral disc-quadrature
 //!   ladder.
+//! - [`multipole`]: a separate, opt-in compact model checked against matching
+//!   Galerkin rows at each frequency it may supply.
 use super::iterative::{IterativeError, IterativeOptions, IterativeRadiation};
 use super::{
     Formulation, HelmholtzError, MAX_DENSE_PANELS, MAX_RADIATION_FIELDS_PER_BATCH, Medium,
@@ -37,6 +40,8 @@ use fs_math::{c64::C64, det};
 
 #[path = "aperture_refinement.rs"]
 mod refinement;
+#[path = "aperture_multipole.rs"]
+pub mod multipole;
 pub(crate) use refinement::refine_aperture_faces;
 pub use refinement::{ApertureRefinement, refine_aperture_supports};
 
@@ -70,7 +75,7 @@ pub struct ApertureRow {
     pub omega: f64,
     /// Row-major `apertures x apertures` impedance [N s/m].
     pub impedance: Vec<C64>,
-    /// `"dense"`, `"iterative"`, `"galerkin"` or `"molecular-dense"`.
+    /// The owner that produced the row, such as `"galerkin"` or `"compact-L3"`.
     pub route: &'static str,
     /// `||Z - Z^T||_F / ||Z||_F`, measured and never repaired.
     pub reciprocity_defect: f64,
@@ -202,10 +207,8 @@ pub fn aperture_impedance(
     {
         return Err(bad("medium density and sound speed must be positive and finite").into());
     }
-    let mut declaration = aperture_declaration(surface, apertures);
-    for &v in omegas.iter().chain([&medium.density, &medium.sound_speed]) {
-        declaration = mix(declaration, v.to_bits());
-    }
+    let mut declaration =
+        band_declaration(aperture_declaration(surface, apertures), omegas.iter().copied(), medium);
     let mut rows = Vec::with_capacity(omegas.len());
     match route {
         ApertureRoute::Collocation { iterative } => {
@@ -268,8 +271,7 @@ pub fn aperture_impedance(
             }
         }
         ApertureRoute::Galerkin { budget } => {
-            declaration = mix(declaration, 2);
-            declaration = mix(declaration, u64::from(budget.angular_refinement));
+            declaration = galerkin_declaration(declaration, budget.angular_refinement);
             let highest_k = omegas[omegas.len() - 1] / medium.sound_speed;
             let prepared =
                 Prepared::new_for_velocity_ports(surface, highest_k, *budget, n, || {
@@ -366,6 +368,21 @@ pub(super) fn aperture_declaration(surface: &SpherePanels, apertures: &[Aperture
         }
     }
     declaration
+}
+
+fn band_declaration(
+    mut declaration: u64,
+    omegas: impl IntoIterator<Item = f64>,
+    medium: Medium,
+) -> u64 {
+    for value in omegas.into_iter().chain([medium.density, medium.sound_speed]) {
+        declaration = mix(declaration, value.to_bits());
+    }
+    declaration
+}
+
+fn galerkin_declaration(declaration: u64, angular_refinement: u32) -> u64 {
+    mix(mix(declaration, 2), u64::from(angular_refinement))
 }
 
 pub(super) fn project_pressures(

@@ -1019,6 +1019,24 @@ velocity to volume flow. `acoustic(row)` returns the acoustic matrix
 it maps volume flows to aperture-mean pressures. This is the coupled load that
 fs-duct `CoupledTermination` takes.
 
+`aperture::multipole` offers an opt-in compact bake for disjoint supports on
+retained triangles. It integrates the signed P0 traces through degree three
+and recovers a static body-reaction matrix from two separated, low-frequency
+Galerkin rows. A quadrature-pair budget bounds this preparation. The reactive
+diagonal uses a distributed regular Green term at every degree. The resistance
+is a positively weighted angular Gram. The geometry screen requires kD ≤ 1 and
+kb ≤ 0.1, where D bounds the separation of all points in the declared supports
+and b is the largest support radius about its declared center.
+
+`PreparedApertureMultipoles::qualify` requires the same reference artifact and
+strict full complex Frobenius error below the supplied ceiling (at most 1e-2)
+at each held-out frequency. `QualifiedApertureMultipoles::bake_or_galerkin`
+returns an ordinary `ApertureImpedance`. It uses the compact model for requests
+consisting entirely of qualified exact frequency words on the same ordered
+geometry and gas. Every other request goes through the original Galerkin
+route. The sample check establishes pointwise error and passivity.
+Continuous-band accuracy and time-domain realization require separate checks.
+
 `baffled_piston_array_impedance` covers coplanar baffled circular pistons.
 - Self terms are the closed-form face impedance times the piston area.
 - Mutual terms are the Rayleigh double integral on a polar Gauss-Legendre ×
