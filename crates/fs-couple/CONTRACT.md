@@ -51,6 +51,13 @@ and the transpose of that velocity map give conjugate pressure work.
 Each chart requires two facing sheets with complete interior coverage.
 The caller supplies the maximum surface gap and triangle-pair work.
 
+`cavity_modal::interior::exterior::causal::BoundCausalRadiation::new_projected`
+uses those same charts for the training and interleaved validation matrices.
+It retains the original FE velocity profiles and native BEM force coordinates
+through the exact time step, including signed modes with zero net flow.
+The declared clock, native causality and fit checks, and original passivity
+reports govern preparation for each independently meshed surface.
+
 ### Contact-loss heat on the kernel impact graph (`rc-1109 .6.4`)
 
 `ImpactGraph` admits the obstacle's existing Hunt–Crossley loss and routes
