@@ -620,3 +620,129 @@ fn an_exact_smooth_fixed_point_needs_no_iteration_budget() {
     assert_eq!(system.last_input(input), &[0.0]);
     assert_eq!(system.last_output(output), &[0.0]);
 }
+
+/// A C^0 donor-switch coupling resembling mass/enthalpy reversal across zero
+/// flow: coordinate 0 crosses from +0.02 to -0.10, switching coordinate 1's
+/// branch target from 0.0 to 5.0. Strict monotone L_inf merit backtracking
+/// stalls in Zeno halvings at x = 0; the bounded watchdog crosses the kink in
+/// one step and converges to (-0.1, 5.0) while preserving replay determinism.
+struct DonorSwitch {
+    ports: [PortSpec; 2],
+}
+
+impl DonorSwitch {
+    fn new() -> Self {
+        let width = NonZeroUsize::new(2).unwrap();
+        Self {
+            ports: [
+                PortSpec::signal_in(StableId::new("input").unwrap(), width),
+                PortSpec::signal_out(StableId::new("output").unwrap(), width),
+            ],
+        }
+    }
+}
+
+impl Component for DonorSwitch {
+    type State = [f64; 2];
+    type Error = OutsideSupport;
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::Smooth
+    }
+
+    fn stored_energy_j(&self, _: &Self::State) -> Result<f64, Self::Error> {
+        Ok(0.0)
+    }
+
+    fn propose(
+        &self,
+        _: &Self::State,
+        _: f64,
+        inputs: &[f64],
+        new: &mut Self::State,
+        outputs: &mut [f64],
+        _: &Cx<'_>,
+    ) -> Result<Proposal, Self::Error> {
+        let x = inputs[0];
+        new.copy_from_slice(inputs);
+        outputs[0] = -0.1;
+        outputs[1] = if x >= 0.0 { 0.0 } else { 5.0 + 0.25 * x };
+        Ok(Proposal::Step(Receipt::lossless(0.0, 0.0)))
+    }
+}
+
+impl PortTangent for DonorSwitch {
+    fn jvp(
+        &self,
+        _: &Self::State,
+        _: f64,
+        inputs: &[f64],
+        direction: &[f64],
+        outputs: &mut [f64],
+        _: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        outputs[0] = 0.0;
+        outputs[1] = if inputs[0] >= 0.0 {
+            0.0
+        } else {
+            0.25 * direction[0]
+        };
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        _: &Self::State,
+        _: f64,
+        inputs: &[f64],
+        output_bar: &[f64],
+        input_bar: &mut [f64],
+        _: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        input_bar[0] = if inputs[0] >= 0.0 {
+            0.0
+        } else {
+            0.25 * output_bar[1]
+        };
+        input_bar[1] = 0.0;
+        Ok(())
+    }
+}
+
+#[test]
+fn bounded_watchdog_crosses_a_c0_donor_switch_and_replays_bitwise() {
+    let mut builder = SystemBuilder::new();
+    let node = builder
+        .add_with_tangent("switch", DonorSwitch::new(), [0.02, 0.0])
+        .unwrap();
+    let input = builder.port(node, "input").unwrap();
+    let output = builder.port(node, "output").unwrap();
+    builder.signal(output, input).unwrap();
+    let mut system = builder.seal().unwrap();
+    assert!(system.guess(input, &[0.02, 0.0]));
+
+    let checkpoint = system.checkpoint().unwrap();
+    let first = with_cx(|cx| system.step(0.125, cx)).expect("watchdog crosses C^0 donor switch");
+    let got_in: Vec<u64> = system.last_input(input).iter().map(|v| v.to_bits()).collect();
+    let got_out: Vec<u64> = system.last_output(output).iter().map(|v| v.to_bits()).collect();
+    let expected_y = 5.0 + 0.25 * (-0.1);
+    assert!((system.last_input(input)[0] - (-0.1)).abs() < 1.0e-12);
+    assert!((system.last_input(input)[1] - expected_y).abs() < 1.0e-12);
+    assert!(first.iterations <= 4, "iterations={}", first.iterations);
+
+    system.restore(&checkpoint).unwrap();
+    let replay = with_cx(|cx| system.step(0.125, cx)).unwrap();
+    assert_eq!(first.iterations, replay.iterations);
+    assert_eq!(
+        system.last_input(input).iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        got_in
+    );
+    assert_eq!(
+        system.last_output(output).iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        got_out
+    );
+}

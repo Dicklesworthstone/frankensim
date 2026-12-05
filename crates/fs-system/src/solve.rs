@@ -4,26 +4,303 @@
 //! are copies: a spring's end rate is minus a mass's rate, a mode's force is
 //! a ratio times the contact's. [`Condensed`] substitutes those away in an
 //! order found at sealing and leaves the unknowns that close the loops (the
-//! force sum on each mass, the rate sum at a contact) to plain Gaussian
-//! elimination with partial pivoting. It is the same linear system, so the
-//! Newton iteration is the one a dense solve of every unknown would run.
+//! force sum on each mass, the rate sum at a contact). When the kept system
+//! has narrow banded or bordered-block-diagonal (BBD) structure—such as a
+//! chain of masses coupled through a shared thermal body—[`Condensed`] orders
+//! high-degree hubs to the border, applies Reverse Cuthill–McKee (RCM) to the
+//! core, and factors it in place with zero-allocation banded-with-border LU
+//! and threshold partial pivoting (`O(n * (bw + b)^2)`). Denser or small kept
+//! blocks use plain dense Gaussian elimination with partial pivoting. Both
+//! solve the same linear system, so the Newton iteration matches a full dense
+//! solve to machine precision.
 //!
 //! The factors are kept apart from the solve, so a block whose Jacobian does
 //! not change from step to step is factored once.
 
 use core::ops::Range;
+use std::collections::VecDeque;
 
 use crate::wiring::blocks_in_dependency_order;
 
+/// Outcome of banded-with-border factorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BbdFactorOutcome {
+    /// Factored cleanly with threshold partial pivoting inside the band + Schur border.
+    Ok,
+    /// Matrix is singular or contains non-finite values.
+    Singular,
+    /// A core pivot was small relative to a border row; retry on full dense storage.
+    NeedsDenseFallback,
+}
+
+/// Pre-allocated zero-allocation workspace for a Bordered-Banded (BBD) kept
+/// matrix:
+/// ```text
+/// [ A_cc  A_cb ]   A_cc: core x core banded (lower half-bw kl, upper ku)
+/// [ A_bc  A_bb ]   A_cb: core x border, A_bc: border x core, A_bb: border x border
+/// ```
+#[derive(Default)]
+struct BandedBbd {
+    core: usize,
+    border: usize,
+    kl: usize,
+    ku: usize,
+    /// Row stride `2 * kl + ku + 1` in `band`: entry `(r, c)` lives at
+    /// `r * stride + (c + kl - r)`.
+    stride: usize,
+    band: Vec<f64>,
+    ab: Vec<f64>,
+    ba: Vec<f64>,
+    bb: Vec<f64>,
+    core_pivots: Vec<usize>,
+    bb_pivots: Vec<usize>,
+    /// True only if the last `factor` fell back to `Condensed::dense`.
+    used_dense_fallback: bool,
+}
+
+impl BandedBbd {
+    fn new(core: usize, border: usize, kl: usize, ku: usize) -> Self {
+        let stride = 2 * kl + ku + 1;
+        Self {
+            core,
+            border,
+            kl,
+            ku,
+            stride,
+            band: vec![0.0; core * stride],
+            ab: vec![0.0; core * border],
+            ba: vec![0.0; border * core],
+            bb: vec![0.0; border * border],
+            core_pivots: vec![0; core],
+            bb_pivots: vec![0; border],
+            used_dense_fallback: false,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.band.fill(0.0);
+        self.ab.fill(0.0);
+        self.ba.fill(0.0);
+        self.bb.fill(0.0);
+        self.used_dense_fallback = false;
+    }
+
+    #[inline]
+    fn add_entry(&mut self, row: usize, col: usize, value: f64) {
+        if row < self.core {
+            if col < self.core {
+                debug_assert!(col + self.kl >= row && col <= row + self.ku);
+                self.band[row * self.stride + (col + self.kl - row)] += value;
+            } else {
+                self.ab[row * self.border + (col - self.core)] += value;
+            }
+        } else if col < self.core {
+            self.ba[(row - self.core) * self.core + col] += value;
+        } else {
+            self.bb[(row - self.core) * self.border + (col - self.core)] += value;
+        }
+    }
+
+    fn workspace_bytes(&self) -> usize {
+        use core::mem::size_of;
+        (self.band.len() + self.ab.len() + self.ba.len() + self.bb.len()) * size_of::<f64>()
+            + (self.core_pivots.len() + self.bb_pivots.len()) * size_of::<usize>()
+    }
+
+    /// Factor `S = [A_cc, A_cb; A_bc, A_bb]` in place with LAPACK-style
+    /// banded partial pivoting in `A_cc` and Schur complement accumulation
+    /// into `A_bb`.
+    fn factor(&mut self) -> BbdFactorOutcome {
+        const BORDER_PIVOT_THRESHOLD: f64 = 1.0e-3;
+        let core = self.core;
+        let border = self.border;
+        let kl = self.kl;
+        let u_bw = kl + self.ku;
+        let stride = self.stride;
+
+        for j in 0..core {
+            let row_end = (j + kl + 1).min(core);
+            let col_end = (j + u_bw + 1).min(core);
+            let active = col_end - j;
+
+            let mut pivot_row = j;
+            let mut max_band = 0.0_f64;
+            for r in j..row_end {
+                let entry = self.band[r * stride + (j + kl - r)];
+                if !entry.is_finite() {
+                    return BbdFactorOutcome::Singular;
+                }
+                let mag = entry.abs();
+                if mag > max_band {
+                    max_band = mag;
+                    pivot_row = r;
+                }
+            }
+
+            let mut max_border = 0.0_f64;
+            for br in 0..border {
+                let entry = self.ba[br * core + j];
+                if !entry.is_finite() {
+                    return BbdFactorOutcome::Singular;
+                }
+                max_border = max_border.max(entry.abs());
+            }
+
+            if max_band == 0.0 {
+                return if max_border > 0.0 {
+                    BbdFactorOutcome::NeedsDenseFallback
+                } else {
+                    BbdFactorOutcome::Singular
+                };
+            }
+            if border > 0 && max_band < BORDER_PIVOT_THRESHOLD * max_border {
+                return BbdFactorOutcome::NeedsDenseFallback;
+            }
+
+            self.core_pivots[j] = pivot_row;
+            if pivot_row != j {
+                let j_off = j * stride + kl;
+                let p_off = pivot_row * stride + (j + kl - pivot_row);
+                let (head, tail) = self.band.split_at_mut(p_off);
+                head[j_off..j_off + active].swap_with_slice(&mut tail[..active]);
+                if border > 0 {
+                    let (ab_head, ab_tail) = self.ab.split_at_mut(pivot_row * border);
+                    ab_head[j * border..j * border + border]
+                        .swap_with_slice(&mut ab_tail[..border]);
+                }
+            }
+
+            let j_off = j * stride + kl;
+            let diag = self.band[j_off];
+            if !(diag.is_finite() && diag != 0.0) {
+                return BbdFactorOutcome::Singular;
+            }
+
+            for r in (j + 1)..row_end {
+                let r_off = r * stride + (j + kl - r);
+                let factor = self.band[r_off] / diag;
+                self.band[r_off] = factor;
+                if factor != 0.0 {
+                    let (head, tail) = self.band.split_at_mut(r_off);
+                    let row_j = &head[j_off..j_off + active];
+                    let row_r = &mut tail[..active];
+                    for d in 1..active {
+                        row_r[d] -= factor * row_j[d];
+                    }
+                    if border > 0 {
+                        let (ab_head, ab_tail) = self.ab.split_at_mut(r * border);
+                        let ab_j = &ab_head[j * border..j * border + border];
+                        let ab_r = &mut ab_tail[..border];
+                        for bc in 0..border {
+                            ab_r[bc] -= factor * ab_j[bc];
+                        }
+                    }
+                }
+            }
+
+            if border > 0 {
+                let row_j = &self.band[j_off..j_off + active];
+                let ab_j = &self.ab[j * border..j * border + border];
+                for br in 0..border {
+                    let ba_base = br * core + j;
+                    let factor = self.ba[ba_base] / diag;
+                    self.ba[ba_base] = factor;
+                    if factor != 0.0 {
+                        let ba_row = &mut self.ba[ba_base..ba_base + active];
+                        for d in 1..active {
+                            ba_row[d] -= factor * row_j[d];
+                        }
+                        let bb_row = &mut self.bb[br * border..br * border + border];
+                        for bc in 0..border {
+                            bb_row[bc] -= factor * ab_j[bc];
+                        }
+                    }
+                }
+            }
+        }
+
+        if border > 0 && !factor_dense(&mut self.bb, &mut self.bb_pivots, border) {
+            return BbdFactorOutcome::Singular;
+        }
+        BbdFactorOutcome::Ok
+    }
+
+    /// Solve `S x = rhs` in place using the factors from [`Self::factor`].
+    fn solve(&self, rhs: &mut [f64]) -> bool {
+        let core = self.core;
+        let border = self.border;
+        let kl = self.kl;
+        let u_bw = kl + self.ku;
+        let stride = self.stride;
+        debug_assert_eq!(rhs.len(), core + border);
+
+        for j in 0..core {
+            let pivot = self.core_pivots[j];
+            if pivot != j {
+                rhs.swap(j, pivot);
+            }
+            let xj = rhs[j];
+            if xj != 0.0 {
+                let row_end = (j + kl + 1).min(core);
+                for r in (j + 1)..row_end {
+                    let factor = self.band[r * stride + (j + kl - r)];
+                    if factor != 0.0 {
+                        rhs[r] -= factor * xj;
+                    }
+                }
+                for br in 0..border {
+                    let factor = self.ba[br * core + j];
+                    if factor != 0.0 {
+                        rhs[core + br] -= factor * xj;
+                    }
+                }
+            }
+        }
+
+        if border > 0 {
+            if !solve_factored(
+                &self.bb,
+                &self.bb_pivots,
+                &mut rhs[core..core + border],
+                border,
+            ) {
+                return false;
+            }
+            for r in 0..core {
+                let ab_row = &self.ab[r * border..r * border + border];
+                let mut sum = 0.0;
+                for bc in 0..border {
+                    sum += ab_row[bc] * rhs[core + bc];
+                }
+                rhs[r] -= sum;
+            }
+        }
+
+        for j in (0..core).rev() {
+            let col_end = (j + u_bw + 1).min(core);
+            let active = col_end - j;
+            let row_j = &self.band[j * stride + kl..j * stride + kl + active];
+            let mut sum = rhs[j];
+            for d in 1..active {
+                sum -= row_j[d] * rhs[j + d];
+            }
+            rhs[j] = sum / row_j[0];
+        }
+
+        rhs.iter().all(|v| v.is_finite())
+    }
+}
+
 /// A matrix `I + A` with the pattern of `A` fixed, solved by substitution
-/// where the pattern allows it and densely for the rest.
+/// where the pattern allows it and by bordered-banded or dense LU for the rest.
 ///
 /// The unknowns are split at planning. Those that *follow* take places
 /// `0..follow` in an order in which each depends only on kept unknowns and on
 /// followers before it, so their part of the matrix is unit lower triangular
 /// and costs a substitution. The *kept* unknowns take the places after; what
-/// remains for them once the followers are substituted is a dense matrix of
-/// their own size, factored with partial pivoting.
+/// remains for them once the followers are substituted is solved either with
+/// zero-allocation banded-with-border LU (when narrow band + small border
+/// cuts factorization work by at least 2x) or with dense LU.
 #[derive(Default)]
 pub(crate) struct Condensed {
     /// How many unknowns follow.
@@ -39,8 +316,15 @@ pub(crate) struct Condensed {
     /// `reached`: their places, ascending.
     reach: Vec<Range<usize>>,
     reached: Vec<usize>,
-    /// The kept unknowns' matrix with the followers substituted, row-major;
-    /// after [`Self::factor`], its factors.
+    /// Exact structural nonzero kept rows (0..kept, sorted, always including
+    /// the diagonal) per kept column after follower elimination.
+    kept_row_ranges: Vec<Range<usize>>,
+    kept_rows: Vec<usize>,
+    /// Optional zero-allocation banded-with-border backend for sparse kept blocks.
+    bbd: Option<BandedBbd>,
+    /// The kept unknowns' dense matrix (empty when `bbd` is active unless the
+    /// rare border-pivot fallback is invoked), row-major; after [`Self::factor`],
+    /// its factors.
     dense: Vec<f64>,
     pivots: Vec<usize>,
     /// One value per place; zero between calls.
@@ -76,6 +360,26 @@ impl Condensed {
                 unknown_at.push(unknown);
             }
         }
+        let kept = m - follow;
+
+        // First build follower/kept column adjacency to discover the exact
+        // structural sparsity of the kept Schur-complement matrix S.
+        let initial_kept_cols = kept_sparsity(pattern, &unknown_at, &place, follow, kept);
+        let bbd_plan = plan_bbd_ordering(&initial_kept_cols);
+        let bbd = if let Some((perm, core, border, kl, ku)) = bbd_plan {
+            // Re-index kept unknowns in place so factor/solve need no runtime
+            // permutation. `perm[new_pos] = old_pos`.
+            let old_kept: Vec<usize> = unknown_at[follow..].to_vec();
+            for (new_pos, &old_pos) in perm.iter().enumerate() {
+                let unknown = old_kept[old_pos];
+                unknown_at[follow + new_pos] = unknown;
+                place[unknown] = follow + new_pos;
+            }
+            Some(BandedBbd::new(core, border, kl, ku))
+        } else {
+            None
+        };
+
         let mut columns = Vec::with_capacity(m);
         let mut rows = Vec::new();
         for (at, &unknown) in unknown_at.iter().enumerate() {
@@ -85,37 +389,69 @@ impl Condensed {
             debug_assert!(at >= follow || rows[start..].iter().all(|&row| row > at));
             columns.push(start..rows.len());
         }
-        // The followers each kept column reaches: those it has entries in,
-        // and those they have entries in.
-        let mut reach = Vec::with_capacity(m - follow);
+        // The followers each kept column reaches, plus the exact structural
+        // kept rows touched by each kept column after follower substitution.
+        let mut reach = Vec::with_capacity(kept);
         let mut reached = Vec::new();
-        let mut seen = vec![false; follow];
-        for kept in follow..m {
+        let mut kept_row_ranges = Vec::with_capacity(kept);
+        let mut kept_rows = Vec::new();
+        let mut seen_follow = vec![false; follow];
+        let mut seen_kept = vec![false; kept];
+        for k_idx in 0..kept {
+            let kept_place = follow + k_idx;
             let start = reached.len();
+            let k_start = kept_rows.len();
             let mut next = start;
-            let mut visit = |row: usize, reached: &mut Vec<usize>| {
-                if row < follow && !seen[row] {
-                    seen[row] = true;
-                    reached.push(row);
+            seen_kept[k_idx] = true;
+            kept_rows.push(k_idx);
+            for &row in &rows[columns[kept_place].clone()] {
+                if row < follow {
+                    if !seen_follow[row] {
+                        seen_follow[row] = true;
+                        reached.push(row);
+                    }
+                } else {
+                    let kr = row - follow;
+                    if !seen_kept[kr] {
+                        seen_kept[kr] = true;
+                        kept_rows.push(kr);
+                    }
                 }
-            };
-            for &row in &rows[columns[kept].clone()] {
-                visit(row, &mut reached);
             }
             while next < reached.len() {
                 let at = reached[next];
                 next += 1;
                 for &row in &rows[columns[at].clone()] {
-                    visit(row, &mut reached);
+                    if row < follow {
+                        if !seen_follow[row] {
+                            seen_follow[row] = true;
+                            reached.push(row);
+                        }
+                    } else {
+                        let kr = row - follow;
+                        if !seen_kept[kr] {
+                            seen_kept[kr] = true;
+                            kept_rows.push(kr);
+                        }
+                    }
                 }
             }
             reached[start..].sort_unstable();
             for &at in &reached[start..] {
-                seen[at] = false;
+                seen_follow[at] = false;
+            }
+            kept_rows[k_start..].sort_unstable();
+            for &kr in &kept_rows[k_start..] {
+                seen_kept[kr] = false;
             }
             reach.push(start..reached.len());
+            kept_row_ranges.push(k_start..kept_rows.len());
         }
-        let kept = m - follow;
+        let (dense, pivots) = if bbd.is_some() {
+            (Vec::new(), Vec::new())
+        } else {
+            (vec![0.0; kept * kept], vec![0; kept])
+        };
         Self {
             follow,
             place,
@@ -124,12 +460,257 @@ impl Condensed {
             rows,
             reach,
             reached,
-            dense: vec![0.0; kept * kept],
-            pivots: vec![0; kept],
+            kept_row_ranges,
+            kept_rows,
+            bbd,
+            dense,
+            pivots,
             work: vec![0.0; m],
             carry: vec![0.0; follow],
         }
     }
+}
+
+/// Exact structural nonzero kept rows (0..kept) per kept column after follower
+/// substitution, used to analyze the kept graph before finalizing `place`.
+fn kept_sparsity(
+    pattern: &[Vec<usize>],
+    unknown_at: &[usize],
+    place: &[usize],
+    follow: usize,
+    kept: usize,
+) -> Vec<Vec<usize>> {
+    if kept < 8 {
+        return Vec::new();
+    }
+    let mut result = Vec::with_capacity(kept);
+    let mut seen_follow = vec![false; follow];
+    let mut seen_kept = vec![false; kept];
+    let mut queue = Vec::new();
+    for k_idx in 0..kept {
+        queue.clear();
+        let mut col_rows = Vec::new();
+        seen_kept[k_idx] = true;
+        col_rows.push(k_idx);
+        for &raw_row in &pattern[unknown_at[follow + k_idx]] {
+            let row = place[raw_row];
+            if row < follow {
+                if !seen_follow[row] {
+                    seen_follow[row] = true;
+                    queue.push(row);
+                }
+            } else {
+                let kr = row - follow;
+                if !seen_kept[kr] {
+                    seen_kept[kr] = true;
+                    col_rows.push(kr);
+                }
+            }
+        }
+        let mut head = 0;
+        while head < queue.len() {
+            let at = queue[head];
+            head += 1;
+            for &raw_row in &pattern[unknown_at[at]] {
+                let row = place[raw_row];
+                if row < follow {
+                    if !seen_follow[row] {
+                        seen_follow[row] = true;
+                        queue.push(row);
+                    }
+                } else {
+                    let kr = row - follow;
+                    if !seen_kept[kr] {
+                        seen_kept[kr] = true;
+                        col_rows.push(kr);
+                    }
+                }
+            }
+        }
+        for &at in &queue {
+            seen_follow[at] = false;
+        }
+        for &kr in &col_rows {
+            seen_kept[kr] = false;
+        }
+        result.push(col_rows);
+    }
+    result
+}
+
+/// Analyze the kept Schur-complement sparsity graph for Bordered-Banded (BBD)
+/// structure. Returns `Some((perm, core, border, kl, ku))` where
+/// `perm[new_pos] = old_pos` if banded-with-border LU saves at least 2x factor
+/// work over dense LU.
+fn plan_bbd_ordering(kept_cols: &[Vec<usize>]) -> Option<(Vec<usize>, usize, usize, usize, usize)> {
+    let kept = kept_cols.len();
+    if kept < 8 {
+        return None;
+    }
+    // Build symmetric undirected adjacency of S (excluding self-loops).
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); kept];
+    for (col, rows) in kept_cols.iter().enumerate() {
+        for &row in rows {
+            if row != col {
+                adj[col].push(row);
+                adj[row].push(col);
+            }
+        }
+    }
+    for neighbors in &mut adj {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+
+    // Identify high-degree global hubs to place in the border.
+    let hub_threshold = (kept / 2).max(4);
+    let mut is_border = vec![false; kept];
+    let mut border_nodes = Vec::new();
+    for (v, neighbors) in adj.iter().enumerate() {
+        if neighbors.len() > hub_threshold {
+            is_border[v] = true;
+            border_nodes.push(v);
+        }
+    }
+    let border = border_nodes.len();
+    let core = kept - border;
+    if core < 4 || border > kept / 2 {
+        return None;
+    }
+
+    // Core-induced adjacency for RCM bandwidth minimization.
+    let mut core_adj: Vec<Vec<usize>> = vec![Vec::new(); kept];
+    for v in 0..kept {
+        if !is_border[v] {
+            core_adj[v] = adj[v].iter().copied().filter(|&u| !is_border[u]).collect();
+        }
+    }
+    let core_deg: Vec<usize> = core_adj.iter().map(Vec::len).collect();
+    for (v, neighbors) in core_adj.iter_mut().enumerate() {
+        if !is_border[v] {
+            neighbors.sort_unstable_by_key(|&u| (core_deg[u], u));
+        }
+    }
+
+    // Deterministic Reverse Cuthill-McKee over each connected component of core.
+    let mut visited = vec![false; kept];
+    let mut perm = Vec::with_capacity(kept);
+    let mut queue = VecDeque::new();
+    let mut comp = Vec::new();
+    let mut dist = vec![usize::MAX; kept];
+    for seed in 0..kept {
+        if is_border[seed] || visited[seed] {
+            continue;
+        }
+        // Collect component nodes via BFS to pick a pseudo-peripheral start.
+        comp.clear();
+        queue.clear();
+        visited[seed] = true;
+        queue.push_back(seed);
+        while let Some(u) = queue.pop_front() {
+            comp.push(u);
+            for &w in &core_adj[u] {
+                if !visited[w] {
+                    visited[w] = true;
+                    queue.push_back(w);
+                }
+            }
+        }
+        // Two-sweep George-Liu pseudo-peripheral node search.
+        let mut start = *comp
+            .iter()
+            .min_by_key(|&&u| (core_adj[u].len(), u))
+            .expect("non-empty component");
+        for _ in 0..2 {
+            for &u in &comp {
+                dist[u] = usize::MAX;
+            }
+            queue.clear();
+            dist[start] = 0;
+            queue.push_back(start);
+            let mut max_d = 0_usize;
+            while let Some(u) = queue.pop_front() {
+                let du = dist[u];
+                if du > max_d {
+                    max_d = du;
+                }
+                for &w in &core_adj[u] {
+                    if dist[w] == usize::MAX {
+                        dist[w] = du + 1;
+                        queue.push_back(w);
+                    }
+                }
+            }
+            let next_start = *comp
+                .iter()
+                .filter(|&&u| dist[u] == max_d)
+                .min_by_key(|&&u| (core_adj[u].len(), u))
+                .expect("component has furthest node");
+            if next_start == start {
+                break;
+            }
+            start = next_start;
+        }
+        // BFS from pseudo-peripheral start in ascending degree order, then reverse.
+        for &u in &comp {
+            dist[u] = usize::MAX;
+        }
+        queue.clear();
+        let comp_start = perm.len();
+        dist[start] = 0;
+        queue.push_back(start);
+        while let Some(u) = queue.pop_front() {
+            perm.push(u);
+            for &w in &core_adj[u] {
+                if dist[w] == usize::MAX {
+                    dist[w] = 0;
+                    queue.push_back(w);
+                }
+            }
+        }
+        perm[comp_start..].reverse();
+    }
+    perm.extend(border_nodes);
+    debug_assert_eq!(perm.len(), kept);
+
+    // Measure post-ordering lower and upper half-bandwidths of A_cc.
+    let mut inv = vec![0_usize; kept];
+    for (new_pos, &old_pos) in perm.iter().enumerate() {
+        inv[old_pos] = new_pos;
+    }
+    let mut kl = 0_usize;
+    let mut ku = 0_usize;
+    for (old_col, rows) in kept_cols.iter().enumerate() {
+        let new_col = inv[old_col];
+        if new_col >= core {
+            continue;
+        }
+        for &old_row in rows {
+            let new_row = inv[old_row];
+            if new_row >= core {
+                continue;
+            }
+            if new_row > new_col {
+                kl = kl.max(new_row - new_col);
+            } else {
+                ku = ku.max(new_col - new_row);
+            }
+        }
+    }
+
+    let stride = 2 * kl + ku + 1;
+    if stride >= core {
+        return None;
+    }
+    let dense_work = kept.saturating_mul(kept).saturating_mul(kept) / 3;
+    let bbd_work = core
+        .saturating_mul(kl + border)
+        .saturating_mul(kl + ku + border)
+        .saturating_add(border.saturating_mul(border).saturating_mul(border) / 3);
+    if bbd_work.saturating_mul(2) >= dense_work {
+        return None;
+    }
+    Some((perm, core, border, kl, ku))
 }
 
 /// Which unknowns of `pattern` follow, and the order to substitute them in:
@@ -245,10 +826,20 @@ impl Condensed {
             + self.values.len() * size_of::<f64>()
             + self.reach.len() * size_of::<Range<usize>>()
             + self.reached.len() * size_of::<usize>()
+            + self.kept_row_ranges.len() * size_of::<Range<usize>>()
+            + self.kept_rows.len() * size_of::<usize>()
+            + self.bbd.as_ref().map_or(0, BandedBbd::workspace_bytes)
             + self.dense.len() * size_of::<f64>()
             + self.pivots.len() * size_of::<usize>()
             + self.work.len() * size_of::<f64>()
             + self.carry.len() * size_of::<f64>()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bbd_shape(&self) -> Option<(usize, usize, usize, usize)> {
+        self.bbd
+            .as_ref()
+            .map(|b| (b.core, b.border, b.kl, b.ku))
     }
 
     /// Where the entry of `row` in `column` is kept, for [`Self::subtract`].
@@ -266,9 +857,86 @@ impl Condensed {
         self.values.fill(0.0);
     }
 
+    /// Set the stored off-diagonal entry at `slot` directly (used when
+    /// refreshing only dynamic feedforward follower entries over cached linear
+    /// Schur-complement factors).
+    #[inline]
+    pub(crate) fn set_slot(&mut self, slot: usize, value: f64) {
+        self.values[slot] = value;
+    }
+
+    /// Read the stored off-diagonal entry at `slot`.
+    #[inline]
+    pub(crate) fn slot_value(&self, slot: usize) -> f64 {
+        self.values[slot]
+    }
+
     /// Subtract `value` from the entry at `slot`.
+    #[inline]
     pub(crate) fn subtract(&mut self, slot: usize, value: f64) {
         self.values[slot] -= value;
+    }
+
+    /// For each original unknown index `0..m`, whether that row is kept or can
+    /// reach any kept unknown along directed off-diagonal entries of `A`.
+    /// Entries whose row has `reaches_kept[row] == false` live strictly in the
+    /// feedforward follower tail and never influence the kept Schur complement
+    /// `S` or its LU factors.
+    pub(crate) fn reaches_kept(&self) -> Vec<bool> {
+        let m = self.place.len();
+        let follow = self.follow;
+        let mut reaches_place = vec![false; m];
+        for r in follow..m {
+            reaches_place[r] = true;
+        }
+        // Every follower column `at < follow` only feeds rows `row > at`, so a
+        // single backward pass computes exact reachability to `follow..m`.
+        for at in (0..follow).rev() {
+            reaches_place[at] = self.rows[self.columns[at].clone()]
+                .iter()
+                .any(|&row| reaches_place[row]);
+        }
+        (0..m).map(|orig| reaches_place[self.place[orig]]).collect()
+    }
+
+    /// Assemble the kept Schur-complement column `index` into `self.work[follow..]`.
+    #[inline]
+    fn assemble_kept_column(&mut self, index: usize) {
+        let follow = self.follow;
+        for entry in self.columns[follow + index].clone() {
+            self.work[self.rows[entry]] += self.values[entry];
+        }
+        for &at in &self.reached[self.reach[index].clone()] {
+            let through = core::mem::take(&mut self.work[at]);
+            if through != 0.0 {
+                for entry in self.columns[at].clone() {
+                    self.work[self.rows[entry]] -= self.values[entry] * through;
+                }
+            }
+        }
+    }
+
+    /// Assemble and factor the kept system in dense storage (used directly
+    /// when `bbd` is `None`, or as a rare cold fallback when a core pivot is
+    /// tiny relative to a border row).
+    fn factor_kept_dense(&mut self) -> bool {
+        let follow = self.follow;
+        let kept = self.kept();
+        if self.dense.len() != kept * kept {
+            self.dense.resize(kept * kept, 0.0);
+            self.pivots.resize(kept, 0);
+        }
+        self.dense.fill(0.0);
+        for index in 0..kept {
+            self.dense[index * kept + index] = 1.0;
+            self.assemble_kept_column(index);
+            for row_idx in self.kept_row_ranges[index].clone() {
+                let row = self.kept_rows[row_idx];
+                self.dense[row * kept + index] += core::mem::take(&mut self.work[follow + row]);
+            }
+        }
+        debug_assert!(self.work.iter().all(|&x| x == 0.0));
+        factor_dense(&mut self.dense, &mut self.pivots, kept)
     }
 
     /// Substitute the followers out of the kept unknowns' equations and
@@ -277,27 +945,42 @@ impl Condensed {
     pub(crate) fn factor(&mut self) -> bool {
         let follow = self.follow;
         let kept = self.kept();
-        self.dense.fill(0.0);
-        for index in 0..kept {
-            self.dense[index * kept + index] = 1.0;
-            // This column, then what the followers it reaches pass on, each
-            // once every follower before it has.
-            for entry in self.columns[follow + index].clone() {
-                self.work[self.rows[entry]] += self.values[entry];
-            }
-            for &at in &self.reached[self.reach[index].clone()] {
-                let through = core::mem::take(&mut self.work[at]);
-                if through != 0.0 {
-                    for entry in self.columns[at].clone() {
-                        self.work[self.rows[entry]] -= self.values[entry] * through;
+        if self.bbd.is_some() {
+            // Take the BBD workspace out briefly so we can scatter from
+            // `self.work` without aliasing `self`. Zero allocation.
+            let mut bbd = self.bbd.take().expect("checked is_some");
+            bbd.clear();
+            for index in 0..kept {
+                bbd.add_entry(index, index, 1.0);
+                self.assemble_kept_column(index);
+                for row_idx in self.kept_row_ranges[index].clone() {
+                    let row = self.kept_rows[row_idx];
+                    let val = core::mem::take(&mut self.work[follow + row]);
+                    if val != 0.0 {
+                        bbd.add_entry(row, index, val);
                     }
                 }
             }
-            for row in 0..kept {
-                self.dense[row * kept + index] += core::mem::take(&mut self.work[follow + row]);
+            debug_assert!(self.work.iter().all(|&x| x == 0.0));
+            let outcome = bbd.factor();
+            match outcome {
+                BbdFactorOutcome::Ok => {
+                    self.bbd = Some(bbd);
+                    true
+                }
+                BbdFactorOutcome::Singular => {
+                    self.bbd = Some(bbd);
+                    false
+                }
+                BbdFactorOutcome::NeedsDenseFallback => {
+                    bbd.used_dense_fallback = true;
+                    self.bbd = Some(bbd);
+                    self.factor_kept_dense()
+                }
             }
+        } else {
+            self.factor_kept_dense()
         }
-        factor_dense(&mut self.dense, &mut self.pivots, kept)
     }
 
     /// Solve `(I + A) x = b` with the factors of [`Self::factor`]; `b`
@@ -319,7 +1002,10 @@ impl Condensed {
                 }
             }
         }
-        let solved = solve_factored(&self.dense, &self.pivots, &mut self.work[follow..], kept);
+        let solved = match self.bbd.as_ref() {
+            Some(bbd) if !bbd.used_dense_fallback => bbd.solve(&mut self.work[follow..]),
+            _ => solve_factored(&self.dense, &self.pivots, &mut self.work[follow..], kept),
+        };
         // What the kept unknowns add to each follower, by the same
         // substitution.
         for index in 0..kept {
@@ -802,6 +1488,233 @@ mod tests {
                     assert!((product - right[row]).abs() <= 1.0e-9, "{product} vs {}", right[row]);
                 }
             }
+        }
+    }
+
+    /// `n` masses in a line joined by springs, plus `hubs` global border nodes
+    /// (such as shared thermal bodies) coupled to every mass.
+    fn bordered_line(n: usize, hubs: usize) -> Vec<Vec<usize>> {
+        let mut pattern = line(n);
+        let base = pattern.len();
+        for _ in 0..hubs {
+            pattern.push((0..n).collect());
+        }
+        for hub in 0..hubs {
+            for mass in 0..n {
+                pattern[mass].push(base + hub);
+            }
+        }
+        pattern
+    }
+
+    #[test]
+    fn banded_and_bordered_chains_pick_bbd_and_match_dense_with_pivoting() {
+        let mut next = values(0xCAFE_BABE_1234_5678);
+
+        // Pure tridiagonal chain of 48 masses -> (48, 0, 1, 1)
+        let l48 = line(48);
+        let plan_l48 = Condensed::plan(&l48);
+        assert_eq!(plan_l48.bbd_shape(), Some((48, 0, 1, 1)));
+        assert!(plan_l48.dense.is_empty());
+
+        // Scrambled vertex labels of a 24-mass line: RCM recovers bw = 1.
+        let l24 = line(24);
+        let perm: Vec<usize> = (0..l24.len()).map(|i| (i * 17 + 5) % l24.len()).collect();
+        let mut inv = vec![0; l24.len()];
+        for (old, &new) in perm.iter().enumerate() {
+            inv[new] = old;
+        }
+        let scrambled: Vec<Vec<usize>> = (0..l24.len())
+            .map(|new_col| {
+                let mut rows: Vec<usize> = l24[inv[new_col]].iter().map(|&r| perm[r]).collect();
+                rows.sort_unstable();
+                rows
+            })
+            .collect();
+        assert_eq!(Condensed::plan(&scrambled).bbd_shape(), Some((24, 0, 1, 1)));
+
+        // Bordered chains with 1 and 2 hubs (like damped chain heating shared bodies).
+        for (n, hubs) in [(16_usize, 1_usize), (48, 1), (32, 2)] {
+            let pattern = bordered_line(n, hubs);
+            let plan = Condensed::plan(&pattern);
+            assert_eq!(plan.bbd_shape(), Some((n, hubs, 1, 1)), "n={n} hubs={hubs}");
+            assert!(plan.dense.is_empty());
+
+            // Use large off-diagonal entries (size = 3.0) to force partial
+            // pivoting row swaps inside the band.
+            let m = pattern.len();
+            let (mut condensed, matrix) = filled(&pattern, 3.0, &mut next);
+            assert!(condensed.factor(), "n={n} hubs={hubs}");
+            assert!(
+                !condensed.bbd.as_ref().unwrap().used_dense_fallback,
+                "well-conditioned bordered chain must stay on zero-alloc BBD path"
+            );
+
+            let mut dense_factors = matrix.clone();
+            let mut pivots = vec![0; m];
+            assert!(factor_dense(&mut dense_factors, &mut pivots, m));
+
+            for _ in 0..3 {
+                let right: Vec<f64> = (0..m).map(|_| next()).collect();
+                let mut got = right.clone();
+                let mut want = right.clone();
+                assert!(condensed.solve(&mut got));
+                assert!(solve_factored(&dense_factors, &pivots, &mut want, m));
+                for (a, b) in got.iter().zip(&want) {
+                    assert!(
+                        (a - b).abs() <= 1.0e-11 * (1.0 + b.abs()),
+                        "n={n} hubs={hubs}: {a} vs {b}"
+                    );
+                }
+                assert!(condensed.work.iter().chain(&condensed.carry).all(|&x| x == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn bbd_handles_singular_core_fallback_and_planted_singular_or_nan_refusals() {
+        // 1. Singular core + nonsingular border -> triggers dense fallback cleanly.
+        let pattern = bordered_line(10, 1);
+        let m = pattern.len();
+        let mut condensed = Condensed::plan(&pattern);
+        assert_eq!(condensed.bbd_shape(), Some((10, 1, 1, 1)));
+        let mut dense = vec![0.0; m * m];
+        for i in 0..m {
+            dense[i * m + i] = 1.0;
+        }
+        let mut next = values(0xFEED_FACE_0123_4567);
+        for (col, rows) in pattern.iter().enumerate() {
+            for &row in rows {
+                let val = 0.4 * next();
+                condensed.subtract(condensed.slot(row, col), val);
+                dense[row * m + col] -= val;
+            }
+        }
+        // Make mass 0's self-coupled spring path cancel the diagonal 1.0 in A_cc,
+        // while keeping the hub coupling nonzero (border pivot needed).
+        // Add a direct self-loop pattern so we can zero a core diagonal cleanly:
+        let mut saddle = vec![Vec::new(); 11];
+        for i in 0..10 {
+            saddle[i].push(i);
+            if i + 1 < 10 {
+                saddle[i].push(i + 1);
+                saddle[i + 1].push(i);
+            }
+            saddle[i].push(10);
+            saddle[10].push(i);
+        }
+        saddle[10].push(10);
+        for row in &mut saddle {
+            row.sort_unstable();
+            row.dedup();
+        }
+        let mut c_sad = Condensed::plan(&saddle);
+        assert_eq!(c_sad.bbd_shape(), Some((10, 1, 1, 1)));
+        let mut d_sad = vec![0.0; 11 * 11];
+        for i in 0..11 {
+            d_sad[i * 11 + i] = 1.0;
+        }
+        // Zero out (0, 0) and (1, 0) in A_cc so column 0 has zero band pivot,
+        // while border entry (10, 0) = -2.0 and (0, 10) = -2.0 keep S nonsingular.
+        for (r, c, v) in [
+            (0, 0, 1.0),
+            (10, 0, 2.0),
+            (0, 10, 2.0),
+            (10, 10, 0.5),
+            (1, 2, 0.3),
+            (2, 1, -0.2),
+        ] {
+            c_sad.subtract(c_sad.slot(r, c), v);
+            d_sad[r * 11 + c] -= v;
+        }
+        assert!(c_sad.factor());
+        assert!(c_sad.bbd.as_ref().unwrap().used_dense_fallback);
+        let mut rhs: Vec<f64> = (0..11).map(|i| 0.5 + i as f64).collect();
+        let mut want = rhs.clone();
+        assert!(c_sad.solve(&mut rhs));
+        assert!(solve_dense(&mut d_sad, &mut want, 11));
+        for (a, b) in rhs.iter().zip(&want) {
+            assert!((a - b).abs() <= 1.0e-12 * (1.0 + b.abs()), "{a} vs {b}");
+        }
+
+        // 2. Planted NaN and planted exact zero column on BBD are refused cleanly,
+        // and subsequent reuse recovers bit-identical results.
+        let mut nan_bbd = Condensed::plan(&pattern);
+        for (col, rows) in pattern.iter().enumerate() {
+            for &row in rows {
+                nan_bbd.subtract(nan_bbd.slot(row, col), f64::NAN);
+            }
+        }
+        assert!(!nan_bbd.factor());
+        assert!(nan_bbd.work.iter().all(|&x| x == 0.0));
+        nan_bbd.clear();
+        assert!(nan_bbd.factor());
+        let mut b = vec![1.25; m];
+        assert!(nan_bbd.solve(&mut b));
+        assert!(b.iter().all(|&v| v == 1.25));
+
+        // Zero entire column 0 on `saddle` -> truly singular -> returns false.
+        c_sad.clear();
+        c_sad.subtract(c_sad.slot(0, 0), 1.0);
+        assert!(!c_sad.factor());
+        assert!(c_sad.work.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    #[ignore = "benchmark: run with --release -- --ignored --nocapture"]
+    fn bench_bbd_vs_dense_factor_and_solve() {
+        use std::time::Instant;
+        println!("n    hubs  kept  bbd_shape          bbd_ns/iter  dense_ns/iter  speedup  bbd_bytes  dense_bytes");
+        let mut next = values(0x1357_9BDF_2468_ACE0);
+        for (n, hubs, reps) in [
+            (16_usize, 1_usize, 5_000_u32),
+            (48, 1, 2_000),
+            (128, 1, 400),
+            (256, 1, 80),
+        ] {
+            let pattern = bordered_line(n, hubs);
+            let (mut bbd_solver, _) = filled(&pattern, 0.25, &mut next);
+            let kept = bbd_solver.kept();
+            let shape = bbd_solver.bbd_shape();
+            let bbd_bytes = bbd_solver.workspace_bytes();
+            let mut rhs: Vec<f64> = (0..pattern.len()).map(|i| 0.1 + i as f64 * 1e-3).collect();
+            let mut buf = rhs.clone();
+
+            // Force a dense-only clone for exact apples-to-apples timing on the same kept size.
+            let mut dense_solver = Condensed::plan(&pattern);
+            dense_solver.values.copy_from_slice(&bbd_solver.values);
+            dense_solver.bbd = None;
+            dense_solver.dense = vec![0.0; kept * kept];
+            dense_solver.pivots = vec![0; kept];
+            let dense_bytes = dense_solver.workspace_bytes();
+
+            // Warm up
+            assert!(bbd_solver.factor());
+            assert!(bbd_solver.solve(&mut buf));
+            buf.copy_from_slice(&rhs);
+            assert!(dense_solver.factor());
+            assert!(dense_solver.solve(&mut buf));
+
+            let t0 = Instant::now();
+            for _ in 0..reps {
+                assert!(bbd_solver.factor());
+                buf.copy_from_slice(&rhs);
+                assert!(bbd_solver.solve(&mut buf));
+            }
+            let bbd_ns = t0.elapsed().as_nanos() as f64 / f64::from(reps);
+
+            let t1 = Instant::now();
+            for _ in 0..reps {
+                assert!(dense_solver.factor());
+                buf.copy_from_slice(&rhs);
+                assert!(dense_solver.solve(&mut buf));
+            }
+            let dense_ns = t1.elapsed().as_nanos() as f64 / f64::from(reps);
+            rhs[0] += buf[0] * 0.0;
+            println!(
+                "{n:>3}  {hubs:>4}  {kept:>4}  {shape:?}  {bbd_ns:>11.1}  {dense_ns:>13.1}  {:>6.1}x  {bbd_bytes:>9}  {dense_bytes:>11}",
+                dense_ns / bbd_ns
+            );
         }
     }
 }

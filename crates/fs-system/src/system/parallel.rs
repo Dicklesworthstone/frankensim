@@ -583,22 +583,36 @@ impl<'a> WaveBlockKernel<'a> {
             group_scale,
             gradient,
             condensed,
-            column_readers,
+            col_active_readers,
+            col_active_ranges,
+            entry_static_linear,
             readers,
             slots,
-            slot_start,
             varying,
             varying_terms,
             affine,
             kept_dt_s,
+            linear_core_cached,
+            linear_slopes_len,
+            dynamic_cols,
+            dynamic_col_ranges,
+            dynamic_entries,
+            dynamic_slots,
+            dynamic_slot_base,
+            dynamic_scratch,
+            kept_linear_dt_s,
             slopes,
             floor,
             carried,
             scale,
             kind_rounding,
+            fp_current: search_scale,
+            fp_image: search_floor,
+            fp_next: correction,
             ..
         } = work;
         let affine = *affine;
+        let linear_core_cached = *linear_core_cached;
 
         let widest_in = local_inputs.iter().map(Vec::len).max().unwrap_or(0);
         let widest_out = local_outputs.iter().map(Vec::len).max().unwrap_or(0);
@@ -612,6 +626,10 @@ impl<'a> WaveBlockKernel<'a> {
         let mut assembled = false;
         let mut update_fraction = 0.0_f64;
         let mut preceding_merit = 0.0_f64;
+        const MAX_WATCHDOG_STEPS: u8 = 2;
+        let mut watchdog_steps = 0_u8;
+        let mut watchdog_prev_merit = 0.0_f64;
+        let mut first_refusal: Option<SyncBlockError> = None;
 
         let read_output_from = |local_outs: &[Vec<f64>], global_out: usize| -> f64 {
             let pos = nodes.partition_point(|&n| self.output_start[n] <= global_out);
@@ -725,9 +743,35 @@ impl<'a> WaveBlockKernel<'a> {
             })
         };
 
+        let backtrack_local = |local_inputs: &mut [Vec<f64>],
+                               update_start: &[f64],
+                               correction: &[f64],
+                               update_fraction: &mut f64,
+                               iterations: &mut u32|
+         -> bool {
+            if *iterations >= self.config.max_iterations {
+                return false;
+            }
+            *update_fraction *= 0.5;
+            if update_start
+                .iter()
+                .zip(correction.iter())
+                .all(|(&from, &step)| from + *update_fraction * step == from)
+            {
+                return false;
+            }
+            for ((&(pos, local), &from), &step) in unknown_loc
+                .iter()
+                .zip(update_start.iter())
+                .zip(correction.iter())
+            {
+                local_inputs[pos][local] = from + *update_fraction * step;
+            }
+            *iterations += 1;
+            true
+        };
+
         loop {
-            let mut first_refusal: Option<SyncBlockError> = None;
-            let mut merit_exhausted = false;
             loop {
                 if cx.checkpoint().is_err() {
                     return ControlFlow::Break(Cancelled);
@@ -814,53 +858,40 @@ impl<'a> WaveBlockKernel<'a> {
                             elapsed_ns: elapsed(),
                         });
                     }
-                    if first_refusal.is_none() {
-                        first_refusal = Some(error);
+                    let first = first_refusal.take().unwrap_or(error);
+                    if watchdog_steps > 0 {
+                        watchdog_steps = 0;
+                        assembled = false;
+                        rounding.fill(0.0);
                     }
-                } else if !can_backtrack
-                    || update_fraction == 0.0
-                    || update_merit_local(&local_inputs, &local_outputs, scale, floor)
-                        <= (1.0 - 1.0e-4 * update_fraction) * preceding_merit
-                {
-                    break;
-                }
-                // Backtrack update (exact match with System::backtrack_update).
-                let can_step = if iterations >= self.config.max_iterations {
-                    false
-                } else {
-                    update_fraction *= 0.5;
-                    if update_start
-                        .iter()
-                        .zip(residual.iter())
-                        .all(|(&from, &step)| from + update_fraction * step == from)
-                    {
-                        false
-                    } else {
-                        for ((&(pos, local), &from), &step) in unknown_loc
-                            .iter()
-                            .zip(update_start.iter())
-                            .zip(residual.iter())
-                        {
-                            local_inputs[pos][local] = from + update_fraction * step;
-                        }
-                        iterations += 1;
-                        true
-                    }
-                };
-                if !can_step {
-                    if let Some(error) = first_refusal {
+                    if !backtrack_local(
+                        &mut local_inputs,
+                        update_start,
+                        correction,
+                        &mut update_fraction,
+                        &mut iterations,
+                    ) {
                         return ControlFlow::Continue(BlockTileOutcome::Error {
-                            error,
+                            error: first,
                             evaluations,
                             work_units,
                             diag: None,
                             elapsed_ns: elapsed(),
                         });
                     }
-                    merit_exhausted = true;
+                    first_refusal = Some(first);
+                } else {
                     break;
                 }
             }
+            let trial_merit = if !can_backtrack || update_fraction == 0.0 {
+                0.0
+            } else {
+                update_merit_local(&local_inputs, &local_outputs, search_scale, search_floor)
+            };
+            let decreases = !can_backtrack
+                || update_fraction == 0.0
+                || trial_merit <= (1.0 - 1.0e-4 * update_fraction) * preceding_merit;
 
             group_scale.fill(0.0);
             for (row, &index) in unknowns.iter().enumerate() {
@@ -903,6 +934,17 @@ impl<'a> WaveBlockKernel<'a> {
                 }
             }
 
+            if assembled {
+                floor.fill(0.0);
+                for &(row, column, through) in slopes.iter() {
+                    let (pos, local) = unknown_loc[column];
+                    floor[row] += (through * local_inputs[pos][local]).abs();
+                }
+                for (r, &cur) in rounding.iter_mut().zip(floor.iter()) {
+                    *r = r.max(cur);
+                }
+            }
+
             let mut worst = (0_usize, 0.0_f64);
             let mut converged = true;
             for (row, &index) in unknowns.iter().enumerate() {
@@ -925,20 +967,6 @@ impl<'a> WaveBlockKernel<'a> {
                         worst = (row, excess);
                     }
                 }
-            }
-            if merit_exhausted {
-                return ControlFlow::Continue(BlockTileOutcome::Error {
-                    error: SyncBlockError::NotConverged {
-                        nodes: self.names_of(nodes),
-                        iterations,
-                        worst: self.input_label[unknowns[worst.0]].clone(),
-                        residual: residual[worst.0],
-                    },
-                    evaluations,
-                    work_units,
-                    diag: None,
-                    elapsed_ns: elapsed(),
-                });
             }
 
             let mut judged_below = false;
@@ -988,6 +1016,60 @@ impl<'a> WaveBlockKernel<'a> {
                     elapsed_ns: elapsed(),
                 });
             }
+            if decreases {
+                watchdog_steps = 0;
+            } else {
+                const WATCHDOG_MERIT_CAP: f64 = 100.0;
+                let explosive = trial_merit > WATCHDOG_MERIT_CAP * preceding_merit.max(1.0);
+                let watchdog_progress =
+                    watchdog_steps == 0 || trial_merit <= 0.5 * watchdog_prev_merit;
+                let allow_watchdog = update_fraction == 1.0
+                    && trial_merit.is_finite()
+                    && !explosive
+                    && watchdog_steps < MAX_WATCHDOG_STEPS
+                    && watchdog_progress
+                    && iterations + 1 < self.config.max_iterations;
+                if allow_watchdog {
+                    watchdog_steps += 1;
+                    watchdog_prev_merit = trial_merit;
+                } else {
+                    if watchdog_steps > 0 {
+                        watchdog_steps = 0;
+                        assembled = false;
+                        rounding.fill(0.0);
+                    }
+                    if backtrack_local(
+                        &mut local_inputs,
+                        update_start,
+                        correction,
+                        &mut update_fraction,
+                        &mut iterations,
+                    ) {
+                        continue;
+                    }
+                    if let Some(error) = first_refusal {
+                        return ControlFlow::Continue(BlockTileOutcome::Error {
+                            error,
+                            evaluations,
+                            work_units,
+                            diag: None,
+                            elapsed_ns: elapsed(),
+                        });
+                    }
+                    return ControlFlow::Continue(BlockTileOutcome::Error {
+                        error: SyncBlockError::NotConverged {
+                            nodes: self.names_of(nodes),
+                            iterations,
+                            worst: self.input_label[unknowns[worst.0]].clone(),
+                            residual: residual[worst.0],
+                        },
+                        evaluations,
+                        work_units,
+                        diag: None,
+                        elapsed_ns: elapsed(),
+                    });
+                }
+            }
 
             if iterations >= self.config.max_iterations && !judged_below {
                 let l2 = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
@@ -1022,7 +1104,6 @@ impl<'a> WaveBlockKernel<'a> {
                 }
             } else {
                 *kept_dt_s = f64::NAN;
-                slopes.clear();
                 for (row, terms) in varying.iter() {
                     self.drivers[unknowns[*row]]
                         .gradient_with(|g| read_output_from(&local_outputs, g), gradient);
@@ -1034,30 +1115,124 @@ impl<'a> WaveBlockKernel<'a> {
                         }
                     }
                 }
-                condensed.clear();
-                for (column, &(pos, local)) in unknown_loc.iter().enumerate() {
-                    let node = nodes[pos];
-                    let in_len = local_inputs[pos].len();
-                    let width = local_outputs[pos].len();
-                    let dir = &mut scratch_direction[..in_len];
-                    dir.fill(0.0);
-                    dir[local] = 1.0;
-                    if let Err(error) = ctx.nodes[pos].jvp_sync(
-                        ctx.accepted[pos],
-                        self.dt_s,
-                        &local_inputs[pos],
-                        dir,
-                        &mut scratch_outputs[..width],
-                        cx,
-                    ) {
-                        if cx.is_cancel_requested() {
-                            return ControlFlow::Break(Cancelled);
+                if linear_core_cached && kept_linear_dt_s.to_bits() == self.dt_s.to_bits() {
+                    slopes.truncate(*linear_slopes_len);
+                    for (&slot, &base) in dynamic_slots.iter().zip(dynamic_slot_base.iter()) {
+                        condensed.set_slot(slot, base);
+                    }
+                    for &(row, col, through) in slopes.iter() {
+                        let (pos, local) = unknown_loc[col];
+                        rounding[row] += (through * local_inputs[pos][local]).abs();
+                    }
+                    for (d_idx, &column) in dynamic_cols.iter().enumerate() {
+                        let (pos, local) = unknown_loc[column];
+                        let node = nodes[pos];
+                        let in_len = local_inputs[pos].len();
+                        let width = local_outputs[pos].len();
+                        let dir = &mut scratch_direction[..in_len];
+                        dir.fill(0.0);
+                        dir[local] = 1.0;
+                        if let Err(error) = ctx.nodes[pos].jvp_sync(
+                            ctx.accepted[pos],
+                            self.dt_s,
+                            &local_inputs[pos],
+                            dir,
+                            &mut scratch_outputs[..width],
+                            cx,
+                        ) {
+                            if cx.is_cancel_requested() {
+                                return ControlFlow::Break(Cancelled);
+                            }
+                            return ControlFlow::Continue(BlockTileOutcome::Error {
+                                error: SyncBlockError::Component {
+                                    node: self.names[node].clone(),
+                                    phase: Phase::Propose,
+                                    error,
+                                },
+                                evaluations,
+                                work_units,
+                                diag: None,
+                                elapsed_ns: elapsed(),
+                            });
                         }
+                        let inp_val = local_inputs[pos][local];
+                        for &(r_idx, slot) in &dynamic_entries[dynamic_col_ranges[d_idx].clone()] {
+                            let (row, offset, slope) = readers[r_idx];
+                            let through = slope * scratch_outputs[offset];
+                            condensed.subtract(slot, through);
+                            rounding[row] += (through * inp_val).abs();
+                            slopes.push((row, column, through));
+                        }
+                    }
+                } else if linear_core_cached {
+                    *kept_linear_dt_s = f64::NAN;
+                    *linear_slopes_len = 0;
+                    slopes.clear();
+                    dynamic_scratch.clear();
+                    condensed.clear();
+                    for (column, &(pos, local)) in unknown_loc.iter().enumerate() {
+                        let active_range = col_active_ranges[column].clone();
+                        if active_range.is_empty() {
+                            continue;
+                        }
+                        let node = nodes[pos];
+                        let in_len = local_inputs[pos].len();
+                        let width = local_outputs[pos].len();
+                        let dir = &mut scratch_direction[..in_len];
+                        dir.fill(0.0);
+                        dir[local] = 1.0;
+                        if let Err(error) = ctx.nodes[pos].jvp_sync(
+                            ctx.accepted[pos],
+                            self.dt_s,
+                            &local_inputs[pos],
+                            dir,
+                            &mut scratch_outputs[..width],
+                            cx,
+                        ) {
+                            if cx.is_cancel_requested() {
+                                return ControlFlow::Break(Cancelled);
+                            }
+                            return ControlFlow::Continue(BlockTileOutcome::Error {
+                                error: SyncBlockError::Component {
+                                    node: self.names[node].clone(),
+                                    phase: Phase::Propose,
+                                    error,
+                                },
+                                evaluations,
+                                work_units,
+                                diag: None,
+                                elapsed_ns: elapsed(),
+                            });
+                        }
+                        for e in active_range {
+                            let r_idx = col_active_readers[e];
+                            let (row, offset, slope) = readers[r_idx];
+                            let through = slope * scratch_outputs[offset];
+                            let slot = slots[e];
+                            if entry_static_linear[e] {
+                                condensed.subtract(slot, through);
+                                slopes.push((row, column, through));
+                            } else {
+                                dynamic_scratch.push((row, column, slot, through));
+                            }
+                        }
+                    }
+                    let n_lin = slopes.len();
+                    for (&slot, base) in dynamic_slots.iter().zip(dynamic_slot_base.iter_mut()) {
+                        *base = condensed.slot_value(slot);
+                    }
+                    for &(row, column, slot, through) in dynamic_scratch.iter() {
+                        condensed.subtract(slot, through);
+                        slopes.push((row, column, through));
+                    }
+                    for &(row, col, through) in slopes.iter() {
+                        let (pos, local) = unknown_loc[col];
+                        rounding[row] += (through * local_inputs[pos][local]).abs();
+                    }
+                    if !condensed.factor() {
                         return ControlFlow::Continue(BlockTileOutcome::Error {
-                            error: SyncBlockError::Component {
-                                node: self.names[node].clone(),
-                                phase: Phase::Propose,
-                                error,
+                            error: SyncBlockError::Singular {
+                                nodes: self.names_of(nodes),
                             },
                             evaluations,
                             work_units,
@@ -1065,27 +1240,65 @@ impl<'a> WaveBlockKernel<'a> {
                             elapsed_ns: elapsed(),
                         });
                     }
-                    let inp_val = local_inputs[pos][local];
-                    let reading = &readers[column_readers[column].clone()];
-                    for (&(row, offset, slope), &slot_idx) in
-                        reading.iter().zip(&slots[slot_start[column]..])
-                    {
-                        let through = slope * scratch_outputs[offset];
-                        condensed.subtract(slot_idx, through);
-                        rounding[row] += (through * inp_val).abs();
-                        slopes.push((row, column, through));
+                    *linear_slopes_len = n_lin;
+                    *kept_linear_dt_s = self.dt_s;
+                } else {
+                    slopes.clear();
+                    condensed.clear();
+                    for (column, &(pos, local)) in unknown_loc.iter().enumerate() {
+                        let active_range = col_active_ranges[column].clone();
+                        if active_range.is_empty() {
+                            continue;
+                        }
+                        let node = nodes[pos];
+                        let in_len = local_inputs[pos].len();
+                        let width = local_outputs[pos].len();
+                        let dir = &mut scratch_direction[..in_len];
+                        dir.fill(0.0);
+                        dir[local] = 1.0;
+                        if let Err(error) = ctx.nodes[pos].jvp_sync(
+                            ctx.accepted[pos],
+                            self.dt_s,
+                            &local_inputs[pos],
+                            dir,
+                            &mut scratch_outputs[..width],
+                            cx,
+                        ) {
+                            if cx.is_cancel_requested() {
+                                return ControlFlow::Break(Cancelled);
+                            }
+                            return ControlFlow::Continue(BlockTileOutcome::Error {
+                                error: SyncBlockError::Component {
+                                    node: self.names[node].clone(),
+                                    phase: Phase::Propose,
+                                    error,
+                                },
+                                evaluations,
+                                work_units,
+                                diag: None,
+                                elapsed_ns: elapsed(),
+                            });
+                        }
+                        let inp_val = local_inputs[pos][local];
+                        for e in active_range {
+                            let (row, offset, slope) = readers[col_active_readers[e]];
+                            let through = slope * scratch_outputs[offset];
+                            condensed.subtract(slots[e], through);
+                            rounding[row] += (through * inp_val).abs();
+                            slopes.push((row, column, through));
+                        }
                     }
-                }
-                if !condensed.factor() {
-                    return ControlFlow::Continue(BlockTileOutcome::Error {
-                        error: SyncBlockError::Singular {
-                            nodes: self.names_of(nodes),
-                        },
-                        evaluations,
-                        work_units,
-                        diag: None,
-                        elapsed_ns: elapsed(),
-                    });
+                    if !condensed.factor() {
+                        return ControlFlow::Continue(BlockTileOutcome::Error {
+                            error: SyncBlockError::Singular {
+                                nodes: self.names_of(nodes),
+                            },
+                            evaluations,
+                            work_units,
+                            diag: None,
+                            elapsed_ns: elapsed(),
+                        });
+                    }
                 }
                 if affine {
                     *kept_dt_s = self.dt_s;
@@ -1171,6 +1384,20 @@ impl<'a> WaveBlockKernel<'a> {
                 *value = -*value;
             }
             if !condensed.solve(residual) {
+                if watchdog_steps > 0 {
+                    watchdog_steps = 0;
+                    assembled = false;
+                    rounding.fill(0.0);
+                    if backtrack_local(
+                        &mut local_inputs,
+                        update_start,
+                        correction,
+                        &mut update_fraction,
+                        &mut iterations,
+                    ) {
+                        continue;
+                    }
+                }
                 return ControlFlow::Continue(BlockTileOutcome::Error {
                     error: SyncBlockError::Singular {
                         nodes: self.names_of(nodes),
@@ -1181,19 +1408,29 @@ impl<'a> WaveBlockKernel<'a> {
                     elapsed_ns: elapsed(),
                 });
             }
-            if can_backtrack {
+            if can_backtrack && watchdog_steps == 0 {
                 for (row, &index) in unknowns.iter().enumerate() {
                     let (pos, local) = unknown_loc[row];
-                    scale[row] = scale[row].max(residual[row].abs());
-                    floor[row] = self.config.absolute_tolerance
-                        + ROUNDING_UNITS * eps * scale[row]
+                    let mut wire_scale = if scale[row] > 0.0 {
+                        scale[row].max(residual[row].abs())
+                    } else {
+                        0.0
+                    };
+                    if self.input_is_energy_rate[index] {
+                        wire_scale = wire_scale.max(power_scale);
+                    }
+                    search_scale[row] = wire_scale;
+                    search_floor[row] = self.config.absolute_tolerance
+                        + ROUNDING_UNITS * eps * search_scale[row]
                         + ROUNDING_UNITS * eps * rounding[row];
                     if self.input_is_energy_rate[index] {
-                        floor[row] += ROUNDING_UNITS * eps * power_scale;
+                        search_floor[row] += ROUNDING_UNITS * eps * power_scale;
                     }
                     update_start[row] = local_inputs[pos][local];
                 }
-                preceding_merit = update_merit_local(&local_inputs, &local_outputs, scale, floor);
+                preceding_merit =
+                    update_merit_local(&local_inputs, &local_outputs, search_scale, search_floor);
+                correction.copy_from_slice(residual);
             }
             for (row, &(pos, local)) in unknown_loc.iter().enumerate() {
                 let index = unknowns[row];
@@ -1204,6 +1441,7 @@ impl<'a> WaveBlockKernel<'a> {
                 );
             }
             update_fraction = 1.0;
+            first_refusal = None;
         }
     }
 }

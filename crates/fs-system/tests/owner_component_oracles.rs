@@ -1099,6 +1099,7 @@ fn owner_registry_enforces_oracle_table() {
         "fs_thermal::component::ThermalTimeline",
         "fs_conduction::component::ConductionBody",
         "fs_gas::component::GasCavity",
+        "fs_material::conductor::component::OhmicResistor",
         "fs_dcontact::component::ContactInterface",
         "fs_nlmodal::component::ModalStructure",
         "fs_system::elements::electrical::IdealSwitch",
@@ -1116,6 +1117,409 @@ fn owner_registry_enforces_oracle_table() {
         assert!(
             matches!(err, LoweringError::MissingOracleRow { ref component, .. } if component == required),
             "expected MissingOracleRow for '{required}', got {err}"
+        );
+    }
+}
+
+// ============================================================================
+// 10. fs_material::conductor::component::OhmicResistor — Joule R(T) Heating,
+//     Runaway Threshold I_crit, Out-of-Domain Refusal, and .fsim Lowering
+// ============================================================================
+
+#[test]
+fn ohmic_resistor_joule_heating_and_runaway_order() {
+    use std::collections::BTreeSet;
+
+    use fs_matdb::PropertyKey;
+    use fs_material::conductor::component::{OhmicResistor, Terminals};
+    use fs_material::conductor::graph::MaterialOhmicNode;
+    use fs_material::conductor::{ElectricalPropertyBasis, resolve_conductor_state_with_property};
+    use fs_material::state_point::MaterialPropertySelection;
+    use fs_qty::{Dims, QtyAny};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource, DraftPartDecl,
+        DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, PhysicsDomain,
+        PrimitiveShape, SourceDecl, SourceTarget, StepPolicy, TimeHistory, TimePlan, TimeScheme,
+    };
+    use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+    use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, Scenario};
+    use fs_system::elements::HeatCapacity;
+    use fs_system::lowering::CardStore;
+    use fs_system::SystemError;
+
+    let name = canonical_component_name::<OhmicResistor>();
+    assert_eq!(name, "fs_material::conductor::component::OhmicResistor");
+
+    let pack_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/system/nickel200/nickel-200-annealed.fsmcdpk");
+    let pack = NormalizedMaterialCardPack::from_bytes(
+        &std::fs::read(&pack_path).expect("read nickel-200-annealed.fsmcdpk"),
+    )
+    .expect("decode nickel-200-annealed.fsmcdpk");
+    let card = pack.card();
+
+    // Primary-source Nickel-200 constants and exact linear knot segment [293.15, 373.15] K:
+    // rho = 8890 kg/m^3, c_p = 456 J/(kg*K),
+    // rho_e(293.15 K) = 9.6e-8 Ohm*m, rho_e(373.15 K) = 1.30e-7 Ohm*m.
+    let t0 = 293.15_f64;
+    let length_m = 1.0_f64;
+    let area_m2 = 2.0e-7_f64; // Box 1.0 m x 0.5 mm x 0.4 mm
+    let cap_j_k = 8890.0 * (length_m * area_m2) * 456.0;
+    let rho0 = 9.6e-8_f64;
+    let rho1 = 1.30e-7_f64;
+    let alpha = (rho1 - rho0) / (80.0 * rho0);
+    let r0 = rho0 * length_m / area_m2;
+
+    let build_node = |terminals: Terminals| {
+        let qs_temp = QuantitySpec::semantic(SemanticType::new(
+            QuantityKind::AbsoluteTemperature,
+            ValueForm::Static,
+        ));
+        let dimless = QuantitySpec::dimensional(Dims::NONE);
+        let qp = QueryPoint::new()
+            .with_quantity("temperature", qs_temp, t0)
+            .unwrap()
+            .with_quantity("engineering-reference-model", dimless, 1.0)
+            .unwrap()
+            .with_quantity("source-specimens-matched", dimless, 0.0)
+            .unwrap()
+            .with_quantity("annealed-material", dimless, 1.0)
+            .unwrap()
+            .with_quantity("source-constant-temperature-known", dimless, 0.0)
+            .unwrap()
+            .with_quantity("source-constant-heat-treatment-known", dimless, 0.0)
+            .unwrap();
+        let basis = ElectricalPropertyBasis::Resistivity;
+        let key = PropertyKey::new("electrical-resistivity", basis.dimensions());
+        let resolved = resolve_conductor_state_with_property(
+            card,
+            &qp,
+            MaterialPropertySelection::SingleClaimOnly,
+            basis,
+            &key,
+        )
+        .expect("resolve Nickel-200 resistivity");
+        let node =
+            MaterialOhmicNode::try_new(card, resolved, "temperature", [173.15, 1373.15], length_m, area_m2)
+                .expect("MaterialOhmicNode");
+        OhmicResistor::new(node, terminals).expect("OhmicResistor")
+    };
+
+    // 1a. Constant-voltage PTC Joule heating: C dT/dt = V^2 / (R_0 (1 + alpha (T - T_0))).
+    // Exact closed form: T(t) = T_0 + (sqrt(1 + 2 * alpha * V^2 * t / (C * R_0)) - 1) / alpha.
+    // On a linear R(T) segment, midpoint is algebraically exact to floating-point roundoff!
+    let v_drive = 1.0_f64;
+    let horizon_v = 15.0_f64;
+    let exact_temp_v = |t: f64| {
+        t0 + ((1.0 + 2.0 * alpha * v_drive * v_drive * t / (cap_j_k * r0)).sqrt() - 1.0) / alpha
+    };
+    {
+        let mut b = SystemBuilder::new();
+        let wire = b
+            .add_with_tangent("wire", build_node(Terminals::Voltage), ())
+            .unwrap();
+        let body = b
+            .add_with_tangent("body", HeatCapacity::new(cap_j_k).unwrap(), t0)
+            .unwrap();
+        let pa = b.port(wire, "a").unwrap();
+        let pb = b.port(wire, "b").unwrap();
+        let wh = b.port(wire, "heat").unwrap();
+        let bh = b.port(body, "heat").unwrap();
+        b.boundary(pa, Box::new(move |_, _, out| out[0] = v_drive))
+            .unwrap();
+        b.boundary(pb, Box::new(|_, _, out| out[0] = 0.0)).unwrap();
+        b.common_effort(bh, &[wh]).unwrap();
+        let mut sys = b.seal().unwrap();
+        assert!(sys.guess(wh, &[t0]));
+        let dt = horizon_v / 32.0;
+        with_cx(1001, |cx| {
+            for _ in 0..32 {
+                sys.step(dt, cx).expect("voltage Joule step");
+            }
+        });
+        let got_t = *sys.state::<f64>(body).unwrap();
+        let want_t = exact_temp_v(horizon_v);
+        assert!(
+            (got_t - want_t).abs() <= 1.0e-10,
+            "voltage PTC exactness: got {got_t} vs exact {want_t}"
+        );
+        assert!(
+            sys.ledger().energy_residual_j().abs() <= 1.0e-12,
+            "energy residual = {}",
+            sys.ledger().energy_residual_j()
+        );
+    }
+
+    // 1b. Constant-current exponential heating convergence ladder:
+    // C dT/dt = I^2 R_0 (1 + alpha (T - T_0)), exact T(t) = T_0 + (exp(lambda t) - 1) / alpha.
+    // Midpoint (1,1) Pade approximant has exact 2nd-order O(dt^2) truncation error.
+    let i_ladder = 6.0_f64;
+    let horizon_i = 2.0_f64;
+    let lambda_i = i_ladder * i_ladder * r0 * alpha / cap_j_k;
+    let exact_temp_i = |t: f64| t0 + ((lambda_i * t).exp() - 1.0) / alpha;
+    let steps_ladder = [4_usize, 8, 16, 32];
+    let mut errors = Vec::with_capacity(steps_ladder.len());
+    for &n_steps in &steps_ladder {
+        let mut b = SystemBuilder::new();
+        let wire = b
+            .add_with_tangent("wire", build_node(Terminals::Current), ())
+            .unwrap();
+        let body = b
+            .add_with_tangent("body", HeatCapacity::new(cap_j_k).unwrap(), t0)
+            .unwrap();
+        let pa = b.port(wire, "a").unwrap();
+        let pb = b.port(wire, "b").unwrap();
+        let wh = b.port(wire, "heat").unwrap();
+        let bh = b.port(body, "heat").unwrap();
+        b.boundary(pa, Box::new(move |_, _, out| out[0] = i_ladder))
+            .unwrap();
+        b.boundary(pb, Box::new(|_, _, out| out[0] = 0.0)).unwrap();
+        b.common_effort(bh, &[wh]).unwrap();
+        let mut sys = b.seal().unwrap();
+        assert!(sys.guess(wh, &[t0]));
+        let dt = horizon_i / n_steps as f64;
+        with_cx(1005 + n_steps as u64, |cx| {
+            for _ in 0..n_steps {
+                sys.step(dt, cx).expect("current Joule step");
+            }
+        });
+        let got_t = *sys.state::<f64>(body).unwrap();
+        let want_t = exact_temp_i(horizon_i);
+        assert!(got_t > t0 + 40.0 && got_t < 373.15, "got_t={got_t}");
+        assert!(sys.ledger().energy_residual_j().abs() <= 1.0e-12);
+        errors.push((got_t - want_t).abs());
+    }
+    let mut orders = Vec::new();
+    for pair in errors.windows(2) {
+        orders.push((pair[0] / pair[1]).log2());
+    }
+    let observed_order = *orders.last().unwrap();
+    println!(
+        "{{\"oracle_row\":\"{name}\",\"case\":\"joule-current-exponential\",\"expected\":2.000000,\"observed\":{observed_order:.6},\"tol\":{ORDER_TOL:.6},\"errors\":{errors:?}}}"
+    );
+    assert!(
+        (observed_order - 2.0).abs() <= ORDER_TOL,
+        "expected 2nd-order convergence on Joule R(T) current ODE, got {observed_order:.6} (errors={errors:?})"
+    );
+
+    // 2. Constant-current thermal runaway threshold I_crit = sqrt(G / (R_0 * alpha))
+    //    with ambient cooling conductance G = 0.05 W/K.
+    let g_cool = 0.05_f64;
+    let i_crit = (g_cool / (r0 * alpha)).sqrt();
+    for (label, current_a, t_end, tol_k) in [
+        ("subcritical", 0.7 * i_crit, 5.0_f64, 5.0e-4),
+        ("supercritical", 1.4 * i_crit, 2.0_f64, 5.0e-3),
+    ] {
+        let mut b = SystemBuilder::new();
+        let wire = b
+            .add_with_tangent("wire", build_node(Terminals::Current), ())
+            .unwrap();
+        let body = b
+            .add_with_tangent("body", HeatCapacity::new(cap_j_k).unwrap(), t0)
+            .unwrap();
+        let cool = b
+            .add_with_tangent("cool", Conductance::new(g_cool).unwrap(), ())
+            .unwrap();
+        let pa = b.port(wire, "a").unwrap();
+        let pb = b.port(wire, "b").unwrap();
+        let wh = b.port(wire, "heat").unwrap();
+        let bh = b.port(body, "heat").unwrap();
+        let ca = b.port(cool, "a").unwrap();
+        let cb = b.port(cool, "b").unwrap();
+        b.boundary(pa, Box::new(move |_, _, out| out[0] = current_a))
+            .unwrap();
+        b.boundary(pb, Box::new(|_, _, out| out[0] = 0.0)).unwrap();
+        b.boundary(cb, Box::new(move |_, _, out| out[0] = t0))
+            .unwrap();
+        b.common_effort(bh, &[wh, ca]).unwrap();
+        let mut sys = b.seal().unwrap();
+        assert!(sys.guess(wh, &[t0]));
+        assert!(sys.guess(ca, &[t0]));
+        let n_steps = 200_usize;
+        let dt = t_end / n_steps as f64;
+        with_cx(1020, |cx| {
+            for _ in 0..n_steps {
+                sys.step(dt, cx).expect("runaway regime step");
+            }
+        });
+        let got_t = *sys.state::<f64>(body).unwrap();
+        let a_lin = (current_a * current_a * r0 * alpha - g_cool) / cap_j_k;
+        let q0 = current_a * current_a * r0;
+        let want_t = t0 + (q0 / (cap_j_k * a_lin)) * ((a_lin * t_end).exp() - 1.0);
+        assert!(got_t < 373.15, "{label}: stayed inside linear knot segment ({got_t})");
+        assert!(
+            (got_t - want_t).abs() <= tol_k,
+            "{label}: got {got_t} vs exact {want_t} (diff {})",
+            (got_t - want_t).abs()
+        );
+        assert!(sys.ledger().energy_residual_j().abs() <= 1.0e-12);
+    }
+
+    // 3. Planted runaway past 1373.15 K triggers a typed out-of-domain refusal (no extrapolation).
+    {
+        let mut b = SystemBuilder::new();
+        let wire = b
+            .add_with_tangent("wire", build_node(Terminals::Current), ())
+            .unwrap();
+        let body = b
+            .add_with_tangent("body", HeatCapacity::new(cap_j_k).unwrap(), 1350.0)
+            .unwrap();
+        let pa = b.port(wire, "a").unwrap();
+        let pb = b.port(wire, "b").unwrap();
+        let wh = b.port(wire, "heat").unwrap();
+        let bh = b.port(body, "heat").unwrap();
+        b.boundary(pa, Box::new(|_, _, out| out[0] = 20.0)).unwrap();
+        b.boundary(pb, Box::new(|_, _, out| out[0] = 0.0)).unwrap();
+        b.common_effort(bh, &[wh]).unwrap();
+        let mut sys = b.seal().unwrap();
+        assert!(sys.guess(wh, &[1350.0]));
+        let mut refused = false;
+        with_cx(1030, |cx| {
+            for _ in 0..20 {
+                match sys.step(0.5, cx) {
+                    Ok(_) => {}
+                    Err(SystemError::Component { node, .. }) if node == "wire" => {
+                        refused = true;
+                        break;
+                    }
+                    Err(other) => panic!("unexpected error on runaway limit: {other}"),
+                }
+            }
+        });
+        assert!(refused, "runaway past 1373.15 K must produce typed OhmicResistor refusal");
+    }
+
+    // 4. Declarative DraftAssembly lowering via owners::ohmic for both voltage and current drives.
+    let mut cards = CardStore::new();
+    let card_hash = cards.insert_material(card.clone());
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut reg).expect("register owner defaults");
+
+    for (port_name, drive_qty, exact_end) in [
+        ("voltage", QtyAny::new(v_drive, Dims([2, 1, -3, 0, -1, 0])), exact_temp_v(horizon_v)),
+        (
+            "current",
+            QtyAny::new(2.0, Dims([0, 0, 0, 0, 1, 0])),
+            t0 + (((2.0 * 2.0 * r0 * alpha * 5.0) / cap_j_k).exp() - 1.0) / alpha,
+        ),
+    ] {
+        let horizon = if port_name == "voltage" { horizon_v } else { 5.0 };
+        let dt = horizon / 64.0;
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly(&format!("ohmic_wire_{port_name}")))
+            .unwrap();
+        let wire_id = catalog
+            .declare(EntityDeclaration::part(root, "wire"))
+            .unwrap();
+        let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
+        let mat_ref = MaterialRef {
+            card: card_hash,
+            query_point: vec![
+                (ParameterKey::new("temperature", temp_dims), QtyAny::new(t0, temp_dims)),
+                (
+                    ParameterKey::new("engineering-reference-model", Dims::NONE),
+                    QtyAny::dimensionless(1.0),
+                ),
+                (
+                    ParameterKey::new("source-specimens-matched", Dims::NONE),
+                    QtyAny::dimensionless(0.0),
+                ),
+                (
+                    ParameterKey::new("annealed-material", Dims::NONE),
+                    QtyAny::dimensionless(1.0),
+                ),
+                (
+                    ParameterKey::new("source-constant-temperature-known", Dims::NONE),
+                    QtyAny::dimensionless(0.0),
+                ),
+                (
+                    ParameterKey::new("source-constant-heat-treatment-known", Dims::NONE),
+                    QtyAny::dimensionless(0.0),
+                ),
+            ],
+            frame: FrameId(0),
+            layer: None,
+            unknown: vec![],
+        };
+        let mut env = DraftEnvironment::earth_lab_air();
+        env.base.ambient_temperature = QtyAny::new(t0, temp_dims);
+        let scenario = Scenario::new(&format!("ohmic_wire_{port_name}"), 1, env.base.clone());
+        let draft = DraftAssembly::admit(
+            DraftAssemblyInput {
+                name: format!("ohmic_wire_{port_name}"),
+                root,
+                catalog,
+                reference_state: Some(ReferenceState::Assembled),
+                environment: env,
+                time_plan: TimePlan {
+                    horizon: QtyAny::new(horizon, Dims([0, 0, 1, 0, 0, 0])),
+                    step_policy: StepPolicy::Fixed {
+                        dt: QtyAny::new(dt, Dims([0, 0, 1, 0, 0, 0])),
+                    },
+                    default_sample_rate: QtyAny::new(1.0 / dt, Dims([0, 0, -1, 0, 0, 0])),
+                    scheme: TimeScheme::Explicit,
+                },
+                parts: vec![DraftPartDecl {
+                    entity: wire_id,
+                    name: "wire".into(),
+                    kind: DraftPartKind::Solid,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(1.0, Dims([1, 0, 0, 0, 0, 0])),
+                        ly: QtyAny::new(5.0e-4, Dims([1, 0, 0, 0, 0, 0])),
+                        lz: QtyAny::new(4.0e-4, Dims([1, 0, 0, 0, 0, 0])),
+                    }),
+                    materials: vec![mat_ref],
+                    physics: BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Electromagnetics]),
+                    fidelity: FidelityPolicy {
+                        rungs: vec![FidelityRung::Lumped],
+                        error_budget: FidelityErrorBudget {
+                            relative_tol: 1.0e-6,
+                            absolute_tol: QtyAny::dimensionless(1.0e-12),
+                            max_work_units: Some(128),
+                        },
+                    },
+                    uncertainty: vec![],
+                    initial: None,
+                }],
+                joints: Vec::new(),
+                gear_meshes: Vec::new(),
+                interfaces: Vec::new(),
+                sources: vec![SourceDecl {
+                    name: "drive".into(),
+                    target: SourceTarget::Port {
+                        entity: wire_id,
+                        port: port_name.into(),
+                    },
+                    history: TimeHistory::Constant(drive_qty),
+                }],
+                probes: Vec::new(),
+                controllers: Vec::new(),
+            },
+            &scenario,
+        )
+        .expect("admit ohmic wire draft");
+
+        let mut lowered = reg.lower(&draft, &cards).expect("lower ohmic wire draft");
+        lowered
+            .receipt
+            .verify_completeness()
+            .expect("ohmic lowering provenance receipt must be complete");
+        with_cx(1040, |cx| {
+            for _ in 0..64 {
+                lowered.system.step(dt, cx).expect("lowered ohmic step");
+            }
+        });
+        let therm_node = lowered.node_map["wire.thermal"];
+        let got_t = *lowered.system.state::<f64>(therm_node).unwrap();
+        assert!(
+            (got_t - exact_end).abs() <= 5.0e-3,
+            "lowered {port_name}: got {got_t} vs exact {exact_end}"
+        );
+        assert!(
+            lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12,
+            "lowered {port_name} energy residual: {}",
+            lowered.system.ledger().energy_residual_j()
         );
     }
 }

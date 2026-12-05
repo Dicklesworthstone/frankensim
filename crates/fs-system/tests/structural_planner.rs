@@ -241,13 +241,18 @@ fn plan_hash_is_deterministic_invariant_across_steps_and_sensitive_to_graph_and_
 
     assert_eq!(plan_damped.blocks[0].class, BlockClass::Smooth);
     assert!(!plan_damped.blocks[0].affine_cached);
+    assert!(plan_damped.blocks[0].linear_core_cached);
     assert_eq!(plan_damped.blocks[0].total_unknowns, 18);
-    assert_eq!(plan_damped.blocks[0].kept_unknowns, 4);
-    assert_eq!(plan_damped.blocks[0].tear_variables.len(), 4);
+    assert_eq!(plan_damped.blocks[0].kept_unknowns, 3);
+    assert_eq!(plan_damped.blocks[0].tear_variables.len(), 3);
     assert!(
         plan_damped.blocks[0]
-            .tear_variables
+            .substituted_variables
             .contains(&"body.heat".to_owned())
+    );
+    assert_eq!(
+        plan_damped.blocks[0].cost.estimated_dense_flops_per_factor,
+        0
     );
 }
 

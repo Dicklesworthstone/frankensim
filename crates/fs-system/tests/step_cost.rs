@@ -15,8 +15,8 @@ use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::{Class, Component, PortSpec, PortTangent, Proposal};
 use fs_system::elements::{
-    Damper, ElementError, Force, GasVolume, HeatCapacity, Mass, Motion, Restriction, SourceAccount,
-    Spring, Waveform,
+    Admittance, Damper, DissipationLaw, ElementError, Force, GasVolume, HeatCapacity, Mass, Motion,
+    Restriction, SourceAccount, Spring, Waveform,
 };
 use fs_system::{NodeId, RouteTemperature, System, SystemBuilder, SystemError};
 
@@ -462,11 +462,17 @@ impl StarHand {
 
 #[test]
 fn the_plan_solves_for_what_closes_the_loops_and_substitutes_the_copies() {
-    // The line is one loop. A force sum for each mass and the body's heat
-    // sum are solved together; every end rate of a spring, a damper or the
-    // force, and every damper's temperature, is a copy and follows.
+    // The line is one loop. With port-level sparsity (`output_input_mask`),
+    // a constant-damping damper's forces and heat do not depend on its thermal
+    // port's temperature, so the body's heat sum is a strict feedforward
+    // follower of the `n` mechanical force sums (`kept = n`, and the linear
+    // mechanical Schur complement is cached across constant-dt steps).
     for n in [1_usize, 4, 48] {
-        assert_eq!(line(n, true).0.plan_loops(), [(6 * n, n + 1)], "{n} masses, damped");
+        let (damped, _, _) = line(n, true);
+        assert_eq!(damped.plan_loops(), [(6 * n, n)], "{n} masses, damped");
+        let plan = damped.execution_plan();
+        assert!(plan.blocks[0].linear_core_cached, "{n} masses, damped");
+        assert_eq!(plan.blocks[0].cost.estimated_dense_flops_per_factor, 0);
         assert_eq!(line(n, false).0.plan_loops(), [(3 * n, n)], "{n} masses");
     }
     // Modes that meet at one contact: the contact's rate alone, whatever
@@ -544,10 +550,13 @@ fn heat_routed_at_an_equivalent_temperature_costs_no_iteration_more() {
     for n in [1_usize, 4, 9] {
         let (mut routed, masses, bodies) = build(n, Heat::Routed, None);
         let (mut shared, _, _) = build(n, Heat::Shared, None);
-        // Kept: the force sums and the two bodies' heat sums; with one
-        // damper, its temperature in place of the two sums it feeds.
-        let kept = n + if n == 1 { 1 } else { 2 };
-        assert_eq!(routed.plan_loops(), [(6 * n + 1, kept)], "{n} masses");
+        // Port-level sparsity knows constant-c dampers do not read body
+        // temperatures into forces or heat, so both routed thermal bodies and
+        // the RouteTemperature drivers stay strictly in the feedforward tail:
+        // only the `n` mechanical force sums are kept, and their LU factors
+        // remain cached across constant-dt steps.
+        assert_eq!(routed.plan_loops(), [(6 * n + 1, n)], "{n} masses");
+        assert!(routed.execution_plan().blocks[0].linear_core_cached, "{n} masses");
         let mut hand = Hand::new(n, true);
         with_cx(|cx| {
             for step in 0..300 {
@@ -988,6 +997,206 @@ fn affine_line_tears_on_outputs_allocates_nothing_and_matches_fresh_replay() {
         fresh.ledger().energy_residual_j().to_bits()
     );
     assert!(kept.ledger().energy_residual_j().abs() <= 1.0e-12);
+}
+
+#[derive(Debug)]
+struct ThermalViscosityLaw;
+
+impl DissipationLaw for ThermalViscosityLaw {
+    fn factor(&self, kelvin: f64, _flow: f64) -> Result<(f64, [f64; 2]), String> {
+        if !(250.0..=500.0).contains(&kelvin) {
+            return Err("out of temperature range".into());
+        }
+        // Viscosity depends linearly on temperature -> bidirectional thermal-mechanical coupling.
+        Ok((1.0 + 0.02 * (kelvin - 300.0), [0.02, 0.0]))
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        words.push(u64::from_le_bytes(*b"tvisc001"));
+    }
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.15.7`:
+/// 1. 48-mass damped chain caches mechanical Schur-complement LU factors across
+///    constant-dt steps with bitwise parity against fresh replay, `<= 1e-12`
+///    parity vs hand midpoint loop, `<= 1e-12 J` ledger closure, and 0 warm
+///    allocations.
+/// 2. Temperature-dependent viscosity (`Damper::following`) stays genuinely
+///    coupled (`linear_core_cached == false`, `kept == n + 1`, distinct
+///    `plan_hash`).
+/// 3. Constant-conductance `Admittance` + `HeatCapacity` also qualifies for
+///    `linear_core_cached`.
+#[test]
+fn damped_chain_caches_linear_core_factors_bitwise_with_zero_allocs_and_t_dependent_stays_coupled() {
+    let n = 48_usize;
+    let (mut cached, masses_c, body_c) = line(n, true);
+    let (mut fresh, masses_f, body_f) = line(n, true);
+    let mut hand = Hand::new(n, true);
+
+    let plan = cached.execution_plan();
+    assert_eq!(plan.blocks[0].kept_unknowns, n);
+    assert!(plan.blocks[0].linear_core_cached);
+    assert!(!plan.blocks[0].affine_cached);
+    assert_eq!(plan.blocks[0].cost.estimated_dense_flops_per_factor, 0);
+    assert!(plan.explain().contains("linear_core=true"));
+    assert!(plan.to_canonical_json().contains("\"linear_core_cached\":true"));
+
+    with_cx(|cx| {
+        // Warm step 0 populates linear-core cache.
+        cached.step(DT_S, cx).unwrap();
+        fresh.step(DT_S, cx).unwrap();
+        hand.step();
+
+        let allocs = allocations_of(|| {
+            for _ in 0..80 {
+                cached.step(DT_S, cx).unwrap();
+            }
+        });
+        assert_eq!(allocs, 0, "warm linear_core_cached steps must allocate 0 bytes");
+
+        for _ in 0..80 {
+            fresh.invalidate_caches();
+            fresh.step(DT_S, cx).unwrap();
+            hand.step();
+        }
+    });
+
+    for ((&mc, &mf), &expected_v) in masses_c.iter().zip(&masses_f).zip(&hand.velocity) {
+        let sc = cached.state::<Motion>(mc).unwrap();
+        let sf = fresh.state::<Motion>(mf).unwrap();
+        assert_eq!(sc.position_m.to_bits(), sf.position_m.to_bits());
+        assert_eq!(sc.velocity_m_s.to_bits(), sf.velocity_m_s.to_bits());
+        assert!((sc.velocity_m_s - expected_v).abs() <= 1.0e-12);
+    }
+    let tc = *cached.state::<f64>(body_c).unwrap();
+    let tf = *fresh.state::<f64>(body_f).unwrap();
+    assert_eq!(tc.to_bits(), tf.to_bits());
+    assert!((tc - hand.kelvin).abs() <= 1.0e-11);
+    assert_eq!(
+        cached.ledger().energy_residual_j().to_bits(),
+        fresh.ledger().energy_residual_j().to_bits()
+    );
+    assert!(cached.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // Temperature-dependent viscosity MUST stay coupled (`linear_core_cached == false`,
+    // `kept == n + 1`, distinct `plan_hash`).
+    let mut b_t = SystemBuilder::new();
+    let m0 = b_t
+        .add_with_tangent(
+            "mass0",
+            Mass::new(MASS_KG).unwrap(),
+            Motion {
+                position_m: 0.0,
+                velocity_m_s: 0.0,
+            },
+        )
+        .unwrap();
+    let sp = b_t
+        .add_with_tangent("spring0", Spring::new(STIFFNESS_N_M, 0.0).unwrap(), 0.0)
+        .unwrap();
+    let dm = b_t
+        .add_with_tangent(
+            "damper0",
+            Damper::new(DAMPING_N_S_M)
+                .unwrap()
+                .following(Arc::new(ThermalViscosityLaw)),
+            (),
+        )
+        .unwrap();
+    let bd = b_t
+        .add_with_tangent("body", HeatCapacity::new(BODY_J_K).unwrap(), 300.0)
+        .unwrap();
+    let pu = b_t
+        .add_with_tangent(
+            "push",
+            Force::new(Waveform::constant(FORCE_N).unwrap()),
+            SourceAccount::default(),
+        )
+        .unwrap();
+    b_t.boundary(
+        b_t.port(sp, "b").unwrap(),
+        Box::new(|_, _, v| v[0] = 0.0),
+    )
+    .unwrap();
+    b_t.boundary(
+        b_t.port(dm, "b").unwrap(),
+        Box::new(|_, _, v| v[0] = 0.0),
+    )
+    .unwrap();
+    b_t.common_flow(
+        b_t.port(m0, "p").unwrap(),
+        &[
+            b_t.port(pu, "p").unwrap(),
+            b_t.port(sp, "a").unwrap(),
+            b_t.port(dm, "a").unwrap(),
+        ],
+    )
+    .unwrap();
+    b_t.common_effort(b_t.port(bd, "heat").unwrap(), &[b_t.port(dm, "heat").unwrap()])
+        .unwrap();
+    let mut coupled_t = b_t.seal().unwrap();
+    assert!(coupled_t.guess(coupled_t.port(dm, "heat").unwrap(), &[300.0]));
+    let plan_t = coupled_t.execution_plan();
+    let (plain_1, _, _) = line(1, true);
+    let plan_1 = plain_1.execution_plan();
+    assert_eq!(plan_t.blocks[0].kept_unknowns, 2);
+    assert!(!plan_t.blocks[0].linear_core_cached);
+    assert_ne!(plan_t.plan_hash, plan_1.plan_hash);
+    with_cx(|cx| {
+        for _ in 0..20 {
+            coupled_t.step(DT_S, cx).unwrap();
+        }
+    });
+    assert!(coupled_t.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // Constant-conductance Admittance + HeatCapacity + Capacitor-like Storage
+    // also caches linear electrical core factors (`linear_core_cached == true`).
+    let mut b_e = SystemBuilder::new();
+    let cap = b_e
+        .add_with_tangent(
+            "cap",
+            fs_system::elements::Storage::in_domain(
+                fs_ports::PortKind::ElectricalVoltageCurrent,
+                0.01,
+            )
+            .unwrap(),
+            0.05,
+        )
+        .unwrap();
+    let adm = b_e
+        .add_with_tangent(
+            "adm",
+            Admittance::in_domain(fs_ports::PortKind::ElectricalVoltageCurrent, 0.25).unwrap(),
+            (),
+        )
+        .unwrap();
+    let body_e = b_e
+        .add_with_tangent("body", HeatCapacity::new(50.0).unwrap(), 300.0)
+        .unwrap();
+    b_e.boundary(
+        b_e.port(adm, "b").unwrap(),
+        Box::new(|_, _, v| v[0] = 0.0),
+    )
+    .unwrap();
+    b_e.bond(b_e.port(cap, "p").unwrap(), b_e.port(adm, "a").unwrap())
+        .unwrap();
+    b_e.bond(b_e.port(body_e, "heat").unwrap(), b_e.port(adm, "heat").unwrap())
+        .unwrap();
+    let mut elec = b_e.seal().unwrap();
+    assert!(elec.guess(elec.port(adm, "heat").unwrap(), &[300.0]));
+    let plan_e = elec.execution_plan();
+    assert!(plan_e.blocks[0].linear_core_cached);
+    assert_eq!(plan_e.blocks[0].kept_unknowns, 1);
+    with_cx(|cx| {
+        elec.step(DT_S, cx).unwrap();
+        let allocs = allocations_of(|| {
+            for _ in 0..40 {
+                elec.step(DT_S, cx).unwrap();
+            }
+        });
+        assert_eq!(allocs, 0);
+    });
+    assert!(elec.ledger().energy_residual_j().abs() <= 1.0e-12);
 }
 
 #[test]

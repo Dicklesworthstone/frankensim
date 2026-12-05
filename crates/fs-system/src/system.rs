@@ -2292,7 +2292,10 @@ impl SystemBuilder {
                     block,
                     &drivers,
                     &input_owner,
+                    &input_start,
                     &output_start,
+                    &self.nodes,
+                    &self.layouts,
                     affine,
                     single_line_node,
                     affine_line_nodes,
@@ -2616,15 +2619,23 @@ struct BlockWork {
     condensed: Condensed,
     /// Per unknown, the part of `readers` that reads its owner's outputs.
     column_readers: Vec<Range<usize>>,
+    /// Packed reader indices into `readers` after filtering by
+    /// `Component::output_input_mask`, indexed per column by
+    /// `col_active_ranges`.
+    col_active_readers: Vec<usize>,
+    col_active_ranges: Vec<Range<usize>>,
+    /// Parallel to `col_active_readers`: true when this `(row, col)` Jacobian
+    /// entry has a constant value at fixed `dt_s` (`Driver::Linear` +
+    /// `has_tangent` + `output_nonlinear_mask` bit cleared).
+    entry_static_linear: Vec<bool>,
     /// `(row, position in the owner's outputs, slope)` for every term of a
     /// driver of the block, grouped by the component whose output it
     /// reads, in row order and then in the driver's order. The slope of a
     /// driver that is not linear is remade before every assembly.
     readers: Vec<(usize, usize, f64)>,
-    /// Per unknown, where the Jacobian keeps the entry of each of its
-    /// readers: `slots[slot_start[column]..]`, in the readers' order.
+    /// Per active entry in `col_active_readers`, where `condensed` keeps its
+    /// entry in the Jacobian.
     slots: Vec<usize>,
-    slot_start: Vec<usize>,
     /// Condensed factorization with a single load-line owner's columns left
     /// out, used for load-line compliance and Woodbury tearing.
     line_condensed: Condensed,
@@ -2652,6 +2663,37 @@ struct BlockWork {
     /// on `dt_s` alone.
     affine_line: bool,
     kept_line_dt_s: f64,
+    /// True when `!affine && line_tear.is_none()` and port-level sparsity
+    /// proves every dynamic (nonlinear or varying-driver) Jacobian entry lies
+    /// strictly in the feedforward follower tail (`!reaches_kept[row]`), so the
+    /// kept Schur-complement LU factors and all static-linear Jacobian entries
+    /// depend on `dt_s` alone and are cached across iterations and steps.
+    linear_core_cached: bool,
+    /// Number of static-linear entries stored at the front of `slopes` when
+    /// `linear_core_cached` holds valid factors for `kept_linear_dt_s`.
+    linear_slopes_len: usize,
+    /// Columns that own at least one dynamic active reader (evaluated on warm
+    /// linear-core-cached iterations instead of all `m` columns).
+    dynamic_cols: Vec<usize>,
+    /// Per entry of `dynamic_cols`, slice into `dynamic_entries` holding
+    /// `(reader_idx, condensed_slot)` for that column's dynamic entries only.
+    dynamic_col_ranges: Vec<Range<usize>>,
+    dynamic_entries: Vec<(usize, usize)>,
+    /// Unique `condensed` slots that receive at least one dynamic entry, and
+    /// their static-linear baseline sum captured once per `dt_s`.
+    dynamic_slots: Vec<usize>,
+    dynamic_slot_base: Vec<f64>,
+    /// Pre-allocated scratch holding `(row, col, slot, through)` for dynamic
+    /// entries during cold linear-core assembly so static-linear entries land
+    /// first in `slopes` and `dynamic_slot_base` captures the pure linear sum.
+    dynamic_scratch: Vec<(usize, usize, usize, f64)>,
+    /// Per column of a mixed nonlinear block without `linear_core_cached`:
+    /// non-empty slice into `linear_col_outputs` when the column belongs to an
+    /// active `Class::ExactLinear` owner with a declared `PortTangent`, so its
+    /// output derivatives are evaluated once per `dt_s` and reused bit-for-bit.
+    linear_col_ranges: Vec<Range<usize>>,
+    linear_col_outputs: Vec<f64>,
+    kept_linear_dt_s: f64,
     /// The Jacobian's entries off the identity as `(row, column, value)`,
     /// in the order the most recent assembly formed them: how the target
     /// of wire `row` moves with input `column`. An affine block reuses
@@ -2692,6 +2734,8 @@ impl BlockWork {
     fn invalidate_caches(&mut self) {
         self.kept_dt_s = f64::NAN;
         self.kept_line_dt_s = f64::NAN;
+        self.kept_linear_dt_s = f64::NAN;
+        self.linear_slopes_len = 0;
         self.found.clear();
     }
 
@@ -2709,16 +2753,27 @@ impl BlockWork {
             + self.kind_rounding.len()
             + self.fp_current.len()
             + self.fp_image.len()
-            + self.fp_next.len())
+            + self.fp_next.len()
+            + self.dynamic_slot_base.len()
+            + self.linear_col_outputs.len())
             * size_of::<f64>();
-        let structural = self.column_readers.len() * size_of::<Range<usize>>()
+        let structural = (self.column_readers.len()
+            + self.col_active_ranges.len()
+            + self.dynamic_col_ranges.len()
+            + self.linear_col_ranges.len())
+            * size_of::<Range<usize>>()
+            + self.entry_static_linear.len() * size_of::<bool>()
             + self.readers.len() * size_of::<(usize, usize, f64)>()
-            + (self.slots.len()
-                + self.slot_start.len()
+            + (self.col_active_readers.len()
+                + self.slots.len()
                 + self.line_slots.len()
                 + self.line_slot_start.len()
-                + self.varying_terms.len())
+                + self.varying_terms.len()
+                + self.dynamic_cols.len()
+                + self.dynamic_slots.len())
                 * size_of::<usize>()
+            + self.dynamic_entries.len() * size_of::<(usize, usize)>()
+            + self.dynamic_scratch.capacity() * size_of::<(usize, usize, usize, f64)>()
             + self.varying.len() * size_of::<(usize, Range<usize>)>()
             + self.slots.len() * size_of::<(usize, usize, f64)>();
         let found = self.found.inputs.len() * size_of::<f64>()
@@ -2732,12 +2787,15 @@ impl BlockWork {
     }
     /// Workspaces and reader lists of `block`. `affine` says whether every
     /// component of it is exactly linear and declares its tangent.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn plan(
         block: &Block,
         drivers: &[Driver],
         input_owner: &[usize],
+        input_start: &[usize],
         output_start: &[usize],
+        nodes: &[NodeSlot],
+        layouts: &[PortLayout],
         affine: bool,
         line_node: Option<usize>,
         affine_line_nodes: bool,
@@ -2794,14 +2852,62 @@ impl BlockWork {
                 of_node[position].clone()
             })
             .collect();
-        // Column `j` of the Jacobian has an entry in every row that reads
-        // an output of the component unknown `j` is an input of.
-        let pattern: Vec<Vec<usize>> = column_readers
+        let block_is_affine = affine && varying.is_empty();
+        // Filter each column's readers by `Component::output_input_mask` and
+        // tag each active reader with whether its entry is constant at fixed
+        // `dt_s` (`output_nonlinear_mask` bit cleared + `Driver::Linear` +
+        // `has_tangent`).
+        let mut col_active_readers = Vec::new();
+        let mut col_active_ranges = Vec::with_capacity(m);
+        let mut entry_static_linear = Vec::new();
+        for (column, &index) in block.unknowns.iter().enumerate() {
+            let node = input_owner[index];
+            let local = index - input_start[node];
+            let port_count = nodes[node].ports().len();
+            let can_mask = port_count <= 64;
+            let in_bit = if can_mask {
+                let in_port = (0..port_count)
+                    .find(|&p| layouts[node].input_range(p).contains(&local))
+                    .expect("unknown slot belongs to an input port of its owner");
+                1_u64 << in_port
+            } else {
+                0
+            };
+            let node_has_tangent = nodes[node].has_tangent();
+            let node_exact_linear = nodes[node].class() == Class::ExactLinear;
+            let start = col_active_readers.len();
+            for r_idx in column_readers[column].clone() {
+                let (row, offset, _) = readers[r_idx];
+                let (active, is_linear) = if can_mask {
+                    let out_port = (0..port_count)
+                        .find(|&p| layouts[node].output_range(p).contains(&offset))
+                        .expect("reader offset belongs to an output port of its owner");
+                    let dep = (nodes[node].output_input_mask(out_port) & in_bit) != 0;
+                    let nl = (nodes[node].output_nonlinear_mask(out_port) & in_bit) != 0;
+                    (dep, dep && !nl)
+                } else {
+                    (true, node_exact_linear)
+                };
+                if active {
+                    col_active_readers.push(r_idx);
+                    let static_lin = !block_is_affine
+                        && line_node.is_none()
+                        && node_has_tangent
+                        && is_linear
+                        && matches!(drivers[block.unknowns[row]], Driver::Linear(_));
+                    entry_static_linear.push(static_lin);
+                }
+            }
+            col_active_ranges.push(start..col_active_readers.len());
+        }
+        // Column `j` of the Jacobian has an entry in every row that reads an
+        // output port of `j`'s owner whose `output_input_mask` depends on `j`.
+        let pattern: Vec<Vec<usize>> = col_active_ranges
             .iter()
             .map(|range| {
-                let mut rows: Vec<usize> = readers[range.clone()]
+                let mut rows: Vec<usize> = col_active_readers[range.clone()]
                     .iter()
-                    .map(|&(row, _, _)| row)
+                    .map(|&r_idx| readers[r_idx].0)
                     .collect();
                 rows.sort_unstable();
                 rows.dedup();
@@ -2809,15 +2915,11 @@ impl BlockWork {
             })
             .collect();
         let condensed = Condensed::plan(&pattern);
-        let mut slots = Vec::new();
-        let mut slot_start = Vec::with_capacity(m);
-        for (column, range) in column_readers.iter().enumerate() {
-            slot_start.push(slots.len());
-            slots.extend(
-                readers[range.clone()]
-                    .iter()
-                    .map(|&(row, _, _)| condensed.slot(row, column)),
-            );
+        let mut slots = Vec::with_capacity(col_active_readers.len());
+        for (column, range) in col_active_ranges.iter().enumerate() {
+            for &r_idx in &col_active_readers[range.clone()] {
+                slots.push(condensed.slot(readers[r_idx].0, column));
+            }
         }
         let entries = slots.len();
         let (line_condensed, line_slots, line_slot_start, line_tear) = if let Some(ln) = line_node {
@@ -2835,13 +2937,13 @@ impl BlockWork {
             let line_condensed = Condensed::plan(&line_pattern);
             let mut line_slots = Vec::new();
             let mut line_slot_start = Vec::with_capacity(m);
-            for (column, range) in column_readers.iter().enumerate() {
+            for (column, range) in col_active_ranges.iter().enumerate() {
                 line_slot_start.push(line_slots.len());
                 if input_owner[block.unknowns[column]] != ln {
                     line_slots.extend(
-                        readers[range.clone()]
+                        col_active_readers[range.clone()]
                             .iter()
-                            .map(|&(row, _, _)| line_condensed.slot(row, column)),
+                            .map(|&r_idx| line_condensed.slot(readers[r_idx].0, column)),
                     );
                 }
             }
@@ -2891,6 +2993,84 @@ impl BlockWork {
             && varying
                 .iter()
                 .all(|&(row, _)| matches!(drivers[block.unknowns[row]], Driver::OnLine { .. }));
+        // Check if every dynamic (nonlinear or varying-driver) active entry
+        // lands strictly in the feedforward follower tail (never reaching any
+        // kept unknown), allowing kept Schur-complement LU factors and all
+        // static-linear entries to be cached across iterations and steps.
+        let reaches_kept = condensed.reaches_kept();
+        let mut any_static_linear = false;
+        let mut any_dynamic_reaches_kept = false;
+        let mut dynamic_cols = Vec::new();
+        let mut dynamic_col_ranges = Vec::new();
+        let mut dynamic_entries = Vec::new();
+        let mut dynamic_slots = Vec::new();
+        if !block_is_affine && line_node.is_none() {
+            for (column, range) in col_active_ranges.iter().enumerate() {
+                let d_start = dynamic_entries.len();
+                for e in range.clone() {
+                    if entry_static_linear[e] {
+                        any_static_linear = true;
+                    } else {
+                        let r_idx = col_active_readers[e];
+                        let row = readers[r_idx].0;
+                        if reaches_kept[row] {
+                            any_dynamic_reaches_kept = true;
+                        }
+                        let slot = slots[e];
+                        dynamic_entries.push((r_idx, slot));
+                        dynamic_slots.push(slot);
+                    }
+                }
+                if dynamic_entries.len() > d_start {
+                    dynamic_cols.push(column);
+                    dynamic_col_ranges.push(d_start..dynamic_entries.len());
+                }
+            }
+        }
+        let linear_core_cached = !block_is_affine
+            && line_node.is_none()
+            && any_static_linear
+            && !any_dynamic_reaches_kept
+            && condensed.kept() > 0;
+        let (dynamic_cols, dynamic_col_ranges, dynamic_entries, dynamic_slots, dynamic_slot_base, dynamic_scratch) =
+            if linear_core_cached {
+                dynamic_slots.sort_unstable();
+                dynamic_slots.dedup();
+                let n_slots = dynamic_slots.len();
+                let n_dyn = dynamic_entries.len();
+                (
+                    dynamic_cols,
+                    dynamic_col_ranges,
+                    dynamic_entries,
+                    dynamic_slots,
+                    vec![0.0; n_slots],
+                    Vec::with_capacity(n_dyn),
+                )
+            } else {
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            };
+        // Fallback per-column ExactLinear cache for nonlinear blocks where
+        // dynamic entries DO couple back into kept unknowns (`!linear_core_cached`).
+        let mut linear_col_ranges = Vec::with_capacity(m);
+        let mut linear_total = 0_usize;
+        for (column, &index) in block.unknowns.iter().enumerate() {
+            let node = input_owner[index];
+            let active = !col_active_ranges[column].is_empty();
+            if active
+                && !block_is_affine
+                && !linear_core_cached
+                && line_node.is_none()
+                && nodes[node].class() == Class::ExactLinear
+                && nodes[node].has_tangent()
+            {
+                let width = output_start[node + 1] - output_start[node];
+                let start = linear_total;
+                linear_total += width;
+                linear_col_ranges.push(start..linear_total);
+            } else {
+                linear_col_ranges.push(0..0);
+            }
+        }
         Self {
             scalar: None,
             residual: vec![0.0; m],
@@ -2901,20 +3081,33 @@ impl BlockWork {
             gradient: Vec::new(),
             condensed,
             column_readers,
+            col_active_readers,
+            col_active_ranges,
+            entry_static_linear,
             readers,
             slots,
-            slot_start,
             line_condensed,
             line_slots,
             line_slot_start,
             line_tear,
-            affine: affine && varying.is_empty(),
+            affine: block_is_affine,
             varying,
             varying_terms,
             kept_dt_s: f64::NAN,
             affine_line,
             kept_line_dt_s: f64::NAN,
-            // One entry per Jacobian entry: an assembly never grows it.
+            linear_core_cached,
+            linear_slopes_len: 0,
+            dynamic_cols,
+            dynamic_col_ranges,
+            dynamic_entries,
+            dynamic_slots,
+            dynamic_slot_base,
+            dynamic_scratch,
+            linear_col_ranges,
+            linear_col_outputs: vec![0.0; linear_total],
+            kept_linear_dt_s: f64::NAN,
+            // One entry per active Jacobian entry: an assembly never grows it.
             slopes: Vec::with_capacity(entries),
             floor: vec![0.0; m],
             carried: vec![0.0; m],
@@ -4630,10 +4823,11 @@ impl System {
             group_scale,
             gradient,
             condensed,
-            column_readers,
+            col_active_readers,
+            col_active_ranges,
+            entry_static_linear,
             readers,
             slots,
-            slot_start,
             line_condensed,
             line_slots,
             line_slot_start,
@@ -4644,6 +4838,17 @@ impl System {
             kept_dt_s,
             affine_line,
             kept_line_dt_s,
+            linear_core_cached,
+            linear_slopes_len,
+            dynamic_cols,
+            dynamic_col_ranges,
+            dynamic_entries,
+            dynamic_slots,
+            dynamic_slot_base,
+            dynamic_scratch,
+            linear_col_ranges,
+            linear_col_outputs,
+            kept_linear_dt_s,
             slopes,
             floor,
             carried,
@@ -4657,6 +4862,7 @@ impl System {
         } = work;
         let affine = *affine;
         let affine_line = *affine_line;
+        let linear_core_cached = *linear_core_cached;
         let single_line_node = (self.lines[block].len() == 1).then(|| self.lines[block][0].node);
         let mode = if self.lines[block].is_empty() {
             BlockSolveMode::InterfaceNewton
@@ -4677,6 +4883,13 @@ impl System {
         // Zero until the block has a valid iterate and a Newton correction.
         let mut update_fraction = 0.0;
         let mut preceding_merit = 0.0;
+        // Watchdog state (Chamberlain-Powell-Lemarechal-Pedersen): allows up to
+        // two relaxed full Newton steps across quadratic zero-crossings (e.g.
+        // damper heat near zero slip) or C^0 kinks (e.g. donor-rule stream
+        // reversal) while keeping the pre-watchdog ray frozen for rollback.
+        const MAX_WATCHDOG_STEPS: u8 = 2;
+        let mut watchdog_steps = 0_u8;
+        let mut watchdog_prev_merit = 0.0_f64;
         // Keep the first owner refusal for the whole correction's search,
         // including successful trials that still need a shorter update.
         let mut first_refusal = None;
@@ -4770,6 +4983,11 @@ impl System {
                     // this ray exhausts its budget, even if a later proposal
                     // succeeds but fails the residual-decrease test.
                     let first = first_refusal.take().unwrap_or(error);
+                    if watchdog_steps > 0 {
+                        watchdog_steps = 0;
+                        assembled = false;
+                        rounding.fill(0.0);
+                    }
                     if !self.backtrack_update(
                         unknowns,
                         update_start,
@@ -4788,10 +5006,14 @@ impl System {
             // increase a frozen search merit while both ordinary residual
             // tests are satisfied. Judge those tests before retracting the
             // trial; the frozen metric and correction live in separate scratch.
+            let trial_merit = if !can_backtrack || update_fraction == 0.0 {
+                0.0
+            } else {
+                self.update_merit(unknowns, search_scale, search_floor)
+            };
             let decreases = !can_backtrack
                 || update_fraction == 0.0
-                || self.update_merit(unknowns, search_scale, search_floor)
-                    <= (1.0 - 1.0e-4 * update_fraction) * preceding_merit;
+                || trial_merit <= (1.0 - 1.0e-4 * update_fraction) * preceding_merit;
             // The scale of an unknown is the size of the terms its driver
             // sums, not of their total: a force balance near rest is a small
             // difference of large efforts, and its residual cannot be driven
@@ -4849,6 +5071,20 @@ impl System {
             let eps = prec.epsilon();
             let rel_tol = self.config.relative_tolerance.max(ROUNDING_UNITS * eps);
             let power_scale = self.block_power_scale(nodes);
+            if assembled {
+                // Input-propagated output rounding at `x_1 = x_0 + dx` must
+                // cover both the iterate `x_0` that formed the update (whose
+                // subtraction leaves O(eps * |J x_0|) cancellation residue
+                // when a wire returns to zero) and the current iterate `x_1`
+                // (when a wire moved away from zero).
+                floor.fill(0.0);
+                for &(row, column, through) in slopes.iter() {
+                    floor[row] += (through * self.inputs[unknowns[column]]).abs();
+                }
+                for (r, &cur) in rounding.iter_mut().zip(floor.iter()) {
+                    *r = r.max(cur);
+                }
+            }
             let mut worst = (0_usize, 0.0_f64);
             let mut converged = true;
             let on_a_line = !self.lines[block].is_empty();
@@ -4988,20 +5224,48 @@ impl System {
                 });
                 return Ok(Ok(iterations));
             }
-            if !decreases {
-                if self.backtrack_update(
-                    unknowns,
-                    update_start,
-                    correction,
-                    &mut update_fraction,
-                    &mut iterations,
-                ) {
-                    continue;
+            if decreases {
+                watchdog_steps = 0;
+            } else {
+                // Bounded Chamberlain-Powell watchdog: allow at most two
+                // non-explosive full Newton steps so quadratic dissipation near
+                // zero slip or C^0 donor-rule stream reversals can cross the
+                // kink and recover rapid descent without trapping in Zeno
+                // backtracking, while strictly rejecting explosive overshoots
+                // and rolling back cleanly to the pre-watchdog ray on failure.
+                const WATCHDOG_MERIT_CAP: f64 = 100.0;
+                let explosive = trial_merit > WATCHDOG_MERIT_CAP * preceding_merit.max(1.0);
+                let watchdog_progress =
+                    watchdog_steps == 0 || trial_merit <= 0.5 * watchdog_prev_merit;
+                let allow_watchdog = update_fraction == 1.0
+                    && trial_merit.is_finite()
+                    && !explosive
+                    && watchdog_steps < MAX_WATCHDOG_STEPS
+                    && watchdog_progress
+                    && iterations + 1 < self.config.max_iterations;
+                if allow_watchdog {
+                    watchdog_steps += 1;
+                    watchdog_prev_merit = trial_merit;
+                } else {
+                    if watchdog_steps > 0 {
+                        watchdog_steps = 0;
+                        assembled = false;
+                        rounding.fill(0.0);
+                    }
+                    if self.backtrack_update(
+                        unknowns,
+                        update_start,
+                        correction,
+                        &mut update_fraction,
+                        &mut iterations,
+                    ) {
+                        continue;
+                    }
+                    if let Some(error) = first_refusal {
+                        return Err(error);
+                    }
+                    return Err(self.not_converged(nodes, unknowns, residual, iterations, worst.0));
                 }
-                if let Some(error) = first_refusal {
-                    return Err(error);
-                }
-                return Err(self.not_converged(nodes, unknowns, residual, iterations, worst.0));
             }
             if iterations >= self.config.max_iterations && !judged_below {
                 let l2 = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
@@ -5031,7 +5295,6 @@ impl System {
                 }
             } else {
                 *kept_dt_s = f64::NAN;
-                slopes.clear();
                 let keep_neighbors = affine_line && kept_line_dt_s.to_bits() == dt_s.to_bits();
                 // The slopes of the drivers that are not linear, at the
                 // outputs of this iterate.
@@ -5046,6 +5309,7 @@ impl System {
                     }
                 }
                 if let Some(tear) = line_tear.as_mut() {
+                    slopes.clear();
                     if !keep_neighbors {
                         *kept_line_dt_s = f64::NAN;
                         line_condensed.clear();
@@ -5054,6 +5318,10 @@ impl System {
                     for (column, &index) in unknowns.iter().enumerate() {
                         let node = self.input_owner[index];
                         let is_line_col = Some(node) == single_line_node;
+                        let active_range = col_active_ranges[column].clone();
+                        if !is_line_col && active_range.is_empty() {
+                            continue;
+                        }
                         let local = index - self.input_start[node];
                         let width = self.node_outputs(node).len();
                         if !is_line_col
@@ -5078,25 +5346,28 @@ impl System {
                         )? {
                             return Ok(Err(shorter));
                         }
-                        let reading = &readers[column_readers[column].clone()];
+                        let active_ids = &col_active_readers[active_range];
                         if is_line_col {
                             tear.set_column(line_col_pos, &self.scratch_outputs[..width]);
                             line_col_pos += 1;
-                            for &(row, offset, slope) in reading {
+                            for &r_idx in active_ids {
+                                let (row, offset, slope) = readers[r_idx];
                                 let through = slope * self.scratch_outputs[offset];
                                 rounding[row] += (through * self.inputs[index]).abs();
                                 slopes.push((row, column, through));
                             }
                         } else if keep_neighbors {
-                            for &(row, offset, slope) in reading {
+                            for &r_idx in active_ids {
+                                let (row, offset, slope) = readers[r_idx];
                                 let through = slope * self.scratch_outputs[offset];
                                 rounding[row] += (through * self.inputs[index]).abs();
                                 slopes.push((row, column, through));
                             }
                         } else {
-                            for (&(row, offset, slope), &slot) in
-                                reading.iter().zip(&line_slots[line_slot_start[column]..])
+                            for (&r_idx, &slot) in
+                                active_ids.iter().zip(&line_slots[line_slot_start[column]..])
                             {
+                                let (row, offset, slope) = readers[r_idx];
                                 let through = slope * self.scratch_outputs[offset];
                                 line_condensed.subtract(slot, through);
                                 rounding[row] += (through * self.inputs[index]).abs();
@@ -5116,9 +5387,139 @@ impl System {
                             nodes: self.names_of(nodes),
                         });
                     }
-                } else {
+                } else if linear_core_cached && kept_linear_dt_s.to_bits() == dt_s.to_bits() {
+                    // Warm linear-core-cached path: every dynamic entry lives
+                    // strictly in the feedforward follower tail, so the kept
+                    // Schur-complement LU factors and all static-linear entries
+                    // in `condensed` and `slopes[0..linear_slopes_len]` stay
+                    // exact for this `dt_s`. Refresh only the dynamic follower
+                    // slots and tail slopes, and skip `condensed.factor()`.
+                    slopes.truncate(*linear_slopes_len);
+                    for (&slot, &base) in dynamic_slots.iter().zip(dynamic_slot_base.iter()) {
+                        condensed.set_slot(slot, base);
+                    }
+                    for &(row, col, through) in slopes.iter() {
+                        rounding[row] += (through * self.inputs[unknowns[col]]).abs();
+                    }
+                    for (d_idx, &column) in dynamic_cols.iter().enumerate() {
+                        let index = unknowns[column];
+                        let node = self.input_owner[index];
+                        let local = index - self.input_start[node];
+                        if let Some(shorter) = self.tangent_column(
+                            node,
+                            local,
+                            dt_s,
+                            group_scale,
+                            scalar.is_some(),
+                            cx,
+                        )? {
+                            return Ok(Err(shorter));
+                        }
+                        for &(r_idx, slot) in &dynamic_entries[dynamic_col_ranges[d_idx].clone()] {
+                            let (row, offset, slope) = readers[r_idx];
+                            let through = slope * self.scratch_outputs[offset];
+                            condensed.subtract(slot, through);
+                            rounding[row] += (through * self.inputs[index]).abs();
+                            slopes.push((row, column, through));
+                        }
+                    }
+                } else if linear_core_cached {
+                    // Cold linear-core assembly for a new `dt_s`: assemble all
+                    // static-linear entries first into `condensed` and the
+                    // prefix of `slopes`, capture `dynamic_slot_base`, then
+                    // apply the dynamic follower entries and factor `S` once.
+                    *kept_linear_dt_s = f64::NAN;
+                    *linear_slopes_len = 0;
+                    slopes.clear();
+                    dynamic_scratch.clear();
                     condensed.clear();
                     for (column, &index) in unknowns.iter().enumerate() {
+                        let active_range = col_active_ranges[column].clone();
+                        if active_range.is_empty() {
+                            continue;
+                        }
+                        let node = self.input_owner[index];
+                        let local = index - self.input_start[node];
+                        if let Some(shorter) = self.tangent_column(
+                            node,
+                            local,
+                            dt_s,
+                            group_scale,
+                            scalar.is_some(),
+                            cx,
+                        )? {
+                            return Ok(Err(shorter));
+                        }
+                        for e in active_range {
+                            let r_idx = col_active_readers[e];
+                            let (row, offset, slope) = readers[r_idx];
+                            let through = slope * self.scratch_outputs[offset];
+                            let slot = slots[e];
+                            if entry_static_linear[e] {
+                                condensed.subtract(slot, through);
+                                slopes.push((row, column, through));
+                            } else {
+                                dynamic_scratch.push((row, column, slot, through));
+                            }
+                        }
+                    }
+                    let n_lin = slopes.len();
+                    for (&slot, base) in dynamic_slots.iter().zip(dynamic_slot_base.iter_mut()) {
+                        *base = condensed.slot_value(slot);
+                    }
+                    for &(row, column, slot, through) in dynamic_scratch.iter() {
+                        condensed.subtract(slot, through);
+                        slopes.push((row, column, through));
+                    }
+                    for &(row, col, through) in slopes.iter() {
+                        rounding[row] += (through * self.inputs[unknowns[col]]).abs();
+                    }
+                    if !condensed.factor() {
+                        if watchdog_steps > 0 {
+                            watchdog_steps = 0;
+                            assembled = false;
+                            rounding.fill(0.0);
+                            if self.backtrack_update(
+                                unknowns,
+                                update_start,
+                                correction,
+                                &mut update_fraction,
+                                &mut iterations,
+                            ) {
+                                continue;
+                            }
+                        }
+                        return Err(SystemError::Singular {
+                            nodes: self.names_of(nodes),
+                        });
+                    }
+                    *linear_slopes_len = n_lin;
+                    *kept_linear_dt_s = dt_s;
+                } else {
+                    slopes.clear();
+                    condensed.clear();
+                    let reuse_linear =
+                        !linear_col_outputs.is_empty() && kept_linear_dt_s.to_bits() == dt_s.to_bits();
+                    if !reuse_linear {
+                        *kept_linear_dt_s = f64::NAN;
+                    }
+                    for (column, &index) in unknowns.iter().enumerate() {
+                        let active_range = col_active_ranges[column].clone();
+                        if active_range.is_empty() {
+                            continue;
+                        }
+                        let lin_range = linear_col_ranges[column].clone();
+                        if reuse_linear && !lin_range.is_empty() {
+                            let cached = &linear_col_outputs[lin_range];
+                            for e in active_range {
+                                let (row, offset, slope) = readers[col_active_readers[e]];
+                                let through = slope * cached[offset];
+                                condensed.subtract(slots[e], through);
+                                rounding[row] += (through * self.inputs[index]).abs();
+                                slopes.push((row, column, through));
+                            }
+                            continue;
+                        }
                         let node = self.input_owner[index];
                         let is_line_col = Some(node) == single_line_node;
                         let local = index - self.input_start[node];
@@ -5150,19 +5551,37 @@ impl System {
                         )? {
                             return Ok(Err(shorter));
                         }
-                        // Every row that reads this component's outputs, where
-                        // the plan keeps its entry in this column.
-                        let reading = &readers[column_readers[column].clone()];
-                        for (&(row, offset, slope), &slot) in
-                            reading.iter().zip(&slots[slot_start[column]..])
-                        {
+                        if !lin_range.is_empty() {
+                            linear_col_outputs[lin_range]
+                                .copy_from_slice(&self.scratch_outputs[..width]);
+                        }
+                        // Every row that reads this component's active outputs.
+                        for e in active_range {
+                            let (row, offset, slope) = readers[col_active_readers[e]];
                             let through = slope * self.scratch_outputs[offset];
-                            condensed.subtract(slot, through);
+                            condensed.subtract(slots[e], through);
                             rounding[row] += (through * self.inputs[index]).abs();
                             slopes.push((row, column, through));
                         }
                     }
+                    if !reuse_linear && !linear_col_outputs.is_empty() {
+                        *kept_linear_dt_s = dt_s;
+                    }
                     if !condensed.factor() {
+                        if watchdog_steps > 0 {
+                            watchdog_steps = 0;
+                            assembled = false;
+                            rounding.fill(0.0);
+                            if self.backtrack_update(
+                                unknowns,
+                                update_start,
+                                correction,
+                                &mut update_fraction,
+                                &mut iterations,
+                            ) {
+                                continue;
+                            }
+                        }
                         return Err(SystemError::Singular {
                             nodes: self.names_of(nodes),
                         });
@@ -5261,18 +5680,44 @@ impl System {
                 None => condensed.solve(residual),
             };
             if !solved {
+                if watchdog_steps > 0 {
+                    watchdog_steps = 0;
+                    assembled = false;
+                    rounding.fill(0.0);
+                    if self.backtrack_update(
+                        unknowns,
+                        update_start,
+                        correction,
+                        &mut update_fraction,
+                        &mut iterations,
+                    ) {
+                        continue;
+                    }
+                }
                 return Err(SystemError::Singular {
                     nodes: self.names_of(nodes),
                 });
             }
-            if can_backtrack {
+            if can_backtrack && watchdog_steps == 0 {
                 // These scratch arrays are free after the residual/carried
                 // checks. Freeze a unit-aware metric before changing inputs.
-                // The correction gives an initially zero wire a scale when
-                // its linearization moves it; no arbitrary unit floor is
-                // introduced. Rounding floors are frozen on the same ray.
+                // A wire with zero preceding scale (identically 0 = 0 before
+                // the update) has no scale yet — even if forward differencing
+                // produces a tiny O(sqrt(eps)) truncation correction — so
+                // curvature can open it on this update and it joins the merit
+                // on the next iterate. Energy-rate wires also respect the
+                // block's power scale so quadratic dissipation near zero slip
+                // does not divide by a vanishing wire scale.
                 for (row, &index) in unknowns.iter().enumerate() {
-                    search_scale[row] = scale[row].max(residual[row].abs());
+                    let mut wire_scale = if scale[row] > 0.0 {
+                        scale[row].max(residual[row].abs())
+                    } else {
+                        0.0
+                    };
+                    if self.input_is_energy_rate[index] {
+                        wire_scale = wire_scale.max(power_scale);
+                    }
+                    search_scale[row] = wire_scale;
                     search_floor[row] = self.config.absolute_tolerance
                         + ROUNDING_UNITS * eps * search_scale[row]
                         + ROUNDING_UNITS * eps * rounding[row];

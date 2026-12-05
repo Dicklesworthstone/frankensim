@@ -38,6 +38,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::gas_cavity_isentropic_and_isothermal_limits_order"
     },
     {
+      "component": "fs_material::conductor::component::OhmicResistor",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000024,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::ohmic_resistor_joule_heating_and_runaway_order"
+    },
+    {
       "component": "fs_mbd::component::RigidBody",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
