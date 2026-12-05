@@ -2470,6 +2470,34 @@ impl SystemBuilder {
             }
         }
 
+        let mut audit_group_members: Vec<Vec<PortRef>> = Vec::with_capacity(audit_groups.len());
+        let mut audit_group_has_heat_remainder: Vec<bool> = Vec::with_capacity(audit_groups.len());
+        let mut scratch_group_members = Vec::new();
+        for group in &audit_groups {
+            let mut members = Vec::new();
+            let mut has_remainder = false;
+            for &connection in group {
+                self.connections[connection].energy_members(&mut scratch_group_members);
+                for port in &scratch_group_members {
+                    if !members.contains(port) {
+                        members.push(*port);
+                    }
+                }
+                if matches!(
+                    &self.connections[connection],
+                    Connection::HeatRoute {
+                        remainder: Some(_),
+                        ..
+                    }
+                ) {
+                    has_remainder = true;
+                }
+            }
+            audit_group_members.push(members);
+            audit_group_has_heat_remainder.push(has_remainder);
+        }
+        let has_boundary_events = self.boundary_events.iter().any(|events| !events.is_empty());
+
         let port_carried = self
             .nodes
             .iter()
@@ -2517,8 +2545,11 @@ impl SystemBuilder {
             candidate: self.candidate,
             connections: self.connections,
             audit_groups,
+            audit_group_members,
+            audit_group_has_heat_remainder,
             boundaries: self.boundaries,
             boundary_events: self.boundary_events,
+            has_boundary_events,
             boundary_values,
             boundary_bias,
             drivers,
@@ -2545,6 +2576,10 @@ impl SystemBuilder {
             accepted_allowance: vec![0.0; inputs],
             receipts: vec![Receipt::lossless(0.0, 0.0); count],
             accepted_receipts: vec![Receipt::lossless(0.0, 0.0); count],
+            accepted_energy_j: vec![0.0; count],
+            candidate_energy_j: vec![0.0; count],
+            accepted_energy_generation: u64::MAX,
+            candidate_energy_valid: false,
             port_energy: vec![0.0; ports],
             port_entropy: vec![0.0; ports],
             port_mass: vec![0.0; ports],
@@ -2588,8 +2623,6 @@ struct StepScratch {
     mass_audits: Vec<Option<MassStepAudit>>,
     entropy_audits: Vec<Option<EntropyStepAudit>>,
     account_leaves: Vec<AccountStepReduction>,
-    members: Vec<PortRef>,
-    group_members: Vec<PortRef>,
     connection_rows: Vec<(f64, f64, f64)>,
     sink_heat: Vec<f64>,
 }
@@ -3319,8 +3352,13 @@ pub struct System {
     /// heat routes that share a receiver with it); empty if an earlier
     /// connection's row holds it.
     audit_groups: Vec<Vec<usize>>,
+    /// Deduplicated energy-audit member ports for each audit group, fixed at seal.
+    audit_group_members: Vec<Vec<PortRef>>,
+    /// Whether an audit group contains any heat route with a sink remainder.
+    audit_group_has_heat_remainder: Vec<bool>,
     boundaries: Vec<(PortRef, BoundaryFn)>,
     boundary_events: Vec<Vec<f64>>,
+    has_boundary_events: bool,
     boundary_values: Vec<Vec<f64>>,
     boundary_bias: Vec<Vec<f64>>,
     drivers: Vec<Driver>,
@@ -3363,6 +3401,14 @@ pub struct System {
     receipts: Vec<Receipt>,
     /// Receipts of the last accepted step, in declared component order.
     accepted_receipts: Vec<Receipt>,
+    /// Cached `stored_energy_j` of `self.accepted[node]` when
+    /// `accepted_energy_generation == accepted_generation`.
+    accepted_energy_j: Vec<f64>,
+    /// `stored_energy_j` of `self.candidate[node]` captured by the last
+    /// sequential audit for `O(1)` promotion on publish.
+    candidate_energy_j: Vec<f64>,
+    accepted_energy_generation: u64,
+    candidate_energy_valid: bool,
     port_energy: Vec<f64>,
     port_entropy: Vec<f64>,
     port_mass: Vec<f64>,
@@ -5974,9 +6020,11 @@ impl System {
             && self.nodes.len() >= 2
             && self.all_nodes_parallel_shared()
         {
+            self.candidate_energy_valid = false;
             return self.audit_parallel(dt_s, defects, mass_audits, entropy_audits, cx, pool);
         }
         account_leaves.clear();
+        let energy_cached = self.accepted_energy_generation == self.accepted_generation;
         for node in 0..self.nodes.len() {
             let measure = |state: &dyn Any| {
                 self.nodes[node]
@@ -5987,8 +6035,13 @@ impl System {
                         error,
                     })
             };
-            let stored_old = measure(self.accepted[node].as_ref())?;
+            let stored_old = if energy_cached {
+                self.accepted_energy_j[node]
+            } else {
+                measure(self.accepted[node].as_ref())?
+            };
             let stored_new = measure(self.candidate[node].as_ref())?;
+            self.candidate_energy_j[node] = stored_new;
             let (inputs, outputs) = (self.node_inputs(node), self.node_outputs(node));
             let ports = self.nodes[node].ports();
             let audit = audit_step(
@@ -6082,6 +6135,7 @@ impl System {
                 audit.balance_defect_j,
             ));
         }
+        self.candidate_energy_valid = true;
         Ok(parallel::reduce_accounts_fixed_shape(account_leaves))
     }
 
@@ -6214,15 +6268,18 @@ impl System {
         // Schedules are immutable: lookup from the accepted clock needs no
         // cursor to advance, restore or serialize. Reuse the source-clock
         // policy so a strict cap cannot strand a rounding-sized remainder.
-        let next_boundary = self
-            .boundary_events
-            .iter()
-            .enumerate()
-            .filter_map(|(boundary, events)| {
-                let next = events.partition_point(|&event| event <= self.time.value());
-                events.get(next).map(|&time_s| (boundary, time_s))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let next_boundary = if self.has_boundary_events {
+            self.boundary_events
+                .iter()
+                .enumerate()
+                .filter_map(|(boundary, events)| {
+                    let next = events.partition_point(|&event| event <= self.time.value());
+                    events.get(next).map(|&time_s| (boundary, time_s))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+        } else {
+            None
+        };
         if let Some((boundary, time_s)) = next_boundary {
             let event_s = self.time.interval_to(time_s);
             if !(event_s > 0.0) {
@@ -6264,8 +6321,6 @@ impl System {
             mut mass_audits,
             mut entropy_audits,
             mut account_leaves,
-            mut members,
-            mut group_members,
             mut connection_rows,
             mut sink_heat,
         } = core::mem::take(&mut self.step_scratch);
@@ -6286,7 +6341,6 @@ impl System {
         )?;
 
         // Connection and boundary rows of this step.
-        members.clear();
         connection_rows.clear();
         sink_heat.clear();
         sink_heat.resize(self.ledger.sinks.len(), 0.0);
@@ -6296,6 +6350,10 @@ impl System {
             generated += receipt.entropy_generated_j_per_k;
             entropy_scale += receipt.entropy_generated_j_per_k;
         }
+        let any_non_f64_block = self
+            .block_precisions
+            .iter()
+            .any(|&p| p != BlockPrecision::F64);
         for (index, group) in self.audit_groups.iter().enumerate() {
             // A heat route that shares a receiver with an earlier one is
             // audited in that one's row.
@@ -6304,15 +6362,7 @@ impl System {
                 self.connection_carried[index].fill(0.0);
                 continue;
             }
-            members.clear();
-            for &connection in group {
-                self.connections[connection].energy_members(&mut group_members);
-                for port in &group_members {
-                    if !members.contains(port) {
-                        members.push(*port);
-                    }
-                }
-            }
+            let members = &self.audit_group_members[index];
             let mass_scale = members
                 .iter()
                 .map(|port| self.port_mass[self.port_start[port.node] + port.port].abs())
@@ -6320,7 +6370,7 @@ impl System {
             let (mut energy, mut magnitude, mut entropy) = (0.0_f64, 0.0_f64, 0.0_f64);
             let mut mass = Sum::default();
             let mut mass_magnitude = 0.0_f64;
-            for port in &members {
+            for port in members {
                 let global = self.port_start[port.node] + port.port;
                 energy += self.port_energy[global];
                 if mass_scale > 0.0 {
@@ -6350,20 +6400,23 @@ impl System {
                 entropy += self.port_entropy[global];
                 entropy_scale += self.port_entropy[global].abs();
             }
-            for &connection in group {
-                if let Connection::HeatRoute {
-                    source,
-                    remainder: Some((sink, fraction, kelvin)),
-                    ..
-                } = &self.connections[connection]
-                {
-                    let emitted = -self.port_energy[self.port_start[source.node] + source.port];
-                    let heat = fraction * emitted;
-                    sink_heat[*sink] += heat;
-                    energy += heat;
-                    magnitude += heat.abs();
-                    entropy += heat / kelvin;
-                    entropy_scale += (heat / kelvin).abs();
+            if self.audit_group_has_heat_remainder[index] {
+                for &connection in group {
+                    if let Connection::HeatRoute {
+                        source,
+                        remainder: Some((sink, fraction, kelvin)),
+                        ..
+                    } = &self.connections[connection]
+                    {
+                        let emitted =
+                            -self.port_energy[self.port_start[source.node] + source.port];
+                        let heat = fraction * emitted;
+                        sink_heat[*sink] += heat;
+                        energy += heat;
+                        magnitude += heat.abs();
+                        entropy += heat / kelvin;
+                        entropy_scale += (heat / kelvin).abs();
+                    }
                 }
             }
             // What rounding and the configured absolute tolerance let the
@@ -6373,7 +6426,7 @@ impl System {
             // stream the enthalpy rate is the energy.
             let mut solve_slack_j = 0.0_f64;
             let mut mass_slack_kg = 0.0_f64;
-            for port in &members {
+            for port in members {
                 let spec = &self.nodes[port.node].ports()[port.port];
                 let outputs = self.output_range(*port);
                 for (offset, index) in self.input_range(*port).enumerate() {
@@ -6406,11 +6459,7 @@ impl System {
                     }
                 }
             }
-            let iface_rel = if self
-                .block_precisions
-                .iter()
-                .any(|&p| p != BlockPrecision::F64)
-            {
+            let iface_rel = if any_non_f64_block {
                 let max_eps = members
                     .iter()
                     .filter_map(|port| {
@@ -6465,7 +6514,7 @@ impl System {
                 let mut sum = Sum::default();
                 let mut magnitude = 0.0;
                 let mut slack = 0.0;
-                for port in &members {
+                for port in members {
                     if scale > 0.0 {
                         let value = amount(port) / scale;
                         sum.add(value);
@@ -6529,6 +6578,11 @@ impl System {
         self.accepted_receipts.copy_from_slice(&self.receipts);
         self.last_account_reduction = Some(account_reduction);
         self.accepted_generation = self.accepted_generation.wrapping_add(1);
+        if self.candidate_energy_valid {
+            core::mem::swap(&mut self.accepted_energy_j, &mut self.candidate_energy_j);
+            self.accepted_energy_generation = self.accepted_generation;
+            self.candidate_energy_valid = false;
+        }
         self.time.add(dt_s);
         self.steps += 1;
         self.ledger.steps += 1;
@@ -6612,8 +6666,6 @@ impl System {
             mass_audits,
             entropy_audits,
             account_leaves,
-            members,
-            group_members,
             connection_rows,
             sink_heat,
         };

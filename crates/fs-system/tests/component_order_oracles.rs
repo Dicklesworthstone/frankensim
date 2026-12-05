@@ -35,9 +35,10 @@ use fs_scenario::{EntityCatalog, EntityDeclaration, Environment, FrameId, Scenar
 use fs_system::elements::{
     Admittance, Conductance, ConductanceMatrix, ControlledSource, ControllerState, Damper,
     Escapement, EscapementParams, EscapementState, FlowSource, Force, GapField, GapFieldState,
-    GasVolume, HeatCapacity, HeatNode, Heater, IdealSwitch, LookupSignal, Mass, Motion,
-    MultiportInertia, Pose, PoseGap, Restriction, SampledController, SignalLimiter, Slider, Slip,
-    SourceAccount, Spring, Storage, Waveform,
+    GasVolume, HeatCapacity, HeatNode, Heater, IdealSwitch, LookupSignal, LumpedChainBank,
+    LumpedChainState, Mass, ModalBank, ModalBankState, Motion, MultiportInertia, Pose, PoseGap,
+    Restriction, SampledController, SignalLimiter, Slider, Slip, SourceAccount, Spring, Storage,
+    Waveform,
 };
 use fs_system::{
     CardStore, ComponentOracleRow, ComponentOracleTable, LoweredPartOutput, LoweringError,
@@ -1892,6 +1893,194 @@ fn escapement_harmonic_impulse_temporal_order() {
             |state, t| {
                 let (tb, te) = exact(t);
                 (state.balance_angle_rad() - tb).hypot(state.escape_angle_rad() - te)
+            },
+            cx,
+        )
+    });
+    assert!(neg.is_err(), "order-3 gate must refuse a 2nd-order rule");
+}
+
+#[test]
+fn modal_bank_damped_harmonic_temporal_order() {
+    let name = canonical_component_name::<ModalBank>();
+    assert_eq!(name, "fs_system::elements::modal_bank::ModalBank");
+    let masses = vec![0.5, 0.3];
+    let stiffnesses = vec![80.0, 210.0];
+    let dampings = vec![0.4, 0.35];
+    let phi = vec![1.0, 0.7];
+    let comp = ModalBank::new(
+        PortKind::MechanicalForceVelocity,
+        masses.clone(),
+        stiffnesses.clone(),
+        dampings.clone(),
+        phi,
+    )
+    .expect("modal bank");
+    let q0 = vec![0.04, -0.025];
+    let v0 = vec![0.3, -0.45];
+    let init = ModalBankState::new(q0.clone(), v0.clone()).expect("init");
+    let horizon = 0.25;
+
+    let exact_mode = |k: usize, t: f64| -> (f64, f64) {
+        let m = masses[k];
+        let kk = stiffnesses[k];
+        let c = dampings[k];
+        let gamma = c / (2.0 * m);
+        let w0_sq = kk / m;
+        let wd = (w0_sq - gamma * gamma).sqrt();
+        let env = (-gamma * t).exp();
+        let cos = (wd * t).cos();
+        let sin = (wd * t).sin();
+        let q = env * (q0[k] * cos + ((v0[k] + gamma * q0[k]) / wd) * sin);
+        let v = env * (v0[k] * cos - ((gamma * v0[k] + w0_sq * q0[k]) / wd) * sin);
+        (q, v)
+    };
+
+    let report = with_cx(303, |cx| {
+        check_temporal_order(
+            &comp,
+            "modal-bank-damped-harmonic",
+            &init,
+            horizon,
+            &[16, 32, 64, 128],
+            2.0,
+            |_t, _dt, inputs| {
+                inputs[0] = 0.0;
+                inputs[1] = 300.0;
+            },
+            |state, t| {
+                let mut err_sq = 0.0;
+                for k in 0..2 {
+                    let (qe, ve) = exact_mode(k, t);
+                    err_sq += (state.displacement[k] - qe).powi(2)
+                        + (state.velocity[k] - ve).powi(2);
+                }
+                err_sq.sqrt()
+            },
+            cx,
+        )
+    })
+    .expect("ModalBank implicit midpoint must converge at 2nd order");
+    log_temporal(&name, "modal-bank-damped-harmonic", &report.verdict);
+
+    let neg = with_cx(304, |cx| {
+        check_temporal_order(
+            &comp,
+            "modal-bank-neg-order3",
+            &init,
+            horizon,
+            &[16, 32, 64, 128],
+            3.0,
+            |_t, _dt, inputs| {
+                inputs[0] = 0.0;
+                inputs[1] = 300.0;
+            },
+            |state, t| {
+                let mut err_sq = 0.0;
+                for k in 0..2 {
+                    let (qe, ve) = exact_mode(k, t);
+                    err_sq += (state.displacement[k] - qe).powi(2)
+                        + (state.velocity[k] - ve).powi(2);
+                }
+                err_sq.sqrt()
+            },
+            cx,
+        )
+    });
+    assert!(neg.is_err(), "order-3 gate must refuse a 2nd-order rule");
+}
+
+#[test]
+fn lumped_chain_bank_coupled_modes_temporal_order() {
+    let name = canonical_component_name::<LumpedChainBank>();
+    assert_eq!(name, "fs_system::elements::chain_bank::LumpedChainBank");
+    let m = 0.4;
+    let k = 120.0;
+    let c = 0.6;
+    let comp = LumpedChainBank::grounded(
+        PortKind::MechanicalForceVelocity,
+        vec![m, m],
+        vec![k, k],
+        vec![c, c],
+    )
+    .expect("chain bank");
+
+    // Fundamental eigenmode of K = k * [[1, -1], [-1, 2]] with proportional
+    // damping C = (c / k) * K: lambda_1 = (3 - sqrt(5)) / 2, u_1 = [1, (sqrt(5)-1)/2].
+    let sqrt5 = 5.0_f64.sqrt();
+    let lam = 0.5 * (3.0 - sqrt5);
+    let u = [1.0, 0.5 * (sqrt5 - 1.0)];
+    let amp0 = 0.05;
+    let q0 = vec![amp0 * u[0], amp0 * u[1]];
+    let v0 = vec![0.0, 0.0];
+    let e0 = vec![q0[0] - q0[1], q0[1]];
+    let init = LumpedChainState::new(q0, v0, e0).expect("init");
+    let horizon = 0.25;
+
+    let gamma = (lam * c) / (2.0 * m);
+    let w0_sq = (lam * k) / m;
+    let wd = (w0_sq - gamma * gamma).sqrt();
+    let exact = |t: f64| -> ([f64; 2], [f64; 2], [f64; 2]) {
+        let env = (-gamma * t).exp();
+        let cos = (wd * t).cos();
+        let sin = (wd * t).sin();
+        let a = env * amp0 * (cos + (gamma / wd) * sin);
+        let da = -env * amp0 * (w0_sq / wd) * sin;
+        let q = [a * u[0], a * u[1]];
+        let v = [da * u[0], da * u[1]];
+        let e = [q[0] - q[1], q[1]];
+        (q, v, e)
+    };
+
+    let report = with_cx(305, |cx| {
+        check_temporal_order(
+            &comp,
+            "lumped-chain-bank-eigenmode",
+            &init,
+            horizon,
+            &[16, 32, 64, 128],
+            2.0,
+            |_t, _dt, inputs| {
+                inputs[0] = 0.0;
+                inputs[1] = 300.0;
+            },
+            |state, t| {
+                let (qe, ve, ee) = exact(t);
+                let mut err_sq = 0.0;
+                for i in 0..2 {
+                    err_sq += (state.position[i] - qe[i]).powi(2)
+                        + (state.velocity[i] - ve[i]).powi(2)
+                        + (state.extension[i] - ee[i]).powi(2);
+                }
+                err_sq.sqrt()
+            },
+            cx,
+        )
+    })
+    .expect("LumpedChainBank implicit midpoint must converge at 2nd order");
+    log_temporal(&name, "lumped-chain-bank-eigenmode", &report.verdict);
+
+    let neg = with_cx(306, |cx| {
+        check_temporal_order(
+            &comp,
+            "lumped-chain-bank-neg-order3",
+            &init,
+            horizon,
+            &[16, 32, 64, 128],
+            3.0,
+            |_t, _dt, inputs| {
+                inputs[0] = 0.0;
+                inputs[1] = 300.0;
+            },
+            |state, t| {
+                let (qe, ve, ee) = exact(t);
+                let mut err_sq = 0.0;
+                for i in 0..2 {
+                    err_sq += (state.position[i] - qe[i]).powi(2)
+                        + (state.velocity[i] - ve[i]).powi(2)
+                        + (state.extension[i] - ee[i]).powi(2);
+                }
+                err_sq.sqrt()
             },
             cx,
         )

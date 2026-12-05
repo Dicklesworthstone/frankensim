@@ -86,6 +86,8 @@ use crate::ledger::Sum;
 
 mod affine_signal;
 pub use affine_signal::AffineSignal;
+mod chain_bank;
+pub use chain_bank::{LumpedChainBank, LumpedChainState};
 mod node;
 pub use node::HeatNode;
 mod conductance_matrix;

@@ -13,7 +13,7 @@ layer = "L3"
 [features]
 # Owner slices: tests that compose real physics owners on the kernel. Off by
 # default so that the kernel's own tests build nothing but the kernel.
-slices = ["dep:fs-dcontact", "dep:fs-gas", "dep:fs-material", "dep:fs-mbd", "dep:fs-thermal"]
+slices = ["dep:fs-dcontact", "dep:fs-em", "dep:fs-gas", "dep:fs-material", "dep:fs-mbd", "dep:fs-thermal", "dep:fs-tribo"]
 # Source-owned nonlinear electrical storage; keeps the default kernel small.
 constitutive = ["dep:fs-phs"]
 # Complete source-owned port-Hamiltonian blocks with a physical heat outlet.
@@ -32,6 +32,7 @@ fs-alloc = { path = "../fs-alloc", optional = true }
 fs-blake3 = { path = "../fs-blake3" }
 fs-conduction = { path = "../fs-conduction", features = ["component"], optional = true }
 fs-dcontact = { path = "../fs-dcontact", features = ["component"], optional = true }
+fs-em = { path = "../fs-em", features = ["component"], optional = true }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
 fs-gas = { path = "../fs-gas", features = ["component"], optional = true }
@@ -50,6 +51,7 @@ fs-qty = { path = "../fs-qty" }
 fs-scenario = { path = "../fs-scenario" }
 fs-solver = { path = "../fs-solver" }
 fs-thermal = { path = "../fs-thermal", optional = true }
+fs-tribo = { path = "../fs-tribo", features = ["component"], optional = true }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }

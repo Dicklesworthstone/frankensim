@@ -4143,3 +4143,58 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
         "{err}"
     );
 }
+
+#[test]
+fn acoustic_string_multi_mode_fuses_to_modal_bank() {
+    let cards = CardStore::new();
+    let registry = LoweringRegistry::with_kernel_defaults();
+    let spec = AcousticAssemblySpec {
+        name: "multimode_string_bank".to_owned(),
+        sample_rate_hz: 48_000,
+        ambient_temperature_k: 293.15,
+        ambient_pressure_pa: 101_325.0,
+        members: vec![AcousticMemberSpec {
+            name: "a4_string".to_owned(),
+            family: "string".to_owned(),
+            material_card: None,
+            parameters: BTreeMap::from([
+                ("length_m".to_owned(), (0.65, LENGTH)),
+                ("tension_n".to_owned(), (72.0, FORCE)),
+                (
+                    "linear_density_kg_m".to_owned(),
+                    (0.0004, Dims([-1, 1, 0, 0, 0, 0])),
+                ),
+                ("modal_damping_n_s_m".to_owned(), (0.012, DAMPING)),
+                ("mode_count".to_owned(), (8.0, Dims([0, 0, 0, 0, 0, 0]))),
+                ("pluck_fraction".to_owned(), (0.25, Dims([0, 0, 0, 0, 0, 0]))),
+            ]),
+            coupled_to: None,
+        }],
+    };
+    let mut lowered = registry
+        .lower_acoustic_spec(&spec, &cards)
+        .expect("8-mode acoustic string fuses to ModalBank");
+    assert_eq!(
+        lowered.receipt.acoustic_members[0].created_nodes,
+        vec!["a4_string.modal_bank"]
+    );
+    let bank_id = lowered.node_map["a4_string.modal_bank"];
+    let state = lowered
+        .system
+        .state::<fs_system::elements::ModalBankState>(bank_id)
+        .expect("ModalBankState present");
+    assert_eq!(state.mode_count(), 8);
+    let gate = CancelGate::new();
+    let dt = 1.0 / 48_000.0;
+    for _ in 0..16 {
+        with_cx(&gate, |cx| lowered.system.step(dt, cx).unwrap());
+    }
+    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // Planted invalid mode_count must refuse cleanly.
+    let mut bad = spec.clone();
+    bad.members[0]
+        .parameters
+        .insert("mode_count".to_owned(), (1.5, Dims([0, 0, 0, 0, 0, 0])));
+    assert!(registry.lower_acoustic_spec(&bad, &cards).is_err());
+}

@@ -15,8 +15,9 @@ use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::{Class, Component, PortSpec, PortTangent, Proposal};
 use fs_system::elements::{
-    Admittance, Damper, DissipationLaw, ElementError, Force, GasVolume, HeatCapacity, Mass,
-    ModalBank, ModalBankState, Motion, Restriction, SourceAccount, Spring, Waveform,
+    Admittance, Damper, DissipationLaw, ElementError, Force, GasVolume, HeatCapacity,
+    LumpedChainBank, LumpedChainState, Mass, ModalBank, ModalBankState, Motion, Restriction,
+    SourceAccount, Spring, Waveform,
 };
 use fs_system::{NodeId, RouteTemperature, System, SystemBuilder, SystemError};
 
@@ -1315,6 +1316,101 @@ fn cost_of_a_step_against_the_hand_written_loop() {
             kernel_ns / hand_ns
         );
     }
+    println!("chain_b  dampers  kernel ns/step  hand ns/step  ratio  allocations/step");
+    for (n, damped, steps) in [
+        (1_usize, true, 20_000_u32),
+        (16, true, 15_000),
+        (48, true, 10_000),
+        (48, false, 10_000),
+    ] {
+        let (mut system, _, _) = chain_bank(n, damped);
+        let mut hand = Hand::new(n, damped);
+        let (kernel_ns, allocations) = with_cx(|cx| {
+            for _ in 0..20 {
+                system.step(DT_S, cx).unwrap();
+            }
+            let mut elapsed = std::time::Duration::ZERO;
+            let allocations = allocations_of(|| {
+                let start = Instant::now();
+                for _ in 0..steps {
+                    system.step(DT_S, cx).unwrap();
+                }
+                elapsed = start.elapsed();
+            });
+            (
+                elapsed.as_nanos() as f64 / f64::from(steps),
+                allocations as f64 / f64::from(steps),
+            )
+        });
+        let hand_steps = steps * 50;
+        let start = Instant::now();
+        for _ in 0..hand_steps {
+            hand.step();
+        }
+        let hand_ns = start.elapsed().as_nanos() as f64 / f64::from(hand_steps);
+        assert!(hand.kelvin.is_finite());
+        println!(
+            "{n:>7}  {:>7}  {kernel_ns:>14.0}  {hand_ns:>12.1}  {:>5.1}  {allocations:>16.1}",
+            if damped { "yes" } else { "no" },
+            kernel_ns / hand_ns
+        );
+    }
+}
+
+/// The exact same `n`-mass chain as [`line`], fused into a single contiguous
+/// SoA [`LumpedChainBank`] bonded to [`Force`] and (when damped) [`HeatCapacity`].
+fn chain_bank(n: usize, damped: bool) -> (System, NodeId, NodeId) {
+    let damping = if damped {
+        vec![DAMPING_N_S_M; n]
+    } else {
+        vec![0.0; n]
+    };
+    let bank = LumpedChainBank::grounded(
+        fs_ports::PortKind::MechanicalForceVelocity,
+        vec![MASS_KG; n],
+        vec![STIFFNESS_N_M; n],
+        damping,
+    )
+    .unwrap();
+    let state = bank.zero_state();
+    let mut builder = SystemBuilder::new();
+    let push = builder
+        .add_with_tangent(
+            "push",
+            Force::new(Waveform::constant(FORCE_N).unwrap()),
+            SourceAccount::default(),
+        )
+        .unwrap();
+    let bank_node = builder.add_with_tangent("chain", bank, state).unwrap();
+    let body = builder
+        .add_with_tangent("body", HeatCapacity::new(BODY_J_K).unwrap(), 300.0)
+        .unwrap();
+    builder
+        .bond(
+            builder.port(push, "p").unwrap(),
+            builder.port(bank_node, "a").unwrap(),
+        )
+        .unwrap();
+    if damped {
+        builder
+            .bond(
+                builder.port(bank_node, "heat").unwrap(),
+                builder.port(body, "heat").unwrap(),
+            )
+            .unwrap();
+    } else {
+        builder
+            .boundary(
+                builder.port(body, "heat").unwrap(),
+                Box::new(|_, _, values| values[0] = 0.0),
+            )
+            .unwrap();
+    }
+    let mut sys = builder.seal().unwrap();
+    if damped {
+        let _ = sys.guess(sys.port(bank_node, "heat").unwrap(), &[300.0]);
+    }
+    (sys, bank_node, body)
 }
 
 /// The exact same `n`-mode star as [`star`], fused into a single contiguous SoA
@@ -1530,4 +1626,152 @@ fn modal_bank_200_modes_matches_hand_allocates_nothing_and_refuses_bad_configs()
     });
     assert!(damped_sys.ledger().energy_residual_j().abs() <= 1.0e-12);
     assert!(*damped_sys.state::<f64>(body).unwrap() > 300.0);
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.15.8`:
+/// - 48-mass damped [`LumpedChainBank`] reproduces [`Hand::new(48, true)`] to
+///   `<= 1e-12` on every mass velocity, spring extension, and body temperature,
+///   closes energy to `<= 1e-12 J`, and allocates 0 bytes on warm steps.
+/// - Two-port damped [`LumpedChainBank`] passes full `fs-ports` conformance
+///   (`check_component` + `check_port_tangent` including mask audits) and
+///   bit-exact state codec round-trip.
+/// - Planted invalid configs refuse cleanly.
+#[test]
+fn lumped_chain_bank_48_masses_matches_hand_allocates_nothing_and_refuses_bad_configs() {
+    // 1. Planted parameter refusals.
+    assert!(
+        LumpedChainBank::grounded(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .is_err()
+    );
+    assert!(
+        LumpedChainBank::grounded(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![1.0, 2.0],
+            vec![10.0], // mismatched stiffness length
+            vec![0.1, 0.1],
+        )
+        .is_err()
+    );
+    assert!(
+        LumpedChainBank::grounded(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![1.0, -0.5], // negative mass
+            vec![10.0, 10.0],
+            vec![0.1, 0.1],
+        )
+        .is_err()
+    );
+    assert!(
+        LumpedChainBank::grounded(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![1.0, 1.0],
+            vec![10.0, -1.0], // negative stiffness
+            vec![0.1, 0.1],
+        )
+        .is_err()
+    );
+    assert!(
+        LumpedChainBank::two_port(
+            fs_ports::PortKind::MechanicalForceVelocity,
+            vec![1.0, 1.0],
+            vec![10.0, 10.0],
+            vec![0.1, -0.1], // negative damping
+        )
+        .is_err()
+    );
+
+    // 2. 48-mass damped grounded chain vs Hand::new(48, true) parity + 0 warm allocs.
+    let n = 48_usize;
+    let (mut sys, bank_node, body_node) = chain_bank(n, true);
+    let mut hand = Hand::new(n, true);
+    with_cx(|cx| {
+        for _ in 0..20 {
+            sys.step(DT_S, cx).unwrap();
+            hand.step();
+        }
+        let allocs = allocations_of(|| {
+            for _ in 0..180 {
+                sys.step(DT_S, cx).unwrap();
+            }
+        });
+        assert_eq!(
+            allocs, 0,
+            "warm LumpedChainBank(48) steps must allocate 0 bytes"
+        );
+        for _ in 0..180 {
+            hand.step();
+        }
+    });
+    let st = sys.state::<LumpedChainState>(bank_node).unwrap();
+    for i in 0..n {
+        assert!(
+            (st.velocity[i] - hand.velocity[i]).abs() <= 1.0e-12,
+            "mass {i} velocity: got {} vs hand {}",
+            st.velocity[i],
+            hand.velocity[i]
+        );
+        assert!(
+            (st.extension[i] + hand.extension[i]).abs() <= 1.0e-12,
+            "spring {i} extension: got {} vs -hand {}",
+            st.extension[i],
+            -hand.extension[i]
+        );
+    }
+    let body_k = *sys.state::<f64>(body_node).unwrap();
+    assert!(
+        (body_k - hand.kelvin).abs() <= 1.0e-12,
+        "body T: got {body_k} vs hand {}",
+        hand.kelvin
+    );
+    assert!(sys.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // 3. Two-port damped chain: full fs-ports conformance (jvp + vjp + mask audits)
+    //    and bit-exact state encode/decode.
+    let two_port = LumpedChainBank::two_port(
+        fs_ports::PortKind::MechanicalForceVelocity,
+        vec![0.5, 0.35, 0.25],
+        vec![400.0, 650.0, 500.0],
+        vec![1.2, 0.8, 1.5],
+    )
+    .unwrap();
+    let s0 = LumpedChainState::new(
+        vec![0.01, -0.02, 0.005],
+        vec![0.4, -0.25, 0.15],
+        vec![0.03, -0.025, 0.005],
+    )
+    .unwrap();
+    let stale = LumpedChainState::new(
+        vec![9.0, 8.0, 7.0],
+        vec![-6.0, -5.0, -4.0],
+        vec![3.0, 2.0, 1.0],
+    )
+    .unwrap();
+    let mut words = Vec::new();
+    assert!(two_port.encode_state(&s0, &mut words));
+    assert_eq!(two_port.decode_state(&words).as_ref(), Some(&s0));
+    assert!(two_port.decode_state(&words[..words.len() - 1]).is_none());
+
+    let inputs = [2.4_f64, -0.35, 305.0];
+    let case = fs_ports::component::conformance::Case {
+        state: &s0,
+        stale: &stale,
+        dt_s: DT_S,
+        inputs: &inputs,
+    };
+    with_cx(|cx| {
+        fs_ports::component::conformance::check_component(&two_port, &case, cx).unwrap();
+        fs_ports::component::conformance::check_port_tangent(
+            &two_port,
+            &case,
+            1.0e-6,
+            1.0e-5,
+            cx,
+        )
+        .unwrap();
+    });
 }

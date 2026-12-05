@@ -120,6 +120,8 @@ pub struct ModalBank {
     has_heat: bool,
     all_free: bool,
     mass: Vec<f64>,
+    /// Precomputed `0.5 * mass[k]` for auto-vectorized kinetic-energy sweeps.
+    half_mass: Vec<f64>,
     /// Precomputed `participation[k] / mass[k]` for fast single-port free-mode steps.
     phi0_inv_mass: Vec<f64>,
     stiffness: Vec<f64>,
@@ -216,6 +218,7 @@ impl ModalBank {
                 break;
             }
         }
+        let half_mass: Vec<f64> = mass.iter().map(|&m| 0.5 * m).collect();
         let phi0_inv_mass: Vec<f64> = if port_count == 1 {
             participation
                 .iter()
@@ -238,6 +241,7 @@ impl ModalBank {
             has_heat,
             all_free,
             mass,
+            half_mass,
             phi0_inv_mass,
             stiffness,
             damping,
@@ -453,15 +457,32 @@ impl Component for ModalBank {
                 value: state.displacement.len() as f64,
             });
         }
-        let mass = &self.mass[..m];
+        let half_mass = &self.half_mass[..m];
         let vel = &state.velocity[..m];
         let disp = &state.displacement[..m];
-        let mut total = 0.0_f64;
+        let mut total: f64;
         if self.all_free {
-            let mut q_check = 0.0_f64;
-            for k in 0..m {
+            let (mut e0, mut e1, mut e2, mut e3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut q0, mut q1, mut q2, mut q3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let chunks = m / 4;
+            let main_len = chunks * 4;
+            for c in 0..chunks {
+                let i = c * 4;
+                let (v0, v1, v2, v3) = (vel[i], vel[i + 1], vel[i + 2], vel[i + 3]);
+                e0 += half_mass[i] * v0 * v0;
+                e1 += half_mass[i + 1] * v1 * v1;
+                e2 += half_mass[i + 2] * v2 * v2;
+                e3 += half_mass[i + 3] * v3 * v3;
+                q0 += disp[i];
+                q1 += disp[i + 1];
+                q2 += disp[i + 2];
+                q3 += disp[i + 3];
+            }
+            total = (e0 + e1) + (e2 + e3);
+            let mut q_check = (q0 + q1) + (q2 + q3);
+            for k in main_len..m {
                 let v = vel[k];
-                total += 0.5 * mass[k] * v * v;
+                total += half_mass[k] * v * v;
                 q_check += disp[k];
             }
             if !q_check.is_finite() {
@@ -469,10 +490,24 @@ impl Component for ModalBank {
             }
         } else {
             let stiff = &self.stiffness[..m];
-            for k in 0..m {
+            let (mut e0, mut e1, mut e2, mut e3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let chunks = m / 4;
+            let main_len = chunks * 4;
+            for c in 0..chunks {
+                let i = c * 4;
+                e0 += half_mass[i] * vel[i] * vel[i] + 0.5 * stiff[i] * disp[i] * disp[i];
+                e1 += half_mass[i + 1] * vel[i + 1] * vel[i + 1]
+                    + 0.5 * stiff[i + 1] * disp[i + 1] * disp[i + 1];
+                e2 += half_mass[i + 2] * vel[i + 2] * vel[i + 2]
+                    + 0.5 * stiff[i + 2] * disp[i + 2] * disp[i + 2];
+                e3 += half_mass[i + 3] * vel[i + 3] * vel[i + 3]
+                    + 0.5 * stiff[i + 3] * disp[i + 3] * disp[i + 3];
+            }
+            total = (e0 + e1) + (e2 + e3);
+            for k in main_len..m {
                 let v = vel[k];
                 let q = disp[k];
-                total += 0.5 * (mass[k] * v * v + stiff[k] * q * q);
+                total += half_mass[k] * v * v + 0.5 * stiff[k] * q * q;
             }
         }
         if !total.is_finite() {
@@ -523,19 +558,69 @@ impl Component for ModalBank {
         let new_q = &mut new.displacement[..m];
         let new_v = &mut new.velocity[..m];
 
-        // Ultra-fast division-free SIMD path for single-port undamped free modes
-        // (e.g. rigid/inertia modes at one contact): zero divisions, single pass.
+        // Ultra-fast division-free 4-wide SIMD path for single-port undamped free modes
+        // (e.g. rigid/inertia modes at one contact): zero divisions, single pass,
+        // 4 independent accumulators to saturate NEON/AVX FMA pipelines.
         if p == 1 && self.all_free {
             let e0 = inputs[0];
             let dt_e0 = dt_s * e0;
             let half_dt_e0 = 0.5 * dt_e0;
             let phi0 = &self.participation[..m];
             let phi_im = &self.phi0_inv_mass[..m];
-            let mass = &self.mass[..m];
-            let mut u0 = 0.0_f64;
-            let mut ke_scale = 0.0_f64;
-            let mut q_check = 0.0_f64;
-            for k in 0..m {
+            let half_mass = &self.half_mass[..m];
+            let (mut u0_0, mut u0_1, mut u0_2, mut u0_3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut ke_0, mut ke_1, mut ke_2, mut ke_3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut q_0, mut q_1, mut q_2, mut q_3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let chunks = m / 4;
+            let main_len = chunks * 4;
+            for c in 0..chunks {
+                let i = c * 4;
+                let (v0_0, v0_1, v0_2, v0_3) =
+                    (old_v[i], old_v[i + 1], old_v[i + 2], old_v[i + 3]);
+                let (q0_0, q0_1, q0_2, q0_3) =
+                    (old_q[i], old_q[i + 1], old_q[i + 2], old_q[i + 3]);
+                let (pim_0, pim_1, pim_2, pim_3) =
+                    (phi_im[i], phi_im[i + 1], phi_im[i + 2], phi_im[i + 3]);
+
+                let vm_0 = v0_0 + half_dt_e0 * pim_0;
+                let vm_1 = v0_1 + half_dt_e0 * pim_1;
+                let vm_2 = v0_2 + half_dt_e0 * pim_2;
+                let vm_3 = v0_3 + half_dt_e0 * pim_3;
+
+                let v1_0 = v0_0 + dt_e0 * pim_0;
+                let v1_1 = v0_1 + dt_e0 * pim_1;
+                let v1_2 = v0_2 + dt_e0 * pim_2;
+                let v1_3 = v0_3 + dt_e0 * pim_3;
+
+                new_v[i] = v1_0;
+                new_v[i + 1] = v1_1;
+                new_v[i + 2] = v1_2;
+                new_v[i + 3] = v1_3;
+
+                new_q[i] = q0_0 + dt_s * vm_0;
+                new_q[i + 1] = q0_1 + dt_s * vm_1;
+                new_q[i + 2] = q0_2 + dt_s * vm_2;
+                new_q[i + 3] = q0_3 + dt_s * vm_3;
+
+                u0_0 += phi0[i] * vm_0;
+                u0_1 += phi0[i + 1] * vm_1;
+                u0_2 += phi0[i + 2] * vm_2;
+                u0_3 += phi0[i + 3] * vm_3;
+
+                ke_0 += half_mass[i] * (v0_0 * v0_0 + v1_0 * v1_0);
+                ke_1 += half_mass[i + 1] * (v0_1 * v0_1 + v1_1 * v1_1);
+                ke_2 += half_mass[i + 2] * (v0_2 * v0_2 + v1_2 * v1_2);
+                ke_3 += half_mass[i + 3] * (v0_3 * v0_3 + v1_3 * v1_3);
+
+                q_0 += q0_0;
+                q_1 += q0_1;
+                q_2 += q0_2;
+                q_3 += q0_3;
+            }
+            let mut u0 = (u0_0 + u0_1) + (u0_2 + u0_3);
+            let mut ke_scale = (ke_0 + ke_1) + (ke_2 + ke_3);
+            let mut q_check = (q_0 + q_1) + (q_2 + q_3);
+            for k in main_len..m {
                 let q0 = old_q[k];
                 let v0 = old_v[k];
                 let pim = phi_im[k];
@@ -544,7 +629,7 @@ impl Component for ModalBank {
                 new_v[k] = v1;
                 new_q[k] = q0 + dt_s * v_mid;
                 u0 += phi0[k] * v_mid;
-                ke_scale += 0.5 * mass[k] * (v0 * v0 + v1 * v1);
+                ke_scale += half_mass[k] * (v0 * v0 + v1 * v1);
                 q_check += q0;
             }
             if !(u0.is_finite() && ke_scale.is_finite() && q_check.is_finite()) {

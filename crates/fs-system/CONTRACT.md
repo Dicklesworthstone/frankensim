@@ -6109,18 +6109,49 @@ reusing per-column `Class::ExactLinear` tangents on neighbouring linear
 components. No claim: splitting a single SCC into separate outer time-stepping
 blocks when thermal receipts still read midpoint temperature.
 
-## Contiguous SoA `ModalBank` component (bead `frankensim-rc-1109-root-3gc12.15.8`)
+## Contiguous SoA `ModalBank` and `LumpedChainBank` components (bead `frankensim-rc-1109-root-3gc12.15.8`)
 
 `elements::ModalBank` integrates `M >= 1` harmonic modes `(m_k, k_k, c_k)` in
 contiguous SoA `f64` arrays across `P >= 1` effort-input power ports
 `p0..p{P-1}` with row-major participation matrix `phi` (`P x M`), plus an
 optional `heat` port when any `c_k > 0`. It steps by the exact implicit
 midpoint rule (`EndOfStep::Midpoint`, exact discrete energy and entropy closure,
-zero warm allocations, analytic `PortTangent` + zero-unknown `StageResidual`,
+zero warm allocations, 4-wide unrolled SIMD-friendly sweeps, analytic
+`PortTangent` + zero-unknown `StageResidual`,
 `STATE_CHARTER = "fs-system::elements::ModalBank"`). Undamped banks declare
 `Class::ExactLinear` (full affine LU caching); damped banks declare
 `output_input_mask` / `output_nonlinear_mask` so power flows stay linear-cached
 (`linear_core_cached = true`) and independent of thermal port temperature.
 Acoustic string lowering fuses into `ModalBank` when `mode_count >= 2` is
-declared on an uncoupled string member. No claim: geometric nonlinearity,
-mode-shape drift, or temperature-dependent modal damping.
+declared on a string member (uncoupled or coupled via a bridge spring).
+
+`elements::LumpedChainBank` integrates an `N >= 1` mass-spring-damper chain
+`(m_i, k_i, c_i)` in contiguous SoA arrays (`grounded` with `"a"` + optional
+`"heat"`, or `two_port` with `"a"`, `"b"`, and optional `"heat"`) via the exact
+`O(N)` SPD tridiagonal Thomas implicit midpoint solve (stack scratch for
+`N <= 256` -> zero warm allocations, exact analytic `PortTangent` `jvp`/`vjp`,
+zero-unknown `StageResidual`, `STATE_CHARTER = "fs-system::elements::LumpedChainBank"`,
+and `output_input_mask`/`output_nonlinear_mask` for `linear_core_cached`).
+
+`System::step` also precomputes immutable `audit_group_members` and
+`audit_group_has_heat_remainder` at `seal()` and caches `accepted_energy_j`
+keyed by `accepted_generation` (invalidated automatically on any `restore`,
+`snapshot`, `multirate`, `events`, or `analysis` state mutation) to eliminate
+redundant per-step `stored_energy_j` and topology-deduplication work without
+changing a single audit bit. No claim: geometric nonlinearity, mode-shape
+drift, or temperature-dependent modal/chain damping.
+
+## Sommerfeld journal bearing lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+`lowering::owners::journal` registers `(InterfaceKindTag::MechanicalContact,
+JOURNAL_BEARING_FAMILY)` against the tracked oracle row for
+`fs_tribo::journal::component::JournalBearing`. Any `DraftInterfaceKind::ShearFilm`
+carrying `inner_radius` (or `inner-radius`), `length`, radial clearance `gap`,
+and optional `eccentricity_ratio in [0, 1)` dispatches to `owners::journal`
+(excluded from `owners::mbd`'s flat-disk bushing selector), constructs
+`JournalBearing::from_card` with live `mu(T)` refresh (`dynamic_viscosity` or
+`density * kinematic_viscosity`) and analytic `PortTangent`, attaches
+rotational endpoints, and routes viscous heat through `route_dissipated_heat`.
+Out-of-domain film temperatures and invalid eccentricity ratios (`< 0` or `>= 1`)
+refuse loudly. No claim: cavitation, squeeze-film radial dynamics, or axial end
+leakage.
