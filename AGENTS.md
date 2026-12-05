@@ -328,10 +328,14 @@ identified. So:
 
 ### 5. Deletion during migration
 
-RULE NUMBER 1 stands without exception. A migration bead that replaces a
-pairing by a composition posts its deletion list (paths and line counts) with
-the equivalence evidence. The files are removed only after the owner approves
-that list in writing.
+RULE NUMBER 1 stands without exception. Per the owner ruling on 2026-11-11
+(`.6.1` / `.9.1`), migrated legacy pairings are retained as kernel regression
+references by default; follow `docs/MIGRATION_PROTOCOL.md`, record moved
+symbols in `docs/MIGRATION_MOVED_SYMBOLS.tsv`, and append a row to
+`data/validation/migration_ledger.jsonl`. Where a migration bead does request
+file removal, it posts its deletion list (paths and line counts) with
+equivalence evidence, and files are removed only after the owner approves that
+list in writing.
 
 ### 6. Byte controls for instrument renders
 
