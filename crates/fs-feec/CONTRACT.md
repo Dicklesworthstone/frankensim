@@ -1413,6 +1413,19 @@ is checked around projection, between modes, and in the original LU/substitution
 no partially prepared factor or extracted matrix is returned. The existing
 volume assembly/static-enrichment cancellation granularity is unchanged.
 
+`acoustics::helmholtz::multiport::sparse::SparseInteriorMultiport` retains the
+complete original pressure FE for prescribed complex port flows, with the same
+ordered signed traces and work normalization. It reuses the original CSR
+volume forms and disjoint isothermal thin-layer wall forms. A real sparse LDL
+factor is retained per frequency. Lossless pressure uses its original real
+dimension. Active wall loss uses the symmetric real embedding of the complex
+operator and reports the separate physical wall work. Caller caps include
+pressure DOFs, native symbolic and numeric work and factor bytes. A failed
+pivot, residual check or cancellation refuses without returning partial data.
+The prescribed-flow solve is subject to unloaded cavity poles. The existing
+Robin-loaded scattering owner handles those poles when the loaded operator is
+regular. The sparse solve does not change the wall model's thin-layer domain.
+
 `new_with_boundary_layers` and `with_thermal_wall` attach the same viscous and
 gas/solid thermal operators to these spatial ports. Port and wall faces cannot
 overlap. The original `boundary_layer_power` closes their work using the same
