@@ -15,6 +15,35 @@
 >   check that `git diff --stat` shows no large deletion here before you commit.
 > - The ten required sections are in the parts named under their headings at the end of this file.
 
+## Component v1 bridge for validated laminar CHT (`conjugate::component`)
+
+Under feature `component`, `fs_lbm::conjugate::component::VoxelChtDomain`
+wraps the validated steady laminar SIMPLEC flow solver (`simple_flow`) and
+conservative voxel energy solver (`solve_energy` / `energy_step`) behind the
+frozen `fs_ports::Component` v1 and `fs_ports::PortTangent` contracts (bead
+`frankensim-rc-1109-root-3gc12.11.19`).
+
+- Construction (`VoxelChtDomain::from_laminar_flow`) solves the steady laminar
+  velocity field once under the caller's `Cx` and refuses out-of-domain
+  Reynolds numbers (`re_inlet > MAX_LAMINAR_FLAT_FIN_RE = 2000.0`) or
+  non-finite/non-positive fluid or solid thermal properties.
+- Three scalar thermal ports (`base_heat`, `convection_sink`, `source_heat`)
+  couple a 3-D voxel temperature state (`VoxelChtState`, with explicit
+  `STATE_CHARTER`, `encode_state`/`decode_state`, and `identity_words`) via
+  implicit backward-Euler steps (`energy_step`) with exact sparse-linear
+  boundary flow closure and exact finite-difference JVP/VJP `PortTangent`.
+- `VoxelChtDomain::solve_steady` invokes `solve_energy` directly and matches
+  standalone `cooling-cht` to `<= 1e-10` across all four laminar
+  Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fin
+  points (`Re = 820, 1200, 1600, 2000`), preserving the Level-4 experimental
+  envelope (`<= 9.81%` max error on Rung 2 `27x(9+3)x15`, `<= 9.98%` on
+  Rung 0 `12x(4+2)x8`).
+- **No-claim boundary:** L4 experimental validation remains strictly scoped to
+  laminar flat-strip aluminum fins at `Re in [820, 2000]`. Turbulent
+  transition (`Re > 2000`), temperature-coupled buoyancy/variable-property
+  flow recomputation per step, micro-pin-fin arrays, and two-phase boiling are
+  explicitly out of scope and refused.
+
 ## Canonical scalar diffusion operator on voxel hybrid finite volumes (`conjugate::diffusion`)
 
 Under feature `enthalpy-coupling`, `fs_lbm::conjugate::diffusion` implements

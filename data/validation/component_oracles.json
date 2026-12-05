@@ -47,6 +47,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::gas_cavity_isentropic_and_isothermal_limits_order"
     },
     {
+      "component": "fs_lbm::conjugate::component::VoxelChtDomain",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 1.0,
+      "observed_order": 1.034352,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::voxel_cht_l4_pires_fonseca_equiv_and_order1"
+    },
+    {
       "component": "fs_material::conductor::component::OhmicResistor",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

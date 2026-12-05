@@ -725,6 +725,16 @@ fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
                 )?;
                 Ok(FidelityRung::FiniteElement { order, h_target })
             }
+            "lattice-boltzmann" => {
+                let kw = kwargs(&v[1..], &["dx"], scope)?;
+                let dx = as_qty_d(req(&kw, "dx", scope)?, LENGTH, "lattice-boltzmann.dx")?;
+                if !dx.value.is_finite() || dx.value <= 0.0 {
+                    return Err(err(format!(
+                        "{scope}: :fidelity (lattice-boltzmann ...) requires finite positive :dx"
+                    )));
+                }
+                Ok(FidelityRung::LatticeBoltzmann { dx })
+            }
             _ => Err(err(format!("{scope}: unsupported :fidelity"))),
         },
         NodeKind::Symbol(s) => Err(err(format!("{scope}: unsupported :fidelity `{s}`"))),
@@ -3652,6 +3662,24 @@ mod tests {
                 order: 1,
                 h_target: QtyAny::new(0.012, LENGTH),
             }]
+        );
+        let lbm = slab(
+            ":query-at (mean-temperature 297.15K bulk-density 41kg/m^3 source-lot-srm1453 1)",
+            "(lattice-boltzmann :dx 0.005m)",
+        )
+        .unwrap();
+        assert_eq!(
+            lbm.draft.input().parts[1].fidelity.rungs,
+            [FidelityRung::LatticeBoltzmann {
+                dx: QtyAny::new(0.005, LENGTH),
+            }]
+        );
+        assert!(
+            slab(
+                ":query-at (mean-temperature 297.15K bulk-density 41kg/m^3 source-lot-srm1453 1)",
+                "(lattice-boltzmann :dx 0m)",
+            )
+            .is_err()
         );
         let reqs = admit(
             ") (requirement \"m\" :analysis modal :probe \"modal.frequency_hz\" :stat min :relation at-least :limit 1Hz) \

@@ -1,0 +1,46 @@
+;; Pires & Fonseca (2024) Model 2 laminar flat-strip aluminum fin conjugate
+;; heat transfer (L4 experimentally validated regime, Re in [820, 2000]).
+;;
+;; Lowers `(Solid, {Thermal, Fluid}, LatticeBoltzmann { dx })` onto
+;; `fs_lbm::conjugate::component::VoxelChtDomain` over the exact validated
+;; `fs-lbm::conjugate::simple_flow` (Minmod momentum) + `transient::energy_step`
+;; (Patankar exponential convection, harmonic solid/fluid face conductivity).
+;; Half-pitch domain: L = 90 mm, y_fluid = 0.93 mm (b = 1.86 mm),
+;; y_solid = 0.43 mm (t = 0.86 mm), H_f = 11.3 mm, Re = 1200 (V = 5.696 m/s),
+;; isothermal base T_b = 313.15 K (40 C), air inlet T_in = 291.15 K (18 C).
+;; No-claim: L4 validation stays strictly scoped to laminar flat-strip fins
+;; Re in [820, 2000]; Re > 2000 refuses loudly at lowering time.
+(assembly "pires_fonseca_laminar_fin_cht"
+  (version 1) (units "SI") (seed 0x4C34)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 120s) (mem 256MiB))
+  (capability :cores 1cores :mem 256MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 291.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 20s :dt 2s :sample-rate 0.5Hz :scheme backward-euler)
+
+  (part "fin_channel" :kind solid
+    :geometry (box 0.090m 0.00136m 0.0113m)
+    :material "aluminum-pure-nbs-c447"
+    :query-temp 293.15K
+    :physics (thermal fluid)
+    :fidelity (lattice-boltzmann :dx 0.0075m)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+      :temperature 291.15K))
+
+  (source "channel_half_width" :part "fin_channel" :port "channel-half-width" :history (constant 0.00093m))
+  (source "inlet_velocity" :part "fin_channel" :port "inlet-velocity" :history (constant 5.695713163720512m/s))
+  (source "fin_alloy_k" :part "fin_channel" :port "solid-conductivity" :history (constant 200W/m/K))
+  (source "air_rho" :part "fin_channel" :port "fluid-density" :history (constant 1.204kg/m^3))
+  (source "air_cp" :part "fin_channel" :port "fluid-specific-heat" :history (constant 1007J/kg/K))
+  (source "air_k" :part "fin_channel" :port "fluid-conductivity" :history (constant 0.02514W/m/K))
+  (source "air_nu" :part "fin_channel" :port "fluid-kinematic-viscosity" :history (constant 1.516e-5m^2/s))
+  (source "base_temp" :part "fin_channel" :port "base-temp" :history (constant 313.15K))
+  (source "inlet_temp" :part "fin_channel" :port "inlet-temp" :history (constant 291.15K))
+  (source "grid_nx" :part "fin_channel" :port "nx" :history (constant 12))
+  (source "grid_ny_fluid" :part "fin_channel" :port "ny-fluid" :history (constant 4))
+  (source "grid_ny_solid" :part "fin_channel" :port "ny-solid" :history (constant 2))
+  (source "grid_nz" :part "fin_channel" :port "nz" :history (constant 8))
+
+  (probe "fin_peak_temp" :kind thermocouple :target "fin_channel" :sample-rate 0.5Hz))

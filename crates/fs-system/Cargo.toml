@@ -25,6 +25,8 @@ modal-slices = ["dep:fs-nlmodal"]
 plate-slices = ["slices", "modal-slices", "dep:fs-plate", "dep:fs-modal"]
 # Owner slice for 3-D finite-element thermal conduction (ConductionBody + mapped_contact).
 conduction-slices = ["slices", "dep:fs-alloc", "dep:fs-conduction"]
+# Owner slice for 3-D voxel conjugate heat transfer (fs-lbm::conjugate::component::VoxelChtDomain).
+cht-slices = ["slices", "dep:fs-alloc", "dep:fs-lbm"]
 
 [dependencies]
 fs-adjoint = { path = "../fs-adjoint" }
@@ -37,6 +39,7 @@ fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
 fs-gas = { path = "../fs-gas", features = ["component"], optional = true }
 fs-la = { path = "../fs-la" }
+fs-lbm = { path = "../fs-lbm", features = ["component"], optional = true }
 fs-matdb = { path = "../fs-matdb" }
 fs-material = { path = "../fs-material", features = ["component"], optional = true }
 fs-math = { path = "../fs-math" }

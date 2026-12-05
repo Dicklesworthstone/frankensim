@@ -17,6 +17,25 @@
 
 ## New sections (newest first)
 
+## Zener thermoelastic damping beam Component (`visco::slab_ted::component`)
+
+Under feature `component`, `visco::slab_ted::component::ZenerThermoelasticBeam`
+exposes the exact 1-D through-thickness slab thermoelastic bending spectrum
+(`SlabThermoelasticBending::new_coupled` + `lower_to_prony`) as a `Component`
+implementing `PortTangent`, zero-unknown `StageResidual`, `STATE_CHARTER`,
+`encode_state`/`decode_state`/`identity_words`, and `output_input_mask` /
+`output_nonlinear_mask` (enabling `linear_core_cached = true` on coupled
+mechanical-thermal blocks). Inline `Copy` state `ZenerBeamState` stores modal
+displacement and up to `MAX_BEAM_BRANCHES = 16` Prony internal stretches with
+zero heap allocations on the step path. Each implicit-midpoint step closes the
+first law (`stored_change_j + dissipated_j == port_energy_in`) and second law
+(`entropy_generated_j_per_k = dissipated_j / T >= 0`) to machine precision,
+reusing `ViscoError` for all parameter and state refusals. Verified in
+`crates/fs-system/tests/owner_component_oracles.rs::zener_thermoelastic_beam_loss_peak_order2_and_lowering`
+(`observed_order = 1.999183`, Lifshitz-Roukes slab loss match `< 1e-3` across
+`0.1x..10x` Debye peak, `alpha = 0` zero-dissipation ablation). No claim:
+multi-mode coupling, axial thermal diffusion, or finite-strain geometry.
+
 ## Instantaneous impact heat on the original enthalpy chart
 
 `phase::component::UniformEnthalpyBody::receive_heat_impulse` accepts

@@ -1,0 +1,41 @@
+;; 1-D Neumann (1860) Stefan freezing/melting front on a water-ice slab.
+;;
+;; Lowers `(Solid, {Thermal, Fluid}, OneDField { cells: 32 })` onto
+;; `fs_porous::component::PorousBody1d` using IAPWS SR6-08(2011) liquid water
+;; thermophysical properties at 283.15 K (0.1 MPa) together with declared
+;; ice Ih solid-phase properties, fusion enthalpy `L_f = 333.6 kJ/kg`,
+;; melting point `T_m = 273.15 K`, and `0.25 K` C^2 mushy regularization.
+;; Inner (`x = 0`) and outer (`x = 60 mm`) high-Biot convective boundaries
+;; (`h = 50 kW/(m^2 K)`) hold the walls at `253.15 K` and `283.15 K` through
+;; conservative `Conductance` + fixed-temperature boundary elements, propagating the freezing
+;; front according to Neumann's transcendental law `s(t) = 2 * lambda * sqrt(alpha_ice * t)`.
+(assembly "neumann_stefan_melting_front"
+  (version 1) (units "SI") (seed 0x57EF)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 283.15K :ambient-pressure 100000Pa)
+  (time-plan :horizon 180s :dt 1s :sample-rate 1Hz :scheme sdirk2)
+
+  (part "slab" :kind solid
+    :geometry (box 0.06m 0.10m 0.10m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 283.15K pressure 100000Pa phase-liquid 1)
+    :physics (thermal fluid)
+    :fidelity (one-d-field 64)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+      :temperature 283.15K))
+
+  (source "latent_fusion" :part "slab" :port "latent-fusion" :history (constant 333600J/kg))
+  (source "melting_temp" :part "slab" :port "melting-temp" :history (constant 273.15K))
+  (source "mushy_width" :part "slab" :port "mushy-delta-t" :history (constant 0.25K))
+  (source "ice_cp" :part "slab" :port "solid-specific-heat" :history (constant 2100J/kg/K))
+  (source "ice_k" :part "slab" :port "solid-conductivity" :history (constant 2.20W/m/K))
+  (source "cold_wall_temp" :part "slab" :port "x_min-temp" :history (constant 253.15K))
+  (source "cold_wall_htc" :part "slab" :port "x_min-htc" :history (constant 50000W/m^2/K))
+  (source "warm_wall_temp" :part "slab" :port "x_max-temp" :history (constant 283.15K))
+  (source "warm_wall_htc" :part "slab" :port "x_max-htc" :history (constant 50000W/m^2/K))
+
+  (probe "outer_surface_temp" :kind thermocouple :target "slab" :sample-rate 1Hz))

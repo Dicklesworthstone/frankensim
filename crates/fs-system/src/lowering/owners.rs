@@ -33,6 +33,8 @@ use super::{
 };
 use crate::{HeatSink, PortRef, RouteTemperature, heat_sink};
 
+#[cfg(feature = "cht-slices")]
+pub mod cht;
 #[cfg(feature = "conduction-slices")]
 pub mod conduction;
 pub mod contact;
@@ -119,6 +121,10 @@ pub fn try_register_owners(
     ] {
         registry.oracle_table().require_validated(required)?;
     }
+    #[cfg(feature = "cht-slices")]
+    registry
+        .oracle_table()
+        .require_validated("fs_lbm::conjugate::component::VoxelChtDomain")?;
     #[cfg(feature = "conduction-slices")]
     for required in [
         "fs_conduction::component::ConductionBody",
@@ -143,6 +149,8 @@ pub fn try_register_owners(
     thermal::register(registry, caloric)?;
     #[cfg(feature = "conduction-slices")]
     conduction::register(registry)?;
+    #[cfg(feature = "cht-slices")]
+    cht::register(registry)?;
     gas::register(registry)?;
     ohmic::register(registry)?;
     eddy_brake::register(registry)?;

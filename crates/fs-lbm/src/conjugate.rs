@@ -98,6 +98,9 @@ use crate::d3q19::Face3;
 pub mod boundary_exchange;
 mod buoyant;
 mod compact_storage;
+/// Executable `fs-ports::Component` adapter over voxel conjugate heat transfer.
+#[cfg(feature = "component")]
+pub mod component;
 mod conductance;
 /// Voxel hybrid finite-volume discretisation of `fs-thermal::diffusion::ScalarDiffusionOperator`.
 #[cfg(feature = "enthalpy-coupling")]
