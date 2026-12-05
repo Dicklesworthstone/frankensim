@@ -38,12 +38,12 @@
   },
   "candidate": {
     "scalars": {
-      "production_rate_kg_s": 0.01155691787969715,
-      "cooking_efficiency_pct": 73.74293929442449
+      "production_rate_kg_s": 0.012026740226515759,
+      "cooking_efficiency_pct": 76.36492527079281
     }
   },
   "conservation": {
-    "energy_residual_rel": 1.1434326317451365e-15,
+    "energy_residual_rel": 1.1240315332218207e-15,
     "mass_residual_rel": 0.0,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
@@ -58,13 +58,13 @@
       "loose_bound": 8.200000000000001
     }
   },
-  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "render_git_sha": "eb452696483dcf50297aa858e64533819760f7b8",
   "model": {
     "component": "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) with a wall conductance to the room and a thermostat, in steam mode a generator and the saturated cavity's held, condensing, leaked, vented and drained steam by IF97; the pans one lumped node; the load one F1 food body of potato spheres at the cavity's apparent coefficient, 1 s steps",
     "assumptions": [
       "Calibrated on this oven's own preheat and idle: the conductance from the cavity to the room, 6.893064 W/K, is the convection idle rate over the cavity's rise above the room; the heat capacity heated with the cavity air, 9486.7 J/K, makes the convection preheat, driven at its mean power, reach its final temperature at the measured time.",
       "Thermostat: one bulb in the cavity air, switching over 2 K (the reports give no differential), opening within the step at the setpoint; elements at the measured input, 21600 W.",
-      "Potatoes: the potato-russet-whole card, whole, as spheres of the measured mean weight (0.2169 kg over 180 pieces) at the card's density, without a skin; one food body stands for every piece, its whole surface in the cavity at 27.5 W/(m^2 K), the middle of the 15 to 40 W/(m^2 K) apparent coefficients Carson, Willix & North (2006) measured in fan-forced convection ovens: the pans' shading of the potatoes and their contact are not modelled.",
+      "Potatoes: the potato-russet-whole card, whole, as spheres of the measured mean weight (0.2169 kg over 180 pieces) at the card's density, without a skin; one food body stands for every piece, its whole surface in the cavity at 27.5 W/(m^2 K), the middle of the 15 to 40 W/(m^2 K) apparent coefficients measured in fan-forced convection ovens (Journal of Food Engineering, 2006): the pans' shading of the potatoes and their contact are not modelled.",
       "Pans: 12 stainless steel pans, 12 x 20 x 1 in, 11.8509 kg in all (measured), 496 J/(kg K), as one lumped node at the same coefficient over both faces of their bottoms and walls less the potatoes' footprint (3.9451 m^2).",
       "The run: switch-on from cold, the preheat, 900 s idle, and the whole load in at once at its measured start temperature (the door's opening for loading is not modelled); the cook ends when the load's centre reaches 205 F.",
       "Convection: the vent holds the cavity air at the room's vapour pressure (0.5 relative humidity at the room temperature; the report gives none), so the potatoes' water leaves through it; the thermostat set to 351 F."
@@ -80,17 +80,17 @@
       "pans_cp_j_kg_k": 496.0,
       "pans_m2": 3.9451326063179706,
       "preheat_s": 70.0,
-      "cook_s": 3379.0,
-      "cook_electric_j": 27285283.659472086,
-      "cavity_low_k": 439.44791551216406,
-      "model_heat_to_food_j": 22855815.714618433,
-      "model_heat_to_pans_j": 897791.8216181903,
+      "cook_s": 3247.0,
+      "cook_electric_j": 26348444.778759792,
+      "cavity_low_k": 439.4465488599221,
+      "model_heat_to_food_j": 22058219.526632186,
+      "model_heat_to_pans_j": 897724.2041774235,
       "astm_energy_to_food_and_pans_j_kg": 515250.82759982505,
-      "food_mass_change": -0.1345406306243816,
+      "food_mass_change": -0.12568804575407744,
       "measured_food_mass_change": -0.11044755586562434,
       "water_in_kg": 0.0,
       "max_step_defect_rel": 2.5353778209779735e-13,
-      "max_food_enthalpy_defect": 7.219841834676979e-16,
+      "max_food_enthalpy_defect": 6.3462011188752e-16,
       "site_pressure_pa": 99559.67079683281,
       "steam_out_kg": [0.0, 0.0, 0.0, 0.0, 0.0]
     }

@@ -38,13 +38,13 @@
   },
   "candidate": {
     "scalars": {
-      "production_rate_kg_s": 0.027749765031875002,
-      "cooking_efficiency_pct": 74.50616573155004
+      "production_rate_kg_s": 0.028661729140903758,
+      "cooking_efficiency_pct": 74.74106732964029
     }
   },
   "conservation": {
-    "energy_residual_rel": 3.21139798277827e-14,
-    "mass_residual_rel": 9.442491004326063e-16,
+    "energy_residual_rel": 2.6687295326759808e-14,
+    "mass_residual_rel": 3.94677546137974e-15,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
   },
@@ -58,13 +58,13 @@
       "loose_bound": 6.43
     }
   },
-  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "render_git_sha": "eb452696483dcf50297aa858e64533819760f7b8",
   "model": {
     "component": "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) with a wall conductance to the room and a thermostat, in steam mode a generator and the saturated cavity's held, condensing, leaked, vented and drained steam by IF97; the pans one lumped node; the load one F1 food body of potato spheres at the cavity's apparent coefficient, 1 s steps",
     "assumptions": [
       "Calibrated on this oven's own preheat and idle: the conductance from the cavity to the room, 6.893064 W/K, is the convection idle rate over the cavity's rise above the room; the heat capacity heated with the cavity air, 9486.7 J/K, makes the convection preheat, driven at its mean power, reach its final temperature at the measured time.",
       "Thermostat: one bulb in the cavity air, switching over 2 K (the reports give no differential), opening within the step at the setpoint; elements at the measured input, 21600 W.",
-      "Potatoes: the potato-yukon-gold card, whole, as spheres of the measured mean weight (0.0685 kg over 624 pieces) at the card's density, without a skin; one food body stands for every piece, its whole surface in the cavity at 27.5 W/(m^2 K), the middle of the 15 to 40 W/(m^2 K) apparent coefficients Carson, Willix & North (2006) measured in fan-forced convection ovens: the pans' shading of the potatoes and their contact are not modelled.",
+      "Potatoes: the potato-yukon-gold card, whole, as spheres of the measured mean weight (0.0685 kg over 624 pieces) at the card's density, without a skin; one food body stands for every piece, its whole surface in the cavity at 27.5 W/(m^2 K), the middle of the 15 to 40 W/(m^2 K) apparent coefficients measured in fan-forced convection ovens (Journal of Food Engineering, 2006): the pans' shading of the potatoes and their contact are not modelled.",
       "Pans: 12 stainless steel pans, 12 x 20 x 2.5 in, 14.4801 kg in all (measured), 496 J/(kg K), as one lumped node at the same coefficient over both faces of their bottoms and walls less the potatoes' footprint (4.9623 m^2).",
       "The run: switch-on from cold, the preheat, 900 s idle, and the whole load in at once at its measured start temperature (the door's opening for loading is not modelled); the cook ends when the load's centre reaches 195 F.",
       "Steam: the generator at 18000 W (the maker's rating scaled as the measured convection input is to its rating) boils supply water at 297.76 K (the steam idle's room; the report gives none) and switches off within the step as the cavity saturates; the cavity gas is saturated steam-air at the cavity temperature, at most pure steam at the site's saturation temperature; steam condenses on the potatoes as their faces draw it; the leak, 1.134129e-4 kg/s of pure steam scaled by the steam's share of the cavity gas, is what the steam idle rate leaves after the walls' loss at the model's own steady steam idle; the rest condenses on the walls and drains at the cavity temperature, or is vented once the cavity is saturated."
@@ -80,19 +80,19 @@
       "pans_cp_j_kg_k": 496.0,
       "pans_m2": 4.962311542762965,
       "preheat_s": 66.9151121038662,
-      "cook_s": 1540.0,
-      "cook_electric_j": 14512543.759847997,
-      "cavity_low_k": 331.3820064772758,
-      "model_heat_to_food_j": 11667336.320400208,
-      "model_heat_to_pans_j": 537074.8013506376,
+      "cook_s": 1491.0,
+      "cook_electric_j": 14466932.694294067,
+      "cavity_low_k": 331.365484204926,
+      "model_heat_to_food_j": 11651486.850150513,
+      "model_heat_to_pans_j": 537712.7767757559,
       "astm_energy_to_food_and_pans_j_kg": 253020.50921441935,
-      "food_mass_change": 0.014457102249386455,
+      "food_mass_change": 0.01427643675455137,
       "measured_food_mass_change": 0.009330886508638947,
-      "water_in_kg": 5.643712570929902,
+      "water_in_kg": 5.625975105444876,
       "max_step_defect_rel": 2.952892605164386e-12,
-      "max_food_enthalpy_defect": 6.574960159182176e-16,
+      "max_food_enthalpy_defect": 5.835154755919896e-16,
       "site_pressure_pa": 99559.67079683281,
-      "steam_out_kg": [0.6178190333118478, 0.13976397954184497, 1.0306388076370975e-15, 4.887146131657183, -0.0010165735809696402]
+      "steam_out_kg": [0.6100983587641112, 0.1343826107090574, 1.4434369312292975e-15, 4.879614569891335, 0.001879566080393219]
     }
   },
   "notes": [

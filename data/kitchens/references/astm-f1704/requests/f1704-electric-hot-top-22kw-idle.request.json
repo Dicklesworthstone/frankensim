@@ -10,13 +10,13 @@
   "physical_inputs": {
     "is_heating": true,
     "initial_temp_k": 298.65,
-    "ambient_or_setpoint_k": 308.9325215579076,
+    "ambient_or_setpoint_k": 310.60576751984354,
     "rated_power_w": 6261.951866013148,
-    "static_efficiency": 0.5647425897035881,
-    "mass_kg": 0.34221148080760094,
+    "static_efficiency": 0.5357741757168831,
+    "mass_kg": 0.2792209359097363,
     "specific_heat_j_per_kg_k": 1005.0,
-    "const_h_w_per_m2_k": 387.1321716703277,
-    "surface_area_m2": 0.8883853199999999,
+    "const_h_w_per_m2_k": 503.42278105087667,
+    "surface_area_m2": 0.55741824,
     "fldt_carrier_phi": 1.0,
     "fldt_decay_k_per_s": 0.0,
     "fldt_base_duration_s": 0.0,
@@ -35,11 +35,11 @@
   },
   "candidate": {
     "scalars": {
-      "capture_exhaust_m3_s": 0.2654261085257577
+      "capture_exhaust_m3_s": 0.21656937476948365
     }
   },
   "conservation": {
-    "energy_residual_rel": 0.0,
+    "energy_residual_rel": 1.4524140734923666e-16,
     "mass_residual_rel": 0.0,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
@@ -50,40 +50,46 @@
       "loose_bound": 146.25
     }
   },
-  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "render_git_sha": "eb452696483dcf50297aa858e64533819760f7b8",
   "model": {
     "component": "fs_cli::kitchen_vent::rig_capture",
     "assumptions": [
-      "Heskestad plume over the appliance footprint's hydraulic diameter, virtual origin 1.02 d_h below the cooking surface (non-flaming)",
-      "capture-and-containment exhaust = plume volume flow at the canopy lip x the geometry factor 1/(1 + 0.25 side enclosure + 0.5 overhang/rise) x the cross-draft factor",
+      "Heskestad plume over the heated cooking surface's hydraulic diameter (the plate or grate the report describes; kitchen-run uses the footprint, a larger plume flow), virtual origin 1.02 d_h below the cooking surface (non-flaming)",
+      "model flow = plume volume flow at the canopy lip x the geometry factor 1/(1 + 0.25 side enclosure + 0.5 overhang/rise) x the cross-draft factor: the exhaust at which fs-airflow's smooth capture efficiency is 2^(-1/k) = 84 %, a plume-heat capture point, not a capture-and-containment criterion",
       "one appliance centred along the canopy, back closed by the wall; overhang = the least of the front set-back and the open end overhangs",
-      "plume heat = the measured exhaust energy net of the replacement air; radiant heat = the measured heat gain to the space"
+      "plume heat = the measured appliance input (its own draw, not a function of the exhaust rate), less the gas flue's latent share 1 - LHV/HHV (natural gas as methane: GRI-Mech 3.0 LHV, IF97 latent heat at 25 C), less the heated surface's grey-body radiation to the room at the report's surface temperature (kitchen-v1 surface card emissivity); radiant heat = that radiation. Body, side and counter losses count as plume heat; a broiler's burner radiants below the grate are not counted"
     ],
     "computed": {
       "measured_capture_scfm": 975.0,
-      "predicted_capture_scfm": 562.4060737061276,
-      "predicted_capture_ratio": 0.5768267422626949,
-      "required_m3_s_at_plume_temperature": 0.28403449281022974,
-      "required_standard_m3_s": 0.2654261085257577,
+      "predicted_capture_scfm": 458.8845175239284,
+      "predicted_capture_ratio": 0.47065078720402914,
+      "required_m3_s_at_plume_temperature": 0.23300775357835843,
+      "required_standard_m3_s": 0.21656937476948365,
       "standard_air_kg_m3": 1.20138475304701,
-      "plume_mass_flow_kg_s": 0.34221148080760094,
-      "plume_rise_k": 10.28252155790761,
+      "plume_mass_flow_kg_s": 0.2792209359097363,
+      "plume_rise_k": 11.955767519843551,
       "side_enclosure": 0.0,
       "overhang_mm": 152.39999999999998,
-      "hydraulic_diameter_m": 0.9421090909090909,
+      "hydraulic_diameter_m": 0.73152,
       "rise_m": 1.0413999999999999,
       "geometry_factor": 0.9318181818181818,
       "crossdraft_factor": 1.0,
-      "plume_w": 3536.3909134114815,
-      "radiant_w": 2732.3992775723514,
+      "capture_point_efficiency": 0.8408964152537146,
+      "plume_w": 3354.9920993919927,
+      "radiant_w": 2906.9597666211553,
       "measured_input_w": 6261.951866013148,
+      "latent_share": 0.0,
+      "heated_surface_m2": 0.55741824,
+      "heated_surface_emissivity": 0.82,
+      "footprint_capture_scfm": 552.2475484600757,
+      "measured_over_footprint_capture": 1.7655125907190639,
       "room_k": 298.65,
       "site_pressure_pa": 99559.67079683281
     }
   },
   "notes": [
-    "Reference: the report's 3 replicate energy-balance runs at the idle capture-and-containment rate, 975 scfm. The one graded observable is that rate as standard air (1.201385 kg/m3, 0.075 lb/ft3): the model's capture flow at the plume's bulk temperature is turned into the same mass flow of standard air. The model is driven by the measured heat split at that rate (plume heat 3536 W, radiant 2732 W, of a measured input of 6262 W), which barely moves across the captured rates the reports test.",
-    "Rig: canopy 1524 x 1219 mm, lower edge 1981 mm; footprint 914 x 972 mm, cooking surface at 940 mm, front 152 mm behind the lip; open ends; cross-draft 0 m/s; room 298.65 K (mean replacement-air temperature of the runs); pressure 99560 Pa (ISA at the site's elevation); surface 600 F.",
+    "Reference: the report's 3 replicate energy-balance runs at the idle capture-and-containment rate, 975 scfm. The one graded observable is that rate as standard air (1.201385 kg/m3, 0.075 lb/ft3): the model's capture flow at the plume's bulk temperature is turned into the same mass flow of standard air. The model is driven by the measured input of 6262 W, split without any measurement taken at that rate: latent share 0.0000, radiation 2907 W (emissivity 0.82 from the cookware-carbon-steel card), plume heat 3355 W. The same runs' exhaust energy net of the replacement air (3536 W) and heat gain to the space (2732 W) depend on the capture rate and do not enter the model. The product's own flow, with the plume over the footprint, is 552 scfm.",
+    "Rig: canopy 1524 x 1219 mm, lower edge 1981 mm; footprint 914 x 972 mm, heated surface 914 x 610 mm, cooking surface at 940 mm, front 152 mm behind the lip; open ends; cross-draft 0 m/s; room 298.65 K (mean replacement-air temperature of the runs); pressure 99560 Pa (ISA at the site's elevation); surface 600 F.",
     "Rulers: strict = 5% of the measured rate (the threshold is found in fine increments; the reports step 25 to 50 scfm around it); loose = 15%, F1704's acceptance ceiling on a reported result's uncertainty.",
     "Nulls: the rates a designer reads off paper. static-nameplate runs the hood at its listed 1300 cfm, lumped-const-h at the mechanical code's 1500 cfm for this appliance, fldt-stub-v0 at the larger of the two.",
     "Thermal-trajectory physical inputs describe the plume (room air heated by the plume heat to its bulk temperature at the lip); no trajectory is graded, so they do not enter this grade. mass_residual_rel is 0: the plume law sets the mass flow and nothing else carries mass."

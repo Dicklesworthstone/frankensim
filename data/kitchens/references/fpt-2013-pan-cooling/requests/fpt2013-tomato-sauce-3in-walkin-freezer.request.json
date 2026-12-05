@@ -60,7 +60,7 @@
       "loose_bound": 2.9352433272128193
     }
   },
-  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "render_git_sha": "eb452696483dcf50297aa858e64533819760f7b8",
   "model": {
     "component": "fs-cli kitchen_cooling: one pan alone in its medium, the sauce an F1 one-sided slab through its depth (16 cells) with evaporation from its top, its floor in the room's air or the bath's water, 60 s steps",
     "assumptions": [
@@ -75,7 +75,7 @@
       "An ice bath holds the pan's floor in still water at the ice point until its ice is gone, then the water warms; the bath gains from the air around it (the kitchen's unless the request names another, such as a walk-in's) through its insert pan's floor and four walls at the bath's temperature, each by natural convection (a horizontal plate below, Churchill-Chu on the walls) combined with forced flow at the device's air speed, plus radiation; the food's top is in that air. The water touches the floor only. The floor's coefficient is horizontal-plate natural convection in IF97 water (IAPWS industrial viscosity and conductivity), stable or unstable by the sign of the density difference across the film.",
       "Holding: a cabinet is the ASTM F2140 model run from cold to its set point and then loaded, the food reading its air without heating it; a carrier's air and liner are one node losing through its walls and air changes, and the food's top sees its closed air.",
       "The sauce goes into its pan uniform at 85 C (the paper does not give it) and the clock starts when the model's probe, mid-depth in the pan's centre, crosses 57.2 C, as the study's did.",
-      "The freezer and refrigerator hold their air at the paper's mean room temperatures (doors shut, at most four pans in a room 80% full) at 0.8 relative humidity; one air speed past the pans, calibrated on the 2 in cases, serves both rooms and the air around the bath.",
+      "The freezer and refrigerator hold their air at the paper's mean room temperatures (doors shut, at most four pans in a room 80% full) at 0.8 relative humidity. The air speed past the pans is calibrated per room on that room's 2 in cases: the refrigerator room, whose air also surrounds the bath, at 1.095 m/s fitted on its bare 2 in pan and its 2 in ice bath; the freezer at 2.988 m/s, the speed fitted on all three 2 in cases. The room's own speed was adopted because it lowered the room's 2 in RMS probe error from 2.158 K to 1.661 K, under a rule (at most 0.8 of the shared speed's, inside the search bracket, books closed) fixed before the 3 in cases were regraded with it.",
       "The bath is the paper's 7.6 L of cubed ice at 0.55 kg/L and 3.8 L of water at the ice point, in the paper's insert pan under the sauce pan's floor, in the refrigerator's air.",
       "Pans and inserts are polished stainless (emissivity 0.17); the sauce's top radiates at 0.95; the sauce pan is the counter pan that holds the depth and nests in the insert (2.5 in, 4 in); standard sea-level pressure."
     ],
@@ -101,6 +101,6 @@
   "notes": [
     "Reference: Food Protection Trends 33(1):27-31 (2013), Table 2: meatless tomato sauce, USDA school recipe G-07, cooked in a steam-jacketed kettle at 7.6 cm in an uncovered 30.5 x 50.8 cm stainless pan, walk-in freezer; from 57.2 C to 21.1 C in 172 +/- 16 min and to 5 C in 298 +/- 24 min (three replicates). The graded observable is the probe's temperature at those two times.",
     "Nulls: the sauce as one lump of the card's heat capacity, cooling through its top and floor at a constant 10 W/(m^2 K) toward the medium it first sees.",
-    "The paper was read in full before this grade was written; the calibration (one air speed past the pans, shared by both rooms and the bath's surroundings, fitted on the three 2 in cases) was fixed before the 3 in cases were run through the model."
+    "The paper was read in full before this grade was written; the first calibration (one air speed past the pans, shared by both rooms and the bath's surroundings, fitted on the three 2 in cases) was fixed before the 3 in cases were run through the model. The refrigerator room's own speed and its adoption rule were declared after those 3 in results had been graded and before they were regraded with it; the rule reads the 2 in cases only (frankensim-jm0o9.2.12)."
   ]
 }

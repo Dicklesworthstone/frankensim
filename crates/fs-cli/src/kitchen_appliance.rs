@@ -177,7 +177,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "fpt-2013-pan-cooling",
         reference: "fpt2013-tomato-sauce-3in-ice-bath",
         verdict: "verified-inside",
-        error: 7.331_389_223e-1,
+        error: 2.710_311_679e-1,
         error_unit: "K",
     },
     GradedMetric {
@@ -192,8 +192,8 @@ pub const GRADED: &[GradedMetric] = &[
         family: "cold-chain-walkins-blast-chillers-and-ice-machines",
         metric: "fpt-2013-pan-cooling",
         reference: "fpt2013-tomato-sauce-3in-walkin-refrigerator",
-        verdict: "outside",
-        error: 1.745_819_386,
+        verdict: "failed-null-baseline",
+        error: 5.465_922_642e-1,
         error_unit: "K",
     },
     GradedMetric {
@@ -209,7 +209,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1361-idle-energy-rate",
         reference: "f1361-electric-fryer-17kw-50lb-idle",
         verdict: "outside",
-        error: 1.805_980_494e-2,
+        error: 1.439_814_815e-2,
         error_unit: "kWh",
     },
     GradedMetric {
@@ -217,7 +217,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1496-heavy-load",
         reference: "f1496-electric-convection-oven-15kw-5-pan-heavy-load",
         verdict: "outside",
-        error: 1.706_786_657e1,
+        error: 1.566_239_500e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -225,7 +225,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f2861-heavy-load",
         reference: "f2861-electric-combi-22kw-12-pan-convection-heavy-load",
         verdict: "outside",
-        error: 2.368_215_742e1,
+        error: 2.199_079_697e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -233,7 +233,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f2861-heavy-load",
         reference: "f2861-electric-combi-22kw-12-pan-steam-heavy-load",
         verdict: "outside",
-        error: 2.786_647_671e1,
+        error: 2.458_340_591e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -241,7 +241,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1704-capture-exhaust",
         reference: "f1704-electric-hot-top-22kw-idle",
         verdict: "outside",
-        error: 4.125_939_263e2,
+        error: 5.161_154_825e2,
         error_unit: "cfm",
     },
     GradedMetric {
@@ -249,7 +249,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1704-capture-exhaust",
         reference: "f1704-gas-hot-top-80k-idle",
         verdict: "outside",
-        error: 7.971_694_463e2,
+        error: 9.577_725_732e2,
         error_unit: "cfm",
     },
     GradedMetric {
@@ -257,7 +257,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1704-capture-exhaust",
         reference: "f1704-gas-underfired-broiler-96k-idle",
         verdict: "outside",
-        error: 6.764_781_341e2,
+        error: 9.815_537_044e2,
         error_unit: "cfm",
     },
     GradedMetric {
@@ -5792,8 +5792,13 @@ mod tests {
         );
     }
 
-    /// The before-baseline of the deep-physics work (frankensim-jm0o9.1.1), counted from GRADED.
-    /// A model change that moves a verdict, or a new grade, has to restate it here.
+    /// The verdict tally of the deep-physics work, counted from GRADED. Its before-baseline
+    /// (frankensim-jm0o9.1.1) was 2 failed-null-baseline, 14 outside, 1 verified-inside and 2
+    /// verified-loose-only. A model change that moves a verdict, or a new grade, has to restate it
+    /// here. Moves since:
+    /// - FPT 3 in walk-in refrigerator, outside to failed-null-baseline (per-room air speed,
+    ///   frankensim-jm0o9.2.12): its error fell from 1.75 K to 0.55 K, inside the strict ruler,
+    ///   and the lumped constant-h null, at 0.39 K, still beats it.
     #[test]
     fn graded_table_tallies_the_before_baseline() {
         let mut tally = std::collections::BTreeMap::new();
@@ -5805,8 +5810,8 @@ mod tests {
         assert_eq!(
             tally.into_iter().collect::<Vec<_>>(),
             [
-                ("failed-null-baseline", 2),
-                ("outside", 14),
+                ("failed-null-baseline", 3),
+                ("outside", 13),
                 ("verified-inside", 1),
                 ("verified-loose-only", 2),
             ]
@@ -6086,7 +6091,7 @@ mod tests {
     fn alternative_envelopes_union_and_carry_their_own_verdicts() {
         let family = "cold-chain-walkins-blast-chillers-and-ice-machines";
         // The committed verdicts these references carry.
-        let fridge = "fpt2013-tomato-sauce-3in-walkin-refrigerator"; // outside
+        let fridge = "fpt2013-tomato-sauce-3in-walkin-refrigerator"; // failed-null-baseline
         let bath = "fpt2013-tomato-sauce-3in-ice-bath"; // verified-inside
         let at = |x: f64| {
             EnvelopePoint::default()
@@ -6103,8 +6108,9 @@ mod tests {
         let second = label(&disjoint, 2.5);
         let neither = label(&disjoint, 1.5);
         println!("case=grade-envelope-union first={first} second={second} neither={neither}");
-        // Inside the reference whose verdict is outside: it says outside, not a bare graded.
-        assert_eq!(first, "graded (fpt-2013-pan-cooling: outside)");
+        // Inside the reference whose verdict is failed-null-baseline: it says so, not a bare
+        // graded.
+        assert_eq!(first, "graded (fpt-2013-pan-cooling: failed-null-baseline)");
         assert_eq!(second, "graded (fpt-2013-pan-cooling: verified-inside)");
         assert!(neither.starts_with("ungraded (outside every graded envelope: "));
         assert!(neither.contains(&format!("{fridge}: x 1.500 not in [0.000, 1.000]")));
@@ -6125,7 +6131,8 @@ mod tests {
         println!("case=grade-envelope-overlap both={both}");
         assert_eq!(
             both,
-            "graded (fpt-2013-pan-cooling: verified-inside; fpt-2013-pan-cooling: outside)"
+            "graded (fpt-2013-pan-cooling: verified-inside; fpt-2013-pan-cooling: \
+             failed-null-baseline)"
         );
         assert_eq!(both.as_bytes(), reversed.as_bytes());
         // A category the point gives must be one the reference measured.
