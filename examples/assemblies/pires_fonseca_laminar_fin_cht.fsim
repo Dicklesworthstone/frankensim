@@ -43,4 +43,5 @@
   (source "grid_ny_solid" :part "fin_channel" :port "ny-solid" :history (constant 2))
   (source "grid_nz" :part "fin_channel" :port "nz" :history (constant 8))
 
-  (probe "fin_peak_temp" :kind thermocouple :target "fin_channel" :sample-rate 0.5Hz))
+  (probe "fin_peak_temp" :kind thermocouple :target "fin_channel" :sample-rate 0.5Hz)
+  (requirement "fin_temp_cap" :probe "fin_peak_temp" :stat max :relation at-most :limit 313.15K))
