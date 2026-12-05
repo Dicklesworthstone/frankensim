@@ -214,6 +214,10 @@ fn three_fmm_orders_converge_to_dense_total_material_diffraction() {
     for order in [4, 6, 7] {
         let mut config = options();
         config.solver.fmm_order = order;
+        // Reuse identical kernel rows across the two sources and GMRES passes.
+        config.solver.workers = 4;
+        config.solver.m2l_cache_bytes = usize::try_from(4_u64 << 30).unwrap_or(usize::MAX);
+        config.solver.near_field_cache_bytes = 16 << 20;
         let owner = IterativeBoundaryObservation::for_scattering(
             &surface,
             medium(),
