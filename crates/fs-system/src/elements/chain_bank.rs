@@ -862,15 +862,68 @@ impl StageResidual for LumpedChainBank {
         outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
+        cx.checkpoint()?;
         if !z.is_empty() || !r.is_empty() {
             return Err(ElementError::Parameter {
                 name: "stage_unknowns",
                 value: z.len() as f64,
             });
         }
-        let mut scratch = self.zero_state();
-        let _ = self.propose(old, dt_s, inputs, &mut scratch, outputs, cx)?;
-        Ok(())
+        let kelvin = self.check_inputs(dt_s, inputs)?;
+        let n = self.count;
+        if old.position.len() != n || old.velocity.len() != n || old.extension.len() != n {
+            return Err(ElementError::Parameter {
+                name: "chain_state_len",
+                value: old.velocity.len() as f64,
+            });
+        }
+        if outputs.len() != self.ports.len() {
+            return Err(ElementError::Parameter {
+                name: "outputs_len",
+                value: outputs.len() as f64,
+            });
+        }
+        let v_b = if self.grounded { 0.0 } else { inputs[1] };
+        let mut eval_with_bufs = |vm: &mut [f64], u_buf: &mut [f64]| -> Result<(), ElementError> {
+            self.fill_primal_rhs(old, dt_s, inputs, vm);
+            self.solve_tridiag_in_place(dt_s, vm, u_buf);
+            let u_a = vm[0];
+            let v_mid_last = vm[n - 1];
+            let mut dissipated = 0.0_f64;
+            if self.has_heat {
+                for i in 0..n {
+                    let vm_next = if i + 1 < n { vm[i + 1] } else { v_b };
+                    let slip = vm[i] - vm_next;
+                    dissipated += self.damping[i] * slip * slip * dt_s;
+                }
+            }
+            outputs[0] = u_a;
+            if !self.grounded {
+                let gamma_last = self.damping[n - 1] + 0.5 * dt_s * self.stiffness[n - 1];
+                let f_last =
+                    self.stiffness[n - 1] * old.extension[n - 1] + gamma_last * (v_mid_last - v_b);
+                outputs[1] = -f_last;
+            }
+            if kelvin.is_some() {
+                outputs[self.mech_ports()] = -dissipated / dt_s;
+            }
+            if !outputs.iter().all(|v| v.is_finite()) {
+                return Err(ElementError::Parameter {
+                    name: "chain_residual_outputs",
+                    value: f64::NAN,
+                });
+            }
+            Ok(())
+        };
+        if n <= STACK_CAP {
+            let mut vm_s = [0.0_f64; STACK_CAP];
+            let mut u_s = [0.0_f64; STACK_CAP];
+            eval_with_bufs(&mut vm_s[..n], &mut u_s[..n])
+        } else {
+            let mut vm_h = vec![0.0_f64; n];
+            let mut u_h = vec![0.0_f64; n];
+            eval_with_bufs(&mut vm_h, &mut u_h)
+        }
     }
 
     fn jvp_z(

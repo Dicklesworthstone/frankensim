@@ -16,8 +16,8 @@ use fs_ports::component::{
 };
 use fs_ports::{PortKind, StableId};
 use fs_system::elements::{
-    ChainBankState, Damper, Force, HeatCapacity, LumpedChainBank, Mass, ModalBank, ModalBankState,
-    Motion, Slider, Slip, SourceAccount, Spring, Waveform,
+    Damper, Force, HeatCapacity, LumpedChainBank, LumpedChainState, Mass, ModalBank,
+    ModalBankState, Motion, Slider, Slip, SourceAccount, Spring, Waveform,
 };
 use fs_system::{
     AitkenConfig, BlockSolverPolicy, IqnIlsConfig, RouteTemperature, System, SystemBuilder,
@@ -618,7 +618,7 @@ fn conformance_zero_alloc_gate_passes_clean_elements_and_catches_allocating_fixt
         )
         .unwrap();
         let bank_s0 = ModalBankState::zeros(n_modes);
-        let bank_stale = ModalBankState::from_slices(&vec![0.1; n_modes], &vec![-0.2; n_modes]).unwrap();
+        let bank_stale = ModalBankState::new(vec![0.1; n_modes], vec![-0.2; n_modes]).unwrap();
         check_zero_alloc_propose(
             &bank,
             &Case {
@@ -649,6 +649,7 @@ fn conformance_zero_alloc_gate_passes_clean_elements_and_catches_allocating_fixt
             b.bond(b.port(mb, "p0").unwrap(), b.port(drv, "p").unwrap()).unwrap();
             b.bond(b.port(mb, "heat").unwrap(), b.port(hc, "heat").unwrap()).unwrap();
             let mut sys = b.seal().unwrap();
+            assert!(sys.guess(sys.port(mb, "heat").unwrap(), &[300.0]));
             assert!(sys.execution_plan().blocks[0].linear_core_cached);
             for _ in 0..3 {
                 sys.step(DT_S, cx).unwrap();
@@ -670,9 +671,10 @@ fn conformance_zero_alloc_gate_passes_clean_elements_and_catches_allocating_fixt
             vec![0.5; n_chain],
         )
         .unwrap();
-        let chain_s0 = ChainBankState::zeros(n_chain);
+        let chain_s0 = LumpedChainState::zeros(n_chain);
         let chain_stale =
-            ChainBankState::from_slices(&vec![0.01; n_chain], &vec![0.2; n_chain]).unwrap();
+            LumpedChainState::new(vec![0.01; n_chain], vec![0.2; n_chain], vec![0.0; n_chain])
+                .unwrap();
         check_zero_alloc_propose(
             &chain,
             &Case {
@@ -699,6 +701,7 @@ fn conformance_zero_alloc_gate_passes_clean_elements_and_catches_allocating_fixt
                 .unwrap();
             b.bond(b.port(cb, "heat").unwrap(), b.port(hc, "heat").unwrap()).unwrap();
             let mut sys = b.seal().unwrap();
+            assert!(sys.guess(sys.port(cb, "heat").unwrap(), &[300.0]));
             for _ in 0..3 {
                 sys.step(DT_S, cx).unwrap();
             }
