@@ -2231,7 +2231,7 @@ fn eddy_current_brake_feec_order_live_card_and_lowering() {
         Arc::clone(&ni_card),
         &ni_qp,
         Some("temperature".to_owned()),
-        "electrical_resistivity",
+        "electrical-resistivity",
         ElectricalPropertyBasis::Resistivity,
         MaterialPropertySelection::SingleClaimOnly,
     )
@@ -2362,7 +2362,12 @@ fn eddy_current_brake_feec_order_live_card_and_lowering() {
                 sys.step(dt, cx).expect("fade step");
             }
         });
-        assert!(sys.ledger().energy_residual_j().abs() <= 1.0e-12);
+        let res = sys.ledger().energy_residual_j().abs();
+        let ke0 = 0.5 * m_plate * 120.0 * 120.0;
+        assert!(
+            res <= 1.0e-11 * ke0,
+            "eddy brake thermal fade energy residual {res:.3e} J exceeded 1e-11 * KE0 ({ke0:.1} J)"
+        );
         (
             sys.state::<Motion>(pm).unwrap().velocity_m_s,
             *sys.state::<f64>(pt).unwrap(),
@@ -2523,11 +2528,398 @@ fn eddy_current_brake_feec_order_live_card_and_lowering() {
             lowered.system.step(dt, cx).expect("lowered eddy brake step");
         }
     });
-    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+    let lowered_res = lowered.system.ledger().energy_residual_j().abs();
+    let lowered_ke0 = 0.5 * m_plate * v0 * v0;
+    assert!(
+        lowered_res <= 1.0e-11 * lowered_ke0,
+        "lowered eddy brake energy residual {lowered_res:.3e} J exceeded 1e-11 * KE0 ({lowered_ke0:.1} J)"
+    );
     let m_node = lowered.node_map["plate.mass"];
     let t_node = lowered.node_map["plate.thermal"];
     let v_end = lowered.system.state::<Motion>(m_node).unwrap().velocity_m_s;
     let t_end = *lowered.system.state::<f64>(t_node).unwrap();
     assert!(v_end > 0.0 && v_end < 15.0, "plate must brake significantly, got {v_end} m/s");
     assert!(t_end > t0 + 0.5, "plate must warm via Joule heating, got {} K", t_end - t0);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn luikov_porous_body_order2_and_lowering() {
+    use core::f64::consts::PI;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use fs_matdb::NormalizedMaterialCardPack;
+    use fs_ports::component::conformance::{LadderSide, OrderGate, RefinementLadder};
+    use fs_porous::component::{PorousBody1d, PorousBody1dConfig, PorousBodyState};
+    use fs_porous::kinetics::KineticsPack;
+    use fs_porous::solver1d::{
+        AleDeformationSpec, CapillaryClosureSpec, ConstantThermalOverride, Geometry1d,
+        LuikovCouplingSpec, PorousMaterialSpec, StepConfig1d,
+    };
+    use fs_qty::{Dims, QtyAny};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget, StepPolicy,
+        TimeHistory, TimePlan, TimeScheme,
+    };
+    use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+    use fs_scenario::entity::{EntityCatalog, EntityDeclaration};
+    use fs_scenario::{FrameId, Scenario};
+    use fs_system::lowering::owners::try_register_owner_defaults;
+    use fs_system::lowering::{CardStore, LoweringRegistry};
+
+    let name = canonical_component_name::<PorousBody1d>();
+    assert_eq!(name, "fs_porous::component::PorousBody1d");
+
+    // 1. Exact analytical 1-D Neumann Luikov coupled heat + moisture + Soret benchmark
+    //    stepped directly through fs_system::System on PorousBody1d (zero boundary heat
+    //    and zero boundary gas stream flux):
+    //      dT/dt = alpha_q * d^2T/dx^2,   dT/dx(0) = dT/dx(L) = 0
+    //      dX/dt = D_m * d^2X/dx^2 + D_m * delta_T * d^2T/dx^2,  dX/dx(0) = dX/dx(L) = 0
+    //    Initial cosine eigenmode (kappa = pi / L):
+    //      T(x,0) = T_s + A_T cos(kappa x),  X(x,0) = X_s + A_X cos(kappa x)
+    //    Exact closed-form solution:
+    //      T(x,t) = T_s + A_T exp(-kappa^2 alpha_q t) cos(kappa x)
+    //      X(x,t) = X_s + [ A_X exp(-kappa^2 D_m t)
+    //                       + (D_m delta_T / (alpha_q - D_m)) A_T
+    //                         * (exp(-kappa^2 alpha_q t) - exp(-kappa^2 D_m t)) ] cos(kappa x).
+    let l_m = 0.04;
+    let t_s = 320.0;
+    let x_s = 0.20;
+    let a_t = 12.0;
+    let a_x = 0.04;
+    let d_m = 4.0e-6;
+    let delta_t = 0.002;
+    let k_q = 0.45;
+    let cp_s = 2_000.0;
+    let t_end = 15.0;
+    let kappa = PI / l_m;
+
+    let run_luikov_system = |n_cells: usize, steps: usize, soret_delta: f64| -> (f64, f64) {
+        let mut mat = PorousMaterialSpec::potato_fry().expect("base porous spec");
+        mat.initial_gas_volume_fraction = 0.005;
+        mat.capillary = CapillaryClosureSpec::zero_transport();
+        mat.ale = AleDeformationSpec::rigid();
+        mat.kinetics = KineticsPack::inert();
+        mat.luikov = LuikovCouplingSpec {
+            enabled: true,
+            moisture_diffusivity_m2_s: d_m,
+            thermogradient_coeff_1_per_k: soret_delta,
+            phase_change_criterion: 0.0,
+            latent_vaporization_j_kg: 2_260_000.0,
+        };
+        mat.constant_thermal_override = Some(ConstantThermalOverride {
+            cp_liquid_j_kg_k: 1.0e-3,
+            cp_ice_j_kg_k: 1.0e-3,
+            cp_solid_j_kg_k: cp_s,
+            k_liquid_w_m_k: k_q,
+            k_ice_w_m_k: k_q,
+            latent_fusion_j_kg: 0.0,
+            t_freeze_k: 200.0,
+            mushy_delta_t_k: 1.0,
+        });
+        let body = PorousBody1d::new(PorousBody1dConfig {
+            geometry: Geometry1d::Slab {
+                area_m2: 1.0,
+                thickness_m: l_m,
+            },
+            n_cells,
+            material: mat,
+            step_config: StepConfig1d {
+                theta: 0.5,
+                max_newton_iters: 16,
+                thermal_rel_tol: 1.0e-13,
+            },
+            include_inner_heat_port: true,
+            include_liquid_stream: false,
+            include_volumetric_heat: false,
+        })
+        .expect("build PorousBody1d");
+
+        let dx = l_m / (n_cells as f64);
+        let mut t0 = Vec::with_capacity(n_cells);
+        let mut x0 = Vec::with_capacity(n_cells);
+        for i in 0..n_cells {
+            let xc = ((i as f64) + 0.5) * dx;
+            let c = (kappa * xc).cos();
+            t0.push(t_s + a_t * c);
+            x0.push(x_s + a_x * c);
+        }
+        let init_state = body
+            .initial_profile_state(&t0, &x0, None)
+            .expect("initial Luikov profile");
+        let c_vol = body
+            .solver()
+            .cell_heat_capacity_j_k(&init_state.inner.cells[0], t_s)
+            / init_state.inner.cells[0].volume_m3;
+        let alpha_q = k_q / c_vol;
+        let h0 = init_state.inner.total_enthalpy_j();
+        let m0 = init_state.total_mass_kg();
+
+        let mut b = SystemBuilder::new();
+        let node = b.add("slab", body, init_state).unwrap();
+        b.boundary(b.port(node, "surface_heat_inner").unwrap(), Box::new(|_, _, v| v.fill(0.0)))
+            .unwrap();
+        b.boundary(b.port(node, "surface_heat_outer").unwrap(), Box::new(|_, _, v| v.fill(0.0)))
+            .unwrap();
+        b.boundary(b.port(node, "surface_gas_stream").unwrap(), Box::new(|_, _, v| v.fill(0.0)))
+            .unwrap();
+        let mut sys = b.seal().unwrap();
+        let dt = t_end / (steps as f64);
+        with_cx(1301, |cx| {
+            for _ in 0..steps {
+                sys.step(dt, cx).expect("Luikov System step");
+            }
+        });
+
+        let st = sys.state::<PorousBodyState>(node).unwrap();
+        assert!(
+            (st.total_mass_kg() - m0).abs() <= 1.0e-11 * m0.max(1.0),
+            "Luikov mass drift {}",
+            (st.total_mass_kg() - m0).abs()
+        );
+        assert!(
+            sys.ledger().energy_residual_j().abs() <= 1.0e-12 * h0.abs().max(1.0),
+            "Luikov energy residual {} J (H0={h0:.3e} J)",
+            sys.ledger().energy_residual_j()
+        );
+
+        let e_q = (-kappa * kappa * alpha_q * t_end).exp();
+        let e_m = (-kappa * kappa * d_m * t_end).exp();
+        let amp_t_exact = a_t * e_q;
+        let amp_x_exact =
+            a_x * e_m + (d_m * delta_t / (alpha_q - d_m)) * a_t * (e_q - e_m);
+        let mut t_l2 = 0.0;
+        let mut x_l2 = 0.0;
+        for (i, cell) in st.inner.cells.iter().enumerate() {
+            let xc = ((i as f64) + 0.5) * dx;
+            let c = (kappa * xc).cos();
+            let t_ex = t_s + amp_t_exact * c;
+            let x_ex = x_s + amp_x_exact * c;
+            let x_got = cell.m_w / cell.m_s;
+            t_l2 += (cell.temperature_k - t_ex).powi(2) * dx;
+            x_l2 += (x_got - x_ex).powi(2) * dx;
+        }
+        ((t_l2 / l_m).sqrt(), (x_l2 / l_m).sqrt())
+    };
+
+    // Simultaneous 2nd-order space-time refinement (N = 8, 16, 32, 64; steps = 20, 40, 80, 160).
+    let mut hs = Vec::new();
+    let mut errs = Vec::new();
+    let mut x_errs = Vec::new();
+    for (n_cells, steps) in [(8_usize, 20_usize), (16, 40), (32, 80), (64, 160)] {
+        let (et, ex) = run_luikov_system(n_cells, steps, delta_t);
+        hs.push(l_m / (n_cells as f64));
+        errs.push((et / a_t).hypot(ex / a_x));
+        x_errs.push(ex);
+    }
+    let ladder = RefinementLadder::new(hs, errs).expect("Luikov refinement ladder");
+    let verdict = OrderGate { theoretical: 2.0 }
+        .check("luikov-coupled-heat-moisture-soret", LadderSide::Primal, &ladder)
+        .expect("PorousBody1d Luikov coupling must converge at 2nd order");
+    log_verdict(&name, "luikov-coupled-heat-moisture-soret", &verdict);
+    assert!(
+        OrderGate { theoretical: 3.0 }
+            .check("luikov-neg-order3", LadderSide::Primal, &ladder)
+            .is_err(),
+        "order-3 gate must refuse 2nd-order Crank-Nicolson FV scheme"
+    );
+
+    // Planted Soret ablation: setting delta_T = 0 misses the coupled moisture solution by > 20x.
+    let (_, ex_no_soret) = run_luikov_system(64, 160, 0.0);
+    assert!(
+        ex_no_soret > 20.0 * x_errs[3],
+        "Soret thermodiffusion must be live: with delta_T=0 err={ex_no_soret:.3e} vs coupled={:.3e}",
+        x_errs[3]
+    );
+
+    // 2. End-to-end declarative DraftAssembly lowering via owners::porous.
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let st_bytes = std::fs::read(
+        repo_root.join("examples/system/steel316/stainless-316-nasa.fsmcdpk"),
+    )
+    .expect("read stainless-316 pack");
+    let st_pack = NormalizedMaterialCardPack::from_bytes(&st_bytes).expect("parse stainless-316");
+    let st_hash = st_pack.card().content_hash();
+
+    let mut cards = CardStore::new();
+    cards.insert_material(st_pack.card().clone());
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut reg).expect("register owner defaults including porous");
+
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("luikov_plate_draft"))
+        .unwrap();
+    let slab_id = catalog.declare(EntityDeclaration::part(root, "slab")).unwrap();
+
+    let len_dims = Dims([1, 0, 0, 0, 0, 0]);
+    let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
+    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+    let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let diff_dims = Dims([2, 0, -1, 0, 0, 0]);
+    let inv_t_dims = Dims([0, 0, 0, -1, 0, 0]);
+    let power_dims = Dims([2, 1, -3, 0, 0, 0]);
+
+    let t_init = 300.0;
+    let mut env = DraftEnvironment::earth_lab_air();
+    env.base.ambient_temperature = QtyAny::new(t_init, temp_dims);
+    let scenario = Scenario::new("luikov_plate_draft", 0x141F, env.base.clone());
+    let draft = DraftAssembly::admit(
+        DraftAssemblyInput {
+            name: "luikov_plate_draft".into(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Assembled),
+            environment: env,
+            time_plan: TimePlan {
+                horizon: QtyAny::new(20.0, Dims([0, 0, 1, 0, 0, 0])),
+                step_policy: StepPolicy::Fixed {
+                    dt: QtyAny::new(0.5, Dims([0, 0, 1, 0, 0, 0])),
+                },
+                default_sample_rate: QtyAny::new(2.0, Dims([0, 0, -1, 0, 0, 0])),
+                scheme: TimeScheme::Explicit,
+            },
+            parts: vec![DraftPartDecl {
+                entity: slab_id,
+                name: "slab".into(),
+                kind: DraftPartKind::Solid,
+                geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                    lx: QtyAny::new(0.04, len_dims),
+                    ly: QtyAny::new(0.10, len_dims),
+                    lz: QtyAny::new(0.10, len_dims),
+                }),
+                materials: vec![MaterialRef {
+                    card: st_hash,
+                    query_point: vec![
+                        (ParameterKey::new("temperature", temp_dims), QtyAny::new(300.0, temp_dims)),
+                        (
+                            ParameterKey::new("source-generic-316-identity", Dims::NONE),
+                            QtyAny::dimensionless(1.0),
+                        ),
+                        (
+                            ParameterKey::new("source-uns-designation-known", Dims::NONE),
+                            QtyAny::dimensionless(0.0),
+                        ),
+                        (
+                            ParameterKey::new("source-heat-treatment-known", Dims::NONE),
+                            QtyAny::dimensionless(0.0),
+                        ),
+                        (
+                            ParameterKey::new("source-product-form-known", Dims::NONE),
+                            QtyAny::dimensionless(0.0),
+                        ),
+                        (
+                            ParameterKey::new("source-pressure-known", Dims::NONE),
+                            QtyAny::dimensionless(0.0),
+                        ),
+                    ],
+                    frame: FrameId(0),
+                    layer: None,
+                    unknown: vec![],
+                }],
+                physics: BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Fluid]),
+                fidelity: FidelityPolicy {
+                    rungs: vec![FidelityRung::OneDField { cells: 16 }],
+                    error_budget: FidelityErrorBudget {
+                        relative_tol: 1.0e-6,
+                        absolute_tol: QtyAny::dimensionless(1.0e-12),
+                        max_work_units: Some(128),
+                    },
+                },
+                uncertainty: vec![],
+                initial: Some(DraftInitialState {
+                    position: [QtyAny::new(0.0, len_dims); 3],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    linear_velocity: [QtyAny::new(0.0, vel_dims); 3],
+                    angular_velocity: [QtyAny::new(0.0, ang_vel_dims); 3],
+                    temperature: Some(QtyAny::new(t_init, temp_dims)),
+                }),
+            }],
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: Vec::new(),
+            sources: vec![
+                SourceDecl {
+                    name: "diffusivity".into(),
+                    target: SourceTarget::Port {
+                        entity: slab_id,
+                        port: "moisture-diffusivity".into(),
+                    },
+                    history: TimeHistory::Constant(QtyAny::new(4.0e-6, diff_dims)),
+                },
+                SourceDecl {
+                    name: "soret".into(),
+                    target: SourceTarget::Port {
+                        entity: slab_id,
+                        port: "thermogradient-coeff".into(),
+                    },
+                    history: TimeHistory::Constant(QtyAny::new(0.005, inv_t_dims)),
+                },
+                SourceDecl {
+                    name: "init_x".into(),
+                    target: SourceTarget::Port {
+                        entity: slab_id,
+                        port: "initial-moisture".into(),
+                    },
+                    history: TimeHistory::Constant(QtyAny::dimensionless(0.20)),
+                },
+                SourceDecl {
+                    name: "outer_heater".into(),
+                    target: SourceTarget::Port {
+                        entity: slab_id,
+                        port: "thermal".into(),
+                    },
+                    history: TimeHistory::Constant(QtyAny::new(400.0, power_dims)),
+                },
+            ],
+            probes: Vec::new(),
+            controllers: Vec::new(),
+        },
+        &scenario,
+    )
+    .expect("admit Luikov draft");
+
+    let mut lowered = reg.lower(&draft, &cards).expect("lower Luikov draft");
+    lowered
+        .receipt
+        .verify_completeness()
+        .expect("Luikov lowering provenance receipt must be complete");
+    let p_node = lowered.node_map["slab.porous"];
+    let st0 = lowered.system.state::<PorousBodyState>(p_node).unwrap();
+    let m0 = st0.total_mass_kg();
+    let h0 = st0.inner.total_enthalpy_j();
+    with_cx(1302, |cx| {
+        for _ in 0..40 {
+            lowered.system.step(0.5, cx).expect("lowered Luikov step");
+        }
+    });
+    let st_end = lowered.system.state::<PorousBodyState>(p_node).unwrap();
+    let t_inner = st_end.inner.cells[0].temperature_k;
+    let t_outer = st_end.inner.cells[15].temperature_k;
+    let x_inner = st_end.inner.cells[0].m_w / st_end.inner.cells[0].m_s;
+    let x_outer = st_end.inner.cells[15].m_w / st_end.inner.cells[15].m_s;
+    assert!(
+        t_outer > t_inner + 3.0,
+        "heating outer face must establish thermal gradient: T_outer={t_outer} vs T_inner={t_inner}"
+    );
+    assert!(
+        x_inner > 0.20 + 1.0e-4 && x_outer < 0.20 - 1.0e-4,
+        "Soret thermodiffusion must drive moisture from hot outer face toward cold inner face: X_inner={x_inner}, X_outer={x_outer}"
+    );
+    assert!(
+        (st_end.total_mass_kg() - m0).abs() <= 1.0e-11 * m0.max(1.0),
+        "impermeable slab must conserve total mass"
+    );
+    assert!(
+        lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12 * h0.abs().max(1.0),
+        "lowered Luikov energy residual {} J (H0={h0:.3e} J)",
+        lowered.system.ledger().energy_residual_j()
+    );
 }

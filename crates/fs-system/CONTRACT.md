@@ -6155,3 +6155,40 @@ rotational endpoints, and routes viscous heat through `route_dissipated_heat`.
 Out-of-domain film temperatures and invalid eccentricity ratios (`< 0` or `>= 1`)
 refuse loudly. No claim: cavitation, squeeze-film radial dynamics, or axial end
 leakage.
+
+## FEEC motional eddy-current brake lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+`lowering::owners::eddy_brake` registers `(DraftPartKind::Solid,
+{Mechanics, Thermal, Electromagnetics}, FidelityRungKind::Lumped)` against the
+tracked oracle row for `fs_em::conduction::eddy_brake_component::EddyCurrentBrake`
+(plus `Mass` and `HeatCapacity`). A conducting `Box { lx, ly, lz }` rail/plate
+with a material card providing `density`, `specific-heat-capacity` (or
+`specific_heat_capacity`), and `electrical-resistivity` / `electrical-conductivity`
+and a constant `:port "magnetic-flux-density"` [T] source (with optional
+`"pole-length-x"` [m] and `"pole-width-y"` [m] sources, defaulting to
+`lx / 3` and `ly / 2`) lowers to `EddyCurrentBrake::from_card` wired to the
+plate's translational `Mass` on a common-flow hub and its `HeatCapacity` on a
+common-effort thermal hub (exposing `"mechanical"` and `"thermal"`). Live
+`sigma(T)` refresh reduces braking force as Joule heating warms a metallic
+plate and refuses outside the card's temperature validity domain. No claim:
+high-`Rm` inductive armature reaction, skin depth, Hall effect, or spatial
+temperature gradients across the plate.
+
+## 1-D Luikov coupled heat-and-moisture porous body lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+`lowering::owners::porous` registers `(DraftPartKind::Solid,
+{Thermal, Fluid}, FidelityRungKind::OneDField)` (`cells in 2..=512`) against
+the tracked oracle row for `fs_porous::component::PorousBody1d`. A `Box`,
+`Cylinder`, or `Sphere` with a material card supplying `density`,
+`specific_heat_capacity` (or `specific-heat-capacity`), and
+`thermal_conductivity` (or `thermal-conductivity`), plus a required constant
+`:port "moisture-diffusivity"` `[m^2/s]` source (and optional
+`"thermogradient-coeff"` `[1/K]`, `"initial-moisture"` dimensionless, and
+`"phase-change-criterion"` dimensionless sources) lowers directly to
+`PorousBody1d` with Crank-Nicolson Luikov moisture + Soret thermodiffusion
+coupling (`theta = 0.5`). Exposes `"thermal"` (`"x_max"` on `Slab`) and
+`"x_min"` / `"inner-thermal"` (on `Slab`), falls back to zero-flux insulated /
+impermeable boundaries when unconnected, and registers an outer-surface
+`Observed::Cell` temperature observer. No claim: 2-D/3-D porous moisture
+gradients, capillary wicking when Luikov mode is selected, or structural
+shrinkage.

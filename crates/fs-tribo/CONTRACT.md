@@ -3607,3 +3607,22 @@ go through fs-system); a source whose law changes with temperature, named
 with words for the mapping; a friction state whose last load is not
 finite (it is not written). Not covered: a codec for any law but
 `FrictionLaw`.
+
+## Concentric and Sommerfeld Eccentric Journal Bearing Component (`journal::component::JournalBearing`)
+
+Gated behind `feature = "component"`, `journal::component::JournalBearing`
+exposes `JournalGeometry::resistance_factor_m3()` combined with the exact
+Sommerfeld (1904) full-film (`2*pi`) torque multiplier
+`M(epsilon) = 2 * (1 + 2 * epsilon^2) / ((2 + epsilon^2) * sqrt(1 - epsilon^2))`
+(`epsilon in [0, 1)`) as an `fs-ports` `Component` with `PortTangent` (`jvp`
+and `vjp`), zero-unknown `StageResidual`, and
+`STATE_CHARTER = "fs-tribo::journal::component::JournalBearing"`.
+Ports: `a` (`RotationalTorqueAngularVelocity`, `FlowIn`), `b`
+(`RotationalTorqueAngularVelocity`, `FlowIn`), `heat` (`Heat`, `EffortIn`).
+Supports both constant `mu` (declaring `output_input_mask = 0b011` and linear
+mechanical ports for `linear_core_cached` reuse) and live card-backed `mu(T)`
+through `fs_material::graph::ComponentParameterBlock` (`dynamic_viscosity` or
+`density * kinematic_viscosity`), using the card's own `axis_sensitivity` for
+exact `d(mu)/dT` and refusing outside the card's declared temperature validity
+domain. No claim: half-Sommerfeld cavitation rupture, squeeze-film radial
+dynamics, axial end leakage, or non-Newtonian shear thinning.

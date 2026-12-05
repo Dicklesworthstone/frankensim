@@ -46,6 +46,7 @@ pub mod mbd;
 pub mod ohmic;
 #[cfg(feature = "plate-slices")]
 pub mod plate;
+pub mod porous;
 pub mod rope;
 pub mod thermal;
 
@@ -107,6 +108,7 @@ pub fn try_register_owners(
         "fs_gas::component::GasCavity",
         "fs_material::conductor::component::OhmicResistor",
         "fs_em::conduction::eddy_brake_component::EddyCurrentBrake",
+        "fs_porous::component::PorousBody1d",
         "fs_tribo::journal::component::JournalBearing",
         "fs_dcontact::component::ContactInterface",
         "fs_system::elements::pose_gap::PoseGap",
@@ -143,6 +145,7 @@ pub fn try_register_owners(
     ohmic::register(registry)?;
     eddy_brake::register(registry)?;
     journal::register(registry)?;
+    porous::register(registry)?;
     contact::register(registry)?;
     rope::register(registry)?;
     latch::register(registry)?;

@@ -33,7 +33,7 @@
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
       "expected_order": 2.0,
-      "observed_order": 2.000000,
+      "observed_order": 2.000510,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::eddy_current_brake_feec_order_live_card_and_lowering"
     },
@@ -90,6 +90,15 @@
       "observed_order": 1.999909,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::modal_structure_damped_harmonic_temporal_order"
+    },
+    {
+      "component": "fs_porous::component::PorousBody1d",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.992309,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::luikov_porous_body_order2_and_lowering"
     },
     {
       "component": "fs_runtime::live_source::LiveSource",

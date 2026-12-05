@@ -13,7 +13,7 @@ layer = "L3"
 [features]
 # Owner slices: tests that compose real physics owners on the kernel. Off by
 # default so that the kernel's own tests build nothing but the kernel.
-slices = ["dep:fs-dcontact", "dep:fs-em", "dep:fs-gas", "dep:fs-material", "dep:fs-mbd", "dep:fs-thermal", "dep:fs-tribo"]
+slices = ["dep:fs-dcontact", "dep:fs-em", "dep:fs-gas", "dep:fs-material", "dep:fs-mbd", "dep:fs-porous", "dep:fs-thermal", "dep:fs-tribo"]
 # Source-owned nonlinear electrical storage; keeps the default kernel small.
 constitutive = ["dep:fs-phs"]
 # Complete source-owned port-Hamiltonian blocks with a physical heat outlet.
@@ -45,6 +45,7 @@ fs-modal = { path = "../fs-modal", optional = true }
 fs-nlmodal = { path = "../fs-nlmodal", optional = true }
 fs-phs = { path = "../fs-phs", optional = true }
 fs-plate = { path = "../fs-plate", optional = true }
+fs-porous = { path = "../fs-porous", optional = true }
 fs-orbit = { path = "../fs-orbit" }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }

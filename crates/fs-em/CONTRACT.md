@@ -9995,3 +9995,26 @@ by `fs-em`'s native leaf solvers:
   state word encoding (`-0.0 -> +0.0`), and strict passive/finite input domain
   validation. Does not claim 3D cavity standing waves inside the 1D component
   (refused at `L_edge / D_p < 4.0`) or nonlinear ferro-hysteresis loops.
+
+### 2-D FEEC motional eddy-current brake component (`conduction::eddy_brake_component`, feature `component`)
+
+`fs_em::conduction::eddy_brake_component::EddyCurrentBrake` (opt-in feature
+`component`, bead `frankensim-rc-1109-root-3gc12.11.18`) is an executable
+`fs_ports::Component` with analytic `PortTangent` (`jvp`/`vjp`), zero-unknown
+`StageResidual`, and `STATE_CHARTER = "fs-em::conduction::eddy_brake_component::EddyCurrentBrake"`.
+At construction it solves `PlanarConduction::solve_with_motion` once at unit
+conductivity (`1 S/m`) and unit speed (`1 m/s`) on a structured 2-D triangle
+half-plate mesh exploiting exact odd `y`-symmetry (`V(x, 0) = 0` on the
+midline, insulating outer edges) to extract the exact FEEC geometric braking
+factor `G_em [T^2 m^3]` and emergent Smythe/Cadwell return-path factor
+`alpha_feec = G_em / (B_z^2 * A_pole * h) in [0, 1]` with zero fitted
+constants, verifying Lorentz-work vs Joule-heat power balance before admission.
+Supports both `EddyMotionKind::Translational` and `EddyMotionKind::Rotational`,
+constant scalar conductivity (`output_input_mask = 0b011` ->
+`linear_core_cached = true`), and live `MaterialCard` `sigma(T)` or `1 / rho(T)`
+via `ComponentParameterBlock` with exact `d(sigma)/dT` and strict out-of-domain
+temperature refusal.
+- **No-claim & safety boundaries:** Low-magnetic-Reynolds-number quasistatic
+  limit (`Rm = mu_0 * sigma * h * v << 1`), uniform plate temperature per step,
+  no inductive armature reaction, skin-depth attenuation, Hall effect, or
+  moving-mesh pole entry/exit transients.
