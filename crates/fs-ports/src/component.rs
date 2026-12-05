@@ -1768,6 +1768,48 @@ pub trait Component {
         EndOfStep::Midpoint
     }
 
+    /// Structural bitmask of input ports (bit `p` = port index `p`) whose
+    /// values may affect the output values of `output_port`.
+    ///
+    /// Defaults to `u64::MAX` (conservative: every input port may affect every
+    /// output port). A component with at most 64 ports whose output port is
+    /// structurally independent of an input port (for example, a
+    /// constant-damping [`Damper`] whose mechanical forces and heat rate do not
+    /// depend on its thermal port's temperature, even though its receipt reads
+    /// temperature for entropy) may clear that bit so the driver skips no-op
+    /// Jacobian columns. Conformance checks verify that perturbing any cleared
+    /// input port leaves `output_port` bitwise unchanged.
+    fn output_input_mask(&self, _output_port: usize) -> u64 {
+        u64::MAX
+    }
+
+    /// Structural bitmask of input ports (bit `p` = port index `p`) on which
+    /// the output values of `output_port` depend *nonlinearly* (i.e. whose
+    /// partial derivative may vary with the operating point within a step of
+    /// fixed `dt_s`).
+    ///
+    /// Clearing bit `p` promises that, for fixed step length `dt_s`, every
+    /// coefficient of `output_port` has a constant partial derivative with
+    /// respect to every coefficient of input port `p` (independent of both the
+    /// operating point `inputs` and the accepted state `old`, matching
+    /// [`Class::ExactLinear`]). The driver uses this together with [`Self::output_input_mask`]
+    /// to cache linear Schur-complement LU factors and linear Jacobian entries
+    /// across Newton iterations and constant-`dt_s` steps even inside blocks
+    /// that also carry nonlinear outputs (for example, a constant-damping
+    /// mechanical damper paired with quadratic viscous heat).
+    ///
+    /// Defaults to `0` when [`Self::class`] is [`Class::ExactLinear`], and
+    /// [`Self::output_input_mask`] otherwise (conservative). Conformance
+    /// checks verify that cleared bits have constant directional slopes across
+    /// perturbed operating points.
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+        if self.class() == Class::ExactLinear {
+            0
+        } else {
+            self.output_input_mask(output_port)
+        }
+    }
+
     /// Propose one step of `dt_s` from `old` under held `inputs`.
     ///
     /// `inputs` and `outputs` follow [`PortLayout`]. `new` is a candidate slot
