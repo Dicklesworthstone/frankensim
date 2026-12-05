@@ -6622,6 +6622,7 @@
     "crates/fs-system/tests/dissipation.rs",
     "crates/fs-system/tests/driver_modes_and_store.rs",
     "crates/fs-system/tests/dry_friction_slice.rs",
+    "crates/fs-system/tests/electrical_family_migration.rs",
     "crates/fs-system/tests/electrical_switches.rs",
     "crates/fs-system/tests/elements.rs",
     "crates/fs-system/tests/elements_stage_residual.rs",

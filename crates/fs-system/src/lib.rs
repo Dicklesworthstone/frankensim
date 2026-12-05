@@ -79,6 +79,8 @@ pub mod phs;
 #[cfg(feature = "phs")]
 pub mod phs_exact;
 pub mod safeguarded_newton;
+#[cfg(feature = "phs")]
+pub mod semiconductor;
 mod solve;
 mod system;
 mod wiring;
