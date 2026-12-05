@@ -22,6 +22,7 @@ fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb" }
 fs-math = { path = "../fs-math" }
 fs-motion = { path = "../fs-motion" }
+fs-ports = { path = "../fs-ports", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query" }
 fs-solver = { path = "../fs-solver", default-features = false }
@@ -34,6 +35,10 @@ fs-phs = { path = "../fs-phs" }
 asupersync = { path = "../../../asupersync" }
 fs-alloc = { path = "../fs-alloc" }
 fs-ga = { path = "../fs-ga" }
+
+[features]
+# Expose JKR adhesive contact as a frozen `fs-ports::Component` v1 (`JkrAdhesion`).
+component = ["dep:fs-ports"]
 
 [lints]
 workspace = true

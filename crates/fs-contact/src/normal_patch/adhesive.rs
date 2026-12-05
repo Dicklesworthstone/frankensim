@@ -16,6 +16,10 @@
 //! The local stable branch is DISPLACEMENT controlled; its
 //! final separation point differs from the familiar force-controlled pull-off.
 
+/// Frozen `fs-ports::Component` v1 JKR adhesive contact (`JkrAdhesion`, bead `.9.3`).
+#[cfg(feature = "component")]
+pub mod component;
+
 /// Stable applied-force and finite-loading-stiffness contact.
 pub mod fixture;
 /// Explicit rough-surface populations with each original asperity's JKR history.
@@ -468,6 +472,27 @@ impl SourceJkrSphereContact {
     #[must_use]
     pub fn force_controlled_pull_off_n(&self) -> f64 {
         -9.0 * self.force_scale_n
+    }
+
+    /// Displacement-controlled spinodal force at `delta_s = -3 a_s^2 / R`,
+    /// equal to `-5 pi W R / 6` [N].
+    #[must_use]
+    pub fn spinodal_pull_off_n(&self) -> f64 {
+        -5.0 * self.force_scale_n
+    }
+
+    /// Closed-form JKR energy scale `(pi/6) W R (a_s^2 / R)` [J].
+    /// Snap-out releases `2.4 * energy_scale_j`; snap-in at `delta = 0`
+    /// releases `-U_attached(0)`.
+    #[must_use]
+    pub const fn energy_scale_j(&self) -> f64 {
+        self.energy_scale_j
+    }
+
+    /// Initialize an attached contact at `indentation_m >= minimum_attached_indentation_m()`.
+    pub fn attached_state(&self, indentation_m: f64) -> Result<JkrState, JkrError> {
+        let _ = self.evaluate_attached(indentation_m)?;
+        Ok(self.state(JkrBranch::Attached, indentation_m))
     }
 
     /// Initialize a detached contact at nonpositive approach. Attachment at

@@ -6616,6 +6616,7 @@
     "crates/fs-system/tests/conduction_lowering.rs",
     "crates/fs-system/tests/connections_g0.rs",
     "crates/fs-system/tests/constitutive.rs",
+    "crates/fs-system/tests/contact_family_migration.rs",
     "crates/fs-system/tests/controlled_sources.rs",
     "crates/fs-system/tests/dirac_junction.rs",
     "crates/fs-system/tests/dissipation.rs",

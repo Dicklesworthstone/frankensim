@@ -24,6 +24,10 @@
 
 use fs_math::det;
 
+/// Frozen `fs-ports::Component` v1 cohesive-zone interface (bead `.9.3`).
+#[cfg(feature = "component")]
+pub mod component;
+
 /// Ordered interface data bound to the existing cohesive constitutive law.
 pub mod source;
 
@@ -136,6 +140,54 @@ impl BilinearCohesive {
     pub fn bonded_point(&self) -> CohesivePoint<'_> {
         CohesivePoint { law: self, jump: [0.0; 3], maximum: 0.0, mixed_history: None,
             fracture_reference: 0.0, dissipated_reference: 0.0 }
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn is_isotropic_rate_independent(&self) -> bool {
+        self.mixed_mode.is_none() && self.viscosity.is_none()
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn stiffness_pa_m(&self) -> f64 {
+        self.stiffness
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn point_at(
+        &self,
+        jump: [f64; 3],
+        maximum: f64,
+        dissipated_reference: f64,
+    ) -> Result<CohesivePoint<'_>, CohesiveError> {
+        if !self.is_isotropic_rate_independent() {
+            return Err(CohesiveError::Invalid(
+                "cohesive component currently supports isotropic rate-independent bilinear laws",
+            ));
+        }
+        if !maximum.is_finite()
+            || maximum < 0.0
+            || maximum > self.failure
+            || !dissipated_reference.is_finite()
+            || dissipated_reference < 0.0
+        {
+            return Err(CohesiveError::Invalid("invalid cohesive state history"));
+        }
+        let point = CohesivePoint {
+            law: self,
+            jump,
+            maximum,
+            mixed_history: None,
+            fracture_reference: self.fracture(maximum),
+            dissipated_reference,
+        };
+        point.require_jump(jump, self.maximum_separation)?;
+        let active_radius = norm(active(jump))?;
+        if !point.failed() && active_radius > maximum + 16.0 * f64::EPSILON * self.failure.max(1.0) {
+            return Err(CohesiveError::Invalid(
+                "cohesive jump exceeds recorded maximum separation",
+            ));
+        }
+        Ok(point)
     }
 
     fn intact(&self, maximum: f64) -> f64 {
