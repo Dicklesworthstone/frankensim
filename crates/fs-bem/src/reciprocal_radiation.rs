@@ -507,13 +507,40 @@ const GRAM_TILE:usize=64;
 /// The lower triangle is mirrored once at the end. Polls once per tile.
 fn add_gram(h:&mut [C64],n:usize,k:f64,waves:&[Wave],cancelled:&mut impl FnMut()->bool)->Result<(),HelmholtzError> {
     let scales:Vec<f64>=waves.iter().map(|wave|k*wave.weight/(8.0*PI*PI)).collect(); // antipodal pairs
-    for i0 in (0..n).step_by(GRAM_TILE) {
-        let i1=(i0+GRAM_TILE).min(n);
-        for j0 in (i0..n).step_by(GRAM_TILE) {
-            poll(cancelled)?;
-            let j1=(j0+GRAM_TILE).min(n);
-            let rows = &mut h[i0 * n..i1 * n];
-            gram::accumulate_tile(rows, n, i0, j0..j1, waves, &scales);
+    let accumulate_band = |rows: &mut [C64], first_row, cancelled: &mut dyn FnMut() -> bool| {
+        for j0 in (first_row..n).step_by(GRAM_TILE) {
+            if cancelled() {
+                return Err(HelmholtzError::Cancelled);
+            }
+            let j1 = (j0 + GRAM_TILE).min(n);
+            gram::accumulate_tile(rows, n, first_row, j0..j1, waves, &scales);
+        }
+        Ok(())
+    };
+    let bands = n.div_ceil(GRAM_TILE);
+    let workers = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        crate::helmholtz::dense_workers().min(bands).min(32)
+    };
+    if workers <= 1 {
+        for i0 in (0..n).step_by(GRAM_TILE) {
+            let i1 = (i0 + GRAM_TILE).min(n);
+            accumulate_band(&mut h[i0 * n..i1 * n], i0, cancelled)?;
+        }
+    } else {
+        // A worker gets a disjoint band directly in the matrix. The early
+        // bands have more upper entries, so let workers take the next band
+        // as they finish. Each band takes its lock only once.
+        let rows: Vec<_> = h.chunks_mut(n * GRAM_TILE).map(std::sync::Mutex::new).collect();
+        let accumulate = |band: usize, cancelled: &mut dyn FnMut() -> bool| {
+            let mut entries = rows[band]
+                .lock()
+                .map_err(|_| bad("poisoned reciprocal Gram row band"))?;
+            accumulate_band(&mut entries, band * GRAM_TILE, cancelled)
+        };
+        for result in frequencies::on_ordered_workers(bands, workers, cancelled, &accumulate)? {
+            result?;
         }
     }
     for i in 0..n {

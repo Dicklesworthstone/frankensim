@@ -79,3 +79,36 @@ fn lu_cancellation_is_not_misreported_as_an_acoustically_singular_operator() {
     assert_eq!(lu_error(LuComplexError::Cancelled),HelmholtzError::Cancelled);
     assert_eq!(lu_error(LuComplexError::Singular{index:3}),HelmholtzError::Singular);
 }
+
+#[test]
+fn parallel_gram_preserves_every_word_after_cancelled_assembly() {
+    use crate::helmholtz::with_dense_workers;
+
+    let n = 4 * GRAM_TILE + 3;
+    let waves: Vec<_> = (1..=8)
+        .map(|direction| Wave {
+            weight: direction as f64 / 11.0,
+            coefficients: (0..n)
+                .map(|i| {
+                    C64::new(
+                        ((i * direction) % 31) as f64 / 7.0 - 1.0,
+                        ((i * (direction + 1)) % 79) as f64 / 13.0 - 2.0,
+                    )
+                })
+                .collect(),
+        })
+        .collect();
+    let seed: Vec<_> = (0..n * n)
+        .map(|i| C64::new((i % 23) as f64 / 17.0, -0.0))
+        .collect();
+    let mut serial = seed.clone();
+    with_dense_workers(1, || add_gram(&mut serial, n, 0.7, &waves, &mut || false)).unwrap();
+
+    let mut stopped = seed.clone();
+    let result = with_dense_workers(3, || add_gram(&mut stopped, n, 0.7, &waves, &mut || true));
+    assert!(matches!(result, Err(HelmholtzError::Cancelled)));
+
+    let mut parallel = seed;
+    with_dense_workers(3, || add_gram(&mut parallel, n, 0.7, &waves, &mut || false)).unwrap();
+    assert_eq!(bits(&serial), bits(&parallel));
+}
