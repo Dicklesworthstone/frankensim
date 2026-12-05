@@ -14,6 +14,10 @@ pub mod frame;
 /// Finite-inertia disk motion with geometry rasterized on the native lattice.
 pub mod moving_disk;
 
+/// Frozen `fs-ports::Component` v1 adapter for 2-D D2Q9 incompressible channel FSI.
+#[cfg(feature = "component")]
+pub mod component;
+
 mod forcing;
 mod impulse;
 mod kinematics;

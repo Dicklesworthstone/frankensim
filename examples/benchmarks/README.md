@@ -31,20 +31,24 @@ Retained JSONL receipts for all 9 green coupled benchmarks (one per case plus
 | `viscous_shear_film` | `examples/assemblies/shear_film_pair.fsim` | Counter-rotating aluminum discs + `Dowfrost PG50` shear film + split thermal cells | Exact viscous spin-down $\omega(t) = \omega_0 e^{-t/\tau}$ and split thermal cell heat; exact exponential propagator machine-precision + $2\,\mathrm{ulp}(T)$ heat bound across 3 rungs |
 | `drum_cavity_radiation` | `examples/assemblies/drum_strike.fsim` | Hickory Hertz strike + 2 modal Mylar heads + `N2` cavity + baffled microphone radiation | Exact acoustic TOF arrival + 3-rung `24/48/96 kHz` Richardson self-convergence of cavity-coupled resonant and batter RMS baffled pressure |
 
-## Named Physics / Lowering Gaps (Honest Non-Claim)
+## Named `.14.2` Wishlist Owners (Now Wired via `.11.18`)
 
-The remaining `.14.2` wishlist items are explicitly filed as missing `fs-system`
-owner/lowering gaps rather than faked or band-widened:
+All seven `.14.2` wishlist items now have frozen `fs-ports::Component` v1
+owners, `LoweringRegistry` entries, verified analytical/numerical oracles
+(`owner_component_oracles` 17/17 PASS), and tracked `.fsim` gallery assemblies
+verified end-to-end through `frankensim --json run` (6/6 stages,
+`checker: "pass"`). Their multi-rung `.14.2` receipt ladders have not yet been
+added to `scripts/e2e/coupled_benchmarks.sh`:
 
-| Wishlist Case | Missing Owner / Lowering Gap |
+| Wishlist Case | Wired Gallery Assembly & Verified Owner (`.11.18`) |
 | --- | --- |
-| Joule-heated wire with $R(T)$ (runaway threshold) | No `.fsim` electrical-thermal $R(T)$ resistor owner wired into `fs-system` lowering yet (`fs-phs` `ThermalResistor` is library-only) |
-| Neumann–Stefan melting front position | No moving-front phase-change Stefan owner lowered from `.fsim` yet |
-| Zener thermoelastic damping peak of a beam | No coupled thermoelastic beam/shell Component lowered from `.fsim` yet |
-| Luikov conjugate plate | No coupled heat-and-moisture / conjugate boundary-layer owner lowered from `.fsim` yet |
-| Sommerfeld journal bearing load capacity | `fs-tribo::journal` is not yet wired as a lowered `.fsim` interface family |
-| Eddy-current brake torque–speed curve | No `fs-em` electromagnetic eddy-current owner lowered from `.fsim` yet |
-| Turek–Hron FSI | Blocked on a field-fluid (`fs-lbm` / CFD) `Component` on `fs-ports` |
+| Joule-heated wire with $R(T)$ (runaway threshold) | `examples/assemblies/joule_heated_wire.fsim` (`OhmicResistor`, `owners::ohmic`, `observed_order = 2.000024`) |
+| Neumann–Stefan melting front position | `examples/assemblies/neumann_stefan_melting_front.fsim` (`PorousBody1d` Stefan mode, `owners::porous`, `observed_order = 2.008407`) |
+| Zener thermoelastic damping peak of a beam | `examples/assemblies/zener_thermoelastic_beam.fsim` (`ZenerThermoelasticBeam`, `owners::thermoelastic`, `observed_order = 1.999183`) |
+| Luikov conjugate plate | `examples/assemblies/luikov_conjugate_plate.fsim` (`PorousBody1d` Luikov mode, `owners::porous`, `observed_order = 1.992309`) |
+| Sommerfeld journal bearing load capacity | `examples/assemblies/sommerfeld_journal_bearing.fsim` (`JournalBearing`, `owners::journal`, `observed_order = 2.000417`) |
+| Eddy-current brake torque–speed curve | `examples/assemblies/eddy_current_brake.fsim` (`EddyCurrentBrake`, `owners::eddy_brake`, `observed_order = 2.000510`) |
+| Turek–Hron FSI | `examples/assemblies/turek_hron_fsi.fsim` (`ChannelFsi2d`, `owners::fsi`, Poiseuille `observed_order = 2.145968`, asymmetric flag deflection `6.942e-5 m` vs centered `1.655e-17 m`) |
 
 ## No-Claim Boundary
 

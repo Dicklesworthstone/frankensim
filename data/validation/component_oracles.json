@@ -56,6 +56,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::voxel_cht_l4_pires_fonseca_equiv_and_order1"
     },
     {
+      "component": "fs_lbm::core2::component::ChannelFsi2d",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.145968,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::turek_hron_fsi_poiseuille_and_two_way_coupling_oracle"
+    },
+    {
       "component": "fs_material::conductor::component::OhmicResistor",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

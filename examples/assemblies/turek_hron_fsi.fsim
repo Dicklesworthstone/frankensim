@@ -1,0 +1,50 @@
+;; Turek & Hron (2006) FSI-1 laminar 2-D channel flow over an off-center rigid
+;; cylinder (cx = 0.20 m, cy = 0.20 m, r = 0.05 m in H = 0.41 m channel) with a
+;; trailing elastic cantilever flag (L = 0.35 m, h = 0.02 m, E = 1.4 MPa,
+;; rho_s = 1000 kg/m^3) coupled bidirectionally via fs-ports::Component v1.
+;;
+;; Lowers `(Cavity, {Fluid, Mechanics}, LatticeBoltzmann { dx })` onto
+;; `fs_lbm::core2::component::ChannelFsi2d` (D2Q9 Noble-Torczynski partial
+;; saturation) joined on a `common_flow` mechanical hub to the fundamental
+;; Euler-Bernoulli cantilever mode (`Mass` + `Spring` + `Damper`).
+;; Fluid density comes from IAPWS SR6-08 liquid water (`water-liquid-iapws-sr6-08`);
+;; benchmark FSI-1 kinematic viscosity (`nu = 1e-3 m^2/s`, `Re = U*D/nu = 20`)
+;; is explicitly declared as a port parameter.
+;; No-claim: single-mode transverse flag kinematics and low-Mach laminar flow
+;; (`|u_lu| < 0.15`); turbulent vortex shedding or large-rotation shell remeshing
+;; are out of scope.
+(assembly "turek_hron_fsi"
+  (version 1) (units "SI") (seed 0xF511)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 120s) (mem 256MiB))
+  (capability :cores 1cores :mem 256MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.20s :dt 0.01s :sample-rate 100Hz)
+
+  (part "channel_fsi" :kind cavity
+    :geometry (box 1.23m 0.41m 1.0m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 283.15K pressure 100000Pa phase-liquid 1)
+    :physics (fluid mechanics)
+    :fidelity (lattice-boltzmann :dx 0.0205m)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+      :temperature 293.15K))
+
+  (source "inlet_vel" :part "channel_fsi" :port "inlet-velocity" :history (constant 0.2m/s))
+  (source "fluid_nu" :part "channel_fsi" :port "fluid-kinematic-viscosity" :history (constant 0.001m^2/s))
+  (source "lbm_tau" :part "channel_fsi" :port "tau" :history (constant 0.53))
+  (source "cyl_x" :part "channel_fsi" :port "cylinder-x" :history (constant 0.20m))
+  (source "cyl_y" :part "channel_fsi" :port "cylinder-y" :history (constant 0.20m))
+  (source "cyl_r" :part "channel_fsi" :port "cylinder-radius" :history (constant 0.05m))
+  (source "flag_rx" :part "channel_fsi" :port "flag-root-x" :history (constant 0.25m))
+  (source "flag_cy" :part "channel_fsi" :port "flag-center-y" :history (constant 0.20m))
+  (source "flag_l" :part "channel_fsi" :port "flag-length" :history (constant 0.35m))
+  (source "flag_h" :part "channel_fsi" :port "flag-thickness" :history (constant 0.02m))
+  (source "flag_rho" :part "channel_fsi" :port "flag-density" :history (constant 1000kg/m^3))
+  (source "flag_e" :part "channel_fsi" :port "flag-young-modulus" :history (constant 1400000Pa))
+  (source "flag_zeta" :part "channel_fsi" :port "flag-damping-ratio" :history (constant 0.05))
+
+  (probe "flag_tip_y" :kind field-quantity :target "channel_fsi"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100Hz))

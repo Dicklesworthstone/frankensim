@@ -44,6 +44,35 @@ frozen `fs_ports::Component` v1 and `fs_ports::PortTangent` contracts (bead
   flow recomputation per step, micro-pin-fin arrays, and two-phase boiling are
   explicitly out of scope and refused.
 
+## Component v1 adapter for 2-D D2Q9 channel FSI (`core2::component`)
+
+Under feature `component`, `fs_lbm::core2::component::ChannelFsi2d` wraps
+`core2::Grid`'s Noble-Torczynski partial-saturation collision
+(`collide_into_with_partial_saturation`), halfway bounce-back streaming, and
+regularized parabolic velocity-inlet / constant-pressure-outlet operators behind
+frozen `fs_ports::Component` v1 and `fs_ports::PortTangent` (bead
+`frankensim-rc-1109-root-3gc12.11.18`, Gap #7 `turek_hron_fsi`).
+
+- Exposes three power/heat ports (`structure` `MechanicalForceVelocity` FlowIn
+  taking generalized tip velocity `v_tip` and emitting `-F_fluid_on_flag`,
+  `channel_pump` `FluidPressureFlux` FlowIn taking `Q_in = U_bar*H*W_z` and
+  emitting measured pressure drop `p_in - p_out`, and `heat` `Carrier::Heat`
+  EffortIn taking fluid temperature `T` and emitting measured viscous shear
+  dissipation `-P_visc` with `entropy_generated = dissipated / T >= 0`), plus
+  four diagnostic signal outputs and explicit `STATE_CHARTER` / `encode_state` /
+  `decode_state` / `identity_words`.
+- Enforces low-Mach (`|u_lu| < 0.15`), relaxation (`tau in [0.505, 2.0]`),
+  positive finite fluid property, and channel-wall flag-clearance refusals.
+- Verified in `owner_component_oracles::turek_hron_fsi_poiseuille_and_two_way_coupling_oracle`:
+  2nd-order Poiseuille spatial convergence (`observed_order = 2.145968`,
+  order-3 refused, viscous dissipation within `0.18%` of `12 mu U^2 L / H`) and
+  Turek-Hron FSI-1 asymmetric cylinder+flag deflection (`6.942e-5 m` vs
+  centered-cylinder symmetry ablation `1.655e-17 m`, energy residual
+  `-4.609e-17 J`).
+- **No-claim boundary:** Single-mode transverse flag kinematics and low-Mach
+  isothermal Newtonian laminar flow; large-rotation geometrically exact shell
+  remeshing, turbulent wakes, and cavitation are out of scope.
+
 ## Canonical scalar diffusion operator on voxel hybrid finite volumes (`conjugate::diffusion`)
 
 Under feature `enthalpy-coupling`, `fs_lbm::conjugate::diffusion` implements

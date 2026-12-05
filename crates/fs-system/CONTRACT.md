@@ -6239,3 +6239,20 @@ Verified in `owner_component_oracles::voxel_cht_l4_pires_fonseca_equiv_and_order
 Rung-2 `Re = 1200` within `<= 9.82%` of Pires-Fonseca 2024, backward-Euler
 `observed_order = 1.034352`). No claim: turbulent transition (`Re > 2000`),
 variable-property flow recomputation, micro-pin-fin arrays, or two-phase flow.
+
+## 2-D D2Q9 channel fluid-structure interaction lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+Under feature `cht-slices`, `lowering::owners::fsi` registers
+`(DraftPartKind::Cavity, {Fluid, Mechanics}, FidelityRungKind::LatticeBoltzmann)`
+against the tracked oracle rows for `fs_lbm::core2::component::ChannelFsi2d`,
+`Mass`, `Spring`, and `Damper`. A `Box { lx, ly, lz }` channel with a fluid
+material card providing `density` (and viscosity or explicit
+`fluid-kinematic-viscosity`), required `:port "inlet-velocity"` `[m/s]`,
+optional rigid cylinder (`cylinder-x/y/radius`), and optional trailing
+cantilever flag (`flag-root-x/center-y/length/thickness/density/young-modulus`
+and optional `flag-damping-ratio`) lowers onto `ChannelFsi2d` bidirectionally
+coupled on a `common_flow` mechanical hub (`ratio = -1.0`) to the fundamental
+Euler-Bernoulli cantilever mode (`m_eff = 0.25*rho_s*W*h*L`,
+`k_eff = (beta_1 L)^4*E*W*h^3/(48*L^3)`), eagerly refusing supercritical low-Mach
+inlet speeds (`u_max_lu >= 0.15`). No claim: multi-mode / large-rotation shell
+remeshing, turbulent FSI, or compressible acoustic coupling.

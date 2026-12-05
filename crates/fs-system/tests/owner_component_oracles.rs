@@ -4326,3 +4326,491 @@ fn voxel_cht_l4_pires_fonseca_equiv_and_order1() {
         );
     });
 }
+
+// ============================================================================
+// 17. fs_lbm::core2::component::ChannelFsi2d (Gap #7: Turek-Hron 2-D FSI)
+// ============================================================================
+
+#[cfg(feature = "cht-slices")]
+#[test]
+fn turek_hron_fsi_poiseuille_and_two_way_coupling_oracle() {
+    use fs_lbm::core2::component::{
+        ChannelFsi2d, ChannelFsiSpec, CylinderObstacle2d, ElasticFlag2d,
+    };
+    use fs_matdb::NormalizedMaterialCardPack;
+    use fs_ports::component::Component;
+    use fs_ports::component::conformance::{
+        Case, LadderSide, OrderGate, RefinementLadder, check_component, check_port_tangent,
+    };
+    use fs_qty::{Dims, QtyAny};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget, StepPolicy,
+        TimeHistory, TimePlan, TimeScheme,
+    };
+    use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+    use fs_scenario::entity::{EntityCatalog, EntityDeclaration};
+    use fs_scenario::{FrameId, Scenario};
+    use fs_system::elements::Motion;
+    use fs_system::lowering::owners::try_register_owner_defaults;
+    use fs_system::lowering::{CardStore, LoweringRegistry};
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    let name = canonical_component_name::<ChannelFsi2d>();
+    assert_eq!(name, "fs_lbm::core2::component::ChannelFsi2d");
+
+    // 1. Planted negative controls: bad tau, non-finite fluid, low-Mach overflow, wall contact.
+    let bad_tau = ChannelFsi2d::new(ChannelFsiSpec {
+        length_m: 0.12,
+        height_m: 0.04,
+        span_width_m: 1.0,
+        ny_fluid: 8,
+        fluid_density_kg_m3: 1_000.0,
+        fluid_kinematic_viscosity_m2_s: 1.0e-3,
+        tau: 0.501,
+        cylinder: None,
+        flag: None,
+    });
+    assert!(bad_tau.is_err(), "tau below MIN_LBM_TAU must refuse loudly");
+
+    let bad_nu = ChannelFsi2d::new(ChannelFsiSpec {
+        length_m: 0.12,
+        height_m: 0.04,
+        span_width_m: 1.0,
+        ny_fluid: 8,
+        fluid_density_kg_m3: 1_000.0,
+        fluid_kinematic_viscosity_m2_s: f64::NAN,
+        tau: 0.8,
+        cylinder: None,
+        flag: None,
+    });
+    assert!(bad_nu.is_err(), "NaN viscosity must refuse loudly");
+
+    // 2. Full v1 Component + PortTangent conformance on a compact Turek-Hron cylinder + flag channel.
+    let small_fsi = ChannelFsi2d::new(ChannelFsiSpec {
+        length_m: 0.90,
+        height_m: 0.41,
+        span_width_m: 1.0,
+        ny_fluid: 12,
+        fluid_density_kg_m3: 1_000.0,
+        fluid_kinematic_viscosity_m2_s: 1.0e-3,
+        tau: 0.53,
+        cylinder: Some(CylinderObstacle2d {
+            center_x_m: 0.20,
+            center_y_m: 0.20,
+            radius_m: 0.05,
+        }),
+        flag: Some(ElasticFlag2d {
+            root_x_m: 0.25,
+            center_y_m: 0.20,
+            length_m: 0.30,
+            thickness_m: 0.02,
+        }),
+    })
+    .expect("construct compact Turek-Hron ChannelFsi2d");
+
+    // Supercritical Mach inlet velocity refuses loudly.
+    assert!(
+        small_fsi.poiseuille_state(5.0).is_err(),
+        "supercritical Mach inlet velocity must refuse loudly"
+    );
+
+    let s0 = small_fsi
+        .poiseuille_state(0.10)
+        .expect("subcritical poiseuille state");
+    let mut stale = small_fsi.rest_state();
+    stale.flag_displacement_m = 0.01;
+    let q_in_small = 0.10 * 0.41 * 1.0;
+    let case = Case {
+        state: &s0,
+        stale: &stale,
+        dt_s: 0.02,
+        inputs: &[0.002, q_in_small, 293.15],
+    };
+    with_cx(1701, |cx| {
+        check_component(&small_fsi, &case, cx).expect("ChannelFsi2d Component v1 conformance");
+        check_port_tangent(&small_fsi, &case, 1.0e-4, 1.0e-4, cx)
+            .expect("ChannelFsi2d PortTangent conformance");
+
+        // Planted flag-wall contact refusal.
+        let mut wall_hit = s0.clone();
+        wall_hit.flag_displacement_m = 0.19;
+        let mut out_state = small_fsi.rest_state();
+        let mut outs = [0.0; 7];
+        assert!(
+            small_fsi
+                .propose(
+                    &wall_hit,
+                    0.02,
+                    &[0.0, q_in_small, 293.15],
+                    &mut out_state,
+                    &mut outs,
+                    cx
+                )
+                .is_err(),
+            "flag intersecting channel wall must refuse loudly"
+        );
+    });
+
+    // 3. Analytical 2-D Poiseuille laminar channel oracle + 2nd-order spatial convergence
+    //    (OrderGate { theoretical: 2.0 } + order-3 negative control) and viscous dissipation check.
+    let h_ch = 0.04_f64;
+    let l_ch = 0.12_f64;
+    let rho_f = 1_000.0_f64;
+    let nu_f = 1.0e-3_f64;
+    let u_bar = 0.05_f64;
+    let q_ch = u_bar * h_ch;
+    let mut hs = Vec::new();
+    let mut errs = Vec::new();
+    let mut finest_visc_rel = 1.0_f64;
+    for ny_fluid in [8_usize, 12, 16, 24] {
+        let ch = ChannelFsi2d::new(ChannelFsiSpec {
+            length_m: l_ch,
+            height_m: h_ch,
+            span_width_m: 1.0,
+            ny_fluid,
+            fluid_density_kg_m3: rho_f,
+            fluid_kinematic_viscosity_m2_s: nu_f,
+            tau: 0.8,
+            cylinder: None,
+            flag: None,
+        })
+        .expect("poiseuille channel");
+        let mut st = ch.poiseuille_state(u_bar).expect("poiseuille init");
+        let mut next = ch.rest_state();
+        let mut outs = [0.0; 7];
+        let step_dt = 0.15;
+        with_cx(1702, |cx| {
+            for _ in 0..4 {
+                ch.propose(&st, step_dt, &[0.0, q_ch, 293.15], &mut next, &mut outs, cx)
+                    .expect("poiseuille step");
+                std::mem::swap(&mut st, &mut next);
+            }
+        });
+        let (nx, _) = ch.grid_dims();
+        let mid_u = ch.column_velocity_x_m_s(&st, nx / 2);
+        let nf = ny_fluid as f64;
+        let l2: f64 = (mid_u
+            .iter()
+            .enumerate()
+            .map(|(k, &u)| {
+                let eta = (k as f64 + 0.5) / nf;
+                let u_exact = 6.0 * u_bar * eta * (1.0 - eta);
+                (u - u_exact) * (u - u_exact)
+            })
+            .sum::<f64>()
+            / nf)
+            .sqrt();
+        hs.push(ch.dx_m());
+        errs.push(l2);
+
+        if ny_fluid == 24 {
+            let p_visc_exact = 12.0 * (rho_f * nu_f) * u_bar * u_bar * l_ch / h_ch;
+            let p_visc_meas = -outs[2];
+            finest_visc_rel = (p_visc_meas - p_visc_exact).abs() / p_visc_exact;
+            assert!(
+                finest_visc_rel < 0.05,
+                "Poiseuille viscous dissipation mismatch: meas={p_visc_meas:.6} W vs exact={p_visc_exact:.6} W (rel={finest_visc_rel:.4})"
+            );
+        }
+    }
+    let ladder = RefinementLadder::new(hs, errs).expect("Poiseuille spatial ladder");
+    let verdict = OrderGate { theoretical: 2.0 }
+        .check("channel-fsi-poiseuille-spatial", LadderSide::Primal, &ladder)
+        .expect("ChannelFsi2d Poiseuille must converge at 2nd order in space");
+    log_verdict(&name, "channel-fsi-poiseuille-spatial", &verdict);
+    eprintln!(
+        "ORACLE_ROW ChannelFsi2d observed_order={:.6} finest_visc_rel={finest_visc_rel:.4}",
+        verdict.fit.observed
+    );
+    assert!(
+        OrderGate { theoretical: 3.0 }
+            .check("channel-fsi-neg-order3", LadderSide::Primal, &ladder)
+            .is_err(),
+        "order-3 negative control must refuse 2nd-order D2Q9 Poiseuille"
+    );
+
+    // 4. Full declarative DraftAssembly lowering (`owners::fsi`) for Turek-Hron 2006 FSI-1:
+    //    - Asymmetric off-center cylinder (y = 0.20 m vs H/2 = 0.205 m) deflects the elastic flag.
+    //    - Centered symmetric ablation (y = 0.205 m) drops flag deflection by > 1000x (zero put-in lift).
+    //    - Supercritical Mach inlet velocity refuses during lowering.
+    let water_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk");
+    let water_pack = NormalizedMaterialCardPack::from_bytes(
+        &std::fs::read(&water_path).expect("read IAPWS water pack"),
+    )
+    .expect("decode IAPWS water pack");
+    let water_hash = water_pack.card().content_hash();
+
+    let mut cards = CardStore::new();
+    cards.insert_material(water_pack.card().clone());
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut reg).expect("register owner defaults including fsi");
+
+    let build_fsi_draft = |cyl_y: f64, u_in: f64| {
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("turek_hron_draft"))
+            .unwrap();
+        let ch_id = catalog
+            .declare(EntityDeclaration::part(root, "channel_fsi"))
+            .unwrap();
+        let len_dims = Dims([1, 0, 0, 0, 0, 0]);
+        let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
+        let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+        let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+        let press_dims = Dims([-1, 1, -2, 0, 0, 0]);
+        let rho_dims = Dims([-3, 1, 0, 0, 0, 0]);
+        let nu_dims = Dims([2, 0, -1, 0, 0, 0]);
+
+        let mut env = DraftEnvironment::earth_lab_air();
+        env.base.ambient_temperature = QtyAny::new(293.15, temp_dims);
+        let scenario = Scenario::new("turek_hron_draft", 0xF511, env.base.clone());
+        DraftAssembly::admit(
+            DraftAssemblyInput {
+                name: "turek_hron_draft".into(),
+                root,
+                catalog,
+                reference_state: Some(ReferenceState::Assembled),
+                environment: env,
+                time_plan: TimePlan {
+                    horizon: QtyAny::new(0.20, Dims([0, 0, 1, 0, 0, 0])),
+                    step_policy: StepPolicy::Fixed {
+                        dt: QtyAny::new(0.01, Dims([0, 0, 1, 0, 0, 0])),
+                    },
+                    default_sample_rate: QtyAny::new(100.0, Dims([0, 0, -1, 0, 0, 0])),
+                    scheme: TimeScheme::Explicit,
+                },
+                parts: vec![DraftPartDecl {
+                    entity: ch_id,
+                    name: "channel_fsi".into(),
+                    kind: DraftPartKind::Cavity,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(1.23, len_dims),
+                        ly: QtyAny::new(0.41, len_dims),
+                        lz: QtyAny::new(1.0, len_dims),
+                    }),
+                    materials: vec![MaterialRef {
+                        card: water_hash,
+                        query_point: vec![
+                            (
+                                ParameterKey::new("temperature", temp_dims),
+                                QtyAny::new(283.15, temp_dims),
+                            ),
+                            (
+                                ParameterKey::new("pressure", press_dims),
+                                QtyAny::new(100_000.0, press_dims),
+                            ),
+                            (
+                                ParameterKey::new("phase-liquid", Dims::NONE),
+                                QtyAny::dimensionless(1.0),
+                            ),
+                        ],
+                        frame: FrameId(0),
+                        layer: None,
+                        unknown: vec![],
+                    }],
+                    physics: BTreeSet::from([PhysicsDomain::Fluid, PhysicsDomain::Mechanics]),
+                    fidelity: FidelityPolicy {
+                        rungs: vec![FidelityRung::LatticeBoltzmann {
+                            dx: QtyAny::new(0.0205, len_dims),
+                        }],
+                        error_budget: FidelityErrorBudget {
+                            relative_tol: 1.0e-5,
+                            absolute_tol: QtyAny::dimensionless(1.0e-12),
+                            max_work_units: Some(128),
+                        },
+                    },
+                    uncertainty: vec![],
+                    initial: Some(DraftInitialState {
+                        position: [QtyAny::new(0.0, len_dims); 3],
+                        orientation: [1.0, 0.0, 0.0, 0.0],
+                        linear_velocity: [QtyAny::new(0.0, vel_dims); 3],
+                        angular_velocity: [QtyAny::new(0.0, ang_vel_dims); 3],
+                        temperature: Some(QtyAny::new(293.15, temp_dims)),
+                    }),
+                }],
+                joints: Vec::new(),
+                gear_meshes: Vec::new(),
+                interfaces: Vec::new(),
+                sources: vec![
+                    SourceDecl {
+                        name: "inlet_vel".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "inlet-velocity".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(u_in, vel_dims)),
+                    },
+                    SourceDecl {
+                        name: "fluid_nu".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "fluid-kinematic-viscosity".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(1.0e-3, nu_dims)),
+                    },
+                    SourceDecl {
+                        name: "lbm_tau".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "tau".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::dimensionless(0.53)),
+                    },
+                    SourceDecl {
+                        name: "cyl_x".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "cylinder-x".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(0.20, len_dims)),
+                    },
+                    SourceDecl {
+                        name: "cyl_y".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "cylinder-y".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(cyl_y, len_dims)),
+                    },
+                    SourceDecl {
+                        name: "cyl_r".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "cylinder-radius".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(0.05, len_dims)),
+                    },
+                    SourceDecl {
+                        name: "flag_rx".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "flag-root-x".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(0.25, len_dims)),
+                    },
+                    SourceDecl {
+                        name: "flag_cy".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "flag-center-y".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(cyl_y, len_dims)),
+                    },
+                    SourceDecl {
+                        name: "flag_l".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "flag-length".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(0.35, len_dims)),
+                    },
+                    SourceDecl {
+                        name: "flag_h".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "flag-thickness".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(0.02, len_dims)),
+                    },
+                    SourceDecl {
+                        name: "flag_rho".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "flag-density".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(1_000.0, rho_dims)),
+                    },
+                    SourceDecl {
+                        name: "flag_e".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "flag-young-modulus".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(1_400_000.0, press_dims)),
+                    },
+                    SourceDecl {
+                        name: "flag_zeta".into(),
+                        target: SourceTarget::Port {
+                            entity: ch_id,
+                            port: "flag-damping-ratio".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::dimensionless(0.05)),
+                    },
+                ],
+                probes: Vec::new(),
+                controllers: Vec::new(),
+            },
+            &scenario,
+        )
+        .expect("admit Turek-Hron FSI draft")
+    };
+
+    // Supercritical Mach velocity must refuse during declarative lowering.
+    let bad_mach_draft = build_fsi_draft(0.20, 5.0);
+    assert!(
+        reg.lower(&bad_mach_draft, &cards).is_err(),
+        "declarative FSI lowering must refuse supercritical Mach inlet speed"
+    );
+
+    // Off-center Turek-Hron FSI-1 (cy = 0.20 m vs H/2 = 0.205 m) deflects the elastic flag.
+    let asym_draft = build_fsi_draft(0.20, 0.20);
+    let mut asym_lowered = reg.lower(&asym_draft, &cards).expect("lower asymmetric FSI");
+    asym_lowered
+        .receipt
+        .verify_completeness()
+        .expect("FSI lowering receipt must be complete");
+    let mass_node = asym_lowered.node_map["channel_fsi.flag_mass"];
+    let mut peak_asym_y = 0.0_f64;
+    with_cx(1703, |cx| {
+        for _ in 0..20 {
+            asym_lowered
+                .system
+                .step(0.01, cx)
+                .expect("two-way coupled FSI step");
+            let m = asym_lowered.system.state::<Motion>(mass_node).unwrap();
+            peak_asym_y = peak_asym_y.max(m.position_m.abs());
+        }
+    });
+    assert!(
+        peak_asym_y > 1.0e-6,
+        "off-center Turek-Hron cylinder + flag must produce emergent non-zero deflection, got {peak_asym_y:.3e} m"
+    );
+    assert!(
+        asym_lowered.system.ledger().energy_residual_j().abs() <= 1.0e-10,
+        "lowered FSI energy residual {} J",
+        asym_lowered.system.ledger().energy_residual_j()
+    );
+    assert!(
+        asym_lowered.system.ledger().entropy_generated_j_per_k() > 0.0,
+        "viscous laminar FSI flow must generate strictly positive entropy"
+    );
+
+    // Symmetry ablation: centered cylinder + flag (cy = H/2 = 0.205 m) has zero vertical asymmetry.
+    let sym_draft = build_fsi_draft(0.205, 0.20);
+    let mut sym_lowered = reg.lower(&sym_draft, &cards).expect("lower symmetric FSI");
+    let sym_mass = sym_lowered.node_map["channel_fsi.flag_mass"];
+    let mut peak_sym_y = 0.0_f64;
+    with_cx(1704, |cx| {
+        for _ in 0..20 {
+            sym_lowered
+                .system
+                .step(0.01, cx)
+                .expect("symmetric FSI step");
+            let m = sym_lowered.system.state::<Motion>(sym_mass).unwrap();
+            peak_sym_y = peak_sym_y.max(m.position_m.abs());
+        }
+    });
+    assert!(
+        peak_sym_y < 1.0e-3 * peak_asym_y && peak_sym_y < 1.0e-10,
+        "centered symmetric cylinder must suppress transverse lift by >1000x: sym={peak_sym_y:.3e} m vs asym={peak_asym_y:.3e} m"
+    );
+    eprintln!(
+        "TUREK_HRON_FSI peak_asym_y={peak_asym_y:.6e} m peak_sym_y={peak_sym_y:.3e} m energy_res={:.3e} J entropy={:.3e} J/K",
+        asym_lowered.system.ledger().energy_residual_j(),
+        asym_lowered.system.ledger().entropy_generated_j_per_k(),
+    );
+}
