@@ -44,6 +44,7 @@ mod frequencies;
 pub(crate) use frequencies::{on_frequency_workers, reciprocal_frequency_workers};
 mod gram;
 mod receivers;
+mod static_pairs;
 pub use receivers::{ReceiverGeometry,PreparedReceivers};
 
 /// Largest admitted P1 vertex plus P0 panel count. It also bounds each
@@ -62,7 +63,7 @@ pub const MAX_ANGULAR_REFINEMENT:u32=3;
 pub struct Budget {
     /// P1 vertices plus P0 panels, at most [`MAX_RECIPROCAL_UNKNOWNS`].
     pub maximum_unknowns:usize,
-    /// Retained geometry/static moments, not allocator overhead or per-solve LU.
+    /// Retained geometry and static moments, excluding bounded worker rows and LU.
     pub maximum_cache_bytes:usize,
     /// Conservative scalar-work units for ONE frequency including its batch.
     /// Not measured flops, wall time, or a cumulative sweep budget.
@@ -207,28 +208,9 @@ impl<'s> ReciprocalPreparation<'s> {
 
     pub(crate) fn build(self, mut cancelled: impl FnMut() -> bool) -> Result<Prepared<'s>, HelmholtzError> {
         let mut out = self.0;
-        let nf = out.facets.len();
-        let vertices = out.vertices;
-        let pair_count = nf * (nf + 1) / 2;
-        let mut pairs=Vec::new();pairs.try_reserve_exact(pair_count).map_err(|_|
-            HelmholtzError::AllocationFailed{what:"reciprocal static triangle pairs"})?;
-        let mut k0=zeroed(nf*vertices,0.0)?;
-        for i in 0..nf {
-            for a in out.facets[i].ids {k0[i*vertices+a]-=out.facets[i].area/6.0;}
-            for j in i..nf {
-                poll(&mut cancelled)?;
-                let (pair,forward,back)=pair(&out.facets[i],&out.facets[j],i==j);
-                if !pair.single.is_finite() || pair.shape.iter().flatten().chain(&forward).chain(&back).any(|v|!v.is_finite()) {
-                    return Err(bad("nonfinite reciprocal static triangle moments"));
-                }
-                for a in 0..3 {
-                    k0[i*vertices+out.facets[j].ids[a]]+=forward[a];
-                    if i!=j {k0[j*vertices+out.facets[i].ids[a]]+=back[a];}
-                }
-                pairs.push(pair);
-            }
-        }
-        out.pairs=pairs;out.k0=k0;poll(&mut cancelled)?;Ok(out)
+        (out.pairs, out.k0) = static_pairs::assemble(&out.facets, out.vertices, &mut cancelled)?;
+        poll(&mut cancelled)?;
+        Ok(out)
     }
 }
 
