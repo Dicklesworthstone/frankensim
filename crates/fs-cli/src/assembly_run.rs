@@ -902,10 +902,12 @@ impl StagePipeline for AssemblyPipeline<'_> {
                 let inp = self.admitted.draft.input();
                 if self.analysis != AssemblyAnalysisMode::Stationary
                     && let Some(p) = inp.parts.iter().find(|p| {
-                        p.fidelity
-                            .rungs
-                            .iter()
-                            .any(|r| matches!(r, FidelityRung::OneDField { .. }))
+                        p.physics.len() == 1
+                            && p.physics.contains(&PhysicsDomain::Thermal)
+                            && p.fidelity
+                                .rungs
+                                .iter()
+                                .any(|r| matches!(r, FidelityRung::OneDField { cells: 1 }))
                     })
                 {
                     let m = self.analysis.as_str();
