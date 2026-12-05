@@ -4,8 +4,10 @@ use super::{
     Aperture, ApertureImpedance, ApertureRoute, BoundOpenings, BoundaryLayerGeometry, BoundaryMode,
     CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, GasState, HelmholtzFe, Medium, OpeningGeometry,
     RadiationBudget, RadiationClosure, RadiationError, RadiationResponse, SpherePanels, bad,
-    bind_opening_geometry, boundary_layer_transport, poll,
+    bind_opening_geometry, boundary_layer_transport, checked_exterior_source, poll,
 };
+use fs_bem::helmholtz::aperture::multipole::QualifiedApertureMultipoles;
+use fs_bem::reciprocal_radiation::Budget as GalerkinBudget;
 use fs_feec::acoustics::helmholtz::multiport::sparse::{
     PreparedSparseScattering, SparseInteriorLimits, SparseInteriorMultiport, SparseInteriorWall,
 };
@@ -20,7 +22,7 @@ pub struct SparseRadiatingInterior<'f, 'c, 'surface> {
     openings: BoundOpenings<'surface>,
 }
 
-/// A native harmonic exterior load bound to one surface, gas and ordered
+/// A harmonic exterior load bound to one surface, gas and ordered
 /// aperture bank. It retains no FE pressure coordinates or factors.
 pub struct PreparedExteriorRadiation<'surface> {
     surface: &'surface SpherePanels,
@@ -31,7 +33,7 @@ pub struct PreparedExteriorRadiation<'surface> {
 }
 
 impl PreparedExteriorRadiation<'_> {
-    /// The complete native BEM impedance and its diagnostics.
+    /// The complete exterior impedance and its diagnostics.
     pub fn source(&self) -> &ApertureImpedance {
         &self.source
     }
@@ -159,14 +161,48 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         gate: &CancelGate,
     ) -> Result<PreparedExteriorRadiation<'surface>, RadiationError> {
         let source = self.openings.native_source(frequency_hz, route, gate)?;
+        self.retain_exterior(frequency_hz, source, gate)
+    }
+
+    /// Prepare one exterior frequency using the qualified compact provider.
+    /// The provider uses Galerkin for requests outside its exact held-out set
+    /// or for a different surface, gas or ordered aperture basis.
+    ///
+    /// # Errors
+    /// Returns exterior solver, passivity, or cancellation refusals from the
+    /// same admission path as [`Self::prepare_exterior`].
+    pub fn prepare_exterior_with_multipoles(
+        &self,
+        frequency_hz: f64,
+        multipoles: &QualifiedApertureMultipoles,
+        galerkin_budget: GalerkinBudget,
+        gate: &CancelGate,
+    ) -> Result<PreparedExteriorRadiation<'surface>, RadiationError> {
+        poll(gate)?;
+        let source = multipoles
+            .bake_or_galerkin(
+                self.openings.surface,
+                &self.openings.apertures,
+                &[core::f64::consts::TAU * frequency_hz],
+                Medium::from(&self.openings.gas),
+                galerkin_budget,
+                gate,
+            )
+            .map_err(RadiationError::Exterior)?;
+        self.retain_exterior(frequency_hz, checked_exterior_source(source)?, gate)
+    }
+
+    fn retain_exterior(
+        &self,
+        frequency_hz: f64,
+        source: Arc<ApertureImpedance>,
+        gate: &CancelGate,
+    ) -> Result<PreparedExteriorRadiation<'surface>, RadiationError> {
         poll(gate)?;
         Ok(PreparedExteriorRadiation {
             surface: self.openings.surface,
             apertures: Arc::clone(&self.openings.apertures),
-            medium: Medium {
-                density: self.openings.gas.density,
-                sound_speed: self.openings.gas.sound_speed,
-            },
+            medium: Medium::from(&self.openings.gas),
             frequency_hz,
             source,
         })
@@ -224,7 +260,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
 }
 
 impl<'m, 'f, 'c, 'surface> PreparedSparseRadiatingInterior<'m, 'f, 'c, 'surface> {
-    /// Native BEM impedance and solver diagnostics before unit conversion.
+    /// Exterior impedance and solver diagnostics before unit conversion.
     pub fn source(&self) -> &ApertureImpedance {
         &self.coupling.source
     }

@@ -525,21 +525,12 @@ impl BoundOpenings<'_> {
             self.surface,
             &self.apertures,
             &[omega],
-            Medium {
-                density: self.gas.density,
-                sound_speed: self.gas.sound_speed,
-            },
+            Medium::from(&self.gas),
             route,
             gate,
         )
         .map_err(RadiationError::Exterior)?;
-        let row = &source.rows[0];
-        if !row.passivity_margin.is_finite() || row.passivity_margin < -1e-12 {
-            return Err(bad(
-                "original exterior radiation matrix has a resolved passivity deficit",
-            ));
-        }
-        Ok(Arc::new(source))
+        checked_exterior_source(source)
     }
 
     fn prepare_with_source(
@@ -610,6 +601,21 @@ impl BoundOpenings<'_> {
             factor: closure,
         })
     }
+}
+
+fn checked_exterior_source(
+    source: ApertureImpedance,
+) -> Result<Arc<ApertureImpedance>, RadiationError> {
+    let row = source
+        .rows
+        .first()
+        .ok_or_else(|| bad("missing exterior radiation row"))?;
+    if !row.passivity_margin.is_finite() || row.passivity_margin < -1e-12 {
+        return Err(bad(
+            "original exterior radiation matrix has a resolved passivity deficit",
+        ));
+    }
+    Ok(Arc::new(source))
 }
 
 impl PreparedRadiatingInterior<'_, '_> {

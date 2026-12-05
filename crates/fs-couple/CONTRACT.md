@@ -34,6 +34,14 @@ checks the exterior gas density and sound speed and the ordered aperture
 shapes, reference points and normals. Pressure coordinates, wall models
 and wave references are prepared for each interior.
 
+`prepare_exterior_with_multipoles` accepts a qualified compact aperture
+provider for a single harmonic frequency. It shares the same retained
+artifact, signed geometric-area conversion, sparse Robin closure, and
+power audit. An unqualified frequency or mismatched exterior uses the
+supplied Galerkin budget and the same exterior passivity admission.
+Compact qualification measures the full impedance matrix. Relative
+radiated-power accuracy for weakly radiating modes requires its own check.
+
 ### Contact-loss heat on the kernel impact graph (`rc-1109 .6.4`)
 
 `ImpactGraph` admits the obstacle's existing Hunt–Crossley loss and routes
