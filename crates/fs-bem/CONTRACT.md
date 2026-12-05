@@ -1,5 +1,14 @@
 # fs-bem CONTRACT
 
+## Reciprocal regular-pair integration
+
+The reciprocal Galerkin regular-pair integral uses a square root when the
+squared quadrature distance is normal and scaled `hypot` otherwise. The real
+Helmholtz remainder evaluates one deterministic half-angle sine/cosine pair
+and retains the small-argument derivative series and coincident-node value.
+The quadrature, pair accumulation order, and power and reciprocity checks
+follow the same native operator.
+
 ## Unified exterior-observer service (`exterior_observer`)
 
 - `exterior_observer::ExteriorObserverService::{prepare, prepare_cached}` provides

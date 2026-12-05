@@ -104,13 +104,22 @@ fn add_upper_real(h: &mut [C64], n: usize, i: usize, j: usize, value: f64) {
 
 type RegularPair = (Pair, [f64; 3], [f64; 3]);
 
+fn quadrature_distance(displacement: Point) -> f64 {
+    let squared = dot(displacement, displacement);
+    if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        norm(displacement)
+    }
+}
+
 fn integrate_regular_pair(a: &Facet, b: &Facet, k: f64, same: bool, mut pair: Pair) -> RegularPair {
     let mut kij = [0.0; 3];
     let mut kji = [0.0; 3];
     for x in &a.samples {
         for y in &b.samples {
             let d = sub(x.point, y.point);
-            let r = norm(d);
+            let r = quadrature_distance(d);
             let weight = x.weight * y.weight;
             let (g, derivative) = regular_real(k, r);
             pair.single += weight * g;
@@ -457,18 +466,25 @@ impl<'s> Prepared<'s> {
     }
 }
 
-// Real Helmholtz remainders after analytic Laplace subtraction. The limits at
-// a coincident quadrature node are finite; coplanar double layers are zero.
-fn regular_real(k:f64,r:f64)->(f64,f64) {
-    if r==0.0 {return (0.0,0.0);}
-    let z=k*r;let sine=det::sin(0.5*z);
-    let numerator=if z.abs()<1e-3 {
-        let z2=z*z;z2*(0.5+z2*(-0.125+z2/144.0))
+// Real Helmholtz remainders after analytic Laplace subtraction. Coincident
+// quadrature nodes use the zero single-layer limit and coplanar double layer.
+fn regular_real(k: f64, r: f64) -> (f64, f64) {
+    if r == 0.0 {
+        return (0.0, 0.0);
+    }
+    let z = k * r;
+    let (sine, cosine) = det::sin_cos(0.5 * z);
+    let numerator = if z.abs() < 1e-3 {
+        let z2 = z * z;
+        z2 * (0.5 + z2 * (-0.125 + z2 / 144.0))
     } else {
-        let (sin_z, cos_z) = det::sin_cos(z);
-        cos_z + z * sin_z - 1.0
+        // cos(z) + z*sin(z) - 1 without subtracting nearly equal cosines.
+        2.0 * sine * (z * cosine - sine)
     };
-    (-2.0*sine*sine/(4.0*PI*r),numerator/(4.0*PI*r*r*r))
+    (
+        -2.0 * sine * sine / (4.0 * PI * r),
+        numerator / (4.0 * PI * r * r * r),
+    )
 }
 struct Wave {weight:f64,coefficients:Vec<C64>}
 impl Prepared<'_> {
