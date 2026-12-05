@@ -4198,3 +4198,139 @@ fn acoustic_string_multi_mode_fuses_to_modal_bank() {
         .insert("mode_count".to_owned(), (1.5, Dims([0, 0, 0, 0, 0, 0])));
     assert!(registry.lower_acoustic_spec(&bad, &cards).is_err());
 }
+
+#[test]
+fn acoustic_coupled_multimode_string_to_plate_and_cavity_fuse_to_modal_banks() {
+    let cards = CardStore::new();
+    let registry = LoweringRegistry::with_kernel_defaults();
+    let dimensionless = Dims([0, 0, 0, 0, 0, 0]);
+    let spec = AcousticAssemblySpec {
+        name: "coupled_string_soundboard_cavity".to_owned(),
+        sample_rate_hz: 48_000,
+        ambient_temperature_k: 293.15,
+        ambient_pressure_pa: 101_325.0,
+        members: vec![
+            AcousticMemberSpec {
+                name: "soundboard".to_owned(),
+                family: "plate".to_owned(),
+                material_card: None,
+                parameters: BTreeMap::from([
+                    ("modal_mass_kg".to_owned(), (0.18, Dims([0, 1, 0, 0, 0, 0]))),
+                    ("modal_frequency_hz".to_owned(), (196.0, FREQUENCY)),
+                    ("modal_damping_n_s_m".to_owned(), (0.35, DAMPING)),
+                    ("mode_count".to_owned(), (6.0, dimensionless)),
+                    ("aspect_ratio".to_owned(), (1.3, dimensionless)),
+                    ("strike_x_fraction".to_owned(), (0.37, dimensionless)),
+                    ("strike_y_fraction".to_owned(), (0.29, dimensionless)),
+                ]),
+                coupled_to: None,
+            },
+            AcousticMemberSpec {
+                name: "e2_string".to_owned(),
+                family: "string".to_owned(),
+                material_card: None,
+                parameters: BTreeMap::from([
+                    ("length_m".to_owned(), (0.65, LENGTH)),
+                    ("tension_n".to_owned(), (72.0, FORCE)),
+                    (
+                        "linear_density_kg_m".to_owned(),
+                        (0.0004, Dims([-1, 1, 0, 0, 0, 0])),
+                    ),
+                    ("modal_damping_n_s_m".to_owned(), (0.012, DAMPING)),
+                    ("mode_count".to_owned(), (8.0, dimensionless)),
+                    ("pluck_fraction".to_owned(), (0.25, dimensionless)),
+                    ("bridge_fraction".to_owned(), (0.12, dimensionless)),
+                    ("bridge_stiffness_n_m".to_owned(), (5_000.0, STIFFNESS)),
+                ]),
+                coupled_to: Some("soundboard".to_owned()),
+            },
+            AcousticMemberSpec {
+                name: "air_box".to_owned(),
+                family: "cavity".to_owned(),
+                material_card: None,
+                parameters: BTreeMap::from([
+                    (
+                        "acoustic_compliance_m5_n".to_owned(),
+                        (1.2e-7, Dims([4, -1, 2, 0, 0, 0])),
+                    ),
+                    ("fundamental_frequency_hz".to_owned(), (110.0, FREQUENCY)),
+                    ("modal_damping".to_owned(), (1.5, dimensionless)),
+                    ("mode_count".to_owned(), (4.0, dimensionless)),
+                ]),
+                coupled_to: None,
+            },
+        ],
+    };
+    let mut lowered = registry
+        .lower_acoustic_spec(&spec, &cards)
+        .expect("coupled multi-mode string + plate + multi-mode cavity fuse cleanly");
+    assert_eq!(
+        lowered.receipt.acoustic_members[0].created_nodes,
+        vec!["soundboard.modal_bank"]
+    );
+    assert_eq!(
+        lowered.receipt.acoustic_members[1].created_nodes,
+        vec!["e2_string.modal_bank", "e2_string.bridge_spring"]
+    );
+    assert_eq!(
+        lowered.receipt.acoustic_members[2].created_nodes,
+        vec!["air_box.modal_bank"]
+    );
+
+    let board_id = lowered.node_map["soundboard.modal_bank"];
+    let string_id = lowered.node_map["e2_string.modal_bank"];
+    let cavity_id = lowered.node_map["air_box.modal_bank"];
+    assert_eq!(
+        lowered
+            .system
+            .state::<fs_system::elements::ModalBankState>(board_id)
+            .unwrap()
+            .mode_count(),
+        6
+    );
+    assert_eq!(
+        lowered
+            .system
+            .state::<fs_system::elements::ModalBankState>(string_id)
+            .unwrap()
+            .mode_count(),
+        8
+    );
+    assert_eq!(
+        lowered
+            .system
+            .state::<fs_system::elements::ModalBankState>(cavity_id)
+            .unwrap()
+            .mode_count(),
+        4
+    );
+
+    // Step through transient with exact conservation.
+    let gate = CancelGate::new();
+    let dt = 1.0 / 48_000.0;
+    for _ in 0..24 {
+        with_cx(&gate, |cx| lowered.system.step(dt, cx).unwrap());
+    }
+    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // Planted invalid bridge_fraction (outside (0, 1)) refuses cleanly.
+    let mut bad_bridge = spec.clone();
+    bad_bridge.members[1]
+        .parameters
+        .insert("bridge_fraction".to_owned(), (1.0, dimensionless));
+    assert!(registry.lower_acoustic_spec(&bad_bridge, &cards).is_err());
+
+    // Planted invalid plate aspect_ratio (<= 0) refuses cleanly.
+    let mut bad_aspect = spec.clone();
+    bad_aspect.members[0]
+        .parameters
+        .insert("aspect_ratio".to_owned(), (-0.5, dimensionless));
+    assert!(registry.lower_acoustic_spec(&bad_aspect, &cards).is_err());
+
+    // Planted invalid cavity fundamental_frequency_hz (<= 0) refuses cleanly.
+    let mut bad_cavity = spec.clone();
+    bad_cavity.members[2]
+        .parameters
+        .insert("fundamental_frequency_hz".to_owned(), (0.0, FREQUENCY));
+    assert!(registry.lower_acoustic_spec(&bad_cavity, &cards).is_err());
+}

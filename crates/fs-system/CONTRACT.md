@@ -6122,8 +6122,9 @@ zero warm allocations, 4-wide unrolled SIMD-friendly sweeps, analytic
 `Class::ExactLinear` (full affine LU caching); damped banks declare
 `output_input_mask` / `output_nonlinear_mask` so power flows stay linear-cached
 (`linear_core_cached = true`) and independent of thermal port temperature.
-Acoustic string lowering fuses into `ModalBank` when `mode_count >= 2` is
-declared on a string member (uncoupled or coupled via a bridge spring).
+Acoustic string, rectangular Kirchhoff plate, and standing-wave cavity lowering
+fuse into `ModalBank` when `mode_count >= 2` is declared (`1..=512`, non-integer
+or invalid parameters refused), including 2-port bridge-coupled strings/plates.
 
 `elements::LumpedChainBank` integrates an `N >= 1` mass-spring-damper chain
 `(m_i, k_i, c_i)` in contiguous SoA arrays (`grounded` with `"a"` + optional
@@ -6133,13 +6134,17 @@ declared on a string member (uncoupled or coupled via a bridge spring).
 zero-unknown `StageResidual`, `STATE_CHARTER = "fs-system::elements::LumpedChainBank"`,
 and `output_input_mask`/`output_nonlinear_mask` for `linear_core_cached`).
 
-`System::step` also precomputes immutable `audit_group_members` and
-`audit_group_has_heat_remainder` at `seal()` and caches `accepted_energy_j`
-keyed by `accepted_generation` (invalidated automatically on any `restore`,
-`snapshot`, `multirate`, `events`, or `analysis` state mutation) to eliminate
-redundant per-step `stored_energy_j` and topology-deduplication work without
-changing a single audit bit. No claim: geometric nonlinearity, mode-shape
-drift, or temperature-dependent modal/chain damping.
+`System::step` also boxes `BlockWork` and `StepScratch` (single-pointer borrow
+per step instead of multi-kilobyte workspace moves), precomputes flat
+`AuditMember` records, `can_backtrack`/`can_picard_recover`, and
+`audit_group_has_streams`/`has_energy_rate_unknown` at `seal()`, fuses per-node
+`negotiate_step` and `audit_measures` erased dispatches, skips `stage_residual`
++ `stage_accept` double work on converged warm affine steps, caches
+`accepted_energy_j` keyed by `accepted_generation` (invalidated automatically
+on any `restore`, `snapshot`, `multirate`, `events`, or `analysis` state
+mutation), and gates `StepTracker` diagnostic collection to `step_diagnosed`
+without changing a single audit or conservation bit. No claim: geometric
+nonlinearity, mode-shape drift, or temperature-dependent modal/chain damping.
 
 ## Sommerfeld journal bearing lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
 

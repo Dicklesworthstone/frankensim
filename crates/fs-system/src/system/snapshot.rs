@@ -447,6 +447,7 @@ impl System {
         self.accepted_controller = controller;
         self.candidate_controller
             .copy_from(&self.accepted_controller);
+        self.controller_dirty = false;
         self.accepted_generation = self.accepted_generation.wrapping_add(1);
         self.last_account_reduction = None;
         self.invalidate_caches();

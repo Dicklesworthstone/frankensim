@@ -1004,6 +1004,15 @@ impl Condensed {
         }
         let solved = match self.bbd.as_ref() {
             Some(bbd) if !bbd.used_dense_fallback => bbd.solve(&mut self.work[follow..]),
+            _ if kept == 1 => {
+                let pivot = self.dense[0];
+                if pivot != 0.0 && pivot.is_finite() {
+                    self.work[follow] /= pivot;
+                    self.work[follow].is_finite()
+                } else {
+                    false
+                }
+            }
             _ => solve_factored(&self.dense, &self.pivots, &mut self.work[follow..], kept),
         };
         // What the kept unknowns add to each follower, by the same

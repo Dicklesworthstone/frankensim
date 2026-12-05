@@ -178,6 +178,7 @@ impl System {
             BlockSolveMode::FixedPointAitken => aitken_cfg.initial_relaxation,
             _ => iqn_cfg.fallback.initial_relaxation,
         };
+        self.controller_dirty = true;
         self.candidate_controller.blocks[block].begin_step(keep_history, init_omega);
 
         let eval_start = self.step_tracker.evaluations;

@@ -863,24 +863,28 @@ impl PortSpec {
     }
 
     /// What the port carries.
+    #[inline]
     #[must_use]
     pub fn carrier(&self) -> Carrier {
         self.carrier
     }
 
     /// Which side the component receives.
+    #[inline]
     #[must_use]
     pub fn role(&self) -> PortRole {
         self.role
     }
 
     /// Number of scalar coefficients on each side.
+    #[inline]
     #[must_use]
     pub fn width(&self) -> usize {
         self.width.get()
     }
 
     /// The explicit field pairing, or `None` for an ordinary port.
+    #[inline]
     #[must_use]
     pub fn field_metric(&self) -> Option<&DualityMetric> {
         self.field_metric.as_ref()
@@ -1012,6 +1016,7 @@ impl PortSpec {
     ///
     /// Signals return zero. The slices must have this port's widths; a length
     /// mismatch is a caller bug and yields NaN, which every audit refuses.
+    #[inline]
     #[must_use]
     pub fn energy_in_j(&self, dt_s: f64, input: &[f64], output: &[f64]) -> f64 {
         let width = self.width.get();
@@ -1068,6 +1073,7 @@ impl PortSpec {
     ///
     /// Only streams carry mass; every other carrier returns zero. A stream
     /// port given slices of the wrong length yields NaN.
+    #[inline]
     #[must_use]
     pub fn mass_in_kg(&self, dt_s: f64, input: &[f64], output: &[f64]) -> f64 {
         if self.carrier != Carrier::Stream {
@@ -1078,6 +1084,7 @@ impl PortSpec {
     }
 
     /// Number of transported coordinates after mass and enthalpy.
+    #[inline]
     #[must_use]
     pub fn carried_quantities(&self) -> usize {
         if self.carrier == Carrier::Stream {
@@ -1111,6 +1118,7 @@ impl PortSpec {
     /// Only heat ports carry entropy on the wire; every other carrier returns
     /// zero. A non-positive temperature yields NaN. A field heat port sums
     /// `dt Q_i / T_i` over its points.
+    #[inline]
     #[must_use]
     pub fn entropy_in_j_per_k(&self, dt_s: f64, input: &[f64], output: &[f64]) -> f64 {
         if self.carrier != Carrier::Heat {
@@ -1360,30 +1368,35 @@ impl PortLayout {
     }
 
     /// Number of ports.
+    #[inline]
     #[must_use]
     pub fn ports(&self) -> usize {
         self.input_offsets.len() - 1
     }
 
     /// Length of the input vector.
+    #[inline]
     #[must_use]
     pub fn input_len(&self) -> usize {
         self.input_offsets[self.input_offsets.len() - 1]
     }
 
     /// Length of the output vector.
+    #[inline]
     #[must_use]
     pub fn output_len(&self) -> usize {
         self.output_offsets[self.output_offsets.len() - 1]
     }
 
     /// Range of `port` inside the input vector (empty for a signal output).
+    #[inline]
     #[must_use]
     pub fn input_range(&self, port: usize) -> Range<usize> {
         self.input_offsets[port]..self.input_offsets[port + 1]
     }
 
     /// Range of `port` inside the output vector (empty for a signal input).
+    #[inline]
     #[must_use]
     pub fn output_range(&self, port: usize) -> Range<usize> {
         self.output_offsets[port]..self.output_offsets[port + 1]
@@ -3449,6 +3462,7 @@ pub struct StepAudit {
 /// The first [`ContractViolation`] found, in this order: step, vector
 /// lengths, non-finite values, residual, negative production, energy balance,
 /// endpoint energy.
+#[inline]
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn audit_step(
     ports: &[PortSpec],

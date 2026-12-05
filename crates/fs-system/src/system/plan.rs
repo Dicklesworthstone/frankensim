@@ -839,7 +839,7 @@ impl System {
 
         let mut block_plans = Vec::with_capacity(block_count);
         for (b_idx, block) in self.blocks.iter().enumerate() {
-            let work = &self.block_work[b_idx];
+            let work = self.block_work[b_idx].as_deref().expect("block work present");
             let line = (self.lines[b_idx].len() == 1).then(|| &self.lines[b_idx][0]);
             let node_names: Vec<String> =
                 block.nodes.iter().map(|&n| self.names[n].clone()).collect();
@@ -1094,7 +1094,7 @@ impl System {
         let mut is_unknown = vec![false; total_inputs];
         let mut is_tear = vec![false; total_inputs];
         for (b_idx, block) in self.blocks.iter().enumerate() {
-            let work = &self.block_work[b_idx];
+            let work = self.block_work[b_idx].as_deref().expect("block work present");
             let bp = &plan.blocks[b_idx];
             for &idx in &block.unknowns {
                 is_unknown[idx] = true;

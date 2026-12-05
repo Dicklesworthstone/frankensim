@@ -163,27 +163,42 @@ impl Reduce for AccountStepReduction {
         Self::default()
     }
 
+    #[inline]
     fn merge(self, other: Self) -> Self {
+        #[inline]
+        fn add_dd(a: Dd, b: Dd) -> Dd {
+            if b.hi == 0.0 && b.lo == 0.0 {
+                a
+            } else if a.hi == 0.0 && a.lo == 0.0 {
+                b
+            } else {
+                a + b
+            }
+        }
         Self {
             node_count: self.node_count + other.node_count,
-            port_energy_in_j: self.port_energy_in_j + other.port_energy_in_j,
-            stored_change_j: self.stored_change_j + other.stored_change_j,
-            dissipated_j: self.dissipated_j + other.dissipated_j,
-            numerical_loss_j: self.numerical_loss_j + other.numerical_loss_j,
-            entropy_generated_j_per_k: self.entropy_generated_j_per_k
-                + other.entropy_generated_j_per_k,
-            balance_defect_j: self.balance_defect_j + other.balance_defect_j,
-            absolute_defect_j: self.absolute_defect_j + other.absolute_defect_j,
+            port_energy_in_j: add_dd(self.port_energy_in_j, other.port_energy_in_j),
+            stored_change_j: add_dd(self.stored_change_j, other.stored_change_j),
+            dissipated_j: add_dd(self.dissipated_j, other.dissipated_j),
+            numerical_loss_j: add_dd(self.numerical_loss_j, other.numerical_loss_j),
+            entropy_generated_j_per_k: add_dd(
+                self.entropy_generated_j_per_k,
+                other.entropy_generated_j_per_k,
+            ),
+            balance_defect_j: add_dd(self.balance_defect_j, other.balance_defect_j),
+            absolute_defect_j: add_dd(self.absolute_defect_j, other.absolute_defect_j),
         }
     }
 }
 
 /// Fold per-node account leaves using the exact zero-allocation fixed-shape
 /// pairwise tree used by `fs_exec::reduce::pairwise_fold` (`split = 2^floor(log2(n-1))`).
+#[inline]
 pub(super) fn reduce_accounts_fixed_shape(items: &[AccountStepReduction]) -> AccountStepReduction {
     match items {
         [] => AccountStepReduction::identity(),
         [only] => *only,
+        [a, b] => a.merge(*b),
         slice => {
             let n = slice.len();
             let p = usize::BITS - (n - 1).leading_zeros() - 1;
@@ -338,7 +353,7 @@ struct BlockTileSlot {
     block: usize,
     is_looped: bool,
     candidates: Vec<Box<dyn Any + Send + Sync>>,
-    work: Option<BlockWork>,
+    work: Option<Box<BlockWork>>,
     outcome: Option<BlockTileOutcome>,
 }
 
@@ -610,7 +625,7 @@ impl<'a> WaveBlockKernel<'a> {
             fp_image: search_floor,
             fp_next: correction,
             ..
-        } = work;
+        } = work.as_mut();
         let affine = *affine;
         let linear_core_cached = *linear_core_cached;
 
@@ -1803,7 +1818,9 @@ impl System {
         self.blocks[block].looped()
             && self.select_block_mode(block) == BlockSolveMode::InterfaceNewton
             && self.lines[block].is_empty()
-            && self.block_work[block].scalar.is_none()
+            && self.block_work[block]
+                .as_deref()
+                .is_some_and(|w| w.scalar.is_none())
             && !self.blocks[block].nodes.is_empty()
             && self.blocks[block].nodes.iter().all(|&n| {
                 self.nodes[n].is_shared()
@@ -1860,7 +1877,11 @@ impl System {
                     .expect("parallel block candidate must be Shared");
                 candidates.push(state);
             }
-            let work = is_looped.then(|| core::mem::take(&mut self.block_work[b]));
+            let work = is_looped.then(|| {
+                self.block_work[b]
+                    .take()
+                    .expect("block work present")
+            });
             tile_slots.push(Mutex::new(BlockTileSlot {
                 block: b,
                 is_looped,
@@ -1939,7 +1960,7 @@ impl System {
                 if !run_ok {
                     work.invalidate_caches();
                 }
-                self.block_work[b] = work;
+                self.block_work[b] = Some(work);
             }
             outcomes.push((b, slot.outcome));
         }
