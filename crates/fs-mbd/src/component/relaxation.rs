@@ -82,6 +82,7 @@
 //! the moving geometry) are unchanged by the wrapping.
 
 use core::num::NonZeroUsize;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use fs_exec::Cx;
@@ -96,9 +97,9 @@ use crate::spatial_loads::internal_impulse::viscous::network::relaxation::{
 };
 use crate::spatial_loads::internal_motion::HeldExternalLoads;
 use crate::spatial_loads::internal_motion::viscous::network::relaxation::{
-    HeldInternalEffort, HeldRelaxationKinetics, RelaxationNetworkMotionControls,
-    RelaxationNetworkMotionError, RelaxationNetworkMotionStep, step_relaxation_network_with_loads,
-    step_relaxation_network_with_loads_and_kinetics,
+    HeldInternalEffort, HeldRelaxationKinetics, RelaxationMotionScratch, RelaxationMotionSummary,
+    RelaxationNetworkMotionControls, RelaxationNetworkMotionError,
+    step_relaxation_network_with_loads_into,
 };
 use crate::{
     DynamicsError, Gravity, MassProperties, RigidBodyIntegrator, RigidBodyState, Vec3, Wrench,
@@ -344,9 +345,18 @@ pub struct RelaxationState {
     pub memory: RelaxationNetworkMemory,
 }
 
+#[derive(Default)]
+struct RelaxationComponentScratch {
+    wrenches: Vec<Wrench>,
+    efforts: Vec<HeldInternalEffort>,
+    links: Vec<RelaxationNetworkLink>,
+    viscosity: Vec<f64>,
+    times: Vec<Vec<f64>>,
+    motion: RelaxationMotionScratch,
+}
+
 /// Rigid bodies joined by connectors with Kelvin viscosity and Maxwell
 /// memory, stepped by their owner.
-#[derive(Debug, Clone)]
 pub struct RelaxationNetwork {
     properties: Vec<MassProperties>,
     links: Vec<RelaxationNetworkLink>,
@@ -361,6 +371,40 @@ pub struct RelaxationNetwork {
     /// The body torque ports, in the order of their ports.
     torques: Vec<super::TorquePort>,
     ports: Vec<PortSpec>,
+    scratch: RefCell<RelaxationComponentScratch>,
+}
+
+impl core::fmt::Debug for RelaxationNetwork {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RelaxationNetwork")
+            .field("properties", &self.properties)
+            .field("links", &self.links)
+            .field("gravity", &self.gravity)
+            .field("controls", &self.controls)
+            .field("drives", &self.drives)
+            .field("thermal", &self.thermal)
+            .field("temperature_input", &self.temperature_input)
+            .field("torques", &self.torques)
+            .field("ports", &self.ports)
+            .finish()
+    }
+}
+
+impl Clone for RelaxationNetwork {
+    fn clone(&self) -> Self {
+        Self {
+            properties: self.properties.clone(),
+            links: self.links.clone(),
+            gravity: self.gravity,
+            controls: self.controls,
+            drives: self.drives.clone(),
+            thermal: self.thermal.clone(),
+            temperature_input: self.temperature_input,
+            torques: self.torques.clone(),
+            ports: self.ports.clone(),
+            scratch: RefCell::new(RelaxationComponentScratch::default()),
+        }
+    }
 }
 
 impl RelaxationNetwork {
@@ -427,6 +471,7 @@ impl RelaxationNetwork {
             temperature_input: 0,
             torques: Vec::new(),
             ports,
+            scratch: RefCell::new(RelaxationComponentScratch::default()),
         })
     }
 
@@ -561,11 +606,17 @@ impl RelaxationNetwork {
         self.links.len()
     }
 
-    /// The effort each connector holds during a step: zero without an
-    /// actuator, and what the actuator's two ports received (force, then
-    /// couple) with one.
-    fn efforts(&self, inputs: &[f64]) -> Result<Vec<HeldInternalEffort>, RelaxationNetworkRefusal> {
-        let mut efforts = vec![HeldInternalEffort::MaterialFirst([0.0; 6]); self.links.len()];
+    /// The effort each connector holds during a step, written into `efforts`.
+    fn efforts_into(
+        &self,
+        inputs: &[f64],
+        efforts: &mut Vec<HeldInternalEffort>,
+    ) -> Result<(), RelaxationNetworkRefusal> {
+        efforts.clear();
+        efforts.resize(
+            self.links.len(),
+            HeldInternalEffort::MaterialFirst([0.0; 6]),
+        );
         for &Drive {
             connector,
             frame,
@@ -582,7 +633,7 @@ impl RelaxationNetwork {
                 DriveFrame::World => HeldInternalEffort::World(held),
             };
         }
-        Ok(efforts)
+        Ok(())
     }
 
     /// Writes to `outputs` the rate conjugate to each actuator's held
@@ -606,14 +657,15 @@ impl RelaxationNetwork {
     /// couple with the angular rate).
     fn drive_rates(
         &self,
-        step: &RelaxationNetworkMotionStep,
+        motion: &RelaxationMotionScratch,
         old: &[RigidBodyState],
         dt_s: f64,
         inputs: &[f64],
         outputs: &mut [f64],
     ) -> f64 {
-        let after = step.states_after();
-        let [initial, endpoint] = &step.half_sources;
+        let after = &motion.endpoint.states_after;
+        let initial = &motion.initial;
+        let endpoint = &motion.endpoint;
         let mut allowance_j = 0.0_f64;
         for &Drive {
             connector,
@@ -673,95 +725,106 @@ impl RelaxationNetwork {
         }
     }
 
-    /// The owner's step from `old` under `wrenches` and the efforts and
-    /// temperatures in `inputs`: with the built connectors, with Kelvin
-    /// forms from the damping law, or with kinetics from the shift law.
-    fn step(
+    /// The owner's step from `old` under `scratch.wrenches` and the efforts and
+    /// temperatures in `inputs`, reusing `scratch` without heap allocation.
+    fn step_into(
         &self,
         old: &RelaxationState,
-        wrenches: &[Wrench],
         inputs: &[f64],
         dt_s: f64,
+        scratch: &mut RelaxationComponentScratch,
         cx: &Cx<'_>,
-    ) -> Result<RelaxationNetworkMotionStep, RelaxationNetworkRefusal> {
-        let efforts = self.efforts(inputs)?;
+    ) -> Result<RelaxationMotionSummary, RelaxationNetworkRefusal> {
+        self.efforts_into(inputs, &mut scratch.efforts)?;
         let loads = HeldExternalLoads {
-            wrenches,
+            wrenches: &scratch.wrenches,
             gravity: self.gravity,
         };
         let cancelled = || cx.is_cancel_requested();
         let refused = |connector: usize| {
             move |reason: String| RelaxationNetworkRefusal::Law { connector, reason }
         };
-        let step = match &self.thermal {
-            Thermal::Fixed => step_relaxation_network_with_loads(
+        let summary = match &self.thermal {
+            Thermal::Fixed => step_relaxation_network_with_loads_into(
                 &old.bodies,
                 &self.properties,
                 &self.links,
                 &old.memory,
-                &efforts,
+                &scratch.efforts,
+                None,
                 loads,
                 dt_s,
                 self.controls,
+                &mut scratch.motion,
                 cancelled,
             )?,
             Thermal::Damping(law) => {
-                // Always from the built form, never from a shifted one.
-                let mut links = self.links.clone();
-                for (connector, link) in links.iter_mut().enumerate() {
+                if scratch.links.len() != self.links.len() {
+                    scratch.links.clone_from(&self.links);
+                } else {
+                    for (dst, src) in scratch.links.iter_mut().zip(&self.links) {
+                        dst.viscous = src.viscous.clone();
+                        dst.branches.clear();
+                        dst.branches.extend_from_slice(&src.branches);
+                    }
+                }
+                for (connector, link) in scratch.links.iter_mut().enumerate() {
                     let kelvin = self.signal(connector, inputs)?;
                     link.viscous.damping = law
                         .at_temperature(connector, &self.links[connector].viscous.damping, kelvin)
                         .map_err(refused(connector))?;
                 }
-                step_relaxation_network_with_loads(
+                step_relaxation_network_with_loads_into(
                     &old.bodies,
                     &self.properties,
-                    &links,
+                    &scratch.links,
                     &old.memory,
-                    &efforts,
+                    &scratch.efforts,
+                    None,
                     loads,
                     dt_s,
                     self.controls,
+                    &mut scratch.motion,
                     cancelled,
                 )?
             }
             Thermal::Kinetics(law) => {
-                let mut viscosity = Vec::with_capacity(self.links.len());
-                let mut times = Vec::with_capacity(self.links.len());
+                scratch.viscosity.clear();
+                if scratch.times.len() != self.links.len() {
+                    scratch.times.resize_with(self.links.len(), Vec::new);
+                }
                 for (connector, link) in self.links.iter().enumerate() {
                     let kelvin = self.signal(connector, inputs)?;
                     let factor = law.factor(connector, kelvin).map_err(refused(connector))?;
-                    // The owner admits a zero viscosity scale and refuses a
-                    // zero time scale, so it would take a connector without
-                    // branches at a factor of zero and refuse one with a
-                    // branch. A factor is a ratio of times either way.
                     if !(factor.is_finite() && factor > 0.0) {
                         return Err(refused(connector)(format!(
                             "a shift factor of {factor} is not a positive ratio of times"
                         )));
                     }
-                    viscosity.push(factor);
-                    times.push(vec![factor; link.branches.len()]);
+                    scratch.viscosity.push(factor);
+                    let row = &mut scratch.times[connector];
+                    row.clear();
+                    row.resize(link.branches.len(), factor);
                 }
-                step_relaxation_network_with_loads_and_kinetics(
+                step_relaxation_network_with_loads_into(
                     &old.bodies,
                     &self.properties,
                     &self.links,
                     &old.memory,
-                    &efforts,
-                    HeldRelaxationKinetics {
-                        viscosity_scales: &viscosity,
-                        relaxation_time_scales: &times,
-                    },
+                    &scratch.efforts,
+                    Some(HeldRelaxationKinetics {
+                        viscosity_scales: &scratch.viscosity,
+                        relaxation_time_scales: &scratch.times,
+                    }),
                     loads,
                     dt_s,
                     self.controls,
+                    &mut scratch.motion,
                     cancelled,
                 )?
             }
         };
-        Ok(step)
+        Ok(summary)
     }
 
     /// The stored energy of one state and the sum of the sizes of its
@@ -966,9 +1029,11 @@ impl Component for RelaxationNetwork {
                 return Err(RelaxationNetworkRefusal::Temperature { connector, kelvin });
             }
         }
-        let wrenches = super::held_wrenches(bodies, &self.torques, inputs);
-        let step = self.step(old, &wrenches, inputs, dt_s, cx)?;
-        let after = step.states_after();
+        let mut scratch_guard = self.scratch.borrow_mut();
+        let scratch = &mut *scratch_guard;
+        super::held_wrenches_into(bodies, &self.torques, inputs, &mut scratch.wrenches);
+        let summary = self.step_into(old, inputs, dt_s, scratch, cx)?;
+        let after = scratch.motion.endpoint.states_after.as_slice();
 
         // Work the kernel will book on the force ports, as a size.
         let mut paired_j = 0.0_f64;
@@ -991,32 +1056,40 @@ impl Component for RelaxationNetwork {
         // A connector's heat is a sum of source integrals and is never
         // negative; a rounding residue below zero is not entropy destroyed.
         let (mut heat_terms_j, mut entropy_j_per_k) = (0.0_f64, 0.0_f64);
-        for (connector, &heat_j) in step.connector_dissipation_j.iter().enumerate() {
+        for (connector, &heat_j) in scratch.motion.connector_dissipation_j.iter().enumerate() {
             outputs[3 * bodies + connector] = -heat_j / dt_s;
             heat_terms_j += heat_j.abs();
             entropy_j_per_k += heat_j.max(0.0) / heat_inputs[connector];
         }
-        let drives_j = self.drive_rates(&step, &old.bodies, dt_s, inputs, outputs);
+        let drives_j = self.drive_rates(&scratch.motion, &old.bodies, dt_s, inputs, outputs);
         let torques_j = super::torque_rates(
             &self.torques,
             &super::Drift {
                 gravity: self.gravity,
                 properties: &self.properties,
-                starts: &step.half_sources[0].states_after,
-                wrenches: &wrenches,
+                starts: &scratch.motion.initial.states_after,
+                wrenches: &scratch.wrenches,
                 dt_s,
             },
             inputs,
             outputs,
         )?;
         // Kinetic, gravity and memory storage together.
-        let stored_change_j = step.mechanical_energy_change_j;
-        let residual_j = step.work_heat_residual_j;
-        let dissipated_j = step.dissipated_energy_j.max(0.0);
+        let stored_change_j = summary.mechanical_energy_change_j;
+        let residual_j = summary.work_heat_residual_j;
+        let dissipated_j = summary.dissipated_energy_j.max(0.0);
 
         new.bodies.clear();
         new.bodies.extend_from_slice(after);
-        new.memory.clone_from(step.memory_after());
+        let src_mem = &scratch.motion.endpoint.memory_after;
+        if new.memory.len() != src_mem.len() {
+            new.memory.resize_with(src_mem.len(), Vec::new);
+        }
+        for (dst, src) in new.memory.iter_mut().zip(src_mem) {
+            dst.clear();
+            dst.extend_from_slice(src);
+        }
+        drop(scratch_guard);
         let (_, terms_after_j) = self.energy(new)?;
 
         // The tolerance covers the kernel's f64 port products (each

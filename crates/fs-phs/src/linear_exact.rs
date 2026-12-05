@@ -109,6 +109,11 @@ pub mod prepared;
 mod prepared_zoh;
 mod prepared_tones;
 mod source_loss;
+mod scratch;
+pub use scratch::{
+    IdentityAffineFlowScratch, SourceLossEvalScratch, eval_identity_affine_flow_into,
+    eval_source_loss_into,
+};
 pub(crate) mod positive_heat;
 mod scattering;
 mod multiport_scattering;

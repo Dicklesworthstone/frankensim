@@ -46,6 +46,58 @@ fn product_threads(declared: usize, n: usize) -> usize {
 // i-k-j loop's sum bit for bit (a NaN's payload aside), in an order fixed by the entry alone: a tile holds the sum in
 // registers through a pass and the next pass reloads it. The ordinary exponential and integral both use this kernel.
 // Its threads (see `accumulate_polled`) write only their own rows of `out`: the same bits for every worker count.
+pub(crate) fn accumulate_with_packed(
+    out: &mut [f64],
+    a: &[f64],
+    b: &[f64],
+    n: usize,
+    packed: &mut Vec<f64>,
+) {
+    if n == 0 {
+        return;
+    }
+    let stopped = AtomicBool::new(false);
+    let threads = product_threads(fs_la::eigen_complex::declared_workers(), n);
+    let tile = select_tile(n);
+    let per_thread = n.div_ceil(BLOCK_ROWS).div_ceil(threads) * BLOCK_ROWS * n;
+    let width = n.div_ceil(TILE_COLUMNS) * TILE_COLUMNS;
+    let needed = PASS_DEPTH.min(n) * width;
+    if packed.len() < needed {
+        packed.resize(needed, 0.0);
+    }
+    let never = || false;
+    for first in (0..n).step_by(PASS_DEPTH) {
+        let depth = PASS_DEPTH.min(n - first);
+        let panel_len = depth * TILE_COLUMNS;
+        let panels = packed[..depth * width].chunks_exact_mut(panel_len);
+        for (column, panel) in (0..n).step_by(TILE_COLUMNS).zip(panels) {
+            let used = TILE_COLUMNS.min(n - column);
+            for (k, row) in (first..).zip(panel.as_chunks_mut::<TILE_COLUMNS>().0) {
+                row[..used].copy_from_slice(&b[k * n + column..][..used]);
+                row[used..].fill(0.0);
+            }
+        }
+        let pass = Pass {
+            panels: &packed[..depth * width],
+            n,
+            first,
+            depth,
+            stopped: &stopped,
+            tile,
+        };
+        if threads == 1 {
+            pass.add(out, a, &never);
+        } else {
+            std::thread::scope(|scope| {
+                let pass = &pass;
+                for (a_part, out_part) in a.chunks(per_thread).zip(out.chunks_mut(per_thread)) {
+                    scope.spawn(move || pass.add(out_part, a_part, &never));
+                }
+            });
+        }
+    }
+}
+
 pub(crate) fn accumulate(out: &mut [f64], a: &[f64], b: &[f64], n: usize) {
     accumulate_polled(out, a, b, n, &|| false);
 }
@@ -266,7 +318,7 @@ pub(crate) fn flow_integral(
 /// the compensated chain's own amplified rounding, about 2^s n u^2, stays far
 /// below the gate for every admitted s <= 48 and n <= 12288, the hard
 /// `MAX_PREPARED_EXPONENTIAL_DIM` (2^49 12288 u^2 is about 8.5e-14, 12 times under the 1e-12 gate).
-fn doubling_rounding_bound(scale: f64, n: usize) -> f64 {
+pub(super) fn doubling_rounding_bound(scale: f64, n: usize) -> f64 {
     let nu = n as f64 * (0.5 * f64::EPSILON);
     2.0 * (1.0 / scale - 1.0) * (nu / (1.0 - nu))
 }
@@ -371,31 +423,31 @@ fn split(a: f64) -> (f64, f64) {
     (hi, a - hi)
 }
 
-fn two_prod(a: f64, b: f64) -> (f64, f64) {
+pub(super) fn two_prod(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
     let (ah, al) = split(a);
     let (bh, bl) = split(b);
     (p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
 }
 
-fn dd_add((ah, al): (f64, f64), (bh, bl): (f64, f64)) -> (f64, f64) {
+pub(super) fn dd_add((ah, al): (f64, f64), (bh, bl): (f64, f64)) -> (f64, f64) {
     let (s, e) = two_sum(ah, bh);
     let (t, f) = two_sum(al, bl);
     let (s, e) = quick_two_sum(s, e + t);
     quick_two_sum(s, e + f)
 }
 
-fn dd_mul((ah, al): (f64, f64), (bh, bl): (f64, f64)) -> (f64, f64) {
+pub(super) fn dd_mul((ah, al): (f64, f64), (bh, bl): (f64, f64)) -> (f64, f64) {
     let (p, e) = two_prod(ah, bh);
     quick_two_sum(p, e + (ah * bl + al * bh))
 }
 
-fn dd_mul_plain((ah, al): (f64, f64), b: f64) -> (f64, f64) {
+pub(super) fn dd_mul_plain((ah, al): (f64, f64), b: f64) -> (f64, f64) {
     let (p, e) = two_prod(ah, b);
     quick_two_sum(p, e + al * b)
 }
 
-fn dd_div((ah, al): (f64, f64), b: f64) -> (f64, f64) {
+pub(super) fn dd_div((ah, al): (f64, f64), b: f64) -> (f64, f64) {
     let q1 = ah / b;
     let (p, e) = two_prod(q1, b);
     let (s, f) = two_sum(ah, -p);

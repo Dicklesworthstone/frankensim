@@ -128,6 +128,16 @@ impl fmt::Debug for OwnerError {
     }
 }
 
+/// Allocation-free outcome of a finite-difference proposal probe where the
+/// caller only inspects whether the component took the step, asked to shorten,
+/// or refused (discarding the concrete error value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeStep {
+    Step,
+    Shorten,
+    Refused,
+}
+
 /// Object-safe view of a component.
 pub(crate) trait Node {
     fn ports(&self) -> &[PortSpec];
@@ -195,6 +205,17 @@ pub(crate) trait Node {
         outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<Proposal, OwnerError>;
+    /// Same as [`Node::propose`] for probe-only callers that discard refusal
+    /// payloads, avoiding heap-boxing [`OwnerError`].
+    fn propose_probe(
+        &self,
+        old: &dyn Any,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut dyn Any,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> ProbeStep;
     fn admit(&self, old: &dyn Any, new: &dyn Any, receipt: &Receipt) -> Result<(), OwnerError>;
     /// Only called when [`Node::has_tangent`] is true.
     fn jvp(
@@ -246,6 +267,21 @@ pub(crate) trait Node {
         _cx: &Cx<'_>,
     ) -> Result<Proposal, OwnerError> {
         Err(OwnerError::line_not_offered())
+    }
+    /// Same as [`Node::propose_on_line`] for probe-only callers that discard
+    /// refusal payloads, avoiding heap-boxing [`OwnerError`].
+    #[allow(clippy::too_many_arguments)]
+    fn propose_on_line_probe(
+        &self,
+        _old: &dyn Any,
+        _dt_s: f64,
+        _inputs: &[f64],
+        _compliance: &[f64],
+        _new: &mut dyn Any,
+        _outputs: &mut [f64],
+        _cx: &Cx<'_>,
+    ) -> ProbeStep {
+        ProbeStep::Refused
     }
     /// Whether this component offers the [`StageResidual`] monolithic tier.
     fn has_stage_residual(&self) -> bool {
@@ -511,6 +547,28 @@ macro_rules! mandatory_tier {
                 .map_err(OwnerError::new)
         }
 
+        fn propose_probe(
+            &self,
+            old: &dyn Any,
+            dt_s: f64,
+            inputs: &[f64],
+            new: &mut dyn Any,
+            outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> ProbeStep {
+            let Some(old) = old.downcast_ref::<C::State>() else {
+                return ProbeStep::Refused;
+            };
+            let Some(new) = new.downcast_mut::<C::State>() else {
+                return ProbeStep::Refused;
+            };
+            match self.0.propose(old, dt_s, inputs, new, outputs, cx) {
+                Ok(Proposal::Step(_)) => ProbeStep::Step,
+                Ok(Proposal::Shorten { .. }) => ProbeStep::Shorten,
+                Err(_) => ProbeStep::Refused,
+            }
+        }
+
         fn admit(&self, old: &dyn Any, new: &dyn Any, receipt: &Receipt) -> Result<(), OwnerError> {
             self.0
                 .admit(
@@ -599,6 +657,32 @@ where
         self.0
             .propose_on_line(old, dt_s, inputs, compliance, new, outputs, cx)
             .map_err(OwnerError::new)
+    }
+
+    fn propose_on_line_probe(
+        &self,
+        old: &dyn Any,
+        dt_s: f64,
+        inputs: &[f64],
+        compliance: &[f64],
+        new: &mut dyn Any,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> ProbeStep {
+        let Some(old) = old.downcast_ref::<C::State>() else {
+            return ProbeStep::Refused;
+        };
+        let Some(new) = new.downcast_mut::<C::State>() else {
+            return ProbeStep::Refused;
+        };
+        match self
+            .0
+            .propose_on_line(old, dt_s, inputs, compliance, new, outputs, cx)
+        {
+            Ok(Proposal::Step(_)) => ProbeStep::Step,
+            Ok(Proposal::Shorten { .. }) => ProbeStep::Shorten,
+            Err(_) => ProbeStep::Refused,
+        }
     }
 }
 

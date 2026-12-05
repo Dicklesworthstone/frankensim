@@ -78,7 +78,8 @@ use crate::interface::nonmatching::{
 use crate::material::TemperatureSpan;
 use crate::transient::VolumetricHeatCapacity;
 use crate::transient::backward_euler::{
-    BackwardEuler, NonlinearStepConfig, StepConfig, StepLinearization, StepSolution,
+    BackwardEuler, FastNonlinearStepSummary, NonlinearPattern, NonlinearScratch,
+    NonlinearStepConfig, StepConfig, StepLinearization, StepSolution,
 };
 use crate::transient::enthalpy::entropy::body_generation_j_k;
 use crate::{
@@ -275,6 +276,8 @@ struct BodyCache {
     /// pure Neumann (plus optional T-independent sheet conduction), so `K` is
     /// invariant across all steps and port inputs.
     linear_operator: OnceLock<Csr>,
+    /// Precomputed CSR sparsity pattern for allocation-free nonlinear warm steps.
+    nonlinear_pattern: OnceLock<NonlinearPattern>,
     inner: Mutex<MutableBodyCache>,
 }
 
@@ -293,6 +296,7 @@ impl fmt::Debug for BodyCache {
 struct MutableBodyCache {
     stage_jacobian: Option<CachedStageJacobian>,
     stage_scratch: Option<StageScratch>,
+    nonlinear_scratch: Option<NonlinearScratch>,
     last_primal: Option<CachedPrimal>,
     last_response: Option<CachedResponse>,
 }
@@ -861,6 +865,116 @@ impl<'m> ConductionBody<'m> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stage_scratch = Some(scratch);
+    }
+
+    fn take_nonlinear_scratch(&self) -> NonlinearScratch {
+        self.cache
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .nonlinear_scratch
+            .take()
+            .unwrap_or_default()
+    }
+
+    fn return_nonlinear_scratch(&self, scratch: NonlinearScratch) {
+        self.cache
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .nonlinear_scratch = Some(scratch);
+    }
+
+    fn nonlinear_pattern(&self) -> Result<&NonlinearPattern, ConductionError> {
+        if let Some(pattern) = self.cache.nonlinear_pattern.get() {
+            return Ok(pattern);
+        }
+        let built = NonlinearPattern::build(self.problem().mesh, self.solver.capacitance())?;
+        let _ = self.cache.nonlinear_pattern.set(built);
+        Ok(self
+            .cache
+            .nonlinear_pattern
+            .get()
+            .expect("nonlinear pattern initialized above"))
+    }
+
+    fn record_fast_nonlinear_primal(
+        &self,
+        old: &[f64],
+        dt_s: f64,
+        inputs: &[f64],
+        temperature: &[f64],
+        neumann_out_w: f64,
+        summary: &FastNonlinearStepSummary,
+    ) {
+        let dt_bits = dt_s.to_bits();
+        let mut guard = self
+            .cache
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &mut guard.last_primal {
+            Some(entry) => {
+                entry.dt_bits = dt_bits;
+                write_bits(&mut entry.old_bits, old);
+                write_bits(&mut entry.inputs_bits, inputs);
+                match &mut entry.step {
+                    Some(existing) => {
+                        existing.temperature.clear();
+                        existing.temperature.extend_from_slice(temperature);
+                        existing.robin_fluxes.clear();
+                        existing.contact_fluxes.clear();
+                        existing.source_w = 0.0;
+                        existing.neumann_out_w = neumann_out_w;
+                        existing.robin_out_w = 0.0;
+                        existing.dirichlet_in_w = 0.0;
+                        existing.stored_energy_change_j = summary.stored_energy_change_j;
+                        existing.energy_residual_j = summary.energy_residual_j;
+                        existing.relative_residual = summary.relative_residual;
+                        existing.krylov_iterations = summary.krylov_iterations;
+                    }
+                    None => {
+                        entry.step = Some(StepSolution {
+                            temperature: temperature.to_vec(),
+                            robin_fluxes: Vec::new(),
+                            contact_fluxes: Vec::new(),
+                            source_w: 0.0,
+                            neumann_out_w,
+                            robin_out_w: 0.0,
+                            dirichlet_in_w: 0.0,
+                            stored_energy_change_j: summary.stored_energy_change_j,
+                            energy_residual_j: summary.energy_residual_j,
+                            relative_residual: summary.relative_residual,
+                            krylov_iterations: summary.krylov_iterations,
+                        });
+                    }
+                }
+            }
+            None => {
+                let mut old_bits = Vec::with_capacity(old.len());
+                write_bits(&mut old_bits, old);
+                let mut inputs_bits = Vec::with_capacity(inputs.len());
+                write_bits(&mut inputs_bits, inputs);
+                guard.last_primal = Some(CachedPrimal {
+                    dt_bits,
+                    old_bits,
+                    inputs_bits,
+                    step: Some(StepSolution {
+                        temperature: temperature.to_vec(),
+                        robin_fluxes: Vec::new(),
+                        contact_fluxes: Vec::new(),
+                        source_w: 0.0,
+                        neumann_out_w,
+                        robin_out_w: 0.0,
+                        dirichlet_in_w: 0.0,
+                        stored_energy_change_j: summary.stored_energy_change_j,
+                        energy_residual_j: summary.energy_residual_j,
+                        relative_residual: summary.relative_residual,
+                        krylov_iterations: summary.krylov_iterations,
+                    }),
+                });
+            }
+        }
     }
 
     /// Assemble pure-Neumann port loads directly into `load` (zero allocation
@@ -1871,6 +1985,51 @@ impl Component for ConductionBody<'_> {
     ) -> Result<Proposal, ConductionError> {
         self.check_width("inputs", inputs.len())?;
         self.check_width("outputs", outputs.len())?;
+        if let Some(policy) = self.nonlinear
+            && self.has_codec()
+        {
+            let pattern = self.nonlinear_pattern()?;
+            let mut stage_scratch = self.take_stage_scratch();
+            let mut nl_scratch = self.take_nonlinear_scratch();
+            let step_result = (|| -> Result<(FastNonlinearStepSummary, f64), ConductionError> {
+                self.accumulate_patch_loads(inputs, &mut stage_scratch.load, &mut stage_scratch.flux)?;
+                let neumann_out_w = self.patches_neumann_out_w(inputs, &mut stage_scratch.flux)?;
+                let summary = self.solver.advance_nonlinear_pure_neumann_into(
+                    cx,
+                    self.problem(),
+                    pattern,
+                    old,
+                    &stage_scratch.load,
+                    neumann_out_w,
+                    dt_s,
+                    self.config,
+                    policy,
+                    &mut nl_scratch,
+                    new,
+                )?;
+                Ok((summary, neumann_out_w))
+            })();
+            self.return_stage_scratch(stage_scratch);
+            self.return_nonlinear_scratch(nl_scratch);
+            let (summary, neumann_out_w) = step_result?;
+            self.port_readings(new, outputs);
+            let heat_j = heat_in_j(&self.patches, dt_s, inputs);
+            let stored_old_j = self.stored_energy_j(old)?;
+            let stored_new_j = self.stored_energy_j(new)?;
+            let units = (self.weights.len() + 16) as f64 * f64::EPSILON;
+            let receipt = Receipt {
+                stored_change_j: summary.stored_energy_change_j,
+                dissipated_j: 0.0,
+                numerical_loss_j: heat_j - summary.stored_energy_change_j,
+                entropy_generated_j_per_k: summary.generated_j_per_k,
+                energy_tolerance_j: units
+                    * (stored_old_j.abs() + stored_new_j.abs() + heat_j.abs()),
+                residual: summary.relative_residual,
+                tolerance: self.config.linear.tolerance,
+            };
+            self.record_fast_nonlinear_primal(old, dt_s, inputs, new, neumann_out_w, &summary);
+            return Ok(Proposal::Step(receipt));
+        }
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
@@ -2009,6 +2168,31 @@ impl StageResidual for ConductionBody<'_> {
             self.port_readings(z, outputs);
             return Ok(());
         }
+        if self.nonlinear.is_some() && self.has_codec() {
+            let pattern = self.nonlinear_pattern()?;
+            let mut stage_scratch = self.take_stage_scratch();
+            let mut nl_scratch = self.take_nonlinear_scratch();
+            let result = (|| {
+                self.accumulate_patch_loads(inputs, &mut stage_scratch.load, &mut stage_scratch.flux)?;
+                self.solver.stage_residual_nonlinear_pattern_into(
+                    cx,
+                    self.problem(),
+                    pattern,
+                    old,
+                    z,
+                    dt_s,
+                    self.config,
+                    &stage_scratch.load,
+                    &mut nl_scratch,
+                    r,
+                )
+            })();
+            self.return_stage_scratch(stage_scratch);
+            self.return_nonlinear_scratch(nl_scratch);
+            result?;
+            self.port_readings(z, outputs);
+            return Ok(());
+        }
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
@@ -2047,6 +2231,25 @@ impl StageResidual for ConductionBody<'_> {
             ));
         }
         // The port loads enter `b` alone: the derivative holds no input.
+        if self.nonlinear.is_some() && self.has_codec() {
+            let pattern = self.nonlinear_pattern()?;
+            let mut nl_scratch = self.take_nonlinear_scratch();
+            let result = self.solver.stage_jacobian_apply_nonlinear_pattern_into(
+                cx,
+                self.problem(),
+                pattern,
+                z,
+                dt_s,
+                false,
+                dz,
+                dr,
+                &mut nl_scratch,
+            );
+            self.return_nonlinear_scratch(nl_scratch);
+            result?;
+            self.port_readings(dz, d_outputs);
+            return Ok(());
+        }
         let full = self.stage_jacobian_for(cx, z, dt_s)?;
         BackwardEuler::apply_stage_jacobian(cx, &full, false, dz, dr)?;
         self.port_readings(dz, d_outputs);
@@ -2070,6 +2273,25 @@ impl StageResidual for ConductionBody<'_> {
             return Err(invalid(
                 "a stage direction and its product need one entry per vertex".into(),
             ));
+        }
+        if self.nonlinear.is_some() && self.has_codec() {
+            let pattern = self.nonlinear_pattern()?;
+            let mut nl_scratch = self.take_nonlinear_scratch();
+            let result = self.solver.stage_jacobian_apply_nonlinear_pattern_into(
+                cx,
+                self.problem(),
+                pattern,
+                z,
+                dt_s,
+                true,
+                bar_r,
+                bar_z,
+                &mut nl_scratch,
+            );
+            self.return_nonlinear_scratch(nl_scratch);
+            result?;
+            reading_weights(&self.patches, bar_outputs, bar_z);
+            return Ok(());
         }
         let full = self.stage_jacobian_for(cx, z, dt_s)?;
         BackwardEuler::apply_stage_jacobian(cx, &full, true, bar_r, bar_z)?;
@@ -2125,6 +2347,53 @@ impl StageResidual for ConductionBody<'_> {
             new.extend_from_slice(z);
             return Ok(receipt);
         }
+        if self.nonlinear.is_some() && self.has_codec() {
+            let pattern = self.nonlinear_pattern()?;
+            let mut scratch = self.take_stage_scratch();
+            let mut nl_scratch = self.take_nonlinear_scratch();
+            let outcome = (|| {
+                let neumann_out_w = self.patches_neumann_out_w(inputs, &mut scratch.flux)?;
+                let stored_change_j = self.solver.stage_endpoint_stored_change_pure_neumann(
+                    cx,
+                    self.problem(),
+                    old,
+                    z,
+                    dt_s,
+                    self.config,
+                    neumann_out_w,
+                    &mut scratch.delta,
+                    &mut scratch.storage,
+                )?;
+                let generated_j_per_k = self.solver.stage_entropy_nonlinear_pattern_into(
+                    cx,
+                    self.problem(),
+                    pattern,
+                    z,
+                    dt_s,
+                    &mut nl_scratch,
+                )?;
+                let heat_j = heat_in_j(&self.patches, dt_s, inputs);
+                let stored_old_j = self.energy_j(old)?;
+                let stored_new_j = self.energy_j(z)?;
+                let units = (self.weights.len() + 16) as f64 * f64::EPSILON;
+                Ok::<_, ConductionError>(Receipt {
+                    stored_change_j,
+                    dissipated_j: 0.0,
+                    numerical_loss_j: heat_j - stored_change_j,
+                    entropy_generated_j_per_k: generated_j_per_k,
+                    energy_tolerance_j: units
+                        * (stored_old_j.abs() + stored_new_j.abs() + heat_j.abs()),
+                    residual: 0.0,
+                    tolerance: self.config.linear.tolerance,
+                })
+            })();
+            self.return_stage_scratch(scratch);
+            self.return_nonlinear_scratch(nl_scratch);
+            let receipt = outcome?;
+            new.clear();
+            new.extend_from_slice(z);
+            return Ok(receipt);
+        }
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
@@ -2153,6 +2422,43 @@ impl PortTangent for ConductionBody<'_> {
         self.check_width("inputs", inputs.len())?;
         self.check_width("tangent inputs", d_inputs.len())?;
         self.check_width("tangent outputs", d_outputs.len())?;
+        if let Some(policy) = self.nonlinear
+            && self.has_codec()
+        {
+            let pattern = self.nonlinear_pattern()?;
+            let mut stage_scratch = self.take_stage_scratch();
+            let mut nl_scratch = self.take_nonlinear_scratch();
+            let result = (|| -> Result<bool, ConductionError> {
+                self.accumulate_patch_loads(inputs, &mut stage_scratch.load, &mut stage_scratch.flux)?;
+                let neumann_out_w = self.patches_neumann_out_w(inputs, &mut stage_scratch.flux)?;
+                stage_scratch.delta.resize(self.weights.len(), 0.0);
+                self.nodal_loads(d_inputs, &mut stage_scratch.delta);
+                let ok = self.solver.jvp_nonlinear_pure_neumann_into(
+                    cx,
+                    self.problem(),
+                    pattern,
+                    old,
+                    inputs,
+                    &stage_scratch.load,
+                    neumann_out_w,
+                    &stage_scratch.delta,
+                    dt_s,
+                    self.config,
+                    policy,
+                    &mut nl_scratch,
+                    &mut stage_scratch.storage,
+                )?;
+                if ok {
+                    self.port_readings(&stage_scratch.storage, d_outputs);
+                }
+                Ok(ok)
+            })();
+            self.return_stage_scratch(stage_scratch);
+            self.return_nonlinear_scratch(nl_scratch);
+            if result? {
+                return Ok(());
+            }
+        }
         let unit_col = self
             .nonlinear
             .is_none()

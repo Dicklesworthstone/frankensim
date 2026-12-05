@@ -550,6 +550,82 @@ impl MaterialOhmicNode {
         Ok((conductor, slope))
     }
 
+    /// Zero-allocation exact evaluation of `(resistance_ohm, dR_dT_ohm_per_k)`
+    /// along the pre-admitted piecewise-linear `source_line` for fixed-geometry
+    /// temperature-only nodes. Falls back verbatim to [`Self::resolve_and_slope`]
+    /// on any out-of-range, non-finite, phase-coupled, or thermally expanding node.
+    #[cfg(feature = "component")]
+    pub(super) fn resistance_and_slope_at_temperature_k(
+        &self,
+        temperature_k: f64,
+    ) -> Result<(f64, f64), ConductorError> {
+        if self.phase.is_none()
+            && self.free_expansion.is_none()
+            && temperature_k.is_finite()
+            && (self.temperature_range_k[0]..=self.temperature_range_k[1]).contains(&temperature_k)
+            && self.source_line.len() >= 2
+        {
+            let value_si = if let Some(&(_, ky)) = self
+                .source_line
+                .iter()
+                .find(|&&(kx, _)| kx.to_bits() == temperature_k.to_bits())
+            {
+                ky
+            } else {
+                let idx = self
+                    .source_line
+                    .partition_point(|&(kx, _)| kx <= temperature_k)
+                    .saturating_sub(1)
+                    .min(self.source_line.len() - 2);
+                let (x0, y0) = self.source_line[idx];
+                let (x1, y1) = self.source_line[idx + 1];
+                let t = (temperature_k - x0) / (x1 - x0);
+                y0 + t * (y1 - y0)
+            };
+            let basis = self.response.original().source_basis();
+            let resistivity_ohm_m = match basis {
+                ElectricalPropertyBasis::Resistivity => value_si,
+                ElectricalPropertyBasis::Conductivity => {
+                    let inv = 1.0 / value_si;
+                    if !(inv.is_finite() && inv > 0.0) {
+                        return self
+                            .resolve_and_slope(temperature_k)
+                            .map(|(c, s)| (c.resistance_ohm(), s));
+                    }
+                    inv
+                }
+            };
+            if value_si.is_finite()
+                && value_si > 0.0
+                && let Ok(resistance_ohm) =
+                    super::uniform_resistance_ohm(resistivity_ohm_m, self.length_m, self.area_m2)
+            {
+                let segment = self
+                    .source_line
+                    .partition_point(|&(t, _)| t <= temperature_k)
+                    .saturating_sub(1)
+                    .min(self.source_line.len() - 2);
+                let [left, right] = [self.source_line[segment], self.source_line[segment + 1]];
+                let source_slope = (right.1 - left.1) / (right.0 - left.0);
+                let relative = source_slope / value_si;
+                let material_slope = resistance_ohm
+                    * relative
+                    * match basis {
+                        ElectricalPropertyBasis::Resistivity => 1.0,
+                        ElectricalPropertyBasis::Conductivity => -1.0,
+                    };
+                if relative.is_finite()
+                    && material_slope.is_finite()
+                    && !(source_slope != 0.0 && (relative == 0.0 || material_slope == 0.0))
+                {
+                    return Ok((resistance_ohm, material_slope));
+                }
+            }
+        }
+        self.resolve_and_slope(temperature_k)
+            .map(|(conductor, slope)| (conductor.resistance_ohm(), slope))
+    }
+
     /// Resolve a native conductor and all original receipts at an absolute
     /// temperature. This does not mutate the original source or commit history.
     pub fn resolve_at_temperature_k(

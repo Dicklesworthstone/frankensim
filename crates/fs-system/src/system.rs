@@ -4543,6 +4543,39 @@ impl System {
         }
     }
 
+    /// Allocation-free probe variant of [`Self::propose_perturbed`] for
+    /// [`Self::steps_at`], which discards refusal payloads.
+    fn propose_perturbed_probe(
+        &mut self,
+        node: usize,
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> crate::erased::ProbeStep {
+        let (inputs, width) = (self.node_inputs(node), self.node_outputs(node).len());
+        let (block, position) = self.line_of[node];
+        let line = self.lines.get(block).and_then(|lines| lines.get(position));
+        if let Some(line) = line {
+            self.nodes[node].propose_on_line_probe(
+                self.accepted[node].as_ref(),
+                dt_s,
+                &self.inputs[inputs],
+                &line.compliance,
+                self.candidate[node].as_mut(),
+                &mut self.scratch_outputs[..width],
+                cx,
+            )
+        } else {
+            self.nodes[node].propose_probe(
+                self.accepted[node].as_ref(),
+                dt_s,
+                &self.inputs[inputs],
+                self.candidate[node].as_mut(),
+                &mut self.scratch_outputs[..width],
+                cx,
+            )
+        }
+    }
+
     /// Propose `node` with input `index` moved by `moved`, into
     /// `scratch_outputs`, and put the input back: whether the component
     /// takes the step there. One that asks to shorten or refuses there does
@@ -4557,12 +4590,14 @@ impl System {
     ) -> Result<bool, SystemError> {
         let base = self.inputs[index];
         self.inputs[index] = base + moved;
-        let proposal = self.propose_perturbed(node, dt_s, cx);
+        let outcome = self.propose_perturbed_probe(node, dt_s, cx);
         self.inputs[index] = base;
-        match proposal {
-            Ok(Proposal::Step(_)) => Ok(true),
-            Err(_) if cx.is_cancel_requested() => Err(SystemError::Cancelled),
-            Ok(Proposal::Shorten { .. }) | Err(_) => Ok(false),
+        match outcome {
+            crate::erased::ProbeStep::Step => Ok(true),
+            crate::erased::ProbeStep::Refused if cx.is_cancel_requested() => {
+                Err(SystemError::Cancelled)
+            }
+            crate::erased::ProbeStep::Shorten | crate::erased::ProbeStep::Refused => Ok(false),
         }
     }
 

@@ -37,7 +37,7 @@ pub use crate::articulated::motion::spatial_loads::bushing::coupled::{
     BushingCoordinateScales, BushingMatrixError, PassiveBushingMatrix,
 };
 use crate::{DynamicsError, MassProperties, Pose, RigidBodyState, Vec3};
-use fs_la::eigen::jacobi_eigh;
+use fs_la::eigen::jacobi_eigh_into;
 use fs_math::{dd::Dd, det};
 
 type Six = [Dd; 6];
@@ -442,7 +442,23 @@ impl PreparedViscousConnector {
             *value /= rate_scale;
         }
         poll(cancelled)?;
-        let (_, vectors) = jacobi_eigh(&matrix[..count * count], count);
+        let square = count * count;
+        let mut evals = [0.0; 6];
+        let mut vectors = [0.0; 36];
+        let mut work_m = [0.0; 36];
+        let mut work_v = [0.0; 36];
+        let mut work_col = [0.0; 6];
+        let mut order = [0usize; 6];
+        jacobi_eigh_into(
+            &matrix[..square],
+            count,
+            &mut evals[..count],
+            &mut vectors[..square],
+            &mut work_m[..square],
+            &mut work_v[..square],
+            &mut work_col[..count],
+            &mut order[..count],
+        );
         poll(cancelled)?;
         for mode in 0..count {
             let mut q = [0.0; 6];

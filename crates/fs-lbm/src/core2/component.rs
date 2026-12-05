@@ -30,6 +30,7 @@
 //! exact shell remeshing), low-Mach isothermal Newtonian laminar flow
 //! (`|u_lu| < 0.15`), and no turbulent wall model or cavitation.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::num::NonZeroUsize;
 
@@ -229,6 +230,20 @@ impl ChannelFsi2dState {
     }
 }
 
+/// Reusable per-step workspace for [`ChannelFsi2d`] so warm accepted steps and
+/// `PortTangent` evaluations perform zero heap allocations.
+#[derive(Debug, Clone)]
+struct ChannelFsiScratch {
+    inlet_profile_lu: Vec<[f64; 2]>,
+    cells: Vec<PartialSaturationCell2>,
+    flag_weights: Vec<(usize, f64)>,
+    pre_py: Vec<f64>,
+    grid: Grid,
+    post: Vec<[f64; Q]>,
+    proposal: Vec<[f64; Q]>,
+    f_before: Vec<[f64; Q]>,
+}
+
 /// 2-D D2Q9 incompressible channel fluid-structure interaction [`Component`].
 #[derive(Debug, Clone)]
 pub struct ChannelFsi2d {
@@ -245,6 +260,7 @@ pub struct ChannelFsi2d {
     cyl_fractions: Vec<f64>,
     ports: Vec<PortSpec>,
     layout: PortLayout,
+    scratch: RefCell<ChannelFsiScratch>,
 }
 
 impl ChannelFsi2d {
@@ -400,6 +416,35 @@ impl ChannelFsi2d {
         ];
         let layout = PortLayout::new(&ports).expect("valid ChannelFsi2d port layout");
 
+        let mut flags = vec![Cell::Fluid; count];
+        for ix in 0..nx {
+            flags[ix] = Cell::Wall;
+            flags[(ny - 1) * nx + ix] = Cell::Wall;
+        }
+        let grid = Grid {
+            nx,
+            ny,
+            periodic_x: false,
+            periodic_y: false,
+            flags,
+            tau: vec![spec.tau; count],
+            collision: CollisionModel2::Bgk,
+            g: [0.0, 0.0],
+            fext: vec![[0.0, 0.0]; count],
+            f: vec![[0.0; Q]; count],
+            central_moment_bulk_tau: None,
+        };
+        let scratch = RefCell::new(ChannelFsiScratch {
+            inlet_profile_lu: vec![[0.0_f64; 2]; ny],
+            cells: vec![PartialSaturationCell2::default(); count],
+            flag_weights: Vec::with_capacity(count),
+            pre_py: Vec::with_capacity(count),
+            grid,
+            post: Vec::with_capacity(count + 2 * ny),
+            proposal: Vec::with_capacity(count),
+            f_before: vec![[0.0; Q]; count],
+        });
+
         Ok(Self {
             spec,
             nx,
@@ -414,6 +459,7 @@ impl ChannelFsi2d {
             cyl_fractions,
             ports,
             layout,
+            scratch,
         })
     }
 
@@ -503,33 +549,11 @@ impl ChannelFsi2d {
         out
     }
 
-    fn build_grid(&self, populations: &[[f64; Q]]) -> Grid {
-        let count = self.nx * self.ny;
-        let mut flags = vec![Cell::Fluid; count];
-        for ix in 0..self.nx {
-            flags[ix] = Cell::Wall;
-            flags[(self.ny - 1) * self.nx + ix] = Cell::Wall;
-        }
-        Grid {
-            nx: self.nx,
-            ny: self.ny,
-            periodic_x: false,
-            periodic_y: false,
-            flags,
-            tau: vec![self.spec.tau; count],
-            collision: CollisionModel2::Bgk,
-            g: [0.0, 0.0],
-            fext: vec![[0.0, 0.0]; count],
-            f: populations.to_vec(),
-            central_moment_bulk_tau: None,
-        }
-    }
-
-    fn rasterize_solid_cells(
+    fn validate_flag_clearance(
         &self,
         flag_disp_m: f64,
         v_tip_m_s: f64,
-    ) -> Result<(Vec<PartialSaturationCell2>, Vec<(usize, f64)>), ChannelFsiError> {
+    ) -> Result<f64, ChannelFsiError> {
         let v_tip_lu = v_tip_m_s / self.velocity_scale_m_s;
         if !v_tip_lu.is_finite() || v_tip_lu.abs() >= MAX_LBM_SPEED_LU {
             return Err(ChannelFsiError::MachLimitExceeded {
@@ -538,11 +562,6 @@ impl ChannelFsi2d {
                 max_speed_lu: MAX_LBM_SPEED_LU,
             });
         }
-
-        let count = self.nx * self.ny;
-        let mut cells = vec![PartialSaturationCell2::default(); count];
-        let mut flag_weights: Vec<(usize, f64)> = Vec::new();
-
         if let Some(flag) = self.spec.flag {
             let half_h = 0.5 * flag.thickness_m;
             let min_y = flag.center_y_m + flag_disp_m.min(0.0) - half_h;
@@ -560,7 +579,25 @@ impl ChannelFsi2d {
                     clearance_m: self.spec.height_m - flag.center_y_m - half_h - margin,
                 });
             }
+        }
+        Ok(v_tip_lu)
+    }
 
+    fn rasterize_solid_cells_into(
+        &self,
+        flag_disp_m: f64,
+        v_tip_m_s: f64,
+        cells: &mut Vec<PartialSaturationCell2>,
+        flag_weights: &mut Vec<(usize, f64)>,
+    ) -> Result<(), ChannelFsiError> {
+        let v_tip_lu = self.validate_flag_clearance(flag_disp_m, v_tip_m_s)?;
+        let count = self.nx * self.ny;
+        cells.clear();
+        cells.resize(count, PartialSaturationCell2::default());
+        flag_weights.clear();
+
+        if let Some(flag) = self.spec.flag {
+            let half_h = 0.5 * flag.thickness_m;
             let x0 = flag.root_x_m;
             let x1 = flag.root_x_m + flag.length_m;
             for iy in 1..(self.ny - 1) {
@@ -603,13 +640,15 @@ impl ChannelFsi2d {
             }
         }
 
-        Ok((cells, flag_weights))
+        Ok(())
     }
 
     fn run_one_tick(
         &self,
         grid: &mut Grid,
         post: &mut Vec<[f64; Q]>,
+        proposal: &mut Vec<[f64; Q]>,
+        pre_py: &mut Vec<f64>,
         cells: &[PartialSaturationCell2],
         flag_weights: &[(usize, f64)],
         inlet_profile_lu: &[[f64; 2]],
@@ -631,7 +670,7 @@ impl ChannelFsi2d {
         }
 
         // 2. Capture pre-collision momentum on flag cells for exact per-cell Noble-Torczynski force.
-        let mut pre_py: Vec<f64> = Vec::with_capacity(flag_weights.len());
+        pre_py.clear();
         for &(idx, _) in flag_weights {
             let cell = &grid.f[idx];
             let mut py = 0.0;
@@ -642,9 +681,10 @@ impl ChannelFsi2d {
         }
 
         // 3. Exact audited Noble-Torczynski partial-saturation collision on `core2::Grid`.
-        let exchange = grid.collide_into_with_partial_saturation(post, cells, [0.0, 0.0]);
+        let exchange =
+            grid.collide_into_with_partial_saturation_using(post, proposal, cells, [0.0, 0.0]);
         let mut flag_lift_lu = 0.0_f64;
-        for (&(idx, weight), &py_before) in flag_weights.iter().zip(&pre_py) {
+        for (&(idx, weight), &py_before) in flag_weights.iter().zip(pre_py.iter()) {
             let cell_post = &post[idx];
             let mut py_after = 0.0;
             for q in 0..Q {
@@ -659,7 +699,9 @@ impl ChannelFsi2d {
         // 4. Prepare regularized parabolic velocity inlet (x = 0) and constant-pressure
         //    outlet (x = nx - 1, rho = 1.0), reusing Grid's exact face operators.
         post.truncate(count);
-        post.reserve(2 * self.ny);
+        if post.capacity() < count + 2 * self.ny {
+            post.reserve(2 * self.ny);
+        }
         for y in 0..self.ny {
             let inlet = grid.idx(0, y);
             let outlet = grid.idx(self.nx - 1, y);
@@ -709,13 +751,35 @@ impl ChannelFsi2d {
         Ok((flag_lift_lu, drag_total_lu, dp_lu, shear_sq_sum))
     }
 
-    fn eval_step(
+    fn stored_energy_of_populations(&self, populations: &[[f64; Q]]) -> f64 {
+        let mut ke_lu = 0.0_f64;
+        for iy in 1..(self.ny - 1) {
+            for ix in 0..self.nx {
+                let cell = &populations[iy * self.nx + ix];
+                let mut rho = 0.0;
+                let mut px = 0.0;
+                let mut py = 0.0;
+                for q in 0..Q {
+                    rho += cell[q];
+                    px += f64::from(E[q].0) * cell[q];
+                    py += f64::from(E[q].1) * cell[q];
+                }
+                if rho > 0.0 {
+                    ke_lu += 0.5 * (px * px + py * py) / rho;
+                }
+            }
+        }
+        ke_lu * self.energy_scale_j
+    }
+
+    fn eval_step_into(
         &self,
         old: &ChannelFsi2dState,
         dt_s: f64,
         inputs: &[f64],
+        out_state: Option<&mut ChannelFsi2dState>,
         cx: &Cx<'_>,
-    ) -> Result<(ChannelFsi2dState, [f64; 3 + FSI_PROBE_COUNT], Receipt), ChannelFsiError> {
+    ) -> Result<([f64; 3 + FSI_PROBE_COUNT], Receipt), ChannelFsiError> {
         if cx.cancel_gate().is_requested() {
             return Err(ChannelFsiError::Cancelled);
         }
@@ -782,7 +846,19 @@ impl ChannelFsi2d {
             });
         }
 
-        let mut inlet_profile_lu = vec![[0.0_f64; 2]; self.ny];
+        let mut scratch = self.scratch.borrow_mut();
+        let ChannelFsiScratch {
+            inlet_profile_lu,
+            cells,
+            flag_weights,
+            pre_py,
+            grid,
+            post,
+            proposal,
+            f_before,
+        } = &mut *scratch;
+
+        inlet_profile_lu.fill([0.0_f64; 2]);
         let nf = self.spec.ny_fluid as f64;
         for iy in 1..(self.ny - 1) {
             let eta = (iy as f64 - 0.5) / nf;
@@ -792,12 +868,11 @@ impl ChannelFsi2d {
         // Midpoint flag configuration over this macro step for smooth PortTangent derivatives.
         let q_mid = old.flag_displacement_m + 0.5 * dt_s * v_tip;
         let q_new = old.flag_displacement_m + dt_s * v_tip;
-        let (cells, flag_weights) = self.rasterize_solid_cells(q_mid, v_tip)?;
+        self.rasterize_solid_cells_into(q_mid, v_tip, cells, flag_weights)?;
         // Also validate endpoint clearance so a step cannot terminate inside a channel wall.
-        let _ = self.rasterize_solid_cells(q_new, v_tip)?;
+        let _ = self.validate_flag_clearance(q_new, v_tip)?;
 
-        let mut grid = self.build_grid(&old.f);
-        let mut post = Vec::with_capacity(self.nx * self.ny + 2 * self.ny);
+        grid.f.copy_from_slice(&old.f);
 
         let mut lift_acc_lu = 0.0_f64;
         let mut drag_acc_lu = 0.0_f64;
@@ -809,7 +884,15 @@ impl ChannelFsi2d {
                 return Err(ChannelFsiError::Cancelled);
             }
             let (lift, drag, dp, ssq) = self
-                .run_one_tick(&mut grid, &mut post, &cells, &flag_weights, &inlet_profile_lu)
+                .run_one_tick(
+                    grid,
+                    post,
+                    proposal,
+                    pre_py,
+                    cells,
+                    flag_weights,
+                    inlet_profile_lu,
+                )
                 .map_err(|e| match e {
                     ChannelFsiError::NonFiniteFluid { .. } => {
                         ChannelFsiError::NonFiniteFluid { substep: step_i }
@@ -826,9 +909,17 @@ impl ChannelFsi2d {
             if cx.cancel_gate().is_requested() {
                 return Err(ChannelFsiError::Cancelled);
             }
-            let f_before = grid.f.clone();
+            f_before.copy_from_slice(&grid.f);
             let (lift, drag, dp, ssq) = self
-                .run_one_tick(&mut grid, &mut post, &cells, &flag_weights, &inlet_profile_lu)
+                .run_one_tick(
+                    grid,
+                    post,
+                    proposal,
+                    pre_py,
+                    cells,
+                    flag_weights,
+                    inlet_profile_lu,
+                )
                 .map_err(|e| match e {
                     ChannelFsiError::NonFiniteFluid { .. } => {
                         ChannelFsiError::NonFiniteFluid { substep: n_full }
@@ -836,7 +927,7 @@ impl ChannelFsi2d {
                     other => other,
                 })?;
             let om = 1.0 - frac;
-            for (dst, src) in grid.f.iter_mut().zip(&f_before) {
+            for (dst, src) in grid.f.iter_mut().zip(f_before.iter()) {
                 for q in 0..Q {
                     dst[q] = om.mul_add(src[q], frac * dst[q]);
                 }
@@ -873,12 +964,26 @@ impl ChannelFsi2d {
         }
         let max_speed_m_s = max_speed_lu_sq.sqrt() * self.velocity_scale_m_s;
 
-        let next_state = ChannelFsi2dState {
-            f: grid.f,
-            flag_displacement_m: q_new,
-        };
-        let e_old = self.stored_energy_j(old)?;
-        let e_new = self.stored_energy_j(&next_state)?;
+        // Validate finite populations before publishing into `out_state`.
+        for (i, cell) in grid.f.iter().enumerate() {
+            if !cell.iter().all(|v| v.is_finite()) {
+                return Err(ChannelFsiError::InvalidInput {
+                    field: "state.f",
+                    reason: format!("non-finite population at cell {i}"),
+                });
+            }
+        }
+        let e_old = self.stored_energy_of_populations(&old.f);
+        let e_new = self.stored_energy_of_populations(&grid.f);
+        if let Some(dst) = out_state {
+            if dst.f.len() == grid.f.len() {
+                dst.f.copy_from_slice(&grid.f);
+            } else {
+                dst.f.clear();
+                dst.f.extend_from_slice(&grid.f);
+            }
+            dst.flag_displacement_m = q_new;
+        }
         let stored_change_j = e_new - e_old;
         let w_struct_in = effort_struct_n * v_tip * dt_s;
         let w_pump_in = dp_meas_pa * q_in * dt_s;
@@ -912,7 +1017,7 @@ impl ChannelFsi2d {
             q_new,
             max_speed_m_s,
         ];
-        Ok((next_state, outputs, receipt))
+        Ok((outputs, receipt))
     }
 
     fn tangent_column(
@@ -941,8 +1046,8 @@ impl ChannelFsi2d {
         if col == 1 && inputs[1] <= h_base {
             // One-sided forward difference at Q_in = 0 boundary (Q_in >= 0).
             plus[1] += h_base;
-            let (_, y0, _) = self.eval_step(old, dt_s, inputs, cx)?;
-            let (_, y1, _) = self.eval_step(old, dt_s, &plus, cx)?;
+            let (y0, _) = self.eval_step_into(old, dt_s, inputs, None, cx)?;
+            let (y1, _) = self.eval_step_into(old, dt_s, &plus, None, cx)?;
             let inv_h = 1.0 / h_base;
             let mut deriv = [0.0; 3 + FSI_PROBE_COUNT];
             for i in 0..deriv.len() {
@@ -952,8 +1057,8 @@ impl ChannelFsi2d {
         }
         plus[col] += h_base;
         minus[col] -= h_base;
-        let (_, y_plus, _) = self.eval_step(old, dt_s, &plus, cx)?;
-        let (_, y_minus, _) = self.eval_step(old, dt_s, &minus, cx)?;
+        let (y_plus, _) = self.eval_step_into(old, dt_s, &plus, None, cx)?;
+        let (y_minus, _) = self.eval_step_into(old, dt_s, &minus, None, cx)?;
         let inv_2h = 0.5 / h_base;
         let mut deriv = [0.0; 3 + FSI_PROBE_COUNT];
         for i in 0..deriv.len() {
@@ -1024,10 +1129,7 @@ impl Component for ChannelFsi2d {
                 ),
             });
         }
-        let (next_state, out_vals, receipt) = self.eval_step(old, dt_s, inputs, cx)?;
-        new.f.clear();
-        new.f.extend_from_slice(&next_state.f);
-        new.flag_displacement_m = next_state.flag_displacement_m;
+        let (out_vals, receipt) = self.eval_step_into(old, dt_s, inputs, Some(new), cx)?;
         outputs.copy_from_slice(&out_vals);
         Ok(Proposal::Step(receipt))
     }

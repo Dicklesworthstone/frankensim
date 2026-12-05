@@ -533,6 +533,47 @@ pub(crate) fn body_generation_j_k(
     }
 }
 
+/// Same as [`body_generation_j_k`] over raw canonical CSR slices, avoiding
+/// re-assembly when the endpoint stiffness values are already cached.
+#[cfg(any(test, feature = "component"))]
+pub(crate) fn body_generation_pattern_j_k(
+    cx: &Cx<'_>,
+    indptr: &[usize],
+    indices: &[usize],
+    values: &[f64],
+    temperature: &[f64],
+    dt_s: f64,
+) -> Result<f64, crate::ConductionError> {
+    use crate::ConductionError;
+    let sum = || -> Result<f64, EnthalpyError> {
+        let mut conduction = Sum::default();
+        for (vertex, &ti) in temperature.iter().enumerate() {
+            if vertex % ASSEMBLY_TILE == 0 {
+                poll(cx, vertex)?;
+            }
+            let start = indptr[vertex];
+            let end = indptr[vertex + 1];
+            for (&column, &entry) in indices[start..end].iter().zip(&values[start..end]) {
+                if column != vertex {
+                    conduction.add(pair_generation(0.5 * entry, ti, temperature[column])?)?;
+                }
+            }
+        }
+        finite(dt_s * conduction.total()?)
+    };
+    match sum() {
+        Ok(generated) if generated < 0.0 => Err(ConductionError::NegativeEntropyGeneration {
+            generated_j_per_k: generated,
+        }),
+        Ok(generated) => Ok(generated),
+        Err(EnthalpyError::Conduction(error)) => Err(error),
+        Err(_) => Err(ConductionError::NonFinite {
+            field: "body entropy generation",
+            bits: f64::NAN.to_bits(),
+        }),
+    }
+}
+
 pub(super) fn evaluate(
     context: &StepContext<'_, '_, '_, '_>,
     h: &[f64],

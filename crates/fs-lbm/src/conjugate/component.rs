@@ -28,6 +28,8 @@
 
 #![deny(unsafe_code)]
 
+use core::cell::RefCell;
+use core::fmt;
 use core::num::NonZeroUsize;
 
 use fs_blake3::DomainHasher;
@@ -39,7 +41,9 @@ use fs_ports::component::{
 };
 
 use super::domain::{FluidProperties, SolidMaterial, Voxel, VoxelDomain};
-use super::energy::{EnergyConfig, EnergySolution, ThermalFace, ThermalSetup, solve_energy};
+use super::energy::{
+    CachedTransientEnergy, EnergyConfig, EnergySolution, ThermalFace, ThermalSetup, solve_energy,
+};
 use super::flow::FlowField;
 use super::simple::{SimpleConfig, simple_flow};
 use super::transient::{energy_step, heat_capacity};
@@ -103,7 +107,6 @@ impl VoxelChtState {
 
 /// Voxel conjugate heat-transfer domain exposed on the frozen v1
 /// [`Component`] + [`PortTangent`] contract.
-#[derive(Debug, Clone)]
 pub struct VoxelChtDomain {
     domain: VoxelDomain,
     fluid: FluidProperties,
@@ -121,6 +124,46 @@ pub struct VoxelChtDomain {
     ports: [PortSpec; 4],
     layout: PortLayout,
     identity_digest: [u64; 4],
+    cached_transient: RefCell<Option<CachedTransientEnergy>>,
+}
+
+impl fmt::Debug for VoxelChtDomain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VoxelChtDomain")
+            .field("domain", &self.domain)
+            .field("fluid", &self.fluid)
+            .field("solids", &self.solids)
+            .field("energy_config", &self.energy_config)
+            .field("base_face", &self.base_face)
+            .field("inflow_face", &self.inflow_face)
+            .field("outflow_face", &self.outflow_face)
+            .field("reynolds_number", &self.reynolds_number)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for VoxelChtDomain {
+    fn clone(&self) -> Self {
+        Self {
+            domain: self.domain.clone(),
+            fluid: self.fluid,
+            solids: self.solids.clone(),
+            flow: self.flow.clone(),
+            base_setup: self.base_setup.clone(),
+            energy_config: self.energy_config,
+            capacity_j_k: self.capacity_j_k.clone(),
+            solids_present: self.solids_present,
+            source_weights: self.source_weights.clone(),
+            base_face: self.base_face,
+            inflow_face: self.inflow_face,
+            outflow_face: self.outflow_face,
+            reynolds_number: self.reynolds_number,
+            ports: self.ports.clone(),
+            layout: self.layout.clone(),
+            identity_digest: self.identity_digest,
+            cached_transient: RefCell::new(None),
+        }
+    }
 }
 
 impl VoxelChtDomain {
@@ -262,6 +305,7 @@ impl VoxelChtDomain {
             ports,
             layout,
             identity_digest,
+            cached_transient: RefCell::new(None),
         })
     }
 
@@ -449,13 +493,22 @@ impl VoxelChtDomain {
         Ok(setup)
     }
 
-    fn eval_outputs(
+    fn stored_energy_of_temperatures(&self, temperatures: &[f64]) -> f64 {
+        self.capacity_j_k
+            .iter()
+            .zip(temperatures)
+            .map(|(c, t)| c * t)
+            .sum()
+    }
+
+    fn eval_outputs_into(
         &self,
         old: &VoxelChtState,
         dt_s: f64,
         inputs: &[f64],
+        out_state: Option<&mut VoxelChtState>,
         cx: &Cx<'_>,
-    ) -> Result<(VoxelChtState, [f64; 3 + CHT_PROBE_COUNT], Receipt), ChtError> {
+    ) -> Result<([f64; 3 + CHT_PROBE_COUNT], Receipt), ChtError> {
         if cx.cancel_gate().is_requested() {
             return Err(ChtError::Cancelled);
         }
@@ -472,6 +525,94 @@ impl VoxelChtDomain {
             });
         }
         let (t_base_k, t_inlet_k, q_source_w) = (inputs[0], inputs[1], inputs[2]);
+        finite_positive("cht.base_heat.temperature_k", t_base_k)?;
+        finite_positive("cht.convection_sink.temperature_k", t_inlet_k)?;
+        finite("cht.source_heat.power_w", q_source_w)?;
+
+        {
+            let mut slot = self.cached_transient.borrow_mut();
+            let needs_build = !slot
+                .as_ref()
+                .is_some_and(|cached| cached.matches_dt(dt_s));
+            if needs_build {
+                *slot = CachedTransientEnergy::build(
+                    &self.domain,
+                    &self.fluid,
+                    &self.solids,
+                    &self.flow,
+                    &self.base_setup,
+                    &self.energy_config,
+                    &self.capacity_j_k,
+                    self.base_face,
+                    self.inflow_face,
+                    self.outflow_face,
+                    dt_s,
+                    cx.cancel_gate(),
+                )?;
+            }
+            if let Some(cached) = slot.as_mut() {
+                let out_vec = out_state.map(|s| &mut s.temperature_k);
+                let step_out = cached.solve_into(
+                    &self.domain,
+                    &self.fluid,
+                    &self.flow,
+                    &self.base_setup,
+                    &self.energy_config,
+                    &self.capacity_j_k,
+                    &self.source_weights,
+                    self.solids_present,
+                    self.base_face,
+                    self.inflow_face,
+                    self.outflow_face,
+                    &old.temperature_k,
+                    t_base_k,
+                    t_inlet_k,
+                    q_source_w,
+                    out_vec,
+                    cx.cancel_gate(),
+                )?;
+                let solved_t = cached.temperature();
+                let q_base_in = self.base_face_inflow_w(solved_t, t_base_k);
+                let q_air_in = -(step_out.boundary_outflow_j / dt_s) - q_base_in;
+                let t_src: f64 = self
+                    .source_weights
+                    .iter()
+                    .zip(solved_t)
+                    .map(|(w, t)| w * t)
+                    .sum();
+                let max_solid = if self.solids_present {
+                    step_out.max_solid_temperature_k
+                } else {
+                    step_out.max_temperature_k
+                };
+                let e_old = self.stored_energy_of_temperatures(&old.temperature_k);
+                let e_new = self.stored_energy_of_temperatures(solved_t);
+                let port_scale = dt_s * (q_base_in.abs() + q_air_in.abs() + q_source_w.abs());
+                let energy_tol =
+                    1024.0 * f64::EPSILON * (e_old.abs() + e_new.abs() + port_scale + 1.0)
+                        + 4.0 * step_out.closure_j.abs();
+                let receipt = Receipt {
+                    stored_change_j: step_out.stored_energy_change_j,
+                    dissipated_j: 0.0,
+                    numerical_loss_j: -step_out.closure_j,
+                    entropy_generated_j_per_k: 0.0,
+                    energy_tolerance_j: energy_tol,
+                    residual: step_out.relative_residual,
+                    tolerance: self.energy_config.tolerance,
+                };
+                let outputs = [
+                    q_base_in,
+                    q_air_in,
+                    t_src,
+                    max_solid,
+                    step_out.max_temperature_k,
+                    q_base_in,
+                    step_out.advective_outflow_w,
+                ];
+                return Ok((outputs, receipt));
+            }
+        }
+
         let setup = self.build_step_setup(t_base_k, t_inlet_k, q_source_w)?;
         let storage: Vec<f64> = self.capacity_j_k.iter().map(|c| c / dt_s).collect();
         let (sol, rec) = energy_step(
@@ -503,11 +644,12 @@ impl VoxelChtDomain {
             rec.max_temperature_k
         };
 
-        let next_state = VoxelChtState {
-            temperature_k: sol.temperature,
-        };
-        let e_old = self.stored_energy_j(old)?;
-        let e_new = self.stored_energy_j(&next_state)?;
+        let e_old = self.stored_energy_of_temperatures(&old.temperature_k);
+        let e_new = self.stored_energy_of_temperatures(&sol.temperature);
+        if let Some(dst) = out_state {
+            dst.temperature_k.clear();
+            dst.temperature_k.extend_from_slice(&sol.temperature);
+        }
         let port_scale = dt_s * (q_base_in.abs() + q_air_in.abs() + q_source_w.abs());
         let energy_tol = 1024.0 * f64::EPSILON * (e_old.abs() + e_new.abs() + port_scale + 1.0)
             + 4.0 * rec.closure_j.abs();
@@ -530,7 +672,7 @@ impl VoxelChtDomain {
             q_base_in,
             sol.report.balance.advective_outflow_w,
         ];
-        Ok((next_state, outputs, receipt))
+        Ok((outputs, receipt))
     }
 
     fn tangent_column(
@@ -546,8 +688,8 @@ impl VoxelChtDomain {
         let mut minus = plus;
         plus[col] += h;
         minus[col] -= h;
-        let (_, y_plus, _) = self.eval_outputs(old, dt_s, &plus, cx)?;
-        let (_, y_minus, _) = self.eval_outputs(old, dt_s, &minus, cx)?;
+        let (y_plus, _) = self.eval_outputs_into(old, dt_s, &plus, None, cx)?;
+        let (y_minus, _) = self.eval_outputs_into(old, dt_s, &minus, None, cx)?;
         let inv_2h = 0.5 / h;
         let mut deriv = [0.0; 3 + CHT_PROBE_COUNT];
         for i in 0..deriv.len() {
@@ -606,9 +748,7 @@ impl Component for VoxelChtDomain {
                 ),
             });
         }
-        let (next_state, out_vals, receipt) = self.eval_outputs(old, dt_s, inputs, cx)?;
-        new.temperature_k.clear();
-        new.temperature_k.extend_from_slice(&next_state.temperature_k);
+        let (out_vals, receipt) = self.eval_outputs_into(old, dt_s, inputs, Some(new), cx)?;
         outputs.copy_from_slice(&out_vals);
         Ok(Proposal::Step(receipt))
     }

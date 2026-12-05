@@ -13,6 +13,8 @@ layer = "L6"
 [features]
 # Opt in to spatial FE thermal bodies and nonmatching contact in assembly files.
 conduction-slices = ["fs-system/conduction-slices"]
+# Opt in to voxel CHT and 2-D LBM FSI components in assembly files.
+cht-slices = ["fs-system/cht-slices"]
 
 [dependencies]
 fs-alloc = { path = "../fs-alloc" }

@@ -274,12 +274,72 @@ pub fn jacobi_eigh(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 mod jacobi_fma;
 
+/// Allocation-free variant of [`jacobi_eigh`] writing sorted eigenvalues and
+/// column-major eigenvectors into caller-owned scratch slices.
+///
+/// # Panics
+/// Panics if any slice length does not match `n` or `n * n` or if `n` exceeds
+/// the Jacobi workspace cap.
+#[allow(clippy::too_many_arguments)]
+pub fn jacobi_eigh_into(
+    a: &[f64],
+    n: usize,
+    evals: &mut [f64],
+    evecs: &mut [f64],
+    work_m: &mut [f64],
+    work_v: &mut [f64],
+    work_col: &mut [f64],
+    order: &mut [usize],
+) {
+    let admission =
+        admit_jacobi_eigh(n).expect("Jacobi aggregate workspace must fit the practical work cap");
+    let square = admission.matrix_entries();
+    assert_eq!(a.len(), square, "a must be n*n = {square}");
+    assert_eq!(evals.len(), n, "evals must have length {n}");
+    assert_eq!(evecs.len(), square, "evecs must be n*n = {square}");
+    assert_eq!(work_m.len(), square, "work_m must be n*n = {square}");
+    assert_eq!(work_v.len(), square, "work_v must be n*n = {square}");
+    assert_eq!(work_col.len(), n, "work_col must have length {n}");
+    assert_eq!(order.len(), n, "order must have length {n}");
+    jacobi_eigh_body_into(a, n, evals, evecs, work_m, work_v, work_col, order);
+}
+
 #[inline(always)]
 fn jacobi_eigh_body(a: &[f64], n: usize, square: usize) -> (Vec<f64>, Vec<f64>) {
-    let mut m = a.to_vec();
-    // Store eigenvectors contiguously for rotations and emit them as columns.
+    let mut m = vec![0.0f64; square];
     let mut v = vec![0.0f64; square];
     let mut pivot_column = vec![0.0f64; n];
+    let mut order = vec![0usize; n];
+    let mut evals = vec![0.0f64; n];
+    let mut evecs = vec![0.0f64; square];
+    jacobi_eigh_body_into(
+        a,
+        n,
+        &mut evals,
+        &mut evecs,
+        &mut m,
+        &mut v,
+        &mut pivot_column,
+        &mut order,
+    );
+    (evals, evecs)
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn jacobi_eigh_body_into(
+    a: &[f64],
+    n: usize,
+    evals: &mut [f64],
+    evecs: &mut [f64],
+    m: &mut [f64],
+    v: &mut [f64],
+    pivot_column: &mut [f64],
+    order: &mut [usize],
+) {
+    m.copy_from_slice(a);
+    // Store eigenvectors contiguously for rotations and emit them as columns.
+    v.fill(0.0);
     for i in 0..n {
         v[i * n + i] = 1.0;
     }
@@ -342,21 +402,19 @@ fn jacobi_eigh_body(a: &[f64], n: usize, square: usize) -> (Vec<f64>, Vec<f64>) 
         }
     }
     // Sort ascending, lowest original index first on ties.
-    let mut order: Vec<usize> = (0..n).collect();
-    let mut vals = pivot_column;
-    for (i, value) in vals.iter_mut().enumerate() {
+    for (i, slot) in order.iter_mut().enumerate() {
+        *slot = i;
+    }
+    for (i, value) in pivot_column.iter_mut().enumerate() {
         *value = m[i * n + i];
     }
-    order.sort_by(|&x, &y| vals[x].total_cmp(&vals[y]).then(x.cmp(&y)));
-    let mut evals = vec![0.0f64; n];
-    let mut evecs = vec![0.0f64; square];
+    order.sort_by(|&x, &y| pivot_column[x].total_cmp(&pivot_column[y]).then(x.cmp(&y)));
     for (slot, &src) in order.iter().enumerate() {
-        evals[slot] = vals[src];
+        evals[slot] = pivot_column[src];
         for i in 0..n {
             evecs[i * n + slot] = v[src * n + i];
         }
     }
-    (evals, evecs)
 }
 
 // ---------------------------------------------------------------------------

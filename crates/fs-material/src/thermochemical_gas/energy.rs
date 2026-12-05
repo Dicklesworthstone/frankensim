@@ -262,8 +262,8 @@ pub struct IsochoricGasParcel {
     model: ThermochemicalGasModel,
     base_point: Arc<QueryPoint>,
     numeric: GasTransportFields,
-    point_cache: OnceLock<QueryPoint>,
-    resolved: OnceLock<ResolvedThermochemicalGasState>,
+    point_cache: OnceLock<Arc<QueryPoint>>,
+    resolved: OnceLock<Arc<ResolvedThermochemicalGasState>>,
     mass_kg: f64,
     volume_m3: f64,
 }
@@ -277,13 +277,13 @@ impl Clone for IsochoricGasParcel {
             point_cache: self
                 .point_cache
                 .get()
-                .cloned()
-                .map_or_else(OnceLock::new, OnceLock::from),
+                .map(|p| OnceLock::from(Arc::clone(p)))
+                .unwrap_or_default(),
             resolved: self
                 .resolved
                 .get()
-                .cloned()
-                .map_or_else(OnceLock::new, OnceLock::from),
+                .map(|s| OnceLock::from(Arc::clone(s)))
+                .unwrap_or_default(),
             mass_kg: self.mass_kg,
             volume_m3: self.volume_m3,
         }
@@ -349,13 +349,13 @@ impl IsochoricGasParcel {
             internal_energy: state.specific_internal_energy_j_kg(),
             enthalpy: state.specific_enthalpy_j_kg(),
         };
-        let base_point = Arc::new(point.clone());
+        let base_point = Arc::new(point);
         Self {
             model,
-            base_point,
+            base_point: Arc::clone(&base_point),
             numeric,
-            point_cache: OnceLock::from(point),
-            resolved: OnceLock::from(state),
+            point_cache: OnceLock::from(base_point),
+            resolved: OnceLock::from(Arc::new(state)),
             mass_kg,
             volume_m3,
         }
@@ -390,9 +390,10 @@ impl IsochoricGasParcel {
             internal_energy: state.specific_internal_energy_j_kg(),
             enthalpy: state.specific_enthalpy_j_kg(),
         };
-        self.base_point = Arc::new(point.clone());
-        self.point_cache = OnceLock::from(point);
-        self.resolved = OnceLock::from(state);
+        let base_point = Arc::new(point);
+        self.base_point = Arc::clone(&base_point);
+        self.point_cache = OnceLock::from(base_point);
+        self.resolved = OnceLock::from(Arc::new(state));
     }
 
     /// Initialize from a source-resolved temperature/pressure and explicit
@@ -410,11 +411,15 @@ impl IsochoricGasParcel {
     /// fast-admitted discrete-gradient endpoints.
     #[must_use]
     pub fn state(&self) -> &ResolvedThermochemicalGasState {
-        self.resolved.get_or_init(|| {
-            self.model
-                .evaluate(self.point())
-                .expect("verified fast-path gas parcel passed exact source/transport admission")
-        })
+        self.resolved
+            .get_or_init(|| {
+                Arc::new(
+                    self.model
+                        .evaluate(self.point())
+                        .expect("verified fast-path gas parcel passed exact source/transport admission"),
+                )
+            })
+            .as_ref()
     }
     /// Verified numerical gas state without materializing full transport receipts.
     #[must_use]
@@ -437,14 +442,18 @@ impl IsochoricGasParcel {
     /// Complete updated material conditions, including untouched extra axes.
     #[must_use]
     pub fn point(&self) -> &QueryPoint {
-        self.point_cache.get_or_init(|| {
-            updated_point(
-                &self.base_point,
-                self.numeric.state.temperature,
-                self.numeric.state.pressure,
-            )
-            .expect("verified fast-path gas parcel coordinates are valid")
-        })
+        self.point_cache
+            .get_or_init(|| {
+                Arc::new(
+                    updated_point(
+                        &self.base_point,
+                        self.numeric.state.temperature,
+                        self.numeric.state.pressure,
+                    )
+                    .expect("verified fast-path gas parcel coordinates are valid"),
+                )
+            })
+            .as_ref()
     }
 
     /// Append the words that name this parcel as a reference: its model
@@ -542,8 +551,8 @@ impl IsochoricGasParcel {
             model: self.model.clone(),
             base_point: Arc::clone(&self.base_point),
             numeric,
-            point_cache: OnceLock::from(point),
-            resolved: OnceLock::from(state),
+            point_cache: OnceLock::from(Arc::new(point)),
+            resolved: OnceLock::from(Arc::new(state)),
             mass_kg: self.mass_kg,
             volume_m3,
         })

@@ -18,9 +18,10 @@ use crate::spatial_loads::internal_impulse::{
         network::{
             driven::DrivenViscousNetworkLimits,
             relaxation::{
-                PreparedRelaxationNetwork, RelaxationNetworkError, RelaxationNetworkLink,
-                RelaxationNetworkMemory, RelaxationNetworkReceipt, branch_count,
-                memory_energy_change_retained, planned_costs, stated_coordinates,
+                PreparedRelaxationNetwork, PreparedRelaxationStepScratch, RelaxationHalfOut,
+                RelaxationNetworkError, RelaxationNetworkLink, RelaxationNetworkMemory,
+                RelaxationNetworkReceipt, branch_count, memory_energy_change_retained,
+                planned_costs, prepare_and_advance_relaxation_into, stated_coordinates,
             },
         },
     },
@@ -527,4 +528,254 @@ fn step_network(
     };
     poll(&mut cancelled)?;
     Ok(result)
+}
+
+#[derive(Default)]
+pub(crate) struct RelaxationMotionScratch {
+    poses: Vec<Pose>,
+    commands: Vec<[f64; 6]>,
+    drifted: Vec<RigidBodyState>,
+    pub(crate) initial: RelaxationHalfOut,
+    pub(crate) endpoint: RelaxationHalfOut,
+    pub(crate) connector_dissipation_j: Vec<f64>,
+    pub(crate) connector_actuator_work_j: Vec<f64>,
+    source: PreparedRelaxationStepScratch,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RelaxationMotionSummary {
+    pub(crate) mechanical_energy_change_j: f64,
+    pub(crate) work_heat_residual_j: f64,
+    pub(crate) dissipated_energy_j: f64,
+}
+
+fn reuse_vec<T>(vec: &mut Vec<T>, needed: usize) -> Result<(), InternalWrenchNetworkError> {
+    vec.clear();
+    if vec.capacity() < needed {
+        vec.try_reserve(needed)
+            .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+    }
+    Ok(())
+}
+
+/// Allocation-free warm-step twin of [`step_relaxation_network_with_loads`] /
+/// [`step_relaxation_network_with_loads_and_kinetics`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_relaxation_network_with_loads_into(
+    states: &[RigidBodyState],
+    properties: &[MassProperties],
+    links: &[RelaxationNetworkLink],
+    memory: &[Vec<[f64; 6]>],
+    efforts: &[HeldInternalEffort],
+    kinetics: Option<HeldRelaxationKinetics<'_>>,
+    loads: HeldExternalLoads<'_>,
+    duration_s: f64,
+    controls: RelaxationNetworkMotionControls,
+    scratch: &mut RelaxationMotionScratch,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<RelaxationMotionSummary, RelaxationNetworkMotionError> {
+    let loads = BodyLoads::Held(loads);
+    poll(&mut cancelled)?;
+    if !duration_s.is_finite() || duration_s <= 0.0 {
+        return Err(DynamicsError::InvalidStepDuration.into());
+    }
+    let half = 0.5 * duration_s;
+    if half == 0.0 || 2.0 * half != duration_s {
+        return Err(InternalWrenchStepError::UnrepresentableImpulse.into());
+    }
+    if states.len() != properties.len() || links.len() != efforts.len() {
+        return Err(RelaxationNetworkError::Invalid(
+            "matching original body/inertia banks and one effort per connector required",
+        )
+        .into());
+    }
+    loads.check_count(states.len())?;
+    let (n, e) = (states.len(), links.len());
+    admit_limit(
+        "bodies",
+        n as u128,
+        controls.limits.source.maximum_bodies as u128,
+    )?;
+    admit_limit(
+        "connectors",
+        e as u128,
+        controls.limits.source.maximum_connectors as u128,
+    )?;
+    for link in links {
+        poll(&mut cancelled)?;
+        if link.viscous.bodies[0] == link.viscous.bodies[1]
+            || link.viscous.bodies.iter().any(|&i| i >= n)
+        {
+            return Err(RelaxationNetworkError::Invalid(
+                "every connector requires two distinct existing original bodies",
+            )
+            .into());
+        }
+    }
+    let (branches, stated) = (branch_count(links)?, stated_coordinates(links));
+    admit_limit(
+        "branches",
+        branches as u128,
+        controls.limits.maximum_branches as u128,
+    )?;
+    let (source_bytes, source_terms) = planned_costs(n, e, branches, stated, half)?;
+    let bytes = source_bytes
+        + n as u128
+            * (2 * core::mem::size_of::<RigidBodyState>() + core::mem::size_of::<Pose>()) as u128
+        + e as u128
+            * (4 * core::mem::size_of::<[f64; 6]>() + 8 * core::mem::size_of::<f64>()) as u128;
+    let bytes = bytes
+        + branches as u128 * (4 * core::mem::size_of::<[f64; 6]>()) as u128
+        + e as u128 * (2 * core::mem::size_of::<Vec<[f64; 6]>>()) as u128;
+    let terms = 2 * source_terms;
+    admit_limit(
+        "live bytes",
+        bytes,
+        controls.limits.source.maximum_live_bytes as u128,
+    )?;
+    admit_limit(
+        "preparation terms",
+        terms,
+        controls.limits.source.maximum_preparation_terms as u128,
+    )?;
+    if let Some(kinetics) = kinetics {
+        kinetics.validate(links)?;
+    }
+    let source_limits = RelaxationNetworkLimits {
+        source: DrivenViscousNetworkLimits {
+            maximum_bodies: n,
+            maximum_connectors: e,
+            maximum_live_bytes: source_bytes as usize,
+            maximum_preparation_terms: source_terms as u64,
+        },
+        maximum_branches: branches,
+    };
+    reuse_vec(&mut scratch.poses, n)?;
+    scratch.poses.extend(states.iter().map(|s| s.pose()));
+    reuse_vec(&mut scratch.commands, e)?;
+    scratch.commands.resize(e, [0.0; 6]);
+    for (i, link) in links.iter().enumerate() {
+        poll(&mut cancelled)?;
+        scratch.commands[i] = efforts[i].in_first_frame(states[link.viscous.bodies[0]])?;
+    }
+    prepare_and_advance_relaxation_into(
+        &scratch.poses,
+        properties,
+        links,
+        kinetics,
+        half,
+        source_limits,
+        states,
+        memory,
+        &scratch.commands,
+        controls.source,
+        &mut scratch.source,
+        &mut scratch.initial,
+        &mut cancelled,
+    )?;
+    reuse_vec(&mut scratch.drifted, n)?;
+    let mut external = LoadChange::ZERO;
+    let mut drift_energy = Dd::ZERO;
+    let origin = controls.source.impulse.angular_origin_world_m;
+    for i in 0..n {
+        poll(&mut cancelled)?;
+        let before = scratch.initial.states_after[i];
+        let (step, load) =
+            loads.step(i, before, properties[i], duration_s, origin, &mut cancelled)?;
+        let after = step.state_after;
+        let mut change = state_change(before, after, properties[i], origin)?;
+        let mut kinetic = RigidKineticEnergyChange::new();
+        kinetic.add_body(properties[i], before, after)?;
+        change.energy = kinetic.finish_retained()?;
+        accept(
+            load.residual(change),
+            load.work(),
+            controls.source.impulse,
+            Some(i),
+        )?;
+        drift_energy = drift_energy + change.energy - load.work();
+        external = external.add(load);
+        scratch.poses[i] = after.pose();
+        scratch.drifted.push(after);
+    }
+    for (i, link) in links.iter().enumerate() {
+        poll(&mut cancelled)?;
+        scratch.commands[i] = efforts[i].in_first_frame(scratch.drifted[link.viscous.bodies[0]])?;
+    }
+    prepare_and_advance_relaxation_into(
+        &scratch.poses,
+        properties,
+        links,
+        kinetics,
+        half,
+        source_limits,
+        &scratch.drifted,
+        &scratch.initial.memory_after,
+        &scratch.commands,
+        controls.source,
+        &mut scratch.source,
+        &mut scratch.endpoint,
+        &mut cancelled,
+    )?;
+    let mut total = Change {
+        linear: [Dd::ZERO; 3],
+        angular: [Dd::ZERO; 3],
+        energy: Dd::ZERO,
+    };
+    let mut kinetic = RigidKineticEnergyChange::new();
+    for i in 0..n {
+        poll(&mut cancelled)?;
+        let after = scratch.endpoint.states_after[i];
+        let change = state_change(states[i], after, properties[i], origin)?;
+        total.linear = add(total.linear, change.linear);
+        total.angular = add(total.angular, change.angular);
+        kinetic.add_body(properties[i], states[i], after)?;
+    }
+    total.energy = kinetic.finish_retained()?;
+    let heat = Dd::from_f64(scratch.initial.dissipated_energy_j)
+        + Dd::from_f64(scratch.endpoint.dissipated_energy_j);
+    let work = Dd::from_f64(scratch.initial.actuator_work_j)
+        + Dd::from_f64(scratch.endpoint.actuator_work_j);
+    let memory_change = memory_energy_change_retained(memory, &scratch.endpoint.memory_after)?;
+    let residual = external.residual(total);
+    accept(
+        residual,
+        external.work() + work - heat - memory_change,
+        controls.source.impulse,
+        None,
+    )?;
+    reuse_vec(&mut scratch.connector_dissipation_j, e)?;
+    reuse_vec(&mut scratch.connector_actuator_work_j, e)?;
+    for i in 0..e {
+        poll(&mut cancelled)?;
+        scratch.connector_dissipation_j.push(finite(
+            (Dd::from_f64(scratch.initial.connector_dissipation_j[i])
+                + Dd::from_f64(scratch.endpoint.connector_dissipation_j[i]))
+            .to_f64(),
+        )?);
+        scratch.connector_actuator_work_j.push(finite(
+            (Dd::from_f64(scratch.initial.connector_actuator_work_j[i])
+                + Dd::from_f64(scratch.endpoint.connector_actuator_work_j[i]))
+            .to_f64(),
+        )?);
+    }
+    let _ = finite(work.to_f64())?;
+    let dissipated_energy_j = finite(heat.to_f64())?;
+    let _ = finite(total.energy.to_f64())?;
+    let _ = finite(memory_change.to_f64())?;
+    let _ = external.receipt()?;
+    let _ = finite((-external.gravity_work).to_f64())?;
+    let mechanical_energy_change_j =
+        finite((total.energy - external.gravity_work + memory_change).to_f64())?;
+    let _ = finite(drift_energy.to_f64())?;
+    let _ = rounded(residual.linear)?;
+    let _ = rounded(residual.angular)?;
+    let work_heat_residual_j =
+        finite((total.energy + memory_change + heat - work - external.work()).to_f64())?;
+    poll(&mut cancelled)?;
+    Ok(RelaxationMotionSummary {
+        mechanical_energy_change_j,
+        work_heat_residual_j,
+        dissipated_energy_j,
+    })
 }

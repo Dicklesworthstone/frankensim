@@ -281,6 +281,19 @@ pub(crate) fn element_conduction_action(
     )
 }
 
+/// Weak residual load `V · gᵀ_a q` for a constant element flux vector `q`.
+pub(crate) fn element_weak_load(
+    mesh: &ConductionMesh,
+    element: usize,
+    flux: [f64; 3],
+) -> [f64; 4] {
+    element::weak_load(
+        mesh.element_volume(element),
+        &mesh.geometry().grads[element],
+        flux,
+    )
+}
+
 /// Element-mean temperature — for P₁ this IS the exact element average
 /// of the discrete field, not an approximation of it.
 #[must_use]
@@ -293,7 +306,7 @@ pub fn element_temperature(mesh: &ConductionMesh, element: usize, temperature: &
     sum / 4.0
 }
 
-fn conductivity_model<'a>(
+pub(crate) fn conductivity_model<'a>(
     material: &'a ConductivityModel,
     assigned: Option<&'a ElementMaterials>,
     element: usize,

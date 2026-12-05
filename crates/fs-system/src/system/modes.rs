@@ -1260,6 +1260,17 @@ impl System {
             }
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
             let (inp_r, out_r) = (self.node_inputs(node), self.node_outputs(node));
+            let mut any_consumer = false;
+            for &row_index in unknowns {
+                self.drivers[row_index].gradient(&self.outputs, grad);
+                if grad.iter().any(|&(src, slope)| out_r.contains(&src) && slope != 0.0) {
+                    any_consumer = true;
+                    break;
+                }
+            }
+            if !any_consumer {
+                continue;
+            }
             d_in.clear();
             d_in.resize(inp_r.len(), 0.0);
             d_in[col_index - inp_r.start] = 1.0;

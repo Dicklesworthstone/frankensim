@@ -52,6 +52,7 @@
 //! unresolved moving geometry) are unchanged by the wrapping.
 
 use core::num::NonZeroUsize;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use fs_exec::Cx;
@@ -65,9 +66,10 @@ use crate::spatial_loads::internal_impulse::viscous::PassiveBushingMatrix;
 use crate::spatial_loads::internal_impulse::viscous::network::ViscousNetworkLink;
 use crate::spatial_loads::internal_motion::HeldExternalLoads;
 use crate::spatial_loads::internal_motion::viscous::network::{
-    ViscousNetworkMotionControls, ViscousNetworkMotionError, step_viscous_network_with_loads,
+    ViscousNetworkMotionControls, ViscousNetworkMotionError, ViscousNetworkStepScratch,
+    step_viscous_network_with_loads_into,
 };
-use crate::{DynamicsError, Gravity, MassProperties, RigidBodyIntegrator, RigidBodyState};
+use crate::{DynamicsError, Gravity, MassProperties, RigidBodyIntegrator, RigidBodyState, Wrench};
 
 /// Why a [`ViscousNetwork`] could not be built.
 #[derive(Debug, Clone, PartialEq)]
@@ -233,8 +235,14 @@ impl From<DynamicsError> for ViscousNetworkRefusal {
     }
 }
 
+#[derive(Default)]
+struct ViscousComponentScratch {
+    wrenches: Vec<Wrench>,
+    shifted: Vec<ViscousNetworkLink>,
+    step: ViscousNetworkStepScratch,
+}
+
 /// Rigid bodies joined by passive viscous connectors, stepped by their owner.
-#[derive(Debug, Clone)]
 pub struct ViscousNetwork {
     properties: Vec<MassProperties>,
     links: Vec<ViscousNetworkLink>,
@@ -244,6 +252,36 @@ pub struct ViscousNetwork {
     /// The body torque ports, in the order of their ports.
     torques: Vec<super::TorquePort>,
     ports: Vec<PortSpec>,
+    scratch: RefCell<ViscousComponentScratch>,
+}
+
+impl core::fmt::Debug for ViscousNetwork {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ViscousNetwork")
+            .field("properties", &self.properties)
+            .field("links", &self.links)
+            .field("gravity", &self.gravity)
+            .field("controls", &self.controls)
+            .field("law", &self.law)
+            .field("torques", &self.torques)
+            .field("ports", &self.ports)
+            .finish()
+    }
+}
+
+impl Clone for ViscousNetwork {
+    fn clone(&self) -> Self {
+        Self {
+            properties: self.properties.clone(),
+            links: self.links.clone(),
+            gravity: self.gravity,
+            controls: self.controls,
+            law: self.law.clone(),
+            torques: self.torques.clone(),
+            ports: self.ports.clone(),
+            scratch: RefCell::new(ViscousComponentScratch::default()),
+        }
+    }
 }
 
 impl ViscousNetwork {
@@ -299,6 +337,7 @@ impl ViscousNetwork {
             law: None,
             torques: Vec::new(),
             ports,
+            scratch: RefCell::new(ViscousComponentScratch::default()),
         })
     }
 
@@ -356,9 +395,13 @@ impl ViscousNetwork {
     }
 
     /// The connectors with the law's forms at the temperatures the signals
-    /// carry; nothing for a network without a law.
-    fn forms(&self, inputs: &[f64]) -> Result<Vec<ViscousNetworkLink>, ViscousNetworkRefusal> {
-        let mut shifted = Vec::new();
+    /// carry; writes into `shifted` without allocating once warmed.
+    fn forms_into(
+        &self,
+        inputs: &[f64],
+        shifted: &mut Vec<ViscousNetworkLink>,
+    ) -> Result<(), ViscousNetworkRefusal> {
+        shifted.clear();
         if let Some(law) = &self.law {
             let first = 3 * self.properties.len() + self.links.len();
             let signals = &inputs[first..first + self.links.len()];
@@ -373,7 +416,7 @@ impl ViscousNetwork {
                 shifted.push(ViscousNetworkLink { damping, ..*link });
             }
         }
-        Ok(shifted)
+        Ok(())
     }
 
     /// Kinetic terms and gravity potential of one bank, as sizes for a
@@ -511,28 +554,31 @@ impl Component for ViscousNetwork {
                 return Err(ViscousNetworkRefusal::Temperature { connector, kelvin });
             }
         }
+        let mut scratch_guard = self.scratch.borrow_mut();
+        let scratch = &mut *scratch_guard;
         // The forms of the step: the built ones, or the law's at the
         // temperatures the signals carry.
-        let shifted = self.forms(inputs)?;
+        self.forms_into(inputs, &mut scratch.shifted)?;
         let links = if self.law.is_some() {
-            &shifted
+            scratch.shifted.as_slice()
         } else {
-            &self.links
+            self.links.as_slice()
         };
-        let wrenches = super::held_wrenches(bodies, &self.torques, inputs);
-        let step = step_viscous_network_with_loads(
+        super::held_wrenches_into(bodies, &self.torques, inputs, &mut scratch.wrenches);
+        let summary = step_viscous_network_with_loads_into(
             old,
             &self.properties,
             links,
             HeldExternalLoads {
-                wrenches: &wrenches,
+                wrenches: &scratch.wrenches,
                 gravity: self.gravity,
             },
             dt_s,
             self.controls,
+            &mut scratch.step,
             || cx.is_cancel_requested(),
         )?;
-        let after = step.states_after();
+        let after = scratch.step.endpoint_states.as_slice();
 
         // Work the kernel will book on the force ports, as a size.
         let mut paired_j = 0.0_f64;
@@ -555,7 +601,7 @@ impl Component for ViscousNetwork {
         // A connector's heat is a sum of two source integrals and is never
         // negative; a rounding residue below zero is not entropy destroyed.
         let (mut heat_terms_j, mut entropy_j_per_k) = (0.0_f64, 0.0_f64);
-        for (connector, &heat_j) in step.connector_dissipation_j.iter().enumerate() {
+        for (connector, &heat_j) in scratch.step.connector_dissipation_j.iter().enumerate() {
             outputs[3 * bodies + connector] = -heat_j / dt_s;
             heat_terms_j += heat_j.abs();
             entropy_j_per_k += heat_j.max(0.0) / heat_inputs[connector];
@@ -565,19 +611,20 @@ impl Component for ViscousNetwork {
             &super::Drift {
                 gravity: self.gravity,
                 properties: &self.properties,
-                starts: &step.half_sources[0].states_after,
-                wrenches: &wrenches,
+                starts: &scratch.step.initial_states,
+                wrenches: &scratch.wrenches,
                 dt_s,
             },
             inputs,
             outputs,
         )?;
-        let stored_change_j = step.mechanical_energy_change_j;
-        let residual_j = step.work_heat_residual_j;
-        let dissipated_j = step.dissipated_energy_j.max(0.0);
+        let stored_change_j = summary.mechanical_energy_change_j;
+        let residual_j = summary.work_heat_residual_j;
+        let dissipated_j = summary.dissipated_energy_j.max(0.0);
 
         new.clear();
         new.extend_from_slice(after);
+        drop(scratch_guard);
         let (_, terms_after_j) = self.energy(new)?;
 
         // The tolerance covers the kernel's f64 port products, the roundoff
