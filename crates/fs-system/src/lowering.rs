@@ -1815,6 +1815,7 @@ impl LoweringGraph {
 
     /// Mark a declared source index as consumed natively by a part or owner
     /// constructor, recording its [`SourceLoweringReceipt`] directly.
+    #[cfg_attr(not(feature = "slices"), allow(dead_code))]
     pub(crate) fn consume_source(&mut self, index: usize, receipt: SourceLoweringReceipt) {
         self.consumed_sources.insert(index, receipt);
     }
