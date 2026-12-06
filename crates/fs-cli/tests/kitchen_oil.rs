@@ -228,7 +228,6 @@ fn baskets(spans: &[(f64, f64, f64)]) -> JsonValue {
                 ),
                 ("mass_kg", n(0.68)),
                 ("t0_k", n(f_k(0.0))),
-                ("h_w_m2_k", n(900.0)),
             ]));
             t += every_min * 60.0;
         }

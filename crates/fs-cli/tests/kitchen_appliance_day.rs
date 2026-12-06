@@ -70,7 +70,6 @@ fn frozen_load(at_s: f64, basket: usize, lb: f64) -> FoodLoad {
         food: fries(),
         mass_kg: lb * LB_KG,
         t0_k: f_to_k(0.0),
-        h_w_m2_k: 900.0,
     }
 }
 

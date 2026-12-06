@@ -666,6 +666,7 @@ fn parse_load(
     card_dir: &Path,
 ) -> Result<FoodLoad, String> {
     let m = obj_of(v, p)?;
+    refuse_fry_h(m, p)?;
     let food = parse_food(req(m, "food", p)?, &format!("{p}.food"), cards, card_dir)?;
     Ok(FoodLoad {
         at_s: num_in(m, "at_s", p, 0.0, DAY_S)?,
@@ -674,8 +675,20 @@ fn parse_load(
         food,
         mass_kg: num_in(m, "mass_kg", p, 1.0e-3, 50.0)?,
         t0_k: num_in(m, "t0_k", p, 200.0, 400.0)?,
-        h_w_m2_k: num_in(m, "h_w_m2_k", p, 1.0, 5_000.0)?,
     })
+}
+
+/// Refuse a fried load that puts in its oil-side coefficient: the fryer computes it every step
+/// from its vat and the food's own steam (frankensim-jm0o9.2.8), and a request that still
+/// carries one must not be read as if it were used.
+pub(crate) fn refuse_fry_h(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<(), String> {
+    if field(m, "h_w_m2_k").is_some() {
+        return Err(format!(
+            "{p}.h_w_m2_k: a fried load's oil-side coefficient is computed from the vat and the \
+             food's own steam (frankensim-jm0o9.2.8); remove it"
+        ));
+    }
+    Ok(())
 }
 
 struct DayContext<'a> {
@@ -2273,6 +2286,20 @@ fn appliance_row(f: &FixtureDay, share_kw: f64, step_s: f64, cost: Option<f64>) 
                 ]),
             ));
         }
+        // A fryer's food streams, for the hood and the oil (frankensim-jm0o9.2.8): the steam its
+        // loads gave off into the oil, which leaves the open vat for the hood, and the oil they
+        // carried off, in the oil and on the lift. No reference measured them, so they carry no
+        // family's grade. A fryer is the one model with an oil to age.
+        if tot.oil_tpm_pct.is_some() {
+            pairs.push((
+                "fry_streams",
+                object(vec![
+                    ("basis", text(&basis_for("fryer-food-streams", ""))),
+                    ("steam_kg", num(round3(f.units * tot.food_water_out_kg))),
+                    ("oil_taken_kg", num(round3(f.units * tot.oil_uptake_kg))),
+                ]),
+            ));
+        }
     }
     object(pairs)
 }
@@ -3330,6 +3357,24 @@ mod tests {
 
     const STEP: f64 = 3.0;
 
+    /// A fried load that still puts in its oil-side coefficient is refused, naming the field and
+    /// the bead that made the fryer compute it (frankensim-jm0o9.2.8), rather than read as if
+    /// it were used.
+    #[test]
+    fn a_fried_load_that_puts_in_its_coefficient_is_refused() {
+        let load = JsonValue::Object(
+            [("h_w_m2_k".to_owned(), JsonValue::Number(900.0))]
+                .into_iter()
+                .collect(),
+        );
+        let err = parse_load(&load, "loads[0]", &mut BTreeMap::new(), Path::new("."))
+            .expect_err("a load with h_w_m2_k");
+        assert!(
+            err.starts_with("loads[0].h_w_m2_k: ") && err.contains("frankensim-jm0o9.2.8"),
+            "{err}"
+        );
+    }
+
     /// A pan base stated at the pot's own diameter is the graded default pan (it builds the same
     /// coil), and a base of another diameter stays the one stated.
     #[test]
@@ -3412,7 +3457,6 @@ mod tests {
             },
             mass_kg: lb * LB_KG,
             t0_k: f_to_k(0.0),
-            h_w_m2_k: 900.0,
         }
     }
 
@@ -3943,39 +3987,64 @@ mod tests {
     #[test]
     fn the_vat_ages_its_oil_by_its_kinetics_and_a_setback_or_switch_off_slows_it() {
         let s = gap_day(2.0 * 3_600.0);
-        let run = run_day_type(&s, "weekday", None).expect("day");
-        let base = run.fixtures[0].trace.as_ref().expect("trace");
-        let gain = base.totals.oil_tpm_pct.expect("fryer oil");
-        // The day's TPM is the oil card's Arrhenius oxidation and polymerisation integrated over
-        // the day's oil temperatures (each step at the temperature it starts from).
         let DayAppliance::Fryer(spec) = &s.models["fry"].appliance else {
             panic!("fryer");
         };
-        let oil = &spec.oil;
-        let lipid = spec.active_oil_kg * oil.lipid_mass_fraction;
-        let ffa = lipid * oil.ffa_fresh / (lipid + spec.coldzone_oil_kg);
-        let surface = spec.vat_width_m * spec.vat_depth_m;
-        let (mut t_prev, mut temp, mut tpm, mut hot_s) = (0.0, s.room_k, 0.0, 0.0);
-        for (&t, &next) in base.t_s.iter().zip(&base.medium_k) {
-            let rt = 8.314_462_618_153_24 * temp;
-            tpm += (oil.k_ox_s_inv
-                * (-oil.ea_ox_j_mol / rt).exp()
-                * oil.oxidation_surface_factor_kg_m2
-                * (surface / lipid)
-                + oil.k_poly_s_inv * (-oil.ea_poly_j_mol / rt).exp() * ffa)
-                * (t - t_prev);
-            if temp > spec.setpoint_k - 10.0 {
-                hot_s += t - t_prev;
+        // The oil card's Arrhenius oxidation and polymerisation of fresh oil at a full fill,
+        // integrated over a day's oil temperatures (each step at the temperature it starts
+        // from) [%], and the hours the oil was hot.
+        let kinetics = |trace: &DayTrace| {
+            let oil = &spec.oil;
+            let lipid = spec.active_oil_kg * oil.lipid_mass_fraction;
+            let ffa = lipid * oil.ffa_fresh / (lipid + spec.coldzone_oil_kg);
+            let surface = spec.vat_width_m * spec.vat_depth_m;
+            let (mut t_prev, mut temp, mut tpm, mut hot_s) = (0.0, s.room_k, 0.0, 0.0);
+            for (&t, &next) in trace.t_s.iter().zip(&trace.medium_k) {
+                let rt = 8.314_462_618_153_24 * temp;
+                tpm += (oil.k_ox_s_inv
+                    * (-oil.ea_ox_j_mol / rt).exp()
+                    * oil.oxidation_surface_factor_kg_m2
+                    * (surface / lipid)
+                    + oil.k_poly_s_inv * (-oil.ea_poly_j_mol / rt).exp() * ffa)
+                    * (t - t_prev);
+                if temp > spec.setpoint_k - 10.0 {
+                    hot_s += t - t_prev;
+                }
+                (t_prev, temp) = (t, next);
             }
-            (t_prev, temp) = (t, next);
-        }
+            (100.0 * tpm, hot_s / 3_600.0)
+        };
+        // With no food (the same day, its two loads left out) the day's TPM is exactly that.
+        let idle = schedule(vec![(
+            "fry",
+            fryer(350.0),
+            day(vec![(6.0 * 3_600.0, 14.0 * 3_600.0)], Vec::new()),
+        )]);
+        let run = run_day_type(&idle, "weekday", None).expect("idle day");
+        let trace = run.fixtures[0].trace.as_ref().expect("trace");
+        let idle_gain = trace.totals.oil_tpm_pct.expect("fryer oil");
+        let (idle_kinetics, idle_hot_h) = kinetics(trace);
         println!(
-            "oil vat day_gain_pct={gain:.4} kinetics_pct={:.4} hot_h={:.2} per_hot_h_pct={:.3}",
-            100.0 * tpm,
-            hot_s / 3_600.0,
-            gain / (hot_s / 3_600.0)
+            "oil vat idle day_gain_pct={idle_gain:.4} kinetics_pct={idle_kinetics:.4} \
+             hot_h={idle_hot_h:.2}"
         );
-        assert!((gain - 100.0 * tpm).abs() <= 1.0e-4 * gain);
+        assert!((idle_gain - idle_kinetics).abs() <= 1.0e-4 * idle_gain);
+        // With food it ages faster than that (frankensim-jm0o9.2.8): the food's steam hydrolyses
+        // the oil (more free fatty acids to polymerise) and the food takes oil out (the same
+        // surface oxidises less lipid). Declared before the run: under 5 %.
+        let run = run_day_type(&s, "weekday", None).expect("day");
+        let base = run.fixtures[0].trace.as_ref().expect("trace");
+        let gain = base.totals.oil_tpm_pct.expect("fryer oil");
+        let (fresh_kinetics, hot_h) = kinetics(base);
+        println!(
+            "oil vat day_gain_pct={gain:.4} fresh_oil_kinetics_pct={fresh_kinetics:.4} \
+             hot_h={hot_h:.2} per_hot_h_pct={:.3}",
+            gain / hot_h
+        );
+        assert!(
+            gain > fresh_kinetics && gain < 1.05 * fresh_kinetics,
+            "{gain} against {fresh_kinetics}"
+        );
         // The advisor's setback and switch-off days age the oil less.
         let a = advise(&s, 1_800.0);
         let alt = |action: &str| {

@@ -41,7 +41,8 @@ use std::path::{Path, PathBuf};
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_cli::kitchen_appliance::{
     DayAppliance, EMISSIVITY_STAINLESS_POLISHED, EMISSIVITY_WATER, FRYPOT_SHEET_14GA_M, FoodLoad,
-    FryerRun, FryerSpec, FryerVat, INCH_M, LB_KG, Lifted, LoadEnd, OperatingDay, run_day,
+    FryerRun, FryerSpec, FryerVat, INCH_M, LB_KG, Lifted, LoadEnd, OperatingDay, VatFoodStreams,
+    run_day,
 };
 use fs_cli::kitchen_food::{
     Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Surface, find_food_card,
@@ -310,7 +311,15 @@ fn predict(r: &Reference, preset: &Preset, p_pa: f64, input_w: f64) -> Predictio
             // The preheat runs with empty baskets. `step` audits the first law, mass, carried
             // species and hydrolysis stoichiometry of each committed step.
             let st = vat
-                .step(STEP_S, input_w, &[], r.room_k, p_pa, cx)
+                .step(
+                    STEP_S,
+                    input_w,
+                    &[],
+                    VatFoodStreams::default(),
+                    r.room_k,
+                    p_pa,
+                    cx,
+                )
                 .expect("vat step");
             let dt = st.dt_s;
             below += st.below;
@@ -412,9 +421,9 @@ fn vat_assumptions(r: &Reference, preset: &Preset, vat: &FryerVat, mid_span: &st
             "The elements put the whole input into the fry-zone oil; their own metal is not \
              modelled. The frypot side walls beside the fry-zone oil, {:.2} kg of 14-gauge \
              (0.0781 in) AISI 304 over the report's {} x {} in vat, follow the oil \
-             temperature (specific heat {cp_steel:.1} J/(kg K), Incropera Table A.1 at the \
-             {mid_span} {t_mid:.1} K). The sheet gauge is an assumption; the report \
-             says only stainless steel.",
+             temperature (specific heat {cp_steel:.1} J/(kg K), Fundamentals of Heat and Mass \
+             Transfer, 6th ed., 2007, Table A.1, at the {mid_span} {t_mid:.1} K). The sheet \
+             gauge is an assumption; the report says only stainless steel.",
             frypot_kg,
             num(&r.raw, "appliance.vat_width_in"),
             num(&r.raw, "appliance.vat_depth_in")
@@ -422,10 +431,12 @@ fn vat_assumptions(r: &Reference, preset: &Preset, vat: &FryerVat, mid_span: &st
         format!(
             "Heat lost to room air: the oil's free surface by natural convection (ASHRAE \
              horizontal-plate cards) and radiation (emissivity {EMISSIVITY_WATER}, water's, \
-             Incropera Table A.11); the frypot side walls beside the fry-zone oil by natural \
-             convection (Churchill-Chu vertical plate) and radiation (polished stainless, \
-             {EMISSIVITY_STAINLESS_POLISHED}). The cabinet is not modelled (the walls see room \
-             air); the cold-zone walls and the frypot above the oil line are not counted."
+             Fundamentals of Heat and Mass Transfer, 6th ed., 2007, Table A.11); the frypot \
+             side walls beside the fry-zone oil by natural convection (the vertical-plate \
+             correlation of International Journal of Heat and Mass Transfer, 1975) and \
+             radiation (polished stainless, {EMISSIVITY_STAINLESS_POLISHED}). The cabinet is not \
+             modelled (the walls see room air); the cold-zone walls and the frypot above the oil \
+             line are not counted."
         ),
     ]
 }
@@ -564,9 +575,10 @@ const FRY_CELLS: usize = 8;
 /// Length of the representative piece. Its ends are not heated, so the length only sets how many
 /// pieces the body stands for.
 const FRY_LENGTH_IN: f64 = 3.0;
-/// Surface heat-transfer coefficient while the fries give off steam: the middle of the
-/// 700-1100 W/(m^2 K) nucleate-boiling range (Farkas, Singh and Rumsey 1996), as the kitchen food
-/// tests fry at.
+/// A constant surface coefficient while fries give off steam: the middle of the 700-1100
+/// W/(m^2 K) nucleate-boiling range (Journal of Food Engineering, 1996). The lumped null
+/// baseline and the fixed-oil piece use it. The model does not: its fryer computes the
+/// coefficient each step from the vat and the fries' own steam (frankensim-jm0o9.2.8).
 const FRY_H_W_M2_K: f64 = 900.0;
 /// F1361's energy to food: water's latent heat of fusion and of vaporization [Btu/lb], and the
 /// temperature the fries' sensible heat runs to [F].
@@ -726,6 +738,16 @@ fn predict_heavy(r: &Reference, preset: &Preset, p_pa: f64) -> HeavyPrediction {
         oil: OilCardV1::canola_refined(),
     };
     let vat = FryerVat::new(&spec, room_k).expect("fryer vat");
+    // The vessel's immersed coefficient in still oil and fully agitated, at the set point.
+    let (h_still, h_saturated) = {
+        let mut state = vat.state.clone();
+        state.t_liq_k = setpoint_k;
+        let v = vat.vat();
+        (
+            v.effective_immersed_htc_w_m2_k(&state, 0.0, 0.0),
+            v.effective_immersed_htc_w_m2_k(&state, 0.0, 1.0e3),
+        )
+    };
     let (_, card_text) = find_food_card(&repo_root(), FRY_CARD).expect("fry card");
     let card = FoodCard::parse(FRY_CARD, &card_text).expect("fry card parses");
     let rho = card.get("proximate", "rho_ref_20c").expect("fry density");
@@ -749,7 +771,6 @@ fn predict_heavy(r: &Reference, preset: &Preset, p_pa: f64) -> HeavyPrediction {
             },
             mass_kg: load_kg / baskets as f64,
             t0_k: f_to_k(hl("fries_initial_f")),
-            h_w_m2_k: FRY_H_W_M2_K,
         })
         .collect();
 
@@ -962,10 +983,16 @@ fn predict_heavy(r: &Reference, preset: &Preset, p_pa: f64) -> HeavyPrediction {
                      shoestring fries as purchased: {:.2} % water). Each {} in square-cut fry is \
                      a cylinder of radius {} in heated on its curved face, the same \
                      volume-to-surface ratio, in {FRY_CELLS} cells of the porous solver, at {} F \
-                     when it goes in. The oil reaches them through {FRY_H_W_M2_K} W/(m^2 K), the \
-                     middle of the nucleate-boiling range while they give off steam (Farkas, \
-                     Singh and Rumsey 1996), at the fry-zone oil temperature at the start of \
-                     each {STEP_S} s step.",
+                     when it goes in. The oil reaches them through the vat's immersed \
+                     coefficient as their own steam agitates it, at the fry-zone oil \
+                     temperature at the start of each {STEP_S} s step: the steam all the \
+                     baskets gave off in the step before, as a superficial velocity through the \
+                     vat's free surface at the vapour's density at the oil temperature, drives \
+                     the fs-multiphase vessel's bubble-agitated coefficient ({h_still:.0} W/(m^2 \
+                     K) in still oil at the set point, at most {h_saturated:.0}). The water the \
+                     fries give off goes into the oil at the enthalpy they booked for it, so the \
+                     oil pays its superheat, and the oil they take up, in the oil and on the \
+                     lift, leaves the vat.",
                     100.0 * moisture,
                     hl("fries_cut_in"),
                     0.5 * hl("fries_cut_in"),
@@ -1497,8 +1524,8 @@ fn build_heavy_request(r: &Reference, preset: &Preset) -> (String, J) {
 
     // Null baselines: a cooking-test spreadsheet. One load at a time, the full input at the test
     // voltage at efficiency 1, the load at F1361's specific heat for frozen fries from its initial
-    // temperature to the set point, through the model's surface coefficient over the load's fry
-    // surface. The FLDT stub's linear duration is the load's sensible heat over the input.
+    // temperature to the set point, through a constant nucleate-boiling coefficient over the load's
+    // fry surface. The FLDT stub's linear duration is the load's sensible heat over the input.
     let cp = hl("fries_cp_btu_lb_f") * BTU_LB_F_J_KG_K;
     let t0 = f_to_k(hl("fries_initial_f"));
     let load_kg = hl("load_lb") * LB_KG;
@@ -1785,8 +1812,10 @@ const PIECE_SECOND_H_W_M2_K: f64 = 500.0;
 /// at each step, the fry-zone oil and the fries' in-oil steam of the step before (the one-step
 /// lag), j_g = steam / (rho_v A) with rho_v as the vessel computes it, under the vat free-surface
 /// area and under the load's fry area. Then one fry piece in fixed oil at two coefficients, the
-/// food solver's own rate apart from the appliance. A labelled sensitivity: nothing is adopted
-/// into the graded model and no measured outcome is read.
+/// food solver's own rate apart from the appliance. Since frankensim-jm0o9.2.8 the model itself
+/// runs the vat convention (on its own oil state, which ages; the replay holds the fresh oil's).
+/// The food-area convention stays a labelled sensitivity: nothing from it is adopted, and no
+/// measured outcome is read.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn fry_trace_replays_the_bubble_coefficient_under_both_jg_conventions() {
@@ -2055,7 +2084,15 @@ fn idle_cold_zone_and_the_declared_oil_temperature() {
                 }
                 let heater_w = if heater_on { full_w } else { 0.0 };
                 let st = vat
-                    .step(dt, heater_w, &[], r.idle_room_k, p, cx)
+                    .step(
+                        dt,
+                        heater_w,
+                        &[],
+                        VatFoodStreams::default(),
+                        r.idle_room_k,
+                        p,
+                        cx,
+                    )
                     .expect("vat step");
                 assert!(
                     (st.dt_s - dt).abs() <= 1e-12,

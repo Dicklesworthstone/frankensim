@@ -10,8 +10,9 @@
 //!   appliance as a `kitchen-run` schedule model (`model`): a fryer (nameplate, element and supply
 //!   voltage, oil, vat, thermostat), or a gas or induction hob with the pot of water it heats.
 //!   Optional: `elements` (the fryer's heating-element count), `standard_load` (a fryer load:
-//!   `food`, `mass_kg`, `t0_k`, `h_w_m2_k`, `duration_s`; food cards are found by walking up from
-//!   the spec's directory) and `operation` (`tariff` in the `kitchen-run` format,
+//!   `food`, `mass_kg`, `t0_k`, `duration_s`, the oil-side coefficient computed by the fryer;
+//!   food cards are found by walking up from the spec's directory) and `operation` (`tariff` in
+//!   the `kitchen-run` format,
 //!   `preheats_per_year`, and for a time-of-use tariff `day_type` and `preheat_at_s`).
 //! - **Readings** ([`CHECKUP_READINGS_SCHEMA`]): the `test` (`cold-oil-preheat` for a fryer,
 //!   `water-heat-up` for a hob; griddles and ovens wait for a graded model), `started_utc`, the
@@ -75,7 +76,9 @@ use crate::kitchen_appliance::{
     induction_envelope_point, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
 };
 use crate::kitchen_food::FoodCard;
-use crate::kitchen_ops::{DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, req, str_in};
+use crate::kitchen_ops::{
+    DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, refuse_fry_h, req, str_in,
+};
 use crate::kitchen_run::{
     KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, read_bounded_utf8, strings, text,
 };
@@ -1572,10 +1575,20 @@ fn heat_to(
     }
 }
 
-/// Seconds the fryer of `spec` at `p`, preheated from cold to its ready band, takes for its oil
-/// to climb back into that band after `load` is dropped as it gets there: the recovery a fryer's
-/// spec sheet quotes, whether or not the load is still frying. Zero when the oil never falls
-/// below the band before the load comes out.
+/// Seconds of the fryer's delivered input, above what its vat loses at the set point, that put
+/// back the heat `load` draws from the oil: the recovery a fryer's spec sheet quotes. The load is
+/// fried for its duration in the fryer of `spec` at `p`, preheated from cold and dropped as the
+/// oil reaches its ready band, and the heat it draws is what the food solver puts into it.
+///
+/// Not the time the thermostat takes to see its band again. A light load sags the oil only a few
+/// kelvin, and a frozen one draws little heat until it steams (its first seconds in still oil,
+/// frankensim-jm0o9.2.8), so where the thermostat is in its cycle when the load starts to draw
+/// decides that return more than the input does: with an element open, the fryer of the checkup
+/// tests "recovered" 13 s sooner than the healthy one.
+///
+/// # Errors
+/// The engine refuses a state or a step, the load does not come out within six hours, or the
+/// delivered input does not cover the vat's loss at its set point.
 fn recovery_s(
     spec: &FryerSpec,
     cond: &Conditions,
@@ -1583,18 +1596,13 @@ fn recovery_s(
     load: &FoodLoad,
 ) -> Result<f64, String> {
     let setpoint = spec.setpoint_k + p.offset_k;
-    let band_k = setpoint - 0.5 * spec.thermostat_differential_k;
-    let mut run = FryerRun::new_at(
-        &delivered_spec(spec, p.fraction),
-        cond.room_k,
-        cond.room_k,
-        cond.p_pa,
-    )?;
+    let delivered = delivered_spec(spec, p.fraction);
+    let mut run = FryerRun::new_at(&delivered, cond.room_k, cond.room_k, cond.p_pa)?;
     run.set_loss_scale(p.loss_scale);
     run.switch(true);
-    with_cx(SEED, |cx| {
-        // When the load went in, and whether the oil has fallen below the band since.
-        let mut dropped: Option<(f64, bool)> = None;
+    let heat_j = with_cx(SEED, |cx| {
+        // The food's heat when the load went in [kWh].
+        let mut dropped: Option<f64> = None;
         while run.t_s() < MAX_S {
             if dropped.is_none()
                 && run
@@ -1604,22 +1612,28 @@ fn recovery_s(
                     .any(|e| matches!(e, DayEvent::Ready { .. }))
             {
                 run.drop_in(0, load, LoadEnd::At(run.t_s() + load.duration_s))?;
-                dropped = Some((run.t_s(), false));
+                dropped = Some(run.trace().totals.food_kwh);
             }
-            run.step(STEP_S, setpoint, cx)?;
-            if let Some((at_s, dipped)) = &mut dropped {
-                let oil_k = run.trace().medium_k.last().copied().unwrap_or(f64::NAN);
-                if oil_k < band_k {
-                    *dipped = true;
-                } else if *dipped {
-                    return Ok(run.t_s() - *at_s);
-                } else if run.t_s() >= *at_s + load.duration_s - 1.0e-9 {
-                    return Ok(0.0);
-                }
+            let out = run.step(STEP_S, setpoint, cx)?;
+            if let Some(kwh0) = dropped
+                && !out.is_empty()
+            {
+                return Ok((run.trace().totals.food_kwh - kwh0) * 3.6e6);
             }
         }
-        Err("the fryer does not recover from the standard load within six hours".to_owned())
-    })
+        Err("the standard load does not come out within six hours".to_owned())
+    })?;
+    let loss_w = run
+        .vat()
+        .loss_w(setpoint, cond.room_k, cond.p_pa, &mut 0usize)?;
+    let net_w = delivered.full_input_w() - loss_w;
+    if net_w.is_nan() || net_w <= 0.0 {
+        return Err(format!(
+            "the delivered {:.0} W does not cover the vat's {loss_w:.0} W loss at its set point",
+            delivered.full_input_w()
+        ));
+    }
+    Ok(heat_j / net_w)
 }
 
 /// A possible cause of the fitted delivered fraction.
@@ -2033,6 +2047,7 @@ pub fn parse_checkup(
                 return Err(format!("{p} is a fryer's load"));
             }
             let m = obj_of(v, p)?;
+            refuse_fry_h(m, p)?;
             let mut cards: BTreeMap<String, FoodCard> = BTreeMap::new();
             Some(FoodLoad {
                 at_s: 0.0,
@@ -2046,7 +2061,6 @@ pub fn parse_checkup(
                 )?,
                 mass_kg: num_in(m, "mass_kg", p, 1.0e-3, 50.0)?,
                 t0_k: num_in(m, "t0_k", p, 200.0, 400.0)?,
-                h_w_m2_k: num_in(m, "h_w_m2_k", p, 1.0, 5_000.0)?,
             })
         }
     };

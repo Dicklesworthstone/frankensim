@@ -618,6 +618,73 @@ fn planted_negative_hydrolysis_stoichiometry_fault_is_refused_by_audit_carried_r
     );
 }
 
+/// A wisp of food water into a vat that has hydrolysed before still closes every audit. The
+/// carried audit reads a step's extent back as the cumulative extent's difference; a wisp's
+/// extent (here about 1e-24 mol against a cumulative of about 1e-3 mol) lies below the
+/// cumulative's last digit, so the step must react the extent the cumulative records, or the
+/// water's books miss by the extent against a tolerance scaled to the wisp itself. A fryer
+/// routing a frozen load's first steam into the oil met exactly this (frankensim-jm0o9.2.8).
+#[test]
+fn a_wisp_of_water_into_a_vat_that_has_hydrolysed_closes_the_carried_audit() {
+    let canola = OilCardV1::canola_refined();
+    let comp =
+        MultiphaseVesselComponent::new(MultiphaseVesselConfig::deep_fryer_default(canola.clone()))
+            .expect("fryer");
+    let mut state = comp
+        .initial_state(VesselInitialStateV1::oil_fryer(
+            &canola, 17.9, 4.78, 450.15, 450.15,
+        ))
+        .expect("fryer state");
+    let mut out = vec![0.0; comp.layout().output_len()];
+    with_cx(|cx| {
+        let mut step = |state: &mut MultiphaseVesselState, dt_s: f64, water_kg_s: f64| {
+            let water = MultiphaseVesselComponent::liquid_stream_for_pure_species(
+                0,
+                water_kg_s,
+                373.15,
+                Some(&canola),
+            );
+            let q_hold = 8_825.0 + 350.0 * (450.15 - state.t_liq_k);
+            let inputs = comp
+                .open_vent_inputs(
+                    state,
+                    dt_s,
+                    q_hold,
+                    &[0.0, 0.0],
+                    water,
+                    [0.0; VAPOR_STREAM_WIDTH],
+                    0.0,
+                    101_325.0,
+                    OpenVentSpecV1::open_fryer(),
+                )
+                .expect("fryer inputs");
+            let mut next = state.clone();
+            let Proposal::Step(receipt) = comp
+                .propose(state, dt_s, &inputs, &mut next, &mut out, cx)
+                .expect("fryer step")
+            else {
+                panic!("unexpected shorten");
+            };
+            audit_full_step(&comp, state, &next, dt_s, &inputs, &out, &receipt);
+            *state = next;
+        };
+        // Ten minutes of frying, then a dry minute that vents the headspace.
+        for _ in 0..10 {
+            step(&mut state, 60.0, 0.002);
+        }
+        step(&mut state, 60.0, 0.0);
+        let cumulative = state.cumulative_hydrolysis_mol;
+        let water_held = state.m_h2o_liq_kg + state.m_h2o_vap_kg;
+        println!("case=vessel-wisp cumulative_mol={cumulative:.3e} water_held_kg={water_held:.3e}");
+        assert!(cumulative > 1.0e-4, "the vat has hydrolysed: {cumulative}");
+        assert!(
+            water_held < 1.0e-15,
+            "the dry minute vented the water: {water_held}"
+        );
+        step(&mut state, 1.0, 1.0e-21);
+    });
+}
+
 #[test]
 fn dryout_to_zero_stress_test_emits_shorten_and_zero_nans_or_negative_mass() {
     let mut cfg = MultiphaseVesselConfig::skillet_default();

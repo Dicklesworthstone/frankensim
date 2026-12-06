@@ -68,15 +68,16 @@ use fs_gas::burner::{
 pub use fs_gas::burner::{BurnerFuel, BurnerStyle};
 use fs_material::gas::{GasSpec, GasState};
 use fs_multiphase::{
-    LIQUID_STREAM_WIDTH, MultiphaseVesselComponent, MultiphaseVesselConfig, MultiphaseVesselState,
-    OilCardV1, OpenVentSpecV1, VAPOR_STREAM_WIDTH, VesselInitialStateV1,
+    LIQUID_STREAM_WIDTH, MOLAR_MASS_H2O_KG_MOL, MultiphaseVesselComponent, MultiphaseVesselConfig,
+    MultiphaseVesselState, OilCardV1, OpenVentSpecV1, VAPOR_STREAM_WIDTH, VesselInitialStateV1,
 };
 use fs_porous::solver1d::saturation_vapor_pressure_water_pa;
 use fs_ports::component::{
-    Component, Proposal, audit_carried_reactions, audit_carried_step_with_production,
-    audit_mass_step, audit_step,
+    Component, Proposal, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE,
+    audit_carried_reactions, audit_carried_step_with_production, audit_mass_step, audit_step,
 };
 use fs_qty::{Pressure, Temperature};
+use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
 use fs_thermochem::water::if97::{If97Region, If97SaturationPair, If97State};
 
 use crate::kitchen_food::{Boundary, FoodBody, FoodGeometry, FoodSpec, R_VAPOR_J_KG_K, Surface};
@@ -1064,6 +1065,46 @@ pub struct VatStep {
     pub below: usize,
 }
 
+/// The matter the food in a vat exchanges with its oil over a step, as rates
+/// (frankensim-jm0o9.2.8).
+///
+/// The water the food gives off enters through the vessel's liquid port, carrying exactly the
+/// enthalpy the food booked for it leaving: fs-porous and fs-multiphase put water vapour on one
+/// formation datum, so the food's joules are the vat's, and nothing is counted twice. The vessel
+/// flashes that water within the step (the oil is far above its bubble point), so the oil pays
+/// its superheat to the oil's temperature, and the open vent takes it out in the next step. The
+/// liquid port, not the vapour port, because the vessel's hydrolysis reads the port's gross
+/// inflow, which the vent's outflow would offset on the vapour port. The oil the food carries
+/// off leaves at the vat's own oil enthalpy: the two crates' oil formation enthalpies differ,
+/// and the vat's oil must not change temperature by leaving.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VatFoodStreams {
+    /// Water (with any pore gas) the food gives off into the oil [kg/s].
+    pub water_kg_s: f64,
+    /// The enthalpy that water carries, as the food booked it leaving [W]
+    /// (janaf-298.15K-formation).
+    pub water_enthalpy_w: f64,
+    /// Oil the food takes out of the vat [kg/s].
+    pub oil_kg_s: f64,
+}
+
+impl VatFoodStreams {
+    /// The vessel's liquid-port wire for these streams, the oil leaving at `oil_k` on the vat's
+    /// own oil card.
+    fn liquid_wire(&self, oil: Option<&OilCardV1>, oil_k: f64) -> [f64; LIQUID_STREAM_WIDTH] {
+        let mut wire = MultiphaseVesselComponent::liquid_stream_for_pure_species(
+            2,
+            -self.oil_kg_s,
+            oil_k,
+            oil,
+        );
+        wire[STREAM_MASS_RATE] += self.water_kg_s;
+        wire[STREAM_ENTHALPY_RATE] += self.water_enthalpy_w;
+        wire[STREAM_CARRIED] += self.water_kg_s;
+        wire
+    }
+}
+
 /// The `fs-multiphase` deep-fryer vat set up from a [`FryerSpec`].
 pub struct FryerVat {
     vat: MultiphaseVesselComponent,
@@ -1175,10 +1216,11 @@ impl FryerVat {
     }
 
     /// Commit one step of at most `dt_max_s`: the elements put `heater_w` into the fry-zone oil,
-    /// the vat loses heat to the room at its current temperature, and `q_food_w` (one entry per
-    /// basket, positive into the oil; empty for no food) exchanges heat with immersed food. The
-    /// first law, mass, carried species and hydrolysis stoichiometry of the committed step are
-    /// audited.
+    /// the vat loses heat to the room at its current temperature, `q_food_w` (one entry per
+    /// basket, positive into the oil; empty for no food) exchanges heat with immersed food, and
+    /// `streams` brings the food's water in and takes the oil it carries off out (zero for no
+    /// food; the oil at the vat's temperature at the start of the step). The first law, mass,
+    /// carried species and hydrolysis stoichiometry of the committed step are audited.
     ///
     /// # Errors
     /// The vessel refuses the inputs or the step, an audit fails, or the food slice has the wrong
@@ -1189,6 +1231,7 @@ impl FryerVat {
         dt_max_s: f64,
         heater_w: f64,
         q_food_w: &[f64],
+        streams: VatFoodStreams,
         room_k: f64,
         p_pa: f64,
         cx: &Cx<'_>,
@@ -1211,6 +1254,7 @@ impl FryerVat {
             let temp = self.state.t_liq_k;
             let loss = self.loss_scale * vat_loss_w(temp, room_k, self.geometry, p_pa, &mut below)?;
             let radiant = self.loss_scale * vat_radiant_w(temp, room_k, self.geometry);
+            let liquid = streams.liquid_wire(self.vat.config().oil.as_ref(), temp);
             let inputs = self
                 .vat
                 .open_vent_inputs(
@@ -1218,7 +1262,7 @@ impl FryerVat {
                     dt,
                     heater_w - loss,
                     food,
-                    [0.0; LIQUID_STREAM_WIDTH],
+                    liquid,
                     [0.0; VAPOR_STREAM_WIDTH],
                     0.0,
                     p_pa,
@@ -4273,7 +4317,8 @@ pub fn run_oven_cook(
 // The operating day (F0.3)
 // ---------------------------------------------------------------------------------------------
 
-/// A food load dropped into a fryer's oil.
+/// A food load dropped into a fryer's oil. Its oil-side coefficient is not an input: the fryer
+/// computes it every step from its vat and the food's own steam ([`FryerRun::step`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FoodLoad {
     /// Time the load goes in, from the start of the day [s].
@@ -4288,9 +4333,6 @@ pub struct FoodLoad {
     pub mass_kg: f64,
     /// Food temperature when it goes in [K].
     pub t0_k: f64,
-    /// Surface heat-transfer coefficient in the oil [W/(m^2 K)] (vigorous nucleate boiling
-    /// while the food releases steam, 700-1100 W/(m^2 K), Farkas, Singh and Rumsey 1996).
-    pub h_w_m2_k: f64,
 }
 
 /// What an appliance does over a day.
@@ -4681,11 +4723,6 @@ fn validate_day(day: &OperatingDay) -> ApplianceResult<()> {
         {
             return Err(format!("load {i}: time and duration must be positive"));
         }
-        if !(l.h_w_m2_k.is_finite() && l.h_w_m2_k > 0.0) {
-            return Err(format!(
-                "load {i}: surface heat-transfer coefficient must be positive"
-            ));
-        }
     }
     for &(_, u) in &day.settings {
         if !(0.0..=1.0).contains(&u) {
@@ -4836,7 +4873,6 @@ pub enum LoadEnd {
 struct InOil {
     load: usize,
     basket: usize,
-    h_w_m2_k: f64,
     body: FoodBody,
     end: LoadEnd,
     at_s: f64,
@@ -4981,6 +5017,17 @@ pub struct FryerRun {
     heater_on: bool,
     recovery: Option<Recovery>,
     in_oil: Vec<InOil>,
+    /// The food's in-oil steam over the last step [kg/s]: the bubbling the next step's oil-side
+    /// coefficient sees (the declared one-step lag of frankensim-jm0o9.2.8).
+    lagged_steam_kg_s: f64,
+    /// Oil the loads lifted in the last step carried off [kg], taken out of the vat in the next.
+    lifted_oil_kg: f64,
+    /// The oil-side coefficient immersed food saw in the last step [W/(m^2 K)] and the
+    /// superficial vapour velocity it was taken at [m/s].
+    food_h: (f64, f64),
+    /// What the food streams put through the vat so far: water [kg], the enthalpy it carried
+    /// [J], oil taken out [kg].
+    streams_total: [f64; 3],
     e_start: f64,
     m_start: f64,
     port_energy_j: f64,
@@ -5023,6 +5070,10 @@ impl FryerRun {
             heater_on: false,
             recovery: None,
             in_oil: Vec::new(),
+            lagged_steam_kg_s: 0.0,
+            lifted_oil_kg: 0.0,
+            food_h: (f64::NAN, f64::NAN),
+            streams_total: [0.0; 3],
             e_start,
             m_start,
             port_energy_j: 0.0,
@@ -5070,18 +5121,35 @@ impl FryerRun {
         &self.trace
     }
 
-    /// Check that `l` fits this fryer: its mass, basket and surface coefficient.
+    /// The oil-side coefficient immersed food saw in the last step [W/(m^2 K)], with the
+    /// superficial vapour velocity j_g [m/s] the vat's bubbling was taken at (`NaN` before the
+    /// first step).
+    #[must_use]
+    pub const fn food_oil_h(&self) -> (f64, f64) {
+        self.food_h
+    }
+
+    /// The vat (its oil inventory and state).
+    #[must_use]
+    pub const fn vat(&self) -> &FryerVat {
+        &self.vat
+    }
+
+    /// What the food streams have put through the vat so far: water in [kg], the enthalpy it
+    /// carried [J] (janaf-298.15K-formation), oil out [kg]. Oil on a load lifted in the last
+    /// step has not left yet.
+    #[must_use]
+    pub const fn vat_streams_total(&self) -> [f64; 3] {
+        self.streams_total
+    }
+
+    /// Check that `l` fits this fryer: its mass and basket.
     ///
     /// # Errors
-    /// The load is heavier than the oil, its basket does not exist, or a number is not positive.
+    /// The load is heavier than the oil, its basket does not exist, or its mass is not positive.
     pub fn check_load(&self, i: usize, l: &FoodLoad) -> ApplianceResult<()> {
         if !(l.mass_kg.is_finite() && l.mass_kg > 0.0) {
             return Err(format!("load {i}: mass must be positive"));
-        }
-        if !(l.h_w_m2_k.is_finite() && l.h_w_m2_k > 0.0) {
-            return Err(format!(
-                "load {i}: surface heat-transfer coefficient must be positive"
-            ));
         }
         let oil_kg = self.spec.active_oil_kg + self.spec.coldzone_oil_kg;
         if l.mass_kg > oil_kg {
@@ -5145,7 +5213,6 @@ impl FryerRun {
         self.in_oil.push(InOil {
             load,
             basket: l.basket,
-            h_w_m2_k: l.h_w_m2_k,
             body,
             end,
             at_s: self.t,
@@ -5190,26 +5257,35 @@ impl FryerRun {
             self.heater_on = false;
         }
         let heater_w = if self.heater_on { full_w } else { 0.0 };
-        // Food takes its heat at the oil temperature at the start of the step.
+        // Food takes its heat at the oil temperature at the start of the step, through the vat's
+        // immersed coefficient as the food's steam of the step before agitates it
+        // (frankensim-jm0o9.2.8's declared convention): j_g = steam / (rho_v A), with rho_v of
+        // water vapour at the oil's temperature as the vessel computes it and A the vat's free
+        // surface.
         let t_oil = self.vat.state.t_liq_k;
+        let vessel = self.vat.vat();
+        let rho_v = (self.p_pa * MOLAR_MASS_H2O_KG_MOL
+            / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * t_oil))
+            .max(0.05);
+        let j_g = self.lagged_steam_kg_s / (rho_v * vessel.config().free_surface_area_m2);
+        let h_oil = vessel.effective_immersed_htc_w_m2_k(&self.vat.state, 0.0, j_g);
+        self.food_h = (h_oil, j_g);
+        let oil = Surface::Oil {
+            t_k: t_oil,
+            h_w_m2_k: h_oil,
+        };
         let mut q_food = vec![0.0; self.vat.baskets];
-        let mut food_heat_j = 0.0;
-        let mut steam_kg = 0.0;
+        let (mut food_heat_j, mut steam_kg, mut steam_j, mut oil_in_kg) = (0.0, 0.0, 0.0, 0.0);
         for f in &mut self.in_oil {
-            let st = f.body.step(
-                dt,
-                Boundary::all(
-                    Surface::Oil {
-                        t_k: t_oil,
-                        h_w_m2_k: f.h_w_m2_k,
-                    },
-                    self.p_pa,
-                ),
-                cx,
-            )?;
+            let st = f.body.step(dt, Boundary::all(oil, self.p_pa), cx)?;
             q_food[f.basket] -= st.heat_in_j / dt;
             food_heat_j += st.heat_in_j;
             steam_kg += st.water_out_kg;
+            // The food's stream enthalpy is net: the oil it took up came in from the bath on the
+            // food's own oil datum; the rest is what the water carried out.
+            steam_j -= st.stream_enthalpy_in_j
+                - st.oil_in_kg * f.body.solver().oil_enthalpy_janaf_j_kg(t_oil);
+            oil_in_kg += st.oil_in_kg;
             self.trace.totals.food_water_out_kg += st.water_out_kg;
             self.trace.totals.oil_uptake_kg += st.oil_in_kg;
             let a = &mut f.account;
@@ -5220,15 +5296,30 @@ impl FryerRun {
             a.max_mass_defect = a.max_mass_defect.max(st.mass_defect);
             a.max_enthalpy_defect = a.max_enthalpy_defect.max(st.enthalpy_defect);
         }
+        // The food's water goes into the oil, and the oil the food took (in the oil this step,
+        // and on the loads lifted last step) comes out of it. Before a load steams, its net water
+        // out can dip below zero by the solver's rounding (about 1e-21 kg at a frozen load's first
+        // step); the oil holds no water to give it, so the vat takes none.
+        let into_oil = steam_kg > 0.0;
+        let streams = VatFoodStreams {
+            water_kg_s: if into_oil { steam_kg / dt } else { 0.0 },
+            water_enthalpy_w: if into_oil { steam_j / dt } else { 0.0 },
+            oil_kg_s: (oil_in_kg + self.lifted_oil_kg) / dt,
+        };
         let st = self
             .vat
-            .step(dt, heater_w, &q_food, self.room_k, self.p_pa, cx)?;
+            .step(dt, heater_w, &q_food, streams, self.room_k, self.p_pa, cx)?;
         if (st.dt_s - dt).abs() > 1.0e-12 {
             return Err(format!(
                 "the vat shortened a day step to {} s while food was coupled at {dt} s",
                 st.dt_s
             ));
         }
+        self.lagged_steam_kg_s = steam_kg / dt;
+        self.streams_total[0] += streams.water_kg_s * dt;
+        self.streams_total[1] += streams.water_enthalpy_w * dt;
+        self.streams_total[2] += streams.oil_kg_s * dt;
+        self.lifted_oil_kg = 0.0;
         self.port_energy_j += st.port_energy_in_j;
         self.port_mass_kg += st.port_mass_in_kg;
         self.heater_j += heater_w * dt;
@@ -5291,6 +5382,8 @@ impl FryerRun {
                     cx,
                 )?;
                 trace.totals.oil_uptake_kg += drawn_kg + film_kg;
+                // The film and what the drain drew in left the vat with the load.
+                self.lifted_oil_kg += drawn_kg + film_kg;
                 out.push(Lifted {
                     load: f.load,
                     body: f.body,
@@ -5696,7 +5789,6 @@ mod tests {
             },
             mass_kg: 40.0,
             t0_k: f_to_k(0.0),
-            h_w_m2_k: 900.0,
         }];
         let err = with_cx(1, |cx| run_day(&fry, &d, cx)).unwrap_err();
         assert!(err.contains("heavier than the vat"), "{err}");
@@ -5732,7 +5824,6 @@ mod tests {
             },
             mass_kg: 0.68,
             t0_k: f_to_k(0.0),
-            h_w_m2_k: 900.0,
         };
         let spec = fryer();
         let (out, at_s, trace) = with_cx(7, |cx| {
@@ -5801,6 +5892,219 @@ mod tests {
             t.energy_residual_rel,
             t.max_step_defect_rel
         );
+    }
+
+    /// A 0.68 kg load of frozen russet fries, two-faced slabs, to its 20 % weight-loss end point.
+    fn russet_fries() -> FoodLoad {
+        let card = crate::kitchen_food::FoodCard::parse(
+            "potato-russet-fry-cut",
+            include_str!(
+                "../../../data/matdb/kitchen-v1/foods/potato-russet-fry-cut/constitutive.tsv"
+            ),
+        )
+        .expect("card");
+        FoodLoad {
+            at_s: 0.0,
+            duration_s: 1.0,
+            basket: 0,
+            food: FoodSpec {
+                card,
+                family: crate::kitchen_food::ClosureFamily::PlantTissue,
+                geometry: crate::kitchen_food::FoodGeometry::Slab {
+                    thickness_m: 0.0095,
+                    area_m2: 0.0095 * 0.076,
+                    both_faces: true,
+                },
+                n_cells: 8,
+            },
+            mass_kg: 0.68,
+            t0_k: f_to_k(0.0),
+        }
+    }
+
+    /// A fryer switched on and brought to its set point.
+    fn hot_fryer(spec: &FryerSpec, cx: &Cx<'_>) -> FryerRun {
+        let mut run = FryerRun::new(spec, 297.0, 101_325.0).expect("fryer run");
+        run.switch(true);
+        while run.oil_k() < spec.setpoint_k - 1.0 {
+            run.step(2.0, spec.setpoint_k, cx).expect("preheat");
+            assert!(
+                run.t_s() < 1_800.0,
+                "the fryer never came up to temperature"
+            );
+        }
+        run
+    }
+
+    /// frankensim-jm0o9.2.8: a fried load's water and the oil it takes go through the vat, once,
+    /// at any step. One load in a hot vat at 1, 5 and 30 s steps, run one step past its lift so
+    /// the oil on it leaves too:
+    /// - the vat's water closes on the vat's own state: what the food gave off is what the open
+    ///   vent took (each step's starting headspace), what the vat still holds and what
+    ///   hydrolysis bound, and it is the food's in-oil water;
+    /// - the vat's lipids fell by the oil the load took, less the water hydrolysis bound into
+    ///   them;
+    /// - the water's enthalpy puts its entry temperature as steam between 25 K below its boiling
+    ///   point and the oil's highest at 1 and 5 s steps, and within 100 K of that at 30 s. Latent
+    ///   heat counted twice, or a joule on another datum, would put it a thousand kelvin or more
+    ///   outside. At 30 s the food solver is not converged: the cook runs half again as long and
+    ///   the steam leaves the food about 10 K hotter than the hottest oil;
+    /// - the cook converges as the step shrinks.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_fried_loads_water_and_oil_go_through_the_vat_once_at_any_step() {
+        let (spec, load) = (fryer(), russet_fries());
+        let lipids = |s: &MultiphaseVesselState| {
+            s.m_triglyceride_kg + s.m_ffa_kg + s.m_glycerol_kg + s.m_oil_coldzone_kg
+        };
+        let held = |s: &MultiphaseVesselState| s.m_h2o_liq_kg + s.m_h2o_vap_kg;
+        let bound =
+            |s: &MultiphaseVesselState| 3.0 * s.cumulative_hydrolysis_mol * MOLAR_MASS_H2O_KG_MOL;
+        let mut cooks = Vec::new();
+        for dt in [1.0, 5.0, 30.0] {
+            with_cx(7, |cx| {
+                let mut run = hot_fryer(&spec, cx);
+                let v0 = run.vat().state.clone();
+                run.drop_in(0, &load, LoadEnd::MassLoss(0.2)).expect("drop");
+                let dropped = run.t_s();
+                let (mut vented_kg, mut t_oil_max) = (0.0, run.oil_k());
+                let (mut cook_s, mut lifted) = (None, None);
+                loop {
+                    // The open vent takes the whole headspace the step starts with.
+                    vented_kg += run.vat().state.m_h2o_vap_kg;
+                    let out = run.step(dt, spec.setpoint_k, cx).expect("fry");
+                    t_oil_max = t_oil_max.max(run.oil_k());
+                    if cook_s.is_some() {
+                        break;
+                    }
+                    if let Some(l) = out.into_iter().next() {
+                        cook_s = Some(run.t_s() - dropped);
+                        lifted = Some(l);
+                    }
+                    assert!(
+                        run.t_s() - dropped < 1_200.0,
+                        "dt {dt}: the load never lost 20 %"
+                    );
+                }
+                let (cook_s, lifted) = (cook_s.expect("cooked"), lifted.expect("lifted"));
+                let v1 = run.vat().state.clone();
+                let [water_kg, water_j, oil_kg] = run.vat_streams_total();
+                let totals = run.trace().totals;
+
+                let water_gap =
+                    (water_kg + held(&v0) + bound(&v0)) - (vented_kg + held(&v1) + bound(&v1));
+                let food_gap = water_kg - totals.food_water_out_kg;
+                let reacted = bound(&v1) - bound(&v0);
+                let lipid_gap = (lipids(&v1) - lipids(&v0)) - (reacted - oil_kg);
+                // Invert the food's own vapour datum (linear in temperature) at the water's mean
+                // enthalpy.
+                let solver = lifted.body.solver();
+                let h_300 = solver.vapor_enthalpy_janaf_j_kg(300.0);
+                let cp = solver.vapor_enthalpy_janaf_j_kg(301.0) - h_300;
+                let entry_k = 300.0 + (water_j / water_kg - h_300) / cp;
+                println!(
+                    "case=fry-streams dt={dt} cook_s={cook_s:.1} water_kg={water_kg:.6} \
+                     vented_kg={vented_kg:.6} water_gap={water_gap:.3e} food_gap={food_gap:.3e} \
+                     oil_out_kg={oil_kg:.6} uptake_kg={:.6} lipid_gap={lipid_gap:.3e} \
+                     bound_kg={reacted:.3e} entry_k={entry_k:.2} oil_max_k={t_oil_max:.2}",
+                    totals.oil_uptake_kg
+                );
+                assert!(
+                    water_kg > 0.0 && oil_kg > 0.0,
+                    "dt {dt}: nothing went through the vat"
+                );
+                assert!(
+                    water_gap.abs() <= 1.0e-9 * water_kg,
+                    "dt {dt}: water {water_gap:e} kg"
+                );
+                assert!(
+                    food_gap.abs() <= 1.0e-9 * water_kg,
+                    "dt {dt}: food {food_gap:e} kg"
+                );
+                assert!(
+                    (oil_kg - totals.oil_uptake_kg).abs() <= 1.0e-9 * oil_kg,
+                    "dt {dt}: the vat lost {oil_kg} kg of oil, the load took {}",
+                    totals.oil_uptake_kg
+                );
+                assert!(
+                    lipid_gap.abs() <= 1.0e-9 * oil_kg + 1.0e-12 * lipids(&v0),
+                    "dt {dt}: lipids {lipid_gap:e} kg"
+                );
+                // Within 100 K of the physical band at any step: a latent heat counted twice is
+                // about 1,200 K off, a joule on another datum several thousand.
+                assert!(
+                    entry_k > 248.0 && entry_k < t_oil_max + 100.0,
+                    "dt {dt}: the water came in as steam at {entry_k} K"
+                );
+                // Inside it at the steps the cook converges at (a 30 s step does not: its cook
+                // runs half again as long, and its steam leaves the food hotter than the oil).
+                if dt <= 5.0 {
+                    assert!(
+                        entry_k > 348.0 && entry_k < t_oil_max,
+                        "dt {dt}: the water came in as steam at {entry_k} K"
+                    );
+                }
+                cooks.push((dt, cook_s));
+            });
+        }
+        let (c1, c5, c30) = (cooks[0].1, cooks[1].1, cooks[2].1);
+        assert!(
+            (c1 - c5).abs() <= (c5 - c30).abs(),
+            "the cook does not converge with the step: {cooks:?}"
+        );
+    }
+
+    /// frankensim-jm0o9.2.8's wiring identity: every step, the oil-side coefficient is the
+    /// vessel's immersed coefficient at the step's starting oil state, driven by j_g = the summed
+    /// food steam of the step before over the vapour's density at the oil temperature and the
+    /// vat's free surface (the declared convention). j_g is above zero whenever there was steam;
+    /// the coefficient lies between still oil's and the saturated bubbling one's, and rises above
+    /// still oil's once the steam is more than a wisp.
+    #[test]
+    fn the_fryers_oil_side_coefficient_follows_the_foods_own_steam() {
+        let (spec, load) = (fryer(), russet_fries());
+        with_cx(7, |cx| {
+            let mut run = hot_fryer(&spec, cx);
+            run.drop_in(0, &load, LoadEnd::MassLoss(0.2)).expect("drop");
+            let (mut steps, mut agitated) = (0, 0);
+            loop {
+                let before = run.vat().state.clone();
+                let lagged = run.trace().vapour_kg_s.last().copied().unwrap_or(0.0);
+                let out = run.step(2.0, spec.setpoint_k, cx).expect("fry");
+                let (h, j_g) = run.food_oil_h();
+                let vessel = run.vat().vat();
+                let rho_v = (101_325.0 * MOLAR_MASS_H2O_KG_MOL
+                    / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * before.t_liq_k))
+                    .max(0.05);
+                let want_jg = lagged / (rho_v * vessel.config().free_surface_area_m2);
+                let want_h = vessel.effective_immersed_htc_w_m2_k(&before, 0.0, want_jg);
+                assert_eq!(j_g.to_bits(), want_jg.to_bits(), "step {steps}: j_g {j_g}");
+                assert_eq!(h.to_bits(), want_h.to_bits(), "step {steps}: h {h}");
+                let (still, saturated) = (
+                    vessel.effective_immersed_htc_w_m2_k(&before, 0.0, 0.0),
+                    vessel.effective_immersed_htc_w_m2_k(&before, 0.0, 1.0e3),
+                );
+                assert!(
+                    still <= h && h <= saturated,
+                    "step {steps}: {h} outside [{still}, {saturated}]"
+                );
+                if lagged > 0.0 {
+                    // A wisp of steam (1e-22 kg at a frozen load's first steps) gives a j_g too
+                    // small to lift the coefficient in double precision; any steam gives j_g > 0.
+                    assert!(j_g > 0.0, "step {steps}: steam {lagged} left j_g {j_g}");
+                }
+                if h > still {
+                    agitated += 1;
+                }
+                steps += 1;
+                if !out.is_empty() {
+                    break;
+                }
+                assert!(steps < 600, "the load never lost 20 %");
+            }
+            println!("case=fry-coefficient steps={steps} agitated={agitated}");
+            assert!(agitated > 0, "no step of the cook saw the load's steam");
+        });
     }
 
     #[test]

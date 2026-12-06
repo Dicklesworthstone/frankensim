@@ -140,12 +140,14 @@ fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<Strin
             _ => None,
         };
         let gas_hob = word("kind") == Some("gas_hob");
+        let fryer = word("kind") == Some("fryer");
         let unmeasured = !matches!(word("burner"), None | Some("open_top"))
             || !matches!(word("fuel"), None | Some("natural_gas"))
             || !matches!(word("pan"), None | Some("tri_ply_stainless"))
             || key(model, "pan_base_diameter_m").is_some();
         let (mut operated, mut cycles, mut preheat_kwh, mut metered_kwh) = (false, 0.0, 0.0, 0.0);
         let (mut steps, mut loads, mut cooking_kwh, mut co2_kg) = (0.0, 0, 0.0, 0.0);
+        let (mut steam_kg, mut oil_taken_kg) = (0.0, 0.0);
         for day in days {
             let Some(JsonValue::String(day_type)) = key(day, "day_type") else {
                 return Err("a bill day type has no name".to_owned());
@@ -213,6 +215,35 @@ fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<Strin
                 }
                 co2_kg += co2;
             }
+            // frankensim-jm0o9.2.8: a fried load's steam goes into the vat's oil and the oil it
+            // takes comes out, so a day with loads shows both, and a day without shows neither.
+            if fryer {
+                let x = key(row, "fry_streams")
+                    .ok_or_else(|| format!("{id}: a fryer's row has no fry_streams"))?;
+                if !ungraded(x) {
+                    return Err(format!(
+                        "{id}: its food streams are labelled {:?}, not ungraded",
+                        key(x, "basis")
+                    ));
+                }
+                let (Some(JsonValue::Number(steam)), Some(JsonValue::Number(oil))) =
+                    (key(x, "steam_kg"), key(x, "oil_taken_kg"))
+                else {
+                    return Err(format!(
+                        "{id}: its food streams have no steam_kg or oil_taken_kg"
+                    ));
+                };
+                // Each stream on its own: steam with no food, or oil taken with no food, is
+                // as wrong as food with neither.
+                if (day_loads > 0) != (*steam > 0.0) || (day_loads > 0) != (*oil > 0.0) {
+                    return Err(format!(
+                        "{id}: {day_loads} loads on {day_type}, but {steam} kg of steam into its \
+                         oil and {oil} kg of oil taken out"
+                    ));
+                }
+                steam_kg += steam;
+                oil_taken_kg += oil;
+            }
             operated |= p > 0.0 && n > 0.0;
             steps += day_type_steps;
             loads += day_loads;
@@ -228,6 +259,8 @@ fn physics_coverage(request: &JsonValue, report: &JsonValue) -> Result<Vec<Strin
         }
         let exhaust = if gas_hob {
             format!(":co2_kg={co2_kg:.3}")
+        } else if fryer {
+            format!(":steam_kg={steam_kg:.3}:oil_taken_kg={oil_taken_kg:.3}")
         } else {
             String::new()
         };
@@ -447,6 +480,51 @@ fn loads_without_cooking_energy_fail_the_physics_check() {
         err.starts_with("fryer-twin-1: 32 loads on production but no cooking energy"),
         "{err}"
     );
+    // The food-stream rule's (frankensim-jm0o9.2.8): steam booked into a fryer's oil on a day
+    // it fried nothing.
+    physics_coverage(&plain, &report).expect("the kitchen without food passes");
+    let mut planted = report.clone();
+    plant_fry_steam(&mut planted, "production", "fryer-twin-1", 0.5);
+    let err = physics_coverage(&plain, &planted).expect_err("steam without food is caught");
+    println!("case=kitchen-wasm-parity-negative-steam error={err}");
+    assert!(
+        err.starts_with("fryer-twin-1: 0 loads on production, but 0.5 kg of steam"),
+        "{err}"
+    );
+}
+
+/// Set `fixture`'s `fry_streams.steam_kg` on `day_type`'s row of `report` to `kg`.
+fn plant_fry_steam(report: &mut JsonValue, day_type: &str, fixture: &str, kg: f64) {
+    let JsonValue::Object(top) = report else {
+        panic!("the report is not an object")
+    };
+    let Some(JsonValue::Object(bill)) = top.get_mut("bill") else {
+        panic!("the report has no bill")
+    };
+    let Some(JsonValue::Array(days)) = bill.get_mut("day_types") else {
+        panic!("the bill has no day types")
+    };
+    for day in days {
+        let JsonValue::Object(d) = day else { continue };
+        if !matches!(d.get("day_type"), Some(JsonValue::String(n)) if n == day_type) {
+            continue;
+        }
+        let Some(JsonValue::Array(rows)) = d.get_mut("appliances") else {
+            panic!("{day_type} has no appliances")
+        };
+        for row in rows {
+            let JsonValue::Object(r) = row else { continue };
+            if !matches!(r.get("fixture_id"), Some(JsonValue::String(f)) if f == fixture) {
+                continue;
+            }
+            let Some(JsonValue::Object(x)) = r.get_mut("fry_streams") else {
+                panic!("{fixture} has no fry_streams")
+            };
+            x.insert("steam_kg".to_owned(), JsonValue::Number(kg));
+            return;
+        }
+    }
+    panic!("no {fixture} row on {day_type}");
 }
 
 /// The magnitude check: a quarter more oil in each vat moves the report's digest and the fryer's

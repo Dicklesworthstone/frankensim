@@ -1863,6 +1863,14 @@ impl PorousSolver1d {
             + CP_VAPOR_J_KG_K * (temperature_k - JANAF_REFERENCE_TEMPERATURE_K)
     }
 
+    /// Mobile oil specific enthalpy [J/kg] on the `janaf-298.15K-formation` datum: what a face
+    /// books for oil it takes up from a bath at `temperature_k`.
+    #[must_use]
+    pub fn oil_enthalpy_janaf_j_kg(&self, temperature_k: f64) -> f64 {
+        OIL_FORMATION_ENTHALPY_298K_J_KG
+            + CP_OIL_J_KG_K * (temperature_k - JANAF_REFERENCE_TEMPERATURE_K)
+    }
+
     /// Dry solid sensible specific enthalpy `h_{s,sens}(T)` [J/kg] anchored at 298.15 K.
     #[must_use]
     pub fn solid_sensible_enthalpy_j_kg(&self, temperature_k: f64) -> f64 {

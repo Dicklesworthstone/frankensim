@@ -72,13 +72,14 @@ function physicsCoverage(request, report) {
   for (const id of Object.keys(models).sort()) {
     const model = models[id];
     const gasHob = model.kind === "gas_hob";
+    const fryer = model.kind === "fryer";
     const unmeasured =
       ![undefined, "open_top"].includes(model.burner) ||
       ![undefined, "natural_gas"].includes(model.fuel) ||
       ![undefined, "tri_ply_stainless"].includes(model.pan) ||
       model.pan_base_diameter_m !== undefined;
     let [operated, steps, cycles, preheatKwh, meteredKwh] = [false, 0, 0, 0, 0];
-    let [loads, cookingKwh, co2Kg] = [0, 0, 0];
+    let [loads, cookingKwh, co2Kg, steamKg, oilTakenKg] = [0, 0, 0, 0, 0];
     for (const day of days) {
       if (typeof day.day_type !== "string") throw new Error("a bill day type has no name");
       if (!Array.isArray(day.appliances)) throw new Error("a bill day type has no appliances");
@@ -119,6 +120,28 @@ function physicsCoverage(request, report) {
         }
         co2Kg += x.co2_kg;
       }
+      // frankensim-jm0o9.2.8: a fried load's steam goes into the vat's oil and the oil it takes
+      // comes out, so a day with loads shows both, and a day without shows neither.
+      if (fryer) {
+        const x = row.fry_streams;
+        if (!x) throw new Error(`${id}: a fryer's row has no fry_streams`);
+        if (x.basis !== "ungraded") {
+          throw new Error(`${id}: its food streams are labelled ${JSON.stringify(x.basis)}, not ungraded`);
+        }
+        if (typeof x.steam_kg !== "number" || typeof x.oil_taken_kg !== "number") {
+          throw new Error(`${id}: its food streams have no steam_kg or oil_taken_kg`);
+        }
+        // Each stream on its own: steam with no food, or oil taken with no food, is as wrong as
+        // food with neither.
+        if (dayLoads > 0 !== x.steam_kg > 0 || dayLoads > 0 !== x.oil_taken_kg > 0) {
+          throw new Error(
+            `${id}: ${dayLoads} loads on ${day.day_type}, but ${x.steam_kg} kg of steam into its oil ` +
+              `and ${x.oil_taken_kg} kg of oil taken out`,
+          );
+        }
+        steamKg += x.steam_kg;
+        oilTakenKg += x.oil_taken_kg;
+      }
       operated ||= p > 0 && n > 0;
       steps += dayTypeSteps;
       loads += dayLoads;
@@ -133,7 +156,8 @@ function physicsCoverage(request, report) {
     ran.push(
       `${id}:steps=${steps}:cycles=${cycles}:loads=${loads}:preheat_kwh=${preheatKwh.toFixed(3)}` +
         `:cooking_kwh=${cookingKwh.toFixed(3)}:metered_kwh=${meteredKwh.toFixed(3)}` +
-        (gasHob ? `:co2_kg=${co2Kg.toFixed(3)}` : ""),
+        (gasHob ? `:co2_kg=${co2Kg.toFixed(3)}` : "") +
+        (fryer ? `:steam_kg=${steamKg.toFixed(3)}:oil_taken_kg=${oilTakenKg.toFixed(3)}` : ""),
     );
   }
   return ran;
@@ -235,12 +259,26 @@ test("a declared model that never runs fails the physics check", async () => {
 test("loads without cooking energy fail the physics check", async () => {
   const { kitchenRun } = await load();
   const fried = fixtureRequest("commissary_fried_3200");
-  const report = JSON.parse(kitchenRun(JSON.stringify(fixtureRequest(PHYSICS_EXEMPLAR))));
+  const plain = fixtureRequest(PHYSICS_EXEMPLAR);
+  const report = JSON.parse(kitchenRun(JSON.stringify(plain)));
   assert.throws(
     () => physicsCoverage(fried, report),
     (e) => {
       console.log(`case=kitchen-wasm-parity-negative-food side=wasm error=${e.message}`);
       return e.message.startsWith("fryer-twin-1: 32 loads on production but no cooking energy");
+    },
+  );
+  // The food-stream rule's (frankensim-jm0o9.2.8): steam booked into a fryer's oil on a day it
+  // fried nothing.
+  physicsCoverage(plain, report);
+  const planted = structuredClone(report);
+  const production = planted.bill.day_types.find((d) => d.day_type === "production");
+  production.appliances.find((r) => r.fixture_id === "fryer-twin-1").fry_streams.steam_kg = 0.5;
+  assert.throws(
+    () => physicsCoverage(plain, planted),
+    (e) => {
+      console.log(`case=kitchen-wasm-parity-negative-steam side=wasm error=${e.message}`);
+      return e.message.startsWith("fryer-twin-1: 0 loads on production, but 0.5 kg of steam");
     },
   );
 });

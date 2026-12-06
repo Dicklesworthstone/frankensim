@@ -433,9 +433,10 @@ pub fn material(
 pub enum Surface {
     /// Nothing crosses the face.
     Insulated,
-    /// Immersed in frying oil at `t_k`; `h_w_m2_k` is the surface coefficient (vigorous
-    /// nucleate boiling while the food releases steam, 700-1100 W/(m^2 K), Farkas, Singh and
-    /// Rumsey 1996).
+    /// Immersed in frying oil at `t_k`; `h_w_m2_k` is the surface coefficient. A fryer passes
+    /// its vat's immersed coefficient, which the food's own steam agitates
+    /// (`kitchen_appliance::FryerRun`); measured nucleate-boiling values while food releases
+    /// steam lie at 700-1100 W/(m^2 K) (Journal of Food Engineering, 1996).
     Oil {
         /// Oil temperature [K].
         t_k: f64,
