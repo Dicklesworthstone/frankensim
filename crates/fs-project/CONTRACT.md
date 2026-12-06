@@ -356,12 +356,16 @@ bindings; it runs no solves and admits no scenarios itself.
   uniform temperatures and regional enthalpies; pre-v15 payloads declaring
   regional initialization refuse. Actual heat exchange, conductivity-domain
   checks and conservation remain execution responsibilities.
-- `FSIM_VERSION = 17`. Readers refuse other versions
+- `FSIM_VERSION = 18`. Readers refuse other versions
   (`fsim-unsupported-version`); `migrate_envelope` is the only path from an
   older envelope, applies a registered `MigrationRule`, and returns a
-  `ProjectMigrationReceipt` (old/new hashes + rule, `verifies()`). The
-  registered rules preserve released v1–v6 inputs through named optional
-  accretions; a synthetic version-0 proof rule also exercises the machinery.
+  `ProjectMigrationReceipt` (old/new hashes + rule, `verifies()`). Version 18
+  adds the optional `(scenario-assembly ...)` section lowering to `Scenario`,
+  `AssemblyInput` / frozen v2 `AssemblyDescription`, and optional `Performance`
+  via `MigrationRule::ScenarioAssemblyV18`; pre-v18 payloads declaring
+  `(scenario-assembly ...)` refuse migration. The registered rules preserve
+  released v1–v17 inputs through named optional accretions; a synthetic
+  version-0 proof rule also exercises the machinery.
 - The defaultable fields are exactly two, and every applied default is
   receipted: power-row `duty` (`1.0`, continuous dissipation is the
   conservative assumption) and a declared fan curve's `min-flow` (the

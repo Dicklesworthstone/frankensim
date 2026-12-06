@@ -576,6 +576,7 @@ mod wire_surface {
                 kind: "scalar".to_string(),
                 region: None,
             }]),
+            scenario_assembly: None,
         }
     }
 

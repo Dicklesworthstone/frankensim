@@ -28,7 +28,9 @@
 use crate::assembly::ParameterPath;
 use fs_blake3::{ContentHash, DomainHasher};
 pub mod path;
-pub use path::{ResolvedSchedule, resolve_aliases};
+pub use path::{
+    ResolvedSchedule, ScheduleRebindReceipt, rebind_migrated_aliases, resolve_aliases,
+};
 
 /// Schema-versioned hash domain for schedule identities.
 pub const GESTURE_SCHEDULE_HASH_DOMAIN: &str = "org.frankensim.fs-scenario.gesture-schedule.v1";

@@ -165,6 +165,7 @@ fn valid_project() -> ProjectSpec {
             kind: "scalar".to_string(),
             region: None,
         }]),
+        scenario_assembly: None,
     }
 }
 

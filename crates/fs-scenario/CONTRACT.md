@@ -127,8 +127,20 @@ flagships.
   calibration authority, global topology certificate or specimen fidelity is
   implied by these generators.
 
-- `assembly` (IRP M6.1-W1a) is the generic, frozen `scenario.assembly` v1
-  sidecar bound to the exact canonical scenario IR hash (route B). Its parts
+- `assembly` (IRP M6.1-W1a; frozen at `scenario.assembly` v2 under bead
+  `frankensim-rc-1109-root-3gc12.11.6`) is the generic, frozen `scenario.assembly`
+  v2 sidecar bound to the exact canonical scenario IR hash (route B), superseding
+  legacy v1 with an explicit receipted `AssemblyDescription::migrate_v1` migration
+  (`LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION = 1` -> `ASSEMBLY_DESCRIPTION_SCHEMA_VERSION = 2`,
+  artifact kind `scenario-assembly-v2`). V2 adds a canonical length-framed named
+  typed-extension channel supporting the promoted `draft-assembly` section
+  (`AssemblyDescription::from_draft` / `with_draft` / `draft`) while refusing unknown
+  section names explicitly via `AssemblyError::UnknownSection`. Direct v2 decoding
+  refuses legacy v1 bytes (`UnknownVersion { found: 1 }`), while `migrate_v1` emits
+  an immutable `AssemblyMigrationReceipt` (`old_hash`, `new_hash`, rule
+  `PromoteV1ToV2WithExtensionChannel`) that `Performance::from_v1_bytes_and_rebind`,
+  `Performance::rebind_migrated_description`, and `gesture::rebind_migrated_aliases`
+  consume to re-bind downstream artifacts without losing provenance. Its parts
   cover strings, shells, solids, ducts, cavities, valve patterns and driven
   bodies; interfaces cite power-port schemas or contact/glue laws by content
   identity. Geometry names a parametric generator with dimensioned values or
@@ -148,13 +160,19 @@ flagships.
   the new sidecar: the old positional `scenario.ir` has no catalog/tolerance
   encoding. `attach_to_ir` retains exact source and canonical identities and
   an `AssemblyAttachmentReceipt` naming every applied dimension,
-  canonicalization, preservation and attachment rule. Existing scenario v1/v2
-  decode and canonical hashes are unchanged.
+  canonicalization, preservation and attachment rule (`AttachAssemblyV2`).
+  The additive `scenario.ir` minor bump adds `Physics::{RigidBody,Contact}` and
+  optional `Environment::{relative_humidity,fluid_medium}` (omitted when `None`
+  from both IR and `Debug` formatting so existing v1/v2 decode, canonical hashes,
+  and benchmark receipt hashes are bit-identical).
 
-  G0/G3/G5 tests in `tests/assembly_description.rs` cover every part/interface
-  kind, round-trip bytes/hash, IR pins, typed refusals, cap/cap+1, rename receipts
-  and bounded decoding. `sc_013_measured_tolerance_source_minor_bump_decodes_prior_with_receipt`
-  covers the additive authority/attachment route with existing migration receipts.
+  G0/G3/G5 tests in `tests/assembly_description.rs` (`ad_001`–`ad_013`) cover every
+  part/interface kind, round-trip bytes/hash, IR pins, typed refusals, cap/cap+1,
+  rename receipts, bounded decoding, `v1 -> v2` migration + `Performance`/gesture
+  re-binding (`ad_012`), and promoted `draft-assembly` + unknown-section refusal
+  (`ad_013`). `sc_013_measured_tolerance_source_minor_bump_decodes_prior_with_receipt`
+  and `sc_014_rigid_body_contact_physics_and_environment_minor_bump` cover the
+  additive authority/attachment and environment/physics minor-bump routes.
   This pure, finite metadata codec performs no simulation, file I/O, material
   resolution or geometry reconstruction; it has no unsafe boundary or new runtime
   dependency. No scientific validity, calibration authenticity, module-domain

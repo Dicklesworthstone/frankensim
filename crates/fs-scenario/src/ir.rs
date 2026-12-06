@@ -681,6 +681,8 @@ fn physics_tag(p: Physics) -> &'static str {
         Physics::Magnetics => "magnetics",
         Physics::Electrics => "electrics",
         Physics::GasExchange => "gas-exchange",
+        Physics::RigidBody => "rigid-body",
+        Physics::Contact => "contact",
     }
 }
 
@@ -872,6 +874,16 @@ fn emit_ir(out: &mut impl IrTextSink, s: &Scenario) {
     w_qty(out, &s.environment.ambient_temperature);
     out.push(' ');
     w_qty(out, &s.environment.ambient_pressure);
+    if let Some(rh) = &s.environment.relative_humidity {
+        out.push_str(" (relative-humidity ");
+        w_qty(out, rh);
+        out.push(')');
+    }
+    if let Some(medium) = &s.environment.fluid_medium {
+        out.push_str(" (fluid-medium ");
+        w_str(out, medium);
+        out.push(')');
+    }
     out.push_str(") (frames");
     for f in &s.frames.frames {
         out.push(' ');
@@ -1967,6 +1979,8 @@ fn as_physics(sx: &Sx) -> Result<Physics, ScenarioError> {
         "magnetics" => Ok(Physics::Magnetics),
         "electrics" => Ok(Physics::Electrics),
         "gas-exchange" => Ok(Physics::GasExchange),
+        "rigid-body" => Ok(Physics::RigidBody),
+        "contact" => Ok(Physics::Contact),
         other => Err(err_node(sx, &format!("unknown physics {other:?}"))),
     }
 }
@@ -2358,11 +2372,51 @@ fn as_contact(sx: &Sx) -> Result<ContactLaw, ScenarioError> {
 
 fn as_environment(sx: &Sx, wire: DimensionWire) -> Result<Environment, ScenarioError> {
     let items = as_list(sx, "environment")?;
-    if items.len() != 5 {
+    if items.len() < 5 {
         return Err(err_node(
             sx,
             "environment needs gravity x3 + temperature + pressure",
         ));
+    }
+    let mut relative_humidity = None;
+    let mut fluid_medium = None;
+    for extra in &items[5..] {
+        let SxKind::List(tag_items) = &extra.kind else {
+            return Err(err_node(
+                extra,
+                "environment extension must be a named list (relative-humidity ...) or (fluid-medium ...)",
+            ));
+        };
+        let Some(tag) = tag_items.first().and_then(|s| as_atom(s).ok()) else {
+            return Err(err_node(extra, "environment extension missing tag"));
+        };
+        match tag {
+            "relative-humidity" => {
+                if relative_humidity.is_some() || tag_items.len() != 2 {
+                    return Err(err_node(
+                        extra,
+                        "duplicate or malformed relative-humidity extension",
+                    ));
+                }
+                relative_humidity =
+                    Some(as_qty(&tag_items[1], wire).field("relative_humidity")?);
+            }
+            "fluid-medium" => {
+                if fluid_medium.is_some() || tag_items.len() != 2 {
+                    return Err(err_node(
+                        extra,
+                        "duplicate or malformed fluid-medium extension",
+                    ));
+                }
+                fluid_medium = Some(as_str(&tag_items[1]).field("fluid_medium")?);
+            }
+            other => {
+                return Err(err_node(
+                    extra,
+                    &format!("unknown environment extension {other:?}"),
+                ));
+            }
+        }
     }
     Ok(Environment {
         gravity: [
@@ -2372,6 +2426,8 @@ fn as_environment(sx: &Sx, wire: DimensionWire) -> Result<Environment, ScenarioE
         ],
         ambient_temperature: as_qty(&items[3], wire).field("ambient_temperature")?,
         ambient_pressure: as_qty(&items[4], wire).field("ambient_pressure")?,
+        relative_humidity,
+        fluid_medium,
     })
 }
 

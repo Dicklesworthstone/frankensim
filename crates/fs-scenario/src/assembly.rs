@@ -14,13 +14,19 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 pub mod draft;
+pub(crate) mod draft_wire;
 pub mod generators;
 pub(crate) mod wire;
 
-/// Frozen `scenario.assembly` wire version; scenario IR remains v2.
-pub const ASSEMBLY_DESCRIPTION_SCHEMA_VERSION: u32 = 1;
+/// Frozen `scenario.assembly` wire version (promoted with typed named sections;
+/// scenario IR remains v2).
+pub const ASSEMBLY_DESCRIPTION_SCHEMA_VERSION: u32 = 2;
+/// Predecessor `scenario.assembly` wire version supported through explicit migration.
+pub const LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION: u32 = 1;
 /// Artifact kind for the content-addressed sidecar.
-pub const ASSEMBLY_DESCRIPTION_ARTIFACT_KIND: &str = "scenario-assembly-v1";
+pub const ASSEMBLY_DESCRIPTION_ARTIFACT_KIND: &str = "scenario-assembly-v2";
+/// Canonical typed section name carrying the promoted `DraftAssembly` model.
+pub const SECTION_DRAFT_ASSEMBLY: &str = "draft-assembly";
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 
 /// Generic parameter spelling and its declared six-base SI dimensions.
@@ -265,6 +271,10 @@ pub enum AssemblyError {
     },
     UnknownVersion {
         found: u32,
+    },
+    /// Named extension section in a v2 wire blob is unrecognized and refused by name.
+    UnknownSection {
+        name: String,
     },
     TrailingBytes,
 }
@@ -602,6 +612,84 @@ pub(crate) fn validate(
 pub struct AssemblyDescription {
     scenario_ir_hash: ContentHash,
     input: AssemblyInput,
+    draft: Option<draft::DraftAssemblyInput>,
+}
+
+/// Named semantic rule applied when migrating a predecessor assembly description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssemblyMigrationRule {
+    /// Promote canonical v1 assembly bytes to v2 with an empty typed-section
+    /// extension channel (`section_count = 0`); all v1 parts, interfaces,
+    /// configurations, observers, and catalog records are preserved unchanged.
+    PromoteV1ToV2WithExtensionChannel,
+}
+
+impl AssemblyMigrationRule {
+    /// Stable machine-readable rule label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PromoteV1ToV2WithExtensionChannel => "promote-v1-to-v2-with-extension-channel",
+        }
+    }
+}
+
+/// Immutable evidence binding predecessor `scenario.assembly` v1 bytes to
+/// canonical v2 bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssemblyMigrationReceipt {
+    source_version: u32,
+    target_version: u32,
+    old_hash: ContentHash,
+    new_hash: ContentHash,
+    rule: AssemblyMigrationRule,
+}
+
+impl AssemblyMigrationReceipt {
+    /// Predecessor schema version (`1`).
+    #[must_use]
+    pub const fn source_version(&self) -> u32 {
+        self.source_version
+    }
+    /// Target schema version (`2`).
+    #[must_use]
+    pub const fn target_version(&self) -> u32 {
+        self.target_version
+    }
+    /// BLAKE3 hash of the exact supplied v1 bytes.
+    #[must_use]
+    pub const fn old_hash(&self) -> ContentHash {
+        self.old_hash
+    }
+    /// BLAKE3 hash of the exact canonical v2 bytes.
+    #[must_use]
+    pub const fn new_hash(&self) -> ContentHash {
+        self.new_hash
+    }
+    /// Named migration rule that fired.
+    #[must_use]
+    pub const fn rule(&self) -> AssemblyMigrationRule {
+        self.rule
+    }
+    /// Verify the receipt against exact predecessor v1 and migrated v2 bytes.
+    #[must_use]
+    pub fn verifies(&self, old_v1_bytes: &[u8], new_v2_bytes: &[u8]) -> bool {
+        self.source_version == LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION
+            && self.target_version == ASSEMBLY_DESCRIPTION_SCHEMA_VERSION
+            && self.rule == AssemblyMigrationRule::PromoteV1ToV2WithExtensionChannel
+            && hash_bytes(old_v1_bytes) == self.old_hash
+            && hash_bytes(new_v2_bytes) == self.new_hash
+            && self.old_hash != self.new_hash
+    }
+}
+
+/// Output of migrating a predecessor `scenario.assembly` v1 artifact to v2.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MigratedAssembly {
+    /// Promoted v2 assembly description.
+    pub description: AssemblyDescription,
+    /// Immutable migration receipt binding old v1 and new v2 bytes.
+    pub receipt: AssemblyMigrationReceipt,
 }
 
 /// Applied rules for the additive sidecar route; no tolerance records were
@@ -614,8 +702,10 @@ pub enum AssemblyAttachmentRule {
     CanonicalizeScenarioV2,
     /// Canonical scenario values/bytes are retained unchanged by attachment.
     PreserveScenarioV2,
-    /// The new frozen assembly v1 artifact was attached by its content hash.
+    /// Historical v1 assembly artifact attachment rule (retained for v1 provenance).
     AttachAssemblyV1,
+    /// The frozen assembly v2 artifact was attached by its content hash.
+    AttachAssemblyV2,
 }
 /// Parser-issued binding of exact prior source, unchanged canonical scenario
 /// and the new assembly artifact. This is migration/attachment evidence, not
@@ -676,7 +766,7 @@ impl AssemblyDescription {
         }
         rules.extend([
             AssemblyAttachmentRule::PreserveScenarioV2,
-            AssemblyAttachmentRule::AttachAssemblyV1,
+            AssemblyAttachmentRule::AttachAssemblyV2,
         ]);
         let receipt = AssemblyAttachmentReceipt {
             source_hash: hash_bytes(source.as_bytes()),
@@ -698,14 +788,58 @@ impl AssemblyDescription {
         let result = Self {
             scenario_ir_hash: hash_bytes(crate::ir::write_ir(scenario).as_bytes()),
             input,
+            draft: None,
         };
         result.to_bytes(budget)?;
         Ok(result)
+    }
+    /// Admit explicit assembly data together with a validated promoted
+    /// `DraftAssembly` payload carried in the typed `"draft-assembly"` v2 section.
+    pub fn with_draft(
+        scenario: &Scenario,
+        input: AssemblyInput,
+        draft_input: draft::DraftAssemblyInput,
+        budget: AssemblyBudget,
+    ) -> Result<Self, AssemblyError> {
+        validate(&input, scenario, budget)?;
+        draft::DraftAssembly::admit(draft_input.clone(), scenario)
+            .map_err(|e| invalid("draft-assembly", e.to_string()))?;
+        let result = Self {
+            scenario_ir_hash: hash_bytes(crate::ir::write_ir(scenario).as_bytes()),
+            input,
+            draft: Some(draft_input),
+        };
+        result.to_bytes(budget)?;
+        Ok(result)
+    }
+    /// Promote a validated [`draft::DraftAssemblyInput`] directly into a frozen
+    /// `scenario.assembly` v2 description carrying the typed `"draft-assembly"` section.
+    pub fn from_draft(
+        scenario: &Scenario,
+        draft_input: draft::DraftAssemblyInput,
+        budget: AssemblyBudget,
+    ) -> Result<Self, AssemblyError> {
+        let base_input = AssemblyInput {
+            root: draft_input.root,
+            catalog: draft_input.catalog.clone(),
+            parts: Vec::new(),
+            interfaces: Vec::new(),
+            configurations: Vec::new(),
+            observers: Vec::new(),
+            reference_state: draft_input.reference_state,
+        };
+        Self::with_draft(scenario, base_input, draft_input, budget)
     }
     /// Immutable typed data for validity, coupling and performance consumers.
     #[must_use]
     pub const fn input(&self) -> &AssemblyInput {
         &self.input
+    }
+    /// Optional promoted `DraftAssembly` payload carried by the v2
+    /// `"draft-assembly"` typed section.
+    #[must_use]
+    pub const fn draft(&self) -> Option<&draft::DraftAssemblyInput> {
+        self.draft.as_ref()
     }
     /// Exact canonical scenario binding.
     #[must_use]
@@ -723,11 +857,20 @@ impl AssemblyDescription {
         }
         Ok(())
     }
-    /// Canonical bounded bytes: finite shortest-round-trip quantities, six SI exponents.
+    /// Canonical bounded v2 bytes: finite shortest-round-trip quantities, six SI
+    /// exponents, and sorted typed named extension sections.
     pub fn to_bytes(&self, budget: AssemblyBudget) -> Result<Vec<u8>, AssemblyError> {
         wire::encode(self, budget)
     }
-    /// Decode, re-admit and verify an exact scenario-bound artifact.
+    /// Canonical bounded predecessor v1 bytes (only valid when no v2 extension
+    /// sections are attached).
+    pub fn to_legacy_v1_bytes(&self, budget: AssemblyBudget) -> Result<Vec<u8>, AssemblyError> {
+        wire::encode_v1(self, budget)
+    }
+    /// Decode, re-admit and verify an exact scenario-bound v2 artifact.
+    /// Predecessor v1 bytes are refused with [`AssemblyError::UnknownVersion`]
+    /// and must pass explicitly through [`Self::migrate_v1`]; unknown extension
+    /// sections are refused by name with [`AssemblyError::UnknownSection`].
     pub fn from_bytes(
         bytes: &[u8],
         scenario: &Scenario,
@@ -735,7 +878,28 @@ impl AssemblyDescription {
     ) -> Result<Self, AssemblyError> {
         wire::decode(bytes, scenario, budget)
     }
-    /// Content identity of the exact frozen artifact bytes.
+    /// Explicitly migrate canonical predecessor `scenario.assembly` v1 bytes to
+    /// canonical v2 with an immutable [`AssemblyMigrationReceipt`].
+    pub fn migrate_v1(
+        v1_bytes: &[u8],
+        scenario: &Scenario,
+        budget: AssemblyBudget,
+    ) -> Result<MigratedAssembly, AssemblyError> {
+        let description = wire::decode_v1(v1_bytes, scenario, budget)?;
+        let v2_bytes = description.to_bytes(budget)?;
+        let receipt = AssemblyMigrationReceipt {
+            source_version: LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION,
+            target_version: ASSEMBLY_DESCRIPTION_SCHEMA_VERSION,
+            old_hash: hash_bytes(v1_bytes),
+            new_hash: hash_bytes(&v2_bytes),
+            rule: AssemblyMigrationRule::PromoteV1ToV2WithExtensionChannel,
+        };
+        Ok(MigratedAssembly {
+            description,
+            receipt,
+        })
+    }
+    /// Content identity of the exact frozen v2 artifact bytes.
     pub fn content_hash(&self, budget: AssemblyBudget) -> Result<ContentHash, AssemblyError> {
         Ok(hash_bytes(&self.to_bytes(budget)?))
     }

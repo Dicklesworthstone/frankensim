@@ -7,7 +7,7 @@ const MAGIC: &[u8; 8] = b"FSASMBL\0";
 
 pub(crate) struct Writer {
     bytes: Vec<u8>,
-    budget: AssemblyBudget,
+    pub(crate) budget: AssemblyBudget,
     error: Option<AssemblyError>,
 }
 impl Writer {
@@ -88,6 +88,14 @@ impl Writer {
             self.tag(exponent as u8);
         }
     }
+    pub(crate) fn float(&mut self, value: f64) {
+        if !value.is_finite() {
+            self.error = Some(invalid("float", "non-finite wire value"));
+            return;
+        }
+        let normalized = if value == 0.0 { 0.0 } else { value };
+        self.text(&normalized.to_string());
+    }
     pub(crate) fn key(&mut self, key: &ParameterKey) {
         self.text(&key.name);
         for exponent in key.dims.0 {
@@ -121,13 +129,13 @@ impl Writer {
             }
         }
     }
-    fn bound(&mut self, b: &DimensionBound) {
+    pub(crate) fn bound(&mut self, b: &DimensionBound) {
         self.key(&b.property);
         self.qty(b.lower);
         self.qty(b.upper);
         self.source(&b.source);
     }
-    fn parameters(&mut self, p: &[(ParameterKey, QtyAny)]) {
+    pub(crate) fn parameters(&mut self, p: &[(ParameterKey, QtyAny)]) {
         self.count(p.len(), self.budget.max_nested_items, "parameters");
         for (k, q) in p {
             self.key(k);
@@ -248,6 +256,9 @@ impl<'a> Reader<'a> {
             b[0] as i8, b[1] as i8, b[2] as i8, b[3] as i8, b[4] as i8, b[5] as i8,
         ]))
     }
+    pub(crate) fn is_eof(&self) -> bool {
+        self.offset == self.bytes.len()
+    }
     pub(crate) fn qty(&mut self) -> Result<QtyAny, AssemblyError> {
         let text = self.text()?;
         let v: f64 = text.parse().map_err(|_| self.fail("invalid quantity"))?;
@@ -255,6 +266,14 @@ impl<'a> Reader<'a> {
             return Err(self.fail("noncanonical quantity"));
         }
         Ok(QtyAny::new(v, self.dims()?))
+    }
+    pub(crate) fn float(&mut self) -> Result<f64, AssemblyError> {
+        let text = self.text()?;
+        let v: f64 = text.parse().map_err(|_| self.fail("invalid float"))?;
+        if !v.is_finite() || (if v == 0.0 { 0.0 } else { v }).to_string() != text {
+            return Err(self.fail("noncanonical float"));
+        }
+        Ok(v)
     }
     pub(crate) fn key(&mut self) -> Result<ParameterKey, AssemblyError> {
         Ok(ParameterKey::new(self.text()?, self.dims()?))
@@ -282,7 +301,7 @@ impl<'a> Reader<'a> {
             _ => return Err(self.fail("unknown tolerance source")),
         })
     }
-    fn bound(&mut self) -> Result<DimensionBound, AssemblyError> {
+    pub(crate) fn bound(&mut self) -> Result<DimensionBound, AssemblyError> {
         Ok(DimensionBound {
             property: self.key()?,
             lower: self.qty()?,
@@ -290,7 +309,7 @@ impl<'a> Reader<'a> {
             source: self.source()?,
         })
     }
-    fn parameters(&mut self) -> Result<Vec<(ParameterKey, QtyAny)>, AssemblyError> {
+    pub(crate) fn parameters(&mut self) -> Result<Vec<(ParameterKey, QtyAny)>, AssemblyError> {
         let n = self.count(self.budget.max_nested_items, "parameters")?;
         let mut result = Vec::new();
         for _ in 0..n {
@@ -300,16 +319,103 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(super) fn encode(
-    value: &AssemblyDescription,
-    b: AssemblyBudget,
-) -> Result<Vec<u8>, AssemblyError> {
-    let mut w = Writer::new(b);
-    w.put(MAGIC);
-    w.put(&ASSEMBLY_DESCRIPTION_SCHEMA_VERSION.to_le_bytes());
+pub(super) fn encode_geometry_source(w: &mut Writer, geometry: &GeometrySource) {
+    match geometry {
+        GeometrySource::Parametric { generator, params } => {
+            w.tag(0);
+            w.text(generator);
+            w.parameters(params);
+        }
+        GeometrySource::Imported {
+            fingerprint,
+            representation,
+            ledger_row,
+        } => {
+            w.tag(1);
+            w.hash(fingerprint.hash());
+            w.tag(match representation {
+                Representation::Mesh => 0,
+                Representation::Nurbs => 1,
+                Representation::Sdf => 2,
+                Representation::Voxel => 3,
+            });
+            w.text(ledger_row);
+        }
+    }
+}
+
+pub(super) fn decode_geometry_source(r: &mut Reader<'_>) -> Result<GeometrySource, AssemblyError> {
+    match r.tag()? {
+        0 => Ok(GeometrySource::Parametric {
+            generator: r.text()?,
+            params: r.parameters()?,
+        }),
+        1 => {
+            let fingerprint = GeometryFingerprint::from_hash(r.hash()?);
+            let representation = match r.tag()? {
+                0 => Representation::Mesh,
+                1 => Representation::Nurbs,
+                2 => Representation::Sdf,
+                3 => Representation::Voxel,
+                _ => return Err(r.fail("representation")),
+            };
+            Ok(GeometrySource::Imported {
+                fingerprint,
+                representation,
+                ledger_row: r.text()?,
+            })
+        }
+        _ => Err(r.fail("geometry source")),
+    }
+}
+
+pub(super) fn encode_material_ref(w: &mut Writer, m: &MaterialRef) {
+    w.hash(m.card);
+    w.parameters(&m.query_point);
+    w.integer(u64::from(m.frame.0));
+    w.tag(u8::from(m.layer.is_some()));
+    if let Some(layer) = m.layer {
+        w.integer(u64::from(layer));
+    }
+    w.count(m.unknown.len(), w.budget.max_nested_items, "unknown properties");
+    for UnknownProperty::Unknown { property, bound } in &m.unknown {
+        w.key(property);
+        w.tag(u8::from(bound.is_some()));
+        if let Some(bound) = bound {
+            w.bound(bound);
+        }
+    }
+}
+
+pub(super) fn decode_material_ref(r: &mut Reader<'_>) -> Result<MaterialRef, AssemblyError> {
+    let card = r.hash()?;
+    let query_point = r.parameters()?;
+    let frame = FrameId(u32_value(r)?);
+    let layer = if r.boolean()? {
+        Some(u32_value(r)?)
+    } else {
+        None
+    };
+    let mut unknown = Vec::new();
+    let n = r.count(r.budget.max_nested_items, "unknown properties")?;
+    for _ in 0..n {
+        let property = r.key()?;
+        let bound = if r.boolean()? { Some(r.bound()?) } else { None };
+        unknown.push(UnknownProperty::Unknown { property, bound });
+    }
+    Ok(MaterialRef {
+        card,
+        query_point,
+        frame,
+        layer,
+        unknown,
+    })
+}
+
+fn encode_core(w: &mut Writer, value: &AssemblyDescription, b: AssemblyBudget) -> Result<(), AssemblyError> {
     w.hash(value.scenario_ir_hash);
     w.entity(value.input.root);
-    write_assembly_catalog(&value.input.catalog, &mut w, b);
+    write_assembly_catalog(&value.input.catalog, w, b);
     w.tag(
         match value
             .input
@@ -334,45 +440,10 @@ pub(super) fn encode(
             PartKind::ValvePattern => 5,
             PartKind::DrivenBody => 6,
         });
-        match &p.geometry {
-            GeometrySource::Parametric { generator, params } => {
-                w.tag(0);
-                w.text(generator);
-                w.parameters(params);
-            }
-            GeometrySource::Imported {
-                fingerprint,
-                representation,
-                ledger_row,
-            } => {
-                w.tag(1);
-                w.hash(fingerprint.hash());
-                w.tag(match representation {
-                    Representation::Mesh => 0,
-                    Representation::Nurbs => 1,
-                    Representation::Sdf => 2,
-                    Representation::Voxel => 3,
-                });
-                w.text(ledger_row);
-            }
-        }
+        encode_geometry_source(w, &p.geometry);
         w.count(p.materials.len(), b.max_nested_items, "materials");
         for m in &p.materials {
-            w.hash(m.card);
-            w.parameters(&m.query_point);
-            w.integer(u64::from(m.frame.0));
-            w.tag(u8::from(m.layer.is_some()));
-            if let Some(layer) = m.layer {
-                w.integer(u64::from(layer));
-            }
-            w.count(m.unknown.len(), b.max_nested_items, "unknown properties");
-            for UnknownProperty::Unknown { property, bound } in &m.unknown {
-                w.key(property);
-                w.tag(u8::from(bound.is_some()));
-                if let Some(bound) = bound {
-                    w.bound(bound);
-                }
-            }
+            encode_material_ref(w, m);
         }
         w.count(
             p.uncertainty.len(),
@@ -453,28 +524,59 @@ pub(super) fn encode(
             w.qty(p);
         }
     }
+    Ok(())
+}
+
+pub(super) fn encode_v1(
+    value: &AssemblyDescription,
+    b: AssemblyBudget,
+) -> Result<Vec<u8>, AssemblyError> {
+    if value.draft.is_some() {
+        return Err(invalid(
+            "v1_wire",
+            "cannot encode a v2 draft-assembly section into legacy v1 bytes",
+        ));
+    }
+    let mut w = Writer::new(b);
+    w.put(MAGIC);
+    w.put(&LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION.to_le_bytes());
+    encode_core(&mut w, value, b)?;
     w.finish()
 }
 
-fn u32_value(r: &mut Reader<'_>) -> Result<u32, AssemblyError> {
+pub(super) fn encode(
+    value: &AssemblyDescription,
+    b: AssemblyBudget,
+) -> Result<Vec<u8>, AssemblyError> {
+    let mut w = Writer::new(b);
+    w.put(MAGIC);
+    w.put(&ASSEMBLY_DESCRIPTION_SCHEMA_VERSION.to_le_bytes());
+    encode_core(&mut w, value, b)?;
+    // Typed, named v2 extension sections in canonical lexicographic name order.
+    let mut sections: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    if let Some(draft) = &value.draft {
+        sections.push((SECTION_DRAFT_ASSEMBLY, draft_wire::encode_draft(draft, b)?));
+    }
+    w.count(sections.len(), b.max_nested_items, "extension sections");
+    for (name, payload) in sections {
+        w.text(name);
+        w.count(payload.len(), b.max_wire_bytes, "extension section bytes");
+        w.put(&payload);
+    }
+    w.finish()
+}
+
+pub(super) fn u32_value(r: &mut Reader<'_>) -> Result<u32, AssemblyError> {
     u32::try_from(r.integer()?).map_err(|_| r.fail("u32 overflow"))
 }
-pub(super) fn decode(
-    bytes: &[u8],
-    scenario: &Scenario,
+
+fn decode_core(
+    r: &mut Reader<'_>,
     b: AssemblyBudget,
-) -> Result<AssemblyDescription, AssemblyError> {
-    let mut r = Reader::new(bytes, b)?;
-    if r.take(8)? != MAGIC {
-        return Err(r.fail("assembly magic"));
-    }
-    let version = u32::from_le_bytes(r.take(4)?.try_into().map_err(|_| r.fail("version width"))?);
-    if version != ASSEMBLY_DESCRIPTION_SCHEMA_VERSION {
-        return Err(AssemblyError::UnknownVersion { found: version });
-    }
+) -> Result<(ContentHash, AssemblyInput), AssemblyError> {
     let scenario_ir_hash = r.hash()?;
     let root = r.entity()?;
-    let catalog = read_assembly_catalog(&mut r)?;
+    let catalog = read_assembly_catalog(r)?;
     let reference_state = Some(match r.tag()? {
         0 => ReferenceState::Unloaded,
         1 => ReferenceState::Strung,
@@ -496,53 +598,11 @@ pub(super) fn decode(
             6 => PartKind::DrivenBody,
             _ => return Err(r.fail("part kind")),
         };
-        let geometry = match r.tag()? {
-            0 => GeometrySource::Parametric {
-                generator: r.text()?,
-                params: r.parameters()?,
-            },
-            1 => {
-                let fingerprint = GeometryFingerprint::from_hash(r.hash()?);
-                let representation = match r.tag()? {
-                    0 => Representation::Mesh,
-                    1 => Representation::Nurbs,
-                    2 => Representation::Sdf,
-                    3 => Representation::Voxel,
-                    _ => return Err(r.fail("representation")),
-                };
-                GeometrySource::Imported {
-                    fingerprint,
-                    representation,
-                    ledger_row: r.text()?,
-                }
-            }
-            _ => return Err(r.fail("geometry source")),
-        };
+        let geometry = decode_geometry_source(r)?;
         let mut materials = Vec::new();
         let n = r.count(b.max_nested_items, "materials")?;
         for _ in 0..n {
-            let card = r.hash()?;
-            let query_point = r.parameters()?;
-            let frame = FrameId(u32_value(&mut r)?);
-            let layer = if r.boolean()? {
-                Some(u32_value(&mut r)?)
-            } else {
-                None
-            };
-            let mut unknown = Vec::new();
-            let n = r.count(b.max_nested_items, "unknown properties")?;
-            for _ in 0..n {
-                let property = r.key()?;
-                let bound = if r.boolean()? { Some(r.bound()?) } else { None };
-                unknown.push(UnknownProperty::Unknown { property, bound });
-            }
-            materials.push(MaterialRef {
-                card,
-                query_point,
-                frame,
-                layer,
-                unknown,
-            });
+            materials.push(decode_material_ref(r)?);
         }
         let mut uncertainty = Vec::new();
         let n = r.count(b.max_nested_items, "uncertainty bounds")?;
@@ -616,17 +676,14 @@ pub(super) fn decode(
     for _ in 0..n {
         observers.push(ObserverDecl {
             entity: r.entity()?,
-            frame: FrameId(u32_value(&mut r)?),
+            frame: FrameId(u32_value(r)?),
             quantity: r.key()?,
             position: [r.qty()?, r.qty()?, r.qty()?],
         });
     }
-    if r.offset != bytes.len() {
-        return Err(AssemblyError::TrailingBytes);
-    }
-    let result = AssemblyDescription {
+    Ok((
         scenario_ir_hash,
-        input: AssemblyInput {
+        AssemblyInput {
             root,
             catalog,
             parts,
@@ -635,6 +692,83 @@ pub(super) fn decode(
             observers,
             reference_state,
         },
+    ))
+}
+
+pub(super) fn decode_v1(
+    bytes: &[u8],
+    scenario: &Scenario,
+    b: AssemblyBudget,
+) -> Result<AssemblyDescription, AssemblyError> {
+    let mut r = Reader::new(bytes, b)?;
+    if r.take(8)? != MAGIC {
+        return Err(r.fail("assembly magic"));
+    }
+    let version = u32::from_le_bytes(r.take(4)?.try_into().map_err(|_| r.fail("version width"))?);
+    if version != LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION {
+        return Err(AssemblyError::UnknownVersion { found: version });
+    }
+    let (scenario_ir_hash, input) = decode_core(&mut r, b)?;
+    if r.offset != bytes.len() {
+        return Err(AssemblyError::TrailingBytes);
+    }
+    let result = AssemblyDescription {
+        scenario_ir_hash,
+        input,
+        draft: None,
+    };
+    result.verify_scenario(scenario)?;
+    validate(&result.input, scenario, b)?;
+    if encode_v1(&result, b)? != bytes {
+        return Err(r.fail("noncanonical legacy v1 assembly encoding"));
+    }
+    Ok(result)
+}
+
+pub(super) fn decode(
+    bytes: &[u8],
+    scenario: &Scenario,
+    b: AssemblyBudget,
+) -> Result<AssemblyDescription, AssemblyError> {
+    let mut r = Reader::new(bytes, b)?;
+    if r.take(8)? != MAGIC {
+        return Err(r.fail("assembly magic"));
+    }
+    let version = u32::from_le_bytes(r.take(4)?.try_into().map_err(|_| r.fail("version width"))?);
+    if version != ASSEMBLY_DESCRIPTION_SCHEMA_VERSION {
+        return Err(AssemblyError::UnknownVersion { found: version });
+    }
+    let (scenario_ir_hash, input) = decode_core(&mut r, b)?;
+    let n_sections = r.count(b.max_nested_items, "extension sections")?;
+    let mut prev_name: Option<String> = None;
+    let mut draft_ext = None;
+    for _ in 0..n_sections {
+        let name = r.text()?;
+        if let Some(prev) = &prev_name {
+            if name <= *prev {
+                return Err(r.fail("extension sections must be strictly sorted and unique"));
+            }
+        }
+        prev_name = Some(name.clone());
+        let payload_len = r.count(b.max_wire_bytes, "extension section bytes")?;
+        let payload = r.take(payload_len)?;
+        match name.as_str() {
+            SECTION_DRAFT_ASSEMBLY => {
+                let decoded_draft = draft_wire::decode_draft(payload, b)?;
+                draft::DraftAssembly::admit(decoded_draft.clone(), scenario)
+                    .map_err(|e| invalid("draft-assembly", e.to_string()))?;
+                draft_ext = Some(decoded_draft);
+            }
+            _ => return Err(AssemblyError::UnknownSection { name }),
+        }
+    }
+    if r.offset != bytes.len() {
+        return Err(AssemblyError::TrailingBytes);
+    }
+    let result = AssemblyDescription {
+        scenario_ir_hash,
+        input,
+        draft: draft_ext,
     };
     result.verify_scenario(scenario)?;
     validate(&result.input, scenario, b)?;

@@ -18,7 +18,14 @@ use fs_scenario::{EntityDeclaration, EntityId, EntityKind, InterfacePair, Violat
 
 #[path = "spec/enclosure.rs"]
 mod enclosure;
+#[path = "spec/scenario_assembly.rs"]
+mod scenario_assembly;
 pub use enclosure::{ConductionEnclosure, EnclosureRadiatingSurface, EnclosureViewFactorEvidence};
+pub use scenario_assembly::{
+    ACCELERATION_DIMS, LoweredProjectAssembly, ProjectConfigurationState, ProjectNoteBinding,
+    ProjectParameterAssignment, ProjectPerformanceSection, ScenarioAssemblySection,
+    parse_reference_state, reference_state_slug,
+};
 
 /// SI dimension vectors this schema checks against.
 pub mod dims {
@@ -1371,6 +1378,9 @@ pub struct ProjectSpec {
     pub solver: Option<SolverSettings>,
     /// Output requests.
     pub outputs: Option<Vec<OutputRequest>>,
+    /// Optional `.fsim` v18 scenario-assembly binding lowering to `Scenario`,
+    /// `AssemblyInput` / frozen v2 `AssemblyDescription`, and optional `Performance`.
+    pub scenario_assembly: Option<ScenarioAssemblySection>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1595,7 +1605,19 @@ impl ProjectSpec {
         let ids = self.resolve_entities(&mut out);
         self.check_references(&ids, &mut out);
         self.check_assignment_coverage(&ids, &mut out);
+        if let Some(section) = &self.scenario_assembly {
+            scenario_assembly::validate_section(section, &ids, &mut out);
+        }
         out
+    }
+
+    /// Lower a validated `.fsim` v18 project declaring `(scenario-assembly ...)`
+    /// into canonical `fs-scenario` objects (`Scenario`, `AssemblyInput`, frozen
+    /// `AssemblyDescription` v2, and optional `Performance`).
+    pub fn lower_to_scenario_assembly(
+        &self,
+    ) -> Result<LoweredProjectAssembly, crate::wire::ProjectError> {
+        scenario_assembly::lower_project(self)
     }
 
     fn check_sections(&self, out: &mut Vec<Violation>) {

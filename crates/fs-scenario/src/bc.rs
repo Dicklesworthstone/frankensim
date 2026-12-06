@@ -27,6 +27,10 @@ pub enum Physics {
     Electrics,
     /// Multispecies gas exchange and characteristic boundaries.
     GasExchange,
+    /// Rigid-body mechanics (translational/rotational motion and wrench loads).
+    RigidBody,
+    /// Mechanical contact and unilateral/frictional interfaces.
+    Contact,
 }
 
 /// The boundary-condition kind.
@@ -183,6 +187,7 @@ mod dims {
     pub const HEAT_FLUX: Dims = Dims([0, 1, -3, 0, 0, 0]);
     pub const HTC: Dims = Dims([0, 1, -3, -1, 0, 0]);
     pub const DISPLACEMENT: Dims = Dims([1, 0, 0, 0, 0, 0]);
+    pub const FORCE: Dims = Dims([1, 1, -2, 0, 0, 0]);
     pub const MAGNETIC_VECTOR_POTENTIAL: Dims = Dims([1, 1, -2, 0, -1, 0]);
     pub const MAGNETIC_FLUX_DENSITY: Dims = Dims([0, 1, -2, 0, -1, 0]);
     pub const ELECTRIC_POTENTIAL: Dims = Dims([2, 1, -3, 0, -1, 0]);
@@ -248,6 +253,12 @@ pub fn expectation(physics: Physics, kind: BcKind) -> Expectation {
             kind: PayloadKind::CharacteristicState,
             dims: None,
         },
+        (Physics::RigidBody, BcKind::Dirichlet) => ValueOrVector(dims::DISPLACEMENT),
+        (Physics::RigidBody, BcKind::Neumann) => ValueOrVector(dims::FORCE),
+        (Physics::RigidBody, BcKind::Traction) => ValueOrVector(dims::PRESSURE),
+        (Physics::Contact, BcKind::Dirichlet) => ValueOrVector(dims::DISPLACEMENT),
+        (Physics::Contact, BcKind::Traction) => ValueOrVectorOrTensor(dims::PRESSURE),
+        (Physics::Contact, BcKind::WallNoSlip | BcKind::WallSlip) => NoValue,
         _ => Unsupported,
     }
 }
@@ -379,11 +390,22 @@ impl BoundaryCondition {
                 {
                     self.check_typed_payload(payload, PayloadKind::Vector, Some(expected), ctx, out);
                     if let Payload::Vector(vector) = payload {
-                        let (quantity, components_code, parity_code) = match self.physics {
-                            Physics::Elasticity => (
+                        let (quantity, components_code, parity_code) = match (self.physics, self.kind) {
+                            (Physics::Elasticity | Physics::Contact, _)
+                            | (Physics::RigidBody, BcKind::Dirichlet) => (
                                 "displacement",
                                 "bc-displacement-components",
                                 "bc-displacement-parity",
+                            ),
+                            (Physics::RigidBody, BcKind::Neumann) => (
+                                "force",
+                                "bc-force-components",
+                                "bc-force-parity",
+                            ),
+                            (Physics::RigidBody, BcKind::Traction) => (
+                                "traction",
+                                "bc-traction-components",
+                                "bc-traction-parity",
                             ),
                             _ => ("velocity", "bc-velocity-components", "bc-velocity-parity"),
                         };

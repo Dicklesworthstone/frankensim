@@ -90,6 +90,10 @@ pub enum MigrationRule {
     /// Version 16 gains explicit storage for thermally thin bonded coatings.
     /// Historical projects retain their original volume-only heat capacities.
     TransientSurfaceCapacityV17,
+    /// Version 17 gains the optional `(scenario-assembly ...)` section lowering
+    /// to `Scenario`, `AssemblyInput` / v2 `AssemblyDescription`, and optional
+    /// `Performance`. Historical projects retain their original payloads.
+    ScenarioAssemblyV18,
 }
 
 impl MigrationRule {
@@ -120,6 +124,7 @@ impl MigrationRule {
             MigrationRule::TransientRegionalInitialTemperatureV15 => "transient-regional-initial-temperature-v15",
             MigrationRule::ConductionEnclosureRadiationV16 => "conduction-enclosure-radiation-v16",
             MigrationRule::TransientSurfaceCapacityV17 => "transient-surface-capacity-v17",
+            MigrationRule::ScenarioAssemblyV18 => "scenario-assembly-v18",
         }
     }
 
@@ -144,6 +149,7 @@ impl MigrationRule {
             MigrationRule::TransientRegionalInitialTemperatureV15 => 14,
             MigrationRule::ConductionEnclosureRadiationV16 => 15,
             MigrationRule::TransientSurfaceCapacityV17 => 16,
+            MigrationRule::ScenarioAssemblyV18 => 17,
         }
     }
 }
@@ -260,6 +266,7 @@ pub fn migrate_envelope(
         14 => MigrationRule::TransientRegionalInitialTemperatureV15,
         15 => MigrationRule::ConductionEnclosureRadiationV16,
         16 => MigrationRule::TransientSurfaceCapacityV17,
+        17 => MigrationRule::ScenarioAssemblyV18,
         v if v == FSIM_VERSION => {
             return Err(ProjectError {
                 code: "fsim-migration-not-needed",
@@ -306,7 +313,8 @@ pub fn migrate_envelope(
         | MigrationRule::TransientPhaseConductivityV14
         | MigrationRule::TransientRegionalInitialTemperatureV15
         | MigrationRule::ConductionEnclosureRadiationV16
-        | MigrationRule::TransientSurfaceCapacityV17 => {
+        | MigrationRule::TransientSurfaceCapacityV17
+        | MigrationRule::ScenarioAssemblyV18 => {
             // The document's internal `versions.schema` field must move with
             // the envelope: the validator admits only the current schema.
             // The rewrite is exactly these two byte strings, never a
@@ -327,6 +335,19 @@ pub fn migrate_envelope(
         }
     };
     let decoded = parse_sexpr(&migrated)?;
+    if declared_version > 0
+        && declared_version < 18
+        && decoded.spec.scenario_assembly.is_some()
+    {
+        return Err(ProjectError {
+            code: "fsim-migration-payload",
+            detail: format!(
+                "schema version {declared_version} predates scenario-assembly sections but its payload declares one"
+            ),
+            hint: "declare scenario-assembly in a current-version project; migration preserves historical projects"
+                .into(),
+        });
+    }
     if declared_version > 0
         && declared_version < 17
         && decoded

@@ -211,6 +211,9 @@ impl std::error::Error for ScenarioError {}
 /// Generic scenario-bound physical assembly descriptions and shared parameter paths.
 pub mod assembly;
 pub use assembly::{
-    AssemblyBudget, AssemblyDescription, AssemblyError, AssemblyInput, ConfigurationState,
-    ParameterKey, ParameterPath, StateProvenance,
+    ASSEMBLY_DESCRIPTION_ARTIFACT_KIND, ASSEMBLY_DESCRIPTION_SCHEMA_VERSION,
+    AssemblyAttachmentReceipt, AssemblyAttachmentRule, AssemblyBudget, AssemblyDescription,
+    AssemblyError, AssemblyInput, AssemblyMigrationReceipt, AssemblyMigrationRule,
+    ConfigurationState, LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION, MigratedAssembly, ParameterKey,
+    ParameterPath, SECTION_DRAFT_ASSEMBLY, StateProvenance,
 };

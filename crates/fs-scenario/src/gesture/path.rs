@@ -6,7 +6,8 @@
 //! not lexical display-name order. No geometry or mechanism is synthesized.
 use super::{GestureError, GestureSchedule, GestureTarget, GestureValue};
 use crate::assembly::{
-    AssemblyDescription, DEFAULT_ASSEMBLY_BUDGET, ParameterKey, ParameterPath, PartKind,
+    AssemblyDescription, AssemblyMigrationReceipt, DEFAULT_ASSEMBLY_BUDGET, ParameterKey,
+    ParameterPath, PartKind,
 };
 use crate::entity::{EntityId, EntityKind};
 use fs_blake3::ContentHash;
@@ -303,4 +304,45 @@ pub fn resolve_aliases(
         source: schedule_source_hash,
         schedule,
     })
+}
+
+/// Receipt recording re-binding of gesture aliases from a predecessor v1
+/// assembly description hash onto its migrated v2 assembly description hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleRebindReceipt {
+    /// Content hash of the predecessor v1 assembly description.
+    pub old_description_hash: ContentHash,
+    /// Content hash of the migrated v2 assembly description.
+    pub new_description_hash: ContentHash,
+    /// Original pre-resolution source schedule hash.
+    pub source_schedule_hash: ContentHash,
+    /// Resulting v2 resolved schedule hash.
+    pub resolved_schedule_hash: ContentHash,
+}
+
+/// Resolve legacy aliases in `schedule` against `new_desc` while binding the
+/// migration receipt from the predecessor v1 assembly description hash.
+pub fn rebind_migrated_aliases(
+    schedule: &GestureSchedule,
+    migration: &AssemblyMigrationReceipt,
+    new_desc: &AssemblyDescription,
+) -> Result<(ResolvedSchedule, ScheduleRebindReceipt), GestureError> {
+    let new_desc_hash = new_desc
+        .content_hash(DEFAULT_ASSEMBLY_BUDGET)
+        .map_err(|_| GestureError::Invalid {
+            what: "description hash budget",
+        })?;
+    if new_desc_hash != migration.new_hash() {
+        return Err(GestureError::Invalid {
+            what: "migrated description hash mismatch",
+        });
+    }
+    let resolved = resolve_aliases(schedule, new_desc)?;
+    let receipt = ScheduleRebindReceipt {
+        old_description_hash: migration.old_hash(),
+        new_description_hash: new_desc_hash,
+        source_schedule_hash: resolved.source_hash(),
+        resolved_schedule_hash: resolved.schedule().content_hash(),
+    };
+    Ok((resolved, receipt))
 }
