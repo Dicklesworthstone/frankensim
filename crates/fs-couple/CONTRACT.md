@@ -116,6 +116,14 @@ and the transpose of that velocity map give conjugate pressure work.
 Each chart requires two facing sheets with complete interior coverage.
 The caller supplies the maximum surface gap and triangle-pair work.
 
+`SparseRadiatingInterior::new_projected_transverse` appends two affine
+modes per selected mean opening and preserves the original feed and mean
+coordinates. A positive per-facet constant trace defines the projected
+flux measure. Centered, orthogonal chart directions have unit RMS in
+that measure and integrate to zero net flow. The expanded bank goes
+through the same signed transfer, native load, full sparse pressure solve,
+and work audit. Projection and pressure budgets cover all modes.
+
 `cavity_modal::interior::exterior::causal::BoundCausalRadiation::new_projected`
 uses those same charts for the training and interleaved validation matrices.
 It retains the original FE velocity profiles and native BEM force coordinates

@@ -113,6 +113,90 @@ impl Frame {
     }
 }
 
+/// Add two transverse affine traces using the positive mean-flux measure.
+pub(super) fn transverse_modes(
+    fe: &HelmholtzFe<'_>,
+    mean: &BoundaryMode,
+    chart: &ApertureChart<'_>,
+    gate: &CancelGate,
+) -> Result<[BoundaryMode; 2], RadiationError> {
+    let frame = Frame::new(chart)?;
+    let mut faces = Vec::with_capacity(mean.traces.len());
+    let mut measure = 0.0;
+    let mut scale = 0.0_f64;
+    for &(face, values) in &mean.traces {
+        poll(gate)?;
+        let weight = values[0];
+        if !weight.is_finite() || weight <= 0.0 || values != [weight; 3] {
+            return Err(bad(
+                "transverse modes require a positive constant trace on each opening facet",
+            ));
+        }
+        let (_, normal, area) = fe.boundary_geometry(face)?;
+        let points = frame.project(face.map(|id| fe.positions()[id as usize]), normal)?;
+        let uv = points.map(|[u, v, _]| [u, v]);
+        scale = uv.iter().flatten().fold(scale, |max, x| max.max(x.abs()));
+        let flux = area * weight;
+        measure += flux;
+        faces.push((face, weight, flux, uv));
+    }
+    if !measure.is_finite() || measure <= 0.0 || scale == 0.0 {
+        return Err(bad(
+            "transverse modes need a resolved opening and flux measure",
+        ));
+    }
+
+    let mut center = [0.0; 2];
+    for (_, _, flux, uv) in &mut faces {
+        poll(gate)?;
+        for point in uv {
+            for axis in 0..2 {
+                point[axis] /= scale;
+                center[axis] += point[axis] * (*flux / measure) / 3.0;
+            }
+        }
+    }
+    let mut covariance = [0.0; 3];
+    for (_, _, flux, uv) in &mut faces {
+        poll(gate)?;
+        for point in uv.iter_mut() {
+            for axis in 0..2 {
+                point[axis] -= center[axis];
+            }
+        }
+        let u = uv.map(|p| p[0]);
+        let v = uv.map(|p| p[1]);
+        // Exact triangle mean of the product of two linear functions.
+        let mean_product = |a: [f64; 3], b: [f64; 3]| {
+            let sums = a.iter().sum::<f64>() * b.iter().sum::<f64>();
+            (sums + dot(a, b)) / 12.0
+        };
+        let weight = *flux / measure;
+        covariance[0] += weight * mean_product(u, u);
+        covariance[1] += weight * mean_product(u, v);
+        covariance[2] += weight * mean_product(v, v);
+    }
+    let [uu, uv, vv] = covariance;
+    let shear = uv / uu;
+    let rms = [uu.sqrt(), (vv - shear * uv).sqrt()];
+    if rms.iter().any(|value| !value.is_finite() || *value <= 0.0) {
+        return Err(bad("transverse opening coordinates are rank deficient"));
+    }
+    let mut modes = core::array::from_fn(|_| BoundaryMode {
+        traces: Vec::with_capacity(faces.len()),
+    });
+    for (face, weight, _, uv) in faces {
+        poll(gate)?;
+        modes[0]
+            .traces
+            .push((face, uv.map(|[u, _]| weight * (u / rms[0]))));
+        modes[1]
+            .traces
+            .push((face, uv.map(|[u, v]| weight * ((v - shear * u) / rms[1]))));
+    }
+    Ok(modes)
+}
+
 struct Facet {
     points: [Point; 3],
     height_m: [f64; 3],

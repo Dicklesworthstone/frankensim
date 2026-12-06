@@ -270,3 +270,165 @@ fn projected_bent_opening_preserves_flux_and_closes_the_original_pressure_field(
         * 0.5;
     assert!((response.radiation_power_w - expected).abs() < 1e-12 * expected);
 }
+
+#[test]
+fn projected_transverse_modes_drive_the_full_pressure_and_radiation_solve() {
+    let gas = gas();
+    let scaled = |points: &[[f64; 3]]| {
+        points
+            .iter()
+            .map(|p| [p[0] * LENGTH, p[1] * WIDTH, p[2] * WIDTH])
+            .collect::<Vec<_>>()
+    };
+    let (coarse, coarse_points) = kuhn_cube(1);
+    let coarse_points = scaled(&coarse_points);
+    let fe = HelmholtzFe::new(&coarse, &coarse_points, 2, medium(&gas)).unwrap();
+    let (fine, fine_points) = kuhn_cube(2);
+    let fine_points = scaled(&fine_points);
+    let exterior_fe = HelmholtzFe::new(&fine, &fine_points, 1, medium(&gas)).unwrap();
+    let exterior = surface(&exterior_fe);
+    let panels: Vec<_> = exterior
+        .triangles()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, tri)| tri.iter().all(|p| p[0] == LENGTH).then_some(i))
+        .collect();
+    assert_eq!(panels.len(), 8);
+    let left = patch(&fe, 0, 0.0);
+    let right = patch(&fe, 0, LENGTH);
+    let feed = BoundaryMode {
+        traces: left
+            .iter()
+            .map(|&face| {
+                let values = face.map(|id| 0.35 + 1.3 * fe.positions()[id as usize][1] / WIDTH);
+                (face, values)
+            })
+            .collect(),
+    };
+    let mut ports = [feed, BoundaryMode::uniform(&right)];
+    let charts = [ApertureChart {
+        reference_point: [LENGTH, WIDTH * 0.5, WIDTH * 0.5],
+        outward: [1.0, 0.0, 0.0],
+        exterior_panels: &panels,
+    }];
+    let gate = CancelGate::new_clock_free();
+    let projection = OpeningProjection {
+        charts: &charts,
+        maximum_surface_gap_m: 0.0,
+        maximum_triangle_pairs: 135,
+    };
+    let bind = |ports: &[BoundaryMode], projection| {
+        SparseRadiatingInterior::new_projected_transverse(
+            &fe,
+            ports,
+            &[1],
+            &exterior,
+            &gas,
+            None,
+            budget(),
+            sparse_limits(),
+            projection,
+            &gate,
+        )
+    };
+    let model = bind(&ports, projection).unwrap();
+    assert_eq!(model.driven_modes(), &[0]);
+    assert_eq!(model.radiating_modes(), &[1, 2, 3]);
+    let area = model.interior().port_areas_m2()[1];
+    let factor = 12.0_f64.sqrt() / WIDTH;
+    for (panel, triangle) in exterior.triangles().unwrap().iter().enumerate() {
+        let active = panels.contains(&panel);
+        let mean = |axis| triangle.iter().map(|p| p[axis]).sum::<f64>() / 3.0;
+        let [u, v] = if active {
+            [
+                factor * (WIDTH * 0.5 - mean(2)),
+                factor * (mean(1) - WIDTH * 0.5),
+            ]
+        } else {
+            [0.0; 2]
+        };
+        let constant = if active { 1.0 } else { 0.0 };
+        for (aperture, expected) in model.apertures().iter().zip([constant, u, v]) {
+            assert!((aperture.shape[panel] - expected).abs() < 1e-13);
+        }
+    }
+    let r = gas.density * gas.sound_speed / area;
+    let load = model.prepare_exterior(FREQUENCY, &route(), &gate).unwrap();
+    assert_eq!(load.source().apertures, 3);
+    for gain in &load.source().volume_gains[1..] {
+        assert!(gain.abs() < 1e-13 * area);
+    }
+    let row = &load.source().rows[0];
+    assert!(row.reciprocity_defect < 1e-12 && row.passivity_margin >= -1e-12);
+    let solve = |refs: &[f64]| {
+        model
+            .prepare_with_exterior(&load, refs, &gate)
+            .unwrap()
+            .response(&[C64::new(1e-6, -0.3e-6)], &gate)
+            .unwrap()
+    };
+    let response = solve(&[r; 4]);
+    let rescaled = solve(&[0.7 * r, 1.3 * r, 1.5 * r, 0.85 * r]);
+    assert_eq!(response.interior.amplitudes.len(), fe.ndof());
+    assert!(
+        response.outward_flow_m3_s[1..]
+            .iter()
+            .any(|q| q.abs() > 1e-10)
+    );
+    for run in [&response, &rescaled] {
+        assert!(run.port_relative_residual < 1e-10);
+        assert!(run.radiation_power_w > 0.0);
+        assert!(run.power_balance_residual_w.abs() < 1e-8 * run.source_power_w);
+    }
+    let amplitude_scale = response
+        .interior
+        .amplitudes
+        .iter()
+        .map(|&[re, im]| C64::new(re, im).abs())
+        .fold(0.0, f64::max);
+    for (a, b) in response
+        .interior
+        .amplitudes
+        .iter()
+        .zip(&rescaled.interior.amplitudes)
+    {
+        assert!(C64::new(a[0] - b[0], a[1] - b[1]).abs() < 1e-10 * amplitude_scale);
+    }
+    let velocity = response
+        .outward_flow_m3_s
+        .iter()
+        .zip(&model.interior().port_areas_m2()[1..])
+        .map(|(&q, &a)| q.scale(a.recip()))
+        .collect::<Vec<_>>();
+    let mut power = 0.0;
+    for (i, &v) in velocity.iter().enumerate() {
+        for (j, &u) in velocity.iter().enumerate() {
+            power += (v.conj() * row.impedance[3 * i + j].conj() * u).re * 0.5;
+        }
+    }
+    assert!((power - response.radiation_power_w).abs() < 1e-12 * power);
+
+    assert!(matches!(
+        bind(
+            &ports,
+            OpeningProjection {
+                maximum_triangle_pairs: 134,
+                ..projection
+            }
+        ),
+        Err(RadiationError::Invalid(_))
+    ));
+    ports[1] = signed(&fe, &right);
+    assert!(matches!(
+        bind(&ports, projection),
+        Err(RadiationError::Invalid(
+            "transverse modes require a positive constant trace on each opening facet"
+        ))
+    ));
+    gate.request();
+    assert!(matches!(
+        bind(&ports, projection),
+        Err(RadiationError::Cancelled)
+    ));
+}

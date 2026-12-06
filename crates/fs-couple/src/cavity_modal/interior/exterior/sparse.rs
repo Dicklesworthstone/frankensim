@@ -2,10 +2,10 @@
 
 use super::{
     Aperture, ApertureImpedance, ApertureRoute, BoundOpenings, BoundaryLayerGeometry, BoundaryMode,
-    CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, GasState, HelmholtzFe, Medium, OpeningGeometry,
-    OpeningProjection, RadiationBudget, RadiationClosure, RadiationError, RadiationResponse,
-    SpherePanels, bad, bind_opening_geometry, boundary_layer_transport, checked_exterior_source,
-    poll,
+    CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, GasState, HelmholtzFe, MAX_PORT_MODES, Medium,
+    OpeningGeometry, OpeningProjection, RadiationBudget, RadiationClosure, RadiationError,
+    RadiationResponse, SpherePanels, bad, bind_opening_geometry, boundary_layer_transport,
+    checked_exterior_source, face_key, poll, projection,
 };
 use fs_bem::helmholtz::aperture::multipole::QualifiedApertureMultipoles;
 use fs_bem::reciprocal_radiation::Budget as GalerkinBudget;
@@ -13,6 +13,7 @@ use fs_feec::acoustics::helmholtz::multiport::sparse::{
     PreparedSparseScattering, SparseInteriorLimits, SparseInteriorMultiport, SparseInteriorWall,
 };
 use fs_math::c64::C64;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Original sparse pressure coordinates coupled to native exterior radiation.
@@ -130,6 +131,78 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
             budget,
             sparse_limits,
             OpeningGeometry::Projected(projection),
+            gate,
+        )
+    }
+
+    /// Couple each declared mean opening with two transverse affine modes.
+    ///
+    /// Each radiating input is a positive per-facet constant on a distinct
+    /// FE opening. Its chart supplies the transverse directions. The two
+    /// added modes have zero net flow and unit RMS in the mean-flux measure.
+    /// Original port and aperture indices are preserved and the pairs are
+    /// appended in radiating order. Pass one positive wave reference per
+    /// port, including the new modes, when preparing the solve.
+    ///
+    /// # Errors
+    /// Refuses overlapping mean openings and unresolved transverse
+    /// geometry. The original projection and pressure allowances must
+    /// admit the entire expanded bank.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_projected_transverse(
+        fe: &'f HelmholtzFe<'c>,
+        ports: &[BoundaryMode],
+        radiating_modes: &[usize],
+        surface: &'surface SpherePanels,
+        gas: &GasState,
+        walls: Option<(&[[u32; 3]], BoundaryLayerGeometry)>,
+        budget: RadiationBudget,
+        sparse_limits: SparseInteriorLimits,
+        projection: OpeningProjection<'_>,
+        gate: &CancelGate,
+    ) -> Result<Self, RadiationError> {
+        poll(gate)?;
+        let count = radiating_modes.len();
+        if count == 0
+            || count != projection.charts.len()
+            || ports.len().saturating_add(count.saturating_mul(2)) > MAX_PORT_MODES
+        {
+            return Err(bad(
+                "transverse opening bank exceeds its chart or port count",
+            ));
+        }
+        let mut extended = ports.to_vec();
+        let mut radiating = radiating_modes.to_vec();
+        let mut charts = projection.charts.to_vec();
+        let mut selected = BTreeSet::new();
+        for (&index, chart) in radiating_modes.iter().zip(projection.charts) {
+            let mean = ports
+                .get(index)
+                .ok_or_else(|| bad("transverse aperture needs an original mean mode"))?;
+            for &(face, _) in &mean.traces {
+                poll(gate)?;
+                if !selected.insert(face_key(face)) {
+                    return Err(bad("transverse mean openings must have disjoint faces"));
+                }
+            }
+            let pair = projection::transverse_modes(fe, mean, chart, gate)?;
+            radiating.extend(extended.len()..extended.len() + pair.len());
+            extended.extend(pair);
+            charts.extend([*chart; 2]);
+        }
+        Self::new_projected(
+            fe,
+            &extended,
+            &radiating,
+            surface,
+            gas,
+            walls,
+            budget,
+            sparse_limits,
+            OpeningProjection {
+                charts: &charts,
+                ..projection
+            },
             gate,
         )
     }
