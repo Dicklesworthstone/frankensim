@@ -17,6 +17,28 @@
 
 ## New sections (newest first)
 
+## Frozen unreached process-plant and reference modules (`frankensim-rc-1109-root-3gc12.8.4`)
+
+The 10 unreached `U`-class modules from `docs/coupling-triage/triage.tsv` with no production
+consumers outside their own examples/tests (49,908 lines) are gated behind non-default opt-in
+features and **frozen**:
+
+- **Freeze rule:** No new entry points or process-plant extensions may be added to any frozen
+  module. Changes are limited to compile repairs and migration onto physics-owner `Component` v1
+  implementations (track `.9.7`). No files are deleted by this freeze.
+- **Feature map** (all enabled together by `--features frozen-unreached`, which `xtask`'s
+  `[dev-dependencies]` enables for its catalog/mining tests):
+  - `frozen-process-plants`: `cyanide_leach`, `comminution`, `recovery`, `reaction_batch`,
+    `solvent_extraction`, `reaction_flow`, `separation`.
+  - `frozen-material-references`: `axial_reference`, `compression_reference`.
+  - `frozen-active-tissue`: `active_tissue`.
+- **Triaged `U`-class modules retained on default features (active consumers / core authority):**
+  `identifiability` (retained by `.9.7` Do 1 and registered in `xtask/src/identities.rs`),
+  `calibrate` (re-exported at crate root), and `wood_moisture` (consumed by
+  `fs-couple/examples/grand_piano/steinway_d.rs` and `xtask/tests/material_wood_moisture.rs`).
+- **Measured default check reduction (`--jobs 4`, warm single-crate `lcheck --lib`):**
+  `63.32 s` (`--features frozen-unreached`) -> `42.80 s` (default), **-32.4% (-20.52 s)**.
+
 ## Zener thermoelastic damping beam Component (`visco::slab_ted::component`)
 
 Under feature `component`, `visco::slab_ted::component::ZenerThermoelasticBeam`

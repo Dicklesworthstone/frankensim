@@ -16,16 +16,22 @@
 //! and fs-thermochem (species thermodynamics).
 
 /// Prescribed active fibre stress on top of the passive hyperelastic laws (M0.3-W3).
+/// Frozen unreached module (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-active-tissue")]
 pub mod active_tissue;
 /// Finite gas/solid adsorption with sourced equilibrium, kinetics and calorics.
 pub mod adsorption;
 /// Finite solution/adsorbent equilibria with original capacity and source support.
 pub mod aqueous_adsorption;
 /// Source-bound monotonic axial comparisons from reported tensile/compression moduli.
+/// Frozen unreached module (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-material-references")]
 pub mod axial_reference;
 /// Energy-regularized brittle crack bands using the native cohesive history.
 pub mod brittle;
 /// Bounded compression references from original nominal stress/strain observations.
+/// Frozen unreached module (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-material-references")]
 pub mod compression_reference;
 pub mod calibrate;
 /// Source-bound liquid/vapor properties shared by cavitation consumers.
@@ -33,11 +39,15 @@ pub mod cavitation;
 /// Irreversible mixed-mode cohesive interfaces with work and fracture accounting.
 pub mod cohesive;
 /// Source-specific Bond grinding energy, throughput and ideal mill critical speed.
+/// Frozen unreached process plant (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-process-plants")]
 pub mod comminution;
 pub mod conductor;
 /// Permanent sub-yield Norton/Arrhenius creep and consistent physical-step updates.
 pub mod creep;
 /// Finite gold cyanidation coupled to original aqueous acid/base speciation.
+/// Frozen unreached process plant (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-process-plants")]
 pub mod cyanide_leach;
 /// Irreversible, calibrated ductile initiation driven by native plastic history.
 pub mod ductile;
@@ -91,17 +101,27 @@ pub mod plane_stress_viscosity;
 pub mod plastic;
 pub mod porous;
 /// Source-declared recovery kinetics and conservative stirred-tank residence.
+/// Frozen unreached process plant (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-process-plants")]
 pub mod recovery;
 /// Source-bound finite-batch reaction progress with coupled reagent depletion.
+/// Frozen unreached process plant (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-process-plants")]
 pub mod reaction_batch;
 /// Complete species transport and shared finite-reagent kinetics in a stirred tank.
+/// Frozen unreached process plant (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-process-plants")]
 pub mod reaction_flow;
 /// Molecular relaxation absorption and dispersion of any gas mixture (M0.1-W2).
 pub mod relaxation;
 pub mod section;
 /// Source-bound particle classification with solids, element and water balances.
+/// Frozen unreached process plant (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-process-plants")]
 pub mod separation;
 /// Finite aqueous/organic extraction and stripping from original source isotherms.
+/// Frozen unreached process plant (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "frozen-process-plants")]
 pub mod solvent_extraction;
 /// Laminate (layered) plate/shell sections (IRP M1.2-W7).
 pub mod laminate;

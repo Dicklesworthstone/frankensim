@@ -7,6 +7,7 @@ mod arrhenius;
 mod collider;
 mod third_body;
 mod coupled;
+#[cfg(feature = "frozen-rocket-fluids")]
 mod prescribed;
 
 use super::*;

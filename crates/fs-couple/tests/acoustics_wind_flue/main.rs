@@ -116,6 +116,7 @@ mod two_sided_pressure;
 mod two_sided_radiation_multirate;
 #[path = "../viscous_aperture.rs"]
 mod viscous_aperture;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../vowel_gates.rs"]
 mod vowel_gates;
 #[path = "../wind_junction_gate.rs"]

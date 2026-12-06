@@ -62,6 +62,7 @@ mod plate_tones;
 mod plate_valve_finite_heat;
 #[path = "../prepared_impact.rs"]
 mod prepared_impact;
+#[cfg(feature = "frozen-thermo-solids")]
 #[path = "../sheet_plate.rs"]
 mod sheet_plate;
 #[path = "../string_specimen.rs"]

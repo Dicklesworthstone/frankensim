@@ -44,10 +44,12 @@ mod cross_isa_golden;
 mod curved_pressure_history;
 #[path = "../decimated_render.rs"]
 mod decimated_render;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../description_validate.rs"]
 mod description_validate;
 #[path = "../dry_humid_gas.rs"]
 mod dry_humid_gas;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../electric_chain.rs"]
 mod electric_chain;
 #[path = "../exterior_observer.rs"]
@@ -72,6 +74,7 @@ mod heterogeneous_acoustics;
 mod hex_plastic_enthalpy;
 #[path = "../inelastic_impact.rs"]
 mod inelastic_impact;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../integrator_warping_audit.rs"]
 mod integrator_warping_audit;
 #[path = "../iqn_ils.rs"]
@@ -118,14 +121,17 @@ mod orthotropic_duct_wall;
 mod orthotropic_wind_input;
 #[path = "../pan_pipes_wlh_cards.rs"]
 mod pan_pipes_wlh_cards;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../per_note_rule.rs"]
 mod per_note_rule;
+#[cfg(feature = "frozen-orbit")]
 #[path = "../phs_harmonic_acoustic.rs"]
 mod phs_harmonic_acoustic;
 #[path = "../physical_duct_assembly.rs"]
 mod physical_duct_assembly;
 #[path = "../physical_ode_duct_pressure.rs"]
 mod physical_ode_duct_pressure;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../pickup_field.rs"]
 mod pickup_field;
 #[path = "../power_law_film_heat.rs"]
@@ -150,6 +156,7 @@ mod relative_acoustic_history;
 mod relative_doppler_history;
 #[path = "../rotor_enthalpy.rs"]
 mod rotor_enthalpy;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../selector_gates.rs"]
 mod selector_gates;
 #[path = "../shared_cavity_impulse.rs"]

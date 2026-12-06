@@ -2,6 +2,7 @@
 //! Synthetic coefficients and a faceted cylinder are numerical fixtures, not
 //! validation against a measured machine or a continuum braking coefficient.
 
+#[cfg(feature = "frozen-scenario-adapters")]
 #[path = "spatial_induction_rotor/thermal.rs"]
 mod thermal;
 
@@ -445,6 +446,7 @@ fn assert_balance(
     }
 }
 
+#[cfg(feature = "frozen-scenario-adapters")]
 #[test]
 fn applied_rotating_trace_drives_native_rotor_and_retains_endpoint() {
     use fs_couple::scenario_magnetic::{

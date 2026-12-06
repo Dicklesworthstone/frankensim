@@ -43,6 +43,14 @@ experimental-dielectric-hysteresis = []
 # and `thermal::conduction::component`.
 # Off by default; the default build has no dependency on fs-ports or fs-exec.
 component = ["dep:fs-ports", "dep:fs-exec"]
+# Frozen unreached mineral/hydrometallurgy/batch-reactor process simulators (.8.4).
+frozen-process-plants = []
+# Frozen unreached material reference comparison modules (.8.4).
+frozen-material-references = []
+# Frozen unreached active-tissue fiber module (.8.4).
+frozen-active-tissue = []
+# Umbrella feature enabling all frozen unreached fs-material modules for nightly matrix (.8.4).
+frozen-unreached = ["frozen-process-plants", "frozen-material-references", "frozen-active-tissue"]
 
 [lints]
 workspace = true
@@ -96,3 +104,104 @@ path = "tests/thermal_phase/main.rs"
 [[test]]
 name = "viscoelasticity"
 path = "tests/viscoelasticity/main.rs"
+
+# Examples exercising frozen unreached process-plant and reference modules (.8.4).
+[[example]]
+name = "aerated_gold_leach"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "austin_grinding_reference"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "bond_grinding_reference"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "competing_mineral_leaching"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "continuous_aerated_carbon_in_leach"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "continuous_aerated_gold_leach"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "continuous_ball_mill"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "continuous_gold_leach"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "continuous_grinding_circuit"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "continuous_recovery"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "copper_competitive_gold_leach"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "drop_weight_reference"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "gold_leach_to_carbon"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "grinding_sump"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "grinding_to_leaching"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "material_axial_reference"
+required-features = ["frozen-material-references"]
+[[example]]
+name = "material_compression_reference"
+required-features = ["frozen-material-references"]
+[[example]]
+name = "mineral_circuit"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_grinding_kinetics"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_leach_train"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_leaching"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_partition_circuit"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_recycle"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_residence"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_separation"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_shrinking_core"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_slurry"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mineral_solvent_extraction"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "mining_countercurrent_sx"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "nonideal_residence"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "simultaneous_gold_carbon_in_leach"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "transient_grinding"
+required-features = ["frozen-process-plants"]
+[[example]]
+name = "transient_grinding_circuit"
+required-features = ["frozen-process-plants"]

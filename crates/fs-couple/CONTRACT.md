@@ -17,6 +17,49 @@
 
 ## New sections (newest first)
 
+### Frozen unreached coupling modules (`frankensim-rc-1109-root-3gc12.8.4`)
+
+All 64 `U`-class modules from `docs/coupling-triage/triage.tsv` (229,670 lines with zero external
+production consumers outside their own tests/examples) are gated behind non-default opt-in features
+and **frozen**:
+
+- **Freeze rule:** No new public or `*_with_*` entry points may be added to any frozen module.
+  Changes are limited to compile repairs and migration onto `fs-ports::Component` v1 owners. A
+  module leaves this freeze only when an assembly or live entry point uses its migrated `Component`
+  replacement. No files are deleted by this freeze.
+- **Feature map** (all newly gated groups also enabled together by `--features frozen-unreached`
+  for the nightly feature matrix):
+  - `frozen-orbit`: `phs_orbit`, `phs_power_resonance`.
+  - `frozen-moisture-porous`: `moisture`, `porous_heating`, `porous_momentum`.
+  - `frozen-rocket-fluids`: `rocket_blowdown`, `molecular_exchange`, `liquid_gas`,
+    `material_immersed`, `liquid_momentum`, `free_surface_wall`, `nsf_thermal`,
+    `bulk_viscous_heating`, `liquid_transfer`, `prescribed_gas`, `molecular_heating`, `solid_gas`,
+    `molecular_shear`.
+  - `frozen-cavitation` (also implied by `cavitation`): `cavitation`.
+  - `frozen-thermo-solids`: `tribothermal`, `laminate_thermal`, `plate_impact`,
+    `rigid_damping_heat`, `assembly_harmonic`, `strip_enthalpy`, `elastic_reflection`,
+    `shell_plastic_enthalpy`, `frame_enthalpy`, `membrane_thermal`, `cut_thermoelastic`,
+    `electrostatic`, `incandescent`, `plate_sustained`, `solid_rational`,
+    `compact_wall_radiation`, `planar_induction`, `body_assembly`, `thermovisco_dynamics`,
+    `spatial_induction_vibration`, `bem_pole_response`, `sheet_plate`.
+  - `frozen-scenario-adapters`: `scenario_pressure`, `scenario_magnetic`,
+    `scenario_open_boundary`, `scenario_velocity`, `scenario_sensor`, `scenario_wall_velocity`,
+    `scenario_electric`.
+  - `frozen-audio-unreached`: `speaker`, `pickup`, `selector`, `description`, `cinematic_stem`,
+    `bakeoff`, `traveling_wave_line`.
+  - Already gated behind dedicated non-default features (retained unchanged and frozen):
+    `nuclear-thermal` (`fission`, `radioactive`), `rod-dynamics` (`rod_motion`),
+    `laminar-enthalpy` (`laminar_enthalpy`, `stokes_motion`), `experimental-stokes-motion`
+    (`stokes_motion`), `layered-wave-heating` (`layered_wave_heating`), `ionized-wave-heating`
+    (`ionized_wave_heating`), `experimental-shock-loading` (`shock_loading`), and `superfluid`
+    (`superfluid`).
+- **Measured default build & check reduction (`--jobs 4`, warm deps):**
+  - Default `fs-couple` lib warnings dropped from `15,991` to `11,829` (`-26.0%`); single-crate
+    `lcheck --lib` dropped `65.86 s` (`--features frozen-unreached`) to `64.70 s` (default);
+    `legacy_regression` (90+ legacy test modules) and 15 unreached test submodules no longer compile
+    on default `cargo lcheck -p fs-couple --tests` (`55.77 s` combined across `fs-material` +
+    `fs-flux` + `fs-couple` default `--tests` vs `268.45 s` for `fs-couple --features frozen-unreached --tests`).
+
 ### Sparse pressure on shared curved radiation facets
 
 `cavity_modal::interior::exterior::SparseRadiatingInterior` binds original FE

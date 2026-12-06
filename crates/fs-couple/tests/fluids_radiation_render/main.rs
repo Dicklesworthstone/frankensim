@@ -2,14 +2,19 @@
 
 #[path = "../accelerating_quadrupole_pcm.rs"]
 mod accelerating_quadrupole_pcm;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../bakeoff_brass.rs"]
 mod bakeoff_brass;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../bakeoff_dispersion.rs"]
 mod bakeoff_dispersion;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../bakeoff_felt.rs"]
 mod bakeoff_felt;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../bakeoff_fracdelay.rs"]
 mod bakeoff_fracdelay;
+#[cfg(feature = "frozen-audio-unreached")]
 #[path = "../bakeoff_string.rs"]
 mod bakeoff_string;
 #[path = "../capillary_modal.rs"]

@@ -20,6 +20,7 @@ mod cohesive_damaged_compression;
 mod cohesive_relaxation_weak;
 #[path = "../cohesive_source.rs"]
 mod cohesive_source;
+#[cfg(feature = "frozen-material-references")]
 #[path = "../compression_reference.rs"]
 mod compression_reference;
 #[path = "../creep.rs"]

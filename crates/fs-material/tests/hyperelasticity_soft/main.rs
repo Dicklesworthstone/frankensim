@@ -1,5 +1,6 @@
 //! Consolidated `fs-material` `hyperelasticity_soft` integration tests (bead 3gc12.10.2).
 
+#[cfg(feature = "frozen-active-tissue")]
 #[path = "../active_tissue.rs"]
 mod active_tissue;
 #[path = "../elastic_strain_domain.rs"]

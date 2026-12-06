@@ -12,6 +12,23 @@ convection, Picard steady solves, IMEX and fully implicit rheological BDF1
 transients, discrete
 adjoints.
 
+## Frozen unreached modules (`frankensim-rc-1109-root-3gc12.8.4`)
+
+Unreached auxiliary transport/bubble modules with no external production consumers outside
+feature-gated legacy coupling tests (~86,208 lines across `osmosis`, `capillary`, `cavitation`,
+and `miscibility`) are gated behind non-default opt-in features and **frozen** (no new entry
+points; changes limited to compile repairs and migration to `Component` v1; no files deleted):
+
+- `capillary` (with sub-features `surface-surfactant`, `surface-soluble`): `capillary` and its
+  crate-root re-exports (removed from default `continuum`).
+- `osmosis` (implies `continuum`): `osmosis` and its 7 osmotic/Donnan examples.
+- `cavitation` / `caloric-cavitation`: removed from default `continuum`; still explicitly enabled
+  by `fs-couple/cavitation` and `fs-couple/caloric-cavitation`.
+- `experimental-miscibility` / `experimental-miscibility-material`: already non-default; frozen.
+- `frozen-unreached`: umbrella feature enabling all of the above for the nightly feature matrix.
+- **Measured default check reduction (`--jobs 4`, warm single-crate `lcheck --lib`):**
+  `38.54 s` (`--features frozen-unreached`) -> `27.87 s` (default), **-27.7% (-10.67 s)**.
+
 ## Laminar flow through external hydraulic resistances
 
 `PreparedStokesPressureResponse::solve_resistance_ports` couples the resolved
