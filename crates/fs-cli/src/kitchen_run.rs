@@ -84,7 +84,7 @@ use fs_scenario::kitchen::{
     FixtureFacing, FixtureInstance, HeatingSourceKind, HoodType, JsonValue, KitchenAssembly,
     parse_canonical_json, write_canonical_json,
 };
-use fs_system::elements::kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
+use fs_kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,

@@ -48,7 +48,7 @@ use fs_scenario::kitchen::{
     barometric_pressure_pa, find_oem_brand_leak, is_valid_generic_archetype_id,
     parse_canonical_json,
 };
-use fs_system::elements::kitchen::{
+use fs_kitchen::{
     BreakerPanelComponent, BreakerPanelState, GasFuel, GasManifoldComponent, GasManifoldState,
     INCHES_WC_TO_PA, UtilityDemandMeterComponent, UtilityDemandMeterState,
 };

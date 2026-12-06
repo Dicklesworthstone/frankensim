@@ -500,17 +500,27 @@ If you need to violate this, stop and redesign the API.
 
 ## Workspace Map
 
-As of 2026-11-09:
+As of 2026-12-06:
 
-- `crates/` holds 193 flat `fs-*` crates. Each declares its layer in
+- `crates/` holds 200 flat `fs-*` crates (178 in the native workspace, 22
+  standalone workspaces). Each declares its layer in
   `[package.metadata.frankensim] layer` in its `Cargo.toml` (L0 to L6, plus
   `UTIL` and `TOOL`); `cargo run -p xtask -- check-layers` enforces the
   dependency direction. Appendix A of the plan lists the crates the plan
   foresaw; the manifests are the list of what exists.
 - `xtask/` holds the repository checks (`check-all`, `check-layers`,
-  `check-deps`, `check-contracts`, `check-docs` and the rest).
-- `apps/` holds the browser applications: `instrument-lab`,
-  `instrument-explorer`, `observatory`, `pocket-watch`, `wright-flyer`.
+  `check-deps`, `check-contracts`, `check-docs`, `check-maturity`,
+  `check-apps` and the rest).
+- `apps/` holds the 10 browser applications (all registered in
+  `capability-maturity.json` with explicit origin disclosures):
+  `instrument-explorer`, `instrument-lab`, `kitchen-explorer`, `kitchen-lab`,
+  `kitchen-studio`, `kitchen-web` (in-app TypeScript models, no runtime WASM),
+  `observatory`, `pocket-watch`, `steam-turbine`, and `wright-flyer`.
+- `crates/fs-cli` also exposes 12 commercial-kitchen pre-operational design
+  verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`,
+  `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`,
+  `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`,
+  `kitchen-whatif`) backed by the extracted L3 domain crate `crates/fs-kitchen`.
 - `data/` holds material database packs (`data/matdb`), instrument
   measurements (`data/instruments`), and reference and V&V corpora.
 - `docs/` holds design and decision records.

@@ -54,7 +54,7 @@ Every numeric input carries explicit units (`m`, `mm`, `um`, `m^2`, `m^3`, `kg`,
 
 ## 2. Generated Lowering Registry Tables
 
-Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowering.rs` and `crates/fs-system/src/lowering/owners/*.rs`) and verified against `data/validation/component_oracles.json` at registration time.
+Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowering/` and `crates/fs-system/src/lowering/owners/*.rs`) and verified against `data/validation/component_oracles.json` at registration time.
 
 <!-- BEGIN GENERATED: lowering-registry -->
 ### Registered Parts (`part:<kind>[<domains>]@<rung>`)

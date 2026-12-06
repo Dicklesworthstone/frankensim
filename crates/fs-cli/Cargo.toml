@@ -71,6 +71,7 @@ fs-session = { path = "../fs-session" }
 fs-solver = { path = "../fs-solver" }
 fs-surrogate = { path = "../fs-surrogate", features = ["quantized-pack"] }
 fs-system = { path = "../fs-system", features = ["cht-slices", "conduction-slices", "constitutive", "phs", "plate-slices"] }
+fs-kitchen = { path = "../fs-kitchen" }
 fs-thermal = { path = "../fs-thermal" }
 # IAPWS-IF97 water and Choi-Okos food properties for the kitchen appliance engine.
 fs-thermochem = { path = "../fs-thermochem" }

@@ -682,6 +682,100 @@
       "notes": "L1 (origin class: browser WebAudio and geometry playback of pre-rendered offline music_render instrument outputs, explicitly disclosed in its README and About origin table). Performs no live physics integration in the browser."
     },
     {
+      "id": "cli.kitchen-suite",
+      "title": "Commercial kitchen CLI suite (12 frankensim kitchen-* verbs)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-12-06",
+      "crates": ["fs-cli", "fs-kitchen", "fs-system", "fs-ports"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-kitchen/CONTRACT.md"
+        },
+        {
+          "kind": "doc",
+          "ref": "kitchen-claims.json"
+        }
+      ],
+      "notes": "L1: exposes 12 commercial kitchen CLI verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`, `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`, `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`, `kitchen-whatif`) backed by extracted `fs-kitchen` Components and leaf physics crates. Pre-operational engineering design screens only (no HACCP/NSF/UL regulatory certification); kitchen-claims.json currently tracks 19 appliance families with 0 L4-gated live defaults."
+    },
+    {
+      "id": "demos.kitchen-explorer",
+      "title": "Kitchen Explorer static verification dashboard (apps/kitchen-explorer)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-12-06",
+      "crates": ["fs-cli", "fs-kitchen"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/kitchen-explorer/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: zero-dependency static HTML/JS dashboard publishing pre-computed verification artifacts for 19 commercial kitchen families and shift benchmarks, explicitly disclosed in apps/kitchen-explorer/README.md). Performs no live physics integration in the browser; pre-operational design screen only, not regulatory HACCP certification."
+    },
+    {
+      "id": "demos.kitchen-lab",
+      "title": "Kitchen Lab browser workbench (apps/kitchen-lab)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-12-06",
+      "crates": ["fs-kitchen", "fs-system", "fs-ports"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/kitchen-lab/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: compiled clock-free Rust/WASM 21-crate kernel `fs-kitchen-engine` plus `fs-kitchen-run` browser bundle compiling fs-cli kitchen modules, alongside disclosed in-app parity engines tracked in app-lint-allowlist.json under frankensim-2scha). Pre-operational design screen only, not regulatory HACCP/NSF/UL certification."
+    },
+    {
+      "id": "demos.kitchen-studio",
+      "title": "Kitchen Studio 3D commercial kitchen twin (apps/kitchen-studio)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-12-06",
+      "crates": ["fs-kitchen", "fs-system", "fs-ports"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/kitchen-studio/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: Three.js 3D digital twin across five canonical kitchen archetypes backed by the shared clock-free 21-crate WASM kernel `StudioKitchenKernel`, explicitly disclosed in apps/kitchen-studio/README.md). Pre-operational design screen only, not regulatory HACCP/NSF/UL certification."
+    },
+    {
+      "id": "demos.kitchen-web",
+      "title": "Kitchen Web interactive explainer (apps/kitchen-web)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-12-06",
+      "crates": ["fs-kitchen"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/kitchen-web/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: in-app model — deterministic TypeScript models in `src/sim/*.ts` running in browser and Web Workers; loads NO Rust/WASM physics crate at runtime, parity-checked against apps/kitchen-lab standalone Rust engines with fitted Gordon-Taylor/fat constants explicitly marked fitted in apps/kitchen-web/README.md). Pre-operational design screen only, not regulatory HACCP certification."
+    },
+    {
+      "id": "demos.steam-turbine",
+      "title": "Industrial Steam Turbine browser demo (apps/steam-turbine)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-12-06",
+      "crates": ["fs-system", "fs-ports", "fs-thermochem", "fs-mbd"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/steam-turbine/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: core solve — compiled Rust/WASM 26-crate 50 MW extraction-condensing steam turbine on fs-system/fs-ports/fs-thermochem/fs-mbd/fs-tribo/fs-phs/fs-dfo, with fitted meanline base efficiencies 0.835/0.905/0.920, 15 pu generator amortisseur, and 1.8%/1.4% labyrinth bypass explicitly disclosed in apps/steam-turbine/README.md; assembly-file lowering tracked in app-lint-allowlist.json under frankensim-rc-1109-root-3gc12.13)."
+    },
+    {
       "id": "electrical.acnet-linear-phasor",
       "title": "Linear AC phasor network solve with exact ideal-connection merging (fs-acnet, FS-K1)",
       "level": "L2",

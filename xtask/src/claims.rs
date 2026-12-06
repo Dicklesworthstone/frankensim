@@ -1902,7 +1902,7 @@ fn check_authoring_guides(root: &Path, readme: &str) -> (Vec<Violation>, Vec<Pol
     ]);
     let mut src_components: BTreeSet<String> = BTreeSet::new();
     let mut registry_files = vec![
-        root.join("crates/fs-system/src/lowering.rs"),
+        root.join("crates/fs-system/src/lowering/builtins.rs"),
         root.join("crates/fs-system/src/lowering/owners.rs"),
     ];
     if let Ok(entries) = std::fs::read_dir(root.join("crates/fs-system/src/lowering/owners")) {
@@ -1924,15 +1924,15 @@ fn check_authoring_guides(root: &Path, readme: &str) -> (Vec<Violation>, Vec<Pol
             });
             continue;
         };
-        let is_lowering_rs = path.ends_with("lowering.rs");
-        // For lowering.rs restrict scanning to `try_register_kernel_defaults` so helper methods
-        // and unit tests do not pollute the registration inventory.
-        let slice = if is_lowering_rs {
+        let is_builtins_rs = path.ends_with("lowering/builtins.rs");
+        // For lowering/builtins.rs restrict scanning to `try_register_kernel_defaults` so helper
+        // methods and unit tests do not pollute the registration inventory.
+        let slice = if is_builtins_rs {
             let Some(start) = src.find("pub fn try_register_kernel_defaults") else {
                 violations.push(Violation {
                     check: DOC_FACTS_CHECK,
                     crate_name: ref_rel.to_string(),
-                    detail: "cannot locate `try_register_kernel_defaults` in lowering.rs".to_string(),
+                    detail: "cannot locate `try_register_kernel_defaults` in lowering/builtins.rs".to_string(),
                 });
                 continue;
             };
