@@ -102,6 +102,8 @@ pub const M_H2O_KG_MOL: f64 = 18.015e-3;
 pub const M_CH4_KG_MOL: f64 = 16.043e-3;
 /// Propane molar mass [kg/mol] (the value `fs-gas` builds its LPG streams from).
 pub const M_C3H8_KG_MOL: f64 = 44.097e-3;
+/// Carbon dioxide molar mass [kg/mol].
+pub const M_CO2_KG_MOL: f64 = 44.009e-3;
 /// Total hemispherical emissivity near 300 K, Incropera et al., Fundamentals of Heat and Mass
 /// Transfer, 6th ed., Table A.11: water 0.96 (a thick layer of a non-metallic liquid such as
 /// cooking oil radiates about as water does).
@@ -1641,6 +1643,13 @@ impl HobBurner {
     fn water_per_fuel_kg(fuel_y: &[f64; KITCHEN_GAS_SPECIES_COUNT]) -> f64 {
         fuel_y[SLOT_CH4] * (2.0 * M_H2O_KG_MOL / M_CH4_KG_MOL)
             + fuel_y[SLOT_C3H8] * (4.0 * M_H2O_KG_MOL / M_C3H8_KG_MOL)
+    }
+
+    /// Carbon dioxide formed per kg of fuel burned to completion [kg/kg]: one mole per mole of
+    /// methane, three per mole of propane, weighted by the fuel's mass fractions.
+    fn carbon_dioxide_per_fuel_kg(fuel_y: &[f64; KITCHEN_GAS_SPECIES_COUNT]) -> f64 {
+        fuel_y[SLOT_CH4] * (M_CO2_KG_MOL / M_CH4_KG_MOL)
+            + fuel_y[SLOT_C3H8] * (3.0 * M_CO2_KG_MOL / M_C3H8_KG_MOL)
     }
 }
 
@@ -4473,9 +4482,9 @@ pub struct DayTotals {
     /// [%]: the vat's thermo-oxidative and polymerisation aging at every step's oil temperature.
     /// `None` on a range top.
     pub oil_tpm_pct: Option<f64>,
-    /// What a gas hob's main burner put into the kitchen or its hood over the day, from its
-    /// equilibrium flame at every firing step. `None` off a gas hob. The standing pilot's
-    /// products are not modelled.
+    /// What a gas hob's burners put into the kitchen or its hood over the day: the main burner
+    /// from its equilibrium flame at every firing step, and the standing pilot's carbon dioxide
+    /// and water from its fuel burned to completion, on or off. `None` off a gas hob.
     pub burner_exhaust: Option<BurnerExhaust>,
 }
 
@@ -4488,11 +4497,12 @@ pub struct DayTotals {
 /// beside the exhaust's. A carbon monoxide output needs that quench modelled first.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BurnerExhaust {
-    /// Exhaust [kg].
+    /// The main burner's exhaust [kg]. A pilot's air, and so its exhaust's mass, is not
+    /// modelled.
     pub exhaust_kg: f64,
-    /// Carbon dioxide [kg].
+    /// Carbon dioxide, main burner and pilot [kg].
     pub co2_kg: f64,
-    /// Water vapour formed by combustion [kg].
+    /// Water vapour formed by combustion, main burner and pilot [kg].
     pub h2o_kg: f64,
 }
 
@@ -4505,6 +4515,15 @@ impl BurnerExhaust {
         self.co2_kg += kg * y[SLOT_CO2];
         // The exhaust's water is all combustion water: the burner draws dry air.
         self.h2o_kg += kg * y[SLOT_H2O];
+    }
+
+    /// Book `dt` seconds of a standing pilot burning `pilot_hhv_w` (HHV) of `hob`'s fuel to
+    /// completion: its carbon dioxide and water follow from the fuel alone, whatever its air.
+    fn add_pilot(&mut self, hob: &GasHob, pilot_hhv_w: f64, dt: f64) {
+        let fuel_kg = pilot_hhv_w * dt / (hob.lhv_j_kg * hob.hhv_over_lhv);
+        let fuel_y = hob.burner.fuel.mass_fractions();
+        self.co2_kg += fuel_kg * HobBurner::carbon_dioxide_per_fuel_kg(&fuel_y);
+        self.h2o_kg += fuel_kg * HobBurner::water_per_fuel_kg(&fuel_y);
     }
 }
 
@@ -5460,6 +5479,11 @@ fn run_hob_day(
             (HobKind::Gas { pilot_hhv_w, .. }, Some(g), _) => {
                 gas_w = pilot_hhv_w;
                 room_w += pilot_hhv_w;
+                if pilot_hhv_w > 0.0
+                    && let Some(x) = trace.totals.burner_exhaust.as_mut()
+                {
+                    x.add_pilot(g, pilot_hhv_w, dt);
+                }
                 if setting > 0.0 {
                     let op = g.operating_point(temp, setting, day.p_pa)?;
                     let fired_hhv = op.firing_rate_lhv_w * g.hhv_over_lhv;
@@ -5800,7 +5824,7 @@ mod tests {
     ///   frankensim-jm0o9.2.12): its error fell from 1.75 K to 0.55 K, inside the strict ruler,
     ///   and the lumped constant-h null, at 0.39 K, still beats it.
     #[test]
-    fn graded_table_tallies_the_before_baseline() {
+    fn graded_table_tallies_its_verdicts() {
         let mut tally = std::collections::BTreeMap::new();
         for g in GRADED {
             *tally.entry(g.verdict).or_insert(0_usize) += 1;
@@ -5820,9 +5844,10 @@ mod tests {
 
     /// The pan sets the induction coupling (frankensim-jm0o9.2.10). On the F1521 coil at its
     /// 3.5 kW rated input from 240 V, a 0.25 m base over a pot at 350 K: tri-ply and cast iron
-    /// couple better than a thin ferritic sheet (the tri-ply's 430 stainless bottom alone, cut to
-    /// 0.25 mm), and pure aluminium trips the inverter's cutout, refused by name. The default pan
-    /// builds exactly the coil the F1521 induction grade runs.
+    /// couple inside fs-em's own 0.84-0.90 band; a thin ferritic sheet (the tri-ply's 430
+    /// stainless bottom alone, cut to 0.25 mm) couples and is printed, not ordered against them;
+    /// and pure aluminium trips the inverter's cutout, refused by name. The default pan builds
+    /// exactly the coil the F1521 induction grade runs.
     #[test]
     fn the_pan_base_sets_the_induction_coupling() {
         assert_eq!(
@@ -5887,10 +5912,12 @@ mod tests {
     /// under a 13 in pot of water heated from 70 F to 200 F (frankensim-jm0o9.2.11). The fuel's
     /// HHV per kg (its LHV from the GRI-Mech 3.0 enthalpies plus the latent heat of the water it
     /// forms) is its standard gross heat of combustion at 25 C within 0.5 % (methane 890.6 kJ/mol,
-    /// propane 2219.2 kJ/mol); the exhaust carries the fuel's carbon at every pot temperature; the
-    /// open top on natural gas heats the pot at an efficiency inside the 35-45 % band of ASTM
-    /// F1521 tests of open-top range burners. The other heads' efficiencies are printed only:
-    /// nothing measured holds them.
+    /// propane 2219.2 kJ/mol); the exhaust carries the fuel's carbon at every pot temperature, and
+    /// under 0.05 ppm of carbon monoxide (the post-pan equilibrium [`BurnerExhaust`] relies on);
+    /// the open top on natural gas heats the pot at an efficiency inside the 35-45 % band of ASTM
+    /// F1521 tests of open-top range burners. That efficiency is the heat into the pot's bottom
+    /// over the fire, with no pot losses, so it is an upper bound on the water's gain F1521
+    /// measures. The other heads' efficiencies are printed only: nothing measured holds them.
     #[test]
     fn burner_heads_and_fuels_burn_their_own_chemistry() {
         const M_C: f64 = 12.011e-3;
@@ -5945,11 +5972,16 @@ mod tests {
                 let efficiency = (t1 - t0) / fire_per_kelvin;
                 println!(
                     "case=burner-head burner={:?} hhv_mj_kg={:.3} gross_mj_kg={:.3} \
-                     hhv_over_lhv={:.4} heat_up_efficiency={efficiency:.4} co_ppm_max={co_ppm_max:.1}",
+                     hhv_over_lhv={:.4} heat_up_efficiency={efficiency:.4} co_ppm_max={co_ppm_max:.3e}",
                     burner.describe(),
                     hhv_j_kg / 1.0e6,
                     gross_j_kg / 1.0e6,
                     hob.hhv_over_lhv
+                );
+                assert!(
+                    co_ppm_max < 0.05,
+                    "{}: the post-pan exhaust holds {co_ppm_max} ppm CO",
+                    burner.describe()
                 );
                 if burner.is_reference() {
                     reference_efficiency = Some(efficiency);

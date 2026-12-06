@@ -1,6 +1,8 @@
-//! Commercial kitchen Type I / Type II exhaust hood buoyant plume, capture &
-//! containment (C&C), makeup-air (MUA) balance, and baffle-filter grease-aerosol
-//! deposition physics.
+//! Commercial kitchen Type I / Type II exhaust hood buoyant plume, plume-heat
+//! capture, makeup-air (MUA) balance, and baffle-filter grease-aerosol
+//! deposition physics. The capture model gives a smooth plume-heat capture
+//! efficiency, not the measured capture-and-containment (no-spill) exhaust rate
+//! of a hood test (see [`HoodCaptureSolution::required_exhaust_volume_flow_m3_s`]).
 //!
 //! Implements three composable, deterministic `fs_math::det` physics kernels
 //! supporting `KM4.4` without hard-coded lookup tables:
@@ -11,7 +13,7 @@
 //!    centerline temperature rise `Delta_T_c(z)`, and Gaussian half-width
 //!    `b_Delta(z)` over ranges, griddles, fryers, ovens, and charbroilers using
 //!    altitude-aware ambient air density `rho(T_inf, P_atm)`.
-//! 2. **ASHRAE 154 Capture-and-Containment & MUA Balance**
+//! 2. **Plume-heat capture & MUA balance (ASHRAE 154 hood classes)**
 //!    ([`evaluate_hood_capture`]): computes smooth, mass-bounded capture
 //!    efficiency `eta_cc` as a physical function of `V_hood / V_req`, overhang,
 //!    side-panel fraction, and cross-draft-to-plume momentum flux ratio
@@ -164,7 +166,7 @@ pub enum HoodType {
     TypeII,
 }
 
-/// Physical canopy geometry and explicit C&C transition parameters.
+/// Physical canopy geometry and explicit capture-transition parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoodGeometry {
     /// Type I (grease) or Type II (heat/steam/condensate).
@@ -179,7 +181,7 @@ pub struct HoodGeometry {
     pub overhang_m: f64,
     /// Side-panel enclosure fraction in `[0.0, 1.0]` (`0.0` = open ends, `1.0` = full side panels).
     pub side_panel_fraction: f64,
-    /// Smooth C&C transition sharpness exponent `k > 0` (default `4.0`).
+    /// Smooth capture-transition sharpness exponent `k > 0` (default `4.0`).
     pub capture_transition_sharpness: f64,
     /// Cross-draft momentum-ratio penalty coefficient `alpha_cd >= 0` (default `1.5`).
     pub crossdraft_sensitivity: f64,
@@ -243,7 +245,7 @@ pub struct HoodOperatingPoint {
     pub envelope_leakage_area_m2: Option<f64>,
 }
 
-/// Evaluated ASHRAE 154 hood capture-and-containment, heat split, and MUA balance.
+/// Evaluated hood plume-heat capture, heat split, and MUA balance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoodCaptureSolution {
     /// Underlying Heskestad buoyant plume evaluated at `hood.height_above_appliance_m`.
@@ -508,8 +510,8 @@ pub fn evaluate_heskestad_plume(
     })
 }
 
-/// Evaluate ASHRAE 154 capture-and-containment efficiency, room vs exhaust heat
-/// split, and makeup-air (MUA) deficit / backdraft warning for a kitchen hood.
+/// Evaluate a kitchen hood's plume-heat capture efficiency, room vs exhaust heat
+/// split, and makeup-air (MUA) deficit / backdraft warning.
 pub fn evaluate_hood_capture(
     plume_inputs: HeskestadPlumeInputs,
     hood: HoodGeometry,
@@ -604,7 +606,7 @@ pub fn evaluate_hood_capture(
         || kitchen_pressure_deficit_pa.is_some_and(|dp| !dp.is_finite())
     {
         return Err(HoodPlumeError::NonFinite {
-            stage: "hood capture-and-containment evaluation",
+            stage: "hood plume-heat capture evaluation",
         });
     }
 

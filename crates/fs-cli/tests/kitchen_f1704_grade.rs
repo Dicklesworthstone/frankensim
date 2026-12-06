@@ -8,8 +8,9 @@
 //! `data/kitchens/references/astm-f1704/` carry those measurements from the EPRI TR-106493 series.
 //! For each one, this test puts the same rig through `kitchen_vent::rig_capture` (the hood-line
 //! model a `kitchen-run` hood goes through, with the plume over the heated cooking surface) driven
-//! by the appliance's measured input alone, split into plume and radiant heat with nothing
-//! measured at the capture rate (frankensim-jm0o9.1.8), and builds the `kitchengrade` grade
+//! by the appliance's measured input, split into plume and radiant heat with no input that
+//! depends on the exhaust rate (frankensim-jm0o9.1.8; the room's temperature is the same runs'
+//! replacement air, which the exhaust rate does not set), and builds the `kitchengrade` grade
 //! request: the measured capture-and-containment exhaust against the model's capture flow, the
 //! 84 % plume-heat capture point (the one graded observable, as standard air), the hood's listed
 //! and code rates for the null baselines, the rulers, the model's energy audit, and the rig's
@@ -621,7 +622,8 @@ fn build_request(r: &Reference) -> (String, J) {
                     "assumptions",
                     J::A(vec![
                         s(
-                            "Heskestad plume over the heated cooking surface's hydraulic \
+                            "Buoyant plume (Fire Safety Journal, 1984) over the heated cooking \
+                           surface's hydraulic \
                            diameter (the plate or grate the report describes; kitchen-run uses \
                            the footprint, a larger plume flow), virtual origin 1.02 d_h below the \
                            cooking surface (non-flaming)",
@@ -919,11 +921,12 @@ fn scale(v: &mut JsonValue, keys: &[&str], by: f64) -> usize {
     n
 }
 
-/// frankensim-jm0o9.1.8's planted negative: the model's flow takes nothing measured at the
-/// capture rate. Scaling every field recorded at that rate (the rate itself, the same runs'
-/// exhaust energy, heat gain and exhaust temperature) leaves the prediction bit-identical, while
-/// scaling the appliance's input moves it. Also pins that the gas latent share is the fuel's
-/// alone (the probe vessel does not move it).
+/// frankensim-jm0o9.1.8's planted negative: the model's flow takes nothing that depends on the
+/// exhaust rate. Scaling every field that does (the rate itself, the same runs' exhaust energy,
+/// heat gain and exhaust temperature) leaves the prediction bit-identical, while scaling the
+/// appliance's input moves it. The replacement air's temperature, recorded in the same runs,
+/// does set the rig's room; it is not scaled here, since the exhaust rate does not set it. Also
+/// pins that the gas latent share is the fuel's alone (the probe vessel does not move it).
 #[test]
 fn the_model_flow_takes_nothing_measured_at_the_capture_rate() {
     let dir = repo_root().join("data/kitchens/references/astm-f1704");

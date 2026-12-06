@@ -106,13 +106,26 @@ fn check_axis(a: &JsonValue, record: &JsonValue, at: &str) -> Result<String, Str
         number(a, "hi", at)?,
         number(a, "width", at)?,
     );
-    let (want_lo, want_hi) = match text(a, "rule", at)? {
+    let rule = text(a, "rule", at)?;
+    let (want_lo, want_hi) = match rule {
         "factor" if w > 1.0 => (r / w, r * w),
         "delta" if w > 0.0 => (r - w, r + w),
         "upto" if w > 0.0 => (0.0, w),
         "exact" => (r, r),
         rule => return Err(format!("{at}: rule {rule} with width {w} is not a rule")),
     };
+    // The widths frankensim-jm0o9.1.6 declared, fixed before any evaluation: a box widened
+    // consistently (its width, bounds and text together) must change this table too.
+    let declared = match rule {
+        "factor" => same(w, 1.5),
+        "delta" => same(w, 15.0) || same(w, 5.0),
+        "upto" => same(w, 0.1),
+        "exact" => same(w, 0.0),
+        _ => false,
+    };
+    if !declared {
+        return Err(format!("{at}: width {w} is not a declared {rule} width"));
+    }
     if !(same(lo, want_lo) && same(hi, want_hi)) {
         return Err(format!(
             "{at}: [{lo}, {hi}] is not its rule's [{want_lo}, {want_hi}]"
@@ -204,12 +217,14 @@ fn validate(doc: &JsonValue) -> Result<Vec<String>, String> {
         let Some(JsonValue::Object(categories)) = key(e, "categories") else {
             return Err(format!("{at}: categories is not an object"));
         };
+        // A category covers the tested unit's own value and nothing else: one test is one
+        // value, so a second value lends the grade to what no test measured.
         for (name, values) in categories {
-            let ok = matches!(values, JsonValue::Array(v) if !v.is_empty()
+            let ok = matches!(values, JsonValue::Array(v) if v.len() == 1
                 && v.iter().all(|x| matches!(x, JsonValue::String(s) if !s.is_empty())));
             if !ok {
                 return Err(format!(
-                    "{at}: category {name} is not a list of covered values"
+                    "{at}: category {name} is not the tested unit's one value"
                 ));
             }
         }
@@ -334,6 +349,43 @@ fn a_missing_shifted_unsourced_or_widened_envelope_is_refused() {
     };
     a.insert("hi".to_owned(), JsonValue::Number(hi * 2.0));
     assert!(refused(&widened, "widen-beyond-rule").contains("is not its rule's"));
+
+    // Widened consistently: the width, both bounds and the rule's arithmetic agree, so only the
+    // declared-width table can refuse it.
+    let mut consistent = base.clone();
+    let a = first_axis_mut(&mut consistent);
+    let (JsonValue::Number(r), JsonValue::Number(w), JsonValue::String(rule)) =
+        (&a["reference"], &a["width"], &a["rule"])
+    else {
+        panic!("reference, width and rule")
+    };
+    let (r, w2, rule) = (*r, *w * 2.0, rule.clone());
+    let (lo, hi) = match rule.as_str() {
+        "factor" => (r / w2, r * w2),
+        "delta" => (r - w2, r + w2),
+        "upto" => (0.0, w2),
+        other => panic!("the first axis's rule {other} has no width to widen"),
+    };
+    a.insert("width".to_owned(), JsonValue::Number(w2));
+    a.insert("lo".to_owned(), JsonValue::Number(lo));
+    a.insert("hi".to_owned(), JsonValue::Number(hi));
+    assert!(refused(&consistent, "widen-consistently").contains("is not a declared"));
+
+    // A category given a second value lends the grade to what no test measured.
+    let mut broadened = base.clone();
+    let mut added = false;
+    for e in envelopes_mut(&mut broadened) {
+        if let JsonValue::Object(m) = e
+            && let Some(JsonValue::Object(categories)) = m.get_mut("categories")
+            && let Some(JsonValue::Array(values)) = categories.values_mut().next()
+        {
+            values.push(JsonValue::String("anything else".to_owned()));
+            added = true;
+            break;
+        }
+    }
+    assert!(added, "no envelope has a category");
+    assert!(refused(&broadened, "broaden-category").contains("is not the tested unit's one value"));
 
     let mut unsourced = base.clone();
     first_axis_mut(&mut unsourced).insert(

@@ -1561,11 +1561,13 @@ mod tests {
         );
     }
 
-    /// A sphere of radius R heated from a face of Biot number Bi = hR/k: the mean of theta over
-    /// the ball r < `r1` (`r1` = 0 is the centre), theta = sum C_n exp(-z_n^2 Fo) 3 (sin x -
-    /// x cos x) / x^3 with x = z_n r1 / R, where 1 - z cot z = Bi and C_n = 4 (sin z - z cos z) /
-    /// (2 z - sin 2 z) (the classical series for a sphere with a convective face; the ball mean
-    /// integrates sin(z r/R)/(z r/R) over the ball).
+    /// A sphere of radius R heated through a face with Bi = hR/k (the face conductance over the
+    /// interior's): the mean of theta over the ball r < `r1` (`r1` = 0 is the centre), theta =
+    /// sum C_n exp(-z_n^2 Fo) 3 (sin x - x cos x) / x^3 with Fo = alpha t / R^2 and
+    /// x = z_n r1 / R, where 1 - z cot z = Bi and C_n = 4 (sin z - z cos z) / (2 z - sin 2 z)
+    /// (the classical series for a sphere with a convective face; the ball mean integrates
+    /// sin(z r/R)/(z r/R) over the ball). Below x = 1e-3 the ball factor is its Taylor series,
+    /// 1 - x^2/10 + x^4/280, where the closed form would lose digits to cancellation.
     fn sphere_ball_theta(bi: f64, fo: f64, r1_over_r: f64) -> f64 {
         let pi = std::f64::consts::PI;
         let mut sum = 0.0;
@@ -1581,8 +1583,9 @@ mod tests {
             }
             let z = 0.5 * (lo + hi);
             let x = z * r1_over_r;
-            let ball = if x < 1e-6 {
-                1.0
+            let ball = if x < 1e-3 {
+                let x2 = x * x;
+                1.0 - x2 / 10.0 + x2 * x2 / 280.0
             } else {
                 3.0 * (x.sin() - x * x.cos()) / (x * x * x)
             };
@@ -1593,7 +1596,7 @@ mod tests {
         sum
     }
 
-    /// The Fourier number at which the ball mean falls to `theta`.
+    /// The dimensionless time Fo = alpha t / R^2 at which the ball mean falls to `theta`.
     fn sphere_fo_at(bi: f64, theta: f64, r1_over_r: f64) -> f64 {
         let (mut lo, mut hi) = (1e-6, 10.0);
         for _ in 0..200 {
@@ -1746,8 +1749,7 @@ mod tests {
     /// the analytic series' mean over the same ball, at constant properties. Refined to 192
     /// cells at 0.1 s the solver is within 1 % of the series, and its error falls as the grid is
     /// refined from the oven's 12 cells through 48 to 192. The oven's own resolution is held to
-    /// 1 % by the ignored test below. Step 2 (the potato card) is printed here and held by the
-    /// other ignored test.
+    /// 1 % by the next test. Step 2 (the potato card) is the ignored test after it.
     #[test]
     fn fixed_face_sphere_converges_to_the_analytic_series() {
         let errors: Vec<f64> = [(12, 1.0), (48, 0.25), (192, 0.1)]
@@ -1759,7 +1761,6 @@ mod tests {
             errors[0] > errors[1] && errors[1] > errors[2],
             "step 1 does not converge with the grid: errors {errors:?}"
         );
-        potato_sphere_ratio();
     }
 
     /// frankensim-jm0o9.1.12.1, step 1 at the oven's resolution (12 cells, 1 s): within 1 % of
@@ -1785,9 +1786,14 @@ mod tests {
 
     /// The volume mean is the cells' volume-weighted mean: the start temperature on a uniform
     /// body, between the coldest and warmest cell once one face is heated, and not the first
-    /// cell or the mid-depth reading.
+    /// cell or the mid-depth reading. It is checked against an independent route to the same
+    /// number: one material at constant properties has a heat capacity proportional to volume,
+    /// so the volume-weighted mean rises by the heat through the face over the body's heat
+    /// capacity. Pore water evaporating into the 1 % gas fraction takes about 1e-4 of the heat,
+    /// inside the 1e-3 tolerance.
     #[test]
     fn volume_mean_is_the_volume_weighted_cell_mean() {
+        const LOAD_KG: f64 = 1.0;
         let mut body = FoodBody::from_material(
             conduction_material(),
             FoodGeometry::Slab {
@@ -1797,12 +1803,13 @@ mod tests {
             },
             20,
             290.0,
-            1.0,
+            LOAD_KG,
             Vec::new(),
         )
         .expect("body");
         assert!((body.volume_mean_k() - 290.0).abs() < 1e-9);
-        with_cx(|cx| {
+        let heat_in_j = with_cx(|cx| {
+            let mut heat_in_j = 0.0;
             for _ in 0..60 {
                 let boundary = Boundary {
                     inner: Surface::Contact {
@@ -1812,24 +1819,33 @@ mod tests {
                     outer: Surface::Insulated,
                     p_pa: STANDARD_ATMOSPHERE_PA,
                 };
-                body.step(5.0, boundary, cx).expect("step");
+                heat_in_j += body.step(5.0, boundary, cx).expect("step").heat_in_j;
             }
+            heat_in_j
         });
-        let cells = &body.state().cells;
-        let v: f64 = cells.iter().map(|c| c.volume_m3).sum();
-        let by_hand = cells
+        let state = body.state();
+        // The step's heat is the load's; the solver's cells are one representative body.
+        let body_heat_j = heat_in_j * state.initial_mass_kg / LOAD_KG;
+        let body_c_j_k: f64 = state
+            .cells
             .iter()
-            .map(|c| c.volume_m3 * c.temperature_k)
-            .sum::<f64>()
-            / v;
+            .map(|c| body.solver().cell_heat_capacity_j_k(c, c.temperature_k))
+            .sum();
+        let rise_from_heat_k = body_heat_j / body_c_j_k;
         let mean = body.volume_mean_k();
         println!(
-            "case=volume-mean mean_k={mean:.3} first_cell_k={:.3} mid_k={:.3} coldest_k={:.3}",
+            "case=volume-mean mean_k={mean:.3} rise_k={:.4} rise_from_heat_k={rise_from_heat_k:.4} \
+             first_cell_k={:.3} mid_k={:.3} coldest_k={:.3}",
+            mean - 290.0,
             body.core_k(),
             body.slab_temperature_at_k(0.5),
             body.coldest_k()
         );
-        assert!((mean - by_hand).abs() < 1e-12);
+        assert!(
+            ((mean - 290.0) - rise_from_heat_k).abs() < 1e-3 * rise_from_heat_k,
+            "volume mean rise {} K against {rise_from_heat_k} K from the heat in",
+            mean - 290.0
+        );
         assert!(body.coldest_k() < mean && mean < body.core_k());
     }
 

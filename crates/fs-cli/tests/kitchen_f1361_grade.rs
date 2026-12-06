@@ -1848,11 +1848,20 @@ fn fry_trace_replays_the_bubble_coefficient_under_both_jg_conventions() {
                  peak_jg_m_s={peak_jg:.5} h_avg={h_avg:.1}",
                 k + 1
             );
-            // Between the same steps' still-oil and saturated-bubbling coefficients.
+            // Between the same steps' still-oil and saturated-bubbling coefficients (that much
+            // holds by construction: j_g is clamped at zero and the bubble factor saturates).
+            // What the trace must show is that the load's steam engaged the bubbling: strictly
+            // above the still-oil coefficient.
             assert!(
                 h_avg >= lo_time / time - 1.0e-9 && h_avg <= hi_time / time + 1.0e-9,
                 "{conv} load {}: {h_avg}",
                 k + 1
+            );
+            assert!(
+                steam_kg > 0.0 && h_avg > lo_time / time * (1.0 + 1.0e-6),
+                "{conv} load {}: steam {steam_kg} kg left h at {h_avg}, the still-oil {}",
+                k + 1,
+                lo_time / time
             );
             per_load.push(h_avg);
         }

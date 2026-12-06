@@ -1359,8 +1359,8 @@ impl PorousState1d {
 pub enum FaceFluxMode {
     /// Zero heat and zero mass flux (adiabatic / symmetry axis).
     Insulated,
-    /// Prescribed surface temperature `t_surface_k` [K] (exact Dirichlet over the face cell's
-    /// node-to-face distance)
+    /// Prescribed surface temperature `t_surface_k` [K] (held exactly at the face, conducted
+    /// across the face cell's node-to-face distance)
     /// and optional prescribed dry-basis surface moisture `x_w_surface` (for Luikov).
     Dirichlet {
         /// Surface temperature [K].
@@ -4122,7 +4122,7 @@ pub(crate) fn with_runoff_film(mode: FaceFluxMode, film: Option<(f64, f64)>) -> 
 fn thermal_face_bc(
     mode: FaceFluxMode,
     area_m2: f64,
-    half_dx_m: f64,
+    node_face_m: f64,
     k_cell: f64,
 ) -> LinearThermalFaceBc {
     match mode {
@@ -4132,7 +4132,7 @@ fn thermal_face_bc(
             fixed_power_w: 0.0,
         },
         FaceFluxMode::Dirichlet { t_surface_k, .. } => LinearThermalFaceBc {
-            conductance_w_k: area_m2 * k_cell / half_dx_m.max(1.0e-12),
+            conductance_w_k: area_m2 * k_cell / node_face_m.max(1.0e-12),
             t_ref_k: t_surface_k,
             fixed_power_w: 0.0,
         },
@@ -4142,7 +4142,7 @@ fn thermal_face_bc(
             ..
         } => {
             let u_eff = if h_conv_w_m2_k > 0.0 {
-                1.0 / (1.0 / h_conv_w_m2_k + half_dx_m / k_cell.max(1.0e-12))
+                1.0 / (1.0 / h_conv_w_m2_k + node_face_m / k_cell.max(1.0e-12))
             } else {
                 0.0
             };
@@ -4164,7 +4164,7 @@ fn reconstruct_face_temp(
     mode: FaceFluxMode,
     t_cell_k: f64,
     area_m2: f64,
-    half_dx_m: f64,
+    node_face_m: f64,
     k_cell: f64,
 ) -> f64 {
     match mode {
@@ -4175,7 +4175,7 @@ fn reconstruct_face_temp(
             t_ambient_k,
             ..
         } => {
-            let g_int = k_cell / half_dx_m.max(1.0e-12);
+            let g_int = k_cell / node_face_m.max(1.0e-12);
             (h_conv_w_m2_k * t_ambient_k + g_int * t_cell_k) / (h_conv_w_m2_k + g_int).max(1.0e-12)
         }
         FaceFluxMode::PrescribedHeat { q_in_w } => {
@@ -4183,7 +4183,7 @@ fn reconstruct_face_temp(
                 t_cell_k
             } else {
                 let q_flux = q_in_w / area_m2;
-                (t_cell_k + q_flux * half_dx_m / k_cell).max(1.0)
+                (t_cell_k + q_flux * node_face_m / k_cell).max(1.0)
             }
         }
     }
@@ -4210,7 +4210,7 @@ fn assemble_conduction_power(
 fn luikov_face_bc(
     mode: FaceFluxMode,
     area_m2: f64,
-    half_dx_m: f64,
+    node_face_m: f64,
     rho_s_bulk: f64,
     d_m: f64,
 ) -> (f64, f64, Option<f64>) {
@@ -4219,7 +4219,7 @@ fn luikov_face_bc(
             t_surface_k,
             x_w_surface: Some(x_s),
         } => (
-            area_m2 * rho_s_bulk * d_m / half_dx_m.max(1.0e-12),
+            area_m2 * rho_s_bulk * d_m / node_face_m.max(1.0e-12),
             x_s,
             Some(t_surface_k),
         ),
@@ -4227,7 +4227,7 @@ fn luikov_face_bc(
             luikov_mass_transfer: Some((h_m, x_eq)),
             ..
         } if h_m > 0.0 => {
-            let u_m = 1.0 / (1.0 / h_m + half_dx_m / d_m.max(1.0e-18));
+            let u_m = 1.0 / (1.0 / h_m + node_face_m / d_m.max(1.0e-18));
             (area_m2 * rho_s_bulk * u_m, x_eq, None)
         }
         _ => (0.0, 0.0, None),

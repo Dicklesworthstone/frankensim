@@ -426,7 +426,12 @@ fn a_declared_model_that_never_runs_fails_the_physics_check() {
     let report = report_of(&run_report("declared-never-run", &request));
     let err = physics_coverage(&request, &report).expect_err("a model that never ran is caught");
     println!("case=kitchen-wasm-parity-negative error={err}");
-    assert!(err.starts_with("range-6b-2: "), "{err}");
+    // The model's own reason, not another of the rule's (a missing row or a step-count
+    // mismatch would also start with the model's id).
+    assert!(
+        err.starts_with("range-6b-2: ") && err.contains("declared but never ran"),
+        "{err}"
+    );
 }
 
 /// The planted negative of the food rule: the fried exemplar's loads read against the report of
@@ -518,13 +523,17 @@ fn the_range_exhaust_carries_its_fuels_carbon_and_an_unmeasured_burner_is_ungrad
             .expect("the range model");
         let pilots_kwh_per_day =
             number(key(range, "units")) * number(key(range, "pilot_hhv_w")) * DAY_S / 3.6e6;
-        let (mut fired_kwh, mut co2_kg) = (0.0, 0.0);
+        let (mut burned_kwh, mut fired_kwh, mut co2_kg) = (0.0, 0.0, 0.0);
         let rows = rows_of(&report, "range-6b-1");
         for row in &rows {
-            fired_kwh += number(key(row, "gas_therm")) * THERM_KWH - pilots_kwh_per_day;
+            let gas_kwh = number(key(row, "gas_therm")) * THERM_KWH;
+            burned_kwh += gas_kwh;
+            fired_kwh += gas_kwh - pilots_kwh_per_day;
             co2_kg += number(key(row, "burner_exhaust").and_then(|x| key(x, "co2_kg")));
         }
-        let per_kwh = co2_kg / fired_kwh;
+        // Every kWh of gas the range burns, its standing pilots' included, carries its carbon
+        // out as carbon dioxide.
+        let per_kwh = co2_kg / burned_kwh;
         let expected = carbons * 44.009e-3 / gross_j_mol * 3.6e6;
         let basis = match key(&rows[0], "basis") {
             Some(JsonValue::String(b)) => b.clone(),
@@ -532,6 +541,7 @@ fn the_range_exhaust_carries_its_fuels_carbon_and_an_unmeasured_burner_is_ungrad
         };
         println!(
             "case=kitchen-wasm-burner-carbon exemplar={case} fired_kwh={fired_kwh:.3} \
+             burned_kwh={burned_kwh:.3} \
              co2_kg={co2_kg:.3} co2_kg_per_kwh={per_kwh:.5} stoichiometric={expected:.5} \
              range_basis={basis:?}"
         );

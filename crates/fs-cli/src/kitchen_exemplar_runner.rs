@@ -11,7 +11,7 @@
 //!   enthalpy, and entropy closure across `CarryForward`, `Relocate`, `Split`,
 //!   `Merge`, `AdmitBatch`, and `RetireServed` epoch boundaries),
 //! - `fs-airflow::{opening, hood_plume, wbgt}` (Gosney–Olama `C_d = 0.663`
-//!   infiltration + frost fusion, Heskestad buoyant plume + ASHRAE 154 C&C,
+//!   infiltration + frost fusion, Heskestad buoyant plume + plume-heat capture,
 //!   ISO 7243 indoor WBGT),
 //! - `fs-gas::burner` (Cantera GRI-Mech 3.0 equilibrium combustion & emergent
 //!   pan-vs-exhaust heat split),
@@ -230,7 +230,7 @@ pub struct ExemplarScenarioOutcome {
     pub max_relative_elemental_defect: f64,
     /// Worst relative energy defect across all epoch transitions and retirement.
     pub max_relative_energy_defect: f64,
-    /// Evaluated hood capture (plume-heat capture efficiency) and Heskestad plume solution.
+    /// Evaluated hood capture (plume-heat capture efficiency) and buoyant plume solution.
     pub hood_solution: HoodCaptureSolution,
     /// Evaluated ISO 7243 indoor WBGT solution on the hot cookline.
     pub wbgt_solution: WbgtSolution,

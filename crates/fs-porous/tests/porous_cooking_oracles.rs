@@ -1514,14 +1514,17 @@ fn curved_conduction_material() -> PorousMaterialSpec {
 
 /// A sphere of radius R whose face is held at `T_face` from Fo = alpha t / R^2 = 0: the mean
 /// of theta = (T - T_face) / (T_0 - T_face) over the ball r < a, the classical series
-/// sum_n 2 (-1)^(n+1) exp(-(n pi)^2 Fo) 3 (sin x - x cos x) / x^3 with x = n pi a / R.
+/// sum_n 2 (-1)^(n+1) exp(-(n pi)^2 Fo) 3 (sin x - x cos x) / x^3 with x = n pi a / R. Below
+/// x = 1e-3 the ball factor is its Taylor series, 1 - x^2/10 + x^4/280, where the closed form
+/// would lose digits to cancellation.
 fn sphere_ball_theta_fixed_face(fo: f64, a_over_r: f64) -> f64 {
     let mut sum = 0.0;
     for n in 1..=200_i32 {
         let z = f64::from(n) * PI;
         let x = z * a_over_r;
-        let ball = if x < 1.0e-6 {
-            1.0
+        let ball = if x < 1.0e-3 {
+            let x2 = x * x;
+            1.0 - x2 / 10.0 + x2 * x2 / 280.0
         } else {
             3.0 * (sin(x) - x * fs_math::det::cos(x)) / (x * x * x)
         };
@@ -1638,8 +1641,9 @@ fn g1_curved_centre_cells_on_a_graded_grid_track_the_series_and_the_refined_grid
 
         // A cylinder has no series here. Its reference is the 96-cell run (the sphere shows 96
         // cells track the series) averaged over the same disc as the 12-cell centre cell: a
-        // cell's state is its volume mean, so the 96-cell centre cell, 0.27 mm across, is a
-        // different quantity from a 6.6 mm disc's mean and crosses later (frankensim-jm0o9.1.12.1).
+        // cell's state is its volume mean, so the 96-cell centre cell, of radius 0.27 mm, is a
+        // different quantity from the mean over a disc of radius 6.6 mm, and crosses later
+        // (frankensim-jm0o9.1.12.1).
         let cylinder = Geometry1d::Cylinder {
             radius_m: R_M,
             length_m: 0.1,

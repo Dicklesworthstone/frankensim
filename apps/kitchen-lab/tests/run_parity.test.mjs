@@ -225,7 +225,9 @@ test("a declared model that never runs fails the physics check", async () => {
     () => physicsCoverage(request, report),
     (e) => {
       console.log(`case=kitchen-wasm-parity-negative side=wasm error=${e.message}`);
-      return e.message.startsWith("range-6b-2: ");
+      // The model's own reason, not another of the rule's (a missing row or a step-count
+      // mismatch would also start with the model's id).
+      return e.message.startsWith("range-6b-2: ") && e.message.includes("declared but never ran");
     },
   );
 });
@@ -278,13 +280,16 @@ test("the range exhaust carries its fuel's carbon and an unmeasured burner is un
     const report = JSON.parse(kitchenRun(JSON.stringify(request)));
     const range = request.operation.schedule.models["range-6b-1"];
     const pilotsKwhPerDay = (range.units * range.pilot_hhv_w * DAY_S) / 3.6e6;
-    let [firedKwh, co2Kg] = [0, 0];
+    let [burnedKwh, firedKwh, co2Kg] = [0, 0, 0];
     const rows = rowsOf(report, "range-6b-1");
     for (const row of rows) {
+      burnedKwh += row.gas_therm * THERM_KWH;
       firedKwh += row.gas_therm * THERM_KWH - pilotsKwhPerDay;
       co2Kg += row.burner_exhaust.co2_kg;
     }
-    const perKwh = co2Kg / firedKwh;
+    // Every kWh of gas the range burns, its standing pilots' included, carries its carbon out as
+    // carbon dioxide.
+    const perKwh = co2Kg / burnedKwh;
     const expected = ((carbons * 44.009e-3) / grossJMol) * 3.6e6;
     console.log(
       `case=kitchen-wasm-burner-carbon side=wasm exemplar=${name} fired_kwh=${firedKwh.toFixed(3)}` +

@@ -805,6 +805,21 @@ fn catering_day_pans_chillers_and_holders() {
         .find(|h| st(at(h, &["holder"])) == "carrier")
         .expect("carrier");
     assert!(num(at(carrier, &["holder_low_k"])) < num(at(cabinet, &["holder_low_k"])));
+    // The F2140 grades are lent only inside their envelopes (frankensim-jm0o9.2.5): a passive
+    // carrier has no input, so it is ungraded, naming the miss. The 1250 W dry cabinet can only
+    // sit inside the 1650 W cabinet's envelopes (the 2192 W unit's start at 1460 W); its
+    // holding draw falls inside them too, so it takes that unit's two verdicts, in GRADED order.
+    let (cabinet_basis, carrier_basis) = (st(at(cabinet, &["basis"])), st(at(carrier, &["basis"])));
+    eprintln!("cooling case=holding-basis cabinet={cabinet_basis} carrier={carrier_basis}");
+    assert!(
+        carrier_basis.starts_with("ungraded (outside every graded envelope: ")
+            && carrier_basis.contains("input_w"),
+        "{carrier_basis}"
+    );
+    assert_eq!(
+        cabinet_basis,
+        "graded (astm-f2140-idle-energy-rate: verified-loose-only; astm-f2140-preheat: outside)"
+    );
     // The registry carries the cooling numbers.
     let metrics = arr(at(&report, &["metrics"]));
     assert!(metrics.iter().any(

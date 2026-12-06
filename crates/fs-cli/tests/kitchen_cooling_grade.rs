@@ -752,10 +752,10 @@ fn grade_assumptions(speeds: &Speeds) -> Vec<String> {
         format!(
             "The freezer and refrigerator hold their air at the paper's mean room temperatures \
              (doors shut, at most four pans in a room 80% full) at {ROOM_RH} relative humidity. \
-             The air speed past the pans is calibrated per room on that room's 2 in cases: the \
-             refrigerator room, whose air also surrounds the bath, at {:.3} m/s fitted on its bare \
-             2 in pan and its 2 in ice bath; the freezer at {:.3} m/s, the speed fitted on all \
-             three 2 in cases. The room's own speed was adopted because it lowered the room's 2 in \
+             The air speed past the pans: in the refrigerator room, whose air also surrounds the \
+             bath, {:.3} m/s, the room's own speed fitted on its bare 2 in pan and its 2 in ice \
+             bath; in the freezer {:.3} m/s, the speed fitted on all three 2 in cases. The \
+             refrigerator room's own speed was adopted because it lowered that room's 2 in \
              RMS probe error from {:.3} K to {:.3} K, under a rule (at most {ROOM_RMSE_RATIO} of \
              the shared speed's, inside the search bracket, books closed) fixed before the 3 in \
              cases were regraded with it.",
@@ -1115,6 +1115,33 @@ fn fit_speed_refuses_a_holdout_case() {
 fn the_refrigerator_rooms_speed_moves_only_its_room() {
     let study = load_study();
     let speeds = calibrated(&study);
+    // The routing the requests use: the adoption follows the declared rule, the ice bath stands
+    // in the refrigerator room, and each room's cases get that room's speed.
+    let rule = inside_bracket(speeds.room_fit)
+        && speeds.room_rmse_fit <= ROOM_RMSE_RATIO * speeds.room_rmse_shared
+        && speeds.books_close;
+    assert_eq!(speeds.adopted, rule, "{speeds:?}");
+    let refrigerator = if rule { speeds.room_fit } else { speeds.shared };
+    assert_eq!(speeds.refrigerator().to_bits(), refrigerator.to_bits());
+    for case in &study.cases {
+        let room = if case.id.contains("freezer") {
+            Room::Freezer
+        } else {
+            Room::Refrigerator
+        };
+        assert!(case.room() == room, "{} is in the wrong room", case.id);
+        let want = if room == Room::Freezer {
+            speeds.shared
+        } else {
+            refrigerator
+        };
+        assert_eq!(
+            speeds.for_case(case).to_bits(),
+            want.to_bits(),
+            "{}",
+            case.id
+        );
+    }
     let other = if (speeds.room_fit - 1.0).abs() < 0.1 {
         2.0
     } else {

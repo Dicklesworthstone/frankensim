@@ -133,11 +133,13 @@ with zero external runtime crates and zero dependencies on `fs-couple` or
 6. **Second-order spatial discretization (`G1`):** Harmonic-mean interior
    fluxes between nodes at the cells' volume centroids (`Geometry1d::node_coord_m`:
    the midpoint of a slab cell, 2/3 and 3/4 of the radius for a cylinder's and a
-   sphere's centre cell), node-to-face boundary distances, and Crank-Nicolson time
-   integration achieve order-2 spatial convergence across refinable
-   `N = 8 -> 16 -> 32 -> 64` with verified axis liveness. On curved cells graded
-   inward from a 0.25 mm face cell, the centre cell at 12 cells crosses a fixed
-   temperature within 1 % of the analytic sphere series and of a 96-cell cylinder.
+   sphere's centre cell), node-to-face boundary distances, and trapezoidal
+   (theta = 1/2) time integration achieve order-2 spatial convergence across
+   refinable `N = 8 -> 16 -> 32 -> 64` with verified axis liveness. On curved
+   cells graded inward from a 0.25 mm face cell, under fully implicit
+   (theta = 1) steps of 1 s, the centre cell at 12 cells crosses a fixed
+   temperature within 1 % of the analytic sphere series, and of a 96-cell
+   cylinder averaged over the same disc.
 
 ## Error model
 

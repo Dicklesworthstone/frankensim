@@ -527,13 +527,20 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
             pot: parse_pot(req(m, "pot", p)?, &format!("{p}.pot"))?,
             burner: parse_burner(m, p)?,
         },
-        "induction_hob" => DayAppliance::InductionHob {
-            input_w: num_in(m, "input_w", p, 100.0, 1.0e5)?,
-            supply_v: num_in(m, "supply_v", p, 100.0, 1_000.0)?,
-            band_k: num_in(m, "band_k", p, 0.1, 50.0)?,
-            pot: parse_pot(req(m, "pot", p)?, &format!("{p}.pot"))?,
-            pan: parse_pan(m, p)?,
-        },
+        "induction_hob" => {
+            let input_w = num_in(m, "input_w", p, 100.0, 1.0e5)?;
+            let supply_v = num_in(m, "supply_v", p, 100.0, 1_000.0)?;
+            let band_k = num_in(m, "band_k", p, 0.1, 50.0)?;
+            let pot = parse_pot(req(m, "pot", p)?, &format!("{p}.pot"))?;
+            let pan = parse_pan(m, p, pot.diameter_m)?;
+            DayAppliance::InductionHob {
+                input_w,
+                supply_v,
+                band_k,
+                pot,
+                pan,
+            }
+        }
         other => {
             return Err(format!(
                 "{p}.kind {other:?} is not fryer, gas_hob or induction_hob"
@@ -573,8 +580,14 @@ fn parse_burner(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<HobBurner, S
 
 /// An induction hob's pan: `pan` (`tri_ply_stainless`, `cast_iron` or `pure_aluminum`) and
 /// `pan_base_diameter_m` (its conducting base, when not the pot's diameter), each optional. Left
-/// out, they are the graded tri-ply base at the pot's diameter.
-fn parse_pan(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<PanBase, String> {
+/// out, they are the graded tri-ply base at the pot's diameter. A base stated at the pot's own
+/// diameter (`pot_diameter_m`, to 1e-9) is that same default: it builds the same coil, so it is
+/// the graded pan, not an ungraded one.
+fn parse_pan(
+    m: &BTreeMap<String, JsonValue>,
+    p: &str,
+    pot_diameter_m: f64,
+) -> Result<PanBase, String> {
     let mut pan = PanBase::default();
     if field(m, "pan").is_some() {
         pan.material = match str_in(m, "pan", p)? {
@@ -589,7 +602,10 @@ fn parse_pan(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<PanBase, String
         };
     }
     if field(m, "pan_base_diameter_m").is_some() {
-        pan.diameter_m = Some(num_in(m, "pan_base_diameter_m", p, 0.02, 0.6)?);
+        let d = num_in(m, "pan_base_diameter_m", p, 0.02, 0.6)?;
+        if (d - pot_diameter_m).abs() > 1.0e-9 * pot_diameter_m {
+            pan.diameter_m = Some(d);
+        }
     }
     Ok(pan)
 }
@@ -2242,9 +2258,10 @@ fn appliance_row(f: &FixtureDay, share_kw: f64, step_s: f64, cost: Option<f64>) 
             ("standby_kwh", num(round3(f.units * tot.standby_kwh))),
             ("cycles", num(tot.cycles as f64)),
         ]);
-        // A gas hob's main-burner exhaust, for the hood and the room. No reference measured a
-        // burner's emissions, so it carries no family's grade. Its carbon monoxide is left out:
-        // see `BurnerExhaust`.
+        // A gas hob's exhaust, for the hood and the room: the main burners' exhaust mass, and the
+        // carbon dioxide and water of the main burners and the standing pilots. No reference
+        // measured a burner's emissions, so it carries no family's grade. Its carbon monoxide is
+        // left out: see `BurnerExhaust`.
         if let Some(x) = &tot.burner_exhaust {
             pairs.push((
                 "burner_exhaust",
@@ -3312,6 +3329,43 @@ mod tests {
     use std::path::PathBuf;
 
     const STEP: f64 = 3.0;
+
+    /// A pan base stated at the pot's own diameter is the graded default pan (it builds the same
+    /// coil), and a base of another diameter stays the one stated.
+    #[test]
+    fn a_pan_base_at_the_pots_diameter_is_the_graded_pan() {
+        let n = JsonValue::Number;
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let pan_of = |base_m: f64| {
+            let hob = obj(vec![
+                ("kind", JsonValue::String("induction_hob".to_owned())),
+                ("input_w", n(3_500.0)),
+                ("supply_v", n(240.0)),
+                ("band_k", n(2.0)),
+                ("pan_base_diameter_m", n(base_m)),
+                (
+                    "pot",
+                    obj(vec![
+                        ("water_kg", n(10.0)),
+                        ("vessel_kg", n(2.0)),
+                        ("vessel_cp_j_kg_k", n(500.0)),
+                        ("diameter_m", n(0.32)),
+                        ("height_m", n(0.2)),
+                        ("emissivity", n(0.3)),
+                    ]),
+                ),
+            ]);
+            match parse_appliance("models[0]", &hob).expect("induction hob") {
+                DayAppliance::InductionHob { pan, .. } => pan,
+                other => panic!("parsed as {other:?}"),
+            }
+        };
+        assert!(pan_of(0.32).is_reference(), "{:?}", pan_of(0.32));
+        assert_eq!(pan_of(0.28).diameter_m, Some(0.28));
+        assert!(!pan_of(0.28).is_reference());
+    }
 
     fn repo_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

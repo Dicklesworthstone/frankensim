@@ -199,7 +199,8 @@ impl Appliance {
 
     /// The family whose committed grade may label this checkup: none (`""`) for a gas burner
     /// other than the graded open top on natural gas or an induction pan other than the graded
-    /// tri-ply, so `basis_at` gives `ungraded` and no grade's error is borrowed.
+    /// tri-ply, so `basis_at` gives `ungraded`. The fit's model error is the family's either way
+    /// ([`Appliance::model_error_k`]).
     #[must_use]
     pub fn grade_family(&self) -> &'static str {
         match self {
@@ -260,15 +261,17 @@ impl Appliance {
         }
     }
 
-    /// The committed grade's error for this appliance's test [K], when the family has one.
+    /// The family's committed grade error for this appliance's test [K], when the family has
+    /// one: for every appliance of the family, the graded configuration and any other alike. A
+    /// burner, pan or size no grade measured is no better known than the graded one, so it takes
+    /// the graded error as a floor rather than none (which would give it a tighter interval than
+    /// the measured configuration); its label still says `ungraded`.
     #[must_use]
     pub fn model_error_k(&self) -> Option<f64> {
         GRADED
             .iter()
             .find(|g| {
-                g.family == self.grade_family()
-                    && g.metric == self.graded_metric()
-                    && g.error_unit == "K"
+                g.family == self.family() && g.metric == self.graded_metric() && g.error_unit == "K"
             })
             .map(|g| g.error)
     }
@@ -631,11 +634,14 @@ pub fn trace(
             pot,
             pan,
         } => {
+            // A pan the coil cannot drive (pure aluminium, too small a base) trips the inverter's
+            // cutout: the checkup is refused, naming the pan, as a day is.
             let mut hob = InductionHob::new(
                 induction_config(*pan, pot.diameter_m),
                 cond.room_k,
                 *supply_v,
-            )?;
+            )
+            .map_err(|e| format!("{}: {e}", pan.describe()))?;
             let load = PotLoad::new(
                 cond.p_pa,
                 pot.water_kg,
@@ -653,7 +659,9 @@ pub fn trace(
                             input.push(0.0);
                             return Ok(0.0);
                         }
-                        let st = hob.step(STEP_S, temp, commanded, cond.room_k, cx)?;
+                        let st = hob
+                            .step(STEP_S, temp, commanded, cond.room_k, cx)
+                            .map_err(|e| format!("{}: {e}", pan.describe()))?;
                         input.push(st.elec_w);
                         Ok(st.pan_w)
                     },
@@ -1531,7 +1539,8 @@ fn heat_to(
                 induction_config(*pan, pot.diameter_m),
                 cond.room_k,
                 *supply_v,
-            )?;
+            )
+            .map_err(|e| format!("{}: {e}", pan.describe()))?;
             let load = PotLoad::new(
                 cond.p_pa,
                 pot.water_kg,
@@ -1546,7 +1555,9 @@ fn heat_to(
                     target_k,
                     0.0,
                     |temp| {
-                        let st = hob.step(STEP_S, temp, commanded, cond.room_k, cx)?;
+                        let st = hob
+                            .step(STEP_S, temp, commanded, cond.room_k, cx)
+                            .map_err(|e| format!("{}: {e}", pan.describe()))?;
                         input.push(st.elec_w);
                         Ok(st.pan_w)
                     },
@@ -2981,6 +2992,86 @@ mod tests {
             let err = fit(&app, &cond, &readings, &n).expect_err(case);
             eprintln!("case=checkup-refusal-{case} reason={err}");
             assert!(err.contains(want), "{case}: {err}");
+        }
+    }
+
+    /// An induction checkup on a pan the coil cannot drive is refused naming the pan, on the
+    /// trace and on the heat-up path alike, as an induction day is.
+    #[test]
+    fn an_induction_checkup_on_a_pan_the_coil_cannot_drive_names_the_pan() {
+        use crate::kitchen_appliance::PanMaterial;
+        let app = Appliance::InductionHob {
+            input_w: 3_500.0,
+            supply_v: 240.0,
+            pot: PotSpec {
+                water_kg: 4.0,
+                vessel_kg: 1.5,
+                vessel_cp: 500.0,
+                diameter_m: 0.25,
+                height_m: 0.15,
+                emissivity: 0.3,
+            },
+            pan: PanBase {
+                material: PanMaterial::PureAluminum,
+                diameter_m: None,
+            },
+        };
+        let cond = room();
+        let p = Params::nominal(cond.room_k);
+        let traced = trace(&app, &cond, &p, 600.0).expect_err("aluminium trace");
+        let Err(heated) = heat_to(&app, &cond, &p, f_to_k(200.0)) else {
+            panic!("an aluminium pan heated up");
+        };
+        for err in [&traced, &heated] {
+            eprintln!("case=checkup-aluminium-pan reason={err}");
+            assert!(err.starts_with("pure aluminium pan: "), "{err}");
+        }
+    }
+
+    /// A burner or pan no grade measured borrows its family's graded model error as a floor,
+    /// never none: the infrared head on propane and a cast-iron pan carry the errors of the open
+    /// top on natural gas and of the tri-ply pan, while their labels stay ungraded.
+    #[test]
+    fn an_unmeasured_burner_or_pan_borrows_its_familys_model_error() {
+        use crate::kitchen_appliance::{BurnerFuel, BurnerStyle, PanMaterial};
+        let pot = PotSpec {
+            water_kg: 4.0,
+            vessel_kg: 1.5,
+            vessel_cp: 500.0,
+            diameter_m: 0.25,
+            height_m: 0.15,
+            emissivity: 0.3,
+        };
+        let gas = Appliance::GasHob {
+            input_hhv_w: 8_206.0,
+            pot: pot.clone(),
+            burner: HobBurner {
+                style: BurnerStyle::Infrared,
+                fuel: BurnerFuel::Propane,
+            },
+        };
+        let induction = Appliance::InductionHob {
+            input_w: 3_500.0,
+            supply_v: 240.0,
+            pot,
+            pan: PanBase {
+                material: PanMaterial::CastIron,
+                diameter_m: None,
+            },
+        };
+        for (app, family) in [
+            (&gas, "gas-ranges-and-woks"),
+            (&induction, "electric-and-induction-ranges"),
+        ] {
+            let graded = GRADED
+                .iter()
+                .find(|g| g.family == family && g.metric == "astm-f1521-water-heat-up")
+                .map(|g| g.error);
+            let borrowed = app.model_error_k();
+            eprintln!("case=checkup-borrowed-error family={family} model_error_k={borrowed:?}");
+            assert_eq!(app.grade_family(), "", "{family}");
+            assert!(borrowed.is_some_and(|k| k > 0.0), "{family}: {borrowed:?}");
+            assert_eq!(borrowed, graded, "{family}");
         }
     }
 

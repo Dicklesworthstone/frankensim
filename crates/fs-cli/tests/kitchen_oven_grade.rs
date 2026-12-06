@@ -1099,9 +1099,10 @@ fn oven_heavy_load_requests_match_the_oven_model() {
 /// itself runs the sensible coefficient with condensation, under a cavity that sags at load-in.
 const STEAM_EQUIVALENT_H_W_M2_K: f64 = 165.0;
 
-/// Centre temperature of a sphere of Biot number Bi = hR/k at Fourier number `fo`, as a fraction
-/// of its start excess: theta = sum C_n exp(-z_n^2 Fo), 1 - z cot z = Bi, C_n = 4 (sin z - z cos
-/// z) / (2 z - sin 2 z) (the classical series for a sphere with a convective face).
+/// Centre temperature of a sphere with Bi = hR/k (the face conductance over the interior's) at
+/// dimensionless time Fo = alpha t / R^2 = `fo`, as a fraction of its start excess:
+/// theta = sum C_n exp(-z_n^2 Fo), 1 - z cot z = Bi, C_n = 4 (sin z - z cos z) / (2 z - sin 2 z)
+/// (the classical series for a sphere with a convective face).
 fn sphere_centre_theta(bi: f64, fo: f64) -> f64 {
     let mut sum = 0.0;
     for n in 1..=80 {
@@ -1120,7 +1121,7 @@ fn sphere_centre_theta(bi: f64, fo: f64) -> f64 {
     sum
 }
 
-/// The Fourier number at which the sphere's centre falls to `theta`.
+/// The dimensionless time Fo at which the sphere's centre falls to `theta`.
 fn sphere_centre_fo(bi: f64, theta: f64) -> f64 {
     let (mut lo, mut hi) = (1e-6, 10.0);
     for _ in 0..200 {
@@ -1170,16 +1171,16 @@ fn band_solve(lu: &[f64], m: usize, bw: usize, x: &mut [f64]) {
 }
 
 /// A prolate spheroid of the unit sphere's volume (k = 1, rho c = 1), `aspect` its long over its
-/// short semi-axis, starting at theta = 1 and cooled towards theta = 0 through a face of Biot
-/// number `bi` (h R / k on the equal-volume radius R = 1). Returns the Fourier number at which its
-/// centre falls to `theta_end`, interpolated within the step.
+/// short semi-axis, starting at theta = 1 and cooled towards theta = 0 through a face with
+/// Bi = `bi` (h R / k on the equal-volume radius R = 1). Returns the dimensionless time Fo at
+/// which its centre falls to `theta_end`, interpolated within the step.
 ///
 /// Finite volumes on prolate spheroidal coordinates, which follow the surface exactly: xi from
 /// the focal segment to the surface in `n` cells uniform in sinh xi, eta from the pole to the
 /// equator (a symmetry plane) in `n` cells. With z = c cosh xi cos eta and r = c sinh xi sin eta,
 /// the scale factors are h_xi = h_eta = c (sinh^2 xi + sin^2 eta)^1/2 and h_phi = c sinh xi sin
 /// eta, so the cell volumes, the face conductances and the surface areas are exact integrals.
-/// BDF2 in Fourier time, backward Euler for the first step.
+/// Second-order backward differences in Fo, with a first-order implicit first step.
 #[allow(clippy::too_many_lines)]
 fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) -> f64 {
     let (b, a) = (aspect.powf(-1.0 / 3.0), aspect.powf(2.0 / 3.0));
@@ -1291,7 +1292,7 @@ fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) 
 /// coefficient in convection; the site's saturation temperature in steam). Conductivity and
 /// diffusivity come from the potato card through the food solver itself, at the mean of the
 /// start and done temperatures. With constant properties the ratio depends only on the aspect,
-/// the Biot number and the dimensionless end point.
+/// Bi = hR/k and the dimensionless end point.
 ///
 /// The steam face is the model's whole-cook equivalent, not its step-by-step sag and recovery.
 /// Three more steam faces bracket it: the model's sensible coefficient alone (no condensation),
@@ -1574,20 +1575,27 @@ fn bracket_cook(spec: &OvenSpec, test: &OvenCookTest, vent_closed: bool) -> Resu
 }
 
 /// frankensim-jm0o9.1.12.6: the F1496 heavy load as labelled brackets, one factor at a time,
-/// with the 2x2 of face mass transfer and venting declared on the bead before the run:
+/// with a 2x2 of the face's diffusive vapour exchange and venting:
 ///
 /// - A0, the model as it is;
 /// - A1, the cavity coefficient at 40 W/(m^2 K) (food and pans, as the model uses it);
 /// - A2, the card's skin removed (the face exchanges vapour through the air film alone);
-/// - A3, the face's mass transfer suppressed (the skin's permeances at 1e-12 m/s);
+/// - A3, the face's diffusive vapour exchange suppressed (the skin's permeances at 1e-12 m/s).
+///   This is not all of the face's mass transfer: steam the food raises above the cavity's
+///   pressure still leaves through the face, which the skin does not slow
+///   (`fs_cli::kitchen_food::Skin`), and that outflow carries most of the loss (A3 keeps
+///   97.4 % of A0's water loss, 3.885 of 3.989 kg);
 /// - A4, the vent closed (the cavity's own moisture node instead of the room's vapour);
 /// - A5, A3 and A4 together.
 ///
-/// Planted checks: with the vent as it is, the replica of the cook loop reproduces
-/// [`run_oven_cook`] (relative 1e-12) in every arm; the card edits do what they say; A5 equals
-/// A3, since with no vapour exchange the vent route has nothing to act on; every arm's oven
-/// energy books and the closed cavity's water books close. Model outputs only: no measured value
-/// is read or printed, and no value is adopted from these brackets.
+/// The 2x2 declared on the bead before the run was of face mass transfer as a whole; what runs
+/// here is its diffusive part. Planted checks: with the vent as it is, the replica of the cook
+/// loop reproduces [`run_oven_cook`] (relative 1e-12) in every arm; the skin edit gives
+/// permeances at or below 1e-12 m/s; A5 equals A3, since the cavity's humidity acts only on the
+/// diffusive exchange A3 has closed, and the pressure-driven outflow does not see it; every
+/// arm's oven energy books and the closed cavity's water books close. The test reads the
+/// reference's test conditions and checks its replicates' arithmetic, but no measured outcome
+/// feeds any arm, and no value is adopted from these brackets.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn oven_brackets_on_the_f1496_heavy_load() {
@@ -1647,7 +1655,7 @@ fn oven_brackets_on_the_f1496_heavy_load() {
         ("A0", "model", &base, &skin, false),
         ("A1", "h=40", &h40, &skin, false),
         ("A2", "skin-removed", &base, &bare, false),
-        ("A3", "face-mass-transfer-suppressed", &base, &sealed, false),
+        ("A3", "diffusive-exchange-suppressed", &base, &sealed, false),
         ("A4", "vent-closed", &base, &skin, true),
         ("A5", "suppressed+vent-closed", &base, &sealed, true),
     ];
@@ -1766,9 +1774,11 @@ fn sat_if97(t_k: f64, t_sat_k: f64) -> (f64, f64, f64) {
     )
 }
 
-/// The steam-air law at the cavity's state: the gas saturated at `t_cav_k` (the oven's own
-/// assumption, pure steam at saturation), bulk at `t_cav_k`, gas-side coefficient `h_g`, each
-/// piece a horizontal cylinder of the sphere's diameter (the law has no sphere).
+/// The steam-air law at the cavity's state: the gas saturated with water vapour at `t_cav_k`
+/// (the oven's own assumption; it is pure steam only when `t_cav_k` is the saturation
+/// temperature at the site's pressure, and air remains below it), bulk at `t_cav_k`, gas-side
+/// coefficient `h_g`, each piece a horizontal cylinder of the sphere's diameter (the law has no
+/// sphere).
 fn cavity_law(
     t_cav_k: f64,
     t_sat_k: f64,
@@ -1807,6 +1817,13 @@ struct SteamArm {
     water_in_kg: f64,
     /// Condensed on the food, leaked, vented, drained, held change [kg].
     water_out_kg: [f64; 5],
+    /// Steps where the drained remainder went negative. The remainder can net out over the cook
+    /// while one step books more condensate than that step supplied; the model's own drain
+    /// also runs backwards at times (the cavity takes back vapour as it reheats with the
+    /// generator off), and a law arm's more often; the counts are printed beside A0's. (The
+    /// food's slot may go negative in a step: the analogy books the vapour the food gives off as
+    /// negative condensate.)
+    negative_drained_steps: usize,
     /// Heat delivered to the food's face [J]: the cavity's loss to the food less the enthalpy
     /// the condensate keeps as liquid at the surface, split into sensible convection and the
     /// condensate's share.
@@ -1884,6 +1901,7 @@ fn steam_bracket(
             water_residual_rel: f64::NAN,
             water_in_kg: 0.0,
             water_out_kg: [0.0; 5],
+            negative_drained_steps: 0,
             food_sensible_j: 0.0,
             food_condensate_j: 0.0,
             no_condensation_steps: 0,
@@ -1983,14 +2001,18 @@ fn steam_bracket(
                 arm.generator_on_s += dt;
             }
             arm.water_in_kg += st.water_in_kg;
-            for (slot, v) in arm.water_out_kg.iter_mut().zip([
+            let outs = [
                 st.food_condensed_kg,
                 st.leaked_kg,
                 st.vented_kg,
                 st.drained_kg,
                 st.held_change_kg,
-            ]) {
+            ];
+            for (slot, v) in arm.water_out_kg.iter_mut().zip(outs) {
                 *slot += v;
+            }
+            if st.drained_kg < -1e-12 - 1e-9 * st.water_in_kg.abs() {
+                arm.negative_drained_steps += 1;
             }
             t += dt;
             arm.cavity_low_k = arm.cavity_low_k.min(oven.cavity_k());
@@ -2025,7 +2047,8 @@ fn face_law_enters(cook_model_s: f64, cook_law_s: f64, face_law_j: f64, face_mod
 /// unchanged. Planted checks: A0's loop reproduces [`run_oven_cook`] (relative 1e-12); the law's
 /// dew point equals the cavity temperature below saturation (the cavity is saturated); every
 /// arm's oven energy and water books close; the entry rule refuses a cook shortened in elapsed
-/// time only. Model outputs only: no measured value is read or printed, and no value is adopted.
+/// time only. The test reads the reference's test conditions, but no measured outcome feeds any
+/// arm, and no value is adopted.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn combi_steam_bracket_under_the_steam_air_condensation_law() {
@@ -2099,12 +2122,19 @@ fn combi_steam_bracket_under_the_steam_air_condensation_law() {
             a.energy_residual_rel,
             a.water_residual_rel
         );
+        // These check the oven's own books: its stored energy and water against the flows through
+        // its ports. They cannot catch a coupling error that books consistently on both sides,
+        // such as the condensation's latent heat passed to the food as heat and again as
+        // condensate; the share booking above is what keeps that out.
         assert!(
             a.energy_residual_rel < KQ0_LIMIT && a.water_residual_rel < KQ0_LIMIT,
             "{name}: the books do not close"
         );
         // The drained slot is a remainder, so closed books alone cannot catch condensate booked
-        // beyond what the generator supplied: every outflow must also be non-negative.
+        // beyond what the generator supplied: every outflow must also be non-negative over the
+        // cook. Step by step the model's own drain runs backwards at times (A0 too: the cavity
+        // takes back vapour as it reheats with the generator off), so the steps are counted
+        // and printed; each law arm's count is printed beside A0's below.
         for (slot, kg) in ["condensed on the food", "leaked", "vented", "drained"]
             .iter()
             .zip(&a.water_out_kg)
@@ -2115,6 +2145,11 @@ fn combi_steam_bracket_under_the_steam_air_condensation_law() {
                 a.water_in_kg
             );
         }
+        println!(
+            "case=combi-steam-law-drain arm={name} negative_drained_steps={} of {}",
+            a.negative_drained_steps,
+            a.trace.len()
+        );
     };
     report("A0", CAVITY_H_W_M2_K, &a0);
 
@@ -2174,6 +2209,17 @@ fn combi_steam_bracket_under_the_steam_air_condensation_law() {
     for (k, &h_g) in LAW_H_G_W_M2_K.iter().enumerate() {
         let arm = steam_bracket(&oven, &test, Some(h_g)).expect("law arm");
         report(&format!("L{h_g}"), h_g, &arm);
+        // Known limitation, open on frankensim-jm0o9.1.12.7: the law condenses onto the food
+        // from the cavity's vapour in steps the generator is off, and the saturated cavity takes
+        // that vapour back from the drain, so a law arm's drain runs backwards in more steps than
+        // A0's (L20: 393 against 164, 2026-12-05). The totals stay non-negative (asserted above).
+        // Capping each step's condensate at what the step supplied is the fix, and it reruns the
+        // bracket; until then the counts are printed side by side, not passed.
+        println!(
+            "case=combi-steam-law-drain-vs-model arm=L{h_g} negative_drained_steps={} \
+             model_negative_drained_steps={}",
+            arm.negative_drained_steps, a0.negative_drained_steps
+        );
         if k == LAW_H_G_W_M2_K.len() - 1 {
             entry = Some(face_law_enters(
                 a0.cook_s,
