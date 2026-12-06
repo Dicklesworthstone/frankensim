@@ -21,6 +21,10 @@ pub mod chemistry;
 #[cfg(feature = "component")]
 pub mod component;
 
+/// Well-mixed liquid pool and Stefan-film phase-exchange Components v1.
+#[cfg(feature = "component")]
+pub mod phase_exchange;
+
 /// Reacting adiabatic throttles, compressors and expanders over original sources.
 pub mod equilibrium_flow;
 

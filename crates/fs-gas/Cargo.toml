@@ -14,8 +14,8 @@ layer = "L3"
 default = []
 experimental-euler = ["dep:fs-thermal"]
 material = ["dep:fs-material", "dep:fs-matdb"]
-# Closed source-backed gas storage on the shared composition contract.
-component = ["material", "dep:fs-ports", "dep:fs-exec"]
+# Closed source-backed gas storage and phase-exchange owners on the shared composition contract.
+component = ["material", "dep:fs-ports", "dep:fs-exec", "dep:fs-thermal"]
 
 [dependencies]
 fs-exec = { path = "../fs-exec", optional = true }

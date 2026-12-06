@@ -115,6 +115,10 @@ name = "electrical_family_migration"
 required-features = ["slices", "phs", "constitutive"]
 
 [[test]]
+name = "gas_family_migration"
+required-features = ["slices"]
+
+[[test]]
 name = "modal_structure_slice"
 required-features = ["modal-slices"]
 

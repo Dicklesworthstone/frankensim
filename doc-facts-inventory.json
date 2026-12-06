@@ -6636,6 +6636,7 @@
     "crates/fs-system/tests/field_maps.rs",
     "crates/fs-system/tests/gap_field.rs",
     "crates/fs-system/tests/gas_cavity_slice.rs",
+    "crates/fs-system/tests/gas_family_migration.rs",
     "crates/fs-system/tests/kitchen_elements.rs",
     "crates/fs-system/tests/ledger_accounts.rs",
     "crates/fs-system/tests/load_line.rs",
