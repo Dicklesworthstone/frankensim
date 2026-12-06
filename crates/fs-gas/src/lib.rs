@@ -25,6 +25,10 @@ pub mod component;
 #[cfg(feature = "component")]
 pub mod phase_exchange;
 
+/// Multicomponent reacting control volume and permselective membrane separator Components v1.
+#[cfg(feature = "process-component")]
+pub mod process_components;
+
 /// Reacting adiabatic throttles, compressors and expanders over original sources.
 pub mod equilibrium_flow;
 

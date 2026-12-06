@@ -9,6 +9,7 @@
 //! enthalpy (zero First-Law double-counting across phase change and reactions).
 //! All transcendentals route strictly through [`fs_math::det`].
 
+pub mod adsorption_bed;
 pub mod component;
 pub mod darcy;
 pub mod kinetics;

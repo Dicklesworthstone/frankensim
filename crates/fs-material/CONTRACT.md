@@ -17,6 +17,44 @@
 
 ## New sections (newest first)
 
+## Process simulator migration to L3 physics owners (`frankensim-rc-1109-root-3gc12.9.7`)
+
+Time-marching process simulation leaves `fs-material` for L3 physics owners (`fs-gas`,
+`fs-porous`) as zero-allocation `fs_ports::Component` v1 elements with stream and heat ports,
+while `fs-material` stays restricted to constitutive laws, property/state models, the card
+bridge, and identifiability:
+
+- **No new system steppers in `fs-material`:** Adding any new `advance`, `step`, or `march`
+  over a multi-part process system in `fs-material` is forbidden. New reactor, membrane,
+  adsorption, and separation dynamics land in L3 physics owners (`fs-gas::process_components`,
+  `fs-porous::adsorption_bed`) and compose through `fs-system::System`.
+- **Moved Components:**
+  - `fs_gas::process_components::ReactionVolume` (`crates/fs-gas/src/process_components.rs`,
+    1,584 lines combined with `MembraneSeparator`): multicomponent reacting gas control volume
+    (`2..=8` species, `1..=4` elementary reactions, construct-time atomic & mass stoichiometry
+    proofs, implicit midpoint + analytical `PortTangent`, `observed_order = 2.000722`).
+  - `fs_gas::process_components::MembraneSeparator`: stateless permselective two-stream
+    membrane (`side_a`/`side_b` `EffortIn`, exact species/enthalpy conservation, non-negative
+    permeation entropy, `observed_order = 1.999256`).
+  - `fs_porous::adsorption_bed::AdsorptionBed` (`crates/fs-porous/src/adsorption_bed.rs`,
+    1,008 lines): packed-bed competitive Langmuir + Van't Hoff + LDF adsorber (`stream` +
+    `heat` `FlowIn`, exact gas+adsorbed species & exothermic energy accounting,
+    `observed_order = 2.000291`).
+- **Additional unreached timelines frozen behind `frozen-process-plants`:**
+  `sublimation::gas::timeline` (17 files, 8,654 lines) and `evaporation::gas::timeline`
+  (9 files, 5,220 lines) had zero consumers outside themselves and are gated behind
+  `#[cfg(feature = "frozen-process-plants")]` (zero files deleted per Owner Ruling 2026-11-11).
+  Active legacy submodules still imported by `fs-airflow` / `apps/pocket-watch` (`sublimation::gas`,
+  `evaporation::gas`, `thermochemical_gas::energy::parcel::transfer::species`, `adsorption`)
+  remain retained as compatibility references and are frozen against extension.
+- **Recorded line counts (2026-12-06):**
+  - `crates/fs-material/src`: 640,102 total lines (1,535 files) = 575,893 default-active lines
+    (1,408 files) + 64,209 frozen lines (127 files: 50,335 from `.8.4` + 13,874 from `.9.7`).
+  - `crates/fs-gas/src`: 229,678 lines (533 files; +1,584 in `process_components.rs`).
+  - `crates/fs-porous/src`: 14,602 lines (7 files; +1,008 in `adsorption_bed.rs`).
+  - `crates/fs-thermochem/src`: 116,558 lines (252 files; Layer `L1` thermochemical/property
+    substrate — does not depend on L3 `fs-ports`).
+
 ## Longitudinal Piezoelectric Transducer Component (`frankensim-rc-1109-root-3gc12.9.6`)
 
 Under `--features component`, `fs_material::piezoelectric::component::PiezoTransducer` wraps the

@@ -47,6 +47,24 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::gas_cavity_isentropic_and_isothermal_limits_order"
     },
     {
+      "component": "fs_gas::process_components::MembraneSeparator",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999256,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/process_owner_migration.rs::membrane_separator_conformance_zero_alloc_and_selective_h2_n2_enrichment_oracle"
+    },
+    {
+      "component": "fs_gas::process_components::ReactionVolume",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000722,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/process_owner_migration.rs::reaction_volume_conformance_zero_alloc_closed_form_isomerization_and_exothermic_h2_o2"
+    },
+    {
       "component": "fs_lbm::conjugate::component::VoxelChtDomain",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
@@ -126,6 +144,15 @@
       "observed_order": 1.999909,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::modal_structure_damped_harmonic_temporal_order"
+    },
+    {
+      "component": "fs_porous::adsorption_bed::AdsorptionBed",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000291,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/process_owner_migration.rs::adsorption_bed_conformance_zero_alloc_langmuir_oracle_and_full_process_train"
     },
     {
       "component": "fs_porous::component::PorousBody1d",

@@ -13,7 +13,9 @@ layer = "L3"
 [features]
 # Owner slices: tests that compose real physics owners on the kernel. Off by
 # default so that the kernel's own tests build nothing but the kernel.
-slices = ["dep:fs-contact", "dep:fs-dcontact", "dep:fs-em", "dep:fs-gas", "dep:fs-material", "dep:fs-mbd", "dep:fs-porous", "dep:fs-thermal", "dep:fs-tribo"]
+slices = ["process-slices", "fs-gas/component", "dep:fs-contact", "dep:fs-dcontact", "dep:fs-em", "dep:fs-material", "dep:fs-mbd", "dep:fs-thermal", "dep:fs-tribo"]
+# Lightweight process unit-operation slice (fs-gas ReactionVolume/MembraneSeparator + fs-porous AdsorptionBed).
+process-slices = ["dep:fs-gas", "fs-gas/process-component", "dep:fs-porous"]
 # Source-owned nonlinear electrical storage; keeps the default kernel small.
 constitutive = ["dep:fs-phs"]
 # Complete source-owned port-Hamiltonian blocks with a physical heat outlet.
@@ -40,7 +42,7 @@ fs-dcontact = { path = "../fs-dcontact", features = ["component"], optional = tr
 fs-em = { path = "../fs-em", features = ["component"], optional = true }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
-fs-gas = { path = "../fs-gas", features = ["component"], optional = true }
+fs-gas = { path = "../fs-gas", optional = true }
 fs-la = { path = "../fs-la" }
 fs-lbm = { path = "../fs-lbm", features = ["component"], optional = true }
 fs-matdb = { path = "../fs-matdb" }
@@ -160,6 +162,10 @@ required-features = ["phs"]
 [[test]]
 name = "owner_component_oracles"
 required-features = ["slices", "plate-slices", "conduction-slices"]
+
+[[test]]
+name = "process_owner_migration"
+required-features = ["process-slices"]
 
 [lints]
 workspace = true

@@ -6671,6 +6671,7 @@
     "crates/fs-system/tests/pose_gap.rs",
     "crates/fs-system/tests/power_map_members.rs",
     "crates/fs-system/tests/power_maps.rs",
+    "crates/fs-system/tests/process_owner_migration.rs",
     "crates/fs-system/tests/radiation.rs",
     "crates/fs-system/tests/radiation/lowering.rs",
     "crates/fs-system/tests/relaxation_network_slice.rs",
