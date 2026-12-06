@@ -50,11 +50,11 @@
       "loose_bound": 270.0
     }
   },
-  "render_git_sha": "eb452696483dcf50297aa858e64533819760f7b8",
+  "render_git_sha": "19bad6764c895f16731d3dc27ff820c34146fbf7",
   "model": {
     "component": "fs_cli::kitchen_vent::rig_capture",
     "assumptions": [
-      "Heskestad plume over the heated cooking surface's hydraulic diameter (the plate or grate the report describes; kitchen-run uses the footprint, a larger plume flow), virtual origin 1.02 d_h below the cooking surface (non-flaming)",
+      "Buoyant plume (Fire Safety Journal, 1984) over the heated cooking surface's hydraulic diameter (the plate or grate the report describes; kitchen-run uses the footprint, a larger plume flow), virtual origin 1.02 d_h below the cooking surface (non-flaming)",
       "model flow = plume volume flow at the canopy lip x the geometry factor 1/(1 + 0.25 side enclosure + 0.5 overhang/rise) x the cross-draft factor: the exhaust at which fs-airflow's smooth capture efficiency is 2^(-1/k) = 84 %, a plume-heat capture point, not a capture-and-containment criterion",
       "one appliance centred along the canopy, back closed by the wall; overhang = the least of the front set-back and the open end overhangs",
       "plume heat = the measured appliance input (its own draw, not a function of the exhaust rate), less the gas flue's latent share 1 - LHV/HHV (natural gas as methane: GRI-Mech 3.0 LHV, IF97 latent heat at 25 C), less the heated surface's grey-body radiation to the room at the report's surface temperature (kitchen-v1 surface card emissivity); radiant heat = that radiation. Body, side and counter losses count as plume heat; a broiler's burner radiants below the grate are not counted"
