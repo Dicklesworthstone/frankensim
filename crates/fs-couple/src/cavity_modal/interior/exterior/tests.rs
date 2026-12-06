@@ -369,7 +369,9 @@ fn prepared_exterior_requires_the_original_surface_gas_and_ordered_apertures() {
         )
         .unwrap();
         original
-            .prepare_exterior(FREQUENCY, &route(), &gate)
+            .prepare_exterior_sweep(&[0.75 * FREQUENCY, FREQUENCY], &route(), &gate)
+            .unwrap()
+            .pop()
             .unwrap()
     };
 
@@ -422,6 +424,118 @@ fn prepared_exterior_requires_the_original_surface_gas_and_ordered_apertures() {
     gate.request();
     assert!(matches!(
         changed_basis.prepare_with_exterior(&retained, &[reference; 5], &gate),
+        Err(RadiationError::Cancelled)
+    ));
+}
+
+#[test]
+fn exterior_sweep_reuses_the_band_and_solves_each_signed_pressure_row_exactly() {
+    let gas = gas();
+    let (mesh, points) = kuhn_cube(1);
+    let points: Vec<_> = points
+        .iter()
+        .map(|p| [p[0] * LENGTH, p[1] * WIDTH, p[2] * WIDTH])
+        .collect();
+    let fe = HelmholtzFe::new(&mesh, &points, 3, medium(&gas)).unwrap();
+    let surface = surface(&fe);
+    let gate = CancelGate::new();
+    let model = SparseRadiatingInterior::new(
+        &fe,
+        &ports(&fe),
+        &[2, 3, 4],
+        &surface,
+        &gas,
+        None,
+        budget(),
+        sparse_limits(),
+        &gate,
+    )
+    .unwrap();
+    let route = route();
+    let frequencies = [350.0, FREQUENCY, 640.0];
+    let angular = frequencies.map(|hz| core::f64::consts::TAU * hz);
+    let band = fs_bem::helmholtz::with_dense_workers(3, || {
+        model.prepare_exterior_sweep(&frequencies, &route, &gate)
+    })
+    .unwrap();
+    assert_eq!(band.len(), frequencies.len());
+    let artifact = band[0].source();
+    assert_eq!(artifact.rows.len(), frequencies.len());
+    assert!(artifact.volume_gains[1].abs() < 1e-18);
+    assert_ne!(artifact.rows[0].impedance, artifact.rows[2].impedance);
+    let drives = [C64::new(1e-6, -0.3e-6), C64::new(0.4e-6, 0.7e-6)];
+    let references = [gas.density * gas.sound_speed / (WIDTH * WIDTH); 5];
+    for (index, (exterior, frequency)) in band.iter().zip(frequencies).enumerate() {
+        let single = model
+            .prepare(frequency, &references, &route, &gate)
+            .unwrap();
+        let sweep = model
+            .prepare_with_exterior(exterior, &references, &gate)
+            .unwrap();
+        assert!(core::ptr::eq(artifact, exterior.source()));
+        assert!(core::ptr::eq(artifact, sweep.source()));
+        assert!(core::ptr::eq(&artifact.rows[index], exterior.source_row()));
+        assert!(core::ptr::eq(exterior.source_row(), sweep.source_row()));
+        assert_eq!(sweep.source_row().omega.to_bits(), angular[index].to_bits());
+        assert_ne!(artifact.declaration, single.source().declaration);
+        for (a, b) in exterior
+            .source_row()
+            .impedance
+            .iter()
+            .zip(&single.source_row().impedance)
+        {
+            assert_eq!(
+                (a.re.to_bits(), a.im.to_bits()),
+                (b.re.to_bits(), b.im.to_bits())
+            );
+        }
+        let a = sweep.response(&drives, &gate).unwrap();
+        let b = single.response(&drives, &gate).unwrap();
+        assert_eq!(a.interior.amplitudes.len(), fe.ndof());
+        for (a, b) in a.interior.amplitudes.iter().zip(&b.interior.amplitudes) {
+            assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits));
+        }
+        for (a, b) in a.outward_flow_m3_s.iter().zip(&b.outward_flow_m3_s) {
+            assert_eq!(
+                (a.re.to_bits(), a.im.to_bits()),
+                (b.re.to_bits(), b.im.to_bits())
+            );
+        }
+        assert_eq!(a.radiation_power_w.to_bits(), b.radiation_power_w.to_bits());
+        assert!(a.radiation_power_w > 0.0);
+        assert!(a.power_balance_residual_w.abs() < 1e-8 * a.source_power_w);
+    }
+
+    for invalid in [
+        &[][..],
+        &[0.0][..],
+        &[f64::NAN][..],
+        &[f64::MAX][..],
+        &[FREQUENCY, FREQUENCY][..],
+        &[FREQUENCY, 350.0][..],
+    ] {
+        assert!(matches!(
+            model.prepare_exterior_sweep(invalid, &route, &gate),
+            Err(RadiationError::Exterior(ApertureError::Helmholtz(
+                HelmholtzError::BadParameter { .. }
+            )))
+        ));
+    }
+    let mut passive = artifact.clone();
+    passive.rows[2].passivity_margin = -1e-10;
+    assert!(matches!(
+        checked_exterior_source(passive, &angular),
+        Err(RadiationError::Invalid(_))
+    ));
+    let mut reordered = artifact.clone();
+    reordered.rows.swap(0, 2);
+    assert!(matches!(
+        checked_exterior_source(reordered, &angular),
+        Err(RadiationError::Invalid(_))
+    ));
+    gate.request();
+    assert!(matches!(
+        model.prepare_exterior_sweep(&frequencies, &route, &gate),
         Err(RadiationError::Cancelled)
     ));
 }

@@ -37,7 +37,7 @@ pub use sparse::{
 
 use super::{BoundaryLayerGeometry, GasState, HelmholtzFe, boundary_layer_transport};
 use fs_bem::helmholtz::aperture::{
-    Aperture, ApertureError, ApertureImpedance, ApertureRoute, aperture_impedance,
+    Aperture, ApertureError, ApertureImpedance, ApertureRoute, ApertureRow, aperture_impedance,
 };
 use fs_bem::helmholtz::{HelmholtzError, Medium};
 use fs_bem::panel3d::SpherePanels;
@@ -161,8 +161,20 @@ pub struct PreparedRadiatingInterior<'model, 'surface> {
     frequency_hz: f64,
 }
 
-struct RadiationClosure {
+#[derive(Clone)]
+struct ExteriorSample {
     source: Arc<ApertureImpedance>,
+    index: usize,
+}
+
+impl ExteriorSample {
+    fn row(&self) -> &ApertureRow {
+        &self.source.rows[self.index]
+    }
+}
+
+struct RadiationClosure {
+    sample: ExteriorSample,
     reaction_impedance: Vec<C64>,
     roots: Vec<f64>,
     factor: LuComplex,
@@ -524,40 +536,49 @@ impl BoundOpenings<'_> {
         scattering: impl FnOnce() -> Result<Vec<C64>, RadiationError>,
         gate: &CancelGate,
     ) -> Result<RadiationClosure, RadiationError> {
-        let source = self.native_source(frequency_hz, route, gate)?;
-        self.prepare_with_source(source, reference_resistance, areas, scattering, gate)
+        let sample = self.native_sample(frequency_hz, route, gate)?;
+        self.prepare_with_sample(sample, reference_resistance, areas, scattering, gate)
     }
 
-    fn native_source(
+    fn native_sample(
         &self,
         frequency_hz: f64,
         route: &ApertureRoute,
         gate: &CancelGate,
+    ) -> Result<ExteriorSample, RadiationError> {
+        let source = self.native_source(&[core::f64::consts::TAU * frequency_hz], route, gate)?;
+        Ok(ExteriorSample { source, index: 0 })
+    }
+
+    fn native_source(
+        &self,
+        omegas: &[f64],
+        route: &ApertureRoute,
+        gate: &CancelGate,
     ) -> Result<Arc<ApertureImpedance>, RadiationError> {
         poll(gate)?;
-        let omega = core::f64::consts::TAU * frequency_hz;
         let source = aperture_impedance(
             self.surface,
             &self.apertures,
-            &[omega],
+            omegas,
             Medium::from(&self.gas),
             route,
             gate,
         )
         .map_err(RadiationError::Exterior)?;
-        checked_exterior_source(source)
+        checked_exterior_source(source, omegas)
     }
 
-    fn prepare_with_source(
+    fn prepare_with_sample(
         &self,
-        source: Arc<ApertureImpedance>,
+        sample: ExteriorSample,
         reference_resistance: &[f64],
         areas: &[f64],
         scattering: impl FnOnce() -> Result<Vec<C64>, RadiationError>,
         gate: &CancelGate,
     ) -> Result<RadiationClosure, RadiationError> {
         poll(gate)?;
-        let row = &source.rows[0];
+        let row = sample.row();
         let nr = self.radiating_modes.len();
         // Preserve native dimensionless shape and N s/m artifact units. The
         // work-conjugate FE pressure/volume coordinates require TWO geometric
@@ -610,7 +631,7 @@ impl BoundOpenings<'_> {
             lu_complex_with_cancel(&matrix, n, &cancelled).map_err(RadiationError::Closure)?;
         poll(gate)?;
         Ok(RadiationClosure {
-            source,
+            sample,
             reaction_impedance,
             roots,
             factor: closure,
@@ -620,12 +641,25 @@ impl BoundOpenings<'_> {
 
 fn checked_exterior_source(
     source: ApertureImpedance,
+    omegas: &[f64],
 ) -> Result<Arc<ApertureImpedance>, RadiationError> {
-    let row = source
+    if source.rows.is_empty()
+        || source.rows.len() != omegas.len()
+        || source
+            .rows
+            .iter()
+            .zip(omegas)
+            .any(|(row, omega)| row.omega.to_bits() != omega.to_bits())
+    {
+        return Err(bad(
+            "exterior radiation rows do not match the requested band",
+        ));
+    }
+    if source
         .rows
-        .first()
-        .ok_or_else(|| bad("missing exterior radiation row"))?;
-    if !row.passivity_margin.is_finite() || row.passivity_margin < -1e-12 {
+        .iter()
+        .any(|row| !row.passivity_margin.is_finite() || row.passivity_margin < -1e-12)
+    {
         return Err(bad(
             "original exterior radiation matrix has a resolved passivity deficit",
         ));
@@ -637,7 +671,7 @@ impl PreparedRadiatingInterior<'_, '_> {
     /// Unmodified native BEM artifact, including signed net-flow diagnostics,
     /// every matrix entry, route, source declaration and passivity/reciprocity.
     pub fn source(&self) -> &ApertureImpedance {
-        &self.coupling.source
+        &self.coupling.sample.source
     }
     /// Full modal pressure/flow impedance in the FE exp(+i omega t) convention.
     pub fn reaction_impedance(&self) -> &[C64] {

@@ -99,6 +99,12 @@ checks the exterior gas density and sound speed and the ordered aperture
 shapes, reference points and normals. Pressure coordinates, wall models
 and wave references are prepared for each interior.
 
+`prepare_exterior_sweep` accepts a positive, increasing frequency list in Hz
+and shares the Galerkin preparation for the entire list. Each returned handle
+selects one frequency through `source_row()`. The handles and pressure
+closures share the original `source()` artifact, including its band
+declaration. Every requested row must pass exterior passivity admission.
+
 `prepare_exterior_with_multipoles` accepts a qualified compact aperture
 provider for a single harmonic frequency. It shares the same retained
 artifact, signed geometric-area conversion, sparse Robin closure, and

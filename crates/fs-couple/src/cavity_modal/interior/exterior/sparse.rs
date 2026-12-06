@@ -1,11 +1,11 @@
 //! Full sparse pressure with work-conjugate openings on shared exterior facets.
 
 use super::{
-    Aperture, ApertureImpedance, ApertureRoute, BoundOpenings, BoundaryLayerGeometry, BoundaryMode,
-    CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, GasState, HelmholtzFe, MAX_PORT_MODES, Medium,
-    OpeningGeometry, OpeningProjection, RadiationBudget, RadiationClosure, RadiationError,
-    RadiationResponse, SpherePanels, bad, bind_opening_geometry, boundary_layer_transport,
-    checked_exterior_source, face_key, poll, projection,
+    Aperture, ApertureImpedance, ApertureRoute, ApertureRow, BoundOpenings, BoundaryLayerGeometry,
+    BoundaryMode, CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, ExteriorSample, GasState,
+    HelmholtzFe, MAX_PORT_MODES, Medium, OpeningGeometry, OpeningProjection, RadiationBudget,
+    RadiationClosure, RadiationError, RadiationResponse, SpherePanels, bad, bind_opening_geometry,
+    boundary_layer_transport, checked_exterior_source, face_key, poll, projection,
 };
 use fs_bem::helmholtz::aperture::multipole::QualifiedApertureMultipoles;
 use fs_bem::reciprocal_radiation::Budget as GalerkinBudget;
@@ -31,13 +31,19 @@ pub struct PreparedExteriorRadiation<'surface> {
     apertures: Arc<[Aperture]>,
     medium: Medium,
     frequency_hz: f64,
-    source: Arc<ApertureImpedance>,
+    sample: ExteriorSample,
 }
 
 impl PreparedExteriorRadiation<'_> {
-    /// The complete exterior impedance and its diagnostics.
+    /// The original native impedance artifact, including every row in the
+    /// sweep and its band declaration.
     pub fn source(&self) -> &ApertureImpedance {
-        &self.source
+        &self.sample.source
+    }
+
+    /// The native impedance and diagnostics at this handle's frequency.
+    pub fn source_row(&self) -> &ApertureRow {
+        self.sample.row()
     }
 
     fn matches(&self, openings: &BoundOpenings<'_>) -> bool {
@@ -282,7 +288,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         self.prepare_at(
             frequency_hz,
             reference_resistance,
-            || self.openings.native_source(frequency_hz, route, gate),
+            || self.openings.native_sample(frequency_hz, route, gate),
             gate,
         )
     }
@@ -295,8 +301,40 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         route: &ApertureRoute,
         gate: &CancelGate,
     ) -> Result<PreparedExteriorRadiation<'surface>, RadiationError> {
-        let source = self.openings.native_source(frequency_hz, route, gate)?;
-        self.retain_exterior(frequency_hz, source, gate)
+        let sample = self.openings.native_sample(frequency_hz, route, gate)?;
+        self.retain_exterior(frequency_hz, sample, gate)
+    }
+
+    /// Evaluate a strictly increasing, positive frequency list in Hz. The
+    /// Galerkin route shares one prepared exterior geometry. Returned handles
+    /// are in input order and each selects one row in the shared native artifact.
+    ///
+    /// # Errors
+    /// Refuses an invalid frequency list, exterior solver failure, a passivity
+    /// deficit at any frequency, or cancellation.
+    pub fn prepare_exterior_sweep(
+        &self,
+        frequencies_hz: &[f64],
+        route: &ApertureRoute,
+        gate: &CancelGate,
+    ) -> Result<Vec<PreparedExteriorRadiation<'surface>>, RadiationError> {
+        poll(gate)?;
+        let omegas: Vec<_> = frequencies_hz
+            .iter()
+            .map(|hz| core::f64::consts::TAU * hz)
+            .collect();
+        let source = self.openings.native_source(&omegas, route, gate)?;
+        frequencies_hz
+            .iter()
+            .enumerate()
+            .map(|(index, &frequency_hz)| {
+                let sample = ExteriorSample {
+                    source: Arc::clone(&source),
+                    index,
+                };
+                self.retain_exterior(frequency_hz, sample, gate)
+            })
+            .collect()
     }
 
     /// Prepare one exterior frequency using the qualified compact provider.
@@ -314,23 +352,25 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         gate: &CancelGate,
     ) -> Result<PreparedExteriorRadiation<'surface>, RadiationError> {
         poll(gate)?;
+        let omegas = [core::f64::consts::TAU * frequency_hz];
         let source = multipoles
             .bake_or_galerkin(
                 self.openings.surface,
                 &self.openings.apertures,
-                &[core::f64::consts::TAU * frequency_hz],
+                &omegas,
                 Medium::from(&self.openings.gas),
                 galerkin_budget,
                 gate,
             )
             .map_err(RadiationError::Exterior)?;
-        self.retain_exterior(frequency_hz, checked_exterior_source(source)?, gate)
+        let source = checked_exterior_source(source, &omegas)?;
+        self.retain_exterior(frequency_hz, ExteriorSample { source, index: 0 }, gate)
     }
 
     fn retain_exterior(
         &self,
         frequency_hz: f64,
-        source: Arc<ApertureImpedance>,
+        sample: ExteriorSample,
         gate: &CancelGate,
     ) -> Result<PreparedExteriorRadiation<'surface>, RadiationError> {
         poll(gate)?;
@@ -339,7 +379,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
             apertures: Arc::clone(&self.openings.apertures),
             medium: Medium::from(&self.openings.gas),
             frequency_hz,
-            source,
+            sample,
         })
     }
 
@@ -362,7 +402,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         self.prepare_at(
             exterior.frequency_hz,
             reference_resistance,
-            || Ok(Arc::clone(&exterior.source)),
+            || Ok(exterior.sample.clone()),
             gate,
         )
     }
@@ -371,7 +411,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         &self,
         frequency_hz: f64,
         reference_resistance: &[f64],
-        source: impl FnOnce() -> Result<Arc<ApertureImpedance>, RadiationError>,
+        sample: impl FnOnce() -> Result<ExteriorSample, RadiationError>,
         gate: &CancelGate,
     ) -> Result<PreparedSparseRadiatingInterior<'_, 'f, 'c, 'surface>, RadiationError> {
         poll(gate)?;
@@ -379,8 +419,8 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         let interior =
             self.interior
                 .prepare_scattering(frequency_hz, reference_resistance, &cancelled)?;
-        let coupling = self.openings.prepare_with_source(
-            source()?,
+        let coupling = self.openings.prepare_with_sample(
+            sample()?,
             reference_resistance,
             self.interior.port_areas_m2(),
             || interior.scattering(&cancelled).map_err(Into::into),
@@ -395,9 +435,14 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
 }
 
 impl<'m, 'f, 'c, 'surface> PreparedSparseRadiatingInterior<'m, 'f, 'c, 'surface> {
-    /// Exterior impedance and solver diagnostics before unit conversion.
+    /// The original native artifact for this load's full frequency band.
     pub fn source(&self) -> &ApertureImpedance {
-        &self.coupling.source
+        &self.coupling.sample.source
+    }
+
+    /// The native impedance and diagnostics at the solved frequency.
+    pub fn source_row(&self) -> &ApertureRow {
+        self.coupling.sample.row()
     }
 
     /// Exterior reaction impedance in the FE convention and modal volume-flow units.
