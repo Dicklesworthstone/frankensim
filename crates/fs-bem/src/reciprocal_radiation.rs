@@ -477,15 +477,20 @@ impl<'p, 's> FactoredFrequency<'p, 's> {
                 }
             }
         }
+        // The solved coefficients are fixed throughout the row audit.
+        let mut solution_magnitudes = zeroed(n, 0.0)?;
+        for (magnitude, &coefficient) in solution_magnitudes.iter_mut().zip(&x) {
+            *magnitude = coefficient.abs();
+        }
         let mut residual = 0.0_f64;
         let mut denominator = 0.0_f64;
         for (&b, row) in rhs.iter().zip(self.matrix.chunks_exact(n)) {
             poll(&mut cancelled)?;
             let mut value = C64::ZERO;
             let mut scale = b.abs();
-            for (&a, &x) in row.iter().zip(&x) {
+            for ((&a, &x), &magnitude) in row.iter().zip(&x).zip(&solution_magnitudes) {
                 value = value + a * x;
-                scale += a.abs() * x.abs();
+                scale += a.abs() * magnitude;
             }
             residual = residual.max((value - b).abs());
             denominator = denominator.max(scale);
