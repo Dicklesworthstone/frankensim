@@ -3497,6 +3497,167 @@ impl LoweringRegistry {
         self.acoustic_families.keys().collect()
     }
 
+    /// List all registered gear-mesh family keys in canonical order.
+    #[must_use]
+    pub fn registered_gear_meshes(&self) -> Vec<&GearMeshLoweringKey> {
+        self.gear_meshes.keys().collect()
+    }
+
+    /// List all registered owner group names in registration order.
+    #[must_use]
+    pub fn registered_group_names(&self) -> Vec<&str> {
+        self.groups.iter().map(|g| g.name.as_str()).collect()
+    }
+
+    /// Map from canonical lowering slot key (`part:*`, `interface:*`, `joint:*`,
+    /// `gear_mesh:*`, `group:*`, `acoustic_family:*`, `builtins:kernel`) to the
+    /// validated `Component` type paths registered for that slot.
+    #[must_use]
+    pub fn declared_components(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.declared_components
+    }
+
+    /// Render deterministic Markdown reference tables describing every entry
+    /// currently registered in this [`LoweringRegistry`], suitable for embedding
+    /// directly inside `docs/ASSEMBLY_REFERENCE.md`.
+    #[must_use]
+    pub fn render_reference_tables_markdown(&self) -> String {
+        use core::fmt::Write as _;
+
+        let format_components = |slot: &str| -> String {
+            match self.declared_components.get(slot) {
+                Some(list) if !list.is_empty() => list
+                    .iter()
+                    .map(|c| format!("`{c}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => "_wiring / pure junction (no standalone storage Component)_".to_owned(),
+            }
+        };
+
+        let mut out = String::new();
+
+        // 1. Registered Parts
+        let _ = writeln!(out, "### Registered Parts (`part:<kind>[<domains>]@<rung>`)");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Slot key | Part kind | Physics domains | Fidelity rung | Lowered Component(s) |");
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+        for key in self.parts.keys() {
+            let slot = format!("part:{key}");
+            let domains = key
+                .physics
+                .iter()
+                .map(|d| d.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                out,
+                "| `{slot}` | `{}` | `{domains}` | `{}` | {} |",
+                key.kind.as_str(),
+                key.rung.as_str(),
+                format_components(&slot),
+            );
+        }
+        let _ = writeln!(out);
+
+        // 2. Registered Interfaces
+        let _ = writeln!(out, "### Registered Interfaces (`interface:<kind>:<family>`)");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Slot key | Interface kind | Family | Lowered Component(s) |");
+        let _ = writeln!(out, "| --- | --- | --- | --- |");
+        for key in self.interfaces.keys() {
+            let slot = format!("interface:{key}");
+            let _ = writeln!(
+                out,
+                "| `{slot}` | `{}` | `{}` | {} |",
+                key.kind.as_str(),
+                key.card_family,
+                format_components(&slot),
+            );
+        }
+        let _ = writeln!(out);
+
+        // 3. Registered Joints
+        let _ = writeln!(out, "### Registered Joints (`joint:<kind>`)");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Slot key | Joint kind | Lowered Component(s) |");
+        let _ = writeln!(out, "| --- | --- | --- |");
+        for key in self.joints.keys() {
+            let slot = format!("joint:{key}");
+            let _ = writeln!(
+                out,
+                "| `{slot}` | `{key}` | {} |",
+                format_components(&slot),
+            );
+        }
+        let _ = writeln!(out);
+
+        // 4. Registered Gear Meshes
+        let _ = writeln!(out, "### Registered Gear Meshes (`gear_mesh:<family>`)");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Slot key | Card family | Lowered Component(s) |");
+        let _ = writeln!(out, "| --- | --- | --- |");
+        for key in self.gear_meshes.keys() {
+            let slot = format!("gear_mesh:{}", key.card_family);
+            let _ = writeln!(
+                out,
+                "| `{slot}` | `{}` | {} |",
+                key.card_family,
+                format_components(&slot),
+            );
+        }
+        let _ = writeln!(out);
+
+        // 5. Registered Multi-Part Owner Groups
+        let _ = writeln!(out, "### Registered Multi-Part Owner Groups (`group:<name>`)");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Slot key | Group name | Lowered Component(s) |");
+        let _ = writeln!(out, "| --- | --- | --- |");
+        let mut group_names: Vec<&str> = self.groups.iter().map(|g| g.name.as_str()).collect();
+        group_names.sort_unstable();
+        for name in group_names {
+            let slot = format!("group:{name}");
+            let _ = writeln!(
+                out,
+                "| `{slot}` | `{name}` | {} |",
+                format_components(&slot),
+            );
+        }
+        let _ = writeln!(out);
+
+        // 6. Registered Acoustic Families
+        let _ = writeln!(out, "### Registered Acoustic Families (`acoustic_family:<family>`)");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Slot key | Family | Lowered Component(s) |");
+        let _ = writeln!(out, "| --- | --- | --- |");
+        for key in self.acoustic_families.keys() {
+            let slot = format!("acoustic_family:{}", key.0);
+            let _ = writeln!(
+                out,
+                "| `{slot}` | `{}` | {} |",
+                key.0,
+                format_components(&slot),
+            );
+        }
+        let _ = writeln!(out);
+
+        // 7. Kernel Source & Controller Builtins
+        if let Some(builtins) = self.declared_components.get("builtins:kernel") {
+            let _ = writeln!(out, "### Kernel Source, Controller & Signal Builtins (`builtins:kernel`)");
+            let _ = writeln!(out);
+            let _ = writeln!(out, "| Slot key | Lowered Component(s) |");
+            let _ = writeln!(out, "| --- | --- |");
+            let list = builtins
+                .iter()
+                .map(|c| format!("`{c}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(out, "| `builtins:kernel` | {list} |");
+        }
+
+        out
+    }
+
     /// Lower an admitted [`DraftAssembly`] against `cards`:
     ///
     /// 1. Resolve geometry fingerprints and pick each part's fidelity rung.
@@ -8573,5 +8734,49 @@ mod source_admission_tests {
         };
         lower_source(&source, &catalog, &mut graph, false)
             .expect("dimensionless scalar signal remains supported");
+    }
+
+    #[cfg(all(
+        feature = "slices",
+        feature = "plate-slices",
+        feature = "conduction-slices",
+        feature = "cht-slices"
+    ))]
+    #[test]
+    fn assembly_reference_generated_tables_match_live_registry() {
+        const BEGIN: &str = "<!-- BEGIN GENERATED: lowering-registry -->\n";
+        const END: &str = "<!-- END GENERATED: lowering-registry -->";
+
+        let mut reg = LoweringRegistry::with_kernel_defaults();
+        owners::register_owner_defaults(&mut reg);
+        let generated = reg.render_reference_tables_markdown();
+
+        let doc_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/ASSEMBLY_REFERENCE.md");
+        let doc = std::fs::read_to_string(&doc_path)
+            .expect("docs/ASSEMBLY_REFERENCE.md must exist");
+        let start = doc
+            .find(BEGIN)
+            .expect("docs/ASSEMBLY_REFERENCE.md missing BEGIN GENERATED: lowering-registry marker")
+            + BEGIN.len();
+        let stop = doc[start..]
+            .find(END)
+            .map(|offset| start + offset)
+            .expect("docs/ASSEMBLY_REFERENCE.md missing END GENERATED: lowering-registry marker");
+
+        if std::env::var_os("FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE").is_some() {
+            let mut updated = String::with_capacity(doc.len() + generated.len());
+            updated.push_str(&doc[..start]);
+            updated.push_str(&generated);
+            updated.push_str(&doc[stop..]);
+            std::fs::write(&doc_path, updated).expect("write updated docs/ASSEMBLY_REFERENCE.md");
+            return;
+        }
+
+        assert_eq!(
+            &doc[start..stop],
+            generated,
+            "docs/ASSEMBLY_REFERENCE.md generated LoweringRegistry tables are out of sync with the live registry; regenerate with FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices assembly_reference_generated_tables_match_live_registry"
+        );
     }
 }

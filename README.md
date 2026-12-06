@@ -54,6 +54,12 @@ The CLI integrates bounded thermal/airflow solves and a normalized thermal
 radius study with ledger, report and package outputs. It is still a source
 workspace: no general CAD/CAE application or crates.io release is claimed.
 
+### Authoring Guides (Declarative Assemblies & Components)
+
+- **[Assembly Reference](docs/ASSEMBLY_REFERENCE.md)** — every `.fsim` / JSON clause, unit, SI dimension vector, minimal example, and registry-generated `LoweringRegistry` table (checked by `xtask check-docs`).
+- **[Writing a Component](docs/WRITING_A_COMPONENT.md)** — `COMPONENT_CONTRACT_VERSION = 1` tiers, purity/zero-alloc rules, receipts, conformance kit, oracle registration, and the five reference slices.
+- **[Emergence Checklist](docs/EMERGENCE_CHECKLIST.md)** — cards and geometry over hard-coded parameters, non-input emergence tests, energy ledger & verdict tables, and filing physics gaps.
+
 ## TL;DR
 
 **The problem:** simulation systems often split physical units, numerical error, runtime behavior, geometry validity, evidence, and reproducibility across separate tools. That makes it too easy for an optimization run to produce an answer without a durable explanation of which assumptions, approximations, kernels, and machine conditions made the answer valid.

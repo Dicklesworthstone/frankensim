@@ -234,6 +234,16 @@ goal or stale; say which when you report.
   (bridge plan, new domains, instruments, building blocks, Wright Flyer).
 - `README.md` and each crate's `CONTRACT.md` state what is claimed and what is
   refused. Read the crate's contract before a nontrivial edit to that crate.
+- Authoring guides for the declarative assembly and Component v1 path:
+  - [`docs/ASSEMBLY_REFERENCE.md`](docs/ASSEMBLY_REFERENCE.md) — `.fsim` clauses,
+    units, minimal examples, and `LoweringRegistry`-generated tables (checked by
+    `xtask check-docs`).
+  - [`docs/WRITING_A_COMPONENT.md`](docs/WRITING_A_COMPONENT.md) — Component v1
+    tiers, purity/zero-alloc rules, receipts, conformance kit, oracle table, and
+    the five worked slices.
+  - [`docs/EMERGENCE_CHECKLIST.md`](docs/EMERGENCE_CHECKLIST.md) — cards &
+    geometry discipline, non-input emergence tests, energy ledger & verdict
+    tables, and filing physics gaps rather than scripting.
 - `.beads/` is the work tracker. The current convergence program is the epic
   `frankensim-rc-1109-root-3gc12` (label `reality-check-2026-11-09`). Its
   operating rules are the next section; pick work from it with
