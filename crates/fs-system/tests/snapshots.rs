@@ -1348,19 +1348,19 @@ fn the_image_charter_derives_its_pinned_identities() {
 const PREVIOUS_CODEC: &str = "f8584656769c289057c35efaf340f217ea9b24fb5b089151fd6c7af7f32ea3e8";
 
 /// `SystemImage`'s charter at codec version 2 (before controller words entered in v4).
-static PREVIOUS_CHARTER: LazyLock<StateIdentityCharterV2> =
-    LazyLock::new(|| StateIdentityCharterV2 {
-        schema_grammar: "problem: [u8; 32]; members: per component in index order, \
+static PREVIOUS_CHARTER: LazyLock<StateIdentityCharterV2> = LazyLock::new(|| {
+    let mut charter = *SystemImage::charter().expect("a chartered family");
+    charter.schema_grammar = "problem: [u8; 32]; members: per component in index order, \
         {state type id [u8; 32], state schema id [u8; 32], state codec id [u8; 32], \
         codec version u32, words: [u64]}; accepted inputs: [f64]; accepted outputs: [f64]; \
         clock: sum and compensation as two u64 bits; steps: u64; config: relative_tolerance f64, \
         absolute_tolerance f64, max_iterations u32, max_shortenings u32, \
         interface_energy_tolerance f64; ledger: [u64], every account as the hi and lo \
         bits of its normalized double-double total, the absolute defect accounts beside \
-        the signed ones, steps u64, and the window duration as sum and compensation bits",
-        codec_version: 2,
-        ..*SystemImage::charter().expect("a chartered family")
-    });
+        the signed ones, steps u64, and the window duration as sum and compensation bits";
+    charter.codec_version = 2;
+    charter
+});
 
 /// An image sealed as a binary of codec version 2 sealed it: the type,
 /// schema, codec identity and version number of version 2. The words are

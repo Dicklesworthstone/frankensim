@@ -105,51 +105,41 @@ impl Default for Config {
 
 // ─── Deterministic RNG (splitmix64) ───
 
-/// Transcendentals routed through `libm` instead of the host's.
+/// Transcendentals routed through `fs_math::det` instead of the host's libm.
 ///
 /// `f32::exp`, `tanh`, `sin`, `cos` and `powf` in std call the platform libm,
 /// and those are different implementations on macOS and in the wasm build —
 /// neither is required to be correctly rounded, so they disagree in the last
 /// bits. The articulated-body owner is bit-identical across both targets
-/// (a zero-head rollout returns -63.463932777690914 on each), so this
-/// transformer was the ENTIRE divergence, and it was enough: a residual
-/// policy trained natively scored -114.82 there and fell over in a browser,
-/// because 720 steps of contact-rich dynamics amplifies a last-bit difference
-/// into a different trajectory.
+/// (a zero-head rollout returns -63.463932777690914 on each), whereas a 1-ULP
+/// divergence in the transformer amplifies over 720 contact-rich steps into a
+/// different trajectory.
 ///
-/// `libm` is the same Rust source on every target, so routing through it makes
-/// a trained policy mean the same thing everywhere it runs. `sqrt` is exempt:
-/// IEEE-754 requires it to be correctly rounded, so it already agrees.
-///
-/// The workspace's own answer to this is `fs_math::det`, which is stricter —
-/// built from correctly-rounded operations only, with a cross-ISA golden hash
-/// behind it — and it is what the walking owner uses. It is deliberately not
-/// used here: `det` is f64 throughout and this is the f32 hot path, called for
-/// every attention score and every MLP element of every step, so routing it
-/// through `det` would mean a widen/narrow round trip in the innermost loop of
-/// a search that runs thousands of rollouts. `libm` gives the same
-/// cross-target determinism at f32 width. Anything here that moves to f64
-/// should use `det` instead.
+/// Routing through the workspace's L0 zero-dependency `fs_math::det` (strict
+/// cross-ISA golden-hashed f64 kernels widened from f32 and rounded back to
+/// f32) guarantees exact cross-target bit identity without adding an external
+/// `libm` production dependency (Decalogue P1). `sqrt` is exempt: IEEE-754
+/// requires it to be correctly rounded, so it already agrees.
 mod portable {
     #[inline]
     pub fn exp(x: f32) -> f32 {
-        libm::expf(x)
+        fs_math::det::exp(f64::from(x)) as f32
     }
     #[inline]
     pub fn tanh(x: f32) -> f32 {
-        libm::tanhf(x)
+        fs_math::det::tanh(f64::from(x)) as f32
     }
     #[inline]
     pub fn sin(x: f32) -> f32 {
-        libm::sinf(x)
+        fs_math::det::sin(f64::from(x)) as f32
     }
     #[inline]
     pub fn cos(x: f32) -> f32 {
-        libm::cosf(x)
+        fs_math::det::cos(f64::from(x)) as f32
     }
     #[inline]
     pub fn powf(x: f32, y: f32) -> f32 {
-        libm::powf(x, y)
+        fs_math::det::pow(f64::from(x), f64::from(y)) as f32
     }
 }
 

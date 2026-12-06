@@ -21,11 +21,12 @@ train-io = []
 # fs-cmaes-viz-wasm `g1-learned` feature so this crate does not duplicate the
 # 29-DoF dynamics owner.
 #
-# The one dependency exists to make this crate's arithmetic portable: std's
-# f32::exp/tanh/sin/cos/powf call the host's libm, which is a different
-# implementation on macOS than in the wasm build. See `portable` in
-# src/transformer.rs.
-libm = "0.2"
+# The one dependency exists to make this crate's arithmetic portable and
+# Decalogue P1 compliant: std's f32::exp/tanh/sin/cos/powf call the host's
+# libm, which differs across native and wasm targets, whereas external `libm`
+# is forbidden in production dependencies. `fs-math` is the workspace's
+# zero-dependency L0 deterministic transcendental owner (`fs_math::det`).
+fs-math = { path = "../fs-math" }
 
 [[example]]
 name = "train_ablation"
