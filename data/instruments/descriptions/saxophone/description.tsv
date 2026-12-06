@@ -1,0 +1,44 @@
+frankensim.wind-description.v1
+key	value	unit	status	source
+description_id	saxophone-alto-selmer-sa80ii-wiat-lefebvre-v1	-	authored	bead frankensim-rc-1109-root-3gc12.12.2; pexfp.241
+family	Eb alto saxophone, single reed, conical bore with curved bow and 25 holes (23 tone holes, neck vent, body vent)	-	authored	data/instruments/descriptions/saxophone/status.json
+status_card	data/instruments/descriptions/saxophone/status.json	path	authored	reed-family-blocked-status-cards-p3 (frankensim.instrument-status.v1)
+reference_specimen	University of Iowa MIS alto saxophone (maker and model unstated on reference page)	-	unknown	saxophone/status.json (modelled air column is Selmer Super Action Series II, probable serial 438024)
+specimen_dir	unknown	-	unknown	WIAT 0.1.0 Selmer SA80 II geometry (12 bore stations over 1022 mm to 119 mm bell, 25 holes) is not committed as a standalone file under data/instruments/geometry/; see status.json
+bore.length_mm	1022	mm	published-measured	McGill CAML WIAT 0.1.0 Selmer Super Action Series II alto (12 bore stations; bell flagged by WIAT; differs 8-40 mm from Scavone 1997)
+bore.bell_diameter_mm	119	mm	published-measured	WIAT 0.1.0 (59.5 mm flanged bell radius admitted to ka=28; 16-mode matrix error 7.6e-14)
+bore.bow_correction	nederveen-first-order	-	published-model	WIAT CurvedCone 0.170 m (bore 50 to 57 mm, centre-line radius 42.25 mm, B=0.60..0.69; 9.915 mm shorter straight equivalent; Keefe & Benade transition omitted)
+tonehole.count	25	-	published-measured	WIAT 0.1.0: 23 tone holes + neck vent (1.70 mm) + body vent (2.15 mm); holes 16 & 17 share a station, holes 2 & 3 overlap, azimuths unprinted
+tonehole.lengths	lefebvre-scavone-2012	-	published-model	Lefebvre & Scavone (2012) JASA 131 (b/a 0.088..0.738; vents t/b 5.9 and 1.9); held constant above ka=1 as declared continuation (no source)
+tonehole.interaction_law	tmmi 2 piston	-	published-model	TMMI mutual impedance with baffled-piston large-distance form (passive at all 941 freqs 500..24000 Hz; max coupling error 4.5e-2, mean 1.6e-3 on C4)
+tonehole.pad_key_rise_m	0.002	m	unknown	WIAT typed h_pad=2 mm is NOT used by the card; pad geometry and real key rise unknown
+mouthpiece.variant.derived_cylinder	radius=6.25 mm, length=50.35 mm, volume=6.179 cm^3	-	derived	Nederveen missing-cone volume (8.822 cm^3) minus 0 Hz moving-reed volume (2.522 cm^3); live on C4, F3, Ab4 (not a WIAT statement)
+mouthpiece.variant.wiat_printed_cylinder	radius=6.25 mm, length=70.9 mm, volume=8.701 cm^3	-	published-measured	WIAT _L_MOUTHPIECE_EQUIV=0.0709 (no definition printed); live on E3 and E5
+mouthpiece.legacy_push_m	0.0132693	m	authored	unused when cylinder row is present; solved once on legacy straight-cone C4 stand-in
+reed.mass_per_area_kg_m2	0.0475	kg/m^2	published-model	Lefebvre (2010) Table A.1 (Meyer #8 mouthpiece on a cone)
+reed.resonance_hz	1500	Hz	published-model	Lefebvre (2010) Table A.1
+reed.damping_ratio_of_omega	0.6	1	published-model	Lefebvre (2010) Table A.1 (damping = 0.6 * omega_r)
+reed.rest_opening_m	0.0017	m	borrowed-from-specimen	unplayed-tip upper bound; borrowed, not measured played alto opening
+reed.width_m	0.010	m	borrowed-from-specimen	borrowed (status.json notes tenor reed width)
+reed.effective_area_m2	7.5e-5	m^2	borrowed-from-specimen	illustrative common parameter of Lefebvre (2010) Figs. A.3-A.4 (mass = 0.0475 * 7.5e-5 = 3.5625e-6 kg)
+reed.lay_profile	stiffness=6.1725e6, exponent=2.0, onset=0.00016 m, loss=0.0	-	borrowed-from-specimen	Chatziioannou & van Walstijn (2012) clarinet contact stiffness per area * 7.5e-5 m^2; no saxophone lay printed
+reed.tongue_contact	area=2.6e-5 m^2, force=0.2 N, eff_area=7.5e-5 m^2, release_start=0.1845 s, release=0.005 s	-	borrowed-from-specimen	clarinet wire/force (Li 2016a; Almeida 2017) + Hofmann (2012) 34.5 ms alto tonguing contact time
+reed.channel_law	van-zon-1990-separated-jet	-	borrowed-from-specimen	van Zon et al. (1990) laminar quasisteady separated-jet law (Poiseuille branch constructed from eqs. 1, 5, 6)
+reed.channel_length_m	0.025	m	borrowed-from-specimen	clarinet lay length borrowed (1.4 mm clarinet channel stopped C4/F3 at L/h=3 step)
+reed.constriction_noise	oldham-ukpoho-1990	-	published-model	extrapolated duct-constriction noise law with no level fitted to recordings
+ambient.gas_pack	data/matdb/seed-v1/breath-woodwind-exhaled-coltman1966-nederveen1969	path	published-model	coltman-nederveen-fletcher-woodwind-breath (saturated exhaled breath)
+bore.temperature_profile	304.15 K to 294.96 K scaled by 1.0783 m / 0.6552 m	K	borrowed-from-specimen	Noreland (2013) clarinet bore-air temperature profile linearly scaled to alto saxophone length
+player.pressure_table	data/instruments/descriptions/reeds/blowing-pressure-fuks-sundberg-1996.tsv	path	published-measured	fuks-sundberg-1996-blowing-pressures (two alto players)
+player.tract_table	data/instruments/descriptions/players/kaburagi2021-saxophonists-tract-area-functions.tsv	path	published-measured	kaburagi-2021-saxophonist-tract-area-functions (participant A, 40 equal sections, 3-D MRI on vinyl tubes)
+player.tract_wall	15.4 3.79e5 6.22e3	-	borrowed-from-specimen	yielding wall of voice cards; airway weibel-1963 saab-2021-table-1-B 24; 20 ms DC mouth-pressure regulation constant
+observer.record	baffled_outlet 0 0 0.5 96 256	-	authored	0.5 m on axis, 96 rings x 256 points, 48 kHz, grid latency removed via --compensate-outlet-latency
+observer.law	iso9613	-	published-model	ISO 9613 atmospheric absorption in room air
+observer.termination	flanged	-	authored	flanged 59.5 mm bell termination
+fingering.c4	written="A 1", concert=C4, blowing_pa=2785, mouthpiece=derived_cylinder, tract=A_short_low (15.6 cm)	-	published-measured	WIAT 0.1.0 fingering; live 2026-11-10 mirror (12/15 loose)
+fingering.e3	written="D flat 1", concert=E3, blowing_pa=2745, mouthpiece=wiat_printed_cylinder, tract=none_live (A_long_low 16.0 cm non-live)	-	published-measured	WIAT 0.1.0 fingering; live 2026-11-09 render (6/14 loose)
+fingering.f3	written="D 1", concert=F3, blowing_pa=3040, mouthpiece=derived_cylinder, tract=A_long_low (16.0 cm)	-	published-measured	WIAT 0.1.0 fingering; without tract F3 sounds an octave high 352.84 Hz; live with tract 180.77 Hz (7/14 loose)
+fingering.ab4	written="F 2", concert=Ab4, blowing_pa=2785, mouthpiece=derived_cylinder, tract=none (A_short_low drops to Ab3)	-	published-measured	WIAT 0.1.0 fingering; blowing_pa copied from C4 as stated choice (8/14 loose)
+fingering.e5	written="D flat 3", concert=E5, blowing_pa=2785, mouthpiece=wiat_printed_cylinder, tract=none_live (A_long_mid 15.5 cm stand-in non-live)	-	published-measured	WIAT 0.1.0 fingering; blowing_pa copied from C4; live render mis-registers (610.2 Hz vs 672.3 Hz, 6/14 loose)
+unknown.mouthpiece_chamber	unknown	-	unknown	status.json physics_missing: no measured S80 C* width/volume; derived cylinder fails lumped-volume assumption at Ab4 harmonics
+unknown.hole_length_above_ka1	unknown	-	unknown	status.json physics_missing: declared continuation above ka=1 (~2.7 kHz) has no printed source
+unknown.e5_second_register_lock	unknown	-	unknown	status.json physics_missing: E5 locks to lower periodicity (305.1-323.5 Hz) with or without stand-in tract
