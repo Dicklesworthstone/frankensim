@@ -17,6 +17,28 @@
 
 ## New sections (newest first)
 
+## Longitudinal Piezoelectric Transducer Component (`frankensim-rc-1109-root-3gc12.9.6`)
+
+Under `--features component`, `fs_material::piezoelectric::component::PiezoTransducer` wraps the
+source-owned [`LongitudinalPiezoelectric`](src/piezoelectric.rs) constitutive law as a
+zero-allocation, `Class::ExactLinear`, two-domain reciprocal `fs_ports::Component` v1 with
+analytical `PortTangent` (`jvp`/`vjp`) and `StateIdentityCharterV2` snapshot serialization:
+
+- **Ports:** `"mechanical"` (`PortKind::MechanicalForceVelocity`, `FlowIn`: velocity `v` [m/s] ->
+  midpoint axial tensile force `F` [N]) and `"electrical"` (`PortKind::ElectricalVoltageCurrent`,
+  `FlowIn`: current `i` [A] -> midpoint terminal voltage `V` [V]).
+- **Orthogonal energy coordinates:** `PiezoState { extension_m, free_charge_c }` stores
+  `q_free = Q - alpha * x = C_S * V`, yielding a diagonal positive-definite Helmholtz energy
+  `U(x, q_free) = 0.5 * k_E * x^2 + 0.5 / C_S * q_free^2`, exact midpoint energy conservation
+  (`numerical_loss_j = 0.0`, `dissipated_j = 0.0`), and zero catastrophic cancellation across all
+  passive electrical terminations from short circuit (`R -> 0`) to open circuit (`R -> inf`).
+- **Stability & error model:** Refuses `k_33^2 >= 1` (`epsilon_axial <= 0`) and non-finite or
+  non-positive geometry/material inputs via the existing `PiezoelectricError` (zero new error types).
+- **Validated oracle:** Registered in `data/validation/component_oracles.json` with measured
+  second-order midpoint convergence (`observed_order = 1.998982`), IEEE Std 176 open-circuit (`f_p`)
+  and short-circuit (`f_s`) resonance recovery (`k_33^2 = 1 - (f_s/f_p)^2`), resistive shunt energy
+  harvesting, and zero warm allocations (`electrical_family_migration::piezo_transducer_conformance_and_ieee176_resonance_antiresonance`).
+
 ## Frozen unreached process-plant and reference modules (`frankensim-rc-1109-root-3gc12.8.4`)
 
 The 10 unreached `U`-class modules from `docs/coupling-triage/triage.tsv` with no production

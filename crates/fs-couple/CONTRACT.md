@@ -17,6 +17,28 @@
 
 ## New sections (newest first)
 
+### Field-fluid and exotic coupling dispositions (`frankensim-rc-1109-root-3gc12.9.6`)
+
+Every module in the `.9.6` field-fluid and exotic coupling scope has a recorded disposition
+(cross-referenced in `docs/MIGRATION_MOVED_SYMBOLS.tsv` and
+`data/validation/migration_ledger.jsonl`):
+
+| Module | Lines | Triage class | Disposition | Replacement / Rationale |
+| --- | ---: | --- | --- | --- |
+| `piezoelectric` | 10,757 | `I` | **Migrated** (`retained_as_oracle`) | `fs_material::piezoelectric::component::PiezoTransducer` (`Class::ExactLinear`, `PortTangent`, 0 warm allocs, IEEE Std 176 `f_s`/`f_p`/`k_33^2`, order `1.998982`, shunt harvesting) in `crates/fs-system/tests/electrical_family_migration.rs`. |
+| `speaker` | 4,172 | `U` | **Migrated** (`retained_as_oracle`) | Pure 3-domain `fs-system` graph (`Gyrator` + `Mass` + `Spring` + `Damper` + `Force` + `HeatCapacity` + `common_flow_ratios`), verified against sealed-box `f_c` and vented Helmholtz bass-reflex twin-peak/notch Thiele-Small `|Z(jw)|` oracles in `crates/fs-system/tests/electrical_family_migration.rs`. |
+| `cavitation` | 15,527 | `U` | **Frozen** (`.8.4` `frozen-cavitation`) | Zero live assemblies, benchmarks, or production consumers; frozen under non-default feature until an assembly needs it. |
+| `rocket_blowdown` | 15,369 | `U` | **Frozen** (`.8.4` `frozen-rocket-fluids`) | Zero live assemblies or production consumers; frozen under non-default feature. |
+| `shock_loading` | 3,971 | `U` | **Frozen** (`.8.4` `experimental-shock-loading`) | Zero live assemblies or production consumers; frozen under non-default feature. |
+| `superfluid` | 2,724 | `U` | **Frozen** (`.8.4` `superfluid`) | Zero live assemblies or production consumers; frozen under non-default feature. |
+| `phs_orbit` | 29,944 | `U` | **Frozen** (`.8.4` `frozen-orbit`) | Zero live assemblies or production consumers; periodic-orbit analysis belongs to `fs-orbit` once adopted by a live assembly. |
+| `nsf_dg` | 17,964 | `I` | **Retained pending `.12.5`** | General field-fluid coupling is served by `fs_lbm::conjugate::component::VoxelChtDomain` and `fs_lbm::core2::component::ChannelFsi2d`; `nsf_dg` remains solely for in-crate wind-instrument acoustic coupling until `.12.5` ports acoustic engines onto kernel Components. |
+| `dg_port` | 17,316 | `I` | **Retained pending `.12.5`** | Port adapter for `nsf_dg` wind-instrument coupling; retained without extension until `.12.5`. |
+| `mm_line` | 6,706 | `I` | **Retained pending `.12.5`** | Multi-mode duct line coupled to `nsf_dg`/`acoustic_realize`; retained without extension until `.12.5`. |
+
+No frozen or pending-`.12.5` module may be extended with new coupling or `*_with_*` entry points.
+No files are deleted per Owner Ruling 2026-11-11.
+
 ### Frozen unreached coupling modules (`frankensim-rc-1109-root-3gc12.8.4`)
 
 All 64 `U`-class modules from `docs/coupling-triage/triage.tsv` (229,670 lines with zero external

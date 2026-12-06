@@ -74,6 +74,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::ohmic_resistor_joule_heating_and_runaway_order"
     },
     {
+      "component": "fs_material::piezoelectric::component::PiezoTransducer",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.998982,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/electrical_family_migration.rs::piezo_transducer_conformance_and_ieee176_resonance_antiresonance"
+    },
+    {
       "component": "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

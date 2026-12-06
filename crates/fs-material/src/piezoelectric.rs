@@ -32,6 +32,9 @@ use crate::state_point::{
 pub mod tensor;
 /// Reversible caloric response of the original coupled compliance block.
 pub mod thermal;
+/// Two-domain reciprocal piezoelectric transducer behind `fs-ports::Component` v1.
+#[cfg(feature = "component")]
+pub mod component;
 
 /// Axial `s33^E` [1/Pa], with other stresses zero and electric field fixed.
 pub const COMPLIANCE_33_E_PROPERTY: &str = "piezoelectric_compliance_33_at_constant_field";

@@ -30,6 +30,7 @@ use fs_matdb::{NormalizedMaterialCardPack, PropertyKey, QueryPoint};
 use fs_material::conductor::component::{OhmicResistor, Terminals};
 use fs_material::conductor::graph::MaterialOhmicNode;
 use fs_material::conductor::{ElectricalPropertyBasis, resolve_conductor_state_with_property};
+use fs_material::piezoelectric::component::{PiezoState, PiezoTransducer};
 use fs_material::state_point::MaterialPropertySelection;
 use fs_mbd::component::RigidBody;
 use fs_mbd::{
@@ -840,6 +841,7 @@ fn mosfet_switch_conformance_zero_alloc_and_switched_inductive_converter_losses(
     assert!(sys.ledger().entropy_generated_j_per_k() > 0.0);
 }
 
+
 #[test]
 fn material_circuit_nonlinear_storage_and_r_of_t_card_composition() {
     // Nonlinear capacitor Q(V) (decreasing differential capacitance with voltage,
@@ -898,4 +900,592 @@ fn material_circuit_nonlinear_storage_and_r_of_t_card_composition() {
     );
     assert!(sys.ledger().energy_residual_j().abs() <= 1.0e-12);
     assert!(sys.ledger().entropy_generated_j_per_k() > 0.0);
+}
+
+/// Measure dominant oscillation frequency [Hz] from positive-going zero crossings
+/// of a discrete waveform sampled at constant `dt_s`.
+fn measure_zero_crossing_freq_hz(samples: &[f64], dt_s: f64) -> f64 {
+    let mut crossings = Vec::new();
+    for i in 1..samples.len() {
+        let a = samples[i - 1];
+        let b = samples[i];
+        if a <= 0.0 && b > 0.0 {
+            let frac = -a / (b - a);
+            crossings.push(((i - 1) as f64 + frac) * dt_s);
+        }
+    }
+    assert!(
+        crossings.len() >= 3,
+        "expected >= 3 rising crossings, got {}",
+        crossings.len()
+    );
+    let periods = (crossings.len() - 1) as f64;
+    periods / (crossings.last().unwrap() - crossings[0])
+}
+
+/// Bead `.9.6`: Two-domain reciprocal `PiezoTransducer` conformance, zero-alloc
+/// warm stepping, IEEE Std 176 series/parallel resonance & antiresonance, exact
+/// coupling factor `k_33^2 = 1 - (f_s / f_p)^2`, and resistive shunt energy
+/// harvesting closure.
+#[test]
+fn piezo_transducer_conformance_and_ieee176_resonance_antiresonance() {
+    use fs_ports::component::conformance::check_exact_linear;
+
+    // PZT-5H-class longitudinal parameters with exact k_33^2 = 0.50:
+    // s33^E = 2.0e-11 [1/Pa], eps33^T = 3.0e-8 [F/m],
+    // d33 = sqrt(0.50 * s33^E * eps33^T) = sqrt(3.0e-19) [m/V].
+    let s_e: f64 = 2.0e-11;
+    let eps_t: f64 = 3.0e-8;
+    let k33_sq_expected: f64 = 0.50;
+    let d33 = (k33_sq_expected * s_e * eps_t).sqrt();
+    let area = 1.0e-4; // 1 cm^2
+    let length = 1.0e-2; // 1 cm
+
+    // Refuses unstable coupling k_33^2 >= 1.
+    let d_unstable = (1.01 * s_e * eps_t).sqrt();
+    assert!(PiezoTransducer::from_constants(s_e, d_unstable, eps_t, area, length).is_err());
+
+    let piezo = PiezoTransducer::from_constants(s_e, d33, eps_t, area, length).unwrap();
+    assert!((piezo.coupling_factor_sq() - k33_sq_expected).abs() <= 1.0e-14);
+
+    // 1. Full Component v1 conformance + PortTangent + ExactLinear + 0 warm allocs.
+    let state0 = PiezoState::new(1.2e-6, 4.5e-7).unwrap();
+    let state1 = PiezoState::new(-0.8e-6, 1.1e-6).unwrap();
+    let dt_c = 1.0e-5;
+    let inputs0 = [0.025, -0.015];
+    let inputs1 = [-0.04, 0.03];
+    with_cx(30, |cx| {
+        let case0 = Case {
+            state: &state0,
+            stale: &state1,
+            dt_s: dt_c,
+            inputs: &inputs0,
+        };
+        let case1 = Case {
+            state: &state1,
+            stale: &state0,
+            dt_s: dt_c,
+            inputs: &inputs1,
+        };
+        check_component(&piezo, &case0, cx).expect("PiezoTransducer check_component");
+        check_port_tangent(&piezo, &case0, 1.0e-6, 1.0e-5, cx)
+            .expect("PiezoTransducer check_port_tangent");
+        check_exact_linear(&piezo, &case0, &case1, cx)
+            .expect("PiezoTransducer check_exact_linear");
+        check_zero_alloc_propose(&piezo, &case0, 2, 10, |f| allocations_of(f), cx)
+            .expect("PiezoTransducer zero-alloc propose");
+    });
+
+    // Snapshot codec & identity_words round-trip.
+    let mut words = Vec::new();
+    assert!(piezo.encode_state(&state0, &mut words));
+    assert_eq!(piezo.decode_state(&words), Some(state0));
+    let mut id_words = Vec::new();
+    piezo.identity_words(&mut id_words);
+    assert!(!id_words.is_empty());
+
+    // 2. IEEE Std 176 open-circuit (f_p) vs short-circuit (f_s) resonance on a
+    //    coupled proof mass m = 0.05 kg:
+    //    k_E = 5e8 N/m -> f_s = (1/2pi) sqrt(k_E / m) = 15,915.494 Hz
+    //    k_D = 1e9 N/m -> f_p = (1/2pi) sqrt(k_D / m) = 22,507.908 Hz
+    let mass_kg = 0.05;
+    let f_s_exact = (piezo.short_circuit_stiffness_n_per_m() / mass_kg).sqrt() / core::f64::consts::TAU;
+    let f_p_exact = (piezo.open_circuit_stiffness_n_per_m() / mass_kg).sqrt() / core::f64::consts::TAU;
+
+    // (a) Open-circuit (i = 0 held on electrical port).
+    let run_resonance = |short_circuit: bool| -> (f64, f64) {
+        let mut b = SystemBuilder::new();
+        let m = b
+            .add_with_tangent(
+                "mass",
+                Mass::new(mass_kg).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: 0.01,
+                },
+            )
+            .unwrap();
+        let pz = b
+            .add_with_tangent("piezo", piezo.clone(), PiezoState::relaxed())
+            .unwrap();
+        let p = |b: &SystemBuilder, n, name| b.port(n, name).unwrap();
+        b.common_flow(p(&b, m, "p"), &[p(&b, pz, "mechanical")])
+            .unwrap();
+        let mut heat_guess = None;
+        if short_circuit {
+            // Low-impedance 100 Ohm shunt (G = 0.01 S; R << X_C = 1/(omega_s*C_S) ≈ 66.7 kOhm,
+            // R/X_C = 1.5e-3 -> <3e-6 frequency shift) enforces short-circuit f_s cleanly.
+            let g_short = b
+                .add_with_tangent(
+                    "short",
+                    Admittance::in_domain(PortKind::ElectricalVoltageCurrent, 0.01).unwrap(),
+                    (),
+                )
+                .unwrap();
+            let gnd = b
+                .add_with_tangent(
+                    "gnd",
+                    Force::in_domain(
+                        PortKind::ElectricalVoltageCurrent,
+                        Waveform::constant(0.0).unwrap(),
+                    ),
+                    SourceAccount::default(),
+                )
+                .unwrap();
+            let sink = b
+                .add_with_tangent("sink", HeatCapacity::new(100.0).unwrap(), 300.0)
+                .unwrap();
+            b.bond(p(&b, pz, "electrical"), p(&b, g_short, "a"))
+                .unwrap();
+            b.bond(p(&b, gnd, "p"), p(&b, g_short, "b")).unwrap();
+            let h = p(&b, g_short, "heat");
+            b.common_effort(p(&b, sink, "heat"), &[h]).unwrap();
+            heat_guess = Some(h);
+        } else {
+            let pe = p(&b, pz, "electrical");
+            hold_zero(&mut b, pe);
+        }
+        let mut sys = b.seal().unwrap();
+        if let Some(h) = heat_guess {
+            sys.guess(h, &[300.0]);
+        }
+        let dt = 2.0e-7; // ~314 steps/period at f_s, ~222 steps/period at f_p
+        let mut xs = Vec::with_capacity(2000);
+        with_cx(30, |cx| {
+            for _ in 0..2000 {
+                sys.step(dt, cx).expect("piezo resonance step");
+                let st: Motion = *sys.state(m).unwrap();
+                xs.push(st.position_m);
+            }
+        });
+        let freq = measure_zero_crossing_freq_hz(&xs, dt);
+        (freq, sys.ledger().energy_residual_j())
+    };
+
+    let (f_p_meas, res_open) = run_resonance(false);
+    let (f_s_meas, res_short) = run_resonance(true);
+
+    let err_p = (f_p_meas - f_p_exact).abs() / f_p_exact;
+    let err_s = (f_s_meas - f_s_exact).abs() / f_s_exact;
+    assert!(
+        err_p <= 1.0e-3,
+        "open-circuit f_p={f_p_meas:.3} Hz vs exact {f_p_exact:.3} Hz (rel={err_p:.4e})"
+    );
+    assert!(
+        err_s <= 1.0e-3,
+        "short-circuit f_s={f_s_meas:.3} Hz vs exact {f_s_exact:.3} Hz (rel={err_s:.4e})"
+    );
+    assert!(res_open.abs() <= 1.0e-12, "open-circuit residual={res_open}");
+    assert!(res_short.abs() <= 1.0e-12, "short-circuit residual={res_short}");
+
+    // Emergent IEEE Std 176 electromechanical coupling factor recovery:
+    let k33_sq_meas = 1.0 - (f_s_meas / f_p_meas).powi(2);
+    assert!(
+        (k33_sq_meas - k33_sq_expected).abs() <= 2.0e-3,
+        "emergent k_33^2={k33_sq_meas:.6} vs expected {k33_sq_expected:.6}"
+    );
+
+    // 2b. Temporal convergence order against closed-form open-circuit response
+    //     x(t) = (v0 / omega_p) * sin(omega_p * t), verifying 2nd-order midpoint accuracy.
+    let omega_p = core::f64::consts::TAU * f_p_exact;
+    let eval_oc_err = |n_steps: usize| -> f64 {
+        let t_final = 2.0e-5;
+        let dt = t_final / n_steps as f64;
+        let v_init = 0.01;
+        let mut b = SystemBuilder::new();
+        let m = b
+            .add_with_tangent(
+                "mass",
+                Mass::new(mass_kg).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: v_init,
+                },
+            )
+            .unwrap();
+        let pz = b
+            .add_with_tangent("piezo", piezo.clone(), PiezoState::relaxed())
+            .unwrap();
+        let p = |b: &SystemBuilder, n, name| b.port(n, name).unwrap();
+        b.common_flow(p(&b, m, "p"), &[p(&b, pz, "mechanical")])
+            .unwrap();
+        let pe = p(&b, pz, "electrical");
+        hold_zero(&mut b, pe);
+        let mut sys = b.seal().unwrap();
+        with_cx(30, |cx| {
+            for _ in 0..n_steps {
+                sys.step(dt, cx).expect("piezo order step");
+            }
+        });
+        let st: Motion = *sys.state(m).unwrap();
+        let x_exact = (v_init / omega_p) * (omega_p * t_final).sin();
+        (st.position_m - x_exact).abs()
+    };
+    let e_coarse = eval_oc_err(40);
+    let e_fine = eval_oc_err(80);
+    let observed_order = (e_coarse / e_fine).log2();
+    assert!(
+        (observed_order - 2.0).abs() <= 0.1,
+        "PiezoTransducer midpoint order={observed_order:.6} (e_coarse={e_coarse:.3e}, e_fine={e_fine:.3e})"
+    );
+    eprintln!("PiezoTransducer measured temporal order = {observed_order:.6}");
+
+    // 3. Resistive shunt energy harvesting: optimal load R = 1 / (omega_0 * C_S)
+    //    converts mechanical kinetic energy cleanly into thermal Joule heat.
+    let omega_0 = core::f64::consts::TAU * (f_s_exact * f_p_exact).sqrt();
+    let g_opt = omega_0 * piezo.clamped_capacitance_f();
+    let v0 = 0.05;
+    let e_init = 0.5 * mass_kg * v0 * v0;
+    let mut b = SystemBuilder::new();
+    let m = b
+        .add_with_tangent(
+            "mass",
+            Mass::new(mass_kg).unwrap(),
+            Motion {
+                position_m: 0.0,
+                velocity_m_s: v0,
+            },
+        )
+        .unwrap();
+    let pz = b
+        .add_with_tangent("piezo", piezo.clone(), PiezoState::relaxed())
+        .unwrap();
+    let load = b
+        .add_with_tangent(
+            "shunt_load",
+            Admittance::in_domain(PortKind::ElectricalVoltageCurrent, g_opt).unwrap(),
+            (),
+        )
+        .unwrap();
+    let gnd = b
+        .add_with_tangent(
+            "gnd",
+            Force::in_domain(
+                PortKind::ElectricalVoltageCurrent,
+                Waveform::constant(0.0).unwrap(),
+            ),
+            SourceAccount::default(),
+        )
+        .unwrap();
+    let sink = b
+        .add_with_tangent("sink", HeatCapacity::new(10.0).unwrap(), 300.0)
+        .unwrap();
+    let p = |b: &SystemBuilder, n, name| b.port(n, name).unwrap();
+    b.common_flow(p(&b, m, "p"), &[p(&b, pz, "mechanical")])
+        .unwrap();
+    b.bond(p(&b, pz, "electrical"), p(&b, load, "a")).unwrap();
+    b.bond(p(&b, gnd, "p"), p(&b, load, "b")).unwrap();
+    let h = p(&b, load, "heat");
+    b.common_effort(p(&b, sink, "heat"), &[h]).unwrap();
+
+    let mut sys = b.seal().unwrap();
+    sys.guess(h, &[300.0]);
+    with_cx(30, |cx| {
+        for _ in 0..4000 {
+            sys.step(5.0e-7, cx).expect("shunt harvesting step");
+        }
+    });
+    let q_harvested = sys.ledger().total_dissipated_j();
+    assert!(
+        q_harvested > 0.90 * e_init,
+        "shunt resistor must harvest >90% of initial mechanical energy: {q_harvested} vs {e_init}"
+    );
+    assert!(sys.ledger().energy_residual_j().abs() <= 1.0e-12);
+    assert!(sys.ledger().entropy_generated_j_per_k() > 0.0);
+}
+
+/// Bead `.9.6`: Pure kernel composition of a 3-domain moving-coil loudspeaker
+/// (`fs-couple::speaker` migration) in both sealed and vented Helmholtz
+/// bass-reflex enclosures, verifying closed-form Thiele-Small resonance `f_c`,
+/// twin bass-reflex peaks `f_L * f_H == f_s * f_b`, Helmholtz cone-notch
+/// electrical impedance minimum at `f_b`, and exact 3-domain energy/entropy closure.
+#[test]
+fn helmholtz_speaker_box_sealed_and_vented_thiele_small_oracles() {
+    // Standard 6.5-inch woofer Thiele-Small parameters (exact SI):
+    let r_e = 6.0; // Voice coil DC resistance [Ohm]
+    let l_e = 5.0e-4; // Voice coil inductance [H]
+    let bl = 8.0; // Motor force factor [T*m = N/A]
+    let m_ms = 0.015; // Moving mass [kg]
+    let f_s: f64 = 40.0; // Free-air resonance [Hz]
+    let omega_s = core::f64::consts::TAU * f_s;
+    let k_ms = m_ms * omega_s * omega_s; // Suspension stiffness [N/m]
+    let r_ms = 0.6; // Mechanical suspension damping [N*s/m]
+    let s_d = 0.014; // Effective radiating cone area [m^2]
+
+    // Box compliance chosen so compliance ratio alpha = V_as / V_b = S_d^2 / (k_ms * C_ab) = 1.25:
+    let alpha = 1.25;
+    let c_ab = (s_d * s_d) / (alpha * k_ms); // Acoustic box compliance [m^3/Pa]
+    // Vent acoustic inertance tuned to f_b = f_s = 40.0 Hz:
+    let f_b: f64 = 40.0;
+    let omega_b = core::f64::consts::TAU * f_b;
+    let m_ap = 1.0 / (omega_b * omega_b * c_ab); // Acoustic port mass [kg/m^4]
+    let r_ap = 0.03 * omega_b * m_ap; // Low-loss Helmholtz port (Q_p ≈ 33)
+
+    // 1. Sealed-box oracle (vent blocked): exact resonance f_c = f_s * sqrt(1 + alpha) = 60.0 Hz.
+    let f_c_exact = f_s * (1.0 + alpha).sqrt();
+    {
+        let mut b = SystemBuilder::new();
+        let cone = b
+            .add_with_tangent(
+                "cone",
+                Mass::new(m_ms).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: 0.1,
+                },
+            )
+            .unwrap();
+        let susp = b
+            .add_with_tangent("susp", Spring::new(k_ms, 0.0).unwrap(), 0.0)
+            .unwrap();
+        let box_c = b
+            .add_with_tangent(
+                "box_compliance",
+                Spring::in_domain(PortKind::FluidPressureFlux, 1.0 / c_ab, 0.0).unwrap(),
+                0.0,
+            )
+            .unwrap();
+        let p = |b: &SystemBuilder, n, name| b.port(n, name).unwrap();
+        b.common_flow_ratios(
+            p(&b, cone, "p"),
+            &[(p(&b, susp, "a"), 1.0), (p(&b, box_c, "a"), s_d)],
+        )
+        .unwrap();
+        let sb = p(&b, susp, "b");
+        let bb = p(&b, box_c, "b");
+        hold_zero(&mut b, sb);
+        hold_zero(&mut b, bb);
+
+        let mut sys = b.seal().unwrap();
+        let dt = 2.0e-4; // 5 kHz (~83 steps/period at 60 Hz)
+        let mut xs = Vec::with_capacity(600);
+        with_cx(30, |cx| {
+            for _ in 0..600 {
+                sys.step(dt, cx).expect("sealed speaker box step");
+                let st: Motion = *sys.state(cone).unwrap();
+                xs.push(st.position_m);
+            }
+        });
+        let f_c_meas = measure_zero_crossing_freq_hz(&xs, dt);
+        let rel = (f_c_meas - f_c_exact).abs() / f_c_exact;
+        assert!(
+            rel <= 2.0e-3,
+            "sealed-box f_c={f_c_meas:.3} Hz vs exact {f_c_exact:.3} Hz (rel={rel:.4e})"
+        );
+        assert!(sys.ledger().energy_residual_j().abs() <= 1.0e-12);
+    }
+
+    // 2. Vented Helmholtz bass-reflex 3-domain oracle (Electrical + Mechanical + Acoustic):
+    //    Exact closed-form complex electrical input impedance at angular frequency w:
+    //      Z_ab(jw) = 1 / (j w C_ab)
+    //      Z_ap(jw) = R_ap + j w M_ap
+    //      Z_box_loaded(jw) = (Z_ab * Z_ap) / (Z_ab + Z_ap)
+    //      Z_m_tot(jw) = R_ms + j (w M_ms - k_ms / w) + S_d^2 * Z_box_loaded(jw)
+    //      Z_e_in(jw) = R_e + j w L_e + Bl^2 / Z_m_tot(jw)
+    let z_analytic_mag = |freq_hz: f64| -> f64 {
+        let w = core::f64::consts::TAU * freq_hz;
+        let c_add = |a: (f64, f64), b: (f64, f64)| (a.0 + b.0, a.1 + b.1);
+        let c_mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+        let c_div = |a: (f64, f64), b: (f64, f64)| {
+            let d = b.0 * b.0 + b.1 * b.1;
+            ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+        };
+        let z_ab = (0.0, -1.0 / (w * c_ab));
+        let z_ap = (r_ap, w * m_ap);
+        let z_box = c_div(c_mul(z_ab, z_ap), c_add(z_ab, z_ap));
+        let z_m = c_add(
+            (r_ms, w * m_ms - k_ms / w),
+            (s_d * s_d * z_box.0, s_d * s_d * z_box.1),
+        );
+        let z_motional = c_div((bl * bl, 0.0), z_m);
+        let z_tot = c_add((r_e, w * l_e), z_motional);
+        z_tot.0.hypot(z_tot.1)
+    };
+
+    // Exact undamped twin-peak frequencies from quartic:
+    //   w^4 - (w_s^2 (1 + alpha) + w_b^2) w^2 + w_s^2 w_b^2 = 0
+    let b_quad = omega_s * omega_s * (1.0 + alpha) + omega_b * omega_b;
+    let c_quad = omega_s * omega_s * omega_b * omega_b;
+    let disc = (b_quad * b_quad - 4.0 * c_quad).sqrt();
+    let f_l = (0.5 * (b_quad - disc)).sqrt() / core::f64::consts::TAU;
+    let f_h = (0.5 * (b_quad + disc)).sqrt() / core::f64::consts::TAU;
+    assert!(
+        (f_l * f_h - f_s * f_b).abs() <= 1.0e-10,
+        "Thiele-Small geometric mean identity f_L * f_H == f_s * f_b"
+    );
+
+    // Measure live steady-state |Z(f)| from the sealed 3-domain fs-system graph!
+    let measure_impedance_mag = |freq_hz: f64| -> (f64, f64, f64) {
+        let v_amp = 4.0;
+        let rest = Motion {
+            position_m: 0.0,
+            velocity_m_s: 0.0,
+        };
+        let mut b = SystemBuilder::new();
+        let coil_l = b
+            .add_with_tangent(
+                "coil_l",
+                Mass::in_domain(PortKind::ElectricalVoltageCurrent, l_e).unwrap(),
+                rest,
+            )
+            .unwrap();
+        let coil_r = b
+            .add_with_tangent(
+                "coil_r",
+                Damper::in_domain(PortKind::ElectricalVoltageCurrent, r_e).unwrap(),
+                (),
+            )
+            .unwrap();
+        let drive = b
+            .add_with_tangent(
+                "v_drive",
+                Force::in_domain(
+                    PortKind::ElectricalVoltageCurrent,
+                    Waveform::sine(v_amp, freq_hz, 0.0, 0.0).unwrap(),
+                ),
+                SourceAccount::default(),
+            )
+            .unwrap();
+        let motor = b
+            .add_with_tangent(
+                "motor_bl",
+                Gyrator::new(
+                    PortKind::ElectricalVoltageCurrent,
+                    PortKind::MechanicalForceVelocity,
+                    bl,
+                )
+                .unwrap(),
+                (),
+            )
+            .unwrap();
+        let cone = b
+            .add_with_tangent("cone", Mass::new(m_ms).unwrap(), rest)
+            .unwrap();
+        let susp = b
+            .add_with_tangent("susp", Spring::new(k_ms, 0.0).unwrap(), 0.0)
+            .unwrap();
+        let damp_m = b
+            .add_with_tangent("damp_m", Damper::new(r_ms).unwrap(), ())
+            .unwrap();
+        let box_c = b
+            .add_with_tangent(
+                "box_c",
+                Spring::in_domain(PortKind::FluidPressureFlux, 1.0 / c_ab, 0.0).unwrap(),
+                0.0,
+            )
+            .unwrap();
+        let vent_m = b
+            .add_with_tangent(
+                "vent_m",
+                Mass::in_domain(PortKind::FluidPressureFlux, m_ap).unwrap(),
+                rest,
+            )
+            .unwrap();
+        let vent_r = b
+            .add_with_tangent(
+                "vent_r",
+                Damper::in_domain(PortKind::FluidPressureFlux, r_ap).unwrap(),
+                (),
+            )
+            .unwrap();
+        let sink = b
+            .add_with_tangent("sink", HeatCapacity::new(50.0).unwrap(), 300.0)
+            .unwrap();
+
+        let p = |b: &SystemBuilder, n, name| b.port(n, name).unwrap();
+        // Electrical loop: L_e + R_e + V_drive + Gyrator.a
+        b.common_flow(
+            p(&b, coil_l, "p"),
+            &[p(&b, coil_r, "a"), p(&b, drive, "p"), p(&b, motor, "a")],
+        )
+        .unwrap();
+        // Mechanical cone loop: M_ms + K_ms + R_ms + Gyrator.b + Box.a (area ratio S_d)
+        b.common_flow_ratios(
+            p(&b, cone, "p"),
+            &[
+                (p(&b, susp, "a"), 1.0),
+                (p(&b, damp_m, "a"), 1.0),
+                (p(&b, motor, "b"), 1.0),
+                (p(&b, box_c, "a"), s_d),
+            ],
+        )
+        .unwrap();
+        // Acoustic Helmholtz vent loop: M_ap + R_ap + Box.b
+        b.common_flow(
+            p(&b, vent_m, "p"),
+            &[p(&b, vent_r, "a"), p(&b, box_c, "b")],
+        )
+        .unwrap();
+        // Ground free ends of two-port elements
+        for port in [
+            p(&b, coil_r, "b"),
+            p(&b, susp, "b"),
+            p(&b, damp_m, "b"),
+            p(&b, vent_r, "b"),
+        ] {
+            hold_zero(&mut b, port);
+        }
+        // Route all 3 dissipative heat ports (electrical, mechanical, acoustic) to one sink
+        let hr_e = p(&b, coil_r, "heat");
+        let hr_m = p(&b, damp_m, "heat");
+        let hr_a = p(&b, vent_r, "heat");
+        b.common_effort(p(&b, sink, "heat"), &[hr_e, hr_m, hr_a])
+            .unwrap();
+
+        let mut sys = b.seal().unwrap();
+        for h in [hr_e, hr_m, hr_a] {
+            sys.guess(h, &[300.0]);
+        }
+
+        // Run 40 cycles to settle transient, then measure RMS current over 8 full cycles.
+        let period = 1.0 / freq_hz;
+        let steps_per_cycle = 48usize;
+        let dt = period / steps_per_cycle as f64;
+        let settle_steps = 40 * steps_per_cycle;
+        let meas_steps = 8 * steps_per_cycle;
+        let mut i_sq_sum = 0.0;
+        with_cx(30, |cx| {
+            for step in 0..(settle_steps + meas_steps) {
+                sys.step(dt, cx).expect("vented Helmholtz speaker step");
+                if step >= settle_steps {
+                    let st: Motion = *sys.state(coil_l).unwrap();
+                    i_sq_sum += st.velocity_m_s * st.velocity_m_s;
+                }
+            }
+        });
+        let i_rms = (i_sq_sum / meas_steps as f64).sqrt();
+        let v_rms = v_amp / core::f64::consts::SQRT_2;
+        (
+            v_rms / i_rms,
+            sys.ledger().energy_residual_j(),
+            sys.ledger().entropy_generated_j_per_k(),
+        )
+    };
+
+    let (z_l_meas, res_l, s_l) = measure_impedance_mag(f_l);
+    let (z_b_meas, res_b, s_b) = measure_impedance_mag(f_b);
+    let (z_h_meas, res_h, s_h) = measure_impedance_mag(f_h);
+
+    let z_l_exact = z_analytic_mag(f_l);
+    let z_b_exact = z_analytic_mag(f_b);
+    let z_h_exact = z_analytic_mag(f_h);
+
+    for (label, meas, exact, res, ent) in [
+        ("f_L lower peak", z_l_meas, z_l_exact, res_l, s_l),
+        ("f_b Helmholtz notch", z_b_meas, z_b_exact, res_b, s_b),
+        ("f_H upper peak", z_h_meas, z_h_exact, res_h, s_h),
+    ] {
+        let rel = (meas - exact).abs() / exact;
+        assert!(
+            rel <= 1.5e-2,
+            "{label}: measured |Z|={meas:.3} Ohm vs analytic {exact:.3} Ohm (rel={rel:.4e})"
+        );
+        assert!(res.abs() <= 1.0e-11, "{label}: energy residual={res}");
+        assert!(ent > 0.0, "{label}: expected positive entropy generation");
+    }
+    // Signature twin-peak Helmholtz bass-reflex profile: Z(f_b) << Z(f_L), Z(f_H)!
+    assert!(
+        z_l_meas > 3.0 * z_b_meas && z_h_meas > 3.0 * z_b_meas,
+        "expected twin peaks above Helmholtz notch: Z(f_L)={z_l_meas:.2}, Z(f_b)={z_b_meas:.2}, Z(f_H)={z_h_meas:.2}"
+    );
 }
