@@ -59,6 +59,44 @@ The classes match the other demos:
 
 `public/{audio,img,data,viz}` and `public/live/*/engine*` are generated and not committed.
 
+## Generic assembly drum
+
+Build the generic runtime from the repository root, with the pinned sibling
+checkouts, Rust WASM target, and matching `wasm-bindgen` CLI already installed:
+
+```bash
+bash apps/instrument-lab/tools/build-runtime-wasm.sh web
+```
+
+This stages the WASM module, shared JavaScript session adapter, drum assembly and
+material packs together. The tracked module worker also accompanies a custom
+`OUT_DIR`. Start the instrument-lab dev server and open
+`live-drum-dev.html?engine=assembly` to use this backend.
+
+The worker reads microphone offsets and interactive inputs from the runtime's
+descriptors, advances the shared kernel at 48 kHz, and sends its pressure samples
+to the existing AudioWorklet sink. Batter, resonant, split stereo and unit-gain
+sum monitoring use the declared fixed full-scale pressure; there is no added
+limiter, resampling or synthesized decay. Snapshots include the kernel's probes
+and conservation ledger.
+
+A strike restores the runtime's initial checkpoint and plays the assembly's
+declared strike. Reset restores that checkpoint and stays silent until the next
+strike. Input changes use the runtime's existing per-step latching and remain selected
+across strikes. Reset also returns inputs to their declared defaults. Rendering
+has a bounded queue and bounded work per worker turn; suspended playback cannot
+create an unlimited backlog. A solver refusal stops further rendering and is
+reported to the client.
+
+The focused worker protocol tests run without generated WASM:
+
+```bash
+node --test apps/instrument-lab/tests/assembly-worker.test.mjs
+```
+
+Native/WASM physics parity remains covered separately by
+`tests/drum-assembly-runtime.test.mjs` with a built Node WASM package.
+
 ## Shared live hi-hat
 
 The playable kit uses one `hihat` trajectory for open strokes, closed strokes and
