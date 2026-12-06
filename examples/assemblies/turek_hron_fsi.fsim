@@ -47,4 +47,5 @@
   (source "flag_zeta" :part "channel_fsi" :port "flag-damping-ratio" :history (constant 0.05))
 
   (probe "flag_tip_y" :kind field-quantity :target "channel_fsi"
-    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100Hz))
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100Hz)
+  (requirement "flag_deflection_bound" :probe "flag_tip_y" :stat max :relation at-most :limit 0.05m))

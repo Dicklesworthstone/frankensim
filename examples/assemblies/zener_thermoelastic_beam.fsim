@@ -33,4 +33,5 @@
 
   (probe "beam_tip_pos" :kind field-quantity :target "beam"
     :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 2000Hz)
-  (probe "beam_temp" :kind thermocouple :target "beam" :sample-rate 2000Hz))
+  (probe "beam_temp" :kind thermocouple :target "beam" :sample-rate 2000Hz)
+  (requirement "beam_temp_cap" :probe "beam_temp" :stat max :relation at-most :limit 305K))

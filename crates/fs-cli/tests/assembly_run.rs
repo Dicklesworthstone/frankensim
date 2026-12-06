@@ -3799,3 +3799,121 @@ fn pocket_watch_escapement_assembly_composes_oil_and_bougoffa_cards_end_to_end()
     );
     assert!(energy_residual(exp_cool.window_ledger_json.as_deref().unwrap()) <= 1.0e-12);
 }
+
+#[test]
+fn stage5_heatsink_cht_eight_term_budget_and_all_28_gallery_requirements() {
+    // 1. Every tracked gallery assembly in examples/assemblies/*.fsim declares
+    //    at least one (requirement ...) so every gallery run produces a verdict table.
+    let asm_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies");
+    let mut fsim_files: Vec<std::path::PathBuf> = std::fs::read_dir(&asm_dir)
+        .unwrap()
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            (p.extension().and_then(|s| s.to_str()) == Some("fsim")).then_some(p)
+        })
+        .collect();
+    fsim_files.sort();
+    assert!(
+        fsim_files.len() >= 28,
+        "expected >= 28 gallery .fsim files, found {}",
+        fsim_files.len()
+    );
+    for path in &fsim_files {
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("(requirement "),
+            "gallery assembly {} lacks a (requirement ...) clause",
+            path.display()
+        );
+    }
+
+    // 2. 3-D finned aluminum heatsink (Pires & Fonseca 2024 Model 2 CHT) through
+    //    the generic .fsim path emits a full 8-term QoI budget schema: with
+    //    declared geometry, boundary-condition, model-form, measurement, and
+    //    1% card uncertainty envelopes, 7/8 terms are measured and only peak-voxel
+    //    `roundoff` stays explicitly NO-DATA (`indeterminate`, zero silent drop).
+    let al_bytes =
+        include_bytes!("../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk");
+    let bare_packs = CardPackSet::admit(vec![RawCardPack {
+        kind: CardPackKind::Material,
+        source: "aluminum-pure-thermal-nbs-c447.fsmcdpk".into(),
+        bytes: al_bytes.to_vec(),
+        expect: None,
+    }])
+    .unwrap();
+    let unc_packs = CardPackSet::admit(vec![clone_pack_with_rel_uncertainty(
+        al_bytes,
+        "aluminum-pure-thermal-nbs-c447-unc.fsmcdpk",
+        0.01,
+    )])
+    .unwrap();
+
+    let cht_src = include_str!("../../../examples/assemblies/pires_fonseca_laminar_fin_cht.fsim")
+        .replace(
+            "(requirement \"fin_temp_cap\" :probe \"fin_peak_temp\" :stat max :relation at-most :limit 313.15K))",
+            "(envelope geometry :part \"fin_channel\" :axis lx :half-width 0.0005m :source \"ISO 2768-m length\")\n  \
+             (envelope boundary-conditions :target \"inlet_velocity\" :half-width 0.1m/s :source \"anemometer\")\n  \
+             (envelope model-form :probe \"fin_peak_temp\" :half-width 0.25K :source \"Pires-Fonseca 2024 laminar CHT\")\n  \
+             (envelope measurement :probe \"fin_peak_temp\" :half-width 0.10K :source \"calibrated thermocouple\")\n  \
+             (requirement \"fin_temp_cap\" :probe \"fin_peak_temp\" :stat max :relation at-most :limit 315.0K))",
+        );
+
+    let ledger = Ledger::open(":memory:").unwrap();
+    let (out_unc, _) = run_assembly(
+        &ledger,
+        cht_src.as_bytes(),
+        &unc_packs,
+        AssemblyAnalysisMode::Transient,
+        &mut step_clock(0.1),
+        AssemblyCancelPlan::default(),
+    )
+    .expect("CHT heatsink run with envelopes must succeed");
+    assert_eq!(out_unc.status, SolveRunStatus::Completed);
+    let qb_unc = explain_assembly_run(&ledger, SolveRunId::parse_hex(&out_unc.run).unwrap())
+        .unwrap()
+        .qoi_budget_json
+        .expect("qoi_budget_json present for CHT heatsink");
+    for term in [
+        "discretization",
+        "solver-algebraic",
+        "geometry",
+        "parameters",
+        "boundary-conditions",
+        "model-form",
+        "measurement",
+    ] {
+        let val = json_term_val(&qb_unc, term);
+        assert!(val.is_finite() && val >= 0.0, "{term}={val} in {qb_unc}");
+    }
+    assert!(
+        qb_unc.contains("\"unmeasured_terms\":[\"roundoff\"]")
+            && qb_unc.contains("\"outcome\":\"indeterminate\""),
+        "only peak-voxel roundoff should stay explicit NO-DATA: {qb_unc}"
+    );
+
+    // 3. Dropping card uncertainty exposes `parameters` as explicit NO-DATA.
+    let (out_bare, _) = run_assembly(
+        &ledger,
+        cht_src.as_bytes(),
+        &bare_packs,
+        AssemblyAnalysisMode::Transient,
+        &mut step_clock(0.1),
+        AssemblyCancelPlan::default(),
+    )
+    .unwrap();
+    let qb_bare = explain_assembly_run(&ledger, SolveRunId::parse_hex(&out_bare.run).unwrap())
+        .unwrap()
+        .qoi_budget_json
+        .unwrap();
+    assert!(
+        qb_bare.contains("\"parameters\"") && qb_bare.contains("\"roundoff\"")
+            && qb_bare.contains("\"outcome\":\"indeterminate\""),
+        "bare pack must mark parameters as unmeasured NO-DATA: {qb_bare}"
+    );
+    assert!(
+        qb_bare.contains("\"unmeasured_terms\":[\"parameters\",\"roundoff\"]")
+            || qb_bare.contains("\"unmeasured_terms\":[\"roundoff\",\"parameters\"]"),
+        "unexpected unmeasured_terms for bare CHT pack: {qb_bare}"
+    );
+}

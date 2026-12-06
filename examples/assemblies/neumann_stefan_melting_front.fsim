@@ -38,4 +38,5 @@
   (source "warm_wall_temp" :part "slab" :port "x_max-temp" :history (constant 283.15K))
   (source "warm_wall_htc" :part "slab" :port "x_max-htc" :history (constant 50000W/m^2/K))
 
-  (probe "outer_surface_temp" :kind thermocouple :target "slab" :sample-rate 1Hz))
+  (probe "outer_surface_temp" :kind thermocouple :target "slab" :sample-rate 1Hz)
+  (requirement "outer_surface_cap" :probe "outer_surface_temp" :stat max :relation at-most :limit 285K))

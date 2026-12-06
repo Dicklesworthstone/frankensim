@@ -35,4 +35,5 @@
   (source "init_moisture" :part "slab" :port "initial-moisture" :history (constant 0.20))
   (source "outer_heater" :part "slab" :port "thermal" :history (constant 400W))
 
-  (probe "outer_surface_temp" :kind thermocouple :target "slab" :sample-rate 2Hz))
+  (probe "outer_surface_temp" :kind thermocouple :target "slab" :sample-rate 2Hz)
+  (requirement "heated_face_rise" :probe "outer_surface_temp" :stat max :relation at-least :limit 301K))

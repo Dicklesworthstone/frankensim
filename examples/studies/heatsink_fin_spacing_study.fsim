@@ -1,0 +1,18 @@
+(assembly-study "heatsink_fin_spacing_study"
+  (units si)
+  (seed 0x111205)
+  (versions (schema 1))
+  (budget (wall-time 120s) (memory 256MiB) (max-evals 10))
+  (capability (allow "fs-system") (allow "fs-dfo"))
+  (model
+    :assembly "../assemblies/pires_fonseca_laminar_fin_cht.fsim"
+    :materials ("../assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "channel_half_width" :target (source "channel_half_width")
+      :initial 0.00093m :bounds (0.00070m 0.00110m)))
+  (objective :probe "fin_peak_temp" :stat final :sense minimize)
+  (optimizer :method auto :gradient-tol 1e-4 :kkt-tol 1e-5 :max-iters 6)
+)
