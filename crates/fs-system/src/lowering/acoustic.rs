@@ -51,6 +51,47 @@ fn acoustic_optional_unit_fraction(
     }
 }
 
+fn acoustic_optional_nonnegative(
+    member: &AcousticMemberSpec,
+    name: &str,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<Option<f64>, LoweringError> {
+    match member.parameters.get(name) {
+        Some(&(val, dims)) => {
+            if !(val.is_finite() && val >= 0.0) {
+                return Err(LoweringError::Invalid {
+                    item: scope.to_owned(),
+                    detail: format!("{name} must be non-negative finite, got {val}"),
+                });
+            }
+            recorder.record_declared_field(name, val, dims, scope, name);
+            Ok(Some(val))
+        }
+        None => Ok(None),
+    }
+}
+
+fn acoustic_optional_binary_flag(
+    member: &AcousticMemberSpec,
+    name: &str,
+    default: bool,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<bool, LoweringError> {
+    match member.parameters.get(name) {
+        Some(&(val, dims)) if val == 0.0 || val == 1.0 => {
+            recorder.record_declared_field(name, val, dims, scope, name);
+            Ok(val == 1.0)
+        }
+        Some(&(val, _)) => Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!("{name} must be 0 or 1, got {val}"),
+        }),
+        None => Ok(default),
+    }
+}
+
 fn acoustic_mode_count(
     member: &AcousticMemberSpec,
     scope: &str,
@@ -104,6 +145,67 @@ pub(super) fn lower_acoustic_string_family(
         } else {
             None
         };
+        let bending_stiffness = acoustic_optional_nonnegative(
+            ctx.member,
+            "bending_stiffness_n_m2",
+            &scope,
+            &mut recorder,
+        )?;
+        let declared_b = acoustic_optional_nonnegative(
+            ctx.member,
+            "inharmonicity_b",
+            &scope,
+            &mut recorder,
+        )?;
+        if bending_stiffness.is_some() && declared_b.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "cannot specify both 'bending_stiffness_n_m2' and 'inharmonicity_b'"
+                    .to_owned(),
+            });
+        }
+        let stiffness_damping_s = acoustic_optional_nonnegative(
+            ctx.member,
+            "stiffness_damping_s",
+            &scope,
+            &mut recorder,
+        )?;
+        if !(length_m.is_finite() && length_m > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("length_m must be positive finite, got {length_m}"),
+            });
+        }
+        if !(tension_n.is_finite() && tension_n > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("tension_n must be positive finite, got {tension_n}"),
+            });
+        }
+        // Euler-Bernoulli pinned-pinned stiff string dispersion:
+        // f_n = n * f_1 * sqrt(1 + B * n^2), with B = pi^2 * EI / (T * L^2).
+        let inharmonicity_b = match (bending_stiffness, declared_b) {
+            (Some(ei), None) => {
+                let b = PI * PI * ei / (tension_n * length_m * length_m);
+                if !b.is_finite() {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: format!("derived inharmonicity_b is not finite: {b}"),
+                    });
+                }
+                recorder.record_declared_field(
+                    "inharmonicity_b",
+                    b,
+                    Dims([0, 0, 0, 0, 0, 0]),
+                    &scope,
+                    "pi^2 * bending_stiffness_n_m2 / (tension_n * length_m^2)",
+                );
+                Some(b)
+            }
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+            (Some(_), Some(_)) => unreachable!("rejected above"),
+        };
         let m_mode = 0.5 * linear_density * length_m;
         let k1 = 0.5 * PI * PI * tension_n / length_m;
         let mut masses = Vec::with_capacity(mode_count);
@@ -112,9 +214,24 @@ pub(super) fn lower_acoustic_string_family(
         let mut participation = Vec::with_capacity(mode_count * if is_coupled { 2 } else { 1 });
         for n in 1..=mode_count {
             let nf = n as f64;
+            let n2 = nf * nf;
+            let kn = match inharmonicity_b {
+                Some(b) => n2 * k1 * (1.0 + b * n2),
+                None => n2 * k1,
+            };
+            let cn = match stiffness_damping_s {
+                Some(beta) => damping + beta * kn,
+                None => damping,
+            };
+            if !(kn.is_finite() && cn.is_finite()) {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!("string mode {n} stiffness/damping overflowed f64"),
+                });
+            }
             masses.push(m_mode);
-            stiffnesses.push(nf * nf * k1);
-            dampings.push(damping);
+            stiffnesses.push(kn);
+            dampings.push(cn);
             participation.push((nf * PI * pluck_fraction).sin());
         }
         if let Some(bf) = bridge_fraction {
@@ -399,6 +516,12 @@ pub(super) fn lower_acoustic_plate_family(
         });
         pairs.truncate(mode_count);
 
+        let stiffness_damping_s = acoustic_optional_nonnegative(
+            ctx.member,
+            "stiffness_damping_s",
+            &scope,
+            &mut recorder,
+        )?;
         let mut masses = Vec::with_capacity(mode_count);
         let mut stiffnesses = Vec::with_capacity(mode_count);
         let mut dampings = Vec::with_capacity(mode_count);
@@ -406,9 +529,14 @@ pub(super) fn lower_acoustic_plate_family(
         for &(ratio, p, q) in &pairs {
             let f_pq = modal_freq * ratio;
             let w_pq = 2.0 * PI * f_pq;
+            let k_pq = modal_mass * w_pq * w_pq;
+            let c_pq = match stiffness_damping_s {
+                Some(beta) => modal_damping + beta * k_pq,
+                None => modal_damping,
+            };
             masses.push(modal_mass);
-            stiffnesses.push(modal_mass * w_pq * w_pq);
-            dampings.push(modal_damping);
+            stiffnesses.push(k_pq);
+            dampings.push(c_pq);
             participation
                 .push((p as f64 * PI * strike_x).sin() * (q as f64 * PI * strike_y).sin());
         }
@@ -577,6 +705,157 @@ pub(super) fn lower_acoustic_duct_family(
     let mut recorder = ProvenanceRecorder::default();
     let inertance = acoustic_param(ctx.member, "acoustic_inertance_kg_m4", &mut recorder)?;
     let resistance = acoustic_param(ctx.member, "viscothermal_resistance", &mut recorder)?;
+
+    // Multi-mode standing-wave SoA ModalBank fusion in FluidPressureFlux domain
+    // when `mode_count >= 2` is declared on a duct member (open-open harmonic
+    // series `n * f_1` when `end_condition = 0`, closed-open quarter-wave odd
+    // harmonics `(2n - 1) * f_1` when `end_condition = 1`, and optional Pierce
+    // (1981) sec. 10-4 `sqrt(f_n / f_1)` viscothermal wall-loss scaling).
+    if let Some(mode_count) = acoustic_mode_count(ctx.member, &scope, &mut recorder)?
+        && mode_count >= 2
+    {
+        if !(inertance.is_finite() && inertance > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("acoustic_inertance_kg_m4 must be positive finite, got {inertance}"),
+            });
+        }
+        if !(resistance.is_finite() && resistance >= 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "viscothermal_resistance must be non-negative finite, got {resistance}"
+                ),
+            });
+        }
+        let fundamental_hz = acoustic_param(ctx.member, "fundamental_frequency_hz", &mut recorder)?;
+        if !(fundamental_hz.is_finite() && fundamental_hz > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "fundamental_frequency_hz must be positive finite, got {fundamental_hz}"
+                ),
+            });
+        }
+        let closed_open = acoustic_optional_binary_flag(
+            ctx.member,
+            "end_condition",
+            false,
+            &scope,
+            &mut recorder,
+        )?;
+        let sqrt_loss = acoustic_optional_binary_flag(
+            ctx.member,
+            "viscothermal_sqrt_scaling",
+            true,
+            &scope,
+            &mut recorder,
+        )?;
+        let is_coupled = ctx.member.coupled_to.is_some();
+        let omega1 = 2.0 * PI * fundamental_hz;
+        let k1 = inertance * omega1 * omega1;
+        recorder.record_declared_field(
+            "acoustic_stiffness_1",
+            k1,
+            Dims([-4, 1, -2, 0, 0, 0]),
+            &scope,
+            "acoustic_inertance_kg_m4 * (2 * pi * fundamental_frequency_hz)^2",
+        );
+
+        let mut masses = Vec::with_capacity(mode_count);
+        let mut stiffnesses = Vec::with_capacity(mode_count);
+        let mut dampings = Vec::with_capacity(mode_count);
+        let mut participation = Vec::with_capacity(mode_count * if is_coupled { 2 } else { 1 });
+        for n in 1..=mode_count {
+            let ratio = if closed_open {
+                (2 * n - 1) as f64
+            } else {
+                n as f64
+            };
+            let kn = k1 * ratio * ratio;
+            let rn = if sqrt_loss {
+                resistance * ratio.sqrt()
+            } else {
+                resistance
+            };
+            if !(kn.is_finite() && rn.is_finite()) {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!("duct mode {n} stiffness/resistance overflowed f64"),
+                });
+            }
+            masses.push(inertance);
+            stiffnesses.push(kn);
+            dampings.push(rn);
+            participation.push(1.0);
+        }
+        if is_coupled {
+            for n in 1..=mode_count {
+                let sign = if closed_open {
+                    if n % 2 == 1 { 1.0 } else { -1.0 }
+                } else if n % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                participation.push(sign);
+            }
+        }
+        let bank = crate::elements::ModalBank::new(
+            PortKind::FluidPressureFlux,
+            masses,
+            stiffnesses,
+            dampings,
+            participation,
+        )
+        .map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+        let state = bank.zero_state();
+        let has_heat = bank.has_heat();
+        let bank_name = format!("{}.modal_bank", ctx.member.name);
+        let bank_node = graph.add_with_tangent_and_residual(&bank_name, None, bank, state)?;
+        let bank_p0 = graph.port(bank_node, "p0")?;
+        let is_coupled_target = ctx
+            .spec
+            .members
+            .iter()
+            .any(|other| other.coupled_to.as_deref() == Some(ctx.member.name.as_str()));
+        if let Some(target_name) = &ctx.member.coupled_to {
+            let target_port =
+                ctx.member_ports
+                    .get(target_name)
+                    .copied()
+                    .ok_or_else(|| LoweringError::Invalid {
+                        item: scope.clone(),
+                        detail: format!(
+                            "coupled acoustic member '{target_name}' has not been lowered yet"
+                        ),
+                    })?;
+            let bank_p1 = graph.port(bank_node, "p1")?;
+            graph.attach_common_flow(bank_p1, target_port, 1.0);
+        }
+        if !is_coupled_target {
+            graph.bind_zero_boundary(bank_p0);
+        }
+        if has_heat {
+            let b_heat = graph.port(bank_node, "heat")?;
+            graph.add_heat_route(
+                b_heat,
+                Vec::new(),
+                Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+                RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+            );
+        }
+        let (property_receipts, parameter_sources) = recorder.finish();
+        return Ok(LoweredAcousticMemberOutput {
+            created_nodes: vec![bank_name],
+            exposed_port: Some(bank_p0),
+            property_receipts,
+            parameter_sources,
+        });
+    }
 
     let l_name = format!("{}.inertance", ctx.member.name);
     let r_name = format!("{}.resistance", ctx.member.name);

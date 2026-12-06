@@ -4334,3 +4334,296 @@ fn acoustic_coupled_multimode_string_to_plate_and_cavity_fuse_to_modal_banks() {
         .insert("fundamental_frequency_hz".to_owned(), (0.0, FREQUENCY));
     assert!(registry.lower_acoustic_spec(&bad_cavity, &cards).is_err());
 }
+
+#[test]
+fn acoustic_stiff_string_dispersion_and_multi_mode_duct_oracles() {
+    let cards = CardStore::new();
+    let registry = LoweringRegistry::with_kernel_defaults();
+    let dimensionless = Dims([0, 0, 0, 0, 0, 0]);
+    let time_dims = Dims([0, 0, 1, 0, 0, 0]);
+    let ei_dims = Dims([3, 1, -2, 0, 0, 0]);
+    let inertance_dims = Dims([-4, 1, 0, 0, 0, 0]);
+    let compliance_dims = Dims([4, -1, 2, 0, 0, 0]);
+    let pi = std::f64::consts::PI;
+
+    // Steinway Model D A3 (MIDI 57) from Chabassier & Durufle (2012) RT-0425:
+    // L = 0.773 m, d = 1.027 mm, E = 2.02e11 Pa, rho = 7850 kg/m^3, T = 755 N.
+    let length_m = 0.773_f64;
+    let diameter_m = 1.027e-3_f64;
+    let young_pa = 2.02e11_f64;
+    let rho = 7850.0_f64;
+    let tension_n = 755.0_f64;
+    let area = 0.25 * pi * diameter_m * diameter_m;
+    let linear_density = rho * area;
+    let moment_i = pi * diameter_m.powi(4) / 64.0;
+    let ei = young_pa * moment_i;
+    let expected_b = pi * pi * ei / (tension_n * length_m * length_m);
+    let f1_ideal = 0.5 / length_m * (tension_n / linear_density).sqrt();
+    let beta_kv = 5.0e-7_f64;
+
+    let stiff_spec = AcousticAssemblySpec {
+        name: "steinway_a3_stiff_string".to_owned(),
+        sample_rate_hz: 96_000,
+        ambient_temperature_k: 293.15,
+        ambient_pressure_pa: 101_325.0,
+        members: vec![AcousticMemberSpec {
+            name: "a3".to_owned(),
+            family: "string".to_owned(),
+            material_card: None,
+            parameters: BTreeMap::from([
+                ("length_m".to_owned(), (length_m, LENGTH)),
+                ("tension_n".to_owned(), (tension_n, FORCE)),
+                (
+                    "linear_density_kg_m".to_owned(),
+                    (linear_density, Dims([-1, 1, 0, 0, 0, 0])),
+                ),
+                ("modal_damping_n_s_m".to_owned(), (0.0, DAMPING)),
+                ("bending_stiffness_n_m2".to_owned(), (ei, ei_dims)),
+                ("stiffness_damping_s".to_owned(), (beta_kv, time_dims)),
+                ("mode_count".to_owned(), (16.0, dimensionless)),
+                ("pluck_fraction".to_owned(), (0.093 / length_m, dimensionless)),
+            ]),
+            coupled_to: None,
+        }],
+    };
+    let mut lowered_string = registry
+        .lower_acoustic_spec(&stiff_spec, &cards)
+        .expect("stiff A3 string lowers cleanly");
+    let receipt_b = lowered_string.receipt.acoustic_members[0]
+        .parameter_sources
+        .iter()
+        .find(|r| r.parameter == "inharmonicity_b")
+        .expect("derived inharmonicity_b recorded in provenance receipt")
+        .value;
+    assert!((receipt_b - expected_b).abs() <= 1.0e-15);
+
+    // Measure emergent mode-16 oscillation against exact implicit-midpoint dispersion
+    // by displacing mode 1 and mode 16 and stepping with undamped stiffness check first.
+    let mut undamped_spec = stiff_spec.clone();
+    undamped_spec.members[0]
+        .parameters
+        .remove("stiffness_damping_s");
+    let mut undamped = registry
+        .lower_acoustic_spec(&undamped_spec, &cards)
+        .expect("undamped stiff A3 lowers cleanly");
+    let sid = undamped.node_map["a3.modal_bank"];
+    {
+        let mut st = fs_system::elements::ModalBankState::zeros(16);
+        st.displacement[0] = 1.0e-4;
+        st.displacement[15] = 1.0e-4;
+        undamped.system.set_accepted_state(sid, st).unwrap();
+    }
+    let gate = CancelGate::new();
+    let dt = 1.0 / 192_000.0;
+    let steps = 60_usize;
+    for _ in 0..steps {
+        with_cx(&gate, |cx| undamped.system.step(dt, cx).unwrap());
+    }
+    let st_after = undamped
+        .system
+        .state::<fs_system::elements::ModalBankState>(sid)
+        .unwrap();
+    let t_total = steps as f64 * dt;
+    let w1_exact = 2.0 * pi * f1_ideal * (1.0 + expected_b).sqrt();
+    let w16_exact = 2.0 * pi * 16.0 * f1_ideal * (1.0 + 256.0 * expected_b).sqrt();
+    let w1_mid = (2.0 / dt) * (0.5 * w1_exact * dt).atan();
+    let w16_mid = (2.0 / dt) * (0.5 * w16_exact * dt).atan();
+    assert!(
+        (st_after.displacement[0] - 1.0e-4 * (w1_mid * t_total).cos()).abs() <= 1.0e-15,
+        "mode 1 must track stiff Euler-Bernoulli midpoint solution"
+    );
+    assert!(
+        (st_after.displacement[15] - 1.0e-4 * (w16_mid * t_total).cos()).abs() <= 1.0e-14,
+        "mode 16 must reflect +53 cents inharmonic stretch (B={expected_b:.6e})"
+    );
+    assert!(undamped.system.ledger().energy_residual_j().abs() <= 1.0e-13);
+
+    // With Kelvin-Voigt stiffness damping, mode 16 must decay strictly faster than mode 1.
+    let did = lowered_string.node_map["a3.modal_bank"];
+    {
+        let mut st = fs_system::elements::ModalBankState::zeros(16);
+        st.displacement[0] = 1.0e-4;
+        st.displacement[15] = 1.0e-4;
+        lowered_string.system.set_accepted_state(did, st).unwrap();
+    }
+    for _ in 0..200 {
+        with_cx(&gate, |cx| lowered_string.system.step(dt, cx).unwrap());
+    }
+    let st_d = lowered_string
+        .system
+        .state::<fs_system::elements::ModalBankState>(did)
+        .unwrap();
+    let m_mode = 0.5 * linear_density * length_m;
+    let e1_ratio = (0.5 * m_mode * st_d.velocity[0].powi(2)
+        + 0.5 * m_mode * w1_exact.powi(2) * st_d.displacement[0].powi(2))
+        / (0.5 * m_mode * w1_exact.powi(2) * 1.0e-8);
+    let e16_ratio = (0.5 * m_mode * st_d.velocity[15].powi(2)
+        + 0.5 * m_mode * w16_exact.powi(2) * st_d.displacement[15].powi(2))
+        / (0.5 * m_mode * w16_exact.powi(2) * 1.0e-8);
+    assert!(
+        e16_ratio < e1_ratio * 0.9,
+        "Kelvin-Voigt damping must attenuate mode 16 ({e16_ratio}) faster than mode 1 ({e1_ratio})"
+    );
+    assert!(lowered_string.system.ledger().energy_residual_j().abs() <= 1.0e-13);
+
+    // Over-specifying both bending_stiffness_n_m2 and inharmonicity_b must refuse cleanly.
+    let mut over_spec = stiff_spec.clone();
+    over_spec.members[0]
+        .parameters
+        .insert("inharmonicity_b".to_owned(), (expected_b, dimensionless));
+    assert!(registry.lower_acoustic_spec(&over_spec, &cards).is_err());
+
+    // Multi-mode closed-open clarinet bore duct (odd harmonics 1, 3, 5, 7 + Pierce sqrt(f) loss)
+    // coupled to a lumped mouthpiece compliance cavity.
+    let f1_clarinet = 146.83_f64; // D3 concert
+    let l_duct = 4_500.0_f64;
+    let r_duct = 250.0_f64;
+    let duct_spec = AcousticAssemblySpec {
+        name: "clarinet_bore_multimode".to_owned(),
+        sample_rate_hz: 96_000,
+        ambient_temperature_k: 300.15,
+        ambient_pressure_pa: 101_325.0,
+        members: vec![
+            AcousticMemberSpec {
+                name: "mouthpiece".to_owned(),
+                family: "cavity".to_owned(),
+                material_card: None,
+                parameters: BTreeMap::from([(
+                    "acoustic_compliance_m5_n".to_owned(),
+                    (8.0e-11, compliance_dims),
+                )]),
+                coupled_to: None,
+            },
+            AcousticMemberSpec {
+                name: "bore".to_owned(),
+                family: "duct".to_owned(),
+                material_card: None,
+                parameters: BTreeMap::from([
+                    ("acoustic_inertance_kg_m4".to_owned(), (l_duct, inertance_dims)),
+                    ("viscothermal_resistance".to_owned(), (r_duct, dimensionless)),
+                    ("fundamental_frequency_hz".to_owned(), (f1_clarinet, FREQUENCY)),
+                    ("end_condition".to_owned(), (1.0, dimensionless)), // closed-open
+                    ("viscothermal_sqrt_scaling".to_owned(), (1.0, dimensionless)),
+                    ("mode_count".to_owned(), (4.0, dimensionless)),
+                ]),
+                coupled_to: Some("mouthpiece".to_owned()),
+            },
+        ],
+    };
+    let mut lowered_duct = registry
+        .lower_acoustic_spec(&duct_spec, &cards)
+        .expect("multi-mode closed-open duct coupled to cavity lowers cleanly");
+    assert_eq!(
+        lowered_duct.receipt.acoustic_members[1].created_nodes,
+        vec!["bore.modal_bank"]
+    );
+    let bore_id = lowered_duct.node_map["bore.modal_bank"];
+    assert_eq!(
+        lowered_duct
+            .system
+            .state::<fs_system::elements::ModalBankState>(bore_id)
+            .unwrap()
+            .mode_count(),
+        4
+    );
+    for _ in 0..32 {
+        with_cx(&gate, |cx| lowered_duct.system.step(dt, cx).unwrap());
+    }
+    assert!(lowered_duct.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // Uncoupled undamped closed-open duct must verify exact odd-harmonic ratio f_2 / f_1 = 3.
+    let free_clarinet = AcousticAssemblySpec {
+        name: "clarinet_bore_free".to_owned(),
+        sample_rate_hz: 192_000,
+        ambient_temperature_k: 300.15,
+        ambient_pressure_pa: 101_325.0,
+        members: vec![AcousticMemberSpec {
+            name: "bore".to_owned(),
+            family: "duct".to_owned(),
+            material_card: None,
+            parameters: BTreeMap::from([
+                ("acoustic_inertance_kg_m4".to_owned(), (l_duct, inertance_dims)),
+                ("viscothermal_resistance".to_owned(), (0.0, dimensionless)),
+                ("fundamental_frequency_hz".to_owned(), (f1_clarinet, FREQUENCY)),
+                ("end_condition".to_owned(), (1.0, dimensionless)),
+                ("mode_count".to_owned(), (4.0, dimensionless)),
+            ]),
+            coupled_to: None,
+        }],
+    };
+    let mut free_low = registry.lower_acoustic_spec(&free_clarinet, &cards).unwrap();
+    let fbid = free_low.node_map["bore.modal_bank"];
+    {
+        let mut st = fs_system::elements::ModalBankState::zeros(4);
+        st.displacement[0] = 1.0e-6;
+        st.displacement[1] = 1.0e-6; // 3 * f1
+        st.displacement[2] = 1.0e-6; // 5 * f1
+        free_low.system.set_accepted_state(fbid, st).unwrap();
+    }
+    for _ in 0..80 {
+        with_cx(&gate, |cx| free_low.system.step(dt, cx).unwrap());
+    }
+    let st_b = free_low
+        .system
+        .state::<fs_system::elements::ModalBankState>(fbid)
+        .unwrap();
+    let t_b = 80.0 * dt;
+    for (idx, odd) in [(0usize, 1.0_f64), (1, 3.0), (2, 5.0)] {
+        let w = 2.0 * pi * odd * f1_clarinet;
+        let w_mid = (2.0 / dt) * (0.5 * w * dt).atan();
+        assert!(
+            (st_b.displacement[idx] - 1.0e-6 * (w_mid * t_b).cos()).abs() <= 1.0e-16,
+            "closed-open mode {idx} must oscillate at harmonic {odd}*f1"
+        );
+    }
+
+    // Damped closed-open duct with Pierce sqrt(f) scaling: mode 3 (5*f1) must decay
+    // faster than mode 1 (1*f1) at rate ratio sqrt(5).
+    let mut damped_clarinet = free_clarinet.clone();
+    damped_clarinet.members[0]
+        .parameters
+        .insert("viscothermal_resistance".to_owned(), (1.5e6, dimensionless));
+    let mut damped_low = registry
+        .lower_acoustic_spec(&damped_clarinet, &cards)
+        .unwrap();
+    let dbid = damped_low.node_map["bore.modal_bank"];
+    {
+        let mut st = fs_system::elements::ModalBankState::zeros(4);
+        st.displacement[0] = 1.0e-6;
+        st.displacement[2] = 1.0e-6;
+        damped_low.system.set_accepted_state(dbid, st).unwrap();
+    }
+    for _ in 0..160 {
+        with_cx(&gate, |cx| damped_low.system.step(dt, cx).unwrap());
+    }
+    let st_db = damped_low
+        .system
+        .state::<fs_system::elements::ModalBankState>(dbid)
+        .unwrap();
+    let wd0 = 2.0 * pi * f1_clarinet;
+    let wd2 = 2.0 * pi * 5.0 * f1_clarinet;
+    let ed0_ratio = (0.5 * l_duct * st_db.velocity[0].powi(2)
+        + 0.5 * l_duct * wd0.powi(2) * st_db.displacement[0].powi(2))
+        / (0.5 * l_duct * wd0.powi(2) * 1.0e-12);
+    let ed2_ratio = (0.5 * l_duct * st_db.velocity[2].powi(2)
+        + 0.5 * l_duct * wd2.powi(2) * st_db.displacement[2].powi(2))
+        / (0.5 * l_duct * wd2.powi(2) * 1.0e-12);
+    assert!(
+        ed2_ratio < ed0_ratio * 0.9,
+        "Pierce sqrt(f) loss must attenuate 5*f1 ({ed2_ratio}) faster than f1 ({ed0_ratio})"
+    );
+    assert!(damped_low.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // Invalid duct end_condition and viscothermal_sqrt_scaling must refuse cleanly.
+    let mut bad_end = free_clarinet.clone();
+    bad_end.members[0]
+        .parameters
+        .insert("end_condition".to_owned(), (2.0, dimensionless));
+    assert!(registry.lower_acoustic_spec(&bad_end, &cards).is_err());
+
+    let mut bad_loss = free_clarinet.clone();
+    bad_loss.members[0]
+        .parameters
+        .insert("viscothermal_sqrt_scaling".to_owned(), (0.5, dimensionless));
+    assert!(registry.lower_acoustic_spec(&bad_loss, &cards).is_err());
+}
