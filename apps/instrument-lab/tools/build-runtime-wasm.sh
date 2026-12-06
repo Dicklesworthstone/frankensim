@@ -68,6 +68,10 @@ if [[ "$MODE" == "web" ]]; then
   if [[ ! "$WORKER_SOURCE" -ef "$OUT_DIR/worker.js" ]]; then
     cp "$WORKER_SOURCE" "$OUT_DIR/worker.js"
   fi
+  EXPLORER_SOURCE="$REPO_ROOT/apps/instrument-lab/public/live/assembly/explorer-worker.js"
+  if [[ ! "$EXPLORER_SOURCE" -ef "$OUT_DIR/explorer-worker.js" ]]; then
+    cp "$EXPLORER_SOURCE" "$OUT_DIR/explorer-worker.js"
+  fi
   cp "$REPO_ROOT/examples/assemblies/drum_strike.fsim" "$OUT_DIR/drum_strike.fsim"
   cp "$REPO_ROOT/crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk" \
      "$OUT_DIR/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk"

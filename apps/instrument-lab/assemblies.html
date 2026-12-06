@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Assembly explorer · FrankenSim</title>
+  <meta name="description" content="Run a FrankenSim assembly in your browser, change its declared inputs, and inspect physical probes and conservation accounts." />
+</head>
+<body>
+  <main>
+    <a class="back" href="./index.html">← Instrument lab</a>
+    <header>
+      <p class="eyebrow">FrankenSim · Live assemblies</p>
+      <h1>Explore a physical system.</h1>
+      <p>Load an assembly, change its declared inputs, and follow its probes. Each step runs the shared native solver in your browser.</p>
+    </header>
+    <section aria-labelledby="load-heading">
+      <h2 id="load-heading">Choose an assembly</h2>
+      <div class="load-grid">
+        <label>Example
+          <select id="example">
+            <option value="oscillator">Forced oscillator</option>
+            <option value="thermal">Two bodies exchanging heat</option>
+            <option value="custom">Your assembly and material packs</option>
+          </select>
+        </label>
+        <label>Precision
+          <select id="precision"><option value="f64">64-bit</option><option value="f32">32-bit</option><option value="mixed">Mixed</option></select>
+        </label>
+      </div>
+      <div id="files" class="load-grid" hidden>
+        <label>Assembly (.fsim)<input id="assembly-file" type="file" accept=".fsim" /></label>
+        <label>Material and interface packs<input id="pack-files" type="file" accept=".fsmatpk,.fsmcdpk,.fsintpk" multiple /></label>
+        <p class="hint">Files stay in this browser. After loading, set a step duration suitable for your assembly; microphone assemblies require their declared mechanics clock.</p>
+      </div>
+      <button id="load" type="button">Load assembly</button>
+      <p id="status" role="status" aria-live="polite">Choose an example or load your own .fsim and its packs.</p>
+    </section>
+    <section aria-labelledby="run-heading">
+      <h2 id="run-heading">Run and inspect</h2>
+      <p id="assembly-name">No assembly loaded</p>
+      <div class="transport">
+        <label>Step duration (seconds)<input id="dt" type="number" value="0.001" min="0" step="any" disabled /></label>
+        <button id="step" type="button" disabled>Step once</button>
+        <button id="run" type="button" disabled>Run</button>
+        <button id="pause" type="button" disabled>Pause</button>
+        <button id="reset" type="button" disabled>Reset</button>
+      </div>
+      <p class="hint">Run advances in small batches. Pause finishes the current batch. Reset restores the initial state and input defaults.</p>
+      <dl class="metrics">
+        <div><dt>Simulation time</dt><dd id="time">—</dd></div>
+        <div><dt>Accepted steps</dt><dd id="steps">—</dd></div>
+        <div><dt>Energy residual</dt><dd id="residual">—</dd></div>
+        <div><dt>Dissipated energy</dt><dd id="dissipated">—</dd></div>
+        <div><dt>Generated entropy</dt><dd id="entropy">—</dd></div>
+      </dl>
+      <h3>Declared inputs</h3>
+      <div id="inputs"><p class="hint">Inputs appear after loading.</p></div>
+      <h3>Physical probes</h3>
+      <div class="table-wrap">
+        <table><thead><tr><th>Probe</th><th>Target</th><th>Value</th><th>Unit</th></tr></thead><tbody id="probes"></tbody></table>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/src/assemblyExplorer.ts"></script>
+</body>
+</html>

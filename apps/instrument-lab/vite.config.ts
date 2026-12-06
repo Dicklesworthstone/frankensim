@@ -99,7 +99,14 @@ function versionedLive(): Plugin {
 // are plain static files under public/live and never pass through the bundler.
 export default defineConfig({
   plugins: [versionedLive(), assetHashes()],
-  build: { target: "es2022", sourcemap: false, chunkSizeWarningLimit: 900 },
+  build: {
+    target: "es2022",
+    sourcemap: false,
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      input: { main: resolve(here, "index.html"), assemblies: resolve(here, "assemblies.html") },
+    },
+  },
   // The page imports the drum and cymbal descriptions verbatim from the repo (?raw). The watcher skips the
   // engines' cargo targets (GBs) and the build outputs: watching them kept an idle dev server near a full core.
   server: {
