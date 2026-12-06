@@ -5136,19 +5136,25 @@ impl System {
                 }
                 for (position, &node) in nodes.iter().enumerate() {
                     // In the first pass, a component that finding the line
-                    // proposed, at bit for bit the inputs it holds now, is not
-                    // proposed again: its accepted state and the step are the
-                    // same (states change only when a step is published), and a
-                    // proposal is pure (fs-ports: equal arguments give
-                    // bitwise-equal results), so its candidate, outputs and
-                    // receipt are already this proposal's. Only a component
-                    // that declares its tangent: differencing a component
-                    // overwrites its candidate. The line component's inputs
-                    // were moved by `release`; it was not proposed there.
+                    // probed via `probe_in_block`, at bit for bit the inputs it
+                    // holds now, is not probed again: its accepted state and the
+                    // step are the same (states change only when a step is
+                    // published), and a proposal is pure (fs-ports: equal
+                    // arguments give bitwise-equal results), so its outputs are
+                    // already this step's. A zero-unknown `StageResidual` owner
+                    // still has its candidate state and receipt deferred until
+                    // `accept_condensed_zero_unknown` on convergence, so keep
+                    // `condensed_pending` set even when skipped here. Only a
+                    // component that declares its tangent: differencing a
+                    // component overwrites its candidate. The line component's
+                    // inputs were moved by `release`; it was not proposed there.
                     if first_pass
                         && !found.proposed.is_empty()
                         && found.repeats(position, &self.inputs[self.node_inputs(node)])
                     {
+                        if self.is_condensed_zero_unknown(node) {
+                            condensed_pending = true;
+                        }
                         continue;
                     }
                     if self.has_active_budgets() || self.step_tracker.diag_enabled {

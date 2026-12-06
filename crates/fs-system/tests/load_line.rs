@@ -6929,3 +6929,74 @@ fn multi_line_solve_failure_names_the_failing_component() {
     );
     assert_eq!(system.steps(), 0);
 }
+
+#[test]
+fn load_line_repeats_still_accepts_zero_unknown_stage_residual_components() {
+    // Constant-acceleration segment leaves the stuck belt force bitwise equal
+    // from step 1 to step 2 so `found.repeats` skips re-probing `belt` on the
+    // first pass. Because `find_line` probed via `StageResidual::residual`,
+    // `solve_lent` must still commit `stage_accept` on convergence or `audit_step`
+    // compares step 2's outputs against step 1's stale candidate & receipt (3:1).
+    let wave = Waveform::table(vec![
+        (0.0, 0.0),
+        (0.2, 0.6),
+        (0.4, -0.6),
+        (0.8, -0.6),
+    ])
+    .unwrap();
+    let mut builder = SystemBuilder::new();
+    let block = builder
+        .add_with_tangent_and_stage_residual(
+            "block",
+            Mass::new(1.0).unwrap(),
+            Motion {
+                position_m: 0.0,
+                velocity_m_s: 0.0,
+            },
+        )
+        .unwrap();
+    let belt = builder
+        .add_with_tangent_and_stage_residual(
+            "belt",
+            FlowSource::new(wave).publishing(),
+            SourceAccount::default(),
+        )
+        .unwrap();
+    let law = Slider::new(10.0, 0.5, 0.2).unwrap().told(SliderEnd::B);
+    let friction = builder.add_on_line("friction", law, Slip::stuck()).unwrap();
+    let heat = builder
+        .add_with_tangent_and_stage_residual("heat", HeatCapacity::new(50.0).unwrap(), 300.0)
+        .unwrap();
+    builder
+        .bond(port(&builder, block, "p"), port(&builder, friction, "a"))
+        .unwrap();
+    builder
+        .bond(port(&builder, belt, "p"), port(&builder, friction, "b"))
+        .unwrap();
+    builder
+        .signal(
+            port(&builder, belt, "span"),
+            port(&builder, friction, "span_b"),
+        )
+        .unwrap();
+    let warmth = port(&builder, friction, "heat");
+    builder
+        .bond(warmth, port(&builder, heat, "heat"))
+        .unwrap();
+    let mut system = builder.seal().unwrap();
+    assert!(system.guess(warmth, &[300.0]));
+    let dt = 0.002;
+    for step in 0..400 {
+        with_cx(|cx| system.step(dt, cx)).unwrap();
+        if step == 99 {
+            let s: &Motion = system.state(block).unwrap();
+            assert!((s.velocity_m_s - 0.6).abs() <= 1e-12, "at 0.2s got {}", s.velocity_m_s);
+            let t: &f64 = system.state(heat).unwrap();
+            assert!((*t - 300.0).abs() <= 1e-12, "at 0.2s temp got {t}");
+        }
+    }
+    let state: &Motion = system.state(block).unwrap();
+    assert!((state.velocity_m_s + 0.6).abs() <= 1e-12, "got {}", state.velocity_m_s);
+    let temp: &f64 = system.state(heat).unwrap();
+    assert!(*temp > 300.003, "expected slip heating > 300.003 K, got {temp}");
+}

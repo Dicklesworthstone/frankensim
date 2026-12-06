@@ -603,3 +603,37 @@ fn gas_cavity_modal_tuning_study_hits_target_frequency_with_verdict_table() {
     assert!(rep_json.contains("\"optimum_qoi_budget\":{"));
     assert!(rep_json.contains("\"ruchardt_freq\""));
 }
+
+#[test]
+fn assembly_study_accepts_leading_semicolon_comments_and_blank_lines() {
+    let root = repo_root();
+    let original =
+        std::fs::read_to_string(root.join("examples/studies/gas_cavity_modal_tuning.fsim"))
+            .unwrap();
+    let commented = format!(
+        "\n;; Leading banner comment\n  ; Indented comment before root form\n\n{original}"
+    );
+    let dir = scratch_dir("leading-comments");
+    let study = dir.join("commented_study.fsim");
+    std::fs::write(&study, commented).unwrap();
+    let ledger = dir.join("study.db");
+
+    let out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        study.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.exit_code,
+        exit::SUCCESS,
+        "commented assembly-study should not fall through to study-wrong-root: {}",
+        out.stderr
+    );
+    assert!(
+        out.stdout.contains("\"study_status\":\"completed\""),
+        "{}",
+        out.stdout
+    );
+}
