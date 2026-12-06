@@ -54,6 +54,8 @@
 
 pub mod accelerators;
 pub mod adapter_policy;
+/// Instrument bake-off protocol and content-addressed receipt schema (moved from `fs-couple`, `.10.3`).
+pub mod bakeoff;
 pub mod certificate_regimes;
 pub mod claim_router;
 /// Cross-repository compatibility suite and release-train protocol.
@@ -75,6 +77,8 @@ pub mod program_metrics;
 pub mod program_risks;
 pub mod proposals;
 pub mod ratification;
+/// Instrument claim/menu/budget image selector and deterministic receipts (moved from `fs-couple`, `.10.3`).
+pub mod selector;
 pub mod traceability;
 pub mod traceability_fs;
 pub mod traceability_join;

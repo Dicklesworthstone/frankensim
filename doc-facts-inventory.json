@@ -6648,6 +6648,7 @@
     "crates/fs-system/tests/lowering_registry/mbd_sources.rs",
     "crates/fs-system/tests/lowering_registry/thermal_contact.rs",
     "crates/fs-system/tests/mass_accounting.rs",
+    "crates/fs-system/tests/mechanism_components.rs",
     "crates/fs-system/tests/modal_cavity_slice.rs",
     "crates/fs-system/tests/modal_plate_slice.rs",
     "crates/fs-system/tests/modal_strike_slice.rs",

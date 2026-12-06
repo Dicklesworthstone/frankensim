@@ -118,7 +118,7 @@ pub mod body_assembly;
 /// Original-coordinate tensor-Prony shell loading and coherent acoustic receivers.
 pub mod tensor_shell_radiation;
 #[cfg(feature = "frozen-audio-unreached")]
-pub mod bakeoff;
+pub use fs_govern::bakeoff;
 /// Source-owned shell resonances retaining the original complex BEM pressure equations.
 pub mod bem_loaded_modes;
 /// Prepared force participation and analytic gas/material pole derivatives.
@@ -358,7 +358,7 @@ pub mod scenario_velocity;
 #[path = "legacy/scenario_wall_velocity.rs"]
 pub mod scenario_wall_velocity;
 #[cfg(feature = "frozen-audio-unreached")]
-pub mod selector;
+pub use fs_govern::selector;
 /// Independent characterized sheet bending and inertia on the original DKT owner.
 #[cfg(feature = "frozen-thermo-solids")]
 pub mod sheet_plate;

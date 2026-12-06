@@ -119,6 +119,33 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::rigid_body_torque_free_precession_temporal_order"
     },
     {
+      "component": "fs_mbd::component::mechanisms::BacklashMesh",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.002223,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/mechanism_components.rs::backlash_mesh_conformance_zero_alloc_deadband_crossing_and_order_oracle"
+    },
+    {
+      "component": "fs_mbd::component::mechanisms::CompliantGearMesh",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999490,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/mechanism_components.rs::compliant_gear_mesh_conformance_zero_alloc_and_damped_geared_flywheel_oracle"
+    },
+    {
+      "component": "fs_mbd::component::mechanisms::DryClutch",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000357,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/mechanism_components.rs::dry_clutch_conformance_zero_alloc_and_flywheel_spinup_equal_momentum_oracle"
+    },
+    {
       "component": "fs_mbd::component::network::ViscousNetwork",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

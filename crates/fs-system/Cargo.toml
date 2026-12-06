@@ -13,9 +13,11 @@ layer = "L3"
 [features]
 # Owner slices: tests that compose real physics owners on the kernel. Off by
 # default so that the kernel's own tests build nothing but the kernel.
-slices = ["process-slices", "fs-gas/component", "dep:fs-contact", "dep:fs-dcontact", "dep:fs-em", "dep:fs-material", "dep:fs-mbd", "dep:fs-thermal", "dep:fs-tribo"]
+slices = ["process-slices", "mbd-slices", "fs-gas/component", "dep:fs-contact", "dep:fs-dcontact", "dep:fs-em", "dep:fs-material", "dep:fs-thermal", "dep:fs-tribo"]
 # Lightweight process unit-operation slice (fs-gas ReactionVolume/MembraneSeparator + fs-porous AdsorptionBed).
 process-slices = ["dep:fs-gas", "fs-gas/process-component", "dep:fs-porous"]
+# Lightweight MBD mechanism slice (fs-mbd rotational gear/backlash/clutch Components).
+mbd-slices = ["dep:fs-mbd"]
 # Source-owned nonlinear electrical storage; keeps the default kernel small.
 constitutive = ["dep:fs-phs"]
 # Complete source-owned port-Hamiltonian blocks with a physical heat outlet.
@@ -166,6 +168,10 @@ required-features = ["slices", "plate-slices", "conduction-slices"]
 [[test]]
 name = "process_owner_migration"
 required-features = ["process-slices"]
+
+[[test]]
+name = "mechanism_components"
+required-features = ["mbd-slices"]
 
 [lints]
 workspace = true

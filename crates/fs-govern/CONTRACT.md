@@ -1264,3 +1264,19 @@ No-claim boundaries:
   execute those commands or inspect the checkouts, so the fixture cannot prove
   its own report. A green record is also not a published pin:
   `constellation.lock` publication remains an external, fail-closed step.
+
+## Instrument selector and bake-off receipt governance (`frankensim-rc-1109-root-3gc12.10.3`)
+
+- **`selector` (`src/selector.rs`, 1,130 lines):** Moved verbatim from `fs-couple`
+  into `fs-govern` (`layer = "UTIL"`). Parses `instrument-claims.json` snapshots
+  (`REGISTRY_SCHEMA_V1`), enforces D19/D25 admission and pre-gated CPU-panic
+  fallback rules, and emits deterministic `fs-blake3` content-addressed
+  `SelectionReceipt` (`SELECTION_RECEIPT_SCHEMA`) records with zero physics.
+- **`bakeoff` (`src/bakeoff.rs`, 697 lines):** Moved verbatim from `fs-couple`
+  into `fs-govern` (`layer = "UTIL"`). Encodes D21 menu-preserving bake-off
+  verdicts (`BakeoffOutcome::{KeepBoth, KeepSubset, RefuseNewcomer}`) and
+  canonical `fs-blake3` content-addressed `BakeoffReceipt` (`BAKEOFF_SCHEMA_LINE`)
+  artifacts with zero physics and zero external runtime dependencies beyond
+  `fs-blake3`.
+- Editing either governance module now rebuilds only `fs-govern` (`UTIL`,
+  sibling-free cone) rather than 1M-line `fs-couple`.

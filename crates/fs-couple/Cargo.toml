@@ -67,6 +67,7 @@ fs-flux = { path = "../fs-flux", optional = true, default-features = false }
 fs-ga = { path = "../fs-ga" }
 fs-gas = { path = "../fs-gas", optional = true, features = ["experimental-euler"] }
 fs-geom = { path = "../fs-geom" }
+fs-govern = { path = "../fs-govern" }
 fs-ivl = { path = "../fs-ivl" }
 fs-iface = { path = "../fs-iface" }
 fs-la = { path = "../fs-la" }

@@ -17,6 +17,29 @@
 
 ## New sections (newest first)
 
+### Governance moved to `fs-govern` and misplaced mechanisms moved to `fs-mbd` (`frankensim-rc-1109-root-3gc12.10.3`)
+
+- **Governance relocated out of `fs-couple`:** `selector` (1,130 lines) and `bakeoff`
+  (697 lines) — pure `fs-blake3`-only claim/menu/bake-off receipt governance containing zero
+  physics — now live in Layer `UTIL` `crates/fs-govern/src/{selector,bakeoff}.rs` and are
+  re-exported at `fs_couple::{selector,bakeoff}` under `frozen-audio-unreached` for backwards
+  compatibility. The old files in `crates/fs-couple/src/{selector,bakeoff}.rs` are retained as
+  3-line uncompiled archival stubs pending owner written deletion approval under `AGENTS.md`
+  RULE 1 (net `-1,821` lines and `-2` `*Error` types in `fs-couple/src`).
+- **Mechanism elements relocated out of `fs-time` to `fs-mbd` as Components:**
+  `fs_mbd::component::mechanisms::{CompliantGearMesh, BacklashMesh, DryClutch}` implement
+  zero-allocation `fs_ports::Component` v1 rotational gear compliance, finite-gap asymmetric
+  backlash (with compression-only flank dashpots and exact discrete-gradient energy closure),
+  and finite-capacity dry shaft friction clutches (`crates/fs-system/tests/mechanism_components.rs`).
+- **Pack-split architecture decision record (`.10.3` Do 1–2):**
+  1. The universal composition kernel is already split out into Layer `L3` `crates/fs-system/`
+     (established at `4763fba7cb`), with domain-specific commercial kitchen Components already
+     split out into standalone `crates/fs-kitchen/` (`.10.6`).
+  2. Per Owner Ruling 2026-11-11 (`.6.1`/`.9.1`) and 2026-11-13 (`.10.5`), the retained
+     legacy pairing corpus in `fs-couple` is segregated intact to `legacy/fs-couple` rather than
+     shattered into legacy pairing packs, while live acoustic/instrument Components land under
+     `.12.5` in their L3 physics owners (`fs-nlmodal`, `fs-plate`, `fs-duct`, `fs-bem`, `fs-gas`).
+
 ### Field-fluid and exotic coupling dispositions (`frankensim-rc-1109-root-3gc12.9.6`)
 
 Every module in the `.9.6` field-fluid and exotic coupling scope has a recorded disposition

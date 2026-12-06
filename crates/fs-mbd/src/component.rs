@@ -32,6 +32,8 @@
 //! energy. Both take a body torque on an opt-in `torque<i>` port, with the
 //! same meaning as the `torque` port here.
 
+/// Rotational gear-mesh, backlash, and dry-clutch mechanism Components.
+pub mod mechanisms;
 /// A damped rigid-body network behind the Component contract.
 pub mod network;
 /// A rigid-body network with Maxwell memory behind the Component contract.
