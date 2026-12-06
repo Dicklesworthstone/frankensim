@@ -1008,6 +1008,13 @@ There are two routes, and neither is symmetrized, clipped or loaded:
 - `Galerkin` uses the reciprocal P1/P0 velocity ports, within their restricted
   band.
 
+When the Galerkin velocity-port projection reaches a relative transpose
+defect of `1e-12`, remaining frequency work can fund one refinement pass
+using its existing factor. The solver computes a compensated residual of the
+original scaled system, corrects each source field, and repeats the original
+backward and outgoing-flux checks. It projects the corrected fields in
+source order and uses the result when it improves the measured reciprocity.
+
 Each row reports two measured quantities:
 - `reciprocity_defect = ||Z - Z^T||_F / ||Z||_F`;
 - `passivity_margin`, the smallest eigenvalue of `(Z + Z^H)/2` over
