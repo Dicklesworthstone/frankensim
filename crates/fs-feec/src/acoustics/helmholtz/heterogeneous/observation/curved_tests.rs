@@ -213,6 +213,9 @@ fn physical_probe_location_is_bounded_and_samples_only_after_convergence() {
             max_backtracks: 32,
             absolute_tolerance_m: 1e-12,
         };
+        let field = |[x, y, z]: [f64; 3]| C64::new(1.0 + x - 2.0 * y, z + 0.5 * x);
+        let coefficients = physical_affine_field(&fe, &midpoints, field);
+        let pairs: Vec<_> = coefficients.iter().map(|p| [p.re, p.im]).collect();
         let calls = Cell::new(0);
         let mut source = |_, _| {
             calls.set(calls.get() + 1);
@@ -240,6 +243,20 @@ fn physical_probe_location_is_bounded_and_samples_only_after_convergence() {
                 close(actual, expected, 4e-12);
                 assert!((0.0..=1.0).contains(&actual));
             }
+            let pressure = fe
+                .pressure_probe_at_position(0, requested, limits, &mut || false)
+                .unwrap();
+            assert_eq!(pressure.element(), 0);
+            assert_eq!(pressure.position_m(), probe.position_m());
+            assert_eq!(
+                pressure.reference_barycentric(),
+                probe.reference_barycentric()
+            );
+            assert_eq!(
+                pressure.pressure_pa(&pairs).unwrap(),
+                probe.harmonic(&coefficients, 0.7).unwrap().pressure_pa,
+            );
+            assert!(pressure.pressure_pa(&pairs[..1]).is_err());
         }
         let before = calls.get();
         for (point, bad_limits) in [
@@ -279,14 +296,43 @@ fn physical_probe_location_is_bounded_and_samples_only_after_convergence() {
                     .probe_at_position(0, point, bad_limits, &mut source, &mut || false)
                     .is_err()
             );
+            assert!(
+                fe.pressure_probe_at_position(0, point, bad_limits, &mut || false)
+                    .is_err()
+            );
             assert_eq!(calls.get(), before);
         }
         assert!(matches!(
             model.probe_at_position(0, map([0.2, 0.3, 0.1]), limits, &mut source, &mut || true),
             Err(AcousticFeError::Cancelled)
         ));
+        assert!(matches!(
+            fe.pressure_probe_at_position(0, map([0.2, 0.3, 0.1]), limits, &mut || true),
+            Err(AcousticFeError::Cancelled)
+        ));
         assert_eq!(calls.get(), before);
     });
+}
+
+#[test]
+fn affine_pressure_probe_reuses_the_original_coordinate_weights() {
+    let mesh = TetComplex::from_tets(4, vec![[0, 1, 2, 3]]);
+    let fe = HelmholtzFe::new(&mesh, &REFERENCE, 1, MEDIUM).unwrap();
+    let point = [0.2, 0.25, 0.1];
+    let limits = ProbeLocationLimits {
+        max_iterations: 8,
+        max_backtracks: 8,
+        absolute_tolerance_m: 1e-12,
+    };
+    let probe = fe
+        .pressure_probe_at_position(0, point, limits, &mut || false)
+        .unwrap();
+    let values = REFERENCE.map(|[x, y, z]| [1.0 + 2.0 * x, y - z]);
+    let expected = C64::new(1.0 + 2.0 * point[0], point[1] - point[2]);
+    assert!((probe.pressure_pa(&values).unwrap() - expected).abs() < 1e-14);
+    let negated = values.map(|p| p.map(|x| -x));
+    assert!((probe.pressure_pa(&negated).unwrap() + expected).abs() < 1e-14);
+    assert!(probe.pressure_pa(&[[f64::NAN, 0.0]; 4]).is_err());
 }
 
 fn simplex_moment(powers: [u32; 3]) -> f64 {

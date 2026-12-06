@@ -1197,6 +1197,11 @@ conditioning limits for each operator.
 class. Evidence for same-build repeatability follows the individual solver
 contract.
 
+`HelmholtzFe::pressure_probe_at_position` retains the local pressure shape
+weights on the original affine or quadratic element. Its bounded position
+inverse is shared with the heterogeneous observation path. A prepared probe
+reads original complex pressure pairs without assembling a material operator.
+
 **Cancellation.** Pass the caller's cancellation gate into the prepared
 operator where its API supports cancellation. Return cancellation before
 publishing a partial response or certificate.

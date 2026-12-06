@@ -61,6 +61,9 @@ pub use geometry::QuadraticGeometryControls;
 mod pressure_release;
 pub use pressure_release::PressureReleaseModes;
 
+mod pressure_probe;
+pub use pressure_probe::{PreparedPressureProbe, ProbeLocationLimits};
+
 /// Highest element order accepted; `MAX_ORDER + 1` refuses.
 pub const MAX_ORDER: usize = 4;
 /// Most acoustic modes a window may hold; more refuses (the window is never truncated).
