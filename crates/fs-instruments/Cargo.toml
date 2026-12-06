@@ -1,0 +1,34 @@
+[package]
+name = "fs-instruments"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Importable musical instrument engine library modules moved out of fs-couple examples (kettle, bar_strike; bead 3gc12.10.1)."
+
+[package.metadata.frankensim]
+layer = "L3"
+
+[dependencies]
+fs-alloc = { path = "../fs-alloc" }
+fs-bem = { path = "../fs-bem" }
+fs-blake3 = { path = "../fs-blake3" }
+fs-conduction = { path = "../fs-conduction" }
+fs-couple = { path = "../fs-couple" }
+fs-duct = { path = "../fs-duct" }
+fs-exec = { path = "../fs-exec" }
+fs-la = { path = "../fs-la" }
+fs-matdb = { path = "../fs-matdb" }
+fs-material = { path = "../fs-material" }
+fs-math = { path = "../fs-math" }
+fs-modal = { path = "../fs-modal" }
+fs-phs = { path = "../fs-phs" }
+fs-plate = { path = "../fs-plate" }
+fs-qty = { path = "../fs-qty" }
+fs-scenario = { path = "../fs-scenario" }
+fs-solid = { path = "../fs-solid" }
+fs-vfit = { path = "../fs-vfit" }
+
+[lints]
+workspace = true
