@@ -88,10 +88,16 @@ has a bounded queue and bounded work per worker turn; suspended playback cannot
 create an unlimited backlog. A solver refusal stops further rendering and is
 reported to the client.
 
+After Start, **Assembly inputs** exposes the declared scalar sources with their
+native units and target ports. Enter a value and press Enter or leave the field
+to apply it; the field reports acceptance or restores the last accepted value
+on refusal. These controls update the running assembly without rebuilding it.
+
 The focused worker protocol tests run without generated WASM:
 
 ```bash
 node --test apps/instrument-lab/tests/assembly-worker.test.mjs
+node --test apps/instrument-lab/tests/assembly-inputs.test.mjs
 ```
 
 Native/WASM physics parity remains covered separately by

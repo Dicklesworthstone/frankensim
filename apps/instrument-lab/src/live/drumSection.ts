@@ -25,6 +25,7 @@ import {
   type AssemblyDrumSnapshot,
   type AssemblyDrumStats,
 } from './assemblyDrumClient';
+import { mountAssemblyInputs, type AssemblyInputControls } from './assemblyInputs.mjs';
 import { LiveRefusal } from './liveAudio';
 import { DrumStage, type StageMode, type StageView } from './drumStage';
 
@@ -147,6 +148,7 @@ class LiveDrumSection {
   private readonly stageEl: HTMLElement;
   private client: LiveDrumClient | null = null;
   private assemblyClient: AssemblyDrumClient | null = null;
+  private assemblyInputs: AssemblyInputControls | null = null;
   private starting = false;
   private info: DrumInfo | null = null;
   private calibration: DrumCalibration | null = null;
@@ -315,6 +317,8 @@ class LiveDrumSection {
       <div class="refusal ld-refusal" hidden><p></p><pre></pre>
         <button type="button" class="btn sm ld-reset" hidden>Reset the voice</button></div>
     </section>
+
+    <section class="panel ld-assembly-inputs" aria-label="Assembly inputs" hidden></section>
 
     <section class="panel" aria-labelledby="${id}-model">
       <div class="panel-head"><h3 id="${id}-model">Model and clock</h3></div>
@@ -559,13 +563,18 @@ class LiveDrumSection {
     });
     q<HTMLButtonElement>(this.root, '.ld-reset').addEventListener('click', () => {
       if (this.assemblyClient) {
-        void this.assemblyClient.reset().then(() => {
+        const assembly = this.assemblyClient;
+        const inputs = q<HTMLElement>(this.root, '.ld-assembly-inputs');
+        inputs.inert = true;
+        void assembly.reset().then(() => {
+          if (this.assemblyClient !== assembly) return;
+          this.assemblyInputs?.resetToDefaults();
           this.hideRefusal();
           this.strokePeak = 0;
           this.stat('peak', '–');
           this.stage.rest();
-          this.status('The generic assembly runtime was reset to t = 0.');
-        }).catch((error: unknown) => this.refuse(error));
+          this.status('The assembly was reset to t = 0 and its inputs returned to their declared defaults.');
+        }).catch((error: unknown) => this.refuse(error)).finally(() => { inputs.inert = false; });
         return;
       }
       this.enqueue('Resetting…', async (client) => {
@@ -707,6 +716,9 @@ class LiveDrumSection {
         q<HTMLElement>(this.root, '.ld-note').hidden = true;
         for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ld-strike-btn')) b.disabled = false;
         this.setLegacyControlsDisabled(true);
+        const inputs = q<HTMLElement>(this.root, '.ld-assembly-inputs');
+        this.assemblyInputs = mountAssemblyInputs(inputs, assembly);
+        inputs.hidden = false;
         this.buildAssemblyHonesty(assembly);
         this.stage.setStarted(true);
         this.stage.setAim(this.aim[0], this.aim[1], false);
@@ -762,6 +774,11 @@ class LiveDrumSection {
       this.client = null;
     }
     if (this.assemblyClient) {
+      this.assemblyInputs?.dispose();
+      this.assemblyInputs = null;
+      const inputs = q<HTMLElement>(this.root, '.ld-assembly-inputs');
+      inputs.hidden = true;
+      inputs.inert = false;
       this.assemblyClient.dispose();
       this.assemblyClient = null;
       if (resolveDrumEngineMode() === 'assembly') {
