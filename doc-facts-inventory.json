@@ -6685,6 +6685,7 @@
     "crates/fs-system/tests/structural_planner.rs",
     "crates/fs-system/tests/system_g0.rs",
     "crates/fs-system/tests/thermal_timeline_slice.rs",
+    "crates/fs-system/tests/thermo_mech_transport_migration.rs",
     "crates/fs-system/tests/viscous_network_slice.rs",
     "crates/fs-system/tests/viscous_network_slice/checkpoints.rs",
     "crates/fs-system/tests/window_ledger_g0.rs",

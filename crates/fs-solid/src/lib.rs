@@ -84,6 +84,9 @@ pub mod shell_time;
 pub mod stability;
 /// Material-bound tensile assessments of native element and quadrature stresses.
 pub mod strength;
+/// Discrete-gradient 1-D thermo-elasto-plastic bar Component v1.
+#[cfg(feature = "component")]
+pub mod thermoelastic_bar;
 /// Typed vector histories bound to body-fitted plane elasticity.
 pub mod vector_boundary2;
 

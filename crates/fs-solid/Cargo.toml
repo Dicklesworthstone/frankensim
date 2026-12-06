@@ -21,6 +21,8 @@ contact = []
 # Topological multi-piece cutting splits across epoch boundaries: plan-flagged [F];
 # off by default per the Ambition-Tag gating rule.
 cutting-split = []
+# Thermo-elasto-plastic solid bar behind the frozen fs-ports::Component v1 contract.
+component = ["dep:fs-ports"]
 
 [dependencies]
 fs-ad = { path = "../fs-ad" }
@@ -41,6 +43,7 @@ fs-math = { path = "../fs-math" }
 fs-mesh = { path = "../fs-mesh" }
 fs-phs = { path = "../fs-phs" }
 fs-plate = { path = "../fs-plate" }
+fs-ports = { path = "../fs-ports", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query" }
 fs-scenario = { path = "../fs-scenario" }

@@ -10,6 +10,7 @@
 //! All transcendentals route strictly through [`fs_math::det`].
 
 pub mod component;
+pub mod darcy;
 pub mod kinetics;
 pub mod solver1d;
 #[cfg(feature = "porous-3d")]
