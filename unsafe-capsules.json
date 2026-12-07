@@ -35,6 +35,15 @@
 {"crate": "fs-bem", "module": "crates/fs-bem/src/reciprocal_radiation/gram/mod.rs", "safety_md": "crates/fs-bem/src/reciprocal_radiation/gram/SAFETY.md"},
 {"crate": "fs-math", "module": "crates/fs-math/src/det/fma/mod.rs", "safety_md": "crates/fs-math/src/det/fma/SAFETY.md"},
 {"crate": "fs-lbm", "module": "crates/fs-lbm/src/d3q19/fma/mod.rs", "safety_md": "crates/fs-lbm/src/d3q19/fma/SAFETY.md"},
-{"crate": "fs-phs", "module": "crates/fs-phs/src/linear_exact/gramian/avx/mod.rs", "safety_md": "crates/fs-phs/src/linear_exact/gramian/avx/SAFETY.md"}
+{"crate": "fs-phs", "module": "crates/fs-phs/src/linear_exact/gramian/avx/mod.rs", "safety_md": "crates/fs-phs/src/linear_exact/gramian/avx/SAFETY.md"},
+{"crate": "fs-phs", "module": "crates/fs-phs/src/prepared/condensed/backward_error/mod.rs", "safety_md": "crates/fs-phs/src/prepared/condensed/backward_error/SAFETY.md"},
+{"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/avx_batch.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
+{"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/avx_dispatch.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
+{"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/avx_f32.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
+{"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/avx_f64.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
+{"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/neon_f32.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
+{"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/neon_f64.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
+{"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/wasm_f32.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
+{"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/wasm_f64.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"}
 ]
 }
