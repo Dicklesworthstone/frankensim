@@ -1215,6 +1215,12 @@
       "location": "crates/fs-scenario/src/sensor.rs",
       "reason_class": "internal-wire",
       "reason": "sensor extension surface landed at bead f85xj.17.4 with no registered maturity claim"
+    },
+    {
+      "constant": "ROBOTICS_SENSOR_SCHEMA_VERSION",
+      "location": "crates/fs-scenario/src/sensor/robotics.rs",
+      "reason_class": "internal-wire",
+      "reason": "robotics sensor identity-digest schema landed under frankensim-mujoco-robotics-k6d9k; internal until a public wire-format promise is frozen"
     }
   ]
 }

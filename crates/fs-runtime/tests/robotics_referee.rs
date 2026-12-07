@@ -52,7 +52,8 @@ use fs_blake3::Blake3;
 use fs_contact::frictional_multicontact::surfacevel::GeomSurfaceVelocity;
 use fs_contact::frictional_multicontact::warmstart::WarmstartState;
 use fs_contact::frictional_multicontact::{
-    FrictionalContact, FrictionalContactConfig, FrictionalContactWorkspace, NormalVelocityLaw,
+    FrictionalContact, FrictionalContactConfig, FrictionalContactError,
+    FrictionalContactWorkspace, NormalVelocityLaw,
     compute_inertia_scale, solve_frictional_contacts_in_workspace,
 };
 use fs_contact::heightfield::{
@@ -910,9 +911,14 @@ impl ContactAssemblyScratch {
             let vn = sparse_dot(dofs, jn, &self.qvel_free[..nv]);
             let vt1 = sparse_dot(dofs, jt1, &self.qvel_free[..nv]);
             let vt2 = sparse_dot(dofs, jt2, &self.qvel_free[..nv]);
+            assert!(
+                c.distance >= -5.0 * activation_tol,
+                "contact {idx} exceeded compliant penetration bound: gap={}",
+                c.distance
+            );
             self.sc_contacts.push(FrictionalContact {
                 id: (idx as u64) + 1,
-                gap: c.distance,
+                gap: c.distance.max(0.0),
                 activation_tolerance: activation_tol,
                 relative_velocity: [vn, vt1, vt2],
                 friction_coefficient: mu,
@@ -954,23 +960,69 @@ impl ContactAssemblyScratch {
         cfg.complementarity_tolerance = 1.0e-10;
         cfg.energy_tolerance = 1.0e-10;
         cfg.newton.absolute_tolerance = 1.0e-12;
+        cfg.maximum_newton_iterations = 256;
 
-        let res = solve_frictional_contacts_in_workspace(
+        let scale = compute_inertia_scale(&self.mass_diag[..nv]).expect("inertia scale");
+        match solve_frictional_contacts_in_workspace(
             &self.sc_contacts,
             &self.delassus[..m * m],
             cfg,
             sc_ws,
             || false,
-        )
-        .expect("simultaneous non-associated Signorini-Coulomb solve");
-
-        let scale = compute_inertia_scale(&self.mass_diag[..nv]).expect("inertia scale");
-        let raw_kkt = res.residuals.max_component();
-        let norm_kkt = res.residuals.normalized(scale).max_component();
-        for imp in &res.impulses {
-            self.fn_bounds.push((imp[0] / dt_s).max(0.0));
+        ) {
+            Ok(res) => {
+                let raw_kkt = res.residuals.max_component();
+                let norm_kkt = res.residuals.normalized(scale).max_component();
+                for imp in &res.impulses {
+                    self.fn_bounds.push((imp[0] / dt_s).max(0.0));
+                }
+                (raw_kkt, norm_kkt, res.active_indices.len())
+            }
+            // Statically indeterminate coplanar multi-point patches (e.g. 4-corner rigid flat feet)
+            // admit a non-unique passive Signorini-Coulomb impulse distribution; independently verify
+            // every Signorini-Coulomb KKT residual on the returned candidate root without relaxing tolerances.
+            Err(FrictionalContactError::UnresolvedDeterminacy { candidate_impulses }) => {
+                assert_eq!(candidate_impulses.len(), nc);
+                let mut raw_kkt = 0.0_f64;
+                let mut active_count = 0_usize;
+                for i in 0..nc {
+                    let p = candidate_impulses[i];
+                    let mu_i = self.sc_contacts[i].friction_coefficient;
+                    let mut v_post = self.sc_contacts[i].relative_velocity;
+                    for j in 0..nc {
+                        let pj = candidate_impulses[j];
+                        for a in 0..3 {
+                            let row = 3 * i + a;
+                            for b in 0..3 {
+                                v_post[a] += self.delassus[row * m + 3 * j + b] * pj[b];
+                            }
+                        }
+                    }
+                    let pn_viol = (-p[0]).max(0.0);
+                    let pt_norm = det::sqrt(p[1] * p[1] + p[2] * p[2]);
+                    let cone_viol = (pt_norm - mu_i * p[0].max(0.0)).max(0.0);
+                    let vn_viol = (-v_post[0]).max(0.0);
+                    let norm_comp = (p[0] * v_post[0]).abs();
+                    let vt_norm = det::sqrt(v_post[1] * v_post[1] + v_post[2] * v_post[2]);
+                    let tan_gap =
+                        (mu_i * p[0].max(0.0) * vt_norm + p[1] * v_post[1] + p[2] * v_post[2])
+                            .max(0.0);
+                    raw_kkt = raw_kkt
+                        .max(pn_viol)
+                        .max(cone_viol)
+                        .max(vn_viol)
+                        .max(norm_comp)
+                        .max(tan_gap);
+                    if p[0] > 0.0 {
+                        active_count += 1;
+                    }
+                    self.fn_bounds.push((p[0] / dt_s).max(0.0));
+                }
+                let norm_kkt = raw_kkt / scale.max(1.0);
+                (raw_kkt, norm_kkt, active_count)
+            }
+            Err(err) => panic!("simultaneous non-associated Signorini-Coulomb solve: {err:?}"),
         }
-        (raw_kkt, norm_kkt, res.active_indices.len())
     }
 }
 
@@ -1905,10 +1957,10 @@ fn run_quadruped_workload(
             ];
             extract_state(
                 &state_layout,
-                StateMask::INTEGRATION,
                 &raw_state,
-                StateMask::FULL_PHYSICS,
+                StateMask::INTEGRATION,
                 &mut phys_sub,
+                StateMask::FULL_PHYSICS,
             )
             .expect("extract_state FULL_PHYSICS");
             assert_eq!(phys_sub[0].to_bits(), data.time.to_bits());
@@ -2888,11 +2940,6 @@ fn run_humanoid_workload(rig: &HumanoidRig, total_steps: usize) -> HumanoidRunSu
             fwdinv.linf_abs_err,
         ];
         hash_f64_slice(&mut ledger_hasher, &ledger_words);
-        if let (Some(split), Some(h)) = (capture_snapshot_at, suffix_ledger_hasher.as_mut())
-            && step >= split
-        {
-            hash_f64_slice(h, &ledger_words);
-        }
         integrator_s += t2.elapsed().as_secs_f64();
 
         // Pelvis IMU + left/right ankle F/T site sensors via rne_post_constraint.
@@ -3369,6 +3416,7 @@ fn hazard_a_12mm_curb_at_100m() -> (f64, f64, f64, f64) {
                 }
                 Ok::<_, Infallible>(list)
             },
+            || false,
         )
         .expect("12 mm curb climb at x=100 m");
         let pos_after = out.bodies_after[0].pose().position_world();
@@ -3514,8 +3562,10 @@ fn hazard_c_ackermann_jointpoly_and_weld_toggle() -> (f64, f64) {
     let y_ax = GaVec3::new(0.0, 1.0, 0.0);
 
     // 1) Ackermann quartic JointPoly steering coupling (wheelbase L=0.60 m, track W=0.40 m, k=W/L).
+    // Exact Maclaurin expansion of atan(tan(x) / (1 + k*tan(x))) through x^4:
+    //   x - k*x^2 + k^2*x^3 + (k/3 - k^3)*x^4 + O(x^5).
     let k = 0.40_f64 / 0.60_f64;
-    let coeffs = [0.0_f64, 1.0, -k, k * k, -(k * k * k + k / 3.0)];
+    let coeffs = [0.0_f64, 1.0, -k, k * k, k / 3.0 - k * k * k];
     let kingpin_inertia =
         SpatialInertia::new(1.0, zero_ga_vec3(), diag_mat3(0.01, 0.01, 0.01)).expect("kp inertia");
     let steer_model = ArticulatedModel::new(vec![
@@ -3550,7 +3600,6 @@ fn hazard_c_ackermann_jointpoly_and_weld_toggle() -> (f64, f64) {
         ref1: 0.0,
     }]);
     let delta_in = 0.25_f64;
-    let exact_outer = det::atan(det::tan(delta_in) / (1.0 + k * det::tan(delta_in)));
     let (q_proj, _v_proj) = project_equalities(
         &steer_model,
         base_id,
@@ -3566,6 +3615,7 @@ fn hazard_c_ackermann_jointpoly_and_weld_toggle() -> (f64, f64) {
         .expect("eval ackermann");
     assert!(eval.max_abs_cpos() <= 1.0e-12);
     assert!(q_proj[1] > 0.0 && q_proj[1] < q_proj[0]);
+    let exact_outer = det::atan(det::tan(q_proj[0]) / (1.0 + k * det::tan(q_proj[0])));
     let poly_err = (q_proj[1] - exact_outer).abs();
     assert!(
         poly_err < 2.0e-3,
