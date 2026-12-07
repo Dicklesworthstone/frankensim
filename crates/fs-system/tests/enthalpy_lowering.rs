@@ -40,6 +40,7 @@ const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
 const SPECIFIC_ENERGY: Dims = Dims([2, 0, -2, 0, 0, 0]);
 const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
 const CONDUCTIVITY: Dims = Dims([1, 1, -3, -1, 0, 0]);
+const SPECIFIC_HEAT: Dims = Dims([2, 0, -2, -1, 0, 0]);
 
 fn provenance() -> Provenance {
     Provenance {
@@ -414,6 +415,236 @@ fn temperature(h: f64) -> f64 {
         310.0
     } else {
         310.0 + (h - 30_000.0) / 2000.0
+    }
+}
+
+fn heat_capacity_model(liquid_mass_fraction: f64) -> ConstitutiveModelCard {
+    ConstitutiveModelCard {
+        law: LawId("heat-capacity".to_owned()),
+        parameters: BTreeMap::from([
+            (
+                "datum_temperature".to_owned(),
+                LawParameter {
+                    value: 310.0,
+                    dims: TEMPERATURE,
+                },
+            ),
+            (
+                "liquid_mass_fraction".to_owned(),
+                LawParameter {
+                    value: liquid_mass_fraction,
+                    dims: Dims::NONE,
+                },
+            ),
+        ]),
+        ..model()
+    }
+}
+
+fn heat_capacity_claims() -> ClaimSet {
+    let mut claims = scalar_claims(&[
+        ("density", 1.0, Dims([-3, 1, 0, 0, 0, 0])),
+        ("thermal_conductivity", 2.0, CONDUCTIVITY),
+    ]);
+    claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("specific_heat_capacity", SPECIFIC_HEAT),
+            value: PropertyValue::Curve {
+                abscissa: "T".to_owned(),
+                abscissa_dims: TEMPERATURE,
+                knots: vec![(300.0, 1000.0), (310.0, 2000.0), (320.0, 2000.0)],
+                dims: SPECIFIC_HEAT,
+            },
+            validity: ValidityDomain::unconstrained().with("T", 300.0, 320.0),
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::LinearInside,
+            observations: Vec::new(),
+            provenance: provenance(),
+        })
+        .unwrap();
+    claims
+}
+
+#[test]
+fn source_heat_capacity_integrates_and_inverts_original_curve_in_both_pure_phases() {
+    // Integrating Cp = 1000 + 100*(T-300) gives h = 1000*x + 50*x² - 15000
+    // below 310 K; above it, h = 2000*(T-310). The h/T endpoint chord would
+    // give -7500 J/kg at 305 K, so it cannot satisfy this independent oracle.
+    let inverse = |h: f64| {
+        if h < 0.0 {
+            300.0 + ((1_000_000.0 + 200.0 * (h + 15_000.0)).sqrt() - 1000.0) / 100.0
+        } else {
+            310.0 + h / 2000.0
+        }
+    };
+    for phase in [0.0, 1.0] {
+        for scheme in [
+            TimeScheme::Explicit,
+            TimeScheme::BackwardEuler,
+            TimeScheme::Sdirk2,
+        ] {
+            let mut run = lower_calorimeter_claims(
+                heat_capacity_model(phase),
+                305.0,
+                1000.0,
+                scheme,
+                Case::Isolated,
+                heat_capacity_claims(),
+                |_| {},
+            )
+            .unwrap();
+            run.receipt.verify_completeness().unwrap();
+            let receipts: Vec<_> = run
+                .receipt
+                .components
+                .iter()
+                .flat_map(|part| &part.property_receipts)
+                .filter(|receipt| receipt.property == "specific_heat_capacity")
+                .collect();
+            assert!(receipts.len() >= 3);
+            assert!(
+                receipts
+                    .iter()
+                    .all(|receipt| receipt.selected == receipts[0].selected)
+            );
+            for temperature in [300.0, 310.0, 320.0] {
+                assert!(receipts.iter().any(|receipt| {
+                    receipt
+                        .query_point
+                        .iter()
+                        .any(|(axis, value)| axis == "T" && *value == temperature)
+                }));
+            }
+            let node = run.node_map["thermal-timeline"];
+            let heater = run.node_map["source.power"];
+            with_cx(|cx| {
+                for step in 0..=10 {
+                    if step != 0 {
+                        run.system.step(1.0, cx).unwrap();
+                    }
+                    let work = 1000.0 * f64::from(step);
+                    let expected_h = -8750.0 + work;
+                    let sim = run
+                        .system
+                        .state::<TimelineState<'static>>(node)
+                        .unwrap()
+                        .simulation();
+                    assert!(
+                        (sim.cells()[&CellId(0)].specific_h_j_kg - expected_h).abs() < 1e-7,
+                        "phase={phase}, {scheme:?}, step={step}",
+                    );
+                    assert!(
+                        (sim.temperature_k(CellId(0)).unwrap() - inverse(expected_h)).abs() < 1e-9
+                    );
+                    assert!((sim.energy_j() - expected_h).abs() < 1e-7);
+                    let source = run.system.state::<SourceAccount>(heater).unwrap();
+                    assert_eq!(source.time_s(), f64::from(step));
+                    assert!((source.energy_in_j + work).abs() < 1e-7);
+                    assert!((run.system.ledger().boundary_energy_in_j() - work).abs() < 1e-7);
+                    assert!((run.system.ledger().stored_change_j() - work).abs() < 1e-7);
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+                }
+            });
+            let sim = run
+                .system
+                .state::<TimelineState<'static>>(node)
+                .unwrap()
+                .simulation();
+            assert!((sim.temperature_k(CellId(0)).unwrap() - 310.625).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn source_heat_capacity_requires_a_supported_datum_and_an_explicit_pure_phase() {
+    for invalid in 0..4 {
+        let mut law = heat_capacity_model(0.0);
+        match invalid {
+            0 => law.parameters.get_mut("datum_temperature").unwrap().value = 299.0,
+            1 => {
+                law.parameters.remove("liquid_mass_fraction");
+            }
+            2 => {
+                law.parameters
+                    .get_mut("liquid_mass_fraction")
+                    .unwrap()
+                    .value = 0.5
+            }
+            _ => law.parameters.get_mut("liquid_mass_fraction").unwrap().dims = TEMPERATURE,
+        }
+        match lower_calorimeter_claims(
+            law,
+            305.0,
+            1000.0,
+            TimeScheme::Explicit,
+            Case::Isolated,
+            heat_capacity_claims(),
+            |_| {},
+        ) {
+            Err(LoweringError::Invalid { item, detail }) => {
+                assert_eq!(item, "part:sample");
+                assert!(!detail.is_empty());
+            }
+            Err(error) => panic!("unexpected heat-capacity refusal: {error:?}"),
+            Ok(_) => panic!("unsupported heat-capacity model {invalid} was accepted"),
+        }
+    }
+}
+
+#[test]
+fn source_heat_capacity_domain_exit_rolls_back_material_source_and_clock_then_retries() {
+    for scheme in [
+        TimeScheme::Explicit,
+        TimeScheme::BackwardEuler,
+        TimeScheme::Sdirk2,
+    ] {
+        let mut run = lower_calorimeter_claims(
+            heat_capacity_model(0.0),
+            319.0,
+            1000.0,
+            scheme,
+            Case::Isolated,
+            heat_capacity_claims(),
+            |_| {},
+        )
+        .unwrap();
+        let node = run.node_map["thermal-timeline"];
+        let heater = run.node_map["source.power"];
+        with_cx(|cx| {
+            run.system.step(1.0, cx).unwrap();
+            let material = run
+                .system
+                .state::<TimelineState<'static>>(node)
+                .unwrap()
+                .clone();
+            let source = *run.system.state::<SourceAccount>(heater).unwrap();
+            let ledger = run.system.ledger().clone();
+            // The attempted 320.5 K exceeds the pinned Cp chart's support.
+            assert!(run.system.step(2.0, cx).is_err());
+            assert_eq!(
+                run.system.state::<TimelineState<'static>>(node),
+                Some(&material)
+            );
+            assert_eq!(run.system.state::<SourceAccount>(heater), Some(&source));
+            assert_eq!(run.system.time_s(), 1.0);
+            assert_eq!(run.system.ledger(), &ledger);
+
+            run.system.step(0.5, cx).unwrap();
+            let sim = run
+                .system
+                .state::<TimelineState<'static>>(node)
+                .unwrap()
+                .simulation();
+            assert!((sim.energy_j() - 19_500.0).abs() < 1e-7);
+            assert!((sim.temperature_k(CellId(0)).unwrap() - 319.75).abs() < 1e-9);
+            let source = run.system.state::<SourceAccount>(heater).unwrap();
+            assert_eq!(source.time_s(), 1.5);
+            assert!((source.energy_in_j + 1500.0).abs() < 1e-7);
+            assert_eq!(run.system.time_s(), 1.5);
+            assert!((run.system.ledger().boundary_energy_in_j() - 1500.0).abs() < 1e-7);
+            assert!((run.system.ledger().stored_change_j() - 1500.0).abs() < 1e-7);
+            assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+        });
     }
 }
 

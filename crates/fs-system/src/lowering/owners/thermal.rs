@@ -68,6 +68,7 @@ use crate::{NodeId, RouteTemperature, System, heat_sink};
 
 mod conductivity;
 mod enthalpy;
+mod heat_capacity;
 
 use conductivity::CardConductivity;
 
@@ -78,6 +79,8 @@ pub const GROUP: &str = "owners.thermal.timeline";
 pub const SENSIBLE_HEAT_LAW: &str = "sensible-heat";
 /// Card-defined sensible and latent enthalpy chart, evaluated by fs-material.
 pub const EQUILIBRIUM_ENTHALPY_LAW: &str = "equilibrium-enthalpy";
+/// Source-defined Cp(T), integrated and inverted exactly by fs-material.
+pub const HEAT_CAPACITY_LAW: &str = "heat-capacity";
 /// The port of a cell its applied heat source targets.
 pub const HEAT_SOURCE_PORT: &str = "heat_source";
 const TIMELINE: &str = "thermal-timeline";
@@ -142,12 +145,14 @@ impl CaloricLaws {
         Self::default()
     }
 
-    /// The product laws: [`SENSIBLE_HEAT_LAW`] and [`EQUILIBRIUM_ENTHALPY_LAW`].
+    /// The product laws: [`SENSIBLE_HEAT_LAW`], [`EQUILIBRIUM_ENTHALPY_LAW`]
+    /// and [`HEAT_CAPACITY_LAW`].
     #[must_use]
     pub fn product() -> Self {
         let mut laws = Self::new();
         laws.register(SENSIBLE_HEAT_LAW, sensible_heat);
         laws.register(EQUILIBRIUM_ENTHALPY_LAW, enthalpy::equilibrium_enthalpy);
+        laws.register(HEAT_CAPACITY_LAW, heat_capacity::heat_capacity);
         laws
     }
 

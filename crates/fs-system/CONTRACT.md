@@ -204,6 +204,34 @@ source knots and `dk/dh = (dk/dT)(dT/dh)`. The transport derivative vanishes
 on an isothermal latent plateau. This adds no phase kinetics, moving front
 or expansion work.
 
+The `heat-capacity` version 1 law admits a card's `specific_heat_capacity(T)`
+directly. Its model requires exactly `datum_temperature` [K] and
+`liquid_mass_fraction` [1], with fraction 0 for solid or 1 for liquid, state
+schema 1, `ZeroInternalState`, and one finite positive `T` validity interval.
+The phase is authored; a part name or material name never selects it. This
+single-phase law does not supply latent heat or phase transitions.
+
+The reference query pins one heat-capacity claim. `LinearInside` temperature
+curves and `ConstantWithinValidity` scalars retain their continuous support;
+the admitted interval is the intersection of the model band, claim validity
+and source knot range. Non-temperature query coordinates remain fixed, and
+a named `temperature` axis requires absolute-temperature semantics. Every
+crossed source knot and its receipt is retained. Both the initial temperature
+and the enthalpy datum must lie inside the admitted interval; an out-of-support
+datum cannot justify extrapolating Cp to obtain an energy offset.
+
+`fs-material::EquilibriumEnthalpyPhaseCurve::try_from_heat_capacity_exact`
+owns the resulting calorics. It integrates the original affine Cp segments,
+inverts their quadratic enthalpy exactly in real arithmetic, uses `dT/dh =
+1/Cp(T)`, and integrates the original `Cp(T)/T` for entropy. The declared datum
+sets `h(datum_temperature) = 0`, including an interior datum. Public h/T knot
+chords never replace that source law. Density and geometry remain held, and
+the same caloric object serves Explicit, backward Euler and SDIRK2 timelines.
+Implicit conductivity uses the corresponding exact temperature derivative.
+The part receipts include the model parameters, held density, Cp reference
+and all supported Cp source knots. Domain exits preserve accepted state, time
+and the system ledger under the existing transactional stepping contract.
+
 A declared PID or lookup controller can read a caloric cell's `temperature`
 signal and command its `heat` port. The signal is that named cell's temperature
 at the start of the physical step; the existing controller samples it at its
@@ -466,7 +494,7 @@ constructors:
   accounting; no bulk resistance is added to the lumped boundary law. Each law
   gives its implicit form; the product law's needs its `T` band and the
   card's `thermal_conductivity`. The declared query point selects one claim
-  for the run; all other query coordinates remain fixed. For both registered
+  for the run; all other query coordinates remain fixed. For the registered
   caloric laws, a `LinearInside` temperature curve retains every original
   source knot within the intersection of its tabulation and validity range.
   `T` is the legacy kelvin axis; `temperature` must explicitly declare absolute

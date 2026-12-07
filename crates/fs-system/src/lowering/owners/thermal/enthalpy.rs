@@ -247,6 +247,17 @@ pub(super) fn equilibrium_enthalpy(
     let specific_energy_j_kg = curve
         .specific_enthalpy_on_sensible_interval(interval, temperature)
         .map_err(|error| refuse(&error.to_string()))?;
+    caloric_cell(request, recorder, curve, specific_energy_j_kg)
+}
+
+/// Retain the material owner's original caloric chart and enthalpy coordinate
+/// for either authored h/T knots or exact integration of a source Cp(T) chart.
+pub(super) fn caloric_cell(
+    request: &CaloricRequest<'_>,
+    recorder: &mut ProvenanceRecorder,
+    curve: EquilibriumEnthalpyPhaseCurve,
+    specific_energy_j_kg: f64,
+) -> Result<CaloricCell, LoweringError> {
     let conductivity = if request.implicit {
         Some(conductivity::lower(request, recorder)?)
     } else {
