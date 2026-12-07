@@ -36,6 +36,9 @@ pub mod brittle;
 pub mod cohesive;
 #[cfg(feature = "contact")]
 pub mod contact;
+/// Rest-state surface dual-area contact quadrature weights (`flexvert_weight0`)
+/// and deterministic pair-multiplicity stiffness divisors for 1D/2D/3D meshes.
+pub mod contact_weights;
 pub mod continuation;
 /// Component-mode synthesis (Craig--Bampton + Rubin residual flexibility),
 /// multi-rung solid fidelity policy, and energy-conserving rung handover.
@@ -45,6 +48,10 @@ pub mod cutfront;
 pub mod cutting;
 /// Thermoviscoelastic deposited strips with retained history and release geometry.
 pub mod deposition;
+/// 1D Discrete Elastic Rods (Bergou et al. 2008) with time-parallel Bishop
+/// reference frames, per-edge axial twist DOFs, and St. Venant torsion.
+#[cfg(feature = "der-rods")]
+pub mod der_rod;
 /// Transactional ductile-initiation gates on native plastic continuum steps.
 pub mod ductile;
 /// Complete-coordinate exact held/affine force dynamics on the original solid pencil.
