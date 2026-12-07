@@ -237,7 +237,85 @@ fn rotor_component_conformance_zero_alloc_and_state_codec() {
             dyn_comp.propose(&dyn_state, 0.01, &[-40.0, 0.0, 0.0, 0.0], &mut next, &mut out, cx),
             Err(RotorComponentError::TemperatureOutOfDomain(_))
         ));
+        // Stopped rotor in nonzero axial flow refuses in both modes (matches bemt_solve /
+        // UniformAxialInflow::evaluate), while still air (Omega=0, V_rel=0) decays wake energy.
+        assert!(matches!(
+            dyn_comp.propose(&dyn_state, 0.01, &[0.0, -5.0, 0.0, T_AMB_K], &mut next, &mut out, cx),
+            Err(RotorComponentError::Invalid(_))
+        ));
+        assert!(matches!(
+            qs_comp.propose(&qs_state, 0.01, &[0.0, -5.0, 0.0, T_AMB_K], &mut next, &mut out, cx),
+            Err(RotorComponentError::Invalid(_))
+        ));
+        let decay = dyn_comp
+            .propose(&dyn_state, 0.05, &[0.0, 0.0, 0.0, T_AMB_K], &mut next, &mut out, cx)
+            .expect("still-air wake decay must succeed");
+        let fs_ports::component::Proposal::Step(rcpt) = decay else {
+            panic!("expected accepted decay step");
+        };
+        assert!(next.induced_mps >= 0.0 && next.induced_mps < dyn_state.induced_mps);
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[1], 0.0);
+        assert_eq!(out[2], 0.0);
+        assert!(rcpt.stored_change_j < 0.0);
+        assert!((rcpt.dissipated_j + rcpt.stored_change_j).abs() < 1.0e-12);
     });
+}
+
+#[test]
+fn dynamic_inflow_brackets_windmilling_when_held_thrust_seed_exceeds_braking_limit() {
+    // Regression: when negative thrust `T(v_old)` is strong enough that holding it constant
+    // through `step_held` exits the braking domain (`Err`), the coupled implicit-midpoint root
+    // still exists inside `[v_min, v_old]` because `T(v_mid)` increases as `v_mid` decreases.
+    let mut rotor = sample_rotor();
+    rotor.n_blades = 4;
+    let comp = RotorComponent::dynamic_inflow(rotor.clone(), RHO).expect("dynamic rotor");
+    let v_rel = 18.0_f64;
+    let omega = 12.0_f64;
+    let v_old = 6.0_f64;
+    let dt = 0.8_f64;
+
+    let t_old = comp
+        .inflow()
+        .evaluate(&rotor, v_rel, v_old, omega)
+        .expect("eval at v_old")
+        .thrust_n;
+    assert!(t_old < 0.0, "expected windmilling negative thrust, got {t_old}");
+    assert!(
+        comp.inflow().step_held(v_old, v_rel, t_old, dt).is_err(),
+        "precondition: held-thrust seed must refuse at dt={dt} so bracket expansion from v_old is exercised"
+    );
+
+    let mut next = RotorInflowState::default();
+    let mut out = [0.0_f64; 7];
+    let prop = with_cx(|cx| {
+        comp.propose(
+            &RotorInflowState::new(v_old),
+            dt,
+            &[-omega, -v_rel, 0.0, T_AMB_K],
+            &mut next,
+            &mut out,
+            cx,
+        )
+    })
+    .expect("coupled implicit-midpoint solve must bracket windmilling root");
+    let fs_ports::component::Proposal::Step(rcpt) = prop else {
+        panic!("expected accepted windmilling step");
+    };
+    let v_mid = 0.5 * (v_old + next.induced_mps);
+    assert!(v_mid >= -0.4 * v_rel && v_mid < v_old, "v_mid={v_mid}");
+    assert!(next.induced_mps >= -0.4 * v_rel, "v_new={}", next.induced_mps);
+
+    let ev_mid = comp.inflow().evaluate(&rotor, v_rel, v_mid, omega).unwrap();
+    let m_a = comp.inflow().apparent_mass_kg();
+    let k_mom = 2.0 * RHO * comp.inflow().area_m2();
+    let g_mid = m_a * (next.induced_mps - v_old) / dt + k_mom * v_mid * (v_rel + v_mid)
+        - ev_mid.thrust_n;
+    assert!(g_mid.abs() < 1.0e-10 * (ev_mid.thrust_n.abs() + 1.0), "g_mid={g_mid}");
+    assert!(rcpt.dissipated_j >= 0.0, "Second Law violated: {}", rcpt.dissipated_j);
+    let p_mech_in = (-out[0]) * omega - out[1] * v_rel;
+    let balance = p_mech_in * dt - rcpt.stored_change_j - rcpt.dissipated_j;
+    assert!(balance.abs() < 1.0e-9 * (p_mech_in.abs() * dt + 1.0), "balance={balance}");
 }
 
 #[test]

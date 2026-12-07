@@ -306,7 +306,12 @@ impl<R: RotorInput> RotorComponent<R> {
         cx: &Cx<'_>,
     ) -> Result<(f64, f64, f64, f64), RotorComponentError> {
         if omega == 0.0 {
-            let step = self.inflow.step_held(v_old, v_rel, 0.0, dt_s)?;
+            if v_rel > 0.0 {
+                return Err(RotorComponentError::Invalid(
+                    "stopped rotor (Omega == 0) in nonzero axial flow is outside rotating actuator-disk domain",
+                ));
+            }
+            let step = self.inflow.step_held(v_old, 0.0, 0.0, dt_s)?;
             return Ok((step.induced_mps, step.midpoint_induced_mps, 0.0, 0.0));
         }
 
@@ -319,7 +324,10 @@ impl<R: RotorInput> RotorComponent<R> {
         }
 
         // Exact held-thrust midpoint root is an O(dt^2)-accurate seed (and exact in 1 eval
-        // whenever thrust is independent of v_i, such as the hover tanh step).
+        // whenever thrust is independent of v_i, such as the hover tanh step). If held-thrust
+        // `step_held` refuses (e.g. negative windmilling `t_old` crossing the braking limit if
+        // held constant), fall directly into monotonic bracket expansion from `(v_old, g_old)`
+        // rather than failing before searching `[v_min, v_old]`.
         let v_min = -MAX_BRAKING_INDUCTION * v_rel;
         let v_seed = self
             .inflow
@@ -327,7 +335,9 @@ impl<R: RotorInput> RotorComponent<R> {
             .map_or(v_old, |s| s.midpoint_induced_mps)
             .max(v_min);
 
-        let (mut lo, mut f_lo, mut hi, mut f_hi);
+        let mut prev_v = v_old;
+        let mut prev_g = g_old;
+        let mut bracket = None;
         if (v_seed - v_old).abs() > 0.0 {
             let (g_seed, t_seed, q_seed) =
                 self.midpoint_residual(v_old, v_rel, omega, dt_s, v_seed)?;
@@ -336,61 +346,55 @@ impl<R: RotorInput> RotorComponent<R> {
                 self.inflow.admit_flow(v_rel, v_new)?;
                 return Ok((v_new, v_seed, t_seed, q_seed));
             }
-            if g_old * g_seed < 0.0 {
-                if v_old < v_seed {
-                    lo = v_old;
-                    f_lo = g_old;
-                    hi = v_seed;
-                    f_hi = g_seed;
+            if (g_old > 0.0) != (g_seed > 0.0) {
+                bracket = Some(if v_old < v_seed {
+                    (v_old, g_old, v_seed, g_seed)
                 } else {
-                    lo = v_seed;
-                    f_lo = g_seed;
-                    hi = v_old;
-                    f_hi = g_old;
-                }
+                    (v_seed, g_seed, v_old, g_old)
+                });
             } else {
-                // Expand monotonically along the sign-descent direction until bracketed.
-                let dir = if g_old < 0.0 { 1.0 } else { -1.0 };
-                let mut step_len = (v_seed - v_old).abs().max(0.05 * (v_old.abs() + v_rel + 1.0));
-                let mut prev_v = v_seed;
-                let mut prev_g = g_seed;
-                let mut found = None;
-                for _ in 0..MAX_BRACKET_EXPANSIONS {
-                    cx.checkpoint().map_err(|_| RotorComponentError::Cancelled)?;
-                    let cand = (prev_v + dir * step_len).max(v_min);
-                    if cand == prev_v {
-                        break;
-                    }
-                    let (gc, tc, qc) = self.midpoint_residual(v_old, v_rel, omega, dt_s, cand)?;
-                    if gc.abs() <= tol {
-                        let v_new = cand + (cand - v_old);
-                        self.inflow.admit_flow(v_rel, v_new)?;
-                        return Ok((v_new, cand, tc, qc));
-                    }
-                    if prev_g * gc < 0.0 {
-                        found = Some(if prev_v < cand {
-                            (prev_v, prev_g, cand, gc)
-                        } else {
-                            (cand, gc, prev_v, prev_g)
-                        });
-                        break;
-                    }
-                    prev_v = cand;
-                    prev_g = gc;
-                    step_len *= 2.0;
-                }
-                let Some(bracket) = found else {
-                    return Err(RotorComponentError::MidpointDidNotConverge(
-                        "could not bracket normal-flow implicit-midpoint induction root",
-                    ));
-                };
-                (lo, f_lo, hi, f_hi) = bracket;
+                prev_v = v_seed;
+                prev_g = g_seed;
             }
-        } else {
-            return Err(RotorComponentError::MidpointDidNotConverge(
-                "dynamic-inflow seed hit the normal-flow braking boundary",
-            ));
         }
+        let (mut lo, mut f_lo, mut hi, mut f_hi) = if let Some(b) = bracket {
+            b
+        } else {
+            // Expand monotonically along the sign-descent direction until bracketed.
+            let dir = if prev_g < 0.0 { 1.0 } else { -1.0 };
+            let mut step_len = (prev_v - v_old).abs().max(0.05 * (v_old.abs() + v_rel + 1.0));
+            let mut found = None;
+            for _ in 0..MAX_BRACKET_EXPANSIONS {
+                cx.checkpoint().map_err(|_| RotorComponentError::Cancelled)?;
+                let cand = (prev_v + dir * step_len).max(v_min);
+                if cand == prev_v {
+                    break;
+                }
+                let (gc, tc, qc) = self.midpoint_residual(v_old, v_rel, omega, dt_s, cand)?;
+                if gc.abs() <= tol {
+                    let v_new = cand + (cand - v_old);
+                    self.inflow.admit_flow(v_rel, v_new)?;
+                    return Ok((v_new, cand, tc, qc));
+                }
+                if (prev_g > 0.0) != (gc > 0.0) {
+                    found = Some(if prev_v < cand {
+                        (prev_v, prev_g, cand, gc)
+                    } else {
+                        (cand, gc, prev_v, prev_g)
+                    });
+                    break;
+                }
+                prev_v = cand;
+                prev_g = gc;
+                step_len *= 2.0;
+            }
+            let Some(found_bracket) = found else {
+                return Err(RotorComponentError::MidpointDidNotConverge(
+                    "could not bracket normal-flow implicit-midpoint induction root",
+                ));
+            };
+            found_bracket
+        };
 
         // Illinois-modified regula falsi with bisection safeguard on bracket [lo, hi].
         let mut last_side = 0_i8;
@@ -436,7 +440,7 @@ impl<R: RotorInput> RotorComponent<R> {
                 self.inflow.admit_flow(v_rel, v_new)?;
                 return Ok((v_new, v_try, tv, qv));
             }
-            if f_lo * gv < 0.0 {
+            if (f_lo > 0.0) != (gv > 0.0) {
                 hi = v_try;
                 f_hi = gv;
                 if last_side == -1 {
@@ -466,6 +470,11 @@ impl<R: RotorInput> RotorComponent<R> {
         cx: &Cx<'_>,
     ) -> Result<(f64, f64, f64), RotorComponentError> {
         if omega == 0.0 {
+            if v_rel > 0.0 {
+                return Err(RotorComponentError::Invalid(
+                    "stopped rotor (Omega == 0) in nonzero axial flow is outside rotating actuator-disk domain",
+                ));
+            }
             return Ok((0.0, 0.0, 0.0));
         }
         let rotor = self.input.geometry();

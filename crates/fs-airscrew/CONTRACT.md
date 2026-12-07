@@ -568,7 +568,9 @@ warm-step heap allocations on the success path):
 - **`PortTangent` omission:** Intentionally omitted in v1 because generic
   `RotorInput` providers (including residual spline tables and stalled local
   brackets) do not expose analytic section partials `(dcl/dalpha, dcd/dalpha,
-  dcl/dRe, dcd/dRe)`. Reversed blade spin (`Omega < 0`), reversed incident
+  dcl/dRe, dcd/dRe)`. Reversed blade spin (`Omega < 0`), stopped rotor in
+  nonzero axial flow (`Omega == 0, V_rel > 0`; still air `Omega == 0, V_rel == 0`
+  yields zero loads and decays stored wake via `step_held`), reversed incident
   relative flow (`V_rel < 0`), excessive braking induction (`a > 0.4`), and
   non-positive ambient temperature return typed refusals.
 - **Validated oracle:** Registered in `data/validation/component_oracles.json`
