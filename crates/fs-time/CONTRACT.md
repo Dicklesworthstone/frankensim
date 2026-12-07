@@ -89,6 +89,21 @@ where claimed below.
   reversible symplectic evolution with a tested bounded energy envelope.
   Both APIs allocate nothing, iterate no nonlinear solve, and do not
   renormalize the stored attitude; invalid/non-finite states refuse.
+- `lie::rkmk4_so3_step(R, t, h, omega_body)` and
+  `lie::rkmk4_rigid_body_step(R, ω, I, h)` use the fixed four-stage
+  Runge–Kutta–Munthe-Kaas method for smooth attitude fields and free
+  principal-axis rigid-body dynamics. Each stage integrates a rotation
+  vector using the `fs-ga` right Jacobian inverse. The free-body step advances
+  Euler's equations on the same tableau. The helpers use fixed-size stack
+  values, `fs_math::det` for transcendentals, and one accepted-endpoint
+  quaternion renormalization. The standalone `lie::so3_dexp_inv` reduces
+  angles modulo `2π` into `(-π, π]`. RK stages share one continuous chart
+  anchored at the input attitude, remain smooth at π, and refuse if they
+  reach the first nonzero full turn. The native `fs-ga` inverse supplies
+  its singularity guard for unreduced callers. `tests/rkmk4.rs` checks the
+  G0 inverse and chart boundaries and the G1 orientation order and invariant
+  drift against asymmetric Poinsot motion. Energy and spatial momentum have
+  a finite-step drift envelope for this explicit integrator.
 - `lie::compensated::{rigid_body_momentum_step,
   rigid_body_momentum_step_in_frame}` retains `[Dd; 3]` body momentum through
   the same symmetric split. The latter accepts cached positive principal
@@ -1157,8 +1172,8 @@ where claimed below.
 - Verlet is symplectic ⇒ **bounded** (non-secular) energy error;
   its KDK positions satisfy the discrete Euler–Lagrange recurrence
   q_{k+1} = 2q_k − q_{k−1} + h²F(q_k) (Marsden–West).
-- Exp-map attitude updates keep ‖q‖ = 1 by construction — no
-  renormalization in the SO(3) lane. The SE(3) lane exposes optional,
+- The exponential-map and symmetric-split attitude updates keep ‖q‖ = 1
+  up to roundoff. The RKMK4 lane renormalizes each accepted endpoint. The SE(3) lane exposes optional,
   threshold-controlled motor renormalization only through
   `se3_exp_step_renorm`, with every decision and drift returned in a receipt.
 - Body/right and space/left steps use named entry points and canonical
