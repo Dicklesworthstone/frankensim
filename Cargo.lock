@@ -3110,6 +3110,7 @@ dependencies = [
  "fs-conduction",
  "fs-conform",
  "fs-dcontact",
+ "fs-em",
  "fs-evidence",
  "fs-exec",
  "fs-gas",
@@ -3123,11 +3124,13 @@ dependencies = [
  "fs-orbit",
  "fs-phs",
  "fs-plate",
+ "fs-porous",
  "fs-ports",
  "fs-qty",
  "fs-scenario",
  "fs-solver",
  "fs-thermal",
+ "fs-tribo",
 ]
 
 [[package]]

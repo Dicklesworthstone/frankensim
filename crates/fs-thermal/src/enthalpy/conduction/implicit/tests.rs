@@ -1513,6 +1513,9 @@ mod heat_source;
 #[path = "tests/bath_history.rs"]
 mod bath_history;
 
+#[path = "tests/lumped_reservoirs.rs"]
+mod lumped_reservoirs;
+
 #[path = "tests/current_geometry.rs"]
 mod current_geometry;
 

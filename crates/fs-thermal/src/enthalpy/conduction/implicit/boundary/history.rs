@@ -161,7 +161,7 @@ impl<'a> ImplicitConductionChain<'a> {
         if !self.reservoir_histories.is_empty()
             || !self.ambient_histories.is_empty()
             || (reservoirs.is_empty() && ambient.is_empty())
-            || reservoirs.len() > self.conduction.reservoirs.len()
+            || reservoirs.len() > self.reservoir_areas_m2.len()
             || ambient.len() > self.ids.len()
         {
             return Err(ImplicitConductionError::Invalid(
@@ -278,7 +278,6 @@ impl<'a> ImplicitConductionChain<'a> {
             let index = self.index[&id];
             let state = endpoint.states[index];
             let bath = history.schedule.temperature_at(thermal.time_s)?;
-            let binding = self.conduction.reservoirs[&id];
             let g = endpoint
                 .boundary_values
                 .reservoir_w_k
@@ -286,8 +285,8 @@ impl<'a> ImplicitConductionChain<'a> {
                 .ok_or(DepositionError::Arithmetic)?;
             let derivative = if let Some(boundary) = endpoint.reservoir_states.get(&id) {
                 boundary.power_enthalpy_derivative_w_kg_j
-            } else {
-                let metric = self.conduction.reservoir_metrics(&binding);
+            } else if let Some(binding) = self.conduction.reservoirs.get(&id) {
+                let metric = self.conduction.reservoir_metrics(binding);
                 let dg = conductance_derivative(
                     g,
                     metric.area_m2,
@@ -299,6 +298,8 @@ impl<'a> ImplicitConductionChain<'a> {
                     state,
                 )?;
                 finite(g * state.temperature_slope_kg_k_j + dg * (state.temperature_k - bath))?
+            } else {
+                finite(g * state.temperature_slope_kg_k_j)?
             };
             let exchange = single_bath(bath, state.temperature_k, g, derivative)?;
             endpoint

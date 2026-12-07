@@ -66,7 +66,11 @@ use crate::lowering::{
 use crate::lowering::{CONTACT_RESISTANCE_DIMS, LENGTH_DIMS, query_thermal_conductance};
 use crate::{NodeId, RouteTemperature, System, heat_sink};
 
+mod conductivity;
 mod enthalpy;
+mod heat_capacity;
+
+use conductivity::CardConductivity;
 
 /// Group name of the thermal timeline.
 pub const GROUP: &str = "owners.thermal.timeline";
@@ -75,6 +79,8 @@ pub const GROUP: &str = "owners.thermal.timeline";
 pub const SENSIBLE_HEAT_LAW: &str = "sensible-heat";
 /// Card-defined sensible and latent enthalpy chart, evaluated by fs-material.
 pub const EQUILIBRIUM_ENTHALPY_LAW: &str = "equilibrium-enthalpy";
+/// Source-defined Cp(T), integrated and inverted exactly by fs-material.
+pub const HEAT_CAPACITY_LAW: &str = "heat-capacity";
 /// The port of a cell its applied heat source targets.
 pub const HEAT_SOURCE_PORT: &str = "heat_source";
 const TIMELINE: &str = "thermal-timeline";
@@ -139,12 +145,14 @@ impl CaloricLaws {
         Self::default()
     }
 
-    /// The product laws: [`SENSIBLE_HEAT_LAW`] and [`EQUILIBRIUM_ENTHALPY_LAW`].
+    /// The product laws: [`SENSIBLE_HEAT_LAW`], [`EQUILIBRIUM_ENTHALPY_LAW`]
+    /// and [`HEAT_CAPACITY_LAW`].
     #[must_use]
     pub fn product() -> Self {
         let mut laws = Self::new();
         laws.register(SENSIBLE_HEAT_LAW, sensible_heat);
         laws.register(EQUILIBRIUM_ENTHALPY_LAW, enthalpy::equilibrium_enthalpy);
+        laws.register(HEAT_CAPACITY_LAW, heat_capacity::heat_capacity);
         laws
     }
 
@@ -174,8 +182,8 @@ struct SensibleHeat {
     c_j_kg_k: f64,
     datum_k: f64,
     band: Option<(f64, f64)>,
-    /// Conductivity [W/(m K)], held for the run; only an implicit cell has it.
-    k_w_m_k: Option<f64>,
+    /// Pinned conductivity source; only an implicit cell has it.
+    conductivity: Option<CardConductivity>,
 }
 
 impl ThermalLaw for SensibleHeat {
@@ -205,8 +213,12 @@ impl ThermalLaw for SensibleHeat {
 
 impl ConductivityLaw for SensibleHeat {
     fn conductivity_w_m_k(&self, specific_h_j_kg: f64) -> Result<f64, DepositionError> {
-        self.temperature_k(specific_h_j_kg)?;
-        self.k_w_m_k.ok_or(DepositionError::MaterialDomain)
+        let temperature = self.temperature_k(specific_h_j_kg)?;
+        self.conductivity
+            .as_ref()
+            .ok_or(DepositionError::MaterialDomain)?
+            .at_temperature(temperature)
+            .map(|(k, _)| k)
     }
 }
 
@@ -230,11 +242,17 @@ impl ImplicitConductionLaw for SensibleHeat {
         &self,
         specific_h_j_kg: f64,
     ) -> Result<ImplicitConductionState, DepositionError> {
+        let temperature_k = self.temperature_k(specific_h_j_kg)?;
+        let (conductivity_w_m_k, conductivity_slope) = self
+            .conductivity
+            .as_ref()
+            .ok_or(DepositionError::MaterialDomain)?
+            .at_temperature(temperature_k)?;
         Ok(ImplicitConductionState {
-            temperature_k: self.temperature_k(specific_h_j_kg)?,
+            temperature_k,
             temperature_slope_kg_k_j: 1.0 / self.c_j_kg_k,
-            conductivity_w_m_k: self.conductivity_w_m_k(specific_h_j_kg)?,
-            conductivity_slope_kg_w_m_k_j: 0.0,
+            conductivity_w_m_k,
+            conductivity_slope_kg_w_m_k_j: conductivity_slope / self.c_j_kg_k,
         })
     }
 }
@@ -286,16 +304,11 @@ fn sensible_heat(
         item: item.to_owned(),
         detail: detail.to_owned(),
     };
-    let k_w_m_k = if request.implicit {
+    let conductivity = if request.implicit {
         if band.is_none() {
             return Err(refuse("an implicit cell needs the law's `T` validity band"));
         }
-        let (name, held) = ("thermal_conductivity", "thermal_conductivity.held");
-        let (k, _) = r.query_material_property(item, cards, material, name, held, env)?;
-        if !(k.dims == CONDUCTIVITY && k.value > 0.0) {
-            return Err(refuse("needs a positive thermal_conductivity [W/(m K)]"));
-        }
-        Some(k.value)
+        Some(conductivity::lower(request, r)?)
     } else {
         None
     };
@@ -304,7 +317,7 @@ fn sensible_heat(
         c_j_kg_k,
         datum_k,
         band,
-        k_w_m_k,
+        conductivity,
     });
     let implicit = Rc::clone(&law) as Rc<dyn ImplicitCaloricLaw>;
     Ok(CaloricCell {
@@ -394,7 +407,6 @@ fn lower(
     let ambient_k = input.environment.base.ambient_temperature.value;
     let mut out = LoweredGroupOutput::default();
     let boundaries = boundaries(ctx, &mut out)?;
-    let (contacts, conductive) = contacts(ctx, &mut out)?;
     let sources = sources(ctx, &mut out)?;
     let first = &input.parts[ctx.selection.parts[0]];
     let budget = &first.fidelity.error_budget;
@@ -412,6 +424,7 @@ fn lower(
     };
     let scheme = input.time_plan.scheme;
     let (mut schedule, mut cell_laws, mut implicit) = (Vec::new(), Vec::new(), Vec::new());
+    let mut initial_conductivities = Vec::new();
     for (cell, &index) in ctx.selection.parts.iter().enumerate() {
         let part = &input.parts[index];
         let mut it = Scoped::new("part", &part.name);
@@ -433,10 +446,10 @@ fn lower(
                 Boundary {
                     ambient_k,
                     htc_w_m2_k,
-                    // fs-thermal's implicit graph refuses an unbound `Some`
-                    // reservoir; a zero one, all `boundaries` admits there,
-                    // exchanges nothing.
-                    reservoir: (scheme == TimeScheme::Explicit).then_some(reservoir),
+                    // This is the card's total lumped conductance, not a
+                    // centre-to-face conduction law. Every scheme retains
+                    // its covered area and the separate reservoir channel.
+                    reservoir: Some(reservoir),
                     source_w,
                 }
             }
@@ -448,6 +461,16 @@ fn lower(
             },
         };
         let (born, caloric) = new_cell(laws, ctx, &mut it, part, cell as u64, boundary)?;
+        if scheme != TimeScheme::Explicit {
+            let law = caloric
+                .implicit
+                .as_ref()
+                .ok_or_else(|| it.invalid("its caloric law has no implicit form"))?;
+            let k = law
+                .conductivity_w_m_k(caloric.specific_energy_j_kg)
+                .map_err(|error| it.invalid(format!("initial conductivity: {error:?}")))?;
+            initial_conductivities.push(k);
+        }
         schedule.push(TimedEvent {
             time_s: 0.0,
             event: Event::Birth(born),
@@ -456,6 +479,11 @@ fn lower(
         cell_laws.push((MaterialId(cell as u64), caloric.law));
         out.parts.push(it.part(TIMELINE));
     }
+    let (contacts, conductive) = contacts(
+        ctx,
+        &mut out,
+        (scheme != TimeScheme::Explicit).then_some(initial_conductivities.as_slice()),
+    )?;
     let switches = switched(&schedule, &sources);
     let (cells, links, steps) = (cell_laws.len(), contacts.len(), switches.len());
     schedule.extend(contacts);
@@ -628,12 +656,6 @@ fn boundaries(
             it.interface(ctx, card, "reservoir_area", AREA)?,
             it.interface(ctx, card, "reservoir_conductance", CONDUCTANCE_DIMS)?,
         ];
-        let implicit = input.time_plan.scheme != TimeScheme::Explicit;
-        if implicit && (exchange[1] != 0.0 || exchange[2] != 0.0) {
-            let why =
-                "an implicit thermal boundary's reservoir needs fs-thermal's reservoir binding";
-            return Err(it.invalid(why));
-        }
         let ambient = input.environment.base.ambient_temperature;
         it.declare_on("environment", "base.ambient_temperature", ambient);
         if boundaries.insert(cell, exchange).is_some() {
@@ -646,11 +668,13 @@ fn boundaries(
 
 /// Each contact between two cells, as a link from the start: the card's
 /// `R''` at `:area` in series with each cell's bulk conduction from its centre
-/// to the contact face, `G = A / (d_a/k_a + d_b/k_b + R'')`, each `k` held.
-/// An implicit graph gets the same `d` and `R''` as a `ConductiveLink`.
+/// to the contact face, `G = A / (d_a/k_a + d_b/k_b + R'')`. An explicit
+/// timeline holds the reference k; an implicit graph starts at each cell's
+/// initial k and reevaluates its law with the same `d` and `R''`.
 fn contacts(
     ctx: &GroupLoweringContext<'_>,
     out: &mut LoweredGroupOutput,
+    initial_conductivities: Option<&[f64]>,
 ) -> Result<(Vec<TimedEvent>, Vec<ConductiveLink>), LoweringError> {
     let input = ctx.draft.input();
     let (mut links, mut conductive) = (Vec::new(), Vec::new());
@@ -692,19 +716,46 @@ fn contacts(
                 let why = format!("`{}`: a contact covers a whole box face", part.name);
                 return Err(it.invalid(why));
             };
-            let held = format!("{name}.thermal_conductivity.held");
-            let (k, material) = ("thermal_conductivity", &part.materials[0]);
-            let at = format!("{item}: the conductivity of `{}`", part.name);
-            let (k, _) =
-                it.r.query_material_property(&at, ctx.cards, material, k, &held, env)?;
-            if !(k.dims == CONDUCTIVITY && k.value > 0.0) {
-                return Err(it.invalid(format!("`{}` needs a positive {held}", part.name)));
+            let k = if let Some(initial) = initial_conductivities {
+                let k = initial.get(cell).copied().ok_or_else(|| {
+                    it.invalid(format!("`{}` has no initial conductivity", part.name))
+                })?;
+                let parameter = format!("{name}.thermal_conductivity.initial");
+                it.derive(
+                    part,
+                    &parameter,
+                    k,
+                    CONDUCTIVITY,
+                    "cell conductivity law at initial enthalpy",
+                );
+                k
+            } else {
+                let held = format!("{name}.thermal_conductivity.held");
+                let at = format!("{item}: the conductivity of `{}`", part.name);
+                let (k, _) = it.r.query_material_property(
+                    &at,
+                    ctx.cards,
+                    &part.materials[0],
+                    "thermal_conductivity",
+                    &held,
+                    env,
+                )?;
+                if k.dims != CONDUCTIVITY {
+                    return Err(it.invalid(format!("`{}` needs {held} in W/(m K)", part.name)));
+                }
+                k.value
+            };
+            if !k.is_finite() || k <= 0.0 {
+                return Err(it.invalid(format!(
+                    "`{}` needs positive finite conductivity",
+                    part.name
+                )));
             }
             let (half, rule) = (format!("{name}.half_distance"), "half the normal side");
             it.derive(part, &half, d, LENGTH_DIMS, rule);
             let bulk = format!("{name}.bulk_resistance");
-            it.r.record_declared_field(bulk, d / k.value, CONTACT_RESISTANCE_DIMS, &item, "d / k");
-            ends[side] = (CellId(cell as u64), d, k.value);
+            it.r.record_declared_field(bulk, d / k, CONTACT_RESISTANCE_DIMS, &item, "d / k");
+            ends[side] = (CellId(cell as u64), d, k);
         }
         let [(a, d_a, k_a), (b, d_b, k_b)] = ends;
         let g = series_contact_conductance_w_k(area, [d_a, d_b], [k_a, k_b], r);
@@ -901,7 +952,7 @@ mod tests {
             c_j_kg_k: 500.0,
             datum_k: 0.0,
             band: None,
-            k_w_m_k: None,
+            conductivity: None,
         };
         assert_eq!(
             law.temperature_k(500.0 * 300.0).unwrap().to_bits(),
@@ -912,5 +963,36 @@ mod tests {
             .unwrap();
         assert!((ds.unwrap() - 500.0 * 2.0_f64.ln()).abs() <= 1e-12);
         assert!(law.temperature_k(0.0).is_err());
+    }
+
+    #[test]
+    fn sensible_conductivity_tangent_uses_the_current_source_segment() {
+        use fs_material::thermal::conduction::ConductivityCurve;
+
+        let law = SensibleHeat {
+            c_j_kg_k: 500.0,
+            datum_k: 300.0,
+            band: Some((300.0, 325.0)),
+            conductivity: Some(CardConductivity::Temperature(
+                ConductivityCurve::new(vec![[300.0, 1.0], [310.0, 3.0], [320.0, 4.0]]).unwrap(),
+            )),
+        };
+        for (h, k, slope) in [
+            (2500.0, 2.0, 0.0004),
+            (5000.0, 3.0, 0.0002),
+            (10000.0, 4.0, 0.0002),
+        ] {
+            let state = law.state_at_specific_enthalpy(h).unwrap();
+            assert_eq!(state.conductivity_w_m_k, k);
+            assert_eq!(law.conductivity_w_m_k(h).unwrap(), k);
+            assert!((state.conductivity_slope_kg_w_m_k_j - slope).abs() < 1e-15);
+        }
+        // The caloric chart alone admits this state; the pinned transport
+        // source cannot silently extend its last segment into that interval.
+        assert_eq!(law.temperature_k(11000.0).unwrap(), 322.0);
+        assert!(matches!(
+            law.state_at_specific_enthalpy(11000.0),
+            Err(DepositionError::MaterialDomain)
+        ));
     }
 }
