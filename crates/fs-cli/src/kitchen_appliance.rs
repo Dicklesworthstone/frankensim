@@ -5143,6 +5143,12 @@ impl FryerRun {
         self.streams_total
     }
 
+    /// Enthalpy of the loads in the oil now, on their solver's formation datum [J].
+    #[must_use]
+    pub fn loads_enthalpy_j(&self) -> f64 {
+        self.in_oil.iter().map(|f| f.body.enthalpy_j()).sum()
+    }
+
     /// Check that `l` fits this fryer: its mass and basket.
     ///
     /// # Errors
@@ -6052,6 +6058,78 @@ mod tests {
             (c1 - c5).abs() <= (c5 - c30).abs(),
             "the cook does not converge with the step: {cooks:?}"
         );
+    }
+
+    /// frankensim-jm0o9.2.8: the vat and the food in it close their energy together, every step a
+    /// load is in the oil. The vat's stored energy and the load's enthalpy change by the elements'
+    /// input, less the vat's loss to the room, less what the open vent carries out (the headspace
+    /// the step starts with, at the oil's temperature), plus the oil the load took up valued on
+    /// the food's datum less the vat's: the two crates' oil formation enthalpies differ, so that
+    /// term is explicit and printed. The heat into the food and the water's joules pass between
+    /// the two inside the system. The step the load comes out on is left out: its enthalpy leaves.
+    #[test]
+    fn the_vat_and_its_food_close_their_energy_together_each_step() {
+        let (spec, load) = (fryer(), russet_fries());
+        // Any food body carries its solver's oil datum (it depends on the temperature alone).
+        let food_oil_j_kg = |t_k: f64| {
+            FoodBody::new(&load.food, load.t0_k, load.mass_kg)
+                .expect("body")
+                .solver()
+                .oil_enthalpy_janaf_j_kg(t_k)
+        };
+        with_cx(7, |cx| {
+            let mut run = hot_fryer(&spec, cx);
+            let vat_oil_j_kg = |t_k: f64| {
+                MultiphaseVesselComponent::liquid_stream_for_pure_species(
+                    2,
+                    1.0,
+                    t_k,
+                    Some(&spec.oil),
+                )[STREAM_ENTHALPY_RATE]
+            };
+            run.drop_in(0, &load, LoadEnd::MassLoss(0.2)).expect("drop");
+            let stored = |run: &FryerRun| {
+                run.vat()
+                    .vat()
+                    .stored_energy_j(&run.vat().state)
+                    .expect("vat energy")
+            };
+            let (mut steps, mut worst, mut basis_j, mut vented_total_j) = (0, 0.0_f64, 0.0, 0.0);
+            loop {
+                let before = run.vat().state.clone();
+                let (e0, h0, oil0) = (
+                    stored(&run),
+                    run.loads_enthalpy_j(),
+                    run.vat_streams_total()[2],
+                );
+                let vented_j = before.total_vapor_mass_kg()
+                    * run.vat().vat().specific_enthalpy_janaf_vapor(&before);
+                let out = run.step(1.0, spec.setpoint_k, cx).expect("fry");
+                if !out.is_empty() {
+                    break;
+                }
+                let (e1, h1) = (stored(&run), run.loads_enthalpy_j());
+                let heater_j = run.trace().electric_w.last().copied().expect("heater");
+                let loss_j = run.trace().room_heat_w.last().copied().expect("loss");
+                let oil_kg = run.vat_streams_total()[2] - oil0;
+                let basis = oil_kg * (food_oil_j_kg(before.t_liq_k) - vat_oil_j_kg(before.t_liq_k));
+                let residual = (e1 - e0) + (h1 - h0) - (heater_j - loss_j - vented_j + basis);
+                let scale = heater_j + loss_j + vented_j.abs() + (e1 - e0).abs() + (h1 - h0).abs();
+                worst = worst.max(residual.abs() / scale);
+                basis_j += basis;
+                vented_total_j += vented_j;
+                steps += 1;
+                assert!(steps < 600, "the load never lost 20 %");
+            }
+            println!(
+                "case=fry-energy steps={steps} worst_rel={worst:.3e} oil_basis_j={basis_j:.3} \
+                 vented_j={vented_total_j:.1}"
+            );
+            assert!(
+                steps > 0 && worst < 1.0e-9,
+                "vat plus food energy: {worst:e}"
+            );
+        });
     }
 
     /// frankensim-jm0o9.2.8's wiring identity: every step, the oil-side coefficient is the
