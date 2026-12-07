@@ -377,76 +377,81 @@ fn robust_length3(a: f64, b: f64, c: f64) -> f64 {
 /// (binary64 digits plus the exponent range) can never be reached first.
 const MAX_BISECTIONS: usize = 1100;
 
-fn root2(r0: f64, z0: f64, z1: f64, g: f64) -> f64 {
+/// Bisects the shifted secular root `t = s + 1.0 > 0` for `ellipse_closest`
+/// (`r0 >= 1.0`, `dr0 = r0 - 1.0 >= 0.0`, `z0 > 0.0`, `z1 > 0.0`) so tiny
+/// near-axis coordinates (`z1 << f64::EPSILON`) never suffer cancellation or
+/// division by zero in `s + 1.0`.
+fn root2_shifted(r0: f64, dr0: f64, z0: f64, z1: f64, g: f64) -> f64 {
     let n0 = r0 * z0;
-    let mut s0 = z1 - 1.0;
-    let mut s1 = if g < 0.0 {
-        0.0
-    } else {
-        robust_length2(n0, z1) - 1.0
-    };
-    let mut s = 0.0;
+    let mut t0 = if g < 0.0 { z1 } else { z1.max(1.0) };
+    let mut t1 = if g < 0.0 { 1.0 } else { robust_length2(n0, z1) };
+    let mut t = t1;
     for _ in 0..MAX_BISECTIONS {
-        s = 0.5 * (s0 + s1);
-        if s == s0 || s == s1 {
+        t = 0.5 * (t0 + t1);
+        if t == t0 || t == t1 {
             break;
         }
-        let ratio0 = n0 / (s + r0);
-        let ratio1 = z1 / (s + 1.0);
+        let ratio0 = n0 / (t + dr0);
+        let ratio1 = z1 / t;
         let gs = ratio0 * ratio0 + ratio1 * ratio1 - 1.0;
         if gs > 0.0 {
-            s0 = s;
+            t0 = t;
         } else if gs < 0.0 {
-            s1 = s;
+            t1 = t;
         } else {
             break;
         }
     }
-    s
+    t
 }
 
-#[allow(clippy::many_single_char_names)]
-fn root3(r0: f64, r1: f64, z0: f64, z1: f64, z2: f64, g: f64) -> f64 {
+/// Bisects the shifted secular root `t = s + 1.0 > 0` for `ellipsoid_closest_sorted`
+/// (`r0 >= r1 >= 1.0`, `dr0 = r0 - 1.0 >= 0.0`, `dr1 = r1 - 1.0 >= 0.0`,
+/// `z0, z1, z2 > 0.0`) without `s + 1.0` cancellation near `-1.0`.
+#[allow(clippy::many_single_char_names, clippy::too_many_arguments)]
+fn root3_shifted(r0: f64, r1: f64, dr0: f64, dr1: f64, z0: f64, z1: f64, z2: f64, g: f64) -> f64 {
     let n0 = r0 * z0;
     let n1 = r1 * z1;
-    let mut s0 = z2 - 1.0;
-    let mut s1 = if g < 0.0 {
-        0.0
+    let mut t0 = if g < 0.0 { z2 } else { z2.max(1.0) };
+    let mut t1 = if g < 0.0 {
+        1.0
     } else {
-        robust_length3(n0, n1, z2) - 1.0
+        robust_length3(n0, n1, z2)
     };
-    let mut s = 0.0;
+    let mut t = t1;
     for _ in 0..MAX_BISECTIONS {
-        s = 0.5 * (s0 + s1);
-        if s == s0 || s == s1 {
+        t = 0.5 * (t0 + t1);
+        if t == t0 || t == t1 {
             break;
         }
-        let ratio0 = n0 / (s + r0);
-        let ratio1 = n1 / (s + r1);
-        let ratio2 = z2 / (s + 1.0);
+        let ratio0 = n0 / (t + dr0);
+        let ratio1 = n1 / (t + dr1);
+        let ratio2 = z2 / t;
         let gs = ratio0 * ratio0 + ratio1 * ratio1 + ratio2 * ratio2 - 1.0;
         if gs > 0.0 {
-            s0 = s;
+            t0 = t;
         } else if gs < 0.0 {
-            s1 = s;
+            t1 = t;
         } else {
             break;
         }
     }
-    s
+    t
 }
 
 /// First-quadrant ellipse (`e0 >= e1 > 0`, `y0, y1 >= 0`): closest point.
 fn ellipse_closest(e0: f64, e1: f64, y0: f64, y1: f64) -> [f64; 2] {
-    if y1 > 0.0 {
-        if y0 > 0.0 {
-            let z0 = y0 / e0;
-            let z1 = y1 / e1;
+    let z1 = y1 / e1;
+    if z1 > 0.0 {
+        let z0 = y0 / e0;
+        if z0 > 0.0 {
             let g = z0 * z0 + z1 * z1 - 1.0;
             if g != 0.0 {
-                let r0 = (e0 / e1) * (e0 / e1);
-                let sbar = root2(r0, z0, z1, g);
-                [r0 * y0 / (sbar + r0), y1 / (sbar + 1.0)]
+                let q0 = e0 / e1;
+                let r0 = q0 * q0;
+                let dr0 = ((e0 - e1) / e1) * (q0 + 1.0);
+                let tbar = root2_shifted(r0, dr0, z0, z1, g);
+                [r0 * y0 / (tbar + dr0), y1 / tbar]
             } else {
                 [y0, y1]
             }
@@ -468,19 +473,25 @@ fn ellipse_closest(e0: f64, e1: f64, y0: f64, y1: f64) -> [f64; 2] {
 /// First-octant ellipsoid (`e0 >= e1 >= e2 > 0`, `y >= 0`): closest point.
 #[allow(clippy::many_single_char_names)]
 fn ellipsoid_closest_sorted(e: [f64; 3], y: [f64; 3]) -> [f64; 3] {
-    if y[2] > 0.0 {
-        if y[1] > 0.0 {
-            if y[0] > 0.0 {
-                let z = [y[0] / e[0], y[1] / e[1], y[2] / e[2]];
-                let g = z[0] * z[0] + z[1] * z[1] + z[2] * z[2] - 1.0;
+    let z2 = y[2] / e[2];
+    if z2 > 0.0 {
+        let z1 = y[1] / e[1];
+        if z1 > 0.0 {
+            let z0 = y[0] / e[0];
+            if z0 > 0.0 {
+                let g = z0 * z0 + z1 * z1 + z2 * z2 - 1.0;
                 if g != 0.0 {
-                    let r0 = (e[0] / e[2]) * (e[0] / e[2]);
-                    let r1 = (e[1] / e[2]) * (e[1] / e[2]);
-                    let sbar = root3(r0, r1, z[0], z[1], z[2], g);
+                    let q0 = e[0] / e[2];
+                    let q1 = e[1] / e[2];
+                    let r0 = q0 * q0;
+                    let r1 = q1 * q1;
+                    let dr0 = ((e[0] - e[2]) / e[2]) * (q0 + 1.0);
+                    let dr1 = ((e[1] - e[2]) / e[2]) * (q1 + 1.0);
+                    let tbar = root3_shifted(r0, r1, dr0, dr1, z0, z1, z2, g);
                     [
-                        r0 * y[0] / (sbar + r0),
-                        r1 * y[1] / (sbar + r1),
-                        y[2] / (sbar + 1.0),
+                        r0 * y[0] / (tbar + dr0),
+                        r1 * y[1] / (tbar + dr1),
+                        y[2] / tbar,
                     ]
                 } else {
                     y

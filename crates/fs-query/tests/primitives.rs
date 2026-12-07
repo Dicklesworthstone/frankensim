@@ -528,3 +528,33 @@ fn malformed_shapes_and_poses_are_refused_by_name() {
     let unnormalized = ColliderPose::from_quaternion([0.0; 3], [2.0, 0.0, 0.0, 2.0]).expect("pose");
     unnormalized.validate().expect("normalized on construction");
 }
+
+#[test]
+fn g0_ellipsoid_closest_point_near_axis_no_cancellation() {
+    let radii = [3.0, 2.0, 1.0];
+    // Interior points inside the evolute with tiny minor-axis coordinates
+    // where unshifted `s + 1.0` loses precision (1e-14 -> 1.34e-2 error) or
+    // divides by zero (1e-18 -> NaN/inf).
+    for &z in &[1.0e-14_f64, 1.0e-18, 1.0e-30, 1.0e-200] {
+        let (pt, sd) = ellipsoid_closest_point(radii, [0.5, 0.4, z]);
+        assert!(pt.iter().all(|v| v.is_finite()) && sd.is_finite() && sd < 0.0);
+        let level = (pt[0] / radii[0]) * (pt[0] / radii[0])
+            + (pt[1] / radii[1]) * (pt[1] / radii[1])
+            + (pt[2] / radii[2]) * (pt[2] / radii[2]);
+        assert!(
+            (level - 1.0).abs() <= 1.0e-14,
+            "z={z:e}: pt={pt:?}, level-1={:e}",
+            level - 1.0
+        );
+        // Planar ellipse path (y[0] == 0) must also stay cancellation-free.
+        let (pt2, sd2) = ellipsoid_closest_point(radii, [0.0, 0.4, z]);
+        assert!(pt2.iter().all(|v| v.is_finite()) && sd2.is_finite() && sd2 < 0.0);
+        let level2 =
+            (pt2[1] / radii[1]) * (pt2[1] / radii[1]) + (pt2[2] / radii[2]) * (pt2[2] / radii[2]);
+        assert!(
+            (level2 - 1.0).abs() <= 1.0e-14,
+            "ellipse z={z:e}: pt={pt2:?}, level-1={:e}",
+            level2 - 1.0
+        );
+    }
+}

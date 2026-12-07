@@ -46,8 +46,9 @@ fs-scenario frames, the gradient stack's manifold variants.
   existing `Quat` and PGA `Motor` authorities; `So3Tangent`, `Twist`
   (`[angular, linear]`), and its dual `Wrench` (`[torque, force]`);
   explicitly named body/right and space/left plus/minus operations; analytic
-  SO(3) left/right Jacobians and inverses; deterministic certified-series
-  SE(3) exponential differentials; group adjoint, coadjoint, Lie bracket,
+  SO(3) left/right Jacobians and inverses; closed block-triangular SE(3)
+  exponential differentials with small-angle Taylor evaluation; group adjoint,
+  coadjoint, Lie bracket,
   twist/wrench frame transforms, and invariant dual pairing. `Mat3`/`Mat6`
   are fixed-size differential/interchange views, never pose authorities.
 
@@ -102,11 +103,15 @@ supplied coordinates, matrix coefficients, underflow or overflow.
    not become physical vector scaling or translation drift; this does not
    rescale the stored quaternion or motor.
 8. **Differentials and duality**: SO(3) Jacobian/inverse products agree with
-   identity through zero, tiny, general, and near-π cases; SE(3) `dexp` uses
-   the convergent `Σ adⁿ/(n+1)!` series with a submultiplicative infinity-norm
-   tail bound and structured conditioning refusal; adjoint homomorphism,
-   bracket covariance, and coadjoint dual-pairing invariance are executable
-   G0/G3 laws.
+   identity through zero, tiny, general, and near-π cases; SE(3) left/right
+   Jacobians use a block-triangular closed form with small-angle Taylor
+   evaluation (`θ ≤ 1/32`). The lower-left block is linear in the translation
+   generator, admitting arbitrary finite translations whenever angular
+   magnitude and output coefficients are representable; the inverse refuses
+   near nonzero multiples of `2π` when `|sin(θ/2)| < 1e-12`. `ad_norm` is
+   diagnostic and `tail_bound` estimates evaluation error. Adjoint
+   homomorphism, bracket covariance, and coadjoint dual-pairing invariance are
+   executable G0/G3 laws.
 
 ## Error model
 

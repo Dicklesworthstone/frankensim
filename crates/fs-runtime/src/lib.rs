@@ -17,6 +17,10 @@ mod probes;
 #[path = "runtime/robotics_sensors.rs"]
 pub mod robotics_sensors;
 mod runtime;
+/// Frontier `[F]` octree-SDF vertex `TactileTaxelSensor` and spherical
+/// `TouchGridSensor` (opt-in feature `tactile-sensors`, bead `k6d9k.37`).
+#[cfg(feature = "tactile-sensors")]
+pub mod tactile;
 
 pub use descriptor::{
     InputDescriptor, ProbeDescriptor, RuntimeRefusal, SNAPSHOT_DESCRIPTOR_SCHEMA,

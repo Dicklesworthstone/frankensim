@@ -40,6 +40,8 @@ fs-ga = { path = "../fs-ga" }
 [features]
 # Expose JKR adhesive contact as a frozen `fs-ports::Component` v1 (`JkrAdhesion`).
 component = ["dep:fs-ports"]
+# Opt-in [M] Moonshot barrier-free Augmented Lagrangian IPC (bead k6d9k.39).
+ipc-al = []
 
 [lints]
 workspace = true

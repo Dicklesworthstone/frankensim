@@ -37,6 +37,9 @@ pub mod normal_patch;
 /// Symmetric analytic primitive narrowphase (plane, sphere, capsule, ellipsoid,
 /// cylinder, box) over the shared `fs-query` primitive kernels.
 pub mod primitives;
+/// Unified `condim` 1/3/4/6 primal proximal contact solver (associated cone,
+/// 3-tier line search, Hager–Zhang CG, opt-in `primalnoslip`; bead `k6d9k.30`).
+pub mod primal_proximal;
 /// Heightfield terrain narrowphase with internal-edge normal-cone clamping and FPS cap reduction.
 pub mod heightfield;
 /// Symmetric general-convex narrowphase adapter (shrunk-core GJK/EPA + MultiCCD).
@@ -68,6 +71,10 @@ pub mod interface_binding;
 pub mod sustained;
 /// Solver-facing tangential contact adapters.
 pub mod tangential;
+/// Opt-in `[M]` Moonshot barrier-free Augmented Lagrangian IPC for flexible
+/// shells/cloth and circular 1D DER rods (explicit no-claim boundary; bead `k6d9k.39`).
+#[cfg(feature = "ipc-al")]
+pub mod ipc_al;
 
 /// Hard bound on bodies per broad-phase call.
 pub const MAX_CONTACT_BODIES: usize = broad_phase::MAX_SWEEP_ITEMS;
