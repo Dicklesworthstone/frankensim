@@ -56,14 +56,14 @@
       "loose_bound": 10.586959862765255
     }
   },
-  "render_git_sha": "e424808c8fe313f1db7ee3657d137f5d17cd796b",
+  "render_git_sha": "1a6a0ad98bbbe88375504ba4dc649cca8fa87170",
   "model": {
     "component": "fs-multiphase deep-fryer vat: fry-zone oil with trace moisture, hydrolysis and venting, over a stably stratified cold zone, on the janaf-298.15K-formation enthalpy datum",
     "assumptions": [
       "The oil charge splits as the scenario's ARCH-FRYER-ELEC-50LB preset splits it (data/kitchens/appliances/wave2a/kx_fryer_01_commercial_fryers.fsim.json): 18 kg in the fry zone above the elements and 4.7 kg in the cold zone below them, 50.0 lb in all, the report's capacity. The report does not give the split.",
       "The vat is the fs-multiphase deep-fryer preset: the two zones exchange heat through a stratified conductance of 0.2 W/K, and the oil is its refined canola card (the report does not name the frying medium).",
-      "The elements put the whole input into the fry-zone oil; their own metal is not modelled. The frypot side walls beside the fry-zone oil, 3.08 kg of 14-gauge (0.0781 in) AISI 304 over the report's 14 x 18 in vat, follow the oil temperature (specific heat 504.6 J/(kg K), Incropera Table A.1 at the preheat's mid-span 372.7 K). The sheet gauge is an assumption; the report says only stainless steel.",
-      "Heat lost to room air: the oil's free surface by natural convection (ASHRAE horizontal-plate cards) and radiation (emissivity 0.96, water's, Incropera Table A.11); the frypot side walls beside the fry-zone oil by natural convection (Churchill-Chu vertical plate) and radiation (polished stainless, 0.17). The cabinet is not modelled (the walls see room air); the cold-zone walls and the frypot above the oil line are not counted.",
+      "The elements put the whole input into the fry-zone oil; their own metal is not modelled. The frypot side walls beside the fry-zone oil, 3.08 kg of 14-gauge (0.0781 in) AISI 304 over the report's 14 x 18 in vat, follow the oil temperature (specific heat 504.6 J/(kg K), Fundamentals of Heat and Mass Transfer, 6th ed., 2007, Table A.1, at the preheat's mid-span 372.7 K). The sheet gauge is an assumption; the report says only stainless steel.",
+      "Heat lost to room air: the oil's free surface by natural convection (ASHRAE horizontal-plate cards) and radiation (emissivity 0.96, water's, Fundamentals of Heat and Mass Transfer, 6th ed., 2007, Table A.11); the frypot side walls beside the fry-zone oil by natural convection (the vertical-plate correlation of International Journal of Heat and Mass Transfer, 1975) and radiation (polished stainless, 0.17). The cabinet is not modelled (the walls see room air); the cold-zone walls and the frypot above the oil line are not counted.",
       "The input is held constant at the preheat's mean electrical power, the report's preheat energy over its duration: the report gives no power trace, and the thermostat may open shortly before the preheat ends."
     ],
     "computed": {

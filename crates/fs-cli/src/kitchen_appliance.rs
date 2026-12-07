@@ -204,7 +204,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1361-heavy-load",
         reference: "f1361-electric-fryer-17kw-50lb-heavy-load",
         verdict: "outside",
-        error: 1.837_358_366e1,
+        error: 1.734_525_541e1,
         error_unit: "kg/h",
     },
     GradedMetric {
