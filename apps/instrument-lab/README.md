@@ -36,6 +36,7 @@ The classes match the other demos:
 | Live piano | in-app model: a reduced re-implementation of the grand piano's equations. Only the sounding keys' strings move, unless the silent bank is enabled. Partials are capped per key. There is one mechanical step per sample, where the reference default is four, and the dampers are a K-point pad | `engine-piano/src/kernel.rs` | fs-couple (exact zero-order-hold modal maps, baffled radiation, air path), fs-material (`WoolFelt`, gas), fs-modal, fs-nlmodal, fs-matdb |
 | Modal drum (`engine-drum`, not on the page) | core solve: fs-couple's prepared linear impact engine on finite-element heads; the native `kernel` feature steps it as a graph on the composition kernel | `engine-drum/src/engine.rs`, `instrument.rs` | fs-couple, fs-plate, fs-modal, fs-dcontact, fs-la, fs-exec |
 | Live drum via generic assembly binding (`?engine=assembly`) | core solve: loads `examples/assemblies/drum_strike.fsim` and its three material packs directly through the generic `fs-runtime-wasm` binding with dynamic `SnapshotDescriptor` offsets and no app engine crate | `src/live/assemblyRuntime.mjs`, `src/live/assemblyDrumClient.ts`, `public/live/assembly/worker.js` | fs-runtime-wasm, fs-runtime, fs-fsim, fs-system |
+| Assembly explorer (`assemblies.html`) | core solve: interactive scalar inputs, deterministic stepping and native probe/ledger readouts for admitted assemblies | `src/assemblyExplorer.ts`, `public/live/assembly/explorer-worker.js` | fs-runtime-wasm, fs-runtime, fs-system |
 | GPU kit renders | the fs-vkplate step ported to CUDA; the CPU solver stays the reference. The equations changed after the last CPU/GPU comparison (see its README) | `render-gpu/src/kernel.cu` | fs-vkplate (`Instrument::image`) |
 | Piece levels and the Strandbar mix | scripted. Each live piece has one gain, matched on the 5x grid to the Salamander overheads' loudness. Strandbar's three parts are balanced against the recording's band energies | `public/live/kit/levels.js`, `engine_levels.json`, `tools/strandbar.py` | — |
 | Hi-hat pedal, MIDI articulations, player-piano arrangement | scripted performer input. The pedal is 0 to 80 N with a 120 ms ramp. The General MIDI interpretation is not a measured foot trajectory | `src/player/`, `src/midi/` | — |
@@ -58,6 +59,77 @@ The classes match the other demos:
 | `tools/percussion-viz-export.patch` | inert-unless-`FSIM_VIZ_DIR` export of mode shapes and modal coordinates used by the solver-state replays |
 
 `public/{audio,img,data,viz}` and `public/live/*/engine*` are generated and not committed.
+
+## Live assembly explorer
+
+Build the runtime with `bash apps/instrument-lab/tools/build-runtime-wasm.sh web`,
+start the dev server, and open `assemblies.html`. The production build includes
+this page and the instrument lab links to it.
+
+Choose the forced oscillator or two-body thermal example, or select your own
+`.fsim` file and material/interface packs. The example source and packs are
+bundled by Vite; custom files stay in the browser. Loading uses the same native
+admission, material catalog and lowering path as the generic drum.
+
+**Step once**, **Run**, **Pause** and **Reset** operate on one persistent runtime.
+Run requests eight steps at a time, with only one batch in flight. Pause finishes
+that batch; reset restores the native initial checkpoint and input defaults.
+Set the step duration in seconds for a custom assembly. Microphone assemblies
+require their declared mechanics clock.
+
+Input controls come from the native descriptors, and each probe is read using
+its declared offset, width and unit. The page also shows accepted simulation
+time, step count, energy residual, dissipation and generated entropy. A native
+refusal stops the run and displays its accepted endpoint. The explorer uses no
+audio clock or instrument-specific probe assumptions.
+
+```bash
+node --test apps/instrument-lab/tests/assembly-explorer-worker.test.mjs
+```
+
+## Generic assembly drum
+
+Build the generic runtime from the repository root, with the pinned sibling
+checkouts, Rust WASM target, and matching `wasm-bindgen` CLI already installed:
+
+```bash
+bash apps/instrument-lab/tools/build-runtime-wasm.sh web
+```
+
+This stages the WASM module, shared JavaScript session adapter, drum assembly and
+material packs together. The tracked module worker also accompanies a custom
+`OUT_DIR`. Start the instrument-lab dev server and open
+`live-drum-dev.html?engine=assembly` to use this backend.
+
+The worker reads microphone offsets and interactive inputs from the runtime's
+descriptors, advances the shared kernel at 48 kHz, and sends its pressure samples
+to the existing AudioWorklet sink. Batter, resonant, split stereo and unit-gain
+sum monitoring use the declared fixed full-scale pressure; there is no added
+limiter, resampling or synthesized decay. Snapshots include the kernel's probes
+and conservation ledger.
+
+A strike restores the runtime's initial checkpoint and plays the assembly's
+declared strike. Reset restores that checkpoint and stays silent until the next
+strike. Input changes use the runtime's existing per-step latching and remain selected
+across strikes. Reset also returns inputs to their declared defaults. Rendering
+has a bounded queue and bounded work per worker turn; suspended playback cannot
+create an unlimited backlog. A solver refusal stops further rendering and is
+reported to the client.
+
+After Start, **Assembly inputs** exposes the declared scalar sources with their
+native units and target ports. Enter a value and press Enter or leave the field
+to apply it; the field reports acceptance or restores the last accepted value
+on refusal. These controls update the running assembly without rebuilding it.
+
+The focused worker protocol tests run without generated WASM:
+
+```bash
+node --test apps/instrument-lab/tests/assembly-worker.test.mjs
+node --test apps/instrument-lab/tests/assembly-inputs.test.mjs
+```
+
+Native/WASM physics parity remains covered separately by
+`tests/drum-assembly-runtime.test.mjs` with a built Node WASM package.
 
 ## Shared live hi-hat
 

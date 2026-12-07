@@ -603,3 +603,51 @@ fn psychrometric_doorway_names_the_side_of_an_inconsistent_measurement() {
     .unwrap_err();
     assert!(matches!(error, PsychrometricOpeningError::AirState { side: "enclosure", .. }));
 }
+
+/// The model's `V_req` is the 2^(-1/k) plume-heat capture point, not a no-spill flow
+/// (frankensim-jm0o9.1.8): at `V_hood = V_req` the efficiency is `2^(-1/k)` unrounded, for the
+/// default sharpness and two others, and it is still short of 1 at twice `V_req`.
+#[test]
+fn capture_efficiency_at_the_required_flow_is_two_to_the_minus_one_over_k() {
+    let appliance =
+        HeskestadPlumeInputs::cooking_surface(3_500.0, 2_900.0, 0.73, 1.04, 25.5 + C_TO_K);
+    let calm = |v: f64| HoodOperatingPoint {
+        exhaust_volume_flow_m3_s: v,
+        mua_volume_flow_m3_s: 0.0,
+        crossdraft_velocity_m_s: 0.0,
+        envelope_leakage_area_m2: None,
+    };
+    let default_hood = HoodGeometry::standard_type_i(1.04, 1.52, 1.22, 0.15, 0.0);
+    assert_eq!(
+        default_hood.capture_transition_sharpness.to_bits(),
+        4.0_f64.to_bits()
+    );
+    for k in [4.0, 2.0, 8.0] {
+        let hood = HoodGeometry {
+            capture_transition_sharpness: k,
+            ..default_hood
+        };
+        let v_req = evaluate_hood_capture(appliance, hood, calm(0.0))
+            .unwrap()
+            .required_exhaust_volume_flow_m3_s;
+        let at = evaluate_hood_capture(appliance, hood, calm(v_req)).unwrap();
+        assert!((at.capture_ratio - 1.0).abs() < 1e-12);
+        let expected = 2_f64.powf(-1.0 / k);
+        assert!(
+            (at.capture_efficiency - expected).abs() < 1e-9,
+            "k = {k}: efficiency {} at V_req, expected {expected}",
+            at.capture_efficiency
+        );
+        let twice = evaluate_hood_capture(appliance, hood, calm(2.0 * v_req)).unwrap();
+        assert!(twice.capture_efficiency < 1.0 && twice.capture_efficiency > expected);
+    }
+    let at_default = {
+        let v_req = evaluate_hood_capture(appliance, default_hood, calm(0.0))
+            .unwrap()
+            .required_exhaust_volume_flow_m3_s;
+        evaluate_hood_capture(appliance, default_hood, calm(v_req))
+            .unwrap()
+            .capture_efficiency
+    };
+    assert!((at_default - 0.840_896_415_253_714_5).abs() < 1e-9);
+}

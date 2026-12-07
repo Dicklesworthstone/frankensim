@@ -61,6 +61,17 @@ mkdir -p "$OUT_DIR"
 wasm-bindgen --target "$MODE" --out-dir "$OUT_DIR" --out-name fs_runtime_wasm "$RAW_WASM"
 
 if [[ "$MODE" == "web" ]]; then
+  # The module worker is static; its shared session adapter is staged beside
+  # the generated WASM so production content hashing keeps one coherent build.
+  cp "$REPO_ROOT/apps/instrument-lab/src/live/assemblyRuntime.mjs" "$OUT_DIR/assemblyRuntime.mjs"
+  WORKER_SOURCE="$REPO_ROOT/apps/instrument-lab/public/live/assembly/worker.js"
+  if [[ ! "$WORKER_SOURCE" -ef "$OUT_DIR/worker.js" ]]; then
+    cp "$WORKER_SOURCE" "$OUT_DIR/worker.js"
+  fi
+  EXPLORER_SOURCE="$REPO_ROOT/apps/instrument-lab/public/live/assembly/explorer-worker.js"
+  if [[ ! "$EXPLORER_SOURCE" -ef "$OUT_DIR/explorer-worker.js" ]]; then
+    cp "$EXPLORER_SOURCE" "$OUT_DIR/explorer-worker.js"
+  fi
   cp "$REPO_ROOT/examples/assemblies/drum_strike.fsim" "$OUT_DIR/drum_strike.fsim"
   cp "$REPO_ROOT/crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk" \
      "$OUT_DIR/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk"

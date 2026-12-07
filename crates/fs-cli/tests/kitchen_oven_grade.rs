@@ -22,7 +22,7 @@
 //!
 //! The heavy load then runs as the test does, from cold: the preheat, an idle, and the load at
 //! once, one F1 food body standing for every potato, its face in the cavity at the oven's
-//! apparent coefficient (fan-forced ovens, Carson, Willix & North 2006), the pans one lumped
+//! apparent coefficient (fan-forced ovens, Journal of Food Engineering 2006), the pans one lumped
 //! node at the same coefficient. The graded observables are the production capacity (the
 //! load's raw weight over the model's cook time) and the cooking-energy efficiency (the lab's
 //! ASTM energy to food and pans per pound, over the model's electricity).
@@ -34,6 +34,8 @@
 //! fails the test once all have been rendered
 //! (`cargo test -p fs-cli --test kitchen_oven_grade -- --nocapture`).
 
+mod kitchen_grade_pin;
+
 use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,10 +45,22 @@ use fs_cli::kitchen_appliance::{
     OvenCookTest, OvenMode, OvenSpec, SteamGenerator, f_to_k, k_to_f, oven_preheat_s,
     run_oven_cook, with_cx,
 };
-use fs_cli::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
+use fs_cli::kitchen_food::{
+    Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Skin, Surface,
+    find_food_card,
+};
+use fs_multiphase::condensation::{DRY_AIR_MOLAR_MASS_KG_MOL_V1, WATER_MOLAR_MASS_KG_MOL_V1};
+use fs_multiphase::{
+    CondensationEvaluationV1, CondensationGeometryV1, CondensationModelV1, CondensationRegimeV1,
+    MOLAR_MASS_H2O_KG_MOL, NonCondensableGasV1,
+};
+use fs_porous::solver1d::saturation_vapor_pressure_water_pa;
+use fs_qty::{Pressure, Temperature};
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
 };
+use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
+use fs_thermochem::water::if97::If97SaturationPair;
 
 /// KQ0 conservation ceiling used by every kitchen grade.
 const KQ0_LIMIT: f64 = 1.0e-9;
@@ -64,8 +78,8 @@ const SETTLE_S: f64 = 900.0;
 /// Thermostat switching differential [K]. The reports give none.
 const DIFFERENTIAL_K: f64 = 2.0;
 /// Apparent (convective plus radiative) coefficient from a fan-forced cavity to food on its
-/// racks [W/(m^2 K)]: the middle of the 15 to 40 W/(m^2 K) Carson, Willix & North (2006)
-/// measured in fan-forced convection ovens, fixed before any heavy load was run.
+/// racks [W/(m^2 K)]: the middle of the 15 to 40 W/(m^2 K) measured in fan-forced convection
+/// ovens (Journal of Food Engineering, 2006), fixed before any heavy load was run.
 const CAVITY_H_W_M2_K: f64 = 27.5;
 /// Seed of the deterministic execution context.
 const SEED: u64 = 1_496;
@@ -771,9 +785,9 @@ fn heavy_request(
             "Potatoes: the {} card, whole, as spheres of the measured mean weight ({:.4} kg over \
              {} pieces) at the card's density, without a skin; one food body stands for every \
              piece, its whole surface in the cavity at {CAVITY_H_W_M2_K} W/(m^2 K), the middle of \
-             the 15 to 40 W/(m^2 K) apparent coefficients Carson, Willix & North (2006) measured \
-             in fan-forced convection ovens: the pans' shading of the potatoes and their contact \
-             are not modelled.",
+             the 15 to 40 W/(m^2 K) apparent coefficients measured in fan-forced convection ovens \
+             (Journal of Food Engineering, 2006): the pans' shading of the potatoes and their \
+             contact are not modelled.",
             load.card, test.piece_kg, test.pieces
         ),
         format!(
@@ -1053,19 +1067,18 @@ fn oven_heavy_load_requests_match_the_oven_model() {
         let rendered = json_text(&request);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
         let committed_path = r.dir.join("requests").join(format!("{id}.request.json"));
-        let stale = match fs::read_to_string(&committed_path) {
-            Ok(raw) => {
-                let committed = parse_canonical_json(&raw).expect("committed request is JSON");
-                let mut diffs = Vec::new();
-                same(&request, &committed, "", &mut diffs);
-                diffs
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => panic!("read {}: {e}", committed_path.display()),
-        };
-        if !committed_path.exists() || !stale.is_empty() {
+        let pinned = kitchen_grade_pin::pin(&r.dir, &id, &rendered, |committed| {
+            let mut diffs = Vec::new();
+            same(&request, committed, "", &mut diffs);
+            diffs
+        });
+        if !matches!(&pinned, Ok(Some(d)) if d.is_empty()) {
             println!("--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---");
         }
+        let stale = match pinned {
+            Ok(diffs) => diffs.unwrap_or_default(),
+            Err(e) => vec![e],
+        };
         if !stale.is_empty() {
             stale_all.push(format!(
                 "{} no longer matches the model (its request is printed above):\n{}",
@@ -1075,4 +1088,1149 @@ fn oven_heavy_load_requests_match_the_oven_model() {
         }
     }
     assert!(stale_all.is_empty(), "{}", stale_all.join("\n"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic (frankensim-jm0o9.1.12.8): the potato's shape against the equal-volume sphere
+// ---------------------------------------------------------------------------------------------
+
+/// Steam mode's whole-cook equivalent face coefficient [W/(m^2 K)] at the saturation temperature:
+/// the constant face that gives the model's own steam cook time (EV-110 on the bead). The model
+/// itself runs the sensible coefficient with condensation, under a cavity that sags at load-in.
+const STEAM_EQUIVALENT_H_W_M2_K: f64 = 165.0;
+
+/// Centre temperature of a sphere with Bi = hR/k (the face conductance over the interior's) at
+/// dimensionless time Fo = alpha t / R^2 = `fo`, as a fraction of its start excess:
+/// theta = sum C_n exp(-z_n^2 Fo), 1 - z cot z = Bi, C_n = 4 (sin z - z cos z) / (2 z - sin 2 z)
+/// (the classical series for a sphere with a convective face).
+fn sphere_centre_theta(bi: f64, fo: f64) -> f64 {
+    let mut sum = 0.0;
+    for n in 1..=80 {
+        let (mut lo, mut hi) = (f64::from(n - 1) * PI + 1e-12, f64::from(n) * PI - 1e-12);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if 1.0 - mid / mid.tan() < bi {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let z = 0.5 * (lo + hi);
+        sum += 4.0 * (z.sin() - z * z.cos()) / (2.0 * z - (2.0 * z).sin()) * (-z * z * fo).exp();
+    }
+    sum
+}
+
+/// The dimensionless time Fo at which the sphere's centre falls to `theta`.
+fn sphere_centre_fo(bi: f64, theta: f64) -> f64 {
+    let (mut lo, mut hi) = (1e-6, 10.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if sphere_centre_theta(bi, mid) > theta {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// LU factors of a banded matrix in place, without pivoting (the matrices here are symmetric
+/// and diagonally dominant). Row `r` holds columns `r - bw ..= r + bw` at offsets `0 ..= 2 bw`.
+fn band_lu(band: &mut [f64], m: usize, bw: usize) {
+    let w = 2 * bw + 1;
+    for k in 0..m {
+        let pivot = band[k * w + bw];
+        for r in (k + 1)..(k + bw + 1).min(m) {
+            let f = band[r * w + bw + k - r] / pivot;
+            band[r * w + bw + k - r] = f;
+            for col in (k + 1)..(k + bw + 1).min(m) {
+                band[r * w + bw + col - r] -= f * band[k * w + bw + col - k];
+            }
+        }
+    }
+}
+
+/// Solves with the factors of [`band_lu`], overwriting `x`.
+fn band_solve(lu: &[f64], m: usize, bw: usize, x: &mut [f64]) {
+    let w = 2 * bw + 1;
+    for r in 0..m {
+        let mut s = x[r];
+        for k in r.saturating_sub(bw)..r {
+            s -= lu[r * w + bw + k - r] * x[k];
+        }
+        x[r] = s;
+    }
+    for r in (0..m).rev() {
+        let mut s = x[r];
+        for col in (r + 1)..(r + bw + 1).min(m) {
+            s -= lu[r * w + bw + col - r] * x[col];
+        }
+        x[r] = s / lu[r * w + bw];
+    }
+}
+
+/// A prolate spheroid of the unit sphere's volume (k = 1, rho c = 1), `aspect` its long over its
+/// short semi-axis, starting at theta = 1 and cooled towards theta = 0 through a face with
+/// Bi = `bi` (h R / k on the equal-volume radius R = 1). Returns the dimensionless time Fo at
+/// which its centre falls to `theta_end`, interpolated within the step.
+///
+/// Finite volumes on prolate spheroidal coordinates, which follow the surface exactly: xi from
+/// the focal segment to the surface in `n` cells uniform in sinh xi, eta from the pole to the
+/// equator (a symmetry plane) in `n` cells. With z = c cosh xi cos eta and r = c sinh xi sin eta,
+/// the scale factors are h_xi = h_eta = c (sinh^2 xi + sin^2 eta)^1/2 and h_phi = c sinh xi sin
+/// eta, so the cell volumes, the face conductances and the surface areas are exact integrals.
+/// Second-order backward differences in Fo, with a first-order implicit first step.
+#[allow(clippy::too_many_lines)]
+fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) -> f64 {
+    let (b, a) = (aspect.powf(-1.0 / 3.0), aspect.powf(2.0 / 3.0));
+    let c = (a * a - b * b).sqrt();
+    let xi0 = (b / a).atanh();
+    let nf = n as f64;
+    let xf: Vec<f64> = (0..=n)
+        .map(|i| (i as f64 / nf * xi0.sinh()).asinh())
+        .collect();
+    let ef: Vec<f64> = (0..=n).map(|j| j as f64 / nf * 0.5 * PI).collect();
+    let xc: Vec<f64> = (0..n).map(|i| 0.5 * (xf[i] + xf[i + 1])).collect();
+    let ec: Vec<f64> = (0..n).map(|j| 0.5 * (ef[j] + ef[j + 1])).collect();
+    let sh3 = |x: f64| x.cosh().powi(3) / 3.0 - x.cosh();
+    let sn3 = |e: f64| e.cos().powi(3) / 3.0 - e.cos();
+    let idx = |i: usize, j: usize| i * n + j;
+    let m = n * n;
+    let mut vol = vec![0.0; m];
+    for i in 0..n {
+        for j in 0..n {
+            let (s3, s1) = (sh3(xf[i + 1]) - sh3(xf[i]), xf[i + 1].cosh() - xf[i].cosh());
+            let (e1, e3) = (ef[j].cos() - ef[j + 1].cos(), sn3(ef[j + 1]) - sn3(ef[j]));
+            vol[idx(i, j)] = 2.0 * PI * c.powi(3) * (s3 * e1 + s1 * e3);
+        }
+    }
+    // The upper half: (2/3) pi a b^2 = 2 pi / 3.
+    let total: f64 = vol.iter().sum();
+    assert!((total / (2.0 * PI / 3.0) - 1.0).abs() < 1e-12, "{total}");
+    // Surface: 2 pi c^2 sinh xi0 times the integral of (B - u^2)^1/2 in u = cos eta, with
+    // B = cosh^2 xi0; the half spheroid's area is pi b^2 (1 + a asin(e) / (b e)).
+    let big_b = xi0.cosh().powi(2);
+    let prim = |u: f64| 0.5 * u * (big_b - u * u).sqrt() + 0.5 * big_b * (u / big_b.sqrt()).asin();
+    let area: Vec<f64> = (0..n)
+        .map(|j| 2.0 * PI * c * c * xi0.sinh() * (prim(ef[j].cos()) - prim(ef[j + 1].cos())))
+        .collect();
+    let e = (1.0 - b * b / (a * a)).sqrt();
+    let half_area = PI * b * b * (1.0 + a * e.asin() / (b * e));
+    let area_sum: f64 = area.iter().sum();
+    assert!(
+        (area_sum / half_area - 1.0).abs() < 1e-9,
+        "{area_sum} vs {half_area}"
+    );
+
+    let bw = n;
+    let w = 2 * bw + 1;
+    let build = |s: f64| {
+        let mut band = vec![0.0; m * w];
+        let mut couple = |p: usize, q: usize, g: f64| {
+            band[p * w + bw] += g;
+            band[q * w + bw] += g;
+            band[p * w + bw + q - p] -= g;
+            band[q * w + bw + p - q] -= g;
+        };
+        for i in 0..n {
+            for j in 0..n {
+                if i + 1 < n {
+                    let g = 2.0 * PI * c * xf[i + 1].sinh() * (ef[j].cos() - ef[j + 1].cos())
+                        / (xc[i + 1] - xc[i]);
+                    couple(idx(i, j), idx(i + 1, j), g);
+                }
+                if j + 1 < n {
+                    let g = 2.0 * PI * c * ef[j + 1].sin() * (xf[i + 1].cosh() - xf[i].cosh())
+                        / (ec[j + 1] - ec[j]);
+                    couple(idx(i, j), idx(i, j + 1), g);
+                }
+            }
+        }
+        for j in 0..n {
+            let p = idx(n - 1, j);
+            let half =
+                2.0 * PI * c * xi0.sinh() * (ef[j].cos() - ef[j + 1].cos()) / (xi0 - xc[n - 1]);
+            band[p * w + bw] += 1.0 / (1.0 / half + 1.0 / (bi * area[j]));
+        }
+        for (p, v) in vol.iter().enumerate() {
+            band[p * w + bw] += s * v / dfo;
+        }
+        band_lu(&mut band, m, bw);
+        band
+    };
+    let (euler, bdf2) = (build(1.0), build(1.5));
+    let centre = idx(0, n - 1);
+    let (mut old, mut now) = (vec![1.0; m], vec![1.0; m]);
+    let (mut fo, mut first) = (0.0_f64, true);
+    loop {
+        let mut next: Vec<f64> = (0..m)
+            .map(|p| {
+                let x = if first {
+                    now[p]
+                } else {
+                    2.0 * now[p] - 0.5 * old[p]
+                };
+                vol[p] / dfo * x
+            })
+            .collect();
+        band_solve(if first { &euler } else { &bdf2 }, m, bw, &mut next);
+        first = false;
+        fo += dfo;
+        let (before, after) = (now[centre], next[centre]);
+        if after <= theta_end {
+            return fo - dfo * (theta_end - after) / (before - after);
+        }
+        assert!(fo < 20.0, "the centre never fell to {theta_end}");
+        old = std::mem::replace(&mut now, next);
+    }
+}
+
+/// frankensim-jm0o9.1.12.8: the centre time of a prolate spheroid against the equal-volume sphere
+/// the ovens use, at fixed face conditions, for each heavy load from its own request's inputs:
+/// the piece radius, the start and done temperatures, and the face (the set point at the cavity
+/// coefficient in convection; the site's saturation temperature in steam). Conductivity and
+/// diffusivity come from the potato card through the food solver itself, at the mean of the
+/// start and done temperatures. With constant properties the ratio depends only on the aspect,
+/// Bi = hR/k and the dimensionless end point.
+///
+/// The steam face is the model's whole-cook equivalent, not its step-by-step sag and recovery.
+/// Three more steam faces bracket it: the model's sensible coefficient alone (no condensation),
+/// and two condensing limits. Aspects are declared on the bead before the run: russets 1.80 and
+/// 2.20 (a published russet population's mean and its long check variety), red potatoes 1.15
+/// and 1.30 (a free choice; no numeric source found).
+///
+/// Planted checks: the metric integrals give the spheroid's volume and surface. At aspect 1.0001
+/// the solver matches the analytic sphere series within 1 % on every face. A finer grid moves the
+/// ratio by under 0.005. Inputs only: no measured outcome is read or printed.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn potato_shape_factor_against_the_equal_volume_sphere() {
+    const N: usize = 32;
+    const DFO: f64 = 1.0e-3;
+    let russet: &[f64] = &[1.80, 2.20];
+    let red: &[f64] = &[1.15, 1.30];
+    for load in &LOADS {
+        let r = load_reference(load.dir, load.reference);
+        let reps = replicates(&r, load.key);
+        let test = cook_test(&r, load, &reps);
+        let FoodGeometry::Sphere { radius_m } = test.food.geometry else {
+            panic!("the oven food is a sphere");
+        };
+        let body = FoodBody::new(&test.food, test.food_t0_k, test.piece_kg).expect("potato body");
+        let t_mean = 0.5 * (test.food_t0_k + test.done_k);
+        let cell = &body.state().cells[0];
+        let solver = body.solver();
+        let k = solver.cell_thermal_conductivity_w_m_k(cell, t_mean);
+        let alpha = k * cell.volume_m3 / solver.cell_heat_capacity_j_k(cell, t_mean);
+        let (faces, aspects): (Vec<(&str, f64, f64)>, &[f64]) = match load.mode {
+            OvenMode::Convection => (
+                vec![("convection", test.setpoint_k, CAVITY_H_W_M2_K)],
+                russet,
+            ),
+            OvenMode::Steam => {
+                let oven = Oven::new(
+                    &spec(&r, calibrate(&r), element_w(&r)),
+                    test.room_k,
+                    test.p_pa,
+                )
+                .expect("oven");
+                let t_sat = oven.saturation_k();
+                (
+                    vec![
+                        ("steam", t_sat, STEAM_EQUIVALENT_H_W_M2_K),
+                        ("steam-bracket", t_sat, CAVITY_H_W_M2_K),
+                        ("steam-limit", t_sat, 1_000.0),
+                        ("steam-limit", t_sat, 5_000.0),
+                    ],
+                    red,
+                )
+            }
+        };
+        for (regime, face_k, h) in faces {
+            let bi = h * radius_m / k;
+            let theta_end = (test.done_k - face_k) / (test.food_t0_k - face_k);
+            let to_s = |fo: f64| fo * radius_m * radius_m / alpha;
+            let sphere = spheroid_centre_fo(1.0001, bi, theta_end, N, DFO);
+            let series = sphere_centre_fo(bi, theta_end);
+            println!(
+                "case=potato-shape-check id={}{} regime={regime} radius_mm={:.2} \
+                 face_k={face_k:.2} h={h} k={k:.4} alpha={alpha:.4e} bi={bi:.3} \
+                 theta_end={theta_end:.4} fo_solver={sphere:.5} fo_series={series:.5} ratio={:.5}",
+                load.reference,
+                load.suffix,
+                radius_m * 1e3,
+                sphere / series
+            );
+            assert!(
+                (sphere / series - 1.0).abs() < 0.01,
+                "{regime}: {sphere} vs {series}"
+            );
+            let mut last = 1.0;
+            for &aspect in aspects {
+                let shape = spheroid_centre_fo(aspect, bi, theta_end, N, DFO);
+                let ratio = shape / sphere;
+                println!(
+                    "case=potato-shape id={}{} regime={regime} h={h} aspect={aspect} \
+                     t_sphere={:.0} t_shape={:.0} ratio={ratio:.4}",
+                    load.reference,
+                    load.suffix,
+                    to_s(sphere),
+                    to_s(shape)
+                );
+                assert!(ratio < last, "{regime} aspect {aspect}: {ratio}");
+                last = ratio;
+            }
+        }
+    }
+    // Grid check on a convection-like face: 48 cells each way move the ratio by little.
+    let (bi, theta_end) = (1.8, 0.52);
+    let ratio_at = |n: usize| {
+        spheroid_centre_fo(1.8, bi, theta_end, n, DFO)
+            / spheroid_centre_fo(1.0001, bi, theta_end, n, DFO)
+    };
+    let (coarse, fine) = (ratio_at(N), ratio_at(48));
+    println!("case=potato-shape-grid aspect=1.8 bi={bi} n32={coarse:.5} n48={fine:.5}");
+    assert!((coarse - fine).abs() < 0.005, "{coarse} vs {fine}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic (frankensim-jm0o9.1.12.6): F1496 heavy-load brackets, one factor at a time
+// ---------------------------------------------------------------------------------------------
+
+/// What one bracket arm of a convection heavy load did: model outputs only.
+#[derive(Debug, Clone, Copy)]
+struct Arm {
+    cook_s: f64,
+    mass_change: f64,
+    cavity_low_k: f64,
+    cook_electric_j: f64,
+    energy_residual_rel: f64,
+    /// Water the load gave off over the cook [kg] (negative: it took up condensate).
+    food_water_out_kg: f64,
+    /// Vapour the exhaust carried out of the cavity [kg].
+    vented_vapour_kg: f64,
+    /// Vapour the room air drawn in brought [kg].
+    room_vapour_in_kg: f64,
+    /// Vapour in the cavity at load-in and when the load is done [kg].
+    cavity_vapour_kg: [f64; 2],
+    /// Highest vapour mole fraction of the cavity gas.
+    peak_vapour_fraction: f64,
+    /// Heat through the load's faces [J].
+    food_face_heat_j: f64,
+    /// Enthalpy carried into the load by the water crossing its faces [J] (vapour leaving is
+    /// negative).
+    food_vapour_enthalpy_j: f64,
+}
+
+/// [`run_oven_cook`]'s loop for a convection load, step for step, with the cavity's vapour
+/// either held at the room's vapour pressure as the model holds it (an unlimited exhaust), or,
+/// with `vent_closed`, a moisture node at the site pressure: the load's water goes into it,
+/// expansion and that vapour push out gas of the cavity's own composition, contraction draws in
+/// room air, and the load's face sees rh = x_v p / p_sat(T_cavity), at most 1. At load-in the
+/// cavity holds room air (the door was open).
+#[allow(clippy::too_many_lines)]
+fn bracket_cook(spec: &OvenSpec, test: &OvenCookTest, vent_closed: bool) -> Result<Arm, String> {
+    with_cx(SEED, |cx| {
+        let (room_k, p_pa, dt, mode) = (test.room_k, test.p_pa, test.step_s, test.mode);
+        assert!(
+            mode == OvenMode::Convection,
+            "brackets run convection loads"
+        );
+        let mut oven = Oven::new(spec, room_k, p_pa)?;
+        let e_start = oven.stored_energy_j(mode)?;
+        let (mut t, mut input, mut port) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let limit = 4.0 * 3_600.0;
+        while oven.cavity_k() < test.setpoint_k {
+            if t > limit {
+                return Err("the oven did not preheat within four hours".to_owned());
+            }
+            let st = oven.step(mode, dt, test.setpoint_k, room_k, 0.0, 0.0, 0.0, false)?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.steam_out_j;
+            t += dt;
+        }
+        let settle_end = t + test.settle_s;
+        while t < settle_end - 1.0e-9 {
+            let st = oven.step(mode, dt, test.setpoint_k, room_k, 0.0, 0.0, 0.0, false)?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.steam_out_j;
+            t += dt;
+        }
+        let load_kg = test.piece_kg * test.pieces as f64;
+        let mut body = FoodBody::new(&test.food, test.food_t0_k, load_kg)?;
+        let h = spec.food_h_w_m2_k;
+        let pans_c = test.pans_kg * test.pans_cp_j_kg_k;
+        let mut pans_k = room_k;
+        let placed = t;
+        let room_x = test.room_rh * saturation_vapor_pressure_water_pa(room_k) / p_pa;
+        let gas_mol =
+            |t_k: f64| p_pa * spec.volume_m3() / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * t_k);
+        let mut n_gas = gas_mol(oven.cavity_k());
+        let mut n_vap = n_gas * room_x;
+        let mut arm = Arm {
+            cook_s: f64::NAN,
+            mass_change: f64::NAN,
+            cavity_low_k: f64::INFINITY,
+            cook_electric_j: 0.0,
+            energy_residual_rel: f64::NAN,
+            food_water_out_kg: 0.0,
+            vented_vapour_kg: 0.0,
+            room_vapour_in_kg: 0.0,
+            cavity_vapour_kg: [n_vap * MOLAR_MASS_H2O_KG_MOL, f64::NAN],
+            peak_vapour_fraction: room_x,
+            food_face_heat_j: 0.0,
+            food_vapour_enthalpy_j: 0.0,
+        };
+        loop {
+            let cooked = t - placed;
+            if cooked > test.max_cook_s {
+                return Err(format!(
+                    "the load's centre reached {:.2} K of {:.2} K in {cooked:.0} s",
+                    body.core_k(),
+                    test.done_k
+                ));
+            }
+            let cavity_k = oven.cavity_k();
+            let rh = if vent_closed {
+                (n_vap / n_gas * p_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0)
+            } else {
+                (test.room_rh * saturation_vapor_pressure_water_pa(room_k)
+                    / saturation_vapor_pressure_water_pa(cavity_k))
+                .min(1.0)
+            };
+            let surface = Surface::Air {
+                t_k: cavity_k,
+                rh,
+                h_w_m2_k: h,
+            };
+            let fs = body.step(dt, Boundary::all(surface, p_pa), cx)?;
+            arm.food_water_out_kg += fs.water_out_kg;
+            arm.food_face_heat_j += fs.heat_in_j;
+            arm.food_vapour_enthalpy_j += fs.stream_enthalpy_in_j;
+            let pans_j = if pans_c > 0.0 {
+                let tau = pans_c / (h * test.pans_m2).max(f64::MIN_POSITIVE);
+                let next = cavity_k + (pans_k - cavity_k) * (-dt / tau).exp();
+                let j = pans_c * (next - pans_k);
+                pans_k = next;
+                j
+            } else {
+                0.0
+            };
+            let st = oven.step(
+                mode,
+                dt,
+                test.setpoint_k,
+                room_k,
+                fs.heat_in_j,
+                0.0,
+                pans_j,
+                false,
+            )?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.food_j - st.pans_j - st.steam_out_j;
+            arm.cook_electric_j += st.electric_j;
+            t += dt;
+            arm.cavity_low_k = arm.cavity_low_k.min(oven.cavity_k());
+            // The cavity's gas at its new temperature.
+            let held = gas_mol(oven.cavity_k());
+            if vent_closed {
+                let added = fs.water_out_kg / MOLAR_MASS_H2O_KG_MOL;
+                n_vap += added;
+                let mixed = n_gas + added;
+                if mixed > held {
+                    let out = (mixed - held) * n_vap / mixed;
+                    n_vap -= out;
+                    arm.vented_vapour_kg += out * MOLAR_MASS_H2O_KG_MOL;
+                } else {
+                    let room_in = (held - mixed) * room_x;
+                    n_vap += room_in;
+                    arm.room_vapour_in_kg += room_in * MOLAR_MASS_H2O_KG_MOL;
+                }
+            } else {
+                // The unlimited exhaust: every gram the load gives off leaves, and the cavity
+                // keeps the room's vapour fraction.
+                arm.vented_vapour_kg += fs.water_out_kg;
+                let room_in = (held - n_gas) * room_x;
+                n_vap += room_in;
+                if room_in > 0.0 {
+                    arm.room_vapour_in_kg += room_in * MOLAR_MASS_H2O_KG_MOL;
+                } else {
+                    arm.vented_vapour_kg -= room_in * MOLAR_MASS_H2O_KG_MOL;
+                }
+            }
+            n_gas = held;
+            arm.peak_vapour_fraction = arm.peak_vapour_fraction.max(n_vap / n_gas);
+            if body.core_k() >= test.done_k {
+                break;
+            }
+        }
+        arm.cook_s = t - placed;
+        arm.mass_change = -body.mass_loss_fraction();
+        arm.cavity_vapour_kg[1] = n_vap * MOLAR_MASS_H2O_KG_MOL;
+        arm.energy_residual_rel =
+            ((oven.stored_energy_j(mode)? - e_start) - port).abs() / input.max(f64::MIN_POSITIVE);
+        Ok(arm)
+    })
+}
+
+/// frankensim-jm0o9.1.12.6: the F1496 heavy load as labelled brackets, one factor at a time,
+/// with a 2x2 of the face's diffusive vapour exchange and venting:
+///
+/// - A0, the model as it is;
+/// - A1, the cavity coefficient at 40 W/(m^2 K) (food and pans, as the model uses it);
+/// - A2, the card's skin removed (the face exchanges vapour through the air film alone);
+/// - A3, the face's diffusive vapour exchange suppressed (the skin's permeances at 1e-12 m/s).
+///   This is not all of the face's mass transfer: steam the food raises above the cavity's
+///   pressure still leaves through the face, which the skin does not slow
+///   (`fs_cli::kitchen_food::Skin`), and that outflow carries most of the loss (A3 keeps
+///   97.4 % of A0's water loss, 3.885 of 3.989 kg);
+/// - A4, the vent closed (the cavity's own moisture node instead of the room's vapour);
+/// - A5, A3 and A4 together.
+///
+/// The 2x2 declared on the bead before the run was of face mass transfer as a whole; what runs
+/// here is its diffusive part. Planted checks: with the vent as it is, the replica of the cook
+/// loop reproduces [`run_oven_cook`] (relative 1e-12) in every arm; the skin edit gives
+/// permeances at or below 1e-12 m/s; A5 equals A3, since the cavity's humidity acts only on the
+/// diffusive exchange A3 has closed, and the pressure-driven outflow does not see it; every
+/// arm's oven energy books and the closed cavity's water books close. The test reads the
+/// reference's test conditions and checks its replicates' arithmetic, but no measured outcome
+/// feeds any arm, and no value is adopted from these brackets.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn oven_brackets_on_the_f1496_heavy_load() {
+    let load = &LOADS[0];
+    assert_eq!(load.reference, CONVECTION_OVEN);
+    let r = load_reference(load.dir, load.reference);
+    let class = calibrate(&r);
+    let reps = replicates(&r, load.key);
+    let base = spec(&r, class, element_w(&r));
+    let mut h40 = base.clone();
+    h40.food_h_w_m2_k = 40.0;
+
+    // The card as the model reads it, without its skin, and with its skin sealed.
+    let (_, card_text) = find_food_card(&repo_root(), load.card).expect("potato card");
+    let is_skin_row = |l: &str| l.split('\t').nth(1) == Some("skin");
+    assert!(
+        card_text.lines().filter(|l| is_skin_row(l)).count() >= 4,
+        "the russet card carries a skin"
+    );
+    let mut bare_text = String::new();
+    for l in card_text.lines().filter(|l| !is_skin_row(l)) {
+        bare_text.push_str(l);
+        bare_text.push('\n');
+    }
+    let sealed_text: String = card_text
+        .lines()
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            if f.len() == 5
+                && f[0] == "parameter"
+                && f[1] == "skin"
+                && f[2].starts_with("permeance_")
+            {
+                format!("{}\t{}\t{}\t1e-12\t{}\n", f[0], f[1], f[2], f[4])
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    let with_card = |text: &str| {
+        let mut test = cook_test(&r, load, &reps);
+        test.food.card = FoodCard::parse(load.card, text).expect("edited card parses");
+        test
+    };
+    let skin = cook_test(&r, load, &reps);
+    let (bare, sealed) = (with_card(&bare_text), with_card(&sealed_text));
+    let skin_of = |t: &OvenCookTest| Skin::from_card(&t.food.card).expect("skin rows");
+    assert!(skin_of(&skin).is_some(), "the model's card has its skin");
+    assert!(skin_of(&bare).is_none(), "the bare card has no skin");
+    let sealed_skin = skin_of(&sealed).expect("the sealed card keeps a skin");
+    assert!(
+        sealed_skin.permeance_m_s(300.0) <= 1e-12 && sealed_skin.permeance_m_s(400.0) <= 1e-12,
+        "the sealed skin passes nothing"
+    );
+
+    let arms: [(&str, &str, &OvenSpec, &OvenCookTest, bool); 6] = [
+        ("A0", "model", &base, &skin, false),
+        ("A1", "h=40", &h40, &skin, false),
+        ("A2", "skin-removed", &base, &bare, false),
+        ("A3", "diffusive-exchange-suppressed", &base, &sealed, false),
+        ("A4", "vent-closed", &base, &skin, true),
+        ("A5", "suppressed+vent-closed", &base, &sealed, true),
+    ];
+    let mut done: Vec<(&str, Option<Arm>)> = Vec::new();
+    for (name, factor, s, test, vent_closed) in arms {
+        let arm = bracket_cook(s, test, vent_closed);
+        if !vent_closed {
+            let model = with_cx(SEED, |cx| run_oven_cook(s, test, cx));
+            match (&arm, &model) {
+                (Ok(a), Ok(m)) => {
+                    for (what, x, y) in [
+                        ("cook", a.cook_s, m.cook_s),
+                        ("mass change", a.mass_change, m.food_mass_change),
+                        ("cavity low", a.cavity_low_k, m.cavity_low_k),
+                        ("electricity", a.cook_electric_j, m.cook_electric_j),
+                    ] {
+                        assert!(
+                            (x - y).abs() <= 1e-12 * y.abs(),
+                            "{name}: the replica's {what} {x} is not the model's {y}"
+                        );
+                    }
+                }
+                (Err(a), Err(m)) => assert_eq!(a, m, "{name}: the replica fails differently"),
+                _ => panic!(
+                    "{name}: replica {arm:?} against model {:?}",
+                    model.as_ref().map(|m| m.cook_s)
+                ),
+            }
+        }
+        match arm {
+            Ok(a) => {
+                println!(
+                    "case=oven-bracket arm={name} factor={factor} cook_min={:.2} \
+                     mass_change={:.5} cavity_low_k={:.2} kwh={:.4} residual={:.2e} \
+                     food_water_out_kg={:.4} vented_kg={:.4} room_vapour_in_kg={:.5} \
+                     cavity_vapour_kg={:.5}..{:.5} peak_x_v={:.4} face_heat_mj={:.4} \
+                     vapour_enthalpy_mj={:.4}",
+                    a.cook_s / 60.0,
+                    a.mass_change,
+                    a.cavity_low_k,
+                    a.cook_electric_j / 3.6e6,
+                    a.energy_residual_rel,
+                    a.food_water_out_kg,
+                    a.vented_vapour_kg,
+                    a.room_vapour_in_kg,
+                    a.cavity_vapour_kg[0],
+                    a.cavity_vapour_kg[1],
+                    a.peak_vapour_fraction,
+                    a.food_face_heat_j / 1e6,
+                    a.food_vapour_enthalpy_j / 1e6
+                );
+                assert!(
+                    a.energy_residual_rel < KQ0_LIMIT,
+                    "{name}: oven books {}",
+                    a.energy_residual_rel
+                );
+                let water = a.cavity_vapour_kg[0] + a.food_water_out_kg + a.room_vapour_in_kg
+                    - a.vented_vapour_kg
+                    - a.cavity_vapour_kg[1];
+                assert!(water.abs() <= 1e-9, "{name}: cavity water books {water} kg");
+                done.push((name, Some(a)));
+            }
+            Err(e) => {
+                println!("case=oven-bracket arm={name} factor={factor} did-not-finish=\"{e}\"");
+                done.push((name, None));
+            }
+        }
+    }
+    let get = |name: &str| done.iter().find(|(n, _)| *n == name).and_then(|(_, a)| *a);
+    let a0 = get("A0").expect("the model's own arm finishes");
+    for (name, a) in &done {
+        if let Some(a) = a {
+            println!(
+                "case=oven-bracket-change arm={name} cook_pct={:+.2} mass_change_ratio={:.3} \
+                 cavity_low_dk={:+.2}",
+                100.0 * (a.cook_s / a0.cook_s - 1.0),
+                a.mass_change / a0.mass_change,
+                a.cavity_low_k - a0.cavity_low_k
+            );
+        }
+    }
+    let (a3, a4, a5) = (
+        get("A3").expect("A3 finishes"),
+        get("A4").expect("A4 finishes"),
+        get("A5").expect("A5 finishes"),
+    );
+    assert!(
+        (a5.cook_s - a3.cook_s).abs() <= STEP_S && (a5.mass_change - a3.mass_change).abs() <= 1e-9,
+        "with no vapour exchange the vent changed the cook: {a5:?} against {a3:?}"
+    );
+    println!(
+        "case=oven-bracket-2x2 vent_effect_with_skin_pct={:+.3} vent_effect_suppressed_pct={:+.3} \
+         interaction_pct={:+.3}",
+        100.0 * (a4.cook_s / a0.cook_s - 1.0),
+        100.0 * (a5.cook_s / a3.cook_s - 1.0),
+        100.0 * ((a4.cook_s / a0.cook_s) - (a5.cook_s / a3.cook_s))
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic (frankensim-jm0o9.1.12.7): the combi steam load under the steam-air condensation law
+// ---------------------------------------------------------------------------------------------
+
+/// Gas-side coefficients the law runs at [W/(m^2 K)]. The last is the model's cavity coefficient
+/// and the arm the entry rule reads; the others are sensitivity.
+const LAW_H_G_W_M2_K: [f64; 3] = [20.0, 25.0, CAVITY_H_W_M2_K];
+
+/// IF97 saturated vapour and liquid enthalpies [J/kg] and vapour pressure [Pa] at `t_k`, at most
+/// the saturation temperature `t_sat_k`, as the oven reads them.
+fn sat_if97(t_k: f64, t_sat_k: f64) -> (f64, f64, f64) {
+    let s = If97SaturationPair::at_temperature(Temperature::new(t_k.min(t_sat_k))).expect("IF97");
+    (
+        s.vapor().specific_enthalpy().value(),
+        s.liquid().specific_enthalpy().value(),
+        s.pressure().value(),
+    )
+}
+
+/// The steam-air law at the cavity's state: the gas saturated with water vapour at `t_cav_k`
+/// (the oven's own assumption; it is pure steam only when `t_cav_k` is the saturation
+/// temperature at the site's pressure, and air remains below it), bulk at `t_cav_k`, gas-side
+/// coefficient `h_g`, each piece a horizontal cylinder of the sphere's diameter (the law has no
+/// sphere).
+fn cavity_law(
+    t_cav_k: f64,
+    t_sat_k: f64,
+    p_pa: f64,
+    h_g: f64,
+    diameter_m: f64,
+) -> (f64, CondensationModelV1) {
+    let (_, _, p_v) = sat_if97(t_cav_k, t_sat_k);
+    let y_v = (p_v / p_pa).min(1.0);
+    let (m_v, m_a) = (
+        y_v * WATER_MOLAR_MASS_KG_MOL_V1,
+        (1.0 - y_v) * DRY_AIR_MOLAR_MASS_KG_MOL_V1,
+    );
+    let w_air = m_a / (m_a + m_v);
+    let gas = NonCondensableGasV1::steam_air(w_air, Temperature::new(t_cav_k), h_g)
+        .expect("steam-air gas");
+    let law = CondensationModelV1::steam_air(
+        Pressure::new(p_pa),
+        CondensationGeometryV1::HorizontalCylinder { diameter_m },
+        gas,
+    )
+    .expect("steam-air law");
+    (w_air, law)
+}
+
+#[derive(Debug, Clone)]
+struct SteamArm {
+    cook_s: f64,
+    mass_change: f64,
+    cavity_low_k: f64,
+    cook_electric_j: f64,
+    /// Time the generator ran, whole or part steps [s].
+    generator_on_s: f64,
+    energy_residual_rel: f64,
+    water_residual_rel: f64,
+    water_in_kg: f64,
+    /// Condensed on the food, leaked, vented, drained, held change [kg].
+    water_out_kg: [f64; 5],
+    /// Steps where the drained remainder went negative. The remainder can net out over the cook
+    /// while one step books more condensate than that step supplied; the model's own drain
+    /// also runs backwards at times (the cavity takes back vapour as it reheats with the
+    /// generator off), and a law arm's more often; the counts are printed beside A0's. (The
+    /// food's slot may go negative in a step: the analogy books the vapour the food gives off as
+    /// negative condensate.)
+    negative_drained_steps: usize,
+    /// Heat delivered to the food's face [J]: the cavity's loss to the food less the enthalpy
+    /// the condensate keeps as liquid at the surface, split into sensible convection and the
+    /// condensate's share.
+    food_sensible_j: f64,
+    food_condensate_j: f64,
+    /// Steps where the law gave no condensation and the analogy at the law's `h_g` stood in.
+    no_condensation_steps: usize,
+    /// Per cook step: time since load-in [s], cavity and surface temperatures at the start of
+    /// the step [K], and the heat delivered to the face over the step [J].
+    trace: Vec<(f64, f64, f64, f64)>,
+}
+
+/// [`run_oven_cook`]'s loop for the steam load, step for step. With `law_h_g` set, the food's
+/// face is the steam-air condensation law at that gas-side coefficient, evaluated at the
+/// start-of-step outer-cell temperature and applied as a contact face at the dew point with the
+/// law's `h_eff`, the condensate all run-off; the oven books the condensed steam at the cavity's
+/// vapour enthalpy and takes the run-off's liquid enthalpy back out of the food's heat, so its
+/// books still close. Where the law reports no condensation the analogy at `h_g` stands in.
+///
+/// The condensed mass is the latent share of the heat the food took over the step, the share
+/// being the law's at the start of the step, `m_dot (h_v - h_l) / q`. The law's own start-of-step
+/// mass flux is not booked: the face warms within the step under the implicit contact face, so
+/// at the hold's `h_eff` (about 10^4 W/m2K) that explicit flux runs to about 2.5 times the
+/// condensate the food's heat can account for, and the drained remainder went negative.
+#[allow(clippy::too_many_lines)]
+fn steam_bracket(
+    spec: &OvenSpec,
+    test: &OvenCookTest,
+    law_h_g: Option<f64>,
+) -> Result<SteamArm, String> {
+    with_cx(SEED, |cx| {
+        let (room_k, p_pa, dt, mode) = (test.room_k, test.p_pa, test.step_s, test.mode);
+        assert!(
+            mode == OvenMode::Steam,
+            "the steam bracket runs steam loads"
+        );
+        let FoodGeometry::Sphere { radius_m } = test.food.geometry else {
+            return Err("oven food must be a sphere".to_owned());
+        };
+        let mut oven = Oven::new(spec, room_k, p_pa)?;
+        let t_sat = oven.saturation_k();
+        let target = t_sat - spec.differential_k;
+        let e_start = oven.stored_energy_j(mode)?;
+        let (mut t, mut input, mut port) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let limit = 4.0 * 3_600.0;
+        while oven.cavity_k() < target {
+            if t > limit {
+                return Err("the oven did not preheat within four hours".to_owned());
+            }
+            let st = oven.step(mode, dt, test.setpoint_k, room_k, 0.0, 0.0, 0.0, false)?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.steam_out_j;
+            t += dt;
+        }
+        let settle_end = t + test.settle_s;
+        while t < settle_end - 1.0e-9 {
+            let st = oven.step(mode, dt, test.setpoint_k, room_k, 0.0, 0.0, 0.0, false)?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.steam_out_j;
+            t += dt;
+        }
+        let load_kg = test.piece_kg * test.pieces as f64;
+        let mut body = FoodBody::new(&test.food, test.food_t0_k, load_kg)?;
+        let h = spec.food_h_w_m2_k;
+        let pans_c = test.pans_kg * test.pans_cp_j_kg_k;
+        let mut pans_k = room_k;
+        let placed = t;
+        let mut arm = SteamArm {
+            cook_s: f64::NAN,
+            mass_change: f64::NAN,
+            cavity_low_k: f64::INFINITY,
+            cook_electric_j: 0.0,
+            generator_on_s: 0.0,
+            energy_residual_rel: f64::NAN,
+            water_residual_rel: f64::NAN,
+            water_in_kg: 0.0,
+            water_out_kg: [0.0; 5],
+            negative_drained_steps: 0,
+            food_sensible_j: 0.0,
+            food_condensate_j: 0.0,
+            no_condensation_steps: 0,
+            trace: Vec::new(),
+        };
+        loop {
+            let cooked = t - placed;
+            if cooked > test.max_cook_s {
+                return Err(format!(
+                    "the load's centre reached {:.2} K of {:.2} K in {cooked:.0} s",
+                    body.core_k(),
+                    test.done_k
+                ));
+            }
+            let cavity_k = oven.cavity_k();
+            let surface_k = body.surface_k();
+            let mut law_step: Option<CondensationEvaluationV1> = None;
+            let surface = match law_h_g {
+                None => Surface::Steam {
+                    t_k: cavity_k,
+                    h_w_m2_k: h,
+                },
+                Some(h_g) => {
+                    let (_, law) = cavity_law(cavity_k, t_sat, p_pa, h_g, 2.0 * radius_m);
+                    let ev = law
+                        .evaluate(Temperature::new(surface_k))
+                        .map_err(|e| format!("steam-air law at {surface_k} K: {e:?}"))?;
+                    if ev.regime == CondensationRegimeV1::NoCondensation {
+                        arm.no_condensation_steps += 1;
+                        Surface::Steam {
+                            t_k: cavity_k,
+                            h_w_m2_k: h_g,
+                        }
+                    } else {
+                        law_step = Some(ev);
+                        Surface::Contact {
+                            t_k: ev.dew_temperature.value(),
+                            h_c_w_m2_k: ev.effective_htc_w_m2_k,
+                        }
+                    }
+                }
+            };
+            let fs = body.step(dt, Boundary::all(surface, p_pa), cx)?;
+            let (food_heat_j, condensed, sensible_j, condensate_j) = if let Some(ev) = law_step {
+                let m_dot = ev.condensation_mass_flux_kg_m2_s;
+                let drop_j_kg = ev.vapor_enthalpy_janaf_j_kg - ev.liquid_enthalpy_janaf_j_kg;
+                let share = if ev.heat_flux_w_m2 > 0.0 {
+                    (m_dot * drop_j_kg / ev.heat_flux_w_m2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let condensed = (share * fs.heat_in_j / drop_j_kg).max(0.0);
+                (
+                    fs.heat_in_j - condensed * drop_j_kg,
+                    condensed,
+                    fs.heat_in_j * (1.0 - share),
+                    fs.heat_in_j * share,
+                )
+            } else {
+                // The analogy books what the food took up (negative: it gave off vapour).
+                let condensed = -fs.water_out_kg;
+                let (h_g_cav, _, _) = sat_if97(cavity_k, t_sat);
+                let (_, h_f_surface, _) = sat_if97(surface_k, t_sat);
+                (
+                    fs.heat_in_j,
+                    condensed,
+                    fs.heat_in_j,
+                    condensed * (h_g_cav - h_f_surface),
+                )
+            };
+            arm.food_sensible_j += sensible_j;
+            arm.food_condensate_j += condensate_j;
+            let pans_j = if pans_c > 0.0 {
+                // The pans keep the model's cavity coefficient in every arm.
+                let tau = pans_c / (h * test.pans_m2).max(f64::MIN_POSITIVE);
+                let next = cavity_k + (pans_k - cavity_k) * (-dt / tau).exp();
+                let j = pans_c * (next - pans_k);
+                pans_k = next;
+                j
+            } else {
+                0.0
+            };
+            let st = oven.step(
+                mode,
+                dt,
+                test.setpoint_k,
+                room_k,
+                food_heat_j,
+                condensed,
+                pans_j,
+                false,
+            )?;
+            input += st.electric_j;
+            port += st.electric_j - st.wall_j - st.food_j - st.pans_j - st.steam_out_j;
+            arm.cook_electric_j += st.electric_j;
+            if st.electric_j > 0.0 {
+                arm.generator_on_s += dt;
+            }
+            arm.water_in_kg += st.water_in_kg;
+            let outs = [
+                st.food_condensed_kg,
+                st.leaked_kg,
+                st.vented_kg,
+                st.drained_kg,
+                st.held_change_kg,
+            ];
+            for (slot, v) in arm.water_out_kg.iter_mut().zip(outs) {
+                *slot += v;
+            }
+            if st.drained_kg < -1e-12 - 1e-9 * st.water_in_kg.abs() {
+                arm.negative_drained_steps += 1;
+            }
+            t += dt;
+            arm.cavity_low_k = arm.cavity_low_k.min(oven.cavity_k());
+            arm.trace
+                .push((t - placed, cavity_k, surface_k, sensible_j + condensate_j));
+            if body.core_k() >= test.done_k {
+                break;
+            }
+        }
+        arm.cook_s = t - placed;
+        arm.mass_change = -body.mass_loss_fraction();
+        let out_kg: f64 = arm.water_out_kg.iter().sum();
+        arm.water_residual_rel = (arm.water_in_kg - out_kg).abs() / arm.water_in_kg;
+        arm.energy_residual_rel =
+            ((oven.stored_energy_j(mode)? - e_start) - port).abs() / input.max(f64::MIN_POSITIVE);
+        Ok(arm)
+    })
+}
+
+/// The entry rule for the steam face-law bead (frankensim-jm0o9.2.7), as the bracket's bead
+/// declares it: at identical load and end point the law's cook is at least 5 % shorter, and
+/// along the model's own trajectory the law's cumulative face heat exceeds the analogy's.
+fn face_law_enters(cook_model_s: f64, cook_law_s: f64, face_law_j: f64, face_model_j: f64) -> bool {
+    cook_law_s <= 0.95 * cook_model_s && face_law_j > face_model_j
+}
+
+/// frankensim-jm0o9.1.12.7: the F2861 steam heavy load with the food's face under the steam-air
+/// condensation law (`CondensationModelV1::steam_air`, `NonCondensableGasV1`), a labelled bracket
+/// with its declarations and predictions on the bead before the run.
+///
+/// A0 is the model; L20, L25 and L27.5 run the law at those gas-side coefficients, every control
+/// unchanged. Planted checks: A0's loop reproduces [`run_oven_cook`] (relative 1e-12); the law's
+/// dew point equals the cavity temperature below saturation (the cavity is saturated); every
+/// arm's oven energy and water books close; the entry rule refuses a cook shortened in elapsed
+/// time only. The test reads the reference's test conditions, but no measured outcome feeds any
+/// arm, and no value is adopted.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn combi_steam_bracket_under_the_steam_air_condensation_law() {
+    // The rule itself: a positive control, and a counterexample that changes only elapsed time.
+    assert!(face_law_enters(1_000.0, 940.0, 2.0, 1.0));
+    assert!(
+        !face_law_enters(1_000.0, 900.0, 1.0, 1.0),
+        "a cook shortened in elapsed time only must not enter"
+    );
+    assert!(!face_law_enters(1_000.0, 960.0, 2.0, 1.0));
+
+    let load = &LOADS[2];
+    assert_eq!((load.reference, load.mode), (COMBI_OVEN, OvenMode::Steam));
+    let r = load_reference(load.dir, load.reference);
+    let class = calibrate(&r);
+    let reps = replicates(&r, load.key);
+    let oven = spec(&r, class, element_w(&r));
+    let test = cook_test(&r, load, &reps);
+    let generator_w = oven.steam.expect("the combi has a generator").element_w;
+    let FoodGeometry::Sphere { radius_m } = test.food.geometry else {
+        panic!("oven food is a sphere");
+    };
+
+    let a0 = steam_bracket(&oven, &test, None).expect("A0");
+    let model = with_cx(SEED, |cx| run_oven_cook(&oven, &test, cx)).expect("the model's cook");
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1e-300);
+    assert!(
+        close(a0.cook_s, model.cook_s)
+            && close(a0.cook_electric_j, model.cook_electric_j)
+            && close(a0.cavity_low_k, model.cavity_low_k)
+            && close(a0.mass_change, model.food_mass_change)
+            && close(a0.water_in_kg, model.water_in_kg)
+            && a0
+                .water_out_kg
+                .iter()
+                .zip(&model.water_out_kg)
+                .all(|(a, b)| (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1e-9)),
+        "the replica drifted from run_oven_cook: {a0:?} against {model:?}"
+    );
+
+    let p_pa = test.p_pa;
+    let t_sat = Oven::new(&oven, test.room_k, p_pa)
+        .expect("oven")
+        .saturation_k();
+    let report = |name: &str, h_g: f64, a: &SteamArm| {
+        let delivered = a.food_sensible_j + a.food_condensate_j;
+        println!(
+            "case=combi-steam-law arm={name} h_g={h_g} cook_s={:.0} change_pct={:+.3} \
+             cavity_low_k={:.2} generator_energy_on_fraction={:.4} \
+             generator_time_on_fraction={:.4} water_in_kg={:.4} food_condensed_kg={:.4} \
+             leaked_kg={:.4} vented_kg={:.4} \
+             drained_kg={:.4} held_change_kg={:.5} face_heat_mj={:.4} condensate_share={:.4} \
+             no_condensation_steps={} of {} mass_change={:+.5} energy_residual_rel={:.2e} \
+             water_residual_rel={:.2e}",
+            a.cook_s,
+            100.0 * (a.cook_s / a0.cook_s - 1.0),
+            a.cavity_low_k,
+            a.cook_electric_j / (generator_w * a.cook_s),
+            a.generator_on_s / a.cook_s,
+            a.water_in_kg,
+            a.water_out_kg[0],
+            a.water_out_kg[1],
+            a.water_out_kg[2],
+            a.water_out_kg[3],
+            a.water_out_kg[4],
+            delivered / 1e6,
+            a.food_condensate_j / delivered,
+            a.no_condensation_steps,
+            a.trace.len(),
+            a.mass_change,
+            a.energy_residual_rel,
+            a.water_residual_rel
+        );
+        // These check the oven's own books: its stored energy and water against the flows through
+        // its ports. They cannot catch a coupling error that books consistently on both sides,
+        // such as the condensation's latent heat passed to the food as heat and again as
+        // condensate; the share booking above is what keeps that out.
+        assert!(
+            a.energy_residual_rel < KQ0_LIMIT && a.water_residual_rel < KQ0_LIMIT,
+            "{name}: the books do not close"
+        );
+        // The drained slot is a remainder, so closed books alone cannot catch condensate booked
+        // beyond what the generator supplied: every outflow must also be non-negative over the
+        // cook. Step by step the model's own drain runs backwards at times (A0 too: the cavity
+        // takes back vapour as it reheats with the generator off), so the steps are counted
+        // and printed; each law arm's count is printed beside A0's below.
+        for (slot, kg) in ["condensed on the food", "leaked", "vented", "drained"]
+            .iter()
+            .zip(&a.water_out_kg)
+        {
+            assert!(
+                *kg >= -1e-9 * a.water_in_kg,
+                "{name}: {kg} kg {slot} of {} kg in",
+                a.water_in_kg
+            );
+        }
+        println!(
+            "case=combi-steam-law-drain arm={name} negative_drained_steps={} of {}",
+            a.negative_drained_steps,
+            a.trace.len()
+        );
+    };
+    report("A0", CAVITY_H_W_M2_K, &a0);
+
+    // Along A0's own trajectory: the law's face heat at A0's surface and cavity temperatures,
+    // against what the analogy delivered there, step by step.
+    let area_m2 = test.pieces as f64 * 4.0 * PI * radius_m * radius_m;
+    let mut law_on_model_j = [0.0_f64; LAW_H_G_W_M2_K.len()];
+    let model_face_j: f64 = a0.trace.iter().map(|x| x.3).sum();
+    let samples = [1.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1_200.0];
+    let last = a0.trace.last().map_or(0.0, |x| x.0);
+    for &(cooked, cavity_k, surface_k, face_j) in &a0.trace {
+        let mut h_eff = [0.0_f64; LAW_H_G_W_M2_K.len()];
+        let mut regimes = Vec::new();
+        let mut w_air = f64::NAN;
+        let mut dew = f64::NAN;
+        for (k, &h_g) in LAW_H_G_W_M2_K.iter().enumerate() {
+            let (w_now, law) = cavity_law(cavity_k, t_sat, p_pa, h_g, 2.0 * radius_m);
+            let ev = law
+                .evaluate(Temperature::new(surface_k))
+                .expect("law along A0");
+            if cavity_k < t_sat - 1e-9 {
+                assert!(
+                    (ev.dew_temperature.value() - cavity_k).abs() < 1e-6,
+                    "the saturated cavity's dew point {} K is not its temperature {cavity_k} K",
+                    ev.dew_temperature.value()
+                );
+            }
+            law_on_model_j[k] += ev.heat_flux_w_m2 * area_m2 * STEP_S;
+            h_eff[k] = ev.effective_htc_w_m2_k;
+            regimes.push(format!("{:?}", ev.regime));
+            (w_air, dew) = (w_now, ev.dew_temperature.value());
+        }
+        let sampled = samples.iter().any(|&s| (cooked - s).abs() < 0.5 * STEP_S)
+            || (cooked - last).abs() < 0.5 * STEP_S;
+        if sampled {
+            let model_h = face_j / (area_m2 * STEP_S * (cavity_k - surface_k));
+            println!(
+                "case=combi-steam-law-trace t_s={cooked:.0} cavity_k={cavity_k:.3} \
+                 w_air={w_air:.4} dew_k={dew:.3} surface_k={surface_k:.3} \
+                 model_equivalent_h={model_h:.1} law_h_eff_20={:.1} law_h_eff_25={:.1} \
+                 law_h_eff_27_5={:.1} regime_27_5={}",
+                h_eff[0], h_eff[1], h_eff[2], regimes[2]
+            );
+        }
+    }
+    for (k, &h_g) in LAW_H_G_W_M2_K.iter().enumerate() {
+        println!(
+            "case=combi-steam-law-signature h_g={h_g} law_face_mj={:.4} model_face_mj={:.4} \
+             ratio={:.3}",
+            law_on_model_j[k] / 1e6,
+            model_face_j / 1e6,
+            law_on_model_j[k] / model_face_j
+        );
+    }
+
+    let mut entry = None;
+    for (k, &h_g) in LAW_H_G_W_M2_K.iter().enumerate() {
+        let arm = steam_bracket(&oven, &test, Some(h_g)).expect("law arm");
+        report(&format!("L{h_g}"), h_g, &arm);
+        // Known limitation, open on frankensim-jm0o9.1.12.7: the law condenses onto the food
+        // from the cavity's vapour in steps the generator is off, and the saturated cavity takes
+        // that vapour back from the drain, so a law arm's drain runs backwards in more steps than
+        // A0's (L20: 393 against 164, 2026-12-05). The totals stay non-negative (asserted above).
+        // Capping each step's condensate at what the step supplied is the fix, and it reruns the
+        // bracket; until then the counts are printed side by side, not passed.
+        println!(
+            "case=combi-steam-law-drain-vs-model arm=L{h_g} negative_drained_steps={} \
+             model_negative_drained_steps={}",
+            arm.negative_drained_steps, a0.negative_drained_steps
+        );
+        if k == LAW_H_G_W_M2_K.len() - 1 {
+            entry = Some(face_law_enters(
+                a0.cook_s,
+                arm.cook_s,
+                law_on_model_j[k],
+                model_face_j,
+            ));
+        }
+    }
+    println!(
+        "case=combi-steam-law-entry h_g={CAVITY_H_W_M2_K} enters={}",
+        entry.expect("the entry arm ran")
+    );
 }

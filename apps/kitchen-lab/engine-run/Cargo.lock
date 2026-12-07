@@ -1409,6 +1409,7 @@ dependencies = [
  "fs-blake3",
  "fs-conduction",
  "fs-dcontact",
+ "fs-em",
  "fs-evidence",
  "fs-exec",
  "fs-gas",
@@ -1422,11 +1423,13 @@ dependencies = [
  "fs-orbit",
  "fs-phs",
  "fs-plate",
+ "fs-porous",
  "fs-ports",
  "fs-qty",
  "fs-scenario",
  "fs-solver",
  "fs-thermal",
+ "fs-tribo",
 ]
 
 [[package]]
@@ -1482,8 +1485,11 @@ dependencies = [
 name = "fs-tribo"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
+ "fs-matdb",
  "fs-material",
  "fs-math",
+ "fs-ports",
  "fs-qty",
  "fs-rand",
 ]

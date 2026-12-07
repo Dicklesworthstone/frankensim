@@ -48,7 +48,6 @@
           "station": "fryer-twin-1",
           "portion_kg": 0.15,
           "t0_k": 255.372,
-          "h_w_m2_k": 900,
           "food": {
             "card": "potato-fry-shoestring-frozen",
             "family": "plant-tissue",
@@ -75,7 +74,6 @@
           "station": "fryer-twin-1",
           "portion_kg": 0.17,
           "t0_k": 277.594,
-          "h_w_m2_k": 650,
           "food": {
             "card": "chicken-breast-skinless",
             "family": "muscle",

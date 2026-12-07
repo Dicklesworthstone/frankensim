@@ -19,6 +19,8 @@
 //! once every reference has been rendered
 //! (`cargo test -p fs-cli --test kitchen_f1521_grade -- --nocapture`).
 
+mod kitchen_grade_pin;
+
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
@@ -26,11 +28,12 @@ use std::path::{Path, PathBuf};
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_cli::kitchen_appliance::{
-    BTU_J, EMISSIVITY_ALUMINIUM_BRIGHT, EMISSIVITY_STAINLESS_POLISHED, GasHob, HeatUp, INCH_M,
-    INDUCTION_FREQUENCY_HZ, INDUCTION_GAP_M, InductionHob, LB_KG, PotLoad,
+    BTU_J, EMISSIVITY_ALUMINIUM_BRIGHT, EMISSIVITY_STAINLESS_POLISHED, GasHob, GasOperatingPoint,
+    HeatUp, INCH_M, INDUCTION_FREQUENCY_HZ, INDUCTION_GAP_M, InductionHob, LB_KG, PotLoad,
     commercial_induction_config, heat_up, lid_loss_w, side_loss_w,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_material::gas::{GasSpec, GasState};
 use fs_qty::Pressure;
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
@@ -912,22 +915,25 @@ fn f1521_grade_requests_match_the_component_models() {
         let rendered = json_text(&request);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
         let committed_path = dir.join("requests").join(format!("{id}.request.json"));
-        let fresh = match fs::read_to_string(&committed_path) {
-            Ok(raw) => {
-                let committed = parse_canonical_json(&raw).expect("committed request is JSON");
-                let mut diffs = Vec::new();
-                same(&request, &committed, "", &mut diffs);
-                if !diffs.is_empty() {
-                    stale.push(format!(
-                        "{} no longer matches the model:\n{}",
-                        committed_path.display(),
-                        diffs.join("\n")
-                    ));
-                }
-                diffs.is_empty()
+        let fresh = match kitchen_grade_pin::pin(&dir, &id, &rendered, |committed| {
+            let mut diffs = Vec::new();
+            same(&request, committed, "", &mut diffs);
+            diffs
+        }) {
+            Ok(Some(diffs)) if diffs.is_empty() => true,
+            Ok(Some(diffs)) => {
+                stale.push(format!(
+                    "{} no longer matches the model:\n{}",
+                    committed_path.display(),
+                    diffs.join("\n")
+                ));
+                false
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => panic!("read {}: {e}", committed_path.display()),
+            Ok(None) => false,
+            Err(e) => {
+                stale.push(e);
+                false
+            }
         };
         if !fresh {
             println!("--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---");
@@ -940,4 +946,257 @@ fn f1521_grade_requests_match_the_component_models() {
         "make these requests and their receipts again (the model's requests are printed above):\n{}",
         stale.join("\n\n")
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic: the gas open top's side wall, grate and grate gap (frankensim-jm0o9.1.12.5)
+// ---------------------------------------------------------------------------------------------
+
+/// Standard gravity [m/s^2].
+const G_M_S2: f64 = 9.806_65;
+/// Grate gaps for the bottom-heat sensitivity [m], declared on frankensim-jm0o9.1.12.5 before
+/// the run: the ends and the standard height of the 7-48 mm load-height range a gas standard
+/// allowed the cooktop burner studied in Combustion Science and Technology (1994), and the
+/// preset's 38 mm. That burner is a domestic one; it is the only independent range found.
+const GAP_SWEEP_M: [f64; 4] = [0.007, 0.018, 0.038, 0.048];
+/// Grate inputs for the conduction bound, declared before the run as generous values, not
+/// measurements: fingers under the pot; each finger's length in the hot stream, width and
+/// exposed perimeter [m]; its tip's contact area on the pot [m^2]; a dry metal contact
+/// conductance [W/(m^2 K)]; the gas speed across a finger [m/s]; and the hottest gas a finger
+/// can see [K] (methane's adiabatic flame at the preset's 0.72 equivalence ratio, rounded up).
+const GRATE_FINGERS: f64 = 6.0;
+const GRATE_FINGER_LENGTH_M: f64 = 0.12;
+const GRATE_FINGER_WIDTH_M: f64 = 0.015;
+const GRATE_FINGER_PERIMETER_M: f64 = 0.045;
+const GRATE_TIP_AREA_M2: f64 = 1.5e-4;
+const GRATE_CONTACT_W_M2_K: f64 = 3_000.0;
+const GRATE_GAS_SPEED_M_S: f64 = 2.0;
+const GRATE_GAS_MAX_K: f64 = 1_900.0;
+
+/// Dry air (the US Standard Atmosphere 1976 card) standing in for the exhaust at `t_k`.
+fn exhaust_gas(t_k: f64, p_pa: f64) -> GasState {
+    GasState::try_new(&GasSpec::dry_air_ussa1976(), t_k, p_pa).expect("air properties")
+}
+
+/// Heat the burner exhaust could give a pot side wall of diameter `d_m` and height `h_m` at
+/// `wall_k` [W] under four convection laws, and the exhaust's whole sensible heat above the
+/// wall temperature: `[forced, natural, mixed assisting, mixed opposing, available]`.
+/// - Forced: the exhaust leaves the gap at the rim at `m / (rho pi D gap)` and is taken to turn
+///   up and sweep the wall at that speed; laminar flat plate, mean Nu = 0.664 Re^1/2 Pr^1/3.
+/// - Natural: the vertical-plate correlation of Int. J. Heat Mass Transfer (1975) over the
+///   whole Rayleigh range, on the gas-to-wall temperature difference.
+/// - Mixed: Nu^3 = Nu_F^3 + Nu_N^3 (assisting) or |Nu_F^3 - Nu_N^3| (opposing; gas cooled at
+///   the wall sinks against the upward stream).
+///
+/// Each h becomes heat through the stream's own cooling, Q = m cp (T_in - T_wall)
+/// (1 - exp(-h A / (m cp))). Gas properties: dry air at the film temperature.
+fn side_wall_w(
+    op: &GasOperatingPoint,
+    wall_k: f64,
+    d_m: f64,
+    h_m: f64,
+    gap_m: f64,
+    p_pa: f64,
+) -> [f64; 5] {
+    let t_in = op.exhaust_temp_k;
+    if t_in <= wall_k {
+        return [0.0; 5];
+    }
+    let film = 0.5 * (t_in + wall_k);
+    let g = exhaust_gas(film, p_pa);
+    let (rho, mu, k, cp, pr) = (
+        g.density,
+        g.dynamic_viscosity,
+        g.thermal_conductivity,
+        g.specific_heat_cp,
+        g.prandtl,
+    );
+    let m = op.exhaust_kg_s;
+    let u = m / (rho * PI * d_m * gap_m);
+    let re = rho * u * h_m / mu;
+    let nu_f = 0.664 * re.sqrt() * pr.cbrt();
+    let ra = G_M_S2 / film * (t_in - wall_k) * h_m.powi(3) * rho * rho * cp / (mu * k);
+    let nu_n = (0.825
+        + 0.387 * ra.powf(1.0 / 6.0) / (1.0 + (0.492 / pr).powf(9.0 / 16.0)).powf(8.0 / 27.0))
+    .powi(2);
+    let assisting = (nu_f.powi(3) + nu_n.powi(3)).cbrt();
+    let opposing = (nu_f.powi(3) - nu_n.powi(3)).abs().cbrt();
+    let available = m * cp * (t_in - wall_k);
+    let area = PI * d_m * h_m;
+    let q = |nu: f64| available * (1.0 - (-(nu * k / h_m) * area / (m * cp)).exp());
+    [q(nu_f), q(nu_n), q(assisting), q(opposing), available]
+}
+
+/// The grate's conduction into the pot bottom at `pot_k`, bounded twice from the declared grate
+/// inputs: the fingers take no more heat from the gas than crossflow convection from the
+/// hottest gas gives fingers held at the pot temperature (a cylinder in crossflow, the
+/// correlation of J. Heat Transfer (1977), on the finger width), and pass no more through
+/// their tips than the contact conductance carries across that same difference. The smaller,
+/// times the share of the firing that leaves as exhaust (heat the grate takes from gas that
+/// would have reached the pot bottom anyway is not new heat): `[gas side, contact, net bound]`.
+fn grate_bound_w(op: &GasOperatingPoint, pot_k: f64, p_pa: f64) -> [f64; 3] {
+    let dt = GRATE_GAS_MAX_K - pot_k;
+    let g = exhaust_gas(0.5 * (GRATE_GAS_MAX_K + pot_k), p_pa);
+    let (re, pr) = (
+        g.density * GRATE_GAS_SPEED_M_S * GRATE_FINGER_WIDTH_M / g.dynamic_viscosity,
+        g.prandtl,
+    );
+    let nu = 0.3
+        + 0.62 * re.sqrt() * pr.cbrt() / (1.0 + (0.4 / pr).powf(2.0 / 3.0)).powf(0.25)
+            * (1.0 + (re / 282_000.0).powf(5.0 / 8.0)).powf(0.8);
+    let h = nu * g.thermal_conductivity / GRATE_FINGER_WIDTH_M;
+    let gas_side = h * GRATE_FINGERS * GRATE_FINGER_LENGTH_M * GRATE_FINGER_PERIMETER_M * dt;
+    let contact = GRATE_FINGERS * GRATE_TIP_AREA_M2 * GRATE_CONTACT_W_M2_K * dt;
+    let exhaust_share = 1.0 - op.pan_heat_w / op.firing_rate_lhv_w;
+    [gas_side, contact, gas_side.min(contact) * exhaust_share]
+}
+
+/// The time mean of `f(op, T)` over a heat-up's steps up to `end_s` [s] (the last step counted
+/// for its part before `end_s`).
+fn window_mean(
+    steps: &[(f64, GasOperatingPoint)],
+    end_s: f64,
+    f: impl Fn(&GasOperatingPoint, f64) -> f64,
+) -> f64 {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(k, (t, op))| f(op, *t) * (end_s - k as f64 * STEP_S).clamp(0.0, STEP_S))
+        .sum::<f64>()
+        / end_s
+}
+
+/// frankensim-jm0o9.1.12.5, a diagnostic. Along the gas open top's own heat-up (the graded model,
+/// unchanged): the heat its exhaust could give the pot's side wall under four convection laws,
+/// on the wetted wall and on the whole wall; the heat-up time with the declared primary
+/// estimate (forced, wetted wall) added and every other flux as the model has it; a bound on
+/// the grate's conduction; and the bottom heat and heat-up time at the declared grate gaps.
+/// Nothing is adopted into the graded model, and no measured time is read or printed.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn gas_open_top_side_wall_grate_and_gap_bounds() {
+    let dir = repo_root().join("data/kitchens/references/astm-f1521");
+    let mut refs: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("references directory")
+        .map(|e| e.expect("dir entry").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    refs.sort();
+    let r = refs
+        .iter()
+        .map(|path| load_reference(path))
+        .find(|r| r.appliance == Appliance::GasOpenTop)
+        .expect("a gas open-top reference");
+    let t0 = mean(r.runs.iter().map(|x| x.t0_k));
+    let t1 = mean(r.runs.iter().map(|x| x.t1_k));
+    let room = mean(r.runs.iter().map(|x| x.ambient_k));
+    let vessel = mean(r.runs.iter().map(|x| x.vessel_kg));
+    let p = barometric_pressure_pa(r.elevation_m).expect("ISA pressure");
+    let load = PotLoad::new(p, r.water_kg, vessel, r.vessel_cp, t0).expect("lumped pot");
+    let input_w = measured_input_w(&r);
+    let d = r.vessel_d_m;
+    // Water at 1000 kg/m^3 in a straight-sided pot.
+    let wetted_m = r.water_kg / 1_000.0 / (PI * d * d / 4.0);
+    let lid = |t: f64| lid_loss_w(t, room, d, EMISSIVITY_ALUMINIUM_BRIGHT, p, &mut 0);
+    // One heat-up at grate gap `gap_m` with `extra(op, T)` [W] added to the bottom heat, each
+    // step's pot temperature and burner point recorded.
+    let run = |gap_m: f64, extra: &dyn Fn(&GasOperatingPoint, f64) -> f64| {
+        let mut hob = GasHob::open_top(d, input_w, t0, p).expect("open-top burner");
+        hob.cfg.standoff_gap_m = gap_m;
+        let mut steps: Vec<(f64, GasOperatingPoint)> = Vec::new();
+        let hu = heat_up(
+            &load,
+            t1,
+            0.0,
+            |t| {
+                let op = hob.operating_point(t, 1.0, p)?;
+                steps.push((t, op));
+                Ok(op.pan_heat_w + extra(&op, t))
+            },
+            &lid,
+        )
+        .expect("gas heat-up");
+        (hu, steps)
+    };
+    let preset_gap = GasHob::open_top(d, input_w, t0, p)
+        .expect("open-top burner")
+        .cfg
+        .standoff_gap_m;
+    let none = |_: &GasOperatingPoint, _: f64| 0.0;
+    let (base, steps) = run(preset_gap, &none);
+    let end = base.time_to_target_s;
+    let (first, last) = (steps[0].1, steps[steps.len() - 1].1);
+    println!(
+        "case=gas-side-frame d_mm={:.0} wetted_mm={:.0} wall_mm={:.0} gap_mm={:.0} \
+         exhaust_kg_s={:.5} exhaust_k_start={:.0} exhaust_k_end={:.0} bottom_w_mean={:.0} \
+         model_time_s={end:.1}",
+        d * 1.0e3,
+        wetted_m * 1.0e3,
+        r.vessel_h_m * 1.0e3,
+        preset_gap * 1.0e3,
+        first.exhaust_kg_s,
+        first.exhaust_temp_k,
+        last.exhaust_temp_k,
+        window_mean(&steps, end, |op, _| op.pan_heat_w)
+    );
+    for (wall, h_m) in [("wetted", wetted_m), ("whole", r.vessel_h_m)] {
+        let q: Vec<f64> = (0..5)
+            .map(|i| {
+                window_mean(&steps, end, |op, t| {
+                    side_wall_w(op, t, d, h_m, preset_gap, p)[i]
+                })
+            })
+            .collect();
+        println!(
+            "case=gas-side-wall wall={wall} height_mm={:.0} forced_w={:.0} natural_w={:.0} \
+             mixed_assisting_w={:.0} mixed_opposing_w={:.0} available_w={:.0}",
+            h_m * 1.0e3,
+            q[0],
+            q[1],
+            q[2],
+            q[3],
+            q[4]
+        );
+        assert!(q[..4].iter().all(|&x| x > 0.0 && x <= q[4]), "{q:?}");
+        assert!(
+            q[2] >= q[0].max(q[1]) - 1.0e-9 && q[3] <= q[2] + 1.0e-9,
+            "{q:?}"
+        );
+    }
+    let primary =
+        |op: &GasOperatingPoint, t: f64| side_wall_w(op, t, d, wetted_m, preset_gap, p)[0];
+    let (with_side, _) = run(preset_gap, &primary);
+    println!(
+        "case=gas-side-time law=forced wall=wetted model_time_s={end:.1} with_side_wall_s={:.1} \
+         change_pct={:.2}",
+        with_side.time_to_target_s,
+        100.0 * (with_side.time_to_target_s / end - 1.0)
+    );
+    assert!(with_side.time_to_target_s < end);
+
+    let grate: Vec<f64> = (0..3)
+        .map(|i| window_mean(&steps, end, |op, t| grate_bound_w(op, t, p)[i]))
+        .collect();
+    println!(
+        "case=gas-grate gas_side_w={:.0} contact_w={:.0} net_bound_w={:.0}",
+        grate[0], grate[1], grate[2]
+    );
+    assert!(
+        grate[2] > 0.0 && grate[2] <= grate[0].min(grate[1]) + 1.0e-9,
+        "{grate:?}"
+    );
+
+    for gap in GAP_SWEEP_M {
+        let (hu, st) = run(gap, &none);
+        println!(
+            "case=gas-gap gap_mm={:.0} bottom_w_start={:.0} bottom_w_mean={:.0} model_time_s={:.1} \
+             change_pct={:.2}",
+            gap * 1.0e3,
+            st[0].1.pan_heat_w,
+            window_mean(&st, hu.time_to_target_s, |op, _| op.pan_heat_w),
+            hu.time_to_target_s,
+            100.0 * (hu.time_to_target_s / end - 1.0)
+        );
+        assert!(hu.time_to_target_s.is_finite() && st[0].1.pan_heat_w > 0.0);
+    }
 }

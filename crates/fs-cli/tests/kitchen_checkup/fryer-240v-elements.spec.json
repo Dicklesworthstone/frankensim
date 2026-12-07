@@ -32,7 +32,6 @@
     },
     "mass_kg": 0.68,
     "t0_k": 255.372,
-    "h_w_m2_k": 900,
     "duration_s": 180
   },
   "operation": {

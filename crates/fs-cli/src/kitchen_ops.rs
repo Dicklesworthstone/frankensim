@@ -49,8 +49,9 @@ use fs_scenario::kitchen::{
 use fs_kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::kitchen_appliance::{
-    DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec, GRADED, OperatingDay, PotSpec,
-    THERM_J, basis, k_to_f, run_day, with_cx,
+    BurnerFuel, BurnerStyle, DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec,
+    GRADED, HobBurner, OperatingDay, PanBase, PanMaterial, PotSpec, THERM_J, basis_at, basis_for,
+    k_to_f, run_day, with_cx,
 };
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, strings, text};
@@ -84,13 +85,26 @@ pub struct Model {
 }
 
 impl Model {
-    /// Kitchen family whose committed grades label this model's outputs.
+    /// Kitchen family of this model.
     #[must_use]
     pub const fn family(&self) -> &'static str {
         match self.appliance {
             DayAppliance::Fryer(_) => "commercial-deep-fryers",
             DayAppliance::GasHob { .. } => "gas-ranges-and-woks",
             DayAppliance::InductionHob { .. } => "electric-and-induction-ranges",
+        }
+    }
+
+    /// The family whose committed grades may label this model's outputs: its own, except a gas
+    /// burner other than the graded open top on natural gas, or an induction pan other than the
+    /// graded tri-ply at the pot's diameter, which no reference measured and so have none (`""`,
+    /// which `basis_for` labels `ungraded`).
+    #[must_use]
+    pub fn grade_family(&self) -> &'static str {
+        match &self.appliance {
+            DayAppliance::GasHob { burner, .. } if !burner.is_reference() => "",
+            DayAppliance::InductionHob { pan, .. } if !pan.is_reference() => "",
+            _ => self.family(),
         }
     }
 
@@ -511,13 +525,22 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
             input_hhv_w: num_in(m, "input_hhv_w", p, 100.0, 1.0e6)?,
             pilot_hhv_w: num_in(m, "pilot_hhv_w", p, 0.0, 1.0e4)?,
             pot: parse_pot(req(m, "pot", p)?, &format!("{p}.pot"))?,
+            burner: parse_burner(m, p)?,
         },
-        "induction_hob" => DayAppliance::InductionHob {
-            input_w: num_in(m, "input_w", p, 100.0, 1.0e5)?,
-            supply_v: num_in(m, "supply_v", p, 100.0, 1_000.0)?,
-            band_k: num_in(m, "band_k", p, 0.1, 50.0)?,
-            pot: parse_pot(req(m, "pot", p)?, &format!("{p}.pot"))?,
-        },
+        "induction_hob" => {
+            let input_w = num_in(m, "input_w", p, 100.0, 1.0e5)?;
+            let supply_v = num_in(m, "supply_v", p, 100.0, 1_000.0)?;
+            let band_k = num_in(m, "band_k", p, 0.1, 50.0)?;
+            let pot = parse_pot(req(m, "pot", p)?, &format!("{p}.pot"))?;
+            let pan = parse_pan(m, p, pot.diameter_m)?;
+            DayAppliance::InductionHob {
+                input_w,
+                supply_v,
+                band_k,
+                pot,
+                pan,
+            }
+        }
         other => {
             return Err(format!(
                 "{p}.kind {other:?} is not fryer, gas_hob or induction_hob"
@@ -525,6 +548,66 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
         }
     };
     Ok(appliance)
+}
+
+/// A gas hob's burner: `burner` (`open_top`, `sealed` or `infrared`) and `fuel` (`natural_gas`
+/// or `propane`), each optional. Left out, they are the graded open top on natural gas.
+fn parse_burner(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<HobBurner, String> {
+    let mut b = HobBurner::default();
+    if field(m, "burner").is_some() {
+        b.style = match str_in(m, "burner", p)? {
+            "open_top" => BurnerStyle::OpenTop,
+            "sealed" => BurnerStyle::Sealed,
+            "infrared" => BurnerStyle::Infrared,
+            other => {
+                return Err(format!(
+                    "{p}.burner {other:?} is not open_top, sealed or infrared"
+                ));
+            }
+        };
+    }
+    if field(m, "fuel").is_some() {
+        b.fuel = match str_in(m, "fuel", p)? {
+            "natural_gas" => BurnerFuel::Methane,
+            "propane" => BurnerFuel::Propane,
+            other => {
+                return Err(format!("{p}.fuel {other:?} is not natural_gas or propane"));
+            }
+        };
+    }
+    Ok(b)
+}
+
+/// An induction hob's pan: `pan` (`tri_ply_stainless`, `cast_iron` or `pure_aluminum`) and
+/// `pan_base_diameter_m` (its conducting base, when not the pot's diameter), each optional. Left
+/// out, they are the graded tri-ply base at the pot's diameter. A base stated at the pot's own
+/// diameter (`pot_diameter_m`, to 1e-9) is that same default: it builds the same coil, so it is
+/// the graded pan, not an ungraded one.
+fn parse_pan(
+    m: &BTreeMap<String, JsonValue>,
+    p: &str,
+    pot_diameter_m: f64,
+) -> Result<PanBase, String> {
+    let mut pan = PanBase::default();
+    if field(m, "pan").is_some() {
+        pan.material = match str_in(m, "pan", p)? {
+            "tri_ply_stainless" => PanMaterial::TriPlyStainless,
+            "cast_iron" => PanMaterial::CastIron,
+            "pure_aluminum" => PanMaterial::PureAluminum,
+            other => {
+                return Err(format!(
+                    "{p}.pan {other:?} is not tri_ply_stainless, cast_iron or pure_aluminum"
+                ));
+            }
+        };
+    }
+    if field(m, "pan_base_diameter_m").is_some() {
+        let d = num_in(m, "pan_base_diameter_m", p, 0.02, 0.6)?;
+        if (d - pot_diameter_m).abs() > 1.0e-9 * pot_diameter_m {
+            pan.diameter_m = Some(d);
+        }
+    }
+    Ok(pan)
 }
 
 /// Parse the food at `fp` (card, closure family, geometry, cells), reading each card once.
@@ -583,6 +666,7 @@ fn parse_load(
     card_dir: &Path,
 ) -> Result<FoodLoad, String> {
     let m = obj_of(v, p)?;
+    refuse_fry_h(m, p)?;
     let food = parse_food(req(m, "food", p)?, &format!("{p}.food"), cards, card_dir)?;
     Ok(FoodLoad {
         at_s: num_in(m, "at_s", p, 0.0, DAY_S)?,
@@ -591,8 +675,20 @@ fn parse_load(
         food,
         mass_kg: num_in(m, "mass_kg", p, 1.0e-3, 50.0)?,
         t0_k: num_in(m, "t0_k", p, 200.0, 400.0)?,
-        h_w_m2_k: num_in(m, "h_w_m2_k", p, 1.0, 5_000.0)?,
     })
+}
+
+/// Refuse a fried load that puts in its oil-side coefficient: the fryer computes it every step
+/// from its vat and the food's own steam (frankensim-jm0o9.2.8), and a request that still
+/// carries one must not be read as if it were used.
+pub(crate) fn refuse_fry_h(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<(), String> {
+    if field(m, "h_w_m2_k").is_some() {
+        return Err(format!(
+            "{p}.h_w_m2_k: a fried load's oil-side coefficient is computed from the vat and the \
+             food's own steam (frankensim-jm0o9.2.8); remove it"
+        ));
+    }
+    Ok(())
 }
 
 struct DayContext<'a> {
@@ -986,7 +1082,11 @@ fn model_series(id: &str, model: &Model, trace: DayTrace, n: usize) -> Result<Fi
     }
     Ok(FixtureDay {
         fixture_id: id.to_owned(),
-        basis: basis(model.family()),
+        basis: basis_at(
+            "appliance-day",
+            model.grade_family(),
+            &model.appliance.envelope_point(),
+        ),
         electric_w: trace.electric_w.iter().map(|w| w * model.units).collect(),
         gas_w: trace.gas_w.iter().map(|w| w * model.units).collect(),
         trace: Some(trace),
@@ -1755,14 +1855,16 @@ pub struct AltTrace {
     pub trace: DayTrace,
 }
 
-/// Basis of idle-energy numbers: the family's grades when one of them is an idle-rate grade.
+/// Basis of a model's idle-energy numbers: its family's grades when one of them is an idle-rate
+/// grade, lent only inside their envelopes (frankensim-jm0o9.2.5).
 #[must_use]
-pub fn idle_basis(family: &str) -> String {
+pub fn idle_basis(model: &Model) -> String {
+    let family = model.grade_family();
     if GRADED
         .iter()
         .any(|g| g.family == family && g.metric.contains("idle"))
     {
-        basis(family)
+        basis_at("idle-energy", family, &model.appliance.envelope_point())
     } else {
         "ungraded".to_owned()
     }
@@ -1896,7 +1998,7 @@ pub fn setback_advice(
     };
     for (id, &setback) in &req.appliances {
         let model = &schedule.models[id];
-        let fam_basis = idle_basis(model.family());
+        let fam_basis = idle_basis(model);
         let mut idle = IdleCost {
             fixture_id: id.clone(),
             basis: fam_basis.clone(),
@@ -2155,15 +2257,49 @@ fn appliance_row(f: &FixtureDay, share_kw: f64, step_s: f64, cost: Option<f64>) 
         ("peak_share_kw", num(round3(share_kw))),
         ("energy_cost", opt_money(cost)),
     ];
+    // A modelled appliance's day: how many steps its model ran and its energy by phase. The four
+    // phases (standby is switched off, its pilots burning) add up to the metered energy, so a
+    // reader can see the model ran and that its books close.
     if let Some(t) = &f.trace {
         let tot = &t.totals;
         pairs.extend([
+            ("steps", num(t.t_s.len() as f64)),
             ("idle_hours", num(round3(tot.idle_s / 3_600.0))),
             ("preheat_kwh", num(round3(f.units * tot.preheat_kwh))),
             ("idle_kwh", num(round3(f.units * tot.idle_kwh))),
             ("cooking_kwh", num(round3(f.units * tot.cooking_kwh))),
+            ("standby_kwh", num(round3(f.units * tot.standby_kwh))),
             ("cycles", num(tot.cycles as f64)),
         ]);
+        // A gas hob's exhaust, for the hood and the room: the main burners' exhaust mass, and the
+        // carbon dioxide and water of the main burners and the standing pilots. No reference
+        // measured a burner's emissions, so it carries no family's grade. Its carbon monoxide is
+        // left out: see `BurnerExhaust`.
+        if let Some(x) = &tot.burner_exhaust {
+            pairs.push((
+                "burner_exhaust",
+                object(vec![
+                    ("basis", text(&basis_for("burner-exhaust", ""))),
+                    ("exhaust_kg", num(round3(f.units * x.exhaust_kg))),
+                    ("co2_kg", num(round3(f.units * x.co2_kg))),
+                    ("h2o_kg", num(round3(f.units * x.h2o_kg))),
+                ]),
+            ));
+        }
+        // A fryer's food streams, for the hood and the oil (frankensim-jm0o9.2.8): the steam its
+        // loads gave off into the oil, which leaves the open vat for the hood, and the oil they
+        // carried off, in the oil and on the lift. No reference measured them, so they carry no
+        // family's grade. A fryer is the one model with an oil to age.
+        if tot.oil_tpm_pct.is_some() {
+            pairs.push((
+                "fry_streams",
+                object(vec![
+                    ("basis", text(&basis_for("fryer-food-streams", ""))),
+                    ("steam_kg", num(round3(f.units * tot.food_water_out_kg))),
+                    ("oil_taken_kg", num(round3(f.units * tot.oil_uptake_kg))),
+                ]),
+            ));
+        }
     }
     object(pairs)
 }
@@ -3192,7 +3328,7 @@ pub fn oil_section(
         Vec::new()
     };
     Ok(Some(object(vec![
-        ("basis", text(&basis(OIL_FAMILY))),
+        ("basis", text(&basis_for("oil-aging", OIL_FAMILY))),
         (
             "week",
             JsonValue::Array(
@@ -3216,10 +3352,65 @@ pub fn oil_section(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kitchen_appliance::{FRYPOT_SHEET_14GA_M, INCH_M, LB_KG, f_to_k};
+    use crate::kitchen_appliance::{FRYPOT_SHEET_14GA_M, INCH_M, LB_KG, basis_for, f_to_k};
     use std::path::PathBuf;
 
     const STEP: f64 = 3.0;
+
+    /// A fried load that still puts in its oil-side coefficient is refused, naming the field and
+    /// the bead that made the fryer compute it (frankensim-jm0o9.2.8), rather than read as if
+    /// it were used.
+    #[test]
+    fn a_fried_load_that_puts_in_its_coefficient_is_refused() {
+        let load = JsonValue::Object(
+            [("h_w_m2_k".to_owned(), JsonValue::Number(900.0))]
+                .into_iter()
+                .collect(),
+        );
+        let err = parse_load(&load, "loads[0]", &mut BTreeMap::new(), Path::new("."))
+            .expect_err("a load with h_w_m2_k");
+        assert!(
+            err.starts_with("loads[0].h_w_m2_k: ") && err.contains("frankensim-jm0o9.2.8"),
+            "{err}"
+        );
+    }
+
+    /// A pan base stated at the pot's own diameter is the graded default pan (it builds the same
+    /// coil), and a base of another diameter stays the one stated.
+    #[test]
+    fn a_pan_base_at_the_pots_diameter_is_the_graded_pan() {
+        let n = JsonValue::Number;
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let pan_of = |base_m: f64| {
+            let hob = obj(vec![
+                ("kind", JsonValue::String("induction_hob".to_owned())),
+                ("input_w", n(3_500.0)),
+                ("supply_v", n(240.0)),
+                ("band_k", n(2.0)),
+                ("pan_base_diameter_m", n(base_m)),
+                (
+                    "pot",
+                    obj(vec![
+                        ("water_kg", n(10.0)),
+                        ("vessel_kg", n(2.0)),
+                        ("vessel_cp_j_kg_k", n(500.0)),
+                        ("diameter_m", n(0.32)),
+                        ("height_m", n(0.2)),
+                        ("emissivity", n(0.3)),
+                    ]),
+                ),
+            ]);
+            match parse_appliance("models[0]", &hob).expect("induction hob") {
+                DayAppliance::InductionHob { pan, .. } => pan,
+                other => panic!("parsed as {other:?}"),
+            }
+        };
+        assert!(pan_of(0.32).is_reference(), "{:?}", pan_of(0.32));
+        assert_eq!(pan_of(0.28).diameter_m, Some(0.28));
+        assert!(!pan_of(0.28).is_reference());
+    }
 
     fn repo_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -3266,7 +3457,6 @@ mod tests {
             },
             mass_kg: lb * LB_KG,
             t0_k: f_to_k(0.0),
-            h_w_m2_k: 900.0,
         }
     }
 
@@ -3580,7 +3770,12 @@ mod tests {
         assert!(off.kwh_saved_per_year > 0.0);
         assert!(off.readiness_lost_min < 0.5, "{}", off.readiness_lost_min);
         assert!(off.readiness_lost_min < setback.readiness_lost_min);
-        assert_eq!(a.idle[0].basis, idle_basis("commercial-deep-fryers"));
+        // The 17 kW, 50 lb fryer at 350 F sits inside the F1361 envelopes: the family's grades.
+        assert_eq!(a.idle[0].basis, idle_basis(&s.models["fry"]));
+        assert_eq!(
+            a.idle[0].basis,
+            basis_for("idle-energy", "commercial-deep-fryers")
+        );
         let costs: Vec<f64> = a
             .alternatives
             .iter()
@@ -3792,39 +3987,64 @@ mod tests {
     #[test]
     fn the_vat_ages_its_oil_by_its_kinetics_and_a_setback_or_switch_off_slows_it() {
         let s = gap_day(2.0 * 3_600.0);
-        let run = run_day_type(&s, "weekday", None).expect("day");
-        let base = run.fixtures[0].trace.as_ref().expect("trace");
-        let gain = base.totals.oil_tpm_pct.expect("fryer oil");
-        // The day's TPM is the oil card's Arrhenius oxidation and polymerisation integrated over
-        // the day's oil temperatures (each step at the temperature it starts from).
         let DayAppliance::Fryer(spec) = &s.models["fry"].appliance else {
             panic!("fryer");
         };
-        let oil = &spec.oil;
-        let lipid = spec.active_oil_kg * oil.lipid_mass_fraction;
-        let ffa = lipid * oil.ffa_fresh / (lipid + spec.coldzone_oil_kg);
-        let surface = spec.vat_width_m * spec.vat_depth_m;
-        let (mut t_prev, mut temp, mut tpm, mut hot_s) = (0.0, s.room_k, 0.0, 0.0);
-        for (&t, &next) in base.t_s.iter().zip(&base.medium_k) {
-            let rt = 8.314_462_618_153_24 * temp;
-            tpm += (oil.k_ox_s_inv
-                * (-oil.ea_ox_j_mol / rt).exp()
-                * oil.oxidation_surface_factor_kg_m2
-                * (surface / lipid)
-                + oil.k_poly_s_inv * (-oil.ea_poly_j_mol / rt).exp() * ffa)
-                * (t - t_prev);
-            if temp > spec.setpoint_k - 10.0 {
-                hot_s += t - t_prev;
+        // The oil card's Arrhenius oxidation and polymerisation of fresh oil at a full fill,
+        // integrated over a day's oil temperatures (each step at the temperature it starts
+        // from) [%], and the hours the oil was hot.
+        let kinetics = |trace: &DayTrace| {
+            let oil = &spec.oil;
+            let lipid = spec.active_oil_kg * oil.lipid_mass_fraction;
+            let ffa = lipid * oil.ffa_fresh / (lipid + spec.coldzone_oil_kg);
+            let surface = spec.vat_width_m * spec.vat_depth_m;
+            let (mut t_prev, mut temp, mut tpm, mut hot_s) = (0.0, s.room_k, 0.0, 0.0);
+            for (&t, &next) in trace.t_s.iter().zip(&trace.medium_k) {
+                let rt = 8.314_462_618_153_24 * temp;
+                tpm += (oil.k_ox_s_inv
+                    * (-oil.ea_ox_j_mol / rt).exp()
+                    * oil.oxidation_surface_factor_kg_m2
+                    * (surface / lipid)
+                    + oil.k_poly_s_inv * (-oil.ea_poly_j_mol / rt).exp() * ffa)
+                    * (t - t_prev);
+                if temp > spec.setpoint_k - 10.0 {
+                    hot_s += t - t_prev;
+                }
+                (t_prev, temp) = (t, next);
             }
-            (t_prev, temp) = (t, next);
-        }
+            (100.0 * tpm, hot_s / 3_600.0)
+        };
+        // With no food (the same day, its two loads left out) the day's TPM is exactly that.
+        let idle = schedule(vec![(
+            "fry",
+            fryer(350.0),
+            day(vec![(6.0 * 3_600.0, 14.0 * 3_600.0)], Vec::new()),
+        )]);
+        let run = run_day_type(&idle, "weekday", None).expect("idle day");
+        let trace = run.fixtures[0].trace.as_ref().expect("trace");
+        let idle_gain = trace.totals.oil_tpm_pct.expect("fryer oil");
+        let (idle_kinetics, idle_hot_h) = kinetics(trace);
         println!(
-            "oil vat day_gain_pct={gain:.4} kinetics_pct={:.4} hot_h={:.2} per_hot_h_pct={:.3}",
-            100.0 * tpm,
-            hot_s / 3_600.0,
-            gain / (hot_s / 3_600.0)
+            "oil vat idle day_gain_pct={idle_gain:.4} kinetics_pct={idle_kinetics:.4} \
+             hot_h={idle_hot_h:.2}"
         );
-        assert!((gain - 100.0 * tpm).abs() <= 1.0e-4 * gain);
+        assert!((idle_gain - idle_kinetics).abs() <= 1.0e-4 * idle_gain);
+        // With food it ages faster than that (frankensim-jm0o9.2.8): the food's steam hydrolyses
+        // the oil (more free fatty acids to polymerise) and the food takes oil out (the same
+        // surface oxidises less lipid). Declared before the run: under 5 %.
+        let run = run_day_type(&s, "weekday", None).expect("day");
+        let base = run.fixtures[0].trace.as_ref().expect("trace");
+        let gain = base.totals.oil_tpm_pct.expect("fryer oil");
+        let (fresh_kinetics, hot_h) = kinetics(base);
+        println!(
+            "oil vat day_gain_pct={gain:.4} fresh_oil_kinetics_pct={fresh_kinetics:.4} \
+             hot_h={hot_h:.2} per_hot_h_pct={:.3}",
+            gain / hot_h
+        );
+        assert!(
+            gain > fresh_kinetics && gain < 1.05 * fresh_kinetics,
+            "{gain} against {fresh_kinetics}"
+        );
         // The advisor's setback and switch-off days age the oil less.
         let a = advise(&s, 1_800.0);
         let alt = |action: &str| {

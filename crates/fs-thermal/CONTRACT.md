@@ -2472,6 +2472,23 @@ zero dT/dh while their conductivity may continue changing with phase inventory.
 The exact endpoint Jacobian differentiates both the temperature difference and
 the half-cell/contact/surface conductance, in cell ENERGY coordinates.
 
+An original reservoir without a geometric conduction binding retains its
+authored total conductance, covered area and independent bath temperature.
+The same native residual, heat and entropy owners apply that conductance once;
+its analytic enthalpy tangent is `-G dT/dh`. No centre-to-face material resistance
+is inferred for this lumped channel. Its area remains excluded from ambient
+exchange even when `G = 0`. Preparation fixes reservoir presence and coverage;
+changed or newly introduced patches refuse on reuse. Existing boundary-event
+admission still applies, including SDIRK2's fixed reservoir conductance.
+Continuous bath histories use the actual stage temperature and the same
+constant-conductance tangent. The common endpoint map also supplies stationary
+anchoring and driven harmonic response. Geometric reservoirs retain their
+existing material/film law, and both kinds may coexist in one graph.
+Focused tests in `conduction/implicit/tests/lumped_reservoirs.rs` compare
+backward Euler and SDIRK2 against independent scalar balances, separate-bath
+entropy, zero-conductance coverage, mixed geometric/lumped exchange, scheduled
+baths, transactional refusal/cancellation, and stationary/harmonic response.
+
 An initially insulating half-cell may have a source-declared one-sided
 conductivity onset. Against a conducting neighbor or a finite boundary film,
 `G=A*k/(d+k*R_other)` gives `dG/dh=A*(dk/dh)/d` at zero conductivity. The native

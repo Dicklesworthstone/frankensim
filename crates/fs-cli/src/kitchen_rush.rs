@@ -51,10 +51,13 @@ use fs_scenario::kitchen::{
 };
 
 use crate::kitchen_appliance::{
-    DayAppliance, FoodLoad, FryerRun, FryerSpec, LoadEnd, basis, k_to_f, with_cx,
+    DayAppliance, EnvelopePoint, FoodLoad, FryerRun, FryerSpec, LoadEnd, basis_at_all, k_to_f,
+    with_cx,
 };
 use crate::kitchen_food::{FoodCard, FoodSpec};
-use crate::kitchen_ops::{DAY_S, Model, clock, parse_food, parse_model, req, str_in, whole_in};
+use crate::kitchen_ops::{
+    DAY_S, Model, clock, parse_food, parse_model, refuse_fry_h, req, str_in, whole_in,
+};
 use crate::kitchen_run::{
     KITCHEN_RUN_AUTHORITY, KITCHEN_RUN_REQUEST_SCHEMA, field, num, num_in, obj_of, object,
     read_bounded_utf8, round3, strings, text,
@@ -113,13 +116,13 @@ enum CookEnd {
     Time(f64),
 }
 
-/// A cook step: one portion of a food to an end point.
+/// A cook step: one portion of a food to an end point (the fryer computes its oil-side
+/// coefficient).
 #[derive(Debug, Clone, PartialEq)]
 struct Cook {
     food: FoodSpec,
     portion_kg: f64,
     t0_k: f64,
-    h_w_m2_k: f64,
     end: CookEnd,
 }
 
@@ -209,11 +212,11 @@ fn parse_cook(
             "{sq}.portion_kg {portion_kg} is more than station {station}'s {basket_kg} kg basket"
         ));
     }
+    refuse_fry_h(s, sq)?;
     Ok(Cook {
         food,
         portion_kg,
         t0_k: num_in(s, "t0_k", sq, 200.0, 400.0)?,
-        h_w_m2_k: num_in(s, "h_w_m2_k", sq, 1.0, 5_000.0)?,
         end,
     })
 }
@@ -727,6 +730,9 @@ struct Station {
     /// Each fryer of the station's bank and its vats; empty at a hands station.
     fryers: Vec<(FryerSpec, usize)>,
     family: Option<&'static str>,
+    /// Where each of the station's modelled fixtures sits, for the grade-envelope label: a
+    /// station lends a grade only when every fixture is inside its reference's envelope.
+    points: Vec<EnvelopePoint>,
 }
 
 impl Station {
@@ -764,6 +770,7 @@ fn prepare(rush: Rush, routes: Routes, tickets: Tickets) -> Result<Inputs, Strin
         }
         let mut fryers = Vec::new();
         let mut family = None;
+        let mut points = Vec::new();
         for f in &rules.fixtures {
             if !rush.fixtures.contains(f) {
                 return Err(format!("{q}: no fixture {f} in the request's assembly"));
@@ -774,7 +781,8 @@ fn prepare(rush: Rush, routes: Routes, tickets: Tickets) -> Result<Inputs, Strin
                 ));
             }
             let model = rush.models.get(f);
-            family = family.or(model.map(Model::family));
+            family = family.or(model.map(Model::grade_family));
+            points.extend(model.map(|m| m.appliance.envelope_point()));
             if let Some((DayAppliance::Fryer(spec), m)) = model.map(|m| (&m.appliance, m)) {
                 fryers.push((spec.clone(), m.units as usize));
             }
@@ -796,6 +804,7 @@ fn prepare(rush: Rush, routes: Routes, tickets: Tickets) -> Result<Inputs, Strin
             rules: rules.clone(),
             fryers,
             family,
+            points,
         });
     }
     for (name, steps) in &routes.items {
@@ -1142,7 +1151,6 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
                             food: c.food.clone(),
                             mass_kg: kg,
                             t0_k: c.t0_k,
-                            h_w_m2_k: c.h_w_m2_k,
                         };
                         let end = match c.end {
                             CookEnd::MassLoss(f) => LoadEnd::MassLoss(f),
@@ -1465,7 +1473,14 @@ fn station_rows(inp: &Inputs, o: &Outcome, window_s: f64) -> Vec<JsonValue> {
                         ("vats_k", JsonValue::Array(trace)),
                     ]),
                 ),
-                ("basis", text(&basis(st.family.unwrap_or("")))),
+                (
+                    "basis",
+                    text(&basis_at_all(
+                        "rush-station",
+                        st.family.unwrap_or(""),
+                        &st.points,
+                    )),
+                ),
             ]);
         } else {
             f.push(("cook_minutes", num(round3(so.busy_s / 60.0))));
@@ -1761,7 +1776,7 @@ mod tests {
             "stations":{{"fryer-1":{{"group":"fry","basket_kg":{basket_kg},"max_loads":2,"stagger_s":15}},
                          "pass-1":{{"group":"expo"}}}},
             "items":{{"Fries":{{"steps":[
-                {{"station":"fryer-1","portion_kg":0.2,"t0_k":{t0},"h_w_m2_k":900,
+                {{"station":"fryer-1","portion_kg":0.2,"t0_k":{t0},
                   "food":{{"card":"potato-fry-shoestring-frozen","family":"plant-tissue",
                            "geometry":{{"shape":"cylinder","radius_m":0.003175,"length_m":0.0762}},
                            "n_cells":6}},
@@ -2055,7 +2070,7 @@ mod tests {
                          "griddle-1":{{"group":"grill","slots":{slots}}},
                          "pass-1":{{"group":"expo"}}}},
             "items":{{"Fries":{{"steps":[
-                {{"station":"fryer-1","portion_kg":0.2,"t0_k":{t0},"h_w_m2_k":900,
+                {{"station":"fryer-1","portion_kg":0.2,"t0_k":{t0},
                   "food":{{"card":"potato-fry-shoestring-frozen","family":"plant-tissue",
                            "geometry":{{"shape":"cylinder","radius_m":0.003175,"length_m":0.0762}},
                            "n_cells":6}},

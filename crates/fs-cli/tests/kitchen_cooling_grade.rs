@@ -19,10 +19,13 @@
 //! clock starts, as the study's did, when the model's probe crosses 57.2 C.
 //!
 //! Nothing in the paper gives the air speed past the pans (the walk-ins' fans, shelving and stock
-//! set it). It is calibrated once, on the three 2 in cases (golden-section search for the least
-//! squared probe error at their six measured times), and the three 3 in cases are locked holdouts:
-//! a different load, deeper sauce in deeper inserts, the same rooms. The holdout manifest marks
-//! them `unseen_menu` because the paper has one publication date.
+//! set it). It is calibrated on the 2 in cases only (golden-section search for the least squared
+//! probe error at their measured times), and the three 3 in cases are locked holdouts: a different
+//! load, deeper sauce in deeper inserts, the same rooms. The holdout manifest marks them
+//! `unseen_menu` because the paper has one publication date. The study has two rooms: the ice bath
+//! is an insert pan in the walk-in refrigerator. One speed is fitted on all three 2 in cases and
+//! the freezer keeps it; the refrigerator room's own speed, fitted on its bare 2 in pan and its 2
+//! in ice bath, is adopted only under a residual rule on those 2 in cases (frankensim-jm0o9.2.12).
 //!
 //! The graded observable is the probe's temperature at the measured crossing times. Rulers:
 //! strict, each time's replicate standard deviation turned into kelvin by the cooling rate there;
@@ -37,6 +40,8 @@
 //! For every holdout request missing or stale the test prints the request it would write, between
 //! `--- BEGIN` and `--- END` lines, and a stale one fails the test once all have been rendered
 //! (`cargo test -p fs-cli --test kitchen_cooling_grade -- --nocapture`).
+
+mod kitchen_grade_pin;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -182,6 +187,31 @@ impl Case {
     /// A 2 in cut is a 2 in case; the calibration set.
     fn calibration(&self) -> bool {
         self.depth_cm < 6.0
+    }
+
+    /// The room whose air the case's pan sits in: the ice bath is an insert pan inside the walk-in
+    /// refrigerator, so the study has two rooms, not three.
+    fn room(&self) -> Room {
+        match self.method {
+            Method::Freezer => Room::Freezer,
+            Method::Refrigerator | Method::IceBath => Room::Refrigerator,
+        }
+    }
+}
+
+/// The study's two walk-in rooms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    Freezer,
+    Refrigerator,
+}
+
+impl Room {
+    fn id(self) -> &'static str {
+        match self {
+            Room::Freezer => "freezer",
+            Room::Refrigerator => "refrigerator",
+        }
     }
 }
 
@@ -432,14 +462,20 @@ fn squared_error(run: &Run) -> f64 {
     (run.at_k[1] - c_to_k(STAGE1_C)).powi(2) + (run.at_k[2] - c_to_k(END_C)).powi(2)
 }
 
-/// The walk-in air speed past the pans [m/s]: the least squared probe error over the 2 in cases'
-/// measured times, by golden-section search, kept to 1 mm/s.
-fn calibrate(study: &Study) -> f64 {
+/// The air speed past the pans [m/s] that gives `cases` the least squared probe error at their
+/// measured times, by golden-section search over the bracket, kept to 1 mm/s. Only 2 in
+/// calibration cases may reach it: a 3 in holdout panics, naming its id.
+fn fit_speed(study: &Study, cases: &[&Case]) -> f64 {
+    for c in cases {
+        assert!(
+            c.calibration(),
+            "{} is not a 2 in calibration case: the 3 in cases are holdouts",
+            c.id
+        );
+    }
     let cost = |u: f64| -> f64 {
-        study
-            .cases
+        cases
             .iter()
-            .filter(|c| c.calibration())
             .map(|c| squared_error(&run(study, c, u, KETTLE_C)))
             .sum()
     };
@@ -463,9 +499,109 @@ fn calibrate(study: &Study) -> f64 {
     (500.0 * (a + b)).round() / 1_000.0
 }
 
-fn calibrated(study: &Study) -> f64 {
-    static SPEED: OnceLock<f64> = OnceLock::new();
-    *SPEED.get_or_init(|| calibrate(study))
+/// A fitted speed inside the bracket rather than pinned to an end of it.
+fn inside_bracket(u: f64) -> bool {
+    u > SPEED_LO + SPEED_TOL && u < SPEED_HI - SPEED_TOL
+}
+
+/// The 2 in cases of `room`.
+fn room_calibration(study: &Study, room: Room) -> Vec<&Case> {
+    study
+        .cases
+        .iter()
+        .filter(|c| c.calibration() && c.room() == room)
+        .collect()
+}
+
+/// RMS probe error [K] over `cases` at their two measured times, each at `speed(case)`.
+fn rmse(study: &Study, cases: &[&Case], speed: impl Fn(&Case) -> f64) -> f64 {
+    let sum: f64 = cases
+        .iter()
+        .map(|c| squared_error(&run(study, c, speed(c), KETTLE_C)))
+        .sum();
+    (sum / (2.0 * cases.len() as f64)).sqrt()
+}
+
+/// The refrigerator room adopts its own speed only if the fit is inside the bracket, lowers the
+/// room's 2 in RMS probe error to at most this fraction of the shared speed's, and every 2 in run's
+/// books close (frankensim-jm0o9.2.12, declared before any 3 in regrade).
+const ROOM_RMSE_RATIO: f64 = 0.8;
+
+/// The calibration (frankensim-jm0o9.2.12): one speed fitted on all three 2 in cases, and the
+/// refrigerator room's own speed fitted on its two 2 in cases (the bare pan and the ice bath),
+/// adopted under the residual rule. The freezer keeps the shared speed.
+#[derive(Debug)]
+struct Speeds {
+    shared: f64,
+    /// The refrigerator room's own fit, adopted or not.
+    room_fit: f64,
+    /// The refrigerator room's 2 in RMS probe error [K] at the shared speed and at its own fit.
+    room_rmse_shared: f64,
+    room_rmse_fit: f64,
+    books_close: bool,
+    adopted: bool,
+}
+
+impl Speeds {
+    /// The speed past `case`'s pan, with the refrigerator room at `refrigerator`.
+    fn routed(&self, case: &Case, refrigerator: f64) -> f64 {
+        match case.room() {
+            Room::Freezer => self.shared,
+            Room::Refrigerator => refrigerator,
+        }
+    }
+
+    /// The speed past `case`'s pan.
+    fn for_case(&self, case: &Case) -> f64 {
+        self.routed(case, self.refrigerator())
+    }
+
+    fn refrigerator(&self) -> f64 {
+        if self.adopted {
+            self.room_fit
+        } else {
+            self.shared
+        }
+    }
+
+    /// The 2 in case ids the speed past `case`'s pan was fitted on.
+    fn fitted_on(&self, study: &Study, case: &Case) -> Vec<String> {
+        let cases = if self.adopted && case.room() == Room::Refrigerator {
+            room_calibration(study, Room::Refrigerator)
+        } else {
+            study.cases.iter().filter(|c| c.calibration()).collect()
+        };
+        cases.iter().map(|c| c.id.clone()).collect()
+    }
+}
+
+fn calibrate(study: &Study) -> Speeds {
+    let all: Vec<&Case> = study.cases.iter().filter(|c| c.calibration()).collect();
+    let shared = fit_speed(study, &all);
+    let room = room_calibration(study, Room::Refrigerator);
+    let room_fit = fit_speed(study, &room);
+    let room_rmse_shared = rmse(study, &room, |_| shared);
+    let room_rmse_fit = rmse(study, &room, |_| room_fit);
+    let books_close = room.iter().all(|c| {
+        let t = run(study, c, room_fit, KETTLE_C).trace;
+        t.max_enthalpy_defect < KQ0_LIMIT && t.max_mass_defect < KQ0_LIMIT
+    });
+    let adopted = inside_bracket(room_fit)
+        && room_rmse_fit <= ROOM_RMSE_RATIO * room_rmse_shared
+        && books_close;
+    Speeds {
+        shared,
+        room_fit,
+        room_rmse_shared,
+        room_rmse_fit,
+        books_close,
+        adopted,
+    }
+}
+
+fn calibrated(study: &Study) -> &'static Speeds {
+    static SPEEDS: OnceLock<Speeds> = OnceLock::new();
+    SPEEDS.get_or_init(|| calibrate(study))
 }
 
 fn minutes(s: Option<f64>) -> String {
@@ -591,7 +727,10 @@ fn physical_inputs(study: &Study, case: &Case, trace: &PanTrace) -> J {
         ("is_heating", J::B(false)),
         ("initial_temp_k", J::N(t0)),
         ("ambient_or_setpoint_k", J::N(medium)),
-        ("rated_power_w", J::N(NULL_H_W_M2_K * area_m2 * (t0 - medium))),
+        (
+            "rated_power_w",
+            J::N(NULL_H_W_M2_K * area_m2 * (t0 - medium)),
+        ),
         ("static_efficiency", J::N(1.0)),
         ("mass_kg", J::N(trace.food_kg)),
         ("specific_heat_j_per_kg_k", J::N(trace.cp_j_kg_k)),
@@ -608,19 +747,35 @@ fn physical_inputs(study: &Study, case: &Case, trace: &PanTrace) -> J {
     ])
 }
 
-fn grade_assumptions() -> Vec<String> {
+fn grade_assumptions(speeds: &Speeds) -> Vec<String> {
+    let air = if speeds.adopted {
+        format!(
+            "The freezer and refrigerator hold their air at the paper's mean room temperatures \
+             (doors shut, at most four pans in a room 80% full) at {ROOM_RH} relative humidity. \
+             The air speed past the pans: in the refrigerator room, whose air also surrounds the \
+             bath, {:.3} m/s, the room's own speed fitted on its bare 2 in pan and its 2 in ice \
+             bath; in the freezer {:.3} m/s, the speed fitted on all three 2 in cases. The \
+             refrigerator room's own speed was adopted because it lowered that room's 2 in \
+             RMS probe error from {:.3} K to {:.3} K, under a rule (at most {ROOM_RMSE_RATIO} of \
+             the shared speed's, inside the search bracket, books closed) fixed before the 3 in \
+             cases were regraded with it.",
+            speeds.room_fit, speeds.shared, speeds.room_rmse_shared, speeds.room_rmse_fit
+        )
+    } else {
+        format!(
+            "The freezer and refrigerator hold their air at the paper's mean room temperatures \
+             (doors shut, at most four pans in a room 80% full) at {ROOM_RH} relative humidity; \
+             one air speed past the pans, calibrated on the 2 in cases, serves both rooms and the \
+             air around the bath."
+        )
+    };
     vec![
         format!(
             "The sauce goes into its pan uniform at {KETTLE_C} C (the paper does not give it) and \
              the clock starts when the model's probe, mid-depth in the pan's centre, crosses \
              {START_C} C, as the study's did."
         ),
-        format!(
-            "The freezer and refrigerator hold their air at the paper's mean room temperatures \
-             (doors shut, at most four pans in a room 80% full) at {ROOM_RH} relative humidity; \
-             one air speed past the pans, calibrated on the 2 in cases, serves both rooms and the \
-             air around the bath."
-        ),
+        air,
         format!(
             "The bath is the paper's 7.6 L of cubed ice at {ICE_BULK_KG_L} kg/L and 3.8 L of water \
              at the ice point, in the paper's insert pan under the sauce pan's floor, in the \
@@ -635,7 +790,9 @@ fn grade_assumptions() -> Vec<String> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[String]) -> J {
+fn request(study: &Study, case: &Case, speeds: &Speeds, r: &Run) -> J {
+    let speed_m_s = speeds.for_case(case);
+    let cal_ids = speeds.fitted_on(study, case);
     let rates = crossing_rates(study, case);
     let strict = (((case.sd1_s * rates[0]).powi(2) + (case.sd2_s * rates[1]).powi(2)) / 3.0).sqrt();
     let loose_point =
@@ -672,7 +829,10 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
         ("medium_peak_k", J::N(r.trace.air_peak_k)),
         ("stage1_rate_k_s", J::N(rates[0])),
         ("total_rate_k_s", J::N(rates[1])),
-        ("max_food_enthalpy_defect", J::N(r.trace.max_enthalpy_defect)),
+        (
+            "max_food_enthalpy_defect",
+            J::N(r.trace.max_enthalpy_defect),
+        ),
         ("max_food_mass_defect", J::N(r.trace.max_mass_defect)),
     ];
     for (key, x) in [
@@ -685,7 +845,7 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
     let assumptions = ASSUMPTIONS
         .iter()
         .map(|a| (*a).to_owned())
-        .chain(grade_assumptions())
+        .chain(grade_assumptions(speeds))
         .map(J::S)
         .collect();
     let notes = vec![
@@ -710,16 +870,29 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
             "Nulls: the sauce as one lump of the card's heat capacity, cooling through its top and \
              floor at a constant {NULL_H_W_M2_K} W/(m^2 K) toward the medium it first sees."
         ),
-        "The paper was read in full before this grade was written; the calibration (one air speed \
-         past the pans, shared by both rooms and the bath's surroundings, fitted on the three 2 in \
-         cases) was fixed before the 3 in cases were run through the model."
-            .to_owned(),
+        if speeds.adopted {
+            "The paper was read in full before this grade was written; the first calibration (one \
+             air speed past the pans, shared by both rooms and the bath's surroundings, fitted on \
+             the three 2 in cases) was fixed before the 3 in cases were run through the model. \
+             The refrigerator room's own speed and its adoption rule were declared after those \
+             3 in results had been graded and before they were regraded with it; the rule reads \
+             the 2 in cases only (frankensim-jm0o9.2.12)."
+                .to_owned()
+        } else {
+            "The paper was read in full before this grade was written; the calibration (one air \
+             speed past the pans, shared by both rooms and the bath's surroundings, fitted on the \
+             three 2 in cases) was fixed before the 3 in cases were run through the model."
+                .to_owned()
+        },
     ];
     o(vec![
         ("schema", s("frankensim-kitchen-grade-request-v1")),
         ("family", s(FAMILY)),
         ("scenario_id", s(&case.id)),
-        ("scenario_timestamp_utc_s", J::I(utc_midnight_s(&study.issued))),
+        (
+            "scenario_timestamp_utc_s",
+            J::I(utc_midnight_s(&study.issued)),
+        ),
         ("qualification_tier", s("KQ1")),
         (
             "holdout_manifest",
@@ -733,11 +906,17 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
         ("physical_inputs", physical_inputs(study, case, &r.trace)),
         (
             "reference",
-            trace("measured probe temperature (the paper's mean crossing times)", measured),
+            trace(
+                "measured probe temperature (the paper's mean crossing times)",
+                measured,
+            ),
         ),
         (
             "candidate",
-            trace("model probe temperature, mid-depth in the pan's centre", r.at_k),
+            trace(
+                "model probe temperature, mid-depth in the pan's centre",
+                r.at_k,
+            ),
         ),
         (
             "conservation",
@@ -776,7 +955,12 @@ fn request(study: &Study, case: &Case, speed_m_s: f64, r: &Run, cal_ids: &[Strin
                 ("assumptions", J::A(assumptions)),
                 (
                     "computed",
-                    J::O(computed.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()),
+                    J::O(
+                        computed
+                            .into_iter()
+                            .map(|(k, v)| (k.to_owned(), v))
+                            .collect(),
+                    ),
                 ),
             ]),
         ),
@@ -851,13 +1035,40 @@ fn print_case(tag: &str, case: &Case, r: &Run) {
 #[test]
 fn the_calibration_fits_the_two_inch_cases_inside_its_bracket() {
     let study = load_study();
-    let u = calibrated(&study);
+    let speeds = calibrated(&study);
+    let u = speeds.shared;
     println!("case=cooling-calibration air_speed_m_s={u:.3}");
+    println!(
+        "case=cooling-room-fit room={} fit_m_s={:.3} rmse_2in_shared_k={:.4} rmse_2in_fit_k={:.4} \
+         ratio={:.4} rule={ROOM_RMSE_RATIO} inside_bracket={} books_close={} adopted={}",
+        Room::Refrigerator.id(),
+        speeds.room_fit,
+        speeds.room_rmse_shared,
+        speeds.room_rmse_fit,
+        speeds.room_rmse_fit / speeds.room_rmse_shared,
+        inside_bracket(speeds.room_fit),
+        speeds.books_close,
+        speeds.adopted
+    );
+    for room in [Room::Freezer, Room::Refrigerator] {
+        let cases = room_calibration(&study, room);
+        let speed = if room == Room::Freezer {
+            u
+        } else {
+            speeds.refrigerator()
+        };
+        println!(
+            "case=cooling-room-2in room={} v_air={speed:.3} rmse_2in={:.4} cases={}",
+            room.id(),
+            rmse(&study, &cases, |c| speeds.for_case(c)),
+            cases.len()
+        );
+    }
     for case in study.cases.iter().filter(|c| c.calibration()) {
-        let r = run(&study, case, u, KETTLE_C);
+        let r = run(&study, case, speeds.for_case(case), KETTLE_C);
         print_case("calibration", case, &r);
         for kettle in [KETTLE_C - 10.0, KETTLE_C + 10.0] {
-            let k = run(&study, case, u, kettle);
+            let k = run(&study, case, speeds.for_case(case), kettle);
             println!(
                 "case=cooling-kettle id={} kettle_c={kettle} stage1_min={} total_min={} \
                  probe_c=[{:.2}, {:.2}]",
@@ -868,7 +1079,11 @@ fn the_calibration_fits_the_two_inch_cases_inside_its_bracket() {
                 k.at_k[2] - ZERO_C_K
             );
         }
-        assert!((r.at_k[0] - c_to_k(START_C)).abs() < 1.0e-6, "{}", r.at_k[0]);
+        assert!(
+            (r.at_k[0] - c_to_k(START_C)).abs() < 1.0e-6,
+            "{}",
+            r.at_k[0]
+        );
         assert!(
             r.trace.max_enthalpy_defect < KQ0_LIMIT && r.trace.max_mass_defect < KQ0_LIMIT,
             "{}: defects {:e} {:e}",
@@ -878,46 +1093,125 @@ fn the_calibration_fits_the_two_inch_cases_inside_its_bracket() {
         );
     }
     // A physical air speed, found inside the bracket rather than pinned to an end of it.
-    assert!(u > SPEED_LO + SPEED_TOL && u < SPEED_HI - SPEED_TOL, "{u}");
+    assert!(inside_bracket(u), "{u}");
+}
+
+/// frankensim-jm0o9.2.12: the fit reads calibration rows only.
+#[test]
+#[should_panic(expected = "is not a 2 in calibration case")]
+fn fit_speed_refuses_a_holdout_case() {
+    let study = load_study();
+    let holdout = study
+        .cases
+        .iter()
+        .find(|c| !c.calibration())
+        .expect("a 3 in case");
+    fit_speed(&study, &[holdout]);
+}
+
+/// frankensim-jm0o9.2.12, room isolation: the refrigerator room's speed reaches the refrigerator
+/// and the bath inside it, at both depths, and never the freezer.
+#[test]
+fn the_refrigerator_rooms_speed_moves_only_its_room() {
+    let study = load_study();
+    let speeds = calibrated(&study);
+    // The routing the requests use: the adoption follows the declared rule, the ice bath stands
+    // in the refrigerator room, and each room's cases get that room's speed.
+    let rule = inside_bracket(speeds.room_fit)
+        && speeds.room_rmse_fit <= ROOM_RMSE_RATIO * speeds.room_rmse_shared
+        && speeds.books_close;
+    assert_eq!(speeds.adopted, rule, "{speeds:?}");
+    let refrigerator = if rule { speeds.room_fit } else { speeds.shared };
+    assert_eq!(speeds.refrigerator().to_bits(), refrigerator.to_bits());
+    for case in &study.cases {
+        let room = if case.id.contains("freezer") {
+            Room::Freezer
+        } else {
+            Room::Refrigerator
+        };
+        assert!(case.room() == room, "{} is in the wrong room", case.id);
+        let want = if room == Room::Freezer {
+            speeds.shared
+        } else {
+            refrigerator
+        };
+        assert_eq!(
+            speeds.for_case(case).to_bits(),
+            want.to_bits(),
+            "{}",
+            case.id
+        );
+    }
+    let other = if (speeds.room_fit - 1.0).abs() < 0.1 {
+        2.0
+    } else {
+        1.0
+    };
+    for case in &study.cases {
+        let at = |refrigerator: f64| run(&study, case, speeds.routed(case, refrigerator), KETTLE_C);
+        let (fit, slow) = (at(speeds.room_fit), at(other));
+        let bits = |r: &Run| r.at_k.map(f64::to_bits);
+        match case.room() {
+            Room::Freezer => {
+                let shared = run(&study, case, speeds.shared, KETTLE_C);
+                assert!(
+                    bits(&fit) == bits(&shared) && bits(&slow) == bits(&shared),
+                    "{}: the freezer moved with the refrigerator room's speed",
+                    case.id
+                );
+            }
+            Room::Refrigerator => assert!(
+                bits(&fit) != bits(&slow),
+                "{}: the refrigerator room's speed did not reach it",
+                case.id
+            ),
+        }
+    }
 }
 
 #[test]
 fn cooling_grade_requests_match_the_model() {
     let study = load_study();
-    let u = calibrated(&study);
-    let cal_ids: Vec<String> = study
-        .cases
-        .iter()
-        .filter(|c| c.calibration())
-        .map(|c| c.id.clone())
-        .collect();
-    assert_eq!(cal_ids.len(), 3);
+    let speeds = calibrated(&study);
+    assert_eq!(
+        study.cases.iter().filter(|c| c.calibration()).count(),
+        3,
+        "three 2 in calibration cases"
+    );
     let dir = repo_root().join(REFERENCE_DIR);
     let mut graded: BTreeMap<String, bool> = BTreeMap::new();
     let mut stale = Vec::new();
+    let mut squared_3in: BTreeMap<&'static str, (f64, usize)> = BTreeMap::new();
     for case in study.cases.iter().filter(|c| !c.calibration()) {
-        let r = run(&study, case, u, KETTLE_C);
+        let r = run(&study, case, speeds.for_case(case), KETTLE_C);
         print_case("holdout", case, &r);
-        let req = request(&study, case, u, &r, &cal_ids);
+        let entry = squared_3in.entry(case.room().id()).or_insert((0.0, 0));
+        *entry = (entry.0 + squared_error(&r), entry.1 + 2);
+        let req = request(&study, case, speeds, &r);
         let rendered = json_text(&req);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
-        let committed_path = dir.join("requests").join(format!("{}.request.json", case.id));
-        let fresh = match fs::read_to_string(&committed_path) {
-            Ok(raw) => {
-                let committed = parse_canonical_json(&raw).expect("committed request is JSON");
-                let mut diffs = Vec::new();
-                same(&req, &committed, "", &mut diffs);
-                if !diffs.is_empty() {
-                    stale.push(format!(
-                        "{} no longer matches the model:\n{}",
-                        committed_path.display(),
-                        diffs.join("\n")
-                    ));
-                }
-                diffs.is_empty()
+        let committed_path = dir
+            .join("requests")
+            .join(format!("{}.request.json", case.id));
+        let fresh = match kitchen_grade_pin::pin(&dir, &case.id, &rendered, |committed| {
+            let mut diffs = Vec::new();
+            same(&req, committed, "", &mut diffs);
+            diffs
+        }) {
+            Ok(Some(diffs)) if diffs.is_empty() => true,
+            Ok(Some(diffs)) => {
+                stale.push(format!(
+                    "{} no longer matches the model:\n{}",
+                    committed_path.display(),
+                    diffs.join("\n")
+                ));
+                false
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => panic!("read {}: {e}", committed_path.display()),
+            Ok(None) => false,
+            Err(e) => {
+                stale.push(e);
+                false
+            }
         };
         if !fresh {
             println!(
@@ -926,6 +1220,22 @@ fn cooling_grade_requests_match_the_model() {
             );
         }
         graded.insert(case.id.clone(), fresh);
+    }
+    // After the fit and the holdout runs: each room's speed, its 2 in RMS probe error (the
+    // calibration rows) and its 3 in one (the holdouts, which nothing in the fit reads).
+    for room in [Room::Freezer, Room::Refrigerator] {
+        let cases = room_calibration(&study, room);
+        let (sum, n) = squared_3in[room.id()];
+        println!(
+            "room={} v_air={:.3} rmse_2in={:.4} rmse_3in={:.4}",
+            room.id(),
+            match room {
+                Room::Freezer => speeds.shared,
+                Room::Refrigerator => speeds.refrigerator(),
+            },
+            rmse(&study, &cases, |c| speeds.for_case(c)),
+            (sum / n as f64).sqrt()
+        );
     }
     println!("cooling requests: {graded:?}");
     assert!(

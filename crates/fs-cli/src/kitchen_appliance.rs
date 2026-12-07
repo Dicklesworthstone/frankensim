@@ -41,7 +41,9 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::sync::OnceLock;
 
 use fs_airflow::opening::{
     DoorwaySpec, MoistAirState, evaluate_moist_air, saturation_vapor_pressure_moist_air_pa,
@@ -56,22 +58,26 @@ use fs_em::induction_component::{
     CookwareBaseSpec, InductionCoilComponent, InductionCoilConfig, InductionCoilState,
     InductionDiagnosticStatus,
 };
+use fs_evidence::ValidityDomain;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_gas::burner::{
-    BurnerConfig, BurnerThermochemBank, KITCHEN_GAS_SPECIES_COUNT, SEA_LEVEL_PRESSURE_PA, SLOT_CH4,
-    dry_air_mass_fractions,
+    BurnerConfig, BurnerThermochemBank, KITCHEN_GAS_SPECIES_COUNT, SEA_LEVEL_PRESSURE_PA,
+    SLOT_C3H8, SLOT_CH4, SLOT_CO2, SLOT_H2O, dry_air_mass_fractions,
 };
+/// The burner heads and fuels a [`HobBurner`] names.
+pub use fs_gas::burner::{BurnerFuel, BurnerStyle};
 use fs_material::gas::{GasSpec, GasState};
 use fs_multiphase::{
-    LIQUID_STREAM_WIDTH, MultiphaseVesselComponent, MultiphaseVesselConfig, MultiphaseVesselState,
-    OilCardV1, OpenVentSpecV1, VAPOR_STREAM_WIDTH, VesselInitialStateV1,
+    LIQUID_STREAM_WIDTH, MOLAR_MASS_H2O_KG_MOL, MultiphaseVesselComponent, MultiphaseVesselConfig,
+    MultiphaseVesselState, OilCardV1, OpenVentSpecV1, VAPOR_STREAM_WIDTH, VesselInitialStateV1,
 };
 use fs_porous::solver1d::saturation_vapor_pressure_water_pa;
 use fs_ports::component::{
-    Component, Proposal, audit_carried_reactions, audit_carried_step_with_production,
-    audit_mass_step, audit_step,
+    Component, Proposal, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE,
+    audit_carried_reactions, audit_carried_step_with_production, audit_mass_step, audit_step,
 };
 use fs_qty::{Pressure, Temperature};
+use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
 use fs_thermochem::water::if97::{If97Region, If97SaturationPair, If97State};
 
 use crate::kitchen_food::{Boundary, FoodBody, FoodGeometry, FoodSpec, R_VAPOR_J_KG_K, Surface};
@@ -95,6 +101,10 @@ pub const SIGMA_W_M2_K4: f64 = 5.670_374_419e-8;
 pub const M_H2O_KG_MOL: f64 = 18.015e-3;
 /// Methane molar mass [kg/mol].
 pub const M_CH4_KG_MOL: f64 = 16.043e-3;
+/// Propane molar mass [kg/mol] (the value `fs-gas` builds its LPG streams from).
+pub const M_C3H8_KG_MOL: f64 = 44.097e-3;
+/// Carbon dioxide molar mass [kg/mol].
+pub const M_CO2_KG_MOL: f64 = 44.009e-3;
 /// Total hemispherical emissivity near 300 K, Incropera et al., Fundamentals of Heat and Mass
 /// Transfer, 6th ed., Table A.11: water 0.96 (a thick layer of a non-metallic liquid such as
 /// cooking oil radiates about as water does).
@@ -170,7 +180,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "fpt-2013-pan-cooling",
         reference: "fpt2013-tomato-sauce-3in-ice-bath",
         verdict: "verified-inside",
-        error: 7.331_389_223e-1,
+        error: 2.710_311_679e-1,
         error_unit: "K",
     },
     GradedMetric {
@@ -185,8 +195,8 @@ pub const GRADED: &[GradedMetric] = &[
         family: "cold-chain-walkins-blast-chillers-and-ice-machines",
         metric: "fpt-2013-pan-cooling",
         reference: "fpt2013-tomato-sauce-3in-walkin-refrigerator",
-        verdict: "outside",
-        error: 1.745_819_386,
+        verdict: "failed-null-baseline",
+        error: 5.465_922_642e-1,
         error_unit: "K",
     },
     GradedMetric {
@@ -194,7 +204,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1361-heavy-load",
         reference: "f1361-electric-fryer-17kw-50lb-heavy-load",
         verdict: "outside",
-        error: 1.837_358_366e1,
+        error: 1.734_525_541e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -202,7 +212,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1361-idle-energy-rate",
         reference: "f1361-electric-fryer-17kw-50lb-idle",
         verdict: "outside",
-        error: 1.805_980_494e-2,
+        error: 1.439_814_815e-2,
         error_unit: "kWh",
     },
     GradedMetric {
@@ -210,7 +220,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1496-heavy-load",
         reference: "f1496-electric-convection-oven-15kw-5-pan-heavy-load",
         verdict: "outside",
-        error: 1.706_786_657e1,
+        error: 1.566_239_500e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -218,7 +228,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f2861-heavy-load",
         reference: "f2861-electric-combi-22kw-12-pan-convection-heavy-load",
         verdict: "outside",
-        error: 2.368_215_742e1,
+        error: 2.199_079_697e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -226,7 +236,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f2861-heavy-load",
         reference: "f2861-electric-combi-22kw-12-pan-steam-heavy-load",
         verdict: "outside",
-        error: 2.786_647_671e1,
+        error: 2.458_340_591e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -234,7 +244,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1704-capture-exhaust",
         reference: "f1704-electric-hot-top-22kw-idle",
         verdict: "outside",
-        error: 4.125_939_263e2,
+        error: 5.161_154_825e2,
         error_unit: "cfm",
     },
     GradedMetric {
@@ -242,7 +252,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1704-capture-exhaust",
         reference: "f1704-gas-hot-top-80k-idle",
         verdict: "outside",
-        error: 7.971_694_463e2,
+        error: 9.577_725_732e2,
         error_unit: "cfm",
     },
     GradedMetric {
@@ -250,7 +260,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1704-capture-exhaust",
         reference: "f1704-gas-underfired-broiler-96k-idle",
         verdict: "outside",
-        error: 6.764_781_341e2,
+        error: 9.815_537_044e2,
         error_unit: "cfm",
     },
     GradedMetric {
@@ -295,8 +305,52 @@ pub const GRADED: &[GradedMetric] = &[
     },
 ];
 
-/// `basis` label for an output computed by a model of `family`: `graded (<metric>: <verdict>)`
-/// for each distinct metric and verdict among the family's committed grades, else `ungraded`.
+/// The outputs whose physics a family's committed grades measured: `(output, family)`. Only these
+/// carry the family's grade text (`basis_for`); every other output is `ungraded`, whatever its
+/// family. A new appliance model, burner style, pan, emission or result shares a family with a
+/// graded model without sharing its grade (a salamander is not the F1275 griddle), so it starts
+/// out unlisted and is listed here only once a grade measures it.
+pub const GRADED_OUTPUTS: &[(&str, &str)] = &[
+    // The appliance-day models (fryer, gas hob, induction hob): preheat, idle and load energy.
+    ("appliance-day", "commercial-deep-fryers"),
+    ("appliance-day", "gas-ranges-and-woks"),
+    ("appliance-day", "electric-and-induction-ranges"),
+    // Idle energy and what a setback saves: the fryer's idle-energy-rate grade.
+    ("idle-energy", "commercial-deep-fryers"),
+    // A checkup reads the test the family's grade measured (cold-oil preheat, water heat-up).
+    ("checkup", "commercial-deep-fryers"),
+    ("checkup", "gas-ranges-and-woks"),
+    ("checkup", "electric-and-induction-ranges"),
+    // A rush station's cook and recovery times come from the same appliance-day models.
+    ("rush-station", "commercial-deep-fryers"),
+    ("rush-station", "gas-ranges-and-woks"),
+    ("rush-station", "electric-and-induction-ranges"),
+    // Pans cooling in walk-ins, blast chillers and ice baths.
+    (
+        "pan-cooling",
+        "cold-chain-walkins-blast-chillers-and-ice-machines",
+    ),
+    // Pans held hot: the cabinet that holds them (its preheat and idle) is what F2140 graded.
+    ("hot-holding", "hot-holding-cabinets-and-cambros"),
+    // A hood's capture flow (its plume-heat capture point), graded against F1704's measured
+    // capture-and-containment flows.
+    ("hood-capture", "exhaust-hoods-makeup-air-and-hvac"),
+];
+
+/// `basis` label for `output`, computed by a model of `family`: the family's grades (`basis`)
+/// when `GRADED_OUTPUTS` lists the pair, else `ungraded`. Every report's `basis` goes through
+/// here; a test fails if a kitchen module calls `basis` directly.
+#[must_use]
+pub fn basis_for(output: &str, family: &str) -> String {
+    if GRADED_OUTPUTS.contains(&(output, family)) {
+        basis(family)
+    } else {
+        "ungraded".to_owned()
+    }
+}
+
+/// The grade text of `family`: `graded (<metric>: <verdict>)` for each distinct metric and verdict
+/// among its committed grades, else `ungraded`. Reports label their outputs with `basis_for`.
 #[must_use]
 pub fn basis(family: &str) -> String {
     // Several references may grade one metric; each "metric: verdict" is named once.
@@ -312,6 +366,310 @@ pub fn basis(family: &str) -> String {
     } else {
         format!("graded ({})", grades.join("; "))
     }
+}
+
+/// The grade-envelope declaration (frankensim-jm0o9.1.6), compiled in so built binaries (WASM
+/// included) label their outputs without repository access.
+const GRADE_ENVELOPES_JSON: &str =
+    include_str!("../../../data/kitchens/references/grade_envelopes.json");
+
+/// Where one appliance sits, for the grade-envelope label: numeric axes in SI units and
+/// categories, named as in `data/kitchens/references/grade_envelopes.json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EnvelopePoint {
+    /// Numeric axes (`input_w`, `oil_kg`, `setpoint_k`, `water_kg`, ...).
+    pub axes: BTreeMap<String, f64>,
+    /// Categories (`heating`, `burner`, `fuel`, `pan`, ...).
+    pub categories: BTreeMap<String, String>,
+}
+
+impl EnvelopePoint {
+    /// This point with numeric axis `name` at `value`.
+    #[must_use]
+    pub fn axis(mut self, name: &str, value: f64) -> Self {
+        self.axes.insert(name.to_owned(), value);
+        self
+    }
+
+    /// This point with category `name` at `value`.
+    #[must_use]
+    pub fn category(mut self, name: &str, value: &str) -> Self {
+        self.categories.insert(name.to_owned(), value.to_owned());
+        self
+    }
+}
+
+/// One graded reference's envelope: its numeric box and the categories its test covered.
+#[derive(Debug, Clone, PartialEq)]
+struct GradeEnvelope {
+    reference: String,
+    family: String,
+    metric: String,
+    bounds: Vec<(String, f64, f64)>,
+    categories: Vec<(String, Vec<String>)>,
+}
+
+/// The compiled-in envelopes, parsed once; a declaration that does not parse labels every output
+/// it would have graded `ungraded`, with the reason.
+fn grade_envelopes() -> Result<&'static [GradeEnvelope], &'static str> {
+    static PARSED: OnceLock<Result<Vec<GradeEnvelope>, String>> = OnceLock::new();
+    PARSED
+        .get_or_init(|| parse_grade_envelopes(GRADE_ENVELOPES_JSON))
+        .as_deref()
+        .map_err(String::as_str)
+}
+
+fn parse_grade_envelopes(text: &str) -> Result<Vec<GradeEnvelope>, String> {
+    use fs_scenario::kitchen::{JsonValue, parse_canonical_json};
+    fn get<'a>(v: &'a JsonValue, k: &str) -> Option<&'a JsonValue> {
+        match v {
+            JsonValue::Object(m) => m.get(k),
+            _ => None,
+        }
+    }
+    fn string(v: &JsonValue, k: &str, at: &str) -> Result<String, String> {
+        match get(v, k) {
+            Some(JsonValue::String(s)) => Ok(s.clone()),
+            _ => Err(format!("{at}: no {k}")),
+        }
+    }
+    let doc = parse_canonical_json(text).map_err(|e| format!("{e:?}"))?;
+    let Some(JsonValue::Array(list)) = get(&doc, "envelopes") else {
+        return Err("no envelopes".to_owned());
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for e in list {
+        let reference = string(e, "reference", "an envelope")?;
+        let family = string(e, "family", &reference)?;
+        let metric = string(e, "metric", &reference)?;
+        let Some(JsonValue::Array(axes)) = get(e, "axes") else {
+            return Err(format!("{reference}: no axes"));
+        };
+        let mut bounds = Vec::with_capacity(axes.len());
+        for a in axes {
+            let name = string(a, "axis", &reference)?;
+            let (Some(JsonValue::Number(lo)), Some(JsonValue::Number(hi))) =
+                (get(a, "lo"), get(a, "hi"))
+            else {
+                return Err(format!("{reference}: axis {name} has no lo and hi"));
+            };
+            bounds.push((name, *lo, *hi));
+        }
+        let Some(JsonValue::Object(cats)) = get(e, "categories") else {
+            return Err(format!("{reference}: no categories"));
+        };
+        let mut categories = Vec::with_capacity(cats.len());
+        for (name, values) in cats {
+            let JsonValue::Array(values) = values else {
+                return Err(format!("{reference}: category {name} is not a list"));
+            };
+            let values = values
+                .iter()
+                .map(|v| match v {
+                    JsonValue::String(s) => Ok(s.clone()),
+                    _ => Err(format!("{reference}: category {name} holds a non-string")),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            categories.push((name.clone(), values));
+        }
+        out.push(GradeEnvelope {
+            reference,
+            family,
+            metric,
+            bounds,
+            categories,
+        });
+    }
+    Ok(out)
+}
+
+/// Why `point` is outside `envelope`, or `None` when it is inside. Axes and categories every
+/// envelope of the family names (`common_*`) must be given; the others (a load axis only the
+/// heavy-load test has) are checked when given. The box is an `fs_evidence::ValidityDomain`, so a
+/// missing or non-finite coordinate fails closed.
+fn envelope_miss(
+    envelope: &GradeEnvelope,
+    point: &EnvelopePoint,
+    common_axes: &BTreeSet<&str>,
+    common_categories: &BTreeSet<&str>,
+) -> Option<String> {
+    let checked: Vec<&(String, f64, f64)> = envelope
+        .bounds
+        .iter()
+        .filter(|(name, ..)| common_axes.contains(name.as_str()) || point.axes.contains_key(name))
+        .collect();
+    if checked.is_empty() {
+        // An empty domain holds no point; say why rather than "outside".
+        return Some("none of its axes given".to_owned());
+    }
+    let domain = checked
+        .iter()
+        .fold(ValidityDomain::unconstrained(), |d, (name, lo, hi)| {
+            d.with(name.clone(), *lo, *hi)
+        });
+    if !domain.contains(&point.axes) {
+        for (name, lo, hi) in &checked {
+            match point.axes.get(name) {
+                None => return Some(format!("{name} not given")),
+                Some(v) if !(*lo..=*hi).contains(v) => {
+                    return Some(format!("{name} {v:.3} not in [{lo:.3}, {hi:.3}]"));
+                }
+                Some(_) => {}
+            }
+        }
+        return Some("outside its box".to_owned());
+    }
+    for (name, values) in &envelope.categories {
+        if !common_categories.contains(name.as_str()) && !point.categories.contains_key(name) {
+            continue;
+        }
+        match point.categories.get(name) {
+            None => return Some(format!("{name} not given")),
+            Some(v) if !values.contains(v) => {
+                return Some(format!("{name} {v} is not {}", values.join(" or ")));
+            }
+            Some(_) => {}
+        }
+    }
+    None
+}
+
+/// The label from `envelopes` (the family's, in any order) for appliances at `points`: the
+/// `metric: verdict` of every committed grade whose reference's envelope holds every point, in
+/// `GRADED` order, so no card order or precedence promotes a favourable verdict; else `ungraded`
+/// with why each envelope missed.
+fn envelope_label(family: &str, envelopes: &[&GradeEnvelope], points: &[EnvelopePoint]) -> String {
+    fn common<'a>(
+        envelopes: &[&'a GradeEnvelope],
+        names: impl Fn(&'a GradeEnvelope) -> Vec<&'a str>,
+    ) -> BTreeSet<&'a str> {
+        let mut sets = envelopes
+            .iter()
+            .map(|&e| names(e).into_iter().collect::<BTreeSet<_>>());
+        let first = sets.next().unwrap_or_default();
+        sets.fold(first, |a, b| a.intersection(&b).copied().collect())
+    }
+    if points.is_empty() || envelopes.is_empty() {
+        return "ungraded (no appliance inside a graded envelope)".to_owned();
+    }
+    let common_axes = common(envelopes, |e| {
+        e.bounds.iter().map(|(n, ..)| n.as_str()).collect()
+    });
+    let common_categories = common(envelopes, |e| {
+        e.categories.iter().map(|(n, _)| n.as_str()).collect()
+    });
+    // Each (reference, metric) envelope is its own card: inside any one lends that grade.
+    let mut inside = BTreeSet::new();
+    let mut misses = BTreeSet::new();
+    for e in envelopes {
+        match points
+            .iter()
+            .find_map(|p| envelope_miss(e, p, &common_axes, &common_categories))
+        {
+            None => {
+                inside.insert((e.reference.as_str(), e.metric.as_str()));
+            }
+            Some(why) => {
+                misses.insert(format!("{}: {why}", e.reference));
+            }
+        }
+    }
+    let mut grades: Vec<String> = Vec::new();
+    for g in GRADED
+        .iter()
+        .filter(|g| g.family == family && inside.contains(&(g.reference, g.metric)))
+    {
+        let label = format!("{}: {}", g.metric, g.verdict);
+        if !grades.contains(&label) {
+            grades.push(label);
+        }
+    }
+    if grades.is_empty() {
+        let why: Vec<&str> = misses.iter().map(String::as_str).collect();
+        format!(
+            "ungraded (outside every graded envelope: {})",
+            why.join("; ")
+        )
+    } else {
+        format!("graded ({})", grades.join("; "))
+    }
+}
+
+/// `basis` label for `output`, computed by a model of `family` for the appliances at `points`
+/// (frankensim-jm0o9.2.5): `ungraded` unless `GRADED_OUTPUTS` lists the pair; then the grades of
+/// the family's references whose declared envelope holds every point. A grade is lent only to
+/// appliances inside its reference's envelope: a 30 kW fryer does not carry the 17 kW F1361 grade.
+/// Alternative references combine by union, each lending its own verdict, `outside` included.
+#[must_use]
+pub fn basis_at_all(output: &str, family: &str, points: &[EnvelopePoint]) -> String {
+    if !GRADED_OUTPUTS.contains(&(output, family)) {
+        return "ungraded".to_owned();
+    }
+    match grade_envelopes() {
+        Ok(all) => {
+            let of_family: Vec<&GradeEnvelope> =
+                all.iter().filter(|e| e.family == family).collect();
+            envelope_label(family, &of_family, points)
+        }
+        Err(e) => format!("ungraded (the grade envelopes do not parse: {e})"),
+    }
+}
+
+/// [`basis_at_all`] for one appliance.
+#[must_use]
+pub fn basis_at(output: &str, family: &str, point: &EnvelopePoint) -> String {
+    basis_at_all(output, family, std::slice::from_ref(point))
+}
+
+/// An electric fryer's envelope point: full input at its supply (the element's rating scaled by
+/// the supply voltage squared), all its oil, its set point.
+#[must_use]
+pub fn fryer_envelope_point(spec: &FryerSpec) -> EnvelopePoint {
+    let v = spec.supply_v / spec.element_rated_v;
+    EnvelopePoint::default()
+        .axis("input_w", spec.rated_w * v * v)
+        .axis("oil_kg", spec.active_oil_kg + spec.coldzone_oil_kg)
+        .axis("setpoint_k", spec.setpoint_k)
+        .category("heating", "electric resistance")
+}
+
+/// A gas hob burner's envelope point: its HHV input, the water in its pot, its head and fuel.
+#[must_use]
+pub fn gas_hob_envelope_point(burner: HobBurner, input_hhv_w: f64, pot: &PotSpec) -> EnvelopePoint {
+    let style = match burner.style {
+        BurnerStyle::OpenTop => "open_top",
+        BurnerStyle::Sealed => "sealed",
+        BurnerStyle::Infrared => "infrared",
+    };
+    let fuel = match burner.fuel {
+        BurnerFuel::Methane => "natural_gas",
+        BurnerFuel::Propane => "propane",
+        BurnerFuel::MethanePropaneBlend { .. } => "methane_propane_blend",
+    };
+    EnvelopePoint::default()
+        .axis("input_hhv_w", input_hhv_w)
+        .axis("water_kg", pot.water_kg)
+        .category("burner", style)
+        .category("fuel", fuel)
+}
+
+/// An induction zone's envelope point: its input, the water in its pot, its pan.
+#[must_use]
+pub fn induction_envelope_point(input_w: f64, pot: &PotSpec, pan: PanBase) -> EnvelopePoint {
+    let material = match pan.material {
+        PanMaterial::TriPlyStainless => "tri_ply_stainless",
+        PanMaterial::CastIron => "cast_iron",
+        PanMaterial::PureAluminum => "pure_aluminum",
+    };
+    let base = pan.diameter_m.map_or_else(
+        || "the pot's own".to_owned(),
+        |d| format!("a {:.0} mm base", d * 1_000.0),
+    );
+    EnvelopePoint::default()
+        .axis("input_w", input_w)
+        .axis("water_kg", pot.water_kg)
+        .category("pan", material)
+        .category("pan_base_diameter", &base)
 }
 
 /// Fahrenheit to kelvin.
@@ -707,6 +1065,46 @@ pub struct VatStep {
     pub below: usize,
 }
 
+/// The matter the food in a vat exchanges with its oil over a step, as rates
+/// (frankensim-jm0o9.2.8).
+///
+/// The water the food gives off enters through the vessel's liquid port, carrying exactly the
+/// enthalpy the food booked for it leaving: fs-porous and fs-multiphase put water vapour on one
+/// formation datum, so the food's joules are the vat's, and nothing is counted twice. The vessel
+/// flashes that water within the step (the oil is far above its bubble point), so the oil pays
+/// its superheat to the oil's temperature, and the open vent takes it out in the next step. The
+/// liquid port, not the vapour port, because the vessel's hydrolysis reads the port's gross
+/// inflow, which the vent's outflow would offset on the vapour port. The oil the food carries
+/// off leaves at the vat's own oil enthalpy: the two crates' oil formation enthalpies differ,
+/// and the vat's oil must not change temperature by leaving.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VatFoodStreams {
+    /// Water (with any pore gas) the food gives off into the oil [kg/s].
+    pub water_kg_s: f64,
+    /// The enthalpy that water carries, as the food booked it leaving [W]
+    /// (janaf-298.15K-formation).
+    pub water_enthalpy_w: f64,
+    /// Oil the food takes out of the vat [kg/s].
+    pub oil_kg_s: f64,
+}
+
+impl VatFoodStreams {
+    /// The vessel's liquid-port wire for these streams, the oil leaving at `oil_k` on the vat's
+    /// own oil card.
+    fn liquid_wire(&self, oil: Option<&OilCardV1>, oil_k: f64) -> [f64; LIQUID_STREAM_WIDTH] {
+        let mut wire = MultiphaseVesselComponent::liquid_stream_for_pure_species(
+            2,
+            -self.oil_kg_s,
+            oil_k,
+            oil,
+        );
+        wire[STREAM_MASS_RATE] += self.water_kg_s;
+        wire[STREAM_ENTHALPY_RATE] += self.water_enthalpy_w;
+        wire[STREAM_CARRIED] += self.water_kg_s;
+        wire
+    }
+}
+
 /// The `fs-multiphase` deep-fryer vat set up from a [`FryerSpec`].
 pub struct FryerVat {
     vat: MultiphaseVesselComponent,
@@ -818,10 +1216,11 @@ impl FryerVat {
     }
 
     /// Commit one step of at most `dt_max_s`: the elements put `heater_w` into the fry-zone oil,
-    /// the vat loses heat to the room at its current temperature, and `q_food_w` (one entry per
-    /// basket, positive into the oil; empty for no food) exchanges heat with immersed food. The
-    /// first law, mass, carried species and hydrolysis stoichiometry of the committed step are
-    /// audited.
+    /// the vat loses heat to the room at its current temperature, `q_food_w` (one entry per
+    /// basket, positive into the oil; empty for no food) exchanges heat with immersed food, and
+    /// `streams` brings the food's water in and takes the oil it carries off out (zero for no
+    /// food; the oil at the vat's temperature at the start of the step). The first law, mass,
+    /// carried species and hydrolysis stoichiometry of the committed step are audited.
     ///
     /// # Errors
     /// The vessel refuses the inputs or the step, an audit fails, or the food slice has the wrong
@@ -832,6 +1231,7 @@ impl FryerVat {
         dt_max_s: f64,
         heater_w: f64,
         q_food_w: &[f64],
+        streams: VatFoodStreams,
         room_k: f64,
         p_pa: f64,
         cx: &Cx<'_>,
@@ -854,6 +1254,7 @@ impl FryerVat {
             let temp = self.state.t_liq_k;
             let loss = self.loss_scale * vat_loss_w(temp, room_k, self.geometry, p_pa, &mut below)?;
             let radiant = self.loss_scale * vat_radiant_w(temp, room_k, self.geometry);
+            let liquid = streams.liquid_wire(self.vat.config().oil.as_ref(), temp);
             let inputs = self
                 .vat
                 .open_vent_inputs(
@@ -861,7 +1262,7 @@ impl FryerVat {
                     dt,
                     heater_w - loss,
                     food,
-                    [0.0; LIQUID_STREAM_WIDTH],
+                    liquid,
                     [0.0; VAPOR_STREAM_WIDTH],
                     0.0,
                     p_pa,
@@ -1229,20 +1630,91 @@ pub struct GasOperatingPoint {
     pub elemental_residual_rel: f64,
     /// Enthalpy residual of the operating point.
     pub enthalpy_residual_rel: f64,
+    /// Carbon monoxide mole fraction of the exhaust leaving the pot bottom (wet).
+    pub y_co_exhaust: f64,
+    /// Exhaust leaving the pot bottom [kg/s].
+    pub exhaust_kg_s: f64,
+    /// Exhaust mass fractions in `fs-gas`'s `kitchen_gas_v1` slot order.
+    pub exhaust_mass_fractions: [f64; KITCHEN_GAS_SPECIES_COUNT],
 }
 
-/// A commercial open-top gas burner (`fs-gas`, GRI-Mech 3.0 equilibrium flame, impinging-jet
-/// convection and gas radiation into the pot bottom) firing pure methane.
+/// The burner head and fuel of a gas hob (`fs-gas`'s commercial presets). The default, an open
+/// top on natural gas, is the burner the graded F1521 gas range runs; any other is ungraded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HobBurner {
+    /// Burner head: open top (star or ring grate), sealed, or porous-ceramic infrared.
+    pub style: BurnerStyle,
+    /// Fuel: natural gas (as methane) or LPG (as propane).
+    pub fuel: BurnerFuel,
+}
+
+impl Default for HobBurner {
+    fn default() -> Self {
+        Self {
+            style: BurnerStyle::OpenTop,
+            fuel: BurnerFuel::Methane,
+        }
+    }
+}
+
+impl HobBurner {
+    /// Whether this is the graded reference burner (open top on natural gas).
+    #[must_use]
+    pub fn is_reference(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Words for reports and refusals, for example `infrared burner on propane`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let style = match self.style {
+            BurnerStyle::OpenTop => "open-top burner",
+            BurnerStyle::Sealed => "sealed burner",
+            BurnerStyle::Infrared => "infrared burner",
+        };
+        let fuel = match self.fuel {
+            BurnerFuel::Methane => "natural gas".to_owned(),
+            BurnerFuel::Propane => "propane".to_owned(),
+            BurnerFuel::MethanePropaneBlend { ch4_mole_fraction } => {
+                format!("a methane-propane blend ({ch4_mole_fraction} methane)")
+            }
+        };
+        format!("{style} on {fuel}")
+    }
+
+    /// Water formed per kg of fuel burned [kg/kg]: two moles per mole of methane, four per mole
+    /// of propane, weighted by the fuel's mass fractions.
+    fn water_per_fuel_kg(fuel_y: &[f64; KITCHEN_GAS_SPECIES_COUNT]) -> f64 {
+        fuel_y[SLOT_CH4] * (2.0 * M_H2O_KG_MOL / M_CH4_KG_MOL)
+            + fuel_y[SLOT_C3H8] * (4.0 * M_H2O_KG_MOL / M_C3H8_KG_MOL)
+    }
+
+    /// Carbon dioxide formed per kg of fuel burned to completion [kg/kg]: one mole per mole of
+    /// methane, three per mole of propane, weighted by the fuel's mass fractions.
+    fn carbon_dioxide_per_fuel_kg(fuel_y: &[f64; KITCHEN_GAS_SPECIES_COUNT]) -> f64 {
+        fuel_y[SLOT_CH4] * (M_CO2_KG_MOL / M_CH4_KG_MOL)
+            + fuel_y[SLOT_C3H8] * (3.0 * M_CO2_KG_MOL / M_C3H8_KG_MOL)
+    }
+}
+
+/// A commercial gas burner (`fs-gas`, GRI-Mech 3.0 equilibrium flame, impinging-jet convection,
+/// gas radiation and, for the infrared head, plaque radiation into the pot bottom): by default an
+/// open top firing natural gas as methane.
 pub struct GasHob {
     bank: BurnerThermochemBank,
-    /// Burner configuration (the open-top preset, rated so it fires at the requested input at
-    /// the site pressure).
+    /// Burner configuration (the head's preset on its fuel, rated so it fires at the requested
+    /// input at the site pressure).
     pub cfg: BurnerConfig,
+    /// The burner head and fuel.
+    pub burner: HobBurner,
+    /// Lower heating value of the fuel [J/kg].
+    pub lhv_j_kg: f64,
     fuel_y: [f64; KITCHEN_GAS_SPECIES_COUNT],
     air_y: [f64; KITCHEN_GAS_SPECIES_COUNT],
     fuel_h: f64,
     air_h: f64,
-    /// HHV/LHV of the fuel from methane stoichiometry and IF97's latent heat at 25 C.
+    /// HHV/LHV of the fuel: the water its combustion forms per kg (two moles per mole of
+    /// methane, four per mole of propane) times IF97's latent heat at 25 C, over the LHV.
     pub hhv_over_lhv: f64,
     /// Firing rate at full input, LHV [W].
     pub firing_lhv_w: f64,
@@ -1251,9 +1723,7 @@ pub struct GasHob {
 }
 
 impl GasHob {
-    /// An open-top burner under a pot of diameter `vessel_d_m` that fires `input_hhv_w` (higher
-    /// heating value) at full input at site pressure `p_pa`. The fixed-orifice law scales the
-    /// sea-level rating by `sqrt((p + dp_reg) / (p_sea + dp_reg))`; the rating is inverted from it.
+    /// An open-top burner on natural gas: [`GasHob::new`] with the graded reference burner.
     ///
     /// # Errors
     /// The burner bank or a probe operating point fails.
@@ -1263,11 +1733,34 @@ impl GasHob {
         t_start_k: f64,
         p_pa: f64,
     ) -> ApplianceResult<Self> {
+        Self::new(
+            HobBurner::default(),
+            vessel_d_m,
+            input_hhv_w,
+            t_start_k,
+            p_pa,
+        )
+    }
+
+    /// The `burner` head on its fuel under a pot of diameter `vessel_d_m`, firing `input_hhv_w`
+    /// (higher heating value) at full input at site pressure `p_pa`. The fixed-orifice law scales
+    /// the sea-level rating by `sqrt((p + dp_reg) / (p_sea + dp_reg))`, with the fuel's own
+    /// regulator pressure; the rating is inverted from it. How much of the fire reaches the pot
+    /// (and so the efficiency) comes from the head's flame and heat transfer, never a typed number.
+    ///
+    /// # Errors
+    /// The burner bank or a probe operating point fails.
+    pub fn new(
+        burner: HobBurner,
+        vessel_d_m: f64,
+        input_hhv_w: f64,
+        t_start_k: f64,
+        p_pa: f64,
+    ) -> ApplianceResult<Self> {
         let p = p_pa;
         let bank =
             BurnerThermochemBank::new().map_err(|e| format!("GRI-Mech 3.0 burner bank: {e:?}"))?;
-        let mut fuel_y = [0.0; KITCHEN_GAS_SPECIES_COUNT];
-        fuel_y[SLOT_CH4] = 1.0;
+        let fuel_y = burner.fuel.mass_fractions();
         let air_y = dry_air_mass_fractions();
         let fuel_h = bank
             .specific_enthalpy_janaf_j_kg(300.0, &fuel_y)
@@ -1275,7 +1768,12 @@ impl GasHob {
         let air_h = bank
             .specific_enthalpy_janaf_j_kg(300.0, &air_y)
             .map_err(|e| format!("air enthalpy: {e:?}"))?;
-        let mut cfg = BurnerConfig::commercial_open_top(vessel_d_m);
+        let mut cfg = match burner.style {
+            BurnerStyle::OpenTop => BurnerConfig::commercial_open_top(vessel_d_m),
+            BurnerStyle::Sealed => BurnerConfig::commercial_sealed(vessel_d_m),
+            BurnerStyle::Infrared => BurnerConfig::commercial_infrared(vessel_d_m),
+        }
+        .with_fuel(burner.fuel);
         let probe = bank
             .evaluate_operating_point(
                 &cfg,
@@ -1288,19 +1786,21 @@ impl GasHob {
                 p,
                 || false,
             )
-            .map_err(|e| format!("probe operating point: {e:?}"))?;
+            .map_err(|e| format!("{} probe operating point: {e:?}", burner.describe()))?;
         let lhv_j_kg = probe.firing_rate_lhv_w / probe.fuel_mass_rate_kg_s;
         let sat25 = If97SaturationPair::at_temperature(Temperature::new(298.15))
             .map_err(|e| format!("IF97 at 25 C: {e:?}"))?;
         let h_fg_25 =
             sat25.vapor().specific_enthalpy().value() - sat25.liquid().specific_enthalpy().value();
-        let hhv_over_lhv = 1.0 + 2.0 * M_H2O_KG_MOL / M_CH4_KG_MOL * h_fg_25 / lhv_j_kg;
+        let hhv_over_lhv = 1.0 + HobBurner::water_per_fuel_kg(&fuel_y) * h_fg_25 / lhv_j_kg;
         let firing_lhv_w = input_hhv_w / hhv_over_lhv;
         let dp = cfg.regulator_gauge_pressure_pa;
         cfg.rated_input_w = firing_lhv_w / ((p + dp) / (SEA_LEVEL_PRESSURE_PA + dp)).sqrt();
         Ok(Self {
             bank,
             cfg,
+            burner,
+            lhv_j_kg,
             fuel_y,
             air_y,
             fuel_h,
@@ -1341,6 +1841,9 @@ impl GasHob {
             exhaust_temp_k: op.exhaust_temp_k,
             elemental_residual_rel: op.max_relative_elemental_residual,
             enthalpy_residual_rel: op.relative_enthalpy_residual,
+            y_co_exhaust: op.y_co_exhaust,
+            exhaust_kg_s: op.exhaust_mass_rate_kg_s,
+            exhaust_mass_fractions: op.exhaust_mass_fractions,
         })
     }
 }
@@ -1349,10 +1852,67 @@ impl GasHob {
 /// coil under a tri-ply stainless pot base of diameter `vessel_d_m`.
 #[must_use]
 pub fn commercial_induction_config(vessel_d_m: f64) -> InductionCoilConfig {
-    InductionCoilConfig::commercial_3500w(
-        CookwareBaseSpec::tri_ply_stainless(vessel_d_m),
-        INDUCTION_RINGS,
-    )
+    induction_config(PanBase::default(), vessel_d_m)
+}
+
+/// The component's 3.5 kW commercial coil under `pan`, whose base has the pot's diameter
+/// `vessel_d_m` unless the pan names its own. The coil's gap and frequency stay fixed
+/// ([`INDUCTION_GAP_M`], [`INDUCTION_FREQUENCY_HZ`]): a pan is the operator's, the coil is not.
+#[must_use]
+pub fn induction_config(pan: PanBase, vessel_d_m: f64) -> InductionCoilConfig {
+    let d = pan.diameter_m.unwrap_or(vessel_d_m);
+    let base = match pan.material {
+        PanMaterial::TriPlyStainless => CookwareBaseSpec::tri_ply_stainless(d),
+        PanMaterial::CastIron => CookwareBaseSpec::cast_iron(d),
+        PanMaterial::PureAluminum => CookwareBaseSpec::pure_aluminum(d),
+    };
+    InductionCoilConfig::commercial_3500w(base, INDUCTION_RINGS)
+}
+
+/// What a pan's base is made of (`fs-em`'s cookware presets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanMaterial {
+    /// Induction-ready tri-ply: 0.6 mm ferritic 430 stainless under a 1.8 mm aluminium core and a
+    /// 0.5 mm 304 stainless inner wall. The pan the graded F1521 induction hob runs.
+    #[default]
+    TriPlyStainless,
+    /// 4 mm cast iron.
+    CastIron,
+    /// 3 mm pure aluminium: too little impedance for the inverter, which cuts out.
+    PureAluminum,
+}
+
+/// The pan on an induction hob: its base's material and, when it differs from the pot's, its
+/// conducting diameter. The default (tri-ply at the pot's diameter) is the graded F1521 pan; any
+/// other is ungraded.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PanBase {
+    /// Base material.
+    pub material: PanMaterial,
+    /// Conducting base diameter [m], when not the pot's.
+    pub diameter_m: Option<f64>,
+}
+
+impl PanBase {
+    /// Whether this is the graded reference pan (tri-ply at the pot's diameter).
+    #[must_use]
+    pub fn is_reference(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Words for reports and refusals, for example `cast-iron pan`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let material = match self.material {
+            PanMaterial::TriPlyStainless => "tri-ply stainless",
+            PanMaterial::CastIron => "cast-iron",
+            PanMaterial::PureAluminum => "pure aluminium",
+        };
+        match self.diameter_m {
+            Some(d) => format!("{material} pan with a {:.0} mm base", d * 1_000.0),
+            None => format!("{material} pan"),
+        }
+    }
 }
 
 /// One committed induction-coil step.
@@ -2676,6 +3236,25 @@ pub struct GriddleLoad {
     pub water_loss: f64,
     /// Heat the plate gave the load [J].
     pub food_j: f64,
+    /// At removal, the mid-depth temperature of the coolest and the warmest zone's patty [K]
+    /// (frankensim-jm0o9.1.12.3).
+    pub removal_mid_k: [f64; 2],
+    /// At removal, the volume-mean temperature of the coolest and the warmest zone's patty [K].
+    pub removal_mean_k: [f64; 2],
+    /// At removal, the first cell (`core_k`) of the coolest and the warmest zone's patty [K]: on
+    /// this one-sided slab it is the face that started on the plate and faces the air after
+    /// the turn, not the centre.
+    pub removal_first_cell_k: [f64; 2],
+}
+
+/// The lowest and highest of `f` over `bodies`.
+fn body_span(bodies: &[FoodBody], f: impl Fn(&FoodBody) -> f64) -> [f64; 2] {
+    bodies
+        .iter()
+        .map(f)
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], v| {
+            [lo.min(v), hi.max(v)]
+        })
 }
 
 /// A griddle driven through a [`GriddleCookTest`].
@@ -2910,6 +3489,9 @@ pub fn run_griddle_cook(
             low_k: g.coolest_centre_k(),
             water_loss: 0.0,
             food_j: 0.0,
+            removal_mid_k: [f64::NAN; 2],
+            removal_mean_k: [f64::NAN; 2],
+            removal_first_cell_k: [f64::NAN; 2],
         };
         let mut turned = false;
         loop {
@@ -2982,6 +3564,9 @@ pub fn run_griddle_cook(
             }
         }
         load.removed_s = t;
+        load.removal_mid_k = body_span(&bodies, |b| b.slab_temperature_at_k(0.5));
+        load.removal_mean_k = body_span(&bodies, FoodBody::volume_mean_k);
+        load.removal_first_cell_k = body_span(&bodies, FoodBody::core_k);
         if g.coolest_centre_k() >= test.ready_k {
             load.recovery_s = 0.0;
         }
@@ -3732,7 +4317,8 @@ pub fn run_oven_cook(
 // The operating day (F0.3)
 // ---------------------------------------------------------------------------------------------
 
-/// A food load dropped into a fryer's oil.
+/// A food load dropped into a fryer's oil. Its oil-side coefficient is not an input: the fryer
+/// computes it every step from its vat and the food's own steam ([`FryerRun::step`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FoodLoad {
     /// Time the load goes in, from the start of the day [s].
@@ -3747,9 +4333,6 @@ pub struct FoodLoad {
     pub mass_kg: f64,
     /// Food temperature when it goes in [K].
     pub t0_k: f64,
-    /// Surface heat-transfer coefficient in the oil [W/(m^2 K)] (vigorous nucleate boiling
-    /// while the food releases steam, 700-1100 W/(m^2 K), Farkas, Singh and Rumsey 1996).
-    pub h_w_m2_k: f64,
 }
 
 /// What an appliance does over a day.
@@ -3797,7 +4380,7 @@ pub struct PotSpec {
 pub enum DayAppliance {
     /// Electric open fryer with an on/off thermostat.
     Fryer(FryerSpec),
-    /// Gas open-top burner under a lidded pot of water, fired at the day's settings.
+    /// Gas burner under a lidded pot of water, fired at the day's settings.
     GasHob {
         /// Full input, higher heating value [W].
         input_hhv_w: f64,
@@ -3805,6 +4388,8 @@ pub enum DayAppliance {
         pilot_hhv_w: f64,
         /// The pot on the burner.
         pot: PotSpec,
+        /// Burner head and fuel (open top on natural gas unless the request names another).
+        burner: HobBurner,
     },
     /// Induction hob under a lidded pot of water, holding the setpoint by proportional power.
     InductionHob {
@@ -3816,7 +4401,30 @@ pub enum DayAppliance {
         band_k: f64,
         /// The pot on the hob.
         pot: PotSpec,
+        /// The pot's base over the coil (tri-ply at the pot's diameter unless the request names
+        /// another).
+        pan: PanBase,
     },
+}
+
+impl DayAppliance {
+    /// Where one unit of this appliance sits for the grade-envelope label
+    /// (frankensim-jm0o9.2.5).
+    #[must_use]
+    pub fn envelope_point(&self) -> EnvelopePoint {
+        match self {
+            Self::Fryer(spec) => fryer_envelope_point(spec),
+            Self::GasHob {
+                input_hhv_w,
+                pot,
+                burner,
+                ..
+            } => gas_hob_envelope_point(*burner, *input_hhv_w, pot),
+            Self::InductionHob {
+                input_w, pot, pan, ..
+            } => induction_envelope_point(*input_w, pot, *pan),
+        }
+    }
 }
 
 /// An event in a day.
@@ -3916,6 +4524,49 @@ pub struct DayTotals {
     /// [%]: the vat's thermo-oxidative and polymerisation aging at every step's oil temperature.
     /// `None` on a range top.
     pub oil_tpm_pct: Option<f64>,
+    /// What a gas hob's burners put into the kitchen or its hood over the day: the main burner
+    /// from its equilibrium flame at every firing step, and the standing pilot's carbon dioxide
+    /// and water from its fuel burned to completion, on or off. `None` off a gas hob.
+    pub burner_exhaust: Option<BurnerExhaust>,
+}
+
+/// A gas burner's exhaust over a day: the masses it put out.
+///
+/// Carbon monoxide is not booked. The operating point's exhaust is the equilibrium at the
+/// post-pan exhaust temperature, which holds essentially none (under 0.05 ppm for every burner
+/// head and fuel), while a range burner's carbon monoxide is formed in its rich inner cone and
+/// frozen in as the gases cool: crates/fs-cli/tests/kitchen_burner_co.rs prints that cone's CO
+/// beside the exhaust's. A carbon monoxide output needs that quench modelled first.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BurnerExhaust {
+    /// The main burner's exhaust [kg]. A pilot's air, and so its exhaust's mass, is not
+    /// modelled.
+    pub exhaust_kg: f64,
+    /// Carbon dioxide, main burner and pilot [kg].
+    pub co2_kg: f64,
+    /// Water vapour formed by combustion, main burner and pilot [kg].
+    pub h2o_kg: f64,
+}
+
+impl BurnerExhaust {
+    /// Book `dt` seconds of the operating point `op`.
+    fn add(&mut self, op: &GasOperatingPoint, dt: f64) {
+        let kg = op.exhaust_kg_s * dt;
+        let y = &op.exhaust_mass_fractions;
+        self.exhaust_kg += kg;
+        self.co2_kg += kg * y[SLOT_CO2];
+        // The exhaust's water is all combustion water: the burner draws dry air.
+        self.h2o_kg += kg * y[SLOT_H2O];
+    }
+
+    /// Book `dt` seconds of a standing pilot burning `pilot_hhv_w` (HHV) of `hob`'s fuel to
+    /// completion: its carbon dioxide and water follow from the fuel alone, whatever its air.
+    fn add_pilot(&mut self, hob: &GasHob, pilot_hhv_w: f64, dt: f64) {
+        let fuel_kg = pilot_hhv_w * dt / (hob.lhv_j_kg * hob.hhv_over_lhv);
+        let fuel_y = hob.burner.fuel.mass_fractions();
+        self.co2_kg += fuel_kg * HobBurner::carbon_dioxide_per_fuel_kg(&fuel_y);
+        self.h2o_kg += fuel_kg * HobBurner::water_per_fuel_kg(&fuel_y);
+    }
 }
 
 /// A computed day.
@@ -4072,11 +4723,6 @@ fn validate_day(day: &OperatingDay) -> ApplianceResult<()> {
         {
             return Err(format!("load {i}: time and duration must be positive"));
         }
-        if !(l.h_w_m2_k.is_finite() && l.h_w_m2_k > 0.0) {
-            return Err(format!(
-                "load {i}: surface heat-transfer coefficient must be positive"
-            ));
-        }
     }
     for &(_, u) in &day.settings {
         if !(0.0..=1.0).contains(&u) {
@@ -4103,10 +4749,12 @@ pub fn run_day(
             input_hhv_w,
             pilot_hhv_w,
             pot,
+            burner,
         } => run_hob_day(
             HobKind::Gas {
                 input_hhv_w: *input_hhv_w,
                 pilot_hhv_w: *pilot_hhv_w,
+                burner: *burner,
             },
             pot,
             day,
@@ -4117,11 +4765,13 @@ pub fn run_day(
             supply_v,
             band_k,
             pot,
+            pan,
         } => run_hob_day(
             HobKind::Induction {
                 input_w: *input_w,
                 supply_v: *supply_v,
                 band_k: *band_k,
+                pan: *pan,
             },
             pot,
             day,
@@ -4223,7 +4873,6 @@ pub enum LoadEnd {
 struct InOil {
     load: usize,
     basket: usize,
-    h_w_m2_k: f64,
     body: FoodBody,
     end: LoadEnd,
     at_s: f64,
@@ -4368,6 +5017,17 @@ pub struct FryerRun {
     heater_on: bool,
     recovery: Option<Recovery>,
     in_oil: Vec<InOil>,
+    /// The food's in-oil steam over the last step [kg/s]: the bubbling the next step's oil-side
+    /// coefficient sees (the declared one-step lag of frankensim-jm0o9.2.8).
+    lagged_steam_kg_s: f64,
+    /// Oil the loads lifted in the last step carried off [kg], taken out of the vat in the next.
+    lifted_oil_kg: f64,
+    /// The oil-side coefficient immersed food saw in the last step [W/(m^2 K)] and the
+    /// superficial vapour velocity it was taken at [m/s].
+    food_h: (f64, f64),
+    /// What the food streams put through the vat so far: water [kg], the enthalpy it carried
+    /// [J], oil taken out [kg].
+    streams_total: [f64; 3],
     e_start: f64,
     m_start: f64,
     port_energy_j: f64,
@@ -4410,6 +5070,10 @@ impl FryerRun {
             heater_on: false,
             recovery: None,
             in_oil: Vec::new(),
+            lagged_steam_kg_s: 0.0,
+            lifted_oil_kg: 0.0,
+            food_h: (f64::NAN, f64::NAN),
+            streams_total: [0.0; 3],
             e_start,
             m_start,
             port_energy_j: 0.0,
@@ -4457,18 +5121,41 @@ impl FryerRun {
         &self.trace
     }
 
-    /// Check that `l` fits this fryer: its mass, basket and surface coefficient.
+    /// The oil-side coefficient immersed food saw in the last step [W/(m^2 K)], with the
+    /// superficial vapour velocity j_g [m/s] the vat's bubbling was taken at (`NaN` before the
+    /// first step).
+    #[must_use]
+    pub const fn food_oil_h(&self) -> (f64, f64) {
+        self.food_h
+    }
+
+    /// The vat (its oil inventory and state).
+    #[must_use]
+    pub const fn vat(&self) -> &FryerVat {
+        &self.vat
+    }
+
+    /// What the food streams have put through the vat so far: water in [kg], the enthalpy it
+    /// carried [J] (janaf-298.15K-formation), oil out [kg]. Oil on a load lifted in the last
+    /// step has not left yet.
+    #[must_use]
+    pub const fn vat_streams_total(&self) -> [f64; 3] {
+        self.streams_total
+    }
+
+    /// Enthalpy of the loads in the oil now, on their solver's formation datum [J].
+    #[must_use]
+    pub fn loads_enthalpy_j(&self) -> f64 {
+        self.in_oil.iter().map(|f| f.body.enthalpy_j()).sum()
+    }
+
+    /// Check that `l` fits this fryer: its mass and basket.
     ///
     /// # Errors
-    /// The load is heavier than the oil, its basket does not exist, or a number is not positive.
+    /// The load is heavier than the oil, its basket does not exist, or its mass is not positive.
     pub fn check_load(&self, i: usize, l: &FoodLoad) -> ApplianceResult<()> {
         if !(l.mass_kg.is_finite() && l.mass_kg > 0.0) {
             return Err(format!("load {i}: mass must be positive"));
-        }
-        if !(l.h_w_m2_k.is_finite() && l.h_w_m2_k > 0.0) {
-            return Err(format!(
-                "load {i}: surface heat-transfer coefficient must be positive"
-            ));
         }
         let oil_kg = self.spec.active_oil_kg + self.spec.coldzone_oil_kg;
         if l.mass_kg > oil_kg {
@@ -4532,7 +5219,6 @@ impl FryerRun {
         self.in_oil.push(InOil {
             load,
             basket: l.basket,
-            h_w_m2_k: l.h_w_m2_k,
             body,
             end,
             at_s: self.t,
@@ -4577,26 +5263,35 @@ impl FryerRun {
             self.heater_on = false;
         }
         let heater_w = if self.heater_on { full_w } else { 0.0 };
-        // Food takes its heat at the oil temperature at the start of the step.
+        // Food takes its heat at the oil temperature at the start of the step, through the vat's
+        // immersed coefficient as the food's steam of the step before agitates it
+        // (frankensim-jm0o9.2.8's declared convention): j_g = steam / (rho_v A), with rho_v of
+        // water vapour at the oil's temperature as the vessel computes it and A the vat's free
+        // surface.
         let t_oil = self.vat.state.t_liq_k;
+        let vessel = self.vat.vat();
+        let rho_v = (self.p_pa * MOLAR_MASS_H2O_KG_MOL
+            / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * t_oil))
+            .max(0.05);
+        let j_g = self.lagged_steam_kg_s / (rho_v * vessel.config().free_surface_area_m2);
+        let h_oil = vessel.effective_immersed_htc_w_m2_k(&self.vat.state, 0.0, j_g);
+        self.food_h = (h_oil, j_g);
+        let oil = Surface::Oil {
+            t_k: t_oil,
+            h_w_m2_k: h_oil,
+        };
         let mut q_food = vec![0.0; self.vat.baskets];
-        let mut food_heat_j = 0.0;
-        let mut steam_kg = 0.0;
+        let (mut food_heat_j, mut steam_kg, mut steam_j, mut oil_in_kg) = (0.0, 0.0, 0.0, 0.0);
         for f in &mut self.in_oil {
-            let st = f.body.step(
-                dt,
-                Boundary::all(
-                    Surface::Oil {
-                        t_k: t_oil,
-                        h_w_m2_k: f.h_w_m2_k,
-                    },
-                    self.p_pa,
-                ),
-                cx,
-            )?;
+            let st = f.body.step(dt, Boundary::all(oil, self.p_pa), cx)?;
             q_food[f.basket] -= st.heat_in_j / dt;
             food_heat_j += st.heat_in_j;
             steam_kg += st.water_out_kg;
+            // The food's stream enthalpy is net: the oil it took up came in from the bath on the
+            // food's own oil datum; the rest is what the water carried out.
+            steam_j -= st.stream_enthalpy_in_j
+                - st.oil_in_kg * f.body.solver().oil_enthalpy_janaf_j_kg(t_oil);
+            oil_in_kg += st.oil_in_kg;
             self.trace.totals.food_water_out_kg += st.water_out_kg;
             self.trace.totals.oil_uptake_kg += st.oil_in_kg;
             let a = &mut f.account;
@@ -4607,15 +5302,30 @@ impl FryerRun {
             a.max_mass_defect = a.max_mass_defect.max(st.mass_defect);
             a.max_enthalpy_defect = a.max_enthalpy_defect.max(st.enthalpy_defect);
         }
+        // The food's water goes into the oil, and the oil the food took (in the oil this step,
+        // and on the loads lifted last step) comes out of it. Before a load steams, its net water
+        // out can dip below zero by the solver's rounding (about 1e-21 kg at a frozen load's first
+        // step); the oil holds no water to give it, so the vat takes none.
+        let into_oil = steam_kg > 0.0;
+        let streams = VatFoodStreams {
+            water_kg_s: if into_oil { steam_kg / dt } else { 0.0 },
+            water_enthalpy_w: if into_oil { steam_j / dt } else { 0.0 },
+            oil_kg_s: (oil_in_kg + self.lifted_oil_kg) / dt,
+        };
         let st = self
             .vat
-            .step(dt, heater_w, &q_food, self.room_k, self.p_pa, cx)?;
+            .step(dt, heater_w, &q_food, streams, self.room_k, self.p_pa, cx)?;
         if (st.dt_s - dt).abs() > 1.0e-12 {
             return Err(format!(
                 "the vat shortened a day step to {} s while food was coupled at {dt} s",
                 st.dt_s
             ));
         }
+        self.lagged_steam_kg_s = steam_kg / dt;
+        self.streams_total[0] += streams.water_kg_s * dt;
+        self.streams_total[1] += streams.water_enthalpy_w * dt;
+        self.streams_total[2] += streams.oil_kg_s * dt;
+        self.lifted_oil_kg = 0.0;
         self.port_energy_j += st.port_energy_in_j;
         self.port_mass_kg += st.port_mass_in_kg;
         self.heater_j += heater_w * dt;
@@ -4678,6 +5388,8 @@ impl FryerRun {
                     cx,
                 )?;
                 trace.totals.oil_uptake_kg += drawn_kg + film_kg;
+                // The film and what the drain drew in left the vat with the load.
+                self.lifted_oil_kg += drawn_kg + film_kg;
                 out.push(Lifted {
                     load: f.load,
                     body: f.body,
@@ -4761,11 +5473,13 @@ enum HobKind {
     Gas {
         input_hhv_w: f64,
         pilot_hhv_w: f64,
+        burner: HobBurner,
     },
     Induction {
         input_w: f64,
         supply_v: f64,
         band_k: f64,
+        pan: PanBase,
     },
 }
 
@@ -4799,8 +5513,13 @@ fn run_hob_day(
         day.room_k,
     )?;
     let (gas, mut induction, ready_band_k) = match kind {
-        HobKind::Gas { input_hhv_w, .. } => (
-            Some(GasHob::open_top(
+        HobKind::Gas {
+            input_hhv_w,
+            burner,
+            ..
+        } => (
+            Some(GasHob::new(
+                burner,
                 pot.diameter_m,
                 input_hhv_w,
                 day.room_k,
@@ -4810,18 +5529,20 @@ fn run_hob_day(
             0.5,
         ),
         HobKind::Induction {
-            supply_v, band_k, ..
+            supply_v,
+            band_k,
+            pan,
+            ..
         } => {
             if !(band_k.is_finite() && band_k > 0.0) {
                 return Err(format!("induction band must be positive, got {band_k} K"));
             }
             (
                 None,
-                Some(InductionHob::new(
-                    commercial_induction_config(pot.diameter_m),
-                    day.room_k,
-                    supply_v,
-                )?),
+                Some(
+                    InductionHob::new(induction_config(pan, pot.diameter_m), day.room_k, supply_v)
+                        .map_err(|e| format!("{}: {e}", pan.describe()))?,
+                ),
                 band_k.max(0.5),
             )
         }
@@ -4832,6 +5553,10 @@ fn run_hob_day(
         sat.vapor().specific_enthalpy().value() - sat.liquid().specific_enthalpy().value()
     };
     let mut trace = DayTrace::new();
+    if gas.is_some() {
+        // A gas hob that never fires still reports its (empty) exhaust.
+        trace.totals.burner_exhaust = Some(BurnerExhaust::default());
+    }
     let mut switch = Switch {
         on_at: None,
         ready: false,
@@ -4853,6 +5578,11 @@ fn run_hob_day(
             (HobKind::Gas { pilot_hhv_w, .. }, Some(g), _) => {
                 gas_w = pilot_hhv_w;
                 room_w += pilot_hhv_w;
+                if pilot_hhv_w > 0.0
+                    && let Some(x) = trace.totals.burner_exhaust.as_mut()
+                {
+                    x.add_pilot(g, pilot_hhv_w, dt);
+                }
                 if setting > 0.0 {
                     let op = g.operating_point(temp, setting, day.p_pa)?;
                     let fired_hhv = op.firing_rate_lhv_w * g.hhv_over_lhv;
@@ -4864,6 +5594,9 @@ fn run_hob_day(
                         .totals
                         .max_step_defect_rel
                         .max(op.enthalpy_residual_rel);
+                    if let Some(x) = trace.totals.burner_exhaust.as_mut() {
+                        x.add(&op, dt);
+                    }
                 }
                 if !on {
                     trace.totals.standby_gas_therm += pilot_hhv_w * dt / THERM_J;
@@ -4871,14 +5604,21 @@ fn run_hob_day(
             }
             (
                 HobKind::Induction {
-                    input_w, band_k, ..
+                    input_w,
+                    band_k,
+                    pan,
+                    ..
                 },
                 _,
                 Some(hob),
             ) => {
                 let u = ((setpoint - temp) / band_k).clamp(0.0, 1.0) * setting;
                 if u > 0.0 {
-                    let st = hob.step(dt, temp, u * input_w, day.room_k, cx)?;
+                    // A pan the coil cannot drive (pure aluminium, too small a base) trips the
+                    // inverter's cutout: the day is refused, naming the pan.
+                    let st = hob
+                        .step(dt, temp, u * input_w, day.room_k, cx)
+                        .map_err(|e| format!("{}: {e}", pan.describe()))?;
                     elec_w = st.elec_w;
                     pot_w = st.pan_w;
                     room_w += st.ambient_w;
@@ -4964,6 +5704,7 @@ fn run_hob_day(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs_gas::burner::SLOT_CO;
 
     fn fryer() -> FryerSpec {
         FryerSpec {
@@ -5054,7 +5795,6 @@ mod tests {
             },
             mass_kg: 40.0,
             t0_k: f_to_k(0.0),
-            h_w_m2_k: 900.0,
         }];
         let err = with_cx(1, |cx| run_day(&fry, &d, cx)).unwrap_err();
         assert!(err.contains("heavier than the vat"), "{err}");
@@ -5090,7 +5830,6 @@ mod tests {
             },
             mass_kg: 0.68,
             t0_k: f_to_k(0.0),
-            h_w_m2_k: 900.0,
         };
         let spec = fryer();
         let (out, at_s, trace) = with_cx(7, |cx| {
@@ -5161,6 +5900,291 @@ mod tests {
         );
     }
 
+    /// A 0.68 kg load of frozen russet fries, two-faced slabs, to its 20 % weight-loss end point.
+    fn russet_fries() -> FoodLoad {
+        let card = crate::kitchen_food::FoodCard::parse(
+            "potato-russet-fry-cut",
+            include_str!(
+                "../../../data/matdb/kitchen-v1/foods/potato-russet-fry-cut/constitutive.tsv"
+            ),
+        )
+        .expect("card");
+        FoodLoad {
+            at_s: 0.0,
+            duration_s: 1.0,
+            basket: 0,
+            food: FoodSpec {
+                card,
+                family: crate::kitchen_food::ClosureFamily::PlantTissue,
+                geometry: crate::kitchen_food::FoodGeometry::Slab {
+                    thickness_m: 0.0095,
+                    area_m2: 0.0095 * 0.076,
+                    both_faces: true,
+                },
+                n_cells: 8,
+            },
+            mass_kg: 0.68,
+            t0_k: f_to_k(0.0),
+        }
+    }
+
+    /// A fryer switched on and brought to its set point.
+    fn hot_fryer(spec: &FryerSpec, cx: &Cx<'_>) -> FryerRun {
+        let mut run = FryerRun::new(spec, 297.0, 101_325.0).expect("fryer run");
+        run.switch(true);
+        while run.oil_k() < spec.setpoint_k - 1.0 {
+            run.step(2.0, spec.setpoint_k, cx).expect("preheat");
+            assert!(
+                run.t_s() < 1_800.0,
+                "the fryer never came up to temperature"
+            );
+        }
+        run
+    }
+
+    /// frankensim-jm0o9.2.8: a fried load's water and the oil it takes go through the vat, once,
+    /// at any step. One load in a hot vat at 1, 5 and 30 s steps, run one step past its lift so
+    /// the oil on it leaves too:
+    /// - the vat's water closes on the vat's own state: what the food gave off is what the open
+    ///   vent took (each step's starting headspace), what the vat still holds and what
+    ///   hydrolysis bound, and it is the food's in-oil water;
+    /// - the vat's lipids fell by the oil the load took, less the water hydrolysis bound into
+    ///   them;
+    /// - the water's enthalpy puts its entry temperature as steam between 25 K below its boiling
+    ///   point and the oil's highest at 1 and 5 s steps, and within 100 K of that at 30 s. Latent
+    ///   heat counted twice, or a joule on another datum, would put it a thousand kelvin or more
+    ///   outside. At 30 s the food solver is not converged: the cook runs half again as long and
+    ///   the steam leaves the food about 10 K hotter than the hottest oil;
+    /// - the cook converges as the step shrinks.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_fried_loads_water_and_oil_go_through_the_vat_once_at_any_step() {
+        let (spec, load) = (fryer(), russet_fries());
+        let lipids = |s: &MultiphaseVesselState| {
+            s.m_triglyceride_kg + s.m_ffa_kg + s.m_glycerol_kg + s.m_oil_coldzone_kg
+        };
+        let held = |s: &MultiphaseVesselState| s.m_h2o_liq_kg + s.m_h2o_vap_kg;
+        let bound =
+            |s: &MultiphaseVesselState| 3.0 * s.cumulative_hydrolysis_mol * MOLAR_MASS_H2O_KG_MOL;
+        let mut cooks = Vec::new();
+        for dt in [1.0, 5.0, 30.0] {
+            with_cx(7, |cx| {
+                let mut run = hot_fryer(&spec, cx);
+                let v0 = run.vat().state.clone();
+                run.drop_in(0, &load, LoadEnd::MassLoss(0.2)).expect("drop");
+                let dropped = run.t_s();
+                let (mut vented_kg, mut t_oil_max) = (0.0, run.oil_k());
+                let (mut cook_s, mut lifted) = (None, None);
+                loop {
+                    // The open vent takes the whole headspace the step starts with.
+                    vented_kg += run.vat().state.m_h2o_vap_kg;
+                    let out = run.step(dt, spec.setpoint_k, cx).expect("fry");
+                    t_oil_max = t_oil_max.max(run.oil_k());
+                    if cook_s.is_some() {
+                        break;
+                    }
+                    if let Some(l) = out.into_iter().next() {
+                        cook_s = Some(run.t_s() - dropped);
+                        lifted = Some(l);
+                    }
+                    assert!(
+                        run.t_s() - dropped < 1_200.0,
+                        "dt {dt}: the load never lost 20 %"
+                    );
+                }
+                let (cook_s, lifted) = (cook_s.expect("cooked"), lifted.expect("lifted"));
+                let v1 = run.vat().state.clone();
+                let [water_kg, water_j, oil_kg] = run.vat_streams_total();
+                let totals = run.trace().totals;
+
+                let water_gap =
+                    (water_kg + held(&v0) + bound(&v0)) - (vented_kg + held(&v1) + bound(&v1));
+                let food_gap = water_kg - totals.food_water_out_kg;
+                let reacted = bound(&v1) - bound(&v0);
+                let lipid_gap = (lipids(&v1) - lipids(&v0)) - (reacted - oil_kg);
+                // Invert the food's own vapour datum (linear in temperature) at the water's mean
+                // enthalpy.
+                let solver = lifted.body.solver();
+                let h_300 = solver.vapor_enthalpy_janaf_j_kg(300.0);
+                let cp = solver.vapor_enthalpy_janaf_j_kg(301.0) - h_300;
+                let entry_k = 300.0 + (water_j / water_kg - h_300) / cp;
+                println!(
+                    "case=fry-streams dt={dt} cook_s={cook_s:.1} water_kg={water_kg:.6} \
+                     vented_kg={vented_kg:.6} water_gap={water_gap:.3e} food_gap={food_gap:.3e} \
+                     oil_out_kg={oil_kg:.6} uptake_kg={:.6} lipid_gap={lipid_gap:.3e} \
+                     bound_kg={reacted:.3e} entry_k={entry_k:.2} oil_max_k={t_oil_max:.2}",
+                    totals.oil_uptake_kg
+                );
+                assert!(
+                    water_kg > 0.0 && oil_kg > 0.0,
+                    "dt {dt}: nothing went through the vat"
+                );
+                assert!(
+                    water_gap.abs() <= 1.0e-9 * water_kg,
+                    "dt {dt}: water {water_gap:e} kg"
+                );
+                assert!(
+                    food_gap.abs() <= 1.0e-9 * water_kg,
+                    "dt {dt}: food {food_gap:e} kg"
+                );
+                assert!(
+                    (oil_kg - totals.oil_uptake_kg).abs() <= 1.0e-9 * oil_kg,
+                    "dt {dt}: the vat lost {oil_kg} kg of oil, the load took {}",
+                    totals.oil_uptake_kg
+                );
+                assert!(
+                    lipid_gap.abs() <= 1.0e-9 * oil_kg + 1.0e-12 * lipids(&v0),
+                    "dt {dt}: lipids {lipid_gap:e} kg"
+                );
+                // Within 100 K of the physical band at any step: a latent heat counted twice is
+                // about 1,200 K off, a joule on another datum several thousand.
+                assert!(
+                    entry_k > 248.0 && entry_k < t_oil_max + 100.0,
+                    "dt {dt}: the water came in as steam at {entry_k} K"
+                );
+                // Inside it at the steps the cook converges at (a 30 s step does not: its cook
+                // runs half again as long, and its steam leaves the food hotter than the oil).
+                if dt <= 5.0 {
+                    assert!(
+                        entry_k > 348.0 && entry_k < t_oil_max,
+                        "dt {dt}: the water came in as steam at {entry_k} K"
+                    );
+                }
+                cooks.push((dt, cook_s));
+            });
+        }
+        let (c1, c5, c30) = (cooks[0].1, cooks[1].1, cooks[2].1);
+        assert!(
+            (c1 - c5).abs() <= (c5 - c30).abs(),
+            "the cook does not converge with the step: {cooks:?}"
+        );
+    }
+
+    /// frankensim-jm0o9.2.8: the vat and the food in it close their energy together, every step a
+    /// load is in the oil. The vat's stored energy and the load's enthalpy change by the elements'
+    /// input, less the vat's loss to the room, less what the open vent carries out (the headspace
+    /// the step starts with, at the oil's temperature), plus the oil the load took up valued on
+    /// the food's datum less the vat's: the two crates' oil formation enthalpies differ, so that
+    /// term is explicit and printed. The heat into the food and the water's joules pass between
+    /// the two inside the system. The step the load comes out on is left out: its enthalpy leaves.
+    #[test]
+    fn the_vat_and_its_food_close_their_energy_together_each_step() {
+        let (spec, load) = (fryer(), russet_fries());
+        // Any food body carries its solver's oil datum (it depends on the temperature alone).
+        let food_oil_j_kg = |t_k: f64| {
+            FoodBody::new(&load.food, load.t0_k, load.mass_kg)
+                .expect("body")
+                .solver()
+                .oil_enthalpy_janaf_j_kg(t_k)
+        };
+        with_cx(7, |cx| {
+            let mut run = hot_fryer(&spec, cx);
+            let vat_oil_j_kg = |t_k: f64| {
+                MultiphaseVesselComponent::liquid_stream_for_pure_species(
+                    2,
+                    1.0,
+                    t_k,
+                    Some(&spec.oil),
+                )[STREAM_ENTHALPY_RATE]
+            };
+            run.drop_in(0, &load, LoadEnd::MassLoss(0.2)).expect("drop");
+            let stored = |run: &FryerRun| {
+                run.vat()
+                    .vat()
+                    .stored_energy_j(&run.vat().state)
+                    .expect("vat energy")
+            };
+            let (mut steps, mut worst, mut basis_j, mut vented_total_j) = (0, 0.0_f64, 0.0, 0.0);
+            loop {
+                let before = run.vat().state.clone();
+                let (e0, h0, oil0) = (
+                    stored(&run),
+                    run.loads_enthalpy_j(),
+                    run.vat_streams_total()[2],
+                );
+                let vented_j = before.total_vapor_mass_kg()
+                    * run.vat().vat().specific_enthalpy_janaf_vapor(&before);
+                let out = run.step(1.0, spec.setpoint_k, cx).expect("fry");
+                if !out.is_empty() {
+                    break;
+                }
+                let (e1, h1) = (stored(&run), run.loads_enthalpy_j());
+                let heater_j = run.trace().electric_w.last().copied().expect("heater");
+                let loss_j = run.trace().room_heat_w.last().copied().expect("loss");
+                let oil_kg = run.vat_streams_total()[2] - oil0;
+                let basis = oil_kg * (food_oil_j_kg(before.t_liq_k) - vat_oil_j_kg(before.t_liq_k));
+                let residual = (e1 - e0) + (h1 - h0) - (heater_j - loss_j - vented_j + basis);
+                let scale = heater_j + loss_j + vented_j.abs() + (e1 - e0).abs() + (h1 - h0).abs();
+                worst = worst.max(residual.abs() / scale);
+                basis_j += basis;
+                vented_total_j += vented_j;
+                steps += 1;
+                assert!(steps < 600, "the load never lost 20 %");
+            }
+            println!(
+                "case=fry-energy steps={steps} worst_rel={worst:.3e} oil_basis_j={basis_j:.3} \
+                 vented_j={vented_total_j:.1}"
+            );
+            assert!(
+                steps > 0 && worst < 1.0e-9,
+                "vat plus food energy: {worst:e}"
+            );
+        });
+    }
+
+    /// frankensim-jm0o9.2.8's wiring identity: every step, the oil-side coefficient is the
+    /// vessel's immersed coefficient at the step's starting oil state, driven by j_g = the summed
+    /// food steam of the step before over the vapour's density at the oil temperature and the
+    /// vat's free surface (the declared convention). j_g is above zero whenever there was steam;
+    /// the coefficient lies between still oil's and the saturated bubbling one's, and rises above
+    /// still oil's once the steam is more than a wisp.
+    #[test]
+    fn the_fryers_oil_side_coefficient_follows_the_foods_own_steam() {
+        let (spec, load) = (fryer(), russet_fries());
+        with_cx(7, |cx| {
+            let mut run = hot_fryer(&spec, cx);
+            run.drop_in(0, &load, LoadEnd::MassLoss(0.2)).expect("drop");
+            let (mut steps, mut agitated) = (0, 0);
+            loop {
+                let before = run.vat().state.clone();
+                let lagged = run.trace().vapour_kg_s.last().copied().unwrap_or(0.0);
+                let out = run.step(2.0, spec.setpoint_k, cx).expect("fry");
+                let (h, j_g) = run.food_oil_h();
+                let vessel = run.vat().vat();
+                let rho_v = (101_325.0 * MOLAR_MASS_H2O_KG_MOL
+                    / (UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K * before.t_liq_k))
+                    .max(0.05);
+                let want_jg = lagged / (rho_v * vessel.config().free_surface_area_m2);
+                let want_h = vessel.effective_immersed_htc_w_m2_k(&before, 0.0, want_jg);
+                assert_eq!(j_g.to_bits(), want_jg.to_bits(), "step {steps}: j_g {j_g}");
+                assert_eq!(h.to_bits(), want_h.to_bits(), "step {steps}: h {h}");
+                let (still, saturated) = (
+                    vessel.effective_immersed_htc_w_m2_k(&before, 0.0, 0.0),
+                    vessel.effective_immersed_htc_w_m2_k(&before, 0.0, 1.0e3),
+                );
+                assert!(
+                    still <= h && h <= saturated,
+                    "step {steps}: {h} outside [{still}, {saturated}]"
+                );
+                if lagged > 0.0 {
+                    // A wisp of steam (1e-22 kg at a frozen load's first steps) gives a j_g too
+                    // small to lift the coefficient in double precision; any steam gives j_g > 0.
+                    assert!(j_g > 0.0, "step {steps}: steam {lagged} left j_g {j_g}");
+                }
+                if h > still {
+                    agitated += 1;
+                }
+                steps += 1;
+                if !out.is_empty() {
+                    break;
+                }
+                assert!(steps < 600, "the load never lost 20 %");
+            }
+            println!("case=fry-coefficient steps={steps} agitated={agitated}");
+            assert!(agitated > 0, "no step of the cook saw the load's steam");
+        });
+    }
+
     #[test]
     fn graded_table_names_each_family_once_per_metric() {
         let mut seen = std::collections::BTreeSet::new();
@@ -5172,6 +6196,444 @@ mod tests {
             basis("knives-slicers-graters-and-food-processors"),
             "ungraded"
         );
+    }
+
+    /// The verdict tally of the deep-physics work, counted from GRADED. Its before-baseline
+    /// (frankensim-jm0o9.1.1) was 2 failed-null-baseline, 14 outside, 1 verified-inside and 2
+    /// verified-loose-only. A model change that moves a verdict, or a new grade, has to restate it
+    /// here. Moves since:
+    /// - FPT 3 in walk-in refrigerator, outside to failed-null-baseline (per-room air speed,
+    ///   frankensim-jm0o9.2.12): its error fell from 1.75 K to 0.55 K, inside the strict ruler,
+    ///   and the lumped constant-h null, at 0.39 K, still beats it.
+    #[test]
+    fn graded_table_tallies_its_verdicts() {
+        let mut tally = std::collections::BTreeMap::new();
+        for g in GRADED {
+            *tally.entry(g.verdict).or_insert(0_usize) += 1;
+        }
+        println!("case=graded-tally rows={} verdicts={tally:?}", GRADED.len());
+        assert_eq!(GRADED.len(), 19);
+        assert_eq!(
+            tally.into_iter().collect::<Vec<_>>(),
+            [
+                ("failed-null-baseline", 3),
+                ("outside", 13),
+                ("verified-inside", 1),
+                ("verified-loose-only", 2),
+            ]
+        );
+    }
+
+    /// The pan sets the induction coupling (frankensim-jm0o9.2.10). On the F1521 coil at its
+    /// 3.5 kW rated input from 240 V, a 0.25 m base over a pot at 350 K: tri-ply and cast iron
+    /// couple inside fs-em's own 0.84-0.90 band; a thin ferritic sheet (the tri-ply's 430
+    /// stainless bottom alone, cut to 0.25 mm) couples and is printed, not ordered against them;
+    /// and pure aluminium trips the inverter's cutout, refused by name. The default pan builds
+    /// exactly the coil the F1521 induction grade runs.
+    #[test]
+    fn the_pan_base_sets_the_induction_coupling() {
+        assert_eq!(
+            induction_config(PanBase::default(), 0.25),
+            InductionCoilConfig::commercial_3500w(
+                CookwareBaseSpec::tri_ply_stainless(0.25),
+                INDUCTION_RINGS
+            )
+        );
+        let couple = |config: InductionCoilConfig, name: &str| -> ApplianceResult<f64> {
+            let mut hob = InductionHob::new(config, 298.15, 240.0)?;
+            let st = with_cx(3, |cx| hob.step(1.0, 350.0, 3_500.0, 298.15, cx))
+                .map_err(|e| format!("{name}: {e}"))?;
+            println!(
+                "case=induction-pan pan={name} coupling={:.4} pan_w={:.0} elec_w={:.0} \
+                 ambient_w={:.0}",
+                st.coupling, st.pan_w, st.elec_w, st.ambient_w
+            );
+            Ok(st.coupling)
+        };
+        let pan = |material| PanBase {
+            material,
+            diameter_m: None,
+        };
+        let tri = couple(
+            induction_config(pan(PanMaterial::TriPlyStainless), 0.25),
+            "tri-ply",
+        )
+        .expect("tri-ply couples");
+        let iron = couple(
+            induction_config(pan(PanMaterial::CastIron), 0.25),
+            "cast-iron",
+        )
+        .expect("cast iron couples");
+        let mut sheet = CookwareBaseSpec::tri_ply_stainless(0.25);
+        sheet.layers.truncate(1);
+        sheet.layers[0].thickness_m = 0.000_25;
+        let thin = couple(
+            InductionCoilConfig::commercial_3500w(sheet, INDUCTION_RINGS),
+            "thin-ferritic",
+        )
+        .expect("a thin ferritic sheet couples");
+        // Tri-ply and cast iron couple inside fs-em's own 0.84-0.90 band. The thin sheet (the
+        // tri-ply's ferritic bottom alone, 0.25 mm) is printed, not ordered against them; fs-em
+        // couples it slightly above tri-ply. Its eddy currents are confined to about one skin
+        // depth, which raises its resistance, while some of the field reaches the tri-ply's
+        // aluminium core under 0.6 mm of ferritic steel and lowers that base's resistance.
+        for (name, c) in [("tri-ply", tri), ("cast iron", iron)] {
+            assert!((0.84..=0.90).contains(&c), "{name} coupling {c}");
+        }
+        assert!(thin > 0.0 && thin < 1.0, "thin ferritic coupling {thin}");
+        let err = couple(
+            induction_config(pan(PanMaterial::PureAluminum), 0.25),
+            "pure-aluminium",
+        )
+        .expect_err("a pure aluminium base trips the cutout");
+        println!("case=induction-pan-refused error={err}");
+        assert!(err.contains("left nominal operation"), "{err}");
+    }
+
+    /// Every burner head `fs-gas` models, on each fuel, firing 28,000 Btu/h (HHV) at sea level
+    /// under a 13 in pot of water heated from 70 F to 200 F (frankensim-jm0o9.2.11). The fuel's
+    /// HHV per kg (its LHV from the GRI-Mech 3.0 enthalpies plus the latent heat of the water it
+    /// forms) is its standard gross heat of combustion at 25 C within 0.5 % (methane 890.6 kJ/mol,
+    /// propane 2219.2 kJ/mol); the exhaust carries the fuel's carbon at every pot temperature, and
+    /// under 0.05 ppm of carbon monoxide (the post-pan equilibrium [`BurnerExhaust`] relies on);
+    /// the open top on natural gas heats the pot at an efficiency inside the 35-45 % band of ASTM
+    /// F1521 tests of open-top range burners. That efficiency is the heat into the pot's bottom
+    /// over the fire, with no pot losses, so it is an upper bound on the water's gain F1521
+    /// measures. The other heads' efficiencies are printed only: nothing measured holds them.
+    #[test]
+    fn burner_heads_and_fuels_burn_their_own_chemistry() {
+        const M_C: f64 = 12.011e-3;
+        let input_hhv_w = 28_000.0 * BTU_J / 3_600.0;
+        let (t0, t1, n) = (f_to_k(70.0), f_to_k(200.0), 16_u32);
+        let p = SEA_LEVEL_PRESSURE_PA;
+        let mut reference_efficiency = None;
+        for style in [
+            BurnerStyle::OpenTop,
+            BurnerStyle::Sealed,
+            BurnerStyle::Infrared,
+        ] {
+            for fuel in [BurnerFuel::Methane, BurnerFuel::Propane] {
+                let burner = HobBurner { style, fuel };
+                let hob = GasHob::new(burner, 13.0 * INCH_M, input_hhv_w, t0, p).expect("burner");
+                let (m_fuel, gross_j_mol, carbons) = match fuel {
+                    BurnerFuel::Methane => (M_CH4_KG_MOL, 890.6e3, 1.0),
+                    _ => (M_C3H8_KG_MOL, 2_219.2e3, 3.0),
+                };
+                let hhv_j_kg = hob.lhv_j_kg * hob.hhv_over_lhv;
+                let gross_j_kg = gross_j_mol / m_fuel;
+                assert!(
+                    (hhv_j_kg / gross_j_kg - 1.0).abs() < 0.005,
+                    "{}: HHV {hhv_j_kg} J/kg against {gross_j_kg} J/kg",
+                    burner.describe()
+                );
+                // The heat-up's fire over its heat into the pot: each kelvin takes the pot's heat
+                // capacity over the pan heat, at the fire's HHV rate.
+                let dt_k = (t1 - t0) / f64::from(n);
+                let mut fire_per_kelvin = 0.0;
+                let mut co_ppm_max = 0.0_f64;
+                for k in 0..n {
+                    let t = t0 + (f64::from(k) + 0.5) * dt_k;
+                    let op = hob.operating_point(t, 1.0, p).expect("operating point");
+                    let fire_w = op.firing_rate_lhv_w * hob.hhv_over_lhv;
+                    fire_per_kelvin += fire_w / op.pan_heat_w * dt_k;
+                    let y = op.exhaust_mass_fractions;
+                    let carbon_out = op.exhaust_kg_s
+                        * (y[SLOT_CO2] * M_C / 44.009e-3
+                            + y[SLOT_CO] * M_C / 28.010e-3
+                            + y[SLOT_CH4] * M_C / M_CH4_KG_MOL
+                            + y[SLOT_C3H8] * 3.0 * M_C / M_C3H8_KG_MOL);
+                    let carbon_in = op.firing_rate_lhv_w / hob.lhv_j_kg * carbons * M_C / m_fuel;
+                    assert!(
+                        (carbon_out / carbon_in - 1.0).abs() < 1.0e-3,
+                        "{} at {t} K: carbon {carbon_out} kg/s out of {carbon_in} kg/s in",
+                        burner.describe()
+                    );
+                    assert!(op.y_co_exhaust.is_finite() && op.y_co_exhaust >= 0.0);
+                    co_ppm_max = co_ppm_max.max(op.y_co_exhaust * 1.0e6);
+                }
+                let efficiency = (t1 - t0) / fire_per_kelvin;
+                println!(
+                    "case=burner-head burner={:?} hhv_mj_kg={:.3} gross_mj_kg={:.3} \
+                     hhv_over_lhv={:.4} heat_up_efficiency={efficiency:.4} co_ppm_max={co_ppm_max:.3e}",
+                    burner.describe(),
+                    hhv_j_kg / 1.0e6,
+                    gross_j_kg / 1.0e6,
+                    hob.hhv_over_lhv
+                );
+                assert!(
+                    co_ppm_max < 0.05,
+                    "{}: the post-pan exhaust holds {co_ppm_max} ppm CO",
+                    burner.describe()
+                );
+                if burner.is_reference() {
+                    reference_efficiency = Some(efficiency);
+                }
+            }
+        }
+        let e = reference_efficiency.expect("the open top on natural gas ran");
+        assert!(
+            (0.35..=0.45).contains(&e),
+            "open-top natural gas heat-up efficiency {e}"
+        );
+    }
+
+    /// A new output, or a new model in a graded family, is `ungraded` until `GRADED_OUTPUTS`
+    /// lists it: a salamander shares the griddle family's id, not its F1275 grade.
+    #[test]
+    fn new_outputs_and_models_default_to_ungraded() {
+        let griddles = "griddles-charbroilers-and-salamanders";
+        assert!(basis(griddles).starts_with("graded (astm-f1275-heavy-load"));
+        assert_eq!(basis_for("appliance-day", griddles), "ungraded");
+        assert_eq!(basis_for("salamander-top-browning", griddles), "ungraded");
+        assert_eq!(
+            basis_for("burner-co-emission", "gas-ranges-and-woks"),
+            "ungraded"
+        );
+        assert_eq!(
+            basis_for("appliance-day", "commercial-deep-fryers"),
+            basis("commercial-deep-fryers")
+        );
+        for (output, family) in GRADED_OUTPUTS {
+            assert!(
+                GRADED.iter().any(|g| g.family == *family),
+                "{output}: {family} has no committed grade to carry"
+            );
+            assert_eq!(basis_for(output, family), basis(family));
+        }
+    }
+
+    /// A grade is lent only inside its reference's envelope (frankensim-jm0o9.2.5): the 17 kW,
+    /// 50 lb F1361 fryer carries the family's grades; a 30 kW fryer, a 120 lb vat, a fryer with no
+    /// oil given and one with a non-finite input do not, and each label says what missed.
+    #[test]
+    fn a_fryer_outside_the_f1361_envelopes_is_ungraded() {
+        let envelopes = grade_envelopes().expect("the committed envelopes parse");
+        assert_eq!(envelopes.len(), GRADED.len());
+        let family = "commercial-deep-fryers";
+        let graded = basis_at("appliance-day", family, &fryer_envelope_point(&fryer()));
+        assert_eq!(graded, basis(family));
+        println!("case=grade-envelope fryer=17kW basis={graded}");
+
+        let big = FryerSpec {
+            rated_w: 30_000.0,
+            ..fryer()
+        };
+        let label = basis_at("appliance-day", family, &fryer_envelope_point(&big));
+        println!("case=grade-envelope fryer=30kW basis={label}");
+        assert!(label.starts_with("ungraded (outside every graded envelope: "));
+        assert!(label.contains("input_w 30000.000 not in [11600.000, 26100.000]"));
+        // Three fryer envelopes, three reasons, none of them a verdict.
+        assert_eq!(label.matches("f1361-electric-fryer").count(), 3);
+        for g in GRADED.iter().filter(|g| g.family == family) {
+            assert!(
+                !label.contains(&format!("{}: {}", g.metric, g.verdict)),
+                "{label}"
+            );
+        }
+
+        let deep = FryerSpec {
+            active_oil_kg: 50.0,
+            ..fryer()
+        };
+        let label = basis_at("idle-energy", family, &fryer_envelope_point(&deep));
+        assert!(label.contains("oil_kg"), "{label}");
+
+        let mut no_oil = fryer_envelope_point(&fryer());
+        no_oil.axes.remove("oil_kg");
+        let label = basis_at("appliance-day", family, &no_oil);
+        assert!(label.contains("oil_kg not given"), "{label}");
+
+        let nan = fryer_envelope_point(&fryer()).axis("input_w", f64::NAN);
+        let label = basis_at("appliance-day", family, &nan);
+        assert!(label.starts_with("ungraded (outside"), "{label}");
+
+        // The heavy-load envelope's load axis, given, is checked; absent, it is not.
+        let heavy = fryer_envelope_point(&fryer()).axis("load_over_oil", 0.5);
+        let label = basis_at("appliance-day", family, &heavy);
+        assert!(!label.contains("astm-f1361-heavy-load"), "{label}");
+        assert!(label.contains("astm-f1361-preheat"), "{label}");
+
+        // A pair `GRADED_OUTPUTS` does not list is ungraded whatever the point.
+        let label = basis_at("oil-aging", family, &fryer_envelope_point(&fryer()));
+        assert_eq!(label, "ungraded");
+
+        // A gas hob is the F1521 open top's only at its input and water; an induction zone only
+        // with the graded tri-ply pan.
+        let pot = PotSpec {
+            water_kg: 9.07,
+            vessel_kg: 2.9,
+            vessel_cp: 460.0,
+            diameter_m: 0.32,
+            height_m: 0.19,
+            emissivity: 0.17,
+        };
+        let open_top = HobBurner::default();
+        let gas = "gas-ranges-and-woks";
+        let hob = |w: f64| basis_at("checkup", gas, &gas_hob_envelope_point(open_top, w, &pot));
+        assert_eq!(hob(10_250.0), basis(gas));
+        assert!(hob(20_000.0).starts_with("ungraded (outside"));
+        let electric = "electric-and-induction-ranges";
+        let zone = |pan| {
+            basis_at(
+                "checkup",
+                electric,
+                &induction_envelope_point(2_600.0, &pot, pan),
+            )
+        };
+        assert_eq!(zone(PanBase::default()), basis(electric));
+        let wide = PanBase {
+            diameter_m: Some(0.28),
+            ..PanBase::default()
+        };
+        assert!(zone(wide).contains("pan_base_diameter a 280 mm base is not"));
+    }
+
+    fn envelope(reference: &str, lo: f64, hi: f64) -> GradeEnvelope {
+        GradeEnvelope {
+            reference: reference.to_owned(),
+            family: "cold-chain-walkins-blast-chillers-and-ice-machines".to_owned(),
+            metric: "fpt-2013-pan-cooling".to_owned(),
+            bounds: vec![("x".to_owned(), lo, hi)],
+            categories: vec![("medium".to_owned(), vec!["any".to_owned()])],
+        }
+    }
+
+    /// Alternative references combine by union, each lending its own verdict: two disjoint
+    /// envelopes, an output inside one, the other, neither; two overlapping envelopes whose
+    /// verdicts disagree report both, in `GRADED` order, whatever the card order.
+    #[test]
+    fn alternative_envelopes_union_and_carry_their_own_verdicts() {
+        let family = "cold-chain-walkins-blast-chillers-and-ice-machines";
+        // The committed verdicts these references carry.
+        let fridge = "fpt2013-tomato-sauce-3in-walkin-refrigerator"; // failed-null-baseline
+        let bath = "fpt2013-tomato-sauce-3in-ice-bath"; // verified-inside
+        let at = |x: f64| {
+            EnvelopePoint::default()
+                .axis("x", x)
+                .category("medium", "any")
+        };
+        let label = |cards: &[GradeEnvelope], x: f64| {
+            let refs: Vec<&GradeEnvelope> = cards.iter().collect();
+            envelope_label(family, &refs, &[at(x)])
+        };
+
+        let disjoint = [envelope(fridge, 0.0, 1.0), envelope(bath, 2.0, 3.0)];
+        let first = label(&disjoint, 0.5);
+        let second = label(&disjoint, 2.5);
+        let neither = label(&disjoint, 1.5);
+        println!("case=grade-envelope-union first={first} second={second} neither={neither}");
+        // Inside the reference whose verdict is failed-null-baseline: it says so, not a bare
+        // graded.
+        assert_eq!(first, "graded (fpt-2013-pan-cooling: failed-null-baseline)");
+        assert_eq!(second, "graded (fpt-2013-pan-cooling: verified-inside)");
+        assert!(neither.starts_with("ungraded (outside every graded envelope: "));
+        assert!(neither.contains(&format!("{fridge}: x 1.500 not in [0.000, 1.000]")));
+        assert!(neither.contains(&format!("{bath}: x 1.500 not in [2.000, 3.000]")));
+        // An output whose pair no grade measured.
+        assert_eq!(
+            basis_at_all("no-such-output", family, &[at(0.5)]),
+            "ungraded"
+        );
+        // Several appliances: inside only when every one is.
+        let refs: Vec<&GradeEnvelope> = disjoint.iter().collect();
+        assert!(envelope_label(family, &refs, &[at(0.5), at(2.5)]).starts_with("ungraded"));
+        assert!(envelope_label(family, &refs, &[]).starts_with("ungraded"));
+
+        let overlap = [envelope(fridge, 0.0, 2.0), envelope(bath, 1.0, 3.0)];
+        let both = label(&overlap, 1.5);
+        let reversed = label(&[overlap[1].clone(), overlap[0].clone()], 1.5);
+        println!("case=grade-envelope-overlap both={both}");
+        assert_eq!(
+            both,
+            "graded (fpt-2013-pan-cooling: verified-inside; fpt-2013-pan-cooling: \
+             failed-null-baseline)"
+        );
+        assert_eq!(both.as_bytes(), reversed.as_bytes());
+        // A category the point gives must be one the reference measured.
+        let wrong = EnvelopePoint::default()
+            .axis("x", 1.5)
+            .category("medium", "other");
+        let refs: Vec<&GradeEnvelope> = overlap.iter().collect();
+        assert!(envelope_label(family, &refs, &[wrong]).contains("medium other is not any"));
+    }
+
+    /// Every `basis` a kitchen report writes goes through `basis_for` (or the envelope-aware
+    /// `basis_at`) with a literal output key, so what may carry a family's grade is the
+    /// `GRADED_OUTPUTS` list and nothing else: a direct `basis(...)` call in another kitchen
+    /// module fails here, naming its file and line.
+    #[test]
+    fn kitchen_reports_label_their_outputs_through_basis_for() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<_> = std::fs::read_dir(&src)
+            .expect("fs-cli src")
+            .map(|e| e.expect("dir entry").path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("kitchen_"))
+                    && p.extension().is_some_and(|x| x == "rs")
+                    && !p.ends_with("kitchen_appliance.rs")
+            })
+            .collect();
+        files.sort();
+        let mut direct = Vec::new();
+        let mut keys = std::collections::BTreeSet::new();
+        for path in &files {
+            let text = std::fs::read_to_string(path).expect("kitchen module");
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+            // Comments may name `basis(family)`; only code counts.
+            let code: Vec<&str> = text
+                .lines()
+                .map(|l| l.find("//").map_or(l, |i| &l[..i]))
+                .collect();
+            for (i, line) in code.iter().enumerate() {
+                for (at, _) in line.match_indices("basis(") {
+                    let before = &line[..at];
+                    let prev = before.chars().next_back();
+                    let ident = prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                    if !ident && prev != Some('.') && !before.trim_end().ends_with("fn") {
+                        direct.push(format!("{name}:{}", i + 1));
+                    }
+                }
+            }
+            let joined = code.join("\n");
+            for call in ["basis_for(", "basis_at(", "basis_at_all("] {
+                for (at, _) in joined.match_indices(call) {
+                    let before = joined[..at].chars().next_back();
+                    if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                        || joined[..at].trim_end().ends_with("fn")
+                    {
+                        continue;
+                    }
+                    let rest = joined[at + call.len()..].trim_start();
+                    let key = rest
+                        .strip_prefix('"')
+                        .and_then(|r| r.split_once('"'))
+                        .map(|(k, _)| k);
+                    match key {
+                        Some(k) => {
+                            keys.insert(k.to_owned());
+                        }
+                        None => direct.push(format!("{name}: {call} without a literal output key")),
+                    }
+                }
+            }
+        }
+        println!(
+            "case=basis-lint files={} output_keys={keys:?} listed={}",
+            files.len(),
+            GRADED_OUTPUTS.len()
+        );
+        assert!(
+            direct.is_empty(),
+            "label outputs with basis_for(\"<output>\", family): {direct:?}"
+        );
+        for (output, _) in GRADED_OUTPUTS {
+            assert!(
+                keys.contains(*output),
+                "GRADED_OUTPUTS lists {output}, which no kitchen report writes"
+            );
+        }
     }
 
     #[test]
@@ -5522,6 +6984,26 @@ mod tests {
                 l.water_loss >= test.water_loss_end && l.food_j > 0.0,
                 "{l:?}"
             );
+            // frankensim-jm0o9.1.12.3: the patty's mid-depth and volume-mean temperatures at
+            // removal, beside the first cell `core_k` reports (the face that started on the
+            // plate, in the air since the turn). Coolest and warmest zone.
+            println!(
+                "case=griddle-removal load={k} mid_f={:.1}..{:.1} mean_f={:.1}..{:.1} \
+                 first_cell_f={:.1}..{:.1}",
+                k_to_f(l.removal_mid_k[0]),
+                k_to_f(l.removal_mid_k[1]),
+                k_to_f(l.removal_mean_k[0]),
+                k_to_f(l.removal_mean_k[1]),
+                k_to_f(l.removal_first_cell_k[0]),
+                k_to_f(l.removal_first_cell_k[1]),
+            );
+            for t in [l.removal_mid_k, l.removal_mean_k, l.removal_first_cell_k] {
+                assert!(t[0] <= t[1], "{l:?}");
+                assert!(
+                    t[0] > test.food_t0_k && t[1] < test.setpoint_k + 10.0,
+                    "{l:?}"
+                );
+            }
         }
         let [start, end] = run.test_s;
         println!(

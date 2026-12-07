@@ -2761,7 +2761,20 @@ impl Component for MultiphaseVesselComponent {
                         let xi_target = dm_ffa_target / (3.0 * MOLAR_MASS_FFA_KG_MOL);
                         let xi_max_trig = m_trig / MOLAR_MASS_TRIGLYCERIDE_KG_MOL;
                         let xi_max_h2o = m_h2o_avail / (3.0 * MOLAR_MASS_H2O_KG_MOL);
-                        let d_xi_mol = xi_target.min(xi_max_trig).min(xi_max_h2o).max(0.0);
+                        let capped = xi_target.min(xi_max_trig).min(xi_max_h2o).max(0.0);
+                        // `carried_production`, and so the carried audit, reads a step's extent
+                        // back as the new cumulative less the old. An extent below the
+                        // cumulative's last digit does not survive that difference, so a small
+                        // inflow (a food's first wisp of steam into a vat that has hydrolysed
+                        // before) would fail the audit. The step reacts the extent the
+                        // cumulative records instead: new less old is exact once the extent is
+                        // below the cumulative (the two lie within a factor of two), and it is
+                        // rounded down so no cap is passed.
+                        let mut cumulative = old.cumulative_hydrolysis_mol + capped;
+                        if cumulative - old.cumulative_hydrolysis_mol > capped {
+                            cumulative = f64::from_bits(cumulative.to_bits() - 1);
+                        }
+                        let d_xi_mol = cumulative - old.cumulative_hydrolysis_mol;
 
                         if d_xi_mol > 0.0 {
                             let dm_h2o_rxn = 3.0 * d_xi_mol * MOLAR_MASS_H2O_KG_MOL;
@@ -2779,8 +2792,7 @@ impl Component for MultiphaseVesselComponent {
                             work.m_triglyceride_kg = m_trig;
                             work.m_ffa_kg = m_ffa;
                             work.m_glycerol_kg = m_glyc;
-                            work.cumulative_hydrolysis_mol =
-                                old.cumulative_hydrolysis_mol + d_xi_mol;
+                            work.cumulative_hydrolysis_mol = cumulative;
                         }
                     }
                 }

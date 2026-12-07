@@ -1,0 +1,325 @@
+import "./assemblyExplorer.css";
+import oscillatorUrl from "../../../examples/assemblies/forced_oscillator.fsim?url";
+import wireUrl from "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk?url";
+import thermalUrl from "../../../examples/assemblies/two_body_conduction.fsim?url";
+import aluminumUrl from "../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk?url";
+import contactUrl from "../../../examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk?url";
+import { LIVE_BASE_URL } from "./live/liveAudio";
+import { mountAssemblyInputs, type AssemblyInputControls } from "./live/assemblyInputs.mjs";
+import type { RuntimeInputDescriptor, RuntimeRefusalInfo, SnapshotDescriptor, WindowLedgerSnapshot } from "./live/assemblyRuntime.mjs";
+
+interface State {
+  timeS: number;
+  steps: string;
+  halted: boolean;
+  probes: Float64Array;
+  ledger: WindowLedgerSnapshot;
+}
+interface Ready {
+  inputs: RuntimeInputDescriptor[];
+  descriptor: SnapshotDescriptor;
+  precision: string;
+  chosenRungs: Array<{ part: string; rung: string }>;
+  state: State;
+}
+interface Reply {
+  id: number;
+  ok: boolean;
+  result?: unknown;
+  error?: RuntimeRefusalInfo;
+  state?: State;
+}
+
+class ExplorerClient {
+  private readonly worker = new Worker(LIVE_BASE_URL + "/assembly/explorer-worker.js", { type: "module" });
+  private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private serial = 0;
+  private closed = false;
+
+  constructor(onState: (state: State) => void, onFailure: (message: string) => void) {
+    this.worker.onmessage = (event: MessageEvent<Reply>) => {
+      const reply = event.data;
+      const request = this.pending.get(reply.id);
+      if (!request) return;
+      this.pending.delete(reply.id);
+      if (reply.ok) request.resolve(reply.result);
+      else {
+        if (reply.state) onState(reply.state);
+        request.reject(new Error(reply.error ? reply.error.code + ": " + reply.error.message : "The runtime refused this operation."));
+      }
+    };
+    this.worker.onerror = () => {
+      const message = "The assembly worker could not run. Build the runtime WebAssembly assets, then reload this page.";
+      this.dispose();
+      onFailure(message);
+    };
+    this.worker.onmessageerror = () => {
+      this.dispose();
+      onFailure("The assembly worker returned an unreadable message.");
+    };
+  }
+
+  request<T>(type: string, payload: Record<string, unknown> = {}): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("This assembly session is closed."));
+    const id = ++this.serial;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: (value) => resolve(value as T), reject });
+      try { this.worker.postMessage({ id, type, ...payload }); }
+      catch (error) { this.pending.delete(id); reject(error); }
+    });
+  }
+
+  dispose(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.worker.terminate();
+    for (const request of this.pending.values()) request.reject(new Error("Assembly session closed."));
+    this.pending.clear();
+  }
+}
+
+function element<T extends HTMLElement>(id: string): T {
+  const found = document.getElementById(id);
+  if (!found) throw new Error("Missing assembly explorer element: " + id);
+  return found as T;
+}
+const example = element<HTMLSelectElement>("example");
+const precision = element<HTMLSelectElement>("precision");
+const dt = element<HTMLInputElement>("dt");
+const status = element<HTMLParagraphElement>("status");
+const inputHost = element<HTMLDivElement>("inputs");
+const probeBody = element<HTMLTableSectionElement>("probes");
+const stepButton = element<HTMLButtonElement>("step");
+const runButton = element<HTMLButtonElement>("run");
+const pauseButton = element<HTMLButtonElement>("pause");
+const resetButton = element<HTMLButtonElement>("reset");
+let client: ExplorerClient | null = null;
+let controls: AssemblyInputControls | null = null;
+let ready: Ready | null = null;
+let running = false;
+let busy = false;
+let generation = 0;
+let runGeneration = 0;
+let halted = false;
+let probeRows: Array<{ offset: number; len: number; value: HTMLTableCellElement }> = [];
+
+function say(message: string, error = false): void {
+  status.textContent = message;
+  status.dataset.error = String(error);
+}
+function buttons(): void {
+  stepButton.disabled = !ready || busy || running || halted;
+  runButton.disabled = !ready || busy || running || halted;
+  pauseButton.disabled = !running;
+  resetButton.disabled = !ready || busy || running;
+  dt.disabled = !ready || busy || running;
+}
+function number(value: number | undefined): string {
+  return value !== undefined && Number.isFinite(value) ? Number(value.toPrecision(8)).toString() : "—";
+}
+function display(state: State): void {
+  halted = state.halted;
+  if (halted) running = false;
+  element("time").textContent = number(state.timeS) + " s";
+  element("steps").textContent = state.steps;
+  element("residual").textContent = number(state.ledger.totals.energy_residual_j) + " J";
+  element("dissipated").textContent = number(state.ledger.totals.dissipated_j) + " J";
+  element("entropy").textContent = number(state.ledger.totals.entropy_generated_j_per_k) + " J/K";
+  for (const row of probeRows) {
+    row.value.textContent = Array.from(state.probes.slice(row.offset, row.offset + row.len), number).join(", ");
+  }
+  buttons();
+}
+function rows(descriptor: SnapshotDescriptor): void {
+  probeBody.replaceChildren();
+  probeRows = descriptor.probes.map((probe) => {
+    const tr = document.createElement("tr");
+    const cells = [probe.name, probe.target, "—", probe.unit].map((text) => {
+      const td = document.createElement("td");
+      td.textContent = text;
+      tr.append(td);
+      return td;
+    });
+    probeBody.append(tr);
+    return { offset: probe.offset, len: probe.len, value: cells[2]! };
+  });
+  if (!probeRows.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    td.textContent = "This assembly declares no probes.";
+    tr.append(td);
+    probeBody.append(tr);
+  }
+}
+async function fetchBytes(url: string): Promise<Uint8Array> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("Could not load assembly asset (" + response.status + ").");
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+example.addEventListener("change", () => { element("files").hidden = example.value !== "custom"; });
+element("load").addEventListener("click", () => void load());
+
+async function load(): Promise<void> {
+  const currentGeneration = ++generation;
+  runGeneration += 1;
+  running = false;
+  busy = true;
+  ready = null;
+  halted = false;
+  controls?.dispose();
+  controls = null;
+  client?.dispose();
+  client = null;
+  inputHost.replaceChildren();
+  inputHost.inert = true;
+  probeBody.replaceChildren();
+  probeRows = [];
+  element("assembly-name").textContent = "Loading assembly…";
+  for (const id of ["time", "steps", "residual", "dissipated", "entropy"]) element(id).textContent = "—";
+  buttons();
+  say("Loading the assembly and its material packs…");
+  const selected = example.value;
+  const selectedPrecision = precision.value;
+  try {
+    let assembly: Uint8Array;
+    let packs: Uint8Array[];
+    if (selected === "custom") {
+      const file = element<HTMLInputElement>("assembly-file").files?.[0];
+      if (!file) throw new Error("Choose a .fsim assembly file.");
+      const files = Array.from(element<HTMLInputElement>("pack-files").files ?? []);
+      assembly = new Uint8Array(await file.arrayBuffer());
+      packs = await Promise.all(files.map(async (pack) => new Uint8Array(await pack.arrayBuffer())));
+    } else {
+      const urls = selected === "thermal" ? [thermalUrl, aluminumUrl, contactUrl] : [oscillatorUrl, wireUrl];
+      const loaded = await Promise.all(urls.map(fetchBytes));
+      assembly = loaded[0]!;
+      packs = loaded.slice(1);
+    }
+    if (currentGeneration !== generation) return;
+    dt.value = selected === "thermal" ? "0.05" : "0.001";
+    const next = new ExplorerClient(
+      (state) => { if (currentGeneration === generation) display(state); },
+      (message) => {
+        if (currentGeneration !== generation) return;
+        running = false;
+        ready = null;
+        inputHost.inert = true;
+        say(message, true);
+        buttons();
+      },
+    );
+    client = next;
+    const loaded = await next.request<Ready>("init", { assembly, packs, options: { precision: selectedPrecision } });
+    if (currentGeneration !== generation) return;
+    ready = loaded;
+    rows(loaded.descriptor);
+    element("assembly-name").textContent = loaded.descriptor.assembly + " · " + loaded.precision;
+    controls = mountAssemblyInputs(inputHost, {
+      ready: loaded,
+      async setInput(name, value) {
+        const state = await next.request<State>("setInput", { name, value });
+        if (currentGeneration === generation) display(state);
+      },
+    });
+    inputHost.inert = false;
+    display(loaded.state);
+    say("Ready. Change an input, step once, or run the assembly.");
+  } catch (error) {
+    if (currentGeneration === generation) {
+      client?.dispose();
+      client = null;
+      element("assembly-name").textContent = "Assembly not loaded";
+      say(error instanceof Error ? error.message : String(error), true);
+    }
+  } finally {
+    if (currentGeneration === generation) { busy = false; buttons(); }
+  }
+}
+
+async function advance(count: number): Promise<void> {
+  const current = client;
+  const currentGeneration = generation;
+  if (!current || !ready || busy) return;
+  const dtS = Number(dt.value);
+  if (!(Number.isFinite(dtS) && dtS > 0) || !dt.value.trim()) {
+    running = false;
+    say("Step duration must be a finite, positive number of seconds.", true);
+    buttons();
+    return;
+  }
+  busy = true;
+  buttons();
+  try {
+    const state = await current.request<State>("step", { dtS, count });
+    if (currentGeneration === generation) {
+      display(state);
+      say(running ? "Running. Inputs take effect at the next step." : "Paused at the accepted state.");
+    }
+  } catch (error) {
+    if (currentGeneration === generation) {
+      running = false;
+      say(error instanceof Error ? error.message : String(error), true);
+    }
+  } finally {
+    if (currentGeneration === generation) { busy = false; buttons(); }
+  }
+}
+stepButton.addEventListener("click", () => void advance(1));
+runButton.addEventListener("click", () => {
+  if (!ready || busy || running || halted) return;
+  running = true;
+  const currentRun = ++runGeneration;
+  buttons();
+  const current = client;
+  void (async () => {
+    while (running && current === client && currentRun === runGeneration) {
+      await advance(8);
+      if (running && current === client && currentRun === runGeneration) {
+        await new Promise((resolve) => setTimeout(resolve, 16));
+      }
+    }
+  })();
+});
+pauseButton.addEventListener("click", () => {
+  running = false;
+  runGeneration += 1;
+  say(busy ? "Pausing after the current batch…" : "Paused.");
+  buttons();
+});
+resetButton.addEventListener("click", () => void (async () => {
+  const current = client;
+  const currentGeneration = generation;
+  if (!current || busy || running) return;
+  busy = true;
+  inputHost.inert = true;
+  buttons();
+  try {
+    const state = await current.request<State>("reset");
+    if (currentGeneration === generation) {
+      controls?.resetToDefaults();
+      display(state);
+      say("Reset to the initial state and input defaults.");
+    }
+  } catch (error) {
+    if (currentGeneration === generation) say(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    if (currentGeneration === generation) { busy = false; inputHost.inert = false; buttons(); }
+  }
+})());
+window.addEventListener("pagehide", () => {
+  generation += 1;
+  runGeneration += 1;
+  running = false;
+  busy = false;
+  ready = null;
+  controls?.dispose();
+  controls = null;
+  client?.dispose();
+  client = null;
+  inputHost.inert = true;
+  element("assembly-name").textContent = "Session closed";
+  say("Session closed. Load an assembly to start again.");
+  buttons();
+});

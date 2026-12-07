@@ -168,8 +168,13 @@ impl FoodCard {
 /// A request kept outside the repository (a temporary directory, a build host's scratch) still
 /// finds the cards of the repository it runs in.
 ///
+/// A card no ancestor holds falls back to the build's own copy ([`EMBEDDED_FOOD_CARDS`]), so a
+/// build without the repository (the browser's, which has no file system) still runs the foods
+/// the kitchen uses; a card file on disk always wins, so a native run reads the same bytes.
+///
 /// # Errors
-/// The id is not a plain card name, or no ancestor of either holds the card.
+/// The id is not a plain card name, or no ancestor of either holds the card and the build does
+/// not carry it.
 pub fn find_food_card(start: &Path, id: &str) -> FoodResult<(PathBuf, String)> {
     if id.is_empty()
         || !id
@@ -197,12 +202,72 @@ pub fn find_food_card(start: &Path, id: &str) -> FoodResult<(PathBuf, String)> {
             dir = d.parent();
         }
     }
+    if let Some(text) = embedded_food_card(id) {
+        let path = Path::new("data/matdb/kitchen-v1/foods")
+            .join(id)
+            .join("constitutive.tsv");
+        return Ok((path, text.to_owned()));
+    }
     Err(format!(
         "no data/matdb/kitchen-v1/foods/{id}/constitutive.tsv above `{}` or the working \
-         directory `{}`",
+         directory `{}`, and this build carries only {}",
         start.display(),
-        cwd.display()
+        cwd.display(),
+        EMBEDDED_FOOD_CARDS
+            .iter()
+            .map(|(k, _)| *k)
+            .collect::<Vec<_>>()
+            .join(", ")
     ))
+}
+
+/// `(id, card text)` for each food card in the build, in id order.
+macro_rules! food_cards {
+    ($($id:literal),* $(,)?) => {
+        &[$((
+            $id,
+            include_str!(concat!(
+                "../../../data/matdb/kitchen-v1/foods/",
+                $id,
+                "/constitutive.tsv"
+            )),
+        )),*]
+    };
+}
+
+/// The food cards compiled into the build (bead `frankensim-jm0o9.2.2`), byte for byte the
+/// files under `data/matdb/kitchen-v1/foods/`: the 19 of the 70 that the repository's kitchens,
+/// references and tests name (21,483 bytes of text). [`find_food_card`] falls back to them when
+/// no card file is on disk.
+pub const EMBEDDED_FOOD_CARDS: &[(&str, &str)] = food_cards![
+    "beef-brisket-flat",
+    "beef-ground-80-20-patty",
+    "beef-ribeye-steak",
+    "beef-top-sirloin",
+    "bread-dough-lean-70pct",
+    "carrot-raw",
+    "cheese-cheddar-aged",
+    "chicken-breast-skinless",
+    "chicken-drumstick",
+    "chicken-thigh-skin-on",
+    "chicken-wing-whole",
+    "potato-fry-shoestring-frozen",
+    "potato-russet-fry-cut",
+    "potato-russet-whole",
+    "potato-yukon-gold",
+    "rice-long-grain-cooked",
+    "salmon-atlantic-fillet",
+    "sauce-marinara-tomato",
+    "shrimp-raw-peeled",
+];
+
+/// The build's copy of food card `id`, if it carries one.
+#[must_use]
+pub fn embedded_food_card(id: &str) -> Option<&'static str> {
+    EMBEDDED_FOOD_CARDS
+        .binary_search_by(|(k, _)| (*k).cmp(id))
+        .ok()
+        .map(|i| EMBEDDED_FOOD_CARDS[i].1)
 }
 
 /// Which `fs-porous` preset supplies the closures a food card does not carry.
@@ -368,9 +433,10 @@ pub fn material(
 pub enum Surface {
     /// Nothing crosses the face.
     Insulated,
-    /// Immersed in frying oil at `t_k`; `h_w_m2_k` is the surface coefficient (vigorous
-    /// nucleate boiling while the food releases steam, 700-1100 W/(m^2 K), Farkas, Singh and
-    /// Rumsey 1996).
+    /// Immersed in frying oil at `t_k`; `h_w_m2_k` is the surface coefficient. A fryer passes
+    /// its vat's immersed coefficient, which the food's own steam agitates
+    /// (`kitchen_appliance::FryerRun`); measured nucleate-boiling values while food releases
+    /// steam lie at 700-1100 W/(m^2 K) (Journal of Food Engineering, 1996).
     Oil {
         /// Oil temperature [K].
         t_k: f64,
@@ -826,6 +892,19 @@ impl FoodBody {
             .iter()
             .map(|c| c.temperature_k)
             .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// Volume-mean temperature of the representative body [K]: each cell's temperature weighted
+    /// by its current volume.
+    #[must_use]
+    pub fn volume_mean_k(&self) -> f64 {
+        let cells = &self.state.cells;
+        let total: f64 = cells.iter().map(|c| c.volume_m3).sum();
+        cells
+            .iter()
+            .map(|c| c.volume_m3 * c.temperature_k)
+            .sum::<f64>()
+            / total
     }
 
     /// Temperature `fraction` of the way through the body's volume from its first cell [K],
@@ -1336,6 +1415,44 @@ mod tests {
         assert!(ClosureFamily::parse("fish").is_err());
     }
 
+    /// Every card the build carries is its file byte for byte and parses; the list is in id
+    /// order (the lookup bisects it); a card that is neither on disk nor in the build is refused
+    /// with the list of the cards the build does carry.
+    #[test]
+    fn embedded_food_cards_are_their_files_byte_for_byte() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut bytes = 0;
+        for (i, (id, text)) in EMBEDDED_FOOD_CARDS.iter().enumerate() {
+            let path = root
+                .join("data/matdb/kitchen-v1/foods")
+                .join(id)
+                .join("constitutive.tsv");
+            let file = std::fs::read_to_string(&path).expect("card file");
+            assert_eq!(
+                *text,
+                file,
+                "{id}: the build's copy differs from {}",
+                path.display()
+            );
+            FoodCard::parse(id, text).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(embedded_food_card(id), Some(*text), "{id}");
+            if i > 0 {
+                assert!(EMBEDDED_FOOD_CARDS[i - 1].0 < *id, "{id} is out of order");
+            }
+            bytes += text.len();
+        }
+        println!(
+            "case=embedded-food-cards cards={} bytes={bytes}",
+            EMBEDDED_FOOD_CARDS.len()
+        );
+        assert_eq!(embedded_food_card("no-such-food"), None);
+        let err = find_food_card(Path::new("."), "no-such-food").unwrap_err();
+        assert!(
+            err.contains("this build carries only beef-brisket-flat, "),
+            "{err}"
+        );
+    }
+
     /// Water-like constant-property slab, conduction only.
     fn conduction_material() -> PorousMaterialSpec {
         let mut mat = PorousMaterialSpec::potato_fry().expect("preset");
@@ -1443,6 +1560,294 @@ mod tests {
             "centre {} K vs series {exact} K (Fo {fo}, Bi {bi}): {err}",
             body.core_k()
         );
+    }
+
+    /// A sphere of radius R heated through a face with Bi = hR/k (the face conductance over the
+    /// interior's): the mean of theta over the ball r < `r1` (`r1` = 0 is the centre), theta =
+    /// sum C_n exp(-z_n^2 Fo) 3 (sin x - x cos x) / x^3 with Fo = alpha t / R^2 and
+    /// x = z_n r1 / R, where 1 - z cot z = Bi and C_n = 4 (sin z - z cos z) / (2 z - sin 2 z)
+    /// (the classical series for a sphere with a convective face; the ball mean integrates
+    /// sin(z r/R)/(z r/R) over the ball). Below x = 1e-3 the ball factor is its Taylor series,
+    /// 1 - x^2/10 + x^4/280, where the closed form would lose digits to cancellation.
+    fn sphere_ball_theta(bi: f64, fo: f64, r1_over_r: f64) -> f64 {
+        let pi = std::f64::consts::PI;
+        let mut sum = 0.0;
+        for n in 1..=80 {
+            let (mut lo, mut hi) = (f64::from(n - 1) * pi + 1e-12, f64::from(n) * pi - 1e-12);
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if 1.0 - mid / mid.tan() < bi {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let z = 0.5 * (lo + hi);
+            let x = z * r1_over_r;
+            let ball = if x < 1e-3 {
+                let x2 = x * x;
+                1.0 - x2 / 10.0 + x2 * x2 / 280.0
+            } else {
+                3.0 * (x.sin() - x * x.cos()) / (x * x * x)
+            };
+            sum += 4.0 * (z.sin() - z * z.cos()) / (2.0 * z - (2.0 * z).sin())
+                * (-z * z * fo).exp()
+                * ball;
+        }
+        sum
+    }
+
+    /// The dimensionless time Fo = alpha t / R^2 at which the ball mean falls to `theta`.
+    fn sphere_fo_at(bi: f64, theta: f64, r1_over_r: f64) -> f64 {
+        let (mut lo, mut hi) = (1e-6, 10.0);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if sphere_ball_theta(bi, mid, r1_over_r) > theta {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// Steps `body` with every face at `surface` until its first cell reaches `target_k`; the
+    /// crossing time [s], interpolated within the step.
+    fn first_cell_crossing_s(
+        body: &mut FoodBody,
+        surface: Surface,
+        p_pa: f64,
+        dt: f64,
+        target_k: f64,
+    ) -> f64 {
+        with_cx(|cx| {
+            let (mut t, mut before) = (0.0, body.core_k());
+            while t < 7_200.0 {
+                body.step(dt, Boundary::all(surface, p_pa), cx)
+                    .expect("step");
+                t += dt;
+                let now = body.core_k();
+                if now >= target_k {
+                    return t - dt * (now - target_k) / (now - before);
+                }
+                before = now;
+            }
+            panic!("the first cell did not reach {target_k} K in two hours");
+        })
+    }
+
+    /// The first cell's outer radius over the piece's: the graded cells grow inward from the
+    /// 0.25 mm surface cell, so the first cell is a ball, not a point.
+    fn first_cell_radius_fraction(body: &FoodBody, radius_m: f64) -> f64 {
+        let v = body.solver().initial_cell_volumes();
+        let total: f64 = v.iter().sum();
+        let sphere = 4.0 / 3.0 * std::f64::consts::PI * radius_m.powi(3);
+        assert!(
+            (total - sphere).abs() <= 1e-9 * sphere,
+            "{total} vs {sphere}"
+        );
+        (v[0] / total).cbrt()
+    }
+
+    /// Thermal diffusivity [m^2/s] the solver itself evaluates for the body's first cell at
+    /// `t_k`: k V / C_app (the cell's conductivity over its apparent heat capacity per volume).
+    fn solver_alpha(body: &FoodBody, t_k: f64) -> f64 {
+        let cell = &body.state().cells[0];
+        let solver = body.solver();
+        solver.cell_thermal_conductivity_w_m_k(cell, t_k) * cell.volume_m3
+            / solver.cell_heat_capacity_j_k(cell, t_k)
+    }
+
+    // frankensim-jm0o9.1.12.1's sphere: the oven's yukon potato with its face held at the site's
+    // saturation temperature. Inputs only (the F2861 steam heavy-load request's piece radius,
+    // start temperature and site pressure); no measured outcome is read.
+    const SPHERE_RADIUS_M: f64 = 0.025_061_172_493_451_026;
+    const SPHERE_T0_K: f64 = 297.122_222_222_222_2;
+    const SPHERE_P_SITE_PA: f64 = 99_559.670_796_832_81;
+    const SPHERE_FACE_K: f64 = 372.63;
+    const SPHERE_H_C: f64 = 1.0e5;
+
+    /// Steps `body` with its face held at the site's saturation temperature until its first cell
+    /// reaches 195 F, and returns that time over the analytic series' time for the mean over the
+    /// same ball at diffusivity `alpha`. The true centre's series time is logged beside it.
+    fn sphere_ratio(stage: &str, cells: usize, dt: f64, body: &mut FoodBody, alpha: f64) -> f64 {
+        let target_k = (195.0 - 32.0) / 1.8 + 273.15;
+        let theta = (target_k - SPHERE_FACE_K) / (SPHERE_T0_K - SPHERE_FACE_K);
+        let face = Surface::Contact {
+            t_k: SPHERE_FACE_K,
+            h_c_w_m2_k: SPHERE_H_C,
+        };
+        // Bi from the solver's conductivity at the run's mean temperature; at Bi of a few
+        // thousand the series barely depends on it.
+        let k = body.solver().cell_thermal_conductivity_w_m_k(
+            &body.state().cells[0],
+            0.5 * (SPHERE_T0_K + SPHERE_FACE_K),
+        );
+        let bi = SPHERE_H_C * SPHERE_RADIUS_M / k;
+        let r1 = first_cell_radius_fraction(body, SPHERE_RADIUS_M);
+        let t_model = first_cell_crossing_s(body, face, SPHERE_P_SITE_PA, dt, target_k);
+        let r2 = SPHERE_RADIUS_M * SPHERE_RADIUS_M;
+        let t_ball = sphere_fo_at(bi, theta, r1) * r2 / alpha;
+        let t_centre = sphere_fo_at(bi, theta, 0.0) * r2 / alpha;
+        let ratio = t_model / t_ball;
+        println!(
+            "case=fixed-face-sphere stage={stage} cells={cells} dt_s={dt} \
+             first_cell_r_mm={:.3} bi={bi:.0} alpha_m2_s={alpha:.6e} t_model={t_model:.1} \
+             t_analytic={t_ball:.1} t_analytic_centre={t_centre:.1} ratio={ratio:.5}",
+            r1 * SPHERE_RADIUS_M * 1e3
+        );
+        ratio
+    }
+
+    /// Step 1's run: constant properties (the conduction material) on `cells` cells, against the
+    /// series at the solver's own alpha (k V / C_app at the start).
+    fn constant_sphere_ratio(cells: usize, dt: f64) -> f64 {
+        let mut body = FoodBody::from_material(
+            conduction_material(),
+            FoodGeometry::Sphere {
+                radius_m: SPHERE_RADIUS_M,
+            },
+            cells,
+            SPHERE_T0_K,
+            1.0,
+            Vec::new(),
+        )
+        .expect("body");
+        let alpha = solver_alpha(&body, SPHERE_T0_K);
+        sphere_ratio("constant", cells, dt, &mut body, alpha)
+    }
+
+    /// Step 2's run: the yukon card as the oven runs it (12 cells, 1 s), against the series at
+    /// alpha averaged over the run's temperatures from the solver's own properties.
+    fn potato_sphere_ratio() -> f64 {
+        let yukon = FoodSpec {
+            card: FoodCard::parse(
+                "potato-yukon-gold",
+                embedded_food_card("potato-yukon-gold").expect("embedded yukon card"),
+            )
+            .expect("card"),
+            family: ClosureFamily::PlantTissue,
+            geometry: FoodGeometry::Sphere {
+                radius_m: SPHERE_RADIUS_M,
+            },
+            n_cells: 12,
+        };
+        let mut body = FoodBody::new(&yukon, SPHERE_T0_K, 0.068_5).expect("yukon body");
+        let temps: Vec<f64> = (0..=15)
+            .map(|i| SPHERE_T0_K + (SPHERE_FACE_K - SPHERE_T0_K) * f64::from(i) / 15.0)
+            .collect();
+        let alphas: Vec<f64> = temps.iter().map(|&t| solver_alpha(&body, t)).collect();
+        let mean = alphas.windows(2).map(|w| 0.5 * (w[0] + w[1])).sum::<f64>() / 15.0;
+        println!(
+            "case=fixed-face-sphere stage=potato-properties alpha_start={:.6e} alpha_face={:.6e} \
+             alpha_mean={mean:.6e}",
+            alphas[0], alphas[15]
+        );
+        sphere_ratio("potato", 12, 1.0, &mut body, mean)
+    }
+
+    /// frankensim-jm0o9.1.12.1, step 1 (a solver check): the food solver's first cell against
+    /// the analytic series' mean over the same ball, at constant properties. Refined to 192
+    /// cells at 0.1 s the solver is within 1 % of the series, and its error falls as the grid is
+    /// refined from the oven's 12 cells through 48 to 192. The oven's own resolution is held to
+    /// 1 % by the next test. Step 2 (the potato card) is the ignored test after it.
+    #[test]
+    fn fixed_face_sphere_converges_to_the_analytic_series() {
+        let errors: Vec<f64> = [(12, 1.0), (48, 0.25), (192, 0.1)]
+            .into_iter()
+            .map(|(cells, dt)| (constant_sphere_ratio(cells, dt) - 1.0).abs())
+            .collect();
+        assert!(errors[2] < 0.01, "step 1 at 192 cells: errors {errors:?}");
+        assert!(
+            errors[0] > errors[1] && errors[1] > errors[2],
+            "step 1 does not converge with the grid: errors {errors:?}"
+        );
+    }
+
+    /// frankensim-jm0o9.1.12.1, step 1 at the oven's resolution (12 cells, 1 s): within 1 % of
+    /// the series. With each node at its cell's face midpoint the oven's graded grid (a 6.6 mm
+    /// centre ball) crossed about 4 % late; fs-porous now puts nodes at volume centroids.
+    #[test]
+    fn fixed_face_sphere_at_the_ovens_resolution_is_within_one_percent() {
+        let ratio = constant_sphere_ratio(12, 1.0);
+        assert!((ratio - 1.0).abs() < 0.01, "step 1 at 12 cells: {ratio}");
+    }
+
+    /// frankensim-jm0o9.1.12.1, step 2 (a constitutive sensitivity): the yukon card's
+    /// temperature-dependent properties, within 3 % of the series at the run's averaged alpha.
+    /// Open: with step 1 passing, the potato reaches the end point about 8.4 % sooner than the
+    /// series at its averaged alpha (0.9165 at 12 cells, 0.9159 at 48), a gap the grid does not
+    /// move, so it is constitutive and still to be diagnosed.
+    #[test]
+    #[ignore = "frankensim-jm0o9.1.12.1 is open: step 2 misses by about 8 %, a constitutive gap"]
+    fn fixed_face_potato_sphere_is_within_three_percent() {
+        let ratio = potato_sphere_ratio();
+        assert!((ratio - 1.0).abs() < 0.03, "step 2: {ratio}");
+    }
+
+    /// The volume mean is the cells' volume-weighted mean: the start temperature on a uniform
+    /// body, between the coldest and warmest cell once one face is heated, and not the first
+    /// cell or the mid-depth reading. It is checked against an independent route to the same
+    /// number: one material at constant properties has a heat capacity proportional to volume,
+    /// so the volume-weighted mean rises by the heat through the face over the body's heat
+    /// capacity. Pore water evaporating into the 1 % gas fraction takes about 1e-4 of the heat,
+    /// inside the 1e-3 tolerance.
+    #[test]
+    fn volume_mean_is_the_volume_weighted_cell_mean() {
+        const LOAD_KG: f64 = 1.0;
+        let mut body = FoodBody::from_material(
+            conduction_material(),
+            FoodGeometry::Slab {
+                thickness_m: 0.02,
+                area_m2: 1.0e-2,
+                both_faces: false,
+            },
+            20,
+            290.0,
+            LOAD_KG,
+            Vec::new(),
+        )
+        .expect("body");
+        assert!((body.volume_mean_k() - 290.0).abs() < 1e-9);
+        let heat_in_j = with_cx(|cx| {
+            let mut heat_in_j = 0.0;
+            for _ in 0..60 {
+                let boundary = Boundary {
+                    inner: Surface::Contact {
+                        t_k: 350.0,
+                        h_c_w_m2_k: 500.0,
+                    },
+                    outer: Surface::Insulated,
+                    p_pa: STANDARD_ATMOSPHERE_PA,
+                };
+                heat_in_j += body.step(5.0, boundary, cx).expect("step").heat_in_j;
+            }
+            heat_in_j
+        });
+        let state = body.state();
+        // The step's heat is the load's; the solver's cells are one representative body.
+        let body_heat_j = heat_in_j * state.initial_mass_kg / LOAD_KG;
+        let body_c_j_k: f64 = state
+            .cells
+            .iter()
+            .map(|c| body.solver().cell_heat_capacity_j_k(c, c.temperature_k))
+            .sum();
+        let rise_from_heat_k = body_heat_j / body_c_j_k;
+        let mean = body.volume_mean_k();
+        println!(
+            "case=volume-mean mean_k={mean:.3} rise_k={:.4} rise_from_heat_k={rise_from_heat_k:.4} \
+             first_cell_k={:.3} mid_k={:.3} coldest_k={:.3}",
+            mean - 290.0,
+            body.core_k(),
+            body.slab_temperature_at_k(0.5),
+            body.coldest_k()
+        );
+        assert!(
+            ((mean - 290.0) - rise_from_heat_k).abs() < 1e-3 * rise_from_heat_k,
+            "volume mean rise {} K against {rise_from_heat_k} K from the heat in",
+            mean - 290.0
+        );
+        assert!(body.coldest_k() < mean && mean < body.core_k());
     }
 
     fn potato_fry(n: usize) -> FoodSpec {

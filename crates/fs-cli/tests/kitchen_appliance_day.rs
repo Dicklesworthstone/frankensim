@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fs_cli::kitchen_appliance::{
-    DayAppliance, DayTrace, FRYPOT_SHEET_14GA_M, FoodLoad, FryerSpec, INCH_M, LB_KG, OperatingDay,
-    PotSpec, f_to_k, k_to_f, run_day, with_cx,
+    BurnerFuel, BurnerStyle, DayAppliance, DayTrace, FRYPOT_SHEET_14GA_M, FoodLoad, FryerSpec,
+    HobBurner, INCH_M, LB_KG, OperatingDay, PanBase, PanMaterial, PotSpec, f_to_k, k_to_f, run_day,
+    with_cx,
 };
 use fs_cli::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use fs_multiphase::OilCardV1;
@@ -69,7 +70,6 @@ fn frozen_load(at_s: f64, basket: usize, lb: f64) -> FoodLoad {
         food: fries(),
         mass_kg: lb * LB_KG,
         t0_k: f_to_k(0.0),
-        h_w_m2_k: 900.0,
     }
 }
 
@@ -303,22 +303,75 @@ fn sixteen_hour_days_for_fryer_gas_and_induction() {
     let mut g = day(16.0 * HOUR, 10.0);
     g.on = vec![(1.0 * HOUR, 7.0 * HOUR)];
     g.settings = vec![(0.0, 1.0), (1.0 * HOUR + 1_200.0, 0.1)];
-    let gas = DayAppliance::GasHob {
+    let gas_hob = |burner| DayAppliance::GasHob {
         input_hhv_w: 29_296.0 * 1_055.055_852_62 / 3_600.0,
         pilot_hhv_w: 576.0 * 1_055.055_852_62 / 3_600.0,
         pot: stock_pot(),
+        burner,
     };
-    let gas_day = run("gas-open-top-16h", &gas, &g);
+    let gas_day = run("gas-open-top-16h", &gas_hob(HobBurner::default()), &g);
     assert!(
         gas_day.totals.standby_gas_therm > 0.0,
         "the pilot burns while off"
     );
     assert!(gas_day.totals.flue_kwh > 0.0);
 
+    // The same day on each other burner head and fuel `fs-gas` models (ungraded: no reference
+    // measured them). Each fires the same input, so its heat into the pot, how soon the pot
+    // boils and what its exhaust carries come from its own flame and heat transfer. Printed, not
+    // asserted: these are model outputs with nothing measured to hold them to.
+    for (case, style, fuel) in [
+        (
+            "gas-open-top-propane-16h",
+            BurnerStyle::OpenTop,
+            BurnerFuel::Propane,
+        ),
+        ("gas-sealed-16h", BurnerStyle::Sealed, BurnerFuel::Methane),
+        (
+            "gas-infrared-16h",
+            BurnerStyle::Infrared,
+            BurnerFuel::Methane,
+        ),
+        (
+            "gas-infrared-propane-16h",
+            BurnerStyle::Infrared,
+            BurnerFuel::Propane,
+        ),
+    ] {
+        let day = run(case, &gas_hob(HobBurner { style, fuel }), &g);
+        let (a, b) = (gas_day.totals, day.totals);
+        let (xa, xb) = (
+            a.burner_exhaust.expect("an open top's exhaust"),
+            b.burner_exhaust.expect("a gas hob's exhaust"),
+        );
+        println!(
+            "case={case}-against-open-top therm={:.4}->{:.4} preheat_kwh={:.3}->{:.3} \
+             pot_kwh={:.3}->{:.3} boiled_kg={:.3}->{:.3} co2_kg={:.3}->{:.3} \
+             h2o_kg={:.3}->{:.3}",
+            a.gas_therm,
+            b.gas_therm,
+            a.preheat_kwh,
+            b.preheat_kwh,
+            a.food_kwh,
+            b.food_kwh,
+            a.boiled_off_kg,
+            b.boiled_off_kg,
+            xa.co2_kg,
+            xb.co2_kg,
+            xa.h2o_kg,
+            xb.h2o_kg,
+        );
+        assert!(xb.co2_kg > 0.0 && xb.h2o_kg > 0.0, "{case}: {xb:?}");
+        assert!(
+            b.food_kwh > 0.0 && b.boiled_off_kg > 0.0,
+            "{case}: the pot boiled"
+        );
+    }
+
     // Induction: hold a pot of water at 185 F for sauces, 3 K proportional band.
     let mut i = day(16.0 * HOUR, 10.0);
     i.setpoints = vec![(0.0, f_to_k(185.0))];
-    let induction = DayAppliance::InductionHob {
+    let induction_on = |material| DayAppliance::InductionHob {
         input_w: 2_600.0,
         supply_v: 208.0,
         band_k: 3.0,
@@ -326,12 +379,51 @@ fn sixteen_hour_days_for_fryer_gas_and_induction() {
             emissivity: 0.17,
             ..stock_pot()
         },
+        pan: PanBase {
+            material,
+            diameter_m: None,
+        },
     };
-    let induction_day = run("induction-hold-16h", &induction, &i);
+    let induction_day = run(
+        "induction-hold-16h",
+        &induction_on(PanMaterial::TriPlyStainless),
+        &i,
+    );
     let held = induction_day.mean_over(&induction_day.medium_k, 4.0 * HOUR, 16.0 * HOUR);
     assert!(
         (held - f_to_k(185.0)).abs() < 3.0,
         "the hob holds its setpoint, {:.1} F",
         k_to_f(held)
     );
+
+    // The same hold on a cast-iron pan (ungraded: no reference measured it). It holds the same
+    // setpoint; the coil's coupling with the pan sets what the hold draws. A pure aluminium pan
+    // trips the inverter's cutout, so its day is refused, naming the pan.
+    let iron_day = run(
+        "induction-hold-cast-iron-16h",
+        &induction_on(PanMaterial::CastIron),
+        &i,
+    );
+    let iron_held = iron_day.mean_over(&iron_day.medium_k, 4.0 * HOUR, 16.0 * HOUR);
+    println!(
+        "case=induction-hold-cast-iron-against-tri-ply kwh={:.3}->{:.3} preheat_kwh={:.3}->{:.3} \
+         held_f={:.2}->{:.2}",
+        induction_day.totals.electric_kwh,
+        iron_day.totals.electric_kwh,
+        induction_day.totals.preheat_kwh,
+        iron_day.totals.preheat_kwh,
+        k_to_f(held),
+        k_to_f(iron_held)
+    );
+    assert!(
+        (iron_held - f_to_k(185.0)).abs() < 3.0,
+        "the hob holds its setpoint under cast iron, {:.1} F",
+        k_to_f(iron_held)
+    );
+    let err = with_cx(1_361, |cx| {
+        run_day(&induction_on(PanMaterial::PureAluminum), &i, cx)
+    })
+    .expect_err("a pure aluminium pan trips the cutout");
+    println!("case=induction-hold-pure-aluminium refused={err}");
+    assert!(err.starts_with("pure aluminium pan: "), "{err}");
 }

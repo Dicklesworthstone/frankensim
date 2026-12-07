@@ -328,7 +328,7 @@ export class LabHud {
       );
       setKpi(
         3,
-        s.deglaze_liquid_g > 0.5 ? `Nukiyama (${BOIL_REGIME_NAMES[boilCode]})` : "Hood C&C / WBGT",
+        s.deglaze_liquid_g > 0.5 ? `Nukiyama (${BOIL_REGIME_NAMES[boilCode]})` : "Hood capture / WBGT",
         s.deglaze_liquid_g > 0.5
           ? `${(s.boiling_flux_kw_m2 ?? 0).toFixed(0)} kW/m² · ${s.vapor_released_g.toFixed(0)}g`
           : `${((s.hood_capture_eff ?? 0.95) * 100).toFixed(0)}% · ${(s.cook_wbgt_c ?? 22).toFixed(1)}°C`,

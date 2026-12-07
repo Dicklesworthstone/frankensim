@@ -1,575 +1,382 @@
-// Generic assembly runtime Worker (ES module Worker, bead 3gc12.11.9).
+// Generic .fsim assembly worker for AssemblyDrumClient.
+// All physics, microphones, input admission and checkpoints belong to
+// fs-runtime-wasm. This worker only loads assets, paces the shared audio sink,
+// selects pressure channels and publishes the runtime's own probes and ledger.
 //
-// Runs any admitted FrankenSim `.fsim` assembly through the generic
-// `fs-runtime-wasm` (`WasmRuntime`) binding with ZERO instrument-specific
-// engine crate and ZERO hard-coded snapshot offsets: every input and probe
-// offset is discovered dynamically from `inputs()` and `probes()`.
-//
-// Streams Float32 audio directly to the shared `fs-live-sink` AudioWorklet
-// using the exact same MessagePort protocol as `/live/drum/worker.js`.
-//
-// Main thread -> worker:
-//   { type: 'init', sampleRate, port, assemblyUrl?, packUrls?, precision?,
-//     rungIndex?, seedOverride?, batterProbe?, resonantProbe?, fullScalePa?,
-//     monitor?, targetMs?, adaptiveTarget?, snapshotHz?, autoStrike? }
-//   { type: 'cmd', id?, name, args? }
-//     names: strike | reset | setInput | setMonitor | setTargetMs | setSnapshotHz | info | dispose
-//
-// Worker -> main thread:
-//   { type: 'ready', assemblyUrl, precision, chosenRungs, inputs, descriptor,
-//     sampleRateHz, fullScalePa, batterProbe, resonantProbe, monitor, buildMs }
-//   { type: 'snapshot', timeS, steps, probes, ledger, peakPa, renderedFrames, aheadMs }
-//   { type: 'stats', realtimeFactor, worstChunkMs, queuedMs, targetMs, targetRaises,
-//     underruns, underrunFrames, renderedFrames, playedFrames, monitor, halted }
-//   { type: 'strike', id?, outcome: 'retriggered' }
-//   { type: 'done', id, name }
-//   { type: 'error', id?, command?, code, message }
+// init: { sampleRate, port, assemblyUrl?, packUrls?, precision?, rungIndex?,
+//         seedOverride?, batterProbe?, resonantProbe?, fullScalePa?, monitor?,
+//         targetMs?, adaptiveTarget?, snapshotHz?, autoStrike? }
+// cmd:  { id?, name: 'strike'|'reset'|'setInput'|'setMonitor'|'dispose', args? }
+// Replies follow src/live/assemblyDrumClient.ts. Reset rewinds and waits silently;
+// strike replays the initial assembly with the currently selected input values.
 
-const OUTPUT_RATE = 48_000;
+import { AssemblyRuntimeSession, DRUM_STRIKE_ASSETS } from './assemblyRuntime.mjs';
+
+const RATE = DRUM_STRIKE_ASSETS.sampleRateHz;
 const CHUNK = 128;
 const MAX_EXTRAPOLATED_FRAMES = 512;
+const MONITORS = ['batter', 'resonant', 'split', 'sum'];
 
-const DEFAULT_ASSEMBLY_URL = './drum_strike.fsim';
-const DEFAULT_PACK_URLS = [
-  './head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk',
-  './stick-hickory-shagbark-fpl-gtr282.fsmatpk',
-  './nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk',
-];
-
-let wasmModule = null;
-let rt = null;
-let initialCheckpoint = null;
-let descriptor = null;
-let inputs = [];
-let probeByName = new Map();
-let stagedInputs = new Map();
-let snapBuf = null;
+let phase = 'new';
+let session = null;
 let sinkPort = null;
-let sampleRate = OUTPUT_RATE;
-let dtS = 1 / OUTPUT_RATE;
-let fullScalePa = 50;
-let batterProbeName = 'mb';
-let resonantProbeName = 'mr';
-let assemblyUrl = DEFAULT_ASSEMBLY_URL;
+let timer = null;
+let playing = false;
 let monitor = 'batter';
-let armed = false;
-
-let targetFrames = Math.round(0.012 * OUTPUT_RATE);
+let batterProbe = DRUM_STRIKE_ASSETS.batterProbe;
+let resonantProbe = DRUM_STRIKE_ASSETS.resonantProbe;
+let fullScalePa = DRUM_STRIKE_ASSETS.fullScalePa;
+let targetFrames = Math.round(0.012 * RATE);
 let adaptiveTarget = true;
-let targetRaises = 0;
-let underrunsAtLastStats = 0;
 let snapshotIntervalMs = 1000 / 30;
-let timer = 0;
+let epoch = 0;
 let sentTotal = 0;
 let rendered = 0;
-let level = { queuedFrames: 0, receivedFrames: 0, playedFrames: 0, underruns: 0, underrunFrames: 0, at: 0 };
-let epoch = 0;
-let lastSnapshotAt = 0;
-let lastStatsAt = 0;
+let level = { queuedFrames: 0, receivedFrames: 0, playedFrames: 0, underruns: 0, underrunFrames: 0, at: null };
+let targetRaises = 0;
+let underrunsAtLastStats = 0;
+let lastSnapshotAt = -Infinity;
+let lastStatsAt = -Infinity;
 let windowWallMs = 0;
 let windowAudioMs = 0;
 let worstChunkMs = 0;
-let peakSinceSnapshot = [0, 0];
+let peakPa = [0, 0];
 let halted = null;
+const selectedInputs = new Map();
 
-const post = (message, transfer) => self.postMessage(message, transfer ?? []);
-
-function parseRefusal(raw) {
-  const text = raw instanceof Error ? raw.message : String(raw ?? '');
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === 'object' && typeof parsed.code === 'string') {
-      return {
-        code: parsed.code,
-        stage: typeof parsed.stage === 'string' ? parsed.stage : 'runtime',
-        message: typeof parsed.message === 'string' ? parsed.message : text,
-      };
-    }
-  } catch {
-    // plain text error
-  }
-  return { code: 'worker_error', stage: 'runtime', message: text };
-}
+const post = (message) => self.postMessage(message);
+const refusal = (code, message) => Object.assign(new Error(message), { code });
 
 function fail(error, extra = {}) {
-  const r = error && typeof error.code === 'string'
-    ? { code: error.code, message: error.message ?? String(error) }
-    : parseRefusal(error);
-  post({ type: 'error', code: r.code, message: r.message, ...extra });
+  if (phase === 'disposed') return;
+  post({
+    type: 'error',
+    code: String(error?.code ?? 'worker_error'),
+    message: String(error?.message ?? error),
+    ...(error?.stage ? { stage: String(error.stage) } : {}),
+    ...extra,
+  });
 }
 
-function framePacks(packs) {
-  const lengths = new Uint32Array(packs.length);
-  let total = 0;
-  for (let i = 0; i < packs.length; i += 1) {
-    lengths[i] = packs[i].byteLength;
-    total += packs[i].byteLength;
+function checkMonitor(value) {
+  if (!MONITORS.includes(value)) {
+    throw refusal('bad_parameter', 'monitor must be batter, resonant, split or sum');
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (let i = 0; i < packs.length; i += 1) {
-    bytes.set(packs[i], offset);
-    offset += packs[i].byteLength;
+  return value;
+}
+
+function assetUrl(value, fallback, label) {
+  const url = value ?? fallback;
+  if (typeof url !== 'string' || url.length === 0) {
+    throw refusal('bad_parameter', label + ' must be a non-empty URL');
   }
-  return { bytes, lengths };
+  return url;
 }
 
 async function fetchBytes(url) {
-  const resolved = new URL(url, import.meta.url);
-  const resp = await fetch(resolved);
-  if (!resp.ok) {
-    throw Object.assign(new Error(`failed to fetch ${url}: HTTP ${resp.status}`), { code: 'asset_fetch' });
+  let response;
+  try {
+    response = await fetch(url);
+  } catch (error) {
+    throw refusal('asset_load', 'could not fetch ' + url + ': ' + String(error?.message ?? error));
   }
-  return new Uint8Array(await resp.arrayBuffer());
+  if (!response.ok) {
+    throw refusal('asset_load', 'could not fetch ' + url + ' (HTTP ' + response.status + ')');
+  }
+  try {
+    return new Uint8Array(await response.arrayBuffer());
+  } catch (error) {
+    throw refusal('asset_load', 'could not read ' + url + ': ' + String(error?.message ?? error));
+  }
 }
 
-async function loadWasm() {
-  if (wasmModule) return wasmModule;
-  const mod = await import('./fs_runtime_wasm.js');
-  if (typeof mod.default === 'function') {
-    await mod.default();
+async function loadRuntime() {
+  try {
+    const module = await import('./fs_runtime_wasm.js');
+    await module.default();
+    return module.WasmRuntime;
+  } catch (error) {
+    throw refusal('wasm_load', 'could not load fs-runtime-wasm: ' + String(error?.message ?? error));
   }
-  wasmModule = mod;
-  return mod;
 }
 
 function estimateQueue(now) {
-  const inFlight = sentTotal - level.receivedFrames;
-  const sinceReport = level.at > 0 ? ((now - level.at) * sampleRate) / 1000 : 0;
-  const consumed = Math.min(sinceReport, MAX_EXTRAPOLATED_FRAMES);
-  return Math.max(0, level.queuedFrames + inFlight - consumed);
+  const inFlight = Math.max(0, sentTotal - level.receivedFrames);
+  // A suspended AudioContext stops reporting. Extrapolate only a bounded
+  // distance, then stop computing until its playback clock starts again.
+  const sinceReport = level.at === null ? 0 : Math.max(0, ((now - level.at) * RATE) / 1000);
+  return Math.max(0, level.queuedFrames + inFlight - Math.min(sinceReport, MAX_EXTRAPOLATED_FRAMES));
 }
 
 function restartStream() {
   epoch += 1;
   sinkPort.postMessage({ type: 'flush', epoch, primeFrames: Math.max(0, targetFrames - CHUNK) });
-  level = { queuedFrames: 0, receivedFrames: sentTotal, playedFrames: 0, underruns: 0, underrunFrames: 0, at: 0 };
+  level = { queuedFrames: 0, receivedFrames: sentTotal, playedFrames: 0, underruns: 0, underrunFrames: 0, at: null };
   rendered = 0;
-  underrunsAtLastStats = 0;
+  peakPa = [0, 0];
   halted = null;
-  peakSinceSnapshot = [0, 0];
+  underrunsAtLastStats = 0;
+  windowWallMs = 0;
+  windowAudioMs = 0;
+  worstChunkMs = 0;
+  lastSnapshotAt = -Infinity;
+  lastStatsAt = -Infinity;
+}
+
+function halt(error) {
+  playing = false;
+  if (halted) return;
+  halted = {
+    code: String(error?.code ?? 'runtime_error'),
+    stage: String(error?.stage ?? 'render'),
+    message: String(error?.message ?? error),
+  };
+  fail(halted);
+}
+
+function renderChunk() {
+  const first = new Float32Array(CHUNK);
+  const second = new Float32Array(CHUNK);
+  const start = performance.now();
+  const result = session.renderDualProbeBlock(
+    batterProbe, resonantProbe, DRUM_STRIKE_ASSETS.dtS, first, second, fullScalePa,
+  );
+  const elapsed = performance.now() - start;
+  windowWallMs += elapsed;
+  windowAudioMs += (result.frames * 1000) / RATE;
+  worstChunkMs = Math.max(worstChunkMs, elapsed);
+  peakPa[0] = Math.max(peakPa[0], result.peakFirst);
+  peakPa[1] = Math.max(peakPa[1], result.peakSecond);
+
+  let channels;
+  if (monitor === 'split') channels = [first, second];
+  else if (monitor === 'resonant') channels = [second];
+  else if (monitor === 'sum') {
+    // Declared electrical sum with unit gains; no limiter or resampling.
+    for (let i = 0; i < CHUNK; i += 1) first[i] += second[i];
+    channels = [first];
+  } else channels = [first];
+
+  // Finite native f64 pressure can still overflow a Float32 output or its
+  // electrical sum. Refuse the block before handing non-finite samples to audio.
+  if (channels.some((channel) => channel.some((value) => !Number.isFinite(value)))) {
+    for (const channel of channels) channel.fill(0);
+    halt(refusal('non-finite-audio', 'pressure normalization or channel sum exceeded finite Float32 audio'));
+  } else if (result.refusal) {
+    halt(result.refusal);
+  }
+  sinkPort.postMessage({ type: 'audio', channels }, channels.map((channel) => channel.buffer));
+  sentTotal += CHUNK;
+  rendered += result.frames;
+}
+
+function publishSnapshot(now) {
+  const named = session.readNamedProbes();
+  const probes = Object.fromEntries(Object.entries(named).map(
+    ([name, value]) => [name, typeof value === 'number' ? value : Array.from(value)],
+  ));
+  post({
+    type: 'snapshot', timeS: session.timeS(), steps: Number(session.steps()),
+    probes, ledger: session.ledger(), peakPa: [...peakPa], renderedFrames: rendered,
+    aheadMs: (estimateQueue(now) * 1000) / RATE,
+  });
+  peakPa = [0, 0];
+}
+
+function publishStats(now) {
+  if (playing && adaptiveTarget && level.underruns > underrunsAtLastStats && targetFrames < 0.04 * RATE) {
+    targetFrames = Math.min(Math.round(0.04 * RATE), targetFrames + Math.round(0.004 * RATE));
+    targetRaises += 1;
+  }
+  underrunsAtLastStats = level.underruns;
+  post({
+    type: 'stats', realtimeFactor: windowWallMs > 0 ? windowAudioMs / windowWallMs : null,
+    worstChunkMs, queuedMs: (estimateQueue(now) * 1000) / RATE,
+    targetMs: (targetFrames * 1000) / RATE, targetRaises,
+    underruns: level.underruns, underrunFrames: level.underrunFrames,
+    renderedFrames: rendered, playedFrames: level.playedFrames, monitor, halted,
+  });
   windowWallMs = 0;
   windowAudioMs = 0;
   worstChunkMs = 0;
 }
 
-function readNamedProbes() {
-  rt.read_probes(snapBuf);
-  const named = {};
-  for (const p of descriptor.probes) {
-    const len = p.len ?? 1;
-    named[p.name] = len === 1 ? snapBuf[p.offset] : Array.from(snapBuf.subarray(p.offset, p.offset + len));
-  }
-  return named;
-}
-
-function emitSnapshot(now = performance.now()) {
-  if (!rt) return;
-  lastSnapshotAt = now;
-  const probes = readNamedProbes();
-  const ledger = JSON.parse(rt.ledger());
-  const peakPa = [peakSinceSnapshot[0], peakSinceSnapshot[1]];
-  peakSinceSnapshot = [0, 0];
-  post({
-    type: 'snapshot',
-    timeS: rt.time_s(),
-    steps: Number(rt.steps()),
-    probes,
-    ledger,
-    peakPa,
-    renderedFrames: rendered,
-    aheadMs: (estimateQueue(now) * 1000) / sampleRate,
-  });
-}
-
-function renderChunk() {
-  const batter = new Float32Array(CHUNK);
-  const resonant = new Float32Array(CHUNK);
-  let steppedFrames = 0;
-  let elapsed = 0;
-
-  if (armed && !halted) {
-    const pb = probeByName.get(batterProbeName);
-    const pr = probeByName.get(resonantProbeName);
-    const inv = 1 / fullScalePa;
-    const t0 = performance.now();
-
-    if (monitor === 'batter' && pb) {
-      const produced = rt.render_f32(pb.index, dtS, 1, batter);
-      steppedFrames = produced;
-      for (let i = 0; i < produced; i += 1) {
-        const pa = Math.abs(batter[i]);
-        if (pa > peakSinceSnapshot[0]) peakSinceSnapshot[0] = pa;
-        batter[i] *= inv;
-      }
-      const refRaw = rt.take_refusal();
-      if (refRaw) {
-        halted = parseRefusal(refRaw);
-        post({ type: 'error', code: halted.code, message: `${halted.message} (runtime halted; send strike or reset)` });
-      } else if (rt.is_halted()) {
-        halted = { code: 'halted', stage: 'render', message: 'runtime halted' };
-      }
-    } else if (monitor === 'resonant' && pr) {
-      const produced = rt.render_f32(pr.index, dtS, 1, resonant);
-      steppedFrames = produced;
-      for (let i = 0; i < produced; i += 1) {
-        const pa = Math.abs(resonant[i]);
-        if (pa > peakSinceSnapshot[1]) peakSinceSnapshot[1] = pa;
-        resonant[i] *= inv;
-      }
-      const refRaw = rt.take_refusal();
-      if (refRaw) {
-        halted = parseRefusal(refRaw);
-        post({ type: 'error', code: halted.code, message: `${halted.message} (runtime halted; send strike or reset)` });
-      } else if (rt.is_halted()) {
-        halted = { code: 'halted', stage: 'render', message: 'runtime halted' };
-      }
-    } else if (pb && pr) {
-      for (let i = 0; i < CHUNK; i += 1) {
-        try {
-          rt.step(dtS);
-          rt.read_probes(snapBuf);
-        } catch (err) {
-          const refRaw = rt.take_refusal();
-          halted = refRaw ? parseRefusal(refRaw) : parseRefusal(err);
-          post({ type: 'error', code: halted.code, message: `${halted.message} (runtime halted; send strike or reset)` });
-          break;
-        }
-        const vb = snapBuf[pb.offset];
-        const vr = snapBuf[pr.offset];
-        if (!Number.isFinite(vb) || !Number.isFinite(vr)) {
-          halted = {
-            code: 'non-finite-probe',
-            stage: 'render',
-            message: `non-finite microphone probe sample (batter=${String(vb)}, resonant=${String(vr)})`,
-          };
-          post({ type: 'error', code: halted.code, message: `${halted.message} (runtime halted; send strike or reset)` });
-          break;
-        }
-        steppedFrames += 1;
-        if (Math.abs(vb) > peakSinceSnapshot[0]) peakSinceSnapshot[0] = Math.abs(vb);
-        if (Math.abs(vr) > peakSinceSnapshot[1]) peakSinceSnapshot[1] = Math.abs(vr);
-        batter[i] = Math.fround(vb * inv);
-        resonant[i] = Math.fround(vr * inv);
-      }
-    }
-    elapsed = performance.now() - t0;
-  }
-
-  if (steppedFrames > 0) {
-    windowWallMs += elapsed;
-    windowAudioMs += (steppedFrames * 1000) / sampleRate;
-    if (elapsed > worstChunkMs) worstChunkMs = elapsed;
-  }
-
-  let channels;
-  if (monitor === 'split') {
-    channels = [batter, resonant];
-  } else if (monitor === 'resonant') {
-    channels = [resonant];
-  } else if (monitor === 'sum') {
-    for (let i = 0; i < CHUNK; i += 1) batter[i] += resonant[i];
-    channels = [batter];
-  } else {
-    channels = [batter];
-  }
-  sinkPort.postMessage({ type: 'audio', channels }, channels.map((c) => c.buffer));
-  sentTotal += CHUNK;
-  rendered += CHUNK;
-}
-
 function pump() {
-  if (!rt || !sinkPort) return;
+  if (phase !== 'ready') return;
   let now = performance.now();
   let queue = estimateQueue(now);
-  let budget = Math.ceil(targetFrames / CHUNK) + 2;
-  while (queue < targetFrames && budget-- > 0) {
-    renderChunk();
-    queue += CHUNK;
-  }
-  now = performance.now();
-  if (now - lastSnapshotAt >= snapshotIntervalMs) {
-    emitSnapshot(now);
-  }
-  if (now - lastStatsAt >= 250) {
-    lastStatsAt = now;
-    if (adaptiveTarget && level.underruns > underrunsAtLastStats && targetFrames < 0.04 * OUTPUT_RATE) {
-      targetFrames = Math.min(Math.round(0.04 * OUTPUT_RATE), targetFrames + Math.round(0.004 * OUTPUT_RATE));
-      targetRaises += 1;
+  // Bound work even when the native solve is slower than realtime. The sink
+  // reports the resulting underruns; commands can run between these turns.
+  let budget = Math.min(8, Math.ceil(targetFrames / CHUNK) + 2);
+  try {
+    while (playing && queue < targetFrames && budget-- > 0) {
+      renderChunk();
+      queue += CHUNK;
     }
-    underrunsAtLastStats = level.underruns;
-    post({
-      type: 'stats',
-      realtimeFactor: windowWallMs > 0 ? windowAudioMs / windowWallMs : null,
-      worstChunkMs,
-      queuedMs: (estimateQueue(now) * 1000) / sampleRate,
-      targetMs: (targetFrames * 1000) / sampleRate,
-      targetRaises,
-      underruns: level.underruns,
-      underrunFrames: level.underrunFrames,
-      renderedFrames: rendered,
-      playedFrames: level.playedFrames,
-      monitor,
-      halted,
-    });
-    windowWallMs = 0;
-    windowAudioMs = 0;
-    worstChunkMs = 0;
+    now = performance.now();
+    if (now - lastSnapshotAt >= snapshotIntervalMs) {
+      lastSnapshotAt = now;
+      publishSnapshot(now);
+    }
+    if (now - lastStatsAt >= 250) {
+      lastStatsAt = now;
+      publishStats(now);
+    }
+  } catch (error) {
+    halt(error);
   }
 }
 
 function onSinkMessage(event) {
   const message = event.data;
-  if (message && message.type === 'level') {
-    if (message.epoch < epoch) return;
-    epoch = message.epoch;
-    level = { ...message, at: performance.now() };
-    pump();
-  }
+  if (phase !== 'ready' || message?.type !== 'level' || message.epoch < epoch) return;
+  epoch = message.epoch;
+  level = { ...message, at: performance.now() };
+  pump();
 }
-
-function publishReady(extra = {}) {
-  post({
-    type: 'ready',
-    assemblyUrl,
-    precision: rt.precision(),
-    chosenRungs: JSON.parse(rt.chosenRungs()),
-    inputs,
-    descriptor,
-    sampleRateHz: sampleRate,
-    fullScalePa,
-    batterProbe: batterProbeName,
-    resonantProbe: resonantProbeName,
-    monitor,
-    ...extra,
-  });
-}
-
-function resetRuntimeState() {
-  if (timer) {
-    clearInterval(timer);
-    timer = 0;
-  }
-  if (initialCheckpoint && typeof initialCheckpoint.free === 'function') {
-    initialCheckpoint.free();
-  }
-  if (rt && typeof rt.free === 'function') {
-    rt.free();
-  }
-  initialCheckpoint = null;
-  rt = null;
-  descriptor = null;
-  inputs = [];
-  probeByName = new Map();
-  stagedInputs = new Map();
-  snapBuf = null;
-  armed = false;
-  halted = null;
-}
-
-const VALID_MONITORS = new Set(['batter', 'resonant', 'split', 'sum']);
 
 async function start(message) {
-  resetRuntimeState();
-  sampleRate = message.sampleRate;
+  if (phase !== 'new') throw refusal('already_initialized', 'the assembly worker has already been initialized');
+  phase = 'loading';
   sinkPort = message.port;
-  if (sampleRate !== OUTPUT_RATE) {
-    throw Object.assign(
-      new Error(`the generic assembly runtime renders ${OUTPUT_RATE} Hz; got ${sampleRate} Hz`),
-      { code: 'sample_rate' },
-    );
+  if (!sinkPort || typeof sinkPort.postMessage !== 'function') {
+    throw refusal('bad_parameter', 'init requires an audio sink MessagePort');
   }
-  dtS = 1 / sampleRate;
-  const nextAssemblyUrl =
-    typeof message.assemblyUrl === 'string' && message.assemblyUrl ? message.assemblyUrl : DEFAULT_ASSEMBLY_URL;
-  const packUrls = Array.isArray(message.packUrls) ? message.packUrls : DEFAULT_PACK_URLS;
-  const nextBatterProbe = typeof message.batterProbe === 'string' && message.batterProbe ? message.batterProbe : 'mb';
-  const nextResonantProbe =
-    typeof message.resonantProbe === 'string' && message.resonantProbe ? message.resonantProbe : 'mr';
-  if (message.fullScalePa !== undefined && (!Number.isFinite(message.fullScalePa) || message.fullScalePa <= 0)) {
-    throw Object.assign(new Error('fullScalePa must be finite and positive'), { code: 'bad_parameter' });
+  if (message.sampleRate !== RATE) {
+    throw refusal('sample_rate', 'the assembly audio clock requires ' + RATE + ' Hz (got ' + message.sampleRate + '); no resampling is applied');
   }
-  const nextFullScalePa = message.fullScalePa ?? 50;
-  const nextMonitor = message.monitor ?? 'batter';
-  if (typeof nextMonitor !== 'string' || !VALID_MONITORS.has(nextMonitor)) {
-    throw Object.assign(new Error('monitor must be batter, resonant, split or sum'), { code: 'bad_parameter' });
+  monitor = checkMonitor(message.monitor ?? 'batter');
+  batterProbe = message.batterProbe ?? DRUM_STRIKE_ASSETS.batterProbe;
+  resonantProbe = message.resonantProbe ?? DRUM_STRIKE_ASSETS.resonantProbe;
+  fullScalePa = message.fullScalePa ?? DRUM_STRIKE_ASSETS.fullScalePa;
+  if (typeof fullScalePa !== 'number' || !Number.isFinite(fullScalePa) || fullScalePa <= 0) {
+    throw refusal('bad_parameter', 'fullScalePa must be finite and positive');
   }
-  if (message.targetMs !== undefined && !(Number.isFinite(message.targetMs) && message.targetMs >= 3 && message.targetMs <= 500)) {
-    throw Object.assign(new Error('targetMs must lie in 3..500'), { code: 'bad_parameter' });
+  if (message.targetMs !== undefined) {
+    if (!Number.isFinite(message.targetMs) || message.targetMs < 3 || message.targetMs > 500) {
+      throw refusal('bad_parameter', 'targetMs must lie in 3..500');
+    }
+    targetFrames = Math.round((message.targetMs * RATE) / 1000);
   }
-  if (message.snapshotHz !== undefined && !(Number.isFinite(message.snapshotHz) && message.snapshotHz > 0 && message.snapshotHz <= 240)) {
-    throw Object.assign(new Error('snapshotHz must lie in (0, 240]'), { code: 'bad_parameter' });
+  if (message.snapshotHz !== undefined) {
+    if (!Number.isFinite(message.snapshotHz) || message.snapshotHz <= 0 || message.snapshotHz > 240) {
+      throw refusal('bad_parameter', 'snapshotHz must lie in (0, 240]');
+    }
+    snapshotIntervalMs = 1000 / message.snapshotHz;
   }
-
-  const t0 = performance.now();
-  const [mod, fsimBytes, ...packBytesList] = await Promise.all([
-    loadWasm(),
-    fetchBytes(nextAssemblyUrl),
-    ...packUrls.map(fetchBytes),
+  adaptiveTarget = message.adaptiveTarget !== false;
+  const assemblyUrl = assetUrl(message.assemblyUrl, './drum_strike.fsim', 'assemblyUrl');
+  const packUrls = message.packUrls ?? DRUM_STRIKE_ASSETS.packs.map((path) => './' + path.split('/').pop());
+  if (!Array.isArray(packUrls) || packUrls.length > 128) {
+    throw refusal('bad_parameter', 'packUrls must be an array of at most 128 material pack URLs');
+  }
+  for (const url of packUrls) assetUrl(url, undefined, 'pack URL');
+  const [Runtime, assemblyBytes, packs] = await Promise.all([
+    loadRuntime(), fetchBytes(assemblyUrl), Promise.all(packUrls.map(fetchBytes)),
   ]);
-  const { bytes, lengths } = framePacks(packBytesList);
-  const seed = message.seedOverride === undefined ? undefined : BigInt(message.seedOverride);
-  let loadedRt = null;
-  let loadedCheckpoint = null;
+  if (phase === 'disposed') return;
+
+  const buildStart = performance.now();
+  const candidate = AssemblyRuntimeSession.load(Runtime, assemblyBytes, packs, {
+    precision: message.precision, rungIndex: message.rungIndex, seedOverride: message.seedOverride,
+  });
   try {
-    if (message.precision !== undefined || message.rungIndex !== undefined) {
-      loadedRt = mod.WasmRuntime.loadWithConfig(
-        fsimBytes,
-        bytes,
-        lengths,
-        seed,
-        message.precision ?? 'f64',
-        message.rungIndex,
-      );
-    } else {
-      loadedRt = mod.WasmRuntime.load(fsimBytes, bytes, lengths, seed);
+    for (const name of [batterProbe, resonantProbe]) {
+      const probe = candidate.probe(name);
+      if ((probe.len ?? 1) !== 1 || probe.unit !== 'Pa') {
+        throw refusal('invalid-audio-probe', 'audio probe "' + name + '" must be a scalar pressure in Pa');
+      }
     }
-    const buildMs = performance.now() - t0;
-
-    const loadedDescriptor = JSON.parse(loadedRt.probes());
-    const loadedInputs = JSON.parse(loadedRt.inputs());
-    const loadedProbeByName = new Map(loadedDescriptor.probes.map((p) => [p.name, p]));
-    if (!loadedProbeByName.has(nextBatterProbe)) {
-      throw Object.assign(new Error(`assembly does not declare batter probe "${nextBatterProbe}"`), {
-        code: 'missing_probe',
-      });
-    }
-    if (nextMonitor !== 'batter' && !loadedProbeByName.has(nextResonantProbe)) {
-      throw Object.assign(
-        new Error(`monitor "${nextMonitor}" requires resonant probe "${nextResonantProbe}", which this assembly does not declare`),
-        { code: 'missing_probe' },
-      );
-    }
-    const loadedSnapBuf = new Float64Array(loadedRt.snapshot_len());
-    loadedCheckpoint = loadedRt.checkpoint();
-
-    // Commit module state atomically once every validation and checkpoint succeeds.
-    assemblyUrl = nextAssemblyUrl;
-    batterProbeName = nextBatterProbe;
-    resonantProbeName = nextResonantProbe;
-    fullScalePa = nextFullScalePa;
-    monitor = nextMonitor;
-    if (message.targetMs !== undefined) targetFrames = Math.round((message.targetMs * OUTPUT_RATE) / 1000);
-    if (message.adaptiveTarget === false) adaptiveTarget = false;
-    if (message.snapshotHz !== undefined) snapshotIntervalMs = 1000 / message.snapshotHz;
-    rt = loadedRt;
-    initialCheckpoint = loadedCheckpoint;
-    descriptor = loadedDescriptor;
-    inputs = loadedInputs;
-    probeByName = loadedProbeByName;
-    snapBuf = loadedSnapBuf;
-    armed = message.autoStrike === true;
-
+    // This client's strike/reset contract requires reusable native checkpoints.
+    candidate.retrigger();
+    session = candidate;
+    const ready = {
+      type: 'ready', assemblyUrl, precision: session.precision(),
+      chosenRungs: session.chosenRungs(), inputs: session.inputs, descriptor: session.descriptor,
+      sampleRateHz: RATE, fullScalePa, batterProbe, resonantProbe, monitor,
+      buildMs: performance.now() - buildStart,
+    };
+    phase = 'ready';
+    playing = message.autoStrike !== false;
     sinkPort.onmessage = onSinkMessage;
     restartStream();
-    publishReady({ buildMs });
+    post(ready);
     timer = setInterval(pump, 4);
     pump();
   } catch (error) {
-    if (loadedCheckpoint && typeof loadedCheckpoint.free === 'function') loadedCheckpoint.free();
-    if (loadedRt && typeof loadedRt.free === 'function') loadedRt.free();
+    candidate.dispose();
+    session = null;
     throw error;
+  }
+}
+
+function dispose(message) {
+  if (phase !== 'disposed') {
+    phase = 'disposed';
+    playing = false;
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    if (sinkPort) {
+      sinkPort.onmessage = null;
+      sinkPort.postMessage({ type: 'flush' });
+      sinkPort.close?.();
+    }
+    session?.dispose();
+    session = null;
+    selectedInputs.clear();
+    post({ type: 'done', id: message.id, name: 'dispose' });
+    self.close();
   }
 }
 
 function command(message) {
   const { id, name } = message;
+  if (name === 'dispose') return dispose(message);
+  if (phase !== 'ready') throw refusal('not_ready', 'the assembly runtime is not initialized');
   const args = message.args ?? {};
   switch (name) {
-    case 'strike': {
-      rt.restore(initialCheckpoint);
-      for (const [inputName, inputVal] of stagedInputs.entries()) {
-        rt.set_input_by_name(inputName, inputVal);
-      }
-      halted = null;
-      armed = true;
+    case 'strike':
+      session.retrigger();
+      for (const [input, value] of selectedInputs) session.setInput(input, value);
       restartStream();
+      playing = true;
       post({ type: 'strike', id, outcome: 'retriggered' });
       pump();
-      break;
-    }
-    case 'reset': {
-      rt.restore(initialCheckpoint);
-      stagedInputs.clear();
-      halted = null;
-      armed = false;
+      return;
+    case 'reset':
+      session.retrigger();
+      selectedInputs.clear();
+      playing = false;
       restartStream();
-      emitSnapshot();
-      post({ type: 'done', id, name });
       break;
-    }
-    case 'setInput': {
-      if (typeof args.name !== 'string' || args.name.length === 0) {
-        throw Object.assign(new Error('input name must be a non-empty string'), { code: 'bad_parameter' });
-      }
-      const value = Number(args.value);
-      if (!Number.isFinite(value)) {
-        throw Object.assign(new Error(`input "${args.name}" value must be finite`), { code: 'bad_parameter' });
-      }
-      rt.set_input_by_name(args.name, value);
-      stagedInputs.set(args.name, value);
-      post({ type: 'done', id, name });
+    case 'setInput':
+      session.setInput(args.name, args.value);
+      selectedInputs.set(args.name, args.value);
       break;
-    }
-    case 'setMonitor': {
-      if (typeof args.mode !== 'string' || !VALID_MONITORS.has(args.mode)) {
-        throw Object.assign(new Error('monitor must be batter, resonant, split or sum'), { code: 'bad_parameter' });
-      }
-      if (args.mode !== 'batter' && !probeByName.has(resonantProbeName)) {
-        throw Object.assign(
-          new Error(`monitor "${args.mode}" requires resonant probe "${resonantProbeName}", which this assembly does not declare`),
-          { code: 'missing_probe' },
-        );
-      }
-      monitor = args.mode;
-      post({ type: 'done', id, name });
+    case 'setMonitor':
+      monitor = checkMonitor(args.mode);
       break;
-    }
-    case 'setTargetMs': {
-      if (!(typeof args.ms === 'number' && Number.isFinite(args.ms) && args.ms >= 3 && args.ms <= 500)) {
-        throw Object.assign(new Error('targetMs must lie in 3..500'), { code: 'bad_parameter' });
-      }
-      targetFrames = Math.round((args.ms * OUTPUT_RATE) / 1000);
-      post({ type: 'done', id, name });
-      break;
-    }
-    case 'setSnapshotHz': {
-      if (!(typeof args.hz === 'number' && Number.isFinite(args.hz) && args.hz > 0 && args.hz <= 240)) {
-        throw Object.assign(new Error('snapshotHz must lie in (0, 240]'), { code: 'bad_parameter' });
-      }
-      snapshotIntervalMs = 1000 / args.hz;
-      post({ type: 'done', id, name });
-      break;
-    }
-    case 'info': {
-      publishReady({ id, buildMs: 0 });
-      break;
-    }
-    case 'dispose': {
-      if (sinkPort) sinkPort.postMessage({ type: 'flush' });
-      resetRuntimeState();
-      post({ type: 'done', id, name });
-      self.close();
-      break;
-    }
     default:
-      throw Object.assign(new Error(`unknown command "${name}"`), { code: 'unknown_command' });
+      throw refusal('unknown_command', 'unknown command "' + name + '"');
   }
+  post({ type: 'done', id, name });
+  pump();
 }
 
 self.onmessage = (event) => {
   const message = event.data;
-  if (!message || typeof message !== 'object') return;
+  if (!message || typeof message !== 'object' || phase === 'disposed') return;
   if (message.type === 'init') {
-    start(message).catch((error) => fail(error, { command: 'init' }));
-  } else if (message.type === 'cmd') {
-    if (!rt) {
-      fail(Object.assign(new Error('generic assembly runtime is not initialised'), { code: 'not_ready' }), {
-        id: message.id,
-        command: message.name,
-      });
+    if (phase !== 'new') {
+      fail(refusal('already_initialized', 'the assembly worker has already been initialized'), { command: 'init' });
       return;
     }
+    return start(message).catch((error) => {
+      if (phase === 'loading') phase = 'failed';
+      fail(error, { command: 'init' });
+    });
+  }
+  if (message.type === 'cmd') {
     try {
       command(message);
     } catch (error) {

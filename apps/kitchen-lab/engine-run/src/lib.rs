@@ -4,8 +4,10 @@
 //! `kitchen-whatif`, compiled for wasm32 from fs-cli's own source files, unchanged: the modules
 //! below are those files, so the browser and the `frankensim` binary run the same code. JSON goes
 //! in and the report JSON and `report.html` come out; nothing is read from or written to a disk
-//! and nothing is sent anywhere. A request that names a file (a climate CSV, a food card, a
-//! reference record) is refused by the module that reads it, with the file named.
+//! and nothing is sent anywhere. The food cards the kitchen uses are compiled in
+//! (`kitchen_food::EMBEDDED_FOOD_CARDS`, bead `frankensim-jm0o9.2.2`), so fried and cooked loads
+//! run here; a request that names any other file (a climate CSV, a reference record, a card the
+//! build does not carry) is refused by the module that reads it, with the file named.
 
 #![forbid(unsafe_code)]
 // The CLI wrappers (`run`) of the included modules are not called here.

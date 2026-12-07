@@ -10,8 +10,9 @@
 //!   appliance as a `kitchen-run` schedule model (`model`): a fryer (nameplate, element and supply
 //!   voltage, oil, vat, thermostat), or a gas or induction hob with the pot of water it heats.
 //!   Optional: `elements` (the fryer's heating-element count), `standard_load` (a fryer load:
-//!   `food`, `mass_kg`, `t0_k`, `h_w_m2_k`, `duration_s`; food cards are found by walking up from
-//!   the spec's directory) and `operation` (`tariff` in the `kitchen-run` format,
+//!   `food`, `mass_kg`, `t0_k`, `duration_s`, the oil-side coefficient computed by the fryer;
+//!   food cards are found by walking up from the spec's directory) and `operation` (`tariff` in
+//!   the `kitchen-run` format,
 //!   `preheats_per_year`, and for a time-of-use tariff `day_type` and `preheat_at_s`).
 //! - **Readings** ([`CHECKUP_READINGS_SCHEMA`]): the `test` (`cold-oil-preheat` for a fryer,
 //!   `water-heat-up` for a hob; griddles and ovens wait for a graded model), `started_utc`, the
@@ -69,12 +70,15 @@ use fs_scenario::kitchen::{
 };
 
 use crate::kitchen_appliance::{
-    DayAppliance, DayEvent, FoodLoad, FryerRun, FryerSpec, GRADED, GasHob, HEAT_UP_STEP_S,
-    InductionHob, LoadEnd, PotLoad, PotSpec, THERM_J, basis, commercial_induction_config, f_to_k,
-    heat_up, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
+    DayAppliance, DayEvent, EnvelopePoint, FoodLoad, FryerRun, FryerSpec, GRADED, GasHob,
+    HEAT_UP_STEP_S, HobBurner, InductionHob, LoadEnd, PanBase, PotLoad, PotSpec, THERM_J, basis_at,
+    f_to_k, fryer_envelope_point, gas_hob_envelope_point, heat_up, induction_config,
+    induction_envelope_point, k_to_f, lid_loss_w, pot_trace, side_loss_w, with_cx,
 };
 use crate::kitchen_food::FoodCard;
-use crate::kitchen_ops::{DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, req, str_in};
+use crate::kitchen_ops::{
+    DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, refuse_fry_h, req, str_in,
+};
 use crate::kitchen_run::{
     KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, read_bounded_utf8, strings, text,
 };
@@ -133,12 +137,14 @@ pub enum Appliance {
         /// Its heating-element count, when known.
         elements: Option<usize>,
     },
-    /// A gas open-top burner under a lidded pot of water, read in the water.
+    /// A gas burner under a lidded pot of water, read in the water.
     GasHob {
         /// Nameplate input, higher heating value [W].
         input_hhv_w: f64,
         /// The pot.
         pot: PotSpec,
+        /// Burner head and fuel.
+        burner: HobBurner,
     },
     /// An induction hob under a lidded pot of water, read in the water.
     InductionHob {
@@ -148,6 +154,8 @@ pub enum Appliance {
         supply_v: f64,
         /// The pot.
         pot: PotSpec,
+        /// The pot's base over the coil.
+        pan: PanBase,
     },
 }
 
@@ -158,17 +166,26 @@ impl Appliance {
         match a {
             DayAppliance::Fryer(spec) => Self::Fryer { spec, elements },
             DayAppliance::GasHob {
-                input_hhv_w, pot, ..
-            } => Self::GasHob { input_hhv_w, pot },
+                input_hhv_w,
+                pot,
+                burner,
+                ..
+            } => Self::GasHob {
+                input_hhv_w,
+                pot,
+                burner,
+            },
             DayAppliance::InductionHob {
                 input_w,
                 supply_v,
                 pot,
+                pan,
                 ..
             } => Self::InductionHob {
                 input_w,
                 supply_v,
                 pot,
+                pan,
             },
         }
     }
@@ -180,6 +197,36 @@ impl Appliance {
             Self::Fryer { .. } => "commercial-deep-fryers",
             Self::GasHob { .. } => "gas-ranges-and-woks",
             Self::InductionHob { .. } => "electric-and-induction-ranges",
+        }
+    }
+
+    /// The family whose committed grade may label this checkup: none (`""`) for a gas burner
+    /// other than the graded open top on natural gas or an induction pan other than the graded
+    /// tri-ply, so `basis_at` gives `ungraded`. The fit's model error is the family's either way
+    /// ([`Appliance::model_error_k`]).
+    #[must_use]
+    pub fn grade_family(&self) -> &'static str {
+        match self {
+            Self::GasHob { burner, .. } if !burner.is_reference() => "",
+            Self::InductionHob { pan, .. } if !pan.is_reference() => "",
+            _ => self.family(),
+        }
+    }
+
+    /// Where this appliance sits for the grade-envelope label (frankensim-jm0o9.2.5): its
+    /// nameplate, not what a checkup infers it delivers.
+    #[must_use]
+    pub fn envelope_point(&self) -> EnvelopePoint {
+        match self {
+            Self::Fryer { spec, .. } => fryer_envelope_point(spec),
+            Self::GasHob {
+                input_hhv_w,
+                pot,
+                burner,
+            } => gas_hob_envelope_point(*burner, *input_hhv_w, pot),
+            Self::InductionHob {
+                input_w, pot, pan, ..
+            } => induction_envelope_point(*input_w, pot, *pan),
         }
     }
 
@@ -217,7 +264,11 @@ impl Appliance {
         }
     }
 
-    /// The committed grade's error for this appliance's test [K], when the family has one.
+    /// The family's committed grade error for this appliance's test [K], when the family has
+    /// one: for every appliance of the family, the graded configuration and any other alike. A
+    /// burner, pan or size no grade measured is no better known than the graded one, so it takes
+    /// the graded error as a floor rather than none (which would give it a tighter interval than
+    /// the measured configuration); its label still says `ungraded`.
     #[must_use]
     pub fn model_error_k(&self) -> Option<f64> {
         GRADED
@@ -529,8 +580,13 @@ pub fn trace(
                 first_open_s: first_open,
             })
         }
-        Appliance::GasHob { input_hhv_w, pot } => {
-            let hob = GasHob::open_top(
+        Appliance::GasHob {
+            input_hhv_w,
+            pot,
+            burner,
+        } => {
+            let hob = GasHob::new(
+                *burner,
                 pot.diameter_m,
                 p.fraction * input_hhv_w,
                 cond.room_k,
@@ -579,12 +635,16 @@ pub fn trace(
             input_w,
             supply_v,
             pot,
+            pan,
         } => {
+            // A pan the coil cannot drive (pure aluminium, too small a base) trips the inverter's
+            // cutout: the checkup is refused, naming the pan, as a day is.
             let mut hob = InductionHob::new(
-                commercial_induction_config(pot.diameter_m),
+                induction_config(*pan, pot.diameter_m),
                 cond.room_k,
                 *supply_v,
-            )?;
+            )
+            .map_err(|e| format!("{}: {e}", pan.describe()))?;
             let load = PotLoad::new(
                 cond.p_pa,
                 pot.water_kg,
@@ -602,7 +662,9 @@ pub fn trace(
                             input.push(0.0);
                             return Ok(0.0);
                         }
-                        let st = hob.step(STEP_S, temp, commanded, cond.room_k, cx)?;
+                        let st = hob
+                            .step(STEP_S, temp, commanded, cond.room_k, cx)
+                            .map_err(|e| format!("{}: {e}", pan.describe()))?;
                         input.push(st.elec_w);
                         Ok(st.pan_w)
                     },
@@ -1425,8 +1487,13 @@ fn heat_to(
                 ))
             })
         }
-        Appliance::GasHob { input_hhv_w, pot } => {
-            let hob = GasHob::open_top(
+        Appliance::GasHob {
+            input_hhv_w,
+            pot,
+            burner,
+        } => {
+            let hob = GasHob::new(
+                *burner,
                 pot.diameter_m,
                 p.fraction * input_hhv_w,
                 cond.room_k,
@@ -1469,12 +1536,14 @@ fn heat_to(
             input_w,
             supply_v,
             pot,
+            pan,
         } => {
             let mut hob = InductionHob::new(
-                commercial_induction_config(pot.diameter_m),
+                induction_config(*pan, pot.diameter_m),
                 cond.room_k,
                 *supply_v,
-            )?;
+            )
+            .map_err(|e| format!("{}: {e}", pan.describe()))?;
             let load = PotLoad::new(
                 cond.p_pa,
                 pot.water_kg,
@@ -1489,7 +1558,9 @@ fn heat_to(
                     target_k,
                     0.0,
                     |temp| {
-                        let st = hob.step(STEP_S, temp, commanded, cond.room_k, cx)?;
+                        let st = hob
+                            .step(STEP_S, temp, commanded, cond.room_k, cx)
+                            .map_err(|e| format!("{}: {e}", pan.describe()))?;
                         input.push(st.elec_w);
                         Ok(st.pan_w)
                     },
@@ -1504,10 +1575,20 @@ fn heat_to(
     }
 }
 
-/// Seconds the fryer of `spec` at `p`, preheated from cold to its ready band, takes for its oil
-/// to climb back into that band after `load` is dropped as it gets there: the recovery a fryer's
-/// spec sheet quotes, whether or not the load is still frying. Zero when the oil never falls
-/// below the band before the load comes out.
+/// Seconds of the fryer's delivered input, above what its vat loses at the set point, that put
+/// back the heat `load` draws from the oil: the recovery a fryer's spec sheet quotes. The load is
+/// fried for its duration in the fryer of `spec` at `p`, preheated from cold and dropped as the
+/// oil reaches its ready band, and the heat it draws is what the food solver puts into it.
+///
+/// Not the time the thermostat takes to see its band again. A light load sags the oil only a few
+/// kelvin, and a frozen one draws little heat until it steams (its first seconds in still oil,
+/// frankensim-jm0o9.2.8), so where the thermostat is in its cycle when the load starts to draw
+/// decides that return more than the input does: with an element open, the fryer of the checkup
+/// tests "recovered" 13 s sooner than the healthy one.
+///
+/// # Errors
+/// The engine refuses a state or a step, the load does not come out within six hours, or the
+/// delivered input does not cover the vat's loss at its set point.
 fn recovery_s(
     spec: &FryerSpec,
     cond: &Conditions,
@@ -1515,18 +1596,13 @@ fn recovery_s(
     load: &FoodLoad,
 ) -> Result<f64, String> {
     let setpoint = spec.setpoint_k + p.offset_k;
-    let band_k = setpoint - 0.5 * spec.thermostat_differential_k;
-    let mut run = FryerRun::new_at(
-        &delivered_spec(spec, p.fraction),
-        cond.room_k,
-        cond.room_k,
-        cond.p_pa,
-    )?;
+    let delivered = delivered_spec(spec, p.fraction);
+    let mut run = FryerRun::new_at(&delivered, cond.room_k, cond.room_k, cond.p_pa)?;
     run.set_loss_scale(p.loss_scale);
     run.switch(true);
-    with_cx(SEED, |cx| {
-        // When the load went in, and whether the oil has fallen below the band since.
-        let mut dropped: Option<(f64, bool)> = None;
+    let heat_j = with_cx(SEED, |cx| {
+        // The food's heat when the load went in [kWh].
+        let mut dropped: Option<f64> = None;
         while run.t_s() < MAX_S {
             if dropped.is_none()
                 && run
@@ -1536,22 +1612,28 @@ fn recovery_s(
                     .any(|e| matches!(e, DayEvent::Ready { .. }))
             {
                 run.drop_in(0, load, LoadEnd::At(run.t_s() + load.duration_s))?;
-                dropped = Some((run.t_s(), false));
+                dropped = Some(run.trace().totals.food_kwh);
             }
-            run.step(STEP_S, setpoint, cx)?;
-            if let Some((at_s, dipped)) = &mut dropped {
-                let oil_k = run.trace().medium_k.last().copied().unwrap_or(f64::NAN);
-                if oil_k < band_k {
-                    *dipped = true;
-                } else if *dipped {
-                    return Ok(run.t_s() - *at_s);
-                } else if run.t_s() >= *at_s + load.duration_s - 1.0e-9 {
-                    return Ok(0.0);
-                }
+            let out = run.step(STEP_S, setpoint, cx)?;
+            if let Some(kwh0) = dropped
+                && !out.is_empty()
+            {
+                return Ok((run.trace().totals.food_kwh - kwh0) * 3.6e6);
             }
         }
-        Err("the fryer does not recover from the standard load within six hours".to_owned())
-    })
+        Err("the standard load does not come out within six hours".to_owned())
+    })?;
+    let loss_w = run
+        .vat()
+        .loss_w(setpoint, cond.room_k, cond.p_pa, &mut 0usize)?;
+    let net_w = delivered.full_input_w() - loss_w;
+    if net_w.is_nan() || net_w <= 0.0 {
+        return Err(format!(
+            "the delivered {:.0} W does not cover the vat's {loss_w:.0} W loss at its set point",
+            delivered.full_input_w()
+        ));
+    }
+    Ok(heat_j / net_w)
 }
 
 /// A possible cause of the fitted delivered fraction.
@@ -1965,6 +2047,7 @@ pub fn parse_checkup(
                 return Err(format!("{p} is a fryer's load"));
             }
             let m = obj_of(v, p)?;
+            refuse_fry_h(m, p)?;
             let mut cards: BTreeMap<String, FoodCard> = BTreeMap::new();
             Some(FoodLoad {
                 at_s: 0.0,
@@ -1978,7 +2061,6 @@ pub fn parse_checkup(
                 )?,
                 mass_kg: num_in(m, "mass_kg", p, 1.0e-3, 50.0)?,
                 t0_k: num_in(m, "t0_k", p, 200.0, 400.0)?,
-                h_w_m2_k: num_in(m, "h_w_m2_k", p, 1.0, 5_000.0)?,
             })
         }
     };
@@ -2290,7 +2372,7 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         ),
     ]);
 
-    let basis = basis(app.family());
+    let basis = basis_at("checkup", app.grade_family(), &app.envelope_point());
     let mut fit_fields = vec![
         ("delivered_fraction", estimate_json(&f, 1.0, 0.0)),
         ("delivered_w", estimate_json(&f, nameplate, 0.0)),
@@ -2927,6 +3009,86 @@ mod tests {
         }
     }
 
+    /// An induction checkup on a pan the coil cannot drive is refused naming the pan, on the
+    /// trace and on the heat-up path alike, as an induction day is.
+    #[test]
+    fn an_induction_checkup_on_a_pan_the_coil_cannot_drive_names_the_pan() {
+        use crate::kitchen_appliance::PanMaterial;
+        let app = Appliance::InductionHob {
+            input_w: 3_500.0,
+            supply_v: 240.0,
+            pot: PotSpec {
+                water_kg: 4.0,
+                vessel_kg: 1.5,
+                vessel_cp: 500.0,
+                diameter_m: 0.25,
+                height_m: 0.15,
+                emissivity: 0.3,
+            },
+            pan: PanBase {
+                material: PanMaterial::PureAluminum,
+                diameter_m: None,
+            },
+        };
+        let cond = room();
+        let p = Params::nominal(cond.room_k);
+        let traced = trace(&app, &cond, &p, 600.0).expect_err("aluminium trace");
+        let Err(heated) = heat_to(&app, &cond, &p, f_to_k(200.0)) else {
+            panic!("an aluminium pan heated up");
+        };
+        for err in [&traced, &heated] {
+            eprintln!("case=checkup-aluminium-pan reason={err}");
+            assert!(err.starts_with("pure aluminium pan: "), "{err}");
+        }
+    }
+
+    /// A burner or pan no grade measured borrows its family's graded model error as a floor,
+    /// never none: the infrared head on propane and a cast-iron pan carry the errors of the open
+    /// top on natural gas and of the tri-ply pan, while their labels stay ungraded.
+    #[test]
+    fn an_unmeasured_burner_or_pan_borrows_its_familys_model_error() {
+        use crate::kitchen_appliance::{BurnerFuel, BurnerStyle, PanMaterial};
+        let pot = PotSpec {
+            water_kg: 4.0,
+            vessel_kg: 1.5,
+            vessel_cp: 500.0,
+            diameter_m: 0.25,
+            height_m: 0.15,
+            emissivity: 0.3,
+        };
+        let gas = Appliance::GasHob {
+            input_hhv_w: 8_206.0,
+            pot: pot.clone(),
+            burner: HobBurner {
+                style: BurnerStyle::Infrared,
+                fuel: BurnerFuel::Propane,
+            },
+        };
+        let induction = Appliance::InductionHob {
+            input_w: 3_500.0,
+            supply_v: 240.0,
+            pot,
+            pan: PanBase {
+                material: PanMaterial::CastIron,
+                diameter_m: None,
+            },
+        };
+        for (app, family) in [
+            (&gas, "gas-ranges-and-woks"),
+            (&induction, "electric-and-induction-ranges"),
+        ] {
+            let graded = GRADED
+                .iter()
+                .find(|g| g.family == family && g.metric == "astm-f1521-water-heat-up")
+                .map(|g| g.error);
+            let borrowed = app.model_error_k();
+            eprintln!("case=checkup-borrowed-error family={family} model_error_k={borrowed:?}");
+            assert_eq!(app.grade_family(), "", "{family}");
+            assert!(borrowed.is_some_and(|k| k > 0.0), "{family}: {borrowed:?}");
+            assert_eq!(borrowed, graded, "{family}");
+        }
+    }
+
     #[test]
     fn records_carry_the_checkup_into_the_nightly_filter() {
         let app = fryer(208.0, None);
@@ -3050,6 +3212,7 @@ mod tests {
                 height_m: 0.23,
                 emissivity: 0.07,
             },
+            burner: HobBurner::default(),
         };
         assert!(top(&gas, &est(0.6, 0.05)).starts_with("Under-firing"));
         assert!(top(&gas, &est(1.0, 0.05)).starts_with("Firing at its nameplate"));

@@ -44,8 +44,8 @@ use fs_thermochem::water::if97::regions::If97FluidState;
 use fs_thermochem::water::transport::If97TransportState;
 
 use crate::kitchen_appliance::{
-    CabinetDay, CabinetSpec, SIGMA_W_M2_K4, basis, k_to_f, natural_h, run_cabinet, water_liquid,
-    with_cx,
+    CabinetDay, CabinetSpec, EnvelopePoint, SIGMA_W_M2_K4, basis_at_all, k_to_f, natural_h,
+    run_cabinet, water_liquid, with_cx,
 };
 use crate::kitchen_cold::{Door, RoomModel, room_model, thermostat};
 use crate::kitchen_food::{
@@ -1069,6 +1069,31 @@ enum Medium<'a> {
 }
 
 impl Medium<'_> {
+    /// Where a pan of `p` in `c` cooled in this medium sits for the grade-envelope label
+    /// (frankensim-jm0o9.2.5): its food depth, the air of the room it cools in (an ice bath's is
+    /// the air around the bath), the medium, the food and whether it is lidded. A walk-in below
+    /// the ice point is a freezer.
+    fn envelope_point(&self, c: &Container, p: &Product) -> EnvelopePoint {
+        let (medium, room_air_k) = match self {
+            Self::WalkIn { t_k, .. } if *t_k < ICE_POINT_K => ("walk_in_freezer", *t_k),
+            Self::WalkIn { t_k, .. } => ("walk_in_refrigerator", *t_k),
+            Self::Chiller { t_k, .. } => ("blast_chiller", *t_k),
+            Self::Held { t_k, .. } => ("held_air", *t_k),
+            Self::Bath { around_k, .. } => ("ice_bath", *around_k),
+        };
+        let covered = if c.lid_exchanges_per_h.is_some() {
+            "yes"
+        } else {
+            "no"
+        };
+        EnvelopePoint::default()
+            .axis("product_depth_m", c.food_depth_m)
+            .axis("room_air_k", room_air_k)
+            .category("medium", medium)
+            .category("food_card", &p.card.id)
+            .category("covered", covered)
+    }
+
     fn t_k(&self) -> f64 {
         match self {
             Self::WalkIn { t_k, .. }
@@ -1494,19 +1519,25 @@ fn card(r: &Request, pi: usize, singles: &[Single]) -> JsonValue {
 // Hot holding
 // ---------------------------------------------------------------------------------------------
 
-/// One holding case: the food's trace `[s, core K, coldest K]` from loading and the holder's
-/// lowest air [K]; `Err` names why it is not computed.
+/// A holding case's outcome: the food's trace `[s, core K, coldest K]` from loading, the
+/// holder's lowest air [K] and a cabinet's mean element draw over the hold [W] (`None` for a
+/// passive carrier); `Err` names why it is not computed.
+type HoldOutcome = Result<(Vec<[f64; 3]>, f64, Option<f64>), String>;
+
+/// One holding case (see [`HoldOutcome`]); the outer `Err` is a model failure.
 fn hold_run(
     r: &Request,
     h: &Hold,
     case: &HoldCase,
     site: &Site,
     cx: &Cx<'_>,
-) -> Result<Result<(Vec<[f64; 3]>, f64), String>, String> {
+) -> Result<HoldOutcome, String> {
     let holder = &h.holders[case.holder];
     let c = &r.containers[case.load.container];
     let mut pan = pan_run(r, case.load, FoodBody::coldest_k)?;
     let mut low = f64::INFINITY;
+    // A cabinet's mean element draw over the hold [W]; a passive carrier draws none.
+    let mut draw_w = None;
     let push = |pan: &mut PanRun, t: f64| {
         let row = [t, pan.body.slab_temperature_at_k(0.5), pan.body.coldest_k()];
         pan.trace.push(row);
@@ -1540,8 +1571,10 @@ fn hold_run(
             day.openings = openings.iter().map(|&(at, d)| (load_s + at, d)).collect();
             let run = run_cabinet(spec, &day).map_err(|e| format!("holder {}: {e}", holder.id))?;
             let mut prev = 0.0_f64;
+            let mut held_j = 0.0;
             for (i, &t) in run.t_s.iter().enumerate() {
                 if t > load_s + 1.0e-9 {
+                    held_j += run.element_w[i] * (t - prev.max(load_s));
                     let env = Env {
                         air_k: run.inside_k[i],
                         rh: run.rh[i],
@@ -1554,6 +1587,9 @@ fn hold_run(
                     low = low.min(run.inside_k[i]);
                 }
                 prev = t;
+            }
+            if case.hold_s > 0.0 {
+                draw_w = Some(held_j / case.hold_s);
             }
         }
         HolderKind::Carrier {
@@ -1610,7 +1646,40 @@ fn hold_run(
             }
         }
     }
-    Ok(Ok((pan.trace, low)))
+    Ok(Ok((pan.trace, low, draw_w)))
+}
+
+/// Where a holder sits for the grade-envelope label (frankensim-jm0o9.2.5): a cabinet at its
+/// rated input (element and humidifier), its interior volume and the hold's mean element draw
+/// over that input, dry or humidified; a passive carrier at no input, so no F2140 cabinet's
+/// envelope holds it. A humidified cabinet is outside the dry tests' envelopes by category.
+fn holder_envelope_point(holder: &Holder, draw_w: Option<f64>) -> EnvelopePoint {
+    match &holder.kind {
+        HolderKind::Cabinet { spec, rh_set, .. } => {
+            let input_w = spec.element_w + spec.humidity_w;
+            let [w, d, ht] = spec.interior_m;
+            let humidity = if rh_set.is_some() || spec.humidity_w > 0.0 {
+                "humidified"
+            } else {
+                "dry"
+            };
+            let point = EnvelopePoint::default()
+                .axis("input_w", input_w)
+                .axis("volume_m3", w * d * ht)
+                .category("humidity_hardware", humidity);
+            match draw_w {
+                Some(draw) if input_w > 0.0 => point.axis("holding_draw_fraction", draw / input_w),
+                _ => point,
+            }
+        }
+        HolderKind::Carrier { interior_m, .. } => {
+            let [w, d, ht] = *interior_m;
+            EnvelopePoint::default()
+                .axis("input_w", 0.0)
+                .axis("volume_m3", w * d * ht)
+                .category("humidity_hardware", "dry")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1818,7 +1887,9 @@ pub(crate) fn section(
             c.id
         ));
     }
-    let cooling_basis = basis(COOLING_FAMILY);
+    // A run's grade is lent only when every pan in it sits inside a graded envelope.
+    let cooling_basis =
+        |points: &[EnvelopePoint]| basis_at_all("pan-cooling", COOLING_FAMILY, points);
     let mut runs = Vec::new();
     let mut singles = Vec::new();
     let mut batch_rows = Vec::new();
@@ -1838,6 +1909,7 @@ pub(crate) fn section(
                         container: ci,
                         pans: 1,
                     };
+                    let basis = cooling_basis(&[m.envelope_point(c, &r.products[pi])]);
                     let run = run_device(&r, &site, d.air_speed_m_s, m, &[load], true, cx)?;
                     let pan = &run.pans[0];
                     let (mut row, ok) = load_fields(&r, pan);
@@ -1851,7 +1923,7 @@ pub(crate) fn section(
                     if run.clamped > 0 {
                         row.push(("coil_card_clamped_steps", num(run.clamped as f64)));
                     }
-                    row.push(("basis", text(&cooling_basis)));
+                    row.push(("basis", text(&basis)));
                     runs.push(object(row));
                     singles.push(Single {
                         load,
@@ -1883,6 +1955,12 @@ pub(crate) fn section(
                 ));
                 continue;
             };
+            let points: Vec<EnvelopePoint> = b
+                .loads
+                .iter()
+                .map(|l| m.envelope_point(&r.containers[l.container], &r.products[l.product]))
+                .collect();
+            let basis = cooling_basis(&points);
             let run = run_device(&r, &site, d.air_speed_m_s, m, &b.loads, true, cx)?;
             let mut all = true;
             let mut food_kg = 0.0;
@@ -1916,11 +1994,10 @@ pub(crate) fn section(
             if run.clamped > 0 {
                 row.push(("coil_card_clamped_steps", num(run.clamped as f64)));
             }
-            row.push(("basis", text(&cooling_basis)));
+            row.push(("basis", text(&basis)));
             batch_rows.push(object(row));
         }
         if let Some(h) = &r.hold {
-            let holding_basis = basis(HOLDING_FAMILY);
             for case in &h.cases {
                 let holder = &h.holders[case.holder];
                 let (p, c) = (
@@ -1928,7 +2005,14 @@ pub(crate) fn section(
                     &r.containers[case.load.container],
                 );
                 match hold_run(&r, h, case, &site, cx)? {
-                    Ok((trace, low)) => {
+                    Ok((trace, low, draw_w)) => {
+                        // The F2140 grades are lent only inside their envelopes (dry cabinets
+                        // of the tested size, input and holding draw).
+                        let holding_basis = basis_at_all(
+                            "hot-holding",
+                            HOLDING_FAMILY,
+                            &[holder_envelope_point(holder, draw_w)],
+                        );
                         let core = dropped(&trace, 1, h.min_k);
                         let worst = dropped(&trace, 2, h.min_k);
                         hold_rows.push(object(vec![

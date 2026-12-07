@@ -7,10 +7,14 @@
 //! replacement air, and the heat gain to the space. The brand-free references under
 //! `data/kitchens/references/astm-f1704/` carry those measurements from the EPRI TR-106493 series.
 //! For each one, this test puts the same rig through `kitchen_vent::rig_capture` (the hood-line
-//! model a `kitchen-run` hood goes through) driven by the measured heat split, and builds the
-//! `kitchengrade` grade request: the measured and predicted capture-and-containment exhaust (the
-//! one graded observable, as standard air), the hood's listed and code rates for the null
-//! baselines, the rulers, the model's energy audit, and the rig's computed numbers for the record.
+//! model a `kitchen-run` hood goes through, with the plume over the heated cooking surface) driven
+//! by the appliance's measured input, split into plume and radiant heat with no input that
+//! depends on the exhaust rate (frankensim-jm0o9.1.8; the room's temperature is the same runs'
+//! replacement air, which the exhaust rate does not set), and builds the `kitchengrade` grade
+//! request: the measured capture-and-containment exhaust against the model's capture flow, the
+//! 84 % plume-heat capture point (the one graded observable, as standard air), the hood's listed
+//! and code rates for the null baselines, the rulers, the model's energy audit, and the rig's
+//! computed numbers for the record.
 //!
 //! A reference with a committed request (`requests/<id>.request.json`) must match what the model
 //! computes now, number for number (relative 1e-9). The committed receipts in
@@ -21,12 +25,17 @@
 //! once every reference has been rendered
 //! (`cargo test -p fs-cli --test kitchen_f1704_grade -- --nocapture`).
 
+mod kitchen_grade_pin;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fs_cli::kitchen_appliance::{BTU_J, INCH_M, f_to_k};
-use fs_cli::kitchen_vent::{HoodRig, RigCapture, STANDARD_AIR_KG_M3, VENT_FAMILY, rig_capture};
+use fs_cli::kitchen_appliance::{BTU_J, GasHob, INCH_M, SIGMA_W_M2_K4, f_to_k};
+use fs_cli::kitchen_vent::{
+    HoodRig, MEASURED_CC_OVER_CAPTURE_FLOW, RigCapture, STANDARD_AIR_KG_M3, VENT_FAMILY,
+    capture_point_pct, rig_capture,
+};
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
 };
@@ -43,6 +52,38 @@ const STRICT_FRACTION: f64 = 0.05;
 const LOOSE_FRACTION: f64 = 0.15;
 /// The specific heat the plume law uses for air [J/(kg K)] (`fs-airflow` hood_plume's default).
 const AIR_CP_J_KG_K: f64 = 1_005.0;
+
+/// The heated cooking surface each graded appliance's plume rises from, as its report describes
+/// it (frankensim-jm0o9.1.8): reference id, the description text it is read from (checked against
+/// the reference's `appliance.kind`), width and depth [in], and the `kitchen-v1` surface card
+/// whose `emissivity_seasoned_oxidized` the surface radiates with (steel plates: carbon steel;
+/// the broiler's grate: bare cast iron).
+const HEATED_SURFACES: [(&str, &str, f64, f64, &str); 3] = [
+    (
+        "f1704-electric-hot-top-22kw-idle",
+        "steel plate 36 x 24 in",
+        36.0,
+        24.0,
+        "cookware-carbon-steel",
+    ),
+    (
+        "f1704-gas-hot-top-80k-idle",
+        "steel plate 34 x 24 in",
+        34.0,
+        24.0,
+        "cookware-carbon-steel",
+    ),
+    (
+        "f1704-gas-underfired-broiler-96k-idle",
+        "34 x 24 in cooking grate",
+        34.0,
+        24.0,
+        "cookware-cast-iron-bare",
+    ),
+];
+/// The pot diameter [m] the gas latent share is computed under. `GasHob` needs a vessel, but its
+/// HHV/LHV ratio is the fuel's alone (pinned by the test).
+const LATENT_PROBE_VESSEL_D_M: f64 = 0.3;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -134,7 +175,55 @@ struct Reference {
     listed_cfm: f64,
     code_cfm: f64,
     surface_f: f64,
-    footprint_m2: f64,
+    /// The heated cooking surface's area [m2].
+    source_m2: f64,
+    /// Mean measured appliance input over the runs [W] (HHV for gas).
+    input_w: f64,
+    /// The share of the input that leaves as the flue's latent heat (0 for electric).
+    latent_share: f64,
+    /// The heated surface's emissivity and the card it comes from.
+    emissivity: f64,
+    surface_card: String,
+    /// Same-run calorimetry at the measured capture rate, kept as a diagnostic only.
+    exhaust_net_w: f64,
+    heat_gain_w: f64,
+}
+
+/// `emissivity_seasoned_oxidized` of a `kitchen-v1` cookware surface card.
+fn card_emissivity(card: &str) -> f64 {
+    let path = repo_root()
+        .join("data/matdb/kitchen-v1/surfaces")
+        .join(card)
+        .join("constitutive.tsv");
+    let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let values: Vec<f64> = raw
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .filter(|c| {
+            c.len() >= 4
+                && c[0] == "parameter"
+                && c[1] == "surface"
+                && c[2] == "emissivity_seasoned_oxidized"
+        })
+        .map(|c| c[3].parse().expect("emissivity is a number"))
+        .collect();
+    assert_eq!(
+        values.len(),
+        1,
+        "{}: one seasoned emissivity",
+        path.display()
+    );
+    assert!(values[0] > 0.0 && values[0] <= 1.0, "{card}: {}", values[0]);
+    values[0]
+}
+
+/// The share of a gas appliance's HHV input that leaves as the flue's latent heat,
+/// `1 - LHV/HHV`, from the conversion the F1521 gas grade uses (`GasHob`: natural gas as
+/// methane, GRI-Mech 3.0 LHV, IF97 latent heat at 25 C).
+fn gas_latent_share(input_hhv_w: f64, room_k: f64, p_pa: f64) -> f64 {
+    let hob = GasHob::open_top(LATENT_PROBE_VESSEL_D_M, input_hhv_w, room_k, p_pa)
+        .expect("open-top burner for the latent share");
+    1.0 - 1.0 / hob.hhv_over_lhv
 }
 
 fn load_reference(path: &Path) -> Reference {
@@ -143,9 +232,18 @@ fn load_reference(path: &Path) -> Reference {
     assert_wire_oem_clean(&text_raw)
         .unwrap_or_else(|e| panic!("{} must stay brand-free: {e}", path.display()));
     let raw = parse_canonical_json(&text_raw).expect("reference is valid JSON");
-    assert_eq!(text(&raw, "schema"), "frankensim-kitchen-reference-v1");
-    assert_eq!(text(&raw, "family"), VENT_FAMILY);
-    let JsonValue::Array(items) = at(&raw, "runs") else {
+    let file = path
+        .file_name()
+        .expect("file name")
+        .to_string_lossy()
+        .into_owned();
+    reference_from(&raw, &file)
+}
+
+/// The runs at the capture-and-containment rate, and the room's temperature [F] with where it
+/// came from.
+fn runs_and_room(raw: &JsonValue, path: &Path) -> (Vec<Run>, f64, String) {
+    let JsonValue::Array(items) = at(raw, "runs") else {
         panic!("reference runs is not an array");
     };
     let runs: Vec<Run> = items
@@ -159,7 +257,7 @@ fn load_reference(path: &Path) -> Reference {
         })
         .collect();
     assert!(!runs.is_empty(), "{}: no runs", path.display());
-    let measured = num(&raw, "reported.idle_capture_scfm");
+    let measured = num(raw, "reported.idle_capture_scfm");
     assert!(
         runs.iter().all(|r| r.flow_scfm == measured),
         "{}: every run must be at the capture-and-containment rate",
@@ -172,7 +270,7 @@ fn load_reference(path: &Path) -> Reference {
             "mean replacement-air temperature of the runs".to_owned(),
         )
     } else {
-        let JsonValue::Array(band) = at(&raw, "site.supply_air_f") else {
+        let JsonValue::Array(band) = at(raw, "site.supply_air_f") else {
             panic!("site.supply_air_f is not an array");
         };
         let band: Vec<f64> = band
@@ -187,7 +285,15 @@ fn load_reference(path: &Path) -> Reference {
             "not tabulated: the middle of the lab's replacement-air tempering band".to_owned(),
         )
     };
-    let side_panels = match at(&raw, "hood.side_panels") {
+    (runs, room_f, room_source)
+}
+
+fn reference_from(raw: &JsonValue, file: &str) -> Reference {
+    let path = Path::new(file);
+    assert_eq!(text(raw, "schema"), "frankensim-kitchen-reference-v1");
+    assert_eq!(text(raw, "family"), VENT_FAMILY);
+    let (runs, room_f, room_source) = runs_and_room(raw, path);
+    let side_panels = match at(raw, "hood.side_panels") {
         JsonValue::Bool(b) => *b,
         other => panic!("hood.side_panels is not a boolean: {other:?}"),
     };
@@ -196,39 +302,94 @@ fn load_reference(path: &Path) -> Reference {
         "{}: the reports do not size their side panels; only open-ended canopies are graded",
         path.display()
     );
-    let mm = |path_in: &str| num(&raw, path_in) * INCH_M * 1_000.0;
-    let elevation_m = num(&raw, "site.elevation_m");
+    let mm = |path_in: &str| num(raw, path_in) * INCH_M * 1_000.0;
+    let elevation_m = num(raw, "site.elevation_m");
+    let id = text(raw, "id").to_owned();
+    let kind = text(raw, "appliance.kind");
+    let &(_, described, source_w_in, source_d_in, card) = HEATED_SURFACES
+        .iter()
+        .find(|s| s.0 == id)
+        .unwrap_or_else(|| panic!("{id}: no heated surface declared for this reference"));
+    assert!(
+        kind.contains(described),
+        "{id}: the heated surface ({described}) must be the one the report describes: {kind}"
+    );
+    // A gas appliance is rated in Btu/h (HHV), an electric one in kW.
+    let appliance = at(raw, "appliance");
+    let gas = opt_num(appliance, "rated_input_btu_h").is_some();
+    assert!(
+        gas != opt_num(appliance, "rated_input_kw").is_some() && gas == kind.contains("gas "),
+        "{id}: gas or electric? {kind}"
+    );
+    let room_k = f_to_k(room_f);
+    let pressure_pa = barometric_pressure_pa(elevation_m).expect("ISA pressure");
+    let surface_f = num(raw, "appliance.surface_f");
+    // Plume and radiant heat from the appliance's own draw, which does not depend on the exhaust
+    // rate (frankensim-jm0o9.1.8): the input less the gas flue's latent share, less the heated
+    // surface's grey-body exchange with the room at the report's surface temperature, rises as
+    // the plume; that radiation reaches the room. Body, side and counter losses count as plume
+    // heat, and a broiler's burner radiants below the grate are not counted (its radiation is a
+    // lower bound, its plume heat an upper bound).
+    let input_w = mean(runs.iter().map(|r| r.input_w));
+    let latent_share = if gas {
+        gas_latent_share(input_w, room_k, pressure_pa)
+    } else {
+        0.0
+    };
+    let emissivity = card_emissivity(card);
+    let source_m2 = source_w_in * source_d_in * INCH_M * INCH_M;
+    let radiant_w =
+        emissivity * SIGMA_W_M2_K4 * (f_to_k(surface_f).powi(4) - room_k.powi(4)) * source_m2;
+    let plume_w = input_w * (1.0 - latent_share) - radiant_w;
+    assert!(
+        plume_w > 0.0,
+        "{id}: the surface radiates more than the input: {radiant_w} W"
+    );
     let rig = HoodRig {
         canopy_w_mm: mm("hood.w_in"),
         canopy_d_mm: mm("hood.d_in"),
         canopy_height_mm: mm("hood.lower_edge_in"),
         appliance_w_mm: mm("appliance.footprint_w_in"),
         appliance_d_mm: mm("appliance.footprint_d_in"),
+        source_w_mm: source_w_in * INCH_M * 1_000.0,
+        source_d_mm: source_d_in * INCH_M * 1_000.0,
         cook_height_mm: mm("appliance.cook_surface_in"),
         setback_mm: mm("appliance.setback_in"),
         side_panel_fraction: 0.0,
-        crossdraft_m_s: num(&raw, "site.crossdraft_m_s"),
-        plume_w: mean(runs.iter().map(|r| r.exhaust_w)),
-        radiant_w: mean(runs.iter().map(|r| r.heat_gain_w)),
-        room_k: f_to_k(room_f),
-        pressure_pa: barometric_pressure_pa(elevation_m).expect("ISA pressure"),
+        crossdraft_m_s: num(raw, "site.crossdraft_m_s"),
+        plume_w,
+        radiant_w,
+        room_k,
+        pressure_pa,
     };
     Reference {
-        id: text(&raw, "id").to_owned(),
-        family: text(&raw, "family").to_owned(),
-        file: path
-            .file_name()
-            .expect("file name")
-            .to_string_lossy()
-            .into_owned(),
-        issued: text(&raw, "source.issued").to_owned(),
+        id,
+        family: text(raw, "family").to_owned(),
+        file: file.to_owned(),
+        issued: text(raw, "source.issued").to_owned(),
+        exhaust_net_w: mean(runs.iter().map(|r| r.exhaust_w)),
+        heat_gain_w: mean(runs.iter().map(|r| r.heat_gain_w)),
         runs,
-        footprint_m2: rig.appliance_w_mm * rig.appliance_d_mm / 1.0e6,
+        source_m2,
+        input_w,
+        latent_share,
+        emissivity,
+        surface_card: card.to_owned(),
         rig,
         room_source,
-        listed_cfm: num(&raw, "hood.listed_exhaust_cfm"),
-        code_cfm: num(&raw, "hood.code_exhaust_cfm"),
-        surface_f: num(&raw, "appliance.surface_f"),
+        listed_cfm: num(raw, "hood.listed_exhaust_cfm"),
+        code_cfm: num(raw, "hood.code_exhaust_cfm"),
+        surface_f,
+    }
+}
+
+/// The same rig with its plume rising over the appliance footprint, as `kitchen-run`'s does
+/// (fixtures carry footprints only): the product's own capture flow for this appliance.
+fn footprint_rig(rig: &HoodRig) -> HoodRig {
+    HoodRig {
+        source_w_mm: rig.appliance_w_mm,
+        source_d_mm: rig.appliance_d_mm,
+        ..*rig
     }
 }
 
@@ -347,9 +508,18 @@ fn computed(r: &Reference, cap: &RigCapture) -> Vec<(String, J)> {
         ("rise_m", cap.rise_m),
         ("geometry_factor", cap.geometry_factor),
         ("crossdraft_factor", cap.crossdraft_factor),
+        ("capture_point_efficiency", capture_point_pct() / 100.0),
         ("plume_w", rig.plume_w),
         ("radiant_w", rig.radiant_w),
-        ("measured_input_w", mean(r.runs.iter().map(|x| x.input_w))),
+        ("measured_input_w", r.input_w),
+        ("latent_share", r.latent_share),
+        ("heated_surface_m2", r.source_m2),
+        ("heated_surface_emissivity", r.emissivity),
+        ("footprint_capture_scfm", footprint_scfm(r)),
+        (
+            "measured_over_footprint_capture",
+            measured_cfm / footprint_scfm(r),
+        ),
         ("room_k", rig.room_k),
         ("site_pressure_pa", rig.pressure_pa),
     ];
@@ -358,14 +528,22 @@ fn computed(r: &Reference, cap: &RigCapture) -> Vec<(String, J)> {
         .collect()
 }
 
+/// The product's own capture flow for this appliance (plume over the footprint) [scfm].
+fn footprint_scfm(r: &Reference) -> f64 {
+    rig_capture(&footprint_rig(&r.rig))
+        .unwrap_or_else(|e| panic!("{}: footprint rig: {e}", r.id))
+        .required_standard_m3_s
+        / CFM_M3_S
+}
+
 fn build_request(r: &Reference) -> (String, J) {
     let cap = rig_capture(&r.rig).unwrap_or_else(|e| panic!("{}: rig capture: {e}", r.id));
     let measured_cfm = r.runs[0].flow_scfm;
-    let input_w = mean(r.runs.iter().map(|x| x.input_w));
+    let input_w = r.input_w;
     let rig = &r.rig;
 
     // The thermal-trajectory inputs describe the plume (room air heated by the plume heat to its
-    // bulk temperature at the lip, over the footprint); no trajectory is graded here.
+    // bulk temperature at the lip, over the heated surface); no trajectory is graded here.
     let physical_inputs = o(vec![
         ("is_heating", J::B(true)),
         ("initial_temp_k", J::N(rig.room_k)),
@@ -376,9 +554,9 @@ fn build_request(r: &Reference) -> (String, J) {
         ("specific_heat_j_per_kg_k", J::N(AIR_CP_J_KG_K)),
         (
             "const_h_w_per_m2_k",
-            J::N(rig.plume_w / (r.footprint_m2 * cap.plume_rise_k)),
+            J::N(rig.plume_w / (r.source_m2 * cap.plume_rise_k)),
         ),
-        ("surface_area_m2", J::N(r.footprint_m2)),
+        ("surface_area_m2", J::N(r.source_m2)),
         ("fldt_carrier_phi", J::N(1.0)),
         ("fldt_decay_k_per_s", J::N(0.0)),
         ("fldt_base_duration_s", J::N(0.0)),
@@ -444,21 +622,33 @@ fn build_request(r: &Reference) -> (String, J) {
                     "assumptions",
                     J::A(vec![
                         s(
-                            "Heskestad plume over the appliance footprint's hydraulic diameter, \
-                           virtual origin 1.02 d_h below the cooking surface (non-flaming)",
+                            "Buoyant plume (Fire Safety Journal, 1984) over the heated cooking \
+                           surface's hydraulic \
+                           diameter (the plate or grate the report describes; kitchen-run uses \
+                           the footprint, a larger plume flow), virtual origin 1.02 d_h below the \
+                           cooking surface (non-flaming)",
                         ),
-                        s(
-                            "capture-and-containment exhaust = plume volume flow at the canopy \
-                           lip x the geometry factor 1/(1 + 0.25 side enclosure + 0.5 \
-                           overhang/rise) x the cross-draft factor",
-                        ),
+                        J::S(format!(
+                            "model flow = plume volume flow at the canopy lip x the geometry \
+                             factor 1/(1 + 0.25 side enclosure + 0.5 overhang/rise) x the \
+                             cross-draft factor: the exhaust at which fs-airflow's smooth \
+                             capture efficiency is 2^(-1/k) = {:.0} %, a plume-heat capture \
+                             point, not a capture-and-containment criterion",
+                            capture_point_pct()
+                        )),
                         s(
                             "one appliance centred along the canopy, back closed by the wall; \
                            overhang = the least of the front set-back and the open end overhangs",
                         ),
                         s(
-                            "plume heat = the measured exhaust energy net of the replacement air; \
-                           radiant heat = the measured heat gain to the space",
+                            "plume heat = the measured appliance input (its own draw, not a \
+                           function of the exhaust rate), less the gas flue's latent share \
+                           1 - LHV/HHV (natural gas as methane: GRI-Mech 3.0 LHV, IF97 latent \
+                           heat at 25 C), less the heated surface's grey-body radiation to the \
+                           room at the report's surface temperature (kitchen-v1 surface card \
+                           emissivity); radiant heat = that radiation. Body, side and counter \
+                           losses count as plume heat; a broiler's burner radiants below the \
+                           grate are not counted",
                         ),
                     ]),
                 ),
@@ -474,23 +664,34 @@ fn build_request(r: &Reference) -> (String, J) {
                      observable is that rate as standard air ({STANDARD_AIR_KG_M3:.6} kg/m3, \
                      0.075 lb/ft3): the model's capture flow at the plume's bulk temperature is \
                      turned into the same mass flow of standard air. The model is driven by the \
-                     measured heat split at that rate (plume heat {:.0} W, radiant {:.0} W, of a \
-                     measured input of {input_w:.0} W), which barely moves across the captured \
-                     rates the reports test.",
+                     measured input of {input_w:.0} W, split without any measurement taken at \
+                     that rate: latent share {:.4}, radiation {:.0} W (emissivity {} from the \
+                     {} card), plume heat {:.0} W. The same runs' exhaust energy net of the \
+                     replacement air ({:.0} W) and heat gain to the space ({:.0} W) depend on \
+                     the capture rate and do not enter the model. The product's own flow, with \
+                     the plume over the footprint, is {:.0} scfm.",
                     r.runs.len(),
-                    rig.plume_w,
+                    r.latent_share,
                     rig.radiant_w,
+                    r.emissivity,
+                    r.surface_card,
+                    rig.plume_w,
+                    r.exhaust_net_w,
+                    r.heat_gain_w,
+                    footprint_scfm(r),
                 )),
                 J::S(format!(
                     "Rig: canopy {:.0} x {:.0} mm, lower edge {:.0} mm; footprint {:.0} x {:.0} \
-                     mm, cooking surface at {:.0} mm, front {:.0} mm behind the lip; open ends; \
-                     cross-draft {} m/s; room {:.2} K ({}); pressure {:.0} Pa (ISA at the site's \
-                     elevation); surface {} F.",
+                     mm, heated surface {:.0} x {:.0} mm, cooking surface at {:.0} mm, front \
+                     {:.0} mm behind the lip; open ends; cross-draft {} m/s; room {:.2} K ({}); \
+                     pressure {:.0} Pa (ISA at the site's elevation); surface {} F.",
                     rig.canopy_w_mm,
                     rig.canopy_d_mm,
                     rig.canopy_height_mm,
                     rig.appliance_w_mm,
                     rig.appliance_d_mm,
+                    rig.source_w_mm,
+                    rig.source_d_mm,
                     rig.cook_height_mm,
                     rig.setback_mm,
                     rig.crossdraft_m_s,
@@ -577,6 +778,8 @@ fn rig_capture_follows_the_plume_and_refuses_a_rig_that_does_not_fit() {
         canopy_height_mm: 1_981.2,
         appliance_w_mm: 914.4,
         appliance_d_mm: 971.55,
+        source_w_mm: 914.4,
+        source_d_mm: 609.6,
         cook_height_mm: 939.8,
         setback_mm: 152.4,
         side_panel_fraction: 0.0,
@@ -588,6 +791,25 @@ fn rig_capture_follows_the_plume_and_refuses_a_rig_that_does_not_fit() {
     };
     let base = rig_capture(&rig).expect("rig");
     println!("rig base: {base:?}");
+    // The plume rises over the heated surface: its hydraulic diameter, not the footprint's.
+    let d_h = |w: f64, d: f64| 4.0 * w * d / (2.0 * (w + d)) / 1_000.0;
+    assert!(
+        (base.hydraulic_diameter_m - d_h(914.4, 609.6)).abs() < 1.0e-12,
+        "{base:?}"
+    );
+    // A footprint-wide source (kitchen-run's plume) entrains more air before the lip, and the
+    // footprint alone sets the overhang and the geometry factor.
+    let footprint = rig_capture(&footprint_rig(&rig)).expect("footprint");
+    assert!((footprint.hydraulic_diameter_m - d_h(914.4, 971.55)).abs() < 1.0e-12);
+    assert!(
+        footprint.required_m3_s > base.required_m3_s,
+        "{footprint:?}"
+    );
+    assert_eq!(
+        footprint.geometry_factor.to_bits(),
+        base.geometry_factor.to_bits()
+    );
+    assert_eq!(footprint.overhang_mm.to_bits(), base.overhang_mm.to_bits());
     assert!(base.required_m3_s > 0.0 && base.required_standard_m3_s > 0.0);
     // Standard air is denser than the warm plume at the lip.
     assert!(base.required_standard_m3_s < base.required_m3_s);
@@ -653,10 +875,113 @@ fn rig_capture_follows_the_plume_and_refuses_a_rig_that_does_not_fit() {
                 ..rig
             },
         ),
+        (
+            "a heated surface wider than the footprint",
+            HoodRig {
+                source_w_mm: 1_000.0,
+                ..rig
+            },
+        ),
+        (
+            "no heated surface",
+            HoodRig {
+                source_d_mm: 0.0,
+                ..rig
+            },
+        ),
     ] {
         let err = rig_capture(&bad).expect_err(what);
         println!("rig refuses {what}: {err}");
     }
+}
+
+/// Multiply every number stored under one of `keys`, at any depth, by `by`; the count scaled.
+fn scale(v: &mut JsonValue, keys: &[&str], by: f64) -> usize {
+    let mut n = 0;
+    match v {
+        JsonValue::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                if let JsonValue::Number(y) = x
+                    && keys.contains(&k.as_str())
+                {
+                    *y *= by;
+                    n += 1;
+                } else {
+                    n += scale(x, keys, by);
+                }
+            }
+        }
+        JsonValue::Array(items) => {
+            for x in items {
+                n += scale(x, keys, by);
+            }
+        }
+        _ => {}
+    }
+    n
+}
+
+/// frankensim-jm0o9.1.8's planted negative: the model's flow takes nothing that depends on the
+/// exhaust rate. Scaling every field that does (the rate itself, the same runs' exhaust energy,
+/// heat gain and exhaust temperature) leaves the prediction bit-identical, while scaling the
+/// appliance's input moves it. The replacement air's temperature, recorded in the same runs,
+/// does set the rig's room; it is not scaled here, since the exhaust rate does not set it. Also
+/// pins that the gas latent share is the fuel's alone (the probe vessel does not move it).
+#[test]
+fn the_model_flow_takes_nothing_measured_at_the_capture_rate() {
+    let dir = repo_root().join("data/kitchens/references/astm-f1704");
+    let file = "f1704-gas-hot-top-80k-idle.json";
+    let raw = parse_canonical_json(&fs::read_to_string(dir.join(file)).expect("reference"))
+        .expect("reference JSON");
+    let base = reference_from(&raw, file);
+    let base_cap = rig_capture(&base.rig).expect("rig");
+    let at_rate = [
+        "flow_scfm",
+        "idle_capture_scfm",
+        "idle_capture_scfm_per_ft",
+        "cooking_capture_scfm",
+        "exhaust_net_kbtu_h",
+        "heat_gain_kbtu_h",
+        "heat_gain_at_capture_kbtu_h",
+        "exhaust_air_f",
+    ];
+    let mut moved = raw.clone();
+    let n = scale(&mut moved, &at_rate, 1.37);
+    // Three runs of four, and four reported figures.
+    assert_eq!(n, 3 * 4 + 4, "scaled {n} fields");
+    let moved = reference_from(&moved, file);
+    let moved_cap = rig_capture(&moved.rig).expect("moved rig");
+    assert_eq!(moved.rig, base.rig);
+    assert_eq!(
+        moved_cap.required_standard_m3_s.to_bits(),
+        base_cap.required_standard_m3_s.to_bits()
+    );
+    assert_ne!(moved.exhaust_net_w.to_bits(), base.exhaust_net_w.to_bits());
+    // The control: the appliance's own input does move it.
+    let mut hotter = raw;
+    assert_eq!(scale(&mut hotter, &["appliance_kbtu_h"], 1.2), 3);
+    let hotter = reference_from(&hotter, file);
+    let hotter_cap = rig_capture(&hotter.rig).expect("hotter rig");
+    assert!(hotter_cap.required_standard_m3_s > base_cap.required_standard_m3_s);
+    // The latent share is the fuel's: another probe vessel gives the same bits.
+    let p = base.rig.pressure_pa;
+    let other = GasHob::open_top(0.2, base.input_w, base.rig.room_k, p).expect("hob");
+    assert_eq!(
+        (1.0 - 1.0 / other.hhv_over_lhv).to_bits(),
+        base.latent_share.to_bits()
+    );
+    assert!(
+        base.latent_share > 0.09 && base.latent_share < 0.11,
+        "{}",
+        base.latent_share
+    );
+    println!(
+        "case=f1704-planted scaled_fields={n} by=1.37 predicted_scfm={:.3} unchanged=true \
+         input_x1.2_scfm={:.3} latent_share={:.6}",
+        base_cap.required_standard_m3_s / CFM_M3_S,
+        hotter_cap.required_standard_m3_s / CFM_M3_S,
+        base.latent_share
+    );
 }
 
 #[test]
@@ -676,40 +1001,57 @@ fn f1704_grade_requests_match_the_capture_model() {
     // Request id -> whether the committed request matches the model.
     let mut graded: BTreeMap<String, bool> = BTreeMap::new();
     let mut stale = Vec::new();
+    let mut product_ratios = Vec::new();
     for path in refs {
         let r = load_reference(&path);
         let (id, request) = build_request(&r);
         let rendered = json_text(&request);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
         let cap = rig_capture(&r.rig).expect("rig");
+        let measured = r.runs[0].flow_scfm;
+        let model_scfm = cap.required_standard_m3_s / CFM_M3_S;
+        let product_scfm = footprint_scfm(&r);
         println!(
-            "{id}: measured {} scfm, model {:.1} scfm (plume {:.0} W, radiant {:.0} W, room {:.2} \
-             K, overhang {:.1} mm, geometry factor {:.4})",
-            r.runs[0].flow_scfm,
-            cap.required_standard_m3_s / CFM_M3_S,
-            r.rig.plume_w,
-            r.rig.radiant_w,
-            r.rig.room_k,
-            cap.overhang_mm,
-            cap.geometry_factor
+            "{id}: measured {measured} scfm, model {model_scfm:.1} scfm (plume {:.0} W, radiant \
+             {:.0} W, room {:.2} K, overhang {:.1} mm, geometry factor {:.4})",
+            r.rig.plume_w, r.rig.radiant_w, r.rig.room_k, cap.overhang_mm, cap.geometry_factor
         );
+        println!(
+            "case=f1704-rig rig={id} d_h_m={:.4} q_input_w={:.1} latent_share={:.5} \
+             q_radiant_w={:.1} q_sensible_w={:.1} v84_scfm={model_scfm:.1} \
+             measured_over_model={:.4} footprint_v84_scfm={product_scfm:.1} \
+             measured_over_footprint={:.4} diag_exhaust_net_w={:.1} diag_heat_gain_w={:.1}",
+            cap.hydraulic_diameter_m,
+            r.input_w,
+            r.latent_share,
+            r.rig.radiant_w,
+            r.rig.plume_w,
+            measured / model_scfm,
+            measured / product_scfm,
+            r.exhaust_net_w,
+            r.heat_gain_w
+        );
+        product_ratios.push(measured / product_scfm);
         let committed_path = dir.join("requests").join(format!("{id}.request.json"));
-        let fresh = match fs::read_to_string(&committed_path) {
-            Ok(raw) => {
-                let committed = parse_canonical_json(&raw).expect("committed request is JSON");
-                let mut diffs = Vec::new();
-                same(&request, &committed, "", &mut diffs);
-                if !diffs.is_empty() {
-                    stale.push(format!(
-                        "{} no longer matches the model:\n{}",
-                        committed_path.display(),
-                        diffs.join("\n")
-                    ));
-                }
-                diffs.is_empty()
+        let fresh = match kitchen_grade_pin::pin(&dir, &id, &rendered, |committed| {
+            let mut diffs = Vec::new();
+            same(&request, committed, "", &mut diffs);
+            diffs
+        }) {
+            Ok(Some(diffs)) if diffs.is_empty() => true,
+            Ok(Some(diffs)) => {
+                stale.push(format!(
+                    "{} no longer matches the model:\n{}",
+                    committed_path.display(),
+                    diffs.join("\n")
+                ));
+                false
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => panic!("read {}: {e}", committed_path.display()),
+            Ok(None) => false,
+            Err(e) => {
+                stale.push(e);
+                false
+            }
         };
         if !fresh {
             println!("--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---");
@@ -717,9 +1059,73 @@ fn f1704_grade_requests_match_the_capture_model() {
         graded.insert(id, fresh);
     }
     println!("F1704 requests: {graded:?}");
+    // The capture flow's label quotes the measured / product-flow band; it must be these
+    // appliances' band at one decimal.
+    let round1 = |x: f64| (x * 10.0).round() / 10.0;
+    let lo = product_ratios.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = product_ratios.iter().copied().fold(0.0, f64::max);
+    println!("case=f1704-label-band lo={lo:.4} hi={hi:.4} label={MEASURED_CC_OVER_CAPTURE_FLOW:?}");
+    assert_eq!(
+        (round1(lo), round1(hi)),
+        MEASURED_CC_OVER_CAPTURE_FLOW,
+        "the capture flow's label must quote the graded appliances' band"
+    );
     assert!(
         stale.is_empty(),
         "make these requests and their receipts again (the model's requests are printed above):\n{}",
         stale.join("\n\n")
     );
+}
+
+/// The pin test's comparison: a model request against a committed one, as `same` reports it.
+fn compare(m: &J) -> impl FnOnce(&JsonValue) -> Vec<String> + '_ {
+    move |committed| {
+        let mut diffs = Vec::new();
+        same(m, committed, "", &mut diffs);
+        diffs
+    }
+}
+
+/// The pin rule every grade test shares, on a scratch reference: a holdout whose request is not
+/// committed fails, naming the file; a calibration scenario without one passes unpinned; a
+/// committed request is compared, and a changed number is a difference.
+#[test]
+fn a_holdout_without_its_committed_request_fails_naming_the_file() {
+    let reference = Path::new(env!("CARGO_TARGET_TMPDIR")).join("kitchen_grade_pin_reference");
+    fs::create_dir_all(reference.join("manifests")).expect("scratch manifests directory");
+    fs::create_dir_all(reference.join("requests")).expect("scratch requests directory");
+    fs::write(
+        reference.join("manifests").join("family.json"),
+        "{\"schema\": \"frankensim-kitchen-holdout-manifest-v1\", \"scenarios\": [\
+         {\"id\": \"cal\", \"partition\": \"calibration\"}, \
+         {\"id\": \"held\", \"partition\": \"holdout\"}, \
+         {\"id\": \"pinned\", \"partition\": \"holdout\"}]}",
+    )
+    .expect("scratch manifest");
+    let model = o(vec![("x", J::N(1.5))]);
+    let rendered = json_text(&model);
+    fs::write(
+        reference.join("requests").join("pinned.request.json"),
+        &rendered,
+    )
+    .expect("scratch request");
+    let missing = reference.join("requests").join("held.request.json");
+    assert!(!missing.exists(), "nothing writes the held request");
+    let err = kitchen_grade_pin::pin(&reference, "held", &rendered, compare(&model))
+        .expect_err("a holdout without its committed request fails");
+    println!("case=pin-missing-holdout error={err}");
+    assert!(err.contains(&missing.display().to_string()), "{err}");
+    assert_eq!(
+        kitchen_grade_pin::pin(&reference, "cal", &rendered, compare(&model)),
+        Ok(None)
+    );
+    assert_eq!(
+        kitchen_grade_pin::pin(&reference, "pinned", &rendered, compare(&model)),
+        Ok(Some(Vec::new()))
+    );
+    let moved = o(vec![("x", J::N(1.5 * (1.0 + 1.0e-6)))]);
+    let diffs = kitchen_grade_pin::pin(&reference, "pinned", &json_text(&moved), compare(&moved))
+        .expect("a committed request is read")
+        .expect("and compared");
+    assert_eq!(diffs.len(), 1, "{diffs:?}");
 }

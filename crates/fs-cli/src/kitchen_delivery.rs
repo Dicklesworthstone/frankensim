@@ -31,7 +31,7 @@ use fs_scenario::kitchen::{
 };
 use fs_thermochem::water::if97::If97SaturationPair;
 
-use crate::kitchen_appliance::{SIGMA_W_M2_K4, basis, natural_h, with_cx};
+use crate::kitchen_appliance::{SIGMA_W_M2_K4, basis_for, natural_h, with_cx};
 use crate::kitchen_cooling::{Face, air_h, air_props};
 use crate::kitchen_food::{
     Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, FoodStep, R_VAPOR_J_KG_K,
@@ -1256,7 +1256,7 @@ fn delivery_report(r: &Request, request_digest: &str) -> Result<(JsonValue, Vec<
     let report = object(vec![
         ("schema", text(KITCHEN_DELIVERY_SCHEMA)),
         ("authority", text(KITCHEN_RUN_AUTHORITY)),
-        ("basis", text(&basis(DELIVERY_FAMILY))),
+        ("basis", text(&basis_for("delivery", DELIVERY_FAMILY))),
         ("evidence_color", text("Estimated")),
         ("request_blake3", text(request_digest)),
         ("assumptions", strings(ASSUMPTIONS)),

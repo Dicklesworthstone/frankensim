@@ -2050,7 +2050,7 @@ const BILL_DAY_FIELDS: [Field; 6] = [
     ("energy_cost", "currency", Better::Lower),
     ("gas_cost", "currency", Better::Lower),
 ];
-const BILL_APPLIANCE_FIELDS: [Field; 9] = [
+const BILL_APPLIANCE_FIELDS: [Field; 10] = [
     ("electric_kwh", "kWh", Better::Lower),
     ("gas_therm", "therm", Better::Lower),
     ("peak_share_kw", "kW", Better::Lower),
@@ -2059,7 +2059,21 @@ const BILL_APPLIANCE_FIELDS: [Field; 9] = [
     ("preheat_kwh", "kWh", Better::Lower),
     ("idle_kwh", "kWh", Better::Lower),
     ("cooking_kwh", "kWh", Better::None),
+    ("standby_kwh", "kWh", Better::Lower),
     ("cycles", "count", Better::None),
+];
+/// A gas hob's burner exhaust (the main burners' and the standing pilots' carbon dioxide and
+/// water), compared under the exhaust's own (ungraded) basis.
+const BILL_EXHAUST_FIELDS: [Field; 2] = [
+    ("co2_kg", "kg", Better::Lower),
+    ("h2o_kg", "kg", Better::None),
+];
+/// A fryer's food streams (frankensim-jm0o9.2.8): the steam its loads gave off into the oil,
+/// which leaves the open vat for the hood, and the oil they carried off; compared under the
+/// streams' own (ungraded) basis.
+const BILL_FRY_FIELDS: [Field; 2] = [
+    ("steam_kg", "kg", Better::None),
+    ("oil_taken_kg", "kg", Better::None),
 ];
 const BILL_STARTUP_FIELDS: [Field; 8] = [
     ("all_on_at_arrival.peak_15min_kw", "kW", Better::None),
@@ -3040,6 +3054,18 @@ fn bill_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
             ) {
                 let path = format!("{prefix}.appliances[{id}]");
                 push_fields(out, &path, row, &BILL_APPLIANCE_FIELDS, basis);
+                if let Some(x) = key(row, "burner_exhaust")
+                    && let Some(x_basis) = string_of(key(x, "basis"))
+                {
+                    let x_path = format!("{path}.burner_exhaust");
+                    push_fields(out, &x_path, x, &BILL_EXHAUST_FIELDS, x_basis);
+                }
+                if let Some(x) = key(row, "fry_streams")
+                    && let Some(x_basis) = string_of(key(x, "basis"))
+                {
+                    let x_path = format!("{path}.fry_streams");
+                    push_fields(out, &x_path, x, &BILL_FRY_FIELDS, x_basis);
+                }
             }
         }
     }

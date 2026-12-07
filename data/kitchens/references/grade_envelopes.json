@@ -1,0 +1,1343 @@
+{
+  "schema": "frankensim.kitchen_grade_envelopes.v1",
+  "about": "Where each committed kitchen grade may be lent (frankensim-jm0o9.1.6, consumed by the grade-envelope label of frankensim-jm0o9.2.5). One entry per GRADED row of crates/fs-cli/src/kitchen_appliance.rs. Each numeric axis is centred on the tested unit's value, read from its reference record (record: product of num over product of den, times scale, plus offset, in SI units) and widened by its rule: factor (reference / width to reference x width), delta (reference - width to reference + width), upto (0 to width) or exact. Categories list the values the test covered. Every width is an engineering choice written before any evaluation and without looking at a grade's error; ASTM methods test one unit and publish no transfer range.",
+  "union_rule": "References of one family that grade the same metric are alternatives: an output is inside the envelope when it is inside any one of them, and it carries the verdict of every reference it is inside; no precedence picks one.",
+  "envelopes": [
+    {
+      "reference": "f1361-electric-fryer-17kw-50lb",
+      "family": "commercial-deep-fryers",
+      "metric": "astm-f1361-preheat",
+      "record": "astm-f1361/f1361-electric-fryer-17kw-50lb.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 17400.0,
+          "lo": 11600.0,
+          "hi": 26100.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "oil_kg",
+          "unit": "kg",
+          "reference": 22.6796185,
+          "lo": 15.119745666666667,
+          "hi": 34.01942775,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.oil_capacity_lb"
+            ],
+            "den": [],
+            "scale": 0.45359237,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "setpoint_k",
+          "unit": "K",
+          "reference": 449.81666666666666,
+          "lo": 434.81666666666666,
+          "hi": 464.81666666666666,
+          "rule": "delta",
+          "width": 15.0,
+          "record": {
+            "num": [
+              "heavy_load.oil_f"
+            ],
+            "den": [],
+            "scale": 0.5555555555555556,
+            "offset": 255.3722222222222
+          },
+          "why": "engineering choice: within 15 K (27 F) of the tested set point, about one cooking-temperature step on a commercial thermostat dial; fixed before any evaluation."
+        }
+      ],
+      "categories": {
+        "heating": [
+          "electric resistance"
+        ]
+      }
+    },
+    {
+      "reference": "f1361-electric-fryer-17kw-50lb-heavy-load",
+      "family": "commercial-deep-fryers",
+      "metric": "astm-f1361-heavy-load",
+      "record": "astm-f1361/f1361-electric-fryer-17kw-50lb.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 17400.0,
+          "lo": 11600.0,
+          "hi": 26100.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "oil_kg",
+          "unit": "kg",
+          "reference": 22.6796185,
+          "lo": 15.119745666666667,
+          "hi": 34.01942775,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.oil_capacity_lb"
+            ],
+            "den": [],
+            "scale": 0.45359237,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "setpoint_k",
+          "unit": "K",
+          "reference": 449.81666666666666,
+          "lo": 434.81666666666666,
+          "hi": 464.81666666666666,
+          "rule": "delta",
+          "width": 15.0,
+          "record": {
+            "num": [
+              "heavy_load.oil_f"
+            ],
+            "den": [],
+            "scale": 0.5555555555555556,
+            "offset": 255.3722222222222
+          },
+          "why": "engineering choice: within 15 K (27 F) of the tested set point, about one cooking-temperature step on a commercial thermostat dial; fixed before any evaluation."
+        },
+        {
+          "axis": "load_over_oil",
+          "unit": "kg/kg",
+          "reference": 0.12,
+          "lo": 0.08,
+          "hi": 0.18,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "heavy_load.load_lb",
+              "heavy_load.baskets_per_load"
+            ],
+            "den": [
+              "appliance.oil_capacity_lb"
+            ],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "heating": [
+          "electric resistance"
+        ],
+        "food": [
+          "frozen french fries"
+        ]
+      }
+    },
+    {
+      "reference": "f1361-electric-fryer-17kw-50lb-idle",
+      "family": "commercial-deep-fryers",
+      "metric": "astm-f1361-idle-energy-rate",
+      "record": "astm-f1361/f1361-electric-fryer-17kw-50lb.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 17400.0,
+          "lo": 11600.0,
+          "hi": 26100.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "oil_kg",
+          "unit": "kg",
+          "reference": 22.6796185,
+          "lo": 15.119745666666667,
+          "hi": 34.01942775,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.oil_capacity_lb"
+            ],
+            "den": [],
+            "scale": 0.45359237,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "setpoint_k",
+          "unit": "K",
+          "reference": 450.3722222222222,
+          "lo": 435.3722222222222,
+          "hi": 465.3722222222222,
+          "rule": "delta",
+          "width": 15.0,
+          "record": {
+            "num": [
+              "idle.oil_f"
+            ],
+            "den": [],
+            "scale": 0.5555555555555556,
+            "offset": 255.3722222222222
+          },
+          "why": "engineering choice: within 15 K (27 F) of the tested set point, about one cooking-temperature step on a commercial thermostat dial; fixed before any evaluation."
+        }
+      ],
+      "categories": {
+        "heating": [
+          "electric resistance"
+        ]
+      }
+    },
+    {
+      "reference": "f1521-induction-hob-2p6kw",
+      "family": "electric-and-induction-ranges",
+      "metric": "astm-f1521-water-heat-up",
+      "record": "astm-f1521/f1521-induction-hob-2p6kw.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 2710.0,
+          "lo": 1806.6666666666667,
+          "hi": 4065.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "water_kg",
+          "unit": "kg",
+          "reference": 9.071847400000001,
+          "lo": 6.047898266666667,
+          "hi": 13.6077711,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "load.water_lb"
+            ],
+            "den": [],
+            "scale": 0.45359237,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "pan": [
+          "tri_ply_stainless"
+        ],
+        "pan_base_diameter": [
+          "the pot's own"
+        ]
+      },
+      "note": "The pan categories match frankensim-jm0o9.2.10: any other pan already labels its outputs ungraded."
+    },
+    {
+      "reference": "f1521-gas-open-top-28k",
+      "family": "gas-ranges-and-woks",
+      "metric": "astm-f1521-water-heat-up",
+      "record": "astm-f1521/f1521-gas-open-top-28k.json",
+      "axes": [
+        {
+          "axis": "input_hhv_w",
+          "unit": "W",
+          "reference": 8585.810071765422,
+          "lo": 5723.873381176948,
+          "hi": 12878.715107648131,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_btu_h"
+            ],
+            "den": [],
+            "scale": 0.2930710701722222,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "water_kg",
+          "unit": "kg",
+          "reference": 9.071847400000001,
+          "lo": 6.047898266666667,
+          "hi": 13.6077711,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "load.water_lb"
+            ],
+            "den": [],
+            "scale": 0.45359237,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "burner": [
+          "open_top"
+        ],
+        "fuel": [
+          "natural_gas"
+        ]
+      },
+      "note": "The burner and fuel categories match frankensim-jm0o9.2.11: any other burner or fuel already labels its outputs ungraded."
+    },
+    {
+      "reference": "fpt2013-tomato-sauce-3in-ice-bath",
+      "family": "cold-chain-walkins-blast-chillers-and-ice-machines",
+      "metric": "fpt-2013-pan-cooling",
+      "record": "fpt-2013-pan-cooling/fpt2013-tomato-sauce-pans.json",
+      "axes": [
+        {
+          "axis": "product_depth_m",
+          "unit": "m",
+          "reference": 0.076,
+          "lo": 0.050666666666666665,
+          "hi": 0.11399999999999999,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "cases[4].depth_cm"
+            ],
+            "den": [],
+            "scale": 0.01,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "room_air_k",
+          "unit": "K",
+          "reference": 277.04999999999995,
+          "lo": 272.04999999999995,
+          "hi": 282.04999999999995,
+          "rule": "delta",
+          "width": 5.0,
+          "record": {
+            "num": [
+              "rooms.walkin_refrigerator_c"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 273.15
+          },
+          "why": "engineering choice: within 5 K of the test room's air, the span of a walk-in's normal operating band; fixed before any evaluation."
+        }
+      ],
+      "categories": {
+        "medium": [
+          "ice_bath"
+        ],
+        "food_card": [
+          "sauce-marinara-tomato"
+        ],
+        "covered": [
+          "no"
+        ]
+      },
+      "note": "food_card: only the measured product: widening to other foods needs a declared property axis (how much the food convects inside the pan), not a list. The pan-depth physics criterion of frankensim-jm0o9.2.5 may narrow product_depth_m."
+    },
+    {
+      "reference": "fpt2013-tomato-sauce-3in-walkin-freezer",
+      "family": "cold-chain-walkins-blast-chillers-and-ice-machines",
+      "metric": "fpt-2013-pan-cooling",
+      "record": "fpt-2013-pan-cooling/fpt2013-tomato-sauce-pans.json",
+      "axes": [
+        {
+          "axis": "product_depth_m",
+          "unit": "m",
+          "reference": 0.076,
+          "lo": 0.050666666666666665,
+          "hi": 0.11399999999999999,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "cases[3].depth_cm"
+            ],
+            "den": [],
+            "scale": 0.01,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "room_air_k",
+          "unit": "K",
+          "reference": 255.34999999999997,
+          "lo": 250.34999999999997,
+          "hi": 260.34999999999997,
+          "rule": "delta",
+          "width": 5.0,
+          "record": {
+            "num": [
+              "rooms.walkin_freezer_c"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 273.15
+          },
+          "why": "engineering choice: within 5 K of the test room's air, the span of a walk-in's normal operating band; fixed before any evaluation."
+        }
+      ],
+      "categories": {
+        "medium": [
+          "walk_in_freezer"
+        ],
+        "food_card": [
+          "sauce-marinara-tomato"
+        ],
+        "covered": [
+          "no"
+        ]
+      },
+      "note": "food_card: only the measured product: widening to other foods needs a declared property axis (how much the food convects inside the pan), not a list. The pan-depth physics criterion of frankensim-jm0o9.2.5 may narrow product_depth_m."
+    },
+    {
+      "reference": "fpt2013-tomato-sauce-3in-walkin-refrigerator",
+      "family": "cold-chain-walkins-blast-chillers-and-ice-machines",
+      "metric": "fpt-2013-pan-cooling",
+      "record": "fpt-2013-pan-cooling/fpt2013-tomato-sauce-pans.json",
+      "axes": [
+        {
+          "axis": "product_depth_m",
+          "unit": "m",
+          "reference": 0.076,
+          "lo": 0.050666666666666665,
+          "hi": 0.11399999999999999,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "cases[5].depth_cm"
+            ],
+            "den": [],
+            "scale": 0.01,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "room_air_k",
+          "unit": "K",
+          "reference": 277.04999999999995,
+          "lo": 272.04999999999995,
+          "hi": 282.04999999999995,
+          "rule": "delta",
+          "width": 5.0,
+          "record": {
+            "num": [
+              "rooms.walkin_refrigerator_c"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 273.15
+          },
+          "why": "engineering choice: within 5 K of the test room's air, the span of a walk-in's normal operating band; fixed before any evaluation."
+        }
+      ],
+      "categories": {
+        "medium": [
+          "walk_in_refrigerator"
+        ],
+        "food_card": [
+          "sauce-marinara-tomato"
+        ],
+        "covered": [
+          "no"
+        ]
+      },
+      "note": "food_card: only the measured product: widening to other foods needs a declared property axis (how much the food convects inside the pan), not a list. The pan-depth physics criterion of frankensim-jm0o9.2.5 may narrow product_depth_m."
+    },
+    {
+      "reference": "f1496-electric-convection-oven-15kw-5-pan-heavy-load",
+      "family": "commercial-ovens-and-steamers",
+      "metric": "astm-f1496-heavy-load",
+      "record": "astm-f1496/f1496-electric-convection-oven-15kw-5-pan.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 14460.0,
+          "lo": 9640.0,
+          "hi": 21690.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "pan_capacity",
+          "unit": "pans",
+          "reference": 5.0,
+          "lo": 3.3333333333333335,
+          "hi": 7.5,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.pan_capacity"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "cavity_m3",
+          "unit": "m3",
+          "reference": 0.21209318097408003,
+          "lo": 0.14139545398272002,
+          "hi": 0.31813977146112005,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.cavity_ft3"
+            ],
+            "den": [],
+            "scale": 0.028316846592000004,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "mode": [
+          "convection"
+        ]
+      },
+      "note": "No kitchen output of this family is labelled from its grades today (GRADED_OUTPUTS lists none); declared so a future label starts from a written envelope."
+    },
+    {
+      "reference": "f2861-electric-combi-22kw-12-pan-convection-heavy-load",
+      "family": "commercial-ovens-and-steamers",
+      "metric": "astm-f2861-heavy-load",
+      "record": "astm-f2861/f2861-electric-combi-22kw-12-pan.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 21600.0,
+          "lo": 14400.0,
+          "hi": 32400.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "pan_capacity",
+          "unit": "pans",
+          "reference": 12.0,
+          "lo": 8.0,
+          "hi": 18.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.pan_capacity"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "cavity_m3",
+          "unit": "m3",
+          "reference": 0.29817639461376005,
+          "lo": 0.19878426307584005,
+          "hi": 0.44726459192064005,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.cavity_ft3"
+            ],
+            "den": [],
+            "scale": 0.028316846592000004,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "mode": [
+          "convection"
+        ]
+      },
+      "note": "No kitchen output of this family is labelled from its grades today (GRADED_OUTPUTS lists none); declared so a future label starts from a written envelope."
+    },
+    {
+      "reference": "f2861-electric-combi-22kw-12-pan-steam-heavy-load",
+      "family": "commercial-ovens-and-steamers",
+      "metric": "astm-f2861-heavy-load",
+      "record": "astm-f2861/f2861-electric-combi-22kw-12-pan.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 21600.0,
+          "lo": 14400.0,
+          "hi": 32400.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "pan_capacity",
+          "unit": "pans",
+          "reference": 12.0,
+          "lo": 8.0,
+          "hi": 18.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.pan_capacity"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "cavity_m3",
+          "unit": "m3",
+          "reference": 0.29817639461376005,
+          "lo": 0.19878426307584005,
+          "hi": 0.44726459192064005,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.cavity_ft3"
+            ],
+            "den": [],
+            "scale": 0.028316846592000004,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "mode": [
+          "steam"
+        ]
+      },
+      "note": "No kitchen output of this family is labelled from its grades today (GRADED_OUTPUTS lists none); declared so a future label starts from a written envelope."
+    },
+    {
+      "reference": "f1275-electric-griddle-11kw-36in-heavy-load",
+      "family": "griddles-charbroilers-and-salamanders",
+      "metric": "astm-f1275-heavy-load",
+      "record": "astm-f1275/f1275-electric-griddle-11kw-36in.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 11000.0,
+          "lo": 7333.333333333333,
+          "hi": 16500.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "surface_m2",
+          "unit": "m2",
+          "reference": 0.5574182400000001,
+          "lo": 0.37161216,
+          "hi": 0.8361273600000001,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "idle.surface_ft2"
+            ],
+            "den": [],
+            "scale": 0.09290304,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "setpoint_k",
+          "unit": "K",
+          "reference": 463.7055555555555,
+          "lo": 448.7055555555555,
+          "hi": 478.7055555555555,
+          "rule": "delta",
+          "width": 15.0,
+          "record": {
+            "num": [
+              "heavy_load.setpoint_f"
+            ],
+            "den": [],
+            "scale": 0.5555555555555556,
+            "offset": 255.3722222222222
+          },
+          "why": "engineering choice: within 15 K (27 F) of the tested set point, about one cooking-temperature step on a commercial thermostat dial; fixed before any evaluation."
+        }
+      ],
+      "categories": {
+        "food": [
+          "1/4 lb 80/20 beef patties"
+        ]
+      },
+      "note": "No kitchen output of this family is labelled from its grades today (GRADED_OUTPUTS lists none); declared so a future label starts from a written envelope."
+    },
+    {
+      "reference": "f1704-electric-hot-top-22kw-idle",
+      "family": "exhaust-hoods-makeup-air-and-hvac",
+      "metric": "astm-f1704-capture-exhaust",
+      "record": "astm-f1704/f1704-electric-hot-top-22kw-idle.json",
+      "axes": [
+        {
+          "axis": "appliance_input_w",
+          "unit": "W",
+          "reference": 22000.0,
+          "lo": 14666.666666666666,
+          "hi": 33000.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.rated_input_kw"
+            ],
+            "den": [],
+            "scale": 1000.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "hood_length_m",
+          "unit": "m",
+          "reference": 1.524,
+          "lo": 1.016,
+          "hi": 2.286,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "hood.w_in"
+            ],
+            "den": [],
+            "scale": 0.0254,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "side_panel_fraction",
+          "unit": "1",
+          "reference": 0.0,
+          "lo": 0.0,
+          "hi": 0.0,
+          "rule": "exact",
+          "width": 0.0,
+          "record": {
+            "num": [
+              "hood.side_panels"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: only the tested value; the capture model's panels change the flow pattern, so no width is lent."
+        },
+        {
+          "axis": "crossdraft_m_s",
+          "unit": "m/s",
+          "reference": 0.0,
+          "lo": 0.0,
+          "hi": 0.1,
+          "rule": "upto",
+          "width": 0.1,
+          "record": {
+            "num": [
+              "site.crossdraft_m_s"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: up to 0.1 m/s, air a room's occupants call still; the test reported no cross-draft."
+        }
+      ],
+      "categories": {
+        "appliance": [
+          "hot_top"
+        ],
+        "fuel": [
+          "electric"
+        ],
+        "hood": [
+          "exhaust-only wall canopy"
+        ],
+        "appliance_state": [
+          "idle"
+        ]
+      },
+      "note": "side_panel_fraction reads the record's hood.side_panels flag (false reads as 0)."
+    },
+    {
+      "reference": "f1704-gas-hot-top-80k-idle",
+      "family": "exhaust-hoods-makeup-air-and-hvac",
+      "metric": "astm-f1704-capture-exhaust",
+      "record": "astm-f1704/f1704-gas-hot-top-80k-idle.json",
+      "axes": [
+        {
+          "axis": "appliance_input_w",
+          "unit": "W",
+          "reference": 23445.68561377778,
+          "lo": 15630.457075851853,
+          "hi": 35168.52842066667,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.rated_input_btu_h"
+            ],
+            "den": [],
+            "scale": 0.2930710701722222,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "hood_length_m",
+          "unit": "m",
+          "reference": 1.524,
+          "lo": 1.016,
+          "hi": 2.286,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "hood.w_in"
+            ],
+            "den": [],
+            "scale": 0.0254,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "side_panel_fraction",
+          "unit": "1",
+          "reference": 0.0,
+          "lo": 0.0,
+          "hi": 0.0,
+          "rule": "exact",
+          "width": 0.0,
+          "record": {
+            "num": [
+              "hood.side_panels"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: only the tested value; the capture model's panels change the flow pattern, so no width is lent."
+        },
+        {
+          "axis": "crossdraft_m_s",
+          "unit": "m/s",
+          "reference": 0.0,
+          "lo": 0.0,
+          "hi": 0.1,
+          "rule": "upto",
+          "width": 0.1,
+          "record": {
+            "num": [
+              "site.crossdraft_m_s"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: up to 0.1 m/s, air a room's occupants call still; the test reported no cross-draft."
+        }
+      ],
+      "categories": {
+        "appliance": [
+          "hot_top"
+        ],
+        "fuel": [
+          "natural_gas"
+        ],
+        "hood": [
+          "exhaust-only wall canopy"
+        ],
+        "appliance_state": [
+          "idle"
+        ]
+      },
+      "note": "side_panel_fraction reads the record's hood.side_panels flag (false reads as 0)."
+    },
+    {
+      "reference": "f1704-gas-underfired-broiler-96k-idle",
+      "family": "exhaust-hoods-makeup-air-and-hvac",
+      "metric": "astm-f1704-capture-exhaust",
+      "record": "astm-f1704/f1704-gas-underfired-broiler-96k-idle.json",
+      "axes": [
+        {
+          "axis": "appliance_input_w",
+          "unit": "W",
+          "reference": 28134.822736533333,
+          "lo": 18756.548491022222,
+          "hi": 42202.2341048,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.rated_input_btu_h"
+            ],
+            "den": [],
+            "scale": 0.2930710701722222,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "hood_length_m",
+          "unit": "m",
+          "reference": 1.524,
+          "lo": 1.016,
+          "hi": 2.286,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "hood.w_in"
+            ],
+            "den": [],
+            "scale": 0.0254,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "side_panel_fraction",
+          "unit": "1",
+          "reference": 0.0,
+          "lo": 0.0,
+          "hi": 0.0,
+          "rule": "exact",
+          "width": 0.0,
+          "record": {
+            "num": [
+              "hood.side_panels"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: only the tested value; the capture model's panels change the flow pattern, so no width is lent."
+        },
+        {
+          "axis": "crossdraft_m_s",
+          "unit": "m/s",
+          "reference": 0.0,
+          "lo": 0.0,
+          "hi": 0.1,
+          "rule": "upto",
+          "width": 0.1,
+          "record": {
+            "num": [
+              "site.crossdraft_m_s"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: up to 0.1 m/s, air a room's occupants call still; the test reported no cross-draft."
+        }
+      ],
+      "categories": {
+        "appliance": [
+          "underfired_broiler"
+        ],
+        "fuel": [
+          "natural_gas"
+        ],
+        "hood": [
+          "exhaust-only wall canopy"
+        ],
+        "appliance_state": [
+          "idle"
+        ]
+      },
+      "note": "side_panel_fraction reads the record's hood.side_panels flag (false reads as 0)."
+    },
+    {
+      "reference": "f2140-electric-cabinet-1650w-22ft3",
+      "family": "hot-holding-cabinets-and-cambros",
+      "metric": "astm-f2140-preheat",
+      "record": "astm-f2140/f2140-electric-cabinet-1650w-22ft3.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 1580.0,
+          "lo": 1053.3333333333333,
+          "hi": 2370.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_w"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "volume_m3",
+          "unit": "m3",
+          "reference": 0.6258023096832002,
+          "lo": 0.4172015397888001,
+          "hi": 0.9387034645248002,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.interior_volume_ft3"
+            ],
+            "den": [],
+            "scale": 0.028316846592000004,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "holding_draw_fraction",
+          "unit": "W/W",
+          "reference": 0.1962025316455696,
+          "lo": 0.13080168776371306,
+          "hi": 0.29430379746835444,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "idle.energy_rate_w"
+            ],
+            "den": [
+              "appliance.measured_input_w"
+            ],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "humidity_hardware": [
+          "dry"
+        ]
+      },
+      "note": "The dry-test grade is not lent to a humidified cabinet until frankensim-jm0o9.2.17 lands. holding_draw_fraction is the cabinet's mean draw while holding over its input: the dry idle test's fraction."
+    },
+    {
+      "reference": "f2140-electric-cabinet-1650w-22ft3-idle",
+      "family": "hot-holding-cabinets-and-cambros",
+      "metric": "astm-f2140-idle-energy-rate",
+      "record": "astm-f2140/f2140-electric-cabinet-1650w-22ft3.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 1580.0,
+          "lo": 1053.3333333333333,
+          "hi": 2370.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_w"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "volume_m3",
+          "unit": "m3",
+          "reference": 0.6258023096832002,
+          "lo": 0.4172015397888001,
+          "hi": 0.9387034645248002,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.interior_volume_ft3"
+            ],
+            "den": [],
+            "scale": 0.028316846592000004,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "holding_draw_fraction",
+          "unit": "W/W",
+          "reference": 0.1962025316455696,
+          "lo": 0.13080168776371306,
+          "hi": 0.29430379746835444,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "idle.energy_rate_w"
+            ],
+            "den": [
+              "appliance.measured_input_w"
+            ],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "humidity_hardware": [
+          "dry"
+        ]
+      },
+      "note": "The dry-test grade is not lent to a humidified cabinet until frankensim-jm0o9.2.17 lands. holding_draw_fraction is the cabinet's mean draw while holding over its input: the dry idle test's fraction."
+    },
+    {
+      "reference": "f2140-electric-cabinet-2192w-12ft3",
+      "family": "hot-holding-cabinets-and-cambros",
+      "metric": "astm-f2140-preheat",
+      "record": "astm-f2140/f2140-electric-cabinet-2192w-12ft3.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 2190.0,
+          "lo": 1460.0,
+          "hi": 3285.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_w"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "volume_m3",
+          "unit": "m3",
+          "reference": 0.3454655284224,
+          "lo": 0.23031035228160002,
+          "hi": 0.5181982926336001,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.interior_volume_ft3"
+            ],
+            "den": [],
+            "scale": 0.028316846592000004,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "holding_draw_fraction",
+          "unit": "W/W",
+          "reference": 0.1917808219178082,
+          "lo": 0.1278538812785388,
+          "hi": 0.2876712328767123,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "idle.energy_rate_w"
+            ],
+            "den": [
+              "appliance.measured_input_w"
+            ],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "humidity_hardware": [
+          "dry"
+        ]
+      },
+      "note": "The dry-test grade is not lent to a humidified cabinet until frankensim-jm0o9.2.17 lands. holding_draw_fraction is the cabinet's mean draw while holding over its input: the dry idle test's fraction."
+    },
+    {
+      "reference": "f2140-electric-cabinet-2192w-12ft3-idle",
+      "family": "hot-holding-cabinets-and-cambros",
+      "metric": "astm-f2140-idle-energy-rate",
+      "record": "astm-f2140/f2140-electric-cabinet-2192w-12ft3.json",
+      "axes": [
+        {
+          "axis": "input_w",
+          "unit": "W",
+          "reference": 2190.0,
+          "lo": 1460.0,
+          "hi": 3285.0,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.measured_input_w"
+            ],
+            "den": [],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "volume_m3",
+          "unit": "m3",
+          "reference": 0.3454655284224,
+          "lo": 0.23031035228160002,
+          "hi": 0.5181982926336001,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "appliance.interior_volume_ft3"
+            ],
+            "den": [],
+            "scale": 0.028316846592000004,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        },
+        {
+          "axis": "holding_draw_fraction",
+          "unit": "W/W",
+          "reference": 0.1917808219178082,
+          "lo": 0.1278538812785388,
+          "hi": 0.2876712328767123,
+          "rule": "factor",
+          "width": 1.5,
+          "record": {
+            "num": [
+              "idle.energy_rate_w"
+            ],
+            "den": [
+              "appliance.measured_input_w"
+            ],
+            "scale": 1.0,
+            "offset": 0.0
+          },
+          "why": "engineering choice: within a factor of 1.5 of the unit tested. The method tests one unit and publishes no transfer range; 1.5 keeps the same construction class (vat, element, burner, cavity or pan geometry) and was fixed before any evaluation, not from a grade's error."
+        }
+      ],
+      "categories": {
+        "humidity_hardware": [
+          "dry"
+        ]
+      },
+      "note": "The dry-test grade is not lent to a humidified cabinet until frankensim-jm0o9.2.17 lands. holding_draw_fraction is the cabinet's mean draw while holding over its input: the dry idle test's fraction."
+    }
+  ]
+}

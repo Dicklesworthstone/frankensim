@@ -283,6 +283,34 @@ impl Geometry1d {
         }
     }
 
+    /// Node coordinate [m] of the cell between faces `r_lo` < `r_hi`: the cell's volume
+    /// centroid. A cell's state is its volume mean, so its node sits at the mean coordinate of
+    /// its volume, which every distance to a neighbour or a face is measured from. For a slab
+    /// this is the midpoint. A curved cell's centroid lies outward of its midpoint; a sphere's
+    /// centre ball (`r_lo` = 0) has it at 3/4 of its radius and a cylinder's at 2/3, not 1/2.
+    /// The factored forms avoid cancellation in thin shells.
+    #[must_use]
+    pub fn node_coord_m(&self, r_lo: f64, r_hi: f64) -> f64 {
+        let (a, b) = (r_lo, r_hi);
+        match *self {
+            Self::Slab { .. } => 0.5 * (a + b),
+            // (2/3) (b^3 - a^3) / (b^2 - a^2)
+            Self::Cylinder { .. } => (2.0 / 3.0) * (a * a + a * b + b * b) / (a + b),
+            // (3/4) (b^4 - a^4) / (b^3 - a^3)
+            Self::Sphere { .. } => 0.75 * (a + b) * (a * a + b * b) / (a * a + a * b + b * b),
+        }
+    }
+
+    /// Node coordinates [m] of every cell from its `N + 1` face coordinates
+    /// (see [`Self::node_coord_m`]).
+    #[must_use]
+    pub fn node_coords(&self, faces: &[f64]) -> Vec<f64> {
+        faces
+            .windows(2)
+            .map(|f| self.node_coord_m(f[0], f[1]))
+            .collect()
+    }
+
     /// Reconstruct outer face coordinate `r_hi` from `r_lo` and exact cell volume `v_m3`.
     #[must_use]
     pub fn next_face_coord_m(&self, r_lo: f64, v_m3: f64) -> f64 {
@@ -1339,7 +1367,8 @@ impl PorousState1d {
 pub enum FaceFluxMode {
     /// Zero heat and zero mass flux (adiabatic / symmetry axis).
     Insulated,
-    /// Prescribed surface temperature `t_surface_k` [K] (exact half-cell Dirichlet)
+    /// Prescribed surface temperature `t_surface_k` [K] (held exactly at the face, conducted
+    /// across the face cell's node-to-face distance)
     /// and optional prescribed dry-basis surface moisture `x_w_surface` (for Luikov).
     Dirichlet {
         /// Surface temperature [K].
@@ -1842,6 +1871,14 @@ impl PorousSolver1d {
             + CP_VAPOR_J_KG_K * (temperature_k - JANAF_REFERENCE_TEMPERATURE_K)
     }
 
+    /// Mobile oil specific enthalpy [J/kg] on the `janaf-298.15K-formation` datum: what a face
+    /// books for oil it takes up from a bath at `temperature_k`.
+    #[must_use]
+    pub fn oil_enthalpy_janaf_j_kg(&self, temperature_k: f64) -> f64 {
+        OIL_FORMATION_ENTHALPY_298K_J_KG
+            + CP_OIL_J_KG_K * (temperature_k - JANAF_REFERENCE_TEMPERATURE_K)
+    }
+
     /// Dry solid sensible specific enthalpy `h_{s,sens}(T)` [J/kg] anchored at 298.15 K.
     #[must_use]
     pub fn solid_sensible_enthalpy_j_kg(&self, temperature_k: f64) -> f64 {
@@ -2208,9 +2245,10 @@ impl PorousSolver1d {
                 .face_coords_from_volumes_into(&scratch.vols, &mut scratch.faces);
             scratch.centers.clear();
             for i in 0..self.n_cells {
-                scratch
-                    .centers
-                    .push(0.5 * (scratch.faces[i] + scratch.faces[i + 1]));
+                scratch.centers.push(
+                    self.geometry
+                        .node_coord_m(scratch.faces[i], scratch.faces[i + 1]),
+                );
             }
             let (lm2, lh2) =
                 self.step_luikov_moisture_diffusion(&mut dst.cells, 0.5 * dt_s, bc, scratch)?;
@@ -2468,9 +2506,10 @@ impl PorousSolver1d {
             .face_coords_from_volumes_into(&scratch.vols, &mut scratch.faces);
         scratch.centers.clear();
         for i in 0..n {
-            scratch
-                .centers
-                .push(0.5 * (scratch.faces[i] + scratch.faces[i + 1]));
+            scratch.centers.push(
+                self.geometry
+                    .node_coord_m(scratch.faces[i], scratch.faces[i + 1]),
+            );
         }
 
         let mut bdry_mass_in = 0.0;
@@ -3858,9 +3897,10 @@ impl PorousSolver1d {
             .face_coords_from_volumes_into(&scratch.vols, &mut scratch.faces);
         scratch.centers.clear();
         for i in 0..n {
-            scratch
-                .centers
-                .push(0.5 * (scratch.faces[i] + scratch.faces[i + 1]));
+            scratch.centers.push(
+                self.geometry
+                    .node_coord_m(scratch.faces[i], scratch.faces[i + 1]),
+            );
         }
 
         self.interior_conductances_into(
@@ -4428,7 +4468,7 @@ pub(crate) fn with_runoff_film(mode: FaceFluxMode, film: Option<(f64, f64)>) -> 
 fn thermal_face_bc(
     mode: FaceFluxMode,
     area_m2: f64,
-    half_dx_m: f64,
+    node_face_m: f64,
     k_cell: f64,
 ) -> LinearThermalFaceBc {
     match mode {
@@ -4438,7 +4478,7 @@ fn thermal_face_bc(
             fixed_power_w: 0.0,
         },
         FaceFluxMode::Dirichlet { t_surface_k, .. } => LinearThermalFaceBc {
-            conductance_w_k: area_m2 * k_cell / half_dx_m.max(1.0e-12),
+            conductance_w_k: area_m2 * k_cell / node_face_m.max(1.0e-12),
             t_ref_k: t_surface_k,
             fixed_power_w: 0.0,
         },
@@ -4448,7 +4488,7 @@ fn thermal_face_bc(
             ..
         } => {
             let u_eff = if h_conv_w_m2_k > 0.0 {
-                1.0 / (1.0 / h_conv_w_m2_k + half_dx_m / k_cell.max(1.0e-12))
+                1.0 / (1.0 / h_conv_w_m2_k + node_face_m / k_cell.max(1.0e-12))
             } else {
                 0.0
             };
@@ -4470,7 +4510,7 @@ fn reconstruct_face_temp(
     mode: FaceFluxMode,
     t_cell_k: f64,
     area_m2: f64,
-    half_dx_m: f64,
+    node_face_m: f64,
     k_cell: f64,
 ) -> f64 {
     match mode {
@@ -4481,7 +4521,7 @@ fn reconstruct_face_temp(
             t_ambient_k,
             ..
         } => {
-            let g_int = k_cell / half_dx_m.max(1.0e-12);
+            let g_int = k_cell / node_face_m.max(1.0e-12);
             (h_conv_w_m2_k * t_ambient_k + g_int * t_cell_k) / (h_conv_w_m2_k + g_int).max(1.0e-12)
         }
         FaceFluxMode::PrescribedHeat { q_in_w } => {
@@ -4489,7 +4529,7 @@ fn reconstruct_face_temp(
                 t_cell_k
             } else {
                 let q_flux = q_in_w / area_m2;
-                (t_cell_k + q_flux * half_dx_m / k_cell).max(1.0)
+                (t_cell_k + q_flux * node_face_m / k_cell).max(1.0)
             }
         }
     }
@@ -4517,7 +4557,7 @@ fn assemble_conduction_power_into(
 fn luikov_face_bc(
     mode: FaceFluxMode,
     area_m2: f64,
-    half_dx_m: f64,
+    node_face_m: f64,
     rho_s_bulk: f64,
     d_m: f64,
 ) -> (f64, f64, Option<f64>) {
@@ -4526,7 +4566,7 @@ fn luikov_face_bc(
             t_surface_k,
             x_w_surface: Some(x_s),
         } => (
-            area_m2 * rho_s_bulk * d_m / half_dx_m.max(1.0e-12),
+            area_m2 * rho_s_bulk * d_m / node_face_m.max(1.0e-12),
             x_s,
             Some(t_surface_k),
         ),
@@ -4534,7 +4574,7 @@ fn luikov_face_bc(
             luikov_mass_transfer: Some((h_m, x_eq)),
             ..
         } if h_m > 0.0 => {
-            let u_m = 1.0 / (1.0 / h_m + half_dx_m / d_m.max(1.0e-18));
+            let u_m = 1.0 / (1.0 / h_m + node_face_m / d_m.max(1.0e-18));
             (area_m2 * rho_s_bulk * u_m, x_eq, None)
         }
         _ => (0.0, 0.0, None),
