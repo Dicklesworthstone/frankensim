@@ -6637,10 +6637,14 @@ Each named region is a `PatchPort::Mean` or `PatchPort::Trace` port, and its
 heat reaches the owner through the same Neumann rows: a mean port's input is
 the heat rate into the body and its output the patch's area mean of the END
 temperature; a trace port's inputs are the heat loads at the patch's
-vertices and its outputs their END temperatures. The two bodies share the
+vertices and its outputs their END temperatures. A `PatchPort::Volume(name)`
+supplies signed whole-body power [W] through the same uniform source `Q/V`
+as a conduction body. Its output is the geometric volume mean of the nodal
+END temperatures `T(h_v)`, rather than evaluating the chart at a mean
+enthalpy. Multiple volume ports and boundary ports add in the native energy
+accounts. The two bodies share the
 admission of the boundary and ports, the patch loads, the readings and their
-weights, one set of functions in `component.rs`, so the conduction body's
-arithmetic is unchanged.
+weights and source preparation, one set of functions in `component.rs`.
 
 Prepared by `MaterialEnthalpyTransport::prepare_uniform` and given the
 transport's `conductivity()` as the problem's material, every coefficient of
@@ -6682,11 +6686,13 @@ owner solves nothing there, and convergence belongs to the kernel's gate.
 
 Construction refuses what a conduction body refuses on its boundary and
 ports: a region that is not a uniform zero-flux Neumann row, sheet
-conduction that depends on temperature, a nonzero volumetric source, an
+conduction that depends on temperature, an unported base source, an
 unknown or repeated port name, no port, and a solver prepared on another
-mesh. `PatchPort::Volume` is explicitly refused by `EnthalpyBody`; its current
-port adapter supplies boundary loads only. The owner's refusals stand: an endpoint that leaves the chart, or a
-Newton solve that misses its policy, refuses the step and publishes nothing.
+mesh. The declared volume source is carried into proposals, port linearization, stage
+residuals and acceptance; its independence from enthalpy leaves the native
+state Jacobian unchanged. The owner's refusals stand: an endpoint that leaves
+the chart, or a Newton solve that misses its policy, refuses the step and
+publishes nothing.
 
 Tests in `tests/enthalpy_component.rs` (`--features component`) use a
 synthetic card: density 8000 kg/m³; Cp linear from 450 J/kg/K at 250 K to
@@ -6725,6 +6731,14 @@ declared before the first run:
   refused for a field of the wrong length, a heat that is not a number, and
   1e5 W for one second, which would carry the block past the chart's 450 K
   end.
+
+Volume-port regressions use the same chart to compare signed heating with
+the analytic specific-enthalpy increase `Q dt / (rho V)` and its nonlinear
+temperature conversion. A nonuniform mixed-source case compares the entire
+field with the native owner and independently averages pointwise `T(h)`.
+The conformance kit covers the source-bearing port and stage derivatives;
+identity, snapshot and refusal cases check that failed inputs leave history
+unchanged before a valid replay.
 
 The enthalpy body has the same codec for its nodal specific enthalpy
 (finite values; whether one lies on the chart is the owner's to refuse at
