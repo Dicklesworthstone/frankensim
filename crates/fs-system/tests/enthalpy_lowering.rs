@@ -89,7 +89,10 @@ fn lower(
 
 enum Case {
     Isolated,
-    Bath,
+    Bath {
+        reservoir_area_m2: f64,
+        reservoir_conductance_w_k: f64,
+    },
     ExternalCooling,
     Contact,
     RadiationWithLoss,
@@ -133,7 +136,7 @@ fn lower_calorimeter(
 ) -> Result<LoweredSystem, LoweringError> {
     let (horizon, dt, ambient) = match case {
         Case::Isolated => (45.0, 1.0, 300.0),
-        Case::Bath => (400.0, 100.0, 320.0),
+        Case::Bath { .. } => (400.0, 100.0, 320.0),
         Case::ExternalCooling => (45.0, 1.0, 300.0),
         Case::Contact => (2000.0, 1000.0, 300.0),
         Case::RadiationWithLoss => (1.0, 0.1, 300.0),
@@ -231,7 +234,7 @@ fn lower_calorimeter(
         probes: Vec::new(),
     };
     if !matches!(case, Case::Isolated) {
-        let bath = matches!(case, Case::Bath | Case::ExternalCooling);
+        let bath = matches!(case, Case::Bath { .. } | Case::ExternalCooling);
         let external = matches!(case, Case::ExternalCooling);
         let radiation = matches!(case, Case::RadiationWithLoss);
         let name = if bath {
@@ -282,15 +285,27 @@ fn lower_calorimeter(
         };
         let interface_claims = if external {
             scalar_claims(&[("thermal_conductance", 100.0, Dims([2, 1, -3, -1, 0, 0]))])
-        } else if bath {
+        } else if let Case::Bath {
+            reservoir_area_m2,
+            reservoir_conductance_w_k,
+        } = case
+        {
             scalar_claims(&[
                 (
                     "convection_coefficient",
                     10.0 / 6.0,
                     Dims([0, 1, -3, -1, 0, 0]),
                 ),
-                ("reservoir_area", 0.0, Dims([2, 0, 0, 0, 0, 0])),
-                ("reservoir_conductance", 0.0, Dims([2, 1, -3, -1, 0, 0])),
+                (
+                    "reservoir_area",
+                    reservoir_area_m2,
+                    Dims([2, 0, 0, 0, 0, 0]),
+                ),
+                (
+                    "reservoir_conductance",
+                    reservoir_conductance_w_k,
+                    Dims([2, 1, -3, -1, 0, 0]),
+                ),
             ])
         } else if radiation {
             scalar_claims(&[
@@ -856,56 +871,79 @@ fn an_explicit_single_phase_card_uses_its_declared_enthalpy_slopes() {
     assert!((state.simulation().temperature_k(CellId(0)).unwrap() - 305.25).abs() < 1e-12);
 }
 
-/// Closed-form root of h = rhs + alpha * G * (320 - T(h)), G = 10 W/K.
-fn bath_stage(rhs: f64, alpha: f64) -> f64 {
-    let solid = (rhs + alpha * 10.0 * 20.0) / (1.0 + alpha * 10.0 / 1000.0);
+/// Closed-form root of h = rhs + alpha * G * (320 - T(h)).
+fn bath_stage(rhs: f64, alpha: f64, conductance_w_k: f64) -> f64 {
+    let scale = alpha * conductance_w_k;
+    let solid = (rhs + scale * 20.0) / (1.0 + scale / 1000.0);
     if solid <= 10_000.0 {
         return solid;
     }
-    let latent = rhs + alpha * 100.0;
+    let latent = rhs + scale * 10.0;
     if latent <= 30_000.0 {
         return latent;
     }
-    (rhs + alpha * 10.0 * 25.0) / (1.0 + alpha * 10.0 / 2000.0)
+    (rhs + scale * 25.0) / (1.0 + scale / 2000.0)
 }
 
 #[test]
 fn implicit_bath_exchange_follows_the_original_piecewise_enthalpy_law() {
     for scheme in [TimeScheme::BackwardEuler, TimeScheme::Sdirk2] {
-        let mut run = lower_case(model(), 305.0, 0.0, scheme, Case::Bath).unwrap();
-        let node = run.node_map["thermal-timeline"];
-        let mut expected_h = 5000.0;
-        with_cx(|cx| {
-            for _ in 0..4 {
-                expected_h = match scheme {
-                    TimeScheme::BackwardEuler => bath_stage(expected_h, 100.0),
-                    TimeScheme::Sdirk2 => {
-                        let gamma = 1.0 - 1.0 / 2.0_f64.sqrt();
-                        let first = bath_stage(expected_h, gamma * 100.0);
-                        let rhs = expected_h
-                            + 100.0 * (1.0 - gamma) * 10.0 * (320.0 - temperature(first));
-                        bath_stage(rhs, gamma * 100.0)
-                    }
-                    TimeScheme::Explicit => unreachable!(),
-                };
-                run.system.step(100.0, cx).unwrap();
-                let state = run.system.state::<TimelineState<'static>>(node).unwrap();
-                let sim = state.simulation();
-                assert!(
-                    (sim.cells()[&CellId(0)].specific_h_j_kg - expected_h).abs() < 1e-6,
-                    "scheme={scheme:?}: actual={}, expected={expected_h}",
-                    sim.energy_j()
-                );
-                assert!(
-                    (sim.temperature_k(CellId(0)).unwrap() - temperature(expected_h)).abs() < 1e-9
-                );
-                assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
-            }
-        });
-        assert!(
-            expected_h > 30_000.0,
-            "the sample has traversed the latent plateau"
-        );
+        // Empty, mixed, insulating-covered and fully reservoir-covered baths.
+        // The zero-G reservoir must still remove its area from convection.
+        for (area, reservoir_g) in [(0.0, 0.0), (1.5, 2.5), (1.5, 0.0), (6.0, 10.0)] {
+            let case = Case::Bath {
+                reservoir_area_m2: area,
+                reservoir_conductance_w_k: reservoir_g,
+            };
+            let mut run = lower_case(model(), 305.0, 0.0, scheme, case).unwrap();
+            run.receipt.verify_completeness().unwrap();
+            let node = run.node_map["thermal-timeline"];
+            let conductance = (10.0 / 6.0) * (6.0 - area) + reservoir_g;
+            let mut expected_h = 5000.0;
+            with_cx(|cx| {
+                for _ in 0..4 {
+                    expected_h = match scheme {
+                        TimeScheme::BackwardEuler => bath_stage(expected_h, 100.0, conductance),
+                        TimeScheme::Sdirk2 => {
+                            let gamma = 1.0 - 1.0 / 2.0_f64.sqrt();
+                            let first = bath_stage(expected_h, gamma * 100.0, conductance);
+                            let rhs = expected_h
+                                + 100.0
+                                    * (1.0 - gamma)
+                                    * conductance
+                                    * (320.0 - temperature(first));
+                            bath_stage(rhs, gamma * 100.0, conductance)
+                        }
+                        TimeScheme::Explicit => unreachable!(),
+                    };
+                    run.system.step(100.0, cx).unwrap();
+                    let state = run.system.state::<TimelineState<'static>>(node).unwrap();
+                    let sim = state.simulation();
+                    let boundary = sim.cells()[&CellId(0)].boundary;
+                    let reservoir = boundary
+                        .reservoir
+                        .expect("the authored reservoir is retained");
+                    assert_eq!(reservoir.area_m2, area);
+                    assert_eq!(reservoir.conductance_w_k, reservoir_g);
+                    assert_eq!(reservoir.temperature_k, 320.0);
+                    assert_eq!(boundary.htc_w_m2_k, 10.0 / 6.0);
+                    assert!(
+                        (sim.cells()[&CellId(0)].specific_h_j_kg - expected_h).abs() < 1e-6,
+                        "scheme={scheme:?}, area={area}, G={reservoir_g}: actual={}, expected={expected_h}",
+                        sim.energy_j()
+                    );
+                    assert!(
+                        (sim.temperature_k(CellId(0)).unwrap() - temperature(expected_h)).abs()
+                            < 1e-9
+                    );
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+                }
+            });
+            assert!(
+                expected_h > 30_000.0,
+                "the sample has traversed the latent plateau"
+            );
+        }
     }
 }
 

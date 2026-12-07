@@ -455,8 +455,10 @@ constructors:
   fs-thermal's implicit conduction graph, with the step, tolerance and work
   limits above and the graph's other controls at their defaults. A contact
   is a graph link with the same `d` and `R''`; a boundary keeps the card's
-  `h`, and one with a reservoir (fs-thermal's graph binds each) is refused
-  by name. Each law
+  `h`, reservoir area and total reservoir conductance under every scheme.
+  The reservoir-covered area is excluded from ambient convection even when
+  its conductance is zero. Both channels retain their native heat and entropy
+  accounting; no bulk resistance is added to the lumped boundary law. Each law
   gives its implicit form; the product law's needs its `T` band and the
   card's `thermal_conductivity`, read at the declared query point and held
   for the run (`thermal_conductivity.held`). A law without one is refused

@@ -433,10 +433,10 @@ fn lower(
                 Boundary {
                     ambient_k,
                     htc_w_m2_k,
-                    // fs-thermal's implicit graph refuses an unbound `Some`
-                    // reservoir; a zero one, all `boundaries` admits there,
-                    // exchanges nothing.
-                    reservoir: (scheme == TimeScheme::Explicit).then_some(reservoir),
+                    // This is the card's total lumped conductance, not a
+                    // centre-to-face conduction law. Every scheme retains
+                    // its covered area and the separate reservoir channel.
+                    reservoir: Some(reservoir),
                     source_w,
                 }
             }
@@ -628,12 +628,6 @@ fn boundaries(
             it.interface(ctx, card, "reservoir_area", AREA)?,
             it.interface(ctx, card, "reservoir_conductance", CONDUCTANCE_DIMS)?,
         ];
-        let implicit = input.time_plan.scheme != TimeScheme::Explicit;
-        if implicit && (exchange[1] != 0.0 || exchange[2] != 0.0) {
-            let why =
-                "an implicit thermal boundary's reservoir needs fs-thermal's reservoir binding";
-            return Err(it.invalid(why));
-        }
         let ambient = input.environment.base.ambient_temperature;
         it.declare_on("environment", "base.ambient_temperature", ambient);
         if boundaries.insert(cell, exchange).is_some() {
