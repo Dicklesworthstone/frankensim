@@ -529,6 +529,16 @@ constructors:
   and insulated by default. A contact face remains a field trace and refuses
   a scalar source. Source histories retain the generic source path's units,
   event boundaries, and provenance.
+  A source or controller actuator targeting the part's `heat_source` port
+  declares a scalar whole-body heat input in watts. The owner appends a
+  `PatchPort::Volume` after its boundary ports and applies the total power
+  uniformly through the body's volume. Multiple sources on that port sum
+  through the existing thermal junction; volume and face heating add without
+  changing contact traces. The port returns the geometric volume-mean END
+  temperature, while the part observer retains its capacitance-weighted mean.
+  Source histories use the same event, unit and provenance checks as face
+  sources. A body without an authored volume input keeps its existing
+  boundary-only cached paths.
   A directly owned `Surface` whose declared name is one of those free faces
   also exposes that same port as `thermal`. Existing `thermal-conductance`
   and `thermal-radiation` interfaces can therefore join it to an ambient
@@ -579,10 +589,11 @@ constructors:
   its scalar conductivity isotropically and holds density and specific heat
   at 300 K. The source specifies neither anisotropy nor measurement uncertainty.
   Temperature-dependent surfaces are unsupported. Order
-  `!= 1`, non-box or rotated geometry, non-abutting faces, third bodies, and
-  volumetric heat sources on FE conduction bodies are refused. Regression
+  `!= 1`, non-box or rotated geometry, non-abutting faces and third bodies
+  are refused. Volume heating currently distributes total power uniformly;
+  spatially varying authored source fields are outside this lowering. Regression
   cases in `tests/conduction_lowering.rs` and `tests/lowering_registry.rs`
-  cover surface heating, ambient cooling, FE-to-lumped exchange, diffusion,
+  cover surface and volume heating, ambient cooling, FE-to-lumped exchange, diffusion,
   pulse events, nonmatching contact, live contact resistance, validity
   refusals, and solver parity.
 - Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
