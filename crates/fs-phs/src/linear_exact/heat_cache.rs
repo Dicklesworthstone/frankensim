@@ -98,8 +98,8 @@ impl SystemKey {
         Self {
             n: *n,
             m: *m,
-            j: j.clone(),
-            r: r.clone(),
+            j: j.to_vec(),
+            r: r.to_vec(),
             g: g.clone(),
             witness: resistance_witness
                 .as_ref()

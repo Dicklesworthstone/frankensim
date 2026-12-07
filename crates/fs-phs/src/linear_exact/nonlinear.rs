@@ -278,8 +278,8 @@ impl PreparedNonlinearZoh {
         let shadow = PortHamiltonian {
             n,
             m: held,
-            j: system.j.clone(),
-            r: system.r.clone(),
+            j: system.j.to_vec().into(),
+            r: system.r.to_vec().into(),
             g,
             storage: Box::new(QuadraticStorage::admitted(q.clone(), n)),
             resistance_witness: system.resistance_witness.clone(),

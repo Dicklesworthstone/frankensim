@@ -46,7 +46,7 @@ impl PortHamiltonian {
         if effort.len() != self.n
             || out.len() != self.n
             || self.n.checked_mul(self.n) != Some(self.r.len())
-            || effort.iter().chain(&self.r).any(|v| !v.is_finite())
+            || effort.iter().chain(self.r.iter()).any(|v| !v.is_finite())
         {
             return Err(invalid(
                 "complete finite resistance power gradient inputs required",
@@ -90,7 +90,7 @@ impl PortHamiltonian {
             || self
                 .j
                 .iter()
-                .chain(&self.r)
+                .chain(self.r.iter())
                 .chain(&self.g)
                 .any(|v| !v.is_finite())
         {
