@@ -17,6 +17,7 @@ use fs_matdb::{
     LawId, LawParameter, MaterialCard, MaterialStateId, PropertyClaim, PropertyKey, PropertyValue,
     Provenance, SurfaceSpec, SystemContext, UncertaintyModel,
 };
+use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
@@ -38,6 +39,7 @@ const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
 const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
 const SPECIFIC_ENERGY: Dims = Dims([2, 0, -2, 0, 0, 0]);
 const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
+const CONDUCTIVITY: Dims = Dims([1, 1, -3, -1, 0, 0]);
 
 fn provenance() -> Provenance {
     Provenance {
@@ -134,6 +136,22 @@ fn lower_calorimeter(
     case: Case,
     edit: impl FnOnce(&mut DraftAssemblyInput),
 ) -> Result<LoweredSystem, LoweringError> {
+    let claims = scalar_claims(&[
+        ("density", 1.0, Dims([-3, 1, 0, 0, 0, 0])),
+        ("thermal_conductivity", 2.0, CONDUCTIVITY),
+    ]);
+    lower_calorimeter_claims(model, initial_k, power_w, scheme, case, claims, edit)
+}
+
+fn lower_calorimeter_claims(
+    model: ConstitutiveModelCard,
+    initial_k: f64,
+    power_w: f64,
+    scheme: TimeScheme,
+    case: Case,
+    claims: ClaimSet,
+    edit: impl FnOnce(&mut DraftAssemblyInput),
+) -> Result<LoweredSystem, LoweringError> {
     let (horizon, dt, ambient) = match case {
         Case::Isolated => (45.0, 1.0, 300.0),
         Case::Bath { .. } => (400.0, 100.0, 320.0),
@@ -141,10 +159,6 @@ fn lower_calorimeter(
         Case::Contact => (2000.0, 1000.0, 300.0),
         Case::RadiationWithLoss => (1.0, 0.1, 300.0),
     };
-    let claims = scalar_claims(&[
-        ("density", 1.0, Dims([-3, 1, 0, 0, 0, 0])),
-        ("thermal_conductivity", 2.0, Dims([1, 1, -3, -1, 0, 0])),
-    ]);
     let card = MaterialCard::assemble(
         MaterialStateId {
             chemistry: "synthetic-calorimeter".to_owned(),
@@ -977,6 +991,364 @@ fn implicit_contact_combines_card_conductivity_with_latent_storage() {
             assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
         }
     });
+}
+
+fn conductivity_claims(value: PropertyValue, validity: ValidityDomain) -> ClaimSet {
+    let mut claims = scalar_claims(&[
+        ("density", 1.0, Dims([-3, 1, 0, 0, 0, 0])),
+        ("specific_heat_capacity", 1000.0, Dims([2, 0, -2, -1, 0, 0])),
+    ]);
+    let interpolation = match &value {
+        PropertyValue::Curve { .. } => InterpolationPolicy::LinearInside,
+        _ => InterpolationPolicy::ConstantWithinValidity,
+    };
+    claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("thermal_conductivity", CONDUCTIVITY),
+            value,
+            validity,
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation,
+            observations: Vec::new(),
+            provenance: provenance(),
+        })
+        .unwrap();
+    claims
+}
+
+fn linear_conductivity(upper_k: f64) -> PropertyValue {
+    PropertyValue::Curve {
+        abscissa: "T".to_owned(),
+        abscissa_dims: TEMPERATURE,
+        knots: vec![(300.0, 1.0), (upper_k, 1.0 + 0.2 * (upper_k - 300.0))],
+        dims: CONDUCTIVITY,
+    }
+}
+
+/// Independent scalar stage solve: both cells have mass 1 kg, so conservation
+/// eliminates the hot cell's enthalpy. No production conductivity or integrator
+/// implementation participates in this reference calculation.
+fn live_contact_step(
+    cold_h: f64,
+    total_h: f64,
+    dt: f64,
+    scheme: TimeScheme,
+    temperature: fn(f64) -> f64,
+) -> f64 {
+    let power = |h| {
+        let (cold, hot) = (temperature(h), temperature(total_h - h));
+        let k = |t| {
+            if t <= 310.0 {
+                1.0 + 0.2 * (t - 300.0)
+            } else {
+                3.0 + 0.1 * (t - 310.0)
+            }
+        };
+        // The authored interface and the two half-cell distances stay fixed.
+        (hot - cold) / (0.5 / k(cold) + 0.5 / k(hot) + 0.5)
+    };
+    let solve = |rhs, diagonal_dt| {
+        let residual = |h| h - rhs - diagonal_dt * power(h);
+        let (mut lo, mut hi) = (0.0, total_h);
+        assert!(residual(lo) <= 0.0 && residual(hi) >= 0.0);
+        for _ in 0..100 {
+            let mid = 0.5 * (lo + hi);
+            if residual(mid) > 0.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    match scheme {
+        TimeScheme::BackwardEuler => solve(cold_h, dt),
+        TimeScheme::Sdirk2 => {
+            let gamma = 1.0 - 1.0 / 2.0_f64.sqrt();
+            let first = solve(cold_h, gamma * dt);
+            solve(cold_h + (1.0 - gamma) * dt * power(first), gamma * dt)
+        }
+        _ => panic!("the reference covers the two implicit schemes"),
+    }
+}
+
+#[test]
+fn implicit_contact_uses_live_bulk_conductivity_across_the_latent_plateau() {
+    let sensible = ConstitutiveModelCard {
+        law: LawId("sensible-heat".to_owned()),
+        parameters: BTreeMap::from([(
+            "datum_temperature".to_owned(),
+            LawParameter {
+                value: 300.0,
+                dims: TEMPERATURE,
+            },
+        )]),
+        ..model()
+    };
+    for (caloric, total_h, chart) in [
+        (model(), 45_000.0, temperature as fn(f64) -> f64),
+        (
+            sensible,
+            20_000.0,
+            (|h| 300.0 + h / 1000.0) as fn(f64) -> f64,
+        ),
+    ] {
+        let has_latent_heat = caloric.law.0 == "equilibrium-enthalpy";
+        for scheme in [TimeScheme::BackwardEuler, TimeScheme::Sdirk2] {
+            let mut run = lower_calorimeter_claims(
+                caloric.clone(),
+                305.0,
+                0.0,
+                scheme,
+                Case::Contact,
+                conductivity_claims(
+                    PropertyValue::Curve {
+                        abscissa: "T".to_owned(),
+                        abscissa_dims: TEMPERATURE,
+                        // The slope changes here: retaining just the two
+                        // endpoints would change the physical contact rate.
+                        knots: vec![(300.0, 1.0), (310.0, 3.0), (320.0, 4.0)],
+                        dims: CONDUCTIVITY,
+                    },
+                    ValidityDomain::unconstrained().with("T", 300.0, 320.0),
+                ),
+                |_| {},
+            )
+            .unwrap();
+            run.receipt.verify_completeness().unwrap();
+            let node = run.node_map["thermal-timeline"];
+            let mut expected = 5000.0;
+            with_cx(|cx| {
+                for _ in 0..2 {
+                    expected = live_contact_step(expected, total_h, 1000.0, scheme, chart);
+                    run.system.step(1000.0, cx).unwrap();
+                    let sim = run
+                        .system
+                        .state::<TimelineState<'static>>(node)
+                        .unwrap()
+                        .simulation();
+                    for (cell, h) in [CellId(0), CellId(1)]
+                        .into_iter()
+                        .zip([expected, total_h - expected])
+                    {
+                        let actual = sim.cells()[&cell].specific_h_j_kg;
+                        assert!(
+                            (actual - h).abs() < 1e-5,
+                            "{} {scheme:?}: {actual} J/kg, expected {h}",
+                            caloric.law.0,
+                        );
+                        assert!((sim.temperature_k(cell).unwrap() - chart(h)).abs() < 1e-8);
+                    }
+                    assert!((sim.energy_j() - total_h).abs() < 1e-7);
+                    assert!(run.system.ledger().boundary_energy_in_j().abs() < 1e-7);
+                    assert!(run.system.ledger().stored_change_j().abs() < 1e-7);
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+                }
+            });
+            if has_latent_heat {
+                assert!(expected > 10_000.0 && expected < 30_000.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn conductivity_domain_exit_preserves_accepted_state_clock_and_source_debit() {
+    for scheme in [TimeScheme::BackwardEuler, TimeScheme::Sdirk2] {
+        // The reference query at ambient 300 K is admitted, but the cell's
+        // initial 317 K lies outside the selected conductivity claim.
+        assert!(
+            lower_calorimeter_claims(
+                model(),
+                317.0,
+                1000.0,
+                scheme,
+                Case::Isolated,
+                conductivity_claims(
+                    linear_conductivity(320.0),
+                    ValidityDomain::unconstrained().with("T", 300.0, 316.0),
+                ),
+                |_| {},
+            )
+            .is_err()
+        );
+        // Claim bounds and tabulation bounds independently constrain a live
+        // curve. A scalar with a nonzero-width band has the same live gate.
+        for (value, validity_hi) in [
+            (linear_conductivity(320.0), 316.0),
+            (linear_conductivity(316.0), 320.0),
+            (
+                PropertyValue::Scalar {
+                    value: 2.0,
+                    dims: CONDUCTIVITY,
+                },
+                316.0,
+            ),
+        ] {
+            let mut claims = conductivity_claims(
+                value,
+                ValidityDomain::unconstrained().with("T", 300.0, validity_hi),
+            );
+            if validity_hi == 316.0 {
+                // This other claim could serve the attempted endpoint, but
+                // the run must retain the claim selected at its reference.
+                claims
+                    .insert_claim(PropertyClaim {
+                        key: PropertyKey::new("thermal_conductivity", CONDUCTIVITY),
+                        value: PropertyValue::Scalar {
+                            value: 20.0,
+                            dims: CONDUCTIVITY,
+                        },
+                        validity: ValidityDomain::unconstrained().with("T", 316.1, 320.0),
+                        uncertainty: UncertaintyModel::Unstated,
+                        interpolation: InterpolationPolicy::ConstantWithinValidity,
+                        observations: Vec::new(),
+                        provenance: provenance(),
+                    })
+                    .unwrap();
+            }
+            let mut run = lower_calorimeter_claims(
+                model(),
+                315.0,
+                1000.0,
+                scheme,
+                Case::Isolated,
+                claims,
+                |_| {},
+            )
+            .unwrap();
+            let node = run.node_map["thermal-timeline"];
+            with_cx(|cx| {
+                run.system.step(1.0, cx).unwrap();
+                let before = run
+                    .system
+                    .state::<TimelineState<'static>>(node)
+                    .unwrap()
+                    .clone();
+                let ledger = run.system.ledger().clone();
+                // This would reach 316.5 K, still inside the caloric chart.
+                assert!(run.system.step(2.0, cx).is_err());
+                assert_eq!(
+                    run.system.state::<TimelineState<'static>>(node),
+                    Some(&before)
+                );
+                assert_eq!(run.system.time_s(), 1.0);
+                assert_eq!(run.system.ledger(), &ledger);
+
+                run.system.step(0.5, cx).unwrap();
+                let sim = run
+                    .system
+                    .state::<TimelineState<'static>>(node)
+                    .unwrap()
+                    .simulation();
+                assert!((sim.temperature_k(CellId(0)).unwrap() - 315.75).abs() < 1e-9);
+                assert!((sim.energy_j() - 41_500.0).abs() < 1e-7);
+                assert_eq!(run.system.time_s(), 1.5);
+                assert!((run.system.ledger().boundary_energy_in_j() - 1500.0).abs() < 1e-7);
+                assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+            });
+        }
+    }
+}
+
+#[test]
+fn named_temperature_conductivity_requires_absolute_temperature_semantics() {
+    for typed in [false, true] {
+        let validity = if typed {
+            ValidityDomain::unconstrained().with_quantity(
+                "temperature",
+                fs_qty::QuantitySpec::semantic(SemanticType::new(
+                    QuantityKind::AbsoluteTemperature,
+                    ValueForm::Static,
+                )),
+                300.0,
+                316.0,
+            )
+        } else {
+            ValidityDomain::unconstrained().with("temperature", 300.0, 316.0)
+        };
+        let result = lower_calorimeter_claims(
+            model(),
+            315.0,
+            1000.0,
+            TimeScheme::BackwardEuler,
+            Case::Isolated,
+            conductivity_claims(
+                PropertyValue::Scalar {
+                    value: 2.0,
+                    dims: CONDUCTIVITY,
+                },
+                validity,
+            ),
+            |input| {
+                input.parts[0].materials[0].query_point = vec![(
+                    ParameterKey::new("temperature", TEMPERATURE),
+                    QtyAny::new(300.0, TEMPERATURE),
+                )];
+            },
+        );
+        if !typed {
+            let error = result
+                .err()
+                .expect("untyped named temperature was accepted");
+            assert!(
+                error.to_string().contains("absolute temperature"),
+                "{error}"
+            );
+            continue;
+        }
+        let mut run = result.unwrap();
+        with_cx(|cx| {
+            run.system.step(1.0, cx).unwrap();
+            let node = run.node_map["thermal-timeline"];
+            let before = run
+                .system
+                .state::<TimelineState<'static>>(node)
+                .unwrap()
+                .clone();
+            let ledger = run.system.ledger().clone();
+            assert!(run.system.step(2.0, cx).is_err());
+            assert_eq!(
+                run.system.state::<TimelineState<'static>>(node),
+                Some(&before)
+            );
+            assert_eq!(run.system.time_s(), 1.0);
+            assert_eq!(run.system.ledger(), &ledger);
+        });
+    }
+}
+
+#[test]
+fn a_point_only_scalar_conductivity_remains_an_explicitly_held_value() {
+    for scheme in [TimeScheme::BackwardEuler, TimeScheme::Sdirk2] {
+        let mut run = lower_calorimeter_claims(
+            model(),
+            315.0,
+            1000.0,
+            scheme,
+            Case::Isolated,
+            conductivity_claims(
+                PropertyValue::Scalar {
+                    value: 2.0,
+                    dims: CONDUCTIVITY,
+                },
+                ValidityDomain::unconstrained().with("T", 300.0, 300.0),
+            ),
+            |_| {},
+        )
+        .unwrap();
+        let node = run.node_map["thermal-timeline"];
+        with_cx(|cx| {
+            run.system.step(2.0, cx).unwrap();
+        });
+        let sim = run
+            .system
+            .state::<TimelineState<'static>>(node)
+            .unwrap()
+            .simulation();
+        assert!((sim.temperature_k(CellId(0)).unwrap() - 316.0).abs() < 1e-9);
+        assert!((run.system.ledger().boundary_energy_in_j() - 2000.0).abs() < 1e-7);
+    }
 }
 
 #[test]

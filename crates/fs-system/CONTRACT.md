@@ -198,8 +198,11 @@ equal to its endpoint temperatures, and no other validity axes. Admission
 checks dimensions and the native monotone curve and receipts each parameter
 with its card/model identity. An initial temperature on an isothermal plateau
 refuses: it cannot select an initial enthalpy or phase fraction. Density and
-geometry are held; implicit transport also holds the card's positive thermal
-conductivity. This adds no phase kinetics, moving front or expansion work.
+geometry are held. Implicit transport evaluates the pinned material claim's
+positive thermal conductivity at the live temperature, with its original
+source knots and `dk/dh = (dk/dT)(dT/dh)`. The transport derivative vanishes
+on an isothermal latent plateau. This adds no phase kinetics, moving front
+or expansion work.
 
 A declared PID or lookup controller can read a caloric cell's `temperature`
 signal and command its `heat` port. The signal is that named cell's temperature
@@ -443,8 +446,10 @@ constructors:
   `thermal-contact` between two cells on a `thermal-contact-resistance` or
   `thermal-conductance` card covers a whole box face of each at its `:area`:
   `G = A / (d_a/k_a + d_b/k_b + R'')`, `d` half the side normal to that face
-  and each `k` the card's held `thermal_conductivity`; a third body is
-  refused. The kernel's lumped contact is the card-only `d -> 0` form.
+  and each `k` the card's `thermal_conductivity`; an explicit timeline holds
+  its reference value, while an implicit timeline evaluates the live cell
+  temperature. A third body is refused. The kernel's lumped contact is the
+  card-only `d -> 0` form.
   A cell outside
   the product law's `T` band is refused at lowering or stops the run; nothing
   clamps. A cell's heat source is constant or a `Step`, whose one boundary
@@ -460,9 +465,23 @@ constructors:
   its conductance is zero. Both channels retain their native heat and entropy
   accounting; no bulk resistance is added to the lumped boundary law. Each law
   gives its implicit form; the product law's needs its `T` band and the
-  card's `thermal_conductivity`, read at the declared query point and held
-  for the run (`thermal_conductivity.held`). A law without one is refused
-  by name.
+  card's `thermal_conductivity`. The declared query point selects one claim
+  for the run; all other query coordinates remain fixed. For both registered
+  caloric laws, a `LinearInside` temperature curve retains every original
+  source knot within the intersection of its tabulation and validity range.
+  `T` is the legacy kelvin axis; `temperature` must explicitly declare absolute
+  temperature. Temperature surfaces and discrete-only temperature curves
+  refuse. The canonical matdb source-line owner verifies continuous support
+  and supplies pinned knot receipts; the existing fs-material conductivity
+  chart evaluates `k` and `dk/dT` without runtime queries or allocations.
+  The part receipts record `thermal_conductivity.reference` and each
+  `thermal_conductivity.knot_i`. Initial contact conductance uses the actual
+  cell laws at their initial enthalpies. A scalar with a finite temperature
+  interval enforces that live interval. A source with no temperature interval,
+  including a scalar valid only at its reference temperature, preserves the
+  explicit held approximation (`thermal_conductivity.held`). Leaving the live
+  conductivity domain refuses the whole trial without changing accepted state,
+  time or ledger. A law without an implicit form is refused by name.
 - `owners::conduction` (feature `conduction-slices`): axis-aligned thermal-only
   `Solid` box parts declaring `FidelityRung::FiniteElement` (`order: 1`,
   `h_target`) lower onto owned `fs-conduction` `ConductionBody<'static>` nodes

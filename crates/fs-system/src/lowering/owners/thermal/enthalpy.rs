@@ -14,10 +14,10 @@ use super::*;
 const SPECIFIC_ENERGY: Dims = Dims([2, 0, -2, 0, 0, 0]);
 
 /// The same material chart supplies temperature, entropy and the implicit
-/// derivative. A held scalar conductivity supplies only the transport law.
+/// derivative. A pinned conductivity source supplies only the transport law.
 struct EnthalpyLaw {
     curve: EquilibriumEnthalpyPhaseCurve,
-    conductivity_w_m_k: Option<f64>,
+    conductivity: Option<CardConductivity>,
 }
 
 impl ThermalLaw for EnthalpyLaw {
@@ -48,9 +48,12 @@ impl ThermalLaw for EnthalpyLaw {
 
 impl ConductivityLaw for EnthalpyLaw {
     fn conductivity_w_m_k(&self, h: f64) -> Result<f64, DepositionError> {
-        self.temperature_k(h)?;
-        self.conductivity_w_m_k
-            .ok_or(DepositionError::MaterialDomain)
+        let temperature = self.temperature_k(h)?;
+        self.conductivity
+            .as_ref()
+            .ok_or(DepositionError::MaterialDomain)?
+            .at_temperature(temperature)
+            .map(|(k, _)| k)
     }
 }
 
@@ -75,14 +78,21 @@ impl ImplicitConductionLaw for EnthalpyLaw {
         &self,
         h: f64,
     ) -> Result<ImplicitConductionState, DepositionError> {
+        let temperature_k = self.temperature_k(h)?;
+        let temperature_slope_kg_k_j = self
+            .curve
+            .temperature_derivative_at_specific_enthalpy(h)
+            .map_err(|_| DepositionError::MaterialDomain)?;
+        let (conductivity_w_m_k, conductivity_slope) = self
+            .conductivity
+            .as_ref()
+            .ok_or(DepositionError::MaterialDomain)?
+            .at_temperature(temperature_k)?;
         Ok(ImplicitConductionState {
-            temperature_k: self.temperature_k(h)?,
-            temperature_slope_kg_k_j: self
-                .curve
-                .temperature_derivative_at_specific_enthalpy(h)
-                .map_err(|_| DepositionError::MaterialDomain)?,
-            conductivity_w_m_k: self.conductivity_w_m_k(h)?,
-            conductivity_slope_kg_w_m_k_j: 0.0,
+            temperature_k,
+            temperature_slope_kg_k_j,
+            conductivity_w_m_k,
+            conductivity_slope_kg_w_m_k_j: conductivity_slope * temperature_slope_kg_k_j,
         })
     }
 
@@ -237,27 +247,14 @@ pub(super) fn equilibrium_enthalpy(
     let specific_energy_j_kg = curve
         .specific_enthalpy_on_sensible_interval(interval, temperature)
         .map_err(|error| refuse(&error.to_string()))?;
-    let conductivity_w_m_k = if request.implicit {
-        let (k, _) = recorder.query_material_property(
-            request.item,
-            cards,
-            material,
-            "thermal_conductivity",
-            "thermal_conductivity.held",
-            env,
-        )?;
-        if k.dims != CONDUCTIVITY || !k.value.is_finite() || k.value <= 0.0 {
-            return Err(refuse(
-                "implicit conduction needs a finite positive thermal_conductivity [W/(m K)]",
-            ));
-        }
-        Some(k.value)
+    let conductivity = if request.implicit {
+        Some(conductivity::lower(request, recorder)?)
     } else {
         None
     };
     let law = Rc::new(EnthalpyLaw {
         curve,
-        conductivity_w_m_k,
+        conductivity,
     });
     let implicit = Rc::clone(&law) as Rc<dyn ImplicitCaloricLaw>;
     Ok(CaloricCell {
@@ -265,4 +262,48 @@ pub(super) fn equilibrium_enthalpy(
         implicit: request.implicit.then_some(implicit),
         specific_energy_j_kg,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs_material::thermal::conduction::ConductivityCurve;
+
+    #[test]
+    fn conductivity_tangent_follows_sensible_branches_and_vanishes_on_the_plateau() {
+        let knots = [
+            (0.0, 300.0, 0.0),
+            (10_000.0, 310.0, 0.0),
+            (30_000.0, 310.0, 1.0),
+            (50_000.0, 320.0, 1.0),
+        ]
+        .map(
+            |(specific_enthalpy_j_kg, temperature_k, liquid_mass_fraction)| EnthalpyPhaseKnot {
+                specific_enthalpy_j_kg,
+                temperature_k,
+                liquid_mass_fraction,
+                bulk_density_kg_m3: 1.0,
+            },
+        );
+        let law = EnthalpyLaw {
+            curve: EquilibriumEnthalpyPhaseCurve::try_new(
+                fs_blake3::hash_bytes(b"synthetic caloric-conductivity tangent"),
+                knots.to_vec(),
+            )
+            .unwrap(),
+            conductivity: Some(CardConductivity::Temperature(
+                ConductivityCurve::new(vec![[300.0, 1.0], [310.0, 3.0], [320.0, 4.0]]).unwrap(),
+            )),
+        };
+        for (h, k, slope) in [
+            (5000.0, 2.0, 0.0002),
+            (20000.0, 3.0, 0.0),
+            (40000.0, 3.5, 0.00005),
+        ] {
+            let state = law.state_at_specific_enthalpy(h).unwrap();
+            assert_eq!(state.conductivity_w_m_k, k);
+            assert_eq!(law.conductivity_w_m_k(h).unwrap(), k);
+            assert!((state.conductivity_slope_kg_w_m_k_j - slope).abs() < 1e-15);
+        }
+    }
 }
