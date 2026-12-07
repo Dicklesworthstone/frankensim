@@ -20,6 +20,7 @@ fs-obs = { path = "../fs-obs" }
 fs-rep-frep = { path = "../fs-rep-frep" }
 fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-rep-sdf = { path = "../fs-rep-sdf" }
+fs-simd = { path = "../fs-simd" }
 
 [dev-dependencies]
 asupersync = { path = "../../../asupersync" }
