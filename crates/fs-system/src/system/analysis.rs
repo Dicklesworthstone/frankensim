@@ -532,6 +532,31 @@ pub struct PeriodicHbSolution {
     pub probe_dt_s: f64,
 }
 
+/// Snapshot budget for Griewank–Walther Revolve binomial checkpointing inside
+/// [`System::trajectory_adjoint`], matching the optimal capacity recurrence of
+/// `fs_ad::revolve::{beta, binomial_reevals}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointBudget {
+    /// Maximum number of accepted-state [`Checkpoint`] snapshots held
+    /// simultaneously during the reverse sweep (including the root snapshot `x_0`).
+    ///
+    /// - Must be `>= 1` for single-step trajectories (`steps == 1`) and `>= 2`
+    ///   for multi-step trajectories (`steps >= 2`, root + active step).
+    /// - When `max_snapshots >= steps`, full-storage checkpointing is used with
+    ///   zero forward recomputations.
+    /// - When `max_snapshots < steps`, the sweep achieves the proven minimum
+    ///   `r * L - beta(s + 1, r - 1)` recomputations for `s = max_snapshots - 1`.
+    pub max_snapshots: usize,
+}
+
+impl CheckpointBudget {
+    /// Construct a binomial checkpoint budget capped at `max_snapshots` live states.
+    #[must_use]
+    pub const fn new(max_snapshots: usize) -> Self {
+        Self { max_snapshots }
+    }
+}
+
 /// Controls for matrix-free tangent and IFT adjoint sensitivity solves.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SensitivityConfig {
@@ -545,6 +570,20 @@ pub struct SensitivityConfig {
     /// When `true` on single-step sensitivity drivers, keep the accepted step
     /// published; when `false` (default), restore the pre-step checkpoint.
     pub commit_step: bool,
+    /// Optional Revolve binomial checkpoint snapshot budget for
+    /// [`System::trajectory_adjoint`]. `None` (default) retains every step's
+    /// snapshot (`O(T)` memory, zero recomputation).
+    pub checkpoint_budget: Option<CheckpointBudget>,
+}
+
+impl SensitivityConfig {
+    /// Enable Revolve binomial checkpointing capped at `max_snapshots`
+    /// simultaneously held accepted-state snapshots.
+    #[must_use]
+    pub const fn with_checkpoint_budget(mut self, max_snapshots: usize) -> Self {
+        self.checkpoint_budget = Some(CheckpointBudget { max_snapshots });
+        self
+    }
 }
 
 impl Default for SensitivityConfig {
@@ -554,6 +593,7 @@ impl Default for SensitivityConfig {
             max_gmres_cycles: 20,
             state_fd_eps: 1.0e-5,
             commit_step: false,
+            checkpoint_budget: None,
         }
     }
 }
@@ -634,6 +674,13 @@ pub struct TrajectoryAdjointResult {
     pub grad_boundary_total: Vec<f64>,
     /// Per-step IFT adjoint solver reports from `fs_adjoint::ift_gradient_matfree`.
     pub step_reports: Vec<AdjointReport>,
+    /// Peak simultaneously held accepted-state [`Checkpoint`] snapshots during
+    /// the sweep (`<= max_snapshots` when [`CheckpointBudget`] is enabled).
+    pub peak_checkpoints: usize,
+    /// Extra primal forward step evaluations executed to recompute unstored
+    /// checkpoints (`0` for full storage; exact Griewank–Walther binomial optimum
+    /// `r * L - beta(s + 1, r - 1)` when `max_snapshots < steps`).
+    pub forward_recomputations: u64,
 }
 
 /// Unified analysis dispatch request so one entry point switches analysis on an
@@ -2775,18 +2822,40 @@ impl System {
                 });
             }
         }
+        if let Some(budget) = config.checkpoint_budget {
+            if budget.max_snapshots == 0 {
+                return Err(AnalysisError::Invalid {
+                    what: "trajectory_adjoint checkpoint_budget.max_snapshots must be >= 1",
+                });
+            }
+            if steps > 1 && budget.max_snapshots < 2 {
+                return Err(AnalysisError::Invalid {
+                    what: "trajectory_adjoint checkpoint_budget.max_snapshots must be >= 2 when steps > 1",
+                });
+            }
+        }
         cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
 
-        // 1. Forward primal rollout, checkpointing every accepted state.
-        let mut checkpoints = Vec::with_capacity(steps);
+        let use_revolve = config
+            .checkpoint_budget
+            .is_some_and(|budget| budget.max_snapshots < steps);
+
+        // 1. Forward primal rollout (either full-storage checkpoints or O(1) snapshot metadata for Revolve).
+        let mut tail_checkpoints = if use_revolve {
+            Vec::new()
+        } else {
+            Vec::with_capacity(steps.saturating_sub(1))
+        };
         let mut step_dts_s = Vec::with_capacity(steps);
         let initial_cp = self.checkpoint()?;
         let saved_bias = self.boundary_bias.clone();
 
         let rollout_res = (|| -> Result<Vec<f64>, AnalysisError> {
-            for _ in 0..steps {
+            for k in 0..steps {
                 cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
-                checkpoints.push(self.checkpoint()?);
+                if !use_revolve && k > 0 {
+                    tail_checkpoints.push(self.checkpoint()?);
+                }
                 let rep = self.step(dt_s, cx)?;
                 step_dts_s.push(rep.dt_s);
             }
@@ -2803,191 +2872,80 @@ impl System {
             }
         };
 
-        // 2. Reverse sweep over checkpoints[k], k = steps-1 down to 0.
+        // 2. Reverse sweep over k = steps-1 down to 0 (full-storage or Revolve binomial checkpointing).
         let boundary_map = self.flat_boundary_map();
         let reverse_res = (|| -> Result<TrajectoryAdjointResult, AnalysisError> {
-            let mut bar_s = terminal_dj_ds.to_vec();
-            let mut grad_boundary_per_step = vec![vec![0.0_f64; n_b]; steps];
-            let mut grad_boundary_total = vec![0.0_f64; n_b];
-            let mut step_reports = Vec::with_capacity(steps);
-
-            let mut x_k = vec![0.0_f64; n];
-            let mut x_trial = vec![0.0_f64; n];
-            let mut x_plus = vec![0.0_f64; n];
-            let mut x_minus = vec![0.0_f64; n];
-
             let mut step_cfg = config;
             step_cfg.commit_step = false;
+            step_cfg.checkpoint_budget = None;
 
-            for k in (0..steps).rev() {
-                cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
-                let dt_k = step_dts_s[k];
-                let sp = step_partials.get(k);
+            let mut accum = TrajectoryReverseAccum {
+                bar_s: terminal_dj_ds.to_vec(),
+                grad_boundary_per_step: vec![vec![0.0_f64; n_b]; steps],
+                grad_boundary_total: vec![0.0_f64; n_b],
+                step_reports: Vec::with_capacity(steps),
+                x_k: vec![0.0_f64; n],
+                x_trial: vec![0.0_f64; n],
+                x_plus: vec![0.0_f64; n],
+                x_minus: vec![0.0_f64; n],
+                u_plus: Vec::new(),
+                u_minus: Vec::new(),
+                y_plus: Vec::new(),
+                y_minus: Vec::new(),
+                peak_checkpoints: if use_revolve { 1 } else { steps },
+                forward_recomputations: 0,
+            };
 
-                // (a) Exact matrix-free IFT adjoint for port objective at step k.
-                self.restore(&checkpoints[k])?;
-                let obj_k = match sp {
-                    Some(p) => StepObjective {
-                        dj_du: p.dj_du.clone(),
-                        dj_dy: p.dj_dy.clone(),
-                        dj_db: p.dj_db.clone(),
-                    },
-                    None => StepObjective {
-                        dj_du: Vec::new(),
-                        dj_dy: Vec::new(),
-                        dj_db: Vec::new(),
-                    },
-                };
-                let step_adj = self.step_sensitivity_adjoint(dt_k, &obj_k, step_cfg, cx)?;
-                let mut grad_bk = step_adj.boundary_gradient;
-                step_reports.push(step_adj.report);
+            let rev_params = TrajectoryReverseParams {
+                n,
+                n_in,
+                n_out,
+                n_b,
+                dt_s,
+                step_dts_s: &step_dts_s,
+                step_partials,
+                saved_bias: &saved_bias,
+                boundary_map: &boundary_map,
+                step_cfg,
+            };
 
-                // (b) Pull back terminal/downstream state cotangent `bar_s` through
-                // the boundary transition `B_k = d x_{k+1} / d b_k` at checkpoint k.
-                let bar_s_nonzero = bar_s.iter().any(|&v| v != 0.0);
-                if bar_s_nonzero {
-                    self.restore(&checkpoints[k])?;
-                    self.step(dt_k, cx)?;
-                    let base_b: Vec<f64> = boundary_map
-                        .iter()
-                        .map(|&(b_idx, comp, _)| self.boundary_values[b_idx][comp])
-                        .collect();
-                    for (b_flat, &(b_idx, comp, _)) in boundary_map.iter().enumerate() {
-                        cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
-                        let eps_b = config.state_fd_eps * base_b[b_flat].abs().max(1.0);
-                        let orig = saved_bias[b_idx][comp];
-
-                        self.restore(&checkpoints[k])?;
-                        self.boundary_bias[b_idx][comp] = orig + eps_b;
-                        let rep_p = self.step(dt_k, cx)?;
-                        if (rep_p.dt_s - dt_k).abs() > 1.0e-12 * dt_k {
-                            return Err(AnalysisError::Singular {
-                                analysis: AnalysisKind::AdjointSensitivity,
-                                what: "step size shortened during trajectory boundary sensitivity probe",
-                            });
-                        }
-                        state_map.read(self, &mut x_plus)?;
-
-                        self.restore(&checkpoints[k])?;
-                        self.boundary_bias[b_idx][comp] = orig - eps_b;
-                        let rep_m = self.step(dt_k, cx)?;
-                        if (rep_m.dt_s - dt_k).abs() > 1.0e-12 * dt_k {
-                            return Err(AnalysisError::Singular {
-                                analysis: AnalysisKind::AdjointSensitivity,
-                                what: "step size shortened during trajectory boundary sensitivity probe",
-                            });
-                        }
-                        state_map.read(self, &mut x_minus)?;
-                        self.boundary_bias[b_idx][comp] = orig;
-
-                        let inv_2eps = 0.5 / eps_b;
-                        let mut acc = 0.0_f64;
-                        for i in 0..n {
-                            acc += bar_s[i] * (x_plus[i] - x_minus[i]) * inv_2eps;
-                        }
-                        grad_bk[b_flat] += acc;
-                    }
+            if let Some(budget) = config.checkpoint_budget
+                && use_revolve
+            {
+                let slots = budget.max_snapshots - 1;
+                self.revolve_binomial_sweep(
+                    state_map,
+                    &initial_cp,
+                    0,
+                    steps,
+                    slots,
+                    1,
+                    &rev_params,
+                    &mut accum,
+                    cx,
+                )?;
+            } else {
+                for k in (0..steps).rev() {
+                    let cp_k = if k == 0 {
+                        &initial_cp
+                    } else {
+                        &tail_checkpoints[k - 1]
+                    };
+                    self.reverse_trajectory_step(state_map, k, cp_k, &rev_params, &mut accum, cx)?;
                 }
-
-                for b_flat in 0..n_b {
-                    grad_boundary_total[b_flat] += grad_bk[b_flat];
-                }
-                grad_boundary_per_step[k] = grad_bk;
-
-                // (c) Pull back `bar_s` and any step-k port objective through `x_k`.
-                let has_port_obj = sp.is_some_and(|p| {
-                    p.dj_du.iter().any(|&v| v != 0.0) || p.dj_dy.iter().any(|&v| v != 0.0)
-                });
-                let mut bar_s_prev = vec![0.0_f64; n];
-                if let Some(p) = sp
-                    && !p.dj_ds.is_empty()
-                {
-                    bar_s_prev.copy_from_slice(&p.dj_ds);
-                }
-                if bar_s_nonzero || has_port_obj {
-                    self.restore(&checkpoints[k])?;
-                    state_map.read(self, &mut x_k)?;
-                    let mut u_plus = Vec::new();
-                    let mut u_minus = Vec::new();
-                    let mut y_plus = Vec::new();
-                    let mut y_minus = Vec::new();
-
-                    for j in 0..n {
-                        cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
-                        let eps_j = clamp_perturbation(x_k[j], config.state_fd_eps);
-
-                        self.restore(&checkpoints[k])?;
-                        x_trial.copy_from_slice(&x_k);
-                        x_trial[j] = x_k[j] + eps_j;
-                        state_map.write(self, &x_trial)?;
-                        let rep_p = self.step(dt_k, cx)?;
-                        if (rep_p.dt_s - dt_k).abs() > 1.0e-12 * dt_k {
-                            return Err(AnalysisError::Singular {
-                                analysis: AnalysisKind::AdjointSensitivity,
-                                what: "step size shortened during trajectory state sensitivity probe",
-                            });
-                        }
-                        state_map.read(self, &mut x_plus)?;
-                        if has_port_obj {
-                            u_plus.clear();
-                            u_plus.extend_from_slice(&self.accepted_inputs);
-                            y_plus.clear();
-                            y_plus.extend_from_slice(&self.accepted_outputs);
-                        }
-
-                        self.restore(&checkpoints[k])?;
-                        x_trial.copy_from_slice(&x_k);
-                        x_trial[j] = x_k[j] - eps_j;
-                        state_map.write(self, &x_trial)?;
-                        let rep_m = self.step(dt_k, cx)?;
-                        if (rep_m.dt_s - dt_k).abs() > 1.0e-12 * dt_k {
-                            return Err(AnalysisError::Singular {
-                                analysis: AnalysisKind::AdjointSensitivity,
-                                what: "step size shortened during trajectory state sensitivity probe",
-                            });
-                        }
-                        state_map.read(self, &mut x_minus)?;
-                        if has_port_obj {
-                            u_minus.clear();
-                            u_minus.extend_from_slice(&self.accepted_inputs);
-                            y_minus.clear();
-                            y_minus.extend_from_slice(&self.accepted_outputs);
-                        }
-
-                        let inv_2eps = 0.5 / eps_j;
-                        let mut acc = 0.0_f64;
-                        if bar_s_nonzero {
-                            for i in 0..n {
-                                acc += bar_s[i] * (x_plus[i] - x_minus[i]) * inv_2eps;
-                            }
-                        }
-                        if let Some(p) = sp {
-                            if !p.dj_du.is_empty() {
-                                for i in 0..n_in {
-                                    acc += p.dj_du[i] * (u_plus[i] - u_minus[i]) * inv_2eps;
-                                }
-                            }
-                            if !p.dj_dy.is_empty() {
-                                for i in 0..n_out {
-                                    acc += p.dj_dy[i] * (y_plus[i] - y_minus[i]) * inv_2eps;
-                                }
-                            }
-                        }
-                        bar_s_prev[j] += acc;
-                    }
-                }
-                bar_s = bar_s_prev;
             }
-            step_reports.reverse();
+            accum.step_reports.reverse();
 
             Ok(TrajectoryAdjointResult {
                 steps,
                 step_dts_s,
                 final_state,
-                grad_initial_state: bar_s,
-                grad_boundary_per_step,
-                grad_boundary_total,
-                step_reports,
+                grad_initial_state: accum.bar_s,
+                grad_boundary_per_step: accum.grad_boundary_per_step,
+                grad_boundary_total: accum.grad_boundary_total,
+                step_reports: accum.step_reports,
+                peak_checkpoints: accum.peak_checkpoints,
+                forward_recomputations: accum.forward_recomputations,
             })
         })();
 
@@ -2995,6 +2953,325 @@ impl System {
         let _ = self.restore(&initial_cp);
         reverse_res
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn revolve_binomial_sweep<S: StateMap + ?Sized>(
+        &mut self,
+        state_map: &S,
+        state: &Checkpoint,
+        begin: usize,
+        end: usize,
+        slots: usize,
+        held: usize,
+        params: &TrajectoryReverseParams<'_>,
+        accum: &mut TrajectoryReverseAccum,
+        cx: &Cx<'_>,
+    ) -> Result<(), AnalysisError> {
+        accum.peak_checkpoints = accum.peak_checkpoints.max(held);
+        let span = (end - begin) as u64;
+        if span == 1 {
+            return self.reverse_trajectory_step(state_map, begin, state, params, accum, cx);
+        }
+        let lhat = usize::try_from(revolve_binomial_split(span, slots)).unwrap_or(1);
+        let mid = begin + lhat;
+
+        // Recompute forward from `begin` to `mid` while holding `state` live.
+        self.restore(state)?;
+        for i in begin..mid {
+            cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
+            let rep = self.step(params.dt_s, cx)?;
+            let expected_dt = params.step_dts_s[i];
+            if (rep.dt_s - expected_dt).abs() > 1.0e-12 * expected_dt {
+                return Err(AnalysisError::Singular {
+                    analysis: AnalysisKind::AdjointSensitivity,
+                    what: "revolve checkpoint replay step size diverged from primal rollout",
+                });
+            }
+            accum.forward_recomputations += 1;
+        }
+        let s_mid = self.checkpoint()?;
+        self.revolve_binomial_sweep(
+            state_map,
+            &s_mid,
+            mid,
+            end,
+            slots - 1,
+            held + 1,
+            params,
+            accum,
+            cx,
+        )?;
+        drop(s_mid);
+        self.revolve_binomial_sweep(state_map, state, begin, mid, slots, held, params, accum, cx)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn reverse_trajectory_step<S: StateMap + ?Sized>(
+        &mut self,
+        state_map: &S,
+        k: usize,
+        cp_k: &Checkpoint,
+        params: &TrajectoryReverseParams<'_>,
+        accum: &mut TrajectoryReverseAccum,
+        cx: &Cx<'_>,
+    ) -> Result<(), AnalysisError> {
+        cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
+        let n = params.n;
+        let n_in = params.n_in;
+        let n_out = params.n_out;
+        let n_b = params.n_b;
+        let dt_k = params.step_dts_s[k];
+        let sp = params.step_partials.get(k);
+        let state_fd_eps = params.step_cfg.state_fd_eps;
+
+        // (a) Exact matrix-free IFT adjoint for port objective at step k.
+        self.restore(cp_k)?;
+        let obj_k = match sp {
+            Some(p) => StepObjective {
+                dj_du: p.dj_du.clone(),
+                dj_dy: p.dj_dy.clone(),
+                dj_db: p.dj_db.clone(),
+            },
+            None => StepObjective {
+                dj_du: Vec::new(),
+                dj_dy: Vec::new(),
+                dj_db: Vec::new(),
+            },
+        };
+        let step_adj = self.step_sensitivity_adjoint(dt_k, &obj_k, params.step_cfg, cx)?;
+        let mut grad_bk = step_adj.boundary_gradient;
+        accum.step_reports.push(step_adj.report);
+
+        // (b) Pull back terminal/downstream state cotangent `bar_s` through
+        // the boundary transition `B_k = d x_{k+1} / d b_k` at checkpoint k.
+        let bar_s_nonzero = accum.bar_s.iter().any(|&v| v != 0.0);
+        if bar_s_nonzero {
+            self.restore(cp_k)?;
+            self.step(dt_k, cx)?;
+            let base_b: Vec<f64> = params
+                .boundary_map
+                .iter()
+                .map(|&(b_idx, comp, _)| self.boundary_values[b_idx][comp])
+                .collect();
+            for (b_flat, &(b_idx, comp, _)) in params.boundary_map.iter().enumerate() {
+                cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
+                let eps_b = state_fd_eps * base_b[b_flat].abs().max(1.0);
+                let orig = params.saved_bias[b_idx][comp];
+
+                self.restore(cp_k)?;
+                self.boundary_bias[b_idx][comp] = orig + eps_b;
+                let rep_p = self.step(dt_k, cx)?;
+                if (rep_p.dt_s - dt_k).abs() > 1.0e-12 * dt_k {
+                    return Err(AnalysisError::Singular {
+                        analysis: AnalysisKind::AdjointSensitivity,
+                        what: "step size shortened during trajectory boundary sensitivity probe",
+                    });
+                }
+                state_map.read(self, &mut accum.x_plus)?;
+
+                self.restore(cp_k)?;
+                self.boundary_bias[b_idx][comp] = orig - eps_b;
+                let rep_m = self.step(dt_k, cx)?;
+                if (rep_m.dt_s - dt_k).abs() > 1.0e-12 * dt_k {
+                    return Err(AnalysisError::Singular {
+                        analysis: AnalysisKind::AdjointSensitivity,
+                        what: "step size shortened during trajectory boundary sensitivity probe",
+                    });
+                }
+                state_map.read(self, &mut accum.x_minus)?;
+                self.boundary_bias[b_idx][comp] = orig;
+
+                let inv_2eps = 0.5 / eps_b;
+                let mut acc = 0.0_f64;
+                for i in 0..n {
+                    acc += accum.bar_s[i] * (accum.x_plus[i] - accum.x_minus[i]) * inv_2eps;
+                }
+                grad_bk[b_flat] += acc;
+            }
+        }
+
+        for b_flat in 0..n_b {
+            accum.grad_boundary_total[b_flat] += grad_bk[b_flat];
+        }
+        accum.grad_boundary_per_step[k] = grad_bk;
+
+        // (c) Pull back `bar_s` and any step-k port objective through `x_k`.
+        let has_port_obj = sp.is_some_and(|p| {
+            p.dj_du.iter().any(|&v| v != 0.0) || p.dj_dy.iter().any(|&v| v != 0.0)
+        });
+        let mut bar_s_prev = vec![0.0_f64; n];
+        if let Some(p) = sp
+            && !p.dj_ds.is_empty()
+        {
+            bar_s_prev.copy_from_slice(&p.dj_ds);
+        }
+        if bar_s_nonzero || has_port_obj {
+            self.restore(cp_k)?;
+            state_map.read(self, &mut accum.x_k)?;
+
+            for j in 0..n {
+                cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
+                let eps_j = clamp_perturbation(accum.x_k[j], state_fd_eps);
+
+                self.restore(cp_k)?;
+                accum.x_trial.copy_from_slice(&accum.x_k);
+                accum.x_trial[j] = accum.x_k[j] + eps_j;
+                state_map.write(self, &accum.x_trial)?;
+                let rep_p = self.step(dt_k, cx)?;
+                if (rep_p.dt_s - dt_k).abs() > 1.0e-12 * dt_k {
+                    return Err(AnalysisError::Singular {
+                        analysis: AnalysisKind::AdjointSensitivity,
+                        what: "step size shortened during trajectory state sensitivity probe",
+                    });
+                }
+                state_map.read(self, &mut accum.x_plus)?;
+                if has_port_obj {
+                    accum.u_plus.clear();
+                    accum.u_plus.extend_from_slice(&self.accepted_inputs);
+                    accum.y_plus.clear();
+                    accum.y_plus.extend_from_slice(&self.accepted_outputs);
+                }
+
+                self.restore(cp_k)?;
+                accum.x_trial.copy_from_slice(&accum.x_k);
+                accum.x_trial[j] = accum.x_k[j] - eps_j;
+                state_map.write(self, &accum.x_trial)?;
+                let rep_m = self.step(dt_k, cx)?;
+                if (rep_m.dt_s - dt_k).abs() > 1.0e-12 * dt_k {
+                    return Err(AnalysisError::Singular {
+                        analysis: AnalysisKind::AdjointSensitivity,
+                        what: "step size shortened during trajectory state sensitivity probe",
+                    });
+                }
+                state_map.read(self, &mut accum.x_minus)?;
+                if has_port_obj {
+                    accum.u_minus.clear();
+                    accum.u_minus.extend_from_slice(&self.accepted_inputs);
+                    accum.y_minus.clear();
+                    accum.y_minus.extend_from_slice(&self.accepted_outputs);
+                }
+
+                let inv_2eps = 0.5 / eps_j;
+                let mut acc = 0.0_f64;
+                if bar_s_nonzero {
+                    for i in 0..n {
+                        acc += accum.bar_s[i] * (accum.x_plus[i] - accum.x_minus[i]) * inv_2eps;
+                    }
+                }
+                if let Some(p) = sp {
+                    if !p.dj_du.is_empty() {
+                        for i in 0..n_in {
+                            acc += p.dj_du[i] * (accum.u_plus[i] - accum.u_minus[i]) * inv_2eps;
+                        }
+                    }
+                    if !p.dj_dy.is_empty() {
+                        for i in 0..n_out {
+                            acc += p.dj_dy[i] * (accum.y_plus[i] - accum.y_minus[i]) * inv_2eps;
+                        }
+                    }
+                }
+                bar_s_prev[j] += acc;
+            }
+        }
+        accum.bar_s = bar_s_prev;
+        Ok(())
+    }
+}
+
+struct TrajectoryReverseParams<'a> {
+    n: usize,
+    n_in: usize,
+    n_out: usize,
+    n_b: usize,
+    dt_s: f64,
+    step_dts_s: &'a [f64],
+    step_partials: &'a [TrajectoryStepPartials],
+    saved_bias: &'a [Vec<f64>],
+    boundary_map: &'a [(usize, usize, usize)],
+    step_cfg: SensitivityConfig,
+}
+
+struct TrajectoryReverseAccum {
+    bar_s: Vec<f64>,
+    grad_boundary_per_step: Vec<Vec<f64>>,
+    grad_boundary_total: Vec<f64>,
+    step_reports: Vec<AdjointReport>,
+    x_k: Vec<f64>,
+    x_trial: Vec<f64>,
+    x_plus: Vec<f64>,
+    x_minus: Vec<f64>,
+    u_plus: Vec<f64>,
+    u_minus: Vec<f64>,
+    y_plus: Vec<f64>,
+    y_minus: Vec<f64>,
+    peak_checkpoints: usize,
+    forward_recomputations: u64,
+}
+
+/// Binomial capacity `beta(s, r) = C(s + r, s)` matching `fs_ad::revolve::beta`
+/// (saturating on `u64` overflow).
+fn revolve_beta(s: usize, r: usize) -> u64 {
+    let k = s.min(r) as u64;
+    let n = (s + r) as u64;
+    let mut acc = 1_u128;
+    for i in 1..=k {
+        acc = acc.saturating_mul(u128::from(n - k + i)) / u128::from(i);
+        if acc > u128::from(u64::MAX) {
+            return u64::MAX;
+        }
+    }
+    u64::try_from(acc).unwrap_or(u64::MAX)
+}
+
+/// Minimal repetition count `r` with `beta(s, r) >= l`.
+fn revolve_reps(l: u64, s: usize) -> usize {
+    debug_assert!(s >= 1);
+    let mut r = 0_usize;
+    while revolve_beta(s, r) < l {
+        r += 1;
+    }
+    r
+}
+
+/// Proven minimum forward re-evaluations `r * l - beta(s + 1, r - 1)`
+/// matching `fs_ad::revolve::binomial_reevals` (Griewank & Walther, Algorithm 799).
+fn revolve_t_opt(l: u64, s: usize) -> u64 {
+    if l <= 1 {
+        return 0;
+    }
+    if s == 0 {
+        return u64::MAX / 4;
+    }
+    let r = revolve_reps(l, s);
+    (r as u64) * l - revolve_beta(s + 1, r - 1)
+}
+
+/// Exact optimal binomial split point minimizing `lhat + t_opt(lhat, s) + t_opt(l - lhat, s - 1)`,
+/// identical to `fs_ad::revolve`'s piecewise-linear breakpoint scan.
+fn revolve_binomial_split(l: u64, s: usize) -> u64 {
+    let r = revolve_reps(l, s);
+    let mut best_cost = u64::MAX;
+    let mut best = 1_u64;
+    let consider = |lhat: u64, best_cost: &mut u64, best: &mut u64| {
+        if lhat >= 1 && lhat < l {
+            let cost = lhat
+                .saturating_add(revolve_t_opt(lhat, s))
+                .saturating_add(revolve_t_opt(l - lhat, s - 1));
+            if cost < *best_cost || (cost == *best_cost && lhat < *best) {
+                *best_cost = cost;
+                *best = lhat;
+            }
+        }
+    };
+    for rho in 0..=r {
+        consider(revolve_beta(s, rho).min(l - 1), &mut best_cost, &mut best);
+        consider(
+            l.saturating_sub(revolve_beta(s - 1, rho)).max(1),
+            &mut best_cost,
+            &mut best,
+        );
+    }
+    best
 }
 
 #[cfg(test)]

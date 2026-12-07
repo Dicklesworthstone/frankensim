@@ -1106,7 +1106,19 @@ impl System {
                 .copied()
                 .fold(0.0_f64, f64::max)
                 .max(1.0);
-            let min_ref_scale = max_iface_scale * 1.0e-9;
+            // Keep mixed-scale conditioning bounded at 1e-9 of the largest active wire,
+            // while allowing blocks whose wires are ALL uniformly near zero (e.g. stationary
+            // equilibrium at ~1e-27) to tighten proportionally without overflowing FGMRES norms.
+            let max_wire_scale = unknowns
+                .iter()
+                .map(|&index| work.group_scale[self.input_group[index]])
+                .fold(0.0_f64, f64::max);
+            let ref_ceiling = if max_wire_scale > 0.0 && max_wire_scale < max_iface_scale {
+                max_wire_scale
+            } else {
+                max_iface_scale
+            };
+            let min_ref_scale = (ref_ceiling * 1.0e-9).max(1.0e-120);
             ref_x0.clone_from(x0);
             ref_scale.clone_from(row_scale);
             let mut snapped_zero = false;

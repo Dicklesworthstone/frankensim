@@ -3,7 +3,7 @@
 use core::any::Any;
 use core::fmt;
 use core::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use fs_exec::solver::snapshot_v2::SnapshotV2Error;
 use fs_exec::{Cx, ExecMode, KernelRunner, PoolConfig, TilePool};
@@ -532,7 +532,7 @@ impl std::error::Error for CheckpointError {}
 /// data captured by a [`BoundaryFn`] is outside this checkpoint; bitwise replay
 /// requires the same boundary responses and pure component proposals.
 pub struct Checkpoint {
-    identity: Rc<()>,
+    identity: Arc<()>,
     accepted: Vec<StateSlot>,
     inputs: Vec<f64>,
     outputs: Vec<f64>,
@@ -2603,12 +2603,13 @@ impl SystemBuilder {
         let candidate_controller = accepted_controller.clone();
         let block_count = blocks.len();
         let waves = parallel::compute_waves(&blocks, &drivers, &input_owner, &output_start, count);
+        let max_wave_len = waves.iter().map(Vec::len).max().unwrap_or(0);
         let boundary_bias: Vec<Vec<f64>> = boundary_values
             .iter()
             .map(|vals| vec![0.0; vals.len()])
             .collect();
         Ok(System {
-            identity: Rc::new(()),
+            identity: Arc::new(()),
             names: self.names,
             nodes: self.nodes,
             layouts: self.layouts,
@@ -2630,6 +2631,8 @@ impl SystemBuilder {
             drivers,
             blocks,
             waves,
+            wave_par_blocks: Vec::with_capacity(max_wave_len),
+            wave_seq_blocks: Vec::with_capacity(max_wave_len),
             block_work,
             lines,
             line_of,
@@ -3442,7 +3445,7 @@ impl StepTracker {
 pub struct System {
     /// Allocation identity survives moves and cannot be reused while a
     /// checkpoint exists. Equal graph descriptions still get distinct tokens.
-    identity: Rc<()>,
+    identity: Arc<()>,
     names: Vec<String>,
     nodes: Vec<NodeSlot>,
     layouts: Vec<PortLayout>,
@@ -3474,6 +3477,10 @@ pub struct System {
     blocks: Vec<Block>,
     /// Static topological waves of independent blocks computed at seal.
     waves: Vec<Vec<usize>>,
+    /// Reusable per-wave partition scratch for parallel-eligible blocks.
+    wave_par_blocks: Vec<usize>,
+    /// Reusable per-wave partition scratch for sequential-only blocks.
+    wave_seq_blocks: Vec<usize>,
     /// Per block, what its solve keeps between steps (boxed so borrowing a
     /// block's workspace out of `self` moves one pointer rather than copying
     /// the entire scratch struct).
@@ -3581,7 +3588,7 @@ impl System {
     /// A component state has the wrong erased type (a kernel invariant breach).
     pub fn checkpoint(&self) -> Result<Checkpoint, CheckpointError> {
         Ok(Checkpoint {
-            identity: Rc::clone(&self.identity),
+            identity: Arc::clone(&self.identity),
             accepted: self.clone_states(&self.accepted)?,
             inputs: self.accepted_inputs.clone(),
             outputs: self.accepted_outputs.clone(),
@@ -3607,7 +3614,7 @@ impl System {
     /// # Errors
     /// A checkpoint from another sealed system, or an erased state type mismatch.
     pub fn restore(&mut self, checkpoint: &Checkpoint) -> Result<(), CheckpointError> {
-        if !Rc::ptr_eq(&self.identity, &checkpoint.identity) {
+        if !Arc::ptr_eq(&self.identity, &checkpoint.identity) {
             return Err(CheckpointError::ForeignSystem);
         }
         let accepted = self.clone_states(&checkpoint.accepted)?;
@@ -6093,8 +6100,10 @@ impl System {
         for wave_idx in 0..self.waves.len() {
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
             if use_parallel_waves && let Some(pool) = runner {
-                let mut par_blocks = Vec::new();
-                let mut seq_blocks = Vec::new();
+                let mut par_blocks = core::mem::take(&mut self.wave_par_blocks);
+                let mut seq_blocks = core::mem::take(&mut self.wave_seq_blocks);
+                par_blocks.clear();
+                seq_blocks.clear();
                 for pos in 0..self.waves[wave_idx].len() {
                     let b = self.waves[wave_idx][pos];
                     if self.block_is_parallel_eligible(b) {
@@ -6103,42 +6112,63 @@ impl System {
                         seq_blocks.push(b);
                     }
                 }
-                if par_blocks.len() >= 2 {
-                    match self.run_parallel_wave_blocks(&par_blocks, dt_s, cx, pool)? {
-                        parallel::ParallelWaveResult::Done { iterations: spent } => {
-                            iterations = iterations.saturating_add(spent);
-                            for b in seq_blocks {
-                                match self.run_block_sequential(b, dt_s, cx)? {
-                                    Ok(spent) => iterations = iterations.saturating_add(spent),
-                                    Err(shorter) => return Ok(Trial::Shorten { dt_s: shorter }),
+                let ran_parallel = par_blocks.len() >= 2;
+                let wave_outcome: Result<Option<Trial>, SystemError> = if ran_parallel {
+                    (|| {
+                        match self.run_parallel_wave_blocks(&par_blocks, dt_s, cx, pool)? {
+                            parallel::ParallelWaveResult::Done { iterations: spent } => {
+                                iterations = iterations.saturating_add(spent);
+                                for &b in &seq_blocks {
+                                    match self.run_block_sequential(b, dt_s, cx)? {
+                                        Ok(spent) => iterations = iterations.saturating_add(spent),
+                                        Err(shorter) => {
+                                            return Ok(Some(Trial::Shorten { dt_s: shorter }));
+                                        }
+                                    }
                                 }
+                                Ok(None)
+                            }
+                            parallel::ParallelWaveResult::Shorten {
+                                block: fail_block,
+                                dt_s: shorter,
+                            } => {
+                                for &b in seq_blocks.iter().filter(|&&b| b < fail_block) {
+                                    match self.run_block_sequential(b, dt_s, cx)? {
+                                        Ok(_) => {}
+                                        Err(earlier) => {
+                                            return Ok(Some(Trial::Shorten { dt_s: earlier }));
+                                        }
+                                    }
+                                }
+                                Ok(Some(Trial::Shorten { dt_s: shorter }))
+                            }
+                            parallel::ParallelWaveResult::Error {
+                                block: fail_block,
+                                error,
+                            } => {
+                                for &b in seq_blocks.iter().filter(|&&b| b < fail_block) {
+                                    match self.run_block_sequential(b, dt_s, cx)? {
+                                        Ok(_) => {}
+                                        Err(earlier) => {
+                                            return Ok(Some(Trial::Shorten { dt_s: earlier }));
+                                        }
+                                    }
+                                }
+                                Err(error)
                             }
                         }
-                        parallel::ParallelWaveResult::Shorten {
-                            block: fail_block,
-                            dt_s: shorter,
-                        } => {
-                            for b in seq_blocks.into_iter().filter(|&b| b < fail_block) {
-                                match self.run_block_sequential(b, dt_s, cx)? {
-                                    Ok(_) => {}
-                                    Err(earlier) => return Ok(Trial::Shorten { dt_s: earlier }),
-                                }
-                            }
-                            return Ok(Trial::Shorten { dt_s: shorter });
-                        }
-                        parallel::ParallelWaveResult::Error {
-                            block: fail_block,
-                            error,
-                        } => {
-                            for b in seq_blocks.into_iter().filter(|&b| b < fail_block) {
-                                match self.run_block_sequential(b, dt_s, cx)? {
-                                    Ok(_) => {}
-                                    Err(earlier) => return Ok(Trial::Shorten { dt_s: earlier }),
-                                }
-                            }
-                            return Err(error);
-                        }
-                    }
+                    })()
+                } else {
+                    Ok(None)
+                };
+                par_blocks.clear();
+                seq_blocks.clear();
+                self.wave_par_blocks = par_blocks;
+                self.wave_seq_blocks = seq_blocks;
+                if let Some(trial) = wave_outcome? {
+                    return Ok(trial);
+                }
+                if ran_parallel {
                     continue;
                 }
             }

@@ -28,7 +28,7 @@
 use core::any::Any;
 use core::fmt;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use fs_exec::Cx;
 use fs_la::factor::lu;
@@ -196,7 +196,7 @@ struct GroupStage {
 /// Precomputed multirate schedule for one sealed [`System`].
 #[derive(Clone)]
 pub struct MultiratePlan {
-    identity: Rc<()>,
+    identity: Arc<()>,
     config: MultirateConfig,
     groups: Vec<RateGroup>,
     node_group: Vec<usize>,
@@ -791,7 +791,7 @@ impl System {
             self.build_cross_rate_topology(&groups, &node_group, &output_owner, &output_group);
 
         Ok(MultiratePlan {
-            identity: Rc::clone(&self.identity),
+            identity: Arc::clone(&self.identity),
             config,
             groups,
             node_group,
@@ -1044,7 +1044,7 @@ impl System {
         plan: &MultiratePlan,
         cx: &Cx<'_>,
     ) -> Result<MultirateStepReport, MultirateError> {
-        if !Rc::ptr_eq(&self.identity, &plan.identity) {
+        if !Arc::ptr_eq(&self.identity, &plan.identity) {
             return Err(MultirateError::ForeignPlan);
         }
         if !(macro_dt_s.is_finite() && macro_dt_s > 0.0) {
@@ -2368,7 +2368,7 @@ impl System {
         mut guards: impl FnMut(&System, &mut [f64]),
         cx: &Cx<'_>,
     ) -> Result<MultirateEventReport, MultirateError> {
-        if !Rc::ptr_eq(&self.identity, &plan.identity) {
+        if !Arc::ptr_eq(&self.identity, &plan.identity) {
             return Err(MultirateError::ForeignPlan);
         }
         if plan.is_single_rate() {

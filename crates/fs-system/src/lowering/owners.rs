@@ -107,6 +107,7 @@ pub fn try_register_owners(
     // Pre-check every owner Component before mutating `registry` so a refusal
     // leaves the registry completely unchanged.
     for required in [
+        "fs_mbd::component::articulated::ArticulatedTreeComponent",
         "fs_mbd::component::network::ViscousNetwork",
         "fs_mbd::component::relaxation::RelaxationNetwork",
         "fs_thermal::component::ThermalTimeline",
@@ -150,6 +151,12 @@ pub fn try_register_owners(
         ],
         mbd::select,
         mbd::lower,
+    )?;
+    registry.register_group_verified(
+        mbd::ARTICULATED_TREE_GROUP,
+        &["fs_mbd::component::articulated::ArticulatedTreeComponent"],
+        mbd::select_articulated_tree,
+        mbd::lower_articulated_tree,
     )?;
     thermal::register(registry, caloric)?;
     #[cfg(feature = "conduction-slices")]

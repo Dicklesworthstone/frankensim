@@ -119,6 +119,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::rigid_body_torque_free_precession_temporal_order"
     },
     {
+      "component": "fs_mbd::component::articulated::ArticulatedTreeComponent",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 4.0,
+      "observed_order": 3.995222,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-mbd/tests/articulated_tree_component.rs::harmonic_torsional_pendulum_rkmk4_temporal_order_oracle"
+    },
+    {
       "component": "fs_mbd::component::mechanisms::BacklashMesh",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

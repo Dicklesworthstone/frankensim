@@ -783,7 +783,18 @@ impl LoweringRegistry {
         }
 
         // 2. Lower kinematic joints.
-        for joint in &input.joints {
+        for (index, joint) in input.joints.iter().enumerate() {
+            if let Some(out) = graph.consumed_joints.remove(&index) {
+                joint_receipts.push(JointLoweringReceipt {
+                    joint_name: joint.name.clone(),
+                    kind: joint.kind,
+                    parent: joint.parent,
+                    child: joint.child,
+                    created_nodes: out.created_nodes,
+                    parameter_sources: out.parameter_sources,
+                });
+                continue;
+            }
             let key = JointLoweringKey(joint.kind);
             let ctor =
                 self.joints

@@ -1355,6 +1355,7 @@ pub struct LoweringGraph {
     #[cfg(feature = "plate-slices")]
     radiating_surfaces: BTreeMap<EntityId, crate::acoustic::RadiatingModalSurface>,
     consumed_sources: BTreeMap<usize, SourceLoweringReceipt>,
+    consumed_joints: BTreeMap<usize, LoweredJointOutput>,
     constant_source_bindings: BTreeMap<String, ConstantSourceBinding>,
     /// Lowered masses [kg] with their part's geometry, and each child a
     /// prismatic joint has weighed, with its `g . n` [m/s^2].
@@ -1389,6 +1390,7 @@ impl LoweringGraph {
             #[cfg(feature = "plate-slices")]
             radiating_surfaces: BTreeMap::new(),
             consumed_sources: BTreeMap::new(),
+            consumed_joints: BTreeMap::new(),
             constant_source_bindings: BTreeMap::new(),
             masses: BTreeMap::new(),
             weighed: BTreeMap::new(),
@@ -1430,6 +1432,27 @@ impl LoweringGraph {
     #[cfg_attr(not(feature = "slices"), allow(dead_code))]
     pub(crate) fn consume_source(&mut self, index: usize, receipt: SourceLoweringReceipt) {
         self.consumed_sources.insert(index, receipt);
+    }
+
+    /// Mark a declared joint index as consumed natively by an owner group
+    /// constructor so the per-joint fallback pass skips it and emits the
+    /// recorded receipt instead.
+    #[cfg_attr(not(feature = "slices"), allow(dead_code))]
+    pub(crate) fn consume_joint(
+        &mut self,
+        index: usize,
+        joint_name: &str,
+        group_name: &str,
+        output: LoweredJointOutput,
+    ) -> Result<(), LoweringError> {
+        if self.consumed_joints.contains_key(&index) {
+            return Err(LoweringError::Invalid {
+                item: format!("joint:{joint_name}"),
+                detail: format!("already lowered by another owner group before '{group_name}'"),
+            });
+        }
+        self.consumed_joints.insert(index, output);
+        Ok(())
     }
 
     /// Take a live value for a declared constant source. Only owner constructors

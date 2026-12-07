@@ -610,8 +610,14 @@ fn assembly_study_accepts_leading_semicolon_comments_and_blank_lines() {
     let original =
         std::fs::read_to_string(root.join("examples/studies/gas_cavity_modal_tuning.fsim"))
             .unwrap();
+    let abs_assemblies = root.join("examples/assemblies");
+    let rewritten = original.replace(
+        "\"../assemblies/",
+        &format!("\"{}/", abs_assemblies.display()),
+    );
+    assert_ne!(rewritten, original, "expected relative ../assemblies/ paths in fixture");
     let commented = format!(
-        "\n;; Leading banner comment\n  ; Indented comment before root form\n\n{original}"
+        "\n;; Leading banner comment\n  ; Indented comment before root form\n\n{rewritten}"
     );
     let dir = scratch_dir("leading-comments");
     let study = dir.join("commented_study.fsim");
