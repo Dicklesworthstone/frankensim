@@ -1132,7 +1132,7 @@ fn admit_component_scalars(
 /// These are exactly the weights that turn the assembled P1 source load into
 /// a delivered power, which is why the projection uses them rather than a
 /// geometric partition of the component footprint.
-fn lumped_nodal_volumes(mesh: &ConductionMesh) -> Vec<f64> {
+pub(crate) fn lumped_nodal_volumes(mesh: &ConductionMesh) -> Vec<f64> {
     let mut lumped = vec![0.0f64; mesh.vertex_count()];
     for element in 0..mesh.element_count() {
         let quarter = mesh.element_volume(element) / 4.0;

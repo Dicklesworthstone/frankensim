@@ -267,6 +267,261 @@ fn the_body_conforms_and_its_tangent_is_the_derivative_of_its_step() {
     });
 }
 
+/// Integrate the P1 endpoint itself, independently of its heat-capacity matrix.
+fn volume_mean(mesh: &ConductionMesh, field: &[f64]) -> f64 {
+    mesh.complex()
+        .tets
+        .iter()
+        .enumerate()
+        .map(|(element, vertices)| {
+            mesh.element_volume(element) * vertices.iter().map(|&v| field[v as usize]).sum::<f64>()
+                / 4.0
+        })
+        .sum::<f64>()
+        / mesh.total_volume()
+}
+
+/// An insulated uniform body gains Q dt / (rho c V) kelvin everywhere. The
+/// scalar input is total watts, and the output is the END volume temperature.
+#[test]
+fn a_volume_port_heats_and_cools_an_insulated_body_by_its_total_power() {
+    with_cx(|cx| {
+        let parts = parts();
+        let body = body_of(
+            cx,
+            parts,
+            RHO_C_J_M3_K,
+            &[PatchPort::Volume("bulk")],
+            converged(),
+        );
+        assert_eq!(body.patch_area_m2(0), 0.0);
+        assert!(body.trace_vertices(0).is_none());
+        let old = vec![300.0; parts.mesh.vertex_count()];
+        let stale = vec![900.0; old.len()];
+        for (dt_s, power_w) in [(0.5, 12.0), (3.0, -9.0)] {
+            let inputs = [power_w];
+            let case = Case {
+                state: &old,
+                stale: &stale,
+                dt_s,
+                inputs: &inputs,
+            };
+            let Observed::Stepped { receipt, audit, .. } =
+                check_component(&body, &case, cx).unwrap()
+            else {
+                panic!("uniform volume heating requested a shorter step");
+            };
+            let heat_j = power_w * dt_s;
+            assert!((audit.port_energy_in_j - heat_j).abs() < 1.0e-12);
+            assert!((receipt.stored_change_j - heat_j).abs() < 1.0e-8);
+            let expected = 300.0 + heat_j / (RHO_C_J_M3_K * parts.mesh.total_volume());
+            let (end, outputs) = step(&body, &old, dt_s, &inputs, cx);
+            assert!(end.iter().all(|t| (t - expected).abs() < 1.0e-9));
+            assert!((outputs[0] - expected).abs() < 1.0e-9);
+            let floor = 8.0 * f64::EPSILON * 400.0 / (power_w.abs() * f64::EPSILON.cbrt());
+            check_port_tangent(&body, &case, 1.0e-6, floor, cx).unwrap();
+            check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx).unwrap();
+        }
+    });
+}
+
+/// Two independently named volume sources sum physically while a boundary
+/// port removes heat. The native source and Neumann accounts remain distinct.
+#[test]
+fn volume_and_boundary_ports_match_native_sources_and_close_the_total_energy() {
+    with_cx(|cx| {
+        let parts = parts();
+        let body = body_of(
+            cx,
+            parts,
+            RHO_C_J_M3_K,
+            &[
+                PatchPort::Volume("chip"),
+                PatchPort::Mean("left"),
+                PatchPort::Volume("board"),
+            ],
+            converged(),
+        );
+        let inputs = [18.0, -7.0, 4.0];
+        let dt_s = 2.0;
+        let old = initial(parts);
+        let (end, outputs) = step(&body, &old, dt_s, &inputs, cx);
+        let generation_w = inputs[0] + inputs[2];
+        let heated = Parts {
+            boundary: boundary(
+                parts.mesh,
+                ThermalBc::neumann(-inputs[1] / body.patch_area_m2(1)).unwrap(),
+                ThermalBc::adiabatic(),
+            ),
+            source: leak(ScalarField::Uniform(
+                generation_w / parts.mesh.total_volume(),
+            )),
+            ..parts
+        };
+        let native = solver(cx, parts.mesh)
+            .advance(cx, problem(heated), None, &old, dt_s, converged())
+            .unwrap();
+        assert!(largest_gap(&end, &native.temperature) < 1.0e-9);
+        assert!((native.source_w - generation_w).abs() < 1.0e-12);
+        assert!((native.neumann_out_w + inputs[1]).abs() < 1.0e-12);
+        let heat_j = dt_s * inputs.iter().sum::<f64>();
+        assert!((native.stored_energy_change_j - heat_j).abs() < 1.0e-8);
+        assert!((outputs[0] - volume_mean(parts.mesh, &end)).abs() < 1.0e-10);
+        assert_eq!(outputs[0].to_bits(), outputs[2].to_bits());
+
+        let stale = vec![900.0; old.len()];
+        let case = Case {
+            state: &old,
+            stale: &stale,
+            dt_s,
+            inputs: &inputs,
+        };
+        let Observed::Stepped { receipt, audit, .. } = check_component(&body, &case, cx).unwrap()
+        else {
+            panic!("mixed source heating requested a shorter step");
+        };
+        assert!((audit.port_energy_in_j - heat_j).abs() < 1.0e-12);
+        assert!((receipt.stored_change_j - heat_j).abs() < 1.0e-8);
+        let floor = 8.0 * f64::EPSILON * 400.0 / (18.0 * f64::EPSILON.cbrt());
+        check_port_tangent(&body, &case, 1.0e-6, floor, cx).unwrap();
+        check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx).unwrap();
+    });
+}
+
+/// A spatially varying capacity must not turn uniform watts per volume into
+/// capacity-weighted heating, or turn the returned temperature into an energy
+/// average. Compare the full nonlinear field with the existing source owner.
+#[test]
+fn nonlinear_volume_heating_uses_geometry_even_with_heterogeneous_capacity() {
+    with_cx(|cx| {
+        let parts = dependent_parts();
+        let capacities: Vec<_> = parts
+            .mesh
+            .complex()
+            .tets
+            .iter()
+            .map(|vertices| {
+                let mean_x = vertices
+                    .iter()
+                    .map(|&v| parts.mesh.positions()[v as usize][0])
+                    .sum::<f64>()
+                    / 4.0;
+                VolumetricHeatCapacity::declared(RHO_C_J_M3_K * (1.0 + 2.0 * mean_x / LENGTH_M))
+                    .unwrap()
+            })
+            .collect();
+        let prepare = || BackwardEuler::per_element(cx, parts.mesh, &capacities).unwrap();
+        let body = ConductionBody::temperature_dependent(
+            prepare(),
+            problem(parts),
+            &[PatchPort::Volume("bulk"), PatchPort::Mean("right")],
+            converged(),
+            newton(),
+        )
+        .unwrap();
+        let inputs = [11.0, -4.0];
+        let dt_s = 1.5;
+        let old = initial(parts);
+        let heated = Parts {
+            boundary: boundary(
+                parts.mesh,
+                ThermalBc::adiabatic(),
+                ThermalBc::neumann(-inputs[1] / body.patch_area_m2(1)).unwrap(),
+            ),
+            source: leak(ScalarField::Uniform(inputs[0] / parts.mesh.total_volume())),
+            ..parts
+        };
+        let native = prepare()
+            .advance_nonlinear(cx, problem(heated), None, &old, dt_s, converged(), newton())
+            .unwrap();
+        let (end, outputs) = step(&body, &old, dt_s, &inputs, cx);
+        assert!(native.nonlinear_iterations > 0);
+        assert!(largest_gap(&end, &native.step.temperature) < 1.0e-9);
+        assert!((native.step.source_w - inputs[0]).abs() < 1.0e-12);
+        assert!((native.step.neumann_out_w + inputs[1]).abs() < 1.0e-12);
+        let heat_j = dt_s * inputs.iter().sum::<f64>();
+        assert!((native.step.stored_energy_change_j - heat_j).abs() < 1.0e-8);
+        assert!((outputs[0] - volume_mean(parts.mesh, &end)).abs() < 1.0e-10);
+        let energy_mean = body.stored_energy_j(&end).unwrap()
+            / body.stored_energy_j(&vec![1.0; end.len()]).unwrap();
+        assert!((outputs[0] - energy_mean).abs() > 0.1);
+
+        let stale = vec![400.0; old.len()];
+        let case = Case {
+            state: &old,
+            stale: &stale,
+            dt_s,
+            inputs: &inputs,
+        };
+        check_component(&body, &case, cx).unwrap();
+        let floor = (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / (11.0 * f64::EPSILON.cbrt());
+        check_port_tangent(&body, &case, 1.0e-6, floor, cx).unwrap();
+        check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx).unwrap();
+    });
+}
+
+/// Port kind is part of restart identity even when its name is unchanged.
+/// Rejected input leaves the candidate untouched and cannot affect a replay.
+#[test]
+fn volume_port_identity_snapshots_and_refusals_preserve_replay() {
+    with_cx(|cx| {
+        let parts = parts();
+        let build = |port| body_of(cx, parts, RHO_C_J_M3_K, &[port], converged());
+        let body = build(PatchPort::Volume("left"));
+        assert_eq!(identity(&body), identity(&build(PatchPort::Volume("left"))));
+        assert_ne!(identity(&body), identity(&build(PatchPort::Mean("left"))));
+        assert_ne!(identity(&body), identity(&build(PatchPort::Volume("bulk"))));
+        assert!(
+            ConductionBody::new(
+                solver(cx, parts.mesh),
+                problem(parts),
+                &[PatchPort::Volume("left"), PatchPort::Mean("left")],
+                config(),
+            )
+            .is_err()
+        );
+        // A source outside the declared port must still be refused.
+        let hidden_source = Parts {
+            source: leak(ScalarField::Uniform(1.0)),
+            ..parts
+        };
+        assert!(
+            ConductionBody::new(
+                solver(cx, parts.mesh),
+                problem(hidden_source),
+                &[PatchPort::Volume("bulk")],
+                config(),
+            )
+            .is_err()
+        );
+
+        let old = initial(parts);
+        let (end, _) = step(&body, &old, 0.5, &[12.0], cx);
+        let mut words = Vec::new();
+        assert!(body.encode_state(&end, &mut words));
+        let restored = body.decode_state(&words).unwrap();
+        assert_eq!(restored, end);
+        let expected = step(&body, &end, 0.5, &[-3.0], cx);
+        let mut candidate = vec![777.0; old.len()];
+        let untouched = candidate.clone();
+        let mut outputs = [888.0];
+        assert!(
+            body.propose(
+                &restored,
+                0.5,
+                &[f64::NAN],
+                &mut candidate,
+                &mut outputs,
+                cx
+            )
+            .is_err()
+        );
+        assert_eq!(candidate, untouched);
+        assert_eq!(outputs, [888.0]);
+        assert_eq!(step(&body, &restored, 0.5, &[-3.0], cx), expected);
+    });
+}
+
 /// A trace port hands the body one load per vertex of its patch. Given the
 /// consistent loads of a uniform flux, `A_f / 3` of each face's share on each
 /// of its vertices, it is the mean port's step: the claim, declared before
