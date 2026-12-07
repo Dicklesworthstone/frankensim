@@ -1006,24 +1006,37 @@ fn solve_warm_steady_state(
     let solve_monotone_1d = |mut lo: f64, mut hi: f64, f: &dyn Fn(f64) -> f64| -> f64 {
         let mut f_lo = f(lo);
         let mut f_hi = f(hi);
+        if !f_lo.is_finite() || !f_hi.is_finite() {
+            return 0.5 * (lo + hi);
+        }
+        if f_lo <= 0.0 {
+            return lo;
+        }
+        if f_hi >= 0.0 {
+            return hi;
+        }
+        let f_tol = 1.0e-12 * f_lo.abs().max(f_hi.abs()).max(1.0);
         let mut last_side = 0i8;
-        let mut x = 0.5 * (lo + hi);
         for _ in 0..32 {
             if (hi - lo) <= 1.0e-10 * hi.max(1.0) {
                 break;
             }
-            let cand = if (f_hi - f_lo).abs() > 1.0e-18 {
-                lo - f_lo * (hi - lo) / (f_hi - f_lo)
+            let denom = f_hi - f_lo;
+            let cand = if denom.is_finite() && denom.abs() > 0.0 {
+                lo - f_lo * (hi - lo) / denom
             } else {
                 0.5 * (lo + hi)
             };
-            x = if cand > lo && cand < hi {
+            let x = if cand > lo && cand < hi {
                 cand
             } else {
                 0.5 * (lo + hi)
             };
             let fx = f(x);
-            if fx.abs() < 1.0e-10 {
+            if !fx.is_finite() {
+                return 0.5 * (lo + hi);
+            }
+            if fx.abs() <= f_tol {
                 return x;
             }
             if fx > 0.0 {
@@ -1042,7 +1055,7 @@ fn solve_warm_steady_state(
                 last_side = -1;
             }
         }
-        x
+        0.5 * (lo + hi)
     };
 
     let solve_p_chest = |p_ext: f64| -> f64 {
