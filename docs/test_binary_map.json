@@ -1,0 +1,5870 @@
+{
+  "fs-flux": {
+    "adjoint": {
+      "binary": "continuum_core",
+      "module": "adjoint"
+    },
+    "battery": {
+      "binary": "continuum_core",
+      "module": "battery"
+    },
+    "brinkman": {
+      "binary": "continuum_core",
+      "module": "brinkman"
+    },
+    "coriolis": {
+      "binary": "continuum_core",
+      "module": "coriolis"
+    },
+    "face_transport": {
+      "binary": "continuum_core",
+      "module": "face_transport"
+    },
+    "gas_film": {
+      "binary": "continuum_core",
+      "module": "gas_film"
+    },
+    "parallel_assembly": {
+      "binary": "continuum_core",
+      "module": "parallel_assembly"
+    },
+    "reduced_aero": {
+      "binary": "continuum_core",
+      "module": "reduced_aero"
+    },
+    "stokes_boundary": {
+      "binary": "continuum_core",
+      "module": "stokes_boundary"
+    },
+    "vorticity": {
+      "binary": "continuum_core",
+      "module": "vorticity"
+    },
+    "ale_gcl": {
+      "binary": "continuum_transport",
+      "module": "ale_gcl"
+    },
+    "conservative_density_momentum": {
+      "binary": "continuum_transport",
+      "module": "conservative_density_momentum"
+    },
+    "density_momentum": {
+      "binary": "continuum_transport",
+      "module": "density_momentum"
+    },
+    "density_transport": {
+      "binary": "continuum_transport",
+      "module": "density_transport"
+    },
+    "material_capillary": {
+      "binary": "continuum_transport",
+      "module": "material_capillary"
+    },
+    "material_flow": {
+      "binary": "continuum_transport",
+      "module": "material_flow"
+    },
+    "mixed_rheology": {
+      "binary": "continuum_rheology",
+      "module": "mixed_rheology"
+    },
+    "navier_slip": {
+      "binary": "continuum_rheology",
+      "module": "navier_slip"
+    },
+    "rheology_linearization": {
+      "binary": "continuum_rheology",
+      "module": "rheology_linearization"
+    },
+    "rheology_newton": {
+      "binary": "continuum_rheology",
+      "module": "rheology_newton"
+    },
+    "rigid_ale": {
+      "binary": "continuum_rheology",
+      "module": "rigid_ale"
+    },
+    "incompressible_sgs": {
+      "binary": "incompressible_sgs",
+      "module": ""
+    },
+    "miscibility_flow": {
+      "binary": "miscibility_flow",
+      "module": ""
+    },
+    "miscibility_material": {
+      "binary": "miscibility_material",
+      "module": ""
+    }
+  },
+  "fs-material": {
+    "carreau_pipe_component": {
+      "binary": "component_owners",
+      "module": "carreau_pipe_component"
+    },
+    "laminar_pipe_component": {
+      "binary": "component_owners",
+      "module": "laminar_pipe_component"
+    },
+    "ohmic_component": {
+      "binary": "component_owners",
+      "module": "ohmic_component"
+    },
+    "thermal_conduction_component": {
+      "binary": "component_owners",
+      "module": "thermal_conduction_component"
+    },
+    "brittle_initiation": {
+      "binary": "creep_damage_fracture",
+      "module": "brittle_initiation"
+    },
+    "brittle_mean_small_strain": {
+      "binary": "creep_damage_fracture",
+      "module": "brittle_mean_small_strain"
+    },
+    "brittle_path": {
+      "binary": "creep_damage_fracture",
+      "module": "brittle_path"
+    },
+    "brittle_rate": {
+      "binary": "creep_damage_fracture",
+      "module": "brittle_rate"
+    },
+    "brittle_release": {
+      "binary": "creep_damage_fracture",
+      "module": "brittle_release"
+    },
+    "brittle_source": {
+      "binary": "creep_damage_fracture",
+      "module": "brittle_source"
+    },
+    "brittle_temperature": {
+      "binary": "creep_damage_fracture",
+      "module": "brittle_temperature"
+    },
+    "cohesive_damaged_compression": {
+      "binary": "creep_damage_fracture",
+      "module": "cohesive_damaged_compression"
+    },
+    "cohesive_relaxation_weak": {
+      "binary": "creep_damage_fracture",
+      "module": "cohesive_relaxation_weak"
+    },
+    "cohesive_source": {
+      "binary": "creep_damage_fracture",
+      "module": "cohesive_source"
+    },
+    "compression_reference": {
+      "binary": "creep_damage_fracture",
+      "module": "compression_reference"
+    },
+    "creep": {
+      "binary": "creep_damage_fracture",
+      "module": "creep"
+    },
+    "creep_expansion": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_expansion"
+    },
+    "creep_expansion_uniaxial": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_expansion_uniaxial"
+    },
+    "creep_hardening": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_hardening"
+    },
+    "creep_plastic": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_plastic"
+    },
+    "creep_plastic_source": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_plastic_source"
+    },
+    "creep_plastic_uniaxial": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_plastic_uniaxial"
+    },
+    "creep_source": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_source"
+    },
+    "creep_thermal": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_thermal"
+    },
+    "creep_thermal_softening": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_thermal_softening"
+    },
+    "creep_uniaxial": {
+      "binary": "creep_damage_fracture",
+      "module": "creep_uniaxial"
+    },
+    "ductile_completion": {
+      "binary": "creep_damage_fracture",
+      "module": "ductile_completion"
+    },
+    "ductile_evolution_source": {
+      "binary": "creep_damage_fracture",
+      "module": "ductile_evolution_source"
+    },
+    "ductile_johnson_cook_source": {
+      "binary": "creep_damage_fracture",
+      "module": "ductile_johnson_cook_source"
+    },
+    "ductile_section": {
+      "binary": "creep_damage_fracture",
+      "module": "ductile_section"
+    },
+    "ductile_source": {
+      "binary": "creep_damage_fracture",
+      "module": "ductile_source"
+    },
+    "ductile_uniaxial": {
+      "binary": "creep_damage_fracture",
+      "module": "ductile_uniaxial"
+    },
+    "fatigue_centre_crack": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_centre_crack"
+    },
+    "fatigue_crack_geometry": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_crack_geometry"
+    },
+    "fatigue_crack_growth": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_crack_growth"
+    },
+    "fatigue_crack_source": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_crack_source"
+    },
+    "fatigue_fatemi_socie_source": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_fatemi_socie_source"
+    },
+    "fatigue_findley_source": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_findley_source"
+    },
+    "fatigue_source": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_source"
+    },
+    "fatigue_strain_source": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_strain_source"
+    },
+    "fatigue_walker": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_walker"
+    },
+    "fatigue_walker_source": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_walker_source"
+    },
+    "fatigue_walker_stress_life": {
+      "binary": "creep_damage_fracture",
+      "module": "fatigue_walker_stress_life"
+    },
+    "tensile_strength": {
+      "binary": "creep_damage_fracture",
+      "module": "tensile_strength"
+    },
+    "dielectric_hysteresis": {
+      "binary": "dielectric_hysteresis_exp",
+      "module": "dielectric_hysteresis"
+    },
+    "dielectric_vector_hysteresis": {
+      "binary": "dielectric_hysteresis_exp",
+      "module": "dielectric_vector_hysteresis"
+    },
+    "conductor_bundle": {
+      "binary": "em_piezo_optics",
+      "module": "conductor_bundle"
+    },
+    "conductor_graph": {
+      "binary": "em_piezo_optics",
+      "module": "conductor_graph"
+    },
+    "conductor_response": {
+      "binary": "em_piezo_optics",
+      "module": "conductor_response"
+    },
+    "dielectric": {
+      "binary": "em_piezo_optics",
+      "module": "dielectric"
+    },
+    "dielectric_reversible": {
+      "binary": "em_piezo_optics",
+      "module": "dielectric_reversible"
+    },
+    "dielectric_reversible_thermal": {
+      "binary": "em_piezo_optics",
+      "module": "dielectric_reversible_thermal"
+    },
+    "dielectric_thermal": {
+      "binary": "em_piezo_optics",
+      "module": "dielectric_thermal"
+    },
+    "lorentz": {
+      "binary": "em_piezo_optics",
+      "module": "lorentz"
+    },
+    "magnetostrictive": {
+      "binary": "em_piezo_optics",
+      "module": "magnetostrictive"
+    },
+    "nonlinear_magnetic_thermal": {
+      "binary": "em_piezo_optics",
+      "module": "nonlinear_magnetic_thermal"
+    },
+    "phosphorescence": {
+      "binary": "em_piezo_optics",
+      "module": "phosphorescence"
+    },
+    "piezoelectric": {
+      "binary": "em_piezo_optics",
+      "module": "piezoelectric"
+    },
+    "piezoelectric_tensor": {
+      "binary": "em_piezo_optics",
+      "module": "piezoelectric_tensor"
+    },
+    "piezoelectric_waves": {
+      "binary": "em_piezo_optics",
+      "module": "piezoelectric_waves"
+    },
+    "shared_hysteretic_gap": {
+      "binary": "em_piezo_optics",
+      "module": "shared_hysteretic_gap"
+    },
+    "shared_hysteretic_windings": {
+      "binary": "em_piezo_optics",
+      "module": "shared_hysteretic_windings"
+    },
+    "winding_metals_packs": {
+      "binary": "em_piezo_optics",
+      "module": "winding_metals_packs"
+    },
+    "adsorbent_gas_heat": {
+      "binary": "fluids_porous_transport",
+      "module": "adsorbent_gas_heat"
+    },
+    "borrowed_fluid_transport": {
+      "binary": "fluids_porous_transport",
+      "module": "borrowed_fluid_transport"
+    },
+    "bulk_shear_acoustics": {
+      "binary": "fluids_porous_transport",
+      "module": "bulk_shear_acoustics"
+    },
+    "cavitation": {
+      "binary": "fluids_porous_transport",
+      "module": "cavitation"
+    },
+    "equilibrium_blowdown": {
+      "binary": "fluids_porous_transport",
+      "module": "equilibrium_blowdown"
+    },
+    "equilibrium_rocket_time": {
+      "binary": "fluids_porous_transport",
+      "module": "equilibrium_rocket_time"
+    },
+    "fluid_acoustics": {
+      "binary": "fluids_porous_transport",
+      "module": "fluid_acoustics"
+    },
+    "gas_binary_diffusion": {
+      "binary": "fluids_porous_transport",
+      "module": "gas_binary_diffusion"
+    },
+    "gas_membrane_adaptive": {
+      "binary": "fluids_porous_transport",
+      "module": "gas_membrane_adaptive"
+    },
+    "gas_mixture": {
+      "binary": "fluids_porous_transport",
+      "module": "gas_mixture"
+    },
+    "ionized_gas": {
+      "binary": "fluids_porous_transport",
+      "module": "ionized_gas"
+    },
+    "liquid_caloric_transport": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_caloric_transport"
+    },
+    "liquid_diffusion_source": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_diffusion_source"
+    },
+    "liquid_expansion": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_expansion"
+    },
+    "liquid_miscibility": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_miscibility"
+    },
+    "liquid_multicomponent": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_multicomponent"
+    },
+    "liquid_multicomponent_equilibrium": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_multicomponent_equilibrium"
+    },
+    "liquid_saturation_adaptive": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_saturation_adaptive"
+    },
+    "liquid_saturation_boundaries": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_saturation_boundaries"
+    },
+    "liquid_saturation_implicit": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_saturation_implicit"
+    },
+    "liquid_surface": {
+      "binary": "fluids_porous_transport",
+      "module": "liquid_surface"
+    },
+    "moist_air_shared_mixture": {
+      "binary": "fluids_porous_transport",
+      "module": "moist_air_shared_mixture"
+    },
+    "moisture_diffusion": {
+      "binary": "fluids_porous_transport",
+      "module": "moisture_diffusion"
+    },
+    "moisture_energy": {
+      "binary": "fluids_porous_transport",
+      "module": "moisture_energy"
+    },
+    "moisture_sorption": {
+      "binary": "fluids_porous_transport",
+      "module": "moisture_sorption"
+    },
+    "nonideal_equilibrium": {
+      "binary": "fluids_porous_transport",
+      "module": "nonideal_equilibrium"
+    },
+    "nonideal_equilibrium_acoustics": {
+      "binary": "fluids_porous_transport",
+      "module": "nonideal_equilibrium_acoustics"
+    },
+    "nonideal_equilibrium_parcel": {
+      "binary": "fluids_porous_transport",
+      "module": "nonideal_equilibrium_parcel"
+    },
+    "nonideal_flash": {
+      "binary": "fluids_porous_transport",
+      "module": "nonideal_flash"
+    },
+    "nonideal_flash_acoustics": {
+      "binary": "fluids_porous_transport",
+      "module": "nonideal_flash_acoustics"
+    },
+    "osmosis_diffusion": {
+      "binary": "fluids_porous_transport",
+      "module": "osmosis_diffusion"
+    },
+    "osmosis_diffusion_source": {
+      "binary": "fluids_porous_transport",
+      "module": "osmosis_diffusion_source"
+    },
+    "osmosis_inventory_energy": {
+      "binary": "fluids_porous_transport",
+      "module": "osmosis_inventory_energy"
+    },
+    "porous_angular_spectrum": {
+      "binary": "fluids_porous_transport",
+      "module": "porous_angular_spectrum"
+    },
+    "porous_elastic_layers": {
+      "binary": "fluids_porous_transport",
+      "module": "porous_elastic_layers"
+    },
+    "porous_elastic_plate": {
+      "binary": "fluids_porous_transport",
+      "module": "porous_elastic_plate"
+    },
+    "porous_elastic_stack": {
+      "binary": "fluids_porous_transport",
+      "module": "porous_elastic_stack"
+    },
+    "porous_layers": {
+      "binary": "fluids_porous_transport",
+      "module": "porous_layers"
+    },
+    "porous_permeability_temperature": {
+      "binary": "fluids_porous_transport",
+      "module": "porous_permeability_temperature"
+    },
+    "porous_plasticity": {
+      "binary": "fluids_porous_transport",
+      "module": "porous_plasticity"
+    },
+    "porous_relaxation": {
+      "binary": "fluids_porous_transport",
+      "module": "porous_relaxation"
+    },
+    "reference_composition": {
+      "binary": "fluids_porous_transport",
+      "module": "reference_composition"
+    },
+    "superfluid": {
+      "binary": "fluids_porous_transport",
+      "module": "superfluid"
+    },
+    "superfluid_kapitza": {
+      "binary": "fluids_porous_transport",
+      "module": "superfluid_kapitza"
+    },
+    "superfluid_normal_spectrum": {
+      "binary": "fluids_porous_transport",
+      "module": "superfluid_normal_spectrum"
+    },
+    "superfluid_transport": {
+      "binary": "fluids_porous_transport",
+      "module": "superfluid_transport"
+    },
+    "superfluid_vinen": {
+      "binary": "fluids_porous_transport",
+      "module": "superfluid_vinen"
+    },
+    "superfluid_vinen_onset": {
+      "binary": "fluids_porous_transport",
+      "module": "superfluid_vinen_onset"
+    },
+    "superfluid_viscosity": {
+      "binary": "fluids_porous_transport",
+      "module": "superfluid_viscosity"
+    },
+    "water_fluid_response": {
+      "binary": "fluids_porous_transport",
+      "module": "water_fluid_response"
+    },
+    "active_tissue": {
+      "binary": "hyperelasticity_soft",
+      "module": "active_tissue"
+    },
+    "elastic_strain_domain": {
+      "binary": "hyperelasticity_soft",
+      "module": "elastic_strain_domain"
+    },
+    "felt_creep": {
+      "binary": "hyperelasticity_soft",
+      "module": "felt_creep"
+    },
+    "felt_rate": {
+      "binary": "hyperelasticity_soft",
+      "module": "felt_rate"
+    },
+    "felt_rate_prony": {
+      "binary": "hyperelasticity_soft",
+      "module": "felt_rate_prony"
+    },
+    "hyper_acoustic": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_acoustic"
+    },
+    "hyper_discrete_bulk": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_discrete_bulk"
+    },
+    "hyper_discrete_bulk_reference": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_discrete_bulk_reference"
+    },
+    "hyper_discrete_gradient": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_discrete_gradient"
+    },
+    "hyper_discrete_gradient_reference": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_discrete_gradient_reference"
+    },
+    "hyper_incompressible_plane_stress": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_incompressible_plane_stress"
+    },
+    "hyper_incompressible_thermoelastic_plane_stress": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_incompressible_thermoelastic_plane_stress"
+    },
+    "hyper_mixed": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_mixed"
+    },
+    "hyper_plane_stress": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_plane_stress"
+    },
+    "hyper_reference": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_reference"
+    },
+    "hyper_reference_plane_stress": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_reference_plane_stress"
+    },
+    "hyper_simo_taylor": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_simo_taylor"
+    },
+    "hyper_thermoelastic": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_thermoelastic"
+    },
+    "hyper_thermoelastic_plane_stress": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyper_thermoelastic_plane_stress"
+    },
+    "hyperelastic_gent": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyperelastic_gent"
+    },
+    "hyperelastic_ogden_hgo": {
+      "binary": "hyperelasticity_soft",
+      "module": "hyperelastic_ogden_hgo"
+    },
+    "tensile_hyperelastic": {
+      "binary": "hyperelasticity_soft",
+      "module": "tensile_hyperelastic"
+    },
+    "tissue_pack": {
+      "binary": "hyperelasticity_soft",
+      "module": "tissue_pack"
+    },
+    "wool_felt_strain": {
+      "binary": "hyperelasticity_soft",
+      "module": "wool_felt_strain"
+    },
+    "bar_wood_mallet_packs": {
+      "binary": "instrument_packs",
+      "module": "bar_wood_mallet_packs"
+    },
+    "board_loss_packs": {
+      "binary": "instrument_packs",
+      "module": "board_loss_packs"
+    },
+    "bow_hair_pack": {
+      "binary": "instrument_packs",
+      "module": "bow_hair_pack"
+    },
+    "cane_pack": {
+      "binary": "instrument_packs",
+      "module": "cane_pack"
+    },
+    "cane_reed_packs": {
+      "binary": "instrument_packs",
+      "module": "cane_reed_packs"
+    },
+    "copper_wrap_pack": {
+      "binary": "instrument_packs",
+      "module": "copper_wrap_pack"
+    },
+    "gold_pack": {
+      "binary": "instrument_packs",
+      "module": "gold_pack"
+    },
+    "harp_string_pack": {
+      "binary": "instrument_packs",
+      "module": "harp_string_pack"
+    },
+    "perspex_pack": {
+      "binary": "instrument_packs",
+      "module": "perspex_pack"
+    },
+    "qq_w_470b_pack": {
+      "binary": "instrument_packs",
+      "module": "qq_w_470b_pack"
+    },
+    "rosin_pack": {
+      "binary": "instrument_packs",
+      "module": "rosin_pack"
+    },
+    "shielded_string_pack": {
+      "binary": "instrument_packs",
+      "module": "shielded_string_pack"
+    },
+    "silver_pack": {
+      "binary": "instrument_packs",
+      "module": "silver_pack"
+    },
+    "silver_packs": {
+      "binary": "instrument_packs",
+      "module": "silver_packs"
+    },
+    "steel_string_pack": {
+      "binary": "instrument_packs",
+      "module": "steel_string_pack"
+    },
+    "steel_wire_pack": {
+      "binary": "instrument_packs",
+      "module": "steel_wire_pack"
+    },
+    "string_construction": {
+      "binary": "instrument_packs",
+      "module": "string_construction"
+    },
+    "string_pack": {
+      "binary": "instrument_packs",
+      "module": "string_pack"
+    },
+    "tonewood_packs": {
+      "binary": "instrument_packs",
+      "module": "tonewood_packs"
+    },
+    "violin_a_strings_pack": {
+      "binary": "instrument_packs",
+      "module": "violin_a_strings_pack"
+    },
+    "violin_string_construction_pack": {
+      "binary": "instrument_packs",
+      "module": "violin_string_construction_pack"
+    },
+    "violin_strings_pack": {
+      "binary": "instrument_packs",
+      "module": "violin_strings_pack"
+    },
+    "wood_loss_packs": {
+      "binary": "instrument_packs",
+      "module": "wood_loss_packs"
+    },
+    "wood_reference_ratios": {
+      "binary": "instrument_packs",
+      "module": "wood_reference_ratios"
+    },
+    "wound_string_packs": {
+      "binary": "instrument_packs",
+      "module": "wound_string_packs"
+    },
+    "annular_helical": {
+      "binary": "laminate_sections",
+      "module": "annular_helical"
+    },
+    "annular_rotation": {
+      "binary": "laminate_sections",
+      "module": "annular_rotation"
+    },
+    "beam_strength": {
+      "binary": "laminate_sections",
+      "module": "beam_strength"
+    },
+    "circular_transverse_stress": {
+      "binary": "laminate_sections",
+      "module": "circular_transverse_stress"
+    },
+    "laminate_beam_thermal": {
+      "binary": "laminate_sections",
+      "module": "laminate_beam_thermal"
+    },
+    "laminate_beam_thermoelastic": {
+      "binary": "laminate_sections",
+      "module": "laminate_beam_thermoelastic"
+    },
+    "laminate_harmonic_shear": {
+      "binary": "laminate_sections",
+      "module": "laminate_harmonic_shear"
+    },
+    "laminate_section": {
+      "binary": "laminate_sections",
+      "module": "laminate_section"
+    },
+    "laminate_shear_recovery": {
+      "binary": "laminate_sections",
+      "module": "laminate_shear_recovery"
+    },
+    "laminate_strength": {
+      "binary": "laminate_sections",
+      "module": "laminate_strength"
+    },
+    "laminate_thermal": {
+      "binary": "laminate_sections",
+      "module": "laminate_thermal"
+    },
+    "laminate_thermal_history": {
+      "binary": "laminate_sections",
+      "module": "laminate_thermal_history"
+    },
+    "laminate_thermal_shear": {
+      "binary": "laminate_sections",
+      "module": "laminate_thermal_shear"
+    },
+    "laminate_thermal_shear_bounds": {
+      "binary": "laminate_sections",
+      "module": "laminate_thermal_shear_bounds"
+    },
+    "laminate_thermal_shear_increment": {
+      "binary": "laminate_sections",
+      "module": "laminate_thermal_shear_increment"
+    },
+    "laminate_thermal_source": {
+      "binary": "laminate_sections",
+      "module": "laminate_thermal_source"
+    },
+    "laminate_thermoelastic": {
+      "binary": "laminate_sections",
+      "module": "laminate_thermoelastic"
+    },
+    "laminate_tsai_wu": {
+      "binary": "laminate_sections",
+      "module": "laminate_tsai_wu"
+    },
+    "layer_conduction": {
+      "binary": "laminate_sections",
+      "module": "layer_conduction"
+    },
+    "layer_conduction_network": {
+      "binary": "laminate_sections",
+      "module": "layer_conduction_network"
+    },
+    "layer_stack_conduction": {
+      "binary": "laminate_sections",
+      "module": "layer_stack_conduction"
+    },
+    "orthotropic_tensile": {
+      "binary": "laminate_sections",
+      "module": "orthotropic_tensile"
+    },
+    "orthotropic_thermal_expansion": {
+      "binary": "laminate_sections",
+      "module": "orthotropic_thermal_expansion"
+    },
+    "orthotropic_tsai_wu": {
+      "binary": "laminate_sections",
+      "module": "orthotropic_tsai_wu"
+    },
+    "section_combined_strength": {
+      "binary": "laminate_sections",
+      "module": "section_combined_strength"
+    },
+    "section_shear": {
+      "binary": "laminate_sections",
+      "module": "section_shear"
+    },
+    "section_strength": {
+      "binary": "laminate_sections",
+      "module": "section_strength"
+    },
+    "section_viscous_strength": {
+      "binary": "laminate_sections",
+      "module": "section_viscous_strength"
+    },
+    "sheet": {
+      "binary": "laminate_sections",
+      "module": "sheet"
+    },
+    "sheet_hyperelastic": {
+      "binary": "laminate_sections",
+      "module": "sheet_hyperelastic"
+    },
+    "sheet_tabulated": {
+      "binary": "laminate_sections",
+      "module": "sheet_tabulated"
+    },
+    "slab_thermoelastic_spectrum": {
+      "binary": "laminate_sections",
+      "module": "slab_thermoelastic_spectrum"
+    },
+    "torsional_section": {
+      "binary": "laminate_sections",
+      "module": "torsional_section"
+    },
+    "finite_plastic_plane_stress": {
+      "binary": "plasticity",
+      "module": "finite_plastic_plane_stress"
+    },
+    "hill_kinematic": {
+      "binary": "plasticity",
+      "module": "hill_kinematic"
+    },
+    "plastic_chaboche": {
+      "binary": "plasticity",
+      "module": "plastic_chaboche"
+    },
+    "plastic_chaboche_axial": {
+      "binary": "plasticity",
+      "module": "plastic_chaboche_axial"
+    },
+    "plastic_chaboche_branches": {
+      "binary": "plasticity",
+      "module": "plastic_chaboche_branches"
+    },
+    "plastic_chaboche_overstress": {
+      "binary": "plasticity",
+      "module": "plastic_chaboche_overstress"
+    },
+    "plastic_chaboche_source": {
+      "binary": "plasticity",
+      "module": "plastic_chaboche_source"
+    },
+    "plastic_energy": {
+      "binary": "plasticity",
+      "module": "plastic_energy"
+    },
+    "plastic_finite": {
+      "binary": "plasticity",
+      "module": "plastic_finite"
+    },
+    "plastic_finite_combined": {
+      "binary": "plasticity",
+      "module": "plastic_finite_combined"
+    },
+    "plastic_finite_creep": {
+      "binary": "plasticity",
+      "module": "plastic_finite_creep"
+    },
+    "plastic_finite_creep_recovery": {
+      "binary": "plasticity",
+      "module": "plastic_finite_creep_recovery"
+    },
+    "plastic_finite_ductile": {
+      "binary": "plasticity",
+      "module": "plastic_finite_ductile"
+    },
+    "plastic_finite_ductile_plane_stress": {
+      "binary": "plasticity",
+      "module": "plastic_finite_ductile_plane_stress"
+    },
+    "plastic_finite_ductile_rate": {
+      "binary": "plasticity",
+      "module": "plastic_finite_ductile_rate"
+    },
+    "plastic_finite_ductile_source": {
+      "binary": "plasticity",
+      "module": "plastic_finite_ductile_source"
+    },
+    "plastic_finite_inelastic": {
+      "binary": "plasticity",
+      "module": "plastic_finite_inelastic"
+    },
+    "plastic_finite_mixed": {
+      "binary": "plasticity",
+      "module": "plastic_finite_mixed"
+    },
+    "plastic_finite_mixed_kinetic": {
+      "binary": "plasticity",
+      "module": "plastic_finite_mixed_kinetic"
+    },
+    "plastic_finite_mixed_thermal": {
+      "binary": "plasticity",
+      "module": "plastic_finite_mixed_thermal"
+    },
+    "plastic_finite_porous": {
+      "binary": "plasticity",
+      "module": "plastic_finite_porous"
+    },
+    "plastic_finite_porous_source": {
+      "binary": "plasticity",
+      "module": "plastic_finite_porous_source"
+    },
+    "plastic_finite_porous_thermal": {
+      "binary": "plasticity",
+      "module": "plastic_finite_porous_thermal"
+    },
+    "plastic_finite_porous_voce": {
+      "binary": "plasticity",
+      "module": "plastic_finite_porous_voce"
+    },
+    "plastic_finite_rate": {
+      "binary": "plasticity",
+      "module": "plastic_finite_rate"
+    },
+    "plastic_finite_source": {
+      "binary": "plasticity",
+      "module": "plastic_finite_source"
+    },
+    "plastic_finite_tabulated": {
+      "binary": "plasticity",
+      "module": "plastic_finite_tabulated"
+    },
+    "plastic_finite_tabulated_source": {
+      "binary": "plasticity",
+      "module": "plastic_finite_tabulated_source"
+    },
+    "plastic_finite_thermal": {
+      "binary": "plasticity",
+      "module": "plastic_finite_thermal"
+    },
+    "plastic_finite_thermal_combined": {
+      "binary": "plasticity",
+      "module": "plastic_finite_thermal_combined"
+    },
+    "plastic_finite_thermal_creep": {
+      "binary": "plasticity",
+      "module": "plastic_finite_thermal_creep"
+    },
+    "plastic_finite_thermal_rate": {
+      "binary": "plasticity",
+      "module": "plastic_finite_thermal_rate"
+    },
+    "plastic_finite_thermal_recovery": {
+      "binary": "plasticity",
+      "module": "plastic_finite_thermal_recovery"
+    },
+    "plastic_finite_thermal_source": {
+      "binary": "plasticity",
+      "module": "plastic_finite_thermal_source"
+    },
+    "plastic_finite_thermal_tabulated": {
+      "binary": "plasticity",
+      "module": "plastic_finite_thermal_tabulated"
+    },
+    "plastic_finite_thermal_voce": {
+      "binary": "plasticity",
+      "module": "plastic_finite_thermal_voce"
+    },
+    "plastic_finite_voce": {
+      "binary": "plasticity",
+      "module": "plastic_finite_voce"
+    },
+    "plastic_hill": {
+      "binary": "plasticity",
+      "module": "plastic_hill"
+    },
+    "plastic_hill_calibration": {
+      "binary": "plasticity",
+      "module": "plastic_hill_calibration"
+    },
+    "plastic_hill_orientation": {
+      "binary": "plasticity",
+      "module": "plastic_hill_orientation"
+    },
+    "plastic_hill_planar_source": {
+      "binary": "plasticity",
+      "module": "plastic_hill_planar_source"
+    },
+    "plastic_hill_rate": {
+      "binary": "plasticity",
+      "module": "plastic_hill_rate"
+    },
+    "plastic_hill_robustness": {
+      "binary": "plasticity",
+      "module": "plastic_hill_robustness"
+    },
+    "plastic_hill_source": {
+      "binary": "plasticity",
+      "module": "plastic_hill_source"
+    },
+    "plastic_hill_source_mixed": {
+      "binary": "plasticity",
+      "module": "plastic_hill_source_mixed"
+    },
+    "plastic_hill_thermal": {
+      "binary": "plasticity",
+      "module": "plastic_hill_thermal"
+    },
+    "plastic_hill_voce": {
+      "binary": "plasticity",
+      "module": "plastic_hill_voce"
+    },
+    "plastic_mixed": {
+      "binary": "plasticity",
+      "module": "plastic_mixed"
+    },
+    "plastic_porous_source": {
+      "binary": "plasticity",
+      "module": "plastic_porous_source"
+    },
+    "plastic_power": {
+      "binary": "plasticity",
+      "module": "plastic_power"
+    },
+    "plastic_rate": {
+      "binary": "plasticity",
+      "module": "plastic_rate"
+    },
+    "plastic_reduction": {
+      "binary": "plasticity",
+      "module": "plastic_reduction"
+    },
+    "plastic_section": {
+      "binary": "plasticity",
+      "module": "plastic_section"
+    },
+    "plastic_source": {
+      "binary": "plasticity",
+      "module": "plastic_source"
+    },
+    "plastic_tabulated": {
+      "binary": "plasticity",
+      "module": "plastic_tabulated"
+    },
+    "plastic_tabulated_rate": {
+      "binary": "plasticity",
+      "module": "plastic_tabulated_rate"
+    },
+    "plastic_tabulated_rate_axial": {
+      "binary": "plasticity",
+      "module": "plastic_tabulated_rate_axial"
+    },
+    "plastic_tabulated_reduction": {
+      "binary": "plasticity",
+      "module": "plastic_tabulated_reduction"
+    },
+    "plastic_tabulated_source": {
+      "binary": "plasticity",
+      "module": "plastic_tabulated_source"
+    },
+    "plastic_tabulated_thermal_source": {
+      "binary": "plasticity",
+      "module": "plastic_tabulated_thermal_source"
+    },
+    "plastic_thermal_chaboche": {
+      "binary": "plasticity",
+      "module": "plastic_thermal_chaboche"
+    },
+    "plastic_thermal_tabulated": {
+      "binary": "plasticity",
+      "module": "plastic_thermal_tabulated"
+    },
+    "plastic_thermal_voce": {
+      "binary": "plasticity",
+      "module": "plastic_thermal_voce"
+    },
+    "plastic_voce": {
+      "binary": "plasticity",
+      "module": "plastic_voce"
+    },
+    "plastic_voce_overstress": {
+      "binary": "plasticity",
+      "module": "plastic_voce_overstress"
+    },
+    "plastic_voce_source": {
+      "binary": "plasticity",
+      "module": "plastic_voce_source"
+    },
+    "yield_stress_slit": {
+      "binary": "plasticity",
+      "module": "yield_stress_slit"
+    },
+    "conformance": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "conformance"
+    },
+    "graph": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "graph"
+    },
+    "graph_linearized": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "graph_linearized"
+    },
+    "hardness_cyclic_history": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "hardness_cyclic_history"
+    },
+    "hardness_depth_history": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "hardness_depth_history"
+    },
+    "hardness_depth_integral": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "hardness_depth_integral"
+    },
+    "hardness_plastic_history": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "hardness_plastic_history"
+    },
+    "hardness_thermal_history": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "hardness_thermal_history"
+    },
+    "identifiability": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "identifiability"
+    },
+    "identifiability_authority": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "identifiability_authority"
+    },
+    "identifiability_retrospective": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "identifiability_retrospective"
+    },
+    "interface_refresh": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "interface_refresh"
+    },
+    "linear_interface": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "linear_interface"
+    },
+    "material_surface": {
+      "binary": "surfaces_interfaces_governance",
+      "module": "material_surface"
+    },
+    "caloric_storage_basis": {
+      "binary": "thermal_phase",
+      "module": "caloric_storage_basis"
+    },
+    "concentric_thermal": {
+      "binary": "thermal_phase",
+      "module": "concentric_thermal"
+    },
+    "crystallization_contact": {
+      "binary": "thermal_phase",
+      "module": "crystallization_contact"
+    },
+    "crystallization_exact_cp": {
+      "binary": "thermal_phase",
+      "module": "crystallization_exact_cp"
+    },
+    "crystallization_isobaric": {
+      "binary": "thermal_phase",
+      "module": "crystallization_isobaric"
+    },
+    "crystallization_properties": {
+      "binary": "thermal_phase",
+      "module": "crystallization_properties"
+    },
+    "crystallization_unlock_thermal": {
+      "binary": "thermal_phase",
+      "module": "crystallization_unlock_thermal"
+    },
+    "density_conduction": {
+      "binary": "thermal_phase",
+      "module": "density_conduction"
+    },
+    "expansion_surface": {
+      "binary": "thermal_phase",
+      "module": "expansion_surface"
+    },
+    "field_storage": {
+      "binary": "thermal_phase",
+      "module": "field_storage"
+    },
+    "field_storage_thermal": {
+      "binary": "thermal_phase",
+      "module": "field_storage_thermal"
+    },
+    "hygroscopic_expansion": {
+      "binary": "thermal_phase",
+      "module": "hygroscopic_expansion"
+    },
+    "pcm_composite": {
+      "binary": "thermal_phase",
+      "module": "pcm_composite"
+    },
+    "pcm_composite_conduction": {
+      "binary": "thermal_phase",
+      "module": "pcm_composite_conduction"
+    },
+    "phase_conductivity": {
+      "binary": "thermal_phase",
+      "module": "phase_conductivity"
+    },
+    "phase_equilibrium_finite_transfer": {
+      "binary": "thermal_phase",
+      "module": "phase_equilibrium_finite_transfer"
+    },
+    "phase_equilibrium_inflow": {
+      "binary": "thermal_phase",
+      "module": "phase_equilibrium_inflow"
+    },
+    "phase_fraction_derivative": {
+      "binary": "thermal_phase",
+      "module": "phase_fraction_derivative"
+    },
+    "phase_layered_transport": {
+      "binary": "thermal_phase",
+      "module": "phase_layered_transport"
+    },
+    "phase_temperature_derivative": {
+      "binary": "thermal_phase",
+      "module": "phase_temperature_derivative"
+    },
+    "pure_solid_thermal": {
+      "binary": "thermal_phase",
+      "module": "pure_solid_thermal"
+    },
+    "radial_conduction": {
+      "binary": "thermal_phase",
+      "module": "radial_conduction"
+    },
+    "radial_layered_storage": {
+      "binary": "thermal_phase",
+      "module": "radial_layered_storage"
+    },
+    "temperature_shift": {
+      "binary": "thermal_phase",
+      "module": "temperature_shift"
+    },
+    "temperature_shift_hyperelastic": {
+      "binary": "thermal_phase",
+      "module": "temperature_shift_hyperelastic"
+    },
+    "temperature_shift_plane_stress": {
+      "binary": "thermal_phase",
+      "module": "temperature_shift_plane_stress"
+    },
+    "temperature_shift_scalar": {
+      "binary": "thermal_phase",
+      "module": "temperature_shift_scalar"
+    },
+    "tensor_temperature_history": {
+      "binary": "thermal_phase",
+      "module": "tensor_temperature_history"
+    },
+    "thermoelastic_source": {
+      "binary": "thermal_phase",
+      "module": "thermoelastic_source"
+    },
+    "thermoelastic_string": {
+      "binary": "thermal_phase",
+      "module": "thermoelastic_string"
+    },
+    "thermoelectric": {
+      "binary": "thermal_phase",
+      "module": "thermoelectric"
+    },
+    "thermoelectric_graph": {
+      "binary": "thermal_phase",
+      "module": "thermoelectric_graph"
+    },
+    "volumetric_implicit": {
+      "binary": "thermal_phase",
+      "module": "volumetric_implicit"
+    },
+    "creep_recovery": {
+      "binary": "viscoelasticity",
+      "module": "creep_recovery"
+    },
+    "creep_recovery_plastic": {
+      "binary": "viscoelasticity",
+      "module": "creep_recovery_plastic"
+    },
+    "creep_recovery_plastic_uniaxial": {
+      "binary": "viscoelasticity",
+      "module": "creep_recovery_plastic_uniaxial"
+    },
+    "creep_recovery_thermal_uniaxial": {
+      "binary": "viscoelasticity",
+      "module": "creep_recovery_thermal_uniaxial"
+    },
+    "creep_recovery_uniaxial": {
+      "binary": "viscoelasticity",
+      "module": "creep_recovery_uniaxial"
+    },
+    "hysteresis_source": {
+      "binary": "viscoelasticity",
+      "module": "hysteresis_source"
+    },
+    "plane_stress_viscosity": {
+      "binary": "viscoelasticity",
+      "module": "plane_stress_viscosity"
+    },
+    "prony_tensor": {
+      "binary": "viscoelasticity",
+      "module": "prony_tensor"
+    },
+    "prony_tensor_cache": {
+      "binary": "viscoelasticity",
+      "module": "prony_tensor_cache"
+    },
+    "prony_tensor_lowering": {
+      "binary": "viscoelasticity",
+      "module": "prony_tensor_lowering"
+    },
+    "prony_tensor_psd": {
+      "binary": "viscoelasticity",
+      "module": "prony_tensor_psd"
+    },
+    "relaxation_absorption": {
+      "binary": "viscoelasticity",
+      "module": "relaxation_absorption"
+    },
+    "relaxation_input": {
+      "binary": "viscoelasticity",
+      "module": "relaxation_input"
+    },
+    "supported_viscoelastic_heating": {
+      "binary": "viscoelasticity",
+      "module": "supported_viscoelastic_heating"
+    },
+    "tensor_prony_normal_stress_harmonic": {
+      "binary": "viscoelasticity",
+      "module": "tensor_prony_normal_stress_harmonic"
+    },
+    "thermovisco_heat_feedback": {
+      "binary": "viscoelasticity",
+      "module": "thermovisco_heat_feedback"
+    },
+    "thermovisco_source": {
+      "binary": "viscoelasticity",
+      "module": "thermovisco_source"
+    },
+    "thermovisco_temperature_shift": {
+      "binary": "viscoelasticity",
+      "module": "thermovisco_temperature_shift"
+    },
+    "thermoviscous_fluid": {
+      "binary": "viscoelasticity",
+      "module": "thermoviscous_fluid"
+    },
+    "vector_hysteresis_rate": {
+      "binary": "viscoelasticity",
+      "module": "vector_hysteresis_rate"
+    },
+    "visco_frequency": {
+      "binary": "viscoelasticity",
+      "module": "visco_frequency"
+    },
+    "visco_harmonic_causal": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic_causal"
+    },
+    "visco_harmonic_material": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic_material"
+    },
+    "visco_harmonic_spectrum": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic_spectrum"
+    },
+    "visco_harmonic_thermal_admission": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic_thermal_admission"
+    },
+    "visco_harmonic_window": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic_window"
+    },
+    "visco_history_fit": {
+      "binary": "viscoelasticity",
+      "module": "visco_history_fit"
+    },
+    "visco_hyperelastic": {
+      "binary": "viscoelasticity",
+      "module": "visco_hyperelastic"
+    },
+    "visco_incremental": {
+      "binary": "viscoelasticity",
+      "module": "visco_incremental"
+    },
+    "visco_kelvin_plane_stress_harmonic": {
+      "binary": "viscoelasticity",
+      "module": "visco_kelvin_plane_stress_harmonic"
+    },
+    "visco_membrane": {
+      "binary": "viscoelasticity",
+      "module": "visco_membrane"
+    },
+    "visco_membrane_reference": {
+      "binary": "viscoelasticity",
+      "module": "visco_membrane_reference"
+    },
+    "visco_plane_frequency": {
+      "binary": "viscoelasticity",
+      "module": "visco_plane_frequency"
+    },
+    "visco_plane_harmonic": {
+      "binary": "viscoelasticity",
+      "module": "visco_plane_harmonic"
+    },
+    "visco_plane_stress": {
+      "binary": "viscoelasticity",
+      "module": "visco_plane_stress"
+    },
+    "visco_plane_stress_causal": {
+      "binary": "viscoelasticity",
+      "module": "visco_plane_stress_causal"
+    },
+    "visco_plane_stress_reference_change": {
+      "binary": "viscoelasticity",
+      "module": "visco_plane_stress_reference_change"
+    },
+    "visco_plane_stress_spectrum": {
+      "binary": "viscoelasticity",
+      "module": "visco_plane_stress_spectrum"
+    },
+    "visco_ramp_energy": {
+      "binary": "viscoelasticity",
+      "module": "visco_ramp_energy"
+    },
+    "visco_ramp_sensitivity": {
+      "binary": "viscoelasticity",
+      "module": "visco_ramp_sensitivity"
+    },
+    "visco_reference": {
+      "binary": "viscoelasticity",
+      "module": "visco_reference"
+    },
+    "visco_reference_change": {
+      "binary": "viscoelasticity",
+      "module": "visco_reference_change"
+    },
+    "visco_relaxed_initial": {
+      "binary": "viscoelasticity",
+      "module": "visco_relaxed_initial"
+    },
+    "visco_remainder": {
+      "binary": "viscoelasticity",
+      "module": "visco_remainder"
+    },
+    "visco_source": {
+      "binary": "viscoelasticity",
+      "module": "visco_source"
+    },
+    "visco_stress_control": {
+      "binary": "viscoelasticity",
+      "module": "visco_stress_control"
+    },
+    "visco_tensor_control_tangent": {
+      "binary": "viscoelasticity",
+      "module": "visco_tensor_control_tangent"
+    },
+    "visco_tensor_history_fit": {
+      "binary": "viscoelasticity",
+      "module": "visco_tensor_history_fit"
+    },
+    "visco_tensor_kelvin_control": {
+      "binary": "viscoelasticity",
+      "module": "visco_tensor_kelvin_control"
+    },
+    "visco_tensor_mixed_control": {
+      "binary": "viscoelasticity",
+      "module": "visco_tensor_mixed_control"
+    },
+    "visco_tensor_sensitivity": {
+      "binary": "viscoelasticity",
+      "module": "visco_tensor_sensitivity"
+    },
+    "visco_tensor_stress_control": {
+      "binary": "viscoelasticity",
+      "module": "visco_tensor_stress_control"
+    },
+    "visco_tensor_thermal_control": {
+      "binary": "viscoelasticity",
+      "module": "visco_tensor_thermal_control"
+    },
+    "visco_thermoelastic": {
+      "binary": "viscoelasticity",
+      "module": "visco_thermoelastic"
+    },
+    "viscoelastic_acoustic_heating": {
+      "binary": "viscoelasticity",
+      "module": "viscoelastic_acoustic_heating"
+    },
+    "viscoelastic_acoustic_interface": {
+      "binary": "viscoelasticity",
+      "module": "viscoelastic_acoustic_interface"
+    },
+    "viscoelastic_acoustic_layer": {
+      "binary": "viscoelasticity",
+      "module": "viscoelastic_acoustic_layer"
+    },
+    "viscoelastic_acoustic_layers": {
+      "binary": "viscoelasticity",
+      "module": "viscoelastic_acoustic_layers"
+    },
+    "viscoelastic_acoustic_slab": {
+      "binary": "viscoelasticity",
+      "module": "viscoelastic_acoustic_slab"
+    }
+  },
+  "fs-solid": {
+    "contact": {
+      "binary": "contact",
+      "module": ""
+    },
+    "cutfem_eigenstrain_dynamics": {
+      "binary": "cutfem_mixed",
+      "module": "cutfem_eigenstrain_dynamics"
+    },
+    "cutfem_material_candidate": {
+      "binary": "cutfem_mixed",
+      "module": "cutfem_material_candidate"
+    },
+    "cutfem_prestress_modes": {
+      "binary": "cutfem_mixed",
+      "module": "cutfem_prestress_modes"
+    },
+    "cutfem_thermal_sensitivity": {
+      "binary": "cutfem_mixed",
+      "module": "cutfem_thermal_sensitivity"
+    },
+    "cutfem_thermal_stress_sensitivity": {
+      "binary": "cutfem_mixed",
+      "module": "cutfem_thermal_stress_sensitivity"
+    },
+    "cutfem_thermoelastic": {
+      "binary": "cutfem_mixed",
+      "module": "cutfem_thermoelastic"
+    },
+    "cutfem_thermoelastic_equilibrium": {
+      "binary": "cutfem_mixed",
+      "module": "cutfem_thermoelastic_equilibrium"
+    },
+    "mixed_conservative": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_conservative"
+    },
+    "mixed_conservative_bulk": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_conservative_bulk"
+    },
+    "mixed_gravity": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_gravity"
+    },
+    "mixed_inelastic": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_inelastic"
+    },
+    "mixed_inelastic_dynamics": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_inelastic_dynamics"
+    },
+    "mixed_plastic": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_plastic"
+    },
+    "mixed_thermoplastic": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_thermoplastic"
+    },
+    "mixed_up": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_up"
+    },
+    "mixed_visco": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_visco"
+    },
+    "mixed_visco_dynamics": {
+      "binary": "cutfem_mixed",
+      "module": "mixed_visco_dynamics"
+    },
+    "epoch_topological_split": {
+      "binary": "epoch_topological_split",
+      "module": ""
+    },
+    "adhesive_p1_loads": {
+      "binary": "fracture_damage",
+      "module": "adhesive_p1_loads"
+    },
+    "brittle_crack_band": {
+      "binary": "fracture_damage",
+      "module": "brittle_crack_band"
+    },
+    "brittle_tet_fracture": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_fracture"
+    },
+    "brittle_tet_fragment_contact": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_fragment_contact"
+    },
+    "brittle_tet_fragment_motion": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_fragment_motion"
+    },
+    "brittle_tet_midpoint": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_midpoint"
+    },
+    "brittle_tet_modes": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_modes"
+    },
+    "brittle_tet_solid": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_solid"
+    },
+    "brittle_tet_temperature_motion": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_temperature_motion"
+    },
+    "brittle_tet_thermal_fracture": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_thermal_fracture"
+    },
+    "brittle_tet_thermal_motion": {
+      "binary": "fracture_damage",
+      "module": "brittle_tet_thermal_motion"
+    },
+    "brittle_topology": {
+      "binary": "fracture_damage",
+      "module": "brittle_topology"
+    },
+    "cohesive_dynamics": {
+      "binary": "fracture_damage",
+      "module": "cohesive_dynamics"
+    },
+    "cohesive_dynamics_friction": {
+      "binary": "fracture_damage",
+      "module": "cohesive_dynamics_friction"
+    },
+    "cohesive_source": {
+      "binary": "fracture_damage",
+      "module": "cohesive_source"
+    },
+    "cohesive_temperature": {
+      "binary": "fracture_damage",
+      "module": "cohesive_temperature"
+    },
+    "crack_growth": {
+      "binary": "fracture_damage",
+      "module": "crack_growth"
+    },
+    "buckling3": {
+      "binary": "frames_rods_shells",
+      "module": "buckling3"
+    },
+    "buckling3_preload": {
+      "binary": "frames_rods_shells",
+      "module": "buckling3_preload"
+    },
+    "buckling_aggregate_sensitivity": {
+      "binary": "frames_rods_shells",
+      "module": "buckling_aggregate_sensitivity"
+    },
+    "buckling_restored_load": {
+      "binary": "frames_rods_shells",
+      "module": "buckling_restored_load"
+    },
+    "buckling_scaling": {
+      "binary": "frames_rods_shells",
+      "module": "buckling_scaling"
+    },
+    "buckling_sensitivity": {
+      "binary": "frames_rods_shells",
+      "module": "buckling_sensitivity"
+    },
+    "deposition_layer_energy": {
+      "binary": "frames_rods_shells",
+      "module": "deposition_layer_energy"
+    },
+    "fiber_chaboche_branches": {
+      "binary": "frames_rods_shells",
+      "module": "fiber_chaboche_branches"
+    },
+    "fiber_ductile_evolution": {
+      "binary": "frames_rods_shells",
+      "module": "fiber_ductile_evolution"
+    },
+    "fiber_material": {
+      "binary": "frames_rods_shells",
+      "module": "fiber_material"
+    },
+    "fiber_plastic": {
+      "binary": "frames_rods_shells",
+      "module": "fiber_plastic"
+    },
+    "frame2d": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d"
+    },
+    "frame2d_frictional_impact": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_frictional_impact"
+    },
+    "frame2d_graded_mass": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_graded_mass"
+    },
+    "frame2d_harmonic": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_harmonic"
+    },
+    "frame2d_impulse": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_impulse"
+    },
+    "frame2d_mass": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_mass"
+    },
+    "frame2d_material": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_material"
+    },
+    "frame2d_modes": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_modes"
+    },
+    "frame2d_normal_impact": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_normal_impact"
+    },
+    "frame2d_poles": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_poles"
+    },
+    "frame2d_shear": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_shear"
+    },
+    "frame2d_sustained_contacts": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_sustained_contacts"
+    },
+    "frame2d_tensile_strength": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_tensile_strength"
+    },
+    "frame2d_viscosity": {
+      "binary": "frames_rods_shells",
+      "module": "frame2d_viscosity"
+    },
+    "frame_creep": {
+      "binary": "frames_rods_shells",
+      "module": "frame_creep"
+    },
+    "frame_creep_dynamics": {
+      "binary": "frames_rods_shells",
+      "module": "frame_creep_dynamics"
+    },
+    "frame_creep_plastic": {
+      "binary": "frames_rods_shells",
+      "module": "frame_creep_plastic"
+    },
+    "frame_creep_recovery": {
+      "binary": "frames_rods_shells",
+      "module": "frame_creep_recovery"
+    },
+    "frame_creep_recovery_plastic": {
+      "binary": "frames_rods_shells",
+      "module": "frame_creep_recovery_plastic"
+    },
+    "frame_creep_recovery_thermal": {
+      "binary": "frames_rods_shells",
+      "module": "frame_creep_recovery_thermal"
+    },
+    "frame_creep_thermal": {
+      "binary": "frames_rods_shells",
+      "module": "frame_creep_thermal"
+    },
+    "frame_ductile": {
+      "binary": "frames_rods_shells",
+      "module": "frame_ductile"
+    },
+    "frame_ductile_damage": {
+      "binary": "frames_rods_shells",
+      "module": "frame_ductile_damage"
+    },
+    "frame_fatigue": {
+      "binary": "frames_rods_shells",
+      "module": "frame_fatigue"
+    },
+    "frame_laminate_thermal": {
+      "binary": "frames_rods_shells",
+      "module": "frame_laminate_thermal"
+    },
+    "frame_tabulated_overstress": {
+      "binary": "frames_rods_shells",
+      "module": "frame_tabulated_overstress"
+    },
+    "frame_thermal_elastic": {
+      "binary": "frames_rods_shells",
+      "module": "frame_thermal_elastic"
+    },
+    "membrane": {
+      "binary": "frames_rods_shells",
+      "module": "membrane"
+    },
+    "membrane_tabulated": {
+      "binary": "frames_rods_shells",
+      "module": "membrane_tabulated"
+    },
+    "membrane_viscosity": {
+      "binary": "frames_rods_shells",
+      "module": "membrane_viscosity"
+    },
+    "rod_analytic_thermal": {
+      "binary": "frames_rods_shells",
+      "module": "rod_analytic_thermal"
+    },
+    "rod_fatigue": {
+      "binary": "frames_rods_shells",
+      "module": "rod_fatigue"
+    },
+    "rod_gravity": {
+      "binary": "frames_rods_shells",
+      "module": "rod_gravity"
+    },
+    "rod_material_field": {
+      "binary": "frames_rods_shells",
+      "module": "rod_material_field"
+    },
+    "rod_material_source": {
+      "binary": "frames_rods_shells",
+      "module": "rod_material_source"
+    },
+    "rod_motion_model": {
+      "binary": "frames_rods_shells",
+      "module": "rod_motion_model"
+    },
+    "rod_stability": {
+      "binary": "frames_rods_shells",
+      "module": "rod_stability"
+    },
+    "rod_tensile_strength": {
+      "binary": "frames_rods_shells",
+      "module": "rod_tensile_strength"
+    },
+    "rod_thermal_field": {
+      "binary": "frames_rods_shells",
+      "module": "rod_thermal_field"
+    },
+    "shell_operator": {
+      "binary": "frames_rods_shells",
+      "module": "shell_operator"
+    },
+    "shell_time": {
+      "binary": "frames_rods_shells",
+      "module": "shell_time"
+    },
+    "valve_material_field": {
+      "binary": "frames_rods_shells",
+      "module": "valve_material_field"
+    },
+    "hyper_conservative": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_conservative"
+    },
+    "hyper_material_field": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_material_field"
+    },
+    "hyper_plane_continuation": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plane_continuation"
+    },
+    "hyper_plane_stress": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plane_stress"
+    },
+    "hyper_plane_vibration": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plane_vibration"
+    },
+    "hyper_plane_vibration_windows": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plane_vibration_windows"
+    },
+    "hyper_plastic": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic"
+    },
+    "hyper_plastic_creep_recovery": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_creep_recovery"
+    },
+    "hyper_plastic_dynamics": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_dynamics"
+    },
+    "hyper_plastic_hex": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_hex"
+    },
+    "hyper_plastic_hex_dynamics": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_hex_dynamics"
+    },
+    "hyper_plastic_source": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_source"
+    },
+    "hyper_plastic_thermal": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_thermal"
+    },
+    "hyper_plastic_thermal_combined": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_thermal_combined"
+    },
+    "hyper_plastic_thermal_creep": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_thermal_creep"
+    },
+    "hyper_plastic_thermal_rate": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_thermal_rate"
+    },
+    "hyper_plastic_thermal_recovery": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_plastic_thermal_recovery"
+    },
+    "hyper_porous": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_porous"
+    },
+    "hyper_porous_cavity": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_porous_cavity"
+    },
+    "hyper_porous_dynamics": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_porous_dynamics"
+    },
+    "hyper_porous_retained": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_porous_retained"
+    },
+    "hyper_porous_thermal": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_porous_thermal"
+    },
+    "hyper_scaling": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_scaling"
+    },
+    "hyper_visco": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_visco"
+    },
+    "hyper_visco_dynamics": {
+      "binary": "hyperelastic_2d",
+      "module": "hyper_visco_dynamics"
+    },
+    "hyperelastic_membrane": {
+      "binary": "hyperelastic_2d",
+      "module": "hyperelastic_membrane"
+    },
+    "finite_ductile": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_ductile"
+    },
+    "finite_ductile_fracture": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_ductile_fracture"
+    },
+    "finite_ductile_hex": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_ductile_hex"
+    },
+    "finite_ductile_sheet": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_ductile_sheet"
+    },
+    "finite_ductile_sheet_motion": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_ductile_sheet_motion"
+    },
+    "finite_plastic_sheet": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_plastic_sheet"
+    },
+    "finite_plastic_sheet_rate": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_plastic_sheet_rate"
+    },
+    "finite_thermoplastic_sheet": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_thermoplastic_sheet"
+    },
+    "finite_thermoplastic_sheet_points": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_thermoplastic_sheet_points"
+    },
+    "finite_thermoplastic_sheet_transfer": {
+      "binary": "hyperelastic_3d",
+      "module": "finite_thermoplastic_sheet_transfer"
+    },
+    "hex": {
+      "binary": "hyperelastic_3d",
+      "module": "hex"
+    },
+    "hex8_elastic": {
+      "binary": "hyperelastic_3d",
+      "module": "hex8_elastic"
+    },
+    "hex8_thermal": {
+      "binary": "hyperelastic_3d",
+      "module": "hex8_thermal"
+    },
+    "hex_reference_density": {
+      "binary": "hyperelastic_3d",
+      "module": "hex_reference_density"
+    },
+    "hyper3": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3"
+    },
+    "hyper3_cavity": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_cavity"
+    },
+    "hyper3_continuation": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_continuation"
+    },
+    "hyper3_force_scale": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_force_scale"
+    },
+    "hyper3_gravity": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_gravity"
+    },
+    "hyper3_prepared": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_prepared"
+    },
+    "hyper3_pressure": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_pressure"
+    },
+    "hyper3_pressure_energy_momentum": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_pressure_energy_momentum"
+    },
+    "hyper3_reference_density": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_reference_density"
+    },
+    "hyper3_response": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_response"
+    },
+    "hyper3_tangent_action": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_tangent_action"
+    },
+    "hyper3_tangent_diagonal": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_tangent_diagonal"
+    },
+    "hyper3_tensile_strength": {
+      "binary": "hyperelastic_3d",
+      "module": "hyper3_tensile_strength"
+    },
+    "quadratic_temperature_source": {
+      "binary": "hyperelastic_3d",
+      "module": "quadratic_temperature_source"
+    },
+    "quadratic_thermal": {
+      "binary": "hyperelastic_3d",
+      "module": "quadratic_thermal"
+    },
+    "quadratic_thermal_gradient": {
+      "binary": "hyperelastic_3d",
+      "module": "quadratic_thermal_gradient"
+    },
+    "quadratic_thermal_loads": {
+      "binary": "hyperelastic_3d",
+      "module": "quadratic_thermal_loads"
+    },
+    "quadratic_thermal_prescribed": {
+      "binary": "hyperelastic_3d",
+      "module": "quadratic_thermal_prescribed"
+    },
+    "quadratic_thermal_response": {
+      "binary": "hyperelastic_3d",
+      "module": "quadratic_thermal_response"
+    },
+    "quadratic_thermal_tangent": {
+      "binary": "hyperelastic_3d",
+      "module": "quadratic_thermal_tangent"
+    },
+    "quadratic_thermoelastic_material": {
+      "binary": "hyperelastic_3d",
+      "module": "quadratic_thermoelastic_material"
+    },
+    "tet10": {
+      "binary": "hyperelastic_3d",
+      "module": "tet10"
+    },
+    "tet10_reference_density": {
+      "binary": "hyperelastic_3d",
+      "module": "tet10_reference_density"
+    },
+    "koiter": {
+      "binary": "koiter",
+      "module": ""
+    },
+    "crystallization": {
+      "binary": "plasticity",
+      "module": "crystallization"
+    },
+    "crystallization_source": {
+      "binary": "plasticity",
+      "module": "crystallization_source"
+    },
+    "ductile": {
+      "binary": "plasticity",
+      "module": "ductile"
+    },
+    "ductile_evolution": {
+      "binary": "plasticity",
+      "module": "ductile_evolution"
+    },
+    "ductile_sheet": {
+      "binary": "plasticity",
+      "module": "ductile_sheet"
+    },
+    "ductile_shell": {
+      "binary": "plasticity",
+      "module": "ductile_shell"
+    },
+    "ductile_shell_evolution": {
+      "binary": "plasticity",
+      "module": "ductile_shell_evolution"
+    },
+    "ductile_source": {
+      "binary": "plasticity",
+      "module": "ductile_source"
+    },
+    "fatigue": {
+      "binary": "plasticity",
+      "module": "fatigue"
+    },
+    "fatigue_source": {
+      "binary": "plasticity",
+      "module": "fatigue_source"
+    },
+    "plastic2": {
+      "binary": "plasticity",
+      "module": "plastic2"
+    },
+    "plastic3": {
+      "binary": "plasticity",
+      "module": "plastic3"
+    },
+    "plastic3_creep": {
+      "binary": "plasticity",
+      "module": "plastic3_creep"
+    },
+    "plastic3_creep_dynamics": {
+      "binary": "plasticity",
+      "module": "plastic3_creep_dynamics"
+    },
+    "plastic3_creep_plastic": {
+      "binary": "plasticity",
+      "module": "plastic3_creep_plastic"
+    },
+    "plastic3_hardness": {
+      "binary": "plasticity",
+      "module": "plastic3_hardness"
+    },
+    "plastic3_hardness_cyclic": {
+      "binary": "plasticity",
+      "module": "plastic3_hardness_cyclic"
+    },
+    "plastic3_heterogeneous": {
+      "binary": "plasticity",
+      "module": "plastic3_heterogeneous"
+    },
+    "plastic3_material": {
+      "binary": "plasticity",
+      "module": "plastic3_material"
+    },
+    "plastic_chaboche": {
+      "binary": "plasticity",
+      "module": "plastic_chaboche"
+    },
+    "plastic_cyclic_fatigue": {
+      "binary": "plasticity",
+      "module": "plastic_cyclic_fatigue"
+    },
+    "plastic_dynamic_fatigue": {
+      "binary": "plasticity",
+      "module": "plastic_dynamic_fatigue"
+    },
+    "plastic_fatemi_socie": {
+      "binary": "plasticity",
+      "module": "plastic_fatemi_socie"
+    },
+    "plastic_fatigue": {
+      "binary": "plasticity",
+      "module": "plastic_fatigue"
+    },
+    "plastic_hex": {
+      "binary": "plasticity",
+      "module": "plastic_hex"
+    },
+    "plastic_hex_dynamics": {
+      "binary": "plasticity",
+      "module": "plastic_hex_dynamics"
+    },
+    "plastic_hex_hardness": {
+      "binary": "plasticity",
+      "module": "plastic_hex_hardness"
+    },
+    "plastic_hex_thermal": {
+      "binary": "plasticity",
+      "module": "plastic_hex_thermal"
+    },
+    "plastic_hex_thermal_hardness": {
+      "binary": "plasticity",
+      "module": "plastic_hex_thermal_hardness"
+    },
+    "plastic_hill": {
+      "binary": "plasticity",
+      "module": "plastic_hill"
+    },
+    "plastic_hill_compression": {
+      "binary": "plasticity",
+      "module": "plastic_hill_compression"
+    },
+    "plastic_plane_fatigue": {
+      "binary": "plasticity",
+      "module": "plastic_plane_fatigue"
+    },
+    "plastic_plane_shear_fatigue": {
+      "binary": "plasticity",
+      "module": "plastic_plane_shear_fatigue"
+    },
+    "plastic_shell": {
+      "binary": "plasticity",
+      "module": "plastic_shell"
+    },
+    "plastic_shell_fatigue": {
+      "binary": "plasticity",
+      "module": "plastic_shell_fatigue"
+    },
+    "plastic_tabulated": {
+      "binary": "plasticity",
+      "module": "plastic_tabulated"
+    },
+    "plastic_tabulated_thermal_structure": {
+      "binary": "plasticity",
+      "module": "plastic_tabulated_thermal_structure"
+    },
+    "plastic_thermal_chaboche": {
+      "binary": "plasticity",
+      "module": "plastic_thermal_chaboche"
+    },
+    "battery": {
+      "binary": "solid_core_thermal",
+      "module": "battery"
+    },
+    "bridge_layer_energy": {
+      "binary": "solid_core_thermal",
+      "module": "bridge_layer_energy"
+    },
+    "continuation_parameter": {
+      "binary": "solid_core_thermal",
+      "module": "continuation_parameter"
+    },
+    "isotropic_sections": {
+      "binary": "solid_core_thermal",
+      "module": "isotropic_sections"
+    },
+    "isotropic_source_parameters": {
+      "binary": "solid_core_thermal",
+      "module": "isotropic_source_parameters"
+    },
+    "load_fields3": {
+      "binary": "solid_core_thermal",
+      "module": "load_fields3"
+    },
+    "load_history3": {
+      "binary": "solid_core_thermal",
+      "module": "load_history3"
+    },
+    "loads3": {
+      "binary": "solid_core_thermal",
+      "module": "loads3"
+    },
+    "orthotropic_tensile_strength": {
+      "binary": "solid_core_thermal",
+      "module": "orthotropic_tensile_strength"
+    },
+    "solid_contact_network": {
+      "binary": "solid_core_thermal",
+      "module": "solid_contact_network"
+    },
+    "solid_frictional_impacts": {
+      "binary": "solid_core_thermal",
+      "module": "solid_frictional_impacts"
+    },
+    "solid_harmonic_supports": {
+      "binary": "solid_core_thermal",
+      "module": "solid_harmonic_supports"
+    },
+    "solid_linear_dynamics": {
+      "binary": "solid_core_thermal",
+      "module": "solid_linear_dynamics"
+    },
+    "solid_linear_force_history": {
+      "binary": "solid_core_thermal",
+      "module": "solid_linear_force_history"
+    },
+    "solid_linear_harmonic_dynamics": {
+      "binary": "solid_core_thermal",
+      "module": "solid_linear_harmonic_dynamics"
+    },
+    "solid_linear_viscous": {
+      "binary": "solid_core_thermal",
+      "module": "solid_linear_viscous"
+    },
+    "solid_normal_impacts": {
+      "binary": "solid_core_thermal",
+      "module": "solid_normal_impacts"
+    },
+    "solid_spectral_damping": {
+      "binary": "solid_core_thermal",
+      "module": "solid_spectral_damping"
+    },
+    "solid_spectral_dynamics": {
+      "binary": "solid_core_thermal",
+      "module": "solid_spectral_dynamics"
+    },
+    "solid_spectral_harmonic": {
+      "binary": "solid_core_thermal",
+      "module": "solid_spectral_harmonic"
+    },
+    "solid_spectral_polynomial": {
+      "binary": "solid_core_thermal",
+      "module": "solid_spectral_polynomial"
+    },
+    "solid_spectral_source_update": {
+      "binary": "solid_core_thermal",
+      "module": "solid_spectral_source_update"
+    },
+    "solid_spectral_tet10": {
+      "binary": "solid_core_thermal",
+      "module": "solid_spectral_tet10"
+    },
+    "solid_spectral_tones": {
+      "binary": "solid_core_thermal",
+      "module": "solid_spectral_tones"
+    },
+    "solid_spectral_update": {
+      "binary": "solid_core_thermal",
+      "module": "solid_spectral_update"
+    },
+    "solid_supported_dynamics": {
+      "binary": "solid_core_thermal",
+      "module": "solid_supported_dynamics"
+    },
+    "solid_sustained_contact": {
+      "binary": "solid_core_thermal",
+      "module": "solid_sustained_contact"
+    },
+    "thermal_prestress": {
+      "binary": "solid_core_thermal",
+      "module": "thermal_prestress"
+    },
+    "thermal_valve_motion": {
+      "binary": "solid_core_thermal",
+      "module": "thermal_valve_motion"
+    },
+    "thermoelastic_plane": {
+      "binary": "solid_core_thermal",
+      "module": "thermoelastic_plane"
+    },
+    "thermoplastic_impulse": {
+      "binary": "solid_core_thermal",
+      "module": "thermoplastic_impulse"
+    },
+    "craig_bampton": {
+      "binary": "solid_misc",
+      "module": "craig_bampton"
+    },
+    "cutfront_dynamics3": {
+      "binary": "solid_misc",
+      "module": "cutfront_dynamics3"
+    },
+    "cutting_and_comminution": {
+      "binary": "solid_misc",
+      "module": "cutting_and_comminution"
+    },
+    "findley_fatigue": {
+      "binary": "solid_misc",
+      "module": "findley_fatigue"
+    },
+    "linear3_nodal_density": {
+      "binary": "solid_misc",
+      "module": "linear3_nodal_density"
+    },
+    "linear_response": {
+      "binary": "solid_misc",
+      "module": "linear_response"
+    },
+    "mean_dilatation": {
+      "binary": "solid_misc",
+      "module": "mean_dilatation"
+    },
+    "moving_load": {
+      "binary": "solid_misc",
+      "module": "moving_load"
+    },
+    "parallel_assembly": {
+      "binary": "solid_misc",
+      "module": "parallel_assembly"
+    },
+    "porous_compression": {
+      "binary": "solid_misc",
+      "module": "porous_compression"
+    },
+    "prescribed3": {
+      "binary": "solid_misc",
+      "module": "prescribed3"
+    },
+    "reference_acceleration": {
+      "binary": "solid_misc",
+      "module": "reference_acceleration"
+    },
+    "relaxing_adhesive_joint": {
+      "binary": "solid_misc",
+      "module": "relaxing_adhesive_joint"
+    },
+    "sparse_buckling": {
+      "binary": "solid_misc",
+      "module": "sparse_buckling"
+    },
+    "spectral_sustained_contact": {
+      "binary": "solid_misc",
+      "module": "spectral_sustained_contact"
+    },
+    "stability": {
+      "binary": "solid_misc",
+      "module": "stability"
+    },
+    "structural": {
+      "binary": "solid_misc",
+      "module": "structural"
+    },
+    "support_history3": {
+      "binary": "solid_misc",
+      "module": "support_history3"
+    },
+    "supported_sustained_contact": {
+      "binary": "solid_misc",
+      "module": "supported_sustained_contact"
+    },
+    "tensile_strength": {
+      "binary": "solid_misc",
+      "module": "tensile_strength"
+    },
+    "tensor_elastic_plane": {
+      "binary": "solid_misc",
+      "module": "tensor_elastic_plane"
+    },
+    "vector_boundary2": {
+      "binary": "solid_misc",
+      "module": "vector_boundary2"
+    },
+    "eigenstrain": {
+      "binary": "transient_dynamics",
+      "module": "eigenstrain"
+    },
+    "newmark_acceleration": {
+      "binary": "transient_dynamics",
+      "module": "newmark_acceleration"
+    },
+    "transient3": {
+      "binary": "transient_dynamics",
+      "module": "transient3"
+    },
+    "transient_adaptive3": {
+      "binary": "transient_dynamics",
+      "module": "transient_adaptive3"
+    },
+    "transient_adjoint3": {
+      "binary": "transient_dynamics",
+      "module": "transient_adjoint3"
+    },
+    "transient_control3": {
+      "binary": "transient_dynamics",
+      "module": "transient_control3"
+    },
+    "transient_events3": {
+      "binary": "transient_dynamics",
+      "module": "transient_events3"
+    },
+    "transient_fatigue": {
+      "binary": "transient_dynamics",
+      "module": "transient_fatigue"
+    },
+    "transient_history3": {
+      "binary": "transient_dynamics",
+      "module": "transient_history3"
+    },
+    "transient_impulse3": {
+      "binary": "transient_dynamics",
+      "module": "transient_impulse3"
+    },
+    "transient_material_gradient": {
+      "binary": "transient_dynamics",
+      "module": "transient_material_gradient"
+    },
+    "transient_reaction_adjoint3": {
+      "binary": "transient_dynamics",
+      "module": "transient_reaction_adjoint3"
+    },
+    "transient_reaction_trajectory3": {
+      "binary": "transient_dynamics",
+      "module": "transient_reaction_trajectory3"
+    },
+    "transient_response3": {
+      "binary": "transient_dynamics",
+      "module": "transient_response3"
+    },
+    "transient_stress_adjoint3": {
+      "binary": "transient_dynamics",
+      "module": "transient_stress_adjoint3"
+    },
+    "transient_stress_trajectory3": {
+      "binary": "transient_dynamics",
+      "module": "transient_stress_trajectory3"
+    },
+    "transient_support_acceleration_history3": {
+      "binary": "transient_dynamics",
+      "module": "transient_support_acceleration_history3"
+    },
+    "transient_support_acceleration_trajectory3": {
+      "binary": "transient_dynamics",
+      "module": "transient_support_acceleration_trajectory3"
+    },
+    "transient_support_adjoint3": {
+      "binary": "transient_dynamics",
+      "module": "transient_support_adjoint3"
+    },
+    "transient_support_design3": {
+      "binary": "transient_dynamics",
+      "module": "transient_support_design3"
+    },
+    "transient_support_history3": {
+      "binary": "transient_dynamics",
+      "module": "transient_support_history3"
+    },
+    "transient_support_material3": {
+      "binary": "transient_dynamics",
+      "module": "transient_support_material3"
+    },
+    "transient_support_trajectory3": {
+      "binary": "transient_dynamics",
+      "module": "transient_support_trajectory3"
+    },
+    "transient_supports3": {
+      "binary": "transient_dynamics",
+      "module": "transient_supports3"
+    },
+    "visco_descriptor_loads": {
+      "binary": "viscoelasticity",
+      "module": "visco_descriptor_loads"
+    },
+    "visco_dynamic_poles": {
+      "binary": "viscoelasticity",
+      "module": "visco_dynamic_poles"
+    },
+    "visco_dynamics": {
+      "binary": "viscoelasticity",
+      "module": "visco_dynamics"
+    },
+    "visco_element_heat": {
+      "binary": "viscoelasticity",
+      "module": "visco_element_heat"
+    },
+    "visco_elements": {
+      "binary": "viscoelasticity",
+      "module": "visco_elements"
+    },
+    "visco_harmonic": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic"
+    },
+    "visco_harmonic_frequency": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic_frequency"
+    },
+    "visco_harmonic_supports": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic_supports"
+    },
+    "visco_harmonic_window": {
+      "binary": "viscoelasticity",
+      "module": "visco_harmonic_window"
+    },
+    "visco_hex8": {
+      "binary": "viscoelasticity",
+      "module": "visco_hex8"
+    },
+    "visco_joint_harmonic": {
+      "binary": "viscoelasticity",
+      "module": "visco_joint_harmonic"
+    },
+    "visco_loaded_poles": {
+      "binary": "viscoelasticity",
+      "module": "visco_loaded_poles"
+    },
+    "visco_membrane": {
+      "binary": "viscoelasticity",
+      "module": "visco_membrane"
+    },
+    "visco_membrane_dynamics": {
+      "binary": "viscoelasticity",
+      "module": "visco_membrane_dynamics"
+    },
+    "visco_membrane_owned": {
+      "binary": "viscoelasticity",
+      "module": "visco_membrane_owned"
+    },
+    "visco_membrane_owned_reference": {
+      "binary": "viscoelasticity",
+      "module": "visco_membrane_owned_reference"
+    },
+    "visco_membrane_reference": {
+      "binary": "viscoelasticity",
+      "module": "visco_membrane_reference"
+    },
+    "visco_membrane_temperature": {
+      "binary": "viscoelasticity",
+      "module": "visco_membrane_temperature"
+    },
+    "visco_plane_stress": {
+      "binary": "viscoelasticity",
+      "module": "visco_plane_stress"
+    },
+    "visco_poles": {
+      "binary": "viscoelasticity",
+      "module": "visco_poles"
+    },
+    "visco_quasistatic": {
+      "binary": "viscoelasticity",
+      "module": "visco_quasistatic"
+    },
+    "visco_source": {
+      "binary": "viscoelasticity",
+      "module": "visco_source"
+    },
+    "visco_state_space_loads": {
+      "binary": "viscoelasticity",
+      "module": "visco_state_space_loads"
+    },
+    "visco_thermal": {
+      "binary": "viscoelasticity",
+      "module": "visco_thermal"
+    },
+    "visco_thermal_gradient": {
+      "binary": "viscoelasticity",
+      "module": "visco_thermal_gradient"
+    },
+    "visco_valve": {
+      "binary": "viscoelasticity",
+      "module": "visco_valve"
+    }
+  },
+  "fs-couple": {
+    "accelerating_quadrupole_pcm": {
+      "binary": "fluids_radiation_render",
+      "module": "accelerating_quadrupole_pcm"
+    },
+    "acoustic_assembly": {
+      "binary": "acoustics_wind_flue",
+      "module": "acoustic_assembly"
+    },
+    "acoustic_energy_transport": {
+      "binary": "acoustics_wind_flue",
+      "module": "acoustic_energy_transport"
+    },
+    "adhesive_dmt_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_dmt_heat"
+    },
+    "adhesive_dmt_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_dmt_modal"
+    },
+    "adhesive_elastic_events_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_elastic_events_modal"
+    },
+    "adhesive_events_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_events_modal"
+    },
+    "adhesive_friction_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_friction_heat"
+    },
+    "adhesive_jkr_elastic_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_jkr_elastic_modal"
+    },
+    "adhesive_jkr_events_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_jkr_events_modal"
+    },
+    "adhesive_jkr_storage": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_jkr_storage"
+    },
+    "adhesive_jkr_thermal_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_jkr_thermal_modal"
+    },
+    "adhesive_jkr_timed_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_jkr_timed_heat"
+    },
+    "adhesive_jkr_viscous_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_jkr_viscous_heat"
+    },
+    "adhesive_linear_network_events": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_linear_network_events"
+    },
+    "adhesive_maugis_storage": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_maugis_storage"
+    },
+    "adhesive_mixed_jacobian": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_mixed_jacobian"
+    },
+    "adhesive_mixed_storage": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_mixed_storage"
+    },
+    "adhesive_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_modal"
+    },
+    "adhesive_moment_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_moment_heat"
+    },
+    "adhesive_multiple_linear_network_events": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_multiple_linear_network_events"
+    },
+    "adhesive_multiple_network_events_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_multiple_network_events_modal"
+    },
+    "adhesive_network_events_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_network_events_modal"
+    },
+    "adhesive_snap_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_snap_heat"
+    },
+    "adhesive_source_normal_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_source_normal_modal"
+    },
+    "adhesive_torsional_temperature_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_torsional_temperature_heat"
+    },
+    "adhesive_traction_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_traction_modal"
+    },
+    "adhesive_vector_network": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_vector_network"
+    },
+    "adhesive_vector_network_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "adhesive_vector_network_modal"
+    },
+    "anisotropic_conduction_enthalpy": {
+      "binary": "coupled_misc",
+      "module": "anisotropic_conduction_enthalpy"
+    },
+    "annular_channel": {
+      "binary": "coupled_misc",
+      "module": "annular_channel"
+    },
+    "aperture_loss": {
+      "binary": "acoustics_wind_flue",
+      "module": "aperture_loss"
+    },
+    "aperture_network": {
+      "binary": "acoustics_wind_flue",
+      "module": "aperture_network"
+    },
+    "aperture_tube": {
+      "binary": "acoustics_wind_flue",
+      "module": "aperture_tube"
+    },
+    "aperture_wall": {
+      "binary": "acoustics_wind_flue",
+      "module": "aperture_wall"
+    },
+    "articulated_acoustic_history": {
+      "binary": "coupled_misc",
+      "module": "articulated_acoustic_history"
+    },
+    "articulated_friction_heat": {
+      "binary": "coupled_misc",
+      "module": "articulated_friction_heat"
+    },
+    "asymmetric_circular_contact_line_modal": {
+      "binary": "coupled_misc",
+      "module": "asymmetric_circular_contact_line_modal"
+    },
+    "asymmetric_contact_line_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "asymmetric_contact_line_modal"
+    },
+    "axisymmetric_conduction_enthalpy": {
+      "binary": "conduction_enthalpy_area",
+      "module": "axisymmetric_conduction_enthalpy"
+    },
+    "axisymmetric_contact_line_modal": {
+      "binary": "coupled_misc",
+      "module": "axisymmetric_contact_line_modal"
+    },
+    "baffled_environment": {
+      "binary": "acoustics_wind_flue",
+      "module": "baffled_environment"
+    },
+    "bakeoff_brass": {
+      "binary": "fluids_radiation_render",
+      "module": "bakeoff_brass"
+    },
+    "bakeoff_dispersion": {
+      "binary": "fluids_radiation_render",
+      "module": "bakeoff_dispersion"
+    },
+    "bakeoff_felt": {
+      "binary": "fluids_radiation_render",
+      "module": "bakeoff_felt"
+    },
+    "bakeoff_fracdelay": {
+      "binary": "fluids_radiation_render",
+      "module": "bakeoff_fracdelay"
+    },
+    "bakeoff_string": {
+      "binary": "fluids_radiation_render",
+      "module": "bakeoff_string"
+    },
+    "bar_s1_linear3_bar": {
+      "binary": "strings_plates_percussion",
+      "module": "bar_s1_linear3_bar"
+    },
+    "battery_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "battery_enthalpy"
+    },
+    "bem_harmonic_pressure": {
+      "binary": "coupled_misc",
+      "module": "bem_harmonic_pressure"
+    },
+    "bem_loaded_plate_modes": {
+      "binary": "strings_plates_percussion",
+      "module": "bem_loaded_plate_modes"
+    },
+    "bem_pole_response": {
+      "binary": "legacy_regression",
+      "module": "bem_pole_response"
+    },
+    "body_prestress": {
+      "binary": "legacy_regression",
+      "module": "body_prestress"
+    },
+    "bowed_ensemble": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_ensemble"
+    },
+    "bowed_file": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_file"
+    },
+    "bowed_gates": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_gates"
+    },
+    "bowed_hair_ribbon": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_hair_ribbon"
+    },
+    "bowed_listen": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_listen"
+    },
+    "bowed_material_gas": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_material_gas"
+    },
+    "bowed_root_selection": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_root_selection"
+    },
+    "bowed_runtime": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_runtime"
+    },
+    "bowed_stick_slip_fixture": {
+      "binary": "strings_plates_percussion",
+      "module": "bowed_stick_slip_fixture"
+    },
+    "bridge_electrical_contacts": {
+      "binary": "legacy_regression",
+      "module": "bridge_electrical_contacts"
+    },
+    "bridge_electrical_growth": {
+      "binary": "legacy_regression",
+      "module": "bridge_electrical_growth"
+    },
+    "bridge_electrothermal": {
+      "binary": "legacy_regression",
+      "module": "bridge_electrothermal"
+    },
+    "bridge_enthalpy": {
+      "binary": "legacy_regression",
+      "module": "bridge_enthalpy"
+    },
+    "bridge_enthalpy_growth": {
+      "binary": "legacy_regression",
+      "module": "bridge_enthalpy_growth"
+    },
+    "bridge_heat_growth": {
+      "binary": "legacy_regression",
+      "module": "bridge_heat_growth"
+    },
+    "bridge_heat_network": {
+      "binary": "legacy_regression",
+      "module": "bridge_heat_network"
+    },
+    "broadband_modal_transfer": {
+      "binary": "coupled_misc",
+      "module": "broadband_modal_transfer"
+    },
+    "bubble_compact_source": {
+      "binary": "legacy_regression",
+      "module": "bubble_compact_source"
+    },
+    "caloric_bubble": {
+      "binary": "caloric_bubble",
+      "module": ""
+    },
+    "cane_reed_card": {
+      "binary": "coupled_misc",
+      "module": "cane_reed_card"
+    },
+    "capillary_modal": {
+      "binary": "fluids_radiation_render",
+      "module": "capillary_modal"
+    },
+    "cavitation": {
+      "binary": "legacy_cavitation",
+      "module": "cavitation"
+    },
+    "cavitation_cluster": {
+      "binary": "legacy_regression",
+      "module": "cavitation_cluster"
+    },
+    "cavity_exchange": {
+      "binary": "acoustics_wind_flue",
+      "module": "cavity_exchange"
+    },
+    "cavity_material_wall": {
+      "binary": "acoustics_wind_flue",
+      "module": "cavity_material_wall"
+    },
+    "cavity_network": {
+      "binary": "acoustics_wind_flue",
+      "module": "cavity_network"
+    },
+    "channel_gas": {
+      "binary": "acoustics_wind_flue",
+      "module": "channel_gas"
+    },
+    "channel_material": {
+      "binary": "acoustics_wind_flue",
+      "module": "channel_material"
+    },
+    "channel_wall_harmonic": {
+      "binary": "acoustics_wind_flue",
+      "module": "channel_wall_harmonic"
+    },
+    "channel_wall_motion": {
+      "binary": "acoustics_wind_flue",
+      "module": "channel_wall_motion"
+    },
+    "circuit_electrical_contacts": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_electrical_contacts"
+    },
+    "circuit_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_enthalpy"
+    },
+    "circuit_enthalpy_conductivity": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_enthalpy_conductivity"
+    },
+    "circuit_enthalpy_entropy": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_enthalpy_entropy"
+    },
+    "circuit_enthalpy_motion": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_enthalpy_motion"
+    },
+    "circuit_field_contacts": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_field_contacts"
+    },
+    "circuit_field_thermal": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_field_thermal"
+    },
+    "circuit_material_contact": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_material_contact"
+    },
+    "circuit_material_network": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_material_network"
+    },
+    "circuit_material_radiation": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_material_radiation"
+    },
+    "circuit_thermoelectric": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_thermoelectric"
+    },
+    "circuit_thermoelectric_entropy": {
+      "binary": "electrothermal_circuits",
+      "module": "circuit_thermoelectric_entropy"
+    },
+    "circular_channel": {
+      "binary": "acoustics_wind_flue",
+      "module": "circular_channel"
+    },
+    "closed_loop_radiation": {
+      "binary": "coupled_misc",
+      "module": "closed_loop_radiation"
+    },
+    "coating_dynamic_poles": {
+      "binary": "structural_frames_solids",
+      "module": "coating_dynamic_poles"
+    },
+    "coating_dynamic_response": {
+      "binary": "structural_frames_solids",
+      "module": "coating_dynamic_response"
+    },
+    "coating_harmonic": {
+      "binary": "structural_frames_solids",
+      "module": "coating_harmonic"
+    },
+    "coating_poles": {
+      "binary": "structural_frames_solids",
+      "module": "coating_poles"
+    },
+    "coating_shell": {
+      "binary": "structural_frames_solids",
+      "module": "coating_shell"
+    },
+    "coating_strain": {
+      "binary": "structural_frames_solids",
+      "module": "coating_strain"
+    },
+    "cohesive_friction_temperature": {
+      "binary": "adhesive_contact_friction",
+      "module": "cohesive_friction_temperature"
+    },
+    "cohesive_frictional_damage": {
+      "binary": "adhesive_contact_friction",
+      "module": "cohesive_frictional_damage"
+    },
+    "cohesive_frictional_patch": {
+      "binary": "adhesive_contact_friction",
+      "module": "cohesive_frictional_patch"
+    },
+    "cohesive_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "cohesive_modal"
+    },
+    "cohesive_motion_impact": {
+      "binary": "adhesive_contact_friction",
+      "module": "cohesive_motion_impact"
+    },
+    "cohesive_motion_trajectory": {
+      "binary": "adhesive_contact_friction",
+      "module": "cohesive_motion_trajectory"
+    },
+    "cohesive_reclosure": {
+      "binary": "adhesive_contact_friction",
+      "module": "cohesive_reclosure"
+    },
+    "commutated_converter_enthalpy": {
+      "binary": "coupled_misc",
+      "module": "commutated_converter_enthalpy"
+    },
+    "concentric_material": {
+      "binary": "coupled_misc",
+      "module": "concentric_material"
+    },
+    "concentric_thermal": {
+      "binary": "coupled_misc",
+      "module": "concentric_thermal"
+    },
+    "condensing_gas_thermal": {
+      "binary": "fluids_radiation_render",
+      "module": "condensing_gas_thermal"
+    },
+    "conducting_vapor_bubble": {
+      "binary": "legacy_cavitation",
+      "module": "conducting_vapor_bubble"
+    },
+    "conduction_enthalpy": {
+      "binary": "conduction_enthalpy_area",
+      "module": "conduction_enthalpy"
+    },
+    "conduction_phase_enthalpy": {
+      "binary": "conduction_enthalpy_area",
+      "module": "conduction_phase_enthalpy"
+    },
+    "constitutive_graph": {
+      "binary": "coupled_misc",
+      "module": "constitutive_graph"
+    },
+    "contact_line_modal": {
+      "binary": "adhesive_contact_friction",
+      "module": "contact_line_modal"
+    },
+    "contact_supported_free_preload": {
+      "binary": "adhesive_contact_friction",
+      "module": "contact_supported_free_preload"
+    },
+    "continuous_modal_line": {
+      "binary": "coupled_misc",
+      "module": "continuous_modal_line"
+    },
+    "continuous_modal_scattering": {
+      "binary": "coupled_misc",
+      "module": "continuous_modal_scattering"
+    },
+    "contraction_loss": {
+      "binary": "acoustics_wind_flue",
+      "module": "contraction_loss"
+    },
+    "convergence_ladder": {
+      "binary": "coupled_misc",
+      "module": "convergence_ladder"
+    },
+    "converter_enthalpy": {
+      "binary": "coupled_misc",
+      "module": "converter_enthalpy"
+    },
+    "couple": {
+      "binary": "coupled_misc",
+      "module": "couple"
+    },
+    "coupled_coefficient_update": {
+      "binary": "modal_coupled",
+      "module": "coupled_coefficient_update"
+    },
+    "coupled_damping_update": {
+      "binary": "modal_coupled",
+      "module": "coupled_damping_update"
+    },
+    "coupled_gap_motion": {
+      "binary": "modal_coupled",
+      "module": "coupled_gap_motion"
+    },
+    "coupled_impulse": {
+      "binary": "modal_coupled",
+      "module": "coupled_impulse"
+    },
+    "coupled_render": {
+      "binary": "modal_coupled",
+      "module": "coupled_render"
+    },
+    "cross_isa_golden": {
+      "binary": "coupled_misc",
+      "module": "cross_isa_golden"
+    },
+    "curved_pressure_history": {
+      "binary": "coupled_misc",
+      "module": "curved_pressure_history"
+    },
+    "cut_thermoelastic": {
+      "binary": "legacy_regression",
+      "module": "cut_thermoelastic"
+    },
+    "cylindrical_cavity": {
+      "binary": "acoustics_wind_flue",
+      "module": "cylindrical_cavity"
+    },
+    "decimated_render": {
+      "binary": "coupled_misc",
+      "module": "decimated_render"
+    },
+    "description_validate": {
+      "binary": "coupled_misc",
+      "module": "description_validate"
+    },
+    "dg_closed_branches": {
+      "binary": "acoustics_wind_flue",
+      "module": "dg_closed_branches"
+    },
+    "dg_finite_gas": {
+      "binary": "acoustics_wind_flue",
+      "module": "dg_finite_gas"
+    },
+    "dg_gas_rebind": {
+      "binary": "acoustics_wind_flue",
+      "module": "dg_gas_rebind"
+    },
+    "dg_steady_gas": {
+      "binary": "acoustics_wind_flue",
+      "module": "dg_steady_gas"
+    },
+    "dielectric_circuit": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_circuit"
+    },
+    "dielectric_field_thermal": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_field_thermal"
+    },
+    "dielectric_hysteretic_circuit": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_hysteretic_circuit"
+    },
+    "dielectric_hysteretic_thermal": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_hysteretic_thermal"
+    },
+    "dielectric_motion": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_motion"
+    },
+    "dielectric_nonlinear": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_nonlinear"
+    },
+    "dielectric_nonlinear_rebind": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_nonlinear_rebind"
+    },
+    "dielectric_nonlinear_thermal": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_nonlinear_thermal"
+    },
+    "dielectric_rebind": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_rebind"
+    },
+    "dielectric_thermal": {
+      "binary": "electrothermal_circuits",
+      "module": "dielectric_thermal"
+    },
+    "drum_strike_graph": {
+      "binary": "drum_strike_graph",
+      "module": ""
+    },
+    "dry_humid_gas": {
+      "binary": "coupled_misc",
+      "module": "dry_humid_gas"
+    },
+    "duct_harmonic": {
+      "binary": "acoustics_wind_flue",
+      "module": "duct_harmonic"
+    },
+    "duct_pressure_packets": {
+      "binary": "acoustics_wind_flue",
+      "module": "duct_pressure_packets"
+    },
+    "dynamic_aperture": {
+      "binary": "acoustics_wind_flue",
+      "module": "dynamic_aperture"
+    },
+    "eddy_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "eddy_enthalpy"
+    },
+    "elastic_reflection": {
+      "binary": "legacy_regression",
+      "module": "elastic_reflection"
+    },
+    "electric_chain": {
+      "binary": "coupled_misc",
+      "module": "electric_chain"
+    },
+    "electrostatic_loads": {
+      "binary": "legacy_regression",
+      "module": "electrostatic_loads"
+    },
+    "electrostatic_motion": {
+      "binary": "legacy_regression",
+      "module": "electrostatic_motion"
+    },
+    "ensemble_render": {
+      "binary": "strings_plates_percussion",
+      "module": "ensemble_render"
+    },
+    "equilibrium_constraints": {
+      "binary": "fluids_radiation_render",
+      "module": "equilibrium_constraints"
+    },
+    "equilibrium_design": {
+      "binary": "fluids_radiation_render",
+      "module": "equilibrium_design"
+    },
+    "equilibrium_design_file": {
+      "binary": "fluids_radiation_render",
+      "module": "equilibrium_design_file"
+    },
+    "equilibrium_forward": {
+      "binary": "fluids_radiation_render",
+      "module": "equilibrium_forward"
+    },
+    "equilibrium_forward_responses": {
+      "binary": "fluids_radiation_render",
+      "module": "equilibrium_forward_responses"
+    },
+    "equilibrium_observations": {
+      "binary": "fluids_radiation_render",
+      "module": "equilibrium_observations"
+    },
+    "equilibrium_playback": {
+      "binary": "fluids_radiation_render",
+      "module": "equilibrium_playback"
+    },
+    "equilibrium_rocket": {
+      "binary": "legacy_regression",
+      "module": "equilibrium_rocket"
+    },
+    "equilibrium_sensitivity": {
+      "binary": "fluids_radiation_render",
+      "module": "equilibrium_sensitivity"
+    },
+    "evaporating_liquid_gas": {
+      "binary": "legacy_regression",
+      "module": "evaporating_liquid_gas"
+    },
+    "exterior_observer": {
+      "binary": "coupled_misc",
+      "module": "exterior_observer"
+    },
+    "felt_hammer_island": {
+      "binary": "coupled_misc",
+      "module": "felt_hammer_island"
+    },
+    "finite_plastic_enthalpy": {
+      "binary": "structural_frames_solids",
+      "module": "finite_plastic_enthalpy"
+    },
+    "finite_porous_enthalpy": {
+      "binary": "structural_frames_solids",
+      "module": "finite_porous_enthalpy"
+    },
+    "finite_solid": {
+      "binary": "structural_frames_solids",
+      "module": "finite_solid"
+    },
+    "finite_thermoelastic_coefficients": {
+      "binary": "structural_frames_solids",
+      "module": "finite_thermoelastic_coefficients"
+    },
+    "flue_aperture_flow_tap": {
+      "binary": "acoustics_wind_flue",
+      "module": "flue_aperture_flow_tap"
+    },
+    "flue_contraction": {
+      "binary": "acoustics_wind_flue",
+      "module": "flue_contraction"
+    },
+    "flue_gates": {
+      "binary": "acoustics_wind_flue",
+      "module": "flue_gates"
+    },
+    "flue_jet_phase": {
+      "binary": "acoustics_wind_flue",
+      "module": "flue_jet_phase"
+    },
+    "flue_nolle_loop": {
+      "binary": "acoustics_wind_flue",
+      "module": "flue_nolle_loop"
+    },
+    "flue_upstream_airway": {
+      "binary": "acoustics_wind_flue",
+      "module": "flue_upstream_airway"
+    },
+    "flue_window_mass": {
+      "binary": "acoustics_wind_flue",
+      "module": "flue_window_mass"
+    },
+    "flue_windway": {
+      "binary": "acoustics_wind_flue",
+      "module": "flue_windway"
+    },
+    "fluid_region_acoustics": {
+      "binary": "fluids_radiation_render",
+      "module": "fluid_region_acoustics"
+    },
+    "flute_d4_forced_jet_momentum_card": {
+      "binary": "acoustics_wind_flue",
+      "module": "flute_d4_forced_jet_momentum_card"
+    },
+    "flute_d4_onset_card": {
+      "binary": "acoustics_wind_flue",
+      "module": "flute_d4_onset_card"
+    },
+    "flute_g4_extrap_card": {
+      "binary": "acoustics_wind_flue",
+      "module": "flute_g4_extrap_card"
+    },
+    "force_program": {
+      "binary": "adhesive_contact_friction",
+      "module": "force_program"
+    },
+    "force_schedule": {
+      "binary": "coupled_misc",
+      "module": "force_schedule"
+    },
+    "forced_jet_exit_card": {
+      "binary": "coupled_misc",
+      "module": "forced_jet_exit_card"
+    },
+    "fractional_flue": {
+      "binary": "acoustics_wind_flue",
+      "module": "fractional_flue"
+    },
+    "fractional_tubes": {
+      "binary": "acoustics_wind_flue",
+      "module": "fractional_tubes"
+    },
+    "fractional_viscothermal": {
+      "binary": "acoustics_wind_flue",
+      "module": "fractional_viscothermal"
+    },
+    "frame_assembly_thermal": {
+      "binary": "structural_frames_solids",
+      "module": "frame_assembly_thermal"
+    },
+    "frame_electrical_thermal": {
+      "binary": "structural_frames_solids",
+      "module": "frame_electrical_thermal"
+    },
+    "frame_enthalpy": {
+      "binary": "legacy_regression",
+      "module": "frame_enthalpy"
+    },
+    "frame_fluid_regions": {
+      "binary": "structural_frames_solids",
+      "module": "frame_fluid_regions"
+    },
+    "frame_laminate_enthalpy": {
+      "binary": "legacy_regression",
+      "module": "frame_laminate_enthalpy"
+    },
+    "frame_vibration": {
+      "binary": "structural_frames_solids",
+      "module": "frame_vibration"
+    },
+    "frame_vibration_material": {
+      "binary": "structural_frames_solids",
+      "module": "frame_vibration_material"
+    },
+    "frame_vibration_thermal": {
+      "binary": "structural_frames_solids",
+      "module": "frame_vibration_thermal"
+    },
+    "free_surface_wall": {
+      "binary": "legacy_regression",
+      "module": "free_surface_wall"
+    },
+    "friction_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "friction_heat"
+    },
+    "friction_heat_flash": {
+      "binary": "adhesive_contact_friction",
+      "module": "friction_heat_flash"
+    },
+    "friction_heat_moving": {
+      "binary": "adhesive_contact_friction",
+      "module": "friction_heat_moving"
+    },
+    "friction_heat_moving_entropy": {
+      "binary": "adhesive_contact_friction",
+      "module": "friction_heat_moving_entropy"
+    },
+    "friction_heat_moving_partial_slip": {
+      "binary": "adhesive_contact_friction",
+      "module": "friction_heat_moving_partial_slip"
+    },
+    "friction_heat_moving_trajectory": {
+      "binary": "adhesive_contact_friction",
+      "module": "friction_heat_moving_trajectory"
+    },
+    "friction_heat_third_body": {
+      "binary": "adhesive_contact_friction",
+      "module": "friction_heat_third_body"
+    },
+    "friction_heat_third_body_entropy": {
+      "binary": "adhesive_contact_friction",
+      "module": "friction_heat_third_body_entropy"
+    },
+    "gas_direction_amount": {
+      "binary": "fluids_radiation_render",
+      "module": "gas_direction_amount"
+    },
+    "gas_direction_amount_forced_jet": {
+      "binary": "fluids_radiation_render",
+      "module": "gas_direction_amount_forced_jet"
+    },
+    "gas_piston_graph": {
+      "binary": "fluids_radiation_render",
+      "module": "gas_piston_graph"
+    },
+    "gas_source_packet": {
+      "binary": "fluids_radiation_render",
+      "module": "gas_source_packet"
+    },
+    "gesture_schedule": {
+      "binary": "coupled_misc",
+      "module": "gesture_schedule"
+    },
+    "glue_interface": {
+      "binary": "coupled_misc",
+      "module": "glue_interface"
+    },
+    "gt_s1_plate_radiation_q": {
+      "binary": "coupled_misc",
+      "module": "gt_s1_plate_radiation_q"
+    },
+    "guitar_body_gate": {
+      "binary": "strings_plates_percussion",
+      "module": "guitar_body_gate"
+    },
+    "harmonic_pressure": {
+      "binary": "modal_coupled",
+      "module": "harmonic_pressure"
+    },
+    "harmonic_pressure_frames": {
+      "binary": "modal_coupled",
+      "module": "harmonic_pressure_frames"
+    },
+    "harmonic_winding_heat": {
+      "binary": "electrothermal_circuits",
+      "module": "harmonic_winding_heat"
+    },
+    "hb_gates": {
+      "binary": "coupled_misc",
+      "module": "hb_gates"
+    },
+    "heated_constrained_section": {
+      "binary": "conduction_enthalpy_area",
+      "module": "heated_constrained_section"
+    },
+    "heated_section_multirate": {
+      "binary": "conduction_enthalpy_area",
+      "module": "heated_section_multirate"
+    },
+    "heterogeneous_acoustics": {
+      "binary": "coupled_misc",
+      "module": "heterogeneous_acoustics"
+    },
+    "hex_plastic_enthalpy": {
+      "binary": "coupled_misc",
+      "module": "hex_plastic_enthalpy"
+    },
+    "hysteretic_dielectric_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "hysteretic_dielectric_enthalpy"
+    },
+    "hysteretic_eddy_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "hysteretic_eddy_enthalpy"
+    },
+    "hysteretic_induction_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "hysteretic_induction_enthalpy"
+    },
+    "hysteretic_winding_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "hysteretic_winding_enthalpy"
+    },
+    "impact_graph": {
+      "binary": "impact_graph",
+      "module": ""
+    },
+    "impact_stationary": {
+      "binary": "adhesive_contact_friction",
+      "module": "impact_stationary"
+    },
+    "incandescent": {
+      "binary": "legacy_regression",
+      "module": "incandescent"
+    },
+    "induction_motor_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "induction_motor_enthalpy"
+    },
+    "inelastic_impact": {
+      "binary": "coupled_misc",
+      "module": "inelastic_impact"
+    },
+    "integrator_warping_audit": {
+      "binary": "coupled_misc",
+      "module": "integrator_warping_audit"
+    },
+    "interference_film_heating": {
+      "binary": "legacy_regression",
+      "module": "interference_film_heating"
+    },
+    "ionized_wave_heating": {
+      "binary": "legacy_regression",
+      "module": "ionized_wave_heating"
+    },
+    "iqn_ils": {
+      "binary": "coupled_misc",
+      "module": "iqn_ils"
+    },
+    "isostatic_contact_preload": {
+      "binary": "coupled_misc",
+      "module": "isostatic_contact_preload"
+    },
+    "jet_forcing_area_card": {
+      "binary": "acoustics_wind_flue",
+      "module": "jet_forcing_area_card"
+    },
+    "jet_length_track": {
+      "binary": "acoustics_wind_flue",
+      "module": "jet_length_track"
+    },
+    "jet_spreading_card": {
+      "binary": "acoustics_wind_flue",
+      "module": "jet_spreading_card"
+    },
+    "jet_swing_limit_card": {
+      "binary": "acoustics_wind_flue",
+      "module": "jet_swing_limit_card"
+    },
+    "joint_friction_heat": {
+      "binary": "coupled_misc",
+      "module": "joint_friction_heat"
+    },
+    "joint_friction_heat_trajectory": {
+      "binary": "coupled_misc",
+      "module": "joint_friction_heat_trajectory"
+    },
+    "joint_stiction_heat": {
+      "binary": "coupled_misc",
+      "module": "joint_stiction_heat"
+    },
+    "laminate_harmonic_heat": {
+      "binary": "legacy_regression",
+      "module": "laminate_harmonic_heat"
+    },
+    "laminate_thermal": {
+      "binary": "legacy_regression",
+      "module": "laminate_thermal"
+    },
+    "laminate_thermal_dynamic": {
+      "binary": "legacy_regression",
+      "module": "laminate_thermal_dynamic"
+    },
+    "laminate_thermal_dynamic_softening": {
+      "binary": "legacy_regression",
+      "module": "laminate_thermal_dynamic_softening"
+    },
+    "laminate_thermoelastic": {
+      "binary": "legacy_regression",
+      "module": "laminate_thermoelastic"
+    },
+    "laminate_thermoelastic_softening": {
+      "binary": "legacy_regression",
+      "module": "laminate_thermoelastic_softening"
+    },
+    "layered_wave_heating": {
+      "binary": "legacy_regression",
+      "module": "layered_wave_heating"
+    },
+    "layered_wave_photoelectric": {
+      "binary": "legacy_regression",
+      "module": "layered_wave_photoelectric"
+    },
+    "linear_impact": {
+      "binary": "modal_coupled",
+      "module": "linear_impact"
+    },
+    "liquid_transfer": {
+      "binary": "legacy_regression",
+      "module": "liquid_transfer"
+    },
+    "listening_receipt_mint": {
+      "binary": "coupled_misc",
+      "module": "listening_receipt_mint"
+    },
+    "loaded_free_bar": {
+      "binary": "coupled_misc",
+      "module": "loaded_free_bar"
+    },
+    "magnetostrictive": {
+      "binary": "coupled_misc",
+      "module": "magnetostrictive"
+    },
+    "matched_evanescent": {
+      "binary": "coupled_misc",
+      "module": "matched_evanescent"
+    },
+    "material_arms": {
+      "binary": "modal_coupled",
+      "module": "material_arms"
+    },
+    "material_bow_interface": {
+      "binary": "strings_plates_percussion",
+      "module": "material_bow_interface"
+    },
+    "material_bridge": {
+      "binary": "modal_coupled",
+      "module": "material_bridge"
+    },
+    "material_capacitor_motion": {
+      "binary": "modal_coupled",
+      "module": "material_capacitor_motion"
+    },
+    "material_circuit": {
+      "binary": "modal_coupled",
+      "module": "material_circuit"
+    },
+    "material_circuit_capacitance": {
+      "binary": "modal_coupled",
+      "module": "material_circuit_capacitance"
+    },
+    "material_circuit_capacitance_block_rebind": {
+      "binary": "modal_coupled",
+      "module": "material_circuit_capacitance_block_rebind"
+    },
+    "material_circuit_capacitance_blocks": {
+      "binary": "modal_coupled",
+      "module": "material_circuit_capacitance_blocks"
+    },
+    "material_circuit_conductivity": {
+      "binary": "modal_coupled",
+      "module": "material_circuit_conductivity"
+    },
+    "material_circuit_contacts": {
+      "binary": "modal_coupled",
+      "module": "material_circuit_contacts"
+    },
+    "material_circuit_inductance": {
+      "binary": "modal_coupled",
+      "module": "material_circuit_inductance"
+    },
+    "material_circuit_surface": {
+      "binary": "modal_coupled",
+      "module": "material_circuit_surface"
+    },
+    "material_contact_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "material_contact_heat"
+    },
+    "material_contact_motion": {
+      "binary": "adhesive_contact_friction",
+      "module": "material_contact_motion"
+    },
+    "material_dielectric_capacitance": {
+      "binary": "modal_coupled",
+      "module": "material_dielectric_capacitance"
+    },
+    "material_duct_wall": {
+      "binary": "strings_plates_percussion",
+      "module": "material_duct_wall"
+    },
+    "material_exchange_network": {
+      "binary": "modal_coupled",
+      "module": "material_exchange_network"
+    },
+    "material_field_storage": {
+      "binary": "modal_coupled",
+      "module": "material_field_storage"
+    },
+    "material_field_support": {
+      "binary": "modal_coupled",
+      "module": "material_field_support"
+    },
+    "material_film_heat": {
+      "binary": "modal_coupled",
+      "module": "material_film_heat"
+    },
+    "material_gas_walls": {
+      "binary": "modal_coupled",
+      "module": "material_gas_walls"
+    },
+    "material_heat_network": {
+      "binary": "modal_coupled",
+      "module": "material_heat_network"
+    },
+    "material_immersed": {
+      "binary": "legacy_regression",
+      "module": "material_immersed"
+    },
+    "material_immersed_ellipsoid": {
+      "binary": "legacy_regression",
+      "module": "material_immersed_ellipsoid"
+    },
+    "material_immersed_settling": {
+      "binary": "legacy_regression",
+      "module": "material_immersed_settling"
+    },
+    "material_impact": {
+      "binary": "adhesive_contact_friction",
+      "module": "material_impact"
+    },
+    "material_implicit_contact": {
+      "binary": "modal_coupled",
+      "module": "material_implicit_contact"
+    },
+    "material_inductor_motion": {
+      "binary": "modal_coupled",
+      "module": "material_inductor_motion"
+    },
+    "material_ingress": {
+      "binary": "modal_coupled",
+      "module": "material_ingress"
+    },
+    "material_latent_conduction": {
+      "binary": "modal_coupled",
+      "module": "material_latent_conduction"
+    },
+    "material_magnetic_coupling": {
+      "binary": "modal_coupled",
+      "module": "material_magnetic_coupling"
+    },
+    "material_mechanical_acoustics": {
+      "binary": "modal_coupled",
+      "module": "material_mechanical_acoustics"
+    },
+    "material_modal_valve": {
+      "binary": "modal_coupled",
+      "module": "material_modal_valve"
+    },
+    "material_multi_bow": {
+      "binary": "strings_plates_percussion",
+      "module": "material_multi_bow"
+    },
+    "material_plate_chart_bank": {
+      "binary": "strings_plates_percussion",
+      "module": "material_plate_chart_bank"
+    },
+    "material_relaxation_heat": {
+      "binary": "modal_coupled",
+      "module": "material_relaxation_heat"
+    },
+    "material_source_consumers": {
+      "binary": "modal_coupled",
+      "module": "material_source_consumers"
+    },
+    "material_string_bank": {
+      "binary": "strings_plates_percussion",
+      "module": "material_string_bank"
+    },
+    "material_string_nonlinear": {
+      "binary": "strings_plates_percussion",
+      "module": "material_string_nonlinear"
+    },
+    "material_string_relaxation": {
+      "binary": "strings_plates_percussion",
+      "module": "material_string_relaxation"
+    },
+    "material_string_torsion": {
+      "binary": "strings_plates_percussion",
+      "module": "material_string_torsion"
+    },
+    "material_supported_strings": {
+      "binary": "modal_coupled",
+      "module": "material_supported_strings"
+    },
+    "material_valve_assembly": {
+      "binary": "strings_plates_percussion",
+      "module": "material_valve_assembly"
+    },
+    "measured_string_bank": {
+      "binary": "coupled_misc",
+      "module": "measured_string_bank"
+    },
+    "membrane_impact": {
+      "binary": "strings_plates_percussion",
+      "module": "membrane_impact"
+    },
+    "membrane_thermal": {
+      "binary": "legacy_regression",
+      "module": "membrane_thermal"
+    },
+    "modal_aperture": {
+      "binary": "acoustics_wind_flue",
+      "module": "modal_aperture"
+    },
+    "modal_articulated_impacts": {
+      "binary": "modal_coupled",
+      "module": "modal_articulated_impacts"
+    },
+    "modal_cavity_impact": {
+      "binary": "acoustics_wind_flue",
+      "module": "modal_cavity_impact"
+    },
+    "modal_contact": {
+      "binary": "modal_coupled",
+      "module": "modal_contact"
+    },
+    "modal_contact_coulomb": {
+      "binary": "modal_coupled",
+      "module": "modal_contact_coulomb"
+    },
+    "modal_contact_friction": {
+      "binary": "modal_coupled",
+      "module": "modal_contact_friction"
+    },
+    "modal_contact_preload": {
+      "binary": "modal_coupled",
+      "module": "modal_contact_preload"
+    },
+    "modal_coupling": {
+      "binary": "modal_coupled",
+      "module": "modal_coupling"
+    },
+    "modal_free_mass": {
+      "binary": "modal_coupled",
+      "module": "modal_free_mass"
+    },
+    "modal_friction": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_friction"
+    },
+    "modal_friction_geometry": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_friction_geometry"
+    },
+    "modal_friction_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_friction_heat"
+    },
+    "modal_friction_heat_moving": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_friction_heat_moving"
+    },
+    "modal_friction_heat_third_body": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_friction_heat_third_body"
+    },
+    "modal_friction_interface": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_friction_interface"
+    },
+    "modal_friction_schelleng": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_friction_schelleng"
+    },
+    "modal_frictional_impacts": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_frictional_impacts"
+    },
+    "modal_impact": {
+      "binary": "modal_coupled",
+      "module": "modal_impact"
+    },
+    "modal_impacts": {
+      "binary": "modal_coupled",
+      "module": "modal_impacts"
+    },
+    "modal_material_composition": {
+      "binary": "modal_coupled",
+      "module": "modal_material_composition"
+    },
+    "modal_multi_contact": {
+      "binary": "modal_coupled",
+      "module": "modal_multi_contact"
+    },
+    "modal_multi_friction": {
+      "binary": "adhesive_contact_friction",
+      "module": "modal_multi_friction"
+    },
+    "modal_multi_tangential": {
+      "binary": "modal_coupled",
+      "module": "modal_multi_tangential"
+    },
+    "modal_planar_tangential": {
+      "binary": "modal_coupled",
+      "module": "modal_planar_tangential"
+    },
+    "modal_rigid_impacts": {
+      "binary": "modal_coupled",
+      "module": "modal_rigid_impacts"
+    },
+    "modal_slit_closure": {
+      "binary": "modal_coupled",
+      "module": "modal_slit_closure"
+    },
+    "modal_tangential": {
+      "binary": "modal_coupled",
+      "module": "modal_tangential"
+    },
+    "modal_workspace": {
+      "binary": "modal_coupled",
+      "module": "modal_workspace"
+    },
+    "modalid_qp": {
+      "binary": "modal_coupled",
+      "module": "modalid_qp"
+    },
+    "moisture": {
+      "binary": "legacy_regression",
+      "module": "moisture"
+    },
+    "molecular_heating": {
+      "binary": "legacy_regression",
+      "module": "molecular_heating"
+    },
+    "molecular_reed_performance": {
+      "binary": "coupled_misc",
+      "module": "molecular_reed_performance"
+    },
+    "molecular_shear": {
+      "binary": "legacy_regression",
+      "module": "molecular_shear"
+    },
+    "momentum_drive_card": {
+      "binary": "coupled_misc",
+      "module": "momentum_drive_card"
+    },
+    "motor_enthalpy": {
+      "binary": "coupled_misc",
+      "module": "motor_enthalpy"
+    },
+    "moving_force_field": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_force_field"
+    },
+    "moving_gas_boundary": {
+      "binary": "legacy_regression",
+      "module": "moving_gas_boundary"
+    },
+    "moving_monopole_field": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_monopole_field"
+    },
+    "moving_monopole_no_alloc": {
+      "binary": "moving_monopole_no_alloc",
+      "module": ""
+    },
+    "moving_pressure_frames": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_pressure_frames"
+    },
+    "moving_pressure_history": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_pressure_history"
+    },
+    "moving_quadrupole_fields": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_quadrupole_fields"
+    },
+    "moving_quadrupole_pcm": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_quadrupole_pcm"
+    },
+    "moving_receiver_force_field": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_receiver_force_field"
+    },
+    "moving_receiver_pressure": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_receiver_pressure"
+    },
+    "moving_reflected_quadrupole": {
+      "binary": "fluids_radiation_render",
+      "module": "moving_reflected_quadrupole"
+    },
+    "multiple_capillary_modal": {
+      "binary": "coupled_misc",
+      "module": "multiple_capillary_modal"
+    },
+    "music_render_attached_gas": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_attached_gas"
+    },
+    "music_render_cli": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_cli"
+    },
+    "music_render_contact": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_contact"
+    },
+    "music_render_coupled": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_coupled"
+    },
+    "music_render_decimated": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_decimated"
+    },
+    "music_render_dg_steady": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_dg_steady"
+    },
+    "music_render_ensemble": {
+      "binary": "strings_plates_percussion",
+      "module": "music_render_ensemble"
+    },
+    "music_render_free_mass": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_free_mass"
+    },
+    "music_render_friction": {
+      "binary": "strings_plates_percussion",
+      "module": "music_render_friction"
+    },
+    "music_render_modal_gas": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_modal_gas"
+    },
+    "music_render_model": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_model"
+    },
+    "music_render_multi_contact": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_multi_contact"
+    },
+    "music_render_plate": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_plate"
+    },
+    "music_render_preload": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_preload"
+    },
+    "music_render_stream": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_stream"
+    },
+    "music_render_supported_mass": {
+      "binary": "fluids_radiation_render",
+      "module": "music_render_supported_mass"
+    },
+    "music_render_wind": {
+      "binary": "acoustics_wind_flue",
+      "module": "music_render_wind"
+    },
+    "network_aperture": {
+      "binary": "coupled_misc",
+      "module": "network_aperture"
+    },
+    "nonlinear_eddy_enthalpy": {
+      "binary": "modal_coupled",
+      "module": "nonlinear_eddy_enthalpy"
+    },
+    "nonlinear_plate_basis": {
+      "binary": "modal_coupled",
+      "module": "nonlinear_plate_basis"
+    },
+    "nonlinear_plate_damping": {
+      "binary": "modal_coupled",
+      "module": "nonlinear_plate_damping"
+    },
+    "nonlinear_plate_radiation": {
+      "binary": "modal_coupled",
+      "module": "nonlinear_plate_radiation"
+    },
+    "nonlinear_plate_relaxation": {
+      "binary": "modal_coupled",
+      "module": "nonlinear_plate_relaxation"
+    },
+    "nonlinear_winding_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "nonlinear_winding_enthalpy"
+    },
+    "normal_viscous_duct_wall": {
+      "binary": "coupled_misc",
+      "module": "normal_viscous_duct_wall"
+    },
+    "normal_viscous_wall_updates": {
+      "binary": "coupled_misc",
+      "module": "normal_viscous_wall_updates"
+    },
+    "nsf_finite_reservoir": {
+      "binary": "coupled_misc",
+      "module": "nsf_finite_reservoir"
+    },
+    "nsf_reservoir_observation": {
+      "binary": "coupled_misc",
+      "module": "nsf_reservoir_observation"
+    },
+    "opposed_plate_aperture": {
+      "binary": "acoustics_wind_flue",
+      "module": "opposed_plate_aperture"
+    },
+    "orthotropic_duct_wall": {
+      "binary": "coupled_misc",
+      "module": "orthotropic_duct_wall"
+    },
+    "orthotropic_wind_input": {
+      "binary": "coupled_misc",
+      "module": "orthotropic_wind_input"
+    },
+    "outlet_mutual_card": {
+      "binary": "acoustics_wind_flue",
+      "module": "outlet_mutual_card"
+    },
+    "outlet_mutual_golden": {
+      "binary": "acoustics_wind_flue",
+      "module": "outlet_mutual_golden"
+    },
+    "pan_pipes_wlh_cards": {
+      "binary": "coupled_misc",
+      "module": "pan_pipes_wlh_cards"
+    },
+    "per_note_rule": {
+      "binary": "coupled_misc",
+      "module": "per_note_rule"
+    },
+    "percussion_impact": {
+      "binary": "strings_plates_percussion",
+      "module": "percussion_impact"
+    },
+    "phs_feedback_harmonics": {
+      "binary": "legacy_regression",
+      "module": "phs_feedback_harmonics"
+    },
+    "phs_forced_branch": {
+      "binary": "legacy_regression",
+      "module": "phs_forced_branch"
+    },
+    "phs_forced_feedback_harmonics": {
+      "binary": "legacy_regression",
+      "module": "phs_forced_feedback_harmonics"
+    },
+    "phs_forced_frequency": {
+      "binary": "legacy_regression",
+      "module": "phs_forced_frequency"
+    },
+    "phs_forced_parameter": {
+      "binary": "legacy_regression",
+      "module": "phs_forced_parameter"
+    },
+    "phs_forced_resonance": {
+      "binary": "legacy_regression",
+      "module": "phs_forced_resonance"
+    },
+    "phs_harmonic_acoustic": {
+      "binary": "coupled_misc",
+      "module": "phs_harmonic_acoustic"
+    },
+    "phs_harmonic_impedance": {
+      "binary": "legacy_regression",
+      "module": "phs_harmonic_impedance"
+    },
+    "phs_impedance_sideband": {
+      "binary": "legacy_regression",
+      "module": "phs_impedance_sideband"
+    },
+    "phs_power_resonance": {
+      "binary": "legacy_regression",
+      "module": "phs_power_resonance"
+    },
+    "phs_rational_boundary": {
+      "binary": "legacy_regression",
+      "module": "phs_rational_boundary"
+    },
+    "phs_rational_sideband": {
+      "binary": "legacy_regression",
+      "module": "phs_rational_sideband"
+    },
+    "phs_sideband": {
+      "binary": "legacy_regression",
+      "module": "phs_sideband"
+    },
+    "phs_variational_feedback": {
+      "binary": "legacy_regression",
+      "module": "phs_variational_feedback"
+    },
+    "phs_variational_shooting": {
+      "binary": "legacy_regression",
+      "module": "phs_variational_shooting"
+    },
+    "physical_duct_assembly": {
+      "binary": "coupled_misc",
+      "module": "physical_duct_assembly"
+    },
+    "physical_ode_duct_pressure": {
+      "binary": "coupled_misc",
+      "module": "physical_ode_duct_pressure"
+    },
+    "piano_gates": {
+      "binary": "strings_plates_percussion",
+      "module": "piano_gates"
+    },
+    "pickup_field": {
+      "binary": "coupled_misc",
+      "module": "pickup_field"
+    },
+    "piezoelectric": {
+      "binary": "electrothermal_circuits",
+      "module": "piezoelectric"
+    },
+    "piezoelectric_spatial": {
+      "binary": "electrothermal_circuits",
+      "module": "piezoelectric_spatial"
+    },
+    "planar_induction": {
+      "binary": "legacy_regression",
+      "module": "planar_induction"
+    },
+    "plastic_sliding_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "plastic_sliding_heat"
+    },
+    "plate_aperture": {
+      "binary": "acoustics_wind_flue",
+      "module": "plate_aperture"
+    },
+    "plate_impact": {
+      "binary": "legacy_regression",
+      "module": "plate_impact"
+    },
+    "plate_render": {
+      "binary": "strings_plates_percussion",
+      "module": "plate_render"
+    },
+    "plate_sustained": {
+      "binary": "legacy_regression",
+      "module": "plate_sustained"
+    },
+    "plate_tones": {
+      "binary": "strings_plates_percussion",
+      "module": "plate_tones"
+    },
+    "plate_valve_finite_heat": {
+      "binary": "strings_plates_percussion",
+      "module": "plate_valve_finite_heat"
+    },
+    "porous_coherent_heating": {
+      "binary": "legacy_regression",
+      "module": "porous_coherent_heating"
+    },
+    "porous_feedback_covariance": {
+      "binary": "legacy_regression",
+      "module": "porous_feedback_covariance"
+    },
+    "porous_feedback_spectrum": {
+      "binary": "legacy_regression",
+      "module": "porous_feedback_spectrum"
+    },
+    "porous_heating": {
+      "binary": "legacy_regression",
+      "module": "porous_heating"
+    },
+    "porous_heating_feedback": {
+      "binary": "legacy_regression",
+      "module": "porous_heating_feedback"
+    },
+    "porous_interior": {
+      "binary": "fluids_radiation_render",
+      "module": "porous_interior"
+    },
+    "porous_momentum": {
+      "binary": "legacy_regression",
+      "module": "porous_momentum"
+    },
+    "porous_oblique_heating": {
+      "binary": "legacy_regression",
+      "module": "porous_oblique_heating"
+    },
+    "porous_rotor": {
+      "binary": "legacy_regression",
+      "module": "porous_rotor"
+    },
+    "port_identity": {
+      "binary": "modal_coupled",
+      "module": "port_identity"
+    },
+    "port_schema_adoption": {
+      "binary": "modal_coupled",
+      "module": "port_schema_adoption"
+    },
+    "port_spectrum": {
+      "binary": "legacy_regression",
+      "module": "port_spectrum"
+    },
+    "power_law_film_heat": {
+      "binary": "coupled_misc",
+      "module": "power_law_film_heat"
+    },
+    "preloaded_harmonics": {
+      "binary": "legacy_regression",
+      "module": "preloaded_harmonics"
+    },
+    "prepared_impact": {
+      "binary": "strings_plates_percussion",
+      "module": "prepared_impact"
+    },
+    "prepared_nonlinear_plate": {
+      "binary": "prepared_nonlinear_plate",
+      "module": ""
+    },
+    "preset_cards": {
+      "binary": "coupled_misc",
+      "module": "preset_cards"
+    },
+    "pressure_driven_gas": {
+      "binary": "coupled_misc",
+      "module": "pressure_driven_gas"
+    },
+    "pressure_ensemble": {
+      "binary": "fluids_radiation_render",
+      "module": "pressure_ensemble"
+    },
+    "rational_modal_analysis": {
+      "binary": "coupled_misc",
+      "module": "rational_modal_analysis"
+    },
+    "rational_modal_mixed": {
+      "binary": "coupled_misc",
+      "module": "rational_modal_mixed"
+    },
+    "reactive_isobaric": {
+      "binary": "fluids_radiation_render",
+      "module": "reactive_isobaric"
+    },
+    "reactive_isobaric_heat": {
+      "binary": "fluids_radiation_render",
+      "module": "reactive_isobaric_heat"
+    },
+    "reactive_liquid_gas": {
+      "binary": "legacy_regression",
+      "module": "reactive_liquid_gas"
+    },
+    "reactive_mechanism": {
+      "binary": "fluids_radiation_render",
+      "module": "reactive_mechanism"
+    },
+    "reactive_moving_gas": {
+      "binary": "fluids_radiation_render",
+      "module": "reactive_moving_gas"
+    },
+    "reactive_subcycling": {
+      "binary": "fluids_radiation_render",
+      "module": "reactive_subcycling"
+    },
+    "reciprocal_cavity": {
+      "binary": "acoustics_wind_flue",
+      "module": "reciprocal_cavity"
+    },
+    "reed_gas_mixture": {
+      "binary": "acoustics_wind_flue",
+      "module": "reed_gas_mixture"
+    },
+    "reed_newton_fusion": {
+      "binary": "acoustics_wind_flue",
+      "module": "reed_newton_fusion"
+    },
+    "reed_performance": {
+      "binary": "acoustics_wind_flue",
+      "module": "reed_performance"
+    },
+    "reflected_moving_receiver_pressure": {
+      "binary": "coupled_misc",
+      "module": "reflected_moving_receiver_pressure"
+    },
+    "reflected_pressure_history": {
+      "binary": "coupled_misc",
+      "module": "reflected_pressure_history"
+    },
+    "regional_network": {
+      "binary": "coupled_misc",
+      "module": "regional_network"
+    },
+    "relative_acoustic_history": {
+      "binary": "coupled_misc",
+      "module": "relative_acoustic_history"
+    },
+    "relative_doppler_history": {
+      "binary": "coupled_misc",
+      "module": "relative_doppler_history"
+    },
+    "render_blocks": {
+      "binary": "fluids_radiation_render",
+      "module": "render_blocks"
+    },
+    "render_budget_lane": {
+      "binary": "fluids_radiation_render",
+      "module": "render_budget_lane"
+    },
+    "render_no_alloc": {
+      "binary": "render_no_alloc",
+      "module": ""
+    },
+    "render_schedule": {
+      "binary": "fluids_radiation_render",
+      "module": "render_schedule"
+    },
+    "rigid_acoustic_history": {
+      "binary": "structural_frames_solids",
+      "module": "rigid_acoustic_history"
+    },
+    "rigid_caloric_contact": {
+      "binary": "legacy_regression",
+      "module": "rigid_caloric_contact"
+    },
+    "rigid_caloric_network": {
+      "binary": "legacy_regression",
+      "module": "rigid_caloric_network"
+    },
+    "rigid_cohesive": {
+      "binary": "adhesive_contact_friction",
+      "module": "rigid_cohesive"
+    },
+    "rigid_cohesive_friction": {
+      "binary": "adhesive_contact_friction",
+      "module": "rigid_cohesive_friction"
+    },
+    "rigid_damping_heat": {
+      "binary": "legacy_regression",
+      "module": "rigid_damping_heat"
+    },
+    "rigid_directional_heat": {
+      "binary": "structural_frames_solids",
+      "module": "rigid_directional_heat"
+    },
+    "rigid_friction_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "rigid_friction_heat"
+    },
+    "rigid_friction_heat_network": {
+      "binary": "adhesive_contact_friction",
+      "module": "rigid_friction_heat_network"
+    },
+    "rigid_layer_contact": {
+      "binary": "structural_frames_solids",
+      "module": "rigid_layer_contact"
+    },
+    "rigid_liquid_release": {
+      "binary": "legacy_regression",
+      "module": "rigid_liquid_release"
+    },
+    "rigid_mindlin_heat": {
+      "binary": "structural_frames_solids",
+      "module": "rigid_mindlin_heat"
+    },
+    "rod_axial_relaxation": {
+      "binary": "legacy_regression",
+      "module": "rod_axial_relaxation"
+    },
+    "rod_motion": {
+      "binary": "legacy_regression",
+      "module": "rod_motion"
+    },
+    "rod_motion_fatigue": {
+      "binary": "legacy_regression",
+      "module": "rod_motion_fatigue"
+    },
+    "rolling_friction_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "rolling_friction_heat"
+    },
+    "rotor_enthalpy": {
+      "binary": "coupled_misc",
+      "module": "rotor_enthalpy"
+    },
+    "scenario_magnetic": {
+      "binary": "legacy_regression",
+      "module": "scenario_magnetic"
+    },
+    "scenario_open_boundary": {
+      "binary": "legacy_regression",
+      "module": "scenario_open_boundary"
+    },
+    "scenario_pressure": {
+      "binary": "legacy_regression",
+      "module": "scenario_pressure"
+    },
+    "scenario_sensor": {
+      "binary": "legacy_regression",
+      "module": "scenario_sensor"
+    },
+    "scenario_velocity": {
+      "binary": "legacy_regression",
+      "module": "scenario_velocity"
+    },
+    "scenario_wall_velocity": {
+      "binary": "legacy_regression",
+      "module": "scenario_wall_velocity"
+    },
+    "selector_gates": {
+      "binary": "coupled_misc",
+      "module": "selector_gates"
+    },
+    "shared_cavity_impulse": {
+      "binary": "coupled_misc",
+      "module": "shared_cavity_impulse"
+    },
+    "sheet_plate": {
+      "binary": "strings_plates_percussion",
+      "module": "sheet_plate"
+    },
+    "shell_solid_crosscheck": {
+      "binary": "structural_frames_solids",
+      "module": "shell_solid_crosscheck"
+    },
+    "shell_solid_ties": {
+      "binary": "structural_frames_solids",
+      "module": "shell_solid_ties"
+    },
+    "simplification_equivalence": {
+      "binary": "coupled_misc",
+      "module": "simplification_equivalence"
+    },
+    "sliding_film_heat": {
+      "binary": "adhesive_contact_friction",
+      "module": "sliding_film_heat"
+    },
+    "slit_channel": {
+      "binary": "acoustics_wind_flue",
+      "module": "slit_channel"
+    },
+    "solid_creep_enthalpy": {
+      "binary": "structural_frames_solids",
+      "module": "solid_creep_enthalpy"
+    },
+    "solid_creep_plastic_enthalpy": {
+      "binary": "structural_frames_solids",
+      "module": "solid_creep_plastic_enthalpy"
+    },
+    "solid_enthalpy": {
+      "binary": "structural_frames_solids",
+      "module": "solid_enthalpy"
+    },
+    "solid_fidelity": {
+      "binary": "structural_frames_solids",
+      "module": "solid_fidelity"
+    },
+    "solid_gravity": {
+      "binary": "structural_frames_solids",
+      "module": "solid_gravity"
+    },
+    "solid_plastic_enthalpy": {
+      "binary": "legacy_regression",
+      "module": "solid_plastic_enthalpy"
+    },
+    "solid_plastic_material_transport": {
+      "binary": "structural_frames_solids",
+      "module": "solid_plastic_material_transport"
+    },
+    "solid_rational": {
+      "binary": "legacy_regression",
+      "module": "solid_rational"
+    },
+    "solid_reactive_gas": {
+      "binary": "structural_frames_solids",
+      "module": "solid_reactive_gas"
+    },
+    "sparse_phs": {
+      "binary": "coupled_misc",
+      "module": "sparse_phs"
+    },
+    "spatial_conduction_enthalpy": {
+      "binary": "conduction_enthalpy_area",
+      "module": "spatial_conduction_enthalpy"
+    },
+    "spatial_conduction_mechanical": {
+      "binary": "conduction_enthalpy_area",
+      "module": "spatial_conduction_mechanical"
+    },
+    "spatial_induction_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "spatial_induction_enthalpy"
+    },
+    "spatial_induction_rotor": {
+      "binary": "electrothermal_circuits",
+      "module": "spatial_induction_rotor"
+    },
+    "spatial_induction_vibration": {
+      "binary": "legacy_regression",
+      "module": "spatial_induction_vibration"
+    },
+    "spatial_induction_winding_enthalpy": {
+      "binary": "electrothermal_circuits",
+      "module": "spatial_induction_winding_enthalpy"
+    },
+    "spatial_solid_enthalpy": {
+      "binary": "modal_coupled",
+      "module": "spatial_solid_enthalpy"
+    },
+    "sphere_plane_friction_heat": {
+      "binary": "coupled_misc",
+      "module": "sphere_plane_friction_heat"
+    },
+    "stationary_equilibrium": {
+      "binary": "coupled_misc",
+      "module": "stationary_equilibrium"
+    },
+    "stokes_motion": {
+      "binary": "legacy_stokes_motion",
+      "module": "stokes_motion"
+    },
+    "stokes_motion_heat": {
+      "binary": "legacy_stokes_motion",
+      "module": "stokes_motion_heat"
+    },
+    "stress_quadrupole_scattering": {
+      "binary": "coupled_misc",
+      "module": "stress_quadrupole_scattering"
+    },
+    "string_specimen": {
+      "binary": "strings_plates_percussion",
+      "module": "string_specimen"
+    },
+    "strip_enthalpy": {
+      "binary": "legacy_regression",
+      "module": "strip_enthalpy"
+    },
+    "strip_enthalpy_growth": {
+      "binary": "legacy_regression",
+      "module": "strip_enthalpy_growth"
+    },
+    "strip_material_transport": {
+      "binary": "legacy_regression",
+      "module": "strip_material_transport"
+    },
+    "sublimating_solid_gas": {
+      "binary": "legacy_regression",
+      "module": "sublimating_solid_gas"
+    },
+    "superfluid_caloric": {
+      "binary": "legacy_superfluid",
+      "module": "superfluid_caloric"
+    },
+    "superfluid_connection": {
+      "binary": "legacy_superfluid",
+      "module": "superfluid_connection"
+    },
+    "superfluid_counterflow": {
+      "binary": "legacy_superfluid",
+      "module": "superfluid_counterflow"
+    },
+    "superfluid_counterflow_pair": {
+      "binary": "legacy_superfluid",
+      "module": "superfluid_counterflow_pair"
+    },
+    "superfluid_heat": {
+      "binary": "legacy_superfluid",
+      "module": "superfluid_heat"
+    },
+    "superfluid_piston": {
+      "binary": "legacy_superfluid",
+      "module": "superfluid_piston"
+    },
+    "superfluid_piston_pair": {
+      "binary": "legacy_superfluid",
+      "module": "superfluid_piston_pair"
+    },
+    "superfluid_transport_dissipation": {
+      "binary": "legacy_superfluid",
+      "module": "superfluid_transport_dissipation"
+    },
+    "supported_free_preload": {
+      "binary": "coupled_misc",
+      "module": "supported_free_preload"
+    },
+    "tensor_material_prepared": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_material_prepared"
+    },
+    "tensor_material_prepared_affine": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_material_prepared_affine"
+    },
+    "tensor_material_prepared_rebind": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_material_prepared_rebind"
+    },
+    "tensor_material_prepared_tones": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_material_prepared_tones"
+    },
+    "tensor_material_source": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_material_source"
+    },
+    "tensor_shell_illumination": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_shell_illumination"
+    },
+    "tensor_shell_interior": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_shell_interior"
+    },
+    "tensor_shell_interior_exterior": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_shell_interior_exterior"
+    },
+    "tensor_shell_radiation": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_shell_radiation"
+    },
+    "tensor_shell_radiation_open": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_shell_radiation_open"
+    },
+    "tensor_solid": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_solid"
+    },
+    "tensor_solid_prepared": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_solid_prepared"
+    },
+    "tensor_solid_thermal": {
+      "binary": "structural_frames_solids",
+      "module": "tensor_solid_thermal"
+    },
+    "thermochemical_source_io": {
+      "binary": "conduction_enthalpy_area",
+      "module": "thermochemical_source_io"
+    },
+    "thermoplastic_feedback": {
+      "binary": "conduction_enthalpy_area",
+      "module": "thermoplastic_feedback"
+    },
+    "thermovisco_dynamics": {
+      "binary": "legacy_regression",
+      "module": "thermovisco_dynamics"
+    },
+    "tin_whistle_fl7a_cards": {
+      "binary": "coupled_misc",
+      "module": "tin_whistle_fl7a_cards"
+    },
+    "tone_hole_flange": {
+      "binary": "coupled_misc",
+      "module": "tone_hole_flange"
+    },
+    "transient_quadrupole_pcm": {
+      "binary": "coupled_misc",
+      "module": "transient_quadrupole_pcm"
+    },
+    "tribothermal": {
+      "binary": "legacy_regression",
+      "module": "tribothermal"
+    },
+    "two_sided_aperture": {
+      "binary": "acoustics_wind_flue",
+      "module": "two_sided_aperture"
+    },
+    "two_sided_pressure": {
+      "binary": "acoustics_wind_flue",
+      "module": "two_sided_pressure"
+    },
+    "two_sided_radiation_multirate": {
+      "binary": "acoustics_wind_flue",
+      "module": "two_sided_radiation_multirate"
+    },
+    "uniform_flow_trajectory_history": {
+      "binary": "fluids_radiation_render",
+      "module": "uniform_flow_trajectory_history"
+    },
+    "upper_row_forms": {
+      "binary": "coupled_misc",
+      "module": "upper_row_forms"
+    },
+    "vapor_bubble": {
+      "binary": "legacy_cavitation",
+      "module": "vapor_bubble"
+    },
+    "vibration_gates": {
+      "binary": "strings_plates_percussion",
+      "module": "vibration_gates"
+    },
+    "vibroacoustic_casebook": {
+      "binary": "strings_plates_percussion",
+      "module": "vibroacoustic_casebook"
+    },
+    "visco_membrane_thermal": {
+      "binary": "legacy_regression",
+      "module": "visco_membrane_thermal"
+    },
+    "viscoelastic_bond_source": {
+      "binary": "adhesive_contact_friction",
+      "module": "viscoelastic_bond_source"
+    },
+    "viscous_aperture": {
+      "binary": "acoustics_wind_flue",
+      "module": "viscous_aperture"
+    },
+    "vowel_gates": {
+      "binary": "acoustics_wind_flue",
+      "module": "vowel_gates"
+    },
+    "wall_film_thermal": {
+      "binary": "conduction_enthalpy_area",
+      "module": "wall_film_thermal"
+    },
+    "wav_stream": {
+      "binary": "fluids_radiation_render",
+      "module": "wav_stream"
+    },
+    "wind_junction_gate": {
+      "binary": "acoustics_wind_flue",
+      "module": "wind_junction_gate"
+    },
+    "wind_radiation_multirate": {
+      "binary": "acoustics_wind_flue",
+      "module": "wind_radiation_multirate"
+    },
+    "winding_enthalpy": {
+      "binary": "acoustics_wind_flue",
+      "module": "winding_enthalpy"
+    },
+    "wire_contact": {
+      "binary": "strings_plates_percussion",
+      "module": "wire_contact"
+    },
+    "xylophone_bar": {
+      "binary": "strings_plates_percussion",
+      "module": "xylophone_bar"
+    }
+  },
+  "fs-render": {
+    "metamorphic": {
+      "binary": "render_core",
+      "module": "metamorphic"
+    },
+    "motion": {
+      "binary": "render_core",
+      "module": "motion"
+    },
+    "render": {
+      "binary": "render_core",
+      "module": "render"
+    },
+    "camera": {
+      "binary": "render_charts",
+      "module": "camera"
+    },
+    "charts": {
+      "binary": "render_charts",
+      "module": "charts"
+    },
+    "coherent_diffraction": {
+      "binary": "render_charts",
+      "module": "coherent_diffraction"
+    },
+    "instances": {
+      "binary": "render_charts",
+      "module": "instances"
+    },
+    "adaptive_battery": {
+      "binary": "render_tracer",
+      "module": "adaptive_battery"
+    },
+    "aov_battery": {
+      "binary": "render_tracer",
+      "module": "aov_battery"
+    },
+    "aov_checkpoint_battery": {
+      "binary": "render_tracer",
+      "module": "aov_checkpoint_battery"
+    },
+    "checkpoint_battery": {
+      "binary": "render_tracer",
+      "module": "checkpoint_battery"
+    },
+    "dielectric_battery": {
+      "binary": "render_tracer",
+      "module": "dielectric_battery"
+    },
+    "lighting_battery": {
+      "binary": "render_tracer",
+      "module": "lighting_battery"
+    },
+    "thermal_surface": {
+      "binary": "render_tracer",
+      "module": "thermal_surface"
+    },
+    "tile_parallel_battery": {
+      "binary": "render_tracer",
+      "module": "tile_parallel_battery"
+    },
+    "tracer_battery": {
+      "binary": "render_tracer",
+      "module": "tracer_battery"
+    },
+    "sequential_asphere": {
+      "binary": "render_sequential_optics",
+      "module": "sequential_asphere"
+    },
+    "sequential_lens": {
+      "binary": "render_sequential_optics",
+      "module": "sequential_lens"
+    },
+    "sequential_lens_coatings": {
+      "binary": "render_sequential_optics",
+      "module": "sequential_lens_coatings"
+    },
+    "sequential_lens_focus": {
+      "binary": "render_sequential_optics",
+      "module": "sequential_lens_focus"
+    },
+    "sequential_lens_media": {
+      "binary": "render_sequential_optics",
+      "module": "sequential_lens_media"
+    },
+    "sequential_lens_polarization": {
+      "binary": "render_sequential_optics",
+      "module": "sequential_lens_polarization"
+    },
+    "photometric_fixtures": {
+      "binary": "render_photometry",
+      "module": "photometric_fixtures"
+    },
+    "photometric_image": {
+      "binary": "render_photometry",
+      "module": "photometric_image"
+    },
+    "photometric_media": {
+      "binary": "render_photometry",
+      "module": "photometric_media"
+    },
+    "photometric_path": {
+      "binary": "render_photometry",
+      "module": "photometric_path"
+    },
+    "photometry_battery": {
+      "binary": "render_photometry",
+      "module": "photometry_battery"
+    },
+    "absorbing_transport": {
+      "binary": "render_tracer_volumes",
+      "module": "absorbing_transport"
+    },
+    "scene_media": {
+      "binary": "render_tracer_volumes",
+      "module": "scene_media"
+    },
+    "volumes_battery": {
+      "binary": "volumes_battery",
+      "module": null
+    },
+    "diff_battery": {
+      "binary": "diff_battery",
+      "module": null
+    },
+    "free_surface": {
+      "binary": "free_surface",
+      "module": null
+    },
+    "material_geometry": {
+      "binary": "material_geometry",
+      "module": null
+    },
+    "optical_heating": {
+      "binary": "optical_heating",
+      "module": null
+    }
+  },
+  "fs-lbm": {
+    "boundary_dynamic_sgs": {
+      "binary": "lbm_core_boundaries",
+      "module": "boundary_dynamic_sgs"
+    },
+    "boundary_force_rebind3": {
+      "binary": "lbm_core_boundaries",
+      "module": "boundary_force_rebind3"
+    },
+    "boundary_forcing": {
+      "binary": "lbm_core_boundaries",
+      "module": "boundary_forcing"
+    },
+    "boundary_profiles": {
+      "binary": "lbm_core_boundaries",
+      "module": "boundary_profiles"
+    },
+    "boundary_sgs": {
+      "binary": "lbm_core_boundaries",
+      "module": "boundary_sgs"
+    },
+    "curved_boundaries3": {
+      "binary": "lbm_core_boundaries",
+      "module": "curved_boundaries3"
+    },
+    "curved_sgs": {
+      "binary": "lbm_core_boundaries",
+      "module": "curved_sgs"
+    },
+    "cylinder_re100": {
+      "binary": "lbm_core_boundaries",
+      "module": "cylinder_re100"
+    },
+    "d2q9_forcing": {
+      "binary": "lbm_core_boundaries",
+      "module": "d2q9_forcing"
+    },
+    "dev_diag": {
+      "binary": "lbm_core_boundaries",
+      "module": "dev_diag"
+    },
+    "extensions": {
+      "binary": "lbm_core_boundaries",
+      "module": "extensions"
+    },
+    "lbm": {
+      "binary": "lbm_core_boundaries",
+      "module": "lbm"
+    },
+    "native_pressure_profiles": {
+      "binary": "lbm_core_boundaries",
+      "module": "native_pressure_profiles"
+    },
+    "native_pressure_program": {
+      "binary": "lbm_core_boundaries",
+      "module": "native_pressure_program"
+    },
+    "perf_lane": {
+      "binary": "lbm_core_boundaries",
+      "module": "perf_lane"
+    },
+    "perf_model": {
+      "binary": "lbm_core_boundaries",
+      "module": "perf_model"
+    },
+    "pressure_driven2": {
+      "binary": "lbm_core_boundaries",
+      "module": "pressure_driven2"
+    },
+    "pressure_profiles": {
+      "binary": "lbm_core_boundaries",
+      "module": "pressure_profiles"
+    },
+    "regularized_collision": {
+      "binary": "lbm_core_boundaries",
+      "module": "regularized_collision"
+    },
+    "rest_wave_three_axes": {
+      "binary": "lbm_core_boundaries",
+      "module": "rest_wave_three_axes"
+    },
+    "sponge_reflection": {
+      "binary": "lbm_core_boundaries",
+      "module": "sponge_reflection"
+    },
+    "terrain_wind_battery": {
+      "binary": "lbm_core_boundaries",
+      "module": "terrain_wind_battery"
+    },
+    "wall_topology_forcing": {
+      "binary": "lbm_core_boundaries",
+      "module": "wall_topology_forcing"
+    },
+    "d3q19_battery": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "d3q19_battery"
+    },
+    "d3q19_boundaries": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "d3q19_boundaries"
+    },
+    "d3q19_coupled": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "d3q19_coupled"
+    },
+    "d3q19_freesurface3": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "d3q19_freesurface3"
+    },
+    "d3q19_sparse": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "d3q19_sparse"
+    },
+    "d3q19_wall_wave": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "d3q19_wall_wave"
+    },
+    "d3q27_battery": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "d3q27_battery"
+    },
+    "forced_moving_sgs": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "forced_moving_sgs"
+    },
+    "lagrangian_forcing": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "lagrangian_forcing"
+    },
+    "lagrangian_sgs": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "lagrangian_sgs"
+    },
+    "lattice3_finite_wall": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "lattice3_finite_wall"
+    },
+    "lattice3_initialization": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "lattice3_initialization"
+    },
+    "lattice3_moving_walls": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "lattice3_moving_walls"
+    },
+    "lattice3_open_boundaries": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "lattice3_open_boundaries"
+    },
+    "lattice3_resistance": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "lattice3_resistance"
+    },
+    "nsf3_battery": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_battery"
+    },
+    "nsf3_bulk_viscosity": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_bulk_viscosity"
+    },
+    "nsf3_characteristic_trial": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_characteristic_trial"
+    },
+    "nsf3_gravity": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_gravity"
+    },
+    "nsf3_hydrostatic": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_hydrostatic"
+    },
+    "nsf3_open_boundaries": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_open_boundaries"
+    },
+    "nsf3_qualification": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_qualification"
+    },
+    "nsf3_sgs": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_sgs"
+    },
+    "nsf3_thermochemical": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "nsf3_thermochemical"
+    },
+    "sgs3_rungs": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "sgs3_rungs"
+    },
+    "uniform_forcing3": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "uniform_forcing3"
+    },
+    "vreman_sgs": {
+      "binary": "lbm_d3q_lattice3",
+      "module": "vreman_sgs"
+    },
+    "body_acceleration": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "body_acceleration"
+    },
+    "coriolis": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "coriolis"
+    },
+    "dense_body_acceleration": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "dense_body_acceleration"
+    },
+    "dry_moving_disk": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "dry_moving_disk"
+    },
+    "dry_partial_saturation_bodies3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "dry_partial_saturation_bodies3"
+    },
+    "dry_partial_saturation_body3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "dry_partial_saturation_body3"
+    },
+    "finite_inertia_rotor3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "finite_inertia_rotor3"
+    },
+    "forced_partial_saturation3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "forced_partial_saturation3"
+    },
+    "free_surface_impulse": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "free_surface_impulse"
+    },
+    "free_surface_kinematics": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "free_surface_kinematics"
+    },
+    "freesurface3_impulse": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "freesurface3_impulse"
+    },
+    "kinematics": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "kinematics"
+    },
+    "kinematics2": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "kinematics2"
+    },
+    "momentum_impulse": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "momentum_impulse"
+    },
+    "moving_disk": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "moving_disk"
+    },
+    "moving_partial_saturation_body3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "moving_partial_saturation_body3"
+    },
+    "open_body_acceleration": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "open_body_acceleration"
+    },
+    "open_partial_saturation3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "open_partial_saturation3"
+    },
+    "partial_saturation_bodies3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "partial_saturation_bodies3"
+    },
+    "partial_saturation_body": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "partial_saturation_body"
+    },
+    "partial_saturation_body3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "partial_saturation_body3"
+    },
+    "partial_saturation_cancellation3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "partial_saturation_cancellation3"
+    },
+    "periodic_angular_transport3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "periodic_angular_transport3"
+    },
+    "planar_rigid_wall_pair": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "planar_rigid_wall_pair"
+    },
+    "planar_wrench": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "planar_wrench"
+    },
+    "plate_forcing3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "plate_forcing3"
+    },
+    "rotating_frame": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "rotating_frame"
+    },
+    "rotating_frame3": {
+      "binary": "lbm_bodies_kinematics",
+      "module": "rotating_frame3"
+    },
+    "carreau_film_thickness": {
+      "binary": "lbm_lubrication_films",
+      "module": "carreau_film_thickness"
+    },
+    "carreau_sheared_film": {
+      "binary": "lbm_lubrication_films",
+      "module": "carreau_sheared_film"
+    },
+    "carreau_yasuda": {
+      "binary": "lbm_lubrication_films",
+      "module": "carreau_yasuda"
+    },
+    "dry_lubricated_disk": {
+      "binary": "lbm_lubrication_films",
+      "module": "dry_lubricated_disk"
+    },
+    "dry_lubricated_spheres3": {
+      "binary": "lbm_lubrication_films",
+      "module": "dry_lubricated_spheres3"
+    },
+    "film_band": {
+      "binary": "lbm_lubrication_films",
+      "module": "film_band"
+    },
+    "finite_lubricated_planes3": {
+      "binary": "lbm_lubrication_films",
+      "module": "finite_lubricated_planes3"
+    },
+    "lubricated_partial_saturation3": {
+      "binary": "lbm_lubrication_films",
+      "module": "lubricated_partial_saturation3"
+    },
+    "lubricated_planes3": {
+      "binary": "lbm_lubrication_films",
+      "module": "lubricated_planes3"
+    },
+    "mixed_lubrication_surfaces3": {
+      "binary": "lbm_lubrication_films",
+      "module": "mixed_lubrication_surfaces3"
+    },
+    "moving_lubrication_carriers3": {
+      "binary": "lbm_lubrication_films",
+      "module": "moving_lubrication_carriers3"
+    },
+    "moving_lubrication_surfaces3": {
+      "binary": "lbm_lubrication_films",
+      "module": "moving_lubrication_surfaces3"
+    },
+    "pair_tangential_lubrication3": {
+      "binary": "lbm_lubrication_films",
+      "module": "pair_tangential_lubrication3"
+    },
+    "shared_lubrication_carriers3": {
+      "binary": "lbm_lubrication_films",
+      "module": "shared_lubrication_carriers3"
+    },
+    "spinning_lubrication_planes3": {
+      "binary": "lbm_lubrication_films",
+      "module": "spinning_lubrication_planes3"
+    },
+    "tangential_lubrication3": {
+      "binary": "lbm_lubrication_films",
+      "module": "tangential_lubrication3"
+    },
+    "buoyancy_quadrature": {
+      "binary": "lbm_thermal_tensor",
+      "module": "buoyancy_quadrature"
+    },
+    "compact_contacts": {
+      "binary": "lbm_thermal_tensor",
+      "module": "compact_contacts"
+    },
+    "compact_material_storage": {
+      "binary": "lbm_thermal_tensor",
+      "module": "compact_material_storage"
+    },
+    "conjugate": {
+      "binary": "lbm_thermal_tensor",
+      "module": "conjugate"
+    },
+    "conjugate_heat_capacity_table": {
+      "binary": "lbm_thermal_tensor",
+      "module": "conjugate_heat_capacity_table"
+    },
+    "directional_buoyancy": {
+      "binary": "lbm_thermal_tensor",
+      "module": "directional_buoyancy"
+    },
+    "exponential_convection": {
+      "binary": "lbm_thermal_tensor",
+      "module": "exponential_convection"
+    },
+    "finite_thermal_walls": {
+      "binary": "lbm_thermal_tensor",
+      "module": "finite_thermal_walls"
+    },
+    "gas_material_consistency": {
+      "binary": "lbm_thermal_tensor",
+      "module": "gas_material_consistency"
+    },
+    "local_thermal_transport": {
+      "binary": "lbm_thermal_tensor",
+      "module": "local_thermal_transport"
+    },
+    "native_implicit_buoyancy": {
+      "binary": "lbm_thermal_tensor",
+      "module": "native_implicit_buoyancy"
+    },
+    "radiative_convection_closure": {
+      "binary": "lbm_thermal_tensor",
+      "module": "radiative_convection_closure"
+    },
+    "radiative_surroundings": {
+      "binary": "lbm_thermal_tensor",
+      "module": "radiative_surroundings"
+    },
+    "species_enthalpy_gas": {
+      "binary": "lbm_thermal_tensor",
+      "module": "species_enthalpy_gas"
+    },
+    "temperature_convection": {
+      "binary": "lbm_thermal_tensor",
+      "module": "temperature_convection"
+    },
+    "tensor_conduction": {
+      "binary": "lbm_thermal_tensor",
+      "module": "tensor_conduction"
+    },
+    "tensor_nonlinear": {
+      "binary": "lbm_thermal_tensor",
+      "module": "tensor_nonlinear"
+    },
+    "tensor_nonlinear_sdirk": {
+      "binary": "lbm_thermal_tensor",
+      "module": "tensor_nonlinear_sdirk"
+    },
+    "tensor_nonlinear_transient": {
+      "binary": "lbm_thermal_tensor",
+      "module": "tensor_nonlinear_transient"
+    },
+    "tensor_sdirk": {
+      "binary": "lbm_thermal_tensor",
+      "module": "tensor_sdirk"
+    },
+    "tensor_source_contact": {
+      "binary": "lbm_thermal_tensor",
+      "module": "tensor_source_contact"
+    },
+    "tensor_transient": {
+      "binary": "lbm_thermal_tensor",
+      "module": "tensor_transient"
+    },
+    "thermal_face_contacts": {
+      "binary": "lbm_thermal_tensor",
+      "module": "thermal_face_contacts"
+    },
+    "thermal_sources": {
+      "binary": "lbm_thermal_tensor",
+      "module": "thermal_sources"
+    },
+    "thermal_spatial_walls": {
+      "binary": "lbm_thermal_tensor",
+      "module": "thermal_spatial_walls"
+    },
+    "electric_contacts": {
+      "binary": "lbm_electric_magnetic",
+      "module": "electric_contacts"
+    },
+    "electric_isolated_motion": {
+      "binary": "lbm_electric_magnetic",
+      "module": "electric_isolated_motion"
+    },
+    "electric_motion": {
+      "binary": "lbm_electric_magnetic",
+      "module": "electric_motion"
+    },
+    "electrical_open_faces": {
+      "binary": "lbm_electric_magnetic",
+      "module": "electrical_open_faces"
+    },
+    "material_electrical_interface": {
+      "binary": "lbm_electric_magnetic",
+      "module": "material_electrical_interface"
+    },
+    "material_electromagnetic_transport": {
+      "binary": "lbm_electric_magnetic",
+      "module": "material_electromagnetic_transport"
+    },
+    "material_electrothermal_flow": {
+      "binary": "lbm_electric_magnetic",
+      "module": "material_electrothermal_flow"
+    },
+    "material_isolated_magnetic_flow": {
+      "binary": "lbm_electric_magnetic",
+      "module": "material_isolated_magnetic_flow"
+    },
+    "material_magnetic_flow": {
+      "binary": "lbm_electric_magnetic",
+      "module": "material_magnetic_flow"
+    },
+    "material_magnetic_midpoint": {
+      "binary": "lbm_electric_magnetic",
+      "module": "material_magnetic_midpoint"
+    },
+    "material_acoustic_scaling": {
+      "binary": "lbm_material_bulk",
+      "module": "material_acoustic_scaling"
+    },
+    "material_boundary_sgs": {
+      "binary": "lbm_material_bulk",
+      "module": "material_boundary_sgs"
+    },
+    "material_bulk_viscous_heating": {
+      "binary": "lbm_material_bulk",
+      "module": "material_bulk_viscous_heating"
+    },
+    "material_buoyancy": {
+      "binary": "lbm_material_bulk",
+      "module": "material_buoyancy"
+    },
+    "material_buoyancy_endpoint": {
+      "binary": "lbm_material_bulk",
+      "module": "material_buoyancy_endpoint"
+    },
+    "material_conjugate": {
+      "binary": "lbm_material_bulk",
+      "module": "material_conjugate"
+    },
+    "material_film": {
+      "binary": "lbm_material_bulk",
+      "module": "material_film"
+    },
+    "material_heat_sources": {
+      "binary": "lbm_material_bulk",
+      "module": "material_heat_sources"
+    },
+    "material_immersed_rheology": {
+      "binary": "lbm_material_bulk",
+      "module": "material_immersed_rheology"
+    },
+    "material_interface_midpoint": {
+      "binary": "lbm_material_bulk",
+      "module": "material_interface_midpoint"
+    },
+    "material_moving_plates": {
+      "binary": "lbm_material_bulk",
+      "module": "material_moving_plates"
+    },
+    "material_rheology": {
+      "binary": "lbm_material_bulk",
+      "module": "material_rheology"
+    },
+    "material_scaling": {
+      "binary": "lbm_material_bulk",
+      "module": "material_scaling"
+    },
+    "material_shear_stress": {
+      "binary": "lbm_material_bulk",
+      "module": "material_shear_stress"
+    },
+    "material_tensor_diffusion": {
+      "binary": "lbm_material_bulk",
+      "module": "material_tensor_diffusion"
+    },
+    "material_thermal_forcing": {
+      "binary": "lbm_material_bulk",
+      "module": "material_thermal_forcing"
+    },
+    "material_thermal_rheology": {
+      "binary": "lbm_material_bulk",
+      "module": "material_thermal_rheology"
+    },
+    "material_thermal_walls": {
+      "binary": "lbm_material_bulk",
+      "module": "material_thermal_walls"
+    },
+    "material_three_dimensional": {
+      "binary": "lbm_material_bulk",
+      "module": "material_three_dimensional"
+    },
+    "material_transport_feedback": {
+      "binary": "lbm_material_bulk",
+      "module": "material_transport_feedback"
+    },
+    "material_transport_midpoint": {
+      "binary": "lbm_material_bulk",
+      "module": "material_transport_midpoint"
+    },
+    "material_unsteady_buoyancy": {
+      "binary": "lbm_material_bulk",
+      "module": "material_unsteady_buoyancy"
+    },
+    "turbulent_material_mixing": {
+      "binary": "lbm_material_bulk",
+      "module": "turbulent_material_mixing"
+    },
+    "material_free_surface": {
+      "binary": "lbm_material_freesurface",
+      "module": "material_free_surface"
+    },
+    "material_free_surface3": {
+      "binary": "lbm_material_freesurface",
+      "module": "material_free_surface3"
+    },
+    "material_free_surface_enthalpy": {
+      "binary": "lbm_material_freesurface",
+      "module": "material_free_surface_enthalpy"
+    },
+    "material_free_surface_impulse": {
+      "binary": "lbm_material_freesurface",
+      "module": "material_free_surface_impulse"
+    },
+    "material_free_surface_rheology": {
+      "binary": "lbm_material_freesurface",
+      "module": "material_free_surface_rheology"
+    },
+    "cross_discretisation_diffusion": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "cross_discretisation_diffusion"
+    },
+    "flow_enthalpy": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "flow_enthalpy"
+    },
+    "joule_enthalpy": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "joule_enthalpy"
+    },
+    "joule_enthalpy_composed": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "joule_enthalpy_composed"
+    },
+    "joule_enthalpy_interfaces": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "joule_enthalpy_interfaces"
+    },
+    "joule_enthalpy_material": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "joule_enthalpy_material"
+    },
+    "joule_enthalpy_open_interfaces": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "joule_enthalpy_open_interfaces"
+    },
+    "joule_enthalpy_sourced_interfaces": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "joule_enthalpy_sourced_interfaces"
+    },
+    "joule_enthalpy_transport": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "joule_enthalpy_transport"
+    },
+    "liquid_flow_enthalpy": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "liquid_flow_enthalpy"
+    },
+    "tensor_caloric_adaptive": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "tensor_caloric_adaptive"
+    },
+    "tensor_caloric_electrothermal": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "tensor_caloric_electrothermal"
+    },
+    "tensor_caloric_electrothermal_adaptive": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "tensor_caloric_electrothermal_adaptive"
+    },
+    "tensor_caloric_phase_conductivity": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "tensor_caloric_phase_conductivity"
+    },
+    "tensor_caloric_radiation": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "tensor_caloric_radiation"
+    },
+    "tensor_nonlinear_enthalpy": {
+      "binary": "lbm_enthalpy_coupling",
+      "module": "tensor_nonlinear_enthalpy"
+    },
+    "hood_capture_3d": {
+      "binary": "hood_capture_3d",
+      "module": null
+    },
+    "joule_enthalpy_implicit": {
+      "binary": "joule_enthalpy_implicit",
+      "module": null
+    },
+    "boundary_mann_inflow": {
+      "binary": "boundary_mann_inflow",
+      "module": null
+    }
+  }
+}

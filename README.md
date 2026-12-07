@@ -1291,13 +1291,20 @@ under [`perf-baselines/coupled-workloads/`](perf-baselines/coupled-workloads/)
 (see [`perf-baselines/README.md`](perf-baselines/README.md) for the lapsed
 2026-07-11 host-axis rows and quiet-host `--release` refresh commands).
 
-Initial diagnostic receipts were recorded on **Apple M5 Ultra**
-(`fingerprint=3f3123ce97d8ac30`, 36 logical CPUs, `macos`/`aarch64`,
-`Darwin-27.0.0`), **`build_profile=debug`**, **`threads=1`**, under shared-host
-contention (`host_load_1m=152.63`, `axes.plausible=false`; not a quiet-host
-release peak):
+The 2026-12-05 counting-allocator run recorded **0.000 heap allocations per
+warm step across all 27 tracked transient gallery assemblies** with
+`conduction-slices,cht-slices`. The test counts accepted steps after
+assembly loading and warmup. [Gallery allocation test](crates/fs-runtime/tests/no_alloc.rs#L292),
+[commit `f51280bf50`](https://github.com/Dicklesworthstone/frankensim/commit/f51280bf50bad9e87cbd86bf35692bca46624ba9).
 
-| Workload | Source / Runner | Denominator | Median Wall | Throughput | Heap Allocs / Unit | Peak RSS | Plan Hash | Receipt |
+The 2026-11-29 UTC pre-optimization diagnostic receipts below were recorded on
+**Apple M5 Ultra**
+(`fingerprint=3f3123ce97d8ac30`, 36 logical CPUs, `macos`/`aarch64`,
+`Darwin-27.0.0`) in a single-threaded debug build under shared-host contention
+(`host_load_1m=152.63`, `axes.plausible=false`).
+[Baseline commit `c885ee33f5`](https://github.com/Dicklesworthstone/frankensim/commit/c885ee33f572c7d6579cd8c909ffb82d5764aff2).
+
+| Workload | Source / Runner | Denominator | Median Wall | Throughput | Heap Allocs / Unit | Peak RSS | Plan Hash Prefix | Receipt |
 |---|---|---|---:|---:|---:|---:|---|---|
 | `gas_piston_lumped` | `examples/assemblies/gas_piston.fsim` | 40 steps @ 0.5 ms | 0.731 s | 18.27 ms/step | 14,298.7 | 26.0 MiB | `7fbcb935ee4d` | [`gas_piston_lumped.jsonl`](perf-baselines/coupled-workloads/gas_piston_lumped.jsonl) |
 | `fe_thermal_contact_field` | `examples/assemblies/nonmatching_thermal_pair.fsim` | 54 steps @ 50 ms | 3.74 s | 69.3 ms/step | 21,984.7 | 30.3 MiB | `31756a5f86b5` | [`fe_thermal_contact_field.jsonl`](perf-baselines/coupled-workloads/fe_thermal_contact_field.jsonl) |
@@ -1305,11 +1312,14 @@ release peak):
 | `instrument_note_reed` | `music_render reed --seconds 0.25` | 12,000 samples (0.25 s) | 1.769 s | 7.1 wall s/audio s | `null` (subprocess) | 17.2 MiB | `d7e5665e4491` | [`instrument_note_reed.jsonl`](perf-baselines/coupled-workloads/instrument_note_reed.jsonl) |
 | `cooling_cht_voxel` | `examples/cooling-cht/heatsink-duct.json` | 16,800 cells (60×20×14) | 21.40 s | 1.27 ms/cell | 3.76 | 141.5 MiB | `34b0fead2611` | [`cooling_cht_voxel.jsonl`](perf-baselines/coupled-workloads/cooling_cht_voxel.jsonl) |
 
-Per-step allocation counts (`2,787–21,985` heap allocations per coupled step)
-are the direct pre-optimization baseline for removing per-step allocations in
-the coupled driver; `regression-bands.json` enforces slowdown, peak RSS,
-allocation-per-step and repeatability limits (with `plan_hash` drift between
-repeats), and refuses a run from any other machine fingerprint or build profile.
+The December 5 debug reruns averaged **1.575** heap allocations per step for
+`gas_piston_lumped`, **0.058** for `drum_strike_audio`, and **27.852** for
+`fe_thermal_contact_field`, including cold step 0.
+[Rerun results in `f51280bf50`](https://github.com/Dicklesworthstone/frankensim/commit/f51280bf50bad9e87cbd86bf35692bca46624ba9).
+The [retained regression bands](perf-baselines/coupled-workloads/regression-bands.json)
+apply to the historical machine fingerprint and build profile. They check
+slowdown, peak RSS, allocations per unit, and repeatability across runs,
+including `plan_hash` drift.
 
 Accelerator work is currently policy-first. The end-to-end profiling bead must
 show that the top three kernels dominate workflow wall time and, where credible
