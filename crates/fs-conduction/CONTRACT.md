@@ -6280,8 +6280,8 @@ runtime regressions were not executed in this session.
 
 `component::ConductionBody` (feature `component`, off by default) puts one
 `BackwardEuler` owner, with its mesh, conductivity and boundary partition,
-behind the fs-ports Component contract. Each boundary region named as a port is
-one heat port (`FlowIn`), of the kind its `PatchPort` states.
+behind the fs-ports Component contract. Each declared `PatchPort` is one heat
+port (`FlowIn`), on a boundary region or on the whole volume.
 
 `PatchPort::Mean(region)` is a scalar heat port (`PortSpec::heat`). Its input
 is the heat rate `Q` [W] into the body, applied on the region's faces as the
@@ -6297,6 +6297,31 @@ temperatures. The loads reach the owner as the nodal outward flux `q` with
 `M q = -Q`, `M` the patch's consistent face mass `A_f (1 + δ_ab) / 12`
 (factored once by Cholesky), so the owner's own Neumann rows put `Q_i` back on
 vertex `i`. What that solve rounds away is in the receipt's numerical loss.
+
+`PatchPort::Volume(name)` is a scalar heat port on the whole body. Its signed
+input is total power `Q` [W], applied as the owner's uniform source `Q/V`
+[W/m³]. Its output is the geometric P1 volume mean of the END temperature:
+`Σ_v w_v T_v`, where `w_v = Σ_(e containing v) V_e / (4 V)`. These weights
+come from the tetrahedron volumes, independently of the body's heat capacity
+or surface storage. Multiple volume ports add their powers; boundary ports
+remain separate Neumann inputs. `name` need not name a boundary region but
+must be unique among all ports. A volume port has no trace and reports zero
+patch area. Its kind, name and geometric support enter snapshot identity.
+
+Volume-bearing bodies use the owner's source-aware linear and nonlinear
+proposal, linearization and stage-residual paths, preserving the distinct
+volumetric-source and boundary-heat accounts. The load derivative and its
+transpose use the same normalized volume weights as the output reading.
+Bodies with only boundary ports retain their cached pure-Neumann paths and
+existing identity encoding. A source supplied directly on the base problem
+still refuses: all heat entering this component must cross a declared port.
+
+Focused regressions in `tests/conduction_component.rs` cover the analytic
+uniform-body rise `Q dt / (rho c V)`, signed cooling, mixed boundary and volume
+loads, source-aware native-solver parity, nonlinear conductivity, and
+geometric means with heterogeneous capacity. Existing conformance checks
+exercise port and stage derivatives, transposes, cancellation and replay;
+snapshot and refusal cases bind the new source support explicitly.
 
 `ConductionBody::new` takes a conductivity independent of temperature and
 steps it by the owner's `advance`. `ConductionBody::temperature_dependent`
@@ -6423,7 +6448,7 @@ only to the Krylov tolerance.
 
 Construction refuses by name: a region that is not a uniform zero-flux Neumann
 row (Dirichlet, Robin, a nonzero or nodal flux, since heat through it would
-cross no port), a nonzero volumetric source, temperature-dependent conductivity
+cross no port), a nonzero source on the base problem, temperature-dependent conductivity
 or sheet conduction, an unknown or repeated port name, no port, and a solver
 prepared on another mesh.
 
@@ -6659,7 +6684,8 @@ Construction refuses what a conduction body refuses on its boundary and
 ports: a region that is not a uniform zero-flux Neumann row, sheet
 conduction that depends on temperature, a nonzero volumetric source, an
 unknown or repeated port name, no port, and a solver prepared on another
-mesh. The owner's refusals stand: an endpoint that leaves the chart, or a
+mesh. `PatchPort::Volume` is explicitly refused by `EnthalpyBody`; its current
+port adapter supplies boundary loads only. The owner's refusals stand: an endpoint that leaves the chart, or a
 Newton solve that misses its policy, refuses the step and publishes nothing.
 
 Tests in `tests/enthalpy_component.rs` (`--features component`) use a

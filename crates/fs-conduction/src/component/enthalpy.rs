@@ -106,6 +106,14 @@ impl<'m, 'c> EnthalpyBody<'m, 'c> {
             ));
         }
         admit_boundary(&problem)?;
+        if ports
+            .iter()
+            .any(|port| matches!(port, PatchPort::Volume(_)))
+        {
+            return Err(super::invalid(
+                "volume heat ports are not yet supported by EnthalpyBody".into(),
+            ));
+        }
         let (ports, patches, width) = admit_ports(&problem, ports)?;
         let masses = solver.reference_nodal_masses_kg().to_vec();
         Ok(Self {
