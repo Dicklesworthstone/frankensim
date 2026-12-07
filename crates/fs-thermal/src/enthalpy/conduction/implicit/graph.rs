@@ -39,8 +39,9 @@ pub(super) enum LinearTopology {
     Graph(ImplicitConductionLinearControls),
 }
 
-/// Branched, cyclic or disconnected fixed-mass thermal networks. All links and
-/// reservoirs must have original geometric/material conduction bindings.
+/// Branched, cyclic or disconnected fixed-mass thermal networks. All links
+/// have original geometric/material conduction bindings. Reservoirs retain
+/// authored total conductance unless explicitly bound to geometric conduction.
 /// Parallel interfaces and asymmetric covered areas retain their original
 /// meaning. No connectivity or cell ordering is inferred from numeric IDs.
 ///

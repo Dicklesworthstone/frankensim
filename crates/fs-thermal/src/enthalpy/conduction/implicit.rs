@@ -12,9 +12,11 @@
 //! heat. This is nonlinear globalization, not automatic time-error control.
 //! Backward Euler remains first order and requires independent time refinement.
 //! The direct fast path admits fixed-mass nearest-neighbor chains in increasing
-//! CellId order, with all links and reservoirs supplied by the geometric
-//! conduction observer. Selected ambient faces share its material/film law;
-//! unselected ambient channels retain authored htc. Bath events occur at their exact times.
+//! CellId order, with all links supplied by the geometric conduction observer.
+//! Selected reservoirs and ambient faces share its material/film law;
+//! unselected reservoirs retain their authored total conductance and covered
+//! area, while unselected ambient channels retain authored htc. Bath events
+//! occur at their exact times.
 //! `ImplicitConductionGraph` admits branched, cyclic and disconnected networks
 //! through the same nonlinear/time owner with a bounded sparse Krylov solve.
 //! The opt-in `advance_sdirk2_to` path shares this residual and Newton owner,
@@ -348,6 +350,9 @@ pub struct ImplicitConductionChain<'a> {
     conduction: ConductionObserver<'a>,
     laws: BTreeMap<MaterialId, LawRef<'a, dyn ImplicitConductionLaw + 'a>>,
     cells: BTreeMap<CellId, BoundCell>,
+    // All original reservoir patches, including lumped channels with no
+    // geometric/material resistance binding. Their presence and area are fixed.
+    reservoir_areas_m2: BTreeMap<CellId, f64>,
     ids: Vec<CellId>,
     index: BTreeMap<CellId, usize>,
     topology: LinearTopology,
@@ -479,6 +484,11 @@ impl<'a> ImplicitConductionChain<'a> {
                         },
                     )
                 })
+                .collect(),
+            reservoir_areas_m2: thermal
+                .cells
+                .iter()
+                .filter_map(|(&id, cell)| cell.boundary.reservoir.map(|r| (id, r.area_m2)))
                 .collect(),
             index: ids.iter().enumerate().map(|(i, &id)| (id, i)).collect(),
             ids,
@@ -617,7 +627,7 @@ impl<'a> ImplicitConductionChain<'a> {
                     ));
                 }
             } else if thermal.links.len() != 0
-                || cell.boundary.reservoir.is_some()
+                || self.conduction.reservoirs.contains_key(&id)
                 || self.conduction.ambient_faces.contains_key(&id)
             {
                 return Err(ImplicitConductionError::Invalid(
@@ -644,14 +654,14 @@ impl<'a> ImplicitConductionChain<'a> {
             {
                 return Err(DepositionError::MaterialDomain.into());
             }
-            match (cell.boundary.reservoir, self.conduction.reservoirs.get(&id)) {
-                (Some(r), Some(b)) if r.area_m2 == b.area_m2 => {}
-                (None, None) => {}
-                _ => {
-                    return Err(ImplicitConductionError::Invalid(
-                        "implicit reservoir binding changed",
-                    ));
-                }
+            let reservoir_area = cell.boundary.reservoir.map(|r| r.area_m2);
+            if reservoir_area != self.reservoir_areas_m2.get(&id).copied()
+                || self.conduction.reservoirs.get(&id)
+                    .is_some_and(|binding| reservoir_area != Some(binding.area_m2))
+            {
+                return Err(ImplicitConductionError::Invalid(
+                    "implicit reservoir binding changed",
+                ));
             }
         }
         self.admit_bath_histories(thermal, checkpoint)?;
@@ -806,6 +816,20 @@ impl<'a> ImplicitConductionChain<'a> {
         let mut ambient_states = BTreeMap::new();
         let mut reservoir_exchange_states = BTreeMap::new();
         let mut ambient_exchange_states = BTreeMap::new();
+        for &id in self.reservoir_areas_m2.keys() {
+            checkpoint()?;
+            if !self.conduction.reservoirs.contains_key(&id) {
+                let reservoir = thermal.cells[&id].boundary.reservoir.ok_or(
+                    ImplicitConductionError::Invalid("implicit reservoir disappeared"),
+                )?;
+                // A lumped boundary already declares total G: do not invent a
+                // half-cell resistance. Retain it in the shared endpoint map
+                // used by transient, stationary and harmonic owners alike.
+                boundary_values
+                    .reservoir_w_k
+                    .insert(id, reservoir.conductance_w_k);
+            }
+        }
         for (&id, binding) in &self.conduction.reservoirs {
             checkpoint()?;
             let cell = &thermal.cells[&id];
@@ -1314,10 +1338,9 @@ impl<'a> ImplicitConductionChain<'a> {
                     derivative -= boundary.power_enthalpy_derivative_w_kg_j;
                 } else if let Some(boundary) = endpoint.reservoir_states.get(&id) {
                     derivative -= boundary.power_enthalpy_derivative_w_kg_j;
-                } else {
-                    let binding = self.conduction.reservoirs[&id];
+                } else if let Some(binding) = self.conduction.reservoirs.get(&id) {
                     let g = endpoint.boundary_values.reservoir_w_k[&id];
-                    let metric = self.conduction.reservoir_metrics(&binding);
+                    let metric = self.conduction.reservoir_metrics(binding);
                     let dg = conductance_derivative(
                         g,
                         metric.area_m2,
@@ -1326,6 +1349,8 @@ impl<'a> ImplicitConductionChain<'a> {
                     )?;
                     derivative += dg * (reservoir.temperature_k - state.temperature_k)
                         - g * state.temperature_slope_kg_k_j;
+                } else {
+                    derivative -= reservoir.conductance_w_k * state.temperature_slope_kg_k_j;
                 }
             }
             if let Some(source) = endpoint.heat_source_states.get(&id) {
