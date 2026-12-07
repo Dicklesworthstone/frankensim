@@ -48,6 +48,7 @@ pub(super) struct Condensation {
     solution: Vec<f64>,
     responses: Vec<f64>,
     predecessors: Vec<(usize, usize, f64)>,
+    response_support: Vec<(usize, f64)>,
     candidate: Vec<f64>,
     correction: Vec<f64>,
     error: Vec<f64>,
@@ -143,10 +144,15 @@ impl Condensation {
         let sparse = if !pivots.is_empty() && (128..=4096).contains(&n) {
             Some(sparse::SparseRows::new(n)?)
         } else { None };
+        let mut response_support = Vec::new();
+        if !pivots.is_empty() {
+            response_support.try_reserve_exact(k)
+                .map_err(|_| dimensions("condensed response support capacity"))?;
+        }
         let ordered_leaf_columns = leaves.iter().flat_map(Leaf::coordinates).is_sorted();
         Ok(Self {
             n, leaves, retained, retained_rows, owner, sparse, ordered_leaf_columns,
-            triangular: !pivots.is_empty(), predecessors,
+            triangular: !pivots.is_empty(), predecessors, response_support,
             left: zeroed(n)?, right: zeroed(n)?, flow: zeroed(n)?, scaled_left: zeroed(n)?, scaled_right: zeroed(n)?,
             matrix: zeroed(entries)?,
             rhs: zeroed(k)?, solution: zeroed(k)?, responses: zeroed(response_size)?,
@@ -324,6 +330,13 @@ impl Condensation {
                 for (side, &col) in leaf.coordinates().iter().enumerate() {
                     let start = (leaf.start + side) * (k + 1);
                     let responses = &self.responses[start..start + k];
+                    let support = &mut self.response_support;
+                    support.clear();
+                    if k >= 32 {
+                        support.extend(responses.iter().copied().enumerate()
+                            .filter(|&(_, response)| response != 0.0));
+                    }
+                    let use_support = k >= 32 && support.len() < k / 2;
                     for (i, row) in self.matrix.chunks_exact_mut(k).enumerate() {
                         let e = if i == last {
                             -self.scaled_right[col]
@@ -333,9 +346,15 @@ impl Condensation {
                         if e == 0.0 {
                             continue;
                         }
-                        for (entry, &response) in row.iter_mut().zip(responses) {
-                            if response != 0.0 {
-                                *entry = (-e).mul_add(response, *entry);
+                        if use_support {
+                            for &(column, response) in support.iter() {
+                                row[column] = (-e).mul_add(response, row[column]);
+                            }
+                        } else {
+                            for (entry, &response) in row.iter_mut().zip(responses) {
+                                if response != 0.0 {
+                                    *entry = (-e).mul_add(response, *entry);
+                                }
                             }
                         }
                     }
