@@ -185,6 +185,16 @@ When this directory is a git repository, the default branch is `main`.
 `main` is the one and only branch. There is no "temporary" branch, no per-agent
 branch, no per-task branch, and no scratch worktree.
 
+> **Owner reinforcement (2026-12-07):** All legacy linked worktrees were
+> audited, verified to contain zero unmerged novel code, and removed so only
+> the single canonical `/Users/jemanuel/projects/frankensim` checkout on `main`
+> remains. **Do not create or use git worktrees under any circumstances or for
+> any reason whatsoever** (not for builds, verification, experiments, parallel
+> agents, refactors, or automated tooling). Work directly in this single
+> checkout on `main`; when mirroring `master` is explicitly requested by the
+> owner, fast-forward/reset `master` and `origin/master` to match `main` so
+> `main` remains the single canonical source of truth.
+
 ### FORBIDDEN
 
 - `git branch <anything-other-than-main>`
