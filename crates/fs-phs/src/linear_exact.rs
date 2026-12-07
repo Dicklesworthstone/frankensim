@@ -831,8 +831,8 @@ fn step_render_with(
     }
     if sys.n != split.n
         || sys.m != split.m
-        || sys.j != split.j
-        || sys.r != split.r
+        || sys.j.as_slice() != split.j
+        || sys.r.as_slice() != split.r
         || sys.g != split.g
         || sys.storage.quadratic_part().as_ref() != Some(&split.quadratic)
     {
@@ -906,8 +906,8 @@ fn step_split_with(
 ) -> Result<StepRecord, PhsError> {
     if sys.n != split.n
         || sys.m != split.m
-        || sys.j != split.j
-        || sys.r != split.r
+        || sys.j.as_slice() != split.j
+        || sys.r.as_slice() != split.r
         || sys.g != split.g
         || sys.storage.quadratic_part().as_ref() != Some(&split.quadratic)
     {
@@ -1001,8 +1001,8 @@ fn integrated_resistance_loss_inner(
     let n = split.n;
     if sys.n != n
         || sys.m != split.m
-        || sys.j != split.j
-        || sys.r != split.r
+        || sys.j.as_slice() != split.j
+        || sys.r.as_slice() != split.r
         || sys.g != split.g
         || sys.storage.quadratic_part().as_ref() != Some(&split.quadratic)
         || x0.len() != n

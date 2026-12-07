@@ -522,8 +522,8 @@ impl StepWorkspace {
         let mut scale = norm(x0)?.max(1.0e-30);
         norm(u)?;
         norm(&sys.g)?;
-        // Inspect structure once per step, not once per Newton residual probe.
-        // Refresh even on workspace reuse with another same-dimension system.
+        // Refresh the traversal on coefficient changes, including reuse with
+        // another same-dimension system.
         let owned_rule = sys.storage.discrete_gradient_rule();
         let automatic_analytic =
             owned_rule.is_some() && dissipation.is_none_or(|port| port.tangent.is_some());

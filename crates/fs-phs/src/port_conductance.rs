@@ -70,7 +70,7 @@ impl PortHamiltonian {
             return Ok(self);
         }
         let base = match &self.resistance_witness {
-            Some(original) if original.matrix == self.r => original.root.clone(),
+            Some(original) if original.matrix == self.r.as_slice() => original.root.clone(),
             _ => factor_resistance(&self.r, n)?,
         };
         let mut rows = Vec::with_capacity(rows_len);
@@ -97,7 +97,7 @@ impl PortHamiltonian {
             }
         }
         let combined = ResistanceWitness::try_from_source_rows(n, resistance.clone(), rows)?;
-        self.r = resistance;
+        self.r = resistance.into();
         self.resistance_witness = Some(combined);
         Ok(self)
     }

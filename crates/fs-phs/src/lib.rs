@@ -832,11 +832,64 @@ fn require_psd(r: &[f64], n: usize, what: &'static str) -> Result<(), PhsError> 
 pub struct PortHamiltonian {
     n: usize,
     m: usize,
-    j: Vec<f64>,
-    r: Vec<f64>,
+    j: FlowMatrix,
+    r: FlowMatrix,
     g: Vec<f64>,
     storage: Box<dyn Storage>,
     resistance_witness: Option<ResistanceWitness>,
+}
+
+use flow_matrix::{FlowMatrix, FlowRevision};
+
+mod flow_matrix {
+    use core::ops::{Deref, DerefMut};
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct FlowRevision {
+        identity: u64,
+        edits: u64,
+    }
+
+    // Preserve the original coefficients. Mutable access invalidates their
+    // traversal plan. Exhausting either counter disables reuse.
+    pub(super) struct FlowMatrix {
+        entries: Vec<f64>,
+        revision: Option<FlowRevision>,
+    }
+
+    impl FlowMatrix {
+        pub(super) fn revision(&self) -> Option<FlowRevision> { self.revision }
+
+        pub(super) fn into_entries(self) -> Vec<f64> { self.entries }
+    }
+
+    impl From<Vec<f64>> for FlowMatrix {
+        fn from(entries: Vec<f64>) -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let revision = NEXT_ID
+                .try_update(Relaxed, Relaxed, |id| id.checked_add(1))
+                .ok()
+                .map(|identity| FlowRevision { identity, edits: 0 });
+            Self { entries, revision }
+        }
+    }
+
+    impl Deref for FlowMatrix {
+        type Target = Vec<f64>;
+
+        fn deref(&self) -> &Self::Target { &self.entries }
+    }
+
+    impl DerefMut for FlowMatrix {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.revision = self.revision.and_then(|mut revision| {
+                revision.edits = revision.edits.checked_add(1)?;
+                Some(revision)
+            });
+            &mut self.entries
+        }
+    }
 }
 
 /// Positive resistor squares retained by their physical source before summing
@@ -937,7 +990,7 @@ fn compose_resistance_witness(
     let mut offset = 0;
     for system in systems {
         let factor = match &system.resistance_witness {
-            Some(witness) if witness.matrix == system.r => witness.root.clone(),
+            Some(witness) if witness.matrix == system.r.as_slice() => witness.root.clone(),
             _ => linear_exact::positive_heat::factor_resistance(&system.r, system.n)?,
         };
         for i in 0..system.n {
@@ -1256,8 +1309,8 @@ impl PortHamiltonian {
         Ok(PortHamiltonian {
             n,
             m,
-            j,
-            r,
+            j: j.into(),
+            r: r.into(),
             g,
             storage,
             resistance_witness: None,
@@ -1271,7 +1324,7 @@ impl PortHamiltonian {
     /// # Errors
     /// Refuses a witness whose represented matrix differs from this system's R.
     pub fn with_resistance_witness(mut self, witness: ResistanceWitness) -> Result<Self, PhsError> {
-        if witness.matrix != self.r || witness.root.len() != self.n * self.n {
+        if witness.matrix != self.r.as_slice() || witness.root.len() != self.n * self.n {
             return Err(PhsError::LinearSplitBudget {
                 what: "source witness must match the original system resistance",
             });
@@ -1295,8 +1348,8 @@ impl PortHamiltonian {
         PortHamiltonian {
             n,
             m,
-            j,
-            r,
+            j: j.into(),
+            r: r.into(),
             g,
             storage,
             resistance_witness: None,
@@ -4360,7 +4413,7 @@ pub fn lc_ladder_terminated(
     let n = sys.n;
     let last_p = n - 1;
     sys.r[last_p * n + last_p] = r_load;
-    PortHamiltonian::new(n, sys.m, sys.j, sys.r, sys.g, sys.storage)
+    PortHamiltonian::new(n, sys.m, sys.j.into_entries(), sys.r.into_entries(), sys.g, sys.storage)
 }
 
 /// Inviscid acoustic cylinder as an LC ladder.

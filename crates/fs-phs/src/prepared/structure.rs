@@ -1,9 +1,9 @@
 //! Retained nonzero dependency rows for the existing pHS residual.
 //!
 //! This is a traversal plan, not a replacement matrix or an approximate sparse
-//! operator. Read the current J-R before each held-input step. Never discard a
-//! small but nonzero coupling; Newton and ledger arithmetic still read the owner.
-use crate::{PhsError, PortHamiltonian};
+//! operator. Reuse the traversal while J and R are unchanged. Never discard a
+//! small but nonzero coupling. Newton and ledger arithmetic still read the owner.
+use crate::{FlowRevision, PhsError, PortHamiltonian};
 use super::{dimensions, PreparedStepError};
 
 #[path = "port_load.rs"]
@@ -24,6 +24,7 @@ pub(super) struct FlowPattern {
     columns: Vec<usize>,
     magnitudes_covered: bool,
     transpose: Option<ColumnPattern>,
+    revision: Option<(FlowRevision, FlowRevision)>,
 }
 impl FlowPattern {
     pub(super) fn new(n: usize) -> Result<Self, PhsError> {
@@ -36,7 +37,7 @@ impl FlowPattern {
         // A caller may switch to a dense operator of the same dimension. Reserve
         // for that at preparation, not while audio is being advanced.
         columns.try_reserve_exact(square).map_err(|_| dimensions("flow pattern capacity"))?;
-        Ok(Self { n, rows, columns, magnitudes_covered: false, transpose: None })
+        Ok(Self { n, rows, columns, magnitudes_covered: false, transpose: None, revision: None })
     }
     /// Allocate the alternate traversal only when a condensed analytic image
     /// selects it. No coefficients are copied, and no hot allocation is needed
@@ -60,8 +61,35 @@ impl FlowPattern {
         self.refresh_for(sys,true)
     }
     pub(super) fn refresh_for(&mut self, sys:&PortHamiltonian, columns:bool) -> Result<(),PhsError> {
-        if let Some(pattern)=&mut self.transpose {pattern.ready=false;}
-        self.magnitudes_covered = false;
+        let revision = sys.j.revision().zip(sys.r.revision());
+        if revision.is_none() || revision != self.revision {
+            self.revision = None;
+            self.magnitudes_covered = false;
+            if let Some(pattern) = &mut self.transpose { pattern.ready = false; }
+            self.read_rows(sys)?;
+            self.revision = revision;
+        }
+        if let Some(pattern) = &mut self.transpose {
+            if !columns {
+                pattern.ready = false;
+            } else if !pattern.ready {
+                pattern.starts.fill(0);
+                for &col in &self.columns { pattern.starts[col+1]+=1; }
+                for i in 0..self.n { pattern.starts[i+1]+=pattern.starts[i]; }
+                pattern.next.copy_from_slice(&pattern.starts[..self.n]);
+                pattern.rows.resize(self.columns.len(),0); // capacity reserved cold
+                for row in 0..self.n {
+                    for &col in &self.columns[self.rows[row]..self.rows[row+1]] {
+                        pattern.rows[pattern.next[col]]=row; pattern.next[col]+=1;
+                    }
+                }
+                pattern.ready = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_rows(&mut self, sys: &PortHamiltonian) -> Result<(), PhsError> {
         if sys.n != self.n || sys.j.len() != self.n*self.n || sys.r.len() != sys.j.len() {
             return Err(dimensions("flow pattern structure dimensions"));
         }
@@ -104,19 +132,6 @@ impl FlowPattern {
         }
         self.rows[self.n] = self.columns.len();
         self.magnitudes_covered = magnitudes_covered;
-        if let Some(pattern)=self.transpose.as_mut().filter(|_|columns) {
-            pattern.starts.fill(0);
-            for &col in &self.columns { pattern.starts[col+1]+=1; }
-            for i in 0..self.n { pattern.starts[i+1]+=pattern.starts[i]; }
-            pattern.next.copy_from_slice(&pattern.starts[..self.n]);
-            pattern.rows.resize(self.columns.len(),0); // capacity reserved cold
-            for row in 0..self.n {
-                for &col in &self.columns[self.rows[row]..self.rows[row+1]] {
-                    pattern.rows[pattern.next[col]]=row; pattern.next[col]+=1;
-                }
-            }
-            pattern.ready=true;
-        }
         Ok(())
     }
     pub(super) fn row(&self, row: usize) -> &[usize] {
@@ -266,6 +281,38 @@ mod tests {
         pattern.refresh(&sparse).unwrap();assert_eq!(pattern.row(0),&[1]);
         assert_eq!(pattern.row(1),&[0]);assert!(pattern.row(2).is_empty());
         assert_eq!(pattern.columns.capacity(),capacity);
+    }
+
+    #[test]
+    fn unchanged_rows_support_column_switches_and_failed_mutation_recovery() {
+        let mut sys = raw(2, vec![0.0, 1.0, 0.0, 0.0], vec![0.0; 4]);
+        let mut pattern = FlowPattern::new(2).unwrap();
+        pattern.set_column_traversal(true).unwrap();
+        pattern.refresh_for(&sys, false).unwrap();
+        assert_eq!(pattern.row(0), &[1]);
+        assert!(pattern.column(1).is_err());
+        let original = pattern.revision.unwrap();
+
+        pattern.refresh(&sys).unwrap();
+        assert_eq!(pattern.revision, Some(original));
+        assert_eq!(pattern.column(1).unwrap(), &[0]);
+        pattern.refresh_for(&sys, false).unwrap();
+        assert!(pattern.column(1).is_err());
+
+        sys.r[1] = 1.0;
+        pattern.refresh(&sys).unwrap();
+        assert_ne!(pattern.revision, Some(original));
+        assert!(pattern.column(1).unwrap().is_empty());
+        assert!(pattern.magnitude_support().is_none());
+
+        sys.j[1] = f64::INFINITY;
+        assert!(pattern.refresh(&sys).is_err());
+        assert!(pattern.revision.is_none());
+        assert!(pattern.column(1).is_err());
+        sys.j[1] = 0.0;
+        pattern.refresh(&sys).unwrap();
+        assert_eq!(pattern.column(1).unwrap(), &[0]);
+        assert!(pattern.magnitude_support().is_some());
     }
     #[test]
     fn empty_extent_and_overflow_refusals_remain_reusable() {

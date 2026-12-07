@@ -111,7 +111,7 @@ impl TonePower {
         )?;
         poll(cancelled)?;
         let original_root = if let Some(witness) = &system.resistance_witness {
-            if witness.matrix == system.r {
+            if witness.matrix == system.r.as_slice() {
                 witness.root.clone()
             } else {
                 positive_heat::factor_resistance(&system.r, n)?
@@ -123,10 +123,10 @@ impl TonePower {
         for index in 0..=channels.len() {
             poll(cancelled)?;
             let (matrix, root) = if index == 0 {
-                (&system.r, original_root.clone())
+                (system.r.as_slice(), original_root.clone())
             } else {
                 (
-                    &channels[index - 1].matrix,
+                    channels[index - 1].matrix.as_slice(),
                     channels[index - 1].root.clone(),
                 )
             };

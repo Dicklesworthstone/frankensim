@@ -145,7 +145,7 @@ fn source_extent(system: &PortHamiltonian) -> Result<(), PhsError> {
     if system
         .j
         .iter()
-        .chain(&system.r)
+        .chain(system.r.iter())
         .chain(&system.g)
         .any(|value| !value.is_finite())
     {

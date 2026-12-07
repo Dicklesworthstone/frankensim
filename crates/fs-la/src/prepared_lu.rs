@@ -125,6 +125,19 @@ impl LuWorkspace {
         if b.len() != n || out.len() != n { return Err(LuWorkspaceError::Dimension); }
         if !self.factored { return Err(LuWorkspaceError::Unfactored); }
         if b.iter().any(|v| !v.is_finite()) { return Err(LuWorkspaceError::NonFinite); }
+        if let ([a, b], [x, y]) = (b, &mut *out) {
+            // A two-row factor has at most its first pivot swap. Retain the
+            // same fused forward/backward operations and publish both or neither.
+            let (upper, lower) = if self.pivots[0] == 0 { (*a, *b) } else { (*b, *a) };
+            let second = (-self.factors[2]).mul_add(upper, lower) / self.factors[3];
+            let first = (-self.factors[1]).mul_add(second, upper) / self.factors[0];
+            if !first.is_finite() || !second.is_finite() {
+                return Err(LuWorkspaceError::NonFinite);
+            }
+            *x = first;
+            *y = second;
+            return Ok(());
+        }
         self.rhs.copy_from_slice(b);
         for k in 0..n { self.rhs.swap(k, self.pivots[k]); }
         let m = &self.factors;
