@@ -19,7 +19,7 @@ use super::tangent::BodyTangents;
 ///
 /// Construction allocates; stepping does not allocate in this host or its solver.
 /// The supplied storage callbacks must independently avoid allocation. This is
-/// finite-difference Newton or analytic Newton with exact ordered momentum
+/// finite-difference Newton or analytic Newton with exact ordered kinematic
 /// and acoustic-pair condensation. This is NOT a measured hard-real-time contract.
 /// The model, basis, timestep, contact, Kelvin memory and felt conditioning are
 /// unchanged. Only accepted steps update physical history and the sample counter.
@@ -52,12 +52,11 @@ impl ImpactSystem {
 
     /// Prepare the same system using analytic storage tangents for Newton.
     /// Retains the complete Gonzalez energy correction, physical acceptance
-    /// gates, and all current state/history. Canonical momenta and acoustic pairs
-    /// are eliminated from the factorization, not the physical equation or state.
-    /// Ordered kinematic pivots retain cross-velocity damping, nonlinear contact
-    /// loss and reciprocal acoustic coupling; displacements/material memories
-    /// remain in the dense border. Simple unloaded models keep scalar leaves.
-    /// No difference probes, split acoustic updates, or new time integrator.
+    /// gates, and all current state and history. Ordered kinematic and acoustic
+    /// elimination preserves cross-velocity damping, nonlinear contact loss and
+    /// reciprocal coupling. The port action retains momenta and recovers the
+    /// displacement and oscillator directions together. The original direct
+    /// elimination remains available as a fallback.
     ///
     /// # Errors
     /// Returns the existing workspace preparation refusal.
@@ -143,15 +142,14 @@ impl PreparedImpactSystem {
     /// time, force ports, felt and material history remain untouched. Changing
     /// the plan allocates and belongs outside a real-time callback.
     ///
-    /// This replaces the current elimination plan; false selects full dense LU.
+    /// This replaces the current elimination plan. False selects full dense LU.
     /// On a model without radiation, use `set_momentum_condensation` to restore
-    /// the unloaded momentum plan. Loaded models with at least two canonical
-    /// modes eliminate momenta using displacement-equation pivots FIRST, then
-    /// solve the acoustic pairs with their lower couplings retained. One-mode
-    /// models retain the independent-acoustic-pair plan. The two physical sets
-    /// are never treated as mutually independent. Failed elimination falls back
-    /// to full dense LU on the same Jacobian;
-    /// no coupling, acoustic pole or Gonzalez correction is dropped.
+    /// the unloaded momentum plan. For loaded models with at least two canonical
+    /// modes, the matrix-free port solve uses displacement pivots and live
+    /// oscillator factors. The direct plan uses momentum pivots followed by
+    /// the same acoustic pairs. One-mode models use the independent-acoustic-pair
+    /// plan. All routes retain lower couplings and the full Gonzalez correction.
+    /// A failed direct elimination falls back to full LU on the same Jacobian.
     pub fn set_radiation_condensation(&mut self, enabled: bool) -> Result<(), ImpactError> {
         if enabled && self.inner.radiation.is_some() {
             momentum::prepare_plan(&self.inner,&mut self.workspace)

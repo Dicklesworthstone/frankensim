@@ -552,7 +552,8 @@ impl super::StepWorkspace {
     /// The supplied pivots and pairs have the same contract as
     /// [`Self::set_condensed_pivots`]. The port solve keeps both terms of the
     /// Gonzalez correction and verifies the recovered full-state direction.
-    /// The original direct elimination remains available on refusal.
+    /// It pivots on the kinematic equation coordinates to retain the momenta.
+    /// The supplied pivot columns select the direct fallback.
     ///
     /// # Errors
     /// The same layout and capacity refusals as direct condensation.
