@@ -39,6 +39,7 @@
 //! behavior, and no-claim boundaries.
 
 mod arena;
+mod dual_arena;
 mod hugepage;
 mod lease;
 mod lease_vec;
@@ -48,6 +49,9 @@ mod raw;
 pub use arena::{
     AllocError, Arena, ArenaConfig, ArenaPool, ArenaStats, PoolStats, RECLAIM_POISON_VERSION,
     ReclaimPoison, ReclaimPoisonMutation, Site, SiteReport, SiteStats,
+};
+pub use dual_arena::{
+    ArenaRegion, AtomicDualScope, DUAL_ARENA_ALIGN, DualArena, StackMark, StackScope,
 };
 pub use hugepage::{HUGEPAGE_BYTES, HugepageDecision, HugepageOutcome, HugepagePolicy};
 pub use lease::{
