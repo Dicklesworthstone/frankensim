@@ -124,6 +124,7 @@ fn lower_head(
         fidelity: fid,
         uncertainty: vec![],
         initial: None,
+        nuclear_data: None,
     };
     let step_policy = StepPolicy::Fixed {
         dt: q(1.0 / f64::from(RATE_HZ), tim),

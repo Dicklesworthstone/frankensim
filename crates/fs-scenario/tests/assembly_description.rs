@@ -851,6 +851,7 @@ fn ad_013_v2_draft_promotion_round_trips_and_refuses_unknown_sections() {
             },
             uncertainty: vec![],
             initial: None,
+            nuclear_data: None,
         }],
         joints: vec![],
         gear_meshes: vec![],
@@ -891,4 +892,165 @@ fn ad_013_v2_draft_promotion_round_trips_and_refuses_unknown_sections() {
         }
     );
     event("ad_013_v2_draft_promotion_round_trips_and_refuses_unknown_sections");
+}
+
+#[test]
+fn ad_014_v2_draft_nuclear_extension_round_trip_and_refusals() {
+    use fs_scenario::SECTION_DRAFT_NUCLEAR;
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, StepPolicy, TimePlan, TimeScheme,
+    };
+    use std::collections::BTreeSet;
+
+    let (s, base_input) = fixture();
+    let card_hash = base_input.parts[0].materials[0].card;
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("test-fixture:v2-nuclear"))
+        .unwrap();
+    let fuel = catalog
+        .declare(EntityDeclaration::part(root, "test-fixture:fuel"))
+        .unwrap();
+    let len = Dims([1, 0, 0, 0, 0, 0]);
+    let vel = Dims([1, 0, -1, 0, 0, 0]);
+    let freq = Dims([0, 0, -1, 0, 0, 0]);
+    let temp = Dims([0, 0, 0, 1, 0, 0]);
+    let power = Dims([2, 1, -3, 0, 0, 0]);
+
+    let make_input = |physics: BTreeSet<PhysicsDomain>,
+                      nuclear_data: Option<MaterialRef>,
+                      fission_power: Option<QtyAny>| DraftAssemblyInput {
+        name: "fuel-pin".into(),
+        root,
+        catalog: catalog.clone(),
+        reference_state: Some(ReferenceState::Unloaded),
+        environment: DraftEnvironment::earth_lab_air(),
+        time_plan: TimePlan {
+            horizon: QtyAny::new(1.0, Dims([0, 0, 1, 0, 0, 0])),
+            step_policy: StepPolicy::Fixed {
+                dt: QtyAny::new(1.0e-2, Dims([0, 0, 1, 0, 0, 0])),
+            },
+            default_sample_rate: QtyAny::new(100.0, freq),
+            scheme: TimeScheme::Explicit,
+        },
+        parts: vec![DraftPartDecl {
+            name: "fuel".into(),
+            entity: fuel,
+            kind: DraftPartKind::Solid,
+            geometry: DraftGeometrySource::Primitive(PrimitiveShape::Cylinder {
+                radius: QtyAny::new(0.004, len),
+                height: QtyAny::new(1.0, len),
+            }),
+            materials: vec![],
+            physics,
+            fidelity: FidelityPolicy {
+                rungs: vec![FidelityRung::Lumped],
+                error_budget: FidelityErrorBudget {
+                    relative_tol: 1.0e-5,
+                    absolute_tol: QtyAny::dimensionless(1.0e-12),
+                    max_work_units: Some(100_000),
+                },
+            },
+            uncertainty: vec![],
+            initial: Some(DraftInitialState {
+                position: [QtyAny::new(0.0, len); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [QtyAny::new(0.0, vel); 3],
+                angular_velocity: [QtyAny::new(0.0, freq); 3],
+                temperature: Some(QtyAny::new(900.0, temp)),
+                fission_power,
+            }),
+            nuclear_data,
+        }],
+        joints: vec![],
+        gear_meshes: vec![],
+        interfaces: vec![],
+        sources: vec![],
+        controllers: vec![],
+        probes: vec![],
+    };
+
+    let nd_ref = MaterialRef {
+        card: card_hash,
+        query_point: vec![],
+        frame: FrameId(0),
+        layer: None,
+        unknown: vec![],
+    };
+
+    // Valid nuclear draft round-trips via canonical v2 `draft-nuclear` extension section.
+    let nuclear_input = make_input(
+        BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Nuclear]),
+        Some(nd_ref.clone()),
+        Some(QtyAny::new(50_000.0, power)),
+    );
+    let promoted = AssemblyDescription::from_draft(&s, nuclear_input.clone(), B).unwrap();
+    let bytes = promoted.to_bytes(B).unwrap();
+    assert!(bytes.windows(SECTION_DRAFT_NUCLEAR.len()).any(|w| w == SECTION_DRAFT_NUCLEAR.as_bytes()));
+    let decoded = AssemblyDescription::from_bytes(&bytes, &s, B).unwrap();
+    assert_eq!(decoded, promoted);
+    assert_eq!(decoded.draft(), Some(&nuclear_input));
+
+    // Non-nuclear draft omits `draft-nuclear` and omits `None` fields from `Debug`.
+    let plain_input = make_input(BTreeSet::from([PhysicsDomain::Thermal]), None, None);
+    let plain_dbg = format!("{:?}", plain_input.parts[0]);
+    assert!(!plain_dbg.contains("nuclear_data") && !plain_dbg.contains("fission_power"));
+    let plain_bytes = AssemblyDescription::from_draft(&s, plain_input, B)
+        .unwrap()
+        .to_bytes(B)
+        .unwrap();
+    assert!(!plain_bytes.windows(SECTION_DRAFT_NUCLEAR.len()).any(|w| w == SECTION_DRAFT_NUCLEAR.as_bytes()));
+
+    // Refusals: nuclear without card, card without nuclear, wrong dims / negative fission_power.
+    let err_missing = DraftAssembly::admit(
+        make_input(BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Nuclear]), None, None),
+        &s,
+    )
+    .unwrap_err();
+    assert!(err_missing.to_string().contains("nuclear-data"), "{err_missing}");
+
+    let err_extra = DraftAssembly::admit(
+        make_input(BTreeSet::from([PhysicsDomain::Thermal]), Some(nd_ref.clone()), None),
+        &s,
+    )
+    .unwrap_err();
+    assert!(err_extra.to_string().contains("nuclear-data"), "{err_extra}");
+
+    let err_dims = DraftAssembly::admit(
+        make_input(
+            BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Nuclear]),
+            Some(nd_ref.clone()),
+            Some(QtyAny::new(50_000.0, Dims([2, 1, -2, 0, 0, 0]))),
+        ),
+        &s,
+    )
+    .unwrap_err();
+    assert!(err_dims.to_string().contains("fission_power"), "{err_dims}");
+
+    let err_neg = DraftAssembly::admit(
+        make_input(
+            BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Nuclear]),
+            Some(nd_ref),
+            Some(QtyAny::new(-1.0, power)),
+        ),
+        &s,
+    )
+    .unwrap_err();
+    assert!(err_neg.to_string().contains("fission_power"), "{err_neg}");
+
+    // Orphaned `draft-nuclear` without `draft-assembly` is refused.
+    let base = AssemblyDescription::new(&s, base_input, B).unwrap();
+    let mut orphan = base.to_bytes(B).unwrap();
+    let n = orphan.len();
+    orphan[n - 8..].copy_from_slice(&1u64.to_le_bytes());
+    let sec = SECTION_DRAFT_NUCLEAR.as_bytes();
+    orphan.extend_from_slice(&(sec.len() as u64).to_le_bytes());
+    orphan.extend_from_slice(sec);
+    orphan.extend_from_slice(&8u64.to_le_bytes());
+    orphan.extend_from_slice(&0u64.to_le_bytes());
+    assert!(AssemblyDescription::from_bytes(&orphan, &s, B).is_err());
+
+    event("ad_014_v2_draft_nuclear_extension_round_trip_and_refusals");
 }

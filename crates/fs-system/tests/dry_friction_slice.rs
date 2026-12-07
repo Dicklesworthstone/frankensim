@@ -124,6 +124,7 @@ fn init_st(vx: f64, tk: Option<f64>) -> d::DraftInitialState {
         linear_velocity: [q(vx, V_DIM), q(0.0, V_DIM), q(0.0, V_DIM)],
         angular_velocity: [q(0.0, Dims([0, 0, -1, 0, 0, 0])); 3],
         temperature: tk.map(|t| q(t, TEMP)),
+        fission_power: None,
     }
 }
 
@@ -171,6 +172,7 @@ fn make_part(s: &Side, entity: EntityId) -> d::DraftPartDecl {
         },
         uncertainty: vec![],
         initial: s.4.clone(),
+        nuclear_data: None,
     }
 }
 

@@ -587,3 +587,9 @@ requires `apply_transpose` with no silent default (`compile_fail` doctest).
 `FallibleNonlinearProblem`; legacy `FallibleFiniteDifference` stays intact for
 unmigrated crates. No claim: migrating legacy `fs-couple` callers or adding
 preconditioning/adaptive restart heuristics to `solve_fallible_gmres`.
+
+## Zero-extra-memory Eisenstat SGS preconditioner (`precond::eisenstat_sgs`)
+
+- **Claim**: Validates symmetric CSR inputs (`FullSymmetric` and `LowerTriangle`, borrowed `&fs_sparse::Csr` or `RawCsrView`) with strictly positive diagonal and `omega in (0, 2)` and evaluates `A_hat y = E^{-1} A E^{-T} y` (`E = D/omega + L`) plus standalone SSOR/SGS (`Precond`) and `D_omega`-scaled split-preconditioned CG (`pcg_eisenstat_sgs`) with zero extra matrix bytes (`extra_matrix_bytes() == 0`) and only caller-owned `O(n)` vector scratch (`6 * n` `f64`s). Inner products reuse fixed-shape chunked `dot`/`norm2`; arithmetic is FMA-free safe Rust (`#![forbid(unsafe_code)]`). Convergence reports certify the explicitly recomputed Euclidean relative residual `||b - A x||_2 / ||b||_2`.
+- **Refusals**: Typed `EisenstatError` for invalid `omega`/tolerances, non-square or malformed CSR (`row_ptr`, unsorted/duplicate/out-of-bounds columns, upper entries in `LowerTriangle`), non-finite entries, missing or non-positive diagonal, asymmetry beyond `sym_tol`, vector dimension/finiteness violations, and non-positive CG curvature (`NotPositiveDefinite`).
+- **No-claim**: Does not certify SPD positive definiteness upfront at construction (only symmetry + strictly positive diagonal; indefiniteness fails closed during CG when `p^T A_hat p <= 0`). Sequential triangular sweeps (no level-scheduled parallelism claim).

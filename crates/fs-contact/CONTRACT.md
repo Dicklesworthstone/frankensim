@@ -4846,3 +4846,20 @@ capsule lying on a box face. A resting four-plate stack keeps its 4 + 8 + 8 + 8
 manifold under 1e-13 pose noise with less than 1e-12 jitter.
 `tests/primitive_narrowphase_alloc.rs` counts heap allocations per thread and
 finds none.
+
+## Opt-in `primal_proximal` (`Estimate` authority, soft-normal associated-cone)
+
+- `fs_contact::primal_proximal` provides a unified `condim in {1, 3, 4, 6}` primal Newton / Hager-Zhang CG solver with closed-form rank-`(dim - 1)` elliptic cone Hessian factors, dense/sparse incremental rank-1 Cholesky updates (`MAX_DOWNDATE = 32` cancellation guard for `f64`, `8` for `f32`, `10 * U_quad > L_flops` refactor gate, adaptive cone folding), 3-tier safeguarded linesearch, and opt-in `primalnoslip` proximal friction tightening (`R_F -> 0`, retaining soft `R_N > 0`).
+- **Default referee preserved (non-associated vs associated duality)**: Exact non-associated Signorini-Coulomb (`fs_contact::frictional_multicontact::solve_frictional_contacts`) remains the default `f64` referee solver. Associated-cone primal optimization is strictly opt-in, carries `NumericalKind::Estimate` / `ColorRank::Estimated` (`estimator = "fs-contact::primal_proximal"`, `model_form = "soft-normal associated-cone"`), and induces normal dilation `d_normal ~ mu * ||jar_T||` on sliding contacts (`audit_normal_dilation_discrepancy` quantifies this discrepancy directly against the non-associated referee).
+- **No-claim boundary**: `primal_proximal` does not mint `Verified` or `UniqueImpulses` authority, does not eliminate normal dilation on sliding associated-cone contacts, and enforces hard elliptic cone membership `||f_T / mu||_2 <= f_n` via max-scaled tangent norms, diagonal Jacobi equilibration for badly scaled `condim = 6` rolling coefficients, and `solve_elliptic_qcqp_scaled`.
+
+## Barrier-free Augmented Lagrangian IPC (`ipc_al`, `feature = "ipc-al"`, `[M]` Moonshot)
+
+- **Claim (within admitted linear-motion domain)**: Opt-in barrier-free AL normal contact (`mu = omega^2 * m_min`, `scale = 0.9^cexp * mu`, `dd = g_raw - lambda / mu < 0`), midsurface CCD for 2D/3D cloth/shell (`delta_cap <= 1 mm`, flex radii never subtracted from CCD gap), physical-radius standoffs for circular 1D DER rods (`r1 + r2` rod-rod, `r` rod-geom), deterministic `BTreeMap` seam deduplication retaining all duplicates for CCD, order-independent per-vertex warm start (`flexvert_lambda`, `flexvert_conage`, `flexvert_engaged`), lagged regularized Coulomb friction with 1D rod axial twist coupling (`tau_twist = -sgn * r * ((e_hat x n) . f_t)`), and FMA-free conservative advancement CCD (`<= 32` iters, `<= 80%` gap closure per outer step, `same_body`-only mean removal). Pure safe Rust (`#![forbid(unsafe_code)]`), no `HashMap`/`HashSet`/`RefCell`, no FMA.
+- **Explicit `[M]` No-Claim Boundary**:
+  - Not part of the default certified `fs-contact` workspace contract; requires explicit `--features ipc-al`.
+  - No certification for vertices attached to nonlinearly rotating parent joint chains (`Hinge`, `Ball`, `Free`, `CustomNonlinear`) or free vertices beneath jointed trees (both refused via `IpcAlError::UnsupportedParentJointChain` / `FreeVertexUnderJointedTree`).
+  - No exact non-smooth Coulomb stick-slip complementarity or adjoint-uniqueness claim (friction is lagged, viscously regularized `Estimate`-grade damping for `DiscreteMetric`).
+  - No initial-interpenetration repair claim (`g0 <= 0` fails closed with `IpcAlError::InitialInterpenetration`).
+  - Default length/frequency/slip constants (`1 mm`, `3 mm`, `5e7 s^-2`, `1e-3 m/s`) are metre-scale defaults for mm-thick flexes at 1–2 ms timesteps; no automatic scale-invariance claim without rescaling `IpcAlConfig`.
+  - Active-set overflow fails closed with `IpcAlError::ActiveSetBudgetExceeded` (never silently truncates).

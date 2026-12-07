@@ -151,6 +151,97 @@ pub(super) fn decode_draft(
     })
 }
 
+pub(super) fn has_draft_nuclear(input: &DraftAssemblyInput) -> bool {
+    input.parts.iter().any(|part| {
+        part.nuclear_data.is_some()
+            || part
+                .initial
+                .as_ref()
+                .is_some_and(|init| init.fission_power.is_some())
+    })
+}
+
+pub(super) fn encode_draft_nuclear(
+    input: &DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<Vec<u8>, AssemblyError> {
+    let mut w = Writer::new(b);
+    let rows: Vec<(usize, &DraftPartDecl)> = input
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| {
+            part.nuclear_data.is_some()
+                || part
+                    .initial
+                    .as_ref()
+                    .is_some_and(|init| init.fission_power.is_some())
+        })
+        .collect();
+    w.count(rows.len(), b.max_parts, "draft nuclear entries");
+    for (idx, part) in rows {
+        w.integer(idx as u64);
+        w.tag(u8::from(part.nuclear_data.is_some()));
+        if let Some(nuclear_data) = &part.nuclear_data {
+            encode_material_ref(&mut w, nuclear_data);
+        }
+        let fission_power = part.initial.as_ref().and_then(|init| init.fission_power);
+        w.tag(u8::from(fission_power.is_some()));
+        if let Some(power) = fission_power {
+            w.qty(power);
+        }
+    }
+    w.finish()
+}
+
+pub(super) fn apply_draft_nuclear(
+    bytes: &[u8],
+    draft: &mut DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<(), AssemblyError> {
+    let mut r = Reader::new(bytes, b)?;
+    let n_rows = r.count(b.max_parts, "draft nuclear entries")?;
+    if n_rows == 0 {
+        return Err(r.fail("empty draft-nuclear extension section"));
+    }
+    let mut prev_idx: Option<usize> = None;
+    for _ in 0..n_rows {
+        let idx = usize::try_from(r.integer()?).map_err(|_| r.fail("draft nuclear part index"))?;
+        if idx >= draft.parts.len() {
+            return Err(r.fail("draft nuclear part index out of bounds"));
+        }
+        if let Some(prev) = prev_idx
+            && idx <= prev
+        {
+            return Err(r.fail("draft nuclear entries must be strictly sorted and unique"));
+        }
+        prev_idx = Some(idx);
+        let has_card = r.boolean()?;
+        let nuclear_data = if has_card {
+            Some(decode_material_ref(&mut r)?)
+        } else {
+            None
+        };
+        let has_power = r.boolean()?;
+        let fission_power = if has_power { Some(r.qty()?) } else { None };
+        if !has_card && !has_power {
+            return Err(r.fail("draft nuclear entry must carry nuclear_data or fission_power"));
+        }
+        let part = &mut draft.parts[idx];
+        part.nuclear_data = nuclear_data;
+        if let Some(power) = fission_power {
+            let Some(init) = part.initial.as_mut() else {
+                return Err(r.fail("draft nuclear fission_power requires part initial state"));
+            };
+            init.fission_power = Some(power);
+        }
+    }
+    if !r.is_eof() {
+        return Err(AssemblyError::TrailingBytes);
+    }
+    Ok(())
+}
+
 fn write_environment(w: &mut Writer, env: &DraftEnvironment) {
     for g in env.base.gravity {
         w.qty(g);
@@ -355,6 +446,7 @@ fn write_part(w: &mut Writer, p: &DraftPartDecl) {
             PhysicsDomain::Electromagnetics => 4,
             PhysicsDomain::Tribology => 5,
             PhysicsDomain::Chemistry => 6,
+            PhysicsDomain::Nuclear => 7,
         });
     }
     write_fidelity(w, &p.fidelity);
@@ -463,6 +555,7 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
             4 => PhysicsDomain::Electromagnetics,
             5 => PhysicsDomain::Tribology,
             6 => PhysicsDomain::Chemistry,
+            7 => PhysicsDomain::Nuclear,
             _ => return Err(r.fail("physics domain tag")),
         };
         if !physics.insert(dom) {
@@ -487,6 +580,7 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
             linear_velocity,
             angular_velocity,
             temperature,
+            fission_power: None,
         })
     } else {
         None
@@ -501,6 +595,7 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
         fidelity,
         uncertainty,
         initial,
+        nuclear_data: None,
     })
 }
 

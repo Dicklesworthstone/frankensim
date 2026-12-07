@@ -3936,3 +3936,19 @@ snapshot; narrow formatting passed. Combined with the 15-test core selection,
 this verifies the changed physical paths using the original numerical owners.
 These manufactured cases do not establish evaluated isotope calibration,
 performance measurements, or a full Cargo/constellation or DSR gate.
+
+## Point kinetics on the shared `fs-la` reaction propagator
+
+`kinetics::PointKineticsState::trial`, `trial_into`, and `advance_with_workspace`
+delegate constant-reactivity/source integration to `fs_la::decay::reaction`
+(`ReactionPlan` for homogeneous steps, `ReactionSourcePlan` for uniform external
+sources, both with population-integral maps). Neutrons map to node `0` and
+delayed-neutron precursors to nodes `1..=g` with bounded yields in `[0, 2]` and
+removal rate `R >= (beta - rho) / Lambda`. Reusing `kinetics::PointKineticsWorkspace`
+performs zero warm heap allocations (and zero first-step allocations when sized
+with `with_delayed_groups`). The original dense shifted Taylor exponential is
+retained intact as `PointKineticsState::trial_taylor_reference` for regression
+comparison (Operating Rule 5). Extreme stiffness and rate overflow refuse via
+`KineticsError::Budget` or `KineticsError::Arithmetic` without clamping.
+`unsafe` remains denied in library code (`tests/kinetics_no_alloc.rs` is a test
+binary wrapping `std::alloc::System` to count allocations).

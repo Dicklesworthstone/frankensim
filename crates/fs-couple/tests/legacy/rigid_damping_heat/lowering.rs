@@ -399,6 +399,7 @@ pub(crate) fn pairing(cell_cards: [MaterialCard; 2], source_w: f64) -> (DraftAss
         linear_velocity: [v, 0.0, 0.0].map(|v| QtyAny::new(v, SPEED)),
         angular_velocity: [QtyAny::new(0.0, Dims([0, 0, -1, 0, 0, 0])); 3],
         temperature: None,
+        fission_power: None,
     };
     let declare =
         |name: String, entity, kind, card, physics, start: DraftInitialState| DraftPartDecl {
@@ -420,6 +421,7 @@ pub(crate) fn pairing(cell_cards: [MaterialCard; 2], source_w: f64) -> (DraftAss
             fidelity: fidelity.clone(),
             uncertainty: Vec::new(),
             initial: Some(start),
+            nuclear_data: None,
         };
     let mut parts = Vec::new();
     for (b, v) in [1.0, -1.0, 0.5, -0.5].into_iter().enumerate() {

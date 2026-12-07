@@ -27,6 +27,10 @@ pub const LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION: u32 = 1;
 pub const ASSEMBLY_DESCRIPTION_ARTIFACT_KIND: &str = "scenario-assembly-v2";
 /// Canonical typed section name carrying the promoted `DraftAssembly` model.
 pub const SECTION_DRAFT_ASSEMBLY: &str = "draft-assembly";
+/// Canonical typed minor extension section carrying optional per-part nuclear
+/// data card references and initial fission power (omitted when absent so
+/// non-nuclear v2 `AssemblyDescription` bytes remain bit-identical).
+pub const SECTION_DRAFT_NUCLEAR: &str = "draft-nuclear";
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 
 /// Generic parameter spelling and its declared six-base SI dimensions.

@@ -2059,3 +2059,9 @@ parallel to mean flow. Under its existing scalar gradient-diffusion closure,
 `g dot grad(T)=0`, so no extra buoyant k production is introduced. No transverse
 stratification, axial heat transport, variable material, gravitational-potential
 inventory, transition or empirical general mixed-convection accuracy is claimed.
+
+## Nuclear physics token and `draft-nuclear` v2 minor extension (`3gc12.11.21.4`)
+
+- `assembly::draft::PhysicsDomain::Nuclear` (`"nuclear"`, wire tag `7`) adds the nuclear physics domain label without altering existing domain tags.
+- `DraftPartDecl::nuclear_data: Option<MaterialRef>` carries `:nuclear-data "<card>"` (required whenever `physics` contains `PhysicsDomain::Nuclear`, refused otherwise). `DraftInitialState::fission_power: Option<QtyAny>` carries optional initial fission power (`[2, 1, -3, 0, 0, 0]` W, finite and nonnegative). Both fields are omitted from `fmt::Debug` when `None` so existing non-nuclear `DraftAssembly::content_hash()` digests remain bit-identical.
+- In frozen `scenario.assembly` v2 (`ASSEMBLY_DESCRIPTION_SCHEMA_VERSION = 2`), nuclear fields serialize in the sorted typed named extension section `SECTION_DRAFT_NUCLEAR = "draft-nuclear"` only when at least one part sets `nuclear_data` or `fission_power`, keeping non-nuclear v2 wire bytes bit-identical (minor extension per `schema-policy.json`). Empty, unsorted, out-of-bounds, or orphaned `draft-nuclear` sections refuse explicitly.

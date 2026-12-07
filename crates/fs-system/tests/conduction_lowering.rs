@@ -124,7 +124,9 @@ fn fixture_contact(
                 linear_velocity: [QtyAny::new(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
                 angular_velocity: [QtyAny::new(0.0, Dims([0, 0, -1, 0, 0, 0])); 3],
                 temperature: Some(QtyAny::new(300.0, TEMPERATURE)),
+                fission_power: None,
             }),
+            nuclear_data: None,
         });
     }
     let mut interfaces = Vec::new();

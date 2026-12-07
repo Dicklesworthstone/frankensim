@@ -329,6 +329,7 @@ fn default_initial_state() -> DraftInitialState {
         linear_velocity: [QtyAny::new(0.0, v); 3],
         angular_velocity: [QtyAny::new(0.0, w); 3],
         temperature: None,
+        fission_power: None,
     }
 }
 

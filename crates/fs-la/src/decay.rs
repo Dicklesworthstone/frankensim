@@ -178,7 +178,7 @@ impl TailBound {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Sum {
     value: f64,
     correction: f64,

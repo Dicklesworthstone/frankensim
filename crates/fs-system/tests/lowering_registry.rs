@@ -299,6 +299,7 @@ fn step_sources_keep_exact_jumps_and_integrated_force_and_heat() {
                 fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),
@@ -410,6 +411,7 @@ fn slice_a_draft_lowers_to_exact_hand_built_graph_match() {
             fidelity: policy_rungs(vec![FidelityRung::Lumped]),
             uncertainty: Vec::new(),
             initial: None,
+            nuclear_data: None,
         }],
         joints: vec![JointDecl {
             name: "suspension".to_owned(),
@@ -768,6 +770,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "wheel".to_owned(),
@@ -786,6 +789,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "carriage".to_owned(),
@@ -806,6 +810,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 ]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "heatsink".to_owned(),
@@ -821,6 +826,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "bench_frame".to_owned(),
@@ -836,6 +842,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: vec![
@@ -1047,6 +1054,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                 ]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),
@@ -1097,6 +1105,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                 fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             }],
             joints: vec![JointDecl {
                 name: "lead_screw".to_owned(),
@@ -1189,6 +1198,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
                 DraftPartDecl {
                     name: "body_b".to_owned(),
@@ -1202,6 +1212,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
             ],
             joints: Vec::new(),
@@ -1268,6 +1279,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                 fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),
@@ -1352,6 +1364,7 @@ fn receipt_completeness_refuses_unsourced_parameters() {
                 fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),
@@ -1583,6 +1596,7 @@ fn owner_extensibility_custom_em_constructors_register_without_kernel_edits() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
                 DraftPartDecl {
                     name: "chassis".to_owned(),
@@ -1598,6 +1612,7 @@ fn owner_extensibility_custom_em_constructors_register_without_kernel_edits() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
             ],
             joints: Vec::new(),
@@ -2035,6 +2050,7 @@ fn an_owner_group_lowers_its_part_whole_and_two_groups_cannot_share_one() {
             fidelity: policy_rungs(vec![FidelityRung::Lumped]),
             uncertainty: Vec::new(),
             initial: None,
+            nuclear_data: None,
         }],
         joints: Vec::new(),
         gear_meshes: Vec::new(),
@@ -2115,6 +2131,7 @@ fn one_d_field_thermal_conductance_lowers_observes_and_refuses_invalid() {
         fidelity: policy_rungs(vec![FidelityRung::OneDField { cells: 1 }]),
         uncertainty: Vec::new(),
         initial: None,
+        nuclear_data: None,
     };
     let mut input = empty_draft("s", root, catalog, vec![slab_part], sources);
     input.time_plan = fixed_time_plan(1.0, 0.1);
@@ -2165,6 +2182,7 @@ fn box_part(
         fidelity: policy_rungs(vec![FidelityRung::Lumped]),
         uncertainty: vec![],
         initial: None,
+        nuclear_data: None,
     }
 }
 
@@ -2226,6 +2244,7 @@ fn one_joint_draft(kind: JointKind) -> (DraftAssemblyInput, CardStore) {
         linear_velocity: [QtyAny::new(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
         angular_velocity: [QtyAny::new(0.0, FREQUENCY); 3],
         temperature: None,
+        fission_power: None,
     };
     if kind == JointKind::Revolute {
         initial.angular_velocity[2].value = 1.0;
@@ -2437,6 +2456,7 @@ fn lumped_initial_state_propagates_and_refuses_off_axis() {
         linear_velocity: [q(1.5, vel), q(0.0, vel), q(0.0, vel)],
         angular_velocity: [q(0.0, FREQUENCY); 3],
         temperature: Some(q(340.0, TEMPERATURE)),
+        fission_power: None,
     };
     let is = DraftInitialState {
         position: [q(0.0, LENGTH); 3],
@@ -3086,7 +3106,9 @@ fn two_gear_draft(z: [u32; 2], k: f64, mesh_dims: Dims, w0: f64) -> (DraftAssemb
             linear_velocity: [q(0.0, vel); 3],
             angular_velocity: [q(0.0, FREQUENCY), q(0.0, FREQUENCY), q(w, FREQUENCY)],
             temperature: None,
+            fission_power: None,
         }),
+        nuclear_data: None,
     };
     let input = DraftAssemblyInput {
         name: "gear_pair".to_owned(),
@@ -3348,6 +3370,7 @@ fn nonmatching_fe_thermal_pair() -> (DraftAssembly, CardStore, [EntityId; 2]) {
             linear_velocity: [QtyAny::new(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
             angular_velocity: [QtyAny::new(0.0, FREQUENCY); 3],
             temperature: Some(QtyAny::new(temperature_k, TEMPERATURE)),
+            fission_power: None,
         });
         parts.push(part);
         entities.push(entity);
@@ -3622,6 +3645,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
                 DraftPartDecl {
                     name: "hairspring".to_owned(),
@@ -3641,6 +3665,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
                 DraftPartDecl {
                     name: "axial_rod".to_owned(),
@@ -3656,6 +3681,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
                 DraftPartDecl {
                     name: "slider".to_owned(),
@@ -3671,6 +3697,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
                 DraftPartDecl {
                     name: "gear".to_owned(),
@@ -3692,6 +3719,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
             ],
             joints: vec![
@@ -3996,6 +4024,7 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
                 DraftPartDecl {
                     name: "slider".to_owned(),
@@ -4011,6 +4040,7 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
                 DraftPartDecl {
                     name: "plate".to_owned(),
@@ -4026,6 +4056,7 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
                     fidelity: policy_rungs(vec![FidelityRung::Lumped]),
                     uncertainty: Vec::new(),
                     initial: None,
+                    nuclear_data: None,
                 },
             ],
             joints: vec![

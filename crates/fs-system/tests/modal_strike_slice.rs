@@ -62,6 +62,7 @@ fn mk_parts(ids: [EntityId; 2], [mh, hh]: [fs_blake3::ContentHash; 2]) -> Vec<Dr
         linear_velocity: [q(-2.0, vl), q(0.0, vl), q(0.0, vl)],
         angular_velocity: [q(0.0, om); 3],
         temperature: None,
+        fission_power: None,
     };
     let ps = DraftPartDecl {
         name: "stick".into(),
@@ -78,6 +79,7 @@ fn mk_parts(ids: [EntityId; 2], [mh, hh]: [fs_blake3::ContentHash; 2]) -> Vec<Dr
         },
         uncertainty: vec![],
         initial: Some(init),
+        nuclear_data: None,
     };
     let mut pb = ps.clone();
     (pb.name, pb.entity, pb.initial, pb.kind) =

@@ -110,7 +110,9 @@ fn make_link_part(
             linear_velocity: [0.0; 3].map(|v| q(v, VEL)),
             angular_velocity: [0.0; 3].map(|v| q(v, OMG)),
             temperature: None,
+            fission_power: None,
         }),
+        nuclear_data: None,
     }
 }
 

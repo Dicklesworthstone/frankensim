@@ -19,8 +19,8 @@
 //! the second integral is evaluated directly rather than dividing event counts.
 
 use super::{
-    DecayError, DecayLimits, ReactionAdvance, ReactionEdge, ReactionPlan, Sum, charge, det, poll,
-    positive_or_zero,
+    DecayError, DecayLimits, ReactionAdvance, ReactionEdge, ReactionPlan, ReactionScratch, Sum,
+    charge, det, poll, positive_or_zero, reset_vec, scale_population_integral_into,
 };
 
 /// Reusable unchanged-rate reaction history with uniform external production.
@@ -29,10 +29,39 @@ pub struct ReactionSourcePlan {
     homogeneous: ReactionPlan,
     source_population: Vec<f64>,
     source_removals: Vec<f64>,
-    source_population_integral: Option<Vec<f64>>,
+    source_population_integral: Vec<f64>,
+    has_source_population_integral: bool,
 }
 
 impl ReactionSourcePlan {
+    /// Construct an empty, unprepared plan whose heap capacities can be
+    /// populated and reused via [`Self::reprepare_into`] or
+    /// [`Self::reprepare_with_population_integrals_into`].
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            homogeneous: ReactionPlan::empty(),
+            source_population: Vec::new(),
+            source_removals: Vec::new(),
+            source_population_integral: Vec::new(),
+            has_source_population_integral: false,
+        }
+    }
+
+    /// Pre-allocate an empty plan sized for `nodes` reaction states so warm
+    /// re-preparations require zero heap allocations.
+    #[must_use]
+    pub fn with_capacity(nodes: usize) -> Self {
+        let nn = nodes.saturating_mul(nodes);
+        Self {
+            homogeneous: ReactionPlan::with_capacity(nodes),
+            source_population: Vec::with_capacity(nn),
+            source_removals: Vec::with_capacity(nn),
+            source_population_integral: Vec::with_capacity(nn),
+            has_source_population_integral: false,
+        }
+    }
+
     /// Prepare both responses under the original node/edge/work limits. Callers
     /// supply representable integrated injection counts per application, so no
     /// source vector or fabricated source species becomes part of this map.
@@ -43,22 +72,51 @@ impl ReactionSourcePlan {
         limits: DecayLimits,
         cancelled: impl FnMut() -> bool,
     ) -> Result<Self, DecayError> {
-        let (homogeneous, maps) = ReactionPlan::prepare_impl(
+        let mut plan = Self::empty();
+        let mut scratch = ReactionScratch::default();
+        plan.reprepare_into(
+            rates_per_s,
+            edges,
+            duration_s,
+            limits,
+            &mut scratch,
+            cancelled,
+        )?;
+        Ok(plan)
+    }
+
+    /// Re-prepare in place reusing the heap capacities of `self` and `scratch`.
+    /// Performs zero warm heap allocations when capacities already accommodate
+    /// `rates_per_s.len()`. Invalid input pre-checks leave `self` unchanged; a
+    /// mid-preparation failure clears `node_count()` to zero while retaining
+    /// buffer capacity.
+    pub fn reprepare_into(
+        &mut self,
+        rates_per_s: &[f64],
+        edges: &[ReactionEdge],
+        duration_s: f64,
+        limits: DecayLimits,
+        scratch: &mut ReactionScratch,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
+        self.homogeneous.reprepare_impl(
             rates_per_s,
             edges,
             duration_s,
             limits,
             true,
             false,
+            scratch,
             cancelled,
         )?;
-        let maps = maps.expect("source maps requested by this preparation");
-        Ok(Self {
-            homogeneous,
-            source_population: maps.population,
-            source_removals: maps.removals,
-            source_population_integral: None,
-        })
+        self.source_population.clear();
+        self.source_population
+            .extend_from_slice(&scratch.source_maps.population);
+        self.source_removals.clear();
+        self.source_removals
+            .extend_from_slice(&scratch.source_maps.removals);
+        self.has_source_population_integral = false;
+        Ok(())
     }
 
     /// Also retain population-time maps for initial and uniformly injected
@@ -71,41 +129,87 @@ impl ReactionSourcePlan {
         edges: &[ReactionEdge],
         duration_s: f64,
         limits: DecayLimits,
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<Self, DecayError> {
-        let (mut homogeneous, maps) = ReactionPlan::prepare_impl(
+        let mut plan = Self::empty();
+        let mut scratch = ReactionScratch::default();
+        plan.reprepare_with_population_integrals_into(
+            rates_per_s,
+            edges,
+            duration_s,
+            limits,
+            &mut scratch,
+            cancelled,
+        )?;
+        Ok(plan)
+    }
+
+    /// In-place equivalent of [`Self::prepare_with_population_integrals`],
+    /// reusing the capacities of `self` and `scratch` with zero warm heap
+    /// allocations.
+    pub fn reprepare_with_population_integrals_into(
+        &mut self,
+        rates_per_s: &[f64],
+        edges: &[ReactionEdge],
+        duration_s: f64,
+        limits: DecayLimits,
+        scratch: &mut ReactionScratch,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
+        self.homogeneous.reprepare_impl(
             rates_per_s,
             edges,
             duration_s,
             limits,
             true,
             true,
+            scratch,
             &mut cancelled,
         )?;
-        let maps = maps.expect("source maps requested by this preparation");
-        let n = homogeneous.nodes;
+        let n = self.homogeneous.nodes;
         // One retained copy plus two dimensional scalings and independent
-        // removal/residence identities. Charge before allocating the copy.
-        charge(&mut homogeneous.work, 13 * n * n, limits.maximum_work)?;
-        homogeneous.population_integral = Some(homogeneous.scale_population_integral(
-            maps.population.clone(),
-            &homogeneous.integrated,
-            &mut cancelled,
-        )?);
-        let source_population_integral = homogeneous.scale_population_integral(
-            maps.residence
-                .expect("source residence requested by this preparation")
-                .population,
-            &maps.removals,
-            &mut cancelled,
-        )?;
-        poll(&mut cancelled)?;
-        Ok(Self {
-            homogeneous,
-            source_population: maps.population,
-            source_removals: maps.removals,
-            source_population_integral: Some(source_population_integral),
-        })
+        // removal/residence identities. Charge before populating the buffers.
+        let step = (|| -> Result<(), DecayError> {
+            charge(&mut self.homogeneous.work, 13 * n * n, limits.maximum_work)?;
+            scale_population_integral_into(
+                n,
+                self.homogeneous.duration_s,
+                &self.homogeneous.rates,
+                &self.homogeneous.reachable,
+                self.homogeneous.tolerance,
+                &scratch.source_maps.population,
+                &mut self.homogeneous.population_integral,
+                &self.homogeneous.integrated,
+                &mut cancelled,
+            )?;
+            scale_population_integral_into(
+                n,
+                self.homogeneous.duration_s,
+                &self.homogeneous.rates,
+                &self.homogeneous.reachable,
+                self.homogeneous.tolerance,
+                &scratch.source_maps.residence_population,
+                &mut self.source_population_integral,
+                &scratch.source_maps.removals,
+                &mut cancelled,
+            )?;
+            poll(&mut cancelled)?;
+            Ok(())
+        })();
+        if let Err(err) = step {
+            self.homogeneous.invalidate();
+            self.has_source_population_integral = false;
+            return Err(err);
+        }
+        self.homogeneous.has_population_integral = true;
+        self.source_population.clear();
+        self.source_population
+            .extend_from_slice(&scratch.source_maps.population);
+        self.source_removals.clear();
+        self.source_removals
+            .extend_from_slice(&scratch.source_maps.removals);
+        self.has_source_population_integral = true;
+        Ok(())
     }
 
     /// Original population/removal maps, including the full preparation work.
@@ -136,7 +240,8 @@ impl ReactionSourcePlan {
     /// injected uniformly over the interval. At zero duration this map is zero.
     #[must_use]
     pub fn source_population_integral_matrix(&self) -> Option<&[f64]> {
-        self.source_population_integral.as_deref()
+        self.has_source_population_integral
+            .then_some(self.source_population_integral.as_slice())
     }
 
     /// Return each node's population-time integral for the same constant source
@@ -157,10 +262,28 @@ impl ReactionSourcePlan {
         &self,
         populations: &[f64],
         injected: &[f64],
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<f64>, DecayError> {
+        let mut answer = Vec::with_capacity(self.homogeneous.nodes);
+        self.integrate_populations_into(populations, injected, &mut answer, cancelled)?;
+        Ok(answer)
+    }
+
+    /// In-place equivalent of [`Self::integrate_populations_with_cancel`],
+    /// reusing `out`'s allocation.
+    pub fn integrate_populations_into(
+        &self,
+        populations: &[f64],
+        injected: &[f64],
+        out: &mut Vec<f64>,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
         poll(&mut cancelled)?;
         let plan = &self.homogeneous;
+        let n = plan.nodes;
+        if n == 0 {
+            return Err(DecayError::Invalid("reaction plan is not prepared"));
+        }
         let initial_integral = plan
             .population_integral_matrix()
             .ok_or(DecayError::Invalid(
@@ -171,7 +294,6 @@ impl ReactionSourcePlan {
                 .ok_or(DecayError::Invalid(
                     "source population integral maps were not prepared",
                 ))?;
-        let n = plan.nodes;
         if populations.len() != n
             || injected.len() != n
             || !populations
@@ -189,7 +311,7 @@ impl ReactionSourcePlan {
                 "zero duration cannot contain uniform reaction injection",
             ));
         }
-        let mut answer = Vec::with_capacity(n);
+        out.clear();
         for i in 0..n {
             poll(&mut cancelled)?;
             let mut residence = Sum::default();
@@ -199,10 +321,10 @@ impl ReactionSourcePlan {
             if !positive_or_zero(value) {
                 return Err(DecayError::Unrepresentable("integrated source population"));
             }
-            answer.push(value);
+            out.push(value);
         }
         poll(&mut cancelled)?;
-        Ok(answer)
+        Ok(())
     }
 
     /// Apply to initial populations and totals injected uniformly over the
@@ -222,11 +344,28 @@ impl ReactionSourcePlan {
         &self,
         populations: &[f64],
         injected: &[f64],
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<ReactionAdvance, DecayError> {
+        let mut answer = ReactionAdvance::default();
+        self.apply_into(populations, injected, &mut answer, cancelled)?;
+        Ok(answer)
+    }
+
+    /// In-place equivalent of [`Self::apply_with_cancel`], reusing the vector
+    /// capacities inside `out` for zero warm heap allocations.
+    pub fn apply_into(
+        &self,
+        populations: &[f64],
+        injected: &[f64],
+        out: &mut ReactionAdvance,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
         poll(&mut cancelled)?;
         let plan = &self.homogeneous;
         let n = plan.nodes;
+        if n == 0 {
+            return Err(DecayError::Invalid("reaction plan is not prepared"));
+        }
         if populations.len() != n
             || injected.len() != n
             || !populations
@@ -240,20 +379,20 @@ impl ReactionSourcePlan {
             ));
         }
         if injected.iter().all(|&value| value == 0.0) {
-            return plan.apply_with_cancel(populations, cancelled);
+            return plan.apply_into(populations, out, cancelled);
         }
         if plan.duration_s == 0.0 {
             return Err(DecayError::Invalid(
                 "zero duration cannot contain uniform reaction injection",
             ));
         }
-        let mut answer = plan.apply_with_cancel(populations, &mut cancelled)?;
+        plan.apply_into(populations, out, &mut cancelled)?;
         for i in 0..n {
             poll(&mut cancelled)?;
             let mut population = Sum::default();
             let mut removals = Sum::default();
-            population.add(answer.populations[i]);
-            removals.add(answer.removals[i]);
+            population.add(out.populations[i]);
+            removals.add(out.removals[i]);
             for (j, &injection) in injected.iter().enumerate() {
                 let at = i * n + j;
                 if injection > 1.0 && plan.reachable[at] {
@@ -272,51 +411,67 @@ impl ReactionSourcePlan {
                 population.product(self.source_population[at], injection);
                 removals.product(self.source_removals[at], injection);
             }
-            answer.populations[i] = population.total();
-            answer.removals[i] = removals.total();
+            out.populations[i] = population.total();
+            out.removals[i] = removals.total();
         }
         // Keep initial and supplied counts separate: adding a tiny feed to a
         // large initial inventory first can erase its entire balance debit.
-        (answer.balance_residuals, answer.population_balance_residual) = plan.check_balance(
+        out.population_balance_residual = plan.check_balance_into(
             populations,
             Some(injected),
-            &answer.populations,
-            &answer.removals,
+            &out.populations,
+            &out.removals,
             n,
+            &mut out.balance_residuals,
         )?;
         poll(&mut cancelled)?;
-        Ok(answer)
+        Ok(())
     }
 }
 
+#[derive(Clone, Debug, Default)]
 pub(super) struct SourceTerms {
     nodes: usize,
     population_term: Vec<f64>,
     removal_term: Vec<f64>,
     population_sum: Vec<Sum>,
     removal_sum: Vec<Sum>,
-    residence: Option<ResidenceTerms>,
-}
-
-// Normalized second integral K/t^2. A separate positive block is necessary
-// because a zero-rate receiver has residence but no corresponding removals.
-struct ResidenceTerms {
-    term: Vec<f64>,
-    sum: Vec<Sum>,
+    has_residence: bool,
+    // Normalized second integral K/t^2. A separate positive block is necessary
+    // because a zero-rate receiver has residence but no corresponding removals.
+    residence_term: Vec<f64>,
+    residence_sum: Vec<Sum>,
 }
 
 impl SourceTerms {
-    pub(super) fn new(nodes: usize, with_residence: bool) -> Self {
+    pub(super) fn with_capacity(nodes: usize) -> Self {
+        let nn = nodes.saturating_mul(nodes);
         Self {
-            nodes,
-            population_term: vec![0.0; nodes * nodes],
-            removal_term: vec![0.0; nodes * nodes],
-            population_sum: vec![Sum::default(); nodes * nodes],
-            removal_sum: vec![Sum::default(); nodes * nodes],
-            residence: with_residence.then(|| ResidenceTerms {
-                term: vec![0.0; nodes * nodes],
-                sum: vec![Sum::default(); nodes * nodes],
-            }),
+            nodes: 0,
+            population_term: Vec::with_capacity(nn),
+            removal_term: Vec::with_capacity(nn),
+            population_sum: Vec::with_capacity(nn),
+            removal_sum: Vec::with_capacity(nn),
+            has_residence: false,
+            residence_term: Vec::with_capacity(nn),
+            residence_sum: Vec::with_capacity(nn),
+        }
+    }
+
+    pub(super) fn reset(&mut self, nodes: usize, with_residence: bool) {
+        let nn = nodes * nodes;
+        self.nodes = nodes;
+        reset_vec(&mut self.population_term, nn, 0.0);
+        reset_vec(&mut self.removal_term, nn, 0.0);
+        reset_vec(&mut self.population_sum, nn, Sum::default());
+        reset_vec(&mut self.removal_sum, nn, Sum::default());
+        self.has_residence = with_residence;
+        if with_residence {
+            reset_vec(&mut self.residence_term, nn, 0.0);
+            reset_vec(&mut self.residence_sum, nn, Sum::default());
+        } else {
+            self.residence_term.clear();
+            self.residence_sum.clear();
         }
     }
 
@@ -337,19 +492,19 @@ impl SourceTerms {
             poll(cancelled)?;
             charge(
                 work,
-                (16 + 8 * usize::from(self.residence.is_some())) * self.nodes,
+                (16 + 8 * usize::from(self.has_residence)) * self.nodes,
                 maximum_work,
             )?;
             for j in 0..self.nodes {
                 let at = i * self.nodes + j;
-                if let Some(residence) = &mut self.residence {
+                if self.has_residence {
                     // Use the preceding source-population term before it is
                     // advanced: H_k=(mu*H_{k-1}+Fterm_{k-1})/k.
                     let mut h = Sum::default();
-                    h.product(mu, residence.term[at]);
+                    h.product(mu, self.residence_term[at]);
                     h.add(self.population_term[at]);
-                    residence.term[at] = h.total() / k as f64;
-                    residence.sum[at].add(residence.term[at]);
+                    self.residence_term[at] = h.total() / k as f64;
+                    self.residence_sum[at].add(self.residence_term[at]);
                 }
                 let mut p = Sum::default();
                 p.product(mu, self.population_term[at]);
@@ -374,81 +529,94 @@ impl SourceTerms {
                 let value = entry.total();
                 value == 0.0 || tail <= tolerance * value
             })
-            && self.residence.as_ref().is_none_or(|residence| {
-                residence.sum.iter().all(|entry| {
+            && (!self.has_residence
+                || self.residence_sum.iter().all(|entry| {
                     let value = entry.total();
                     value == 0.0 || residence_tail <= tolerance * value
-                })
-            })
+                }))
     }
 
-    pub(super) fn finish(
-        self,
+    pub(super) fn finish_into(
+        &self,
+        maps: &mut SourceMaps,
         rates: &[f64],
         net_rates: &[f64],
         cyclic: &[bool],
         time: f64,
         damping: f64,
-    ) -> Result<SourceMaps, DecayError> {
-        let mut maps = SourceMaps {
-            population: self
-                .population_sum
-                .into_iter()
-                .map(|entry| damping * entry.total())
-                .collect(),
-            removals: self
-                .removal_sum
-                .into_iter()
-                .map(|entry| damping * entry.total())
-                .collect(),
-            next_population: self.population_term,
-            next_removals: self.removal_term,
-            residence: self.residence.map(|residence| ResidenceMap {
-                population: residence
-                    .sum
-                    .into_iter()
-                    .map(|entry| damping * entry.total())
-                    .collect(),
-                next_population: residence.term,
-            }),
-        };
-        maps.refresh_diagonals(rates, net_rates, cyclic, time)?;
-        Ok(maps)
+    ) -> Result<(), DecayError> {
+        let nn = self.nodes * self.nodes;
+        maps.population.clear();
+        maps.population.extend(
+            self.population_sum
+                .iter()
+                .map(|entry| damping * entry.total()),
+        );
+        maps.removals.clear();
+        maps.removals
+            .extend(self.removal_sum.iter().map(|entry| damping * entry.total()));
+        reset_vec(&mut maps.next_population, nn, 0.0);
+        reset_vec(&mut maps.next_removals, nn, 0.0);
+        maps.has_residence = self.has_residence;
+        if self.has_residence {
+            maps.residence_population.clear();
+            maps.residence_population.extend(
+                self.residence_sum
+                    .iter()
+                    .map(|entry| damping * entry.total()),
+            );
+            reset_vec(&mut maps.residence_next_population, nn, 0.0);
+        } else {
+            maps.residence_population.clear();
+            maps.residence_next_population.clear();
+        }
+        maps.refresh_diagonals(rates, net_rates, cyclic, time)
     }
 }
 
+#[derive(Clone, Debug, Default)]
 pub(super) struct SourceMaps {
     pub(super) population: Vec<f64>,
     pub(super) removals: Vec<f64>,
     next_population: Vec<f64>,
     next_removals: Vec<f64>,
-    pub(super) residence: Option<ResidenceMap>,
-}
-
-pub(super) struct ResidenceMap {
-    pub(super) population: Vec<f64>,
-    next_population: Vec<f64>,
+    pub(super) has_residence: bool,
+    pub(super) residence_population: Vec<f64>,
+    residence_next_population: Vec<f64>,
 }
 
 impl SourceMaps {
-    pub(super) fn identity(n: usize, with_residence: bool) -> Self {
-        let mut population = vec![0.0; n * n];
-        let mut residence = with_residence.then(|| ResidenceMap {
-            population: vec![0.0; n * n],
-            next_population: Vec::new(),
-        });
-        for i in 0..n {
-            population[i * n + i] = 1.0;
-            if let Some(residence) = &mut residence {
-                residence.population[i * n + i] = 0.5;
-            }
-        }
+    pub(super) fn with_capacity(nodes: usize) -> Self {
+        let nn = nodes.saturating_mul(nodes);
         Self {
-            population,
-            removals: vec![0.0; n * n],
-            next_population: Vec::new(),
-            next_removals: Vec::new(),
-            residence,
+            population: Vec::with_capacity(nn),
+            removals: Vec::with_capacity(nn),
+            next_population: Vec::with_capacity(nn),
+            next_removals: Vec::with_capacity(nn),
+            has_residence: false,
+            residence_population: Vec::with_capacity(nn),
+            residence_next_population: Vec::with_capacity(nn),
+        }
+    }
+
+    pub(super) fn reset_identity(&mut self, n: usize, with_residence: bool) {
+        let nn = n * n;
+        reset_vec(&mut self.population, nn, 0.0);
+        reset_vec(&mut self.removals, nn, 0.0);
+        self.next_population.clear();
+        self.next_removals.clear();
+        self.has_residence = with_residence;
+        if with_residence {
+            reset_vec(&mut self.residence_population, nn, 0.0);
+        } else {
+            self.residence_population.clear();
+        }
+        self.residence_next_population.clear();
+        for i in 0..n {
+            self.population[i * n + i] = 1.0;
+            if with_residence {
+                self.residence_population[i * n + i] = 0.5;
+            }
         }
     }
 
@@ -459,15 +627,14 @@ impl SourceMaps {
         cyclic: &[bool],
         time: f64,
     ) -> Result<(), DecayError> {
-        for i in 0..rates.len() {
+        let n = rates.len();
+        for i in 0..n {
             if !cyclic[i] {
-                (
-                    self.population[i * rates.len() + i],
-                    self.removals[i * rates.len() + i],
-                ) = source_diagonal(rates[i], net_rates[i], time)?;
-                if let Some(residence) = &mut self.residence {
-                    let at = i * rates.len() + i;
-                    residence.population[at] =
+                let at = i * n + i;
+                (self.population[at], self.removals[at]) =
+                    source_diagonal(rates[i], net_rates[i], time)?;
+                if self.has_residence {
+                    self.residence_population[at] =
                         source_residence_diagonal(self.population[at], net_rates[i], time)?;
                 }
             }
@@ -493,21 +660,21 @@ impl SourceMaps {
             poll(cancelled)?;
             charge(
                 work,
-                n * (2 * n + 4 + usize::from(self.residence.is_some()) * (n + 4)),
+                n * (2 * n + 4 + usize::from(self.has_residence) * (n + 4)),
                 maximum_work,
             )?;
             for j in 0..n {
                 let at = i * n + j;
-                if let Some(residence) = &mut self.residence {
+                if self.has_residence {
                     // K(2h)=K(h)+h*J(h)+P(h)*K(h). Divide by (2h)^2
                     // while all terms are nonnegative and bounded in age.
                     let mut h = Sum::default();
-                    h.add(residence.population[at]);
+                    h.add(self.residence_population[at]);
                     h.add(self.population[at]);
                     for k in 0..n {
-                        h.product(p[i * n + k], residence.population[k * n + j]);
+                        h.product(p[i * n + k], self.residence_population[k * n + j]);
                     }
-                    residence.next_population[at] = 0.25 * h.total();
+                    self.residence_next_population[at] = 0.25 * h.total();
                 }
                 let mut f = Sum::default();
                 let mut cf = Sum::default();
@@ -525,8 +692,11 @@ impl SourceMaps {
         }
         core::mem::swap(&mut self.population, &mut self.next_population);
         core::mem::swap(&mut self.removals, &mut self.next_removals);
-        if let Some(residence) = &mut self.residence {
-            core::mem::swap(&mut residence.population, &mut residence.next_population);
+        if self.has_residence {
+            core::mem::swap(
+                &mut self.residence_population,
+                &mut self.residence_next_population,
+            );
         }
         self.refresh_diagonals(rates, net_rates, cyclic, time)
     }

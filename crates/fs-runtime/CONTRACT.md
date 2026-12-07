@@ -180,3 +180,10 @@ The FE owner may allocate solver workspace during a step.
   asserts 0 heap allocations for `step`, `read_probes` and `render_f32` with
   three channels attached. No claim: endpoint sampling cannot resolve a
   sensor faster than the caller's step.
+
+## Tactile taxel and spherical touch-grid sensors (`feature = "tactile-sensors"`, `[F]` Frontier)
+
+- Opt-in feature `tactile-sensors` (optional deps `fs-math` + `fs-rep-sdf`) exposes `fs_runtime::tactile` (`#![forbid(unsafe_code)]`, FMA-off via `fs_math::det`):
+  - `TactileTaxelSensor` evaluates planar indentation depth `[m]` and optional tangential slip `[m/s]` against analytic primitives (`Plane`, `Sphere`, `Box`, `Capsule`, `Cylinder`, exact Eberly `Ellipsoid`) and `fs-rep-sdf::OctreeSdf`, skipping unsupported `HeightField` and `MeshWithoutSdf` geoms with explicit `TactileEvalReceipt` diagnostics. Arrays with `>= 1_000` taxels run deterministically over disjoint slices (`1..=8` threads, `Cx::checkpoint` / `CancelGate`), bit-identical across thread counts, with zero warm heap allocations on the sequential path.
+  - `TouchGridSensor` aggregates matched body/geom contact wrenches (`1..=6` channels `[N, N, N, N*m, N*m, N*m]`) into an `n_az x n_el` spherical grid around `-z` boresight with signed power-law foveal exponent `gamma > 0` (`NearestBin` or exact partition-of-unity `Bilinear`), zero heap allocations in `eval_into`, atomic validation refusals, and explicit `TouchGridReceipt` out-of-FOV and degenerate-origin wrench conservation accounting.
+- **No-claim boundary**: Frontier opt-in sensor model; does not model deformable elastomer pads, cross-taxel shear coupling, or physical calibration transfer. `HeightField` and `MeshWithoutSdf` contacts are skipped with diagnostic receipts rather than synthesized.

@@ -95,6 +95,7 @@ fn fixture(resistance: bool, high: f64) -> (DraftAssemblyInput, CardStore) {
             linear_velocity: [QtyAny::new(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
             angular_velocity: [QtyAny::new(0.0, FREQUENCY); 3],
             temperature: Some(QtyAny::new(temperature, TEMPERATURE)),
+            fission_power: None,
         });
         parts.push(part);
     }

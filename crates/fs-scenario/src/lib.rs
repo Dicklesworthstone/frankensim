@@ -215,5 +215,5 @@ pub use assembly::{
     AssemblyAttachmentReceipt, AssemblyAttachmentRule, AssemblyBudget, AssemblyDescription,
     AssemblyError, AssemblyInput, AssemblyMigrationReceipt, AssemblyMigrationRule,
     ConfigurationState, LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION, MigratedAssembly, ParameterKey,
-    ParameterPath, SECTION_DRAFT_ASSEMBLY, StateProvenance,
+    ParameterPath, SECTION_DRAFT_ASSEMBLY, SECTION_DRAFT_NUCLEAR, StateProvenance,
 };

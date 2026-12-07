@@ -556,6 +556,12 @@ pub(super) fn encode(
     let mut sections: Vec<(&'static str, Vec<u8>)> = Vec::new();
     if let Some(draft) = &value.draft {
         sections.push((SECTION_DRAFT_ASSEMBLY, draft_wire::encode_draft(draft, b)?));
+        if draft_wire::has_draft_nuclear(draft) {
+            sections.push((
+                SECTION_DRAFT_NUCLEAR,
+                draft_wire::encode_draft_nuclear(draft, b)?,
+            ));
+        }
     }
     w.count(sections.len(), b.max_nested_items, "extension sections");
     for (name, payload) in sections {
@@ -754,13 +760,20 @@ pub(super) fn decode(
         let payload = r.take(payload_len)?;
         match name.as_str() {
             SECTION_DRAFT_ASSEMBLY => {
-                let decoded_draft = draft_wire::decode_draft(payload, b)?;
-                draft::DraftAssembly::admit(decoded_draft.clone(), scenario)
-                    .map_err(|e| invalid("draft-assembly", e.to_string()))?;
-                draft_ext = Some(decoded_draft);
+                draft_ext = Some(draft_wire::decode_draft(payload, b)?);
+            }
+            SECTION_DRAFT_NUCLEAR => {
+                let Some(decoded_draft) = draft_ext.as_mut() else {
+                    return Err(r.fail("draft-nuclear requires draft-assembly section"));
+                };
+                draft_wire::apply_draft_nuclear(payload, decoded_draft, b)?;
             }
             _ => return Err(AssemblyError::UnknownSection { name }),
         }
+    }
+    if let Some(decoded_draft) = &draft_ext {
+        draft::DraftAssembly::admit(decoded_draft.clone(), scenario)
+            .map_err(|e| invalid("draft-assembly", e.to_string()))?;
     }
     if r.offset != bytes.len() {
         return Err(AssemblyError::TrailingBytes);

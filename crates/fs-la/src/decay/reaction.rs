@@ -54,7 +54,7 @@ pub struct ReactionEdge {
 }
 
 /// Endpoint populations and counts from one unchanged-rate interval.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReactionAdvance {
     pub populations: Vec<f64>,
     /// Integral lambda_i N_i(s) ds, including repeated visits in a cycle.
@@ -68,6 +68,74 @@ pub struct ReactionAdvance {
     pub population_balance_residual: f64,
 }
 
+/// Reusable dense scratch buffers for zero-allocation in-place preparation of
+/// [`ReactionPlan`] and [`source::ReactionSourcePlan`].
+#[derive(Clone, Debug, Default)]
+pub struct ReactionScratch {
+    sums: Vec<Sum>,
+    production: Vec<f64>,
+    cyclic: Vec<bool>,
+    net_rates: Vec<f64>,
+    scaled: Vec<f64>,
+    scaled_removal: Vec<f64>,
+    incoming_offsets: Vec<usize>,
+    incoming_entries: Vec<(usize, f64)>,
+    term_p: Vec<f64>,
+    term_c: Vec<f64>,
+    next_p: Vec<f64>,
+    next_c: Vec<f64>,
+    sum_p: Vec<Sum>,
+    sum_c: Vec<Sum>,
+    source_terms: source::SourceTerms,
+    pub(super) source_maps: source::SourceMaps,
+    bal_initial: Vec<f64>,
+    bal_pop: Vec<f64>,
+    bal_rem: Vec<f64>,
+    bal_res: Vec<f64>,
+    tail_order: Vec<usize>,
+    tail_taken: Vec<bool>,
+    tail_known: Vec<bool>,
+}
+
+impl ReactionScratch {
+    /// Pre-allocate scratch storage for reaction networks of up to `nodes`
+    /// states so even the first in-place preparation avoids heap growth.
+    #[must_use]
+    pub fn with_capacity(nodes: usize) -> Self {
+        let nn = nodes.saturating_mul(nodes);
+        Self {
+            sums: Vec::with_capacity(nn),
+            production: Vec::with_capacity(nn),
+            cyclic: Vec::with_capacity(nodes),
+            net_rates: Vec::with_capacity(nodes),
+            scaled: Vec::with_capacity(nn),
+            scaled_removal: Vec::with_capacity(nodes),
+            incoming_offsets: Vec::with_capacity(nodes.saturating_add(1)),
+            incoming_entries: Vec::with_capacity(nn),
+            term_p: Vec::with_capacity(nn),
+            term_c: Vec::with_capacity(nn),
+            next_p: Vec::with_capacity(nn),
+            next_c: Vec::with_capacity(nn),
+            sum_p: Vec::with_capacity(nn),
+            sum_c: Vec::with_capacity(nn),
+            source_terms: source::SourceTerms::with_capacity(nodes),
+            source_maps: source::SourceMaps::with_capacity(nodes),
+            bal_initial: Vec::with_capacity(nodes),
+            bal_pop: Vec::with_capacity(nodes),
+            bal_rem: Vec::with_capacity(nodes),
+            bal_res: Vec::with_capacity(nodes),
+            tail_order: Vec::with_capacity(nodes),
+            tail_taken: Vec::with_capacity(nodes),
+            tail_known: Vec::with_capacity(nodes),
+        }
+    }
+}
+
+pub(super) fn reset_vec<T: Clone>(vec: &mut Vec<T>, len: usize, value: T) {
+    vec.clear();
+    vec.resize(len, value);
+}
+
 /// Immutable bounded dense maps, reusable across independent inventories.
 #[derive(Clone, Debug)]
 pub struct ReactionPlan {
@@ -78,7 +146,8 @@ pub struct ReactionPlan {
     net_yields: Vec<f64>,
     transition: Vec<f64>,
     integrated: Vec<f64>,
-    population_integral: Option<Vec<f64>>,
+    population_integral: Vec<f64>,
+    has_population_integral: bool,
     reachable: Vec<bool>,
     tails: Vec<Tail>,
     squarings: usize,
@@ -132,6 +201,60 @@ impl Tail {
 }
 
 impl ReactionPlan {
+    /// Construct an empty, unprepared plan whose heap capacities can be
+    /// populated and reused via [`Self::reprepare_into`] or
+    /// [`Self::reprepare_with_population_integrals_into`].
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            nodes: 0,
+            duration_s: 0.0,
+            rates: Vec::new(),
+            yields: Vec::new(),
+            net_yields: Vec::new(),
+            transition: Vec::new(),
+            integrated: Vec::new(),
+            population_integral: Vec::new(),
+            has_population_integral: false,
+            reachable: Vec::new(),
+            tails: Vec::new(),
+            squarings: 0,
+            series_terms: 0,
+            work: 0,
+            tolerance: 0.0,
+        }
+    }
+
+    /// Pre-allocate an empty plan sized for `nodes` reaction states so warm
+    /// re-preparations require zero heap allocations.
+    #[must_use]
+    pub fn with_capacity(nodes: usize) -> Self {
+        let nn = nodes.saturating_mul(nodes);
+        Self {
+            nodes: 0,
+            duration_s: 0.0,
+            rates: Vec::with_capacity(nodes),
+            yields: Vec::with_capacity(nn),
+            net_yields: Vec::with_capacity(nodes),
+            transition: Vec::with_capacity(nn),
+            integrated: Vec::with_capacity(nn),
+            population_integral: Vec::with_capacity(nn),
+            has_population_integral: false,
+            reachable: Vec::with_capacity(nn),
+            tails: Vec::with_capacity(nn),
+            squarings: 0,
+            series_terms: 0,
+            work: 0,
+            tolerance: 0.0,
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.nodes = 0;
+        self.duration_s = 0.0;
+        self.has_population_integral = false;
+    }
+
     /// Prepare nonnegative, finite, unchanged removal rates and product yields.
     /// Zero-rate nodes have no active production even if an inactive edge was
     /// supplied. Zero duration gives identity populations and zero counts.
@@ -144,16 +267,43 @@ impl ReactionPlan {
         limits: DecayLimits,
         cancelled: impl FnMut() -> bool,
     ) -> Result<Self, DecayError> {
-        Self::prepare_impl(
+        let mut plan = Self::empty();
+        let mut scratch = ReactionScratch::default();
+        plan.reprepare_into(
+            removal_rates_per_s,
+            edges,
+            duration_s,
+            limits,
+            &mut scratch,
+            cancelled,
+        )?;
+        Ok(plan)
+    }
+
+    /// Re-prepare in place reusing the heap capacities of `self` and `scratch`.
+    /// Performs zero warm heap allocations when capacities already accommodate
+    /// `removal_rates_per_s.len()`. Invalid input pre-checks leave `self`
+    /// unchanged; a mid-preparation failure clears `node_count()` to zero while
+    /// retaining allocated capacities.
+    pub fn reprepare_into(
+        &mut self,
+        removal_rates_per_s: &[f64],
+        edges: &[ReactionEdge],
+        duration_s: f64,
+        limits: DecayLimits,
+        scratch: &mut ReactionScratch,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
+        self.reprepare_impl(
             removal_rates_per_s,
             edges,
             duration_s,
             limits,
             false,
             false,
+            scratch,
             cancelled,
         )
-        .map(|(plan, _)| plan)
     }
 
     /// Retain J = integral exp(A s) ds [s], including zero-removal receiving
@@ -167,87 +317,80 @@ impl ReactionPlan {
         edges: &[ReactionEdge],
         duration_s: f64,
         limits: DecayLimits,
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<Self, DecayError> {
-        let (mut plan, maps) = Self::prepare_impl(
+        let mut plan = Self::empty();
+        let mut scratch = ReactionScratch::default();
+        plan.reprepare_with_population_integrals_into(
+            removal_rates_per_s,
+            edges,
+            duration_s,
+            limits,
+            &mut scratch,
+            cancelled,
+        )?;
+        Ok(plan)
+    }
+
+    /// In-place equivalent of [`Self::prepare_with_population_integrals`],
+    /// reusing the capacities of `self` and `scratch` with zero warm heap
+    /// allocations.
+    pub fn reprepare_with_population_integrals_into(
+        &mut self,
+        removal_rates_per_s: &[f64],
+        edges: &[ReactionEdge],
+        duration_s: f64,
+        limits: DecayLimits,
+        scratch: &mut ReactionScratch,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
+        self.reprepare_impl(
             removal_rates_per_s,
             edges,
             duration_s,
             limits,
             true,
             false,
+            scratch,
             &mut cancelled,
         )?;
-        let integral = maps
-            .expect("source map requested for population integrals")
-            .population;
-        let n = plan.nodes;
-        charge(&mut plan.work, 6 * n * n, limits.maximum_work)?;
-        plan.population_integral =
-            Some(plan.scale_population_integral(integral, &plan.integrated, &mut cancelled)?);
-        poll(&mut cancelled)?;
-        Ok(plan)
-    }
-
-    // Both J/t and K/t^2 become population-time maps after multiplying by
-    // duration. Their independent removal maps admit the same row identity.
-    fn scale_population_integral(
-        &self,
-        mut integral: Vec<f64>,
-        removals: &[f64],
-        cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<Vec<f64>, DecayError> {
         let n = self.nodes;
-        let duration_s = self.duration_s;
-        for i in 0..n {
-            poll(cancelled)?;
-            for j in 0..n {
-                let at = i * n + j;
-                let coefficient = integral[at];
-                // Duration is an extensive multiplier just as injected count
-                // is for ReactionSourcePlan. Do not amplify vanished or
-                // subnormal normalized entries into an apparently resolved J.
-                if duration_s > 1.0
-                    && self.reachable[at]
-                    && (coefficient == 0.0 || coefficient.is_subnormal())
-                {
-                    return Err(DecayError::Unrepresentable(
-                        "duration may amplify an unrepresented population integral coefficient",
-                    ));
-                }
-                let value = duration_s * coefficient;
-                if !positive_or_zero(value)
-                    || (duration_s > 0.0 && coefficient > 0.0 && value == 0.0)
-                {
-                    return Err(DecayError::Unrepresentable(
-                        "dimensional population integral",
-                    ));
-                }
-                integral[at] = value;
-                // Independently integrated removals must remain consistent
-                // with residence where a real removal rate exists. Zero-rate
-                // rows keep the source owner's direct positive population map.
-                let mut residual = Sum::default();
-                residual.add(removals[at]);
-                residual.product(-self.rates[i], value);
-                let mut scale = Sum::default();
-                scale.add(removals[at]);
-                scale.product(self.rates[i], value);
-                admit_balance(i, j, residual.total(), scale.total(), self.tolerance)?;
-            }
+        let step = (|| -> Result<(), DecayError> {
+            charge(&mut self.work, 6 * n * n, limits.maximum_work)?;
+            scale_population_integral_into(
+                n,
+                self.duration_s,
+                &self.rates,
+                &self.reachable,
+                self.tolerance,
+                &scratch.source_maps.population,
+                &mut self.population_integral,
+                &self.integrated,
+                &mut cancelled,
+            )?;
+            poll(&mut cancelled)?;
+            Ok(())
+        })();
+        if let Err(err) = step {
+            self.invalidate();
+            return Err(err);
         }
-        Ok(integral)
+        self.has_population_integral = true;
+        Ok(())
     }
 
-    fn prepare_impl(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reprepare_impl(
+        &mut self,
         removal_rates_per_s: &[f64],
         edges: &[ReactionEdge],
         duration_s: f64,
         limits: DecayLimits,
         with_source: bool,
         with_source_integrals: bool,
+        scratch: &mut ReactionScratch,
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<(Self, Option<source::SourceMaps>), DecayError> {
+    ) -> Result<(), DecayError> {
         poll(&mut cancelled)?;
         let n = removal_rates_per_s.len();
         if limits.maximum_nodes == 0
@@ -275,9 +418,10 @@ impl ReactionPlan {
                 "nonempty finite nonnegative rates and duration required",
             ));
         }
+        let nn = n * n;
         let mut work = 0;
-        charge(&mut work, n * n + edges.len(), limits.maximum_work)?;
-        let mut sums = vec![Sum::default(); n * n];
+        charge(&mut work, nn + edges.len(), limits.maximum_work)?;
+        reset_vec(&mut scratch.sums, nn, Sum::default());
         for edge in edges {
             poll(&mut cancelled)?;
             if edge.parent >= n
@@ -289,94 +433,132 @@ impl ReactionPlan {
                     "valid reaction endpoints and positive yields required",
                 ));
             }
-            sums[edge.daughter * n + edge.parent].add(edge.yield_per_removal);
+            scratch.sums[edge.daughter * n + edge.parent].add(edge.yield_per_removal);
         }
-        let yields: Vec<_> = sums.into_iter().map(Sum::total).collect();
-        if !yields.iter().copied().all(positive_or_zero) {
+        // Pre-checks passed; mutate `self` and invalidate on any subsequent failure.
+        let result = self.reprepare_body(
+            n,
+            removal_rates_per_s,
+            duration_s,
+            limits,
+            work,
+            with_source,
+            with_source_integrals,
+            scratch,
+            &mut cancelled,
+        );
+        if result.is_err() {
+            self.invalidate();
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reprepare_body(
+        &mut self,
+        n: usize,
+        removal_rates_per_s: &[f64],
+        duration_s: f64,
+        limits: DecayLimits,
+        work: u64,
+        with_source: bool,
+        with_source_integrals: bool,
+        scratch: &mut ReactionScratch,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
+        let nn = n * n;
+        self.nodes = n;
+        self.duration_s = duration_s;
+        self.has_population_integral = false;
+        self.squarings = 0;
+        self.series_terms = 0;
+        self.work = work;
+        self.tolerance = limits.relative_tolerance;
+        self.rates.clear();
+        self.rates.extend_from_slice(removal_rates_per_s);
+        self.yields.clear();
+        self.yields
+            .extend(scratch.sums.iter().copied().map(Sum::total));
+        if !self.yields.iter().copied().all(positive_or_zero) {
             return Err(DecayError::Unrepresentable("summed reaction yield"));
         }
-        let mut net_yields = vec![0.0; n];
+        reset_vec(&mut self.net_yields, n, 0.0);
         for j in 0..n {
             let mut sum = Sum::default();
             sum.add(-1.0);
             for i in 0..n {
-                sum.add(yields[i * n + j]);
+                sum.add(self.yields[i * n + j]);
             }
-            net_yields[j] = sum.total();
-            if !net_yields[j].is_finite() {
+            self.net_yields[j] = sum.total();
+            if !self.net_yields[j].is_finite() {
                 return Err(DecayError::Unrepresentable("net reaction multiplicity"));
             }
         }
-        let mut plan = Self {
-            nodes: n,
-            duration_s,
-            rates: removal_rates_per_s.to_vec(),
-            yields,
-            net_yields,
-            transition: vec![0.0; n * n],
-            integrated: vec![0.0; n * n],
-            population_integral: None,
-            reachable: vec![false; n * n],
-            tails: vec![Tail::UNKNOWN; n * n],
-            squarings: 0,
-            series_terms: 0,
-            work,
-            tolerance: limits.relative_tolerance,
-        };
+        reset_vec(&mut self.transition, nn, 0.0);
+        reset_vec(&mut self.integrated, nn, 0.0);
+        reset_vec(&mut self.reachable, nn, false);
+        reset_vec(&mut self.tails, nn, Tail::UNKNOWN);
         for i in 0..n {
-            plan.transition[i * n + i] = 1.0;
-            plan.reachable[i * n + i] = true;
+            self.transition[i * n + i] = 1.0;
+            self.reachable[i * n + i] = true;
         }
         let shift = removal_rates_per_s.iter().copied().fold(0.0, f64::max);
         if duration_s == 0.0 || shift == 0.0 {
             if with_source {
                 charge(
-                    &mut plan.work,
-                    (2 + usize::from(with_source_integrals)) * n * n,
+                    &mut self.work,
+                    (2 + usize::from(with_source_integrals)) * nn,
                     limits.maximum_work,
                 )?;
+                scratch.source_maps.reset_identity(n, with_source_integrals);
             }
-            poll(&mut cancelled)?;
-            return Ok((
-                plan,
-                with_source.then(|| source::SourceMaps::identity(n, with_source_integrals)),
-            ));
+            poll(cancelled)?;
+            return Ok(());
         }
         // Exactly one product in the other state, with no self-product or
         // sink: this is the analytically solvable conservative exchange block.
         // Do not normalize nearly conservative authored reaction yields.
         if n == 2
-            && plan.rates.iter().all(|&rate| rate > 0.0)
-            && plan.yields == [0.0, 1.0, 1.0, 0.0]
+            && self.rates.iter().all(|&rate| rate > 0.0)
+            && self.yields == [0.0, 1.0, 1.0, 0.0]
         {
-            return exchange::prepare(
-                plan,
+            return exchange::prepare_into(
+                self,
+                with_source.then_some(&mut scratch.source_maps),
+                &mut scratch.bal_res,
                 limits,
-                with_source,
                 with_source_integrals,
-                &mut cancelled,
+                cancelled,
             );
         }
-        if let Some(pair) = exchange::damped_pair(&mut plan, limits, &mut cancelled)? {
-            return pair.finish(plan, with_source, with_source_integrals, &mut cancelled);
+        if let Some(pair) = exchange::damped_pair(self, limits, cancelled)? {
+            return pair.finish_into(
+                self,
+                with_source.then_some(&mut scratch.source_maps),
+                &mut scratch.bal_res,
+                with_source_integrals,
+                cancelled,
+            );
         }
-        let mut production = vec![0.0; n * n];
+        reset_vec(&mut scratch.production, nn, 0.0);
         let mut maximum_production = 0.0_f64;
         for j in 0..n {
-            poll(&mut cancelled)?;
+            poll(cancelled)?;
             let mut sum = Sum::default();
             for i in 0..n {
                 let at = i * n + j;
-                production[at] = plan.yields[at] * plan.rates[j];
-                if !positive_or_zero(production[at])
-                    || (plan.yields[at] > 0.0 && plan.rates[j] > 0.0 && production[at] == 0.0)
+                scratch.production[at] = self.yields[at] * self.rates[j];
+                if !positive_or_zero(scratch.production[at])
+                    || (self.yields[at] > 0.0
+                        && self.rates[j] > 0.0
+                        && scratch.production[at] == 0.0)
                 {
                     return Err(DecayError::Unrepresentable("reaction production rate"));
                 }
-                if production[at] > 0.0 {
-                    plan.reachable[at] = true;
+                if scratch.production[at] > 0.0 {
+                    self.reachable[at] = true;
                 }
-                sum.add(production[at]);
+                sum.add(scratch.production[at]);
             }
             let total = sum.total();
             if !positive_or_zero(total) {
@@ -391,10 +573,10 @@ impl ReactionPlan {
         // times duration that overflows before scaling; no inverse tiny rate.
         let mut time = duration_s;
         while shift * time + maximum_production * time > 0.5 {
-            poll(&mut cancelled)?;
+            poll(cancelled)?;
             cap(
                 "reaction squarings",
-                plan.squarings + 1,
+                self.squarings + 1,
                 limits.maximum_squarings,
             )?;
             let half = time * 0.5;
@@ -402,72 +584,79 @@ impl ReactionPlan {
                 return Err(DecayError::Unrepresentable("reaction base interval"));
             }
             time = half;
-            plan.squarings += 1;
+            self.squarings += 1;
         }
-        charge(&mut plan.work, n * n * n, limits.maximum_work)?;
+        charge(&mut self.work, n * n * n, limits.maximum_work)?;
         for k in 0..n {
-            poll(&mut cancelled)?;
+            poll(cancelled)?;
             for i in 0..n {
                 for j in 0..n {
-                    plan.reachable[i * n + j] |=
-                        plan.reachable[i * n + k] && plan.reachable[k * n + j];
+                    self.reachable[i * n + j] |=
+                        self.reachable[i * n + k] && self.reachable[k * n + j];
                 }
             }
         }
-        let mut cyclic = vec![false; n];
+        reset_vec(&mut scratch.cyclic, n, false);
         for i in 0..n {
-            cyclic[i] =
-                (0..n).any(|j| j != i && plan.reachable[i * n + j] && plan.reachable[j * n + i]);
+            scratch.cyclic[i] =
+                (0..n).any(|j| j != i && self.reachable[i * n + j] && self.reachable[j * n + i]);
         }
-        let net_rates: Vec<_> = (0..n)
-            .map(|i| plan.rates[i] - production[i * n + i])
-            .collect();
+        scratch.net_rates.clear();
+        for i in 0..n {
+            scratch
+                .net_rates
+                .push(self.rates[i] - scratch.production[i * n + i]);
+        }
         prepare_tails(
-            &mut plan,
-            &production,
-            &net_rates,
-            &cyclic,
+            self,
+            &scratch.production,
+            &scratch.net_rates,
+            &scratch.cyclic,
+            &mut scratch.tail_order,
+            &mut scratch.tail_taken,
+            &mut scratch.tail_known,
             limits,
-            &mut cancelled,
+            cancelled,
         )?;
-        if small::needs_extended_precision(&plan, &cyclic) {
-            return small::prepare(
-                plan,
+        if small::needs_extended_precision(self, &scratch.cyclic) {
+            return small::prepare_into(
+                self,
+                with_source.then_some(&mut scratch.source_maps),
+                &mut scratch.bal_res,
                 shift,
                 time,
                 limits,
-                with_source,
                 with_source_integrals,
-                &mut cancelled,
+                cancelled,
             );
         }
         let mu = shift * time;
-        let mut scaled = vec![0.0; n * n];
-        let mut scaled_removal = vec![0.0; n];
+        reset_vec(&mut scratch.scaled, nn, 0.0);
+        reset_vec(&mut scratch.scaled_removal, n, 0.0);
         for i in 0..n {
-            scaled_removal[i] = plan.rates[i] * time;
-            if plan.rates[i] > 0.0 && scaled_removal[i] == 0.0 {
+            scratch.scaled_removal[i] = self.rates[i] * time;
+            if self.rates[i] > 0.0 && scratch.scaled_removal[i] == 0.0 {
                 return Err(DecayError::Unrepresentable("scaled direct removal"));
             }
             for j in 0..n {
                 let at = i * n + j;
-                scaled[at] = production[at] * time;
-                if production[at] > 0.0 && scaled[at] == 0.0 {
+                scratch.scaled[at] = scratch.production[at] * time;
+                if scratch.production[at] > 0.0 && scratch.scaled[at] == 0.0 {
                     return Err(DecayError::Unrepresentable(
                         "scaled direct reaction transfer",
                     ));
                 }
                 if i == j {
-                    scaled[at] += (shift - plan.rates[i]) * time;
+                    scratch.scaled[at] += (shift - self.rates[i]) * time;
                 }
             }
         }
         let mut block_norm = mu;
         for j in 0..n {
             let mut sum = Sum::default();
-            sum.add(scaled_removal[j]);
+            sum.add(scratch.scaled_removal[j]);
             for i in 0..n {
-                sum.add(scaled[i * n + j]);
+                sum.add(scratch.scaled[i * n + j]);
             }
             block_norm = block_norm.max(sum.total());
         }
@@ -476,78 +665,86 @@ impl ReactionPlan {
                 "scaled positive reaction operator",
             ));
         }
-        let incoming: Vec<Vec<_>> = (0..n)
-            .map(|i| {
-                (0..n)
-                    .filter_map(|j| (scaled[i * n + j] > 0.0).then_some((j, scaled[i * n + j])))
-                    .collect()
-            })
-            .collect();
-        let nonzero_terms: usize = incoming.iter().map(Vec::len).sum();
-        let mut term_p = plan.transition.clone();
-        let mut term_c = vec![0.0; n * n];
-        let mut next_p = vec![0.0; n * n];
-        let mut next_c = vec![0.0; n * n];
-        let mut sum_p = vec![Sum::default(); n * n];
-        let mut sum_c = vec![Sum::default(); n * n];
+        scratch.incoming_offsets.clear();
+        scratch.incoming_entries.clear();
+        scratch.incoming_offsets.push(0);
         for i in 0..n {
-            sum_p[i * n + i].add(1.0);
+            for j in 0..n {
+                let val = scratch.scaled[i * n + j];
+                if val > 0.0 {
+                    scratch.incoming_entries.push((j, val));
+                }
+            }
+            scratch
+                .incoming_offsets
+                .push(scratch.incoming_entries.len());
         }
-        let mut source_terms = if with_source {
+        let nonzero_terms = scratch.incoming_entries.len();
+        scratch.term_p.clear();
+        scratch.term_p.extend_from_slice(&self.transition);
+        reset_vec(&mut scratch.term_c, nn, 0.0);
+        reset_vec(&mut scratch.next_p, nn, 0.0);
+        reset_vec(&mut scratch.next_c, nn, 0.0);
+        reset_vec(&mut scratch.sum_p, nn, Sum::default());
+        reset_vec(&mut scratch.sum_c, nn, Sum::default());
+        for i in 0..n {
+            scratch.sum_p[i * n + i].add(1.0);
+        }
+        if with_source {
             charge(
-                &mut plan.work,
-                (6 + 3 * usize::from(with_source_integrals)) * n * n,
+                &mut self.work,
+                (6 + 3 * usize::from(with_source_integrals)) * nn,
                 limits.maximum_work,
             )?;
-            Some(source::SourceTerms::new(n, with_source_integrals))
-        } else {
-            None
-        };
+            scratch.source_terms.reset(n, with_source_integrals);
+        }
         let mut norm_term = 1.0;
         // A tighter base-series allowance accounts for the number of repeated
         // compositions. Roundoff is still assessed by the final balances.
         let mut base_tolerance = limits.relative_tolerance * 0.125;
-        for _ in 0..plan.squarings {
+        for _ in 0..self.squarings {
             base_tolerance *= 0.5;
         }
         let mut converged = false;
         for k in 1..=limits.maximum_series_terms {
-            if let Some(source) = &mut source_terms {
-                source.step(
-                    &term_p,
-                    &term_c,
+            if with_source {
+                scratch.source_terms.step(
+                    &scratch.term_p,
+                    &scratch.term_c,
                     mu,
                     k,
-                    &mut plan.work,
+                    &mut self.work,
                     limits.maximum_work,
-                    &mut cancelled,
+                    cancelled,
                 )?;
             }
             charge(
-                &mut plan.work,
+                &mut self.work,
                 n * (nonzero_terms + 2 * n),
                 limits.maximum_work,
             )?;
             for i in 0..n {
-                poll(&mut cancelled)?;
+                poll(cancelled)?;
+                let row_start = scratch.incoming_offsets[i];
+                let row_end = scratch.incoming_offsets[i + 1];
                 for j in 0..n {
                     let at = i * n + j;
                     let mut product = Sum::default();
-                    for &(p, coefficient) in &incoming[i] {
-                        product.product(coefficient, term_p[p * n + j]);
+                    for &(p, coefficient) in &scratch.incoming_entries[row_start..row_end] {
+                        product.product(coefficient, scratch.term_p[p * n + j]);
                     }
-                    next_p[at] = product.total() / k as f64;
+                    scratch.next_p[at] = product.total() / k as f64;
                     let mut count = Sum::default();
-                    count.product(scaled_removal[i], term_p[at]);
-                    count.product(mu, term_c[at]);
-                    next_c[at] = count.total() / k as f64;
-                    sum_p[at].add(next_p[at]);
-                    sum_c[at].add(next_c[at]);
+                    count.product(scratch.scaled_removal[i], scratch.term_p[at]);
+                    count.product(mu, scratch.term_c[at]);
+                    scratch.next_c[at] = count.total() / k as f64;
+                    scratch.sum_p[at].add(scratch.next_p[at]);
+                    scratch.sum_c[at].add(scratch.next_c[at]);
                 }
             }
-            core::mem::swap(&mut term_p, &mut next_p);
-            core::mem::swap(&mut term_c, &mut next_c);
-            plan.series_terms = k;
+            core::mem::swap(&mut scratch.term_p, &mut scratch.next_p);
+            core::mem::swap(&mut scratch.term_c, &mut scratch.next_c);
+            self.series_terms = k;
             let previous_norm_term = norm_term;
             norm_term *= block_norm / k as f64;
             let tail =
@@ -556,11 +753,11 @@ impl ReactionPlan {
             // blocks. A common absolute tail compared to every represented
             // positive entry avoids dropping small but resolved branches.
             if k >= n + 1 + usize::from(with_source) + usize::from(with_source_integrals)
-                && sum_p.iter().chain(&sum_c).all(|entry| {
+                && scratch.sum_p.iter().chain(&scratch.sum_c).all(|entry| {
                     let value = entry.total();
                     value == 0.0 || tail <= base_tolerance * value
                 })
-                && source_terms.as_ref().is_none_or(|source| {
+                && (!with_source || {
                     // An integrated block's kth term is bounded by
                     // block_norm^(k-1)/(k-1)!, one order below P/C.
                     let source_tail = norm_term / (1.0 - block_norm / (k + 1) as f64);
@@ -568,7 +765,9 @@ impl ReactionPlan {
                     // by block_norm^(k-1)/(2*(k-1)!). Retaining the previous
                     // norm term avoids dividing by a tiny or zero norm.
                     let residence_tail = 0.5 * previous_norm_term / (1.0 - block_norm / k as f64);
-                    source.converged(source_tail, residence_tail, base_tolerance)
+                    scratch
+                        .source_terms
+                        .converged(source_tail, residence_tail, base_tolerance)
                 })
             {
                 converged = true;
@@ -577,86 +776,117 @@ impl ReactionPlan {
         }
         if !converged {
             return Err(DecayError::SeriesNotConverged {
-                terms: plan.series_terms,
+                terms: self.series_terms,
             });
         }
         let damping = det::exp(-mu);
-        plan.transition = sum_p
-            .into_iter()
-            .map(|entry| damping * entry.total())
-            .collect();
-        plan.integrated = sum_c
-            .into_iter()
-            .map(|entry| damping * entry.total())
-            .collect();
-        restore_diagonals(&mut plan, &net_rates, &cyclic, time)?;
+        self.transition.clear();
+        self.transition
+            .extend(scratch.sum_p.iter().map(|entry| damping * entry.total()));
+        self.integrated.clear();
+        self.integrated
+            .extend(scratch.sum_c.iter().map(|entry| damping * entry.total()));
+        restore_diagonals(self, &scratch.net_rates, &scratch.cyclic, time)?;
         if with_source {
             charge(
-                &mut plan.work,
-                (2 + usize::from(with_source_integrals)) * n * n
+                &mut self.work,
+                (2 + usize::from(with_source_integrals)) * nn
                     + (1 + usize::from(with_source_integrals)) * n,
                 limits.maximum_work,
             )?;
+            scratch.source_terms.finish_into(
+                &mut scratch.source_maps,
+                &self.rates,
+                &scratch.net_rates,
+                &scratch.cyclic,
+                time,
+                damping,
+            )?;
         }
-        let mut source_maps = source_terms
-            .map(|source| source.finish(&plan.rates, &net_rates, &cyclic, time, damping))
-            .transpose()?;
-        for _ in 0..plan.squarings {
-            if let Some(source) = &mut source_maps {
-                source.double(
-                    &plan.transition,
-                    &plan.integrated,
-                    &plan.rates,
-                    &net_rates,
-                    &cyclic,
+        for _ in 0..self.squarings {
+            if with_source {
+                scratch.source_maps.double(
+                    &self.transition,
+                    &self.integrated,
+                    &self.rates,
+                    &scratch.net_rates,
+                    &scratch.cyclic,
                     time + time,
-                    &mut plan.work,
+                    &mut self.work,
                     limits.maximum_work,
-                    &mut cancelled,
+                    cancelled,
                 )?;
             }
-            charge(&mut plan.work, 2 * n * n * n, limits.maximum_work)?;
+            charge(&mut self.work, 2 * n * n * n, limits.maximum_work)?;
             for i in 0..n {
-                poll(&mut cancelled)?;
+                poll(cancelled)?;
                 for j in 0..n {
                     let mut population = Sum::default();
                     let mut count = Sum::default();
-                    count.add(plan.integrated[i * n + j]);
+                    count.add(self.integrated[i * n + j]);
                     for k in 0..n {
-                        population.product(plan.transition[i * n + k], plan.transition[k * n + j]);
-                        count.product(plan.integrated[i * n + k], plan.transition[k * n + j]);
+                        population.product(self.transition[i * n + k], self.transition[k * n + j]);
+                        count.product(self.integrated[i * n + k], self.transition[k * n + j]);
                     }
-                    next_p[i * n + j] = population.total();
-                    next_c[i * n + j] = count.total();
+                    scratch.next_p[i * n + j] = population.total();
+                    scratch.next_c[i * n + j] = count.total();
                 }
             }
-            core::mem::swap(&mut plan.transition, &mut next_p);
-            core::mem::swap(&mut plan.integrated, &mut next_c);
+            core::mem::swap(&mut self.transition, &mut scratch.next_p);
+            core::mem::swap(&mut self.integrated, &mut scratch.next_c);
             time += time;
-            restore_diagonals(&mut plan, &net_rates, &cyclic, time)?;
+            restore_diagonals(self, &scratch.net_rates, &scratch.cyclic, time)?;
         }
-        charge(&mut plan.work, n * n * (n + 3), limits.maximum_work)?;
+        charge(&mut self.work, nn * (n + 3), limits.maximum_work)?;
         for j in 0..n {
-            poll(&mut cancelled)?;
-            let initial: Vec<_> = (0..n).map(|i| if i == j { 1.0 } else { 0.0 }).collect();
-            let populations: Vec<_> = (0..n).map(|i| plan.transition[i * n + j]).collect();
-            let removals: Vec<_> = (0..n).map(|i| plan.integrated[i * n + j]).collect();
-            plan.check_balance(&initial, None, &populations, &removals, j)?;
+            poll(cancelled)?;
+            scratch.bal_initial.clear();
+            scratch.bal_pop.clear();
+            scratch.bal_rem.clear();
+            for i in 0..n {
+                scratch.bal_initial.push(if i == j { 1.0 } else { 0.0 });
+                scratch.bal_pop.push(self.transition[i * n + j]);
+                scratch.bal_rem.push(self.integrated[i * n + j]);
+            }
+            self.check_balance_into(
+                &scratch.bal_initial,
+                None,
+                &scratch.bal_pop,
+                &scratch.bal_rem,
+                j,
+                &mut scratch.bal_res,
+            )?;
         }
-        if let Some(source) = &source_maps {
-            charge(&mut plan.work, n * n * (n + 3), limits.maximum_work)?;
+        if with_source {
+            charge(&mut self.work, nn * (n + 3), limits.maximum_work)?;
             for j in 0..n {
-                poll(&mut cancelled)?;
-                let injected: Vec<_> = (0..n).map(|i| if i == j { 1.0 } else { 0.0 }).collect();
-                let populations: Vec<_> = (0..n).map(|i| source.population[i * n + j]).collect();
-                let removals: Vec<_> = (0..n).map(|i| source.removals[i * n + j]).collect();
+                poll(cancelled)?;
+                scratch.bal_initial.clear();
+                scratch.bal_pop.clear();
+                scratch.bal_rem.clear();
+                for i in 0..n {
+                    scratch.bal_initial.push(if i == j { 1.0 } else { 0.0 });
+                    scratch
+                        .bal_pop
+                        .push(scratch.source_maps.population[i * n + j]);
+                    scratch
+                        .bal_rem
+                        .push(scratch.source_maps.removals[i * n + j]);
+                }
                 // A source column satisfies Fbar-I+(I-Y)Gbar=0, the same
                 // unit-input balance as one homogeneous map column.
-                plan.check_balance(&injected, None, &populations, &removals, j)?;
+                self.check_balance_into(
+                    &scratch.bal_initial,
+                    None,
+                    &scratch.bal_pop,
+                    &scratch.bal_rem,
+                    j,
+                    &mut scratch.bal_res,
+                )?;
             }
         }
-        poll(&mut cancelled)?;
-        Ok((plan, source_maps))
+        poll(cancelled)?;
+        Ok(())
     }
 
     #[must_use]
@@ -683,7 +913,8 @@ impl ReactionPlan {
     /// method when a large inventory could amplify an unrepresented coefficient.
     #[must_use]
     pub fn population_integral_matrix(&self) -> Option<&[f64]> {
-        self.population_integral.as_deref()
+        self.has_population_integral
+            .then_some(self.population_integral.as_slice())
     }
     #[must_use]
     pub const fn squarings(&self) -> usize {
@@ -708,17 +939,33 @@ impl ReactionPlan {
     pub fn apply_with_cancel(
         &self,
         populations: &[f64],
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<ReactionAdvance, DecayError> {
+        let mut out = ReactionAdvance::default();
+        self.apply_into(populations, &mut out, cancelled)?;
+        Ok(out)
+    }
+
+    /// In-place equivalent of [`Self::apply_with_cancel`], reusing the vector
+    /// capacities inside `out` for zero warm heap allocations.
+    pub fn apply_into(
+        &self,
+        populations: &[f64],
+        out: &mut ReactionAdvance,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
         poll(&mut cancelled)?;
         let n = self.nodes;
+        if n == 0 {
+            return Err(DecayError::Invalid("reaction plan is not prepared"));
+        }
         if populations.len() != n || !populations.iter().copied().all(positive_or_zero) {
             return Err(DecayError::Invalid(
                 "one finite nonnegative population per reaction node required",
             ));
         }
-        let mut endpoint = vec![0.0; n];
-        let mut removals = vec![0.0; n];
+        reset_vec(&mut out.populations, n, 0.0);
+        reset_vec(&mut out.removals, n, 0.0);
         for i in 0..n {
             poll(&mut cancelled)?;
             let mut amount = Sum::default();
@@ -758,18 +1005,19 @@ impl ReactionPlan {
                 }
                 count.product(self.integrated[at], initial);
             }
-            endpoint[i] = amount.total();
-            removals[i] = count.total();
+            out.populations[i] = amount.total();
+            out.removals[i] = count.total();
         }
-        let (balance_residuals, population_balance_residual) =
-            self.check_balance(populations, None, &endpoint, &removals, n)?;
+        out.population_balance_residual = self.check_balance_into(
+            populations,
+            None,
+            &out.populations,
+            &out.removals,
+            n,
+            &mut out.balance_residuals,
+        )?;
         poll(&mut cancelled)?;
-        Ok(ReactionAdvance {
-            populations: endpoint,
-            removals,
-            balance_residuals,
-            population_balance_residual,
-        })
+        Ok(())
     }
 
     /// Apply the optional J map to obtain each node's population-time integral.
@@ -784,22 +1032,37 @@ impl ReactionPlan {
     pub fn integrate_populations_with_cancel(
         &self,
         populations: &[f64],
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<f64>, DecayError> {
+        let mut answer = Vec::with_capacity(self.nodes);
+        self.integrate_populations_into(populations, &mut answer, cancelled)?;
+        Ok(answer)
+    }
+
+    /// In-place equivalent of [`Self::integrate_populations_with_cancel`],
+    /// reusing `out`'s allocation.
+    pub fn integrate_populations_into(
+        &self,
+        populations: &[f64],
+        out: &mut Vec<f64>,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), DecayError> {
         poll(&mut cancelled)?;
+        let n = self.nodes;
+        if n == 0 {
+            return Err(DecayError::Invalid("reaction plan is not prepared"));
+        }
         let integral = self
-            .population_integral
-            .as_ref()
+            .population_integral_matrix()
             .ok_or(DecayError::Invalid(
                 "population integral maps were not prepared",
             ))?;
-        let n = self.nodes;
         if populations.len() != n || !populations.iter().copied().all(positive_or_zero) {
             return Err(DecayError::Invalid(
                 "one finite nonnegative population per reaction node required",
             ));
         }
-        let mut answer = Vec::with_capacity(n);
+        out.clear();
         for i in 0..n {
             poll(&mut cancelled)?;
             let mut residence = Sum::default();
@@ -808,10 +1071,10 @@ impl ReactionPlan {
             if !positive_or_zero(value) {
                 return Err(DecayError::Unrepresentable("integrated population"));
             }
-            answer.push(value);
+            out.push(value);
         }
         poll(&mut cancelled)?;
-        Ok(answer)
+        Ok(())
     }
 
     // Shared checked accumulation for initial and uniformly injected residence.
@@ -849,14 +1112,15 @@ impl ReactionPlan {
         Ok(())
     }
 
-    fn check_balance(
+    pub(super) fn check_balance_into(
         &self,
         initial: &[f64],
         injected: Option<&[f64]>,
         populations: &[f64],
         removals: &[f64],
         column: usize,
-    ) -> Result<(Vec<f64>, f64), DecayError> {
+        residuals: &mut Vec<f64>,
+    ) -> Result<f64, DecayError> {
         let n = self.nodes;
         if !populations
             .iter()
@@ -868,7 +1132,7 @@ impl ReactionPlan {
                 "nonnegative reaction maps or inventory",
             ));
         }
-        let mut residuals = Vec::with_capacity(n);
+        residuals.clear();
         for i in 0..n {
             let mut residual = Sum::default();
             let mut scale = Sum::default();
@@ -906,8 +1170,61 @@ impl ReactionPlan {
         }
         let value = residual.total();
         admit_balance(n, column, value, scale.total(), self.tolerance)?;
-        Ok((residuals, value))
+        Ok(value)
     }
+}
+
+// Both J/t and K/t^2 become population-time maps after multiplying by
+// duration. Their independent removal maps admit the same row identity.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scale_population_integral_into(
+    n: usize,
+    duration_s: f64,
+    rates: &[f64],
+    reachable: &[bool],
+    tolerance: f64,
+    src: &[f64],
+    dst: &mut Vec<f64>,
+    removals: &[f64],
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), DecayError> {
+    dst.clear();
+    for i in 0..n {
+        poll(cancelled)?;
+        for j in 0..n {
+            let at = i * n + j;
+            let coefficient = src[at];
+            // Duration is an extensive multiplier just as injected count
+            // is for ReactionSourcePlan. Do not amplify vanished or
+            // subnormal normalized entries into an apparently resolved J.
+            if duration_s > 1.0
+                && reachable[at]
+                && (coefficient == 0.0 || coefficient.is_subnormal())
+            {
+                return Err(DecayError::Unrepresentable(
+                    "duration may amplify an unrepresented population integral coefficient",
+                ));
+            }
+            let value = duration_s * coefficient;
+            if !positive_or_zero(value) || (duration_s > 0.0 && coefficient > 0.0 && value == 0.0) {
+                return Err(DecayError::Unrepresentable(
+                    "dimensional population integral",
+                ));
+            }
+            dst.push(value);
+            // Independently integrated removals must remain consistent
+            // with residence where a real removal rate exists. Zero-rate
+            // rows keep the source owner's direct positive population map.
+            let mut residual = Sum::default();
+            residual.add(removals[at]);
+            residual.product(-rates[i], value);
+            let mut scale = Sum::default();
+            scale.add(removals[at]);
+            scale.product(rates[i], value);
+            admit_balance(i, j, residual.total(), scale.total(), tolerance)?;
+        }
+    }
+    Ok(())
 }
 
 fn admit_balance(
@@ -970,11 +1287,15 @@ fn restore_diagonals(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_tails(
     plan: &mut ReactionPlan,
     production: &[f64],
     net_rates: &[f64],
     cyclic: &[bool],
+    order: &mut Vec<usize>,
+    taken: &mut Vec<bool>,
+    known: &mut Vec<bool>,
     limits: DecayLimits,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), DecayError> {
@@ -992,8 +1313,8 @@ fn prepare_tails(
         return Ok(());
     }
     charge(&mut plan.work, n * n * (n + 1), limits.maximum_work)?;
-    let mut order = Vec::with_capacity(n);
-    let mut taken = vec![false; n];
+    order.clear();
+    reset_vec(taken, n, false);
     for _ in 0..n {
         poll(cancelled)?;
         let node = (0..n).find(|&i| {
@@ -1007,9 +1328,9 @@ fn prepare_tails(
     }
     for source in 0..n {
         poll(cancelled)?;
-        let mut known = vec![false; n];
+        reset_vec(known, n, false);
         known[source] = true;
-        for &parent in &order {
+        for &parent in order.iter() {
             if !known[parent] {
                 continue;
             }

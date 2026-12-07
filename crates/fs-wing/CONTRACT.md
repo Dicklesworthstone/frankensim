@@ -428,3 +428,24 @@ failures, caps, malformed warm vectors and density admission. The existing
 10-case nonlinear, two-case oscillation, six-case Weissinger and six-case hinge
 batteries also pass. These are focused native runs of the actual wing source and
 native solver numerics, not a claim that the complete workspace build passed.
+
+## Prepared allocation-free lattice (`prepared::PreparedLattice`, `3gc12.11.20.2`)
+
+`prepared::PreparedLattice` generalizes panel ownership to dense indexed
+`GenericSurface` / `GenericPanel` descriptors (with `from_legacy` preserving
+first-seen `SurfaceId` order), decouples `geometry_digest` from the freestream
+velocity, assembles the Weissinger-L influence matrix into owned buffers,
+factors it in place via `fs_la::LuWorkspace`, and evaluates the 1-norm
+condition estimate via `fs_la::factor::lu(...).condition_1(...)`. Optional
+mirror ground images use `images::GroundPlane`. Warm linear (`solve_linear_into`),
+wake re-preparation (`reprepare_wake(..., compute_condition = false)`), and
+nonlinear Newton (`solve_nonlinear_into`, backed by
+`fs_solver::solve_fallible_newton_krylov_reuse` + `FallibleNewtonWorkspace`
+with caller-owned warm-start anchors and `Cx` cancellation) perform zero heap
+allocations. Forces sum Kutta–Joukowski `rho * Gamma_j * (V_loc_j x (b_j - a_j))`
+at each bound midpoint including the full lattice-induced velocity so induced
+drag emerges directly without an Oswald factor (`freestream_force_n` is retained
+alongside for exact parity with legacy entry points). All legacy entry points
+and golden digests are unchanged. No claim: `LuWorkspace` uses unblocked FMA
+loops so panel circulations agree with legacy statement-split LU to floating-point
+tolerance rather than bit-for-bit across ISAs.

@@ -72,6 +72,7 @@ fn drum_parts(ids: [EntityId; 3], mh: ContentHash, gh: ContentHash) -> Vec<Draft
         },
         uncertainty: vec![],
         initial: None,
+        nuclear_data: None,
     };
     let (mut p2, mut pc) = (p1.clone(), p1.clone());
     (p2.name, p2.entity) = ("head2".into(), h2);

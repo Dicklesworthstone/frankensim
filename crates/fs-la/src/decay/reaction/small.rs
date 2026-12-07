@@ -53,15 +53,18 @@ impl Blocks {
     }
 }
 
-pub(super) fn prepare(
-    mut plan: ReactionPlan,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_into(
+    plan: &mut ReactionPlan,
+    mut maps: Option<&mut source::SourceMaps>,
+    bal_res: &mut Vec<f64>,
     shift: f64,
     time: f64,
     limits: DecayLimits,
-    with_source: bool,
     with_residence: bool,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<(ReactionPlan, Option<source::SourceMaps>), DecayError> {
+) -> Result<(), DecayError> {
+    let with_source = maps.is_some();
     charge(&mut plan.work, 64 * (2 * CELLS + N), limits.maximum_work)?;
     poll(cancelled)?;
     let time = Dd::from_f64(time);
@@ -213,33 +216,30 @@ pub(super) fn prepare(
         64 * (5 * CELLS + 2 * N * N * (N + 3)),
         limits.maximum_work,
     )?;
-    plan.transition = rounded(&sum.p)?;
-    plan.integrated = rounded(&sum.c)?;
-    let maps = if with_source {
-        let mut maps = source::SourceMaps::identity(N, with_residence);
-        maps.population = rounded(&sum.f)?;
-        maps.removals = rounded(&sum.g)?;
-        if let Some(residence) = &mut maps.residence {
-            residence.population = rounded(&sum.h)?;
+    write_rounded(&sum.p, &mut plan.transition)?;
+    write_rounded(&sum.c, &mut plan.integrated)?;
+    if let Some(maps) = maps.as_deref_mut() {
+        maps.reset_identity(N, with_residence);
+        write_rounded(&sum.f, &mut maps.population)?;
+        write_rounded(&sum.g, &mut maps.removals)?;
+        if maps.has_residence {
+            write_rounded(&sum.h, &mut maps.residence_population)?;
         }
-        Some(maps)
-    } else {
-        None
-    };
+    }
     for column in 0..N {
         poll(cancelled)?;
         let initial: [f64; N] = core::array::from_fn(|i| f64::from(i == column));
         let endpoint: [f64; N] = core::array::from_fn(|i| plan.transition[i * N + column]);
         let removals: [f64; N] = core::array::from_fn(|i| plan.integrated[i * N + column]);
-        plan.check_balance(&initial, None, &endpoint, &removals, column)?;
-        if let Some(maps) = &maps {
+        plan.check_balance_into(&initial, None, &endpoint, &removals, column, bal_res)?;
+        if let Some(maps) = maps.as_deref() {
             let endpoint: [f64; N] = core::array::from_fn(|i| maps.population[i * N + column]);
             let removals: [f64; N] = core::array::from_fn(|i| maps.removals[i * N + column]);
-            plan.check_balance(&initial, None, &endpoint, &removals, column)?;
+            plan.check_balance_into(&initial, None, &endpoint, &removals, column, bal_res)?;
         }
     }
     poll(cancelled)?;
-    Ok((plan, maps))
+    Ok(())
 }
 
 fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
@@ -264,13 +264,15 @@ fn nonnegative(value: Dd) -> bool {
     value.hi.is_finite() && value.lo.is_finite() && !value.lt(Dd::ZERO)
 }
 
-fn rounded(matrix: &Matrix) -> Result<Vec<f64>, DecayError> {
+fn write_rounded(matrix: &Matrix, dst: &mut Vec<f64>) -> Result<(), DecayError> {
     if !matrix.iter().copied().all(nonnegative) {
         return Err(DecayError::Unrepresentable(
             "nonnegative extended reaction map",
         ));
     }
-    Ok(matrix.iter().map(|entry| entry.to_f64()).collect())
+    dst.clear();
+    dst.extend(matrix.iter().map(|entry| entry.to_f64()));
+    Ok(())
 }
 
 #[cfg(test)]
