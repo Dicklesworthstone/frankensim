@@ -4,16 +4,25 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+/// Native CPU `BatchRunner` with dual allocation modes, `step2` continuation,
+/// shallow-copy `Arc<[T]>` assets, modulo broadcasting, `Mixed-3` heterogeneous
+/// batches, auto-derived `set_const` domain randomization, divergence
+/// quarantine, global burst contact pool, and `Cx` cancellation.
+pub mod batch;
 pub mod descriptor;
 mod draft;
 pub mod live_source;
 mod probes;
+/// Delayed, multi-rate robotics sensor bank wiring over `fs-control` history rings.
+#[path = "runtime/robotics_sensors.rs"]
+pub mod robotics_sensors;
 mod runtime;
 
 pub use descriptor::{
     InputDescriptor, ProbeDescriptor, RuntimeRefusal, SNAPSHOT_DESCRIPTOR_SCHEMA,
     SnapshotDescriptor, inputs_to_json,
 };
+pub use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp, HistoryPosition};
 pub use fs_fsim::{MAX_PACKS, UNIT_DIMS, dims_to_unit};
 pub use fs_system::{BlockPrecision, EventSetConfig, FidelitySelectionPolicy};
 pub use live_source::{LiveInputSpec, LiveSource, RUNTIME_INPUT_FAMILY};

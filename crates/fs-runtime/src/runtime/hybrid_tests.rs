@@ -133,12 +133,14 @@ fn impact_runtime(height_m: f64, refuse_heat: bool) -> AssemblyRuntime {
                 time_constant_s: TAU_S,
                 temperature_k: INITIAL_K,
             }),
+            history: None,
         },
         ResolvedProbe {
             offset: 1,
             len: 1,
             target: ProbeTarget::ScalarState(anvil),
             lag: None,
+            history: None,
         },
     ];
     let mut runtime = AssemblyRuntime::build(

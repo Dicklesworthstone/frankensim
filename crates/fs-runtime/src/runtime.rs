@@ -1,7 +1,9 @@
 //! Core zero-allocation runtime over a sealed [`System`].
 
 mod checkpoint;
+mod history;
 pub use checkpoint::RuntimeCheckpoint;
+pub(crate) use history::ProbeHistory;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -100,6 +102,8 @@ pub(crate) struct ResolvedProbe {
     pub(crate) len: usize,
     pub(crate) target: ProbeTarget,
     pub(crate) lag: Option<ThermocoupleLag>,
+    /// Delayed, held or multi-rate readout of this probe, when attached.
+    pub(crate) history: Option<ProbeHistory>,
 }
 
 fn thermocouple_temperature(
@@ -228,6 +232,7 @@ impl AssemblyRuntime {
                 len,
                 target: ProbeTarget::Custom(b.reader),
                 lag: None,
+                history: None,
             });
             off = next;
         }
@@ -401,6 +406,8 @@ impl AssemblyRuntime {
     /// their declared uniform sampling rate across internal kernel substeps.
     /// Thermocouple lag advances at every accepted smooth kernel step, using
     /// its endpoint temperature before any instantaneous reset heat arrives.
+    /// Probe history channels ([`Self::set_probe_history`]) sample once at the
+    /// completed interval's endpoint, after microphones, when a tick is due.
     pub fn step(&mut self, dt_s: f64) -> Result<StepReport, RuntimeRefusal> {
         if self.halted {
             return Err(err("runtime-halted", "step", "runtime halted"));
@@ -551,6 +558,9 @@ impl AssemblyRuntime {
                 return Err(self.halt("microphone-step-refused", why.to_owned()));
             }
         }
+        if let Err(why) = self.sample_probe_histories() {
+            return Err(self.halt("probe-history-refused", why));
+        }
         Ok(rep)
     }
 
@@ -686,6 +696,15 @@ impl AssemblyRuntime {
     }
 
     fn eval_probe(&self, p: &ResolvedProbe, dst: &mut [f64]) {
+        if let Some(history) = &p.history {
+            history.read(self.system.time_s(), dst);
+            return;
+        }
+        self.eval_raw(p, dst);
+    }
+
+    /// The probe's current value, ignoring any attached history channel.
+    fn eval_raw(&self, p: &ResolvedProbe, dst: &mut [f64]) {
         if let Some(lag) = &p.lag {
             dst[0] = lag.temperature_k;
             return;

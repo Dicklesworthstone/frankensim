@@ -161,3 +161,22 @@ The FE owner may allocate solver workspace during a step.
 
 ## No-claim boundaries
 `fs-runtime` adds no physical model, integrator, material provenance, or audio post-processing. Scientific claims remain owned by the admitted assembly's cards and `fs-system` components.
+
+## Probe history channels
+- `AssemblyRuntime::set_probe_history(index, Some(spec))` attaches an
+  `fs-control` `HistoryChannelSpec` (re-exported with `HistoryBuffer`,
+  `HistoryInterp` and `HistoryPosition`) to one probe of the same width; `None`
+  detaches it. The channel starts with the probe's raw value at the current
+  time. After each completed `step`, after microphones, the raw value at the
+  interval endpoint is inserted when a tick is due; `read_probes` and
+  `render_f32` then report the delayed, held or interpolated readout at
+  `now - delay_s`. A non-finite raw value at a due tick halts with
+  `probe-history-refused`; attaching refuses an unknown probe
+  (`unknown-probe`), a width mismatch (`probe-history-width`) or a non-finite
+  current value, changing nothing. Checkpoints capture and restore every
+  channel, detaching one attached after the capture. The snapshot descriptor is
+  unchanged. `src/runtime/history.rs` tests exact whole-step delays, multi-rate
+  holds, checkpoint replay and refusals; `tests/probe_history_no_alloc.rs`
+  asserts 0 heap allocations for `step`, `read_probes` and `render_f32` with
+  three channels attached. No claim: endpoint sampling cannot resolve a
+  sensor faster than the caller's step.
