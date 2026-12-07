@@ -943,7 +943,9 @@ name = "fs-airfoil"
 version = "0.0.1"
 dependencies = [
  "fs-blake3",
+ "fs-matdb",
  "fs-math",
+ "fs-qty",
 ]
 
 [[package]]
@@ -2371,12 +2373,15 @@ dependencies = [
 name = "fs-nuclear"
 version = "0.0.1"
 dependencies = [
+ "fs-alloc",
  "fs-evidence",
+ "fs-exec",
  "fs-gas",
  "fs-la",
  "fs-matdb",
  "fs-material",
  "fs-math",
+ "fs-ports",
  "fs-qty",
  "fs-rand",
  "fs-thermal",
@@ -3126,6 +3131,7 @@ dependencies = [
  "fs-mbd",
  "fs-modal",
  "fs-nlmodal",
+ "fs-nuclear",
  "fs-orbit",
  "fs-phs",
  "fs-plate",
@@ -3137,6 +3143,7 @@ dependencies = [
  "fs-solver",
  "fs-thermal",
  "fs-tribo",
+ "fs-wing",
 ]
 
 [[package]]
@@ -3464,9 +3471,13 @@ name = "fs-wing"
 version = "0.0.1"
 dependencies = [
  "fs-airfoil",
+ "fs-alloc",
  "fs-blake3",
+ "fs-exec",
  "fs-ga",
+ "fs-la",
  "fs-math",
+ "fs-ports",
  "fs-solver",
 ]
 

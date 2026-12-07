@@ -812,6 +812,75 @@ impl PreparedLattice {
         self.wake_dir
     }
 
+    #[cfg(feature = "component")]
+    pub(crate) fn strip_offsets(&self) -> &[usize] {
+        &self.strip_offsets
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn strip_panels(&self) -> &[usize] {
+        &self.strip_panels
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn strip_chords_m(&self) -> &[f64] {
+        &self.strip_chords_m
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn strip_twists_rad(&self) -> &[f64] {
+        &self.strip_twists_rad
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn trailing_vel(&self) -> &[[f64; 3]] {
+        &self.trailing_vel
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn midpoint_vel(&self) -> &[[f64; 3]] {
+        &self.midpoint_vel
+    }
+
+    /// Solve unit normal inflow `A * gamma = 1` using the prepared LU factor and
+    /// return normalized per-strip chordwise load ratios summing to `1.0`.
+    #[cfg(feature = "component")]
+    pub(crate) fn unit_normal_row_ratios(&mut self) -> Result<Vec<f64>, Refusal> {
+        let n = self.panels.len();
+        let n_strips = self.strip_chords_m.len();
+        self.rhs.fill(1.0);
+        self.lu
+            .solve_factored_into(&self.rhs, &mut self.linear_gamma)
+            .map_err(|e| {
+                refuse(
+                    "influence-solve-failed",
+                    format!("prepared LU unit-normal solve failed: {e}"),
+                    "check lattice conditioning",
+                )
+            })?;
+        let mut ratios = vec![0.0_f64; n];
+        for s in 0..n_strips {
+            let start = self.strip_offsets[s];
+            let end = self.strip_offsets[s + 1];
+            let count = end - start;
+            let mut total = 0.0_f64;
+            for &p_idx in &self.strip_panels[start..end] {
+                total += self.linear_gamma[p_idx];
+            }
+            if total.abs() > ROW_SUM_FLOOR {
+                for slot in start..end {
+                    ratios[slot] = self.linear_gamma[self.strip_panels[slot]] / total;
+                }
+            } else {
+                let share = 1.0 / (count as f64);
+                for slot in start..end {
+                    ratios[slot] = share;
+                }
+            }
+        }
+        Ok(ratios)
+    }
+
     /// Active optional ground plane.
     #[must_use]
     pub const fn ground(&self) -> Option<GroundPlane> {

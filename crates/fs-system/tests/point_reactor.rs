@@ -142,15 +142,35 @@ fn point_reactor_linear_feedback_invariant_order_and_legacy_parity() {
         let n_end = r_state.kinetics.neutron_population();
         let integrated = r_state.fission.cumulative_fissions();
 
-        // Exact analytic invariant obtained by eliminating time t from
+        // Exact analytic quadratic invariant obtained by eliminating time t from
         // n' = (rho0 + alpha*(T - T0))/Lambda * n and C * T' = q * n:
         // n(I) = n0 + (rho0/Lambda)*I + (alpha*q/(2*Lambda*C))*I^2.
+        // Because PointReactor + HeatCapacity form an implicit midpoint discretization
+        // of this quadratic invariant, the discrete invariant is preserved to roundoff.
         let invariant_n = 1.0
             + (rho0 / lambda_gen_s) * integrated
             + (alpha * q_j_per_fission / (2.0 * lambda_gen_s * heat_cap_j_k))
                 * integrated
                 * integrated;
-        let err = (n_end - invariant_n).abs();
+        let inv_err = (n_end - invariant_n).abs();
+        assert!(
+            inv_err < 1.0e-13,
+            "discrete quadratic feedback invariant defect too large at dt={dt}: {inv_err:e}"
+        );
+
+        // Exact closed-form Fuchs-Nordheim time-domain solution n(t) for
+        // I' = n, n' = (a - b*I)*n with a = rho0/Lambda, b = |alpha|*q/(Lambda*C) > 0,
+        // Delta = sqrt(a^2 + 2*b*n0):
+        //   I(t) = a/b + (Delta/b) * tanh(0.5*Delta*t - atanh(a/Delta)),
+        //   n(t) = (Delta^2 / (2*b)) * sech^2(0.5*Delta*t - atanh(a/Delta)).
+        let a = rho0 / lambda_gen_s;
+        let b_coeff = alpha.abs() * q_j_per_fission / (lambda_gen_s * heat_cap_j_k);
+        let delta = (a * a + 2.0 * b_coeff * 1.0).sqrt();
+        let phase = 0.5 * delta * horizon_s - (a / delta).atanh();
+        let th = phase.tanh();
+        let sech2 = 1.0 - th * th;
+        let exact_n = (delta * delta / (2.0 * b_coeff)) * sech2;
+        let err = (n_end - exact_n).abs();
         errors.push(err);
 
         // Exact thermal energy conservation across the heat bond and global ledger.
@@ -218,18 +238,20 @@ fn point_reactor_adiabatic_prompt_supercritical_matches_fuchs_nordheim_within_2_
     // Total prompt burst energy E_FN = 2 * (rho_ext - beta) * C / |alpha| = 2.60e6 J.
     let heat_cap_j_k = 1.0e4_f64;
     let t0_k = 300.0_f64;
-    let lambda_gen_s = 1.0e-3_f64;
     let alpha = -5.0e-5_f64;
     let (kb, fb_budget) = default_budgets();
 
-    for &(label, beta, rho_ext, horizon_s, dt_s) in &[
-        ("prompt-only", 0.0_f64, 0.0065_f64, 3.0_f64, 0.005_f64),
+    // Adiabatic Fuchs-Nordheim burst requires prompt rate omega_p = (rho_ext - beta)/Lambda
+    // much faster than delayed decay lambda, evaluated past t_peak and well before 1/lambda.
+    for &(label, lambda_gen_s, beta, rho_ext, horizon_s, dt_s) in &[
+        ("prompt-only", 1.0e-3_f64, 0.0_f64, 0.0065_f64, 3.5_f64, 0.005_f64),
         (
             "one-group-delayed",
+            1.0e-4_f64,
             0.0065_f64,
             0.0130_f64,
-            2.5_f64,
-            0.005_f64,
+            0.42_f64,
+            0.001_f64,
         ),
     ] {
         let groups = if beta > 0.0 {
@@ -276,7 +298,7 @@ fn point_reactor_adiabatic_prompt_supercritical_matches_fuchs_nordheim_within_2_
         )
         .unwrap();
         let init = reactor
-            .initial_state(1.0, vec![0.0; usize::from(beta > 0.0)], 1.0e28, vec![])
+            .initial_state(1.0, vec![0.0; usize::from(beta > 0.0)], 1.0e22, vec![])
             .unwrap();
 
         let mut b = SystemBuilder::new();

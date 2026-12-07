@@ -191,6 +191,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::modal_structure_damped_harmonic_temporal_order"
     },
     {
+      "component": "fs_nuclear::component::PointReactor",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999625,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/point_reactor.rs::point_reactor_linear_feedback_invariant_order_and_legacy_parity"
+    },
+    {
       "component": "fs_porous::adsorption_bed::AdsorptionBed",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
@@ -486,6 +495,15 @@
       "observed_order": 2.000417,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::sommerfeld_journal_bearing_conformance_order_live_card_and_lowering"
+    },
+    {
+      "component": "fs_wing::component::LiftingSurfaceComponent",
+      "oracle_kind": "self_consistency",
+      "counts_as_validation": false,
+      "expected_order": 1.0,
+      "observed_order": 1.028391,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-wing/tests/lifting_surface_component.rs::elliptic_wing_ar16_span_efficiency_and_self_convergence_oracle"
     }
   ]
 }

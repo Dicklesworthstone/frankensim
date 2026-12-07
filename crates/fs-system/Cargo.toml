@@ -70,6 +70,7 @@ fs-airscrew = { path = "../fs-airscrew", features = ["component"] }
 fs-alloc = { path = "../fs-alloc" }
 fs-conform = { path = "../fs-conform" }
 fs-nuclear = { path = "../fs-nuclear", features = ["component"] }
+fs-wing = { path = "../fs-wing", features = ["component"] }
 
 [[test]]
 name = "rigid_body_slice"
@@ -173,6 +174,10 @@ required-features = ["process-slices"]
 
 [[test]]
 name = "mechanism_components"
+required-features = ["mbd-slices"]
+
+[[test]]
+name = "lifting_surface"
 required-features = ["mbd-slices"]
 
 [lints]

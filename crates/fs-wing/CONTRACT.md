@@ -449,3 +449,34 @@ alongside for exact parity with legacy entry points). All legacy entry points
 and golden digests are unchanged. No claim: `LuWorkspace` uses unblocked FMA
 loops so panel circulations agree with legacy statement-split LU to floating-point
 tolerance rather than bit-for-bit across ISAs.
+
+## `LiftingSurfaceComponent` (`component` feature, `3gc12.11.20.3`)
+
+Behind `component = ["dep:fs-ports"]` (with `fs-exec` already required),
+`component::LiftingSurfaceComponent<S: SectionModel>` exposes all lifting
+surfaces of one rigid body behind a single shared `PreparedLattice` influence
+matrix under the frozen `fs_ports::component::Component` v1 and `PortTangent`
+contracts (`Class::Smooth`, `Send + Sync`, no `RefCell`, `#![deny(unsafe_code)]`).
+Ports: `body_force` (`FlowIn`, 3: `-v_mid_world -> F_world`), `body_torque`
+(`FlowIn`, 3: `-omega_mid_body -> tau_body`), `wind` (`FlowIn`, 3:
+`+v_wind_world -> F_world`), `heat` (`EffortIn`, 1: `T_amb -> -P_diss`),
+optional `control` (`SignalIn`, `n_controls`), optional `incident` (`SignalIn`,
+`3 * n_strips` body-frame wash), and `loads` (`SignalOut`, 4:
+`[L, D, alpha_rad, beta_rad]`).
+
+Air density `rho_kg_m3` and dynamic viscosity `mu_pa_s` are explicit constructor
+parameters. `LiftingSurfaceState` carries shadow `(position_world, orientation)`
+advanced with `fs-mbd`'s exact attitude map (`right_exp` when `tau_body == 0`,
+`right_cayley` otherwise) plus the strip circulation warm-start anchor; its
+transient `LuWorkspace` + scratch buffers are excluded from `STATE_CHARTER`,
+`PartialEq`, and checkpoint encoding so warm `propose` performs zero heap
+allocations. Stored energy is `0.0`; positive mechanical dissipation exits on
+`heat` with entropy `P_diss * dt / T_amb`; a negative remainder within
+`negative_power_tolerance_w` goes explicitly into `Receipt::numerical_loss_j`
+(never clamped), and larger negative remainders refuse. `PortTangent` (`jvp` and
+exact discrete transpose `vjp`) solves the exact implicit-function-theorem
+linearization of the nonlinear strip circulation root through the half-step
+Cayley rotation, local kinematics, Reynolds-dependent section polar, and
+Kutta–Joukowski + profile loads. Non-claims: fixed body-frame straight trailing
+wake (no free-wake rollup or unsteady Wagner/Theodorsen lag), and no reversed
+chordwise flow (`u_c <= 0` refuses).

@@ -22,6 +22,8 @@
 
 use fs_math::det;
 
+#[cfg(feature = "component")]
+pub mod component;
 pub mod hinge;
 pub mod images;
 pub mod nonlinear;
