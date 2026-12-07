@@ -168,6 +168,23 @@ test("Emergent transients: Load Rejection, Condenser Air Ingress, Wet Steam Baum
   assert.ok(badRot[47] > baseRe + 2.0, `4-DOF max Re(lambda) must destabilize: ${baseRe} -> ${badRot[47]}`);
   assert.ok(badRot[43] > baseVib + 25.0, `vibration amplitude must grow: ${baseVib} -> ${badRot[43]}`);
   simRot.free();
+
+  // 5. Bearing design extremes (bead 89y9b.15): zero preload and tight 150 um clearance cross the
+  //    Hopf oil-whip threshold smoothly (Re(lambda) > 0, physical Ocvirk/Lund instability), whereas
+  //    nominal (220 um, preload 0.32) stays damped (Re(lambda) < 0).
+  const simBrg = new SteamTurbineSim();
+  const d0 = simBrg.design_params_flat();
+  const reNom = simBrg.snapshot()[47];
+  simBrg.apply_design_params(d0[0], d0[1], d0[2], d0[3], 0.0, d0[5]);
+  simBrg.step(0.02);
+  const reZeroPrel = simBrg.snapshot()[47];
+  simBrg.apply_design_params(d0[0], d0[1], d0[2], 150.0, d0[4], d0[5]);
+  simBrg.step(0.02);
+  const reTightC = simBrg.snapshot()[47];
+  assert.ok(reNom < 0, `nominal bearing must be damped: Re(lambda)=${reNom}`);
+  assert.ok(reZeroPrel > 0, `zero preload must destabilize into oil whip: Re(lambda)=${reZeroPrel}`);
+  assert.ok(reTightC > 0, `tight 150 um clearance must raise Sommerfeld into oil whirl: Re(lambda)=${reTightC}`);
+  simBrg.free();
 });
 
 test("All 9 guided experiments, ESV manual trip coastdown, and extreme slider corners stay finite and close the Ledger", () => {
@@ -316,7 +333,9 @@ test("All 9 guided experiments, ESV manual trip coastdown, and extreme slider co
       assert.ok(s[35] < 0.05, `ESV must be closed after trip: ${s[35]}`);
     }
     if (c.name === "cold_start") {
-      assert.notEqual(Math.round(s[9]), 5, `cold_start must cross 1st critical without tripping vibration, got vib=${s[43]}`);
+      assert.notEqual(Math.round(s[9]), 5, `cold_start must roll up without tripping vibration, got vib=${s[43]}`);
+      assert.ok(s[2] > 140 && s[2] < 300, `cold_start must ramp smoothly over minutes (not 3 s), got ${s[2]} rpm`);
+      assert.ok(s[34] < 0.5, `cold_start CV must stay well below full lift, got ${s[34]}`);
     }
     if (c.name === "labyrinth_rub") {
       assert.ok(maxRubKn > 1.0, `labyrinth_rub must produce real Stribeck rub contact force > 1 kN, got ${maxRubKn} kN`);

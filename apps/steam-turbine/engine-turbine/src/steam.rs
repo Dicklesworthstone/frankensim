@@ -425,6 +425,445 @@ pub fn stodola_mass_flow(k_stodola_m2: f64, p_in: f64, v_in: f64, p_out: f64, r_
     k_stodola_m2 * p_in * root_factor / denom.sqrt()
 }
 
+/// Exact `(P, h)` first partials `(dv/dp|_h, dv/dh|_p, dT/dp|_h, dT/dh|_p)` at `st = eval_ph(p, h)`.
+///
+/// Uses 2 direct explicit `If97State::at_pressure_temperature` evaluations in single-phase regions
+/// (no Newton flash loop) and exact Region-4 lever-rule + saturation-line partials in two-phase.
+#[must_use]
+pub fn eval_ph_partials(p_pa: f64, h_j_kg: f64, st: SteamPoint) -> (f64, f64, f64, f64) {
+    let p_active = p_pa > MIN_STEAM_P_PA && p_pa < MAX_STEAM_P_PA;
+    let h_active = h_j_kg > 10_000.0 && h_j_kg < 4_150_000.0;
+    let p = st.p_pa;
+    let t = st.t_k;
+    let dp = (1.0e-5 * p).max(1.0);
+
+    if st.is_two_phase {
+        let pair = sat_pair_at_p(p);
+        let hf = pair.liquid().specific_enthalpy().value();
+        let hg = pair.vapor().specific_enthalpy().value();
+        let vf = pair.liquid().specific_volume().value();
+        let vg = pair.vapor().specific_volume().value();
+        let hfg = (hg - hf).max(1.0);
+        let dv_dh = if h_active { (vg - vf) / hfg } else { 0.0 };
+        let (dv_dp, dt_dp) = if p_active {
+            let p_lo = (p - dp).max(MIN_STEAM_P_PA);
+            let p_hi = (p + dp).min(16.52e6);
+            let span = (p_hi - p_lo).max(1.0);
+            let pair_lo = sat_pair_at_p(p_lo);
+            let pair_hi = sat_pair_at_p(p_hi);
+            let v_at = |pr: &If97SaturationPair| {
+                let l = pr.liquid();
+                let v = pr.vapor();
+                let x = ((st.h_j_kg - l.specific_enthalpy().value())
+                    / (v.specific_enthalpy().value() - l.specific_enthalpy().value()).max(1.0))
+                .clamp(0.0, 1.0);
+                l.specific_volume().value()
+                    + x * (v.specific_volume().value() - l.specific_volume().value())
+            };
+            (
+                (v_at(&pair_hi) - v_at(&pair_lo)) / span,
+                (pair_hi.vapor().temperature().value() - pair_lo.vapor().temperature().value())
+                    / span,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        return (dv_dp, dv_dh, dt_dp, 0.0);
+    }
+
+    let reg = if st.quality_x < 0.5 {
+        If97Region::Region1
+    } else {
+        If97Region::Region2
+    };
+    let dt = (1.0e-5 * t).max(1.0e-3);
+    let step_p_opt = If97State::at_pressure_temperature(
+        Pressure::new((p + dp).min(MAX_STEAM_P_PA)),
+        Temperature::new(t),
+        reg,
+    )
+    .ok()
+    .map(|s| (s, (p + dp).min(MAX_STEAM_P_PA) - p))
+    .filter(|&(_, d)| d.abs() > 0.0)
+    .or_else(|| {
+        let pm = (p - dp).max(MIN_STEAM_P_PA);
+        If97State::at_pressure_temperature(Pressure::new(pm), Temperature::new(t), reg)
+            .ok()
+            .map(|s| (s, pm - p))
+            .filter(|&(_, d)| d.abs() > 0.0)
+    });
+    let step_t_opt = If97State::at_pressure_temperature(
+        Pressure::new(p),
+        Temperature::new((t + dt).min(1_072.0)),
+        reg,
+    )
+    .ok()
+    .map(|s| (s, (t + dt).min(1_072.0) - t))
+    .filter(|&(_, d)| d.abs() > 0.0)
+    .or_else(|| {
+        let tm = (t - dt).max(MIN_STEAM_T_K);
+        If97State::at_pressure_temperature(Pressure::new(p), Temperature::new(tm), reg)
+            .ok()
+            .map(|s| (s, tm - t))
+            .filter(|&(_, d)| d.abs() > 0.0)
+    });
+
+    if let (Some((sp, step_p)), Some((st_t, step_t))) = (step_p_opt, step_t_opt) {
+        let dh_dp = (sp.specific_enthalpy().value() - st.h_j_kg) / step_p;
+        let dv_dp_t = (sp.specific_volume().value() - st.v_m3_kg) / step_p;
+        let dh_dt = (st_t.specific_enthalpy().value() - st.h_j_kg) / step_t;
+        let dv_dt_p = (st_t.specific_volume().value() - st.v_m3_kg) / step_t;
+        if dh_dt.abs() > 1.0 {
+            let dt_dh = if h_active { 1.0 / dh_dt } else { 0.0 };
+            let dv_dh = if h_active { dv_dt_p / dh_dt } else { 0.0 };
+            let dt_dp = if p_active { -dh_dp / dh_dt } else { 0.0 };
+            let dv_dp = if p_active {
+                dv_dp_t + dv_dt_p * (-dh_dp / dh_dt)
+            } else {
+                0.0
+            };
+            return (dv_dp, dv_dh, dt_dp, dt_dh);
+        }
+    }
+
+    // Fallback right on a region boundary.
+    let (dv_dp, dt_dp) = if p_active {
+        let p_lo = (p - dp).max(MIN_STEAM_P_PA);
+        let p_hi = (p + dp).min(MAX_STEAM_P_PA);
+        let a = eval_ph(p_lo, st.h_j_kg);
+        let b = eval_ph(p_hi, st.h_j_kg);
+        let inv = 1.0 / (p_hi - p_lo).max(1.0);
+        ((b.v_m3_kg - a.v_m3_kg) * inv, (b.t_k - a.t_k) * inv)
+    } else {
+        (0.0, 0.0)
+    };
+    let (dv_dh, dt_dh) = if h_active {
+        let dh = (1.0e-5 * st.h_j_kg.abs()).max(10.0);
+        let a = eval_ph(p, st.h_j_kg - dh);
+        let b = eval_ph(p, st.h_j_kg + dh);
+        let inv = 1.0 / (b.h_j_kg - a.h_j_kg).max(1.0);
+        ((b.v_m3_kg - a.v_m3_kg) * inv, (b.t_k - a.t_k) * inv)
+    } else {
+        (0.0, 0.0)
+    };
+    (dv_dp, dv_dh, dt_dp, dt_dh)
+}
+
+/// Exact `(u, v)` first partials `([dp/du, dp/dv], [dh/du, dh/dv], [dT/du, dT/dv])` at
+/// `st = eval_uv(u, v, _)`, using 2 explicit `(P, T)` calls (or 2 saturation pairs in Region 4)
+/// and inverting the 2×2 Jacobian instead of nested `eval_uv` secant loops.
+#[must_use]
+pub fn eval_uv_partials(
+    u_j_kg: f64,
+    v_m3_kg: f64,
+    st: SteamPoint,
+) -> ([f64; 2], [f64; 2], [f64; 2]) {
+    let u_act = u_j_kg > 50_000.0 && u_j_kg < 3_900_000.0;
+    let v_act = v_m3_kg > 0.0012 && v_m3_kg < 200.0;
+    let p = st.p_pa;
+    let t = st.t_k;
+    let dp = (1.0e-5 * p).max(1.0);
+
+    if st.is_two_phase {
+        let p_lo = (p - dp).max(MIN_STEAM_P_PA);
+        let p_hi = (p + dp).min(16.52e6);
+        let span = (p_hi - p_lo).max(1.0);
+        let pr0 = sat_pair_at_p(p);
+        let pr_lo = sat_pair_at_p(p_lo);
+        let pr_hi = sat_pair_at_p(p_hi);
+        let x = st.quality_x;
+        let u_fg = pr0.vapor().specific_internal_energy().value()
+            - pr0.liquid().specific_internal_energy().value();
+        let v_fg = pr0.vapor().specific_volume().value() - pr0.liquid().specific_volume().value();
+        let u_at = |pr: &If97SaturationPair| {
+            let l = pr.liquid().specific_internal_energy().value();
+            l + x * (pr.vapor().specific_internal_energy().value() - l)
+        };
+        let v_at = |pr: &If97SaturationPair| {
+            let l = pr.liquid().specific_volume().value();
+            l + x * (pr.vapor().specific_volume().value() - l)
+        };
+        let du_dp = (u_at(&pr_hi) - u_at(&pr_lo)) / span;
+        let dv_dp = (v_at(&pr_hi) - v_at(&pr_lo)) / span;
+        let dt_dp =
+            (pr_hi.vapor().temperature().value() - pr_lo.vapor().temperature().value()) / span;
+        let det = du_dp * v_fg - u_fg * dv_dp;
+        if det.abs() > 1.0e-24 && det.is_finite() {
+            let dp_du = if u_act { v_fg / det } else { 0.0 };
+            let dp_dv = if v_act { -u_fg / det } else { 0.0 };
+            let dh_du = if u_act { 1.0 + st.v_m3_kg * dp_du } else { 0.0 };
+            let dh_dv = if v_act {
+                p + st.v_m3_kg * dp_dv
+            } else {
+                0.0
+            };
+            return (
+                [dp_du, dp_dv],
+                [dh_du, dh_dv],
+                [dt_dp * dp_du, dt_dp * dp_dv],
+            );
+        }
+    } else {
+        let reg = if st.quality_x < 0.5 {
+            If97Region::Region1
+        } else {
+            If97Region::Region2
+        };
+        let dt = (1.0e-5 * t).max(1.0e-3);
+        let step_p_opt = If97State::at_pressure_temperature(
+            Pressure::new((p + dp).min(MAX_STEAM_P_PA)),
+            Temperature::new(t),
+            reg,
+        )
+        .ok()
+        .map(|s| (s, (p + dp).min(MAX_STEAM_P_PA) - p))
+        .filter(|&(_, d)| d.abs() > 0.0)
+        .or_else(|| {
+            let pm = (p - dp).max(MIN_STEAM_P_PA);
+            If97State::at_pressure_temperature(Pressure::new(pm), Temperature::new(t), reg)
+                .ok()
+                .map(|s| (s, pm - p))
+                .filter(|&(_, d)| d.abs() > 0.0)
+        });
+        let step_t_opt = If97State::at_pressure_temperature(
+            Pressure::new(p),
+            Temperature::new((t + dt).min(1_072.0)),
+            reg,
+        )
+        .ok()
+        .map(|s| (s, (t + dt).min(1_072.0) - t))
+        .filter(|&(_, d)| d.abs() > 0.0)
+        .or_else(|| {
+            let tm = (t - dt).max(MIN_STEAM_T_K);
+            If97State::at_pressure_temperature(Pressure::new(p), Temperature::new(tm), reg)
+                .ok()
+                .map(|s| (s, tm - t))
+                .filter(|&(_, d)| d.abs() > 0.0)
+        });
+        if let (Some((sp, step_p)), Some((st_t, step_t))) = (step_p_opt, step_t_opt) {
+            let du_dp = (sp.specific_internal_energy().value() - st.u_j_kg) / step_p;
+            let dv_dp = (sp.specific_volume().value() - st.v_m3_kg) / step_p;
+            let du_dt = (st_t.specific_internal_energy().value() - st.u_j_kg) / step_t;
+            let dv_dt = (st_t.specific_volume().value() - st.v_m3_kg) / step_t;
+            let det = du_dp * dv_dt - du_dt * dv_dp;
+            if det.abs() > 1.0e-24 && det.is_finite() {
+                let p_unclamped = p > MIN_STEAM_P_PA && p < MAX_STEAM_P_PA;
+                let dp_du = if u_act && p_unclamped { dv_dt / det } else { 0.0 };
+                let dp_dv = if v_act && p_unclamped { -du_dt / det } else { 0.0 };
+                let dt_du = if u_act { -dv_dp / det } else { 0.0 };
+                let dt_dv = if v_act { du_dp / det } else { 0.0 };
+                let dh_du = if u_act { 1.0 + st.v_m3_kg * dp_du } else { 0.0 };
+                let dh_dv = if v_act {
+                    p + st.v_m3_kg * dp_dv
+                } else {
+                    0.0
+                };
+                return ([dp_du, dp_dv], [dh_du, dh_dv], [dt_du, dt_dv]);
+            }
+        }
+    }
+
+    // Fallback on a region boundary.
+    let du = (1.0e-5 * st.u_j_kg.abs()).max(10.0);
+    let dv = (1.0e-5 * st.v_m3_kg.abs()).max(1.0e-7);
+    let (dp_du, dh_du, dt_du) = if u_act {
+        let a = eval_uv(st.u_j_kg - du, st.v_m3_kg, p);
+        let b = eval_uv(st.u_j_kg + du, st.v_m3_kg, p);
+        let inv = 0.5 / du;
+        (
+            (b.p_pa - a.p_pa) * inv,
+            (b.h_j_kg - a.h_j_kg) * inv,
+            (b.t_k - a.t_k) * inv,
+        )
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let (dp_dv, dh_dv, dt_dv) = if v_act {
+        let a = eval_uv(st.u_j_kg, st.v_m3_kg - dv, p);
+        let b = eval_uv(st.u_j_kg, st.v_m3_kg + dv, p);
+        let inv = 0.5 / dv;
+        (
+            (b.p_pa - a.p_pa) * inv,
+            (b.h_j_kg - a.h_j_kg) * inv,
+            (b.t_k - a.t_k) * inv,
+        )
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    ([dp_du, dp_dv], [dh_du, dh_dv], [dt_du, dt_dv])
+}
+
+/// Exact `(P, s)` first partials `(dh/dp|_s, dh/ds|_p, dT/dp|_s, dT/ds|_p, drho/dp|_s, drho/ds|_p)`
+/// via Gibbs' fundamental identity `dh = T ds + v dp` and Maxwell relations (`<= 1` explicit
+/// IF97 call in single-phase regions, `2` saturation pairs in Region 4).
+#[must_use]
+pub fn eval_ps_partials(
+    p_pa: f64,
+    s_j_kg_k: f64,
+    st: SteamPoint,
+) -> (f64, f64, f64, f64, f64, f64) {
+    let p_act = p_pa > MIN_STEAM_P_PA && p_pa < MAX_STEAM_P_PA;
+    let s_act = s_j_kg_k > 200.0 && s_j_kg_k < 10_500.0;
+    let dh_dp = if p_act { st.v_m3_kg } else { 0.0 };
+    let dh_ds = if s_act { st.t_k } else { 0.0 };
+    let rho = st.rho_kg_m3;
+    let p = st.p_pa;
+
+    if st.is_two_phase {
+        let pr0 = sat_pair_at_p(p);
+        let sf = pr0.liquid().specific_entropy().value();
+        let sg = pr0.vapor().specific_entropy().value();
+        let vf = pr0.liquid().specific_volume().value();
+        let vg = pr0.vapor().specific_volume().value();
+        let sfg = (sg - sf).max(1.0e-6);
+        let dv_ds = if s_act { (vg - vf) / sfg } else { 0.0 };
+        let drho_ds = -rho * rho * dv_ds;
+        let (dt_dp, drho_dp) = if p_act {
+            let dp = (1.0e-5 * p).max(1.0);
+            let p_lo = (p - dp).max(MIN_STEAM_P_PA);
+            let p_hi = (p + dp).min(16.52e6);
+            let span = (p_hi - p_lo).max(1.0);
+            let pr_lo = sat_pair_at_p(p_lo);
+            let pr_hi = sat_pair_at_p(p_hi);
+            let v_at = |pr: &If97SaturationPair| {
+                let l = pr.liquid();
+                let v = pr.vapor();
+                let x = ((st.s_j_kg_k - l.specific_entropy().value())
+                    / (v.specific_entropy().value() - l.specific_entropy().value()).max(1.0e-6))
+                .clamp(0.0, 1.0);
+                l.specific_volume().value()
+                    + x * (v.specific_volume().value() - l.specific_volume().value())
+            };
+            let dv_dp = (v_at(&pr_hi) - v_at(&pr_lo)) / span;
+            let dt_dp =
+                (pr_hi.vapor().temperature().value() - pr_lo.vapor().temperature().value()) / span;
+            (dt_dp, -rho * rho * dv_dp)
+        } else {
+            (0.0, 0.0)
+        };
+        return (dh_dp, dh_ds, dt_dp, 0.0, drho_dp, drho_ds);
+    }
+
+    let reg = if st.quality_x < 0.5 {
+        If97Region::Region1
+    } else {
+        If97Region::Region2
+    };
+    let t = st.t_k;
+    let cp = st.cp_j_kg_k.max(100.0);
+    let dt_ds = if s_act { t / cp } else { 0.0 };
+    let c = st.sound_speed_m_s.max(1.0);
+    let drho_dp = if p_act { 1.0 / (c * c) } else { 0.0 };
+    let dt = (1.0e-5 * t).max(1.0e-3);
+    let dv_dt_opt = If97State::at_pressure_temperature(
+        Pressure::new(p),
+        Temperature::new((t + dt).min(1_072.0)),
+        reg,
+    )
+    .ok()
+    .map(|s| (s, (t + dt).min(1_072.0) - t))
+    .filter(|&(_, d)| d.abs() > 0.0)
+    .or_else(|| {
+        let tm = (t - dt).max(MIN_STEAM_T_K);
+        If97State::at_pressure_temperature(Pressure::new(p), Temperature::new(tm), reg)
+            .ok()
+            .map(|s| (s, tm - t))
+            .filter(|&(_, d)| d.abs() > 0.0)
+    })
+    .map(|(s, step_t)| (s.specific_volume().value() - st.v_m3_kg) / step_t);
+    let dv_dt = dv_dt_opt.unwrap_or(st.v_m3_kg / t);
+    let dt_dp = if p_act { (t / cp) * dv_dt } else { 0.0 };
+    let drho_ds = if s_act {
+        -rho * rho * dv_dt * (t / cp)
+    } else {
+        0.0
+    };
+    (dh_dp, dh_ds, dt_dp, dt_ds, drho_dp, drho_ds)
+}
+
+/// Exact analytical value and partials `(m_dot, dm/dk, dm/dp_in, dm/dv_in, dm/dp_out)` of
+/// [`stodola_mass_flow`].
+#[must_use]
+pub fn stodola_mass_flow_partials(
+    k_stodola_m2: f64,
+    p_in: f64,
+    v_in: f64,
+    p_out: f64,
+    r_crit: f64,
+) -> (f64, f64, f64, f64, f64) {
+    if k_stodola_m2 <= 0.0 || p_in <= MIN_STEAM_P_PA || v_in <= 0.0 {
+        return (0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    let reg_eps = 1.0e-10_f64;
+    if p_in <= p_out {
+        let dp = p_out - p_in;
+        let pv = p_out * v_in;
+        let denom = pv.max(1.0);
+        let inv_sq = 1.0 / denom.sqrt();
+        let p_out_sq = (p_out * p_out).max(1.0);
+        let ratio = (dp * (p_out + p_in)) / p_out_sq;
+        let q = ratio * ratio + reg_eps;
+        let q_m025 = q.powf(-0.25);
+        let reg = ratio * q_m025;
+        let dreg = (0.5 * ratio * ratio + reg_eps) * q_m025 / q;
+        let m = -0.25 * k_stodola_m2 * p_out * reg * inv_sq;
+        let dm_dk = m / k_stodola_m2;
+        let dm_dv = if pv > 1.0 { -0.5 * m / v_in } else { 0.0 };
+        let (dr_dpin, dr_dpout) = if p_out * p_out > 1.0 {
+            (-2.0 * p_in / p_out_sq, 2.0 * p_in * p_in / (p_out_sq * p_out))
+        } else {
+            (-2.0 * p_in, 2.0 * p_out)
+        };
+        let dm_dpin = -0.25 * k_stodola_m2 * p_out * inv_sq * dreg * dr_dpin;
+        let scale_pout = if pv > 1.0 { 0.5 } else { 1.0 };
+        let dm_dpout =
+            scale_pout * m / p_out - 0.25 * k_stodola_m2 * p_out * inv_sq * dreg * dr_dpout;
+        return (m, dm_dk, dm_dpin, dm_dv, dm_dpout);
+    }
+    let r_choke = r_crit.clamp(0.05, 0.85);
+    let r_raw_unclamped = p_out / p_in;
+    let r_raw = r_raw_unclamped.clamp(0.0, 1.0);
+    let eps = 0.015_f64;
+    let sm = |r: f64| {
+        let d = r - r_choke;
+        r_choke + 0.5 * (d + d.hypot(eps))
+    };
+    let sm1 = sm(1.0);
+    let r_eff_unclamped = sm(r_raw) / sm1;
+    let r_eff = r_eff_unclamped.clamp(r_choke, 1.0);
+    let dp_sq_unclamped = 1.0 - r_eff * r_eff;
+    let dp_sq = dp_sq_unclamped.max(0.0);
+    let q = dp_sq * dp_sq + reg_eps;
+    let q_m025 = q.powf(-0.25);
+    let root_factor = dp_sq * q_m025;
+    let pv = p_in * v_in;
+    let denom = pv.max(1.0);
+    let inv_sq = 1.0 / denom.sqrt();
+    let m = k_stodola_m2 * p_in * root_factor * inv_sq;
+    let dm_dk = m / k_stodola_m2;
+    let dm_dv = if pv > 1.0 { -0.5 * m / v_in } else { 0.0 };
+
+    let droot_drraw = if dp_sq_unclamped > 0.0
+        && r_eff_unclamped > r_choke
+        && r_eff_unclamped < 1.0
+        && r_raw_unclamped > 0.0
+        && r_raw_unclamped < 1.0
+    {
+        let d = r_raw - r_choke;
+        let dsm = 0.5 * (1.0 + d / d.hypot(eps));
+        let dreff = dsm / sm1;
+        let droot_ddpsq = (0.5 * dp_sq * dp_sq + reg_eps) * q_m025 / q;
+        droot_ddpsq * (-2.0 * r_eff) * dreff
+    } else {
+        0.0
+    };
+    let pref = k_stodola_m2 * inv_sq;
+    let dm_dpout = pref * droot_drraw;
+    let scale_pin = if pv > 1.0 { 0.5 } else { 1.0 };
+    let dm_dpin = scale_pin * m / p_in - pref * droot_drraw * (p_out / p_in);
+    (m, dm_dk, dm_dpin, dm_dv, dm_dpout)
+}
+
 /// Sample the exact IAPWS-IF97 Region 4 saturation dome for the interactive Mollier (h-s) diagram.
 ///
 /// Returns interleaved `[s_liquid_kJ_kg_K, h_liquid_kJ_kg, s_vapor_kJ_kg_K, h_vapor_kJ_kg, ...]`

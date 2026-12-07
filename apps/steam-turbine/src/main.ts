@@ -8,7 +8,14 @@
 // 3D physics vector fields, interactive 3D surface probe, 48 kHz AudioWorklet, and Canvas2D metrology.
 
 import "./styles.css";
-import initWasm, { SteamTurbineSim } from "./wasm-pkg/fs_steam_turbine";
+import {
+  FIXED_DT_S,
+  latestSnapshotSlice,
+  type ControlName,
+  type TelemetryFrame,
+  type WorkerReply,
+  type WorkerRequest,
+} from "./turbineWorkerCore";
 import {
   activeAlarmNames,
   decodeDesignParams,
@@ -76,24 +83,105 @@ async function boot(): Promise<void> {
   const bootOverlay = byId<HTMLDivElement>("boot-overlay");
   const bootStatus = byId<HTMLParagraphElement>("boot-status");
 
-  bootStatus.textContent = "Loading FrankenSim WebAssembly module (26 crates · IF97 · FEM · fs-dfo)…";
-  await initWasm();
+  if (typeof Worker === "undefined") {
+    throw new Error("Web Workers are required to run the steam-turbine simulation off the main thread.");
+  }
 
-  bootStatus.textContent = "Building AxisymmetricChart rotor, NurbsSurface blades, fs-plate FEM & 12-component graph…";
-  const sim = new SteamTurbineSim();
-  const geomReceipt: GeometryReceipt = decodeGeometryReceipt(sim.geometry_receipt_flat());
-  const femCert: FemShellCertificate = decodeFemCertificate(sim.fem_shell_certificate_flat());
-  let mollierDome = sim.mollier_dome();
-  let campbellTable = sim.campbell_data();
+  bootStatus.textContent = "Starting Web Worker & loading FrankenSim WebAssembly (26 crates · IF97 · FEM · fs-dfo)…";
+  const worker = new Worker(new URL("./turbineWorker.ts", import.meta.url), { type: "module" });
+  let workerDead = false;
+  const send = (msg: WorkerRequest): void => {
+    if (!workerDead) worker.postMessage(msg);
+  };
+  const sendControl = (name: ControlName, value: number | boolean): void => {
+    send({ type: "control", name, value });
+  };
+  window.addEventListener("beforeunload", () => {
+    if (!workerDead) {
+      workerDead = true;
+      worker.postMessage({ type: "dispose" } satisfies WorkerRequest);
+      worker.terminate();
+    }
+  });
+
+  type ReadyReply = Extract<WorkerReply, { type: "ready" }>;
+  const ready = await new Promise<ReadyReply>((resolve, reject) => {
+    const cleanup = () => {
+      worker.removeEventListener("message", onMsg);
+      worker.removeEventListener("error", onErr);
+      worker.removeEventListener("messageerror", onMsgErr);
+    };
+    const onMsg = (ev: MessageEvent<WorkerReply>) => {
+      const msg = ev.data;
+      if (!msg) return;
+      if (msg.type === "ready") {
+        cleanup();
+        resolve(msg);
+      } else if (msg.type === "fatal") {
+        cleanup();
+        workerDead = true;
+        reject(new Error(msg.message));
+      }
+    };
+    const onErr = (ev: ErrorEvent) => {
+      cleanup();
+      workerDead = true;
+      reject(new Error(ev.message || "Simulation Web Worker failed to start"));
+    };
+    const onMsgErr = () => {
+      cleanup();
+      workerDead = true;
+      reject(new Error("Failed to deserialize initial Web Worker payload"));
+    };
+    worker.addEventListener("message", onMsg);
+    worker.addEventListener("error", onErr);
+    worker.addEventListener("messageerror", onMsgErr);
+    bootStatus.textContent = "Building AxisymmetricChart rotor, NurbsSurface blades, fs-plate FEM & 12-component graph in worker…";
+    send({ type: "boot" });
+  });
+
+  const geomReceipt: GeometryReceipt = decodeGeometryReceipt(ready.geometryReceipt);
+  const femCert: FemShellCertificate = decodeFemCertificate(ready.femCertificate);
+  let mollierDome = ready.mollierDome;
+  let campbellTable = ready.campbell;
   // The protection limits the engine applies: tiles and plots are coloured against these.
-  const limits: EngineLimits = decodeLimits(sim.limits());
+  const limits: EngineLimits = decodeLimits(ready.limits);
+
+  // Pending async RPC tables for worker hover probes and fs-dfo design optimization.
+  let nextRequestId = 1;
+  const pendingProbes = new Map<number, (raw: Float64Array | null) => void>();
+  const pendingOpts = new Map<
+    number,
+    { resolve: (res: { raw: Float64Array; wallMs: number }) => void; reject: (err: Error) => void }
+  >();
+  const rejectAllPending = (reason: string) => {
+    for (const resolveProbe of pendingProbes.values()) resolveProbe(null);
+    pendingProbes.clear();
+    const err = new Error(reason);
+    for (const pending of pendingOpts.values()) pending.reject(err);
+    pendingOpts.clear();
+  };
+  const requestProbe = (zM: number, rM: number): Promise<Float64Array | null> => {
+    if (workerDead) return Promise.resolve(null);
+    const requestId = nextRequestId++;
+    return new Promise((resolve) => {
+      pendingProbes.set(requestId, resolve);
+      send({ type: "probe", requestId, zM, rM });
+    });
+  };
 
   bootStatus.textContent = "Compiling HDR studio shaders & uploading 24 FrankenSim meshes + 34 NURBS rows…";
   const viewport = byId<HTMLDivElement>("viewport");
-  const scene = new TurbineScene(viewport, sim);
+  const scene = new TurbineScene(viewport, ready.geometry, requestProbe);
   const audio = new TurbineAudioEngine();
+  const requestAudio = (frames: number, forPlayback: boolean, audioEpoch: number): void => {
+    if (workerDead) return;
+    audio.markRequested(frames, forPlayback);
+    send({ type: "audioRequest", requestId: nextRequestId++, frames, forPlayback, audioEpoch });
+  };
 
-  // State
+  // Cached latest telemetry state posted by the fixed-step Web Worker (FIXED_DT_S = 20 ms).
+  let activeEpoch = ready.epoch;
   let running = true;
   let simRate = 1.0;
   let cutaway: CutawayMode = "half";
@@ -103,33 +191,53 @@ async function boot(): Promise<void> {
   let activeExpId: string | null = "nominal";
   let selectedOptObj = 0;
   let lastOptReport: DesignOptimizationReport | null = null;
-  let fastForwardRemainingS = 0;
+  let activeOptPromise: Promise<DesignOptimizationReport> | null = null;
+  let workerFastForwardRemainingS = ready.frame.fastForwardRemainingS;
+  let workerStepMs = ready.frame.stepMs;
   let frameCounter = 0;
   let lastWallMs = performance.now();
-  // The engine advances in fixed 20 ms steps (the plant's own sub-step bound) whatever the frame
-  // rate: wall time accrues as simulated time owed, and whole steps pay it off. A run is then the
-  // same trajectory on every display, and the trend recorder samples it at a fixed interval.
-  const FIXED_DT_S = 0.02;
-  // Engine time allowed per frame before the page drops the backlog (and the RTF shows it).
-  const FRAME_ENGINE_BUDGET_MS = 12;
-  let simDebtS = 0;
+  let latestSnap: TurbineSnapshot = decodeSnapshot(latestSnapshotSlice(ready.frame));
+  let latestStages: StageTelemetry[] = decodeStageProfile(ready.frame.stageProfile);
+  let latestContinuum: Float32Array = ready.frame.continuumField;
+  let latestOrbit: Float32Array = ready.frame.orbitHistory;
+  let latestMollierPath: Float64Array = ready.frame.mollierPath;
+  let latestDigest: string = ready.frame.stateDigest ?? "—";
   let rtfWallS = 0;
   let rtfSimS = 0;
-  let rtfLastSimT = 0;
+  let rtfLastSimT = latestSnap.timeS;
   const trendRec = new TrendRecorder();
   const eventLog = new EventLog();
-  {
-    const boot = decodeSnapshot(sim.snapshot());
-    trendRec.record(boot);
-    eventLog.restart("Boot: warm, synchronised, nominal load", boot);
-  }
-  // The engine clock restarted (reset, cold start, experiment, new design): a new record.
-  const restartRecording = (text: string) => {
-    simDebtS = 0;
-    const snap = decodeSnapshot(sim.snapshot());
-    trendRec.clear();
-    trendRec.record(snap);
-    eventLog.restart(text, snap);
+  trendRec.record(latestSnap);
+  eventLog.restart("Boot: warm, synchronised, nominal load", latestSnap);
+
+  const applyTelemetryFrame = (frame: TelemetryFrame, recordSteps: boolean): void => {
+    if (recordSteps && frame.stepCount > 0) {
+      let lastDecoded = latestSnap;
+      for (let i = 0; i < frame.stepCount; i++) {
+        const start = i * frame.snapshotLen;
+        const slice = frame.snapshots.subarray(start, start + frame.snapshotLen);
+        const s = decodeSnapshot(slice);
+        trendRec.record(s);
+        eventLog.observe(s);
+        lastDecoded = s;
+      }
+      latestSnap = lastDecoded;
+      // Real-time factor from the engine's own clock (restarts reset rtfLastSimT in stateReset).
+      const dSim = latestSnap.timeS - rtfLastSimT;
+      if (dSim > 0) rtfSimS += dSim;
+      rtfLastSimT = latestSnap.timeS;
+    } else {
+      latestSnap = decodeSnapshot(latestSnapshotSlice(frame));
+    }
+    latestStages = decodeStageProfile(frame.stageProfile);
+    latestContinuum = frame.continuumField;
+    latestOrbit = frame.orbitHistory;
+    latestMollierPath = frame.mollierPath;
+    if (frame.stateDigest !== null) {
+      latestDigest = frame.stateDigest;
+    }
+    workerFastForwardRemainingS = frame.fastForwardRemainingS;
+    workerStepMs = frame.stepMs;
   };
 
   // DOM References
@@ -274,11 +382,12 @@ async function boot(): Promise<void> {
     document.querySelectorAll<HTMLElement>("#panel-right .tab-pane").forEach((p) => {
       p.classList.toggle("active", p.id === `right-${tab}`);
     });
-    if (tab === "audio") {
-      audio.prefillIfNeeded(sim);
+    send({ type: "setDigestWanted", wanted: tab === "ledger" });
+    if (tab === "audio" && !audio.hasPrefill()) {
+      requestAudio(TurbineAudioEngine.PREFILL_FRAMES, false, audio.getAudioEpoch());
     }
     if (hudReady) {
-      updateHud(decodeSnapshot(sim.snapshot()), decodeStageProfile(sim.stage_profile_flat()));
+      updateHud(latestSnap, latestStages);
     }
   };
 
@@ -404,30 +513,23 @@ async function boot(): Promise<void> {
     };
   };
 
-  const ctlLoad = bindSlider("sl-load", "val-load", (v) => `${v.toFixed(0)}%`, (v) => sim.set_load_setpoint(v / 100), "Load setpoint");
-  const ctlExt = bindSlider("sl-ext", "val-ext", (v) => `${v.toFixed(0)}%`, (v) => sim.set_extraction_demand(v / 100), "Extraction demand");
-  const ctlPBoiler = bindSlider("sl-pboiler", "val-pboiler", (v) => `${v.toFixed(0)} bar`, (v) => sim.set_live_steam_bar(v), "Live steam pressure");
-  const ctlTBoiler = bindSlider("sl-tboiler", "val-tboiler", (v) => `${v.toFixed(0)} °C`, (v) => sim.set_live_steam_temp_c(v), "Live steam temperature");
-  const ctlRpmRef = bindSlider("sl-rpmref", "val-rpmref", (v) => `${v.toFixed(0)} rpm`, (v) => sim.set_speed_ref_rpm(v), "Speed reference");
-  const ctlExc = bindSlider("sl-exc", "val-exc", (v) => `${(v / 100).toFixed(2)} pu`, (v) => sim.set_excitation_pu(v / 100), "Excitation");
-  const ctlAir = bindSlider("sl-air", "val-air", (v) => `${v.toFixed(2)}%`, (v) => sim.set_condenser_air_fraction(v / 100), "Condenser air in-leakage");
-  const ctlCwFlow = bindSlider("sl-cwflow", "val-cwflow", (v) => `${v.toFixed(0)}%`, (v) => sim.set_cw_flow_frac(v / 100), "Cooling water flow");
-  const ctlCwTemp = bindSlider("sl-cwtemp", "val-cwtemp", (v) => `${v.toFixed(1)} °C`, (v) => sim.set_cw_inlet_temp_c(v), "Cooling water inlet");
-  const ctlUnbal = bindSlider("sl-unbal", "val-unbal", (v) => `${Math.round(v).toLocaleString()} g·mm`, (v) => sim.set_rotor_unbalance_g_mm(v), "Rotor unbalance");
-  const ctlWhip = bindSlider("sl-whip", "val-whip", (v) => v.toFixed(2), (v) => {
-    sim.set_oil_whip_destabilize(v);
-    sim.refresh_campbell();
-    campbellTable = sim.campbell_data();
-  }, "Oil-whip destabilisation");
-  const ctlOilP = bindSlider("sl-oilp", "val-oilp", (v) => `${v.toFixed(0)}%`, (v) => {
-    sim.set_lube_oil_pressure_frac(v / 100);
-    sim.refresh_campbell();
-    campbellTable = sim.campbell_data();
-  }, "Lube oil pressure");
+  const ctlLoad = bindSlider("sl-load", "val-load", (v) => `${v.toFixed(0)}%`, (v) => sendControl("load_setpoint", v / 100), "Load setpoint");
+  const ctlExt = bindSlider("sl-ext", "val-ext", (v) => `${v.toFixed(0)}%`, (v) => sendControl("extraction_demand", v / 100), "Extraction demand");
+  const ctlPBoiler = bindSlider("sl-pboiler", "val-pboiler", (v) => `${v.toFixed(0)} bar`, (v) => sendControl("live_steam_bar", v), "Live steam pressure");
+  const ctlTBoiler = bindSlider("sl-tboiler", "val-tboiler", (v) => `${v.toFixed(0)} °C`, (v) => sendControl("live_steam_temp_c", v), "Live steam temperature");
+  const ctlRpmRef = bindSlider("sl-rpmref", "val-rpmref", (v) => `${v.toFixed(0)} rpm`, (v) => sendControl("speed_ref_rpm", v), "Speed reference");
+  const ctlExc = bindSlider("sl-exc", "val-exc", (v) => `${(v / 100).toFixed(2)} pu`, (v) => sendControl("excitation_pu", v / 100), "Excitation");
+  const ctlAir = bindSlider("sl-air", "val-air", (v) => `${v.toFixed(2)}%`, (v) => sendControl("condenser_air_fraction", v / 100), "Condenser air in-leakage");
+  const ctlCwFlow = bindSlider("sl-cwflow", "val-cwflow", (v) => `${v.toFixed(0)}%`, (v) => sendControl("cw_flow_frac", v / 100), "Cooling water flow");
+  const ctlCwTemp = bindSlider("sl-cwtemp", "val-cwtemp", (v) => `${v.toFixed(1)} °C`, (v) => sendControl("cw_inlet_temp_c", v), "Cooling water inlet");
+  const ctlUnbal = bindSlider("sl-unbal", "val-unbal", (v) => `${Math.round(v).toLocaleString()} g·mm`, (v) => sendControl("rotor_unbalance_g_mm", v), "Rotor unbalance");
+  const ctlWhip = bindSlider("sl-whip", "val-whip", (v) => v.toFixed(2), (v) => sendControl("oil_whip_destabilize", v), "Oil-whip destabilisation");
+  const ctlOilP = bindSlider("sl-oilp", "val-oilp", (v) => `${v.toFixed(0)}%`, (v) => sendControl("lube_oil_pressure_frac", v / 100), "Lube oil pressure");
 
   // ---------- L4 ASCENT Design Studio Sliders & fs-dfo Optimizer ----------
   const btnDesApply = byId<HTMLButtonElement>("btn-des-apply");
-  let activeDesign: DesignParams = decodeDesignParams(sim.design_params_flat());
+  const designStabilityNote = byId<HTMLDivElement>("design-stability-note");
+  let activeDesign: DesignParams = decodeDesignParams(ready.designParams);
   const updateDesignDirtyUi = () => {
     const dirty =
       Math.abs(desTip.get() - activeDesign.tipClearanceMm) > 0.012 ||
@@ -461,25 +563,10 @@ async function boot(): Promise<void> {
   syncDesignSliders(activeDesign);
 
   const applyDesignToEngine = (p: DesignParams) => {
-    sim.apply_design_params(
-      p.tipClearanceMm,
-      p.hpReaction,
-      p.lpLastBladeHM,
-      p.bearingClearanceUm,
-      p.bearingPreload,
-      p.casingWallMm,
-    );
-    sim.refresh_campbell();
-    campbellTable = sim.campbell_data();
-    scene.rebuildBladeRows(sim);
-    const applied = decodeDesignParams(sim.design_params_flat());
-    syncDesignSliders(applied);
-    restartRecording(
-      `Design applied: tip ${applied.tipClearanceMm.toFixed(2)} mm, reaction ${applied.hpReaction.toFixed(2)}, ` +
-        `LP blade ${applied.lpLastBladeHM.toFixed(3)} m, bearing ${applied.bearingClearanceUm.toFixed(0)} µm / ` +
-        `preload ${applied.bearingPreload.toFixed(2)}, wall ${applied.casingWallMm.toFixed(0)} mm (plant rebuilt warm)`,
-    );
-    updateHud(decodeSnapshot(sim.snapshot()), decodeStageProfile(sim.stage_profile_flat()));
+    workerFastForwardRemainingS = 0;
+    clearEngineError();
+    const epoch = ++activeEpoch;
+    send({ type: "applyDesign", params: p, epoch });
   };
 
   btnDesApply.addEventListener("click", () => {
@@ -516,30 +603,35 @@ async function boot(): Promise<void> {
   const btnApplyOpt = byId<HTMLButtonElement>("btn-apply-opt");
   const optSummary = byId<HTMLDivElement>("opt-summary");
 
-  const runDesignOpt = () => {
+  const runDesignOpt = (): Promise<DesignOptimizationReport> => {
+    if (activeOptPromise) return activeOptPromise;
+    if (workerDead) {
+      return Promise.reject(new Error("Simulation worker is unavailable."));
+    }
     btnRunOpt.disabled = true;
-    btnRunOpt.textContent = "Optimizing 6D Space (fs-dfo)…";
-    const t0 = performance.now();
-    const raw = sim.run_design_optimization(selectedOptObj, 120);
-    const ms = performance.now() - t0;
-    const rep = decodeOptReport(raw);
-    lastOptReport = rep;
-    btnRunOpt.disabled = false;
-    btnRunOpt.textContent = "Run fs-dfo CMA-ES + Nelder-Mead";
-    btnApplyOpt.disabled = false;
+    btnRunOpt.textContent = "Optimizing 6D Space in worker (fs-dfo)…";
+    const requestId = nextRequestId++;
+    const promise = new Promise<{ raw: Float64Array; wallMs: number }>((resolve, reject) => {
+      pendingOpts.set(requestId, { resolve, reject });
+      send({ type: "runOpt", requestId, objectiveId: selectedOptObj, maxEvals: 120 });
+    })
+      .then(({ raw, wallMs }) => {
+        const rep = decodeOptReport(raw);
+        lastOptReport = rep;
+        btnApplyOpt.disabled = false;
 
-    drawOptConvergenceChart(canvasOpt, rep.historyObj);
+        drawOptConvergenceChart(canvasOpt, rep.historyObj);
 
-    const b = rep.baseline;
-    const o = rep.optimized;
-    const dElec = o.elecEffPct - b.elecEffPct;
-    const dChp = o.chpEffPct - b.chpEffPct;
-    const dMw = o.elecPowerMw - b.elecPowerMw;
-    const dRe = o.spectralAbscissaPerS - b.spectralAbscissaPerS;
-    const fmtD = (v: number, unit: string) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}${unit}`;
+        const b = rep.baseline;
+        const o = rep.optimized;
+        const dElec = o.elecEffPct - b.elecEffPct;
+        const dChp = o.chpEffPct - b.chpEffPct;
+        const dMw = o.elecPowerMw - b.elecPowerMw;
+        const dRe = o.spectralAbscissaPerS - b.spectralAbscissaPerS;
+        const fmtD = (v: number, unit: string) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}${unit}`;
 
-    optSummary.innerHTML = `
-      <div><strong>fs-dfo converged</strong> in ${rep.totalEvals} evals (${rep.cmaGenerations} CMA-ES gens + NM polish, ${ms.toFixed(0)} ms)</div>
+        optSummary.innerHTML = `
+      <div><strong>fs-dfo converged</strong> in ${rep.totalEvals} evals (${rep.cmaGenerations} CMA-ES gens + NM polish, ${wallMs.toFixed(0)} ms in worker)</div>
       <table class="opt-delta-table">
         <thead><tr><th>Metric</th><th>Base</th><th>Opt</th><th>Δ</th></tr></thead>
         <tbody>
@@ -554,11 +646,21 @@ async function boot(): Promise<void> {
         Tip ${rep.optimizedParams.tipClearanceMm.toFixed(2)}mm · R ${rep.optimizedParams.hpReaction.toFixed(2)} · LP ${rep.optimizedParams.lpLastBladeHM.toFixed(3)}m · Brg ${rep.optimizedParams.bearingClearanceUm.toFixed(0)}µm · Pre ${rep.optimizedParams.bearingPreload.toFixed(2)} · Wall ${rep.optimizedParams.casingWallMm.toFixed(0)}mm
       </div>
     `;
-    return rep;
+        return rep;
+      })
+      .finally(() => {
+        activeOptPromise = null;
+        btnRunOpt.disabled = false;
+        btnRunOpt.textContent = "Run fs-dfo CMA-ES + Nelder-Mead";
+      });
+    activeOptPromise = promise;
+    return promise;
   };
 
   btnRunOpt.addEventListener("click", () => {
-    runDesignOpt();
+    void runDesignOpt().catch((err) => {
+      showEngineError(err instanceof Error ? err.message : String(err));
+    });
   });
 
   btnApplyOpt.addEventListener("click", () => {
@@ -571,22 +673,22 @@ async function boot(): Promise<void> {
   bindSlider("sl-slowmo", "val-slowmo", (v) => (v >= 99 ? "1× real" : `1/${Math.max(1, Math.round(100 / v))}×`), (v) =>
     scene.setVisualSlowMo(v / 100),
   );
-  let micZ = 2.4;
-  let micX = 2.2;
+  let micZ = ready.micSettings[2] ?? 2.4;
+  let micX = ready.micSettings[0] ?? 2.2;
   const ctlMicZ = bindSlider("sl-micz", "val-micz", (v) => `${v.toFixed(1)} m`, (v) => {
     micZ = v;
-    sim.set_mic_pos(micX, 1.4, micZ);
+    send({ type: "setMicPos", x: micX, y: 1.4, z: micZ });
     scene.setMicPosition(micX, 1.4, micZ);
   });
   const ctlMicX = bindSlider("sl-micx", "val-micx", (v) => `${v.toFixed(1)} m`, (v) => {
     micX = v;
-    sim.set_mic_pos(micX, 1.4, micZ);
+    send({ type: "setMicPos", x: micX, y: 1.4, z: micZ });
     scene.setMicPosition(micX, 1.4, micZ);
   });
-  const ctlGain = bindSlider("sl-gain", "val-gain", (v) => `${v.toFixed(1)}×`, (v) => sim.set_mic_gain(v));
+  const ctlGain = bindSlider("sl-gain", "val-gain", (v) => `${v.toFixed(1)}×`, (v) => sendControl("mic_gain", v));
   // Show the microphone the engine holds (after "Reset" restores the default one).
-  const syncMicFromEngine = () => {
-    const [x, y, z, gain] = sim.mic_settings();
+  const applyMicSettings = (settings: Float64Array) => {
+    const [x, y, z, gain] = settings;
     micX = x ?? micX;
     micZ = z ?? micZ;
     ctlMicX.set(micX);
@@ -594,6 +696,7 @@ async function boot(): Promise<void> {
     ctlGain.set(gain ?? 1);
     scene.setMicPosition(micX, y ?? 1.4, micZ);
   };
+  applyMicSettings(ready.micSettings);
 
   let breakerClosed = true;
   let breakerShowsTrip = false;
@@ -606,16 +709,15 @@ async function boot(): Promise<void> {
 
   btnBreaker.addEventListener("click", () => {
     syncBreakerBtn(!breakerClosed);
-    sim.set_grid_breaker(breakerClosed);
+    sendControl("grid_breaker", breakerClosed);
     eventLog.operator(`Breaker ${breakerClosed ? "close" : "open"} command`);
   });
   btnTrip.addEventListener("click", () => {
-    sim.set_manual_trip(true);
+    sendControl("manual_trip", true);
     eventLog.operator("Manual ESV trip");
   });
   btnResetTrip.addEventListener("click", () => {
-    sim.set_manual_trip(false);
-    sim.reset_trips();
+    send({ type: "resetTrips" });
     eventLog.operator("Trips reset");
   });
 
@@ -636,51 +738,49 @@ async function boot(): Promise<void> {
   };
 
   btnColdStart.addEventListener("click", () => {
-    fastForwardRemainingS = 0;
+    workerFastForwardRemainingS = 0;
     clearEngineError();
     activeExpId = null;
     expToast.classList.add("hidden");
     renderExperimentCards();
-    // The engine keeps the active design (hardware) and restarts only the operating state.
-    sim.reset(true);
     resetControlSlidersToNominal();
     ctlLoad.set(20);
     ctlExt.set(0);
     syncBreakerBtn(false);
-    sim.set_load_setpoint(0.20);
-    sim.refresh_campbell();
-    campbellTable = sim.campbell_data();
-    restartRecording("Cold start (design kept), breaker open, load setpoint 20 %");
-    updateHud(decodeSnapshot(sim.snapshot()), decodeStageProfile(sim.stage_profile_flat()));
+    // The engine keeps the active design (hardware) and restarts only the operating state.
+    send({
+      type: "reset",
+      coldStart: true,
+      epoch: ++activeEpoch,
+      label: "Cold start (design kept), breaker open, load setpoint 20 %",
+      initialLoadSetpoint: 0.20,
+    });
   });
 
   btnReset.addEventListener("click", () => {
-    fastForwardRemainingS = 0;
+    workerFastForwardRemainingS = 0;
     clearEngineError();
     activeExpId = "nominal";
     expToast.classList.add("hidden");
-    // Everything back to the boot state: default design, default microphone, warm nominal.
-    sim.reset_to_defaults();
     resetControlSlidersToNominal();
-    syncMicFromEngine();
-    syncDesignSliders(decodeDesignParams(sim.design_params_flat()));
-    scene.rebuildBladeRows(sim);
-    sim.refresh_campbell();
-    campbellTable = sim.campbell_data();
-    mollierDome = sim.mollier_dome();
     renderExperimentCards();
-    restartRecording("Reset to defaults (design, microphone, warm nominal)");
-    updateHud(decodeSnapshot(sim.snapshot()), decodeStageProfile(sim.stage_profile_flat()));
+    // Everything back to the boot state: default design, default microphone, warm nominal.
+    send({
+      type: "resetToDefaults",
+      epoch: ++activeEpoch,
+      label: "Reset to defaults (design, microphone, warm nominal)",
+    });
   });
 
   btnPlay.addEventListener("click", () => {
     running = !running;
     btnPlay.textContent = running ? "Pause" : "Resume";
     btnPlay.classList.toggle("primary", running);
+    send({ type: "setRunning", running });
   });
 
   btnAudio.addEventListener("click", async () => {
-    const on = await audio.toggle(sim);
+    const on = await audio.toggle();
     btnAudio.textContent = on ? "Audio Live" : "Audio Off";
     btnAudio.classList.toggle("active-audio", on);
   });
@@ -731,6 +831,7 @@ async function boot(): Promise<void> {
       simRate = Number(b.dataset.rate ?? 1);
       document.querySelectorAll<HTMLButtonElement>("#seg-timescale button").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
+      send({ type: "setRate", rate: simRate });
     });
   });
   document.querySelectorAll<HTMLButtonElement>("#seg-stage-mode button").forEach((b) => {
@@ -738,7 +839,7 @@ async function boot(): Promise<void> {
       stageChartMode = (b.dataset.stmode ?? "pt") as StageChartMode;
       document.querySelectorAll<HTMLButtonElement>("#seg-stage-mode button").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
-      drawStageProfileChart(canvasStages, decodeStageProfile(sim.stage_profile_flat()), stageChartMode);
+      drawStageProfileChart(canvasStages, latestStages, stageChartMode);
     });
   });
 
@@ -822,10 +923,9 @@ async function boot(): Promise<void> {
       `;
       btn.addEventListener("click", () => {
         activeExpId = exp.id;
-        fastForwardRemainingS = 0;
+        workerFastForwardRemainingS = 0;
         clearEngineError();
         resetControlSlidersToNominal();
-        exp.apply(sim);
         if (exp.id === "load_rejection") syncBreakerBtn(false);
         if (exp.id === "air_ingress") ctlAir.set(18);
         if (exp.id === "oil_whip") {
@@ -858,8 +958,12 @@ async function boot(): Promise<void> {
           ctlCwTemp.set(35);
         }
 
-        campbellTable = sim.campbell_data();
-        restartRecording(`Experiment: ${exp.title}`);
+        send({
+          type: "applyExperiment",
+          experimentId: exp.id,
+          epoch: ++activeEpoch,
+          label: `Experiment: ${exp.title}`,
+        });
         applyCutaway(exp.cutaway);
         applyShader(exp.shader);
         selectCamera(exp.camera);
@@ -879,7 +983,9 @@ async function boot(): Promise<void> {
   document.querySelectorAll<HTMLButtonElement>("[data-ff]").forEach((b) => {
     b.addEventListener("click", () => {
       const add = Number(b.dataset.ff ?? 2);
-      fastForwardRemainingS += add;
+      if (!Number.isFinite(add) || add <= 0) return;
+      workerFastForwardRemainingS += add;
+      send({ type: "fastForward", seconds: add });
       eventLog.operator(`Fast-forward +${add} s`);
     });
   });
@@ -930,12 +1036,16 @@ async function boot(): Promise<void> {
     } else {
       void audio.resume();
       lastWallMs = performance.now();
+      rtfSimS = 0;
+      rtfWallS = 0;
+      rtfLastSimT = latestSnap.timeS;
     }
   });
 
   // Expose debug handle on window for automated Playwright / live QA verification
   (window as unknown as Record<string, unknown>).__TURBINE__ = {
-    sim,
+    workerMode: true,
+    fixedDtS: FIXED_DT_S,
     scene,
     setCutaway: applyCutaway,
     setShader: applyShader,
@@ -946,11 +1056,12 @@ async function boot(): Promise<void> {
     switchLeftTab,
     runDesignOpt,
     applyOptimized: () => lastOptReport && applyDesignToEngine(lastOptReport.optimizedParams),
-    getSnapshot: () => decodeSnapshot(sim.snapshot()),
+    getSnapshot: () => latestSnap,
     trends: trendRec,
     events: eventLog,
-    getStageProfile: () => decodeStageProfile(sim.stage_profile_flat()),
+    getStageProfile: () => latestStages,
     getFemCert: () => femCert,
+    getWorkerStepMs: () => workerStepMs,
   };
 
   // ---------- Trends, event log and CSV export ----------
@@ -1028,7 +1139,7 @@ async function boot(): Promise<void> {
     eventLogEl.replaceChildren(frag);
   };
 
-  const csvStamp = () => `t${Math.round(sim.snapshot()[0] ?? 0)}s`;
+  const csvStamp = () => `t${Math.round(latestSnap.timeS)}s`;
   byId<HTMLButtonElement>("btn-csv-fine").addEventListener("click", () => {
     downloadText(`turbine-trend-60s-20ms-${csvStamp()}.csv`, trendCsv(trendRec.fine));
   });
@@ -1042,11 +1153,12 @@ async function boot(): Promise<void> {
   // ---------- Engine errors ----------
   // A step the engine refuses leaves the plant at its last accepted state: say so and pause,
   // instead of animating stale numbers.
-  function showEngineError(): void {
+  function showEngineError(message?: string): void {
     running = false;
+    workerFastForwardRemainingS = 0;
     btnPlay.textContent = "Resume";
     btnPlay.classList.remove("primary");
-    engineErrorText.textContent = sim.last_error() || "the engine refused the step";
+    engineErrorText.textContent = message || "the engine refused the step";
     engineError.classList.remove("hidden");
   }
   function clearEngineError(): void {
@@ -1077,6 +1189,19 @@ async function boot(): Promise<void> {
 
     const st = STATUS_LABELS[snap.statusCode] ?? STATUS_LABELS[0]!;
     const alarms = activeAlarmNames(snap.alarmFlags);
+    if (snap.spectralAbscissaPerS > 0.0) {
+      designStabilityNote.style.color = "#fca5a5";
+      const causes: string[] = [];
+      if (activeDesign.bearingPreload < 0.25) causes.push("low preload (plain-sleeve k_xy)");
+      if (activeDesign.bearingClearanceUm < 190) causes.push("tight clearance (high Sommerfeld (R/c)²)");
+      const reason = causes.length > 0 ? causes.join(" + ") : "oil-whip destabilization";
+      designStabilityNote.textContent =
+        `Unstable Hopf oil whip: max Re(λ) = +${snap.spectralAbscissaPerS.toFixed(1)}/s (${reason}; fs-dfo enforces Re(λ) ≤ −5/s).`;
+    } else {
+      designStabilityNote.style.color = "#94a3b8";
+      designStabilityNote.textContent =
+        `4-DOF bearing stability: max Re(λ) = ${snap.spectralAbscissaPerS.toFixed(1)}/s (damped; fs-dfo target ≤ −5/s).`;
+    }
     const stText = snap.statusCode === 2 && alarms.length > 0 ? `ALARM: ${alarms.join(" · ")}` : st.text;
     statusPill.textContent = stText;
     statusPill.className = `status-pill status-${st.tone}`;
@@ -1100,7 +1225,7 @@ async function boot(): Promise<void> {
 
     if (activeRightTab === "thermo") {
       badgeMoisture.textContent = `x = ${snap.lpQualityX.toFixed(3)}`;
-      drawMollierDiagram(canvasMollier, mollierDome, sim.mollier_path(), snap);
+      drawMollierDiagram(canvasMollier, mollierDome, latestMollierPath, snap);
       drawStageProfileChart(canvasStages, stages, stageChartMode);
       const maxVm = Math.max(...stages.map((s) => s.rootVmMpa), 0);
       const maxMach = Math.max(...stages.map((s) => s.machMax), 0);
@@ -1128,7 +1253,7 @@ async function boot(): Promise<void> {
       badgeAbscissa.textContent = `Re(λ) = ${snap.spectralAbscissaPerS.toFixed(1)}/s`;
       badgeEproc.textContent = `log E = ${snap.isoLogE.toFixed(2)}`;
       drawCampbellDiagram(canvasCampbell, campbellTable, snap);
-      drawOrbitPlot(canvasOrbit, sim.orbit_history(), snap, limits, activeDesign.bearingClearanceUm);
+      drawOrbitPlot(canvasOrbit, latestOrbit, snap, limits, activeDesign.bearingClearanceUm);
       renderMetricGrid(gridRotor, [
         {
           k: "Stability max Re(λ)",
@@ -1189,7 +1314,7 @@ async function boot(): Promise<void> {
         { k: "Cumulative Energy", v: `${snap.ledgerBoundaryMj.toFixed(2)} MJ` },
         { k: "Last Newton Iters", v: `${snap.lastNewtonIters.toFixed(0)} iters` },
       ]);
-      valDigest.textContent = sim.state_digest_hex();
+      valDigest.textContent = latestDigest;
 
       renderMetricGrid(gridThermal, [
         { k: "HP Rotor / Casing", v: `${snap.tHpRotorC.toFixed(1)} / ${snap.tHpCasingC.toFixed(1)} °C` },
@@ -1211,95 +1336,145 @@ async function boot(): Promise<void> {
     }
   };
 
+  worker.addEventListener("message", (ev: MessageEvent<WorkerReply>) => {
+    const msg = ev.data;
+    if (!msg) return;
+    switch (msg.type) {
+      case "frame":
+        if (msg.epoch !== activeEpoch) return;
+        applyTelemetryFrame(msg, true);
+        return;
+      case "stateReset":
+        if (msg.epoch !== activeEpoch) return;
+        campbellTable = msg.campbell;
+        if (msg.mollierDome) mollierDome = msg.mollierDome;
+        if (msg.bladeRows) scene.rebuildBladeRows(msg.bladeRows);
+        if (msg.designParams) syncDesignSliders(decodeDesignParams(msg.designParams));
+        if (msg.micSettings) applyMicSettings(msg.micSettings);
+        applyTelemetryFrame(msg.frame, false);
+        trendRec.clear();
+        trendRec.record(latestSnap);
+        eventLog.restart(msg.label, latestSnap);
+        rtfLastSimT = latestSnap.timeS;
+        rtfSimS = 0;
+        rtfWallS = 0;
+        if (hudReady) {
+          updateHud(latestSnap, latestStages);
+        }
+        return;
+      case "campbell":
+        if (msg.epoch !== activeEpoch) return;
+        campbellTable = msg.campbell;
+        if (hudReady && activeRightTab === "rotor") {
+          drawCampbellDiagram(canvasCampbell, campbellTable, latestSnap);
+        }
+        return;
+      case "probeResult": {
+        const resolve = pendingProbes.get(msg.requestId);
+        if (resolve) {
+          pendingProbes.delete(msg.requestId);
+          resolve(msg.raw);
+        }
+        return;
+      }
+      case "optResult": {
+        const pending = pendingOpts.get(msg.requestId);
+        if (pending) {
+          pendingOpts.delete(msg.requestId);
+          pending.resolve({ raw: msg.raw, wallMs: msg.wallMs });
+        }
+        return;
+      }
+      case "audioChunk":
+        audio.ingestChunk(msg.samples, msg.forPlayback, msg.audioEpoch, msg.requestedFrames);
+        return;
+      case "engineError":
+        if (msg.epoch !== activeEpoch) return;
+        applyTelemetryFrame(msg.frame, msg.frame.stepCount > 0);
+        showEngineError(msg.message);
+        if (hudReady) {
+          updateHud(latestSnap, latestStages);
+        }
+        return;
+      case "fatal":
+        workerDead = true;
+        rejectAllPending(msg.message);
+        showEngineError(msg.message);
+        return;
+      case "ready":
+        return;
+    }
+  });
+  worker.addEventListener("error", (ev: ErrorEvent) => {
+    const message = ev.message || "Simulation Web Worker crashed";
+    workerDead = true;
+    rejectAllPending(message);
+    showEngineError(message);
+  });
+  worker.addEventListener("messageerror", () => {
+    const message = "Simulation Web Worker posted an unreadable message";
+    workerDead = true;
+    rejectAllPending(message);
+    showEngineError(message);
+  });
+
   bootOverlay.classList.add("fade-out");
   setTimeout(() => bootOverlay.remove(), 340);
 
   let lastCampbellMs = 0;
-  // One fixed engine step; every accepted step is recorded and checked for events.
-  const stepOnce = (): boolean => {
-    if (!sim.step(FIXED_DT_S)) {
-      showEngineError();
-      return false;
-    }
-    const snap = decodeSnapshot(sim.snapshot());
-    trendRec.record(snap);
-    eventLog.observe(snap);
-    return true;
-  };
-
   const tick = (nowMs: number) => {
     const rawWallS = Math.max(0, (nowMs - lastWallMs) * 0.001);
     const dtWallS = Math.min(0.05, Math.max(0.001, rawWallS));
     lastWallMs = nowMs;
 
-    const tFrame0 = performance.now();
-    if (fastForwardRemainingS > 0.5 * FIXED_DT_S) {
-      simDebtS = 0;
-      while (fastForwardRemainingS > 0.5 * FIXED_DT_S && performance.now() - tFrame0 < 10.0) {
-        if (!stepOnce()) {
-          fastForwardRemainingS = 0;
-          break;
-        }
-        fastForwardRemainingS -= FIXED_DT_S;
-      }
-      if (fastForwardRemainingS <= 0.5 * FIXED_DT_S) fastForwardRemainingS = 0;
-    } else if (running) {
-      simDebtS += dtWallS * simRate;
-      while (simDebtS > FIXED_DT_S - 1e-9) {
-        if (performance.now() - tFrame0 > FRAME_ENGINE_BUDGET_MS) {
-          // The engine cannot keep up with the requested rate on this machine: drop the backlog
-          // rather than spiral; the measured RTF reports the rate actually achieved.
-          simDebtS = Math.min(simDebtS, FIXED_DT_S);
-          break;
-        }
-        if (!stepOnce()) {
-          simDebtS = 0;
-          break;
-        }
-        simDebtS -= FIXED_DT_S;
-      }
-    } else {
-      simDebtS = 0;
-    }
+    const ff = workerFastForwardRemainingS > 0.5 * FIXED_DT_S;
+    const simAdvancing = running || ff;
 
     // The Campbell diagram depends on speed and bearing temperatures: refresh it once a second
-    // while it is on screen.
-    if (activeRightTab === "rotor" && nowMs - lastCampbellMs > 1000) {
+    // while it is on screen (computed off-thread inside the Web Worker).
+    if (activeRightTab === "rotor" && simAdvancing && nowMs - lastCampbellMs > 1000) {
       lastCampbellMs = nowMs;
-      sim.refresh_campbell();
-      campbellTable = sim.campbell_data();
+      send({ type: "refreshCampbell" });
     }
 
     const acousticOn = byId<HTMLInputElement>("vf-acoustic").checked;
     const micActive = activeRightTab === "audio" || acousticOn || btnAudio.classList.contains("active-audio");
     scene.setMicVisible(micActive);
-    audio.pump(sim, running || fastForwardRemainingS > 0, activeRightTab === "audio" || acousticOn);
-    const snap = decodeSnapshot(sim.snapshot());
-    // Real-time factor from the engine's own clock (a restart's jump back is not counted).
-    const dSim = snap.timeS - rtfLastSimT;
-    rtfLastSimT = snap.timeS;
-    if (dSim > 0) rtfSimS += dSim;
+
+    const desiredAudio = audio.getDesiredFrames(simAdvancing, activeRightTab === "audio" || acousticOn);
+    if (desiredAudio) {
+      requestAudio(desiredAudio.frames, desiredAudio.forPlayback, desiredAudio.audioEpoch);
+    }
+
     rtfWallS += rawWallS;
     if (rtfWallS >= 0.5) {
-      const ff = fastForwardRemainingS > 0;
-      valRtf.textContent = running || ff ? `RTF ${(rtfSimS / rtfWallS).toFixed(2)}×${ff ? " (fast-forward)" : ""}` : "paused";
+      valRtf.textContent = simAdvancing
+        ? `RTF ${(rtfSimS / rtfWallS).toFixed(2)}×${ff ? " (fast-forward)" : ""}`
+        : "paused";
+      valRtf.title = `Web Worker · fixed ${(FIXED_DT_S * 1000).toFixed(0)} ms step · ${workerStepMs.toFixed(1)} ms/step`;
       rtfSimS = 0;
       rtfWallS = 0;
     }
-    const stages = decodeStageProfile(sim.stage_profile_flat());
-    const continuumFlat = sim.continuum_field_flat();
-    const orbitFlat = sim.orbit_history();
-    scene.updateAndRender(snap, stages, continuumFlat, orbitFlat, dtWallS, running, activeDesign.bearingClearanceUm);
+
+    scene.updateAndRender(
+      latestSnap,
+      latestStages,
+      latestContinuum,
+      latestOrbit,
+      dtWallS,
+      simAdvancing,
+      activeDesign.bearingClearanceUm,
+    );
 
     if (frameCounter % 3 === 0) {
-      updateHud(snap, stages);
+      updateHud(latestSnap, latestStages);
     }
     frameCounter++;
     requestAnimationFrame(tick);
   };
 
   hudReady = true;
-  updateHud(decodeSnapshot(sim.snapshot()), decodeStageProfile(sim.stage_profile_flat()));
+  updateHud(latestSnap, latestStages);
   requestAnimationFrame(tick);
 }
 

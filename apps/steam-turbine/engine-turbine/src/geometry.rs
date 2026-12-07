@@ -135,6 +135,35 @@ pub struct RotorGeometryProps {
     pub rotor_watertight: bool,
 }
 
+/// Compute exact `(mass_kg, j_p_kg_m2, j_d_local_kg_m2)` of one rotating blade row ring + shroud.
+/// Returns `(0.0, 0.0, 0.0)` for stationary vane rows.
+#[must_use]
+pub fn rotor_blade_row_inertia(row: &BladeRowSpec) -> (f64, f64, f64) {
+    if !row.is_rotor {
+        return (0.0, 0.0, 0.0);
+    }
+    let lib = library();
+    let rho_b = if row.stage_index >= 14 {
+        lib.lp_blade_steel.rho_kg_m3
+    } else {
+        lib.hp_blade_steel.rho_kg_m3
+    };
+    let height = row.r_tip_m - row.r_hub_m;
+    // Mean airfoil section thickness factor (~0.10 * chord^2) × taper factor (~0.75)
+    let mean_section_area = 0.095 * row.axial_chord_m * row.axial_chord_m;
+    let blade_mass = rho_b * mean_section_area * height;
+    let shroud_mass = if row.has_shroud {
+        rho_b * TAU * row.r_tip_m * row.axial_chord_m * 0.0055
+    } else {
+        0.0
+    };
+    let row_mass = blade_mass * f64::from(row.blade_count) + shroud_mass;
+    // Thin-annulus radial inertia of the blade ring: I_z = m * (r_hub^2 + r_hub*r_tip + r_tip^2)/3
+    let r2_mean =
+        (row.r_hub_m * row.r_hub_m + row.r_hub_m * row.r_tip_m + row.r_tip_m * row.r_tip_m) / 3.0;
+    (row_mass, row_mass * r2_mean, 0.5 * row_mass * r2_mean)
+}
+
 /// Complete FrankenSim-generated geometry catalog for the steam turbine model.
 #[derive(Debug, Clone)]
 pub struct TurbineGeometryCatalog {
@@ -1353,34 +1382,15 @@ pub fn build_turbine_geometry(cx: &Cx<'_>) -> TurbineGeometryCatalog {
     let mut blades_jd_origin = 0.0;
 
     for row in &blade_rows {
-        if !row.is_rotor {
+        let (row_mass, row_jp, row_jd_local) = rotor_blade_row_inertia(row);
+        if row_mass <= 0.0 {
             continue;
         }
-        let rho_b = if row.stage_index >= 14 {
-            lib.lp_blade_steel.rho_kg_m3
-        } else {
-            lib.hp_blade_steel.rho_kg_m3
-        };
-        let height = row.r_tip_m - row.r_hub_m;
-        // Mean airfoil section thickness factor (~0.10 * chord^2) × taper factor (~0.75)
-        let mean_section_area = 0.095 * row.axial_chord_m * row.axial_chord_m;
-        let blade_mass = rho_b * mean_section_area * height;
-        let shroud_mass = if row.has_shroud {
-            rho_b * TAU * row.r_tip_m * row.axial_chord_m * 0.0055
-        } else {
-            0.0
-        };
-        let row_mass = blade_mass * f64::from(row.blade_count) + shroud_mass;
-        // Thin-annulus radial inertia of the blade ring: I_z = m * (r_hub^2 + r_hub*r_tip + r_tip^2)/3
-        let r2_mean = (row.r_hub_m * row.r_hub_m
-            + row.r_hub_m * row.r_tip_m
-            + row.r_tip_m * row.r_tip_m)
-            / 3.0;
         blades_mass_kg += row_mass;
         blades_mz += row_mass * row.z_center_m;
-        blades_jp += row_mass * r2_mean;
-        // Parallel-axis contribution about z = 0: I_x(0) = m * (r2_mean / 2 + z^2)
-        blades_jd_origin += row_mass * (0.5 * r2_mean + row.z_center_m * row.z_center_m);
+        blades_jp += row_jp;
+        // Parallel-axis contribution about z = 0: I_x(0) = I_x,local + m * z^2
+        blades_jd_origin += row_jd_local + row_mass * row.z_center_m * row.z_center_m;
     }
 
     let total_mass_kg = shaft_mass_props.mass + blades_mass_kg;

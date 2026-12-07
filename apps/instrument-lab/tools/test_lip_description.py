@@ -113,6 +113,122 @@ class LipDescriptionLoweringTests(unittest.TestCase):
                 actual = (out / f"hold-t{tension}.performance").read_text(encoding="utf-8")
                 self.assertEqual(actual, expected, f"Trombone hold-t{tension} differs")
 
+    def test_horn_description_lowers_all_six_hand_notes_byte_for_byte_matching_render_sh(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            out_sh = tmp_path / "sh"
+            out_py = tmp_path / "py"
+            packs = tmp_path / "packs"
+            packs.mkdir()
+            proc = subprocess.run(
+                ["bash", str(DESC_ROOT / "horn/render.sh")],
+                cwd=REPO,
+                env={
+                    "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
+                    "BIN": "/usr/bin/true",
+                    "SNAP": str(REPO),
+                    "PACKS": str(packs),
+                    "OUT": str(out_sh),
+                    "DRY": "1",
+                    "STAGE": "hand",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"{proc.stdout}\n{proc.stderr}")
+            written = lip_lower.lower_lip_description(DESC_ROOT / "horn/description.tsv", out_py, root=REPO)
+            self.assertEqual(len(written), 6)
+            sh_files = sorted(p.name for p in out_sh.glob("*.performance"))
+            py_files = sorted(p.name for p in out_py.glob("*.performance"))
+            self.assertEqual(py_files, sh_files)
+            for fname in sh_files:
+                self.assertEqual(
+                    (out_py / fname).read_text(encoding="utf-8"),
+                    (out_sh / fname).read_text(encoding="utf-8"),
+                    f"Horn {fname} differs from horn/render.sh STAGE=hand",
+                )
+            # Expressive profile + stevens-shadle constriction noise mode lower cleanly on horn.
+            out_expr = tmp_path / "expr"
+            w_expr = lip_lower.lower_lip_description(
+                DESC_ROOT / "horn/description.tsv",
+                out_expr,
+                wanted=["hand-D4"],
+                root=REPO,
+                expressive_profile="lyrical",
+                constriction_noise_mode="stevens-shadle",
+            )
+            self.assertIn("constriction_noise_mode stevens-shadle\n", w_expr[0][1])
+
+    def test_trumpet_description_lowers_all_five_holds_byte_for_byte_matching_render_sh(self) -> None:
+        open_head = (DESC_ROOT / "trumpet/trumpet-open.head").read_text(encoding="utf-8")
+        v2_head = (DESC_ROOT / "trumpet/trumpet-v2-a5.head").read_text(encoding="utf-8")
+        open_holds = [
+            ("9.3e-1", "1.4e4", "5.71e3"),
+            ("1.401e0", "1.4e4", "8.56e3"),
+            ("1.843e0", "1.4e4", "1.142e4"),
+            ("2.341e0", "1.439e4", "1.439e4"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "steady"
+            written = lip_lower.lower_lip_description(DESC_ROOT / "trumpet/description.tsv", out, root=REPO)
+            self.assertEqual(len(written), 5)
+            for tension, atk, sus in open_holds:
+                expected = (
+                    "frankensim-lip-performance-v1\n"
+                    "audio 48000 192000\n"
+                    f"{open_head}"
+                    "schedule\n"
+                    "frankensim-gesture-schedule-v1\n"
+                    "control_rate_hz\t700\n"
+                    "tracks\t2\n"
+                    "track\tblow\tblowing-pressure\n"
+                    "initial\tpressure-pa\t0e0\n"
+                    "events\t2\n"
+                    f"event\t0e0\t5e-2\tpressure-pa\t{atk}\n"
+                    f"event\t8e-1\t5e-1\tpressure-pa\t{sus}\n"
+                    "track\tlip\tpre-stress\n"
+                    f"initial\tmultiplier\t{tension}\n"
+                    "events\t0\n"
+                )
+                self.assertEqual((out / f"hold-t{tension}.performance").read_text(encoding="utf-8"), expected)
+            expected_a5 = (
+                "frankensim-lip-performance-v1\n"
+                "audio 48000 192000\n"
+                f"{v2_head}"
+                "schedule\n"
+                "frankensim-gesture-schedule-v1\n"
+                "control_rate_hz\t700\n"
+                "tracks\t2\n"
+                "track\tblow\tblowing-pressure\n"
+                "initial\tpressure-pa\t0e0\n"
+                "events\t2\n"
+                "event\t0e0\t4e-2\tpressure-pa\t2.5e4\n"
+                "event\t1.8e-1\t1.5e-1\tpressure-pa\t2.156e4\n"
+                "track\tlip\tpre-stress\n"
+                "initial\tmultiplier\t3.58e0\n"
+                "events\t0\n"
+            )
+            self.assertEqual((out / "hold-v2-A5-t3.58e0.performance").read_text(encoding="utf-8"), expected_a5)
+            # trumpet-v2-a5.head has constriction_noise (accepts mode); trumpet-open.head does not (refuses).
+            w_a5 = lip_lower.lower_lip_description(
+                DESC_ROOT / "trumpet/description.tsv",
+                Path(tmp) / "a5_ss",
+                wanted=["hold-v2-A5-t3.58e0"],
+                root=REPO,
+                constriction_noise_mode="stevens-shadle",
+            )
+            self.assertIn("constriction_noise_mode stevens-shadle\n", w_a5[0][1])
+            with self.assertRaises(SystemExit) as ctx_open:
+                lip_lower.lower_lip_description(
+                    DESC_ROOT / "trumpet/description.tsv",
+                    Path(tmp) / "open_bad",
+                    wanted=["hold-t9.3e-1"],
+                    root=REPO,
+                    constriction_noise_mode="stevens-shadle",
+                )
+            self.assertIn("constriction_noise", str(ctx_open.exception))
+
     def test_unknown_note_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(SystemExit) as ctx:

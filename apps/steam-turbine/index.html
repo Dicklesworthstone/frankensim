@@ -265,11 +265,11 @@
                   <span>LP Stage 16 Blade Height <em id="val-des-lpbl">0.527 m</em></span>
                   <input id="sl-des-lpbl" type="range" min="0.40" max="0.66" step="0.001" value="0.527" />
                 </label>
-                <label class="slider-row">
+                <label class="slider-row" title="Radial bearing clearance c. Tight clearance raises Sommerfeld S = (μN/P)(R/c)², centering the journal and triggering Hopf oil whirl/whip (Re(λ) > 0) below ~187 µm in the Ocvirk short-bearing model.">
                   <span>Journal Bearing Clearance <em id="val-des-brgc">220 µm</em></span>
                   <input id="sl-des-brgc" type="range" min="150" max="300" step="1" value="220" />
                 </label>
-                <label class="slider-row">
+                <label class="slider-row" title="Tilting-pad preload m. Low preload (&lt; ~0.22 at 220 µm clearance) restores plain-sleeve cross-coupled fluid stiffness k_xy, pushing Re(λ) &gt; 0 (oil whip).">
                   <span>Tilting-Pad Preload Factor <em id="val-des-prel">0.32</em></span>
                   <input id="sl-des-prel" type="range" min="0.00" max="0.60" step="0.01" value="0.32" />
                 </label>
@@ -281,6 +281,7 @@
                   <button id="btn-des-apply" class="action-btn state-on">Apply Geometry</button>
                   <button id="btn-des-reset" class="action-btn">Baseline Design</button>
                 </div>
+                <div id="design-stability-note" class="hint-text" style="margin-top:6px; font-family:var(--font-mono); font-size:9.5px;"></div>
               </div>
 
               <div class="control-group">

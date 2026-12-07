@@ -15,7 +15,7 @@ use fs_dfo::nelder_mead;
 
 use crate::geometry::TurbineGeometryCatalog;
 use crate::materials::library;
-use crate::rotordynamics::{assemble_4dof_rotor_model, evaluate_journal_bearing};
+use crate::rotordynamics::{assemble_flexible_rotor_model, evaluate_journal_bearing};
 use crate::stage_meanline::{TurbineDesignParams, solve_17_stage_meanline};
 use crate::steam::{eval_ph, eval_pt, sat_pair_at_p};
 
@@ -143,7 +143,7 @@ pub fn evaluate_design_candidate(
     let rear = evaluate_journal_bearing(0.132, 0.26, c_brg, f_rear, omega_rad_s, 335.15, 1.0, eff_destab);
 
     let alford_kxy = 2.0 * (meanline.total_power_w / omega_rad_s.max(20.0)) / (2.0 * 0.42 * 0.18);
-    let model = assemble_4dof_rotor_model(&geom.rotor_props, &front, &rear, alford_kxy);
+    let model = assemble_flexible_rotor_model(&front, &rear, alford_kxy);
     let max_re = model
         .at_speed(omega_rad_s, || false)
         .ok()

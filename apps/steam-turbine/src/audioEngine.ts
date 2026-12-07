@@ -22,6 +22,12 @@ export class TurbineAudioEngine {
   private queueEpoch = 0;
   private sentFrames = 0;
   private retiredFrames = 0;
+  private inFlightPlaybackFrames = 0;
+  private inFlightProbe = false;
+  private readonly scriptFifo = new Float32Array(RING_LEN);
+  private scriptReadIdx = 0;
+  private scriptWriteIdx = 0;
+  private scriptAvail = 0;
   private readonly fftRe = new Float64Array(FFT_SIZE);
   private readonly fftIm = new Float64Array(FFT_SIZE);
   private readonly hann = new Float64Array(FFT_SIZE);
@@ -36,7 +42,7 @@ export class TurbineAudioEngine {
     return this.active;
   }
 
-  public async toggle(sim: SteamTurbineSim): Promise<boolean> {
+  public async toggle(sim?: SteamTurbineSim): Promise<boolean> {
     if (this.active) {
       this.stop();
       return false;
@@ -45,7 +51,7 @@ export class TurbineAudioEngine {
     return this.active;
   }
 
-  public async start(sim: SteamTurbineSim): Promise<void> {
+  public async start(sim?: SteamTurbineSim): Promise<void> {
     if (!this.ctx) {
       const Ctor =
         window.AudioContext ??
@@ -87,10 +93,16 @@ export class TurbineAudioEngine {
             right.fill(0);
             return;
           }
-          const samples = sim.render_audio_block(left.length);
-          left.set(samples.subarray(0, left.length));
-          right.set(samples.subarray(0, left.length));
-          this.pushRing(samples);
+          if (sim) {
+            const samples = sim.render_audio_block(left.length);
+            left.set(samples.subarray(0, left.length));
+            right.set(samples.subarray(0, left.length));
+            this.pushRing(samples);
+          } else {
+            const drained = this.drainScriptFifo(left);
+            right.set(left);
+            this.retiredFrames += drained;
+          }
         };
         proc.connect(this.ctx.destination);
         this.processor = proc;
@@ -127,9 +139,42 @@ export class TurbineAudioEngine {
   }
 
   private flush(): void {
-    this.node?.port.postMessage({ type: "flush", epoch: ++this.queueEpoch });
+    const epoch = ++this.queueEpoch;
+    this.node?.port.postMessage({ type: "flush", epoch });
     this.sentFrames = 0;
     this.retiredFrames = 0;
+    this.inFlightPlaybackFrames = 0;
+    this.inFlightProbe = false;
+    this.scriptReadIdx = 0;
+    this.scriptWriteIdx = 0;
+    this.scriptAvail = 0;
+  }
+
+  private pushScriptFifo(samples: Float32Array): void {
+    for (let i = 0; i < samples.length; i++) {
+      this.scriptFifo[this.scriptWriteIdx] = samples[i] ?? 0;
+      this.scriptWriteIdx = (this.scriptWriteIdx + 1) & (RING_LEN - 1);
+    }
+    this.scriptAvail += samples.length;
+    if (this.scriptAvail > RING_LEN) {
+      const drop = this.scriptAvail - RING_LEN;
+      this.scriptReadIdx = (this.scriptReadIdx + drop) & (RING_LEN - 1);
+      this.retiredFrames += drop;
+      this.scriptAvail = RING_LEN;
+    }
+  }
+
+  private drainScriptFifo(out: Float32Array): number {
+    const take = Math.min(out.length, this.scriptAvail);
+    for (let i = 0; i < take; i++) {
+      out[i] = this.scriptFifo[this.scriptReadIdx] ?? 0;
+      this.scriptReadIdx = (this.scriptReadIdx + 1) & (RING_LEN - 1);
+    }
+    if (take < out.length) {
+      out.fill(0, take);
+    }
+    this.scriptAvail -= take;
+    return take;
   }
 
   private pushRing(samples: Float32Array): void {
@@ -138,6 +183,85 @@ export class TurbineAudioEngine {
       this.writeIdx = (this.writeIdx + 1) & (RING_LEN - 1);
     }
     this.filled = Math.min(RING_LEN, this.filled + samples.length);
+  }
+
+  /** Current flush epoch so worker chunks rendered before a stop/flush are dropped cleanly. */
+  public getAudioEpoch(): number {
+    return this.queueEpoch;
+  }
+
+  /** Whether the oscilloscope/FFT ring already holds at least one full FFT window. */
+  public hasPrefill(): boolean {
+    return this.filled >= FFT_SIZE;
+  }
+
+  /** Size of one full FFT prefill block [samples]. */
+  public static readonly PREFILL_FRAMES = FFT_SIZE;
+
+  /**
+   * Compute the next async worker audio block to request while enforcing the same backpressure
+   * bound (`TARGET_BUFFERED`) as synchronous `pump`. Returns `null` when buffered enough or idle.
+   */
+  public getDesiredFrames(
+    simRunning: boolean,
+    needProbe: boolean,
+  ): { frames: number; forPlayback: boolean; audioEpoch: number } | null {
+    if (!simRunning) return null;
+    if (this.active && (this.node || this.processor)) {
+      const queued = Math.max(0, this.sentFrames - this.retiredFrames) + this.inFlightPlaybackFrames;
+      const need = Math.min(MAX_CHUNK, TARGET_BUFFERED - queued);
+      if (need >= 256) {
+        return { frames: need, forPlayback: true, audioEpoch: this.queueEpoch };
+      }
+      return null;
+    }
+    if (!this.active && needProbe && !this.inFlightProbe) {
+      return { frames: 1024, forPlayback: false, audioEpoch: this.queueEpoch };
+    }
+    return null;
+  }
+
+  /** Record that an async worker audio block request is now in flight. */
+  public markRequested(frames: number, forPlayback: boolean): void {
+    if (forPlayback) {
+      this.inFlightPlaybackFrames += frames;
+    } else {
+      this.inFlightProbe = true;
+    }
+  }
+
+  /** Ingest an audio block rendered inside the simulation Web Worker. */
+  public ingestChunk(
+    samples: Float32Array,
+    forPlayback: boolean,
+    audioEpoch: number,
+    requestedFrames: number = samples.length,
+  ): void {
+    if (forPlayback) {
+      if (audioEpoch !== this.queueEpoch) return;
+      this.inFlightPlaybackFrames = Math.max(0, this.inFlightPlaybackFrames - Math.max(0, requestedFrames));
+      if (!this.active) return;
+      this.pushRing(samples);
+      const count = samples.length;
+      if (this.node) {
+        const owned =
+          samples.buffer instanceof ArrayBuffer &&
+          samples.byteOffset === 0 &&
+          samples.byteLength === samples.buffer.byteLength
+            ? samples
+            : samples.slice();
+        this.node.port.postMessage({ type: "chunk", samples: owned }, [owned.buffer]);
+        this.sentFrames += count;
+      } else if (this.processor) {
+        this.pushScriptFifo(samples);
+        this.sentFrames += count;
+      }
+    } else {
+      if (audioEpoch !== this.queueEpoch) return;
+      this.inFlightProbe = false;
+      if (this.active) return;
+      this.pushRing(samples);
+    }
   }
 
   /** Prefill the visualization ring so Scope & FFT render immediately on first Acoustics tab open. */
