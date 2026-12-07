@@ -210,6 +210,16 @@ cargo run -p xtask -- matdb-pack \
 cargo run -p xtask -- matdb-pack \
   --manifest data/matdb/seed-v1/pwr-uo2-pin-to-coolant-vera-dittus-boelter-interface/manifest.tsv \
   --out examples/assemblies/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/airfoil-naca0012-sheldahl-klimas-1981/manifest.tsv \
+  --material-state "airfoil-naca0012-sheldahl-klimas-1981" "solid" "NACA 0012 symmetrical airfoil section, Sheldahl & Klimas (1981) SAND80-2114 Table 2, 0..180 deg, Re 1e4..1e7" 0 \
+  --out examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/airfoil-naca2412-naca-tr824/manifest.tsv \
+  --material-state "airfoil-naca2412-naca-tr824" "solid" "NACA 2412 cambered airfoil section (24-in smooth chord), Abbott, von Doenhoff & Stivers (1945) NACA TR-824 p. 136, Re 3.1e6..8.9e6" 0 \
+  --out examples/assemblies/packs/airfoil-naca2412-naca-tr824.fsmcdpk
 ```
 
 The third pack has the second one's claims plus the `sensible-heat` model, so

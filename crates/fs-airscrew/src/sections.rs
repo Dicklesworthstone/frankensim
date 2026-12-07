@@ -5,6 +5,7 @@
 //! `fs-airfoil` tables to that same baseline. Tables stay immutable and retain
 //! their original provenance, regime partition and applicability domains.
 
+use fs_airfoil::polar::SectionPolar;
 use fs_airfoil::table::{CoefficientTable, SurfaceKind};
 use fs_math::det;
 
@@ -163,6 +164,94 @@ impl RotorInput for PreparedRotorSections<'_> {
             ));
         }
         Ok((cl, cd))
+    }
+}
+
+/// Shared [`SectionPolar`] adapter implementing [`RotorInput`] at each blade
+/// station's actual local Reynolds number `Re = rho * |U_relative| * chord / mu`
+/// (bead `frankensim-rc-1109-root-3gc12.11.20.1`).
+///
+/// The legacy analytic [`Rotor`] baseline remains unchanged. Out-of-domain
+/// local Reynolds numbers or angles of attack return the polar's typed
+/// [`fs_airfoil::Refusal`] directly without clamping or extrapolation.
+#[derive(Clone, Copy, Debug)]
+pub struct PolarRotorSections<'a> {
+    rotor: &'a Rotor,
+    polar: &'a SectionPolar,
+    dynamic_viscosity_pa_s: f64,
+}
+
+impl<'a> PolarRotorSections<'a> {
+    /// Bind a validated [`Rotor`] geometry to a shared [`SectionPolar`] and fluid
+    /// dynamic viscosity [Pa*s].
+    ///
+    /// # Errors
+    /// Returns rotor admission refusals or `rotor-section-invalid` when viscosity
+    /// is non-finite or non-positive.
+    pub fn new(
+        rotor: &'a Rotor,
+        polar: &'a SectionPolar,
+        dynamic_viscosity_pa_s: f64,
+    ) -> Result<Self, Refusal> {
+        rotor.admit()?;
+        if !dynamic_viscosity_pa_s.is_finite() || dynamic_viscosity_pa_s <= 0.0 {
+            return Err(invalid("dynamic viscosity must be finite and positive"));
+        }
+        Ok(Self {
+            rotor,
+            polar,
+            dynamic_viscosity_pa_s,
+        })
+    }
+
+    /// Borrow the underlying shared section polar.
+    #[must_use]
+    pub const fn polar(&self) -> &SectionPolar {
+        self.polar
+    }
+
+    /// Dynamic viscosity [Pa*s] used to compute local blade-station Reynolds numbers.
+    #[must_use]
+    pub const fn dynamic_viscosity_pa_s(&self) -> f64 {
+        self.dynamic_viscosity_pa_s
+    }
+}
+
+impl RotorInput for PolarRotorSections<'_> {
+    fn geometry(&self) -> &Rotor {
+        self.rotor
+    }
+
+    fn section_cl_cd(
+        &self,
+        station_index: usize,
+        alpha_rad: f64,
+        density_kg_m3: f64,
+        relative_speed_mps: f64,
+    ) -> Result<(f64, f64), fs_airfoil::Refusal> {
+        let Some(station) = self.rotor.stations.get(station_index) else {
+            return Err(section_invalid(
+                "station index is outside the prepared rotor",
+            ));
+        };
+        if !density_kg_m3.is_finite()
+            || density_kg_m3 <= 0.0
+            || !relative_speed_mps.is_finite()
+            || relative_speed_mps <= 0.0
+        {
+            return Err(section_invalid(
+                "local density and relative speed must be finite and positive",
+            ));
+        }
+        let reynolds =
+            density_kg_m3 * relative_speed_mps * station.chord_m / self.dynamic_viscosity_pa_s;
+        let coeff = self.polar.eval(alpha_rad, reynolds)?;
+        if !coeff.cl.is_finite() || !coeff.cd.is_finite() || coeff.cd < 0.0 {
+            return Err(section_invalid(
+                "section polar returned nonfinite lift or negative/nonfinite profile drag",
+            ));
+        }
+        Ok((coeff.cl, coeff.cd))
     }
 }
 

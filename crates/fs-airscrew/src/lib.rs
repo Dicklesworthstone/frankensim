@@ -30,7 +30,7 @@ pub mod sections;
 pub mod swirl;
 
 pub use fs_airfoil::Refusal as SectionRefusal;
-pub use sections::{PreparedRotorSections, RotorInput};
+pub use sections::{PolarRotorSections, PreparedRotorSections, RotorInput};
 
 /// Station-count cap (refusals at cap AND cap+1).
 pub const MAX_STATIONS: usize = 64;

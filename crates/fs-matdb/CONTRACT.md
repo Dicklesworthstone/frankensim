@@ -1430,3 +1430,8 @@ migration equivalence lives in fs-dcontact's battery.
   explicit `fission_energy_delayed_source_flag` (`1.0` = decay-heat groups
   authoritative, `2.0` = ENDF MF1/MT458 delayed beta/gamma authoritative) so
   consumers never double-count delayed fission-product energy.
+- Airfoil section geometry and polar schema entries in `fs_matdb::airfoil` are
+  data-only coherent-SI descriptors (`AIRFOIL_PROPERTY_SCHEMA`,
+  `airfoil_property_key`, `validate_airfoil_property_key`; angles normalized to
+  radians as `Dims::NONE`); `fs-matdb` performs no thin-airfoil evaluation,
+  stall blending, or separated-flow modeling.
