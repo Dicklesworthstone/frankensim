@@ -19,6 +19,8 @@
 pub mod accelerator_pilot;
 pub mod bsr;
 mod checked_apply;
+/// Incremental sparse reverse `L^T * L +/- x * x^T` rank-1 Cholesky updates.
+pub mod chol_update;
 pub mod direct;
 mod fma;
 #[cfg(feature = "fnx-interop")]
