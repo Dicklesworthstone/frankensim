@@ -1,4 +1,4 @@
-//! Named face heating and scalar exchange reach the FE owner through an assembly.
+//! Named face and volume heating reach the FE owner through an assembly.
 //! Material values below are declared analytic fixtures, not measurements.
 
 #![cfg(feature = "conduction-slices")]
@@ -23,7 +23,9 @@ use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scenario};
 use fs_system::lowering::Observed;
 use fs_system::lowering::owners::register_owner_defaults;
-use fs_system::{CardStore, LoweredSystem, LoweringError, LoweringRegistry};
+use fs_system::{
+    BlockSolverPolicy, CardStore, LoweredSystem, LoweringError, LoweringRegistry, MonolithicConfig,
+};
 
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
@@ -346,11 +348,140 @@ fn an_external_heater_composes_with_a_nonmatching_trace_contact() {
 }
 
 #[test]
+fn volume_heating_is_total_power_independent_of_body_size_and_mesh() {
+    for (length, spacing) in [(1.0, 1.0), (2.0, 0.5), (1.0, 0.25)] {
+        let (mut input, cards) = fixture(false);
+        input.parts[0].geometry = DraftGeometrySource::Primitive(PrimitiveShape::Box {
+            lx: QtyAny::new(length, LENGTH),
+            ly: QtyAny::new(1.0, LENGTH),
+            lz: QtyAny::new(1.0, LENGTH),
+        });
+        input.parts[0].fidelity.rungs = vec![FidelityRung::FiniteElement {
+            order: 1,
+            h_target: QtyAny::new(spacing, LENGTH),
+        }];
+        source(&mut input, "heat_source", constant(10.0));
+        if length == 2.0 {
+            let child = input
+                .catalog
+                .declare(EntityDeclaration::surface(
+                    input.parts[0].entity,
+                    "heater_mount",
+                ))
+                .unwrap();
+            input.sources[0].target = SourceTarget::Port {
+                entity: child,
+                port: "heat_source".into(),
+            };
+        }
+        let mut run = lower(input, &cards).unwrap();
+        advance(&mut run, 1.0);
+        let expected = 300.0 + 10.0 / (CAPACITANCE * length);
+        let field = run
+            .system
+            .state::<Vec<f64>>(run.node_map["fe_conduction.sample"])
+            .unwrap();
+        assert!(
+            field.iter().all(|t| (t - expected).abs() < 1e-9),
+            "uniform volumetric heating must preserve a uniform field: {field:?}"
+        );
+        assert!((mean(&run, 0) - expected).abs() < 1e-9);
+        assert_eq!(run.receipt.sources.len(), 1);
+        assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+    }
+}
+
+#[test]
+fn volume_sources_sum_with_face_heating_and_preserve_pulse_events() {
+    let (mut input, cards) = fixture(false);
+    for (port, power) in [("heat_source", 4.0), ("heat_source", 6.0), ("y_max", 3.0)] {
+        source(&mut input, port, constant(power));
+    }
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 1.0);
+    assert!((mean(&run, 0) - (300.0 + 13.0 / CAPACITANCE)).abs() < 1e-9);
+    assert_eq!(run.receipt.sources.len(), 3);
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+    let field = run
+        .system
+        .state::<Vec<f64>>(run.node_map["fe_conduction.sample"])
+        .unwrap();
+    let lowest = field.iter().copied().fold(f64::INFINITY, f64::min);
+    let highest = field.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        highest - lowest > 0.001,
+        "face heating must retain its gradient"
+    );
+
+    let (mut input, cards) = fixture(false);
+    source(
+        &mut input,
+        "heat_source",
+        TimeHistory::Step {
+            t_switch: QtyAny::new(0.35, TIME),
+            before: QtyAny::new(10.0, POWER),
+            after: QtyAny::new(0.0, POWER),
+        },
+    );
+    let mut pulse = lower(input, &cards).unwrap();
+    let times = advance(&mut pulse, 1.0);
+    assert!(
+        times.contains(&0.35),
+        "the volume source must split at its event"
+    );
+    assert!((mean(&pulse, 0) - (300.0 + 3.5 / CAPACITANCE)).abs() < 1e-9);
+    assert!(pulse.system.ledger().energy_residual_j().abs() < 1e-7);
+}
+
+#[test]
+fn volume_heating_composes_with_nonmatching_contact_in_both_solver_tiers() {
+    let mut results = Vec::new();
+    for policy in [
+        BlockSolverPolicy::InterfaceNewton,
+        BlockSolverPolicy::MonolithicNewtonKrylov(MonolithicConfig::default()),
+    ] {
+        let (mut input, cards) = fixture(true);
+        source(&mut input, "heat_source", constant(10.0));
+        let mut run = lower(input, &cards).unwrap();
+        run.system.set_solver_policy(policy);
+        advance(&mut run, 2.0);
+        let (hot, cold) = (mean(&run, 0), mean(&run, 1));
+        assert!(hot > cold && cold > 300.0 + 1e-6, "hot={hot}, cold={cold}");
+        assert!((CAPACITANCE * (hot + cold - 600.0) - 20.0).abs() < 1e-6);
+        assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+        let fields: Vec<f64> = ["fe_conduction.sample", "fe_conduction.neighbour"]
+            .iter()
+            .flat_map(|name| {
+                run.system
+                    .state::<Vec<f64>>(run.node_map[*name])
+                    .unwrap()
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        results.push(fields);
+    }
+    assert!(
+        results[0]
+            .iter()
+            .zip(&results[1])
+            .all(|(a, b)| (a - b).abs() < 1e-7),
+        "interface and monolithic solves must agree"
+    );
+}
+
+#[test]
 fn face_sources_refuse_wrong_units_unknown_faces_and_occupied_traces() {
     for (contact, face, history, message) in [
         (
             false,
             "x_min",
+            TimeHistory::Constant(QtyAny::new(300.0, TEMPERATURE)),
+            "dimensions",
+        ),
+        (
+            false,
+            "heat_source",
             TimeHistory::Constant(QtyAny::new(300.0, TEMPERATURE)),
             "dimensions",
         ),
@@ -887,8 +1018,16 @@ fn normalized_steel_claims_keep_source_coordinates_and_explicit_unknowns() {
         .iter()
         .find(|r| r.property == "thermal-conductivity")
         .unwrap();
-    assert!(conductivity.query_point.contains(&("temperature".to_owned(), 300.0)));
-    assert!(conductivity.query_point.contains(&("source-pressure-known".to_owned(), 0.0)));
+    assert!(
+        conductivity
+            .query_point
+            .contains(&("temperature".to_owned(), 300.0))
+    );
+    assert!(
+        conductivity
+            .query_point
+            .contains(&("source-pressure-known".to_owned(), 0.0))
+    );
     assert!(conductivity.axis_quantities.contains_key("temperature"));
     let reference = receipt
         .parameter_sources
@@ -909,12 +1048,12 @@ fn normalized_steel_claims_keep_source_coordinates_and_explicit_unknowns() {
     assert!((peak - 294.851_315_104).abs() < 2e-5, "bar peak {peak} K");
     for name in ["thermal_conductivity", "thermal-conductivity"] {
         let mut marked = input.clone();
-        marked.parts[0].materials[0]
-            .unknown
-            .push(fs_scenario::assembly::UnknownProperty::Unknown {
+        marked.parts[0].materials[0].unknown.push(
+            fs_scenario::assembly::UnknownProperty::Unknown {
                 property: ParameterKey::new(name, Dims([1, 1, -3, -1, 0, 0])),
                 bound: None,
-            });
+            },
+        );
         assert!(matches!(
             lower(marked, &cards),
             Err(LoweringError::UnknownPropertyDefaulted { property, .. }) if property == name

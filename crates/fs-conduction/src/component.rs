@@ -879,17 +879,7 @@ impl<'m> ConductionBody<'m> {
     /// The admitted base problem has no source. Only declared volume ports
     /// add one, so it is accounted separately from all boundary heat.
     fn source_for(&self, inputs: &[f64]) -> Result<ScalarField, ConductionError> {
-        let mut density_w_m3 = 0.0;
-        for patch in &self.patches {
-            if let Some(volume) = &patch.volume {
-                let input = crate::require_finite("volume port heat rate", inputs[patch.offset])?;
-                density_w_m3 = crate::require_finite(
-                    "volume port source density",
-                    density_w_m3 + input / volume.volume_m3,
-                )?;
-            }
-        }
-        Ok(ScalarField::Uniform(density_w_m3))
+        source_for(&self.patches, inputs)
     }
 
     fn take_stage_scratch(&self) -> StageScratch {
@@ -1599,6 +1589,23 @@ fn boundary_for(
         .boundary
         .with_uniform_neumann_additions(&uniform)?
         .with_nodal_neumann_replacements(nodal)
+}
+
+/// Uniform source density of the declared whole-body heat ports. Boundary
+/// ports contribute through their Neumann rows alone. Both thermal storage
+/// owners use this same source, with no hidden base volumetric generation.
+fn source_for(patches: &[Patch], inputs: &[f64]) -> Result<ScalarField, ConductionError> {
+    let mut density_w_m3 = 0.0;
+    for patch in patches {
+        if let Some(volume) = &patch.volume {
+            let input = crate::require_finite("volume port heat rate", inputs[patch.offset])?;
+            density_w_m3 = crate::require_finite(
+                "volume port source density",
+                density_w_m3 + input / volume.volume_m3,
+            )?;
+        }
+    }
+    Ok(ScalarField::Uniform(density_w_m3))
 }
 
 /// What every port returns of a nodal field, into `outputs`: a mean port its
