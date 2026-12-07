@@ -3,14 +3,18 @@
 use super::{
     Aperture, ApertureImpedance, ApertureRoute, ApertureRow, BoundOpenings, BoundaryLayerGeometry,
     BoundaryMode, CancelGate, DEFAULT_PORT_RELATIVE_TOLERANCE, ExteriorSample, GasState,
-    HelmholtzFe, MAX_PORT_MODES, Medium, OpeningGeometry, OpeningProjection, RadiationBudget,
+    HelmholtzError, HelmholtzFe, Medium, OpeningGeometry, OpeningProjection, RadiationBudget,
     RadiationClosure, RadiationError, RadiationResponse, SpherePanels, bad, bind_opening_geometry,
     boundary_layer_transport, checked_exterior_source, face_key, poll, projection,
 };
-use fs_bem::helmholtz::aperture::multipole::QualifiedApertureMultipoles;
+use fs_bem::helmholtz::aperture::{
+    multipole::{QualifiedApertureMultipoles, validate_galerkin_reference_binding},
+    reciprocity_and_passivity,
+};
 use fs_bem::reciprocal_radiation::Budget as GalerkinBudget;
 use fs_feec::acoustics::helmholtz::multiport::sparse::{
-    PreparedSparseScattering, SparseInteriorLimits, SparseInteriorMultiport, SparseInteriorWall,
+    MAX_SPARSE_PORT_MODES, PreparedSparseScattering, SparseInteriorLimits, SparseInteriorMultiport,
+    SparseInteriorWall,
 };
 use fs_math::c64::C64;
 use std::collections::BTreeSet;
@@ -171,7 +175,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         let count = radiating_modes.len();
         if count == 0
             || count != projection.charts.len()
-            || ports.len().saturating_add(count.saturating_mul(2)) > MAX_PORT_MODES
+            || ports.len().saturating_add(count.saturating_mul(2)) > MAX_SPARSE_PORT_MODES
         {
             return Err(bad(
                 "transverse opening bank exceeds its chart or port count",
@@ -233,6 +237,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
             surface,
             gas,
             budget,
+            MAX_SPARSE_PORT_MODES,
             geometry,
             gate,
         )?;
@@ -335,6 +340,85 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
                 self.retain_exterior(frequency_hz, sample, gate)
             })
             .collect()
+    }
+
+    /// Bind exact frequencies from an already solved Galerkin artifact.
+    ///
+    /// The bank must match the exterior geometry, ordered traces, gas and
+    /// angular refinement. Each selected row is checked against its stored
+    /// reciprocity and passivity diagnostics. The returned handles share the
+    /// original artifact and enter the usual sparse pressure and work audit.
+    ///
+    /// # Errors
+    /// Refuses missing or unordered frequencies, incompatible binding,
+    /// inconsistent diagnostics, nonpassive or nonreciprocal rows, and
+    /// cancellation.
+    pub fn bind_galerkin_exterior(
+        &self,
+        frequencies_hz: &[f64],
+        source: Arc<ApertureImpedance>,
+        angular_refinement: u32,
+        gate: &CancelGate,
+    ) -> Result<Vec<PreparedExteriorRadiation<'surface>>, RadiationError> {
+        poll(gate)?;
+        if frequencies_hz.is_empty() {
+            return Err(bad("Galerkin exterior replay needs at least one frequency"));
+        }
+        validate_galerkin_reference_binding(
+            self.openings.surface,
+            &self.openings.apertures,
+            Medium::from(&self.openings.gas),
+            angular_refinement,
+            &source,
+            gate,
+        )
+        .map_err(|error| match error {
+            HelmholtzError::Cancelled => RadiationError::Cancelled,
+            error => RadiationError::Exterior(error.into()),
+        })?;
+
+        let mut previous_omega = 0.0;
+        let mut handles = Vec::with_capacity(frequencies_hz.len());
+        for &frequency_hz in frequencies_hz {
+            poll(gate)?;
+            let omega = core::f64::consts::TAU * frequency_hz;
+            if !omega.is_finite() || omega <= previous_omega {
+                return Err(bad(
+                    "Galerkin exterior replay needs an increasing finite band",
+                ));
+            }
+            let index = source
+                .rows
+                .binary_search_by(|row| row.omega.total_cmp(&omega))
+                .map_err(|_| bad("Galerkin exterior reference has no exact frequency row"))?;
+            let row = &source.rows[index];
+            let norm_sq = row.impedance.iter().map(|z| z.norm_sq()).sum::<f64>();
+            if !(norm_sq > 0.0 && norm_sq.is_finite()) {
+                return Err(bad("Galerkin exterior row has an unrepresentable norm"));
+            }
+            let (reciprocity, passivity) =
+                reciprocity_and_passivity(&row.impedance, source.apertures);
+            if reciprocity >= 1.0e-12
+                || passivity < -1.0e-12
+                || (reciprocity.to_bits(), passivity.to_bits())
+                    != (
+                        row.reciprocity_defect.to_bits(),
+                        row.passivity_margin.to_bits(),
+                    )
+            {
+                return Err(bad("Galerkin exterior row failed replay diagnostics"));
+            }
+            handles.push(self.retain_exterior(
+                frequency_hz,
+                ExteriorSample {
+                    source: Arc::clone(&source),
+                    index,
+                },
+                gate,
+            )?);
+            previous_omega = omega;
+        }
+        Ok(handles)
     }
 
     /// Prepare one exterior frequency using the qualified compact provider.

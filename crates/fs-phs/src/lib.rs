@@ -1455,7 +1455,7 @@ impl PortHamiltonian {
     /// or arbitrary-precision/overflow-cancellation guarantee. A raw-parts
     /// system with active resistance retains its signed power.
     pub fn resistance_power_from_effort(&self, effort: &[f64]) -> Result<f64, PhsError> {
-        resistance_power_sum(self.n, &self.r, effort)?.value()
+        resistance_power_sum(self.n, &self.r, effort, None)?.value()
             .ok_or(PhsError::Unadmitted { what: "unrepresentable physical resistance power" })
     }
 
@@ -1837,6 +1837,7 @@ fn port_work_from_effort(
 // the final signed effort sum may cancel its leading terms as well.
 fn resistance_power_sum(
     n: usize, resistance: &[f64], effort: &[f64],
+    support: Option<(&[usize], &[usize])>,
 ) -> Result<interconnection::accumulation::Sum, PhsError> {
     use interconnection::accumulation::Sum;
     if effort.len() != n || n.checked_mul(n) != Some(resistance.len()) {
@@ -1847,8 +1848,23 @@ fn resistance_power_sum(
     }
     let mut power = Sum::default();
     for (row, &e) in effort.iter().enumerate() {
-        let flow = Sum::dot(&resistance[row*n..(row+1)*n], effort)
-            .ok_or(PhsError::Unadmitted { what: "unrepresentable physical resistance flow" })?;
+        let entries = &resistance[row*n..(row+1)*n];
+        let failed_flow = || PhsError::Unadmitted { what: "unrepresentable physical resistance flow" };
+        let flow = if let Some((starts, columns)) = support {
+            // Prepared flow indices cover every nonzero resistance entry.
+            // The ordinary compensated dot already elides exact zero products.
+            let mut sum = Sum::default();
+            for &col in &columns[starts[row]..starts[row + 1]] {
+                let a = entries[col];
+                let b = effort[col];
+                if a != 0.0 && (b != 0.0 || !a.is_finite()) {
+                    sum.product(a, b).ok_or_else(failed_flow)?;
+                }
+            }
+            sum
+        } else {
+            Sum::dot(entries, effort).ok_or_else(failed_flow)?
+        };
         // Normalize first: only the leading word is a physical term whose
         // underflow must refuse. A compensation tail may round below range.
         let (high, low) = flow.components()
@@ -1863,6 +1879,7 @@ fn resistance_power_sum(
 // their physical duration before final rounding. No energy-balance correction.
 fn resistance_work_from_effort(
     n: usize, resistance: &[f64], effort: &[f64], duration: f64, other_power: f64,
+    support: Option<(&[usize], &[usize])>,
 ) -> Result<f64, PhsError> {
     if !duration.is_finite() || duration < 0.0 || !other_power.is_finite() {
         return Err(PhsError::Unadmitted { what: "invalid physical resistance duration or power" });
@@ -1876,7 +1893,7 @@ fn resistance_work_from_effort(
         }
         return Ok(0.0);
     }
-    let mut power = resistance_power_sum(n, resistance, effort)?;
+    let mut power = resistance_power_sum(n, resistance, effort, support)?;
     let result = (|| {
         power.product(1.0, other_power)?;
         let (high, low) = power.components()?;
@@ -2719,7 +2736,7 @@ pub fn step_descriptor(
     let h1 = sys.storage.hamiltonian(&x1);
     let delta_h = storage_energy_change(sys.storage.as_ref(), x0, &x1,
         &mut vec![0.0; n], &mut vec![0.0; n]);
-    let dissipated = resistance_work_from_effort(n, &sys.r, &dg, dt, 0.0)
+    let dissipated = resistance_work_from_effort(n, &sys.r, &dg, dt, 0.0, None)
         .map_err(|_| PhsError::DescriptorDomain {
             what: "accepted resistance work is unrepresentable",
         })?;
@@ -2805,12 +2822,13 @@ fn discrete_gradient_into_unchecked(
     mid: &mut [f64],
     dg: &mut [f64],
 ) {
-    discrete_gradient_into_prefix_unchecked(storage, a, b, mid, dg, a.len());
+    let _ = discrete_gradient_into_prefix_unchecked(storage, a, b, mid, dg, a.len());
 }
 
 // Descriptor calls freeze the algebraic tail and restrict the correction and
 // its cancellation guard to the differential prefix. ODE/prepared calls use
-// the complete state and retain exactly the same formula.
+// the complete state and retain exactly the same formula. Return a source
+// remainder used by Gonzalez so the tangent can reuse it at the same iterate.
 fn discrete_gradient_into_prefix_unchecked(
     storage: &dyn Storage,
     a: &[f64],
@@ -2818,12 +2836,12 @@ fn discrete_gradient_into_prefix_unchecked(
     mid: &mut [f64],
     dg: &mut [f64],
     n_diff: usize,
-) {
+) -> Option<f64> {
     let n = a.len();
     for i in 0..n {
         mid[i] = f64::midpoint(a[i], b[i]);
     }
-    discrete_gradient_from_midpoint_unchecked(storage, a, b, mid, dg, n_diff);
+    discrete_gradient_from_midpoint_unchecked(storage, a, b, mid, dg, n_diff)
 }
 
 // Also lets direct-sum wrappers reuse the canonical rule on each original
@@ -2835,11 +2853,11 @@ fn discrete_gradient_from_midpoint_unchecked(
     mid: &[f64],
     dg: &mut [f64],
     n_diff: usize,
-) {
+) -> Option<f64> {
     dg.fill(0.0);
     if let Some(rule) = storage.discrete_gradient_rule() {
         rule.evaluate(a, b, mid, dg);
-        return;
+        return None;
     }
     storage.gradient(mid, dg);
     // For an exact quadratic storage H(x) = 1/2 x^T Q x, apply the componentwise
@@ -2865,7 +2883,7 @@ fn discrete_gradient_from_midpoint_unchecked(
             }
             *value += correction;
         }
-        return;
+        return None;
     }
     let mut dx_norm_sq = 0.0;
     let mut mid_dot = 0.0;
@@ -2875,7 +2893,8 @@ fn discrete_gradient_from_midpoint_unchecked(
         mid_dot += dg[i] * dx;
     }
     if dx_norm_sq > 0.0 && dx_norm_sq.is_finite() {
-        let remainder = if let Some(remainder) = storage.midpoint_energy_remainder(a, b, mid) {
+        let exact_remainder = storage.midpoint_energy_remainder(a, b, mid);
+        let remainder = if let Some(remainder) = exact_remainder {
             // An analytic constitutive remainder has no large endpoint-energy
             // subtraction. A stationary biased branch must not suppress the
             // correction for another branch's resolved small charge change.
@@ -2889,7 +2908,7 @@ fn discrete_gradient_from_midpoint_unchecked(
                 .fold(f64::MIN_POSITIVE, |acc, &v| acc.max(v.abs()));
             let dx_floor = 1.0e-14 * state_scale;
             if dx_norm_sq <= dx_floor * dx_floor {
-                return;
+                return None;
             }
             storage.hamiltonian(b) - storage.hamiltonian(a) - mid_dot
         };
@@ -2897,6 +2916,9 @@ fn discrete_gradient_from_midpoint_unchecked(
         for i in 0..n_diff {
             dg[i] += corr * (b[i] - a[i]);
         }
+        exact_remainder
+    } else {
+        None
     }
 }
 
@@ -3168,7 +3190,7 @@ fn ledger(
 ) -> Result<StepRecord, PhsError> {
     let n = sys.n;
     let mut dg = discrete_gradient(sys.storage.as_ref(), x0, &x1);
-    let dissipated = resistance_work_from_effort(n, &sys.r, &dg, dt, 0.0)?;
+    let dissipated = resistance_work_from_effort(n, &sys.r, &dg, dt, 0.0, None)?;
     let mut y = vec![0.0; sys.m];
     sys.output_from_effort_into(&dg, &mut y)?;
     let supplied = port_work_from_effort(n, sys.m, &sys.g, &dg, u, dt, 0.0)?;

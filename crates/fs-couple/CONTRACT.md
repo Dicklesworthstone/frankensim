@@ -128,6 +128,12 @@ selects one frequency through `source_row()`. The handles and pressure
 closures share the original `source()` artifact, including its band
 declaration. Every requested row must pass exterior passivity admission.
 
+`bind_galerkin_exterior` reuses rows of an existing Galerkin artifact on the
+same geometry, ordered traces, gas and angular refinement. It accepts an
+increasing list of exact frequencies and rechecks reciprocity and passivity
+on each selected matrix. It retains the original band and its diagnostics for
+the ordinary sparse pressure and work solve.
+
 `prepare_exterior_with_multipoles` accepts a qualified compact aperture
 provider for a single harmonic frequency. It shares the same retained
 artifact, signed geometric-area conversion, sparse Robin closure, and
@@ -144,6 +150,8 @@ for the resulting panel mean. The existing geometric-area normalization
 and the transpose of that velocity map give conjugate pressure work.
 Each chart requires two facing sheets with complete interior coverage.
 The caller supplies the maximum surface gap and triangle-pair work.
+Sparse pressure bindings admit up to 256 interior ports, subject to the
+declared projection and sparse factor budgets.
 
 `SparseRadiatingInterior::new_projected_transverse` appends two affine
 modes per selected mean opening and preserves the original feed and mean

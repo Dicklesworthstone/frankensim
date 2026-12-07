@@ -1,0 +1,67 @@
+{
+  "schema": "frankensim.brass-phrase.v1",
+  "provenance": "authored-estimate physical Mirafone 186 CC tuba phrase (bead frankensim-brass-realism-qbn7x.1); uses declared head keys, lip pre-stress multipliers, and blowing pressures from data/instruments/descriptions/tuba/description.tsv with zero pitch inputs.",
+  "seed": 3,
+  "config": {
+    "bpm": 58.0,
+    "lead_in_s": 0.35,
+    "tail_s": 0.25,
+    "ritard_from_beats": 10.0,
+    "ritard_quad": 0.02,
+    "control_rate_hz": 700,
+    "level_smoothing_s": 0.05,
+    "vibrato_pre_stress_depth": 0.004,
+    "vibrato_pressure_depth": 0.015,
+    "max_events_per_track": 1024
+  },
+  "notes": [
+    {
+      "beat": 0.0,
+      "length_beats": 3.6,
+      "head_key": "head_open",
+      "pre_stress": 0.72,
+      "attack_pa": 8500.0,
+      "sustain_pa": 5200.0,
+      "flags": "t",
+      "label": "C2-open"
+    },
+    {
+      "beat": 4.0,
+      "length_beats": 2.0,
+      "head_key": "head_open",
+      "pre_stress": 0.96,
+      "attack_pa": 11500.0,
+      "sustain_pa": 7500.0,
+      "flags": "c",
+      "label": "G2-open"
+    },
+    {
+      "beat": 6.0,
+      "length_beats": 1.6,
+      "head_key": "head_v1",
+      "pre_stress": 1.17,
+      "sustain_pa": 8000.0,
+      "flags": "sd",
+      "label": "Bb2-v1"
+    },
+    {
+      "beat": 8.0,
+      "length_beats": 2.0,
+      "head_key": "head_v2",
+      "pre_stress": 1.26,
+      "attack_pa": 11000.0,
+      "sustain_pa": 8200.0,
+      "flags": "gv",
+      "label": "B2-v2"
+    },
+    {
+      "beat": 10.0,
+      "length_beats": 3.0,
+      "head_key": "head_open",
+      "pre_stress": 1.30,
+      "sustain_pa": 7500.0,
+      "flags": "svd",
+      "label": "C3-open"
+    }
+  ]
+}

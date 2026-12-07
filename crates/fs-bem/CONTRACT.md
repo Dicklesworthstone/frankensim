@@ -1026,14 +1026,23 @@ velocity to volume flow. `acoustic(row)` returns the acoustic matrix
 it maps volume flows to aperture-mean pressures. This is the coupled load that
 fs-duct `CoupledTermination` takes.
 
-`aperture::multipole` offers an opt-in compact bake for disjoint supports on
-retained triangles. It integrates the signed P0 traces through degree three
-and recovers a static body-reaction matrix from two separated, low-frequency
-Galerkin rows. A quadrature-pair budget bounds this preparation. The reactive
-diagonal uses a distributed regular Green term at every degree. The resistance
-is a positively weighted angular Gram. The geometry screen requires kD ≤ 1 and
-kb ≤ 0.1, where D bounds the separation of all points in the declared supports
-and b is the largest support radius about its declared center.
+`aperture::multipole` offers an opt-in compact bake on retained triangles.
+It integrates the signed P0 traces through degree three and recovers a static
+body-reaction matrix from two separated, low-frequency Galerkin rows. Modes
+with the same reference point and normal share an aperture chart. The diagonal
+and all cross terms within that chart use distributed quadrature for the regular
+Green term at every degree. Distinct charts require disjoint support balls.
+A quadrature-pair budget bounds the preparation. The resistance is a positively
+weighted angular Gram. The geometry screen requires kD ≤ 1 and kb ≤ 0.1, where
+D bounds the separation of all points in the declared supports and b is the
+largest support radius about its declared center.
+
+`combine_galerkin_references` composes separately solved frequency banks on
+the same surface, ordered aperture traces, medium and angular refinement. It
+rejects duplicate frequencies and mismatched references. The combined bank
+sorts the original matrix and diagnostic words by frequency and binds the new
+band declaration, so adding an anchor or hold-out requires solving only the
+new frequency.
 
 `PreparedApertureMultipoles::qualify` requires the same reference artifact and
 strict full complex Frobenius error below the supplied ceiling (at most 1e-2)
@@ -1043,6 +1052,15 @@ consisting entirely of qualified exact frequency words on the same ordered
 geometry and gas. Every other request goes through the original Galerkin
 route. The sample check establishes pointwise error and passivity.
 Continuous-band accuracy and time-domain realization require separate checks.
+
+`PreparedApertureMultipoles::qualify_with_resistance` also compares a
+caller-selected principal resistance block with every held-out row. It scales
+the real matrix by a positive diagonal congruence determined from the upper
+anchor. A mode is scaled when both anchor diagonals exceed `1e-12` times
+the Galerkin anchor impedance norm. The artifact reports the selected block
+and its maximum relative Frobenius error. Its distinct declaration binds the
+block, tolerance and scales. The comparison bounds the block norm. Individual
+drive directions, especially weak modes, need separate power checks.
 
 `baffled_piston_array_impedance` covers coplanar baffled circular pistons.
 - Self terms are the closed-form face impedance times the piston area.

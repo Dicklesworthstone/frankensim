@@ -1425,7 +1425,8 @@ volume forms and disjoint isothermal thin-layer wall forms. A real sparse LDL
 factor is retained per frequency. Lossless pressure uses its original real
 dimension. Active wall loss uses the symmetric real embedding of the complex
 operator and reports the separate physical wall work. Caller caps include
-pressure DOFs, native symbolic and numeric work and factor bytes. A failed
+pressure DOFs, native symbolic and numeric work and factor bytes. The sparse
+owner admits up to 256 spatial ports. The dense owner admits up to 64. A failed
 pivot, residual check or cancellation refuses without returning partial data.
 The prescribed-flow solve is subject to unloaded cavity poles. The sparse
 `prepare_scattering` route factors a scaled Robin border with one complex

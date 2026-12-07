@@ -79,7 +79,12 @@ pub struct RadiationObservation {
     /// Instantaneous acoustic damping power, not interval dissipation.
     pub dissipated_power_w: f64,
 }
-pub(super) struct Memory { pub(super) base_dim:usize, omega:Vec<f64>, rates:Vec<f64> }
+pub(super) struct Memory {
+    pub(super) base_dim: usize,
+    pub(super) hessian_diagonal: Vec<f64>,
+    omega: Vec<f64>,
+    rates: Vec<f64>,
+}
 impl Memory {
     // Actual scalar positions, not an assumption that radiation is the tail:
     // material relaxation may have been attached after these acoustic pairs.
@@ -87,8 +92,8 @@ impl Memory {
         (0..self.omega.len()).map(|i|[self.base_dim+2*i,self.base_dim+2*i+1]).collect()
     }
     pub(super) fn add_hessian(&self,d:&[f64],out:&mut[f64]) {
-        for (i,w) in self.omega.iter().enumerate() {
-            let q=self.base_dim+2*i;out[q]=w*w*d[q];out[q+1]=d[q+1];
+        for (i, pair) in self.hessian_diagonal.chunks_exact(2).enumerate() {
+            let q=self.base_dim+2*i;out[q]=pair[0]*d[q];out[q+1]=d[q+1];
         }
     }
     fn observe(&self,x:&[f64])->RadiationObservation {
@@ -161,7 +166,9 @@ impl ImpactSystem {
         let load=fs_phs::modal_bank_ports(&omega,&zeta,&refs).map_err(ImpactError::PreparedSolve)?;
         self.system=self.system.with_parallel_load(load,source_modes).map_err(ImpactError::PreparedSolve)?;
         let base_dim=self.x.len();self.x.resize(dim,0.);
-        self.radiation=Some(Memory {base_dim,omega,rates:model.poles.iter().map(|p|2.*p.zeta*p.omega).collect()});
+        let hessian_diagonal = omega.iter().flat_map(|&w| [w*w, 1.0]).collect();
+        self.radiation=Some(Memory {base_dim, hessian_diagonal, omega,
+            rates:model.poles.iter().map(|p|2.*p.zeta*p.omega).collect()});
         if let (Some(memory),Some(bound))=(&mut self.relaxation,material_bound) {
             memory.commit_radiation_bound(bound);
         }

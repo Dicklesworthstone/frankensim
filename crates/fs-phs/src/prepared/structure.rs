@@ -22,6 +22,7 @@ pub(super) struct FlowPattern {
     n: usize,
     rows: Vec<usize>,
     columns: Vec<usize>,
+    magnitudes_covered: bool,
     transpose: Option<ColumnPattern>,
 }
 impl FlowPattern {
@@ -35,7 +36,7 @@ impl FlowPattern {
         // A caller may switch to a dense operator of the same dimension. Reserve
         // for that at preparation, not while audio is being advanced.
         columns.try_reserve_exact(square).map_err(|_| dimensions("flow pattern capacity"))?;
-        Ok(Self { n, rows, columns, transpose: None })
+        Ok(Self { n, rows, columns, magnitudes_covered: false, transpose: None })
     }
     /// Allocate the alternate traversal only when a condensed analytic image
     /// selects it. No coefficients are copied, and no hot allocation is needed
@@ -60,19 +61,49 @@ impl FlowPattern {
     }
     pub(super) fn refresh_for(&mut self, sys:&PortHamiltonian, columns:bool) -> Result<(),PhsError> {
         if let Some(pattern)=&mut self.transpose {pattern.ready=false;}
+        self.magnitudes_covered = false;
         if sys.n != self.n || sys.j.len() != self.n*self.n || sys.r.len() != sys.j.len() {
             return Err(dimensions("flow pattern structure dimensions"));
         }
         self.columns.clear();
+        let mut magnitudes_covered = true;
+        let mut visit = |columns: &mut Vec<usize>, col, j: f64, r: f64| {
+            let value = j - r;
+            if !value.is_finite() {
+                super::norm(&sys.j)?;
+                super::norm(&sys.r)?;
+                return Err(dimensions("nonfinite J-R flow coefficient"));
+            }
+            if value != 0.0 {
+                columns.push(col);
+            } else {
+                magnitudes_covered &= j == 0.0 && r == 0.0;
+            }
+            Ok(())
+        };
         for row in 0..self.n {
             self.rows[row] = self.columns.len();
-            for col in 0..self.n {
-                let value = sys.j[row*self.n+col] - sys.r[row*self.n+col];
-                if !value.is_finite() { return Err(dimensions("nonfinite J-R flow coefficient")); }
-                if value != 0.0 { self.columns.push(col); }
+            let range = row*self.n..(row+1)*self.n;
+            let (j_blocks, j_tail) = sys.j[range.clone()].as_chunks::<8>();
+            let (r_blocks, r_tail) = sys.r[range].as_chunks::<8>();
+            for (block, (j, r)) in j_blocks.iter().zip(r_blocks).enumerate() {
+                // Either sign of zero contributes no dependency or magnitude.
+                // Strip only the sign from the combined coefficient bits.
+                let combined = j.iter().zip(r).fold(0_u64, |bits, (j, r)| {
+                    bits | j.to_bits() | r.to_bits()
+                });
+                if combined << 1 != 0 {
+                    for (i, (&j, &r)) in j.iter().zip(r).enumerate() {
+                        visit(&mut self.columns, 8*block+i, j, r)?;
+                    }
+                }
+            }
+            for (i, (&j, &r)) in j_tail.iter().zip(r_tail).enumerate() {
+                visit(&mut self.columns, 8*j_blocks.len()+i, j, r)?;
             }
         }
         self.rows[self.n] = self.columns.len();
+        self.magnitudes_covered = magnitudes_covered;
         if let Some(pattern)=self.transpose.as_mut().filter(|_|columns) {
             pattern.starts.fill(0);
             for &col in &self.columns { pattern.starts[col+1]+=1; }
@@ -90,6 +121,16 @@ impl FlowPattern {
     }
     pub(super) fn row(&self, row: usize) -> &[usize] {
         &self.columns[self.rows[row]..self.rows[row+1]]
+    }
+    /// The roundoff envelope uses |J| + |R|, so an exact J-R cancellation
+    /// needs the ordinary dense envelope even when the flow itself is sparse.
+    pub(super) fn magnitude_support(&self) -> Option<(&[usize], &[usize])> {
+        self.magnitudes_covered.then_some((self.rows.as_slice(), self.columns.as_slice()))
+    }
+    pub(super) fn column(&self, column: usize) -> Result<&[usize], PhsError> {
+        let pattern = self.transpose.as_ref().filter(|p| p.ready && column < self.n)
+            .ok_or_else(|| dimensions("column traversal dimensions"))?;
+        Ok(&pattern.rows[pattern.starts[column]..pattern.starts[column+1]])
     }
     /// Apply J-R to a possibly sparse direction. Visit source indices in the
     /// SAME increasing order as the row traversal, but skip only EXACT zero
@@ -163,6 +204,57 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn magnitude_support_preserves_original_roundoff_and_cancellations() {
+        let n = 6;
+        let mut j = vec![0.0; n * n];
+        let mut r = j.clone();
+        let mut q = j.clone();
+        j[1] = 0.125;
+        j[n] = -j[1];
+        r[n + 1] = 0.25;
+        r[3 * n + 3] = f64::from_bits(1);
+        for i in 0..n {
+            q[i * n + i] = (i + 1) as f64;
+        }
+        let storage = Box::new(QuadraticStorage::new(q, n).unwrap());
+        let mut sys = PortHamiltonian::from_raw_parts(n, 0, j, r, vec![], storage);
+        let mut pattern = FlowPattern::new(n).unwrap();
+        let x0 = [0.125, -0.25, 0.75, 0.0, -0.0, 0.5];
+        let x = [0.25, -0.5, 0.75, 0.0, 0.0, 0.5];
+        let gu = [0.015625, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for cancellation in [false, true, false] {
+            sys.r[1] = if cancellation { sys.j[1] } else { 0.0 };
+            pattern.refresh(&sys).unwrap();
+            assert_eq!(pattern.magnitude_support().is_none(), cancellation);
+            for endpoint in [&x0, &x] {
+                let mut effort = [0.0; 6];
+                sys.storage.gradient(endpoint, &mut effort);
+                for exceptional in [false, true] {
+                    if exceptional {
+                        effort[5] = f64::INFINITY;
+                    }
+                    let direct = crate::newton::residual_rounding_floor(
+                        sys.storage.as_ref(), &x0, endpoint, &effort, &sys.j, &sys.r,
+                        &gu, 0.002, n, &[],
+                    );
+                    let sparse = crate::newton::residual_rounding_floor_with_support(
+                        sys.storage.as_ref(), &x0, endpoint, &effort, &sys.j, &sys.r,
+                        &gu, 0.002, n, &[], pattern.magnitude_support(),
+                    );
+                    assert_eq!(direct.to_bits(), sparse.to_bits());
+                    let dense_work = crate::resistance_work_from_effort(
+                        n, &sys.r, &effort, 0.002, 0.0, None,
+                    );
+                    let supported_work = crate::resistance_work_from_effort(
+                        n, &sys.r, &effort, 0.002, 0.0, pattern.magnitude_support(),
+                    );
+                    assert_eq!(dense_work.map(f64::to_bits).ok(), supported_work.map(f64::to_bits).ok());
+                }
+            }
+        }
+    }
+
     #[test]
     fn changing_operator_topology_reuses_capacity_without_stale_couplings() {
         let mut pattern=FlowPattern::new(3).unwrap();let capacity=pattern.columns.capacity();

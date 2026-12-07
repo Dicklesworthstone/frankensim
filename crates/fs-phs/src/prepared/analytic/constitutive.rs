@@ -201,6 +201,7 @@ mod tests {
                     dt,
                     &forbidden_hessian,
                     dissipation,
+                    None,
                     &mut || Ok(()),
                 )
                 .unwrap();

@@ -36,7 +36,9 @@ use fs_phs::{PortHamiltonian, mass_spring_damper};
 use crate::mm_line::{
     CupState, MmBankLoad, MmLineBank, MmLineConfig, MmLineError, cup_junction_boundary, cup_port,
 };
-use crate::turbulence_noise::{ConstrictionNoise, ConstrictionNoiseCard, JetNoiseCard, JetNoiseCoverage, LipJetNoise};
+use crate::turbulence_noise::{
+    ConstrictionNoise, ConstrictionNoiseCard, ConstrictionNoiseMode, JetNoiseCard, JetNoiseCoverage, LipJetNoise,
+};
 use fs_duct::Duct;
 
 /// File-driven lip-valve performances observed at a baffled microphone.
@@ -136,12 +138,55 @@ impl LipMode2 {
     }
 }
 
+/// Explicit opt-in pre-stress scaling policy for the second lip mode ([`LipMode2`],
+/// bead `frankensim-brass-realism-qbn7x.6`).
+///
+/// Newton, Campbell & Gilbert (2008, JASA 123(1):EL14-EL20, Sect. 3.1 / Fig. 2) observe
+/// that both lip resonances rise with internal lip stiffening pressure, without printing
+/// a closed-form curve. [`Self::Fixed`] stays the strict default so existing unlabelled
+/// cards still refuse any lip tension other than `1.0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LipMode2TensionPolicy {
+    /// Default: no assumed scaling law; refuse `SetLipTension(t)` unless `t == 1.0`.
+    #[default]
+    Fixed,
+    /// Opt-in authored-estimate constant-ratio stiffening: scales mode 2 stiffness by `t^2`
+    /// and damping by `t` alongside mode 1 (preserving constant resonance ratio and `Q_2`;
+    /// signed spring work enters `lip_tension_work_j[1]`).
+    MatchedRatio,
+    /// Opt-in independent scaling: mode 2 tracks [`BrassControl::SetLip2Tension`] (`k_2 ~ t_2^2`,
+    /// `c_2 ~ t_2`) while [`BrassControl::SetLipTension`] scales only mode 1.
+    Independent,
+}
+
 /// The second lip mode's integrator: its own exact quadratic island and state beside the lip island's.
 struct LipSecondMode {
     mode: LipMode2,
     sys: PortHamiltonian,
     linear: LinearSplit,
     state: Vec<f64>,
+    tension: f64,
+    policy: LipMode2TensionPolicy,
+}
+
+impl LipSecondMode {
+    fn prepare_retension(&self, t: f64) -> Result<(PortHamiltonian, LinearSplit, f64), &'static str> {
+        let sys = mass_spring_damper(
+            self.mode.mass_kg,
+            self.mode.stiffness_n_m * t * t,
+            self.mode.damping_n_s_m * t,
+        )
+        .map_err(|_| "tensioned second lip mode refused admission")?;
+        let linear = prepare_lip(&sys).map_err(|_| "tensioned second lip mode failed linear split")?;
+        let work_j = spring_work_j(
+            &self.sys,
+            &sys,
+            &self.state,
+            self.mode.stiffness_n_m * self.tension * self.tension,
+            self.mode.stiffness_n_m * t * t,
+        )?;
+        Ok((sys, linear, work_j))
+    }
 }
 
 /// Control-rate inputs (applied between blocks; D17).
@@ -154,6 +199,9 @@ pub enum BrassControl {
     /// `tension` (constant loss factor). Displacement and momentum persist;
     /// the signed spring-energy jump is work by the tension actuator.
     SetLipTension(f64),
+    /// Independent dimensionless pre-stress multiplier for the opt-in second lip mode
+    /// ([`LipMode2`]); admitted only when [`LipMode2TensionPolicy::Independent`] is selected.
+    SetLip2Tension(f64),
     /// Valve combination switch with a crossfade length [samples].
     SetValve {
         /// Target combo index in the bank.
@@ -246,6 +294,10 @@ pub struct BrassVoice {
     /// Opt-in constriction noise ([`ConstrictionNoise`]: Oldham and Ukpoho's printed duct-constriction law in third-octave
     /// bands, an extrapolation to the lip); `None` adds nothing.
     constriction_noise: Option<ConstrictionNoise>,
+    /// Evaluation law for `constriction_noise` (`SteadyOldham` by default, bit-identical).
+    constriction_noise_mode: ConstrictionNoiseMode,
+    /// Previous sample's effective lip flow area `w * h` [m^2] for instantaneous noise modes.
+    last_lip_area_m2: f64,
     /// Opt-in second lip mode ([`LipMode2`]); `None` leaves the loop exactly the one-mode loop.
     lip2: Option<LipSecondMode>,
     /// The opt-in flow-area exponent `q` ([`BrassVoice::with_lip_area_exponent`]); exactly 1.0 is the plain `w h`.
@@ -317,6 +369,8 @@ impl BrassVoice {
             diags: Vec::new(),
             jet_noise: None,
             constriction_noise: None,
+            constriction_noise_mode: ConstrictionNoiseMode::SteadyOldham,
+            last_lip_area_m2: 0.0,
             lip2: None,
             area_exponent: 1.0,
             rim_stop: None,
@@ -374,8 +428,31 @@ impl BrassVoice {
             sys,
             linear,
             state: vec![0.0, 0.0],
+            tension: 1.0,
+            policy: LipMode2TensionPolicy::Fixed,
         });
         Ok(self)
+    }
+
+    /// Select the opt-in pre-stress scaling policy for an attached second lip mode
+    /// ([`LipMode2TensionPolicy::Fixed`] by default).
+    ///
+    /// # Errors
+    /// [`MmLineError::Invalid`] if no second lip mode has been attached.
+    pub fn set_lip2_tension_policy(&mut self, policy: LipMode2TensionPolicy) -> Result<(), MmLineError> {
+        let Some(second) = self.lip2.as_mut() else {
+            return Err(MmLineError::Invalid {
+                what: "cannot set lip2 tension policy without an attached second lip mode (lip_response_mode2)",
+            });
+        };
+        second.policy = policy;
+        Ok(())
+    }
+
+    /// Current pre-stress scaling policy for the optional second lip mode, if attached.
+    #[must_use]
+    pub fn lip2_tension_policy(&self) -> Option<LipMode2TensionPolicy> {
+        self.lip2.as_ref().map(|second| second.policy)
     }
 
     /// Add the opt-in flow-area exponent `q` before any sample is rendered: the aperture the Bernoulli flow sees becomes
@@ -534,6 +611,12 @@ impl BrassVoice {
         Ok(self)
     }
 
+    /// Choose the spectral law used when `constriction_noise` is attached
+    /// ([`ConstrictionNoiseMode::SteadyOldham`] by default, bit-identical to legacy renders).
+    pub fn set_constriction_noise_mode(&mut self, mode: ConstrictionNoiseMode) {
+        self.constriction_noise_mode = mode;
+    }
+
     /// Apply a control-rate delta (BETWEEN blocks; D17 lift for valve
     /// switches lives in the bank).
     ///
@@ -555,11 +638,25 @@ impl BrassVoice {
                         what: "lip tension must be finite positive",
                     });
                 }
-                if self.lip2.is_some() && t != 1.0 {
-                    return Err(MmLineError::Invalid {
-                        what: "the second lip mode (lip_response_mode2) has no printed pre-stress law and runs only at lip tension 1.0",
-                    });
-                }
+                let lip2_update = match self.lip2.as_ref() {
+                    Some(second) => match second.policy {
+                        LipMode2TensionPolicy::Fixed => {
+                            if t != 1.0 {
+                                return Err(MmLineError::Invalid {
+                                    what: "the second lip mode (lip_response_mode2) has no printed pre-stress law and runs only at lip tension 1.0",
+                                });
+                            }
+                            None
+                        }
+                        LipMode2TensionPolicy::MatchedRatio => Some(
+                            second
+                                .prepare_retension(t)
+                                .map_err(|what| MmLineError::Invalid { what })?,
+                        ),
+                        LipMode2TensionPolicy::Independent => None,
+                    },
+                    None => None,
+                };
                 // Stiffness ~ t^2, damping ~ t: rebuild the island with
                 // the SAME state (q, p persist through an embouchure
                 // move — the lip does not teleport).
@@ -580,13 +677,49 @@ impl BrassVoice {
                     self.lip.stiffness_n_m * t * t,
                 )
                 .map_err(|what| MmLineError::Invalid { what })?;
-                // The optional second mode has no admitted tension law: its
-                // original stiffness/state are unchanged, hence zero work.
-                let tension_work = self.tension_work.with_increment([work_j, 0.0])
+                let work2_j = lip2_update.as_ref().map_or(0.0, |u| u.2);
+                let tension_work = self.tension_work.with_increment([work_j, work2_j])
                     .map_err(|what| MmLineError::Invalid { what })?;
                 self.lip_sys = lip_sys;
                 self.lip_linear = lip_linear;
                 self.tension = t;
+                if let (Some(second), Some((sys2, lin2, _))) = (self.lip2.as_mut(), lip2_update) {
+                    second.sys = sys2;
+                    second.linear = lin2;
+                    second.tension = t;
+                }
+                self.tension_work = tension_work;
+            }
+            BrassControl::SetLip2Tension(t2) => {
+                if !(t2.is_finite() && t2 > 0.0) {
+                    return Err(MmLineError::Invalid {
+                        what: "second lip mode tension must be finite positive",
+                    });
+                }
+                let (sys2, lin2, work2_j) = match self.lip2.as_ref() {
+                    None => {
+                        return Err(MmLineError::Invalid {
+                            what: "SetLip2Tension requires an attached second lip mode (lip_response_mode2)",
+                        });
+                    }
+                    Some(second) if second.policy != LipMode2TensionPolicy::Independent => {
+                        return Err(MmLineError::Invalid {
+                            what: "SetLip2Tension requires LipMode2TensionPolicy::Independent on lip_response_mode2",
+                        });
+                    }
+                    Some(second) => second
+                        .prepare_retension(t2)
+                        .map_err(|what| MmLineError::Invalid { what })?,
+                };
+                let tension_work = self
+                    .tension_work
+                    .with_increment([0.0, work2_j])
+                    .map_err(|what| MmLineError::Invalid { what })?;
+                if let Some(second) = self.lip2.as_mut() {
+                    second.sys = sys2;
+                    second.linear = lin2;
+                    second.tension = t2;
+                }
                 self.tension_work = tension_work;
             }
             BrassControl::SetValve {
@@ -623,6 +756,7 @@ impl BrassVoice {
         if let Some(source) = self.constriction_noise.as_mut() {
             source.record(0.0);
         }
+        self.last_lip_area_m2 = 0.0;
         Ok(())
     }
 
@@ -726,7 +860,26 @@ impl BrassVoice {
             // flow only), its amplitude follows the held blowing pressure, and zero is not added, so a voice without it keeps
             // `drive` bit for bit.
             if let Some(source) = self.constriction_noise.as_mut() {
-                let noise = source.pressure_pa(self.blow_pa, self.rho);
+                let noise = match self.constriction_noise_mode {
+                    ConstrictionNoiseMode::SteadyOldham => source.pressure_pa(self.blow_pa, self.rho),
+                    ConstrictionNoiseMode::InstantaneousOldham => {
+                        let r_cup = source.card().duct_radius_m;
+                        let a_cup = core::f64::consts::PI * r_cup * r_cup;
+                        let a_lip = self.last_lip_area_m2;
+                        let flow = source.last_flow_m3_s();
+                        let dp_inst = (self.blow_pa - self.p_bore_prev).max(0.0);
+                        if a_lip > 0.0 && a_lip < a_cup && flow > 0.0 && dp_inst > 0.0 {
+                            source.pressure_pa_jet_scaled(dp_inst, flow / a_lip, a_lip / a_cup)
+                        } else {
+                            source.pressure_pa_jet_scaled(0.0, 0.0, 0.0)
+                        }
+                    }
+                    ConstrictionNoiseMode::StevensShadle => {
+                        let r_cup = source.card().duct_radius_m;
+                        let a_cup = core::f64::consts::PI * r_cup * r_cup;
+                        source.pressure_pa_stevens_scaled(source.last_flow_m3_s(), self.last_lip_area_m2, a_cup)
+                    }
+                };
                 if noise != 0.0 {
                     drive += noise;
                 }
@@ -792,6 +945,7 @@ impl BrassVoice {
             }
             if let Some(source) = self.constriction_noise.as_mut() {
                 source.record(flow);
+                self.last_lip_area_m2 = wh;
             }
             let (p_plus, p_minus, p_now) = cup_junction_boundary(
                 flow,
@@ -1758,6 +1912,84 @@ pub(crate) mod brass_loop_tests {
         tensioned.apply(BrassControl::SetLipTension(1.3)).expect("tension");
         let refusal = tensioned.with_lip_mode2(embouchure_7_mode2()).err().expect("added after a tension change");
         assert!(format!("{refusal:?}").contains("lip_response_mode2"), "{refusal:?}");
+    }
+
+    #[test]
+    fn second_lip_mode_matched_ratio_and_independent_policies_close_tension_work() {
+        let mode2 = embouchure_7_mode2();
+        let mut matched = second_mode_voice(Some(mode2));
+        matched.set_lip2_tension_policy(LipMode2TensionPolicy::MatchedRatio).unwrap();
+        let q1 = 2.0e-4;
+        let q2 = -1.5e-4;
+        matched.lip_state = vec![q1, 1.0e-5];
+        matched.lip2.as_mut().unwrap().state = vec![q2, -2.0e-5];
+        let t = 1.25;
+        matched.apply(BrassControl::SetLipTension(t)).unwrap();
+        // Displacement & momentum persist verbatim across retension.
+        assert_eq!(matched.lip_state, vec![q1, 1.0e-5]);
+        assert_eq!(matched.lip2.as_ref().unwrap().state, vec![q2, -2.0e-5]);
+        assert!((matched.lip2.as_ref().unwrap().tension - t).abs() <= 1e-15);
+        let expected_w1 = 0.5 * matched.lip.stiffness_n_m * (t * t - 1.0) * q1 * q1;
+        let expected_w2 = 0.5 * mode2.stiffness_n_m * (t * t - 1.0) * q2 * q2;
+        let w = matched.lip_tension_work_j();
+        assert!((w[0] - expected_w1).abs() <= 1e-13, "w0={} vs {}", w[0], expected_w1);
+        assert!((w[1] - expected_w2).abs() <= 1e-13, "w1={} vs {}", w[1], expected_w2);
+        // SetLip2Tension refuses under MatchedRatio.
+        assert!(matched.apply(BrassControl::SetLip2Tension(1.1)).is_err());
+
+        // Independent policy allows separate mode-1 and mode-2 tension control.
+        let mut indep = second_mode_voice(Some(mode2));
+        indep.set_lip2_tension_policy(LipMode2TensionPolicy::Independent).unwrap();
+        indep.lip_state = vec![q1, 0.0];
+        indep.lip2.as_mut().unwrap().state = vec![q2, 0.0];
+        indep.apply(BrassControl::SetLipTension(1.2)).unwrap();
+        assert_eq!(indep.lip2.as_ref().unwrap().tension, 1.0);
+        assert_eq!(indep.lip_tension_work_j()[1], 0.0);
+        indep.apply(BrassControl::SetLip2Tension(1.35)).unwrap();
+        assert!((indep.lip2.as_ref().unwrap().tension - 1.35).abs() <= 1e-15);
+        let exp_indep_w2 = 0.5 * mode2.stiffness_n_m * (1.35 * 1.35 - 1.0) * q2 * q2;
+        assert!((indep.lip_tension_work_j()[1] - exp_indep_w2).abs() <= 1e-13);
+
+        // Policy refuses when no second mode is attached.
+        let mut plain = second_mode_voice(None);
+        assert!(plain.set_lip2_tension_policy(LipMode2TensionPolicy::MatchedRatio).is_err());
+        assert!(plain.apply(BrassControl::SetLip2Tension(1.1)).is_err());
+
+        // Unit tension stays bit-identical across Fixed / MatchedRatio / Independent.
+        let mut v_fix = second_mode_voice(Some(mode2));
+        let mut v_mat = second_mode_voice(Some(mode2));
+        v_mat.set_lip2_tension_policy(LipMode2TensionPolicy::MatchedRatio).unwrap();
+        v_fix.apply(BrassControl::SetLipTension(1.0)).unwrap();
+        v_mat.apply(BrassControl::SetLipTension(1.0)).unwrap();
+        assert!(same_bits(&jet_render(&mut v_fix, 3000.0), &jet_render(&mut v_mat, 3000.0)));
+    }
+
+    #[test]
+    fn constriction_noise_modes_keep_default_steady_and_speak_deterministically() {
+        let card = constriction_card(11);
+        let base = jet_render(&mut constriction_voice(Some(card)), 3000.0);
+        let mut explicit_steady = constriction_voice(Some(card));
+        explicit_steady.set_constriction_noise_mode(ConstrictionNoiseMode::SteadyOldham);
+        assert!(same_bits(&base, &jet_render(&mut explicit_steady, 3000.0)));
+
+        for mode in [
+            ConstrictionNoiseMode::InstantaneousOldham,
+            ConstrictionNoiseMode::StevensShadle,
+        ] {
+            let mut silent = constriction_voice(Some(card));
+            silent.set_constriction_noise_mode(mode);
+            let mut plain_zero = constriction_voice(None);
+            assert!(same_bits(&jet_render(&mut silent, 0.0), &jet_render(&mut plain_zero, 0.0)));
+
+            let mut a = constriction_voice(Some(card));
+            a.set_constriction_noise_mode(mode);
+            let mut b = constriction_voice(Some(card));
+            b.set_constriction_noise_mode(mode);
+            let ra = jet_render(&mut a, 3000.0);
+            let rb = jet_render(&mut b, 3000.0);
+            assert!(same_bits(&ra, &rb), "seeded determinism for {mode:?}");
+            assert!(ra.iter().all(|p| p.is_finite()));
+        }
     }
 
     #[test]

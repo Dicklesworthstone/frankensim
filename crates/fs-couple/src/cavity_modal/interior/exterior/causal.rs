@@ -266,6 +266,7 @@ impl<'f, 'c> BoundCausalRadiation<'f, 'c> {
             surface,
             gas,
             spatial_budget,
+            super::MAX_PORT_MODES,
             geometry,
             gate,
         )?;

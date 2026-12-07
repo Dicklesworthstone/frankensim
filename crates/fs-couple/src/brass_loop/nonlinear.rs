@@ -43,11 +43,11 @@ use fs_phs::linear_exact::{LinearPropagator, LinearSplit, step_split};
 use fs_phs::{PortHamiltonian, mass_spring_damper};
 
 use super::{
-    BrassBlockDiag, BrassControl, LipIsland, LipMode2, LipSecondMode, TensionWork, prepare_lip, spring_work_j,
-    zero_crossing_lock_hz,
+    BrassBlockDiag, BrassControl, LipIsland, LipMode2, LipMode2TensionPolicy, LipSecondMode, TensionWork, prepare_lip,
+    spring_work_j, zero_crossing_lock_hz,
 };
 use crate::turbulence_noise::{
-    ConstrictionNoise, ConstrictionNoiseCard, JetNoiseCard, JetNoiseCoverage, LipJetNoise,
+    ConstrictionNoise, ConstrictionNoiseCard, ConstrictionNoiseMode, JetNoiseCard, JetNoiseCoverage, LipJetNoise,
 };
 
 mod finite_mouth;
@@ -119,6 +119,10 @@ pub struct NonlinearLip {
     /// Opt-in constriction noise ([`ConstrictionNoise`]: Oldham and Ukpoho's printed duct-constriction law in third-octave
     /// bands, an extrapolation to the lip); `None` adds nothing.
     constriction_noise: Option<ConstrictionNoise>,
+    /// Evaluation law for `constriction_noise` (`SteadyOldham` by default, bit-identical).
+    constriction_noise_mode: ConstrictionNoiseMode,
+    /// Previous gas step's effective lip flow area [m^2] for instantaneous noise modes.
+    last_lip_area_m2: f64,
     /// The bore gas's dynamic viscosity [Pa s] and density [kg/m^3], the engine's own (the wall binding's), read only by the
     /// opt-in noises: the jet noise's Reynolds gate and reference jet speed, the constriction noise's reference jet speed.
     wall_viscosity_pa_s: f64,
@@ -226,6 +230,8 @@ impl NonlinearLip {
             diags: Vec::new(),
             jet_noise: None,
             constriction_noise: None,
+            constriction_noise_mode: ConstrictionNoiseMode::SteadyOldham,
+            last_lip_area_m2: 0.0,
             wall_viscosity_pa_s,
             reference_density_kg_m3,
             lip2: None,
@@ -249,8 +255,36 @@ impl NonlinearLip {
         let sys = mass_spring_damper(mode.mass_kg, mode.stiffness_n_m, mode.damping_n_s_m)
             .map_err(|_| "the second lip mode refused admission".to_string())?;
         let linear = prepare_lip(&sys).map_err(|e| e.to_string())?;
-        self.lip2 = Some(LipSecondMode { mode, sys, linear, state: vec![0.0, 0.0] });
+        self.lip2 = Some(LipSecondMode {
+            mode,
+            sys,
+            linear,
+            state: vec![0.0, 0.0],
+            tension: 1.0,
+            policy: LipMode2TensionPolicy::Fixed,
+        });
         Ok(self)
+    }
+
+    /// Select the opt-in pre-stress scaling policy for an attached second lip mode
+    /// ([`LipMode2TensionPolicy::Fixed`] by default).
+    ///
+    /// # Errors
+    /// If no second lip mode has been attached.
+    pub fn set_lip2_tension_policy(&mut self, policy: LipMode2TensionPolicy) -> Result<(), String> {
+        let Some(second) = self.lip2.as_mut() else {
+            return Err(
+                "cannot set lip2 tension policy without an attached second lip mode (lip_response_mode2)".into(),
+            );
+        };
+        second.policy = policy;
+        Ok(())
+    }
+
+    /// Current pre-stress scaling policy for the optional second lip mode, if attached.
+    #[must_use]
+    pub fn lip2_tension_policy(&self) -> Option<LipMode2TensionPolicy> {
+        self.lip2.as_ref().map(|second| second.policy)
     }
 
     /// Bind the opt-in breathing wall (`bore_wall thin-brass`) before any gas step: every cell of the bore gets a radial wall
@@ -408,6 +442,12 @@ impl NonlinearLip {
         Ok(self)
     }
 
+    /// Choose the spectral law used when `constriction_noise` is attached
+    /// ([`ConstrictionNoiseMode::SteadyOldham`] by default, bit-identical to legacy renders).
+    pub fn set_constriction_noise_mode(&mut self, mode: ConstrictionNoiseMode) {
+        self.constriction_noise_mode = mode;
+    }
+
     /// Apply a control-rate change between blocks. A held bore has no valves.
     ///
     /// # Errors
@@ -439,9 +479,21 @@ impl NonlinearLip {
                 if !(t.is_finite() && t > 0.0) {
                     return Err("lip tension must be finite positive".into());
                 }
-                if self.lip2.is_some() && t != 1.0 {
-                    return Err("the second lip mode (lip_response_mode2) has no printed pre-stress law and runs only at lip tension 1.0".into());
-                }
+                let lip2_update = match self.lip2.as_ref() {
+                    Some(second) => match second.policy {
+                        LipMode2TensionPolicy::Fixed => {
+                            if t != 1.0 {
+                                return Err("the second lip mode (lip_response_mode2) has no printed pre-stress law and runs only at lip tension 1.0".into());
+                            }
+                            None
+                        }
+                        LipMode2TensionPolicy::MatchedRatio => {
+                            Some(second.prepare_retension(t).map_err(str::to_string)?)
+                        }
+                        LipMode2TensionPolicy::Independent => None,
+                    },
+                    None => None,
+                };
                 // As in the linear loop: stiffness ~ t^2, damping ~ t, same state.
                 let lip_sys = mass_spring_damper(
                     self.lip.mass_kg,
@@ -457,10 +509,37 @@ impl NonlinearLip {
                     self.lip.stiffness_n_m * self.tension * self.tension,
                     self.lip.stiffness_n_m * t * t,
                 )?;
-                let tension_work = self.tension_work.with_increment([work_j, 0.0])?;
+                let work2_j = lip2_update.as_ref().map_or(0.0, |u| u.2);
+                let tension_work = self.tension_work.with_increment([work_j, work2_j])?;
                 self.lip_linear = lip_linear;
                 self.lip_sys = lip_sys;
                 self.tension = t;
+                if let (Some(second), Some((sys2, lin2, _))) = (self.lip2.as_mut(), lip2_update) {
+                    second.sys = sys2;
+                    second.linear = lin2;
+                    second.tension = t;
+                }
+                self.tension_work = tension_work;
+            }
+            BrassControl::SetLip2Tension(t2) => {
+                if !(t2.is_finite() && t2 > 0.0) {
+                    return Err("second lip mode tension must be finite positive".into());
+                }
+                let (sys2, lin2, work2_j) = match self.lip2.as_ref() {
+                    None => {
+                        return Err("SetLip2Tension requires an attached second lip mode (lip_response_mode2)".into());
+                    }
+                    Some(second) if second.policy != LipMode2TensionPolicy::Independent => {
+                        return Err("SetLip2Tension requires LipMode2TensionPolicy::Independent on lip_response_mode2".into());
+                    }
+                    Some(second) => second.prepare_retension(t2).map_err(str::to_string)?,
+                };
+                let tension_work = self.tension_work.with_increment([0.0, work2_j])?;
+                if let Some(second) = self.lip2.as_mut() {
+                    second.sys = sys2;
+                    second.linear = lin2;
+                    second.tension = t2;
+                }
                 self.tension_work = tension_work;
             }
             BrassControl::SetValve { .. } => {
@@ -602,7 +681,28 @@ impl NonlinearLip {
             }
         }
         if let Some(source) = self.constriction_noise.as_mut() {
-            let noise = source.pressure_pa(self.blow_pa, self.reference_density_kg_m3);
+            let noise = match self.constriction_noise_mode {
+                ConstrictionNoiseMode::SteadyOldham => {
+                    source.pressure_pa(self.blow_pa, self.reference_density_kg_m3)
+                }
+                ConstrictionNoiseMode::InstantaneousOldham => {
+                    let r_cup = source.card().duct_radius_m;
+                    let a_cup = core::f64::consts::PI * r_cup * r_cup;
+                    let a_lip = self.last_lip_area_m2;
+                    let flow = source.last_flow_m3_s();
+                    let dp_inst = (base_gauge - (self.face_pa - self.room.pressure)).max(0.0);
+                    if a_lip > 0.0 && a_lip < a_cup && flow > 0.0 && dp_inst > 0.0 {
+                        source.pressure_pa_jet_scaled(dp_inst, flow / a_lip, a_lip / a_cup)
+                    } else {
+                        source.pressure_pa_jet_scaled(0.0, 0.0, 0.0)
+                    }
+                }
+                ConstrictionNoiseMode::StevensShadle => {
+                    let r_cup = source.card().duct_radius_m;
+                    let a_cup = core::f64::consts::PI * r_cup * r_cup;
+                    source.pressure_pa_stevens_scaled(source.last_flow_m3_s(), self.last_lip_area_m2, a_cup)
+                }
+            };
             if noise != 0.0 {
                 drive += noise;
                 series_pa += noise;
@@ -697,6 +797,7 @@ impl NonlinearLip {
         if let Some(source) = self.constriction_noise.as_mut() {
             // The same metered volume flow: the source needs it forward (positive), and a negative flow is silent.
             source.record(face.mass_flow_kg_s / self.reference_density_kg_m3);
+            self.last_lip_area_m2 = opening;
         }
         Ok((gap, defect, face, step.outlet_volume_flow_m3_s, drive, mouth_density))
     }

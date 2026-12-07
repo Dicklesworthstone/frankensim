@@ -2,6 +2,7 @@ use super::*;
 use fs_bem::helmholtz::aperture::multipole::{
     COMPACT_ERROR_LIMIT, Calibration, MomentDegree, PreparedApertureMultipoles,
 };
+use std::sync::Arc;
 
 #[test]
 fn qualified_compact_signed_load_closes_full_sparse_pressure() {
@@ -160,7 +161,68 @@ fn qualified_compact_signed_load_closes_full_sparse_pressure() {
         fallback.source().rows[0].impedance,
         direct.source().rows[0].impedance
     );
+
+    let witness = Arc::new(witness);
+    let replay = model
+        .bind_galerkin_exterior(
+            &[5.0, hz],
+            Arc::clone(&witness),
+            galerkin.angular_refinement,
+            &gate,
+        )
+        .unwrap();
+    assert_eq!(replay.len(), 2);
+    assert!(core::ptr::eq(replay[0].source(), witness.as_ref()));
+    assert!(core::ptr::eq(replay[0].source_row(), &witness.rows[0]));
+    assert!(core::ptr::eq(replay[1].source(), witness.as_ref()));
+    assert!(core::ptr::eq(replay[1].source_row(), &witness.rows[2]));
+    let cached = model
+        .prepare_with_exterior(&replay[1], &references, &gate)
+        .unwrap()
+        .response(&drive, &gate)
+        .unwrap();
+    assert_eq!(cached.interior.amplitudes, oracle.interior.amplitudes);
+    assert_eq!(cached.interior.pressure_pa, oracle.interior.pressure_pa);
+    assert_eq!(
+        cached.radiation_power_w.to_bits(),
+        oracle.radiation_power_w.to_bits()
+    );
+    assert_eq!(
+        cached.power_balance_residual_w.to_bits(),
+        oracle.power_balance_residual_w.to_bits()
+    );
+
+    let mut corrupt = (*witness).clone();
+    corrupt.rows[2].impedance[0] = C64::new(-1.0, 0.0);
+    for (frequencies, bank, refinement) in [
+        (&[hz][..], Arc::new(corrupt), galerkin.angular_refinement),
+        (
+            &[hz][..],
+            Arc::clone(&witness),
+            galerkin.angular_refinement + 1,
+        ),
+        (
+            &[off_grid][..],
+            Arc::clone(&witness),
+            galerkin.angular_refinement,
+        ),
+        (
+            &[hz, hz][..],
+            Arc::clone(&witness),
+            galerkin.angular_refinement,
+        ),
+    ] {
+        assert!(
+            model
+                .bind_galerkin_exterior(frequencies, bank, refinement, &gate)
+                .is_err()
+        );
+    }
     gate.request();
+    assert!(matches!(
+        model.bind_galerkin_exterior(&[hz], witness, galerkin.angular_refinement, &gate),
+        Err(RadiationError::Cancelled)
+    ));
     assert!(matches!(
         model.prepare_exterior_with_multipoles(hz, &compact, galerkin, &gate),
         Err(RadiationError::Cancelled)

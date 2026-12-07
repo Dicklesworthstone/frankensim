@@ -193,6 +193,187 @@ fn held_out_load_dispatches_exact_nodes_and_preserves_galerkin_fallback() {
 }
 
 #[test]
+fn composed_galerkin_references_match_and_qualify_like_a_whole_band() {
+    let gate = CancelGate::new_clock_free();
+    let (surface, apertures) = two_port_fixture();
+    let medium = Medium::air();
+    let omegas = [5.0, 10.0, 35.0, 60.0].map(|hz| hz * TAU);
+    let direct = reference(&surface, &apertures, &omegas, medium, &gate);
+    let even = reference(&surface, &apertures, &[omegas[0], omegas[2]], medium, &gate);
+    let odd = reference(&surface, &apertures, &[omegas[1], omegas[3]], medium, &gate);
+    let references = [&odd, &even];
+    let merged =
+        combine_galerkin_references(&surface, &apertures, medium, 0, &references, &gate).unwrap();
+    assert_eq!(merged.declaration, direct.declaration);
+    assert_eq!(merged.apertures, direct.apertures);
+    assert_eq!(merged.volume_gains, direct.volume_gains);
+    assert_eq!(merged.rows.len(), direct.rows.len());
+    for (actual, expected) in merged.rows.iter().zip(&direct.rows) {
+        assert_eq!(actual.omega.to_bits(), expected.omega.to_bits());
+        assert_eq!(actual.route, expected.route);
+        assert_eq!(
+            actual.reciprocity_defect.to_bits(),
+            expected.reciprocity_defect.to_bits()
+        );
+        assert_eq!(
+            actual.passivity_margin.to_bits(),
+            expected.passivity_margin.to_bits()
+        );
+        for (a, b) in actual.impedance.iter().zip(&expected.impedance) {
+            assert_eq!(
+                (a.re.to_bits(), a.im.to_bits()),
+                (b.re.to_bits(), b.im.to_bits())
+            );
+        }
+    }
+    let bake = |witness| {
+        PreparedApertureMultipoles::prepare(
+            &surface,
+            &apertures,
+            medium,
+            witness,
+            calibration(),
+            &gate,
+        )
+        .unwrap()
+        .qualify(
+            witness,
+            &[2, 3],
+            MomentDegree::Octupole,
+            COMPACT_ERROR_LIMIT,
+            &gate,
+        )
+        .unwrap()
+        .bake_or_galerkin(&surface, &apertures, &omegas[2..], medium, budget(), &gate)
+        .unwrap()
+    };
+    let baked = bake(&merged);
+    let baseline = bake(&direct);
+    assert_eq!(baked.declaration, baseline.declaration);
+    for (actual, expected) in baked.rows.iter().zip(&baseline.rows) {
+        assert_eq!(actual.route, "compact-L3");
+        assert_eq!(actual.impedance, expected.impedance);
+    }
+
+    let mut swapped = apertures.clone();
+    swapped.reverse();
+    let different_medium = Medium {
+        density: medium.density * 1.01,
+        ..medium
+    };
+    for (ports, gas, refinement, banks) in [
+        (apertures.as_slice(), medium, 0, &[&even, &direct][..]),
+        (apertures.as_slice(), medium, 0, &[][..]),
+        (apertures.as_slice(), different_medium, 0, &references[..]),
+        (apertures.as_slice(), medium, 1, &references[..]),
+        (swapped.as_slice(), medium, 0, &references[..]),
+    ] {
+        assert!(
+            combine_galerkin_references(&surface, ports, gas, refinement, banks, &gate).is_err()
+        );
+    }
+    gate.request();
+    assert!(matches!(
+        combine_galerkin_references(&surface, &apertures, medium, 0, &references, &gate),
+        Err(HelmholtzError::Cancelled)
+    ));
+}
+
+#[test]
+fn resistance_calibration_qualifies_the_block_and_preserves_reactance() {
+    let gate = CancelGate::new_clock_free();
+    let (surface, apertures) = two_port_fixture();
+    let medium = Medium::air();
+    let omegas = [5.0, 10.0, 35.0, 60.0].map(|hz| hz * TAU);
+    let witness = reference(&surface, &apertures, &omegas, medium, &gate);
+    let prepare = || {
+        PreparedApertureMultipoles::prepare(
+            &surface,
+            &apertures,
+            medium,
+            &witness,
+            calibration(),
+            &gate,
+        )
+        .unwrap()
+    };
+    let degree = MomentDegree::Octupole;
+    let comparison = ResistanceComparison {
+        ports: &[0, 1],
+        relative_tolerance: 0.05,
+    };
+    let original = prepare()
+        .qualify(&witness, &[2], degree, COMPACT_ERROR_LIMIT, &gate)
+        .unwrap();
+    let calibrated = prepare()
+        .qualify_with_resistance(
+            &witness,
+            &[2],
+            degree,
+            COMPACT_ERROR_LIMIT,
+            comparison,
+            &gate,
+        )
+        .unwrap();
+    let (accepted, maximum_error) = calibrated.resistance_comparison().unwrap();
+    assert_eq!(accepted.ports, comparison.ports);
+    assert_eq!(accepted.relative_tolerance, comparison.relative_tolerance);
+    assert!(maximum_error < comparison.relative_tolerance);
+    assert!(original.resistance_comparison().is_none());
+
+    let bake = |candidate: &QualifiedApertureMultipoles, omega| {
+        candidate
+            .bake_or_galerkin(&surface, &apertures, &[omega], medium, budget(), &gate)
+            .unwrap()
+    };
+    let raw = bake(&original, omegas[2]);
+    let corrected = bake(&calibrated, omegas[2]);
+    assert_eq!(raw.rows[0].route, "compact-L3");
+    assert_eq!(corrected.rows[0].route, "compact-resistance-calibrated");
+    assert_ne!(raw.declaration, corrected.declaration);
+    assert_eq!(raw.volume_gains, corrected.volume_gains);
+    let row = &corrected.rows[0];
+    assert!(row.reciprocity_defect == 0.0 && row.passivity_margin >= POWER_FLOOR);
+    let anchor = prepare().estimate(omegas[1], degree, &gate).unwrap();
+    let scale = |i: usize| {
+        let index = i * 2 + i;
+        det::sqrt(witness.rows[1].impedance[index].re) / det::sqrt(anchor.impedance[index].re)
+    };
+    for a in 0..2 {
+        for b in 0..2 {
+            let index = a * 2 + b;
+            assert_eq!(
+                row.impedance[index].im.to_bits(),
+                raw.rows[0].impedance[index].im.to_bits()
+            );
+            let expected = raw.rows[0].impedance[index].re * scale(a) * scale(b);
+            assert!((row.impedance[index].re / expected - 1.0).abs() < 1e-15);
+        }
+    }
+    let fallback = bake(&calibrated, omegas[3]);
+    assert_eq!(fallback.rows[0].route, "galerkin");
+    assert_eq!(fallback.rows[0].impedance, witness.rows[3].impedance);
+
+    let tight = ResistanceComparison {
+        relative_tolerance: 1e-12,
+        ..comparison
+    };
+    assert!(matches!(
+        prepare().qualify_with_resistance(
+            &witness,
+            &[2],
+            degree,
+            COMPACT_ERROR_LIMIT,
+            tight,
+            &gate
+        ),
+        Err(HelmholtzError::BadParameter {
+            what: "compact aperture sample exceeds the held-out resistance error gate",
+        })
+    ));
+}
+
+#[test]
 fn preparation_and_qualification_reject_unbound_or_invalid_evidence() {
     let gate = CancelGate::new_clock_free();
     let (surface, apertures) = two_port_fixture();
@@ -378,4 +559,113 @@ fn zero_flow_signed_trace_retains_a_generalized_dipole_load() {
         .unwrap();
     assert_eq!(baked.rows[0].impedance, dipole.impedance);
     assert!(baked.acoustic(0).is_err());
+}
+
+#[test]
+fn same_chart_signed_modes_keep_distributed_cross_reactance() {
+    let gate = CancelGate::new_clock_free();
+    let (surface, ends) = two_port_fixture();
+    let mean = &ends[0];
+    let a = mean.shape.iter().position(|&weight| weight != 0.0).unwrap();
+    let b = surface
+        .centroids()
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != a)
+        .min_by(|(_, x), (_, y)| {
+            norm(sub(**x, mean.reference_point)).total_cmp(&norm(sub(**y, mean.reference_point)))
+        })
+        .unwrap()
+        .0;
+    let areas = surface.areas();
+    let mut signed = mean.clone();
+    signed.shape[a] = 4096.0 * areas[b];
+    signed.shape[b] = -4096.0 * areas[a];
+    let ports = [mean.clone(), signed];
+    let medium = Medium::air();
+    let omegas = [5.0, 10.0, 35.0, 45.0].map(|hz| hz * TAU);
+    let witness = reference(&surface, &ports, &omegas, medium, &gate);
+    assert_eq!(witness.volume_gains[1], 0.0);
+    let settings = Calibration {
+        maximum_quadrature_pairs: 210,
+        ..calibration()
+    };
+    let prepared =
+        PreparedApertureMultipoles::prepare(&surface, &ports, medium, &witness, settings, &gate)
+            .unwrap();
+    assert_eq!(prepared.quadrature_pairs(), 210);
+
+    let triangles = surface.triangles().unwrap();
+    let (_, constant) =
+        sample_port(&ports[0], triangles, areas, witness.volume_gains[0], &gate).unwrap();
+    let (_, signed) = sample_port(&ports[1], triangles, areas, 0.0, &gate).unwrap();
+    let k = omegas[2] / medium.sound_speed;
+    let mut direct = 0.0;
+    for left in &signed {
+        for right in &constant {
+            let distance = norm(sub(left.offset, right.offset));
+            if distance > 0.0 {
+                direct -= left.weight * right.weight * 2.0 * det::sin(0.5 * k * distance).powi(2)
+                    / distance;
+            }
+        }
+    }
+    let Reactive::Distributed(radial) = prepared.pairs[1].reactive else {
+        panic!("same-chart cross term must use distributed quadrature");
+    };
+    assert!(direct.abs() > f64::EPSILON);
+    assert!((distributed_regular(radial, k) / direct - 1.0).abs() < 1e-9);
+    let compact = prepared
+        .qualify(
+            &witness,
+            &[2],
+            MomentDegree::Octupole,
+            COMPACT_ERROR_LIMIT,
+            &gate,
+        )
+        .unwrap();
+    let ready = compact
+        .bake_or_galerkin(&surface, &ports, &omegas[2..3], medium, budget(), &gate)
+        .unwrap();
+    let row = &ready.rows[0];
+    assert_eq!(row.route, "compact-L3");
+    assert_eq!(row.reciprocity_defect, 0.0);
+    assert!(row.passivity_margin >= POWER_FLOOR);
+    assert!(row.impedance[3].re > 0.0);
+    assert_eq!(row.impedance[1], row.impedance[2]);
+    let fallback = compact
+        .bake_or_galerkin(&surface, &ports, &omegas[3..], medium, budget(), &gate)
+        .unwrap();
+    assert_eq!(fallback.rows[0].route, "galerkin");
+    assert_eq!(fallback.rows[0].impedance, witness.rows[3].impedance);
+}
+
+#[test]
+fn overlapping_distinct_aperture_charts_still_refuse() {
+    let gate = CancelGate::new_clock_free();
+    let (surface, apertures) = two_port_fixture();
+    let given = &apertures[0];
+    let mut shifted = given.clone();
+    shifted.reference_point[0] += 1e-4;
+    let mut opposed = given.clone();
+    opposed.normal = given.normal.map(|coordinate| -coordinate);
+    let medium = Medium::air();
+    let omegas = [5.0, 10.0].map(|hz| hz * TAU);
+    for other in [shifted, opposed] {
+        let ports = [given.clone(), other];
+        let witness = reference(&surface, &ports, &omegas, medium, &gate);
+        assert!(matches!(
+            PreparedApertureMultipoles::prepare(
+                &surface,
+                &ports,
+                medium,
+                &witness,
+                calibration(),
+                &gate,
+            ),
+            Err(HelmholtzError::BadParameter {
+                what: "compact aperture support balls must be disjoint",
+            })
+        ));
+    }
 }

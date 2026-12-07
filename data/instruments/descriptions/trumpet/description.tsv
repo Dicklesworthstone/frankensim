@@ -8,4 +8,14 @@ head_v2_a5	data/instruments/descriptions/trumpet/trumpet-v2-a5.head	path	derived
 lip.model	Cullen (2000) Table A.2 embouchure 19 (fL1=237 Hz, QL1=12.0, 1/mu=0.072 m2/kg, b=9 mm, H0=0.25 mm)	-	published-measured	Borrowed trombone-rig latex lip; pre-stress = 3.58e0 reaches 8th partial A5 (878.42 Hz, -3.1 c) cleanly
 blowing.a5_sustain_pa	21560	Pa	derived	Fletcher & Tarnopolsky (1999) rule 3.5 x 7 Pa/Hz x 880 Hz = 21.56 kPa (with 25 kPa tongued attack over 0.18 s)
 blowing.a5_pre_stress	3.58	-	authored-estimate	Sets f_lip = 3.58 x 237 = 848.5 Hz just above p8 = 838.0 Hz; locks cleanly to 8th partial A5 = 878.42 Hz (-3.1 c, RMS 0.232, peak 0.415, 0 clips)
+audio.rate_hz	48000	Hz	authored	48 kHz mechanics & output clock (ka = 26.8 <= FLANGED_MAX_KA = 28 on 61.12 mm bell; matches trumpet/render.sh)
+audio.duration_s	4	s	authored	Default held-note render duration (4 s; matches trumpet/render.sh HOLD_SECONDS)
+gesture.control_rate_hz	700	Hz	authored	Lip/blowing gesture control clock
+gesture.sustain_ramp_s	5e-1	s	authored	Open-series attack-to-sustain relaxation ramp (0.5 s; matches trumpet/render.sh compose_attack)
 output.prefix	Trumpet	-	authored	UIowa MIS name prefix
+output.file_pattern	{note}.performance	-	authored	Matches trumpet/render.sh hold-*.performance naming
+note.hold-t9.3e-1	head_open 9.3e-1 1.4e4 5.71e3 - 5e-2 8e-1	-	derived	trumpet/render.sh open hold (locks Bb3; Fletcher & Tarnopolsky 1999 3.5*7*233.08 = 5.71 kPa)
+note.hold-t1.401e0	head_open 1.401e0 1.4e4 8.56e3 - 5e-2 8e-1	-	derived	trumpet/render.sh open hold (locks F4; Fletcher & Tarnopolsky 1999 3.5*7*349.23 = 8.56 kPa)
+note.hold-t1.843e0	head_open 1.843e0 1.4e4 1.142e4 - 5e-2 8e-1	-	derived	trumpet/render.sh open hold (locks Bb4; Fletcher & Tarnopolsky 1999 3.5*7*466.16 = 11.42 kPa)
+note.hold-t2.341e0	head_open 2.341e0 1.439e4 1.439e4 - 5e-2 8e-1	-	derived	trumpet/render.sh open hold (locks D5; Fletcher & Tarnopolsky 1999 3.5*7*587.33 = 14.39 kPa)
+note.hold-v2-A5-t3.58e0	head_v2_a5 3.58e0 2.5e4 2.156e4 - 4e-2 1.8e-1 1.5e-1	-	derived	trumpet/render.sh compose_v2_a5 2nd-valve hold (locks A5; per-note 0.15 s sustain ramp)

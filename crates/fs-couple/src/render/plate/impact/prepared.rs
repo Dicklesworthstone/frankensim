@@ -246,10 +246,12 @@ impl PreparedImpactSystem {
                 if self.analytic_newton {Some(&tangent)}else{None},||gate.is_requested(),
             )
         } else if self.analytic_newton {
-            self.workspace.step_into_analytic_controlled(
+            let fixed_diagonal = inner.radiation.as_ref()
+                .map(|air| (air.base_dim, air.hessian_diagonal.as_slice()));
+            self.workspace.step_into_analytic_with_fixed_diagonal_controlled(
                 &inner.system, &inner.x, external, inner.config.dt_s,
                 &mut self.candidate, &mut self.output,
-                &action, || gate.is_requested(),
+                &action, fixed_diagonal, || gate.is_requested(),
             )
         } else {
             self.workspace.step_into_controlled(

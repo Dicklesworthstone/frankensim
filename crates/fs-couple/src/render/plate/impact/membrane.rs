@@ -40,12 +40,13 @@ impl MembranePotential {
     ///
     /// # Errors
     /// Empty/oversized basis, or a nonfinite cap outside the open interval (0,1).
-    pub fn new(reduction: MembraneReduction, maximum_slope: f64) -> Result<Self, ImpactError> {
+    pub fn new(mut reduction: MembraneReduction, maximum_slope: f64) -> Result<Self, ImpactError> {
         if reduction.mode_count() == 0 || reduction.mode_count() > MAX_IMPACT_MODES
             || !maximum_slope.is_finite() || maximum_slope <= 0.0 || maximum_slope >= 1.0
         {
             return Err(ImpactError::Invalid("membrane impact needs bounded modes and an explicit slope limit in (0,1)"));
         }
+        reduction.prepare_stretching_remainder();
         Ok(Self { reduction: Arc::new(reduction), maximum_slope, memory: None })
     }
 

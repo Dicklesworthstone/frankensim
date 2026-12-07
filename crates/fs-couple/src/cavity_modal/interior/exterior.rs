@@ -235,6 +235,7 @@ fn bind_openings(
         surface,
         gas,
         budget,
+        MAX_PORT_MODES,
         OpeningGeometry::Planar,
         gate,
     )
@@ -255,6 +256,7 @@ fn bind_opening_geometry(
     surface: &SpherePanels,
     gas: &GasState,
     budget: RadiationBudget,
+    maximum_ports: usize,
     geometry: OpeningGeometry<'_>,
     gate: &CancelGate,
 ) -> Result<(Vec<usize>, Vec<Aperture>), RadiationError> {
@@ -272,7 +274,7 @@ fn bind_opening_geometry(
     let count = radiating_modes.len();
     let terms = panels as u128 * count as u128 * count as u128;
     if ports.is_empty()
-        || ports.len() > MAX_PORT_MODES
+        || ports.len() > maximum_ports
         || count == 0
         || count > ports.len()
         || panels == 0

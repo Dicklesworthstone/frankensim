@@ -41,6 +41,35 @@ fn ports(face: [u32; 3]) -> [BoundaryMode; 2] {
 }
 
 #[test]
+fn sparse_pressure_capacity_is_independent_of_dense_mode_limit() {
+    use crate::acoustics::helmholtz::multiport::MAX_PORT_MODES;
+
+    let (mesh, positions) = single_tet();
+    let fe = HelmholtzFe::new(&mesh, &positions, 2, AIR).unwrap();
+    let uniform = BoundaryMode::uniform(&fe.boundary_faces()[..1]);
+    let bank = vec![uniform; MAX_SPARSE_PORT_MODES + 1];
+    let above_dense = &bank[..MAX_PORT_MODES + 1];
+    assert!(matches!(
+        InteriorMultiport::new_full(&fe, above_dense, fe.ndof(), &|| false),
+        Err(AcousticFeError::InvalidInput {
+            what: "interior port mode count outside 1..=MAX_PORT_MODES",
+        })
+    ));
+    let admitted =
+        SparseInteriorMultiport::new(&fe, &bank[..MAX_SPARSE_PORT_MODES], None, LIMITS, &|| false)
+            .unwrap();
+    assert_eq!(admitted.port_areas_m2().len(), MAX_SPARSE_PORT_MODES);
+    assert!(matches!(
+        SparseInteriorMultiport::new(&fe, &bank, None, LIMITS, &|| false),
+        Err(SparseInteriorError::Acoustic(
+            AcousticFeError::InvalidInput {
+                what: "interior port mode count outside 1..=MAX_SPARSE_PORT_MODES",
+            }
+        ))
+    ));
+}
+
+#[test]
 fn sparse_full_pressure_matches_dense_with_signed_modes_and_wall_work() {
     let (mesh, positions) = single_tet();
     let positions: Vec<_> = positions.iter().map(|x| x.map(|v| 0.1 * v)).collect();

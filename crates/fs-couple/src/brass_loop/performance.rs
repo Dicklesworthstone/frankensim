@@ -204,7 +204,7 @@ use fs_vfit::discretize::DelayedFilter;
 
 use super::bore_wall::{BELL_MAX_AZIMUTHS, BELL_MIN_AZIMUTHS, BellShellRecord, BoreWallRecord};
 use super::player_tract::TractPressure;
-use super::{BrassBlockDiag, BrassControl, BrassVoice, LipIsland, LipMode2};
+use super::{BrassBlockDiag, BrassControl, BrassVoice, LipIsland, LipMode2, LipMode2TensionPolicy};
 use crate::acoustic_realize::AcousticRealizeError;
 use crate::upstream_airway::{AirwayChain, AirwaySection, WEIBEL_SAAB_2021_TABLE_1_B_MM};
 use crate::brass_sequence::mouth::{MAX_MOUTH_FLOW_TAPS, MouthFlowConfig, modal_flow_lines, plane_flow_line};
@@ -216,7 +216,7 @@ use crate::pcm_wav::baffled::modal::{MAX_MODAL_KERNEL_TERMS, ModalOutletOptions,
 use crate::pcm_wav::baffled::openings::CircularOpening;
 use crate::pcm_wav::observation::PressureRenderer;
 use crate::render::RenderError;
-use crate::turbulence_noise::{ConstrictionNoiseCard, JetNoiseCard};
+use crate::turbulence_noise::{ConstrictionNoiseCard, ConstrictionNoiseMode, JetNoiseCard};
 
 /// First line of every lip performance file.
 pub const LIP_PERFORMANCE_SCHEMA: &str = "frankensim-lip-performance-v1";
@@ -369,7 +369,9 @@ pub struct LipDescription {
     mouth_load: Option<MouthLoadRecord>,
     jet_noise: Option<JetNoiseCard>,
     constriction_noise: Option<ConstrictionNoiseCard>,
+    constriction_noise_mode: ConstrictionNoiseMode,
     lip_mode2: Option<LipMode2>,
+    lip_mode2_tension: LipMode2TensionPolicy,
     lip_area_exponent: Option<f64>,
     lip_rim_stop: Option<super::RimStopKind>,
     /// The optional breathing bore wall (`bore_wall thin-brass`) and the provenance sentence that names whose thickness and quality factor it carries.
@@ -604,6 +606,8 @@ impl LipDescription {
         let mut mouth_load: Option<MouthLoadRecord> = None;
         let mut jet_noise: Option<JetNoiseCard> = None;
         let mut constriction_noise: Option<ConstrictionNoiseCard> = None;
+        let mut constriction_noise_mode_raw: Option<ConstrictionNoiseMode> = None;
+        let mut lip_mode2_tension_raw: Option<LipMode2TensionPolicy> = None;
         let mut ambient_words = None;
         let mut bore_gas_words = None;
         let mut segments: Vec<Segment> = Vec::new();
@@ -686,6 +690,16 @@ impl LipDescription {
                         return f.err("inverse mu must be nonzero (negative for an inward-striking mode)");
                     }
                     once(&mut lip_mode2_raw, (freq, q, inverse_mu), &f)?;
+                    f.finish()?;
+                }
+                "lip_response_mode2_tension" => {
+                    let policy = match f.word()? {
+                        "fixed" => LipMode2TensionPolicy::Fixed,
+                        "matched-ratio" => LipMode2TensionPolicy::MatchedRatio,
+                        "independent" => LipMode2TensionPolicy::Independent,
+                        _ => return f.err("expected fixed, matched-ratio, or independent"),
+                    };
+                    once(&mut lip_mode2_tension_raw, policy, &f)?;
                     f.finish()?;
                 }
                 "lip_area_exponent" => {
@@ -968,6 +982,16 @@ impl LipDescription {
                     once(&mut constriction_noise, card, &f)?;
                     f.finish()?;
                 }
+                "constriction_noise_mode" => {
+                    let mode = match f.word()? {
+                        "steady-oldham" => ConstrictionNoiseMode::SteadyOldham,
+                        "instantaneous-oldham" => ConstrictionNoiseMode::InstantaneousOldham,
+                        "stevens-shadle" => ConstrictionNoiseMode::StevensShadle,
+                        _ => return f.err("expected steady-oldham, instantaneous-oldham, or stevens-shadle"),
+                    };
+                    once(&mut constriction_noise_mode_raw, mode, &f)?;
+                    f.finish()?;
+                }
                 "microphone" => {
                     let position = [f.number()?, f.number()?, f.number()?];
                     let rings = f.count(128)? as usize;
@@ -1068,6 +1092,20 @@ impl LipDescription {
                 LipMode2::from_response(freq, q, inverse_mu, core.face_area_m2)
                     .map_err(|e| format!("lip_response_mode2 refused: {e}"))?,
             ),
+        };
+        let lip_mode2_tension = match lip_mode2_tension_raw {
+            None => LipMode2TensionPolicy::Fixed,
+            Some(_) if lip_mode2.is_none() => {
+                return Err("lip_response_mode2_tension needs a lip_response_mode2 record".into());
+            }
+            Some(policy) => policy,
+        };
+        let constriction_noise_mode = match constriction_noise_mode_raw {
+            None => ConstrictionNoiseMode::SteadyOldham,
+            Some(_) if constriction_noise.is_none() => {
+                return Err("constriction_noise_mode needs a constriction_noise record".into());
+            }
+            Some(mode) => mode,
         };
         let lip_area_exponent = match lip_area_exponent_raw {
             None => None,
@@ -1230,13 +1268,27 @@ impl LipDescription {
             mouth_load,
             jet_noise,
             constriction_noise,
+            constriction_noise_mode,
             lip_mode2,
+            lip_mode2_tension,
             lip_area_exponent,
             lip_rim_stop,
             bore_wall,
             bell_shell,
             player_tract,
         })
+    }
+
+    /// Opt-in pre-stress scaling policy for `lip_response_mode2` (`Fixed` when omitted).
+    #[must_use]
+    pub const fn lip_mode2_tension(&self) -> LipMode2TensionPolicy {
+        self.lip_mode2_tension
+    }
+
+    /// Opt-in evaluation mode for `constriction_noise` (`SteadyOldham` when omitted).
+    #[must_use]
+    pub const fn constriction_noise_mode(&self) -> ConstrictionNoiseMode {
+        self.constriction_noise_mode
     }
 
     /// Where the opt-in player tract's card pressure acts, if the file declared one ([`super::BrassVoice::with_player_tract`]).
@@ -1493,9 +1545,17 @@ impl LipDescription {
             None => voice,
         };
         let voice = match self.lip_mode2 {
-            Some(mode) => voice
-                .with_lip_mode2(mode)
-                .map_err(|e| format!("lip_response_mode2 refused: {e}"))?,
+            Some(mode) => {
+                let mut voice = voice
+                    .with_lip_mode2(mode)
+                    .map_err(|e| format!("lip_response_mode2 refused: {e}"))?;
+                if self.lip_mode2_tension != LipMode2TensionPolicy::Fixed {
+                    voice
+                        .set_lip2_tension_policy(self.lip_mode2_tension)
+                        .map_err(|e| format!("lip_response_mode2_tension refused: {e}"))?;
+                }
+                voice
+            }
             None => voice,
         };
         let voice = match self.lip_area_exponent {
@@ -1511,9 +1571,15 @@ impl LipDescription {
             None => voice,
         };
         let voice = match self.constriction_noise {
-            Some(card) => voice
-                .with_constriction_noise(card)
-                .map_err(|e| format!("constriction_noise refused: {e}"))?,
+            Some(card) => {
+                let mut voice = voice
+                    .with_constriction_noise(card)
+                    .map_err(|e| format!("constriction_noise refused: {e}"))?;
+                if self.constriction_noise_mode != ConstrictionNoiseMode::SteadyOldham {
+                    voice.set_constriction_noise_mode(self.constriction_noise_mode);
+                }
+                voice
+            }
             None => voice,
         };
         let voice = match &self.player_tract {
@@ -1687,7 +1753,16 @@ impl LipDescription {
             None => lip,
         };
         let lip = match self.lip_mode2 {
-            Some(mode) => lip.with_lip_mode2(mode).map_err(|e| format!("lip_response_mode2 refused: {e}"))?,
+            Some(mode) => {
+                let mut lip = lip
+                    .with_lip_mode2(mode)
+                    .map_err(|e| format!("lip_response_mode2 refused: {e}"))?;
+                if self.lip_mode2_tension != LipMode2TensionPolicy::Fixed {
+                    lip.set_lip2_tension_policy(self.lip_mode2_tension)
+                        .map_err(|e| format!("lip_response_mode2_tension refused: {e}"))?;
+                }
+                lip
+            }
             None => lip,
         };
         let lip = match self.lip_area_exponent {
@@ -1695,9 +1770,15 @@ impl LipDescription {
             None => lip,
         };
         let lip = match self.constriction_noise {
-            Some(card) => lip
-                .with_constriction_noise(card)
-                .map_err(|e| format!("constriction_noise refused: {e}"))?,
+            Some(card) => {
+                let mut lip = lip
+                    .with_constriction_noise(card)
+                    .map_err(|e| format!("constriction_noise refused: {e}"))?;
+                if self.constriction_noise_mode != ConstrictionNoiseMode::SteadyOldham {
+                    lip.set_constriction_noise_mode(self.constriction_noise_mode);
+                }
+                lip
+            }
             None => lip,
         };
         let lip = match &self.bore_wall {
@@ -2585,6 +2666,20 @@ mod tests {
         assert!((mode.damping_n_s_m - mode.mass_kg * omega / 11.0).abs() <= 1e-12 * mode.damping_n_s_m);
         assert_eq!(mode.sign, -1.0);
         assert!(parse("").expect("parses").lip_mode2().is_none());
+        assert_eq!(parse("").expect("parses").lip_mode2_tension(), LipMode2TensionPolicy::Fixed);
+        assert_eq!(parse("").expect("parses").constriction_noise_mode(), ConstrictionNoiseMode::SteadyOldham);
+        let ok_mat = parse("lip_response_mode2 244.5 11.0 -0.073\nlip_response_mode2_tension matched-ratio\n").expect("matched-ratio");
+        assert_eq!(ok_mat.lip_mode2_tension(), LipMode2TensionPolicy::MatchedRatio);
+        let ok_ind = parse("lip_response_mode2 244.5 11.0 -0.073\nlip_response_mode2_tension independent\n").expect("independent");
+        assert_eq!(ok_ind.lip_mode2_tension(), LipMode2TensionPolicy::Independent);
+        assert!(parse("lip_response_mode2_tension matched-ratio\n").unwrap_err().contains("lip_response_mode2"));
+        assert!(parse("lip_response_mode2 244.5 11.0 -0.073\nlip_response_mode2_tension bogus\n").is_err());
+        let ok_ss = parse("constriction_noise 7 0.009\nconstriction_noise_mode stevens-shadle\n").expect("stevens-shadle");
+        assert_eq!(ok_ss.constriction_noise_mode(), ConstrictionNoiseMode::StevensShadle);
+        let ok_io = parse("constriction_noise 7 0.009\nconstriction_noise_mode instantaneous-oldham\n").expect("instantaneous-oldham");
+        assert_eq!(ok_io.constriction_noise_mode(), ConstrictionNoiseMode::InstantaneousOldham);
+        assert!(parse("constriction_noise_mode stevens-shadle\n").unwrap_err().contains("constriction_noise"));
+        assert!(parse("constriction_noise 7 0.009\nconstriction_noise_mode bogus\n").is_err());
         for (extra, needle) in [
             ("lip_response_mode2\n", "missing field"),
             ("lip_response_mode2 244.5 11.0\n", "missing field"),

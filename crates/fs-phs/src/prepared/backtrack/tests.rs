@@ -68,6 +68,7 @@ fn full_updates_keep_reference_bits_and_driven_energy_accounting() {
                  guarded.step_into(&sys,&a,&u,0.003,&mut x,&mut y).unwrap())
             };
             assert_eq!(x,rx); assert_eq!(y,ry); assert_eq!(r,g);
+            assert_eq!(guarded.last_step_discrete_effort(), raw.last_step_discrete_effort());
             assert_eq!(guarded.backtracking_work().1,0);
             assert!(g.dissipated>=0. && g.balance_residual().abs()<1e-10); a=x;
         }
@@ -127,4 +128,46 @@ fn condensed_and_full_tangents_solve_the_same_globalized_equation() {
     assert!(r.balance_residual().abs()<1e-9 && cr.balance_residual().abs()<1e-9);
     for (x,c) in x.iter().zip(c) {assert!((x-c).abs()<1e-8);}
     assert!(condensed.linear_solve_counts().0>0);
+}
+
+#[test]
+fn exact_energy_remainder_is_evaluated_once_per_trial_and_once_for_the_ledger() {
+    use std::{cell::Cell, rc::Rc};
+
+    struct CountedQuadratic(Rc<Cell<usize>>);
+    impl Storage for CountedQuadratic {
+        fn hamiltonian(&self, x: &[f64]) -> f64 {
+            0.5 * (9.0 * x[0] * x[0] + x[1] * x[1])
+        }
+        fn gradient(&self, x: &[f64], out: &mut [f64]) {
+            out.copy_from_slice(&[9.0 * x[0], x[1]]);
+        }
+        fn midpoint_energy_remainder(&self, a: &[f64], b: &[f64], mid: &[f64]) -> Option<f64> {
+            self.0.set(self.0.get() + 1);
+            Some((0..2).map(|i| {
+                0.5 * [9.0, 1.0][i] * (b[i] - a[i]) * ((a[i] - mid[i]) + (b[i] - mid[i]))
+            }).sum())
+        }
+    }
+
+    let calls = Rc::new(Cell::new(0));
+    let sys = PortHamiltonian::new(
+        2, 1, vec![0., 1., -1., 0.], vec![0., 0., 0., 0.7], vec![0., 1.],
+        Box::new(CountedQuadratic(Rc::clone(&calls))),
+    ).unwrap();
+    let mut work = StepWorkspace::new(&sys).unwrap();
+    work.set_backtracking_limit(8).unwrap();
+    let mut next = [0.0; 2];
+    let mut output = [0.0];
+    let tangent = |_: &[f64], d: &[f64], out: &mut [f64]| {
+        out.copy_from_slice(&[9.0 * d[0], d[1]]);
+        true
+    };
+    let record = work.step_into_analytic(
+        &sys, &[0.2, -0.4], &[0.8], 0.003, &mut next, &mut output, &tangent,
+    ).unwrap();
+    let attempts = work.backtracking_work().0;
+    assert!(attempts > 0);
+    assert_eq!(calls.get(), attempts + 1);
+    assert!(record.balance_residual().abs() < 1e-12);
 }

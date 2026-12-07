@@ -5,7 +5,10 @@
 use super::{MeridianCavity, ImpactError, invalid};
 use crate::vibroacoustic::{CavityModes, StructuralModes, assemble_coupling};
 use fs_exec::CancelGate;
+use fs_la::subspace::{LinearSubspace, SubspaceError};
 use fs_plate::{ModePair, shell::head::TensionedDisk};
+
+mod static_mass;
 
 /// Which end of the ordered meridian is covered by the film.
 #[derive(Clone, Copy, Debug)]
@@ -27,7 +30,7 @@ pub struct DiskPort {
 #[derive(Clone, Copy, Debug)]
 pub struct InterfaceBudget {
     pub maximum_points: usize,
-    /// Bounds (structural modes + pressure modes) times quadrature points.
+    /// Bounds the overlap and optional static-mass quadrature terms.
     pub maximum_terms: usize,
 }
 
@@ -37,6 +40,46 @@ pub struct InterfaceBudget {
 pub struct EndDiskInterface {
     pub cavity: CavityModes,
     pub overlaps: Vec<f64>,
+}
+
+impl EndDiskInterface {
+    /// Re-express pressure work in a caller-admitted structural basis. Apply
+    /// the same lift to the structural energy and all other structural ports.
+    /// Use the original pressure basis to evaluate field shapes and norms.
+    pub fn project_structural(mut self, lift: &LinearSubspace, gate: &CancelGate)
+        -> Result<Self, ImpactError>
+    {
+        let count = self.cavity.omegas.len();
+        let physical = lift.physical_dimension();
+        let reduced = lift.dimension();
+        if gate.is_requested() { return Err(ImpactError::Cancelled); }
+        if count == 0 || reduced == 0 || physical.checked_mul(count) != Some(self.overlaps.len()) {
+            return Err(invalid("end disk overlaps do not match the structural lift"));
+        }
+        let mut overlaps = vec![0.0; reduced * count];
+        let mut force = vec![0.0; physical];
+        for pressure in 0..count {
+            for (i, value) in force.iter_mut().enumerate() {
+                *value = self.overlaps[i*count+pressure];
+            }
+            let projected = lift.project(&force, || gate.is_requested()).map_err(|error| match error {
+                SubspaceError::Cancelled => ImpactError::Cancelled,
+                other => ImpactError::Owner(other.to_string()),
+            })?;
+            for (i, value) in projected.into_iter().enumerate() {
+                overlaps[i*count+pressure] = value;
+            }
+        }
+        if gate.is_requested() { return Err(ImpactError::Cancelled); }
+        self.overlaps = overlaps;
+        Ok(self)
+    }
+}
+
+struct DiskQuadrature {
+    positions: Vec<[f64; 3]>,
+    areas: Vec<f64>,
+    structure: StructuralModes,
 }
 
 impl MeridianCavity {
@@ -49,6 +92,29 @@ impl MeridianCavity {
     pub fn end_disk_interface(&self, film: &TensionedDisk, modes: &[ModePair],
         port: DiskPort, budget: InterfaceBudget, gate: &CancelGate)
         -> Result<EndDiskInterface, ImpactError>
+    {
+        let disk = self.end_disk_quadrature(film,modes,port,budget,gate)?;
+        self.integrate_end_disk(disk,budget,gate)
+    }
+
+    /// Return the pressure interface and low-frequency added mass from the
+    /// omitted pressure modes, with constant compression in the interface.
+    /// The row-major, dimensionless mass uses the same structural addresses as
+    /// the overlaps. The result is for one moving disk; a joint static solve
+    /// would also need the cross terms between disks.
+    pub fn end_disk_with_residual_mass(&self, film: &TensionedDisk, modes: &[ModePair],
+        port: DiskPort, budget: InterfaceBudget, gate: &CancelGate)
+        -> Result<(EndDiskInterface, Vec<f64>), ImpactError>
+    {
+        let disk = self.end_disk_quadrature(film,modes,port,budget,gate)?;
+        let mass = self.residual_disk_mass(&disk,budget.maximum_terms,gate)?;
+        let interface = self.integrate_end_disk(disk,budget,gate)?;
+        Ok((interface,mass))
+    }
+
+    fn end_disk_quadrature(&self, film: &TensionedDisk, modes: &[ModePair],
+        port: DiskPort, budget: InterfaceBudget, gate: &CancelGate)
+        -> Result<DiskQuadrature, ImpactError>
     {
         if gate.is_requested() { return Err(ImpactError::Cancelled); }
         let station = match port.end {
@@ -97,11 +163,16 @@ impl MeridianCavity {
                 }
             }
         }
-        let cavity = self.sample(&positions, budget.maximum_terms, gate)?;
         let mut omegas = vec![0.0;port.structural_modes];
         for (j,m) in modes.iter().enumerate() { omegas[port.first_mode+j] = m.lambda.sqrt(); }
         let structure = StructuralModes { omegas, shapes, loss_factor: 0.0 };
-        let overlaps = assemble_coupling(&structure, &cavity, &areas)
+        Ok(DiskQuadrature { positions, areas, structure })
+    }
+    fn integrate_end_disk(&self, disk: DiskQuadrature, budget: InterfaceBudget, gate: &CancelGate)
+        -> Result<EndDiskInterface, ImpactError>
+    {
+        let cavity = self.sample(&disk.positions, budget.maximum_terms, gate)?;
+        let overlaps = assemble_coupling(&disk.structure, &cavity, &disk.areas)
             .map_err(|e| ImpactError::Owner(e.to_string()))?;
         if gate.is_requested() { return Err(ImpactError::Cancelled); }
         Ok(EndDiskInterface { cavity, overlaps })

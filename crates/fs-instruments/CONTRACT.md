@@ -22,6 +22,22 @@ output changes.
 - **`bar_strike`:** struck-bar modal/BEM/tube engine (`bar`, `card`, `description`,
   `observer`, `radiation`, `render`, `resonator`, `tube`, `Structure`, `Strike`,
   `structure`, `strike`, and `run_cli(args)`).
+- **`room`:** deterministic 3-D Allen–Berkley image-source room & spaced stereo
+  microphone **audition-only** observer (`RoomSpec`, `BellDirectivity`, `MicPolar`,
+  `RoomImpulse`, `RoomReceipt`, `compute_room_impulse`, `generate_late_tail`,
+  `accumulate_stereo_stem`, `mix_ensemble_stereo`; bead `frankensim-brass-realism-qbn7x.2`).
+- **`mutes`:** strictly passive physical brass mute geometry models & moving
+  hand/plunger bell-load interpolator exporting to `fs_duct::TabulatedLoad`
+  (`StraightMuteSpec`, `CupMuteSpec`, `HarmonMuteSpec`, `HandBellSpec`,
+  `MovingBellLoad`; bead `frankensim-brass-realism-qbn7x.3`).
+- **`valve_port`:** physical half-valve moving-port circular-lens overlap area,
+  quasi-steady Borda–Carnot pressure drop, transient series inertance/resistance,
+  seeded port turbulence (`ValvePortNoise`), and energy-bounded felt-stop impulse
+  (`ValvePortSpec`; bead `frankensim-brass-realism-qbn7x.7`).
+- **`breath_noise`:** deterministic **player-channel / audition-only** upstream
+  inspiration noise (`PlayerBreathNoise`, `BreathWindow`, `BreathNoiseSpec`,
+  `BreathReceipt { player_channel: true, audition_only: true }`; bead
+  `frankensim-brass-realism-qbn7x.5`).
 
 ## Invariants
 
@@ -70,3 +86,10 @@ or `Cx` cancellation checkpoints and abort cleanly when tripped.
   acoustic grade, calibration status, or kernel-composition status; full replacement by
   declarative `fs-system` `Component` graphs remains tracked under `3gc12.12.5`.
 - `material_strings`, `grand_piano`, and `percussion` remain pending later `.10.1` slices.
+- `room` and `breath_noise` produce **audition-only** stereo/player-channel signals
+  (`audition_only == true`) and MUST NOT replace calibrated anechoic physical pressure
+  inside `data/instruments/grade-ledger.jsonl`.
+- Nominal convenience constructors in `mutes` and `valve_port` are explicitly labelled
+  `authored-estimate` textbook scales (not measured proprietary hardware scans), and
+  `MovingBellLoad` convex interpolation guarantees passivity (`Re(Z) >= 0`) without claiming
+  full 3-D acoustic boundary-element diffraction accuracy at arbitrary hand angles.

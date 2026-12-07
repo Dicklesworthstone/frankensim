@@ -954,3 +954,32 @@ fn the_second_lip_mode_on_the_nonlinear_bore_runs_only_at_unit_tension_and_names
     let refusal = tensioned.with_lip_mode2(embouchure_7_mode2()).err().expect("added after a tension change");
     assert!(refusal.contains("lip_response_mode2"), "{refusal}");
 }
+
+#[test]
+fn nonlinear_second_lip_mode_opt_in_policies_preserve_state_and_close_tension_work() {
+    use super::super::LipMode2TensionPolicy;
+    let mode2 = embouchure_7_mode2();
+    let mut matched = rows_lip(None, Some(mode2));
+    matched.set_lip2_tension_policy(LipMode2TensionPolicy::MatchedRatio).unwrap();
+    let q1 = 1.8e-4;
+    let q2 = -1.2e-4;
+    matched.lip_state = vec![q1, 0.5e-5];
+    matched.lip2.as_mut().unwrap().state = vec![q2, -1.0e-5];
+    matched.apply(BrassControl::SetLipTension(1.3)).unwrap();
+    assert_eq!(matched.lip_state, vec![q1, 0.5e-5]);
+    assert_eq!(matched.lip2.as_ref().unwrap().state, vec![q2, -1.0e-5]);
+    let w = matched.lip_tension_work_j();
+    let exp_w1 = 0.5 * matched.lip.stiffness_n_m * (1.3 * 1.3 - 1.0) * q1 * q1;
+    let exp_w2 = 0.5 * mode2.stiffness_n_m * (1.3 * 1.3 - 1.0) * q2 * q2;
+    assert!((w[0] - exp_w1).abs() <= 1e-13);
+    assert!((w[1] - exp_w2).abs() <= 1e-13);
+
+    let mut indep = rows_lip(None, Some(mode2));
+    indep.set_lip2_tension_policy(LipMode2TensionPolicy::Independent).unwrap();
+    indep.lip2.as_mut().unwrap().state = vec![q2, 0.0];
+    indep.apply(BrassControl::SetLipTension(1.15)).unwrap();
+    assert_eq!(indep.lip2.as_ref().unwrap().tension, 1.0);
+    indep.apply(BrassControl::SetLip2Tension(1.4)).unwrap();
+    let exp_w2_indep = 0.5 * mode2.stiffness_n_m * (1.4 * 1.4 - 1.0) * q2 * q2;
+    assert!((indep.lip_tension_work_j()[1] - exp_w2_indep).abs() <= 1e-13);
+}

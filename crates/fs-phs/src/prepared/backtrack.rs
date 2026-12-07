@@ -1,10 +1,10 @@
 //! Bounded globalization of the existing Newton equation, not another stepper.
-use super::{StepWorkspace, PhsError, PreparedStepError, PortHamiltonian,
+use super::{StepWorkspace, PhsError, PreparedStepError, PortHamiltonian, ResidualEvaluation,
     dimensions, residual_into, dissipation::Dissipation};
 
 impl StepWorkspace {
-    /// Opt into residual-decreasing Newton updates. Zero retains the original
-    /// undamped traversal, including its callback count and arithmetic order.
+    /// Opt into residual-decreasing Newton updates. Zero takes each undamped
+    /// update without a line-search trial.
     /// Otherwise try alpha=1,1/2,...,2^-halvings (at most 17 residual evaluations
     /// per Newton update). Iteration limits and both convergence thresholds are
     /// unchanged. A failed search uses the original stagnation admission.
@@ -30,29 +30,30 @@ impl StepWorkspace {
         &mut self, sys: &PortHamiltonian, x0: &[f64], dt: f64,
         current_norm: f64, tolerance: f64, dissipation: Option<Dissipation<'_>>,
         poll: &mut F,
-    ) -> Result<bool, PreparedStepError>
+    ) -> Result<Option<ResidualEvaluation>, PreparedStepError>
     where F: FnMut() -> Result<(), PreparedStepError> {
         let mut alpha = 1.0;
         for halving in 0..=self.backtracking_halvings {
             poll()?;
             for i in 0..self.n { self.trial[i] = self.x[i] - alpha*self.delta[i]; }
             self.backtracking_work.0 = self.backtracking_work.0.saturating_add(1);
-            let trial_norm = residual_into(sys, x0, &self.trial, &self.forcing, dt,
+            let evaluation = residual_into(sys, x0, &self.trial, &self.forcing, dt,
                 &self.flow, &mut self.midpoint, &mut self.effort, &mut self.plus,
                 dissipation, &mut self.nonlinear_loss, &mut self.nonlinear_power)?;
             // Infinity-norm Armijo decrease; same norm/units as Newton admission.
             // Already converged finite candidates need not prove more decrease.
-            if trial_norm <= (1.0 - 1.0e-4*alpha)*current_norm || trial_norm <= tolerance {
+            if evaluation.norm <= (1.0 - 1.0e-4*alpha)*current_norm || evaluation.norm <= tolerance {
                 poll()?;
                 self.x.copy_from_slice(&self.trial);
+                self.residual.copy_from_slice(&self.plus);
                 if halving > 0 {
                     self.backtracking_work.1 = self.backtracking_work.1.saturating_add(1);
                 }
-                return Ok(true);
+                return Ok(Some(evaluation));
             }
             alpha *= 0.5;
         }
-        Ok(false)
+        Ok(None)
     }
 }
 

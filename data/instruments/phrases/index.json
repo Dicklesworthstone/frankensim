@@ -1,0 +1,1037 @@
+{
+  "schema": "frankensim.instrument-phrases.v1",
+  "bead": "frankensim-irp-v5-instrument-realism-pexfp.12",
+  "source_manifest": "data/instruments/references.json",
+  "policy": "Audio stays off-repo (FRANKENSIM_REFERENCE_DIR / IRP_UIOWA_WAV48). Every reference without committed sha256 + segment_times_s refuses grading with ReferenceNotFrozen; every unlicensed/missing reference is marked BLOCKED and refuses with ReferenceBlocked.",
+  "families": {
+    "clarinet": [
+      {
+        "phrase_id": "clarinet-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-bbclarinet-bbclar-mf-c4b4",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Woodwinds/Bbclarinet/BbClar.mf.C4B4.aiff",
+          "sha256": "8067fcdd3270b4f14f3b47f2580967d80bea936eefb72a4821bad575bfa10829",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": null,
+          "range": "C4B4",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "clarinet-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "clarinet-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "clarinet-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "oboe": [
+      {
+        "phrase_id": "oboe-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-oboe-oboe-mf-bb3b3",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Woodwinds/oboe/Oboe.mf.Bb3B3.aiff",
+          "sha256": "77fb9d8a310d9d3ccdbbe1bd4be01228ffd3913eedf3f9ae3923bbb246c7ef3a",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": null,
+          "range": "Bb3B3",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "oboe-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "oboe-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "oboe-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "bassoon": [
+      {
+        "phrase_id": "bassoon-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-bassoon-bassoon-mf-bb1b1",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Woodwinds/bassoon/Bassoon.mf.Bb1B1.aiff",
+          "sha256": "933e1e3b3bc66c085753f48bf613c563a3c52fbd8e0fcec399c9f1dfe210b193",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": null,
+          "range": "Bb1B1",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "bassoon-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "bassoon-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "bassoon-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "saxophone": [
+      {
+        "phrase_id": "saxophone-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-altosaxophone-altosax-novib-mf-c4b4",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Woodwinds/altosaxophone/AltoSax.NoVib.mf.C4B4.aiff",
+          "sha256": "ddbd1ac97adcc68bf89c14c6fea621a841a29d79c8a2629b3f3f42f3c9e7a34a",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": "NoVib",
+          "range": "C4B4",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "saxophone-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "saxophone-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "saxophone-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "flute": [
+      {
+        "phrase_id": "flute-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-flute-flute-nonvib-mf-b3b4",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Woodwinds/flute/Flute.nonvib.mf.B3B4.aiff",
+          "sha256": "8f6e07a5b3988960c333397cac94b13d9ee5fe782a5824aee7efabce96e5ece4",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat-distance-unstated",
+          "dynamic": "mf",
+          "articulation": "nonvib",
+          "range": "B3B4",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "flute-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "flute-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "flute-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "recorder": [
+      {
+        "phrase_id": "recorder-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "recorder-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "recorder-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "recorder-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "organ": [
+      {
+        "phrase_id": "organ-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "organ-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "organ-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "organ-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "trumpet": [
+      {
+        "phrase_id": "trumpet-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-bbtrumpet-trumpet-novib-mf-c4b4",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Brass/Bbtrumpet/Trumpet.novib.mf.C4B4.aiff",
+          "sha256": "16e6a4941548ab716e7499cb7264df9fc04fa2c41a84077eab457115df74d972",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": "novib",
+          "range": "C4B4",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "trumpet-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "trumpet-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "trumpet-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "horn": [
+      {
+        "phrase_id": "horn-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-frenchhorn-horn-mf-bb1b1",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Brass/frenchhorn/Horn.mf.Bb1B1.aiff",
+          "sha256": "07564f5ea6e94bcf2276e0752cf9b9cd69e4779035604a60809825a61a0b0aaa",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": null,
+          "range": "Bb1B1",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "horn-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "horn-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "horn-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "trombone": [
+      {
+        "phrase_id": "trombone-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-tenortrombone-tenortrombone-mf-c3b3",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Brass/tenortrombone/TenorTrombone.mf.C3B3.aiff",
+          "sha256": "d6953bb0ba45a3f6e5df33084acf1bfa86638e50250f357ab7b8643f9f6da790",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": null,
+          "range": "C3B3",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "trombone-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "trombone-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "trombone-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "tuba": [
+      {
+        "phrase_id": "tuba-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-tuba-tuba-mf-c1b1",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Brass/tuba/Tuba.mf.C1B1.aiff",
+          "sha256": "44e81dfb65c6c47cceaef5695417c735b4297b5c56ef3b14abf363dabb713fb3",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-earthworks-2003",
+          "dynamic": "mf",
+          "articulation": null,
+          "range": "C1B1",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "tuba-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": "data/instruments/descriptions/tuba/ballad-phrase.example.json",
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "tuba-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "tuba-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "violin": [
+      {
+        "phrase_id": "violin-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-violin-violin-arco-mf-sula-a4b4",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/violin/Violin.arco.mf.sulA.A4B4.aiff",
+          "sha256": "d314f949de13cd2326e539131e59d8c63fd9c044bc1000baac0684b0d5c3b57b",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": "arco.sulA",
+          "range": "A4B4",
+          "segment_times_s": null,
+          "real_vs_real_pair": {
+            "reference_id": "uiowa-violin2012-violin-arco-mf-sula-a4b4-mono",
+            "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/violin2012/Violin.arco.mf.sulA.A4B4.mono.aif",
+            "sha256": "66783171f197e0d74e2b88c74343b6f3573efed45054426c67702444c4ab60ac",
+            "licence": "uiowa-mis",
+            "chain": "uiowa-mis-qtc40-2011",
+            "range": "A4B4"
+          }
+        }
+      },
+      {
+        "phrase_id": "violin-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "violin-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "violin-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "viola": [
+      {
+        "phrase_id": "viola-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-viola-viola-arco-sula-mf-a4b4",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/viola/Viola.arco.sulA.mf.A4B4.aiff",
+          "sha256": "53bcbf77a8b92d7cca0bc4bc58e242bfe14ef5b1d866b3e9d32fca74594b2284",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-adat",
+          "dynamic": "mf",
+          "articulation": "arco.sulA",
+          "range": "A4B4",
+          "segment_times_s": null,
+          "real_vs_real_pair": {
+            "reference_id": "uiowa-viola2012-viola-arco-sula-mf-a4b4-mono",
+            "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/viola2012/Viola.arco.sulA.mf.A4B4.mono.aif",
+            "sha256": "177fbf375b272ba5495f74deaa457cac99eb03cad71bbdfc0eb1ad39c47ac98e",
+            "licence": "uiowa-mis",
+            "chain": "uiowa-mis-qtc40-2011",
+            "range": "A4B4"
+          }
+        }
+      },
+      {
+        "phrase_id": "viola-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "viola-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "viola-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "cello": [
+      {
+        "phrase_id": "cello-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-cello-cello-arco-mf-sula-a3b3",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/cello/Cello.arco.mf.sulA.A3B3.aiff",
+          "sha256": "59d2457357d62df927a0b4ff80e685df8c8b028386322576ac3efa562c61bf9c",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": "arco.sulA",
+          "range": "A3B3",
+          "segment_times_s": null,
+          "real_vs_real_pair": {
+            "reference_id": "uiowa-cello2012-cello-arco-mf-sula-a3ab4-mono",
+            "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/cello2012/Cello.arco.mf.sulA.A3Ab4.mono.aif",
+            "sha256": "4bc5e3aa03a2fbf572512945b1e60faa51f636f9d73bb8330c1a5cfd04d790c6",
+            "licence": "uiowa-mis",
+            "chain": "uiowa-mis-qtc40-2011",
+            "range": "A3Ab4"
+          }
+        }
+      },
+      {
+        "phrase_id": "cello-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "cello-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "cello-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "double-bass": [
+      {
+        "phrase_id": "double-bass-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-doublebass-bass-arco-mf-sula-a1b1",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/doublebass/Bass.arco.mf.sulA.A1B1.aiff",
+          "sha256": "4300fad3045d8490e85dd4b734cae766958a6e8ae359b6feefc1618975a0a263",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-km84-dat",
+          "dynamic": "mf",
+          "articulation": "arco.sulA",
+          "range": "A1B1",
+          "segment_times_s": null,
+          "real_vs_real_pair": {
+            "reference_id": "uiowa-doublebass2012-bass-arco-sula-mf-a1b1-mono",
+            "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/doublebass2012/Bass.arco.sulA.mf.A1B1.mono.aif",
+            "sha256": "f0c8ddb345f23ca48e0b7dd7ff60ece5fd9d744d36d188a9058732cdddc523b0",
+            "licence": "uiowa-mis",
+            "chain": "uiowa-mis-qtc40-2011",
+            "range": "A1B1"
+          }
+        }
+      },
+      {
+        "phrase_id": "double-bass-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "double-bass-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "double-bass-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "guitar": [
+      {
+        "phrase_id": "guitar-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-guitar-guitar-mf-sul-e-c5b5-mono",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Piano_Other/guitar/Guitar.mf.sul_E.C5B5.mono.aif",
+          "sha256": "eb107a42ac344d186c52ab82d4d668697045a23c48972728d3fd31f0f85ed1ec",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-qtc40-2011",
+          "dynamic": "mf",
+          "articulation": "sul_E",
+          "range": "C5B5",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "guitar-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "guitar-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "guitar-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "guitar-steel": [
+      {
+        "phrase_id": "guitar-steel-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": "data/instruments/descriptions/guitar-steel/seagull-s6-arpeggio-open.material-strings",
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "guitar-steel-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "guitar-steel-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": "data/instruments/descriptions/guitar-steel/seagull-s6-strum-open.material-strings",
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "guitar-steel-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "marimba": [
+      {
+        "phrase_id": "marimba-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-marimba-marimba-yarn-mf-c2b2",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/Marimba/Marimba.yarn.mf.C2B2.aif",
+          "sha256": "a9d60b4c1b7ce56a172812bd1e8466cddb121cf855415668f08b13c759a8288d",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-qtc40-2013-stereo",
+          "dynamic": "mf",
+          "articulation": "yarn",
+          "range": "C2B2",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "marimba-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "marimba-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "marimba-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "vibraphone": [
+      {
+        "phrase_id": "vibraphone-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-vibraphone-vibraphone-sustain-mf-c4b4",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/Vibraphone/Vibraphone.sustain.mf.C4B4.aif",
+          "sha256": "ca311594e031bb877c52190f59c3612889471c81e72f0afce20203ff1c0eaff4",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-qtc40-2013-stereo",
+          "dynamic": "mf",
+          "articulation": "sustain",
+          "range": "C4B4",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "vibraphone-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "vibraphone-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "vibraphone-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "xylophone": [
+      {
+        "phrase_id": "xylophone-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": {
+          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "reference_id": "uiowa-xylophone-xylophone-hardrubber-mf-c5b5",
+          "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/Xylophone/xylophone.hardrubber.mf.C5B5.aif",
+          "sha256": "5c4b667c35ea9f787b3d6e4ff3c2375c19f99593f8518f00564e8215b12cf2aa",
+          "licence": "uiowa-mis",
+          "chain": "uiowa-mis-qtc40-2013-stereo",
+          "dynamic": "mf",
+          "articulation": "hardrubber",
+          "range": "C5B5",
+          "segment_times_s": null
+        }
+      },
+      {
+        "phrase_id": "xylophone-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "xylophone-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "xylophone-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (no licensed frozen multi-note phrase reference; requires TU Berlin anechoic license M8-W6b or owner recording)"
+      }
+    ],
+    "timpani": [
+      {
+        "phrase_id": "timpani-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "timpani-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "timpani-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "timpani-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "snare": [
+      {
+        "phrase_id": "snare-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "snare-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "snare-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "snare-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "kit": [
+      {
+        "phrase_id": "kit-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "kit-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "kit-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "kit-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "voice": [
+      {
+        "phrase_id": "voice-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "voice-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "voice-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "voice-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "duduk": [
+      {
+        "phrase_id": "duduk-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "duduk-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "duduk-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "duduk-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "tin-whistle": [
+      {
+        "phrase_id": "tin-whistle-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "tin-whistle-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "tin-whistle-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "tin-whistle-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ],
+    "pan-pipes": [
+      {
+        "phrase_id": "pan-pipes-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "pan-pipes-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "pan-pipes-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      },
+      {
+        "phrase_id": "pan-pipes-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "held-out",
+        "performance_path": null,
+        "reference": "BLOCKED (family has no licensed phrase reference in data/instruments/references.json; requires M8-W6b or owner recording)"
+      }
+    ]
+  }
+}

@@ -9,4 +9,8 @@
 #![allow(missing_docs)]
 
 pub mod bar_strike;
+pub mod breath_noise;
 pub mod kettle;
+pub mod mutes;
+pub mod room;
+pub mod valve_port;

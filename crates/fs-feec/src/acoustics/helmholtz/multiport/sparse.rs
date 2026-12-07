@@ -9,7 +9,7 @@
 use super::super::boundary_layer::{
     BoundaryLayerGeometry, BoundaryLayerPower, BoundaryLayerTransport, wall_forms,
 };
-use super::{BoundaryMode, InteriorPortResponse, MAX_PORT_MODES, finite, invalid};
+use super::{BoundaryMode, InteriorPortResponse, finite, invalid};
 use crate::acoustics::helmholtz::{AcousticFeError, HelmholtzFe};
 use fs_math::c64::C64;
 use fs_sparse::direct::{
@@ -19,6 +19,9 @@ use fs_sparse::{Coo, Csr};
 
 mod scattering;
 pub use scattering::PreparedSparseScattering;
+
+/// Maximum spatial port count in a full sparse pressure solve.
+pub const MAX_SPARSE_PORT_MODES: usize = 256;
 
 /// Sparse factor limits and the original pressure-coordinate ceiling.
 /// The limits bound native matrix work and payload. Mesh storage and process
@@ -153,8 +156,10 @@ impl<'f, 'c> SparseInteriorMultiport<'f, 'c> {
         if fe.ndof() == 0 || fe.ndof() > limits.max_pressure_dofs {
             return Err(invalid("sparse full pressure exceeds its declared DOF cap").into());
         }
-        if ports.is_empty() || ports.len() > MAX_PORT_MODES {
-            return Err(invalid("interior port mode count outside 1..=MAX_PORT_MODES").into());
+        if ports.is_empty() || ports.len() > MAX_SPARSE_PORT_MODES {
+            return Err(
+                invalid("interior port mode count outside 1..=MAX_SPARSE_PORT_MODES").into(),
+            );
         }
         if limits.max_factor_bytes == 0
             || !limits.residual_tolerance.is_finite()
