@@ -1002,21 +1002,14 @@ fn solve_warm_steady_state(
         st
     };
 
-    let solve_p_chest = |p_ext: f64, t_hp_eff: f64, eta_hp: f64| -> f64 {
-        let mut lo = (p_ext * 1.0001).min(live_st.p_pa * 0.9999);
-        let mut hi = live_st.p_pa * 0.999999;
-        let f = |pch: f64| {
-            let mv = eval_valve(hp_valve_c, live_st.p_pa, live_st.h_j_kg, pch, live_st.h_j_kg, cv_lift)
-                .m_dot_kg_s;
-            let ms = eval_stage(hp_stages_c, pch, live_st.h_j_kg, p_ext, 3.0e6, t_hp_eff, eta_hp)
-                .m_dot_kg_s;
-            mv - ms
-        };
+    // Illinois-modified regula falsi on 1D strictly decreasing monotone f(x) in [lo, hi].
+    let solve_monotone_1d = |mut lo: f64, mut hi: f64, f: &dyn Fn(f64) -> f64| -> f64 {
         let mut f_lo = f(lo);
         let mut f_hi = f(hi);
+        let mut last_side = 0i8;
         let mut x = 0.5 * (lo + hi);
-        for _ in 0..44 {
-            if (hi - lo) <= 1.0e-11 * hi.max(1.0) {
+        for _ in 0..32 {
+            if (hi - lo) <= 1.0e-10 * hi.max(1.0) {
                 break;
             }
             let cand = if (f_hi - f_lo).abs() > 1.0e-18 {
@@ -1024,81 +1017,74 @@ fn solve_warm_steady_state(
             } else {
                 0.5 * (lo + hi)
             };
-            x = if cand > lo + 0.05 * (hi - lo) && cand < hi - 0.05 * (hi - lo) {
+            x = if cand > lo && cand < hi {
                 cand
             } else {
                 0.5 * (lo + hi)
             };
             let fx = f(x);
-            if fx.abs() < 1.0e-12 {
+            if fx.abs() < 1.0e-10 {
                 return x;
             }
             if fx > 0.0 {
                 lo = x;
                 f_lo = fx;
+                if last_side == 1 {
+                    f_hi *= 0.5;
+                }
+                last_side = 1;
             } else {
                 hi = x;
                 f_hi = fx;
+                if last_side == -1 {
+                    f_lo *= 0.5;
+                }
+                last_side = -1;
             }
         }
         x
     };
 
+    let solve_p_chest = |p_ext: f64| -> f64 {
+        let lo = (p_ext * 1.0001).min(live_st.p_pa * 0.9999);
+        let hi = live_st.p_pa * 0.999999;
+        solve_monotone_1d(lo, hi, &|pch| {
+            let mv = eval_valve(hp_valve_c, live_st.p_pa, live_st.h_j_kg, pch, live_st.h_j_kg, cv_lift)
+                .m_dot_kg_s;
+            let st_ch = eval_ph(pch, live_st.h_j_kg);
+            let ms = crate::steam::stodola_mass_flow(
+                hp_stages_c.k_stodola_m2,
+                pch,
+                st_ch.v_m3_kg,
+                p_ext,
+                hp_stages_c.r_crit,
+            );
+            mv - ms
+        })
+    };
+
     let solve_p_ext =
-        |p_cond: f64, t_hp_eff: f64, t_ip_eff: f64, eta_hp: f64, eta_iplp: f64| -> (f64, f64) {
-            let mut lo = (p_cond * 2.0).max(5.0e4);
-            let mut hi = live_st.p_pa * 0.85;
-            let eval_res = |pex: f64| {
-                let pch = solve_p_chest(pex, t_hp_eff, eta_hp);
+        |p_cond: f64, t_hp_eff: f64, eta_hp: f64| -> (f64, f64) {
+            let lo = (p_cond * 2.0).max(5.0e4);
+            let hi = live_st.p_pa * 0.85;
+            let pex = solve_monotone_1d(lo, hi, &|pex| {
+                let pch = solve_p_chest(pex);
                 let hp_s =
                     eval_stage(hp_stages_c, pch, live_st.h_j_kg, pex, 3.0e6, t_hp_eff, eta_hp);
                 let m_ext =
                     eval_valve(ext_valve_c, pex, hp_s.h_out_j_kg, p_ext_hdr, 2.95e6, ext_lift)
                         .m_dot_kg_s;
-                let m_lp = eval_stage(
-                    ip_lp_stages_c,
+                let st_ex = eval_ph(pex, hp_s.h_out_j_kg);
+                let m_lp = crate::steam::stodola_mass_flow(
+                    ip_lp_stages_c.k_stodola_m2,
                     pex,
-                    hp_s.h_out_j_kg,
+                    st_ex.v_m3_kg,
                     p_cond,
-                    2.57e6,
-                    t_ip_eff,
-                    eta_iplp,
-                )
-                .m_dot_kg_s;
-                (pch, hp_s.m_dot_kg_s - m_ext - m_lp)
-            };
-            let (_, mut f_lo) = eval_res(lo);
-            let (_, mut f_hi) = eval_res(hi);
-            let mut pex = 0.5 * (lo + hi);
-            let mut pch = live_st.p_pa * 0.85;
-            for _ in 0..44 {
-                if (hi - lo) <= 1.0e-11 * hi.max(1.0) {
-                    break;
-                }
-                let cand = if (f_hi - f_lo).abs() > 1.0e-18 {
-                    lo - f_lo * (hi - lo) / (f_hi - f_lo)
-                } else {
-                    0.5 * (lo + hi)
-                };
-                pex = if cand > lo + 0.05 * (hi - lo) && cand < hi - 0.05 * (hi - lo) {
-                    cand
-                } else {
-                    0.5 * (lo + hi)
-                };
-                let (c_pch, fx) = eval_res(pex);
-                pch = c_pch;
-                if fx.abs() < 1.0e-12 {
-                    return (pch, pex);
-                }
-                if fx > 0.0 {
-                    lo = pex;
-                    f_lo = fx;
-                } else {
-                    hi = pex;
-                    f_hi = fx;
-                }
-            }
-            (pch, pex)
+                    ip_lp_stages_c.r_crit,
+                );
+                hp_s.m_dot_kg_s - m_ext - m_lp
+            });
+            (solve_p_chest(pex), pex)
         };
 
     let mut temps = t_seed;
@@ -1108,25 +1094,21 @@ fn solve_warm_steady_state(
     let mut p_chest = 9.6e6_f64;
     let mut p_ext = 1.35e6_f64;
 
-    for _outer in 0..10 {
+    for _outer in 0..8 {
         let prev_pc = p_cond;
         let t_hp_eff = thermal_c.hp_effective_wall_k(&temps);
         let t_ip_eff = thermal_c.ip_effective_wall_k(&temps);
         let t_lph = temps[TH_LP_HOOD];
 
         // 1a. Solve steady chest & extraction pressures at current condenser vacuum.
-        let (pch, pex) = solve_p_ext(p_cond, t_hp_eff, t_ip_eff, eta_hp, eta_iplp);
+        let (pch, pex) = solve_p_ext(p_cond, t_hp_eff, eta_hp);
         p_chest = pch;
         p_ext = pex;
         let hp_s =
             eval_stage(hp_stages_c, p_chest, live_st.h_j_kg, p_ext, 3.0e6, t_hp_eff, eta_hp);
 
-        // 1b. Solve condenser vacuum pressure matching steady enthalpy rejection
-        //     m_lp*(h_out - h_f) = q_cond + q_hood (LP section is choked at nominal vacuum).
-        let mut lo_c = 2_000.0_f64.ln();
-        let mut hi_c = 1.2e5_f64.ln();
-        for _ in 0..42 {
-            let mid_c = 0.5 * (lo_c + hi_c);
+        // 1b. Solve condenser vacuum pressure matching steady enthalpy rejection.
+        let ln_pc = solve_monotone_1d(2_000.0_f64.ln(), 1.2e5_f64.ln(), &|mid_c| {
             let pc = mid_c.exp();
             let lp_s = eval_stage(
                 ip_lp_stages_c,
@@ -1151,14 +1133,9 @@ fn solve_warm_steady_state(
                 .0;
             let (q_hood, _, _) =
                 condenser_c.hood_convection_partials(lp_s.m_dot_kg_s, t_sat, t_lph);
-            let res = lp_s.m_dot_kg_s * (lp_s.h_out_j_kg - h_f) - q_cond - q_hood;
-            if res > 0.0 {
-                lo_c = mid_c;
-            } else {
-                hi_c = mid_c;
-            }
-        }
-        p_cond = (0.5 * (lo_c + hi_c)).exp();
+            lp_s.m_dot_kg_s * (lp_s.h_out_j_kg - h_f) - q_cond - q_hood
+        });
+        p_cond = ln_pc.exp();
         let lp_s = eval_stage(
             ip_lp_stages_c,
             p_ext,

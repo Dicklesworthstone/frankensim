@@ -306,7 +306,8 @@ impl SteamTurbineSim {
 
     pub fn set_rotor_unbalance_g_mm(&mut self, g_mm: f64) {
         if g_mm.is_finite() {
-            self.plant.controls.borrow_mut().rotor_unbalance_g_mm = g_mm.clamp(0.0, 400_000.0);
+            // Up to 1,200,000 g·mm (1.2 kg·m, e.g. single LP last-stage blade loss).
+            self.plant.controls.borrow_mut().rotor_unbalance_g_mm = g_mm.clamp(0.0, 1_200_000.0);
         }
     }
 

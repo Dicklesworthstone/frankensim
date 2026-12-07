@@ -1604,7 +1604,7 @@ impl LateralRotorDynamics {
         self.iso_log_e_value = self.iso_eproc.observe(severity);
 
         self.steps_since_eig += 1;
-        if self.steps_since_eig >= 10 {
+        if self.steps_since_eig >= 25 {
             self.steps_since_eig = 0;
             self.refresh_eigenvalues_and_campbell(
                 front,

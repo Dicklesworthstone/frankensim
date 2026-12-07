@@ -105,29 +105,29 @@ test("the event log reports the engine's trips, status and breaker changes, and 
 });
 
 test("heavy unbalance suppresses transient false trips/chatter and logs alarm before sustained trip", () => {
-  // 1. 280,000 g mm steady S(p-p) (~209 um) sits in Zone C (< 240 um) with only a one-rev
-  //    initial overshoot > 240 um: with API 670 delay + deadband (bead 89y9b.16) it must raise
-  //    the alarm cleanly once without chattering and must not false-trip.
+  // 1. 600,000 g mm steady S(p-p) (~218 um on the fs-tribo finite-Reynolds + flexible Timoshenko
+  //    beam rotor) sits squarely in Zone C (165..240 um): with API 670 delay + deadband
+  //    (bead 89y9b.16) it must raise the alarm cleanly once without chattering and must not trip.
   const simC = new SteamTurbineSim();
   const lim = simC.limits();
   const logC = new EventLog();
   logC.restart("boot", decodeSnapshot(simC.snapshot()));
-  simC.set_rotor_unbalance_g_mm(280000);
+  simC.set_rotor_unbalance_g_mm(600000);
   run(simC, null, logC, 150); // 3.0 s
   const alarmRaisesC = logC.events.filter((e) => e.text.startsWith("Raised: VIBRATION (S(p-p)"));
   const alarmClearsC = logC.events.filter((e) => e.text.startsWith("Cleared: VIBRATION"));
   const tripsC = logC.events.filter((e) => e.text.startsWith("Raised: VIBRATION TRIP"));
   assert.equal(alarmRaisesC.length, 1, `expected single unchattered alarm: ${JSON.stringify(logC.events)}`);
   assert.equal(alarmClearsC.length, 0, `alarm must not chatter off: ${JSON.stringify(logC.events)}`);
-  assert.equal(tripsC.length, 0, `one-rev overshoot must not latch trip: ${JSON.stringify(logC.events)}`);
+  assert.equal(tripsC.length, 0, `Zone C unbalance must not latch trip: ${JSON.stringify(logC.events)}`);
   simC.free();
 
-  // 2. 380,000 g mm sustained Zone D (>= 240 um) logs alarm first and trips only after 0.50 s delay.
+  // 2. 800,000 g mm sustained Zone D (~321 um >= 240 um) logs alarm first and trips only after 0.50 s delay.
   const sim = new SteamTurbineSim();
   const log = new EventLog();
   log.restart("boot", decodeSnapshot(sim.snapshot()));
   const tStart = sim.snapshot()[0];
-  sim.set_rotor_unbalance_g_mm(380000);
+  sim.set_rotor_unbalance_g_mm(800000);
   for (let i = 0; i < 400 && !log.events.some((e) => e.text.startsWith("Raised: VIBRATION TRIP")); i++) {
     run(sim, null, log, 1);
   }

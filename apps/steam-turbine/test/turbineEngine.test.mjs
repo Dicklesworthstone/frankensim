@@ -169,22 +169,48 @@ test("Emergent transients: Load Rejection, Condenser Air Ingress, Wet Steam Baum
   assert.ok(badRot[43] > baseVib + 25.0, `vibration amplitude must grow: ${baseVib} -> ${badRot[43]}`);
   simRot.free();
 
-  // 5. Bearing design extremes (bead 89y9b.15): zero preload and tight 150 um clearance cross the
-  //    Hopf oil-whip threshold smoothly (Re(lambda) > 0, physical Ocvirk/Lund instability), whereas
-  //    nominal (220 um, preload 0.32) stays damped (Re(lambda) < 0).
+  // 5. Bearing design extremes & flexible-beam stability (beads 89y9b.7, .8, .15):
+  //    With fs-tribo finite-length Elrod-Adams Reynolds tables (fixing the old 4x Ocvirk load
+  //    error) and the 8-DOF Craig-Bampton Timoshenko shaft beam (omega_1 ~ 3,144 rpm, so
+  //    Omega/omega_1 ~ 0.95 < 2), nominal (220 um, preload 0.32) is strongly damped, tighter
+  //    150 um clearance raises Sommerfeld and shrinks the damping margin monotonically, and
+  //    severe pad lockup / destabilization crosses smoothly into sub-synchronous Hopf oil whip.
   const simBrg = new SteamTurbineSim();
   const d0 = simBrg.design_params_flat();
-  const reNom = simBrg.snapshot()[47];
-  simBrg.apply_design_params(d0[0], d0[1], d0[2], d0[3], 0.0, d0[5]);
-  simBrg.step(0.02);
-  const reZeroPrel = simBrg.snapshot()[47];
+  const sNom = simBrg.snapshot();
+  const reNom = sNom[47];
+  assert.ok(sNom[49] > 1_000 && sNom[50] > sNom[49], `emergent flexible criticals: ${sNom[49]}, ${sNom[50]}`);
   simBrg.apply_design_params(d0[0], d0[1], d0[2], 150.0, d0[4], d0[5]);
-  simBrg.step(0.02);
+  simBrg.step(0.04);
+  simBrg.refresh_campbell();
   const reTightC = simBrg.snapshot()[47];
-  assert.ok(reNom < 0, `nominal bearing must be damped: Re(lambda)=${reNom}`);
-  assert.ok(reZeroPrel > 0, `zero preload must destabilize into oil whip: Re(lambda)=${reZeroPrel}`);
-  assert.ok(reTightC > 0, `tight 150 um clearance must raise Sommerfeld into oil whirl: Re(lambda)=${reTightC}`);
+  simBrg.apply_design_params(d0[0], d0[1], d0[2], d0[3], d0[4], d0[5]);
+  simBrg.set_oil_whip_destabilize(1.0);
+  simBrg.step(0.04);
+  simBrg.refresh_campbell();
+  const sWhip = simBrg.snapshot();
+  assert.ok(reNom < -10, `nominal finite-Reynolds bearing must be damped: Re(lambda)=${reNom}`);
+  assert.ok(
+    reTightC > reNom + 5.0,
+    `tight 150 um clearance must raise Sommerfeld and cut damping margin: ${reNom} -> ${reTightC}`
+  );
+  assert.ok(
+    sWhip[47] > 0 && sWhip[48] < 48.0,
+    `bearing pad destabilization must cross Hopf sub-synchronous oil whip: Re=${sWhip[47]}, f=${sWhip[48]} Hz`
+  );
   simBrg.free();
+
+  // 6. Warm-start nominal steady state (bead 89y9b.13): < 0.05 K/min drift across all 8 thermal nodes.
+  const simWarm = new SteamTurbineSim();
+  const tStart = Array.from(simWarm.snapshot().slice(60, 68));
+  for (let i = 0; i < 150; i++) assert.equal(simWarm.step(0.02), true); // 3.0 s
+  const tEnd = Array.from(simWarm.snapshot().slice(60, 68));
+  const maxDriftPerMin = Math.max(...tStart.map((t0, i) => Math.abs(tEnd[i] - t0) * 20.0));
+  assert.ok(
+    maxDriftPerMin < 0.05,
+    `warm start drifted ${maxDriftPerMin.toFixed(4)} K/min (> 0.05): start=${tStart} end=${tEnd}`
+  );
+  simWarm.free();
 });
 
 test("All 9 guided experiments, ESV manual trip coastdown, and extreme slider corners stay finite and close the Ledger", () => {
