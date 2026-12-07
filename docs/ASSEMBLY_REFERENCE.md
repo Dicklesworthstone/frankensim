@@ -120,6 +120,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | --- | --- | --- |
 | `group:owners.conduction.bodies` | `owners.conduction.bodies` | `fs_conduction::component::ConductionBody`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `group:owners.loss-routes` | `owners.loss-routes` | _wiring / pure junction (no standalone storage Component)_ |
+| `group:owners.mbd.articulated-tree` | `owners.mbd.articulated-tree` | `fs_mbd::component::articulated::ArticulatedTreeComponent` |
 | `group:owners.mbd.viscous-network` | `owners.mbd.viscous-network` | `fs_mbd::component::network::ViscousNetwork`, `fs_mbd::component::relaxation::RelaxationNetwork` |
 | `group:owners.thermal.timeline` | `owners.thermal.timeline` | `fs_thermal::component::ThermalTimeline` |
 

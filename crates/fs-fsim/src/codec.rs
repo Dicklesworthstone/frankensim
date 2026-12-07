@@ -12,8 +12,8 @@ use fs_scenario::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
     DraftGeometrySource, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
     DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, GearGenerator, GearMeshDecl,
-    JointDecl, JointKind, MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl, ProbeKind,
-    SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy, TensionedDiskGenerator,
+    JointDecl, JointKind, JointLimits, MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl,
+    ProbeKind, SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy, TensionedDiskGenerator,
     ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme, TimingEdge,
 };
 use fs_scenario::assembly::{DimensionBound, MaterialRef, ParameterKey, ReferenceState};
@@ -2173,6 +2173,7 @@ pub fn admit_assembly_source_with_policy(
                         "parent",
                         "child",
                         "axis",
+                        "limits",
                         "damping",
                         "stiffness",
                         "spring",
@@ -2207,7 +2208,21 @@ pub fn admit_assembly_source_with_policy(
                     kind,
                     axis: as_vec3(req(&kw, "axis", &scope)?, "axis")?,
                     pitch: None,
-                    limits: None,
+                    limits: kw
+                        .get("limits")
+                        .map(|n| {
+                            let pair = as_list(n, "limits")?;
+                            if pair.len() != 2 {
+                                return Err(err(format!(
+                                    "{scope} limits must be a 2-element list (lower upper)"
+                                )));
+                            }
+                            Ok(JointLimits {
+                                lower: as_qty(&pair[0], "limits.lower")?,
+                                upper: as_qty(&pair[1], "limits.upper")?,
+                            })
+                        })
+                        .transpose()?,
                     damping: kw
                         .get("damping")
                         .map(|n| as_qty(n, "damping"))
@@ -4601,5 +4616,44 @@ mod tests {
             };
             assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
         }
+    }
+
+    #[test]
+    fn admit_articulated_gallery_assemblies_and_joint_limits() {
+        let steel: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        );
+        let packs = PackCatalog::from_raw_bytes(&[steel]).unwrap();
+
+        let dp_src: &[u8] = include_bytes!("../../../examples/assemblies/double_pendulum.fsim");
+        let dp = admit_assembly_source(dp_src, &packs).expect("double_pendulum.fsim admits");
+        assert_eq!(dp.draft.input().parts.len(), 2);
+        assert_eq!(dp.draft.input().joints.len(), 2);
+        assert!(dp.draft.input().joints[0].limits.is_none());
+
+        let arm_src: &[u8] =
+            include_bytes!("../../../examples/assemblies/articulated_arm_7dof.fsim");
+        let arm = admit_assembly_source(arm_src, &packs).expect("articulated_arm_7dof.fsim admits");
+        assert_eq!(arm.draft.input().parts.len(), 7);
+        assert_eq!(arm.draft.input().joints.len(), 7);
+        let j2_lim = arm.draft.input().joints[1]
+            .limits
+            .as_ref()
+            .expect("j2_shoulder_pitch declares :limits");
+        assert!((j2_lim.lower.value - (-1.6)).abs() <= 1.0e-15);
+        assert!((j2_lim.upper.value - 1.6).abs() <= 1.0e-15);
+
+        // Canonical S-expr round-trip preserves parsed joint `:limits`.
+        let rt = admit_assembly_source(&arm.canonical_source, &packs)
+            .expect("canonical round-trip admits");
+        assert_eq!(
+            rt.draft.input().joints[1].limits,
+            arm.draft.input().joints[1].limits
+        );
+
+        // Malformed 3-element `:limits` list is refused cleanly.
+        let bad = String::from_utf8_lossy(arm_src)
+            .replace(":limits (-1.6rad 1.6rad)", ":limits (-1.6rad 0rad 1.6rad)");
+        assert!(admit_assembly_source(bad.as_bytes(), &packs).is_err());
     }
 }
