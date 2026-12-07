@@ -5,6 +5,10 @@
 //! the admitted torque request is the achieved command passed to anti-windup.
 //! A real machine's current allocation, voltage limits and thermal policy still
 //! belong to their original owners; this adapter does not simulate those.
+//!
+//! [`DelayedSignalComponent`] places one [`HistoryBuffer`] channel on the
+//! kernel: a transport-delayed actuator command or a sampled, held and delayed
+//! sensor reading, with its in-flight samples carried in the state codec.
 
 use core::num::NonZeroUsize;
 
@@ -15,6 +19,7 @@ use fs_ports::StableId;
 use fs_ports::component::{Class, Component, PortSpec, PortTangent, Proposal, Receipt};
 
 use crate::ControlError;
+use crate::history::{HistoryBuffer, HistoryChannelSpec, HistoryPosition, same_instant};
 use crate::speed::{
     ShaftPowerLimits, SpeedCommand, SpeedController, SpeedControllerParameters,
     SpeedControllerState, SpeedDemand,
@@ -454,6 +459,300 @@ impl PortTangent for SampledSpeedController {
         }
         poll(cx)?;
         inputs_bar.copy_from_slice(&values);
+        Ok(())
+    }
+}
+
+/// Accepted state of a [`DelayedSignalComponent`]: its compensated clock and
+/// the channel's retained samples and sampling phase.
+///
+/// Every field is in the Component codec, so in-flight delayed commands and
+/// readings survive a durable snapshot and roll back with the plant.
+#[derive(Debug, PartialEq)]
+pub struct DelayedSignalState {
+    clock_s: Dd,
+    history: HistoryBuffer,
+}
+
+impl Clone for DelayedSignalState {
+    fn clone(&self) -> Self {
+        Self {
+            clock_s: self.clock_s,
+            history: self.history.clone(),
+        }
+    }
+
+    /// Reuses the history storage: a warm candidate slot allocates nothing.
+    fn clone_from(&mut self, source: &Self) {
+        self.clock_s = source.clock_s;
+        self.history.clone_from(&source.history);
+    }
+}
+
+impl DelayedSignalState {
+    /// Accepted time at the start of the next step [s].
+    #[must_use]
+    pub fn time_s(&self) -> f64 {
+        self.clock_s.to_f64()
+    }
+
+    /// The channel's retained samples and sampling phase.
+    #[must_use]
+    pub fn history(&self) -> &HistoryBuffer {
+        &self.history
+    }
+}
+
+/// One history channel as a pure signal Component: a transport delay, a
+/// multi-rate sample-and-hold, or both.
+///
+/// Ports: signal input `input` and signal output `output`, each `dim` wide.
+/// The input is taken as its value at the start of each accepted step, such
+/// as a publishing `Mass` velocity. When a sampling tick has elapsed at that
+/// start time ([`HistoryBuffer::is_due`]), the phase advances by whole
+/// intervals and the input is inserted with that time stamp. The output, held
+/// across the step, is the history read at `start - delay_s` in the channel's
+/// mode. With zero delay and zero interval it is the input itself.
+///
+/// Steps are not shortened to land on ticks: as in MuJoCo, a tick is taken at
+/// the first step that starts at or after it, and the continuous phase keeps
+/// later ticks on their grid. A delayed read older than a full history's
+/// oldest sample is refused instead of clamped; retain at least
+/// `delay_s / h + 2` samples for steps of `h` seconds. The authored pre-history
+/// in [`Self::initial_state`] answers reads before the first input.
+///
+/// At a fixed old state and step the output is affine in the input, with
+/// slopes that move with the retained sample times: [`Class::Smooth`]. The
+/// tangent is exact: the readout weight of the sample this step inserts, the
+/// same for every coordinate. No power flows and no energy is stored.
+#[derive(Debug, Clone)]
+pub struct DelayedSignalComponent {
+    spec: HistoryChannelSpec,
+    ports: [PortSpec; 2],
+}
+
+impl DelayedSignalComponent {
+    /// Place the authored channel on the kernel.
+    pub fn new(spec: HistoryChannelSpec) -> Result<Self, ControlError> {
+        let width = NonZeroUsize::new(spec.dim()).ok_or(ControlError::InvalidParameter {
+            what: "history dimension must be at least 1",
+        })?;
+        Ok(Self {
+            spec,
+            ports: [
+                PortSpec::signal_in(StableId::new("input").expect("static history port"), width),
+                PortSpec::signal_out(StableId::new("output").expect("static history port"), width),
+            ],
+        })
+    }
+
+    /// The channel this component serves.
+    #[must_use]
+    pub const fn spec(&self) -> &HistoryChannelSpec {
+        &self.spec
+    }
+
+    /// Start at `start_s` with an authored pre-history of the input.
+    ///
+    /// The samples in `history` answer reads before the first step's input.
+    /// To hold `u0` before the start, as MuJoCo's reset does, author one sample
+    /// a plant step `h` earlier: `HistoryBuffer::new(spec, start_s - h, &u0)`.
+    /// A sample at `start_s` itself is overwritten by the first input.
+    pub fn initial_state(
+        &self,
+        start_s: f64,
+        history: HistoryBuffer,
+    ) -> Result<DelayedSignalState, ControlError> {
+        let state = DelayedSignalState {
+            clock_s: Dd::from_f64(start_s),
+            history,
+        };
+        self.validate_state(&state)?;
+        Ok(state)
+    }
+
+    fn validate_state(&self, state: &DelayedSignalState) -> Result<(), ControlError> {
+        let clock = state.clock_s;
+        let newest = state.history.newest_time_s();
+        if *state.history.spec() != self.spec
+            || !clock.hi.is_finite()
+            || !clock.lo.is_finite()
+            || Dd::from_pair(clock.hi, clock.lo) != clock
+            || !(newest <= clock.hi || same_instant(newest, clock.hi))
+        {
+            return Err(invalid(
+                "delayed-signal state needs this channel and no sample after its clock",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate(
+        &self,
+        state: &DelayedSignalState,
+        dt_s: f64,
+        inputs: &[f64],
+    ) -> Result<(), ControlError> {
+        self.validate_state(state)?;
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != self.spec.dim()
+            || inputs.iter().any(|x| !x.is_finite())
+        {
+            return Err(invalid(
+                "positive finite step and dim finite signal values required",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Weight of this step's input in this step's output.
+    fn feedthrough(&self, old: &DelayedSignalState) -> Result<f64, ControlError> {
+        let now = old.clock_s.to_f64();
+        if !old.history.is_due(now) {
+            return Ok(0.0);
+        }
+        let query = old.history.delayed_time(now)?;
+        old.history.appended_weight(now, query, self.spec.interp())
+    }
+}
+
+impl Component for DelayedSignalComponent {
+    type State = DelayedSignalState;
+    type Error = ControlError;
+
+    const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
+        owner: "fs-control::component::DelayedSignalComponent",
+        state_family: "delayed-signal-history",
+        schema_grammar: "normalized double-double clock seconds; history: normalized double-double latest sampling tick seconds, newest physical slot, retained count in 1..=capacity, capacity sample times seconds, capacity*dim signal values; unused slots zero",
+        codec_grammar: "u64 words: clock hi bits, clock lo bits, tick hi bits, tick lo bits, cursor, retained, capacity time bits, capacity*dim value bits",
+        codec_version: 1,
+    });
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::Smooth
+    }
+
+    fn stored_energy_j(&self, state: &DelayedSignalState) -> Result<f64, ControlError> {
+        self.validate_state(state)?;
+        Ok(0.0)
+    }
+
+    fn propose(
+        &self,
+        old: &DelayedSignalState,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut DelayedSignalState,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, ControlError> {
+        poll(cx)?;
+        self.validate(old, dt_s, inputs)?;
+        if outputs.len() != self.spec.dim() {
+            return Err(invalid("dim signal outputs required"));
+        }
+        let clock = old.clock_s + Dd::from_f64(dt_s);
+        if !(clock.hi.is_finite() && clock.lo.is_finite() && old.clock_s.lt(clock)) {
+            return Err(ControlError::NumericalRange {
+                what: "delayed-signal clock",
+            });
+        }
+        let now = old.clock_s.to_f64();
+        new.clone_from(old);
+        if new.history.is_due(now) {
+            new.history.advance_tick(now)?;
+            new.history.insert(now, inputs)?;
+        }
+        let query = new.history.delayed_time(now)?;
+        if new.history.is_full() && new.history.position_of(query)? == HistoryPosition::BeforeOldest
+        {
+            return Err(invalid(
+                "delay reaches past the retained history; raise the capacity",
+            ));
+        }
+        new.clock_s = clock;
+        poll(cx)?;
+        new.history.read_at(query, outputs)?;
+        Ok(Proposal::Step(Receipt::lossless(0.0, 0.0)))
+    }
+
+    fn encode_state(&self, state: &DelayedSignalState, words: &mut Vec<u64>) -> bool {
+        if self.validate_state(state).is_err() {
+            return false;
+        }
+        words.extend([state.clock_s.hi.to_bits(), state.clock_s.lo.to_bits()]);
+        state.history.encode_words(words);
+        true
+    }
+
+    fn decode_state(&self, words: &[u64]) -> Option<DelayedSignalState> {
+        let [hi, lo, rest @ ..] = words else {
+            return None;
+        };
+        let state = DelayedSignalState {
+            clock_s: Dd {
+                hi: f64::from_bits(*hi),
+                lo: f64::from_bits(*lo),
+            },
+            history: HistoryBuffer::decode_words(self.spec, rest).ok()?,
+        };
+        self.validate_state(&state).ok().map(|()| state)
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        self.spec.identity_words(words);
+    }
+}
+
+impl PortTangent for DelayedSignalComponent {
+    fn jvp(
+        &self,
+        old: &DelayedSignalState,
+        dt_s: f64,
+        inputs: &[f64],
+        direction: &[f64],
+        output: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        poll(cx)?;
+        self.validate(old, dt_s, inputs)?;
+        let dim = self.spec.dim();
+        if direction.len() != dim || output.len() != dim || direction.iter().any(|x| !x.is_finite())
+        {
+            return Err(invalid("dim finite directions and dim outputs required"));
+        }
+        let weight = self.feedthrough(old)?;
+        poll(cx)?;
+        for (o, d) in output.iter_mut().zip(direction) {
+            *o = weight * d;
+        }
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &DelayedSignalState,
+        dt_s: f64,
+        inputs: &[f64],
+        output: &[f64],
+        inputs_bar: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        poll(cx)?;
+        self.validate(old, dt_s, inputs)?;
+        let dim = self.spec.dim();
+        if output.len() != dim || inputs_bar.len() != dim || output.iter().any(|x| !x.is_finite()) {
+            return Err(invalid("dim finite cotangents and dim inputs required"));
+        }
+        let weight = self.feedthrough(old)?;
+        poll(cx)?;
+        for (bar, o) in inputs_bar.iter_mut().zip(output) {
+            *bar = weight * o;
+        }
         Ok(())
     }
 }

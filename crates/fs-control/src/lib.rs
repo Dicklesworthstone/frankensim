@@ -16,6 +16,12 @@
 //! composition kernel, holding each command across plant substeps. It assumes
 //! an ideal torque actuator. Observers, gain synthesis and closed-loop
 //! stability certification remain separate capabilities.
+//!
+//! [`history`] keeps a zero-allocation ring of time-stamped samples for
+//! transport-delayed actuator commands and multi-rate sensors, with
+//! zero-order-hold, linear and Catmull-Rom cubic Hermite readout and a
+//! drift-free sampling phase. With `component`, `DelayedSignalComponent`
+//! places one such channel on the composition kernel.
 
 #![deny(unsafe_code)]
 
@@ -27,6 +33,19 @@ pub mod speed;
 
 /// Authored sampled thermal command derating with an explicit trip latch.
 pub mod thermal;
+
+/// Zero-allocation sample history for delayed and multi-rate signals.
+pub mod history;
+
+/// Composable general actuator family (`ActivationDyn` × `ForceLaw`) with
+/// ergonomic presets, Millard muscle curves, exact analytical derivatives, and
+/// optional `Component` v1 adapter.
+pub mod actuators;
+
+/// Five-state lumped thermal DC motor model with datasheet parameterization,
+/// exact-ZOH LuGre friction, exact-exponential current/thermal integration,
+/// post-clamp cogging, and optional `Component` v1 bond-graph adapter.
+pub mod dcmotor;
 
 /// Sampled speed regulation and held commands on the composition kernel.
 #[cfg(feature = "component")]
