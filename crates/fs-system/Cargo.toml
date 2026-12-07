@@ -66,6 +66,7 @@ fs-thermal = { path = "../fs-thermal", optional = true }
 fs-tribo = { path = "../fs-tribo", features = ["component"], optional = true }
 
 [dev-dependencies]
+fs-airscrew = { path = "../fs-airscrew", features = ["component"] }
 fs-alloc = { path = "../fs-alloc" }
 fs-conform = { path = "../fs-conform" }
 

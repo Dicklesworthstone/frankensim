@@ -1,0 +1,412 @@
+//! Conformance, zero-allocation, analytic hover-tanh order-2, uniform-disk balance,
+//! and Rankine–Froude ideal momentum efficiency tests for `fs_airscrew::component::RotorComponent`
+//! (bead `frankensim-rc-1109-root-3gc12.11.20.4`).
+
+#![cfg(feature = "component")]
+
+use core::alloc::{GlobalAlloc, Layout};
+use core::f64::consts::PI;
+use std::alloc::System as SysAlloc;
+use std::cell::Cell;
+
+use fs_airscrew::component::{RotorComponent, RotorComponentError, RotorInflowState};
+use fs_airscrew::{BladeStation, Rotor, RotorInput, bemt_solve};
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_ports::component::Component;
+use fs_ports::component::conformance::{Case, check_component, check_zero_alloc_propose};
+
+struct CountingAlloc;
+
+thread_local! {
+    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+fn record_alloc() {
+    if COUNTING_ENABLED.try_with(Cell::get).unwrap_or(false) {
+        let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        record_alloc();
+        // SAFETY: delegates directly to the process system allocator with caller's layout.
+        unsafe { SysAlloc.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        record_alloc();
+        // SAFETY: delegates directly to the process system allocator with caller's layout.
+        unsafe { SysAlloc.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        record_alloc();
+        // SAFETY: delegates directly to the process system allocator with caller's invariants.
+        unsafe { SysAlloc.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: delegates directly to the process system allocator with caller's invariants.
+        unsafe { SysAlloc.dealloc(ptr, layout) }
+    }
+}
+
+fn allocations_of<F: FnOnce()>(f: F) -> usize {
+    ALLOC_COUNT.with(|c| c.set(0));
+    COUNTING_ENABLED.with(|t| t.set(true));
+    f();
+    COUNTING_ENABLED.with(|t| t.set(false));
+    ALLOC_COUNT.with(Cell::get)
+}
+
+const RADIUS: f64 = 1.1;
+const RHO: f64 = 1.225;
+const T_AMB_K: f64 = 293.15;
+
+fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
+    let gate = CancelGate::new();
+    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        f(&Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: 1903,
+                kernel_id: 17,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        ))
+    })
+}
+
+fn sample_rotor() -> Rotor {
+    Rotor {
+        radius_m: RADIUS,
+        n_blades: 2,
+        camber_ratio: 0.02,
+        stations: [
+            (0.30, 0.10, 0.60),
+            (0.55, 0.15, 0.42),
+            (0.80, 0.12, 0.32),
+        ]
+        .map(|(r_over_r, chord_m, beta_rad)| BladeStation {
+            r_over_r,
+            chord_m,
+            beta_rad,
+        })
+        .to_vec(),
+    }
+}
+
+/// Ideal constant-thrust single-station `RotorInput` fixture (`cd = 0`, `cl` chosen so
+/// axial thrust `T = target_thrust_n` independently of induced speed `v_i`) to test the
+/// exact Carpenter–Fridovich hover `tanh` analytic solution through `RotorComponent::propose`.
+struct ConstantThrustDisk {
+    rotor: Rotor,
+    target_thrust_n: f64,
+    omega_rad_s: f64,
+    profile_cd: f64,
+}
+
+impl ConstantThrustDisk {
+    fn new(target_thrust_n: f64, omega_rad_s: f64, profile_cd: f64) -> Self {
+        Self {
+            rotor: Rotor {
+                radius_m: RADIUS,
+                n_blades: 2,
+                camber_ratio: 0.0,
+                stations: [
+                    (0.30, 0.10, 0.40),
+                    (0.55, 0.15, 0.40),
+                    (0.80, 0.12, 0.40),
+                ]
+                .map(|(r_over_r, chord_m, beta_rad)| BladeStation {
+                    r_over_r,
+                    chord_m,
+                    beta_rad,
+                })
+                .to_vec(),
+            },
+            target_thrust_n,
+            omega_rad_s,
+            profile_cd,
+        }
+    }
+}
+
+impl RotorInput for ConstantThrustDisk {
+    fn geometry(&self) -> &Rotor {
+        &self.rotor
+    }
+
+    fn section_cl_cd(
+        &self,
+        station_index: usize,
+        alpha_rad: f64,
+        density_kg_m3: f64,
+        relative_speed_mps: f64,
+    ) -> Result<(f64, f64), fs_airfoil::Refusal> {
+        let station = &self.rotor.stations[station_index];
+        let phi = station.beta_rad - alpha_rad;
+        let low = if station_index == 0 {
+            self.rotor.stations[0].r_over_r * 0.8
+        } else {
+            0.5 * (self.rotor.stations[station_index - 1].r_over_r + station.r_over_r)
+        };
+        let high = if station_index + 1 == self.rotor.stations.len() {
+            1.0
+        } else {
+            0.5 * (station.r_over_r + self.rotor.stations[station_index + 1].r_over_r)
+        };
+        let width_m = (high - low) * self.rotor.radius_m;
+        let per_station_thrust = self.target_thrust_n / (self.rotor.stations.len() as f64);
+        let q = 0.5 * density_kg_m3 * relative_speed_mps * relative_speed_mps;
+        let area = station.chord_m * width_m * f64::from(self.rotor.n_blades);
+        let cd = self.profile_cd;
+        // Choose cl so q * area * (cl * cos(phi) - cd * sin(phi)) == per_station_thrust.
+        let _ = self.omega_rad_s;
+        let cl = (per_station_thrust / (q * area) + cd * phi.sin()) / phi.cos();
+        Ok((cl, cd))
+    }
+}
+
+#[test]
+fn rotor_component_conformance_zero_alloc_and_state_codec() {
+    let dyn_comp = RotorComponent::dynamic_inflow(sample_rotor(), RHO).expect("dynamic rotor");
+    let qs_comp = RotorComponent::quasi_steady(sample_rotor(), RHO).expect("quasi-steady rotor");
+
+    // Port inputs: [-omega, -v_axial, +v_wind, T_amb].
+    let dyn_state = RotorInflowState::new(1.25);
+    let dyn_stale = RotorInflowState::new(7.5);
+    let inputs = [-45.0, -4.0, 2.0, T_AMB_K];
+    let dyn_case = Case {
+        state: &dyn_state,
+        stale: &dyn_stale,
+        dt_s: 0.01,
+        inputs: &inputs,
+    };
+    let qs_state = RotorInflowState::default();
+    let qs_stale = RotorInflowState::new(3.0);
+    let qs_case = Case {
+        state: &qs_state,
+        stale: &qs_stale,
+        dt_s: 0.01,
+        inputs: &inputs,
+    };
+
+    with_cx(|cx| {
+        check_component(&dyn_comp, &dyn_case, cx).expect("dynamic RotorComponent check_component");
+        check_zero_alloc_propose(&dyn_comp, &dyn_case, 2, 10, |f| allocations_of(f), cx)
+            .expect("dynamic RotorComponent zero-alloc propose");
+        check_component(&qs_comp, &qs_case, cx)
+            .expect("quasi-steady RotorComponent check_component");
+        check_zero_alloc_propose(&qs_comp, &qs_case, 2, 10, |f| allocations_of(f), cx)
+            .expect("quasi-steady RotorComponent zero-alloc propose");
+    });
+
+    // State encode/decode round trip and refusal of corrupted words.
+    let mut words = Vec::new();
+    assert!(dyn_comp.encode_state(&dyn_state, &mut words));
+    assert_eq!(words.len(), 2);
+    assert_eq!(dyn_comp.decode_state(&words), Some(dyn_state));
+    assert_eq!(dyn_comp.decode_state(&[0, dyn_state.induced_mps.to_bits()]), None);
+    assert_eq!(dyn_comp.decode_state(&[words[0], f64::NAN.to_bits()]), None);
+
+    // Typed refusals for reversed spin, reversed flow, and invalid ambient temperature.
+    with_cx(|cx| {
+        let mut next = dyn_state;
+        let mut out = [0.0; 7];
+        assert!(matches!(
+            dyn_comp.propose(&dyn_state, 0.01, &[10.0, 0.0, 0.0, T_AMB_K], &mut next, &mut out, cx),
+            Err(RotorComponentError::Invalid(_))
+        ));
+        assert!(matches!(
+            dyn_comp.propose(&dyn_state, 0.01, &[-40.0, 5.0, 0.0, T_AMB_K], &mut next, &mut out, cx),
+            Err(RotorComponentError::Invalid(_))
+        ));
+        assert!(matches!(
+            dyn_comp.propose(&dyn_state, 0.01, &[-40.0, 0.0, 0.0, 0.0], &mut next, &mut out, cx),
+            Err(RotorComponentError::TemperatureOutOfDomain(_))
+        ));
+    });
+}
+
+#[test]
+fn hover_thrust_step_matches_analytic_tanh_at_second_order_with_closed_work() {
+    // Reuses `hover_thrust_step_matches_analytic_tanh_with_second_order_and_closed_work`
+    // from `tests/dynamic_inflow.rs:90` directly through `RotorComponent::propose`.
+    let k_mom = 2.0 * RHO * PI * RADIUS * RADIUS;
+    let v_eq = 4.0_f64;
+    let thrust = k_mom * v_eq * v_eq;
+    let omega = 45.0_f64;
+    let end_time = 0.2_f64;
+
+    let disk = ConstantThrustDisk::new(thrust, omega, 0.012);
+    let comp = RotorComponent::dynamic_inflow(disk, RHO).expect("disk component");
+    let m_a = comp.inflow().apparent_mass_kg();
+    let exact = v_eq * (k_mom / m_a * v_eq * end_time).tanh();
+
+    let mut errors = Vec::new();
+    for count in [10_u32, 20, 40] {
+        let dt = end_time / f64::from(count);
+        let mut state = RotorInflowState::new(0.0);
+        let mut next = state;
+        let mut out = [0.0_f64; 7];
+        let mut total_shaft_j = 0.0_f64;
+        let mut total_heat_out_j = 0.0_f64;
+        with_cx(|cx| {
+            for _ in 0..count {
+                let prop = comp
+                    .propose(&state, dt, &[-omega, 0.0, 0.0, T_AMB_K], &mut next, &mut out, cx)
+                    .expect("hover step");
+                let fs_ports::component::Proposal::Step(rcpt) = prop else {
+                    panic!("expected accepted step");
+                };
+                assert!((out[1] - thrust).abs() < 1.0e-10);
+                assert!((out[2] + thrust).abs() < 1.0e-10);
+                assert!((out[4] - thrust).abs() < 1.0e-10);
+                assert!(rcpt.dissipated_j >= 0.0);
+                assert!(rcpt.entropy_generated_j_per_k >= 0.0);
+                total_shaft_j += out[0] * (-omega) * dt;
+                total_heat_out_j += (-out[3]) * dt;
+                state = next;
+            }
+        });
+        let stored_j = comp.stored_energy_j(&state).unwrap();
+        assert!(
+            (total_shaft_j - total_heat_out_j - stored_j).abs() < 1.0e-9 * total_shaft_j.max(1.0),
+            "hover energy balance drift: shaft={total_shaft_j} heat={total_heat_out_j} stored={stored_j}"
+        );
+        errors.push((state.induced_mps - exact).abs());
+    }
+    let order_01 = (errors[0] / errors[1]).log2();
+    let order_12 = (errors[1] / errors[2]).log2();
+    eprintln!(
+        "[3gc12.11.20.4] hover tanh errors={errors:?} order_01={order_01:.6} order_12={order_12:.6}"
+    );
+    assert!((order_01 - 2.0).abs() < 0.08, "order_01={order_01}");
+    assert!((order_12 - 2.0).abs() < 0.03, "order_12={order_12}");
+}
+
+#[test]
+fn actual_blade_equilibrium_matches_uniform_disk_balance_and_galilean_invariance() {
+    let rotor = sample_rotor();
+    let comp = RotorComponent::dynamic_inflow(rotor.clone(), RHO).expect("dynamic rotor");
+    let k_mom = 2.0 * RHO * PI * RADIUS * RADIUS;
+    let v_rel = 6.0_f64;
+    let omega = 45.0_f64;
+
+    // Independent uniform-disk equilibrium solve `T(V, v_i, Omega) = 2 rho A v_i (V + v_i)`.
+    let mut lo = 0.0_f64;
+    let mut hi = 3.0_f64;
+    for _ in 0..70 {
+        let mid = 0.5 * (lo + hi);
+        let ev = comp.inflow().evaluate(&rotor, v_rel, mid, omega).unwrap();
+        if ev.thrust_n > k_mom * mid * (v_rel + mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let v_eq = 0.5 * (lo + hi);
+    let eq_eval = comp.inflow().evaluate(&rotor, v_rel, v_eq, omega).unwrap();
+
+    // At v_i = v_eq, RotorComponent must hold equilibrium invariant and stay Galilean-invariant
+    // across arbitrary splits of v_rel = v_axial + v_wind.
+    with_cx(|cx| {
+        let st0 = RotorInflowState::new(v_eq);
+        let mut st_a = st0;
+        let mut out_a = [0.0; 7];
+        comp.propose(&st0, 0.02, &[-omega, -v_rel, 0.0, T_AMB_K], &mut st_a, &mut out_a, cx)
+            .unwrap();
+        assert!((st_a.induced_mps - v_eq).abs() < 1.0e-13);
+        assert!((out_a[1] - eq_eval.thrust_n).abs() < 1.0e-11);
+        assert!((-out_a[0] - eq_eval.torque_nm).abs() < 1.0e-11);
+
+        let mut st_b = st0;
+        let mut out_b = [0.0; 7];
+        comp.propose(&st0, 0.02, &[-omega, -2.5, 3.5, T_AMB_K], &mut st_b, &mut out_b, cx)
+            .unwrap();
+        assert!((st_b.induced_mps - st_a.induced_mps).abs() < 1.0e-14);
+        assert!((out_b[1] - out_a[1]).abs() < 1.0e-12);
+        assert!((out_b[0] - out_a[0]).abs() < 1.0e-12);
+        assert!((out_b[3] - out_a[3]).abs() < 1.0e-11);
+    });
+}
+
+#[test]
+fn propulsive_efficiency_never_exceeds_ideal_momentum_bound_across_advance_ratios() {
+    let rotor = sample_rotor();
+    let area = PI * RADIUS * RADIUS;
+    let diameter = 2.0 * RADIUS;
+    let omega = 45.0_f64;
+    let n_rev_s = omega / (2.0 * PI);
+
+    let qs = RotorComponent::quasi_steady(rotor.clone(), RHO).expect("quasi-steady rotor");
+    let dyn_c = RotorComponent::dynamic_inflow(rotor.clone(), RHO).expect("dynamic rotor");
+
+    for &j in &[0.10_f64, 0.25, 0.40, 0.55, 0.70, 0.85, 1.00] {
+        let v_rel = j * n_rev_s * diameter;
+        // 1. Quasi-steady mode matches `bemt_solve` directly and obeys ideal momentum efficiency.
+        let mut st_qs = RotorInflowState::default();
+        let mut out_qs = [0.0; 7];
+        with_cx(|cx| {
+            qs.propose(
+                &RotorInflowState::default(),
+                0.01,
+                &[-omega, -v_rel, 0.0, T_AMB_K],
+                &mut st_qs,
+                &mut out_qs,
+                cx,
+            )
+            .unwrap();
+        });
+        let ref_sol = bemt_solve(&rotor, RHO, v_rel, omega).expect("bemt_solve ref");
+        let t_qs = out_qs[4];
+        let q_qs = out_qs[5];
+        assert_eq!(t_qs.to_bits(), ref_sol.thrust_n.to_bits());
+        assert_eq!(q_qs.to_bits(), ref_sol.torque_nm.to_bits());
+        if t_qs > 0.0 {
+            let eta_qs = (t_qs * v_rel) / (q_qs * omega);
+            let ct_disk = t_qs / (0.5 * RHO * v_rel * v_rel * area);
+            let eta_ideal = 2.0 / (1.0 + (1.0 + ct_disk).sqrt());
+            assert!(
+                eta_qs > 0.0 && eta_qs <= eta_ideal + 1.0e-12,
+                "quasi-steady J={j}: eta={eta_qs:.6} > eta_ideal={eta_ideal:.6}"
+            );
+        }
+
+        // 2. Dynamic-inflow settled equilibrium also strictly obeys ideal momentum efficiency.
+        let mut st = RotorInflowState::new(0.5);
+        let mut next = st;
+        let mut out = [0.0; 7];
+        with_cx(|cx| {
+            for _ in 0..80 {
+                dyn_c
+                    .propose(&st, 0.025, &[-omega, -v_rel, 0.0, T_AMB_K], &mut next, &mut out, cx)
+                    .unwrap();
+                st = next;
+            }
+        });
+        let t_dyn = out[4];
+        let q_dyn = out[5];
+        if t_dyn > 0.0 {
+            let eta_dyn = (t_dyn * v_rel) / (q_dyn * omega);
+            let ct_disk = t_dyn / (0.5 * RHO * v_rel * v_rel * area);
+            let eta_ideal = 2.0 / (1.0 + (1.0 + ct_disk).sqrt());
+            assert!(
+                eta_dyn > 0.0 && eta_dyn <= eta_ideal + 1.0e-12,
+                "dynamic J={j}: eta={eta_dyn:.6} > eta_ideal={eta_ideal:.6}"
+            );
+        }
+    }
+}

@@ -114,13 +114,19 @@ impl UniformAxialInflow {
         self.density_kg_m3
     }
 
+    /// Disk swept area `pi * R^2` [m^2].
+    #[must_use]
+    pub fn area_m2(self) -> f64 {
+        self.area_m2
+    }
+
     /// Apparent normal air mass [kg], excluded from carrier mass/inertia.
     #[must_use]
     pub fn apparent_mass_kg(self) -> f64 {
         self.apparent_mass_kg
     }
 
-    fn admit_flow(self, axial_mps: f64, induced_mps: f64) -> Result<(), Refusal> {
+    pub(crate) fn admit_flow(self, axial_mps: f64, induced_mps: f64) -> Result<(), Refusal> {
         if !axial_mps.is_finite() || !induced_mps.is_finite() || axial_mps < 0.0 {
             return Err(invalid(
                 "nonfinite flow or reversed incident axial velocity",

@@ -2,6 +2,15 @@
   "schema": "frankensim.component_oracles.v1",
   "rows": [
     {
+      "component": "fs_airscrew::component::RotorComponent",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000785,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/rotor_component.rs::rotor_component_hover_tanh_order2_on_kernel_with_rotational_mass"
+    },
+    {
       "component": "fs_bem::helmholtz::ExteriorAcousticLoad",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

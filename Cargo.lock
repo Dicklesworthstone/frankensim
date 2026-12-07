@@ -951,8 +951,11 @@ name = "fs-airscrew"
 version = "0.0.1"
 dependencies = [
  "fs-airfoil",
+ "fs-alloc",
  "fs-blake3",
+ "fs-exec",
  "fs-math",
+ "fs-ports",
 ]
 
 [[package]]
@@ -3104,6 +3107,7 @@ name = "fs-system"
 version = "0.0.1"
 dependencies = [
  "fs-adjoint",
+ "fs-airscrew",
  "fs-alloc",
  "fs-blake3",
  "fs-conduction",

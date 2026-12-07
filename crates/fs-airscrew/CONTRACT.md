@@ -536,3 +536,41 @@ angular momentum with every original power channel. The oblique oracle uses
 fitted-domain violation at an outer section refuses across the force APIs.
 These checks establish propagation of the selected section law through the
 existing flow models, without adding a new wake closure or calibration claim.
+
+## Component v1 wrapper (`component` feature, `3gc12.11.20.4`)
+
+Under the opt-in `component` feature (`dep:fs-exec`, `dep:fs-ports`),
+`fs_airscrew::component::RotorComponent<R: RotorInput = Rotor>` exposes the
+native rotor laws behind frozen `fs_ports::Component` v1 (`Class::Smooth`,
+explicit `StateIdentityCharterV2`, deterministic 2-word state codec, zero
+warm-step heap allocations on the success path):
+
+- **Ports (5):** `shaft` (`RotationalTorqueAngularVelocity`, `FlowIn`, width 1:
+  receives `-Omega`, returns `-Q` so power entering the rotor is `+Q*Omega`),
+  `mount` (`MechanicalForceVelocity`, `FlowIn`, width 1: receives `-v_axial`,
+  returns `+T`), `wind` (`MechanicalForceVelocity`, `FlowIn`, width 1: receives
+  `+v_wind`, returns `-T`, with `V_rel = v_axial + v_wind >= 0`), `heat`
+  (`Heat`, `EffortIn`, width 1: receives `T_amb > 0`, returns `-P_diss`), and
+  `loads` (`SignalOut`, width 3: `[T, Q, v_i]`). `output_input_mask` returns
+  `0b0111` for every output port (`heat` temperature enters entropy accounting
+  only).
+- **Inertia ownership:** Blade and hub rotational inertia are intentionally
+  absent; attach a kernel rotational `Mass` to `shaft`.
+- **Modes & closure:** `RotorInflowMode::DynamicInflow` stores Carpenter–Fridovich
+  uniform induction `v_i` with apparent-air-mass kinetic energy
+  `0.5 * m_a * v_i^2` (`m_a = (8/3) * rho * R^3`) and advances the coupled
+  blade-wake implicit midpoint balance to machine tolerance by bracketed
+  Illinois regula falsi (order 2). `RotorInflowMode::QuasiSteady` stores zero
+  energy and calls `StationProblem::solve` directly with the same warm-start as
+  `bemt_solve` (0-ULP load identity, zero heap allocation). Both modes satisfy
+  `P_diss = Q*Omega - T*V_rel - dE/dt >= 0` (refusing negative dissipation
+  beyond roundoff) and emit `S_gen = dt * P_diss / T_amb`.
+- **`PortTangent` omission:** Intentionally omitted in v1 because generic
+  `RotorInput` providers (including residual spline tables and stalled local
+  brackets) do not expose analytic section partials `(dcl/dalpha, dcd/dalpha,
+  dcl/dRe, dcd/dRe)`. Reversed blade spin (`Omega < 0`), reversed incident
+  relative flow (`V_rel < 0`), excessive braking induction (`a > 0.4`), and
+  non-positive ambient temperature return typed refusals.
+- **Validated oracle:** Registered in `data/validation/component_oracles.json`
+  (`closed_form`, hover thrust step vs analytic `tanh` coupled to a rotational
+  `Mass` on `fs_system::System`, expected order 2).

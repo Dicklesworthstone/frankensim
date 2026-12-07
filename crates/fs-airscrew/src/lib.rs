@@ -21,12 +21,15 @@
 use fs_airfoil::flat_plate_separated;
 use fs_math::det;
 
+#[cfg(feature = "component")]
+pub mod component;
 pub mod drive;
 pub mod dynamic_inflow;
 pub mod oblique;
 pub mod sections;
 pub mod swirl;
 
+pub use fs_airfoil::Refusal as SectionRefusal;
 pub use sections::{PreparedRotorSections, RotorInput};
 
 /// Station-count cap (refusals at cap AND cap+1).
