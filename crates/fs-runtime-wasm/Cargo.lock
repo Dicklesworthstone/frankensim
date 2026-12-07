@@ -520,9 +520,17 @@ dependencies = [
  "fs-ports",
  "fs-qty",
  "fs-query",
+ "fs-simd",
  "fs-solver",
  "fs-sparse",
  "fs-tribo",
+]
+
+[[package]]
+name = "fs-control"
+version = "0.0.1"
+dependencies = [
+ "fs-math",
 ]
 
 [[package]]
@@ -725,6 +733,7 @@ dependencies = [
  "fs-modal",
  "fs-phs",
  "fs-ports",
+ "fs-simd",
  "fs-solver",
  "fs-time",
  "fs-tribo",
@@ -878,6 +887,7 @@ dependencies = [
  "fs-rep-frep",
  "fs-rep-mesh",
  "fs-rep-sdf",
+ "fs-simd",
 ]
 
 [[package]]
@@ -940,6 +950,7 @@ name = "fs-runtime"
 version = "0.0.1"
 dependencies = [
  "fs-alloc",
+ "fs-control",
  "fs-exec",
  "fs-fsim",
  "fs-matdb",
