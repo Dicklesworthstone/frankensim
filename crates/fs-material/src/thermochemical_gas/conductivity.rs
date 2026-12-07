@@ -68,6 +68,7 @@ pub struct GasConductivityComponentSources {
 pub struct PreparedThermochemicalConductivity {
     components: Vec<GasConductivityComponentSources>,
     composition: Composition,
+    wilke_composition: Composition,
     context: QueryPoint,
     temperatures: Vec<f64>,
     source_packs: Vec<super::packs::ThermochemicalPackReceipt>,
@@ -209,9 +210,17 @@ impl PreparedThermochemicalConductivity {
         temperatures.sort_by(f64::total_cmp);
         temperatures.dedup();
         checkpoint()?;
+        let mole_comp = model.thermodynamics().mole_composition();
+        let mole_sum: f64 = mole_comp.fractions().iter().sum();
+        let wilke_composition = if mole_sum.to_bits() == 1.0_f64.to_bits() {
+            mole_comp.clone()
+        } else {
+            model.thermodynamics().declared_composition().clone()
+        };
         Ok(Self {
             components,
-            composition: model.thermodynamics().mole_composition().clone(),
+            composition: mole_comp.clone(),
+            wilke_composition,
             context: context.clone(),
             temperatures,
             source_packs: model.source_packs().to_vec(),
@@ -275,7 +284,7 @@ impl PreparedThermochemicalConductivity {
         let viscosity = WilkeGasViscosityMixtureV1::new(
             Temperature::new(temperature_k),
             viscosities,
-            self.composition.clone(),
+            self.wilke_composition.clone(),
         )
         .map_err(|error| failure("conductivity Wilke mixture", error))?
         .evaluate()

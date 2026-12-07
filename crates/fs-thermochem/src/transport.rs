@@ -433,7 +433,7 @@ impl WilkeGasViscosityMixtureV1 {
             }
         }
         let mole_sum: f64 = mole_composition.fractions().iter().sum();
-        if mole_sum.to_bits() != 1.0_f64.to_bits() {
+        if !crate::mixture::derived_mole_sum_within_rounding(basis, component_count, mole_sum) {
             return Err(WilkeGasViscosityErrorV1::FractionSumNotExact {
                 basis: CompositionBasis::MoleFraction,
                 sum_bits: mole_sum.to_bits(),
@@ -1076,6 +1076,33 @@ mod tests {
             ),
             Err(WilkeGasViscosityErrorV1::FractionSumNotExact { .. })
         ));
+        // Exact-1.0 declared MassFraction whose derived mole sum is 1 ± ulp must be accepted.
+        let ca = component("Air", 1.85e-5, 0.028_964_7);
+        let cb = component("H2O", 1.00e-5, 0.018_015_28);
+        let mm = [ca.molar_mass, cb.molar_mass];
+        let mut saw_ulp = false;
+        for step in 1_u32..200 {
+            let y0 = f64::from(step) / 200.0;
+            let y1 = 1.0 - y0;
+            if (y0 + y1).to_bits() != 1.0_f64.to_bits() {
+                continue;
+            }
+            let decl = composition(CompositionBasis::MassFraction, vec![y0, y1]);
+            let mole = decl.to_mole_fractions(&mm).expect("mole conv");
+            let sum: f64 = mole.fractions().iter().sum();
+            if sum.to_bits() != 1.0_f64.to_bits() {
+                saw_ulp = true;
+                let mix = WilkeGasViscosityMixtureV1::new(
+                    Temperature::new(350.0),
+                    vec![ca.clone(), cb.clone()],
+                    decl,
+                )
+                .expect("exact-1.0 mass fraction must pass Wilke viscosity constructor");
+                assert_eq!(mix.mole_composition().fractions(), mole.fractions());
+                break;
+            }
+        }
+        assert!(saw_ulp, "expected a non-exact derived mole sum from exact mass fractions");
         assert!(matches!(
             WilkeGasViscosityMixtureV1::new(
                 Temperature::new(300.0),
