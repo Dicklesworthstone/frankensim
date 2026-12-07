@@ -2784,8 +2784,11 @@ const OIL_ASSUMPTIONS: [&str; 6] = [
      limit, or its food would draw the fry zone below the elements",
     "a month is 365.25/12 days of the week repeated; the monthly oil is the steady cycle of \
      changes and top-offs a fresh fill on the week's first day settles into",
-    "free fatty acids are not followed: the appliance-day engine passes no frying steam through \
-     the vat's hydrolysis",
+    "free fatty acids follow the frying steam through the vat's hydrolysis (the oil card's \
+     Arrhenius rate over its contact time), carried day to day as the polar materials are, \
+     topped off at the card's fresh value; filtering does not remove them, and they are reported \
+     with the smoke point the card gives at the close's free fatty acids and polar materials, \
+     not used to change the oil",
 ];
 
 /// One operating day of a vat's oil week.
@@ -2794,6 +2797,9 @@ pub struct OilDay {
     /// Total polar materials the day adds to the oil of a full vat [percentage points]: the
     /// appliance-day engine's vat aging from fresh oil (`DayTotals::oil_tpm_pct`).
     pub tpm_gain_pct: f64,
+    /// Free fatty acids the day adds to the oil of a full vat [percentage points of lipid]: the
+    /// engine's hydrolysis by the frying steam, from fresh oil (`DayTotals::oil_ffa_gain_pct`).
+    pub ffa_gain_pct: f64,
     /// Oil the food takes up [kg].
     pub uptake_kg: f64,
 }
@@ -2810,8 +2816,10 @@ pub struct OilFilter {
 }
 
 /// How an operator keeps one vat's oil.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OilPractice {
+    /// The vat's oil card (its fresh free fatty acids, their discard limit, its smoke point).
+    pub oil: OilCardV1,
     /// Oil in a full vat, fry zone and cold zone [kg].
     pub fill_kg: f64,
     /// Fry-zone oil of a full vat [kg]: the vat's aging rate goes with its free surface over it.
@@ -2846,6 +2854,15 @@ pub struct OilDayRow {
     pub open_tpm_pct: f64,
     /// TPM at close, after any filtering and top-off, before any change [%].
     pub close_tpm_pct: f64,
+    /// Free fatty acids at opening [% of lipid].
+    pub open_ffa_pct: f64,
+    /// Free fatty acids at close, after any top-off, before any change [% of lipid].
+    pub close_ffa_pct: f64,
+    /// The oil card's smoke point at the close's free fatty acids and TPM [K].
+    pub close_smoke_point_k: f64,
+    /// Whether the close's free fatty acids are at or over the card's discard limit (reported,
+    /// not acted on).
+    pub ffa_over_limit: bool,
     /// Oil in the vat at close, after any top-off, before any change [kg].
     pub close_kg: f64,
     /// Oil the food took up [kg].
@@ -2885,6 +2902,8 @@ pub struct OilLife {
 ///
 /// Each operating day adds the vat's own aging, run at a full fill, scaled by the fry-zone oil of
 /// a full vat over the fry-zone oil in the vat that morning; the food takes up oil at the vat's
+/// TPM. Free fatty acids, from the frying steam's hydrolysis, go the same way, except that
+/// filtering leaves them; each close reports them and the card's smoke point at them and the
 /// TPM. At close the oil is filtered on its rhythm, then topped up with fresh oil, and changed
 /// when the next day of the week would take it to the discard limit or its food would draw the
 /// fry zone dry. A fresh start on the same day of the week and of the filter rhythm as an earlier
@@ -2913,12 +2932,19 @@ pub fn oil_life(week: &[Option<OilDay>], p: &OilPractice) -> Result<OilLife, Str
     }
     let cold_kg = p.fill_kg - p.active_kg;
     let gain = |d: &OilDay, kg: f64| d.tpm_gain_pct * p.active_kg / (kg - cold_kg);
+    // Free fatty acids go as the polar materials do (frankensim-jm0o9.2.9): the steam's increment
+    // scaled up as the fry-zone oil runs low, diluted by a top-off at the card's fresh value.
+    let ffa_gain = |d: &OilDay, kg: f64| d.ffa_gain_pct * p.active_kg / (kg - cold_kg);
+    let fresh_ffa_pct = 100.0 * p.oil.ffa_fresh;
+    let smoke_k =
+        |ffa_pct: f64, tpm_pct: f64| p.oil.smoke_point_k(ffa_pct / 100.0, tpm_pct / 100.0);
     let every = p.filter.map_or(1, |f| f.every_days);
     let horizon = OIL_HORIZON_DAYS.div_ceil(n) * n;
     // Fresh oil bought for each day: a fill on a fresh start's day, top-offs at its close.
     let mut bought = vec![0.0; horizon + 1];
     bought[0] = p.fill_kg;
     let (mut tpm, mut kg, mut ran) = (p.fresh_tpm_pct, p.fill_kg, 0usize);
+    let mut ffa = fresh_ffa_pct;
     let mut seen = BTreeMap::from([((0usize, 0usize), 0usize)]);
     let mut starts = vec![0usize];
     let (mut first, mut cycle) = (None, None);
@@ -2931,6 +2957,10 @@ pub fn oil_life(week: &[Option<OilDay>], p: &OilPractice) -> Result<OilLife, Str
             slot,
             open_tpm_pct: tpm,
             close_tpm_pct: tpm,
+            open_ffa_pct: ffa,
+            close_ffa_pct: ffa,
+            close_smoke_point_k: smoke_k(ffa, tpm),
+            ffa_over_limit: false,
             close_kg: kg,
             uptake_kg: 0.0,
             filtered: false,
@@ -2939,6 +2969,7 @@ pub fn oil_life(week: &[Option<OilDay>], p: &OilPractice) -> Result<OilLife, Str
         };
         if let Some(od) = &week[slot] {
             tpm += gain(od, kg);
+            ffa += ffa_gain(od, kg);
             kg -= od.uptake_kg;
             row.uptake_kg = od.uptake_kg;
             ran += 1;
@@ -2951,11 +2982,15 @@ pub fn oil_life(week: &[Option<OilDay>], p: &OilPractice) -> Result<OilLife, Str
         let add = p.top_off_fraction * (p.fill_kg - kg);
         if add > 0.0 {
             tpm = (tpm * kg + p.fresh_tpm_pct * add) / (kg + add);
+            ffa = (ffa * kg + fresh_ffa_pct * add) / (kg + add);
             kg += add;
             bought[d] += add;
             row.bought_kg += add;
         }
         row.close_tpm_pct = tpm;
+        row.close_ffa_pct = ffa;
+        row.close_smoke_point_k = smoke_k(ffa, tpm);
+        row.ffa_over_limit = ffa >= 100.0 * p.oil.ffa_discard_limit;
         row.close_kg = kg;
         let why = match week[(d + 1) % n] {
             Some(next) if kg - next.uptake_kg - cold_kg <= 0.0 => Some(OilChange::Level),
@@ -2966,7 +3001,7 @@ pub fn oil_life(week: &[Option<OilDay>], p: &OilPractice) -> Result<OilLife, Str
             row.changed = true;
             row.bought_kg += p.fill_kg;
             first.get_or_insert((d + 1, tpm, why));
-            (tpm, kg) = (p.fresh_tpm_pct, p.fill_kg);
+            (tpm, kg, ffa) = (p.fresh_tpm_pct, p.fill_kg, fresh_ffa_pct);
             bought[d + 1] += p.fill_kg;
             starts.push(d + 1);
             if cycle.is_none() {
@@ -3078,6 +3113,7 @@ fn parse_oil(v: &JsonValue, schedule: &Schedule) -> Result<OilRequest, String> {
         fryers.insert(
             id.clone(),
             OilPractice {
+                oil: spec.oil.clone(),
                 fill_kg: spec.active_oil_kg + spec.coldzone_oil_kg,
                 active_kg: spec.active_oil_kg,
                 fresh_tpm_pct,
@@ -3150,6 +3186,12 @@ fn life_numbers(life: &OilLife, units: f64, per_kg: Option<f64>) -> Vec<(&'stati
     ]
 }
 
+/// Free fatty acids [% of lipid] to five decimals: a day adds about a thousandth of a point, which
+/// [`round3`] would round away.
+fn round5(v: f64) -> f64 {
+    (v * 100_000.0).round() / 100_000.0
+}
+
 fn oil_days_json(life: &OilLife, week: &[Option<String>], per_kg: Option<f64>) -> JsonValue {
     JsonValue::Array(
         life.days
@@ -3163,6 +3205,10 @@ fn oil_days_json(life: &OilLife, week: &[Option<String>], per_kg: Option<f64>) -
                     ),
                     ("open_tpm_pct", num(round3(d.open_tpm_pct))),
                     ("close_tpm_pct", num(round3(d.close_tpm_pct))),
+                    ("open_ffa_pct", num(round5(d.open_ffa_pct))),
+                    ("close_ffa_pct", num(round5(d.close_ffa_pct))),
+                    ("close_smoke_point_k", num(round3(d.close_smoke_point_k))),
+                    ("ffa_over_limit", JsonValue::Bool(d.ffa_over_limit)),
                     ("close_oil_kg", num(round3(d.close_kg))),
                     ("uptake_kg", num(round3(d.uptake_kg))),
                     ("filtered", JsonValue::Bool(d.filtered)),
@@ -3237,11 +3283,10 @@ pub fn oil_section(
                     .and_then(|f| f.trace.as_ref())
                     .ok_or_else(|| format!("{id} has no day on {day_type}"))?,
             };
+            let no_oil = || format!("{id}'s day carries no oil state");
             Ok(OilDay {
-                tpm_gain_pct: trace
-                    .totals
-                    .oil_tpm_pct
-                    .ok_or_else(|| format!("{id}'s day carries no oil state"))?,
+                tpm_gain_pct: trace.totals.oil_tpm_pct.ok_or_else(no_oil)?,
+                ffa_gain_pct: trace.totals.oil_ffa_gain_pct.ok_or_else(no_oil)?,
                 uptake_kg: trace.totals.oil_uptake_kg,
             })
         };
@@ -3257,6 +3302,7 @@ pub fn oil_section(
                     types.push(object(vec![
                         ("day_type", text(dt)),
                         ("tpm_gain_pct", num(round3(od.tpm_gain_pct))),
+                        ("ffa_gain_pct", num(round5(od.ffa_gain_pct))),
                         ("oil_uptake_kg", num(round3(od.uptake_kg))),
                     ]));
                 }
@@ -3841,6 +3887,7 @@ mod tests {
     /// A 50-lb vat (18 kg in the fry zone, 4.7 kg below the elements), 4 % fresh, out at 24 %.
     fn practice(top_off: f64, filter: Option<OilFilter>) -> OilPractice {
         OilPractice {
+            oil: OilCardV1::canola_refined(),
             fill_kg: 22.7,
             active_kg: 18.0,
             fresh_tpm_pct: 4.0,
@@ -3851,10 +3898,93 @@ mod tests {
     }
 
     fn open(gain: f64, uptake: f64) -> Option<OilDay> {
-        Some(OilDay {
-            tpm_gain_pct: gain,
+        Some(fried(gain, 0.0, uptake))
+    }
+
+    fn fried(tpm_gain: f64, ffa_gain: f64, uptake: f64) -> OilDay {
+        OilDay {
+            tpm_gain_pct: tpm_gain,
+            ffa_gain_pct: ffa_gain,
             uptake_kg: uptake,
-        })
+        }
+    }
+
+    /// frankensim-jm0o9.2.9: the oil assumptions say what the wiring does. A fried day adds free
+    /// fatty acids to the oil exactly when the assumptions no longer say they are not followed,
+    /// and say they follow the frying steam.
+    #[test]
+    fn the_oil_assumptions_say_free_fatty_acids_follow_the_steam_because_they_do() {
+        let s = gap_day(2.0 * 3_600.0);
+        let run = run_day_type(&s, "weekday", None).expect("day");
+        let totals = run.fixtures[0].trace.as_ref().expect("trace").totals;
+        let gain = totals
+            .oil_ffa_gain_pct
+            .expect("the fryer's day carries its oil's FFA");
+        let rises = gain > 1.0e-9;
+        let says = |words: &str| OIL_ASSUMPTIONS.iter().any(|a| a.contains(words));
+        let (not_followed, follows) = (
+            says("free fatty acids are not followed"),
+            says("free fatty acids follow the frying steam"),
+        );
+        println!(
+            "oil case=ffa-text day_ffa_gain_pct={gain:.6} steam_kg={:.4} rises={rises} \
+             says_not_followed={not_followed} says_follows={follows}",
+            totals.food_water_out_kg
+        );
+        assert_eq!(rises, !not_followed, "the text and the wiring disagree");
+        assert_eq!(rises, follows, "the text and the wiring disagree");
+        assert!(rises, "a fried day's steam forms no free fatty acids");
+    }
+
+    /// frankensim-jm0o9.2.9: free fatty acids are carried as the polar materials are (the day's
+    /// increment scaled up as the fry-zone oil runs low, a top-off at the card's fresh value, a
+    /// change back to fresh oil), except that filtering leaves them; each close reports them with
+    /// the card's smoke point at them and the TPM.
+    #[test]
+    fn oil_life_carries_free_fatty_acids_but_filtering_leaves_them() {
+        let f = OilFilter {
+            every_days: 1,
+            polar_removed_fraction: 0.2,
+            oil_lost_kg: 0.3,
+        };
+        // Twelve points of TPM a day take 4 % oil past 24 % on day 2, so it changes at day 1's
+        // close.
+        let week = [Some(fried(12.0, 0.02, 0.5)); 7];
+        let (plain, filtered) = (practice(1.0, None), practice(1.0, Some(f)));
+        let fresh = 100.0 * plain.oil.ffa_fresh;
+        let unf = oil_life(&week, &plain).expect("life");
+        let fil = oil_life(&week, &filtered).expect("filtered life");
+        // Day 1 by hand: a full vat (fry zone 18 of 22.7 kg) gains the day's 0.02 points, the food
+        // takes 0.5 kg, the filter 0.3 kg, and the top-off refills the rest at the fresh value.
+        let after_day = fresh + 0.02;
+        let by_hand = |kg_left: f64| (after_day * kg_left + fresh * (22.7 - kg_left)) / 22.7;
+        let (d_unf, d_fil) = (unf.days[0], fil.days[0]);
+        println!(
+            "oil case=ffa-carry fresh={fresh:.4} close_unfiltered={:.6} close_filtered={:.6} \
+             smoke_k={:.2} tpm_unfiltered={:.4} tpm_filtered={:.4}",
+            d_unf.close_ffa_pct,
+            d_fil.close_ffa_pct,
+            d_unf.close_smoke_point_k,
+            d_unf.close_tpm_pct,
+            d_fil.close_tpm_pct
+        );
+        assert!((d_unf.open_ffa_pct - fresh).abs() < 1.0e-12);
+        assert!((d_unf.close_ffa_pct - by_hand(22.2)).abs() < 1.0e-12);
+        assert!((d_fil.close_ffa_pct - by_hand(21.9)).abs() < 1.0e-12);
+        // Filtering removed polar materials but no free fatty acids.
+        assert!(d_fil.close_tpm_pct < d_unf.close_tpm_pct);
+        let smoke = plain
+            .oil
+            .smoke_point_k(d_unf.close_ffa_pct / 100.0, d_unf.close_tpm_pct / 100.0);
+        assert!((d_unf.close_smoke_point_k - smoke).abs() < 1.0e-9);
+        assert!(!d_unf.ffa_over_limit);
+        // A change brings fresh oil back: the next day opens at the fresh value.
+        assert!(d_unf.changed, "day 1 should close with a change");
+        assert!((unf.days[1].open_ffa_pct - fresh).abs() < 1.0e-12);
+        // Free fatty acids never decide a change: the same life without them changes the same days.
+        let tpm_only = oil_life(&[open(12.0, 0.5); 7], &plain).expect("tpm only");
+        assert_eq!(unf.first, tpm_only.first);
+        assert_eq!(unf.cycle_days, tpm_only.cycle_days);
     }
 
     fn log_life(case: &str, life: &OilLife) {

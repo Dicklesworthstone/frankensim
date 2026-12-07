@@ -26,6 +26,7 @@ use std::time::Instant;
 
 use fs_blake3::hash_bytes;
 use fs_cli::kitchen_run::KITCHEN_RUN_REQUEST_SCHEMA;
+use fs_multiphase::OilCardV1;
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
 const FRYER: &str = "fryer-twin-1";
@@ -403,7 +404,16 @@ fn check_fryer<'a>(case: &str, oil: &'a JsonValue) -> &'a JsonValue {
         );
         assert!(gain > 0.2 && gain < 20.0, "{gain}");
         assert!(uptake > 0.0 && uptake < 10.0, "{uptake}");
+        // frankensim-jm0o9.2.9: every day type here fries, so its steam adds free fatty acids.
+        let ffa_gain = num(at(d, &["ffa_gain_pct"]));
+        println!(
+            "case={case} day_type={} ffa_gain_pct={ffa_gain:.5}",
+            st(at(d, &["day_type"]))
+        );
+        assert!(ffa_gain > 0.0 && ffa_gain < 1.0, "{ffa_gain}");
     }
+    let card = OilCardV1::canola_refined();
+    let fresh_ffa_pct = 100.0 * card.ffa_fresh;
     let days = arr(at(fryer, &["days"]));
     for (i, d) in days.iter().enumerate() {
         let (open, close) = (
@@ -430,7 +440,32 @@ fn check_fryer<'a>(case: &str, oil: &'a JsonValue) -> &'a JsonValue {
         }
         if let (true, Some(next)) = (changed, days.get(i + 1)) {
             assert!((num(at(next, &["open_tpm_pct"])) - FRESH_TPM_PCT).abs() < 1.0e-3);
+            assert!((num(at(next, &["open_ffa_pct"])) - fresh_ffa_pct).abs() < 1.0e-5);
         }
+        // Free fatty acids (frankensim-jm0o9.2.9): at or above fresh oil's, untouched on a closed
+        // day, flagged exactly at the card's limit, and the close's smoke point is the card's at
+        // the close's free fatty acids and TPM (to the report's rounding).
+        let (open_ffa, close_ffa) = (
+            num(at(d, &["open_ffa_pct"])),
+            num(at(d, &["close_ffa_pct"])),
+        );
+        let smoke = num(at(d, &["close_smoke_point_k"]));
+        let over = flag(at(d, &["ffa_over_limit"]));
+        println!(
+            "case={case} day={} open_ffa_pct={open_ffa:.5} close_ffa_pct={close_ffa:.5} \
+             close_smoke_point_k={smoke:.3} ffa_over_limit={over}",
+            num(at(d, &["day"])),
+        );
+        assert!(open_ffa >= fresh_ffa_pct - 1.0e-5 && close_ffa >= fresh_ffa_pct - 1.0e-5);
+        if st(at(d, &["day_type"])) == "closed" {
+            assert!((close_ffa - open_ffa).abs() < 1.0e-9);
+        }
+        assert_eq!(over, close_ffa >= 100.0 * card.ffa_discard_limit);
+        let card_smoke = card.smoke_point_k(close_ffa / 100.0, close / 100.0);
+        assert!(
+            (smoke - card_smoke).abs() < 1.0e-2,
+            "{smoke} vs {card_smoke}"
+        );
     }
     let (kg, usd) = (
         num(at(fryer, &["oil_kg_per_month"])),
