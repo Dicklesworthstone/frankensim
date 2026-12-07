@@ -1,0 +1,74 @@
+frankensim.matdb-source.v1
+observation	keepin1957-u235-thermal	U-235 thermal-neutron-induced fission delayed-neutron precursors (6-group)	Keepin, Wimett & Zeigler (1957), Phys. Rev. 107(4), 1044-1049; tabulated verbatim with uncertainties in Brady (1989), LA-11534-T Table E-I p. 254 (OSTI 6187550); total beta=0.0065 per DOE-HDBK-1019/2-93 Table 1 p. 11 (OSTI 10144945)	FITTED 6-GROUP EXPONENTIAL REPRESENTATION from Keepin, Wimett & Zeigler (1957). Relative abundances a_i = [0.033+/-0.003, 0.219+/-0.009, 0.196+/-0.022, 0.395+/-0.011, 0.115+/-0.009, 0.042+/-0.008] (sum=1.000 exact); decay constants lambda_i = [0.0124+/-0.0003, 0.0305+/-0.0010, 0.111+/-0.004, 0.301+/-0.011, 1.14+/-0.15, 3.01+/-0.29] s^-1. Group fractions beta_i = a_i * 0.0065 (sum=0.0065 exact). Indexed on discrete integer delayed_group axis 1..6; consumers must query exact integer indices.
+observation	spert3-ecore-533k	SPERT-III E-Core oxide fuel core (1492 stainless-clad UO2 pins, 4.80 wt% U-235 enrichment, 1200.6 kg total U, 57.6 kg U-235, 533 K operating power state)	Olson, A. P. (2013), Neutronics Calculations for SPERT-III, E-Core, ANL/GTRI/TM-13/10 (OSTI 1087815), p. 2 inventory, Table 6a (beta_eff=0.00745+/-0.00021, Lambda=18.015+/-0.06 us), Table 7 (k_eff=1.00790+/-0.00010 at 533 K, 0.99518+/-0.00010 at 1200 K, Doppler=-0.002552 $/K)	Operating-power reference state T_ref=533 K, admitted Doppler temperature domain 533..1200 K. Linear Doppler coefficient FITTED as two-point reactivity chord (1/1.00790 - 1/0.99518)/(1200-533) = -1.90126298306566e-5 K^-1 (matching Table 7 printed -0.002552 $/K * 0.00745 = -1.90124e-5 K^-1 to 1.2e-5 relative). Logarithmic Doppler coefficient FITTED as equivalent endpoint chord (1/1.00790 - 1/0.99518)/ln(1200/533) = -0.0156260729897496 matching fs_nuclear::kinetics::TemperatureFeedbackLaw::Logarithmic. Source Table 6a Lambda uncertainty +/-0.06 us and Table 7 k_eff Monte Carlo uncertainty +/-0.00010 are retained as metadata; schema uncertainty is unstated because chord linearization error across 533..1200 K has no distribution. Comparative note: CASL VERA Problem 1B-1D (Watts Bar 17x17 PWR, 3.1 wt% U-235, CASL-U-2013-0281-000 Table P1-5, OSTI 3015560) reports k_eff 1.182935 (600 K), 1.172386 (900 K), 1.163150 (1200 K) -> linear chord -2.39635e-5 K^-1 over 600..1200 K, without reporting Lambda.
+observation	endfb8-u235-mt458	U-235 (Z=92, A=235, MAT 9228) thermal neutron-induced fission energy release (E_n = 0 eV static evaluation point)	ENDF/B-VIII.0 (IAEA CIELO Collaboration, Brown et al., Nucl. Data Sheets 148, 1 (2018)), file n-092_U_235.endf Rev 1451 (2018-01-17), MF1/MT458; Sandia archive commit aaafe23d5f80a5eefbf49421a8e7ff591676c13a	Verbatim eV/fission values converted using exact 2019 SI elementary charge 1 eV = 1.602176634e-19 J: EFR=169.1300 MeV, ENP=4.827645 MeV, END=0.008074267 MeV, EGP=7.281253 MeV -> prompt deposited sum = 181.246972267 MeV; EGD=6.33+/-0.05 MeV, EB=6.50+/-0.05 MeV -> MT458 delayed sum = 12.83 MeV; ENU=8.75+/-0.07 MeV (escaped antineutrinos); ER=194.0770 MeV (7-digit ENDF rounding differs from component sum by 27.7 eV = 0.14 ppm); ET=202.8270 MeV. DELAYED-ENERGY OWNERSHIP: fission_energy_delayed_source_flag=1 declares that the 23-group ANSI/ANS-5.1-1979 decay-heat curves supply delayed energy (sum(alpha_k/lambda_k)=13.182580 MeV vs MT458 EB+EGD=12.830000 MeV, delta=+0.352580 MeV = +2.748% due to ENDF/B-IV/V vs VIII.0 evaluation vintage). Lowerings MUST use fission_energy_prompt_deposited + decay-heat groups and MUST NOT add MT458 EB/EGD a second time.
+observation	ans51-1979-u235-thermal	U-235 thermal-neutron-induced fission product decay heat (23 exponential groups, no neutron-capture correction)	ANSI/ANS-5.1-1979, tabulated verbatim in Kalimullah, Feldman & Matos (2019), ANL/RERTR/TM-06/01 Table D.1 p. 57 (OSTI 1600698)	FITTED 23-GROUP EXPONENTIAL REPRESENTATION: f(t) = sum_{k=1..23} alpha_k * exp(-lambda_k * t) [MeV/(fission*s)], converted to [W/fission] using exact 1 MeV = 1.602176634e-13 J. Integrated pulse energy sum(alpha_k/lambda_k) = 13.1825801467 MeV/fission = 2.11208218868743e-12 J/fission, recorded alongside ENDF/B-VIII.0 MT458 EB+EGD = 12.830000 MeV/fission (+2.748% vintage difference). Authoritative delayed-energy source per fission_energy_delayed_source_flag=1. Consumers must query exact integer decay_group indices 1..23.
+scalar	keepin-beta-total	keepin1957-u235-thermal	delayed_neutron_total_fraction	0.0065	1	constant
+uncertainty	keepin-beta-total	unstated	-	-	-	-
+validity	keepin-beta-total	temperature	293.15	3120	K
+curve	keepin-relative-yields	keepin1957-u235-thermal	delayed_neutron_relative_yield	delayed_group	1	1	1:0.033,2:0.219,3:0.196,4:0.395,5:0.115,6:0.042	tabulated
+uncertainty	keepin-relative-yields	unstated	-	-	-	-
+validity	keepin-relative-yields	delayed_group	1	6	1
+curve	keepin-group-fractions	keepin1957-u235-thermal	delayed_neutron_group_fraction	delayed_group	1	1	1:0.0002145,2:0.0014235,3:0.0012740,4:0.0025675,5:0.0007475,6:0.0002730	tabulated
+uncertainty	keepin-group-fractions	unstated	-	-	-	-
+validity	keepin-group-fractions	delayed_group	1	6	1
+curve	keepin-decay-constants	keepin1957-u235-thermal	delayed_neutron_decay_constant	delayed_group	1	s^-1	1:0.0124,2:0.0305,3:0.111,4:0.301,5:1.14,6:3.01	tabulated
+uncertainty	keepin-decay-constants	unstated	-	-	-	-
+validity	keepin-decay-constants	delayed_group	1	6	1
+scalar	spert3-lambda	spert3-ecore-533k	prompt_neutron_generation_time	1.8015e-5	s	constant
+uncertainty	spert3-lambda	unstated	-	-	-	-
+validity	spert3-lambda	temperature	533	1200	K
+scalar	spert3-beta-eff	spert3-ecore-533k	effective_delayed_neutron_fraction	0.00745	1	constant
+uncertainty	spert3-beta-eff	unstated	-	-	-	-
+validity	spert3-beta-eff	temperature	533	1200	K
+scalar	spert3-doppler-linear	spert3-ecore-533k	fuel_temperature_reactivity_coefficient_linear	-1.90126298306565e-05	K^-1	constant
+uncertainty	spert3-doppler-linear	unstated	-	-	-	-
+validity	spert3-doppler-linear	temperature	533	1200	K
+scalar	spert3-doppler-log	spert3-ecore-533k	fuel_temperature_reactivity_coefficient_logarithmic	-0.0156260729897494	1	constant
+uncertainty	spert3-doppler-log	unstated	-	-	-	-
+validity	spert3-doppler-log	temperature	533	1200	K
+scalar	spert3-tref	spert3-ecore-533k	fission_feedback_reference_temperature	533	K	constant
+uncertainty	spert3-tref	unstated	-	-	-	-
+validity	spert3-tref	temperature	533	1200	K
+scalar	spert3-enrichment	spert3-ecore-533k	u235_mass_enrichment	0.0480	1	constant
+uncertainty	spert3-enrichment	unstated	-	-	-	-
+validity	spert3-enrichment	temperature	294	1200	K
+scalar	spert3-total-u-mass	spert3-ecore-533k	core_total_uranium_mass	1200.6	kg	constant
+uncertainty	spert3-total-u-mass	unstated	-	-	-	-
+validity	spert3-total-u-mass	temperature	294	1200	K
+scalar	spert3-u235-mass	spert3-ecore-533k	core_u235_mass	57.6	kg	constant
+uncertainty	spert3-u235-mass	unstated	-	-	-	-
+validity	spert3-u235-mass	temperature	294	1200	K
+scalar	mt458-prompt-deposited	endfb8-u235-mt458	fission_energy_prompt_deposited	2.90389663949433e-11	J	constant
+uncertainty	mt458-prompt-deposited	unstated	-	-	-	-
+validity	mt458-prompt-deposited	temperature	293.15	3120	K
+scalar	mt458-delayed-beta	endfb8-u235-mt458	fission_energy_delayed_beta	1.0414148121e-12	J	constant
+uncertainty	mt458-delayed-beta	unstated	-	-	-	-
+validity	mt458-delayed-beta	temperature	293.15	3120	K
+scalar	mt458-delayed-gamma	endfb8-u235-mt458	fission_energy_delayed_gamma	1.014177809322e-12	J	constant
+uncertainty	mt458-delayed-gamma	unstated	-	-	-	-
+validity	mt458-delayed-gamma	temperature	293.15	3120	K
+scalar	mt458-delayed-recoverable	endfb8-u235-mt458	fission_energy_delayed_recoverable_mt458	2.055592621422e-12	J	constant
+uncertainty	mt458-delayed-recoverable	unstated	-	-	-	-
+validity	mt458-delayed-recoverable	temperature	293.15	3120	K
+scalar	mt458-escaped-neutrino	endfb8-u235-mt458	fission_energy_escaped_neutrino	1.40190455475e-12	J	constant
+uncertainty	mt458-escaped-neutrino	unstated	-	-	-	-
+validity	mt458-escaped-neutrino	temperature	293.15	3120	K
+scalar	mt458-total-recoverable	endfb8-u235-mt458	fission_energy_total_recoverable_mt458	3.10945634596818e-11	J	constant
+uncertainty	mt458-total-recoverable	unstated	-	-	-	-
+validity	mt458-total-recoverable	temperature	293.15	3120	K
+scalar	mt458-total-q	endfb8-u235-mt458	fission_energy_total_q_mt458	3.24964680144318e-11	J	constant
+uncertainty	mt458-total-q	unstated	-	-	-	-
+validity	mt458-total-q	temperature	293.15	3120	K
+scalar	delayed-source-flag	endfb8-u235-mt458	fission_energy_delayed_source_flag	1	1	constant
+uncertainty	delayed-source-flag	unstated	-	-	-	-
+validity	delayed-source-flag	temperature	293.15	3120	K
+curve	ans51-1979-alpha	ans51-1979-u235-thermal	decay_heat_group_alpha	decay_group	1	W	1:1.04232805278138e-13,2:8.2133982965376e-14,3:3.9067475043456e-14,4:2.21901463809e-14,5:8.882467258896e-15,6:3.560837569065e-15,7:5.3012820465792e-16,8:1.4902645961151e-16,9:1.29684983285862e-16,10:3.1349790197478e-17,11:5.212681678719e-18,12:1.2111654264723e-18,13:4.0426120829088e-19,14:8.0025518515032e-20,15:2.9689935204654e-20,16:4.2630715877472e-21,17:3.5885552248332e-22,18:1.30803302576394e-24,19:1.40666301935298e-23,20:4.0264300989054e-27,21:5.1551635375584e-29,22:7.2158831242092e-30,23:1.19828392633494e-29	tabulated
+uncertainty	ans51-1979-alpha	unstated	-	-	-	-
+validity	ans51-1979-alpha	decay_group	1	23	1
+curve	ans51-1979-lambda	ans51-1979-u235-thermal	decay_heat_group_lambda	decay_group	1	s^-1	1:22.138,2:0.51587,3:0.19594,4:0.10314,5:3.3656e-2,6:1.1681e-2,7:3.5870e-3,8:1.3930e-3,9:6.2630e-4,10:1.8906e-4,11:5.4988e-5,12:2.0958e-5,13:1.0010e-5,14:2.5438e-6,15:6.6361e-7,16:1.2290e-7,17:2.7213e-8,18:4.3714e-9,19:7.5780e-10,20:2.4786e-10,21:2.2384e-13,22:2.4600e-14,23:1.5699e-14	tabulated
+uncertainty	ans51-1979-lambda	unstated	-	-	-	-
+validity	ans51-1979-lambda	decay_group	1	23	1
+scalar	ans51-1979-energy-sum	ans51-1979-u235-thermal	decay_heat_group_energy_sum	2.11208218868743e-12	J	constant
+uncertainty	ans51-1979-energy-sum	unstated	-	-	-	-
+validity	ans51-1979-energy-sum	temperature	293.15	3120	K

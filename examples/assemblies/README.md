@@ -196,6 +196,20 @@ cargo run -p xtask -- matdb-pack \
   --manifest data/matdb/seed-v1/air-dry-ussa1976/manifest.tsv \
   --material-state "air-dry-ussa1976" "gas" "Dry air, U.S. Standard Atmosphere 1976" 0 \
   --out examples/assemblies/packs/air-dry-ussa1976.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/uo2-solid-fink2000-iaea1496/manifest.tsv \
+  --material-state "uo2-solid-fink2000-iaea1496" "solid" "Unirradiated stoichiometric solid UO2, Fink (2000) / IAEA-TECDOC-1496" 0 \
+  --out examples/assemblies/packs/uo2-solid-fink2000-iaea1496.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/point-reactor-spert3-ecore-u235-thermal/manifest.tsv \
+  --material-state "point-reactor-spert3-ecore-u235-thermal" "solid" "SPERT-III E-Core 4.80 wt% U-235 thermal point-reactor parameters, Keepin 1957, ENDF/B-VIII.0 MT458, ANS-5.1-1979" 0 \
+  --out examples/assemblies/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/pwr-uo2-pin-to-coolant-vera-dittus-boelter-interface/manifest.tsv \
+  --out examples/assemblies/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk
 ```
 
 The third pack has the second one's claims plus the `sensible-heat` model, so

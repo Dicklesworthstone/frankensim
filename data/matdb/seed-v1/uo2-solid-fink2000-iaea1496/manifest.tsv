@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	uo2-solid-fink2000-iaea1496
+redistribution	permitted	Attributed factual evaluation constants and equation knots extracted from J. K. Fink (2000) / IAEA-TECDOC-1496 (public IAEA PDF download); no figures or verbatim report prose reproduced
+citation	Fink, J. K. (2000), Thermophysical properties of uranium dioxide, J. Nucl. Mater. 279(1), 1-18; compiled by Fink, J. K. (ANL) in IAEA-TECDOC-1496 (June 2006), Section 6.1.1, pp. 25-30 (Cp Eqs. 1-2, Tables 1 & 3), pp. 89-91 (k Eqs. 1-2, Table 1), pp. 114-116 (rho Eqs. 1-3, Table 1); https://www-pub.iaea.org/MTCD/Publications/PDF/te_1496_web.pdf (PDF sha256 d9e32be4fb89659e5befa29d1410a1cba27aa94c9323ad53e4171da26a999349)
+license	IAEA-public-technical-document-attributed-factual-data
+source	primary	properties.tsv	material-tsv-v1
+property	molar_mass	molar_mass	dimensional
+property	density	density	dimensional
+property	molar_heat_capacity	molar_heat_capacity	dimensional
+property	specific_heat_capacity	specific_heat_capacity	dimensional
+property	thermal_conductivity	thermal_conductivity	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	theoretical_density_fraction	theoretical_density_fraction	dimensional

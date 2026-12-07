@@ -1422,3 +1422,11 @@ migration equivalence lives in fs-dcontact's battery.
   the L1 codec therefore proves every present receipt is linked, not that the
   receipt set exhausts every numeric field. Source-format policy owns that
   completeness check in the offline compiler.
+- Nuclear fuel, point-reactor kinetics/feedback/decay-heat, and pin-to-coolant
+  conductance schema entries in `fs_matdb::nuclear` are data-only coherent-SI
+  property descriptors (`NUCLEAR_PROPERTY_SCHEMA`, `nuclear_property_key`,
+  `validate_nuclear_property_key`); `fs-matdb` executes no kinetics, Doppler,
+  decay-heat, or cross-section evaluator. Point-reactor cards declare an
+  explicit `fission_energy_delayed_source_flag` (`1.0` = decay-heat groups
+  authoritative, `2.0` = ENDF MF1/MT458 delayed beta/gamma authoritative) so
+  consumers never double-count delayed fission-product energy.
