@@ -323,9 +323,9 @@ fn g1_elliptic_wing_ar16_induced_drag_matches_cl_sq_over_pi_ar() {
         });
     }
 
-    let rho = 1.225;
-    let v_mag = 20.0;
-    let alpha = 0.05; // small angle, attached linear regime
+    let rho = 1.225_f64;
+    let v_mag = 20.0_f64;
+    let alpha = 0.05_f64; // small angle, attached linear regime
     let vel = [v_mag * alpha.cos(), 0.0, v_mag * alpha.sin()];
     let q = 0.5 * rho * v_mag * v_mag;
 

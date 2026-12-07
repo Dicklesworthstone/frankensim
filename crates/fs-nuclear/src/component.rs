@@ -727,9 +727,15 @@ impl Component for PointReactor {
         self.output_input_mask(output_port)
     }
 
-    fn admit(&self, state: &Self::State) -> Result<(), Self::Error> {
-        self.verify_state_binding(state)?;
-        let _ = self.stored_energy_j(state)?;
+    fn admit(
+        &self,
+        old: &Self::State,
+        new: &Self::State,
+        _receipt: &Receipt,
+    ) -> Result<(), Self::Error> {
+        self.verify_state_binding(old)?;
+        self.verify_state_binding(new)?;
+        let _ = self.stored_energy_j(new)?;
         Ok(())
     }
 

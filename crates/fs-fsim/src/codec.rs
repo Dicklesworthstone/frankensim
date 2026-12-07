@@ -4702,7 +4702,7 @@ mod tests {
             "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
         );
         let packs = PackCatalog::from_raw_bytes(&[pack_bytes]).unwrap();
-        let card_name = "steel-music-wire-heptonstall-ligo-p1400229";
+        let card_name = "steel-music-wire-ligo-p1400229";
         let make = |physics: &str, extra: &str| {
             format!(
                 "(assembly \"pin\" (version 1) (units \"SI\") (seed 0x1) \

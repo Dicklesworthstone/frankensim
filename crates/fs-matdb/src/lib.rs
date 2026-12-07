@@ -37,6 +37,7 @@ mod interface;
 mod interface_pack;
 mod material_pack;
 mod model_pack;
+pub mod nuclear;
 mod pack;
 mod pcb;
 pub mod performance;
