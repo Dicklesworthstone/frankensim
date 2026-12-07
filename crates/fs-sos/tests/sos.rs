@@ -92,13 +92,16 @@ fn there_are_zero_false_certificates() {
 
 #[test]
 fn maximum_finite_residual_degrades_to_an_unbounded_claim() {
+    // Bead frankensim-mujoco-robotics-k6d9k.3: outward-rounded `0.0 - f64::MAX`
+    // overflows to `-inf`, and certified bound doors now refuse non-finite
+    // results cleanly (`None`) instead of returning `Some(-inf)`.
     let p = Poly::constant(f64::MAX);
     let cert = SosCertificate {
         squares: Vec::new(),
         lower_bound: 0.0,
     };
-    assert_eq!(cert.certified_bound_global(&p), Some(f64::NEG_INFINITY));
-    assert_eq!(cert.certified_bound_on(&p, 1.0), Some(f64::NEG_INFINITY));
+    assert_eq!(cert.certified_bound_global(&p), None);
+    assert_eq!(cert.certified_bound_on(&p, 1.0), None);
 }
 
 #[test]
@@ -259,5 +262,492 @@ fn exact_zero_residual_certifies_globally() {
         bound.to_bits(),
         2.0_f64.to_bits(),
         "the global bound is the exact lower bound: {bound}"
+    );
+}
+
+#[test]
+fn poly_trims_only_exact_zero_trailing_terms() {
+    // Exact +0.0 and -0.0 trailing terms are trimmed down to at least one term.
+    let p_zero = Poly::new(vec![1.0, 0.0, -0.0, 0.0]);
+    assert_eq!(p_zero.coeffs(), &[1.0]);
+    assert_eq!(p_zero.degree(), 0);
+
+    let all_zero = Poly::new(vec![0.0, -0.0, 0.0]);
+    assert_eq!(all_zero.coeffs(), &[0.0]);
+    assert_eq!(all_zero.degree(), 0);
+
+    // Every nonzero trailing coefficient (including < 1e-15 and subnormals) is preserved.
+    let min_subnormal = f64::from_bits(1);
+    for tiny in [
+        -2.0_f64.powi(-50),
+        2.0_f64.powi(-50),
+        1e-16,
+        -1e-100,
+        1e-300,
+        f64::MIN_POSITIVE,
+        min_subnormal,
+        -min_subnormal,
+    ] {
+        let p = Poly::new(vec![1.0, tiny, 0.0, -0.0]);
+        assert_eq!(p.degree(), 1, "tiny coefficient {tiny:e} was dropped");
+        assert_eq!(p.coeffs().len(), 2);
+        assert_eq!(p.coeffs()[1].to_bits(), tiny.to_bits());
+    }
+
+    // Exact cancellation trims, while nonzero floating residual < 1e-15 stays.
+    let exact_cancel = Poly::new(vec![1.0, 1.0]).sub(&Poly::new(vec![0.0, 1.0]));
+    assert_eq!(exact_cancel.coeffs(), &[1.0]);
+    let sqrt2_sq = square(&Poly::new(vec![0.0, 2.0_f64.sqrt()]));
+    let residual_poly = sqrt2_sq.sub(&Poly::new(vec![0.0, 0.0, 2.0]));
+    assert_eq!(residual_poly.degree(), 2);
+    assert_ne!(residual_poly.coeffs()[2], 0.0);
+}
+
+#[test]
+fn adversarial_tiny_linear_term_on_large_domain_cannot_forge_certificate() {
+    // p(x) = 1 - 2^-50 * x; previously Poly::new dropped -2^-50 (< 1e-15) and
+    // falsely certified p(x) >= 1.0 globally and on |x| <= 2^28, even though
+    // p(2^28) = 1 - 2^-22 < 1.0 exactly.
+    let slope = -2.0_f64.powi(-50);
+    let p = Poly::new(vec![1.0, slope]);
+    assert_eq!(p.degree(), 1);
+    assert_eq!(p.coeffs()[1].to_bits(), slope.to_bits());
+
+    let cert = SosCertificate {
+        squares: Vec::new(),
+        lower_bound: 1.0,
+    };
+    assert_eq!(
+        cert.certified_bound_global(&p),
+        None,
+        "nonzero linear term -2^-50*x cannot admit a global bound"
+    );
+
+    let radius = 2.0_f64.powi(28);
+    let exact_at_radius = 1.0 - 2.0_f64.powi(-22);
+    // Sanity check: 1 - 2^-22 is exact in IEEE-754 binary64.
+    assert_eq!(
+        fs_ivl::expansion::expansion_sign(&fs_ivl::expansion::expansion_diff(
+            &fs_ivl::expansion::diff_expansion(1.0, 2.0_f64.powi(-22)),
+            &[exact_at_radius]
+        )),
+        0
+    );
+
+    let bound = cert
+        .certified_bound_on(&p, radius)
+        .expect("finite bound on |x| <= 2^28");
+    assert!(bound < 1.0, "must not certify >= 1.0; got {bound:.17e}");
+    assert!(
+        bound <= exact_at_radius,
+        "bound {bound:.17e} exceeded exact p(2^28) = {exact_at_radius:.17e}"
+    );
+    assert!(
+        bound >= exact_at_radius - 1e-14,
+        "bound {bound:.17e} degraded excessively below {exact_at_radius:.17e}"
+    );
+}
+
+#[test]
+fn sub_ulp_residual_rounds_downward_not_to_nearest() {
+    // Radius-scoped: p(x) = 1 - 2^-100 * x on |x| <= 1 has p(1) = 1 - 2^-100 < 1.
+    // Round-to-nearest `1.0 - 2^-100` rounds back up to 1.0 (unsound).
+    let p_lin = Poly::new(vec![1.0, -2.0_f64.powi(-100)]);
+    let cert_lin = SosCertificate {
+        squares: Vec::new(),
+        lower_bound: 1.0,
+    };
+    let lb_lin = cert_lin
+        .certified_bound_on(&p_lin, 1.0)
+        .expect("finite bound");
+    assert!(
+        lb_lin <= 1.0_f64.next_down(),
+        "sub-ULP linear residual rounded up to {lb_lin:.17e}"
+    );
+
+    // Global: p(x) = x^2 + 2^-29*x + 1 = (x + 2^-30)^2 + (1 - 2^-60).
+    // True global minimum at x = -2^-30 is 1 - 2^-60 < 1.0.
+    let q = Poly::new(vec![2.0_f64.powi(-30), 1.0]);
+    let p_quad = Poly::new(vec![1.0, 2.0_f64.powi(-29), 1.0]);
+    let cert_quad = SosCertificate {
+        squares: vec![q],
+        lower_bound: 1.0,
+    };
+    let lb_global = cert_quad
+        .certified_bound_global(&p_quad)
+        .expect("exact non-constant cancellation");
+    assert!(
+        lb_global <= 1.0_f64.next_down(),
+        "sub-ULP constant residual rounded up to {lb_global:.17e}"
+    );
+    let lb_rad = cert_quad
+        .certified_bound_on(&p_quad, 1.0)
+        .expect("finite radius bound");
+    assert!(
+        lb_rad <= 1.0_f64.next_down(),
+        "sub-ULP constant residual on radius rounded up to {lb_rad:.17e}"
+    );
+}
+
+#[test]
+fn multi_limb_expansion_residual_is_enclosed_outward() {
+    // 12 squares generating 12 distinct non-overlapping limbs spanning 2^-54..2^-494.
+    let squares_const: Vec<Poly> = (0..12)
+        .map(|k| Poly::constant(2.0_f64.powi(-27 - 20 * k)))
+        .collect();
+    let p_const = Poly::constant(1.0);
+    let cert_const = SosCertificate {
+        squares: squares_const,
+        lower_bound: 1.0,
+    };
+    let gb = cert_const
+        .certified_bound_global(&p_const)
+        .expect("multi-limb constant residual stays finite");
+    assert!(gb <= 1.0_f64.next_down(), "got {gb:.17e}");
+
+    // Non-constant multi-limb residual: 12 squares of (2^-2*x + 2^(-27-20k)).
+    let squares_lin: Vec<Poly> = (0..12)
+        .map(|k| Poly::new(vec![2.0_f64.powi(-27 - 20 * k), 0.25]))
+        .collect();
+    let p_lin = Poly::new(vec![1.0, 2.0_f64.powi(-28), 3.0]);
+    let cert_lin = SosCertificate {
+        squares: squares_lin,
+        lower_bound: 1.0,
+    };
+    assert_eq!(cert_lin.certified_bound_global(&p_lin), None);
+    let rb = cert_lin
+        .certified_bound_on(&p_lin, 1.0)
+        .expect("multi-limb radius bound stays finite");
+    // Exact lower bound envelope is 1 - sum_{k=0..11} 2^(-54-40k) - sum_{k=1..11} 2^(-28-20k)
+    // < 1 - 2^-48.
+    assert!(
+        rb <= 1.0 - 2.0_f64.powi(-48),
+        "multi-limb bound {rb:.17e} exceeded 1 - 2^-48"
+    );
+}
+
+#[test]
+fn certified_bounds_refuse_invalid_radii_non_finite_and_overflow() {
+    let p_ok = Poly::new(vec![1.0, 0.0, 1.0]);
+    let cert_ok = SosCertificate {
+        squares: vec![Poly::new(vec![0.0, 1.0])],
+        lower_bound: 1.0,
+    };
+    for bad_radius in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        0.0,
+        -0.0,
+        -1.0,
+        -1e-300,
+        -f64::MAX,
+    ] {
+        assert_eq!(
+            cert_ok.certified_bound_on(&p_ok, bad_radius),
+            None,
+            "radius {bad_radius:?} must be refused"
+        );
+    }
+
+    // Non-finite lower_bound.
+    for bad_lb in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let cert = SosCertificate {
+            squares: Vec::new(),
+            lower_bound: bad_lb,
+        };
+        assert_eq!(cert.certified_bound_global(&p_ok), None);
+        assert_eq!(cert.certified_bound_on(&p_ok, 1.0), None);
+    }
+
+    // Non-finite polynomial and square coefficients must refuse without panic.
+    for bad_c in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let p_bad = Poly::new(vec![1.0, bad_c]);
+        let cert_empty = SosCertificate {
+            squares: Vec::new(),
+            lower_bound: 0.0,
+        };
+        assert_eq!(cert_empty.certified_bound_global(&p_bad), None);
+        assert_eq!(cert_empty.certified_bound_on(&p_bad, 1.0), None);
+
+        let cert_bad_sq = SosCertificate {
+            squares: vec![Poly::new(vec![bad_c])],
+            lower_bound: 0.0,
+        };
+        assert_eq!(cert_bad_sq.certified_bound_global(&p_ok), None);
+        assert_eq!(cert_bad_sq.certified_bound_on(&p_ok, 1.0), None);
+    }
+
+    // Exact residual EFT overflow (p0 - lb, two_prod, expansion_diff) refuses cleanly.
+    let cert_diff_ovf = SosCertificate {
+        squares: Vec::new(),
+        lower_bound: -f64::MAX,
+    };
+    assert_eq!(
+        cert_diff_ovf.certified_bound_global(&Poly::constant(f64::MAX)),
+        None
+    );
+    assert_eq!(
+        cert_diff_ovf.certified_bound_on(&Poly::constant(f64::MAX), 1.0),
+        None
+    );
+
+    let cert_prod_ovf = SosCertificate {
+        squares: vec![Poly::constant(1e200)],
+        lower_bound: 0.0,
+    };
+    assert_eq!(cert_prod_ovf.certified_bound_global(&p_ok), None);
+    assert_eq!(cert_prod_ovf.certified_bound_on(&p_ok, 1.0), None);
+
+    let cert_sum_ovf = SosCertificate {
+        squares: vec![Poly::constant(1e154)],
+        lower_bound: 0.0,
+    };
+    assert_eq!(
+        cert_sum_ovf.certified_bound_global(&Poly::constant(-f64::MAX)),
+        None
+    );
+    assert_eq!(
+        cert_sum_ovf.certified_bound_on(&Poly::constant(-f64::MAX), 1.0),
+        None
+    );
+
+    // Subnormal two_prod tail loss (|qi * qj| ~ 2^-1000 < 2^-968) refuses cleanly.
+    let qi = 2.0_f64.powi(-500) * (1.0 + 2.0_f64.powi(-40));
+    let qj = -2.0_f64.powi(-500) * (1.0 - 2.0_f64.powi(-40));
+    let cert_subnormal = SosCertificate {
+        squares: vec![Poly::new(vec![qi, qj])],
+        lower_bound: 0.0,
+    };
+    let p_subnormal = Poly::new(vec![qi * qi, 2.0 * (qi * qj), qj * qj]);
+    assert_eq!(cert_subnormal.certified_bound_global(&p_subnormal), None);
+    assert_eq!(cert_subnormal.certified_bound_on(&p_subnormal, 1.0), None);
+
+    // Overflowing degree-radius combinations refuse cleanly.
+    let mut high_deg = vec![0.0; 401];
+    high_deg[0] = 1.0;
+    high_deg[400] = 1.0;
+    let p_high = Poly::new(high_deg);
+    let cert_zero = SosCertificate {
+        squares: Vec::new(),
+        lower_bound: 0.0,
+    };
+    assert_eq!(cert_zero.certified_bound_on(&p_high, 10.0), None);
+
+    let mut tiny_high_deg = vec![0.0; 401];
+    tiny_high_deg[0] = 1.0;
+    tiny_high_deg[400] = 1e-100;
+    assert_eq!(
+        cert_zero.certified_bound_on(&Poly::new(tiny_high_deg), 1e10),
+        None
+    );
+
+    let p_big_quad = Poly::new(vec![0.0, 0.0, 1e200]);
+    assert_eq!(cert_zero.certified_bound_on(&p_big_quad, 1e100), None);
+
+    let cert_neg_max = SosCertificate {
+        squares: Vec::new(),
+        lower_bound: -f64::MAX,
+    };
+    assert_eq!(
+        cert_neg_max.certified_bound_on(&Poly::new(vec![-f64::MAX, 1.0]), 1.0),
+        None
+    );
+
+    // Exact cancellation at f64::MAX retains a valid finite exact certificate.
+    let cert_exact_max = SosCertificate {
+        squares: Vec::new(),
+        lower_bound: f64::MAX,
+    };
+    assert_eq!(
+        cert_exact_max.certified_bound_global(&Poly::constant(f64::MAX)),
+        Some(f64::MAX)
+    );
+    assert_eq!(
+        cert_exact_max.certified_bound_on(&Poly::constant(f64::MAX), 1.0),
+        Some(f64::MAX)
+    );
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn rand_unit(state: &mut u64) -> f64 {
+    ((splitmix64(state) >> 11) as f64) / ((1_u64 << 53) as f64)
+}
+
+fn rand_signed(state: &mut u64) -> f64 {
+    2.0 * rand_unit(state) - 1.0
+}
+
+fn eval_poly_exact(p: &Poly, x: f64) -> Vec<f64> {
+    use fs_ivl::expansion::{fast_expansion_sum_zeroelim, scale_expansion_zeroelim};
+    let mut acc: Vec<f64> = Vec::new();
+    for &c in p.coeffs().iter().rev() {
+        if !acc.is_empty() {
+            acc = if x == 0.0 {
+                Vec::new()
+            } else {
+                scale_expansion_zeroelim(&acc, x)
+            };
+        }
+        if c != 0.0 {
+            acc = fast_expansion_sum_zeroelim(&acc, &[c]);
+        }
+    }
+    acc
+}
+
+#[test]
+fn randomized_spot_check_certified_bound_on_500_polynomials() {
+    use fs_ivl::expansion::{expansion_diff, expansion_sign};
+    // G0 "Certifying the Certifiers": 500 random polynomials across scales
+    // radius in [1e-4, 1e8], verifying every returned Some(lb) satisfies
+    // lb <= p(x) in exact expansion arithmetic at 100 sampled & extreme points.
+    let mut rng = 0x5050_C3B7_2026_1206_u64;
+    let mut certified_cases = 0_usize;
+
+    for case_idx in 0..500_usize {
+        // Log-uniform radius in [1e-4, 1e8].
+        let log10_r = -4.0 + 12.0 * rand_unit(&mut rng);
+        let radius = 10.0_f64.powf(log10_r);
+        let deg = (splitmix64(&mut rng) % 7) as usize; // degree 0..=6
+
+        let mut coeffs = Vec::with_capacity(deg + 1);
+        for _ in 0..=deg {
+            let mode = splitmix64(&mut rng) % 5;
+            let c = match mode {
+                0 => 0.0,
+                1 => {
+                    // Adversarial tiny nonzero terms below the old 1e-15 cutoff.
+                    let exp = -60 + (splitmix64(&mut rng) % 16) as i32; // 2^-60..2^-45
+                    let sign = if splitmix64(&mut rng) & 1 == 0 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    sign * 2.0_f64.powi(exp)
+                }
+                _ => {
+                    let scale = 10.0_f64.powf(-6.0 + 10.0 * rand_unit(&mut rng)); // 1e-6..1e4
+                    rand_signed(&mut rng) * scale
+                }
+            };
+            coeffs.push(c);
+        }
+        let p = Poly::new(coeffs);
+
+        // Mix honest quadratic, near-honest perturbed, overstated, empty, and multi-square certs.
+        let cert = match case_idx % 4 {
+            0 if p.degree() == 2 && p.coeffs()[2] > 0.0 => {
+                certify_quadratic(p.coeffs()[2], p.coeffs()[1], p.coeffs()[0]).unwrap_or(
+                    SosCertificate {
+                        squares: Vec::new(),
+                        lower_bound: p.coeffs()[0],
+                    },
+                )
+            }
+            1 => {
+                // Deliberately overstated lower bound with no squares (forces envelope absorption).
+                let c0 = p.coeffs().first().copied().unwrap_or(0.0);
+                SosCertificate {
+                    squares: Vec::new(),
+                    lower_bound: c0 + rand_unit(&mut rng) * 10.0,
+                }
+            }
+            2 => {
+                // Perturbed square sum close to a positive polynomial.
+                let n_sq = 1 + (splitmix64(&mut rng) % 3) as usize;
+                let sq_deg = (deg / 2).min(3);
+                let squares = (0..n_sq)
+                    .map(|_| {
+                        let qc = (0..=sq_deg)
+                            .map(|_| {
+                                let scale = 10.0_f64.powf(-4.0 + 6.0 * rand_unit(&mut rng));
+                                rand_signed(&mut rng) * scale
+                            })
+                            .collect();
+                        Poly::new(qc)
+                    })
+                    .collect();
+                let c0 = p.coeffs().first().copied().unwrap_or(0.0);
+                SosCertificate {
+                    squares,
+                    lower_bound: c0 + rand_signed(&mut rng) * 1e-3,
+                }
+            }
+            _ => {
+                // Tiny-residual perturbation around exact SOS squares to stress outward rounding.
+                let q = Poly::new(vec![
+                    rand_signed(&mut rng) * 10.0,
+                    rand_signed(&mut rng) * 2.0,
+                ]);
+                let shift = rand_signed(&mut rng) * 100.0;
+                let base = square(&q).add(&Poly::constant(shift));
+                let mut perturb = base.coeffs().to_vec();
+                let tiny_exp = -60 + (splitmix64(&mut rng) % 15) as i32;
+                perturb.push(-2.0_f64.powi(tiny_exp));
+                let p_adv = Poly::new(perturb);
+                let cert_adv = SosCertificate {
+                    squares: vec![q],
+                    lower_bound: shift,
+                };
+                if let Some(lb) = cert_adv.certified_bound_on(&p_adv, radius) {
+                    assert!(lb.is_finite(), "case {case_idx}: non-finite lb {lb}");
+                    certified_cases += 1;
+                    let lb_exp: &[f64] = if lb == 0.0 { &[] } else { &[lb] };
+                    for s in 0..100_usize {
+                        let x = match s {
+                            0 => -radius,
+                            1 => radius,
+                            2 => 0.0,
+                            3 => -radius.next_down(),
+                            4 => radius.next_down(),
+                            _ => rand_signed(&mut rng) * radius,
+                        };
+                        let exact_px = eval_poly_exact(&p_adv, x);
+                        let diff = expansion_diff(&exact_px, lb_exp);
+                        assert!(
+                            expansion_sign(&diff) >= 0,
+                            "case {case_idx} (adv, radius={radius:.3e}): lb={lb:.17e} > exact p({x:.17e})"
+                        );
+                    }
+                }
+                continue;
+            }
+        };
+
+        if let Some(lb) = cert.certified_bound_on(&p, radius) {
+            assert!(lb.is_finite(), "case {case_idx}: non-finite lb {lb}");
+            certified_cases += 1;
+            let lb_exp: &[f64] = if lb == 0.0 { &[] } else { &[lb] };
+            for s in 0..100_usize {
+                let x = match s {
+                    0 => -radius,
+                    1 => radius,
+                    2 => 0.0,
+                    3 => -radius.next_down(),
+                    4 => radius.next_down(),
+                    _ => rand_signed(&mut rng) * radius,
+                };
+                let exact_px = eval_poly_exact(&p, x);
+                let diff = expansion_diff(&exact_px, lb_exp);
+                assert!(
+                    expansion_sign(&diff) >= 0,
+                    "case {case_idx} (deg={}, radius={radius:.3e}): lb={lb:.17e} > exact p({x:.17e})",
+                    p.degree()
+                );
+            }
+        }
+    }
+
+    assert!(
+        certified_cases >= 490,
+        "expected almost all bounded-scale cases to certify finitely, got {certified_cases}/500"
     );
 }

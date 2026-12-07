@@ -63,7 +63,8 @@ pub struct Poly {
 }
 
 impl Poly {
-    /// A polynomial from ascending coefficients (trailing near-zeros trimmed).
+    /// A polynomial from ascending coefficients (only exact `0.0` trailing
+    /// terms are trimmed; tiny nonzero coefficients are preserved).
     #[must_use]
     pub fn new(coeffs: Vec<f64>) -> Poly {
         let mut p = Poly { coeffs };
@@ -78,7 +79,7 @@ impl Poly {
     }
 
     fn trim(&mut self) {
-        while self.coeffs.len() > 1 && self.coeffs.last().copied().unwrap_or(0.0).abs() < 1e-15 {
+        while self.coeffs.len() > 1 && self.coeffs.last().is_some_and(|&c| c == 0.0) {
             self.coeffs.pop();
         }
     }
@@ -156,16 +157,51 @@ pub fn square(q: &Poly) -> Poly {
     q.mul(q)
 }
 
-/// Advance a non-negative residual magnitude four ULPs toward +∞ without
-/// crossing `f64::MAX` into a NaN bit pattern.
-fn outward_nudge_magnitude(mut magnitude: f64) -> f64 {
-    if magnitude.is_nan() {
-        return f64::INFINITY;
+/// Smallest rounded product magnitude (`2^-968`, biased IEEE-754 binary64
+/// exponent 55) for which `fs_math::eft::two_prod` is guaranteed free of
+/// subnormal tail underflow (`e_a + e_b >= -970 => e_a + e_b - 104 >= -1074`).
+const TWO_PROD_MIN_EXACT: f64 = f64::from_bits(55_u64 << 52);
+
+/// Upper limit on `sum(|acc|) + sum(|prod|)` before calling
+/// `fs_ivl::expansion::expansion_diff`, keeping every intermediate `two_sum`
+/// step finite so expansion arithmetic cannot panic on overflow.
+const EXPANSION_SUM_MAX_MAG: f64 = 0.5 * f64::MAX;
+
+/// Build a zero-eliminated, increasing-magnitude expansion from an exact EFT
+/// `(tail, head)` pair with `|tail| <= |head|`.
+fn nonzero2(lo: f64, hi: f64) -> Vec<f64> {
+    let mut out = Vec::with_capacity(2);
+    if lo != 0.0 {
+        out.push(lo);
     }
-    for _ in 0..4 {
-        magnitude = fs_math::next_up(magnitude);
+    if hi != 0.0 {
+        out.push(hi);
     }
-    magnitude
+    out
+}
+
+/// Rigorous outward-rounded upper enclosure of `|Σ eᵢ|` (via `Σ |eᵢ|`) using
+/// `fs_ivl::Interval` summation over arbitrary-length Shewchuk expansion limbs.
+///
+/// Returns `None` if any limb is non-finite. An empty or all-zero expansion
+/// returns the exact degenerate interval `[0.0, 0.0]`.
+fn expansion_abs_interval(e: &[f64]) -> Option<fs_ivl::Interval> {
+    use fs_ivl::Interval;
+    let mut acc: Option<Interval> = None;
+    for &limb in e {
+        if !limb.is_finite() {
+            return None;
+        }
+        if limb == 0.0 {
+            continue;
+        }
+        let term = Interval::point(limb.abs());
+        acc = Some(match acc {
+            None => term,
+            Some(prev) => prev + term,
+        });
+    }
+    Some(acc.unwrap_or_else(|| Interval::point(0.0)))
 }
 
 /// A sum-of-squares certificate: the claim `p(x) − lower_bound = Σ squaresᵢ(x)²`,
@@ -205,13 +241,24 @@ impl SosCertificate {
     }
 
     /// The EXACT residual coefficients of `p − lower_bound − Σ qᵢ²` as
-    /// fs-ivl expansions: every product and sum of f64 coefficients is
-    /// exactly representable, so these are the true residual
-    /// coefficients with NO rounding (the substrate for rigorous value
-    /// claims).
-    fn residual_expansions(&self, p: &Poly) -> Vec<Vec<f64>> {
+    /// zero-eliminated `fs-ivl` expansions: every product and sum of `f64`
+    /// coefficients is exactly representable within the finite non-underflowing
+    /// domain, so these are the true residual coefficients with NO rounding
+    /// (the substrate for rigorous value claims). Returns `None` if any input
+    /// is non-finite or if an intermediate EFT/expansion step overflows or
+    /// could lose a subnormal `two_prod` tail.
+    fn residual_expansions(&self, p: &Poly) -> Option<Vec<Vec<f64>>> {
         use fs_ivl::expansion::expansion_diff;
-        use fs_math::eft::two_prod;
+        use fs_math::eft::{two_prod, two_sum};
+        if !self.lower_bound.is_finite()
+            || !p.coeffs().iter().all(|c| c.is_finite())
+            || !self
+                .squares
+                .iter()
+                .all(|q| q.coeffs().iter().all(|c| c.is_finite()))
+        {
+            return None;
+        }
         // Degree bound of the residual.
         let deg_p = p.coeffs().len();
         let deg_sq = self
@@ -224,88 +271,138 @@ impl SosCertificate {
             .max()
             .unwrap_or(0);
         let len = deg_p.max(deg_sq).max(1);
-        let mut acc: Vec<Vec<f64>> = (0..len)
-            .map(|j| {
-                let mut c = p.coeffs().get(j).copied().unwrap_or(0.0);
-                if j == 0 {
-                    // p₀ − lower_bound must itself be exact: use a
-                    // two-component difference expansion.
-                    let (hi, lo) = fs_ivl::expansion::two_diff(c, self.lower_bound);
-                    return vec![lo, hi];
+        let mut acc: Vec<Vec<f64>> = Vec::with_capacity(len);
+        for j in 0..len {
+            let c = p.coeffs().get(j).copied().unwrap_or(0.0);
+            if j == 0 {
+                // p₀ − lower_bound must itself be exact: use a zero-eliminated
+                // two-component difference expansion, refusing overflow.
+                let (hi, lo) = two_sum(c, -self.lower_bound);
+                if !(hi.is_finite() && lo.is_finite()) {
+                    return None;
                 }
-                if c == 0.0 {
-                    c = 0.0; // normalize −0
-                }
-                vec![c]
-            })
-            .collect();
+                acc.push(nonzero2(lo, hi));
+            } else if c == 0.0 {
+                acc.push(Vec::new());
+            } else {
+                acc.push(vec![c]);
+            }
+        }
         for q in &self.squares {
             let qc = q.coeffs();
             for (i, &qi) in qc.iter().enumerate() {
+                if qi == 0.0 {
+                    continue;
+                }
                 for (j, &qj) in qc.iter().enumerate() {
+                    if qj == 0.0 {
+                        continue;
+                    }
                     let (hi, lo) = two_prod(qi, qj);
-                    let prod = vec![lo, hi];
+                    if !(hi.is_finite() && lo.is_finite()) || hi.abs() < TWO_PROD_MIN_EXACT {
+                        return None;
+                    }
+                    let prod = nonzero2(lo, hi);
                     let k = i + j;
-                    acc[k] = expansion_diff(&acc[k], &prod);
+                    if acc[k].is_empty() {
+                        acc[k] = prod.into_iter().map(|x| -x).collect();
+                    } else {
+                        let combined_mag =
+                            expansion_abs_interval(&acc[k])? + expansion_abs_interval(&prod)?;
+                        if !(combined_mag.hi() <= EXPANSION_SUM_MAX_MAG) {
+                            return None;
+                        }
+                        acc[k] = expansion_diff(&acc[k], &prod);
+                    }
                 }
             }
         }
-        acc
+        Some(acc)
     }
 
-    /// GLOBAL certified bound: `Some(b)` only when every non-constant
-    /// residual coefficient is EXACTLY zero (expansion sign 0), in which
-    /// case `p − lower_bound = Σ qᵢ² + r₀` identically and
+    /// GLOBAL certified bound: `Some(b)` only when all inputs are finite, exact
+    /// residual expansion arithmetic stays within the finite exact domain, and
+    /// every non-constant residual coefficient is EXACTLY zero (expansion sign
+    /// 0), in which case `p − lower_bound = Σ qᵢ² + r₀` identically and
     /// `p(x) ≥ lower_bound − |r₀|` for ALL real x — a theorem, not a
-    /// tolerance. Returns the bound degraded by the exact |r₀| envelope.
+    /// tolerance. Degrades `lower_bound` by the exact outward-rounded `|r₀|`
+    /// interval enclosure and returns `None` when the resulting bound is
+    /// non-finite.
     #[must_use]
     pub fn certified_bound_global(&self, p: &Poly) -> Option<f64> {
-        use fs_ivl::expansion::{estimate, expansion_sign};
-        let res = self.residual_expansions(p);
+        use fs_ivl::Interval;
+        use fs_ivl::expansion::expansion_sign;
+        let res = self.residual_expansions(p)?;
         for e in res.iter().skip(1) {
             if expansion_sign(e) != 0 {
                 return None;
             }
         }
-        // |r₀| upper bound: expansions are exact; Σ|components| rounded
-        // up encloses the magnitude.
-        let r0 = res.first().map_or(0.0, |e| {
-            let approx = estimate(e).abs();
-            // A few-ulp outward nudge covers the summation rounding.
-            outward_nudge_magnitude(approx)
-        });
-        Some(self.lower_bound - r0)
+        let r0 = match res.first() {
+            Some(e) => expansion_abs_interval(e)?,
+            None => Interval::point(0.0),
+        };
+        let bound = if r0.hi() == 0.0 {
+            self.lower_bound
+        } else {
+            (Interval::new(self.lower_bound, self.lower_bound) - r0).lo()
+        };
+        bound.is_finite().then_some(bound)
     }
 
     /// RADIUS-SCOPED certified bound: for any finite `radius > 0`,
     /// `p(x) ≥ returned` for all |x| ≤ radius — true for EVERY
     /// certificate by the triangle inequality
-    /// (p = lb + Σq² + r ≥ lb − Σⱼ|rⱼ|·Rʲ), with the envelope computed
-    /// through outward-rounded interval arithmetic. A lying certificate
-    /// does not break soundness here: its large residual simply degrades
-    /// the returned bound into uselessness (the lie becomes visible as
-    /// distance from `lower_bound`, never as a false claim).
+    /// (p = lb + Σq² + r ≥ lb − Σⱼ|rⱼ|·Rʲ), with both the expansion limb
+    /// magnitude sums and `lower_bound − envelope` computed through
+    /// outward-rounded `fs_ivl::Interval` arithmetic. Returns `None` unless
+    /// `radius` is finite and positive, all inputs are finite, exact residual
+    /// expansion arithmetic succeeds without overflow or subnormal product
+    /// loss, and the resulting lower bound is finite. A lying certificate does
+    /// not break soundness here: its large residual simply degrades the
+    /// returned bound into uselessness (or `None` on overflow), never as a
+    /// false claim.
     #[must_use]
     pub fn certified_bound_on(&self, p: &Poly, radius: f64) -> Option<f64> {
         use fs_ivl::Interval;
-        use fs_ivl::expansion::estimate;
         if !(radius.is_finite() && radius > 0.0) {
             return None;
         }
-        let res = self.residual_expansions(p);
+        let res = self.residual_expansions(p)?;
         let r_iv = Interval::new(radius, radius);
-        let mut envelope = Interval::new(0.0, 0.0);
-        let mut pow = Interval::new(1.0, 1.0);
+        let mut envelope: Option<Interval> = None;
+        let mut pow = Interval::point(1.0);
         for (j, e) in res.iter().enumerate() {
-            if j > 0 {
+            if j == 1 {
+                pow = r_iv;
+            } else if j > 1 {
                 pow = pow * r_iv;
             }
-            let mag = estimate(e).abs();
-            // A few-ulp outward nudge on the exact-expansion magnitude.
-            let mag_up = outward_nudge_magnitude(mag);
-            envelope = envelope + Interval::new(mag_up, mag_up) * pow;
+            let mag = expansion_abs_interval(e)?;
+            if mag.hi() == 0.0 {
+                continue;
+            }
+            if !mag.hi().is_finite() || !pow.hi().is_finite() {
+                return None;
+            }
+            let term = if j == 0 {
+                mag
+            } else {
+                Interval::point(mag.hi()) * pow
+            };
+            if !term.hi().is_finite() {
+                return None;
+            }
+            envelope = Some(match envelope {
+                None => term,
+                Some(prev) => prev + term,
+            });
         }
-        Some(self.lower_bound - envelope.hi())
+        let bound = match envelope {
+            None => self.lower_bound,
+            Some(env) => (Interval::new(self.lower_bound, self.lower_bound) - env).lo(),
+        };
+        bound.is_finite().then_some(bound)
     }
 }
 
@@ -427,4 +524,41 @@ fn min_eigenvalue(a: &[Vec<f64>]) -> f64 {
         }
     }
     (0..n).map(|i| m[i][i]).fold(f64::INFINITY, f64::min)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_prod_min_exact_constant_matches_2_pow_minus_968() {
+        assert_eq!(TWO_PROD_MIN_EXACT.to_bits(), 2.0_f64.powi(-968).to_bits());
+    }
+
+    #[test]
+    fn expansion_abs_interval_encloses_long_limb_sum_beyond_4_ulps() {
+        // 64 copies of 2^-53 added after 1.0 are swallowed by round-to-nearest
+        // `estimate` (returning 1.0, off by 32 ULPs, defeating a 4-ULP nudge).
+        let mut limbs = Vec::with_capacity(65);
+        limbs.push(1.0);
+        limbs.resize(65, 2.0_f64.powi(-53));
+        assert_eq!(
+            fs_ivl::expansion::estimate(&limbs).to_bits(),
+            1.0_f64.to_bits()
+        );
+        let exact_sum = 1.0 + 64.0 * 2.0_f64.powi(-53);
+        let enclosed = expansion_abs_interval(&limbs).expect("all limbs finite");
+        assert!(
+            enclosed.hi() >= exact_sum,
+            "interval limb sum {} understated exact sum {exact_sum}",
+            enclosed.hi()
+        );
+        // Empty and signed-zero limbs remain exact point zero.
+        let zero = expansion_abs_interval(&[-0.0, 0.0]).expect("zeros finite");
+        assert_eq!(zero.lo(), 0.0);
+        assert_eq!(zero.hi(), 0.0);
+        // Non-finite limbs are refused.
+        assert_eq!(expansion_abs_interval(&[1.0, f64::NAN]), None);
+        assert_eq!(expansion_abs_interval(&[f64::INFINITY]), None);
+    }
 }

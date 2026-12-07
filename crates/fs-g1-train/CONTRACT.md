@@ -15,6 +15,12 @@ The public surface re-exports `GaitTransformer`, `G1Env`, `PpoConfig`,
 `RunningNorm`, `Trajectory`, `MuonParam`, and `AdamParam`; the stand-in
 environment and checkpoint rules below define their product boundary.
 
+`Trajectory::dones` marks the end of an episode after each terminal
+transition. The collector resets attention at environment reset. PPO starts
+each episode at position zero, accumulates gradients across the batch, and
+uses current critic predictions against fixed return targets on each epoch.
+GAE propagates returns within each episode and bootstraps an unfinished tail.
+
 ## Invariants
 
 Published stand-in checkpoints require a post-update deterministic greedy
@@ -99,7 +105,9 @@ and wall-clock counts, and deterministic import/forward parity.
 ## Determinism and gates
 
 Training and export use explicit seeds and length-prefixed little-endian f32
-arrays. The focused standalone gate is:
+arrays. Gaussian action sampling consumes two SplitMix64 draws per action
+coordinate and uses deterministic `fs_math::det` transcendentals. The focused
+standalone gate is:
 
 ```text
 cargo test --manifest-path crates/fs-g1-train/Cargo.toml

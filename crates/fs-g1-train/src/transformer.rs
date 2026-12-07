@@ -143,7 +143,7 @@ mod portable {
     }
 }
 
-fn splitmix_uniform(state: &mut u64) -> f64 {
+pub(crate) fn splitmix_uniform(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -676,19 +676,29 @@ impl GaitTransformer {
     ///   L = (1/T) Σ_t [ ppo_t + c_V·(V_t−R_t)² ]
     /// where `dmean[t][i]` = ∂ppo_t/∂mean[t][i] (caller applies the
     /// clip-branch mask, the −sign, and the 1/T) and `dvalue[t]` =
-    /// ∂L/∂V_t (caller folds the c_V·2/T factor in). Accumulates into
-    /// the `.grad` buffers (call `zero_grads` first).
+    /// ∂L/∂V_t (caller folds the c_V·2/T factor in). Replaces the
+    /// parameter gradients with the gradients from this tape.
+    pub fn backward_sequence(&mut self, tape: &TrainTape, dmean: &[Vec<f32>], dvalue: &[f32]) {
+        self.zero_grads();
+        self.accumulate_sequence_gradients(tape, dmean, dvalue);
+    }
+
+    /// Adds one episode's gradient into the current parameter gradients.
     ///
     /// Causal cross-token flow: token τ's attention consumes the cached
     /// k/v of every token j ≤ τ, so ∂L/∂k_j picks up contributions from
     /// all τ ≥ j. Processing tokens in reverse order with per-position
     /// KV gradient accumulators makes each token's own backward see the
     /// complete KV gradient before it runs.
-    pub fn backward_sequence(&mut self, tape: &TrainTape, dmean: &[Vec<f32>], dvalue: &[f32]) {
+    pub(crate) fn accumulate_sequence_gradients(
+        &mut self,
+        tape: &TrainTape,
+        dmean: &[Vec<f32>],
+        dvalue: &[f32],
+    ) {
         let cfg = self.cfg;
         let d = cfg.d_model;
         let t_len = tape.tokens.len();
-        self.zero_grads();
         let mut dh_post = vec![0.0f32; d];
         let mut dh = vec![0.0f32; d];
         let mut da = vec![0.0f32; d];
@@ -1057,7 +1067,7 @@ fn attention_causal_backward_slot(
 // ─── Tests: the gradient oracle + parity + learning proofs ───
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn tiny_cfg() -> Config {
