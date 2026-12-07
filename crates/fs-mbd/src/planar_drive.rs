@@ -85,6 +85,7 @@ fn require_finite(value: f64, field: &'static str) -> Result<(), PlanarDriveErro
 ///
 /// The chassis update is the exact SE(2) exponential for constant left and
 /// right wheel speeds over `dt_s`; it does not use heading-first Euler drift.
+/// The returned heading is unwrapped and rounded independently of translation.
 ///
 /// # Errors
 /// Refuses non-finite state/speed input, non-positive geometry, a step outside
@@ -116,30 +117,27 @@ pub fn step_differential_drive(
 
     let linear_speed_mps = 0.5 * (step.left_speed_mps + step.right_speed_mps);
     let angular_speed_rad_s = (step.right_speed_mps - step.left_speed_mps) / step.track_width_m;
-    let next_heading = angular_speed_rad_s.mul_add(step.dt_s, state.heading_rad);
-
-    let (next_x, next_y) = if angular_speed_rad_s.abs() <= 1.0e-12 {
-        let distance = linear_speed_mps * step.dt_s;
-        (
-            distance.mul_add(state.heading_rad.cos(), state.x_m),
-            distance.mul_add(state.heading_rad.sin(), state.y_m),
-        )
+    let dtheta = angular_speed_rad_s * step.dt_s;
+    let half_turn = 0.5 * dtheta;
+    let sinc = if half_turn.abs() < 1.0e-4 {
+        let squared = half_turn * half_turn;
+        1.0 - squared / 6.0 + (squared * squared) / 120.0
     } else {
-        let radius = linear_speed_mps / angular_speed_rad_s;
-        (
-            radius.mul_add(next_heading.sin() - state.heading_rad.sin(), state.x_m),
-            (-radius).mul_add(next_heading.cos() - state.heading_rad.cos(), state.y_m),
-        )
+        fs_math::det::sin(half_turn) / half_turn
     };
+    // The half-angle chord stays finite at zero yaw and avoids subtracting
+    // trigonometric values at headings that can round to the same number.
+    let chord = (linear_speed_mps * step.dt_s) * sinc;
+    let (sin_mid, cos_mid) = fs_math::det::sin_cos(state.heading_rad + half_turn);
 
     let next = PlanarDriveState {
-        x_m: next_x,
-        y_m: next_y,
-        heading_rad: next_heading,
-        left_wheel_angle_rad: (step.left_speed_mps / step.wheel_radius_m)
-            .mul_add(step.dt_s, state.left_wheel_angle_rad),
-        right_wheel_angle_rad: (step.right_speed_mps / step.wheel_radius_m)
-            .mul_add(step.dt_s, state.right_wheel_angle_rad),
+        x_m: state.x_m + chord * cos_mid,
+        y_m: state.y_m + chord * sin_mid,
+        heading_rad: state.heading_rad + dtheta,
+        left_wheel_angle_rad: state.left_wheel_angle_rad
+            + (step.left_speed_mps / step.wheel_radius_m) * step.dt_s,
+        right_wheel_angle_rad: state.right_wheel_angle_rad
+            + (step.right_speed_mps / step.wheel_radius_m) * step.dt_s,
     };
     if [
         next.x_m,
@@ -229,6 +227,97 @@ mod tests {
     }
 
     #[test]
+    fn sub_ulp_heading_change_still_translates() {
+        let initial = PlanarDriveState {
+            heading_rad: 32.0,
+            ..state()
+        };
+        let omega = 1.2e-12;
+        let dt = 0.001;
+        let left = 1.0 - 2048.0 * f64::EPSILON;
+        let right = 1.0 + 2048.0 * f64::EPSILON;
+        let next = step_differential_drive(
+            initial,
+            DifferentialDriveStep {
+                left_speed_mps: left,
+                right_speed_mps: right,
+                track_width_m: (right - left) / omega,
+                wheel_radius_m: 0.04,
+                dt_s: dt,
+            },
+        )
+        .expect("valid sub-ULP turn");
+        assert_eq!(next.heading_rad, initial.heading_rad);
+        let (sin_heading, cos_heading) = initial.heading_rad.sin_cos();
+        assert!((next.x_m - dt * cos_heading).hypot(next.y_m - dt * sin_heading) <= 1.0e-14);
+    }
+
+    #[test]
+    fn signed_turn_sweep_matches_se2_exponential() {
+        let initial = PlanarDriveState {
+            x_m: 0.3,
+            y_m: -0.2,
+            heading_rad: -0.7,
+            ..state()
+        };
+        let dt = 0.25;
+        let (sin_heading, cos_heading) = initial.heading_rad.sin_cos();
+        // G1: integrate the body-frame twist and rotate its displacement
+        // into world axes. The lateral integral uses 1 - cos(a) = 2 sin²(a/2).
+        for magnitude in [
+            0.0,
+            1.0e-18,
+            1.0e-15,
+            1.0e-12,
+            1.0e-8,
+            1.0e-4,
+            1.999e-4,
+            2.001e-4,
+            1.0e-3,
+            0.5,
+            core::f64::consts::PI,
+        ] {
+            for sign in [-1.0, 1.0] {
+                let turn = sign * magnitude;
+                // Set track width instead of subtracting nearly equal speeds
+                // so the smallest nonzero input turns remain representable.
+                let (left, right, track) = if magnitude == 0.0 {
+                    (1.0, 1.0, 0.24)
+                } else {
+                    (1.0 - 0.25 * sign, 1.0 + 0.25 * sign, 0.5 * dt / magnitude)
+                };
+                let next = step_differential_drive(
+                    initial,
+                    DifferentialDriveStep {
+                        left_speed_mps: left,
+                        right_speed_mps: right,
+                        track_width_m: track,
+                        wheel_radius_m: 0.04,
+                        dt_s: dt,
+                    },
+                )
+                .expect("valid sweep step");
+                let (forward, lateral) = if turn == 0.0 {
+                    (dt, 0.0)
+                } else {
+                    (
+                        dt * turn.sin() / turn,
+                        dt * 2.0 * (0.5 * turn).sin().powi(2) / turn,
+                    )
+                };
+                let expected_x = initial.x_m + forward * cos_heading - lateral * sin_heading;
+                let expected_y = initial.y_m + forward * sin_heading + lateral * cos_heading;
+                let expected_heading = initial.heading_rad + turn;
+                assert!(
+                    (next.x_m - expected_x).hypot(next.y_m - expected_y) <= 2.0e-15,
+                    "turn {turn:e}: {next:?}, expected x={expected_x}, y={expected_y}"
+                );
+                assert!((next.heading_rad - expected_heading).abs() <= 2.0e-15);
+            }
+        }
+    }
+
+    #[test]
     fn invalid_geometry_time_and_non_finite_state_refuse() {
         let base = DifferentialDriveStep {
             left_speed_mps: 0.1,
@@ -237,20 +326,34 @@ mod tests {
             wheel_radius_m: 0.04,
             dt_s: 0.1,
         };
-        assert_eq!(
-            step_differential_drive(
-                state(),
-                DifferentialDriveStep {
-                    track_width_m: 0.0,
-                    ..base
-                }
-            ),
-            Err(PlanarDriveError::InvalidTrackWidth)
-        );
-        assert_eq!(
-            step_differential_drive(state(), DifferentialDriveStep { dt_s: 0.5, ..base }),
-            Err(PlanarDriveError::InvalidStepDuration)
-        );
+        for invalid in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                step_differential_drive(
+                    state(),
+                    DifferentialDriveStep {
+                        track_width_m: invalid,
+                        ..base
+                    }
+                ),
+                Err(PlanarDriveError::InvalidTrackWidth)
+            );
+            assert_eq!(
+                step_differential_drive(
+                    state(),
+                    DifferentialDriveStep {
+                        wheel_radius_m: invalid,
+                        ..base
+                    }
+                ),
+                Err(PlanarDriveError::InvalidWheelRadius)
+            );
+        }
+        for dt_s in [0.0, -0.1, 0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                step_differential_drive(state(), DifferentialDriveStep { dt_s, ..base }),
+                Err(PlanarDriveError::InvalidStepDuration)
+            );
+        }
         assert!(matches!(
             step_differential_drive(
                 PlanarDriveState {
@@ -261,5 +364,15 @@ mod tests {
             ),
             Err(PlanarDriveError::NonFinite("state.x_m"))
         ));
+        assert_eq!(
+            step_differential_drive(
+                state(),
+                DifferentialDriveStep {
+                    right_speed_mps: f64::INFINITY,
+                    ..base
+                },
+            ),
+            Err(PlanarDriveError::NonFinite("step.right_speed_mps"))
+        );
     }
 }

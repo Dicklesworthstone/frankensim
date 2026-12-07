@@ -27,10 +27,16 @@ pub mod deformation;
 pub mod density_field;
 /// Exact anisotropic exterior Stokes resistance on the native rigid-body owner.
 pub mod ellipsoid_flow;
+/// Closed-form ellipsoid and inertia-box fluid drag, lift, Magnus, and Lamb added mass.
+pub mod ellipsoid_fluid;
 /// Material-driven buoyancy, displacement and hydrostatic torque.
 pub mod hydrostatic;
+/// Exact closed-mesh (`C = 20`), thin-shell (`C = 12`), and convex-hull (`C = 20`) inertia integration.
+pub mod mesh_inertia;
 /// Principal-frame adaptation for the existing free-body and contact APIs.
 pub mod principal;
+/// Quarantined URDF and MJCF lowering into `fs-mbd::ArticulatedModel` with `fusestatic` welding.
+pub mod robot_import;
 /// Prescribed calibrated temperature clocks on the original rotor Maxwell branches.
 pub mod rotor_kinetics;
 /// Finite-capacity thermal feedback from original rotor Maxwell branch heat.
@@ -47,6 +53,17 @@ pub mod thermal;
 
 mod geometry;
 pub use geometry::{MeshMomentBounds, VolumeMoments};
+pub use mesh_inertia::{
+    MeshInertiaError, MeshInertiaMode, MeshInertiaResult, PrincipalInertia,
+    balance_inertia_to_mean, check_inertia_triangle_inequality, compute_mesh_inertia,
+    compute_soup_inertia, jacobi_symmetric_3x3,
+};
+pub use robot_import::{
+    ImportError, ImportReceipt, ImportedRobotModel, InertiaRepairPolicy, LoweredCamera,
+    LoweredContactPair, LoweredGeom, LoweredShape, LoweredSite, RobotImportOptions,
+    TriangleMeshData, import_mjcf_str, import_urdf_str, lower_mjcf, lower_urdf,
+    solref_to_compliance, transform_spatial_inertia, weld_spatial_inertia,
+};
 
 use fs_matdb::{MaterialCard, QueryPoint};
 use fs_material::state_point::{

@@ -1,0 +1,3891 @@
+//! MuJoCo 4.1.1-style discrete effective-metric integrator (`M + h D + h² K`),
+//! standalone 6×6 unsymmetric free-body gyroscopic patch, `refsafe` unilateral
+//! anti-rebound clamping, `ImplicitFast`, `ExplicitLieMidpoint`, and `Rkmk4`
+//! delegation to `fs-time` (bead `frankensim-mujoco-robotics-k6d9k.18`).
+//!
+//! # Formulation
+//!
+//! Under [`ArticulatedIntegrator::DiscreteMetric`] (matching MuJoCo `mjINT_DISCRETE`),
+//! both velocity- and position-dependent linear forces are folded into a single
+//! symmetric positive-definite (SPD) **effective metric** evaluated *inside* the
+//! constraint solve:
+//!
+//! ```text
+//! (M + h D₊ + h² K₊) qacc = qfrc_smooth - h K_passive₊ qvel - h K_act₊ qvel + Jᵀ f(qacc)
+//! v_{t+1} = v_t + h qacc,   q_{t+1} = integrate_pos(q_t, v_{t+1}, h)
+//! ```
+//!
+//! # Safety & Determinism
+//!
+//! - `#![forbid(unsafe_code)]` across the entire module.
+//! - Zero `.mul_add` / fused multiply-add instructions.
+//! - Zero `HashMap` / `HashSet` / `RefCell`; all hot-path scratch lives in the
+//!   caller-owned [`DiscreteMetricWorkspace`].
+//! - Negative stiffness, damping, and actuator gains are clamped to zero inside
+//!   `Mtilde` while their full signed forces remain explicit on the right-hand side,
+//!   preserving strict SPD factorizability without altering equilibrium.
+//! - Decoupled standalone `Free` rigid subtrees keep their global `qH` block
+//!   symmetric (`M`) and have their 6 acceleration rows overwritten by an exact
+//!   local 6×6 partial-pivot LU solve against `M + diag(efm_diag) + h ∂bias/∂v`.
+
+#![forbid(unsafe_code)]
+
+use core::f64::consts::PI;
+use core::fmt;
+use core::mem::size_of;
+use std::sync::Arc;
+
+use fs_ga::{Mat3, Quat, Se3, So3, So3Tangent, Vec3, Wrench};
+use fs_math::det;
+use fs_ports::component::Receipt;
+use fs_time::lie::{LieStepError, rkmk4_rigid_body_step, so3_dexp_inv};
+
+use super::tree_sparse::{TreeBoundary, TreeSparseFactor, TreeSparseMatrix, TreeSparsityPattern};
+use super::workspace::{ArticulatedWorkspace, inverse_dynamics_into};
+use super::{
+    ArticulatedError, ArticulatedModel, BaseState, JointKind, differentiate_pos_into,
+    integrate_pos_into,
+};
+
+/// Maximum constraint impedance matching MuJoCo `mjMAXIMP`.
+pub const MAX_IMPEDANCE: f64 = 0.9999;
+
+/// Minimum denominator floor matching MuJoCo `mjMINVAL`.
+pub const MIN_DENOMINATOR: f64 = 1.0e-15;
+
+/// Absolute pivot floor for the dense Cholesky cross-branch fallback.
+pub const MIN_CHOLESKY_PIVOT: f64 = 1.0e-15;
+
+/// Absolute pivot floor for the local 6×6 partial-pivot gyroscopic LU solver.
+pub const MIN_LU6_PIVOT: f64 = 1.0e-15;
+
+/// Default maximum `nv` for which [`DiscreteMetricWorkspace::new`] pre-allocates
+/// the dense Cholesky fallback buffer (`256² × 8 B = 512 KiB`).
+pub const DEFAULT_DENSE_FALLBACK_MAX_DOF: usize = 256;
+
+/// Default KKT residual tolerance for the compliant constraint dual solver.
+pub const DEFAULT_CONSTRAINT_TOL: f64 = 1.0e-12;
+
+/// Articulated time-integration lane selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArticulatedIntegrator {
+    /// Two-stage explicit midpoint integrator on `R^n × SO(3)^k × SE(3)^m`.
+    ExplicitLieMidpoint,
+    /// Implicit velocity damping (`M + h D₊`) plus decoupled 6×6 free-body gyro.
+    ImplicitFast,
+    /// Full discrete effective metric (`M + h D₊ + h² K₊`) inside constraints plus
+    /// decoupled 6×6 free-body gyro and `refsafe` unilateral anti-rebound.
+    DiscreteMetric,
+    /// Fixed-step 4th-order Runge–Kutta–Munthe-Kaas integrator delegating the
+    /// Bortz `SO(3)` chart correction directly to `fs-time`.
+    Rkmk4,
+}
+
+impl ArticulatedIntegrator {
+    /// Returns `true` when the integrator solves against an implicit effective metric.
+    #[must_use]
+    pub const fn uses_effective_metric(self) -> bool {
+        matches!(self, Self::ImplicitFast | Self::DiscreteMetric)
+    }
+
+    /// Returns `true` when positive stiffness terms enter `Mtilde` as `h² K₊`.
+    #[must_use]
+    pub const fn includes_stiffness_metric(self) -> bool {
+        matches!(self, Self::DiscreteMetric)
+    }
+
+    /// Returns `true` when exact single-step contact-consistent discrete inverse
+    /// dynamics (`inverse_discrete_step`) is defined for this integrator.
+    #[must_use]
+    pub const fn supports_discrete_inverse(self) -> bool {
+        matches!(self, Self::ImplicitFast | Self::DiscreteMetric)
+    }
+}
+
+/// Current stage of the three-stage allocation-free metric lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetricStage {
+    /// No stage assembled yet (or cleared after an error).
+    Idle,
+    /// Position stage completed (`efm_ck = h max(0, k)` assembled).
+    Position,
+    /// Velocity stage completed (`efm_diag` passive part and `efm_c` assembled).
+    Velocity,
+    /// Actuation stage completed without factoring `Mtilde` (inverse dynamics path).
+    ActuationUnfactored,
+    /// Actuation stage completed and symmetric `Mtilde` factored (forward path).
+    ActuationFactored,
+}
+
+/// Symmetric factorization backend selected for the active step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactorBackend {
+    /// No factorization has been performed for the current state.
+    None,
+    /// Zero-fill-in backward tree-sparse `Lᵀ D L` via [`TreeSparseFactor`].
+    TreeSparseLdlt,
+    /// Lower-triangular dense Cholesky `L Lᵀ` used only when cross-branch
+    /// couplings introduce off-pattern fill-in.
+    DenseCholesky,
+}
+
+/// Errors refused by the discrete effective-metric integrator and helpers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiscreteMetricError {
+    /// Propagated articulated-body model or workspace error.
+    Articulated(ArticulatedError),
+    /// Propagated `fs-time` Lie-group stepper error.
+    LieStep(LieStepError),
+    /// Time step must be finite and strictly positive.
+    InvalidTimeStep {
+        /// Rejected time step [s].
+        dt: f64,
+    },
+    /// A scalar input or derived value was NaN or infinite.
+    NonFinite {
+        /// Diagnostic field name.
+        field: &'static str,
+        /// Offending element index.
+        index: usize,
+    },
+    /// Input slice length did not match the model or partner slice.
+    LengthMismatch {
+        /// Diagnostic field name.
+        field: &'static str,
+        /// Expected length.
+        expected: usize,
+        /// Supplied length.
+        actual: usize,
+    },
+    /// Sparse DoF index exceeded `nv`.
+    IndexOutOfRange {
+        /// Diagnostic field name.
+        field: &'static str,
+        /// Offending index.
+        index: usize,
+        /// Exclusive upper bound.
+        limit: usize,
+    },
+    /// Three-stage lifecycle method was invoked out of order.
+    InvalidStageOrder {
+        /// Stage expected by the called method.
+        expected: &'static str,
+        /// Actual workspace stage.
+        actual: MetricStage,
+    },
+    /// Pre-allocated workspace buffer could not hold the supplied problem size.
+    CapacityExceeded {
+        /// Buffer name.
+        field: &'static str,
+        /// Required capacity.
+        required: usize,
+        /// Pre-allocated capacity.
+        capacity: usize,
+    },
+    /// Dense Cholesky fallback or dual solver encountered a non-positive pivot.
+    NotPositiveDefinite {
+        /// Zero-based coordinate or constraint index.
+        index: usize,
+        /// Rejected pivot value.
+        pivot: f64,
+    },
+    /// Local 6×6 unsymmetric free-body gyroscopic matrix was singular.
+    SingularGyroBlock {
+        /// Root link index of the standalone free subtree.
+        link: usize,
+        /// Starting generalized-velocity index (`dof_adr`).
+        dof_start: usize,
+        /// Elimination row where the pivot fell below [`MIN_LU6_PIVOT`].
+        row: usize,
+    },
+    /// A compliant constraint row failed validation.
+    InvalidConstraint {
+        /// Zero-based constraint row index.
+        row: usize,
+        /// Human-readable validation reason.
+        reason: &'static str,
+    },
+    /// An `refsafe` input parameter was outside its valid physical range.
+    InvalidRefsafeParameter {
+        /// Parameter name.
+        field: &'static str,
+        /// Rejected value.
+        value: f64,
+    },
+    /// The compliant box-QP constraint solver failed to reach tolerance.
+    ConstraintSolverDidNotConverge {
+        /// Final `l_inf` KKT force discrepancy.
+        residual: f64,
+        /// Target tolerance.
+        tolerance: f64,
+        /// Total solver iterations executed.
+        iterations: usize,
+    },
+    /// Requested integrator lane is unsupported for the invoked entry point.
+    UnsupportedIntegrator {
+        /// Supplied integrator variant.
+        integrator: ArticulatedIntegrator,
+    },
+    /// An RKMK4 rotation-vector stage reached or exceeded `π` radians where
+    /// principal chart wrapping would break stage continuity.
+    Rkmk4ChartRadiusExceeded {
+        /// Offending link index.
+        link: usize,
+        /// Rotation-vector norm [rad].
+        angle_rad: f64,
+        /// Strict upper limit (`π` rad).
+        limit_rad: f64,
+    },
+}
+
+impl fmt::Display for DiscreteMetricError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Articulated(err) => write!(f, "articulated error: {err}"),
+            Self::LieStep(err) => write!(f, "fs-time Lie step error: {err}"),
+            Self::InvalidTimeStep { dt } => {
+                write!(f, "invalid time step {dt}: must be finite and > 0")
+            }
+            Self::NonFinite { field, index } => {
+                write!(f, "non-finite value in {field} at index {index}")
+            }
+            Self::LengthMismatch {
+                field,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "length mismatch for {field}: expected {expected}, got {actual}"
+            ),
+            Self::IndexOutOfRange {
+                field,
+                index,
+                limit,
+            } => write!(f, "index {index} out of range for {field} (limit {limit})"),
+            Self::InvalidStageOrder { expected, actual } => {
+                write!(
+                    f,
+                    "invalid metric stage order: expected {expected}, got {actual:?}"
+                )
+            }
+            Self::CapacityExceeded {
+                field,
+                required,
+                capacity,
+            } => write!(
+                f,
+                "workspace capacity exceeded for {field}: required {required}, capacity {capacity}"
+            ),
+            Self::NotPositiveDefinite { index, pivot } => {
+                write!(
+                    f,
+                    "matrix is not positive definite at index {index} (pivot {pivot})"
+                )
+            }
+            Self::SingularGyroBlock {
+                link,
+                dof_start,
+                row,
+            } => write!(
+                f,
+                "singular 6x6 free-body gyro block at link {link} (dof {dof_start}, row {row})"
+            ),
+            Self::InvalidConstraint { row, reason } => {
+                write!(f, "invalid constraint row {row}: {reason}")
+            }
+            Self::InvalidRefsafeParameter { field, value } => {
+                write!(f, "invalid refsafe parameter {field}={value}")
+            }
+            Self::ConstraintSolverDidNotConverge {
+                residual,
+                tolerance,
+                iterations,
+            } => write!(
+                f,
+                "constraint solver did not converge after {iterations} iterations (residual {residual:.3e} > tol {tolerance:.3e})"
+            ),
+            Self::UnsupportedIntegrator { integrator } => {
+                write!(
+                    f,
+                    "unsupported integrator {integrator:?} for this operation"
+                )
+            }
+            Self::Rkmk4ChartRadiusExceeded {
+                link,
+                angle_rad,
+                limit_rad,
+            } => write!(
+                f,
+                "RKMK4 chart radius exceeded at link {link}: {angle_rad:.4} rad >= {limit_rad:.4} rad"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DiscreteMetricError {}
+
+impl From<ArticulatedError> for DiscreteMetricError {
+    fn from(value: ArticulatedError) -> Self {
+        Self::Articulated(value)
+    }
+}
+
+impl From<LieStepError> for DiscreteMetricError {
+    fn from(value: LieStepError) -> Self {
+        Self::LieStep(value)
+    }
+}
+
+/// Inputs for MuJoCo's `refsafe` discrete unilateral anti-rebound calculation
+/// (`engine_core_constraint.c:3127-3145`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefsafeInput {
+    /// Integration time step `h` [s]. Must be strictly positive.
+    pub timestep: f64,
+    /// Constraint reference stiffness `K₀` [1/s²]. Must be finite and `>= 0`.
+    pub stiffness_k: f64,
+    /// Constraint reference damping `B₀` [1/s]. Must be finite and `>= 0`.
+    pub damping_b: f64,
+    /// Constraint impedance `I ∈ (0, MAX_IMPEDANCE]`.
+    pub impedance: f64,
+    /// MuJoCo `solref[0]` time constant. Clamping activates only when `> 0`.
+    pub timeconst: f64,
+    /// Unscaled constraint regularizer `R₀`. Must be finite and `>= 0`.
+    pub resistance_r: f64,
+    /// Lower floor `R_min` applied after scaling `R₀ / f`.
+    pub min_resistance: f64,
+    /// `true` for unilateral contacts and joint limits; `false` for bilateral rows.
+    pub is_unilateral: bool,
+    /// Whether the `refsafe` anti-rebound clamp is enabled.
+    pub refsafe_enabled: bool,
+}
+
+/// Output of [`compute_refsafe_factor`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefsafeResult {
+    /// Effective stiffness `K_eff` after optional clamping (`h² K_eff I <= 1`).
+    pub stiffness_eff: f64,
+    /// Effective damping `B_eff` after optional scaling and `fmax` cap.
+    pub damping_eff: f64,
+    /// Effective scaling factor `f = 1 + h B_eff + h² K_eff I`.
+    pub factor: f64,
+    /// Unclamped scaling factor `f₀ = 1 + h B₀ + h² K₀ I`.
+    pub factor_unclamped: f64,
+    /// Effective scaled constraint regularizer `max(R₀ / f, R_min)`.
+    pub resistance_eff: f64,
+    /// `true` if the unilateral anti-rebound clamp fired (`h² K₀ I > 1`).
+    pub clamped: bool,
+    /// Predicted discrete spurious restitution `(h² K₀ I - 1) / f₀` before clamping.
+    pub unclamped_restitution: f64,
+    /// Effective discrete restitution `(h² K_eff I - 1)₊ / f` after clamping.
+    pub effective_restitution: f64,
+}
+
+/// Compute MuJoCo's discrete constraint scaling factor `f = 1 + h B + h² K I`
+/// and clamp `h² K I <= 1` on unilateral rows when `refsafe` is enabled so stiff
+/// contacts cannot exhibit spurious discrete restitution `(h² K I - 1) / f`.
+///
+/// # Errors
+/// Refuses non-positive `timestep`, non-finite parameters, negative `stiffness_k`,
+/// `damping_b`, `resistance_r`, or `min_resistance`, and impedance outside
+/// `(0, MAX_IMPEDANCE]`.
+pub fn compute_refsafe_factor(input: RefsafeInput) -> Result<RefsafeResult, DiscreteMetricError> {
+    let h = input.timestep;
+    if !h.is_finite() || h <= 0.0 {
+        return Err(DiscreteMetricError::InvalidTimeStep { dt: h });
+    }
+    if !input.stiffness_k.is_finite() || input.stiffness_k < 0.0 {
+        return Err(DiscreteMetricError::InvalidRefsafeParameter {
+            field: "stiffness_k",
+            value: input.stiffness_k,
+        });
+    }
+    if !input.damping_b.is_finite() || input.damping_b < 0.0 {
+        return Err(DiscreteMetricError::InvalidRefsafeParameter {
+            field: "damping_b",
+            value: input.damping_b,
+        });
+    }
+    if !input.impedance.is_finite() || input.impedance <= 0.0 || input.impedance > MAX_IMPEDANCE {
+        return Err(DiscreteMetricError::InvalidRefsafeParameter {
+            field: "impedance",
+            value: input.impedance,
+        });
+    }
+    if !input.timeconst.is_finite() {
+        return Err(DiscreteMetricError::InvalidRefsafeParameter {
+            field: "timeconst",
+            value: input.timeconst,
+        });
+    }
+    if !input.resistance_r.is_finite() || input.resistance_r < 0.0 {
+        return Err(DiscreteMetricError::InvalidRefsafeParameter {
+            field: "resistance_r",
+            value: input.resistance_r,
+        });
+    }
+    if !input.min_resistance.is_finite() || input.min_resistance < 0.0 {
+        return Err(DiscreteMetricError::InvalidRefsafeParameter {
+            field: "min_resistance",
+            value: input.min_resistance,
+        });
+    }
+
+    let hh = h * h;
+    let hh_imp = hh * input.impedance;
+    let excess = hh_imp * input.stiffness_k;
+    let factor_unclamped = 1.0 + h * input.damping_b + excess;
+    let unclamped_restitution = if excess > 1.0 {
+        (excess - 1.0) / factor_unclamped
+    } else {
+        0.0
+    };
+
+    let mut k_eff = input.stiffness_k;
+    let mut b_eff = input.damping_b;
+    let mut factor = factor_unclamped;
+    let mut clamped = false;
+
+    if input.refsafe_enabled
+        && input.timeconst > 0.0
+        && input.stiffness_k > 0.0
+        && input.is_unilateral
+        && excess > 1.0
+    {
+        let denom = (input.impedance * (1.0 - MAX_IMPEDANCE)).max(MIN_DENOMINATOR);
+        let fmax = MAX_IMPEDANCE * (1.0 - input.impedance) / denom;
+        k_eff = 1.0 / hh_imp;
+        // Guard against a 1-ULP IEEE-754 rounding upward above 1.0.
+        if hh_imp * k_eff > 1.0 && k_eff > 0.0 {
+            k_eff = f64::from_bits(k_eff.to_bits() - 1);
+        }
+        let b_scaled = input.damping_b / det::sqrt(excess);
+        let b_cap = (fmax - 2.0).max(0.0) / h;
+        b_eff = b_scaled.min(b_cap);
+        factor = 1.0 + h * b_eff + hh_imp * k_eff;
+        clamped = true;
+    }
+
+    let excess_eff = hh_imp * k_eff;
+    let effective_restitution = if excess_eff > 1.0 {
+        (excess_eff - 1.0) / factor
+    } else {
+        0.0
+    };
+    let resistance_eff = (input.resistance_r / factor).max(input.min_resistance);
+
+    Ok(RefsafeResult {
+        stiffness_eff: k_eff,
+        damping_eff: b_eff,
+        factor,
+        factor_unclamped,
+        resistance_eff,
+        clamped,
+        unclamped_restitution,
+        effective_restitution,
+    })
+}
+
+/// Sparse rank-1 cross-branch linear spring-damper coupling `Jᵀ (h d₊ + h² k₊) J`,
+/// representing a fixed/spatial tendon or coupled multi-DoF actuator.
+///
+/// Negative `stiffness` or `damping` values are clamped to `0` inside `Mtilde`
+/// while the full signed force `-stiffness * displacement - damping * (J · v)`
+/// is still applied explicitly on the right-hand side.
+#[derive(Clone, Copy, Debug)]
+pub struct CrossBranchCoupling<'a> {
+    /// Generalized velocity indices (`0..nv`) touched by this coupling.
+    pub dof_indices: &'a [usize],
+    /// Jacobian weights aligned one-for-one with `dof_indices`.
+    pub jacobian: &'a [f64],
+    /// Current signed spring displacement `l(q) - l_ref`.
+    pub displacement: f64,
+    /// Signed spring stiffness `k`. Clamped to `max(0, k)` inside `Mtilde`.
+    pub stiffness: f64,
+    /// Signed viscous damping `d`. Clamped to `max(0, d)` inside `Mtilde`.
+    pub damping: f64,
+    /// `false` for passive tendon couplings (accumulates into `efm_c`);
+    /// `true` for actuation couplings (accumulates into `efm_ca`).
+    pub is_actuation: bool,
+}
+
+/// Compliant constraint row solved *inside* the effective metric `Mtilde`.
+///
+/// Optimality condition:
+/// `f_i = clamp(-(J_i · qacc - reference_accel) / R_eff_i, force_lower, force_upper)`.
+#[derive(Clone, Copy, Debug)]
+pub struct CompliantConstraintRow<'a> {
+    /// Generalized velocity indices (`0..nv`) where the row Jacobian is nonzero.
+    pub dof_indices: &'a [usize],
+    /// Jacobian entries aligned one-for-one with `dof_indices`.
+    pub jacobian: &'a [f64],
+    /// Constraint reference acceleration `aref_i`.
+    pub reference_accel: f64,
+    /// Base regularizer `R₀` before `refsafe` scaling (`R_eff = max(R₀ / f, min_resistance)`).
+    pub resistance: f64,
+    /// Reference stiffness `K₀` used by `refsafe` scaling (`0.0` disables scaling from `K`).
+    pub stiffness: f64,
+    /// Reference damping `B₀` used by `refsafe` scaling (`0.0` disables scaling from `B`).
+    pub damping: f64,
+    /// Impedance `I ∈ (0, MAX_IMPEDANCE]`.
+    pub impedance: f64,
+    /// MuJoCo `solref[0]` time constant (`> 0` enables unilateral `refsafe` clamping).
+    pub timeconst: f64,
+    /// Strict positive floor applied to `R_eff` after dividing by `f`.
+    pub min_resistance: f64,
+    /// `true` for unilateral contacts / limits; `false` for bilateral equalities.
+    pub is_unilateral: bool,
+    /// Lower dual force bound (`0.0` for unilateral normal, `-inf` for bilateral).
+    pub force_lower: f64,
+    /// Upper dual force bound (`+inf` for unilateral normal / bilateral).
+    pub force_upper: f64,
+}
+
+/// Count of destabilizing negative terms clamped to zero inside `Mtilde` during
+/// the three-stage metric assembly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpdClampCounts {
+    /// Number of negative passive joint stiffness entries clamped.
+    pub passive_stiffness: usize,
+    /// Number of negative passive joint damping entries clamped.
+    pub passive_damping: usize,
+    /// Number of negative actuator position gains (`kp = -∂τ/∂q`) clamped.
+    pub actuation_stiffness: usize,
+    /// Number of negative actuator velocity gains (`kd = -∂τ/∂v`) clamped.
+    pub actuation_damping: usize,
+    /// Number of negative cross-branch coupling stiffness entries clamped.
+    pub coupling_stiffness: usize,
+    /// Number of negative cross-branch coupling damping entries clamped.
+    pub coupling_damping: usize,
+}
+
+impl SpdClampCounts {
+    /// Total number of negative terms clamped across all categories.
+    #[must_use]
+    pub const fn total(self) -> usize {
+        self.passive_stiffness
+            + self.passive_damping
+            + self.actuation_stiffness
+            + self.actuation_damping
+            + self.coupling_stiffness
+            + self.coupling_damping
+    }
+}
+
+/// Precomputed composite rigid-body properties of a standalone `JointKind::Free`
+/// kinematic subtree (single `Free` root with zero or more `Fixed` descendants).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StandaloneFreeSubtree {
+    /// Link index of the root `JointKind::Free` body.
+    pub root_link: usize,
+    /// Kinematic tree index owning this subtree.
+    pub tree_id: usize,
+    /// Starting `qpos` index (`[px, py, pz, qw, qx, qy, qz]`).
+    pub qpos_adr: usize,
+    /// Starting `qvel` / `qacc` index (`[vx_parent, vy_parent, vz_parent, wx_body, wy_body, wz_body]`).
+    pub dof_adr: usize,
+    /// Total composite mass across `root_link` and all fixed descendants [kg].
+    pub total_mass: f64,
+    /// Composite center of mass expressed in `root_link` body coordinates [m].
+    pub com_in_root: Vec3,
+    /// Composite rotational inertia about `com_in_root` in `root_link` axes [kg·m²].
+    pub inertia_com_in_root: Mat3,
+}
+
+/// Discover every standalone `JointKind::Free` rigid subtree (total tree DoFs == 6)
+/// and accumulate its composite mass, center of mass, and CoM inertia in the root
+/// link's body frame.
+///
+/// # Errors
+/// Returns an error if composing any fixed-descendant transform fails or yields
+/// non-finite entries.
+pub fn discover_standalone_free_subtrees(
+    model: &ArticulatedModel,
+    out: &mut Vec<StandaloneFreeSubtree>,
+) -> Result<(), DiscreteMetricError> {
+    out.clear();
+    let link_count = model.link_count();
+    let tree_count = model.tree_count();
+    let mut tree_dofs = vec![0usize; tree_count];
+    for (link_idx, link) in model.links().iter().enumerate() {
+        if let Some(tid) = model.tree_id(link_idx) {
+            tree_dofs[tid] += link.joint().dof_count();
+        }
+    }
+
+    let mut root_from_link = vec![Se3::identity(); link_count];
+    let mut root_slot = vec![None::<usize>; link_count];
+
+    for (link_idx, link) in model.links().iter().enumerate() {
+        let Some(tid) = model.tree_id(link_idx) else {
+            continue;
+        };
+        if link.parent().is_none() && link.joint().kind() == JointKind::Free && tree_dofs[tid] == 6
+        {
+            let (Some(qa), Some(va)) = (model.qpos_adr(link_idx), model.dof_index(link_idx)) else {
+                continue;
+            };
+            let slot = out.len();
+            out.push(StandaloneFreeSubtree {
+                root_link: link_idx,
+                tree_id: tid,
+                qpos_adr: qa,
+                dof_adr: va,
+                total_mass: 0.0,
+                com_in_root: Vec3::new(0.0, 0.0, 0.0),
+                inertia_com_in_root: Mat3::zero(),
+            });
+            root_from_link[link_idx] = Se3::identity();
+            root_slot[link_idx] = Some(slot);
+        } else if let Some(parent) = link.parent() {
+            if let Some(slot) = root_slot[parent] {
+                let composed = root_from_link[parent]
+                    .compose(link.parent_from_child_zero())
+                    .map_err(|_| DiscreteMetricError::NonFinite {
+                        field: "standalone_free.transform",
+                        index: link_idx,
+                    })?;
+                root_from_link[link_idx] = composed;
+                root_slot[link_idx] = Some(slot);
+            }
+        }
+    }
+
+    // Pass 1: total mass and first mass moment in root coordinates.
+    let mut weighted_com = vec![Vec3::new(0.0, 0.0, 0.0); out.len()];
+    for (link_idx, link) in model.links().iter().enumerate() {
+        let Some(slot) = root_slot[link_idx] else {
+            continue;
+        };
+        let inertia = link.inertia();
+        let m = inertia.mass();
+        let tf = root_from_link[link_idx];
+        let com_r = tf.rotation().matrix().apply(inertia.center_of_mass()) + tf.translation();
+        out[slot].total_mass += m;
+        weighted_com[slot] = weighted_com[slot] + com_r.scale(m);
+    }
+    for (slot, subtree) in out.iter_mut().enumerate() {
+        if subtree.total_mass > 0.0 {
+            subtree.com_in_root = weighted_com[slot].scale(1.0 / subtree.total_mass);
+        }
+    }
+
+    // Pass 2: composite rotational inertia about `com_in_root` via parallel-axis theorem.
+    for (link_idx, link) in model.links().iter().enumerate() {
+        let Some(slot) = root_slot[link_idx] else {
+            continue;
+        };
+        let inertia = link.inertia();
+        let m = inertia.mass();
+        let tf = root_from_link[link_idx];
+        let r = tf.rotation().matrix();
+        let com_r = r.apply(inertia.center_of_mass()) + tf.translation();
+        let c0 = out[slot].com_in_root;
+        let d = Vec3::new(com_r.x - c0.x, com_r.y - c0.y, com_r.z - c0.z);
+        let d_sq = d.dot(d);
+        let rot_i = r.compose(inertia.inertia_com()).compose(r.transpose());
+        let acc = &mut out[slot].inertia_com_in_root.m;
+        let d_arr = [d.x, d.y, d.z];
+        for row in 0..3 {
+            for col in 0..3 {
+                let shift = if row == col {
+                    m * (d_sq - d_arr[row] * d_arr[col])
+                } else {
+                    -m * d_arr[row] * d_arr[col]
+                };
+                acc[3 * row + col] += rot_i.m[3 * row + col] + shift;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Skew-symmetric cross-product matrix `[v]×` such that `[v]× u = v × u`.
+#[must_use]
+pub fn skew3(v: Vec3) -> Mat3 {
+    Mat3 {
+        m: [0.0, -v.z, v.y, v.z, 0.0, -v.x, -v.y, v.x, 0.0],
+    }
+}
+
+/// Exact analytical gyroscopic torque derivative in body axes:
+/// `∂(ω × (I ω)) / ∂ω = [ω]× I - [I ω]×`.
+#[must_use]
+pub fn gyro_torque_jacobian_3x3(inertia_body: Mat3, omega_body: Vec3) -> Mat3 {
+    let w_x_i = skew3(omega_body).compose(inertia_body);
+    let iw_x = skew3(inertia_body.apply(omega_body));
+    let mut out = [0.0; 9];
+    for idx in 0..9 {
+        out[idx] = w_x_i.m[idx] - iw_x.m[idx];
+    }
+    Mat3 { m: out }
+}
+
+/// Exact analytical 6×6 velocity Jacobian `B = ∂(qfrc_bias) / ∂(qvel)` for a
+/// standalone `JointKind::Free` rigid subtree, ordered `[linear_parent(3), angular_body(3)]`
+/// (matching MuJoCo `mjd_freeBias_vel` and `fs-mbd`'s `free_subspace`).
+///
+/// Linear velocity columns `0..3` are identically zero under a stationary root.
+#[must_use]
+pub fn free_bias_vel_jacobian_6x6(
+    subtree: &StandaloneFreeSubtree,
+    rotation_parent_from_body: Mat3,
+    omega_body: Vec3,
+) -> [f64; 36] {
+    let m = subtree.total_mass;
+    let c = subtree.com_in_root;
+    let w = omega_body;
+    let w_x_c = w.cross(c);
+    let w_dot_c = w.dot(c);
+
+    // K_body = [w x c]_x + [w]_x [c]_x = c w^T - (w . c) I + [w x c]_x
+    let k_body = Mat3 {
+        m: [
+            c.x * w.x - w_dot_c,
+            c.x * w.y - w_x_c.z,
+            c.x * w.z + w_x_c.y,
+            c.y * w.x + w_x_c.z,
+            c.y * w.y - w_dot_c,
+            c.y * w.z - w_x_c.x,
+            c.z * w.x - w_x_c.y,
+            c.z * w.y + w_x_c.x,
+            c.z * w.z - w_dot_c,
+        ],
+    };
+
+    let rk = rotation_parent_from_body.compose(k_body);
+    let c_x_k = skew3(c).compose(k_body);
+    let gyro = gyro_torque_jacobian_3x3(subtree.inertia_com_in_root, w);
+
+    let mut b = [0.0; 36];
+    for row in 0..3 {
+        for col in 0..3 {
+            let idx = 3 * row + col;
+            b[6 * row + (3 + col)] = -m * rk.m[idx];
+            b[6 * (3 + row) + (3 + col)] = -m * c_x_k.m[idx] + gyro.m[idx];
+        }
+    }
+    b
+}
+
+/// Assemble the local 6×6 unsymmetric effective metric
+/// `Mhat = M_6 + diag(diag_metric) + h * B` for a decoupled standalone `Free`
+/// subtree (matching MuJoCo `mjd_freeMhat`).
+#[must_use]
+pub fn free_body_mhat_6x6(
+    mass_block: &[f64; 36],
+    diag_metric: &[f64; 6],
+    bias_vel: &[f64; 36],
+    h: f64,
+) -> [f64; 36] {
+    let mut a = [0.0; 36];
+    for idx in 0..36 {
+        a[idx] = mass_block[idx] + h * bias_vel[idx];
+    }
+    for row in 0..6 {
+        a[6 * row + row] += diag_metric[row];
+    }
+    a
+}
+
+/// Deterministic in-place Doolittle LU factorization with partial row pivoting
+/// for a row-major 6×6 matrix.
+///
+/// # Errors
+/// Returns `Err(row)` if the largest absolute pivot in column `row` is non-finite
+/// or smaller than [`MIN_LU6_PIVOT`].
+pub fn factor_lu_6x6(a: &mut [f64; 36], pivot: &mut [usize; 6]) -> Result<(), usize> {
+    for (idx, slot) in pivot.iter_mut().enumerate() {
+        *slot = idx;
+    }
+    for k in 0..6 {
+        let mut best_row = k;
+        let mut best_abs = a[6 * k + k].abs();
+        for row in (k + 1)..6 {
+            let candidate = a[6 * row + k].abs();
+            if candidate > best_abs {
+                best_abs = candidate;
+                best_row = row;
+            }
+        }
+        if !best_abs.is_finite() || best_abs < MIN_LU6_PIVOT {
+            return Err(k);
+        }
+        if best_row != k {
+            pivot.swap(k, best_row);
+            for col in 0..6 {
+                a.swap(6 * k + col, 6 * best_row + col);
+            }
+        }
+        let inv_diag = 1.0 / a[6 * k + k];
+        for row in (k + 1)..6 {
+            let factor = a[6 * row + k] * inv_diag;
+            a[6 * row + k] = factor;
+            for col in (k + 1)..6 {
+                a[6 * row + col] -= factor * a[6 * k + col];
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Solve `A x = rhs` using the LU factor and row permutation written by [`factor_lu_6x6`].
+#[must_use]
+pub fn solve_lu_6x6(lu: &[f64; 36], pivot: &[usize; 6], rhs: &[f64; 6]) -> [f64; 6] {
+    let mut y = [0.0; 6];
+    for row in 0..6 {
+        let mut sum = rhs[pivot[row]];
+        for col in 0..row {
+            sum -= lu[6 * row + col] * y[col];
+        }
+        y[row] = sum;
+    }
+    let mut x = [0.0; 6];
+    for row in (0..6).rev() {
+        let mut sum = y[row];
+        for col in (row + 1)..6 {
+            sum -= lu[6 * row + col] * x[col];
+        }
+        x[row] = sum / lu[6 * row + row];
+    }
+    x
+}
+
+/// Multiply a row-major 6×6 matrix by a 6-element vector.
+#[must_use]
+pub fn mul_6x6_vec(a: &[f64; 36], x: &[f64; 6]) -> [f64; 6] {
+    let mut out = [0.0; 6];
+    for row in 0..6 {
+        let base = 6 * row;
+        out[row] = a[base] * x[0]
+            + a[base + 1] * x[1]
+            + a[base + 2] * x[2]
+            + a[base + 3] * x[3]
+            + a[base + 4] * x[4]
+            + a[base + 5] * x[5];
+    }
+    out
+}
+
+/// Safe pointer-and-capacity fingerprint of all heap buffers owned by a
+/// [`DiscreteMetricWorkspace`]. Equality across warm steps proves zero heap
+/// reallocations occurred inside the workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceAllocationSnapshot {
+    /// Total allocated byte capacity summed over every owned `Vec`.
+    pub total_capacity_bytes: usize,
+    /// Deterministic FNV-1a digest of `(ptr, capacity)` pairs for every owned `Vec`.
+    pub fingerprint: u64,
+}
+
+/// Borrowed inputs for one discrete effective-metric forward (or inverse) step.
+#[derive(Clone, Copy, Debug)]
+pub struct DiscreteMetricInputs<'a> {
+    /// Integration time step `h > 0` [s].
+    pub timestep: f64,
+    /// Integrator mode (`DiscreteMetric` or `ImplicitFast`).
+    pub integrator: ArticulatedIntegrator,
+    /// External applied generalized forces `τ_applied` (length `nv`).
+    /// Ignored by inverse dynamics and compared against `qfrc_inverse` in `fwdinv`.
+    pub qfrc_applied: &'a [f64],
+    /// Bias forces `C(q, v) v + g(q)` (length `nv`, e.g. RNEA at `qacc = 0`).
+    pub qfrc_bias: &'a [f64],
+    /// Additional non-linear/explicit passive forces beyond linear `k`, `d` (length `nv`).
+    pub qfrc_passive_other: &'a [f64],
+    /// Additional feedforward/explicit actuation forces beyond linear `kp`, `kd` (length `nv`).
+    pub qfrc_act_other: &'a [f64],
+    /// Signed passive joint stiffness `k` (length `nv`; clamped to `max(0, k)` in `Mtilde`).
+    pub passive_stiffness: &'a [f64],
+    /// Passive spring displacement `q ⊖ q_ref` in tangent space (length `nv`).
+    pub passive_displacement: &'a [f64],
+    /// Signed passive joint viscous damping `d` (length `nv`; clamped to `max(0, d)` in `Mtilde`).
+    pub passive_damping: &'a [f64],
+    /// Signed actuator position gain `kp = -∂τ/∂q` (length `nv`; clamped to `max(0, kp)` in `Mtilde`).
+    pub act_stiffness: &'a [f64],
+    /// Actuator servo error `q ⊖ q_des` in tangent space (length `nv`, so force is `-kp * act_displacement`).
+    pub act_displacement: &'a [f64],
+    /// Signed actuator velocity gain `kd = -∂τ/∂v` (length `nv`; clamped to `max(0, kd)` in `Mtilde`).
+    pub act_damping: &'a [f64],
+    /// Optional sparse rank-1 cross-branch tendon / coupled actuator terms.
+    pub cross_couplings: &'a [CrossBranchCoupling<'a>],
+    /// Optional compliant bilateral/unilateral constraint rows solved inside `Mtilde`.
+    pub constraints: &'a [CompliantConstraintRow<'a>],
+    /// Optional per-tree awake flags (length `model.tree_count()`); `None` treats all trees awake.
+    pub tree_awake: Option<&'a [bool]>,
+    /// Enable MuJoCo `refsafe` unilateral anti-rebound clamping (`h² K I <= 1`).
+    pub refsafe_enabled: bool,
+    /// KKT force residual tolerance for the compliant constraint solver.
+    pub constraint_tolerance: f64,
+}
+
+/// Exact step-level first-law energy ledger for the discrete effective-metric step.
+///
+/// Satisfies the algebraic identity
+/// `stored_change_j == external_work_j - physical_dissipation_j - numerical_loss_j + energy_residual_j`
+/// with `|energy_residual_j| <= 1e-12 J` on well-scaled mechanical systems.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiscreteEnergyLedger {
+    /// Kinetic energy `0.5 v_tᵀ M(q_t) v_t` before the velocity kick [J].
+    pub kinetic_before_j: f64,
+    /// Kinetic energy `0.5 v_{t+1}ᵀ M(q_t) v_{t+1}` after the velocity kick [J].
+    pub kinetic_after_j: f64,
+    /// Cancellation-free kinetic energy increment `0.5 h (v_t + v_{t+1})ᵀ M qacc` [J].
+    pub kinetic_change_j: f64,
+    /// Potential energy increment of positive passive & passive-coupling springs [J].
+    pub spring_passive_change_j: f64,
+    /// Potential energy increment of positive actuator & actuation-coupling virtual springs [J].
+    pub spring_act_change_j: f64,
+    /// Total stored energy change `kinetic_change_j + spring_passive_change_j + spring_act_change_j` [J].
+    pub stored_change_j: f64,
+    /// Work `h v_{t+1}ᵀ f_ext` from applied, other passive/act, clamped negative gains,
+    /// constraints, and `-qfrc_bias` [J].
+    pub external_work_j: f64,
+    /// Subset of `external_work_j` performed by constraint forces `h v_{t+1}ᵀ qfrc_constraint` [J].
+    pub constraint_work_j: f64,
+    /// Subset of `external_work_j` from `-h v_{t+1}ᵀ qfrc_bias` [J].
+    pub bias_work_j: f64,
+    /// Physical viscous damping dissipation `h v_{t+1}ᵀ D₊ v_{t+1} >= 0` [J].
+    pub physical_dissipation_j: f64,
+    /// Implicit gyroscopic numerical dissipation `h² v_{t+1}ᵀ B_gyro qacc` on standalone free bodies [J].
+    pub gyro_numerical_loss_j: f64,
+    /// Total discrete numerical dissipation booked into [`Receipt::numerical_loss_j`] [J].
+    ///
+    /// Positive for energy lost by the integrator; strictly `>= 0` under
+    /// [`ArticulatedIntegrator::DiscreteMetric`] on symmetric (non-gyro) steps and
+    /// `O(h²)` per step (`O(h)` accumulated over a fixed time horizon).
+    pub numerical_loss_j: f64,
+    /// First-law closure residual `stored_change_j - (external_work_j - physical_dissipation_j - numerical_loss_j)` [J].
+    pub energy_residual_j: f64,
+    /// Honest roundoff tolerance for the energy balance [J].
+    pub energy_tolerance_j: f64,
+}
+
+impl DiscreteEnergyLedger {
+    /// Convert this step ledger into a frozen Component v1 [`Receipt`], booking
+    /// `numerical_loss_j` honestly without hiding it in `dissipated_j`.
+    #[must_use]
+    pub fn to_port_receipt(&self, residual: f64, tolerance: f64) -> Receipt {
+        Receipt {
+            stored_change_j: self.stored_change_j,
+            dissipated_j: self.physical_dissipation_j,
+            numerical_loss_j: self.numerical_loss_j,
+            entropy_generated_j_per_k: 0.0,
+            energy_tolerance_j: self.energy_tolerance_j,
+            residual,
+            tolerance,
+        }
+    }
+}
+
+/// Summary receipt produced by a forward discrete effective-metric step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiscreteStepReceipt {
+    /// Active integrator lane.
+    pub integrator: ArticulatedIntegrator,
+    /// Factorization backend used for the symmetric metric solve.
+    pub backend: FactorBackend,
+    /// Counts of negative stiffness/damping/gain terms clamped to zero in `Mtilde`.
+    pub spd_clamps: SpdClampCounts,
+    /// Number of decoupled standalone `Free` subtrees solved via local 6×6 unsymmetric LU.
+    pub gyro_patches_applied: usize,
+    /// Number of unilateral constraint rows clamped by `refsafe` (`h² K I <= 1`).
+    pub refsafe_clamped_rows: usize,
+    /// Number of constraint rows with nonzero dual force (`|f_i| > 0`).
+    pub active_constraints: usize,
+    /// Total iterations spent in the compliant constraint solver (`0` when unconstrained).
+    pub constraint_iterations: usize,
+    /// Final `l_inf` KKT force residual of the constraint solve.
+    pub constraint_residual: f64,
+    /// Exact step-level first-law energy ledger.
+    pub energy: DiscreteEnergyLedger,
+    /// Frozen Component v1 port receipt with honest `numerical_loss_j`.
+    pub port_receipt: Receipt,
+}
+
+/// Caller-owned, zero-warm-allocation workspace for the three-stage discrete
+/// effective-metric lifecycle, compliant constraint solve, standalone 6×6 gyro
+/// patch, inverse dynamics, `ExplicitLieMidpoint`, and `Rkmk4`.
+pub struct DiscreteMetricWorkspace {
+    nv: usize,
+    nq: usize,
+    max_constraints: usize,
+    enable_dense_fallback: bool,
+    pattern: Arc<TreeSparsityPattern>,
+    stage: MetricStage,
+    backend: FactorBackend,
+    active_integrator: ArticulatedIntegrator,
+    active_timestep: f64,
+    clamp_counts: SpdClampCounts,
+    // Precomputed standalone Free rigid subtrees & per-step decoupled flags.
+    free_subtrees: Vec<StandaloneFreeSubtree>,
+    free_decoupled: Vec<bool>,
+    free_dof_decoupled: Vec<bool>,
+    // Raw symmetric CRBA mass M and modified symmetric tree-sparse metric qH.
+    raw_mass: TreeSparseMatrix,
+    metric_sparse: TreeSparseMatrix,
+    metric_factor: TreeSparseFactor,
+    // Optional dense lower-triangular fallback for cross-branch couplings.
+    dense_metric: Vec<f64>,
+    dense_chol: Vec<f64>,
+    // Three-stage effective metric vectors (MuJoCo efm_*).
+    efm_ck: Vec<f64>,
+    efm_diag: Vec<f64>,
+    efm_c: Vec<f64>,
+    efm_ca: Vec<f64>,
+    // Force & acceleration scratch vectors.
+    qfrc_passive: Vec<f64>,
+    qfrc_act: Vec<f64>,
+    qfrc_smooth: Vec<f64>,
+    rhs_eff: Vec<f64>,
+    total_rhs: Vec<f64>,
+    qacc_smooth: Vec<f64>,
+    qacc: Vec<f64>,
+    qfrc_constraint: Vec<f64>,
+    tmp_vec_a: Vec<f64>,
+    tmp_vec_b: Vec<f64>,
+    // Active standalone free-body 6x6 blocks (parallel to free_subtrees).
+    free_bias_jac: Vec<[f64; 36]>,
+    free_mhat: Vec<[f64; 36]>,
+    // Compliant constraint dual solver scratch.
+    dual_a: Vec<f64>,
+    dual_b: Vec<f64>,
+    dual_sub_a: Vec<f64>,
+    dual_sub_b: Vec<f64>,
+    dual_sub_x: Vec<f64>,
+    dual_free_idx: Vec<usize>,
+    dual_state: Vec<i8>,
+    dual_w_cols: Vec<f64>,
+    dual_force: Vec<f64>,
+    dual_force_trial: Vec<f64>,
+    dual_r_eff: Vec<f64>,
+    dual_refsafe: Vec<RefsafeResult>,
+    dual_rhs_col: Vec<f64>,
+    // ExplicitLieMidpoint / RKMK4 stage buffers (zero warm heap allocations).
+    rk_q_stage: Vec<f64>,
+    rk_u_stage: Vec<f64>,
+    rk_v_stage: Vec<f64>,
+    rk_du: [Vec<f64>; 4],
+    rk_dv: [Vec<f64>; 4],
+    rk_zero_acc: Vec<f64>,
+    rk_zero_wrench: Vec<Wrench>,
+    rk_disp_passive: Vec<f64>,
+    rk_disp_act: Vec<f64>,
+}
+
+impl DiscreteMetricWorkspace {
+    /// Allocate a reusable workspace sized for `model` and up to `max_constraints`
+    /// simultaneous compliant constraint rows.
+    ///
+    /// Dense cross-branch Cholesky buffers are enabled automatically when
+    /// `model.dof_count() <= DEFAULT_DENSE_FALLBACK_MAX_DOF`.
+    ///
+    /// # Errors
+    /// Propagates tree-sparsity compilation or standalone-subtree errors.
+    pub fn new(
+        model: &ArticulatedModel,
+        max_constraints: usize,
+    ) -> Result<Self, DiscreteMetricError> {
+        let enable_dense = model.dof_count() <= DEFAULT_DENSE_FALLBACK_MAX_DOF;
+        Self::with_options(model, max_constraints, enable_dense)
+    }
+
+    /// Allocate a reusable workspace with explicit control over whether dense
+    /// cross-branch Cholesky scratch (`2 * nv²` floats) is pre-allocated.
+    ///
+    /// # Errors
+    /// Propagates tree-sparsity compilation or standalone-subtree errors.
+    pub fn with_options(
+        model: &ArticulatedModel,
+        max_constraints: usize,
+        enable_dense_fallback: bool,
+    ) -> Result<Self, DiscreteMetricError> {
+        let nv = model.dof_count();
+        let nq = model.qpos_count();
+        let max_entries = nv.saturating_mul(nv).max(1);
+        let pattern = model.tree_sparsity(TreeBoundary::Prescribed, max_entries)?;
+
+        let mut free_subtrees = Vec::new();
+        discover_standalone_free_subtrees(model, &mut free_subtrees)?;
+        let nfree = free_subtrees.len();
+
+        let dense_len = if enable_dense_fallback { nv * nv } else { 0 };
+        let dual_mat_len = max_constraints * max_constraints;
+        let dual_w_len = max_constraints * nv;
+
+        let default_refsafe = RefsafeResult {
+            stiffness_eff: 0.0,
+            damping_eff: 0.0,
+            factor: 1.0,
+            factor_unclamped: 1.0,
+            resistance_eff: 0.0,
+            clamped: false,
+            unclamped_restitution: 0.0,
+            effective_restitution: 0.0,
+        };
+        let zero_wrench = Wrench::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0));
+
+        Ok(Self {
+            nv,
+            nq,
+            max_constraints,
+            enable_dense_fallback,
+            raw_mass: TreeSparseMatrix::new(&pattern),
+            metric_sparse: TreeSparseMatrix::new(&pattern),
+            metric_factor: TreeSparseFactor::new(&pattern),
+            pattern,
+            stage: MetricStage::Idle,
+            backend: FactorBackend::None,
+            active_integrator: ArticulatedIntegrator::DiscreteMetric,
+            active_timestep: 0.0,
+            clamp_counts: SpdClampCounts::default(),
+            free_subtrees,
+            free_decoupled: vec![false; nfree],
+            free_dof_decoupled: vec![false; nv],
+            dense_metric: vec![0.0; dense_len],
+            dense_chol: vec![0.0; dense_len],
+            efm_ck: vec![0.0; nv],
+            efm_diag: vec![0.0; nv],
+            efm_c: vec![0.0; nv],
+            efm_ca: vec![0.0; nv],
+            qfrc_passive: vec![0.0; nv],
+            qfrc_act: vec![0.0; nv],
+            qfrc_smooth: vec![0.0; nv],
+            rhs_eff: vec![0.0; nv],
+            total_rhs: vec![0.0; nv],
+            qacc_smooth: vec![0.0; nv],
+            qacc: vec![0.0; nv],
+            qfrc_constraint: vec![0.0; nv],
+            tmp_vec_a: vec![0.0; nv],
+            tmp_vec_b: vec![0.0; nv],
+            free_bias_jac: vec![[0.0; 36]; nfree],
+            free_mhat: vec![[0.0; 36]; nfree],
+            dual_a: vec![0.0; dual_mat_len],
+            dual_b: vec![0.0; max_constraints],
+            dual_sub_a: vec![0.0; dual_mat_len],
+            dual_sub_b: vec![0.0; max_constraints],
+            dual_sub_x: vec![0.0; max_constraints],
+            dual_free_idx: vec![0; max_constraints],
+            dual_state: vec![0; max_constraints],
+            dual_w_cols: vec![0.0; dual_w_len],
+            dual_force: vec![0.0; max_constraints],
+            dual_force_trial: vec![0.0; max_constraints],
+            dual_r_eff: vec![0.0; max_constraints],
+            dual_refsafe: vec![default_refsafe; max_constraints],
+            dual_rhs_col: vec![0.0; nv],
+            rk_q_stage: vec![0.0; nq],
+            rk_u_stage: vec![0.0; nv],
+            rk_v_stage: vec![0.0; nv],
+            rk_du: [vec![0.0; nv], vec![0.0; nv], vec![0.0; nv], vec![0.0; nv]],
+            rk_dv: [vec![0.0; nv], vec![0.0; nv], vec![0.0; nv], vec![0.0; nv]],
+            rk_zero_acc: vec![0.0; nv],
+            rk_zero_wrench: vec![zero_wrench; model.link_count()],
+            rk_disp_passive: vec![0.0; nv],
+            rk_disp_act: vec![0.0; nv],
+        })
+    }
+
+    /// Number of velocity DoFs (`nv`) this workspace was built for.
+    #[must_use]
+    pub const fn dof_count(&self) -> usize {
+        self.nv
+    }
+
+    /// Number of position coordinates (`nq`) this workspace was built for.
+    #[must_use]
+    pub const fn qpos_count(&self) -> usize {
+        self.nq
+    }
+
+    /// Maximum supported compliant constraint rows without reallocation.
+    #[must_use]
+    pub const fn max_constraints(&self) -> usize {
+        self.max_constraints
+    }
+
+    /// Current stage in the three-stage metric lifecycle.
+    #[must_use]
+    pub const fn stage(&self) -> MetricStage {
+        self.stage
+    }
+
+    /// Active symmetric factorization backend.
+    #[must_use]
+    pub const fn backend(&self) -> FactorBackend {
+        self.backend
+    }
+
+    /// Active integrator lane from the most recent [`Self::stage_position`].
+    #[must_use]
+    pub const fn active_integrator(&self) -> ArticulatedIntegrator {
+        self.active_integrator
+    }
+
+    /// Active time step from the most recent [`Self::stage_position`].
+    #[must_use]
+    pub const fn active_timestep(&self) -> f64 {
+        self.active_timestep
+    }
+
+    /// Borrow the compiled immutable lower CSR tree sparsity pattern.
+    #[must_use]
+    pub fn pattern(&self) -> &Arc<TreeSparsityPattern> {
+        &self.pattern
+    }
+
+    /// Borrow the precomputed standalone `Free` rigid subtrees.
+    #[must_use]
+    pub fn standalone_free_subtrees(&self) -> &[StandaloneFreeSubtree] {
+        &self.free_subtrees
+    }
+
+    /// Borrow per-subtree decoupled gyro flags from the most recent actuation stage.
+    #[must_use]
+    pub fn free_decoupled_flags(&self) -> &[bool] {
+        &self.free_decoupled
+    }
+
+    /// Borrow the local 6×6 unsymmetric `Mhat` blocks aligned with [`Self::standalone_free_subtrees`].
+    #[must_use]
+    pub fn free_mhat_blocks(&self) -> &[[f64; 36]] {
+        &self.free_mhat
+    }
+
+    /// Borrow the local 6×6 bias velocity Jacobian blocks `∂bias/∂v`.
+    #[must_use]
+    pub fn free_bias_jacobians(&self) -> &[[f64; 36]] {
+        &self.free_bias_jac
+    }
+
+    /// Borrow the raw symmetric CRBA mass matrix `M` (populated before actuation stage).
+    #[must_use]
+    pub fn raw_mass(&self) -> &TreeSparseMatrix {
+        &self.raw_mass
+    }
+
+    /// Mutably borrow the raw symmetric CRBA mass matrix `M` for `crba_into`.
+    pub fn raw_mass_mut(&mut self) -> &mut TreeSparseMatrix {
+        &mut self.raw_mass
+    }
+
+    /// Borrow the modified symmetric tree-sparse metric `qH`.
+    ///
+    /// For decoupled standalone `Free` subtrees, `qH` holds the unperturbed raw
+    /// symmetric `M` block while the local 6×6 unsymmetric solve uses `free_mhat`.
+    #[must_use]
+    pub fn metric_sparse(&self) -> &TreeSparseMatrix {
+        &self.metric_sparse
+    }
+
+    /// Borrow the position-stage diagonal `efm_ck = h max(0, k)`.
+    #[must_use]
+    pub fn efm_ck(&self) -> &[f64] {
+        &self.efm_ck
+    }
+
+    /// Borrow the assembled per-DoF diagonal effective metric addition `efm_diag`.
+    #[must_use]
+    pub fn efm_diag(&self) -> &[f64] {
+        &self.efm_diag
+    }
+
+    /// Borrow the passive stiffness velocity shift `efm_c = -h K_passive₊ v`.
+    #[must_use]
+    pub fn efm_c(&self) -> &[f64] {
+        &self.efm_c
+    }
+
+    /// Borrow the actuation stiffness velocity shift `efm_ca = -h K_act₊ v`.
+    #[must_use]
+    pub fn efm_ca(&self) -> &[f64] {
+        &self.efm_ca
+    }
+
+    /// Borrow the last assembled passive force vector `qfrc_passive`.
+    #[must_use]
+    pub fn qfrc_passive(&self) -> &[f64] {
+        &self.qfrc_passive
+    }
+
+    /// Borrow the last assembled actuation force vector `qfrc_act`.
+    #[must_use]
+    pub fn qfrc_act(&self) -> &[f64] {
+        &self.qfrc_act
+    }
+
+    /// Borrow the last solved discrete generalized acceleration `qacc`.
+    #[must_use]
+    pub fn qacc(&self) -> &[f64] {
+        &self.qacc
+    }
+
+    /// Borrow the last unconstrained discrete acceleration `qacc_smooth`.
+    #[must_use]
+    pub fn qacc_smooth(&self) -> &[f64] {
+        &self.qacc_smooth
+    }
+
+    /// Borrow the last constraint generalized force `Jᵀ f`.
+    #[must_use]
+    pub fn qfrc_constraint(&self) -> &[f64] {
+        &self.qfrc_constraint
+    }
+
+    /// Borrow the first `count` solved compliant dual forces `f`.
+    #[must_use]
+    pub fn constraint_forces(&self, count: usize) -> &[f64] {
+        &self.dual_force[..count.min(self.max_constraints)]
+    }
+
+    /// Borrow the first `count` computed `refsafe` descriptors.
+    #[must_use]
+    pub fn constraint_refsafe(&self, count: usize) -> &[RefsafeResult] {
+        &self.dual_refsafe[..count.min(self.max_constraints)]
+    }
+
+    /// Negative stiffness/damping/gain clamp counts from the active step.
+    #[must_use]
+    pub const fn clamp_counts(&self) -> SpdClampCounts {
+        self.clamp_counts
+    }
+
+    /// Take a safe pointer-and-capacity snapshot of every heap buffer inside
+    /// this workspace.
+    #[must_use]
+    pub fn allocation_snapshot(&self) -> WorkspaceAllocationSnapshot {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut bytes: usize = 0;
+
+        let mix = |acc: &mut u64, total: &mut usize, ptr: usize, cap: usize, elem_size: usize| {
+            *total = total.saturating_add(cap.saturating_mul(elem_size));
+            for word in [ptr as u64, cap as u64] {
+                for byte in word.to_le_bytes() {
+                    *acc ^= u64::from(byte);
+                    *acc = acc.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        };
+
+        mix(
+            &mut h,
+            &mut bytes,
+            self.raw_mass.values().as_ptr() as usize,
+            self.raw_mass.values().len(),
+            size_of::<f64>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.metric_sparse.values().as_ptr() as usize,
+            self.metric_sparse.values().len(),
+            size_of::<f64>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.free_subtrees.as_ptr() as usize,
+            self.free_subtrees.capacity(),
+            size_of::<StandaloneFreeSubtree>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.free_decoupled.as_ptr() as usize,
+            self.free_decoupled.capacity(),
+            size_of::<bool>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.free_dof_decoupled.as_ptr() as usize,
+            self.free_dof_decoupled.capacity(),
+            size_of::<bool>(),
+        );
+        for vec in [
+            &self.dense_metric,
+            &self.dense_chol,
+            &self.efm_ck,
+            &self.efm_diag,
+            &self.efm_c,
+            &self.efm_ca,
+            &self.qfrc_passive,
+            &self.qfrc_act,
+            &self.qfrc_smooth,
+            &self.rhs_eff,
+            &self.total_rhs,
+            &self.qacc_smooth,
+            &self.qacc,
+            &self.qfrc_constraint,
+            &self.tmp_vec_a,
+            &self.tmp_vec_b,
+            &self.dual_a,
+            &self.dual_b,
+            &self.dual_sub_a,
+            &self.dual_sub_b,
+            &self.dual_sub_x,
+            &self.dual_w_cols,
+            &self.dual_force,
+            &self.dual_force_trial,
+            &self.dual_r_eff,
+            &self.dual_rhs_col,
+            &self.rk_q_stage,
+            &self.rk_u_stage,
+            &self.rk_v_stage,
+            &self.rk_du[0],
+            &self.rk_du[1],
+            &self.rk_du[2],
+            &self.rk_du[3],
+            &self.rk_dv[0],
+            &self.rk_dv[1],
+            &self.rk_dv[2],
+            &self.rk_dv[3],
+            &self.rk_zero_acc,
+            &self.rk_disp_passive,
+            &self.rk_disp_act,
+        ] {
+            mix(
+                &mut h,
+                &mut bytes,
+                vec.as_ptr() as usize,
+                vec.capacity(),
+                size_of::<f64>(),
+            );
+        }
+        mix(
+            &mut h,
+            &mut bytes,
+            self.free_bias_jac.as_ptr() as usize,
+            self.free_bias_jac.capacity(),
+            size_of::<[f64; 36]>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.free_mhat.as_ptr() as usize,
+            self.free_mhat.capacity(),
+            size_of::<[f64; 36]>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.dual_free_idx.as_ptr() as usize,
+            self.dual_free_idx.capacity(),
+            size_of::<usize>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.dual_state.as_ptr() as usize,
+            self.dual_state.capacity(),
+            size_of::<i8>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.dual_refsafe.as_ptr() as usize,
+            self.dual_refsafe.capacity(),
+            size_of::<RefsafeResult>(),
+        );
+        mix(
+            &mut h,
+            &mut bytes,
+            self.rk_zero_wrench.as_ptr() as usize,
+            self.rk_zero_wrench.capacity(),
+            size_of::<Wrench>(),
+        );
+
+        WorkspaceAllocationSnapshot {
+            total_capacity_bytes: bytes,
+            fingerprint: h,
+        }
+    }
+
+    /// **Stage 1 (Position):** assemble `efm_ck = h * max(0, k)` for passive joint
+    /// stiffness (zero under [`ArticulatedIntegrator::ImplicitFast`]) and reset
+    /// per-step clamp counters. Zero heap allocations.
+    ///
+    /// # Errors
+    /// Refuses unsupported integrator lanes, non-positive `timestep`, mismatched
+    /// lengths, or non-finite stiffness values.
+    pub fn stage_position(
+        &mut self,
+        timestep: f64,
+        integrator: ArticulatedIntegrator,
+        passive_stiffness: &[f64],
+    ) -> Result<(), DiscreteMetricError> {
+        self.stage = MetricStage::Idle;
+        self.backend = FactorBackend::None;
+        if !integrator.uses_effective_metric() {
+            return Err(DiscreteMetricError::UnsupportedIntegrator { integrator });
+        }
+        check_positive_dt(timestep)?;
+        check_len_finite("passive_stiffness", passive_stiffness, self.nv)?;
+
+        self.active_timestep = timestep;
+        self.active_integrator = integrator;
+        self.clamp_counts = SpdClampCounts::default();
+
+        let include_k = integrator.includes_stiffness_metric();
+        for i in 0..self.nv {
+            let k = passive_stiffness[i];
+            if k < 0.0 {
+                self.clamp_counts.passive_stiffness += 1;
+                self.efm_ck[i] = 0.0;
+            } else if include_k {
+                self.efm_ck[i] = timestep * k;
+            } else {
+                self.efm_ck[i] = 0.0;
+            }
+        }
+        self.stage = MetricStage::Position;
+        Ok(())
+    }
+
+    /// **Stage 2 (Velocity):** assemble passive diagonal `efm_diag = h max(0, d) + h efm_ck`,
+    /// compute passive shift `efm_c = -h K_passive₊ v` (including passive cross-branch
+    /// couplings), and populate `qfrc_passive` with the full signed linear + explicit forces.
+    /// Zero heap allocations.
+    ///
+    /// # Errors
+    /// Refuses out-of-order calls (must follow [`Self::stage_position`]), mismatched
+    /// lengths, non-finite inputs, or out-of-range sparse coupling indices.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_velocity(
+        &mut self,
+        qvel: &[f64],
+        passive_stiffness: &[f64],
+        passive_displacement: &[f64],
+        passive_damping: &[f64],
+        qfrc_passive_other: &[f64],
+        cross_couplings: &[CrossBranchCoupling<'_>],
+    ) -> Result<(), DiscreteMetricError> {
+        if self.stage != MetricStage::Position {
+            return Err(DiscreteMetricError::InvalidStageOrder {
+                expected: "Position",
+                actual: self.stage,
+            });
+        }
+        check_len_finite("qvel", qvel, self.nv)?;
+        check_len_finite("passive_stiffness", passive_stiffness, self.nv)?;
+        check_len_finite("passive_displacement", passive_displacement, self.nv)?;
+        check_len_finite("passive_damping", passive_damping, self.nv)?;
+        check_len_finite("qfrc_passive_other", qfrc_passive_other, self.nv)?;
+
+        let h = self.active_timestep;
+        let include_k = self.active_integrator.includes_stiffness_metric();
+
+        for i in 0..self.nv {
+            let d = passive_damping[i];
+            let d_pos = if d < 0.0 {
+                self.clamp_counts.passive_damping += 1;
+                0.0
+            } else {
+                d
+            };
+            let ck = self.efm_ck[i];
+            self.efm_diag[i] = h * d_pos + h * ck;
+            self.efm_c[i] = -ck * qvel[i];
+            // Full signed linear spring + damper force on explicit RHS.
+            self.qfrc_passive[i] = qfrc_passive_other[i]
+                - passive_stiffness[i] * passive_displacement[i]
+                - d * qvel[i];
+        }
+
+        for coupling in cross_couplings {
+            validate_coupling(coupling, self.nv)?;
+            if coupling.is_actuation {
+                continue;
+            }
+            let jv = sparse_dot(coupling.dof_indices, coupling.jacobian, qvel);
+            let f_scalar = -coupling.stiffness * coupling.displacement - coupling.damping * jv;
+            let k_pos = if coupling.stiffness < 0.0 {
+                self.clamp_counts.coupling_stiffness += 1;
+                0.0
+            } else if include_k {
+                coupling.stiffness
+            } else {
+                0.0
+            };
+            if coupling.damping < 0.0 {
+                self.clamp_counts.coupling_damping += 1;
+            }
+            let shift_scalar = -h * k_pos * jv;
+            for (&dof, &jac) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                self.qfrc_passive[dof] += jac * f_scalar;
+                self.efm_c[dof] += jac * shift_scalar;
+            }
+        }
+
+        self.stage = MetricStage::Velocity;
+        Ok(())
+    }
+
+    /// **Stage 3 (Actuation & optional Factorization):** add clamped positive actuator
+    /// gains `gv = max(0, kd)`, `gp = max(0, kp)` (omitting `gp` in `ImplicitFast`),
+    /// assemble `efm_ca = -h K_act₊ v`, identify decoupled standalone `Free` subtrees
+    /// (resetting their global `qH` block back to raw symmetric `M`), build their local
+    /// 6×6 unsymmetric `Mhat = M_6 + diag(efm_diag_6) + h ∂bias/∂v`, and—when `factor`
+    /// is `true`—factor the global symmetric metric via [`TreeSparseFactor::factor_into`]
+    /// or the dense lower-triangular Cholesky fallback if cross-branch couplings create
+    /// fill-in. Zero heap allocations.
+    ///
+    /// # Errors
+    /// Refuses out-of-order calls (must follow [`Self::stage_velocity`]), missing
+    /// dense fallback capacity when cross-branch fill-in occurs, invalid quaternions
+    /// on standalone free subtrees, or non-positive-definite pivots.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn stage_actuation(
+        &mut self,
+        qpos: &[f64],
+        qvel: &[f64],
+        act_stiffness: &[f64],
+        act_displacement: &[f64],
+        act_damping: &[f64],
+        qfrc_act_other: &[f64],
+        cross_couplings: &[CrossBranchCoupling<'_>],
+        constraints: &[CompliantConstraintRow<'_>],
+        tree_awake: Option<&[bool]>,
+        tree_count: usize,
+        factor: bool,
+    ) -> Result<FactorBackend, DiscreteMetricError> {
+        if self.stage != MetricStage::Velocity {
+            return Err(DiscreteMetricError::InvalidStageOrder {
+                expected: "Velocity",
+                actual: self.stage,
+            });
+        }
+        check_len_finite("qpos", qpos, self.nq)?;
+        check_len_finite("qvel", qvel, self.nv)?;
+        check_len_finite("act_stiffness", act_stiffness, self.nv)?;
+        check_len_finite("act_displacement", act_displacement, self.nv)?;
+        check_len_finite("act_damping", act_damping, self.nv)?;
+        check_len_finite("qfrc_act_other", qfrc_act_other, self.nv)?;
+        if let Some(awake) = tree_awake {
+            if awake.len() != tree_count {
+                return Err(DiscreteMetricError::LengthMismatch {
+                    field: "tree_awake",
+                    expected: tree_count,
+                    actual: awake.len(),
+                });
+            }
+        }
+        if constraints.len() > self.max_constraints {
+            return Err(DiscreteMetricError::CapacityExceeded {
+                field: "constraints",
+                required: constraints.len(),
+                capacity: self.max_constraints,
+            });
+        }
+        for (row_idx, row) in constraints.iter().enumerate() {
+            validate_constraint_row(row_idx, row, self.nv)?;
+        }
+
+        let h = self.active_timestep;
+        let hh = h * h;
+        let include_k = self.active_integrator.includes_stiffness_metric();
+
+        for i in 0..self.nv {
+            let kp = act_stiffness[i];
+            let kd = act_damping[i];
+            let kp_pos = if kp < 0.0 {
+                self.clamp_counts.actuation_stiffness += 1;
+                0.0
+            } else if include_k {
+                kp
+            } else {
+                0.0
+            };
+            let kd_pos = if kd < 0.0 {
+                self.clamp_counts.actuation_damping += 1;
+                0.0
+            } else {
+                kd
+            };
+            self.efm_diag[i] += h * kd_pos + hh * kp_pos;
+            self.efm_ca[i] = -h * kp_pos * qvel[i];
+            self.qfrc_act[i] = qfrc_act_other[i] - kp * act_displacement[i] - kd * qvel[i];
+        }
+
+        for coupling in cross_couplings {
+            validate_coupling(coupling, self.nv)?;
+            if !coupling.is_actuation {
+                continue;
+            }
+            let jv = sparse_dot(coupling.dof_indices, coupling.jacobian, qvel);
+            let f_scalar = -coupling.stiffness * coupling.displacement - coupling.damping * jv;
+            let k_pos = if coupling.stiffness < 0.0 {
+                self.clamp_counts.coupling_stiffness += 1;
+                0.0
+            } else if include_k {
+                coupling.stiffness
+            } else {
+                0.0
+            };
+            if coupling.damping < 0.0 {
+                self.clamp_counts.coupling_damping += 1;
+            }
+            let shift_scalar = -h * k_pos * jv;
+            for (&dof, &jac) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                self.qfrc_act[dof] += jac * f_scalar;
+                self.efm_ca[dof] += jac * shift_scalar;
+            }
+        }
+
+        // Determine decoupled standalone Free subtrees (mirroring mjd_freeGyroJoints):
+        // awake, no active cross-branch coupling on its 6 DoFs, and no nonzero constraint entry.
+        self.free_dof_decoupled.fill(false);
+        for (slot, subtree) in self.free_subtrees.iter().enumerate() {
+            let awake = tree_awake.is_none_or(|flags| flags[subtree.tree_id]);
+            let adr = subtree.dof_adr;
+            let end = adr + 6;
+            let mut decoupled = awake;
+            if decoupled {
+                for coupling in cross_couplings {
+                    let w = coupling_metric_weight(coupling, h, include_k);
+                    if w == 0.0 {
+                        continue;
+                    }
+                    for (&dof, &jac) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                        if dof >= adr && dof < end && jac != 0.0 {
+                            decoupled = false;
+                            break;
+                        }
+                    }
+                    if !decoupled {
+                        break;
+                    }
+                }
+            }
+            if decoupled {
+                for row in constraints {
+                    for (&dof, &jac) in row.dof_indices.iter().zip(row.jacobian) {
+                        if dof >= adr && dof < end && jac != 0.0 {
+                            decoupled = false;
+                            break;
+                        }
+                    }
+                    if !decoupled {
+                        break;
+                    }
+                }
+            }
+            self.free_decoupled[slot] = decoupled;
+            if decoupled {
+                for dof in adr..end {
+                    self.free_dof_decoupled[dof] = true;
+                }
+                let q_slice = &qpos[subtree.qpos_adr + 3..subtree.qpos_adr + 7];
+                let rot = So3::try_from_quat(Quat {
+                    w: q_slice[0],
+                    x: q_slice[1],
+                    y: q_slice[2],
+                    z: q_slice[3],
+                })
+                .map_err(|_| {
+                    DiscreteMetricError::Articulated(ArticulatedError::InvalidQuaternion {
+                        link: subtree.root_link,
+                        norm_squared: q_slice[0] * q_slice[0]
+                            + q_slice[1] * q_slice[1]
+                            + q_slice[2] * q_slice[2]
+                            + q_slice[3] * q_slice[3],
+                    })
+                })?;
+                let omega_body = Vec3::new(qvel[adr + 3], qvel[adr + 4], qvel[adr + 5]);
+                let bias_jac = free_bias_vel_jacobian_6x6(subtree, rot.matrix(), omega_body);
+                let mut m_block = [0.0; 36];
+                for r in 0..6 {
+                    for c in 0..6 {
+                        m_block[6 * r + c] = self.raw_mass.entry(adr + r, adr + c);
+                    }
+                }
+                let d_block: [f64; 6] = core::array::from_fn(|r| self.efm_diag[adr + r]);
+                self.free_bias_jac[slot] = bias_jac;
+                self.free_mhat[slot] = free_body_mhat_6x6(&m_block, &d_block, &bias_jac, h);
+            }
+        }
+
+        // Check whether any active coupling introduces fill-in outside the tree CSR pattern.
+        let mut needs_dense = false;
+        'outer: for coupling in cross_couplings {
+            let w = coupling_metric_weight(coupling, h, include_k);
+            if w == 0.0 {
+                continue;
+            }
+            let idxs = coupling.dof_indices;
+            let vals = coupling.jacobian;
+            for a in 0..idxs.len() {
+                if vals[a] == 0.0 {
+                    continue;
+                }
+                for b in 0..=a {
+                    if vals[b] == 0.0 {
+                        continue;
+                    }
+                    let row = idxs[a].max(idxs[b]);
+                    let col = idxs[a].min(idxs[b]);
+                    if find_csr_slot(&self.pattern, row, col).is_none() {
+                        needs_dense = true;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+
+        // Always keep `metric_sparse` refreshed when tree-sparse; reset decoupled free
+        // blocks back to raw symmetric `M` so global `qH` stays clean and symmetric.
+        if !needs_dense {
+            self.metric_sparse
+                .values_mut()
+                .copy_from_slice(self.raw_mass.values());
+            let row_adr = self.pattern.row_adr();
+            let row_nnz = self.pattern.row_nnz();
+            let vals_mut = self.metric_sparse.values_mut();
+            for i in 0..self.nv {
+                if !self.free_dof_decoupled[i] {
+                    let diag_slot = row_adr[i] + row_nnz[i] - 1;
+                    vals_mut[diag_slot] += self.efm_diag[i];
+                }
+            }
+            for coupling in cross_couplings {
+                let w = coupling_metric_weight(coupling, h, include_k);
+                if w == 0.0 {
+                    continue;
+                }
+                let idxs = coupling.dof_indices;
+                let jvals = coupling.jacobian;
+                for a in 0..idxs.len() {
+                    let ja = jvals[a];
+                    if ja == 0.0 {
+                        continue;
+                    }
+                    for b in 0..idxs.len() {
+                        let jb = jvals[b];
+                        if jb == 0.0 || idxs[b] > idxs[a] {
+                            continue;
+                        }
+                        if let Some(slot) = find_csr_slot(&self.pattern, idxs[a], idxs[b]) {
+                            vals_mut[slot] += w * ja * jb;
+                        }
+                    }
+                }
+            }
+            if factor {
+                self.metric_factor.factor_into(&self.metric_sparse)?;
+                self.backend = FactorBackend::TreeSparseLdlt;
+                self.stage = MetricStage::ActuationFactored;
+            } else {
+                self.backend = FactorBackend::TreeSparseLdlt;
+                self.stage = MetricStage::ActuationUnfactored;
+            }
+        } else {
+            if !self.enable_dense_fallback || self.dense_metric.len() < self.nv * self.nv {
+                return Err(DiscreteMetricError::CapacityExceeded {
+                    field: "dense_metric",
+                    required: self.nv * self.nv,
+                    capacity: self.dense_metric.len(),
+                });
+            }
+            let nv = self.nv;
+            self.dense_metric.fill(0.0);
+            let row_adr = self.pattern.row_adr();
+            let row_nnz = self.pattern.row_nnz();
+            let col_ind = self.pattern.col_ind();
+            let raw_vals = self.raw_mass.values();
+            for row in 0..nv {
+                let start = row_adr[row];
+                let end = start + row_nnz[row];
+                for slot in start..end {
+                    let col = col_ind[slot];
+                    let v = raw_vals[slot];
+                    self.dense_metric[row * nv + col] = v;
+                    self.dense_metric[col * nv + row] = v;
+                }
+                if !self.free_dof_decoupled[row] {
+                    self.dense_metric[row * nv + row] += self.efm_diag[row];
+                }
+            }
+            for coupling in cross_couplings {
+                let w = coupling_metric_weight(coupling, h, include_k);
+                if w == 0.0 {
+                    continue;
+                }
+                let idxs = coupling.dof_indices;
+                let jvals = coupling.jacobian;
+                for a in 0..idxs.len() {
+                    let ja = jvals[a];
+                    if ja == 0.0 {
+                        continue;
+                    }
+                    let ra = idxs[a];
+                    for b in 0..idxs.len() {
+                        let jb = jvals[b];
+                        if jb == 0.0 {
+                            continue;
+                        }
+                        self.dense_metric[ra * nv + idxs[b]] += w * ja * jb;
+                    }
+                }
+            }
+            // Keep `metric_sparse` storing raw `M` with symmetric diagonal (decoupled free reset).
+            self.metric_sparse
+                .values_mut()
+                .copy_from_slice(self.raw_mass.values());
+            if factor {
+                factor_cholesky_dense(nv, &self.dense_metric, &mut self.dense_chol)?;
+                self.backend = FactorBackend::DenseCholesky;
+                self.stage = MetricStage::ActuationFactored;
+            } else {
+                self.backend = FactorBackend::DenseCholesky;
+                self.stage = MetricStage::ActuationUnfactored;
+            }
+        }
+
+        Ok(self.backend)
+    }
+
+    /// Solve the symmetric effective metric system `Mtilde x = rhs` using the
+    /// factor computed during [`Self::stage_actuation`]. Zero heap allocations.
+    ///
+    /// Note: decoupled standalone `Free` subtrees are solved against their raw
+    /// symmetric `M` block here; call [`Self::apply_standalone_free_gyro_into`]
+    /// to overwrite those rows with the exact 6×6 unsymmetric gyro solve.
+    ///
+    /// # Errors
+    /// Refuses calls before `stage_actuation(..., factor = true)` or mismatched lengths.
+    pub fn solve_symmetric_into(
+        &self,
+        rhs: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), DiscreteMetricError> {
+        if self.stage != MetricStage::ActuationFactored {
+            return Err(DiscreteMetricError::InvalidStageOrder {
+                expected: "ActuationFactored",
+                actual: self.stage,
+            });
+        }
+        check_len_finite("solve.rhs", rhs, self.nv)?;
+        check_len("solve.out", out.len(), self.nv)?;
+        match self.backend {
+            FactorBackend::TreeSparseLdlt => {
+                self.metric_factor.solve_into(rhs, out)?;
+                Ok(())
+            }
+            FactorBackend::DenseCholesky => {
+                solve_cholesky_dense(self.nv, &self.dense_chol, rhs, out);
+                check_slice_finite("solve.out", out)
+            }
+            FactorBackend::None => Err(DiscreteMetricError::InvalidStageOrder {
+                expected: "ActuationFactored",
+                actual: self.stage,
+            }),
+        }
+    }
+
+    /// Multiply the full effective metric (including the exact 6×6 unsymmetric
+    /// `Mhat` overwrite on every decoupled standalone `Free` subtree) by `input`
+    /// into `output`. Used directly by `inverse_discrete_step`. Zero heap allocations.
+    ///
+    /// # Errors
+    /// Refuses calls before [`Self::stage_actuation`] or mismatched/non-finite slices.
+    pub fn mul_effective_metric_into(
+        &self,
+        input: &[f64],
+        output: &mut [f64],
+    ) -> Result<(), DiscreteMetricError> {
+        if !matches!(
+            self.stage,
+            MetricStage::ActuationFactored | MetricStage::ActuationUnfactored
+        ) {
+            return Err(DiscreteMetricError::InvalidStageOrder {
+                expected: "ActuationFactored or ActuationUnfactored",
+                actual: self.stage,
+            });
+        }
+        check_len_finite("mul_metric.input", input, self.nv)?;
+        check_len("mul_metric.output", output.len(), self.nv)?;
+
+        match self.backend {
+            FactorBackend::TreeSparseLdlt => {
+                self.metric_sparse.mul_vec_into(input, output)?;
+            }
+            FactorBackend::DenseCholesky => {
+                let nv = self.nv;
+                for row in 0..nv {
+                    let base = row * nv;
+                    let mut sum = 0.0;
+                    for col in 0..nv {
+                        sum += self.dense_metric[base + col] * input[col];
+                    }
+                    output[row] = sum;
+                }
+            }
+            FactorBackend::None => {
+                return Err(DiscreteMetricError::InvalidStageOrder {
+                    expected: "ActuationFactored or ActuationUnfactored",
+                    actual: self.stage,
+                });
+            }
+        }
+
+        // Overwrite decoupled standalone Free body rows with exact unsymmetric Mhat * qacc_6.
+        for (slot, subtree) in self.free_subtrees.iter().enumerate() {
+            if !self.free_decoupled[slot] {
+                continue;
+            }
+            let adr = subtree.dof_adr;
+            let x6: [f64; 6] = core::array::from_fn(|r| input[adr + r]);
+            let y6 = mul_6x6_vec(&self.free_mhat[slot], &x6);
+            output[adr..adr + 6].copy_from_slice(&y6);
+        }
+        check_slice_finite("mul_metric.output", output)
+    }
+
+    /// Overwrite the 6 acceleration rows of every decoupled standalone `Free`
+    /// subtree via exact partial-pivot 6×6 LU against `Mhat` (MuJoCo `mj_discreteGyro`).
+    ///
+    /// Returns the number of standalone subtrees patched. Zero heap allocations.
+    ///
+    /// # Errors
+    /// Returns [`DiscreteMetricError::SingularGyroBlock`] if a local 6×6 block
+    /// fails partial-pivot LU factorization.
+    pub fn apply_standalone_free_gyro_into(
+        &self,
+        rhs_eff: &[f64],
+        qacc: &mut [f64],
+    ) -> Result<usize, DiscreteMetricError> {
+        check_len_finite("gyro.rhs_eff", rhs_eff, self.nv)?;
+        check_len("gyro.qacc", qacc.len(), self.nv)?;
+        apply_gyro_patches_raw(
+            &self.free_subtrees,
+            &self.free_decoupled,
+            &self.free_mhat,
+            rhs_eff,
+            qacc,
+        )
+    }
+}
+
+/// Evaluate compliant constraint dual forces `f_i(qacc)` and accumulated
+/// generalized force `qfrc_constraint = Jᵀ f(qacc)` for a supplied acceleration.
+///
+/// Shared between forward optimality verification and `inverse_discrete_step` so
+/// forward and inverse enforce the exact same `refsafe` and box-clamping formulas.
+///
+/// # Errors
+/// Refuses invalid constraint rows, non-positive `R_eff`, or mismatched lengths.
+pub fn eval_compliant_constraint_forces_into(
+    timestep: f64,
+    refsafe_enabled: bool,
+    constraints: &[CompliantConstraintRow<'_>],
+    qacc: &[f64],
+    forces_out: &mut [f64],
+    qfrc_constraint_out: &mut [f64],
+) -> Result<usize, DiscreteMetricError> {
+    check_positive_dt(timestep)?;
+    check_slice_finite("eval_constraints.qacc", qacc)?;
+    check_len(
+        "eval_constraints.forces_out",
+        forces_out.len(),
+        constraints.len(),
+    )?;
+    let nv = qfrc_constraint_out.len();
+    check_len("eval_constraints.qacc", qacc.len(), nv)?;
+    qfrc_constraint_out.fill(0.0);
+
+    let mut active = 0usize;
+    for (row_idx, row) in constraints.iter().enumerate() {
+        validate_constraint_row(row_idx, row, nv)?;
+        let rs = compute_refsafe_factor(RefsafeInput {
+            timestep,
+            stiffness_k: row.stiffness,
+            damping_b: row.damping,
+            impedance: row.impedance,
+            timeconst: row.timeconst,
+            resistance_r: row.resistance,
+            min_resistance: row.min_resistance,
+            is_unilateral: row.is_unilateral,
+            refsafe_enabled,
+        })?;
+        if !rs.resistance_eff.is_finite() || rs.resistance_eff <= 0.0 {
+            return Err(DiscreteMetricError::InvalidConstraint {
+                row: row_idx,
+                reason: "effective resistance must be strictly positive",
+            });
+        }
+        let jar = sparse_dot(row.dof_indices, row.jacobian, qacc) - row.reference_accel;
+        let f_i = (-jar / rs.resistance_eff).clamp(row.force_lower, row.force_upper);
+        forces_out[row_idx] = f_i;
+        if f_i != 0.0 {
+            active += 1;
+            for (&dof, &jac) in row.dof_indices.iter().zip(row.jacobian) {
+                qfrc_constraint_out[dof] += jac * f_i;
+            }
+        }
+    }
+    Ok(active)
+}
+
+/// Run the full three-stage discrete effective-metric acceleration solve,
+/// compliant constraint dual solve *inside* `Mtilde`, standalone 6×6 free-body
+/// gyro overwrite, semi-implicit velocity + Lie-group position update, and exact
+/// first-law energy ledger without warm heap allocations.
+///
+/// Caller must first populate `ws.raw_mass_mut()` using `crba_into(model, qpos, ...)`
+/// (or use [`step_discrete_metric_model_into`] to run CRBA automatically).
+///
+/// # Errors
+/// Propagates validation, factorization, gyro LU, constraint convergence, or
+/// Lie-group integration errors.
+#[allow(clippy::too_many_lines)]
+pub fn step_discrete_metric_from_mass_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<DiscreteStepReceipt, DiscreteMetricError> {
+    let nv = model.dof_count();
+    let nq = model.qpos_count();
+    if ws.nv != nv || ws.nq != nq {
+        return Err(DiscreteMetricError::Articulated(
+            ArticulatedError::WorkspaceModelMismatch,
+        ));
+    }
+    check_len_finite("qpos", qpos, nq)?;
+    check_len_finite("qvel", qvel, nv)?;
+    check_len_finite("qfrc_applied", inputs.qfrc_applied, nv)?;
+    check_len_finite("qfrc_bias", inputs.qfrc_bias, nv)?;
+    check_len("qpos_next", qpos_next.len(), nq)?;
+    check_len("qvel_next", qvel_next.len(), nv)?;
+    if !inputs.constraint_tolerance.is_finite() || inputs.constraint_tolerance <= 0.0 {
+        return Err(DiscreteMetricError::InvalidConstraint {
+            row: 0,
+            reason: "constraint_tolerance must be finite and > 0",
+        });
+    }
+
+    let h = inputs.timestep;
+
+    // Stage 1: Position.
+    ws.stage_position(h, inputs.integrator, inputs.passive_stiffness)?;
+
+    // Stage 2: Velocity.
+    ws.stage_velocity(
+        qvel,
+        inputs.passive_stiffness,
+        inputs.passive_displacement,
+        inputs.passive_damping,
+        inputs.qfrc_passive_other,
+        inputs.cross_couplings,
+    )?;
+
+    // Stage 3: Actuation + symmetric factorization (decoupled Free blocks held at M).
+    let backend = ws.stage_actuation(
+        qpos,
+        qvel,
+        inputs.act_stiffness,
+        inputs.act_displacement,
+        inputs.act_damping,
+        inputs.qfrc_act_other,
+        inputs.cross_couplings,
+        inputs.constraints,
+        inputs.tree_awake,
+        model.tree_count(),
+        true,
+    )?;
+
+    // Assemble smooth generalized force and shifted RHS.
+    for i in 0..nv {
+        let smooth =
+            inputs.qfrc_applied[i] + ws.qfrc_passive[i] + ws.qfrc_act[i] - inputs.qfrc_bias[i];
+        ws.qfrc_smooth[i] = smooth;
+        ws.rhs_eff[i] = smooth + ws.efm_c[i] + ws.efm_ca[i];
+    }
+
+    // Unconstrained acceleration under symmetric Mtilde.
+    solve_symmetric_borrowed(
+        nv,
+        ws.backend,
+        &ws.metric_factor,
+        &ws.dense_chol,
+        &ws.rhs_eff,
+        &mut ws.qacc_smooth,
+    )?;
+
+    // Solve compliant constraints inside the effective metric Mtilde.
+    let nc = inputs.constraints.len();
+    let mut refsafe_clamped_rows = 0usize;
+    let mut constraint_iterations = 0usize;
+    let mut active_constraints = 0usize;
+    let mut constraint_residual = 0.0_f64;
+
+    ws.qfrc_constraint.fill(0.0);
+    if nc == 0 {
+        ws.qacc.copy_from_slice(&ws.qacc_smooth);
+    } else {
+        for (row_idx, row) in inputs.constraints.iter().enumerate() {
+            let rs = compute_refsafe_factor(RefsafeInput {
+                timestep: h,
+                stiffness_k: row.stiffness,
+                damping_b: row.damping,
+                impedance: row.impedance,
+                timeconst: row.timeconst,
+                resistance_r: row.resistance,
+                min_resistance: row.min_resistance,
+                is_unilateral: row.is_unilateral,
+                refsafe_enabled: inputs.refsafe_enabled,
+            })?;
+            if !rs.resistance_eff.is_finite() || rs.resistance_eff <= 0.0 {
+                return Err(DiscreteMetricError::InvalidConstraint {
+                    row: row_idx,
+                    reason: "effective resistance must be strictly positive",
+                });
+            }
+            if rs.clamped {
+                refsafe_clamped_rows += 1;
+            }
+            ws.dual_refsafe[row_idx] = rs;
+            ws.dual_r_eff[row_idx] = rs.resistance_eff;
+
+            // Compute column w_col = Mtilde^{-1} J_row^T.
+            ws.dual_rhs_col.fill(0.0);
+            for (&dof, &jac) in row.dof_indices.iter().zip(row.jacobian) {
+                ws.dual_rhs_col[dof] += jac;
+            }
+            let col_slice = &mut ws.dual_w_cols[row_idx * nv..(row_idx + 1) * nv];
+            solve_symmetric_borrowed(
+                nv,
+                ws.backend,
+                &ws.metric_factor,
+                &ws.dense_chol,
+                &ws.dual_rhs_col,
+                col_slice,
+            )?;
+        }
+
+        // Assemble strictly SPD dual matrix A = J Mtilde^{-1} J^T + diag(R_eff) and b = -(J a0 - aref).
+        for i in 0..nc {
+            let row_i = &inputs.constraints[i];
+            ws.dual_b[i] = -(sparse_dot(row_i.dof_indices, row_i.jacobian, &ws.qacc_smooth)
+                - row_i.reference_accel);
+            for j in 0..=i {
+                let w_j = &ws.dual_w_cols[j * nv..(j + 1) * nv];
+                let entry = sparse_dot(row_i.dof_indices, row_i.jacobian, w_j);
+                ws.dual_a[i * nc + j] = entry;
+                ws.dual_a[j * nc + i] = entry;
+            }
+            ws.dual_a[i * nc + i] += ws.dual_r_eff[i];
+        }
+
+        constraint_iterations = solve_box_qp_spd(
+            nc,
+            &ws.dual_a[..nc * nc],
+            &ws.dual_b[..nc],
+            inputs.constraints,
+            inputs.constraint_tolerance,
+            &mut ws.dual_state[..nc],
+            &mut ws.dual_force[..nc],
+            &mut ws.dual_force_trial[..nc],
+            &mut ws.dual_free_idx[..nc],
+            &mut ws.dual_sub_a[..nc * nc],
+            &mut ws.dual_sub_b[..nc],
+            &mut ws.dual_sub_x[..nc],
+        )?;
+
+        for i in 0..nc {
+            let f_i = ws.dual_force[i];
+            if f_i != 0.0 {
+                active_constraints += 1;
+                let row_i = &inputs.constraints[i];
+                for (&dof, &jac) in row_i.dof_indices.iter().zip(row_i.jacobian) {
+                    ws.qfrc_constraint[dof] += jac * f_i;
+                }
+            }
+        }
+
+        // Direct single solve Mtilde * qacc = rhs_eff + J^T f minimizes column-sum roundoff.
+        for i in 0..nv {
+            ws.total_rhs[i] = ws.rhs_eff[i] + ws.qfrc_constraint[i];
+        }
+        solve_symmetric_borrowed(
+            nv,
+            ws.backend,
+            &ws.metric_factor,
+            &ws.dense_chol,
+            &ws.total_rhs,
+            &mut ws.qacc,
+        )?;
+
+        // Measure exact primal-dual KKT force residual against solved qacc.
+        let mut force_scale = 1.0_f64;
+        for i in 0..nc {
+            let row_i = &inputs.constraints[i];
+            let jar =
+                sparse_dot(row_i.dof_indices, row_i.jacobian, &ws.qacc) - row_i.reference_accel;
+            let f_eval = (-jar / ws.dual_r_eff[i]).clamp(row_i.force_lower, row_i.force_upper);
+            force_scale = force_scale.max(ws.dual_force[i].abs()).max(f_eval.abs());
+            constraint_residual = constraint_residual.max((ws.dual_force[i] - f_eval).abs());
+        }
+        let eff_tol = inputs.constraint_tolerance * force_scale;
+        if !constraint_residual.is_finite() || constraint_residual > eff_tol {
+            return Err(DiscreteMetricError::ConstraintSolverDidNotConverge {
+                residual: constraint_residual,
+                tolerance: eff_tol,
+                iterations: constraint_iterations,
+            });
+        }
+    }
+
+    // Overwrite decoupled standalone Free subtrees with exact 6x6 unsymmetric gyro solve.
+    let gyro_patches_applied = apply_gyro_patches_raw(
+        &ws.free_subtrees,
+        &ws.free_decoupled,
+        &ws.free_mhat,
+        &ws.rhs_eff,
+        &mut ws.qacc,
+    )?;
+
+    // Semi-implicit velocity kick and Lie-group configuration update.
+    for i in 0..nv {
+        qvel_next[i] = qvel[i] + h * ws.qacc[i];
+    }
+    check_slice_finite("qvel_next", qvel_next)?;
+    integrate_pos_into(model, qpos, qvel_next, h, qpos_next)?;
+
+    // Exact cancellation-free first-law energy ledger.
+    let energy = compute_discrete_energy_ledger(qvel, qvel_next, inputs, ws)?;
+    let port_receipt = energy.to_port_receipt(constraint_residual, inputs.constraint_tolerance);
+
+    Ok(DiscreteStepReceipt {
+        integrator: inputs.integrator,
+        backend,
+        spd_clamps: ws.clamp_counts,
+        gyro_patches_applied,
+        refsafe_clamped_rows,
+        active_constraints,
+        constraint_iterations,
+        constraint_residual,
+        energy,
+        port_receipt,
+    })
+}
+
+/// Convenience entry point that populates `ws.raw_mass_mut()` via `crba_into`
+/// before calling [`step_discrete_metric_from_mass_into`]. Zero warm heap allocations.
+///
+/// # Errors
+/// Propagates CRBA or discrete-metric errors.
+#[allow(clippy::too_many_arguments)]
+pub fn step_discrete_metric_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    articulated_ws: &mut ArticulatedWorkspace,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<DiscreteStepReceipt, DiscreteMetricError> {
+    super::tree_sparse::crba_into(model, qpos, articulated_ws, ws.raw_mass_mut())?;
+    step_discrete_metric_from_mass_into(model, qpos, qvel, inputs, ws, qpos_next, qvel_next)
+}
+
+/// Direct delegation to `fs-time`'s Bortz-corrected 4th-order RKMK rigid-body
+/// rotation stepper for diagonal principal inertia.
+///
+/// # Errors
+/// Propagates [`LieStepError`] wrapped in [`DiscreteMetricError::LieStep`].
+pub fn rkmk4_free_rigid_body_step(
+    rotation: So3,
+    omega_body: Vec3,
+    inertia_diag: Vec3,
+    h: f64,
+) -> Result<(So3, Vec3), DiscreteMetricError> {
+    Ok(rkmk4_rigid_body_step(
+        rotation,
+        omega_body,
+        inertia_diag,
+        h,
+    )?)
+}
+
+/// Advance a general articulated system on `R^n × SO(3)^k × SE(3)^m` by one
+/// fixed-step 4th-order RKMK step, delegating the Bortz `SO(3)` chart derivative
+/// `r' = dexp_{-r}^{-1}(ω_body)` directly to `fs_time::lie::so3_dexp_inv`.
+///
+/// Uses pre-allocated stage buffers inside `ws` for zero warm heap allocations.
+///
+/// # Errors
+/// Refuses non-positive `h`, mismatched lengths, stage rotation vectors reaching
+/// `π` rad, or errors returned by `eval_accel`.
+#[allow(clippy::too_many_arguments)]
+pub fn step_rkmk4_into(
+    model: &ArticulatedModel,
+    time: f64,
+    h: f64,
+    qpos: &[f64],
+    qvel: &[f64],
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+    mut eval_accel: impl FnMut(f64, &[f64], &[f64], &mut [f64]) -> Result<(), DiscreteMetricError>,
+) -> Result<(), DiscreteMetricError> {
+    let nv = model.dof_count();
+    let nq = model.qpos_count();
+    if ws.nv != nv || ws.nq != nq {
+        return Err(DiscreteMetricError::Articulated(
+            ArticulatedError::WorkspaceModelMismatch,
+        ));
+    }
+    check_positive_dt(h)?;
+    if !time.is_finite() || !(time + 0.5 * h).is_finite() || !(time + h).is_finite() {
+        return Err(DiscreteMetricError::NonFinite {
+            field: "rkmk4.time",
+            index: 0,
+        });
+    }
+    check_len_finite("rkmk4.qpos", qpos, nq)?;
+    check_len_finite("rkmk4.qvel", qvel, nv)?;
+    check_len("rkmk4.qpos_next", qpos_next.len(), nq)?;
+    check_len("rkmk4.qvel_next", qvel_next.len(), nv)?;
+
+    let half = 0.5 * h;
+
+    // Stage 1: u = 0, so dexp_0^{-1}(omega) == omega.
+    ws.rk_du[0].copy_from_slice(qvel);
+    eval_accel(time, qpos, qvel, &mut ws.rk_dv[0])?;
+    check_slice_finite("rkmk4.dv1", &ws.rk_dv[0])?;
+
+    // Stage 2: midpoint using stage 1.
+    for i in 0..nv {
+        ws.rk_u_stage[i] = half * ws.rk_du[0][i];
+        ws.rk_v_stage[i] = qvel[i] + half * ws.rk_dv[0][i];
+    }
+    compose_rkmk4_chart(model, qpos, &ws.rk_u_stage, &mut ws.rk_q_stage)?;
+    eval_rkmk4_chart_rate(model, &ws.rk_u_stage, &ws.rk_v_stage, &mut ws.rk_du[1])?;
+    eval_accel(
+        time + half,
+        &ws.rk_q_stage,
+        &ws.rk_v_stage,
+        &mut ws.rk_dv[1],
+    )?;
+    check_slice_finite("rkmk4.dv2", &ws.rk_dv[1])?;
+
+    // Stage 3: midpoint using stage 2.
+    for i in 0..nv {
+        ws.rk_u_stage[i] = half * ws.rk_du[1][i];
+        ws.rk_v_stage[i] = qvel[i] + half * ws.rk_dv[1][i];
+    }
+    compose_rkmk4_chart(model, qpos, &ws.rk_u_stage, &mut ws.rk_q_stage)?;
+    eval_rkmk4_chart_rate(model, &ws.rk_u_stage, &ws.rk_v_stage, &mut ws.rk_du[2])?;
+    eval_accel(
+        time + half,
+        &ws.rk_q_stage,
+        &ws.rk_v_stage,
+        &mut ws.rk_dv[2],
+    )?;
+    check_slice_finite("rkmk4.dv3", &ws.rk_dv[2])?;
+
+    // Stage 4: endpoint using stage 3.
+    for i in 0..nv {
+        ws.rk_u_stage[i] = h * ws.rk_du[2][i];
+        ws.rk_v_stage[i] = qvel[i] + h * ws.rk_dv[2][i];
+    }
+    compose_rkmk4_chart(model, qpos, &ws.rk_u_stage, &mut ws.rk_q_stage)?;
+    eval_rkmk4_chart_rate(model, &ws.rk_u_stage, &ws.rk_v_stage, &mut ws.rk_du[3])?;
+    eval_accel(time + h, &ws.rk_q_stage, &ws.rk_v_stage, &mut ws.rk_dv[3])?;
+    check_slice_finite("rkmk4.dv4", &ws.rk_dv[3])?;
+
+    // Combine classical RK4 weights.
+    let w1 = h / 6.0;
+    let w2 = h / 3.0;
+    for i in 0..nv {
+        ws.rk_u_stage[i] =
+            w1 * ws.rk_du[0][i] + w2 * ws.rk_du[1][i] + w2 * ws.rk_du[2][i] + w1 * ws.rk_du[3][i];
+        qvel_next[i] = qvel[i]
+            + w1 * ws.rk_dv[0][i]
+            + w2 * ws.rk_dv[1][i]
+            + w2 * ws.rk_dv[2][i]
+            + w1 * ws.rk_dv[3][i];
+    }
+    check_slice_finite("rkmk4.qvel_next", qvel_next)?;
+    compose_rkmk4_chart(model, qpos, &ws.rk_u_stage, qpos_next)?;
+    Ok(())
+}
+
+/// Advance an articulated system by one two-stage explicit Lie midpoint step on
+/// `R^n × SO(3)^k × SE(3)^m` with zero warm heap allocations.
+///
+/// # Errors
+/// Refuses non-positive `h`, mismatched lengths, non-finite coordinates, or
+/// errors returned by `eval_accel`.
+#[allow(clippy::too_many_arguments)]
+pub fn step_explicit_lie_midpoint_into(
+    model: &ArticulatedModel,
+    time: f64,
+    h: f64,
+    qpos: &[f64],
+    qvel: &[f64],
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+    mut eval_accel: impl FnMut(f64, &[f64], &[f64], &mut [f64]) -> Result<(), DiscreteMetricError>,
+) -> Result<(), DiscreteMetricError> {
+    let nv = model.dof_count();
+    let nq = model.qpos_count();
+    if ws.nv != nv || ws.nq != nq {
+        return Err(DiscreteMetricError::Articulated(
+            ArticulatedError::WorkspaceModelMismatch,
+        ));
+    }
+    check_positive_dt(h)?;
+    if !time.is_finite() || !(time + 0.5 * h).is_finite() || !(time + h).is_finite() {
+        return Err(DiscreteMetricError::NonFinite {
+            field: "explicit_midpoint.time",
+            index: 0,
+        });
+    }
+    check_len_finite("explicit_midpoint.qpos", qpos, nq)?;
+    check_len_finite("explicit_midpoint.qvel", qvel, nv)?;
+    check_len("explicit_midpoint.qpos_next", qpos_next.len(), nq)?;
+    check_len("explicit_midpoint.qvel_next", qvel_next.len(), nv)?;
+
+    let half = 0.5 * h;
+    eval_accel(time, qpos, qvel, &mut ws.rk_dv[0])?;
+    check_slice_finite("explicit_midpoint.a1", &ws.rk_dv[0])?;
+
+    for i in 0..nv {
+        ws.rk_v_stage[i] = qvel[i] + half * ws.rk_dv[0][i];
+    }
+    integrate_pos_into(model, qpos, qvel, half, &mut ws.rk_q_stage)?;
+
+    eval_accel(
+        time + half,
+        &ws.rk_q_stage,
+        &ws.rk_v_stage,
+        &mut ws.rk_dv[1],
+    )?;
+    check_slice_finite("explicit_midpoint.a_mid", &ws.rk_dv[1])?;
+
+    for i in 0..nv {
+        qvel_next[i] = qvel[i] + h * ws.rk_dv[1][i];
+    }
+    check_slice_finite("explicit_midpoint.qvel_next", qvel_next)?;
+    integrate_pos_into(model, qpos, &ws.rk_v_stage, h, qpos_next)?;
+    Ok(())
+}
+
+/// Parameters for the unified [`step_integrator_into`] dispatcher across all
+/// four [`ArticulatedIntegrator`] variants.
+#[derive(Clone, Copy, Debug)]
+pub struct UnifiedStepParams<'a> {
+    /// Selected integrator lane.
+    pub integrator: ArticulatedIntegrator,
+    /// Current simulation time `t` [s].
+    pub time: f64,
+    /// Fixed time step `h > 0` [s].
+    pub timestep: f64,
+    /// Prescribed base boundary state.
+    pub base: BaseState,
+    /// World gravity vector [m/s²].
+    pub gravity_world: Vec3,
+    /// Reference spring configuration `q_ref` (length `nq`).
+    pub qpos_ref: &'a [f64],
+    /// Desired PD servo target configuration `q_des` (length `nq`).
+    pub qpos_des: &'a [f64],
+    /// Constant applied generalized force `τ_applied` (length `nv`).
+    pub qfrc_applied: &'a [f64],
+    /// Passive joint stiffness `k` (length `nv`).
+    pub passive_stiffness: &'a [f64],
+    /// Passive joint damping `d` (length `nv`).
+    pub passive_damping: &'a [f64],
+    /// Actuator PD position gain `kp` (length `nv`).
+    pub act_stiffness: &'a [f64],
+    /// Actuator PD velocity gain `kd` (length `nv`).
+    pub act_damping: &'a [f64],
+    /// Optional compliant constraints (used directly by `DiscreteMetric` and `ImplicitFast`).
+    pub constraints: &'a [CompliantConstraintRow<'a>],
+    /// Whether `refsafe` unilateral anti-rebound clamping is enabled.
+    pub refsafe_enabled: bool,
+}
+
+/// Step `model` forward by one step using any variant of [`ArticulatedIntegrator`]
+/// with zero warm heap allocations.
+///
+/// For `DiscreteMetric` and `ImplicitFast`, runs RNEA bias + CRBA + the 3-stage
+/// effective metric + compliant constraints + 6×6 standalone free-body gyro.
+/// For `ExplicitLieMidpoint` and `Rkmk4`, evaluates smooth multi-stage dynamics
+/// (refusing nonzero compliant constraints on explicit lanes with an explicit error).
+///
+/// # Errors
+/// Propagates model, dynamics, solver, or Lie-group integration errors.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn step_integrator_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    params: &UnifiedStepParams<'_>,
+    articulated_ws: &mut ArticulatedWorkspace,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<Receipt, DiscreteMetricError> {
+    let nv = model.dof_count();
+    let nq = model.qpos_count();
+    if ws.nv != nv || ws.nq != nq {
+        return Err(DiscreteMetricError::Articulated(
+            ArticulatedError::WorkspaceModelMismatch,
+        ));
+    }
+    check_positive_dt(params.timestep)?;
+    check_len_finite("qpos_ref", params.qpos_ref, nq)?;
+    check_len_finite("qpos_des", params.qpos_des, nq)?;
+    check_len_finite("qfrc_applied", params.qfrc_applied, nv)?;
+    check_len_finite("passive_stiffness", params.passive_stiffness, nv)?;
+    check_len_finite("passive_damping", params.passive_damping, nv)?;
+    check_len_finite("act_stiffness", params.act_stiffness, nv)?;
+    check_len_finite("act_damping", params.act_damping, nv)?;
+
+    match params.integrator {
+        ArticulatedIntegrator::DiscreteMetric | ArticulatedIntegrator::ImplicitFast => {
+            ws.rk_zero_acc.fill(0.0);
+            let inv = inverse_dynamics_into(
+                model,
+                params.base,
+                qpos,
+                qvel,
+                &ws.rk_zero_acc,
+                params.gravity_world,
+                &ws.rk_zero_wrench,
+                articulated_ws,
+            )?;
+            // Copy bias into rk_dv[0] so articulated_ws is free for crba_into.
+            ws.rk_dv[0].copy_from_slice(inv.generalized_force);
+            super::tree_sparse::crba_into(model, qpos, articulated_ws, &mut ws.raw_mass)?;
+            differentiate_pos_into(model, params.qpos_ref, qpos, 1.0, &mut ws.rk_disp_passive)?;
+            differentiate_pos_into(model, params.qpos_des, qpos, 1.0, &mut ws.rk_disp_act)?;
+            ws.rk_du[0].fill(0.0);
+
+            // Split borrows through local stack slices? No, avoid aliasing `&mut ws` by
+            // invoking the inner assembly cleanly using a small scratch copy on stack?
+            // Even better: call stage_* directly with raw copies inside ws!
+            let h = params.timestep;
+            let nc = params.constraints.len();
+            if nc > ws.max_constraints {
+                return Err(DiscreteMetricError::CapacityExceeded {
+                    field: "constraints",
+                    required: nc,
+                    capacity: ws.max_constraints,
+                });
+            }
+            ws.stage_position(h, params.integrator, params.passive_stiffness)?;
+            // Compute Stage 2 directly using ws.rk_disp_passive.
+            for i in 0..nv {
+                let d = params.passive_damping[i];
+                let d_pos = if d < 0.0 {
+                    ws.clamp_counts.passive_damping += 1;
+                    0.0
+                } else {
+                    d
+                };
+                let ck = ws.efm_ck[i];
+                ws.efm_diag[i] = h * d_pos + h * ck;
+                ws.efm_c[i] = -ck * qvel[i];
+                ws.qfrc_passive[i] =
+                    -params.passive_stiffness[i] * ws.rk_disp_passive[i] - d * qvel[i];
+            }
+            ws.stage = MetricStage::Velocity;
+            // Compute Stage 3 using ws.rk_disp_act.
+            let hh = h * h;
+            let include_k = params.integrator.includes_stiffness_metric();
+            for i in 0..nv {
+                let kp = params.act_stiffness[i];
+                let kd = params.act_damping[i];
+                let kp_pos = if kp < 0.0 {
+                    ws.clamp_counts.actuation_stiffness += 1;
+                    0.0
+                } else if include_k {
+                    kp
+                } else {
+                    0.0
+                };
+                let kd_pos = if kd < 0.0 {
+                    ws.clamp_counts.actuation_damping += 1;
+                    0.0
+                } else {
+                    kd
+                };
+                ws.efm_diag[i] += h * kd_pos + hh * kp_pos;
+                ws.efm_ca[i] = -h * kp_pos * qvel[i];
+                ws.qfrc_act[i] = -kp * ws.rk_disp_act[i] - kd * qvel[i];
+            }
+
+            // Re-run stage_actuation factoring with zero extra copy by factoring inline:
+            ws.free_dof_decoupled.fill(false);
+            for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
+                let adr = subtree.dof_adr;
+                let end = adr + 6;
+                let mut decoupled = true;
+                for row in params.constraints {
+                    for (&dof, &jac) in row.dof_indices.iter().zip(row.jacobian) {
+                        if dof >= adr && dof < end && jac != 0.0 {
+                            decoupled = false;
+                            break;
+                        }
+                    }
+                    if !decoupled {
+                        break;
+                    }
+                }
+                ws.free_decoupled[slot] = decoupled;
+                if decoupled {
+                    for dof in adr..end {
+                        ws.free_dof_decoupled[dof] = true;
+                    }
+                    let q_slice = &qpos[subtree.qpos_adr + 3..subtree.qpos_adr + 7];
+                    let rot = So3::try_from_quat(Quat {
+                        w: q_slice[0],
+                        x: q_slice[1],
+                        y: q_slice[2],
+                        z: q_slice[3],
+                    })
+                    .map_err(|_| {
+                        DiscreteMetricError::Articulated(ArticulatedError::InvalidQuaternion {
+                            link: subtree.root_link,
+                            norm_squared: q_slice[0] * q_slice[0]
+                                + q_slice[1] * q_slice[1]
+                                + q_slice[2] * q_slice[2]
+                                + q_slice[3] * q_slice[3],
+                        })
+                    })?;
+                    let omega_body = Vec3::new(qvel[adr + 3], qvel[adr + 4], qvel[adr + 5]);
+                    let bias_jac = free_bias_vel_jacobian_6x6(subtree, rot.matrix(), omega_body);
+                    let mut m_block = [0.0; 36];
+                    for r in 0..6 {
+                        for c in 0..6 {
+                            m_block[6 * r + c] = ws.raw_mass.entry(adr + r, adr + c);
+                        }
+                    }
+                    let d_block: [f64; 6] = core::array::from_fn(|r| ws.efm_diag[adr + r]);
+                    ws.free_bias_jac[slot] = bias_jac;
+                    ws.free_mhat[slot] = free_body_mhat_6x6(&m_block, &d_block, &bias_jac, h);
+                }
+            }
+            ws.metric_sparse
+                .values_mut()
+                .copy_from_slice(ws.raw_mass.values());
+            let row_adr = ws.pattern.row_adr();
+            let row_nnz = ws.pattern.row_nnz();
+            let vals_mut = ws.metric_sparse.values_mut();
+            for i in 0..nv {
+                if !ws.free_dof_decoupled[i] {
+                    vals_mut[row_adr[i] + row_nnz[i] - 1] += ws.efm_diag[i];
+                }
+            }
+            ws.metric_factor.factor_into(&ws.metric_sparse)?;
+            ws.backend = FactorBackend::TreeSparseLdlt;
+            ws.stage = MetricStage::ActuationFactored;
+
+            for i in 0..nv {
+                let smooth =
+                    params.qfrc_applied[i] + ws.qfrc_passive[i] + ws.qfrc_act[i] - ws.rk_dv[0][i];
+                ws.qfrc_smooth[i] = smooth;
+                ws.rhs_eff[i] = smooth + ws.efm_c[i] + ws.efm_ca[i];
+            }
+            ws.metric_factor
+                .solve_into(&ws.rhs_eff, &mut ws.qacc_smooth)?;
+
+            ws.qfrc_constraint.fill(0.0);
+            let mut constraint_residual = 0.0_f64;
+            if nc == 0 {
+                ws.qacc.copy_from_slice(&ws.qacc_smooth);
+            } else {
+                for (row_idx, row) in params.constraints.iter().enumerate() {
+                    validate_constraint_row(row_idx, row, nv)?;
+                    let rs = compute_refsafe_factor(RefsafeInput {
+                        timestep: h,
+                        stiffness_k: row.stiffness,
+                        damping_b: row.damping,
+                        impedance: row.impedance,
+                        timeconst: row.timeconst,
+                        resistance_r: row.resistance,
+                        min_resistance: row.min_resistance,
+                        is_unilateral: row.is_unilateral,
+                        refsafe_enabled: params.refsafe_enabled,
+                    })?;
+                    if !rs.resistance_eff.is_finite() || rs.resistance_eff <= 0.0 {
+                        return Err(DiscreteMetricError::InvalidConstraint {
+                            row: row_idx,
+                            reason: "effective resistance must be strictly positive",
+                        });
+                    }
+                    ws.dual_refsafe[row_idx] = rs;
+                    ws.dual_r_eff[row_idx] = rs.resistance_eff;
+                    ws.dual_rhs_col.fill(0.0);
+                    for (&dof, &jac) in row.dof_indices.iter().zip(row.jacobian) {
+                        ws.dual_rhs_col[dof] += jac;
+                    }
+                    ws.metric_factor.solve_into(
+                        &ws.dual_rhs_col,
+                        &mut ws.dual_w_cols[row_idx * nv..(row_idx + 1) * nv],
+                    )?;
+                }
+                for i in 0..nc {
+                    let row_i = &params.constraints[i];
+                    ws.dual_b[i] =
+                        -(sparse_dot(row_i.dof_indices, row_i.jacobian, &ws.qacc_smooth)
+                            - row_i.reference_accel);
+                    for j in 0..=i {
+                        let w_j = &ws.dual_w_cols[j * nv..(j + 1) * nv];
+                        let entry = sparse_dot(row_i.dof_indices, row_i.jacobian, w_j);
+                        ws.dual_a[i * nc + j] = entry;
+                        ws.dual_a[j * nc + i] = entry;
+                    }
+                    ws.dual_a[i * nc + i] += ws.dual_r_eff[i];
+                }
+                let iters = solve_box_qp_spd(
+                    nc,
+                    &ws.dual_a[..nc * nc],
+                    &ws.dual_b[..nc],
+                    params.constraints,
+                    DEFAULT_CONSTRAINT_TOL,
+                    &mut ws.dual_state[..nc],
+                    &mut ws.dual_force[..nc],
+                    &mut ws.dual_force_trial[..nc],
+                    &mut ws.dual_free_idx[..nc],
+                    &mut ws.dual_sub_a[..nc * nc],
+                    &mut ws.dual_sub_b[..nc],
+                    &mut ws.dual_sub_x[..nc],
+                )?;
+                for i in 0..nc {
+                    let f_i = ws.dual_force[i];
+                    if f_i != 0.0 {
+                        let row_i = &params.constraints[i];
+                        for (&dof, &jac) in row_i.dof_indices.iter().zip(row_i.jacobian) {
+                            ws.qfrc_constraint[dof] += jac * f_i;
+                        }
+                    }
+                }
+                for i in 0..nv {
+                    ws.total_rhs[i] = ws.rhs_eff[i] + ws.qfrc_constraint[i];
+                }
+                ws.metric_factor.solve_into(&ws.total_rhs, &mut ws.qacc)?;
+                let mut force_scale = 1.0_f64;
+                for i in 0..nc {
+                    let row_i = &params.constraints[i];
+                    let jar = sparse_dot(row_i.dof_indices, row_i.jacobian, &ws.qacc)
+                        - row_i.reference_accel;
+                    let f_eval =
+                        (-jar / ws.dual_r_eff[i]).clamp(row_i.force_lower, row_i.force_upper);
+                    force_scale = force_scale.max(ws.dual_force[i].abs()).max(f_eval.abs());
+                    constraint_residual =
+                        constraint_residual.max((ws.dual_force[i] - f_eval).abs());
+                }
+                let eff_tol = DEFAULT_CONSTRAINT_TOL * force_scale;
+                if !constraint_residual.is_finite() || constraint_residual > eff_tol {
+                    return Err(DiscreteMetricError::ConstraintSolverDidNotConverge {
+                        residual: constraint_residual,
+                        tolerance: eff_tol,
+                        iterations: iters,
+                    });
+                }
+            }
+
+            // Overwrite decoupled free subtrees with exact 6x6 LU + 1 refinement pass.
+            apply_gyro_patches_raw(
+                &ws.free_subtrees,
+                &ws.free_decoupled,
+                &ws.free_mhat,
+                &ws.rhs_eff,
+                &mut ws.qacc,
+            )?;
+
+            for i in 0..nv {
+                qvel_next[i] = qvel[i] + h * ws.qacc[i];
+            }
+            check_slice_finite("qvel_next", qvel_next)?;
+            integrate_pos_into(model, qpos, qvel_next, h, qpos_next)?;
+
+            // Reuse exact ledger computation using scratch copies.
+            let sign_k = if include_k { 1.0 } else { -1.0 };
+            ws.raw_mass.mul_vec_into(&ws.qacc, &mut ws.tmp_vec_a)?;
+            let mut kinetic_change_j = 0.0;
+            let mut num_m = 0.0;
+            for i in 0..nv {
+                let ma_i = ws.tmp_vec_a[i];
+                kinetic_change_j += 0.5 * h * (qvel[i] + qvel_next[i]) * ma_i;
+                num_m += 0.5 * hh * ws.qacc[i] * ma_i;
+            }
+            let mut spring_p = 0.0;
+            let mut spring_a = 0.0;
+            let mut phys_diss = 0.0;
+            let mut num_k = 0.0;
+            for i in 0..nv {
+                let v1 = qvel_next[i];
+                let kp = params.passive_stiffness[i].max(0.0);
+                let ka = params.act_stiffness[i].max(0.0);
+                let dp = params.passive_damping[i].max(0.0);
+                let da = params.act_damping[i].max(0.0);
+                spring_p += 0.5 * h * (2.0 * ws.rk_disp_passive[i] + h * v1) * kp * v1;
+                spring_a += 0.5 * h * (2.0 * ws.rk_disp_act[i] + h * v1) * ka * v1;
+                phys_diss += h * (dp + da) * v1 * v1;
+                num_k += sign_k * 0.5 * hh * (kp + ka) * v1 * v1;
+            }
+            let mut gyro_loss = 0.0;
+            for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
+                if !ws.free_decoupled[slot] {
+                    continue;
+                }
+                let adr = subtree.dof_adr;
+                let a6: [f64; 6] = core::array::from_fn(|r| ws.qacc[adr + r]);
+                let ba6 = mul_6x6_vec(&ws.free_bias_jac[slot], &a6);
+                for r in 0..6 {
+                    gyro_loss += hh * qvel_next[adr + r] * ba6[r];
+                }
+            }
+            let stored_change_j = kinetic_change_j + spring_p + spring_a;
+            let numerical_loss_j = num_m + num_k + gyro_loss;
+            let scale = (kinetic_change_j.abs()
+                + spring_p.abs()
+                + spring_a.abs()
+                + phys_diss.abs()
+                + numerical_loss_j.abs())
+            .max(1.0);
+            Ok(Receipt {
+                stored_change_j,
+                dissipated_j: phys_diss,
+                numerical_loss_j,
+                entropy_generated_j_per_k: 0.0,
+                energy_tolerance_j: 16.0 * f64::EPSILON * scale,
+                residual: constraint_residual,
+                tolerance: DEFAULT_CONSTRAINT_TOL,
+            })
+        }
+        ArticulatedIntegrator::ExplicitLieMidpoint | ArticulatedIntegrator::Rkmk4 => {
+            if !params.constraints.is_empty() {
+                return Err(DiscreteMetricError::UnsupportedIntegrator {
+                    integrator: params.integrator,
+                });
+            }
+            // Capture initial kinetic + linear spring energy (zero allocations).
+            super::tree_sparse::crba_into(model, qpos, articulated_ws, &mut ws.raw_mass)?;
+            ws.raw_mass.mul_vec_into(qvel, &mut ws.tmp_vec_a)?;
+            let mut ke0 = 0.0;
+            for i in 0..nv {
+                ke0 += 0.5 * qvel[i] * ws.tmp_vec_a[i];
+            }
+            differentiate_pos_into(model, params.qpos_ref, qpos, 1.0, &mut ws.rk_disp_passive)?;
+            differentiate_pos_into(model, params.qpos_des, qpos, 1.0, &mut ws.rk_disp_act)?;
+            let mut pe0 = 0.0;
+            for i in 0..nv {
+                let up = ws.rk_disp_passive[i];
+                let ua = ws.rk_disp_act[i];
+                pe0 += 0.5 * params.passive_stiffness[i].max(0.0) * up * up
+                    + 0.5 * params.act_stiffness[i].max(0.0) * ua * ua;
+            }
+
+            // Split disjoint scratch borrows on `ws` so explicit lanes allocate ZERO heap memory.
+            let DiscreteMetricWorkspace {
+                raw_mass,
+                metric_factor,
+                rhs_eff,
+                rk_q_stage,
+                rk_u_stage,
+                rk_v_stage,
+                rk_du,
+                rk_dv,
+                rk_zero_acc,
+                rk_zero_wrench,
+                rk_disp_passive,
+                rk_disp_act,
+                ..
+            } = ws;
+
+            let base = params.base;
+            let gravity = params.gravity_world;
+            let qref = params.qpos_ref;
+            let qdes = params.qpos_des;
+            let tau_app = params.qfrc_applied;
+            let kp_s = params.passive_stiffness;
+            let dp_s = params.passive_damping;
+            let ka_s = params.act_stiffness;
+            let da_s = params.act_damping;
+
+            let mut eval =
+                |q: &[f64], v: &[f64], a_out: &mut [f64]| -> Result<(), DiscreteMetricError> {
+                    rk_zero_acc.fill(0.0);
+                    let inv = inverse_dynamics_into(
+                        model,
+                        base,
+                        q,
+                        v,
+                        rk_zero_acc,
+                        gravity,
+                        rk_zero_wrench,
+                        articulated_ws,
+                    )?;
+                    differentiate_pos_into(model, qref, q, 1.0, rk_disp_passive)?;
+                    differentiate_pos_into(model, qdes, q, 1.0, rk_disp_act)?;
+                    for i in 0..nv {
+                        rhs_eff[i] = tau_app[i]
+                            - kp_s[i] * rk_disp_passive[i]
+                            - dp_s[i] * v[i]
+                            - ka_s[i] * rk_disp_act[i]
+                            - da_s[i] * v[i]
+                            - inv.generalized_force[i];
+                    }
+                    super::tree_sparse::crba_into(model, q, articulated_ws, raw_mass)?;
+                    metric_factor.factor_into(raw_mass)?;
+                    metric_factor.solve_into(rhs_eff, a_out)?;
+                    Ok(())
+                };
+
+            let h = params.timestep;
+            let half = 0.5 * h;
+            if params.integrator == ArticulatedIntegrator::ExplicitLieMidpoint {
+                eval(qpos, qvel, &mut rk_dv[0])?;
+                check_slice_finite("explicit_midpoint.a1", &rk_dv[0])?;
+                for i in 0..nv {
+                    rk_v_stage[i] = qvel[i] + half * rk_dv[0][i];
+                }
+                integrate_pos_into(model, qpos, qvel, half, rk_q_stage)?;
+                eval(rk_q_stage, rk_v_stage, &mut rk_dv[1])?;
+                check_slice_finite("explicit_midpoint.a_mid", &rk_dv[1])?;
+                for i in 0..nv {
+                    qvel_next[i] = qvel[i] + h * rk_dv[1][i];
+                }
+                check_slice_finite("explicit_midpoint.qvel_next", qvel_next)?;
+                integrate_pos_into(model, qpos, rk_v_stage, h, qpos_next)?;
+            } else {
+                rk_du[0].copy_from_slice(qvel);
+                eval(qpos, qvel, &mut rk_dv[0])?;
+                check_slice_finite("rkmk4.dv1", &rk_dv[0])?;
+
+                for i in 0..nv {
+                    rk_u_stage[i] = half * rk_du[0][i];
+                    rk_v_stage[i] = qvel[i] + half * rk_dv[0][i];
+                }
+                compose_rkmk4_chart(model, qpos, rk_u_stage, rk_q_stage)?;
+                eval_rkmk4_chart_rate(model, rk_u_stage, rk_v_stage, &mut rk_du[1])?;
+                eval(rk_q_stage, rk_v_stage, &mut rk_dv[1])?;
+                check_slice_finite("rkmk4.dv2", &rk_dv[1])?;
+
+                for i in 0..nv {
+                    rk_u_stage[i] = half * rk_du[1][i];
+                    rk_v_stage[i] = qvel[i] + half * rk_dv[1][i];
+                }
+                compose_rkmk4_chart(model, qpos, rk_u_stage, rk_q_stage)?;
+                eval_rkmk4_chart_rate(model, rk_u_stage, rk_v_stage, &mut rk_du[2])?;
+                eval(rk_q_stage, rk_v_stage, &mut rk_dv[2])?;
+                check_slice_finite("rkmk4.dv3", &rk_dv[2])?;
+
+                for i in 0..nv {
+                    rk_u_stage[i] = h * rk_du[2][i];
+                    rk_v_stage[i] = qvel[i] + h * rk_dv[2][i];
+                }
+                compose_rkmk4_chart(model, qpos, rk_u_stage, rk_q_stage)?;
+                eval_rkmk4_chart_rate(model, rk_u_stage, rk_v_stage, &mut rk_du[3])?;
+                eval(rk_q_stage, rk_v_stage, &mut rk_dv[3])?;
+                check_slice_finite("rkmk4.dv4", &rk_dv[3])?;
+
+                let w1 = h / 6.0;
+                let w2 = h / 3.0;
+                for i in 0..nv {
+                    rk_u_stage[i] =
+                        w1 * rk_du[0][i] + w2 * rk_du[1][i] + w2 * rk_du[2][i] + w1 * rk_du[3][i];
+                    qvel_next[i] = qvel[i]
+                        + w1 * rk_dv[0][i]
+                        + w2 * rk_dv[1][i]
+                        + w2 * rk_dv[2][i]
+                        + w1 * rk_dv[3][i];
+                }
+                check_slice_finite("rkmk4.qvel_next", qvel_next)?;
+                compose_rkmk4_chart(model, qpos, rk_u_stage, qpos_next)?;
+            }
+
+            ws.stage = MetricStage::Idle;
+            ws.backend = FactorBackend::None;
+            // Compute post-step kinetic + linear spring energy change.
+            super::tree_sparse::crba_into(model, qpos_next, articulated_ws, &mut ws.raw_mass)?;
+            ws.raw_mass.mul_vec_into(qvel_next, &mut ws.tmp_vec_a)?;
+            let mut ke1 = 0.0;
+            for i in 0..nv {
+                ke1 += 0.5 * qvel_next[i] * ws.tmp_vec_a[i];
+            }
+            differentiate_pos_into(
+                model,
+                params.qpos_ref,
+                qpos_next,
+                1.0,
+                &mut ws.rk_disp_passive,
+            )?;
+            differentiate_pos_into(model, params.qpos_des, qpos_next, 1.0, &mut ws.rk_disp_act)?;
+            let mut pe1 = 0.0;
+            for i in 0..nv {
+                let up = ws.rk_disp_passive[i];
+                let ua = ws.rk_disp_act[i];
+                pe1 += 0.5 * params.passive_stiffness[i].max(0.0) * up * up
+                    + 0.5 * params.act_stiffness[i].max(0.0) * ua * ua;
+            }
+            let stored_change_j = (ke1 - ke0) + (pe1 - pe0);
+            let mut work_est = 0.0;
+            let mut diss_est = 0.0;
+            for i in 0..nv {
+                let vm = 0.5 * (qvel[i] + qvel_next[i]);
+                work_est += params.timestep * vm * params.qfrc_applied[i];
+                diss_est += params.timestep
+                    * (params.passive_damping[i].max(0.0) + params.act_damping[i].max(0.0))
+                    * vm
+                    * vm;
+            }
+            let numerical_loss_j = (work_est - diss_est) - stored_change_j;
+            let scale = (ke0.abs() + ke1.abs() + pe0.abs() + pe1.abs()).max(1.0);
+            Ok(Receipt {
+                stored_change_j,
+                dissipated_j: diss_est,
+                numerical_loss_j,
+                entropy_generated_j_per_k: 0.0,
+                energy_tolerance_j: 16.0 * f64::EPSILON * scale,
+                residual: 0.0,
+                tolerance: 0.0,
+            })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal deterministic math & validation helpers
+// ---------------------------------------------------------------------------
+
+fn apply_gyro_patches_raw(
+    free_subtrees: &[StandaloneFreeSubtree],
+    free_decoupled: &[bool],
+    free_mhat: &[[f64; 36]],
+    rhs_eff: &[f64],
+    qacc: &mut [f64],
+) -> Result<usize, DiscreteMetricError> {
+    let mut patched = 0usize;
+    for (slot, subtree) in free_subtrees.iter().enumerate() {
+        if !free_decoupled[slot] {
+            continue;
+        }
+        let adr = subtree.dof_adr;
+        let mhat = free_mhat[slot];
+        let mut lu = mhat;
+        let mut pivot = [0usize; 6];
+        factor_lu_6x6(&mut lu, &mut pivot).map_err(|row| {
+            DiscreteMetricError::SingularGyroBlock {
+                link: subtree.root_link,
+                dof_start: adr,
+                row,
+            }
+        })?;
+        let b6: [f64; 6] = core::array::from_fn(|r| rhs_eff[adr + r]);
+        let mut x6 = solve_lu_6x6(&lu, &pivot, &b6);
+        let ax6 = mul_6x6_vec(&mhat, &x6);
+        let res6: [f64; 6] = core::array::from_fn(|r| b6[r] - ax6[r]);
+        let dx6 = solve_lu_6x6(&lu, &pivot, &res6);
+        for r in 0..6 {
+            let refined = x6[r] + dx6[r];
+            if refined.is_finite() {
+                x6[r] = refined;
+            }
+        }
+        qacc[adr..adr + 6].copy_from_slice(&x6);
+        patched += 1;
+    }
+    Ok(patched)
+}
+
+#[allow(clippy::too_many_lines)]
+fn compute_discrete_energy_ledger(
+    qvel: &[f64],
+    qvel_next: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    ws: &mut DiscreteMetricWorkspace,
+) -> Result<DiscreteEnergyLedger, DiscreteMetricError> {
+    let nv = ws.nv;
+    let h = inputs.timestep;
+    let hh = h * h;
+    let sign_k = if inputs.integrator.includes_stiffness_metric() {
+        1.0
+    } else {
+        -1.0
+    };
+
+    ws.raw_mass.mul_vec_into(qvel, &mut ws.tmp_vec_a)?;
+    ws.raw_mass.mul_vec_into(qvel_next, &mut ws.tmp_vec_b)?;
+    let mut kinetic_before_j = 0.0;
+    let mut kinetic_after_j = 0.0;
+    for i in 0..nv {
+        kinetic_before_j += 0.5 * qvel[i] * ws.tmp_vec_a[i];
+        kinetic_after_j += 0.5 * qvel_next[i] * ws.tmp_vec_b[i];
+    }
+
+    ws.raw_mass.mul_vec_into(&ws.qacc, &mut ws.tmp_vec_a)?;
+    let mut kinetic_change_j = 0.0;
+    let mut num_loss_m = 0.0;
+    for i in 0..nv {
+        let ma_i = ws.tmp_vec_a[i];
+        kinetic_change_j += 0.5 * h * (qvel[i] + qvel_next[i]) * ma_i;
+        num_loss_m += 0.5 * hh * ws.qacc[i] * ma_i;
+    }
+
+    let mut spring_passive_change_j = 0.0;
+    let mut spring_act_change_j = 0.0;
+    let mut physical_dissipation_j = 0.0;
+    let mut num_loss_k = 0.0;
+    let mut external_work_j = 0.0;
+    let mut constraint_work_j = 0.0;
+    let mut bias_work_j = 0.0;
+
+    for i in 0..nv {
+        let v0 = qvel[i];
+        let v1 = qvel_next[i];
+
+        let mut f_explicit = inputs.qfrc_applied[i]
+            + inputs.qfrc_passive_other[i]
+            + inputs.qfrc_act_other[i]
+            + ws.qfrc_constraint[i]
+            - inputs.qfrc_bias[i];
+        constraint_work_j += h * v1 * ws.qfrc_constraint[i];
+        bias_work_j -= h * v1 * inputs.qfrc_bias[i];
+
+        let kp = inputs.passive_stiffness[i];
+        if kp > 0.0 {
+            let u0 = inputs.passive_displacement[i];
+            spring_passive_change_j += 0.5 * h * (2.0 * u0 + h * v1) * kp * v1;
+            num_loss_k += sign_k * 0.5 * hh * kp * v1 * v1;
+        } else if kp < 0.0 {
+            f_explicit -= kp * inputs.passive_displacement[i];
+        }
+
+        let dp = inputs.passive_damping[i];
+        if dp > 0.0 {
+            physical_dissipation_j += h * dp * v1 * v1;
+        } else if dp < 0.0 {
+            f_explicit -= dp * v0;
+        }
+
+        let ka = inputs.act_stiffness[i];
+        if ka > 0.0 {
+            let u0 = inputs.act_displacement[i];
+            spring_act_change_j += 0.5 * h * (2.0 * u0 + h * v1) * ka * v1;
+            num_loss_k += sign_k * 0.5 * hh * ka * v1 * v1;
+        } else if ka < 0.0 {
+            f_explicit -= ka * inputs.act_displacement[i];
+        }
+
+        let da = inputs.act_damping[i];
+        if da > 0.0 {
+            physical_dissipation_j += h * da * v1 * v1;
+        } else if da < 0.0 {
+            f_explicit -= da * v0;
+        }
+
+        external_work_j += h * v1 * f_explicit;
+    }
+
+    for coupling in inputs.cross_couplings {
+        let jv0 = sparse_dot(coupling.dof_indices, coupling.jacobian, qvel);
+        let jv1 = sparse_dot(coupling.dof_indices, coupling.jacobian, qvel_next);
+        let k = coupling.stiffness;
+        if k > 0.0 {
+            let du = 0.5 * h * (2.0 * coupling.displacement + h * jv1) * k * jv1;
+            if coupling.is_actuation {
+                spring_act_change_j += du;
+            } else {
+                spring_passive_change_j += du;
+            }
+            num_loss_k += sign_k * 0.5 * hh * k * jv1 * jv1;
+        } else if k < 0.0 {
+            external_work_j += h * jv1 * (-k * coupling.displacement);
+        }
+
+        let d = coupling.damping;
+        if d > 0.0 {
+            physical_dissipation_j += h * d * jv1 * jv1;
+        } else if d < 0.0 {
+            external_work_j += h * jv1 * (-d * jv0);
+        }
+    }
+
+    let mut gyro_numerical_loss_j = 0.0;
+    for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
+        if !ws.free_decoupled[slot] {
+            continue;
+        }
+        let adr = subtree.dof_adr;
+        let a6: [f64; 6] = core::array::from_fn(|r| ws.qacc[adr + r]);
+        let ba6 = mul_6x6_vec(&ws.free_bias_jac[slot], &a6);
+        for r in 0..6 {
+            gyro_numerical_loss_j += hh * qvel_next[adr + r] * ba6[r];
+        }
+    }
+
+    let stored_change_j = kinetic_change_j + spring_passive_change_j + spring_act_change_j;
+    let numerical_loss_j = num_loss_m + num_loss_k + gyro_numerical_loss_j;
+    let energy_residual_j =
+        stored_change_j - (external_work_j - physical_dissipation_j - numerical_loss_j);
+    let scale = (kinetic_before_j.abs()
+        + kinetic_after_j.abs()
+        + spring_passive_change_j.abs()
+        + spring_act_change_j.abs()
+        + external_work_j.abs()
+        + physical_dissipation_j.abs()
+        + numerical_loss_j.abs())
+    .max(1.0);
+    let energy_tolerance_j = 16.0 * f64::EPSILON * scale;
+
+    Ok(DiscreteEnergyLedger {
+        kinetic_before_j,
+        kinetic_after_j,
+        kinetic_change_j,
+        spring_passive_change_j,
+        spring_act_change_j,
+        stored_change_j,
+        external_work_j,
+        constraint_work_j,
+        bias_work_j,
+        physical_dissipation_j,
+        gyro_numerical_loss_j,
+        numerical_loss_j,
+        energy_residual_j,
+        energy_tolerance_j,
+    })
+}
+
+fn coupling_metric_weight(coupling: &CrossBranchCoupling<'_>, h: f64, include_k: bool) -> f64 {
+    let k_pos = if include_k {
+        coupling.stiffness.max(0.0)
+    } else {
+        0.0
+    };
+    let d_pos = coupling.damping.max(0.0);
+    h * d_pos + h * h * k_pos
+}
+
+fn find_csr_slot(pattern: &TreeSparsityPattern, row: usize, col: usize) -> Option<usize> {
+    let start = pattern.row_adr()[row];
+    let end = start + pattern.row_nnz()[row];
+    pattern.col_ind()[start..end]
+        .binary_search(&col)
+        .ok()
+        .map(|offset| start + offset)
+}
+
+fn sparse_dot(indices: &[usize], values: &[f64], vec: &[f64]) -> f64 {
+    let mut sum = 0.0;
+    for (&idx, &val) in indices.iter().zip(values) {
+        sum += val * vec[idx];
+    }
+    sum
+}
+
+fn factor_cholesky_dense(
+    n: usize,
+    matrix: &[f64],
+    chol: &mut [f64],
+) -> Result<(), DiscreteMetricError> {
+    for i in 0..n {
+        let row_i = i * n;
+        for j in 0..=i {
+            let row_j = j * n;
+            let mut sum = matrix[row_i + j];
+            for k in 0..j {
+                sum -= chol[row_i + k] * chol[row_j + k];
+            }
+            if i == j {
+                if !sum.is_finite() || sum < MIN_CHOLESKY_PIVOT {
+                    return Err(DiscreteMetricError::NotPositiveDefinite {
+                        index: i,
+                        pivot: sum,
+                    });
+                }
+                chol[row_i + j] = det::sqrt(sum);
+            } else {
+                chol[row_i + j] = sum / chol[row_j + j];
+            }
+        }
+    }
+    Ok(())
+}
+
+fn solve_cholesky_dense(n: usize, chol: &[f64], rhs: &[f64], out: &mut [f64]) {
+    for i in 0..n {
+        let row_i = i * n;
+        let mut sum = rhs[i];
+        for k in 0..i {
+            sum -= chol[row_i + k] * out[k];
+        }
+        out[i] = sum / chol[row_i + i];
+    }
+    for i in (0..n).rev() {
+        let mut sum = out[i];
+        for k in (i + 1)..n {
+            sum -= chol[k * n + i] * out[k];
+        }
+        out[i] = sum / chol[i * n + i];
+    }
+}
+
+fn solve_symmetric_borrowed(
+    nv: usize,
+    backend: FactorBackend,
+    tree_factor: &TreeSparseFactor,
+    dense_chol: &[f64],
+    rhs: &[f64],
+    out: &mut [f64],
+) -> Result<(), DiscreteMetricError> {
+    match backend {
+        FactorBackend::TreeSparseLdlt => {
+            tree_factor.solve_into(rhs, out)?;
+            Ok(())
+        }
+        FactorBackend::DenseCholesky => {
+            solve_cholesky_dense(nv, dense_chol, rhs, out);
+            check_slice_finite("solve.out", out)
+        }
+        FactorBackend::None => Err(DiscreteMetricError::InvalidStageOrder {
+            expected: "ActuationFactored",
+            actual: MetricStage::Idle,
+        }),
+    }
+}
+
+/// Strictly-SPD box-constrained QP solver:
+/// `min_{lo <= f <= hi} 0.5 fᵀ A f - bᵀ f`
+///
+/// Phase 1: block principal pivoting with exact lower-triangular Cholesky on the free set.
+/// Phase 2: smallest-index Bland/Murty fallback if block pivoting cycles.
+/// Phase 3: projected Gauss–Seidel polish if needed.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn solve_box_qp_spd(
+    nc: usize,
+    a: &[f64],
+    b: &[f64],
+    rows: &[CompliantConstraintRow<'_>],
+    tol: f64,
+    state: &mut [i8],
+    force: &mut [f64],
+    trial: &mut [f64],
+    free_idx: &mut [usize],
+    sub_a: &mut [f64],
+    sub_b: &mut [f64],
+    sub_x: &mut [f64],
+) -> Result<usize, DiscreteMetricError> {
+    state.fill(0);
+    force.fill(0.0);
+    let dual_tol = (0.01 * tol).min(1.0e-13);
+    let max_block = (4 * nc).clamp(16, 128);
+    let max_single = (4 * nc).clamp(16, 128);
+    let mut total_iters = 0usize;
+
+    for phase in 0..2 {
+        let limit = if phase == 0 { max_block } else { max_single };
+        let single_flip = phase == 1;
+        for _ in 0..limit {
+            total_iters += 1;
+            let mut nf = 0usize;
+            for i in 0..nc {
+                match state[i] {
+                    -1 => trial[i] = rows[i].force_lower,
+                    1 => trial[i] = rows[i].force_upper,
+                    _ => {
+                        trial[i] = 0.0;
+                        free_idx[nf] = i;
+                        nf += 1;
+                    }
+                }
+            }
+
+            if nf > 0 {
+                for r in 0..nf {
+                    let gi = free_idx[r];
+                    let mut rhs_val = b[gi];
+                    for gj in 0..nc {
+                        if state[gj] != 0 {
+                            rhs_val -= a[gi * nc + gj] * trial[gj];
+                        }
+                    }
+                    sub_b[r] = rhs_val;
+                    for c in 0..=r {
+                        let gj = free_idx[c];
+                        let val = a[gi * nc + gj];
+                        sub_a[r * nf + c] = val;
+                        sub_a[c * nf + r] = val;
+                    }
+                }
+                // In-place lower-triangular Cholesky on nf x nf submatrix.
+                for r in 0..nf {
+                    for c in 0..=r {
+                        let mut sum = sub_a[r * nf + c];
+                        for k in 0..c {
+                            sum -= sub_a[r * nf + k] * sub_a[c * nf + k];
+                        }
+                        if r == c {
+                            if !sum.is_finite() || sum < MIN_CHOLESKY_PIVOT {
+                                return Err(DiscreteMetricError::NotPositiveDefinite {
+                                    index: free_idx[r],
+                                    pivot: sum,
+                                });
+                            }
+                            sub_a[r * nf + c] = det::sqrt(sum);
+                        } else {
+                            sub_a[r * nf + c] = sum / sub_a[c * nf + c];
+                        }
+                    }
+                }
+                solve_cholesky_dense(nf, &sub_a[..nf * nf], &sub_b[..nf], &mut sub_x[..nf]);
+                for r in 0..nf {
+                    trial[free_idx[r]] = sub_x[r];
+                }
+            }
+
+            let mut changed = false;
+            for i in 0..nc {
+                if state[i] == 0 {
+                    if trial[i] < rows[i].force_lower {
+                        state[i] = -1;
+                        trial[i] = rows[i].force_lower;
+                        changed = true;
+                        if single_flip {
+                            break;
+                        }
+                    } else if trial[i] > rows[i].force_upper {
+                        state[i] = 1;
+                        trial[i] = rows[i].force_upper;
+                        changed = true;
+                        if single_flip {
+                            break;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                for i in 0..nc {
+                    if state[i] == 0 {
+                        continue;
+                    }
+                    let mut g = -b[i];
+                    for j in 0..nc {
+                        g += a[i * nc + j] * trial[j];
+                    }
+                    if (state[i] == -1 && g < -dual_tol) || (state[i] == 1 && g > dual_tol) {
+                        state[i] = 0;
+                        changed = true;
+                        if single_flip {
+                            break;
+                        }
+                    }
+                }
+            }
+            force.copy_from_slice(trial);
+            if !changed {
+                return Ok(total_iters);
+            }
+        }
+    }
+
+    // Phase 3: Projected Gauss-Seidel fallback (guaranteed convergent for SPD A).
+    for i in 0..nc {
+        force[i] = force[i].clamp(rows[i].force_lower, rows[i].force_upper);
+    }
+    for _ in 0..4000 {
+        total_iters += 1;
+        let mut max_delta = 0.0_f64;
+        for i in 0..nc {
+            let diag = a[i * nc + i];
+            let mut sum = b[i];
+            for j in 0..nc {
+                if j != i {
+                    sum -= a[i * nc + j] * force[j];
+                }
+            }
+            let updated = (sum / diag).clamp(rows[i].force_lower, rows[i].force_upper);
+            max_delta = max_delta.max((updated - force[i]).abs());
+            force[i] = updated;
+        }
+        if max_delta <= 0.01 * tol {
+            break;
+        }
+    }
+    Ok(total_iters)
+}
+
+fn compose_rkmk4_chart(
+    model: &ArticulatedModel,
+    q0: &[f64],
+    u: &[f64],
+    out: &mut [f64],
+) -> Result<(), DiscreteMetricError> {
+    for (link_idx, link) in model.links().iter().enumerate() {
+        let (Some(qa), Some(va)) = (model.qpos_adr(link_idx), model.dof_index(link_idx)) else {
+            continue;
+        };
+        match link.joint().kind() {
+            JointKind::Fixed => {}
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                out[qa] = q0[qa] + u[va];
+            }
+            JointKind::Ball => {
+                let r = Vec3::new(u[va], u[va + 1], u[va + 2]);
+                check_rkmk4_radius(link_idx, r)?;
+                let q_next = compose_quat_body_exp(link_idx, &q0[qa..qa + 4], r)?;
+                out[qa..qa + 4].copy_from_slice(&q_next);
+            }
+            JointKind::Free => {
+                out[qa] = q0[qa] + u[va];
+                out[qa + 1] = q0[qa + 1] + u[va + 1];
+                out[qa + 2] = q0[qa + 2] + u[va + 2];
+                let r = Vec3::new(u[va + 3], u[va + 4], u[va + 5]);
+                check_rkmk4_radius(link_idx, r)?;
+                let q_next = compose_quat_body_exp(link_idx, &q0[qa + 3..qa + 7], r)?;
+                out[qa + 3..qa + 7].copy_from_slice(&q_next);
+            }
+        }
+    }
+    check_slice_finite("rkmk4.q_stage", out)
+}
+
+fn eval_rkmk4_chart_rate(
+    model: &ArticulatedModel,
+    u: &[f64],
+    v: &[f64],
+    du_out: &mut [f64],
+) -> Result<(), DiscreteMetricError> {
+    for (link_idx, link) in model.links().iter().enumerate() {
+        let Some(va) = model.dof_index(link_idx) else {
+            continue;
+        };
+        match link.joint().kind() {
+            JointKind::Fixed => {}
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                du_out[va] = v[va];
+            }
+            JointKind::Ball => {
+                let r = Vec3::new(u[va], u[va + 1], u[va + 2]);
+                check_rkmk4_radius(link_idx, r)?;
+                let omega = Vec3::new(v[va], v[va + 1], v[va + 2]);
+                let rate = so3_dexp_inv(r, omega)?;
+                du_out[va] = rate.x;
+                du_out[va + 1] = rate.y;
+                du_out[va + 2] = rate.z;
+            }
+            JointKind::Free => {
+                du_out[va] = v[va];
+                du_out[va + 1] = v[va + 1];
+                du_out[va + 2] = v[va + 2];
+                let r = Vec3::new(u[va + 3], u[va + 4], u[va + 5]);
+                check_rkmk4_radius(link_idx, r)?;
+                let omega = Vec3::new(v[va + 3], v[va + 4], v[va + 5]);
+                let rate = so3_dexp_inv(r, omega)?;
+                du_out[va + 3] = rate.x;
+                du_out[va + 4] = rate.y;
+                du_out[va + 5] = rate.z;
+            }
+        }
+    }
+    check_slice_finite("rkmk4.du", du_out)
+}
+
+fn check_rkmk4_radius(link: usize, r: Vec3) -> Result<(), DiscreteMetricError> {
+    let sq = r.dot(r);
+    if !sq.is_finite() {
+        return Err(DiscreteMetricError::NonFinite {
+            field: "rkmk4.rotation_vector",
+            index: link,
+        });
+    }
+    if sq >= PI * PI {
+        return Err(DiscreteMetricError::Rkmk4ChartRadiusExceeded {
+            link,
+            angle_rad: det::sqrt(sq),
+            limit_rad: PI,
+        });
+    }
+    Ok(())
+}
+
+fn compose_quat_body_exp(
+    link: usize,
+    q_slice: &[f64],
+    increment: Vec3,
+) -> Result<[f64; 4], DiscreteMetricError> {
+    let base = So3::try_from_quat(Quat {
+        w: q_slice[0],
+        x: q_slice[1],
+        y: q_slice[2],
+        z: q_slice[3],
+    })
+    .map_err(|_| {
+        DiscreteMetricError::Articulated(ArticulatedError::InvalidQuaternion {
+            link,
+            norm_squared: q_slice[0] * q_slice[0]
+                + q_slice[1] * q_slice[1]
+                + q_slice[2] * q_slice[2]
+                + q_slice[3] * q_slice[3],
+        })
+    })?;
+    let next = base
+        .body_plus(So3Tangent::new(increment))
+        .map_err(LieStepError::from)?;
+    let Quat { w, x, y, z } = *next.as_quat();
+    let norm = det::sqrt(w * w + x * x + y * y + z * z);
+    if !norm.is_finite() || norm <= 0.0 {
+        return Err(DiscreteMetricError::NonFinite {
+            field: "rkmk4.quat_norm",
+            index: link,
+        });
+    }
+    let inv = 1.0 / norm;
+    let mut arr = [w * inv, x * inv, y * inv, z * inv];
+    let flip = arr[0] < 0.0
+        || (arr[0] == 0.0
+            && (arr[1] < 0.0
+                || (arr[1] == 0.0 && (arr[2] < 0.0 || (arr[2] == 0.0 && arr[3] < 0.0)))));
+    if flip {
+        for c in &mut arr {
+            *c = -*c;
+        }
+    }
+    Ok(arr)
+}
+
+fn validate_coupling(
+    coupling: &CrossBranchCoupling<'_>,
+    nv: usize,
+) -> Result<(), DiscreteMetricError> {
+    if coupling.dof_indices.len() != coupling.jacobian.len() {
+        return Err(DiscreteMetricError::LengthMismatch {
+            field: "cross_coupling.jacobian",
+            expected: coupling.dof_indices.len(),
+            actual: coupling.jacobian.len(),
+        });
+    }
+    if !coupling.displacement.is_finite() {
+        return Err(DiscreteMetricError::NonFinite {
+            field: "cross_coupling.displacement",
+            index: 0,
+        });
+    }
+    if !coupling.stiffness.is_finite() {
+        return Err(DiscreteMetricError::NonFinite {
+            field: "cross_coupling.stiffness",
+            index: 0,
+        });
+    }
+    if !coupling.damping.is_finite() {
+        return Err(DiscreteMetricError::NonFinite {
+            field: "cross_coupling.damping",
+            index: 0,
+        });
+    }
+    for (k, (&dof, &jac)) in coupling
+        .dof_indices
+        .iter()
+        .zip(coupling.jacobian)
+        .enumerate()
+    {
+        if dof >= nv {
+            return Err(DiscreteMetricError::IndexOutOfRange {
+                field: "cross_coupling.dof_indices",
+                index: dof,
+                limit: nv,
+            });
+        }
+        if !jac.is_finite() {
+            return Err(DiscreteMetricError::NonFinite {
+                field: "cross_coupling.jacobian",
+                index: k,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_constraint_row(
+    row_idx: usize,
+    row: &CompliantConstraintRow<'_>,
+    nv: usize,
+) -> Result<(), DiscreteMetricError> {
+    if row.dof_indices.len() != row.jacobian.len() {
+        return Err(DiscreteMetricError::LengthMismatch {
+            field: "constraint.jacobian",
+            expected: row.dof_indices.len(),
+            actual: row.jacobian.len(),
+        });
+    }
+    if !row.reference_accel.is_finite() {
+        return Err(DiscreteMetricError::InvalidConstraint {
+            row: row_idx,
+            reason: "reference_accel must be finite",
+        });
+    }
+    if row.force_lower.is_nan() || row.force_upper.is_nan() || row.force_lower > row.force_upper {
+        return Err(DiscreteMetricError::InvalidConstraint {
+            row: row_idx,
+            reason: "force bounds must satisfy force_lower <= force_upper without NaN",
+        });
+    }
+    for (k, (&dof, &jac)) in row.dof_indices.iter().zip(row.jacobian).enumerate() {
+        if dof >= nv {
+            return Err(DiscreteMetricError::IndexOutOfRange {
+                field: "constraint.dof_indices",
+                index: dof,
+                limit: nv,
+            });
+        }
+        if !jac.is_finite() {
+            return Err(DiscreteMetricError::NonFinite {
+                field: "constraint.jacobian",
+                index: k,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_positive_dt(dt: f64) -> Result<(), DiscreteMetricError> {
+    if dt.is_finite() && dt > 0.0 {
+        Ok(())
+    } else {
+        Err(DiscreteMetricError::InvalidTimeStep { dt })
+    }
+}
+
+fn check_len(
+    field: &'static str,
+    actual: usize,
+    expected: usize,
+) -> Result<(), DiscreteMetricError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(DiscreteMetricError::LengthMismatch {
+            field,
+            expected,
+            actual,
+        })
+    }
+}
+
+fn check_slice_finite(field: &'static str, slice: &[f64]) -> Result<(), DiscreteMetricError> {
+    for (index, &val) in slice.iter().enumerate() {
+        if !val.is_finite() {
+            return Err(DiscreteMetricError::NonFinite { field, index });
+        }
+    }
+    Ok(())
+}
+
+fn check_len_finite(
+    field: &'static str,
+    slice: &[f64],
+    expected: usize,
+) -> Result<(), DiscreteMetricError> {
+    check_len(field, slice.len(), expected)?;
+    check_slice_finite(field, slice)
+}

@@ -15,9 +15,76 @@ pub mod motion;
 #[path = "articulated/generalized.rs"]
 pub mod generalized;
 
+/// Caller-owned scratch for allocation-free articulated dynamics.
+#[path = "articulated/workspace.rs"]
+pub mod workspace;
+pub use workspace::{
+    ArticulatedWorkspace, ForwardDynamicsRef, FreeFloatingForwardDynamicsRef, InverseDynamicsRef,
+    KinematicsRef, forward_dynamics_into, forward_kinematics_into,
+    free_floating_forward_dynamics_into, inverse_dynamics_into,
+};
+
+/// Composite rigid-body mass and backward tree-sparse LDLᵀ solves.
+#[path = "articulated/tree_sparse.rs"]
+pub mod tree_sparse;
+
 /// Inertia-independent material-point rows for simultaneous articulated contact.
 #[path = "articulated/contact_geometry.rs"]
 pub mod contact_geometry;
+
+/// Passive bilateral equality and nonholonomic Pfaffian velocity constraints.
+#[path = "articulated/equality.rs"]
+pub mod equality;
+
+/// Canonical-root path-compressing DSU island discovery and zero-copy single-island aliasing.
+#[path = "articulated/islands.rs"]
+pub mod islands;
+
+/// Zero-allocation circular-linked-list sleeping islands and `StateMask::SLEEP` persistence.
+#[path = "articulated/sleep.rs"]
+pub mod sleep;
+
+/// First-class joint dynamics: reflected armature, unilateral limit stops,
+/// dry `frictionloss`, passive springs/dampers, and pre-clamp `gravcomp`.
+#[path = "articulated/joint_dynamics.rs"]
+pub mod joint_dynamics;
+pub use joint_dynamics::{JointDynamicsParams, JointDynamicsReceipt, JointLimitPolicy};
+
+/// MuJoCo-style discrete effective-metric integrator (`M + h D + h² K`),
+/// standalone 6×6 unsymmetric free-body gyro patch, `refsafe` anti-rebound,
+/// `ImplicitFast`, `ExplicitLieMidpoint`, and `Rkmk4` delegation to `fs-time`.
+#[path = "articulated/discrete_metric.rs"]
+pub mod discrete_metric;
+
+/// Contact-consistent discrete inverse dynamics and `fwdinv` algebraic oracle.
+#[path = "articulated/inverse_discrete.rs"]
+pub mod inverse_discrete;
+
+/// Composable, MIMO-capable actuator transmissions, reflected inertia, and canonical clamping.
+#[path = "articulated/transmission.rs"]
+pub mod transmission;
+
+/// `subtree_com`-rooted shared-frame spatial algebra (`cdof`/`cinert`) and
+/// `body_simple`/`dof_simplenum` `O(1)` leaf fast paths.
+#[path = "articulated/com_frame.rs"]
+pub mod com_frame;
+
+/// Strictly safe prefix-ordered parallel per-island constraint dispatch.
+#[path = "articulated/parallel_islands.rs"]
+pub mod parallel_islands;
+
+/// Stage-skipping FD derivatives (`step_skip`, `transition_fd`) and analytical
+/// sparse velocity Jacobians (`smooth_vel_jacobian` / `mjd_rne_vel`).
+#[path = "articulated/derivatives.rs"]
+pub mod derivatives;
+
+/// Analytical homotopic sphere/cylinder wrapping, parallel-axis idler chains, and multi-turn spools.
+#[path = "articulated/wrap.rs"]
+pub mod wrap;
+
+/// Fixed and spatial tendons, LCA-truncated sparse Jacobians, pull-only damped cables, and armature/bias.
+#[path = "articulated/tendon.rs"]
+pub mod tendon;
 
 #[path = "articulated/mass_moments.rs"]
 mod mass_moments;
@@ -33,10 +100,12 @@ pub use prescribed_impulse::{
     prescribed_base_impulse_delta,
 };
 
-use core::fmt;
 use crate::kinetic_energy::{MomentumWork, accumulate_spatial_change};
-use fs_ga::{GaError, Mat3, Mat6, Se3, Twist, Vec3, Wrench};
-use fs_math::dd::Dd;
+use core::fmt;
+use fs_ga::{GaError, Mat3, Mat6, Quat, Se3, So3, So3Tangent, Twist, Vec3, Wrench};
+use fs_math::{dd::Dd, det};
+use std::sync::Arc;
+use tree_sparse::TreeTopology;
 
 const SYMMETRY_TOLERANCE: f64 = 64.0 * f64::EPSILON;
 const PHYSICAL_TOLERANCE: f64 = 256.0 * f64::EPSILON;
@@ -44,6 +113,7 @@ const ARTICULATED_PIVOT_TOLERANCE: f64 = 1.0e-14;
 const FLOATING_BASE_SYMMETRY_TOLERANCE: f64 = 1024.0 * f64::EPSILON;
 const FLOATING_BASE_PIVOT_TOLERANCE: f64 = 1024.0 * f64::EPSILON;
 const FLOATING_BASE_CONDITION_LIMIT: f64 = 1.0e12;
+const AXIS_ORTHOGONALITY_TOLERANCE: f64 = 1.0e-12;
 
 /// Refusal channel for articulated model construction and evaluation.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +144,14 @@ pub enum ArticulatedError {
     InvalidJointAxis,
     /// Joint lower/upper, speed, or effort bounds are invalid.
     InvalidJointLimits,
+    /// Joint dynamics parameters (armature, damping, stiffness, frictionloss,
+    /// cone limit, gravcomp, or limit policy) are negative, out of range, or non-finite.
+    InvalidJointDynamics {
+        /// Machine-stable parameter identifier.
+        field: &'static str,
+        /// Offending scalar value.
+        value: f64,
+    },
     /// A supplied joint coordinate violates its declared position limits.
     JointLimitViolation {
         /// Link carrying the joint.
@@ -117,12 +195,72 @@ pub enum ArticulatedError {
         /// Link with the invalid or repeated name.
         link: usize,
     },
-    /// Link zero is the only root; every later parent must precede its child.
+    /// Every parent must strictly precede its child in topological order.
+    ///
+    /// A link with `parent == None` starts a root of a tree in a multi-tree
+    /// kinematic forest.
     InvalidParent {
         /// Link whose parent relation refused.
         link: usize,
-        /// Supplied parent, or `None` for an unexpected additional root.
+        /// Supplied parent index that did not precede `link`.
         parent: Option<usize>,
+    },
+    /// A six-DoF `Free` joint may only be attached to a root link (`parent == None`).
+    NonRootFreeJoint {
+        /// Non-root link that attempted to use a `Free` joint.
+        link: usize,
+    },
+    /// A `Ball` or `Free` quaternion does not satisfy the unit-norm invariant.
+    InvalidQuaternion {
+        /// Link carrying the invalid quaternion.
+        link: usize,
+        /// Observed squared Euclidean norm of `[w, x, y, z]`.
+        norm_squared: f64,
+    },
+    /// A tree query named a tree outside the forest.
+    InvalidTreeIndex {
+        /// Requested zero-based tree index.
+        tree: usize,
+        /// Number of trees in the forest.
+        tree_count: usize,
+    },
+    /// The single-tree unconstrained base solver cannot act on a multi-tree forest.
+    MultipleTreesUnsupported {
+        /// Number of disjoint trees in the model.
+        tree_count: usize,
+    },
+    /// A scalar-only operation received a multi-DoF (`Ball` or `Free`) joint.
+    MultiDofJointUnsupported {
+        /// Link carrying the multi-DoF joint.
+        link: usize,
+        /// Name of the refusing scalar-only operation.
+        operation: &'static str,
+    },
+    /// A Lie-kinematics time step was non-finite (or zero for differentiation).
+    InvalidTimeStep {
+        /// Supplied time step.
+        dt: f64,
+    },
+    /// An equality or Pfaffian constraint specification is malformed.
+    InvalidEquality {
+        /// Zero-based constraint index (or collection length index).
+        index: usize,
+        /// Short machine-stable reason string.
+        reason: &'static str,
+    },
+    /// Active equality constraint rows exceeded the caller-supplied row budget.
+    EqualityRowBudget {
+        /// Required active scalar constraint rows.
+        required: usize,
+        /// Caller-supplied maximum row budget.
+        limit: usize,
+    },
+    /// Constrained forward dynamics encountered a singular or non-finite Schur pivot.
+    SingularEqualitySystem {
+        /// Zero-based active constraint row index.
+        row: usize,
+        /// Observed normalized pivot value.
+        pivot: f64,
     },
     /// A generalized or per-link payload has the wrong length.
     LengthMismatch {
@@ -132,6 +270,24 @@ pub enum ArticulatedError {
         expected: usize,
         /// Supplied length.
         got: usize,
+    },
+    /// Scratch or sparse buffers were prepared for a different model or ordering.
+    WorkspaceModelMismatch,
+    /// Sparse symbolic storage would exceed the caller's entry budget.
+    SparseEntryBudget {
+        /// Required number of lower-triangle entries (saturated on overflow).
+        required: usize,
+        /// Maximum permitted number of entries.
+        limit: usize,
+    },
+    /// A sparse factor has not completed successfully.
+    UnfactoredInertia,
+    /// A backward sparse inertia pivot is non-finite or below the pivot floor.
+    SingularInertia {
+        /// Pivot index in the mass matrix's coordinate ordering.
+        dof: usize,
+        /// Unmodified pivot value at refusal.
+        pivot: f64,
     },
     /// A one-degree-of-freedom articulated inertia became singular or
     /// non-positive.
@@ -194,6 +350,9 @@ impl fmt::Display for ArticulatedError {
             Self::InvalidJointLimits => formatter.write_str(
                 "joint limits require finite lower <= upper and positive finite speed/effort",
             ),
+            Self::InvalidJointDynamics { field, value } => {
+                write!(formatter, "invalid joint dynamics parameter {field}: {value}")
+            }
             Self::JointLimitViolation {
                 link,
                 value,
@@ -232,11 +391,60 @@ impl fmt::Display for ArticulatedError {
             Self::InvalidParent { link, parent } => {
                 write!(formatter, "link {link} has invalid parent {parent:?}")
             }
+            Self::NonRootFreeJoint { link } => write!(
+                formatter,
+                "link {link} uses a Free joint but has a parent; Free joints are root-only"
+            ),
+            Self::InvalidQuaternion { link, norm_squared } => write!(
+                formatter,
+                "link {link} has non-unit quaternion (norm_squared = {norm_squared})"
+            ),
+            Self::InvalidTreeIndex { tree, tree_count } => write!(
+                formatter,
+                "tree {tree} is outside the {tree_count}-tree articulated forest"
+            ),
+            Self::MultipleTreesUnsupported { tree_count } => write!(
+                formatter,
+                "single-tree free-floating base dynamics do not support a {tree_count}-tree forest"
+            ),
+            Self::MultiDofJointUnsupported { link, operation } => write!(
+                formatter,
+                "{operation} does not support the multi-DoF joint on link {link}"
+            ),
+            Self::InvalidTimeStep { dt } => {
+                write!(formatter, "invalid Lie kinematics time step {dt}")
+            }
+            Self::InvalidEquality { index, reason } => {
+                write!(
+                    formatter,
+                    "equality constraint {index} is invalid: {reason}"
+                )
+            }
+            Self::EqualityRowBudget { required, limit } => write!(
+                formatter,
+                "active equality constraints require {required} rows, exceeding budget {limit}"
+            ),
+            Self::SingularEqualitySystem { row, pivot } => write!(
+                formatter,
+                "equality Schur complement pivot at row {row} is singular or non-finite ({pivot})"
+            ),
             Self::LengthMismatch {
                 field,
                 expected,
                 got,
             } => write!(formatter, "{field} has length {got}, expected {expected}"),
+            Self::WorkspaceModelMismatch => formatter.write_str(
+                "articulated buffers belong to a different model or coordinate ordering",
+            ),
+            Self::SparseEntryBudget { required, limit } => write!(
+                formatter,
+                "articulated sparse inertia requires {required} entries, exceeding budget {limit}"
+            ),
+            Self::UnfactoredInertia => formatter.write_str("sparse inertia has no valid factor"),
+            Self::SingularInertia { dof, pivot } => write!(
+                formatter,
+                "sparse inertia pivot for DoF {dof} is singular, too small or non-finite ({pivot})"
+            ),
             Self::SingularArticulatedInertia { link, pivot } => write!(
                 formatter,
                 "articulated inertia pivot for link {link} is singular or non-positive ({pivot})"
@@ -531,28 +739,71 @@ impl JointLimits {
 /// Joint category exposed without making validated axes forgeable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JointKind {
-    /// No relative motion.
+    /// No relative motion (`nq = 0, nv = 0`).
     Fixed,
-    /// One rotational coordinate.
+    /// One rotational coordinate (`nq = 1, nv = 1`).
     Revolute,
-    /// One translational coordinate.
+    /// One translational coordinate (`nq = 1, nv = 1`).
     Prismatic,
-    /// Coupled rotation and axial translation.
+    /// Coupled rotation and axial translation (`nq = 1, nv = 1`).
     Helical,
+    /// Spherical three-DoF joint parameterized by a unit quaternion
+    /// `[w, x, y, z]` (`nq = 4`) and child-body angular velocity `[wx, wy, wz]`
+    /// (`nv = 3`).
+    Ball,
+    /// Root-only floating six-DoF joint parameterized by `[tx, ty, tz, qw, qx, qy, qz]`
+    /// (`nq = 7`) with joint-parent/world linear velocity followed by child-body
+    /// angular velocity `[vx, vy, vz, wx, wy, wz]` (`nv = 6`).
+    Free,
 }
 
 /// Validated joint motion subspace.
 ///
-/// The articulated solver deliberately specializes its hot path to zero- and
-/// one-degree-of-freedom joints. The frame above the root has a prescribed
-/// `SE(3)` pose and body twist; [`free_floating_forward_dynamics`] solves its
-/// physical six-DoF acceleration as a distinct boundary rather than creating
-/// six fake scalar joints.
+/// Zero- and one-DoF joints retain their dedicated scalar hot path. [`JointKind::Ball`]
+/// (`nq = 4, nv = 3`) and root-only [`JointKind::Free`] (`nq = 7, nv = 6`) solve
+/// fixed-size 3×3 / 6×6 local Cholesky blocks without dynamic matrix allocations.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JointModel {
     kind: JointKind,
     motion_subspace: Twist,
     limits: Option<JointLimits>,
+    dynamics: JointDynamicsParams,
+    act_gravcomp: bool,
+}
+
+/// Stack-local motion subspace columns (`6 × nv`, `nv <= 6`) in child body coordinates.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct JointSubspace {
+    pub(super) cols: [Twist; 6],
+    pub(super) nv: usize,
+}
+
+impl JointSubspace {
+    pub(super) const ZERO: Self = Self {
+        cols: [Twist::zero(); 6],
+        nv: 0,
+    };
+
+    const BALL: Self = Self {
+        cols: [
+            Twist::new(
+                Vec3 { x: 1.0, y: 0.0, z: 0.0 },
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            ),
+            Twist::new(
+                Vec3 { x: 0.0, y: 1.0, z: 0.0 },
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            ),
+            Twist::new(
+                Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            ),
+            Twist::zero(),
+            Twist::zero(),
+            Twist::zero(),
+        ],
+        nv: 3,
+    };
 }
 
 impl JointModel {
@@ -561,7 +812,41 @@ impl JointModel {
         kind: JointKind::Fixed,
         motion_subspace: Twist::zero(),
         limits: None,
+        dynamics: JointDynamicsParams::ZERO,
+        act_gravcomp: false,
     };
+
+    /// Spherical three-DoF ball joint (`nq = 4` quaternion `[w, x, y, z]`,
+    /// `nv = 3` child-body angular velocity).
+    pub const BALL: Self = Self {
+        kind: JointKind::Ball,
+        motion_subspace: Twist::zero(),
+        limits: None,
+        dynamics: JointDynamicsParams::ZERO,
+        act_gravcomp: false,
+    };
+
+    /// Root-only floating six-DoF joint (`nq = 7` `[tx, ty, tz, qw, qx, qy, qz]`,
+    /// `nv = 6` `[vx_world, vy_world, vz_world, wx_body, wy_body, wz_body]`).
+    pub const FREE: Self = Self {
+        kind: JointKind::Free,
+        motion_subspace: Twist::zero(),
+        limits: None,
+        dynamics: JointDynamicsParams::ZERO,
+        act_gravcomp: false,
+    };
+
+    /// Construct a spherical three-DoF ball joint.
+    #[must_use]
+    pub const fn ball() -> Self {
+        Self::BALL
+    }
+
+    /// Construct a root-only floating six-DoF free joint.
+    #[must_use]
+    pub const fn free() -> Self {
+        Self::FREE
+    }
 
     /// Construct a validated revolute joint.
     pub fn revolute(axis: Vec3, limits: Option<JointLimits>) -> Result<Self, ArticulatedError> {
@@ -570,6 +855,8 @@ impl JointModel {
             kind: JointKind::Revolute,
             motion_subspace: Twist::new(axis, Vec3::new(0.0, 0.0, 0.0)),
             limits,
+            dynamics: JointDynamicsParams::ZERO,
+            act_gravcomp: false,
         })
     }
 
@@ -580,6 +867,8 @@ impl JointModel {
             kind: JointKind::Prismatic,
             motion_subspace: Twist::new(Vec3::new(0.0, 0.0, 0.0), axis),
             limits,
+            dynamics: JointDynamicsParams::ZERO,
+            act_gravcomp: false,
         })
     }
 
@@ -600,6 +889,8 @@ impl JointModel {
             kind: JointKind::Helical,
             motion_subspace: Twist::new(axis, axis.scale(pitch)),
             limits,
+            dynamics: JointDynamicsParams::ZERO,
+            act_gravcomp: false,
         })
     }
 
@@ -609,26 +900,218 @@ impl JointModel {
         self.kind
     }
 
-    /// Number of scalar generalized coordinates owned by this joint.
+    /// Number of velocity degrees of freedom (`nv`) owned by this joint.
     #[must_use]
     pub const fn dof_count(self) -> usize {
         match self.kind {
             JointKind::Fixed => 0,
             JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => 1,
+            JointKind::Ball => 3,
+            JointKind::Free => 6,
         }
     }
 
-    /// Constant body-coordinate motion subspace.
+    /// Number of position coordinates (`nq`) owned by this joint.
+    ///
+    /// Equals [`Self::dof_count`] for scalar and fixed joints; `4` for
+    /// [`JointKind::Ball`] and `7` for [`JointKind::Free`].
+    #[must_use]
+    pub const fn qpos_count(self) -> usize {
+        match self.kind {
+            JointKind::Fixed => 0,
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => 1,
+            JointKind::Ball => 4,
+            JointKind::Free => 7,
+        }
+    }
+
+    /// Whether this joint is a one-DoF scalar joint (`Revolute`, `Prismatic`, or `Helical`).
+    #[must_use]
+    pub const fn is_scalar(self) -> bool {
+        matches!(
+            self.kind,
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical
+        )
+    }
+
+    /// Constant body-coordinate motion subspace for zero- and one-DoF joints.
+    ///
+    /// Returns [`Twist::zero`] for multi-DoF joints ([`JointKind::Ball`] and
+    /// [`JointKind::Free`]).
     #[must_use]
     pub const fn motion_subspace(self) -> Twist {
         self.motion_subspace
     }
 
-    fn limits(self) -> Option<JointLimits> {
+    /// Declared position, velocity, and effort limits, if any.
+    #[must_use]
+    pub const fn limits(self) -> Option<JointLimits> {
         self.limits
     }
 
+    /// Validated physical joint dynamics parameters.
+    #[must_use]
+    pub const fn dynamics(self) -> JointDynamicsParams {
+        self.dynamics
+    }
+
+    /// Whether projected gravity compensation on this joint routes through
+    /// `qfrc_actuator` before effort clamping (`true`) rather than `qfrc_passive` (`false`).
+    #[must_use]
+    pub const fn act_gravcomp(self) -> bool {
+        self.act_gravcomp
+    }
+
+    /// Total diagonal reflected rotor inertia `armature + sum(actuator_armature * gear^2)`.
+    #[must_use]
+    pub const fn effective_armature(self) -> f64 {
+        self.dynamics.effective_armature()
+    }
+
+    /// Effective spherical cone half-angle limit `[rad]` for a [`JointKind::Ball`] joint.
+    ///
+    /// Checks `dynamics.ball_cone_limit()` and `limits` (`max(lower, upper)`);
+    /// when both are declared, returns the tighter angle.
+    #[must_use]
+    pub fn effective_ball_cone_limit(self) -> Option<f64> {
+        if self.kind != JointKind::Ball {
+            return None;
+        }
+        let from_limits = self.limits.map(|lim| lim.lower().max(lim.upper()));
+        match (self.dynamics.ball_cone_limit(), from_limits) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    /// Attach a validated [`JointDynamicsParams`] record.
+    pub fn with_dynamics(
+        mut self,
+        dynamics: JointDynamicsParams,
+    ) -> Result<Self, ArticulatedError> {
+        dynamics.validate_for_kind(self.kind)?;
+        self.dynamics = dynamics;
+        Ok(self)
+    }
+
+    /// Attach or replace [`JointLimits`] on a non-fixed joint.
+    ///
+    /// For [`JointKind::Ball`], `max(lower, upper)` serves as the cone limit
+    /// angle and must lie in `[0, pi]` with `lower >= 0`.
+    pub fn with_limits(mut self, limits: Option<JointLimits>) -> Result<Self, ArticulatedError> {
+        if let Some(lim) = limits {
+            if self.kind == JointKind::Fixed {
+                return Err(ArticulatedError::InvalidJointLimits);
+            }
+            if self.kind == JointKind::Ball
+                && (lim.lower() < 0.0 || lim.upper() > core::f64::consts::PI)
+            {
+                return Err(ArticulatedError::InvalidJointLimits);
+            }
+        }
+        self.limits = limits;
+        Ok(self)
+    }
+
+    /// Set joint-level `dof_armature` (`>= 0`, finite).
+    pub fn with_armature(self, armature: f64) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_armature(armature)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set inherited actuator reflected inertia `actuator_armature * gear^2`.
+    pub fn with_actuator_armature(
+        self,
+        actuator_armature: f64,
+        gear: f64,
+    ) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_actuator_armature(actuator_armature, gear)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Accumulate an additional actuator's reflected inertia `actuator_armature * gear^2`.
+    pub fn add_actuator_armature(
+        self,
+        actuator_armature: f64,
+        gear: f64,
+    ) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.add_actuator_armature(actuator_armature, gear)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set linear viscous damping (`>= 0`, finite).
+    pub fn with_damping(self, damping: f64) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_damping(damping)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set odd-polynomial damping coefficients `[d1, d2]` (each `>= 0`, finite).
+    pub fn with_damping_poly(self, damping_poly: [f64; 2]) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_damping_poly(damping_poly)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set passive linear spring stiffness (`>= 0`, finite).
+    pub fn with_stiffness(self, stiffness: f64) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_stiffness(stiffness)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set scalar spring rest position (`qpos_spring`, finite).
+    pub fn with_spring_ref(self, spring_ref: f64) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_spring_ref(spring_ref)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set unit-quaternion spring rest orientation for `Ball`/`Free` joints.
+    pub fn with_spring_ref_quat(self, quat: Quat) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_spring_ref_quat(quat)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set translational spring rest position `[m]` for `Free` joints.
+    pub fn with_spring_ref_translation(self, translation: Vec3) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_spring_ref_translation(translation)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set dry bearing Coulomb friction bound `tau_loss` (`>= 0`, finite).
+    pub fn with_frictionloss(self, frictionloss: f64) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_frictionloss(frictionloss)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set joint position limit policy ([`JointLimitPolicy::Refuse`] or
+    /// [`JointLimitPolicy::UnilateralConstraint`]).
+    pub fn with_limit_policy(self, policy: JointLimitPolicy) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_limit_policy(policy)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set spherical cone half-angle limit `max_angle_rad` in `[0, pi]` for a
+    /// [`JointKind::Ball`] joint.
+    pub fn with_ball_cone_limit(self, max_angle_rad: f64) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_ball_cone_limit(max_angle_rad)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Route gravity compensation for this joint into `qfrc_actuator` before
+    /// clamping against the joint's `effort` limit (`engine_forward.c:988-1007`).
+    #[must_use]
+    pub const fn with_act_gravcomp(mut self, act_gravcomp: bool) -> Self {
+        self.act_gravcomp = act_gravcomp;
+        self
+    }
+
     fn motion(self, coordinate: f64) -> Result<Se3, ArticulatedError> {
+        if self.dof_count() > 1 {
+            return Err(ArticulatedError::MultiDofJointUnsupported {
+                link: 0,
+                operation: "JointModel::motion",
+            });
+        }
         if !coordinate.is_finite() {
             return Err(ArticulatedError::NonFinite {
                 field: "joint.coordinate",
@@ -637,6 +1120,288 @@ impl JointModel {
         }
         Se3::exp(self.motion_subspace.scale(coordinate)).map_err(Into::into)
     }
+
+    pub(super) fn eval_pose_and_subspace(
+        self,
+        link_index: usize,
+        q_slice: &[f64],
+    ) -> Result<(Se3, JointSubspace), ArticulatedError> {
+        match self.kind {
+            JointKind::Fixed => Ok((Se3::identity(), JointSubspace::ZERO)),
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                let mut subspace = JointSubspace::ZERO;
+                subspace.cols[0] = self.motion_subspace;
+                subspace.nv = 1;
+                Ok((self.motion(q_slice[0])?, subspace))
+            }
+            JointKind::Ball => {
+                let rotation = parse_unit_quaternion(link_index, q_slice)?;
+                Ok((Se3::from_parts(rotation, Vec3::new(0.0, 0.0, 0.0))?, JointSubspace::BALL))
+            }
+            JointKind::Free => {
+                let translation = Vec3::new(q_slice[0], q_slice[1], q_slice[2]);
+                let rotation = parse_unit_quaternion(link_index, &q_slice[3..7])?;
+                let subspace = free_subspace(rotation)?;
+                Ok((Se3::from_parts(rotation, translation)?, subspace))
+            }
+        }
+    }
+
+    pub(super) fn subspace_at(
+        self,
+        link_index: usize,
+        q_slice: &[f64],
+    ) -> Result<JointSubspace, ArticulatedError> {
+        match self.kind {
+            JointKind::Fixed => Ok(JointSubspace::ZERO),
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                let mut subspace = JointSubspace::ZERO;
+                subspace.cols[0] = self.motion_subspace;
+                subspace.nv = 1;
+                Ok(subspace)
+            }
+            JointKind::Ball => Ok(JointSubspace::BALL),
+            JointKind::Free => {
+                let rotation = parse_unit_quaternion(link_index, &q_slice[3..7])?;
+                free_subspace(rotation)
+            }
+        }
+    }
+
+    /// Relative child-frame twist `v_J = S(q) qvel` and time-derivative bias
+    /// `Sdot(q, qvel) qvel`.
+    ///
+    /// For [`JointKind::Free`], linear coordinates live in the joint-parent
+    /// (world when `base == I` and `parent_from_child_zero == I`) frame while
+    /// angular velocity is in the child body frame, so `v_body = R_j^T v_parent`
+    /// gives `d/dt(v_body) = R_j^T a_parent - omega_body × v_body`.
+    pub(super) fn velocity_and_bias(
+        self,
+        subspace: &JointSubspace,
+        v_slice: &[f64],
+    ) -> (Twist, Twist) {
+        match self.kind {
+            JointKind::Fixed => (Twist::zero(), Twist::zero()),
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                (subspace.cols[0].scale(v_slice[0]), Twist::zero())
+            }
+            JointKind::Ball => (
+                Twist::new(Vec3::new(v_slice[0], v_slice[1], v_slice[2]), Vec3::new(0.0, 0.0, 0.0)),
+                Twist::zero(),
+            ),
+            JointKind::Free => {
+                let omega_body = Vec3::new(v_slice[3], v_slice[4], v_slice[5]);
+                let linear_body = subspace.cols[0].linear.scale(v_slice[0])
+                    + subspace.cols[1].linear.scale(v_slice[1])
+                    + subspace.cols[2].linear.scale(v_slice[2]);
+                let sdot_v = Twist::new(Vec3::new(0.0, 0.0, 0.0), omega_body.cross(linear_body).scale(-1.0));
+                (Twist::new(omega_body, linear_body), sdot_v)
+            }
+        }
+    }
+}
+
+fn free_subspace(rotation: So3) -> Result<JointSubspace, ArticulatedError> {
+    let inverse = rotation.inverse();
+    let ex = inverse.rotate(Vec3::new(1.0, 0.0, 0.0))?;
+    let ey = inverse.rotate(Vec3::new(0.0, 1.0, 0.0))?;
+    let ez = inverse.rotate(Vec3::new(0.0, 0.0, 1.0))?;
+    Ok(JointSubspace {
+        cols: [
+            Twist::new(Vec3::new(0.0, 0.0, 0.0), ex),
+            Twist::new(Vec3::new(0.0, 0.0, 0.0), ey),
+            Twist::new(Vec3::new(0.0, 0.0, 0.0), ez),
+            Twist::new(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)),
+            Twist::new(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 0.0)),
+            Twist::new(Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 0.0)),
+        ],
+        nv: 6,
+    })
+}
+
+fn parse_unit_quaternion(link: usize, slice: &[f64]) -> Result<So3, ArticulatedError> {
+    let w = slice[0];
+    let x = slice[1];
+    let y = slice[2];
+    let z = slice[3];
+    let norm_squared = w * w + x * x + y * y + z * z;
+    So3::try_from_quat(Quat { w, x, y, z }).map_err(|error| match error {
+        GaError::NonFinite { index, .. } => ArticulatedError::NonFinite {
+            field: "joint_position",
+            index,
+        },
+        _ => ArticulatedError::InvalidQuaternion { link, norm_squared },
+    })
+}
+
+fn canonical_normalized_quat(raw: Quat, field: &'static str) -> Result<[f64; 4], ArticulatedError> {
+    let coords = [raw.w, raw.x, raw.y, raw.z];
+    validate_slice(&coords, field)?;
+    let norm_sq = raw.w * raw.w + raw.x * raw.x + raw.y * raw.y + raw.z * raw.z;
+    if !norm_sq.is_finite() || norm_sq <= 0.0 {
+        return Err(ArticulatedError::NonFinite { field, index: 0 });
+    }
+    let inv_norm = 1.0 / det::sqrt(norm_sq);
+    let mut out = [
+        raw.w * inv_norm,
+        raw.x * inv_norm,
+        raw.y * inv_norm,
+        raw.z * inv_norm,
+    ];
+    let mut flip = false;
+    for value in out {
+        if value > 0.0 {
+            break;
+        }
+        if value < 0.0 {
+            flip = true;
+            break;
+        }
+    }
+    for value in &mut out {
+        if flip {
+            *value = -*value;
+        }
+        if *value == 0.0 {
+            *value = 0.0;
+        }
+    }
+    Ok(out)
+}
+
+/// Append a composite Universal joint (two orthogonal revolute axes) onto `links`.
+///
+/// Mirrors MuJoCo's URDF composite expansion by emitting an intermediate link
+/// `<name>_u1` with explicit validated `carrier_inertia` and the final body
+/// link `<name>` with `body_inertia`, returning the final link index.
+///
+/// # Errors
+/// Refuses empty `name`, non-finite/zero axes, or non-orthogonal axes
+/// (`|axis1_hat · axis2_hat| > 1e-12`).
+#[allow(clippy::too_many_arguments)]
+pub fn append_universal_joint(
+    links: &mut Vec<Link>,
+    name: &str,
+    parent: Option<usize>,
+    parent_from_child_zero: Se3,
+    axis1: Vec3,
+    axis2: Vec3,
+    limits: [Option<JointLimits>; 2],
+    carrier_inertia: SpatialInertia,
+    body_inertia: SpatialInertia,
+) -> Result<usize, ArticulatedError> {
+    if name.trim().is_empty() {
+        return Err(ArticulatedError::InvalidLinkName { link: links.len() });
+    }
+    let unit1 = normalized_axis(axis1)?;
+    let unit2 = normalized_axis(axis2)?;
+    if unit1.dot(unit2).abs() > AXIS_ORTHOGONALITY_TOLERANCE {
+        return Err(ArticulatedError::InvalidJointAxis);
+    }
+    let j1 = JointModel::revolute(unit1, limits[0])?;
+    let j2 = JointModel::revolute(unit2, limits[1])?;
+    let carrier_index = links.len();
+    links.push(Link::new(
+        format!("{name}_u1"),
+        parent,
+        parent_from_child_zero,
+        j1,
+        carrier_inertia,
+    ));
+    let body_index = links.len();
+    links.push(Link::new(
+        name,
+        Some(carrier_index),
+        Se3::identity(),
+        j2,
+        body_inertia,
+    ));
+    Ok(body_index)
+}
+
+/// Append a composite Planar joint (`Prismatic(X) + Prismatic(Y) + Revolute(Z)`).
+///
+/// Emits `<name>_px` and `<name>_py` with explicit `carrier_inertia` followed
+/// by `<name>` with `body_inertia`, returning the final link index.
+///
+/// # Errors
+/// Refuses empty `name`.
+pub fn append_planar_joint(
+    links: &mut Vec<Link>,
+    name: &str,
+    parent: Option<usize>,
+    parent_from_child_zero: Se3,
+    limits: [Option<JointLimits>; 3],
+    carrier_inertia: SpatialInertia,
+    body_inertia: SpatialInertia,
+) -> Result<usize, ArticulatedError> {
+    if name.trim().is_empty() {
+        return Err(ArticulatedError::InvalidLinkName { link: links.len() });
+    }
+    let jx = JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), limits[0])?;
+    let jy = JointModel::prismatic(Vec3::new(0.0, 1.0, 0.0), limits[1])?;
+    let jz = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), limits[2])?;
+    let ix = links.len();
+    links.push(Link::new(
+        format!("{name}_px"),
+        parent,
+        parent_from_child_zero,
+        jx,
+        carrier_inertia,
+    ));
+    let iy = links.len();
+    links.push(Link::new(
+        format!("{name}_py"),
+        Some(ix),
+        Se3::identity(),
+        jy,
+        carrier_inertia,
+    ));
+    let body_index = links.len();
+    links.push(Link::new(name, Some(iy), Se3::identity(), jz, body_inertia));
+    Ok(body_index)
+}
+
+/// Append a composite Cylindrical joint (`Prismatic(axis) + Revolute(axis)`).
+///
+/// Emits `<name>_slide` with explicit `carrier_inertia` followed by `<name>`
+/// with `body_inertia`, returning the final link index.
+///
+/// # Errors
+/// Refuses empty `name` or a non-finite/zero `axis`.
+pub fn append_cylindrical_joint(
+    links: &mut Vec<Link>,
+    name: &str,
+    parent: Option<usize>,
+    parent_from_child_zero: Se3,
+    axis: Vec3,
+    limits: [Option<JointLimits>; 2],
+    carrier_inertia: SpatialInertia,
+    body_inertia: SpatialInertia,
+) -> Result<usize, ArticulatedError> {
+    if name.trim().is_empty() {
+        return Err(ArticulatedError::InvalidLinkName { link: links.len() });
+    }
+    let unit = normalized_axis(axis)?;
+    let j_slide = JointModel::prismatic(unit, limits[0])?;
+    let j_spin = JointModel::revolute(unit, limits[1])?;
+    let slide_index = links.len();
+    links.push(Link::new(
+        format!("{name}_slide"),
+        parent,
+        parent_from_child_zero,
+        j_slide,
+        carrier_inertia,
+    ));
+    let body_index = links.len();
+    links.push(Link::new(
+        name,
+        Some(slide_index),
+        Se3::identity(),
+        j_spin,
+        body_inertia,
+    ));
+    Ok(body_index)
 }
 
 /// One rigid link and the joint connecting it to its parent.
@@ -647,6 +1412,7 @@ pub struct Link {
     parent_from_child_zero: Se3,
     joint: JointModel,
     inertia: SpatialInertia,
+    body_gravcomp: f64,
 }
 
 impl Link {
@@ -666,7 +1432,27 @@ impl Link {
             parent_from_child_zero,
             joint,
             inertia,
+            body_gravcomp: 0.0,
         }
+    }
+
+    /// Set per-body gravity compensation fraction (`F = -(m * body_gravcomp) * g`
+    /// applied at this link's COM; finite, `0.0` default, `1.0` full compensation).
+    pub fn with_gravcomp(mut self, body_gravcomp: f64) -> Result<Self, ArticulatedError> {
+        if !body_gravcomp.is_finite() {
+            return Err(ArticulatedError::InvalidJointDynamics {
+                field: "link.body_gravcomp",
+                value: body_gravcomp,
+            });
+        }
+        self.body_gravcomp = body_gravcomp;
+        Ok(self)
+    }
+
+    /// Per-body gravity compensation fraction (`0.0` default).
+    #[must_use]
+    pub const fn body_gravcomp(&self) -> f64 {
+        self.body_gravcomp
     }
 
     /// Stable human-readable link name.
@@ -700,22 +1486,41 @@ impl Link {
     }
 }
 
-/// Validated topologically ordered articulated body tree.
+/// Validated topologically ordered articulated body tree or multi-tree forest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArticulatedModel {
     links: Vec<Link>,
+    qpos_adr: Vec<Option<usize>>,
     dof_index: Vec<Option<usize>>,
+    qpos_count: usize,
     dof_count: usize,
+    has_multi_dof: bool,
+    tree_id: Vec<usize>,
+    root_id: Vec<usize>,
+    tree_count: usize,
+    topology: Arc<TreeTopology>,
 }
 
 impl ArticulatedModel {
-    /// Validate a root-first body tree and assign compact generalized indices.
+    /// Validate a root-first body tree (or multi-tree kinematic forest) and
+    /// assign compact generalized position (`qpos`) and velocity (`qvel`)
+    /// addresses.
+    ///
+    /// Multiple links may declare `parent == None`; each begins an independent
+    /// kinematic tree with its own `tree_id` and `root_id`. [`JointKind::Free`]
+    /// joints are restricted strictly to root links (`parent == None`).
     pub fn new(links: Vec<Link>) -> Result<Self, ArticulatedError> {
         if links.is_empty() {
             return Err(ArticulatedError::EmptyModel);
         }
+        let mut qpos_adr = Vec::with_capacity(links.len());
         let mut dof_index = Vec::with_capacity(links.len());
+        let mut tree_id = Vec::with_capacity(links.len());
+        let mut root_id = Vec::with_capacity(links.len());
+        let mut qpos_count = 0usize;
         let mut dof_count = 0usize;
+        let mut has_multi_dof = false;
+        let mut tree_count = 0usize;
         for (index, link) in links.iter().enumerate() {
             if link.name.trim().is_empty()
                 || links[..index]
@@ -724,28 +1529,58 @@ impl ArticulatedModel {
             {
                 return Err(ArticulatedError::InvalidLinkName { link: index });
             }
-            let parent_is_valid = if index == 0 {
-                link.parent.is_none()
-            } else {
-                link.parent.is_some_and(|parent| parent < index)
-            };
-            if !parent_is_valid {
-                return Err(ArticulatedError::InvalidParent {
-                    link: index,
-                    parent: link.parent,
+            match link.parent {
+                None => {
+                    tree_id.push(tree_count);
+                    root_id.push(index);
+                    tree_count += 1;
+                }
+                Some(parent) if parent < index => {
+                    if link.joint.kind() == JointKind::Free {
+                        return Err(ArticulatedError::NonRootFreeJoint { link: index });
+                    }
+                    tree_id.push(tree_id[parent]);
+                    root_id.push(root_id[parent]);
+                }
+                Some(_) => {
+                    return Err(ArticulatedError::InvalidParent {
+                        link: index,
+                        parent: link.parent,
+                    });
+                }
+            }
+            if !link.body_gravcomp.is_finite() {
+                return Err(ArticulatedError::InvalidJointDynamics {
+                    field: "link.body_gravcomp",
+                    value: link.body_gravcomp,
                 });
             }
-            if link.joint.dof_count() == 1 {
+            link.joint.dynamics.validate_for_kind(link.joint.kind())?;
+            let nq = link.joint.qpos_count();
+            let nv = link.joint.dof_count();
+            if nv > 0 {
+                qpos_adr.push(Some(qpos_count));
                 dof_index.push(Some(dof_count));
-                dof_count += 1;
+                qpos_count += nq;
+                dof_count += nv;
+                has_multi_dof |= nv > 1;
             } else {
+                qpos_adr.push(None);
                 dof_index.push(None);
             }
         }
+        let topology = Arc::new(TreeTopology::new(&links, &dof_index, dof_count));
         Ok(Self {
             links,
+            qpos_adr,
             dof_index,
+            qpos_count,
             dof_count,
+            has_multi_dof,
+            tree_id,
+            root_id,
+            tree_count,
+            topology,
         })
     }
 
@@ -761,16 +1596,146 @@ impl ArticulatedModel {
         self.links.len()
     }
 
-    /// Number of scalar generalized coordinates.
+    /// Number of generalized position coordinates (`nq`).
+    ///
+    /// Matches [`Self::dof_count`] when the model contains only zero- and
+    /// one-DoF joints; exceeds `dof_count` whenever [`JointKind::Ball`]
+    /// (`+1` per joint) or [`JointKind::Free`] (`+1` per joint) is present.
+    #[must_use]
+    pub const fn qpos_count(&self) -> usize {
+        self.qpos_count
+    }
+
+    /// Number of generalized velocity degrees of freedom (`nv`).
     #[must_use]
     pub const fn dof_count(&self) -> usize {
         self.dof_count
     }
 
-    /// Generalized-coordinate index for one link, or `None` for a fixed joint.
+    /// Starting generalized-position index (`qpos_adr`) for `link`, or `None`
+    /// for a fixed joint or out-of-range link index.
+    #[must_use]
+    pub fn qpos_adr(&self, link: usize) -> Option<usize> {
+        self.qpos_adr.get(link).copied().flatten()
+    }
+
+    /// Starting generalized-velocity index for `link`, or `None` for a fixed
+    /// joint or out-of-range link index.
     #[must_use]
     pub fn dof_index(&self, link: usize) -> Option<usize> {
         self.dof_index.get(link).copied().flatten()
+    }
+
+    /// Starting generalized-velocity address (`dof_adr`) for `link` (alias of
+    /// [`Self::dof_index`]).
+    #[must_use]
+    pub fn dof_adr(&self, link: usize) -> Option<usize> {
+        self.dof_index(link)
+    }
+
+    /// Number of disjoint kinematic trees (root links with `parent == None`).
+    #[must_use]
+    pub const fn tree_count(&self) -> usize {
+        self.tree_count
+    }
+
+    /// Zero-based kinematic tree index owning `link`, or `None` if out of range.
+    #[must_use]
+    pub fn tree_id(&self, link: usize) -> Option<usize> {
+        self.tree_id.get(link).copied()
+    }
+
+    /// Root link index of the kinematic tree containing `link`, or `None` if
+    /// out of range.
+    #[must_use]
+    pub fn root_id(&self, link: usize) -> Option<usize> {
+        self.root_id.get(link).copied()
+    }
+
+    /// Whether the model contains any [`JointKind::Ball`] or [`JointKind::Free`] joint.
+    #[must_use]
+    pub const fn has_multi_dof_joints(&self) -> bool {
+        self.has_multi_dof
+    }
+
+    /// Identity/zero reference configuration (`[1, 0, 0, 0]` for every `Ball`
+    /// and `Free` quaternion, `0.0` for all other coordinates).
+    #[must_use]
+    pub fn neutral_qpos(&self) -> Vec<f64> {
+        let mut qpos = vec![0.0; self.qpos_count];
+        for (index, link) in self.links.iter().enumerate() {
+            if let Some(adr) = self.qpos_adr[index] {
+                match link.joint.kind() {
+                    JointKind::Ball => qpos[adr] = 1.0,
+                    JointKind::Free => qpos[adr + 3] = 1.0,
+                    JointKind::Fixed
+                    | JointKind::Revolute
+                    | JointKind::Prismatic
+                    | JointKind::Helical => {}
+                }
+            }
+        }
+        qpos
+    }
+
+    /// Reference spring configuration `qpos_spring` in compact generalized
+    /// position order (`spring_ref` for scalar joints, canonical unit quaternion
+    /// `spring_ref_quat` for `Ball`, `[translation, quat]` for `Free`).
+    #[must_use]
+    pub fn qpos_spring(&self) -> Vec<f64> {
+        let mut qpos = vec![0.0; self.qpos_count];
+        for (index, link) in self.links.iter().enumerate() {
+            if let Some(adr) = self.qpos_adr[index] {
+                let dyn_p = link.joint.dynamics;
+                match link.joint.kind() {
+                    JointKind::Fixed => {}
+                    JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                        qpos[adr] = dyn_p.spring_ref();
+                    }
+                    JointKind::Ball => {
+                        let q = dyn_p.spring_ref_quat();
+                        qpos[adr..adr + 4].copy_from_slice(&[q.w, q.x, q.y, q.z]);
+                    }
+                    JointKind::Free => {
+                        let t = dyn_p.spring_ref_translation();
+                        let q = dyn_p.spring_ref_quat();
+                        qpos[adr..adr + 3].copy_from_slice(&[t.x, t.y, t.z]);
+                        qpos[adr + 3..adr + 7].copy_from_slice(&[q.w, q.x, q.y, q.z]);
+                    }
+                }
+            }
+        }
+        qpos
+    }
+
+    /// Effective reflected rotor inertia (`armature + inherited_armature`) per
+    /// velocity degree of freedom (length `dof_count`).
+    #[must_use]
+    pub fn dof_armature(&self) -> Vec<f64> {
+        let mut out = vec![0.0; self.dof_count];
+        for (index, link) in self.links.iter().enumerate() {
+            if let Some(va) = self.dof_index[index] {
+                let arm = link.joint.effective_armature();
+                for col in 0..link.joint.dof_count() {
+                    out[va + col] = arm;
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn link_qpos<'a>(&self, link: usize, position: &'a [f64]) -> &'a [f64] {
+        match self.qpos_adr[link] {
+            Some(start) => &position[start..start + self.links[link].joint.qpos_count()],
+            None => &[],
+        }
+    }
+
+    pub(super) fn link_qvel<'a>(&self, link: usize, velocity: &'a [f64]) -> &'a [f64] {
+        match self.dof_index[link] {
+            Some(start) => &velocity[start..start + self.links[link].joint.dof_count()],
+            None => &[],
+        }
     }
 
     /// Linear working-set claim for the articulated-body implementation.
@@ -788,6 +1753,11 @@ impl ArticulatedModel {
     pub fn free_floating_complexity(
         &self,
     ) -> Result<FreeFloatingDynamicsComplexity, ArticulatedError> {
+        if self.tree_count != 1 {
+            return Err(ArticulatedError::MultipleTreesUnsupported {
+                tree_count: self.tree_count,
+            });
+        }
         if self.links[0].joint.kind() != JointKind::Fixed {
             return Err(ArticulatedError::FloatingBaseRootJointNotFixed);
         }
@@ -807,19 +1777,67 @@ impl ArticulatedModel {
         validate_slice(values, field)
     }
 
+    fn validate_qpos_manifold(
+        &self,
+        field: &'static str,
+        position: &[f64],
+    ) -> Result<(), ArticulatedError> {
+        require_len(field, position.len(), self.qpos_count)?;
+        validate_slice(position, field)?;
+        if self.has_multi_dof {
+            for (link_index, link) in self.links.iter().enumerate() {
+                if let Some(adr) = self.qpos_adr[link_index] {
+                    match link.joint.kind() {
+                        JointKind::Ball => {
+                            parse_unit_quaternion(link_index, &position[adr..adr + 4])?;
+                        }
+                        JointKind::Free => {
+                            parse_unit_quaternion(link_index, &position[adr + 3..adr + 7])?;
+                        }
+                        JointKind::Fixed
+                        | JointKind::Revolute
+                        | JointKind::Prismatic
+                        | JointKind::Helical => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn validate_configuration(&self, position: &[f64]) -> Result<(), ArticulatedError> {
-        self.validate_generalized("joint_position", position)?;
+        self.validate_qpos_manifold("joint_position", position)?;
         for (link_index, link) in self.links.iter().enumerate() {
-            if let Some(dof) = self.dof_index[link_index]
+            if link.joint.dynamics.limit_policy().is_unilateral() {
+                continue;
+            }
+            if link.joint.is_scalar()
+                && let Some(adr) = self.qpos_adr[link_index]
                 && let Some(limits) = link.joint.limits()
             {
-                let value = position[dof];
+                let value = position[adr];
                 if value < limits.lower() || value > limits.upper() {
                     return Err(ArticulatedError::JointLimitViolation {
                         link: link_index,
                         value,
                         lower: limits.lower(),
                         upper: limits.upper(),
+                    });
+                }
+            } else if link.joint.kind() == JointKind::Ball
+                && let Some(adr) = self.qpos_adr[link_index]
+                && let Some(max_angle) = link.joint.effective_ball_cone_limit()
+            {
+                let angle = parse_unit_quaternion(link_index, &position[adr..adr + 4])?
+                    .log()
+                    .angular
+                    .norm();
+                if angle > max_angle {
+                    return Err(ArticulatedError::JointLimitViolation {
+                        link: link_index,
+                        value: angle,
+                        lower: 0.0,
+                        upper: max_angle,
                     });
                 }
             }
@@ -830,7 +1848,8 @@ impl ArticulatedModel {
     fn validate_velocity(&self, velocity: &[f64]) -> Result<(), ArticulatedError> {
         self.validate_generalized("joint_velocity", velocity)?;
         for (link_index, link) in self.links.iter().enumerate() {
-            if let Some(dof) = self.dof_index[link_index]
+            if link.joint.is_scalar()
+                && let Some(dof) = self.dof_index[link_index]
                 && let Some(limits) = link.joint.limits()
             {
                 let value = velocity[dof];
@@ -846,7 +1865,7 @@ impl ArticulatedModel {
         Ok(())
     }
 
-    /// Admit actual internal actuator efforts in compact scalar-joint order.
+    /// Admit actual internal actuator efforts in compact generalized-velocity order.
     ///
     /// Coupled consumers include their spring/damper/controller contributions
     /// here, preserving the same finite and declared-effort limits as ABA.
@@ -855,7 +1874,8 @@ impl ArticulatedModel {
     pub fn validate_applied_effort(&self, effort: &[f64]) -> Result<(), ArticulatedError> {
         self.validate_generalized("generalized_force", effort)?;
         for (link_index, link) in self.links.iter().enumerate() {
-            if let Some(dof) = self.dof_index[link_index]
+            if link.joint.is_scalar()
+                && let Some(dof) = self.dof_index[link_index]
                 && let Some(limits) = link.joint.limits()
             {
                 let value = effort[dof];
@@ -1007,6 +2027,15 @@ pub struct ForwardDynamics {
     pub body_acceleration: Vec<Twist>,
 }
 
+impl ForwardDynamics {
+    fn new(model: &ArticulatedModel) -> Self {
+        Self {
+            generalized_acceleration: vec![0.0; model.dof_count()],
+            body_acceleration: vec![Twist::zero(); model.link_count()],
+        }
+    }
+}
+
 /// Unconstrained free-flight articulated-body forward-dynamics receipt.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FreeFloatingForwardDynamics {
@@ -1121,37 +2150,59 @@ pub fn forward_kinematics(
     joint_position: &[f64],
     joint_velocity: &[f64],
 ) -> Result<Kinematics, ArticulatedError> {
+    let mut output = Kinematics {
+        world_from_link: vec![Se3::identity(); model.link_count()],
+        body_twist: vec![Twist::zero(); model.link_count()],
+    };
+    forward_kinematics_scratch(model, base, joint_position, joint_velocity, &mut output)?;
+    Ok(output)
+}
+
+fn forward_kinematics_scratch(
+    model: &ArticulatedModel,
+    base: BaseState,
+    joint_position: &[f64],
+    joint_velocity: &[f64],
+    output: &mut Kinematics,
+) -> Result<(), ArticulatedError> {
     model.validate_configuration(joint_position)?;
     model.validate_velocity(joint_velocity)?;
     validate_twist(base.twist_body, "base.twist_body")?;
     validate_twist(base.acceleration_body, "base.acceleration_body")?;
 
-    let mut poses = Vec::with_capacity(model.link_count());
-    let mut velocities = Vec::with_capacity(model.link_count());
+    let poses = &mut output.world_from_link;
+    let velocities = &mut output.body_twist;
     for (link_index, link) in model.links.iter().enumerate() {
-        let coordinate = model.dof_index[link_index].map_or(0.0, |dof| joint_position[dof]);
-        let rate = model.dof_index[link_index].map_or(0.0, |dof| joint_velocity[dof]);
-        let parent_from_child = link
-            .parent_from_child_zero
-            .compose(link.joint.motion(coordinate)?)?;
+        let nv = link.joint.dof_count();
+        let (parent_from_child, joint_velocity_body) = if nv <= 1 {
+            let coordinate = model.qpos_adr[link_index].map_or(0.0, |adr| joint_position[adr]);
+            let rate = model.dof_index[link_index].map_or(0.0, |dof| joint_velocity[dof]);
+            let pfc = link
+                .parent_from_child_zero
+                .compose(link.joint.motion(coordinate)?)?;
+            (pfc, link.joint.motion_subspace().scale(rate))
+        } else {
+            let q_slice = model.link_qpos(link_index, joint_position);
+            let v_slice = model.link_qvel(link_index, joint_velocity);
+            let (joint_motion, subspace) =
+                link.joint.eval_pose_and_subspace(link_index, q_slice)?;
+            let (v_j, _) = link.joint.velocity_and_bias(&subspace, v_slice);
+            (link.parent_from_child_zero.compose(joint_motion)?, v_j)
+        };
         let motion_parent_to_child = parent_from_child.inverse()?.adjoint();
-        let joint_velocity_body = link.joint.motion_subspace().scale(rate);
 
         let (world_from_parent, parent_velocity) = match link.parent {
             Some(parent) => (poses[parent], velocities[parent]),
             None => (base.world_from_base, base.twist_body),
         };
-        poses.push(world_from_parent.compose(parent_from_child)?);
+        poses[link_index] = world_from_parent.compose(parent_from_child)?;
         let velocity = motion_parent_to_child
             .apply_twist(parent_velocity)
             .plus(joint_velocity_body);
         validate_twist(velocity, "forward_kinematics.body_twist")?;
-        velocities.push(velocity);
+        velocities[link_index] = velocity;
     }
-    Ok(Kinematics {
-        world_from_link: poses,
-        body_twist: velocities,
-    })
+    Ok(())
 }
 
 /// Recursive Newton-Euler inverse dynamics for zero- and one-DoF trees.
@@ -1170,6 +2221,40 @@ pub fn inverse_dynamics(
     gravity_world: Vec3,
     external_body_wrench: &[Wrench],
 ) -> Result<InverseDynamics, ArticulatedError> {
+    let links = model.link_count();
+    let mut output = InverseDynamics {
+        generalized_force: vec![0.0; model.dof_count()],
+        body_acceleration: vec![Twist::zero(); links],
+        body_wrench: vec![Wrench::default(); links],
+    };
+    inverse_dynamics_scratch(
+        model,
+        base,
+        joint_position,
+        joint_velocity,
+        joint_acceleration,
+        gravity_world,
+        external_body_wrench,
+        &mut vec![Mat6::zero(); links],
+        &mut vec![Twist::zero(); links],
+        &mut output,
+    )?;
+    Ok(output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inverse_dynamics_scratch(
+    model: &ArticulatedModel,
+    base: BaseState,
+    joint_position: &[f64],
+    joint_velocity: &[f64],
+    joint_acceleration: &[f64],
+    gravity_world: Vec3,
+    external_body_wrench: &[Wrench],
+    transforms: &mut [Mat6],
+    velocity: &mut [Twist],
+    output: &mut InverseDynamics,
+) -> Result<(), ArticulatedError> {
     model.validate_configuration(joint_position)?;
     model.validate_velocity(joint_velocity)?;
     model.validate_generalized("joint_acceleration", joint_acceleration)?;
@@ -1186,11 +2271,8 @@ pub fn inverse_dynamics(
     }
 
     let link_count = model.link_count();
-    let mut transforms = vec![Mat6::zero(); link_count];
-    let mut velocity = vec![Twist::zero(); link_count];
-    let mut acceleration = vec![Twist::zero(); link_count];
-    let mut wrench =
-        vec![Wrench::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)); link_count];
+    let acceleration = &mut output.body_acceleration;
+    let wrench = &mut output.body_wrench;
 
     let gravity_base = base
         .world_from_base
@@ -1204,26 +2286,49 @@ pub fn inverse_dynamics(
     validate_twist(base_acceleration, "inverse_dynamics.base_acceleration")?;
 
     for (link_index, link) in model.links.iter().enumerate() {
-        let dof = model.dof_index[link_index];
-        let coordinate = dof.map_or(0.0, |index| joint_position[index]);
-        let rate = dof.map_or(0.0, |index| joint_velocity[index]);
-        let rate_dot = dof.map_or(0.0, |index| joint_acceleration[index]);
-        let parent_from_child = link
-            .parent_from_child_zero
-            .compose(link.joint.motion(coordinate)?)?;
-        let x_up = parent_from_child.inverse()?.adjoint();
-        transforms[link_index] = x_up;
-        let subspace = link.joint.motion_subspace();
-        let joint_velocity_body = subspace.scale(rate);
+        let nv = link.joint.dof_count();
         let (parent_velocity, parent_acceleration) = match link.parent {
             Some(parent) => (velocity[parent], acceleration[parent]),
             None => (base.twist_body, base_acceleration),
         };
-        velocity[link_index] = x_up.apply_twist(parent_velocity).plus(joint_velocity_body);
-        acceleration[link_index] = x_up
-            .apply_twist(parent_acceleration)
-            .plus(subspace.scale(rate_dot))
-            .plus(velocity[link_index].bracket(joint_velocity_body));
+        if nv <= 1 {
+            let coordinate = model.qpos_adr[link_index].map_or(0.0, |index| joint_position[index]);
+            let dof = model.dof_index[link_index];
+            let rate = dof.map_or(0.0, |index| joint_velocity[index]);
+            let rate_dot = dof.map_or(0.0, |index| joint_acceleration[index]);
+            let parent_from_child = link
+                .parent_from_child_zero
+                .compose(link.joint.motion(coordinate)?)?;
+            let x_up = parent_from_child.inverse()?.adjoint();
+            transforms[link_index] = x_up;
+            let subspace = link.joint.motion_subspace();
+            let joint_velocity_body = subspace.scale(rate);
+            velocity[link_index] = x_up.apply_twist(parent_velocity).plus(joint_velocity_body);
+            acceleration[link_index] = x_up
+                .apply_twist(parent_acceleration)
+                .plus(subspace.scale(rate_dot))
+                .plus(velocity[link_index].bracket(joint_velocity_body));
+        } else {
+            let q_slice = model.link_qpos(link_index, joint_position);
+            let v_slice = model.link_qvel(link_index, joint_velocity);
+            let a_slice = model.link_qvel(link_index, joint_acceleration);
+            let (joint_motion, subspace) =
+                link.joint.eval_pose_and_subspace(link_index, q_slice)?;
+            let parent_from_child = link.parent_from_child_zero.compose(joint_motion)?;
+            let x_up = parent_from_child.inverse()?.adjoint();
+            transforms[link_index] = x_up;
+            let (joint_velocity_body, sdot_v) = link.joint.velocity_and_bias(&subspace, v_slice);
+            let mut s_qacc = Twist::zero();
+            for col in 0..subspace.nv {
+                s_qacc = s_qacc.plus(subspace.cols[col].scale(a_slice[col]));
+            }
+            velocity[link_index] = x_up.apply_twist(parent_velocity).plus(joint_velocity_body);
+            acceleration[link_index] = x_up
+                .apply_twist(parent_acceleration)
+                .plus(s_qacc)
+                .plus(velocity[link_index].bracket(joint_velocity_body))
+                .plus(sdot_v);
+        }
         validate_twist(velocity[link_index], "inverse_dynamics.body_velocity")?;
         validate_twist(
             acceleration[link_index],
@@ -1239,11 +2344,28 @@ pub fn inverse_dynamics(
         validate_wrench(wrench[link_index], "inverse_dynamics.body_wrench")?;
     }
 
-    let mut generalized_force = vec![0.0; model.dof_count];
+    let generalized_force = &mut output.generalized_force;
     for link_index in (0..link_count).rev() {
         if let Some(dof) = model.dof_index[link_index] {
-            generalized_force[dof] =
-                wrench[link_index].pairing(model.links[link_index].joint.motion_subspace());
+            let joint = model.links[link_index].joint;
+            let armature = joint.effective_armature();
+            if joint.is_scalar() {
+                let mut tau = wrench[link_index].pairing(joint.motion_subspace());
+                if armature > 0.0 {
+                    tau += armature * joint_acceleration[dof];
+                }
+                generalized_force[dof] = tau;
+            } else {
+                let q_slice = model.link_qpos(link_index, joint_position);
+                let subspace = joint.subspace_at(link_index, q_slice)?;
+                for col in 0..subspace.nv {
+                    let mut tau = wrench[link_index].pairing(subspace.cols[col]);
+                    if armature > 0.0 {
+                        tau += armature * joint_acceleration[dof + col];
+                    }
+                    generalized_force[dof + col] = tau;
+                }
+            }
         }
         if let Some(parent) = model.links[link_index].parent {
             let parent_wrench = transforms[link_index]
@@ -1253,12 +2375,8 @@ pub fn inverse_dynamics(
             validate_wrench(wrench[parent], "inverse_dynamics.propagated_wrench")?;
         }
     }
-    validate_slice(&generalized_force, "inverse_dynamics.generalized_force")?;
-    Ok(InverseDynamics {
-        generalized_force,
-        body_acceleration: acceleration,
-        body_wrench: wrench,
-    })
+    validate_slice(generalized_force, "inverse_dynamics.generalized_force")?;
+    Ok(())
 }
 
 /// Featherstone articulated-body forward dynamics in linear time and storage.
@@ -1275,6 +2393,34 @@ pub fn forward_dynamics(
     gravity_world: Vec3,
     external_body_wrench: &[Wrench],
 ) -> Result<ForwardDynamics, ArticulatedError> {
+    let mut pass = ArticulatedBodyPass::new(model, false);
+    let mut output = ForwardDynamics::new(model);
+    forward_dynamics_scratch(
+        model,
+        base,
+        joint_position,
+        joint_velocity,
+        generalized_force,
+        gravity_world,
+        external_body_wrench,
+        &mut pass,
+        &mut output,
+    )?;
+    Ok(output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn forward_dynamics_scratch(
+    model: &ArticulatedModel,
+    base: BaseState,
+    joint_position: &[f64],
+    joint_velocity: &[f64],
+    generalized_force: &[f64],
+    gravity_world: Vec3,
+    external_body_wrench: &[Wrench],
+    pass: &mut ArticulatedBodyPass,
+    output: &mut ForwardDynamics,
+) -> Result<(), ArticulatedError> {
     validate_forward_dynamics_header(
         model,
         base.twist_body,
@@ -1286,7 +2432,7 @@ pub fn forward_dynamics(
     )?;
     validate_twist(base.acceleration_body, "base.acceleration_body")?;
     validate_external_wrenches(external_body_wrench)?;
-    let pass = articulated_body_pass(
+    articulated_body_pass_into(
         model,
         base.twist_body,
         joint_position,
@@ -1296,6 +2442,7 @@ pub fn forward_dynamics(
         None,
         false,
         PRESCRIBED_ABA_FIELDS,
+        pass,
     )?;
 
     let gravity_base = base
@@ -1308,17 +2455,71 @@ pub fn forward_dynamics(
         gravity_base.scale(-1.0),
     ));
     validate_twist(base_acceleration, "forward_dynamics.base_acceleration")?;
-    let (generalized_acceleration, body_acceleration) = propagate_aba_accelerations(
+    propagate_aba_accelerations_into(
         model,
-        &pass,
+        pass,
         base_acceleration,
         "forward_dynamics.generalized_acceleration",
         "forward_dynamics.body_acceleration",
+        output,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn forward_dynamics_unclamped_into(
+    model: &ArticulatedModel,
+    base: BaseState,
+    joint_position: &[f64],
+    joint_velocity: &[f64],
+    total_generalized_force: &[f64],
+    gravity_world: Vec3,
+    external_body_wrench: &[Wrench],
+    pass: &mut ArticulatedBodyPass,
+    output: &mut ForwardDynamics,
+) -> Result<(), ArticulatedError> {
+    model.validate_configuration(joint_position)?;
+    model.validate_velocity(joint_velocity)?;
+    model.validate_generalized("generalized_force", total_generalized_force)?;
+    require_len(
+        "external_body_wrench",
+        external_body_wrench.len(),
+        model.link_count(),
     )?;
-    Ok(ForwardDynamics {
-        generalized_acceleration,
-        body_acceleration,
-    })
+    validate_vec3(gravity_world, "gravity_world")?;
+    validate_twist(base.twist_body, "base.twist_body")?;
+    validate_twist(base.acceleration_body, "base.acceleration_body")?;
+    validate_external_wrenches(external_body_wrench)?;
+    articulated_body_pass_into(
+        model,
+        base.twist_body,
+        joint_position,
+        joint_velocity,
+        total_generalized_force,
+        external_body_wrench,
+        None,
+        false,
+        PRESCRIBED_ABA_FIELDS,
+        pass,
+    )?;
+
+    let gravity_base = base
+        .world_from_base
+        .rotation()
+        .inverse()
+        .rotate(gravity_world)?;
+    let base_acceleration = base.acceleration_body.plus(Twist::new(
+        Vec3::new(0.0, 0.0, 0.0),
+        gravity_base.scale(-1.0),
+    ));
+    validate_twist(base_acceleration, "forward_dynamics.base_acceleration")?;
+    propagate_aba_accelerations_into(
+        model,
+        pass,
+        base_acceleration,
+        "forward_dynamics.generalized_acceleration",
+        "forward_dynamics.body_acceleration",
+        output,
+    )
 }
 
 /// Conjugate joint momentum `p = M(q) qdot` for a stationary prescribed base.
@@ -1411,6 +2612,38 @@ pub fn free_floating_forward_dynamics(
     gravity_world: Vec3,
     external_body_wrench: &[Wrench],
 ) -> Result<FreeFloatingForwardDynamics, ArticulatedError> {
+    let mut pass = ArticulatedBodyPass::new(model, true);
+    let mut output = ForwardDynamics::new(model);
+    let base_spatial_acceleration_body = free_floating_forward_dynamics_scratch(
+        model,
+        base,
+        joint_position,
+        joint_velocity,
+        generalized_force,
+        gravity_world,
+        external_body_wrench,
+        &mut pass,
+        &mut output,
+    )?;
+    Ok(FreeFloatingForwardDynamics {
+        base_spatial_acceleration_body,
+        generalized_acceleration: output.generalized_acceleration,
+        body_spatial_acceleration: output.body_acceleration,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn free_floating_forward_dynamics_scratch(
+    model: &ArticulatedModel,
+    base: FreeFloatingBaseState,
+    joint_position: &[f64],
+    joint_velocity: &[f64],
+    generalized_force: &[f64],
+    gravity_world: Vec3,
+    external_body_wrench: &[Wrench],
+    pass: &mut ArticulatedBodyPass,
+    output: &mut ForwardDynamics,
+) -> Result<Twist, ArticulatedError> {
     validate_forward_dynamics_header(
         model,
         base.twist_body,
@@ -1421,9 +2654,7 @@ pub fn free_floating_forward_dynamics(
         external_body_wrench,
     )?;
     validate_external_wrenches(external_body_wrench)?;
-    if model.links[0].joint.kind() != JointKind::Fixed {
-        return Err(ArticulatedError::FloatingBaseRootJointNotFixed);
-    }
+    model.free_floating_complexity()?;
 
     let gravity_base = base
         .world_from_base
@@ -1431,7 +2662,7 @@ pub fn free_floating_forward_dynamics(
         .inverse()
         .rotate(gravity_world)?;
     let gravity_acceleration_base = Twist::new(Vec3::new(0.0, 0.0, 0.0), gravity_base);
-    let pass = articulated_body_pass(
+    articulated_body_pass_into(
         model,
         base.twist_body,
         joint_position,
@@ -1441,6 +2672,7 @@ pub fn free_floating_forward_dynamics(
         Some(gravity_acceleration_base),
         true,
         FREE_FLOATING_ABA_FIELDS,
+        pass,
     )?;
     let base_spatial_acceleration_body = solve_floating_base_system(
         &pass.base_articulated_inertia,
@@ -1450,18 +2682,15 @@ pub fn free_floating_forward_dynamics(
         base_spatial_acceleration_body,
         "free_floating_forward_dynamics.base_acceleration",
     )?;
-    let (generalized_acceleration, body_spatial_acceleration) = propagate_aba_accelerations(
+    propagate_aba_accelerations_into(
         model,
-        &pass,
+        pass,
         base_spatial_acceleration_body,
         "free_floating_forward_dynamics.generalized_acceleration",
         "free_floating_forward_dynamics.body_acceleration",
+        output,
     )?;
-    Ok(FreeFloatingForwardDynamics {
-        base_spatial_acceleration_body,
-        generalized_acceleration,
-        body_spatial_acceleration,
-    })
+    Ok(base_spatial_acceleration_body)
 }
 
 /// Total physical momentum and energy of a free-floating articulated tree.
@@ -1475,9 +2704,7 @@ pub fn free_floating_momentum(
     joint_position: &[f64],
     joint_velocity: &[f64],
 ) -> Result<ArticulatedMomentum, ArticulatedError> {
-    if model.links[0].joint.kind() != JointKind::Fixed {
-        return Err(ArticulatedError::FloatingBaseRootJointNotFixed);
-    }
+    model.free_floating_complexity()?;
     let kinematics = forward_kinematics(
         model,
         BaseState::prescribed(base.world_from_base, base.twist_body, Twist::zero()),
@@ -1487,14 +2714,78 @@ pub fn free_floating_momentum(
     momentum_from_kinematics(model, &kinematics)
 }
 
+/// Physical momentum and kinetic energy of one disjoint kinematic tree in a
+/// forest, accumulated in double-double precision.
+///
+/// # Errors
+/// Refuses out-of-range `tree_id` or invalid configuration/velocity/kinematics.
+pub fn tree_momentum(
+    model: &ArticulatedModel,
+    base: BaseState,
+    joint_position: &[f64],
+    joint_velocity: &[f64],
+    tree_id: usize,
+) -> Result<ArticulatedMomentum, ArticulatedError> {
+    if tree_id >= model.tree_count {
+        return Err(ArticulatedError::InvalidTreeIndex {
+            tree: tree_id,
+            tree_count: model.tree_count,
+        });
+    }
+    let kinematics = forward_kinematics(model, base, joint_position, joint_velocity)?;
+    tree_momentum_from_kinematics(model, &kinematics, tree_id)
+}
+
+/// Physical momentum and kinetic energy of one kinematic tree extracted from a
+/// precomputed [`Kinematics`] receipt.
+///
+/// # Errors
+/// Refuses out-of-range `tree_id`, mismatched receipt lengths, or non-finite values.
+pub fn tree_momentum_from_kinematics(
+    model: &ArticulatedModel,
+    kinematics: &Kinematics,
+    tree_id: usize,
+) -> Result<ArticulatedMomentum, ArticulatedError> {
+    if tree_id >= model.tree_count {
+        return Err(ArticulatedError::InvalidTreeIndex {
+            tree: tree_id,
+            tree_count: model.tree_count,
+        });
+    }
+    require_len(
+        "kinematics.world_from_link",
+        kinematics.world_from_link.len(),
+        model.link_count(),
+    )?;
+    require_len(
+        "kinematics.body_twist",
+        kinematics.body_twist.len(),
+        model.link_count(),
+    )?;
+    accumulate_momentum(model, kinematics, Some(tree_id))
+}
+
 pub(crate) fn momentum_from_kinematics(
     model: &ArticulatedModel,
     kinematics: &Kinematics,
+) -> Result<ArticulatedMomentum, ArticulatedError> {
+    accumulate_momentum(model, kinematics, None)
+}
+
+fn accumulate_momentum(
+    model: &ArticulatedModel,
+    kinematics: &Kinematics,
+    tree_filter: Option<usize>,
 ) -> Result<ArticulatedMomentum, ArticulatedError> {
     let mut linear = [Dd::ZERO; 3];
     let mut angular = [Dd::ZERO; 3];
     let mut kinetic_energy = Dd::ZERO;
     for (index, link) in model.links.iter().enumerate() {
+        if let Some(target_tree) = tree_filter
+            && model.tree_id[index] != target_tree
+        {
+            continue;
+        }
         let velocity = kinematics.body_twist[index];
         let center = link.inertia.center_of_mass;
         let linear_body =
@@ -1647,9 +2938,7 @@ pub fn apply_free_floating_impulses(
     joint_impulses: &[f64],
     body_impulses: &[Wrench],
 ) -> Result<FreeFloatingImpulseResponse, ArticulatedError> {
-    if model.links[0].joint.kind() != JointKind::Fixed {
-        return Err(ArticulatedError::FloatingBaseRootJointNotFixed);
-    }
+    model.free_floating_complexity()?;
     model.validate_generalized("joint_impulses", joint_impulses)?;
     require_len("body_impulses", body_impulses.len(), model.link_count())?;
     for impulse in body_impulses {
@@ -1683,8 +2972,15 @@ pub fn apply_free_floating_impulses(
     )?;
     let momentum_before = momentum_from_kinematics(model, &before)?;
     let momentum_after = momentum_from_kinematics(model, &after)?;
-    let (momentum_change, kinetic_change) =
+    let (mut momentum_change, mut kinetic_change) =
         momentum_increment_from_kinematics(model, &before, &after)?;
+    joint_dynamics::add_armature_kinetic_increment(
+        model,
+        joint_velocity,
+        &joint_velocity_after,
+        &mut kinetic_change,
+    );
+    momentum_change.kinetic_energy = kinetic_change.total().to_f64();
     let mut external = [Dd::ZERO; 6];
     let mut work = MomentumWork::default();
     for (index, impulse) in body_impulses.iter().enumerate() {
@@ -1783,9 +3079,7 @@ pub fn free_floating_impulse_delta(
     joint_impulses: &[f64],
     body_impulses: &[Wrench],
 ) -> Result<ImpulseVelocityChange, ArticulatedError> {
-    if model.links[0].joint.kind() != JointKind::Fixed {
-        return Err(ArticulatedError::FloatingBaseRootJointNotFixed);
-    }
+    model.free_floating_complexity()?;
     model.validate_configuration(joint_position)?;
     model.validate_generalized("joint_impulses", joint_impulses)?;
     require_len("body_impulses", body_impulses.len(), model.link_count())?;
@@ -1820,12 +3114,46 @@ pub fn free_floating_impulse_delta(
 
 struct ArticulatedBodyPass {
     x_up: Vec<Mat6>,
+    velocity: Vec<Twist>,
     bias_acceleration: Vec<Twist>,
+    articulated_inertia: Vec<Mat6>,
+    articulated_bias: Vec<Wrench>,
+    gravity_acceleration: Vec<Twist>,
     u: Vec<[f64; 6]>,
     d: Vec<f64>,
     scalar_u: Vec<f64>,
     base_articulated_inertia: Mat6,
     base_articulated_bias: Wrench,
+    multi_subspace: Vec<JointSubspace>,
+    multi_u: Vec<[f64; 36]>,
+    multi_d_chol: Vec<[f64; 36]>,
+    multi_d_scale: Vec<f64>,
+    multi_rhs: Vec<[f64; 6]>,
+}
+
+impl ArticulatedBodyPass {
+    fn new(model: &ArticulatedModel, include_gravity: bool) -> Self {
+        let links = model.link_count();
+        let multi = if model.has_multi_dof { links } else { 0 };
+        Self {
+            x_up: vec![Mat6::zero(); links],
+            velocity: vec![Twist::zero(); links],
+            bias_acceleration: vec![Twist::zero(); links],
+            articulated_inertia: vec![Mat6::zero(); links],
+            articulated_bias: vec![Wrench::default(); links],
+            gravity_acceleration: vec![Twist::zero(); if include_gravity { links } else { 0 }],
+            u: vec![[0.0; 6]; links],
+            d: vec![0.0; links],
+            scalar_u: vec![0.0; links],
+            base_articulated_inertia: Mat6::zero(),
+            base_articulated_bias: Wrench::default(),
+            multi_subspace: vec![JointSubspace::ZERO; multi],
+            multi_u: vec![[0.0; 36]; multi],
+            multi_d_chol: vec![[0.0; 36]; multi],
+            multi_d_scale: vec![0.0; multi],
+            multi_rhs: vec![[0.0; 6]; multi],
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1859,7 +3187,7 @@ const FREE_FLOATING_ABA_FIELDS: AbaFieldNames = AbaFieldNames {
     propagated_bias: "free_floating_forward_dynamics.propagated_bias",
 };
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn articulated_body_pass(
     model: &ArticulatedModel,
     base_twist_body: Twist,
@@ -1871,63 +3199,113 @@ fn articulated_body_pass(
     collect_base_system: bool,
     fields: AbaFieldNames,
 ) -> Result<ArticulatedBodyPass, ArticulatedError> {
+    let mut pass = ArticulatedBodyPass::new(model, gravity_acceleration_base.is_some());
+    articulated_body_pass_into(
+        model,
+        base_twist_body,
+        joint_position,
+        joint_velocity,
+        generalized_force,
+        external_body_wrench,
+        gravity_acceleration_base,
+        collect_base_system,
+        fields,
+        &mut pass,
+    )?;
+    Ok(pass)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn articulated_body_pass_into(
+    model: &ArticulatedModel,
+    base_twist_body: Twist,
+    joint_position: &[f64],
+    joint_velocity: &[f64],
+    generalized_force: &[f64],
+    external_body_wrench: &[Wrench],
+    gravity_acceleration_base: Option<Twist>,
+    collect_base_system: bool,
+    fields: AbaFieldNames,
+    pass: &mut ArticulatedBodyPass,
+) -> Result<(), ArticulatedError> {
     let link_count = model.link_count();
-    let zero_wrench = Wrench::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0));
-    let mut x_up = vec![Mat6::zero(); link_count];
-    let mut velocity = vec![Twist::zero(); link_count];
-    let mut bias_acceleration = vec![Twist::zero(); link_count];
-    let mut articulated_inertia = vec![Mat6::zero(); link_count];
-    let mut articulated_bias = vec![zero_wrench; link_count];
-    let mut gravity_acceleration =
-        gravity_acceleration_base.map(|_| vec![Twist::zero(); link_count]);
-    let mut u = vec![[0.0; 6]; link_count];
-    let mut d = vec![0.0; link_count];
-    let mut scalar_u = vec![0.0; link_count];
+    let ArticulatedBodyPass {
+        x_up,
+        velocity,
+        bias_acceleration,
+        articulated_inertia,
+        articulated_bias,
+        gravity_acceleration,
+        u,
+        d,
+        scalar_u,
+        base_articulated_inertia,
+        base_articulated_bias,
+        multi_subspace,
+        multi_u,
+        multi_d_chol,
+        multi_d_scale,
+        multi_rhs,
+    } = pass;
 
     for (link_index, link) in model.links.iter().enumerate() {
-        let dof = model.dof_index[link_index];
-        let coordinate = dof.map_or(0.0, |index| joint_position[index]);
-        let rate = dof.map_or(0.0, |index| joint_velocity[index]);
-        let parent_from_child = link
-            .parent_from_child_zero
-            .compose(link.joint.motion(coordinate)?)?;
-        x_up[link_index] = parent_from_child.inverse()?.adjoint();
-        let joint_velocity_body = link.joint.motion_subspace().scale(rate);
+        let nv = link.joint.dof_count();
         let parent_velocity = link
             .parent
             .map_or(base_twist_body, |parent| velocity[parent]);
-        velocity[link_index] = x_up[link_index]
-            .apply_twist(parent_velocity)
-            .plus(joint_velocity_body);
-        bias_acceleration[link_index] = velocity[link_index].bracket(joint_velocity_body);
+        if nv <= 1 {
+            let coordinate = model.qpos_adr[link_index].map_or(0.0, |index| joint_position[index]);
+            let rate = model.dof_index[link_index].map_or(0.0, |index| joint_velocity[index]);
+            let parent_from_child = link
+                .parent_from_child_zero
+                .compose(link.joint.motion(coordinate)?)?;
+            x_up[link_index] = parent_from_child.inverse()?.adjoint();
+            let joint_velocity_body = link.joint.motion_subspace().scale(rate);
+            velocity[link_index] = x_up[link_index]
+                .apply_twist(parent_velocity)
+                .plus(joint_velocity_body);
+            bias_acceleration[link_index] = velocity[link_index].bracket(joint_velocity_body);
+        } else {
+            let q_slice = model.link_qpos(link_index, joint_position);
+            let v_slice = model.link_qvel(link_index, joint_velocity);
+            let (joint_motion, subspace) =
+                link.joint.eval_pose_and_subspace(link_index, q_slice)?;
+            multi_subspace[link_index] = subspace;
+            let parent_from_child = link.parent_from_child_zero.compose(joint_motion)?;
+            x_up[link_index] = parent_from_child.inverse()?.adjoint();
+            let (joint_velocity_body, sdot_v) = link.joint.velocity_and_bias(&subspace, v_slice);
+            velocity[link_index] = x_up[link_index]
+                .apply_twist(parent_velocity)
+                .plus(joint_velocity_body);
+            bias_acceleration[link_index] = velocity[link_index]
+                .bracket(joint_velocity_body)
+                .plus(sdot_v);
+        }
         validate_twist(velocity[link_index], fields.body_velocity)?;
         validate_twist(bias_acceleration[link_index], fields.bias_acceleration)?;
         articulated_inertia[link_index] = link.inertia.matrix()?;
         let velocity_bias = link.inertia.velocity_bias(velocity[link_index])?;
         let bias_without_gravity = wrench_minus(velocity_bias, external_body_wrench[link_index]);
-        articulated_bias[link_index] =
-            match (gravity_acceleration_base, gravity_acceleration.as_mut()) {
-                (Some(base_gravity), Some(link_gravity)) => {
-                    let parent_gravity = link
-                        .parent
-                        .map_or(base_gravity, |parent| link_gravity[parent]);
-                    link_gravity[link_index] = x_up[link_index].apply_twist(parent_gravity);
-                    validate_twist(
-                        link_gravity[link_index],
-                        "free_floating_forward_dynamics.gravity_acceleration",
-                    )?;
-                    wrench_minus(
-                        bias_without_gravity,
-                        link.inertia.momentum(link_gravity[link_index])?,
-                    )
-                }
-                _ => bias_without_gravity,
-            };
+        articulated_bias[link_index] = match gravity_acceleration_base {
+            Some(base_gravity) => {
+                let parent_gravity = link
+                    .parent
+                    .map_or(base_gravity, |parent| gravity_acceleration[parent]);
+                gravity_acceleration[link_index] = x_up[link_index].apply_twist(parent_gravity);
+                validate_twist(
+                    gravity_acceleration[link_index],
+                    "free_floating_forward_dynamics.gravity_acceleration",
+                )?;
+                wrench_minus(
+                    bias_without_gravity,
+                    link.inertia.momentum(gravity_acceleration[link_index])?,
+                )
+            }
+            None => bias_without_gravity,
+        };
         validate_wrench(articulated_bias[link_index], fields.articulated_bias)?;
     }
 
-    let mut base_articulated_inertia = Mat6::zero();
-    let mut base_articulated_bias = zero_wrench;
     for link_index in (0..link_count).rev() {
         let mut reduced_inertia = articulated_inertia[link_index];
         let mut reduced_bias = wrench_plus(
@@ -1935,36 +3313,110 @@ fn articulated_body_pass(
             mat6_apply_twist(&reduced_inertia, bias_acceleration[link_index]),
         );
         if let Some(dof_index) = model.dof_index[link_index] {
-            let subspace = model.links[link_index].joint.motion_subspace();
-            u[link_index] = mat6_apply_array(&reduced_inertia, subspace.to_array());
-            d[link_index] = dot6(subspace.to_array(), u[link_index]);
-            let pivot_scale = dot_abs6(subspace.to_array(), u[link_index]);
-            if !d[link_index].is_finite()
-                || !pivot_scale.is_finite()
-                || d[link_index] <= ARTICULATED_PIVOT_TOLERANCE * pivot_scale
-            {
-                return Err(ArticulatedError::SingularArticulatedInertia {
-                    link: link_index,
-                    pivot: d[link_index],
-                });
+            let joint = model.links[link_index].joint;
+            let armature = joint.effective_armature();
+            if joint.is_scalar() {
+                let subspace = joint.motion_subspace();
+                u[link_index] = mat6_apply_array(&reduced_inertia, subspace.to_array());
+                let mut pivot = dot6(subspace.to_array(), u[link_index]);
+                let mut pivot_scale = dot_abs6(subspace.to_array(), u[link_index]);
+                if armature > 0.0 {
+                    pivot += armature;
+                    pivot_scale += armature;
+                }
+                d[link_index] = pivot;
+                if !d[link_index].is_finite()
+                    || !pivot_scale.is_finite()
+                    || d[link_index] <= ARTICULATED_PIVOT_TOLERANCE * pivot_scale
+                {
+                    return Err(ArticulatedError::SingularArticulatedInertia {
+                        link: link_index,
+                        pivot: d[link_index],
+                    });
+                }
+                scalar_u[link_index] =
+                    generalized_force[dof_index] - articulated_bias[link_index].pairing(subspace);
+                reduced_inertia = mat6_sub_outer_scaled(
+                    &reduced_inertia,
+                    u[link_index],
+                    u[link_index],
+                    d[link_index].recip(),
+                );
+                validate_mat6(&reduced_inertia, fields.reduced_inertia)?;
+                reduced_bias = wrench_plus(
+                    wrench_plus(
+                        articulated_bias[link_index],
+                        mat6_apply_twist(&reduced_inertia, bias_acceleration[link_index]),
+                    ),
+                    wrench_from_array(scale6(u[link_index], scalar_u[link_index] / d[link_index])),
+                );
+                validate_wrench(reduced_bias, fields.reduced_bias)?;
+            } else {
+                let subspace = multi_subspace[link_index];
+                let nv = subspace.nv;
+                let mut u_cols = [0.0; 36];
+                for col in 0..nv {
+                    let applied = mat6_apply_array(&reduced_inertia, subspace.cols[col].to_array());
+                    u_cols[col * 6..col * 6 + 6].copy_from_slice(&applied);
+                }
+                let mut d_mat = [0.0; 36];
+                for row in 0..nv {
+                    let s_row = subspace.cols[row].to_array();
+                    for col in 0..nv {
+                        let mut u_col = [0.0; 6];
+                        u_col.copy_from_slice(&u_cols[col * 6..col * 6 + 6]);
+                        d_mat[row * nv + col] = dot6(s_row, u_col);
+                    }
+                    if armature > 0.0 {
+                        d_mat[row * nv + row] += armature;
+                    }
+                }
+                let (lower, d_scale) = cholesky_spd_small(&d_mat, nv, link_index)?;
+                let mut rhs = [0.0; 6];
+                for col in 0..nv {
+                    rhs[col] = generalized_force[dof_index + col]
+                        - articulated_bias[link_index].pairing(subspace.cols[col]);
+                }
+                multi_u[link_index] = u_cols;
+                multi_d_chol[link_index] = lower;
+                multi_d_scale[link_index] = d_scale;
+                multi_rhs[link_index] = rhs;
+
+                if model.links[link_index].parent.is_some() || collect_base_system {
+                    for col in 0..6 {
+                        let mut u_row = [0.0; 6];
+                        for k in 0..nv {
+                            u_row[k] = u_cols[k * 6 + col];
+                        }
+                        let w_col = solve_cholesky_small(&lower, nv, d_scale, u_row);
+                        for row in 0..6 {
+                            let mut sub = 0.0;
+                            for k in 0..nv {
+                                sub += u_cols[k * 6 + row] * w_col[k];
+                            }
+                            reduced_inertia.m[row * 6 + col] -= sub;
+                        }
+                    }
+                    validate_mat6(&reduced_inertia, fields.reduced_inertia)?;
+                    let z = solve_cholesky_small(&lower, nv, d_scale, rhs);
+                    let mut u_z = [0.0; 6];
+                    for row in 0..6 {
+                        let mut sum = 0.0;
+                        for k in 0..nv {
+                            sum += u_cols[k * 6 + row] * z[k];
+                        }
+                        u_z[row] = sum;
+                    }
+                    reduced_bias = wrench_plus(
+                        wrench_plus(
+                            articulated_bias[link_index],
+                            mat6_apply_twist(&reduced_inertia, bias_acceleration[link_index]),
+                        ),
+                        wrench_from_array(u_z),
+                    );
+                    validate_wrench(reduced_bias, fields.reduced_bias)?;
+                }
             }
-            scalar_u[link_index] =
-                generalized_force[dof_index] - articulated_bias[link_index].pairing(subspace);
-            reduced_inertia = mat6_sub_outer_scaled(
-                &reduced_inertia,
-                u[link_index],
-                u[link_index],
-                d[link_index].recip(),
-            );
-            validate_mat6(&reduced_inertia, fields.reduced_inertia)?;
-            reduced_bias = wrench_plus(
-                wrench_plus(
-                    articulated_bias[link_index],
-                    mat6_apply_twist(&reduced_inertia, bias_acceleration[link_index]),
-                ),
-                wrench_from_array(scale6(u[link_index], scalar_u[link_index] / d[link_index])),
-            );
-            validate_wrench(reduced_bias, fields.reduced_bias)?;
         }
 
         if let Some(parent) = model.links[link_index].parent {
@@ -1979,31 +3431,23 @@ fn articulated_body_pass(
             validate_wrench(articulated_bias[parent], fields.propagated_bias)?;
         } else if collect_base_system {
             let root_to_base = x_up[link_index].transpose();
-            base_articulated_inertia = mat6_compose(
+            *base_articulated_inertia = mat6_compose(
                 &root_to_base,
                 &mat6_compose(&reduced_inertia, &x_up[link_index]),
             );
-            base_articulated_bias = root_to_base.apply_wrench(reduced_bias);
+            *base_articulated_bias = root_to_base.apply_wrench(reduced_bias);
             validate_mat6(
-                &base_articulated_inertia,
+                base_articulated_inertia,
                 "free_floating_forward_dynamics.base_articulated_inertia",
             )?;
             validate_wrench(
-                base_articulated_bias,
+                *base_articulated_bias,
                 "free_floating_forward_dynamics.base_articulated_bias",
             )?;
         }
     }
 
-    Ok(ArticulatedBodyPass {
-        x_up,
-        bias_acceleration,
-        u,
-        d,
-        scalar_u,
-        base_articulated_inertia,
-        base_articulated_bias,
-    })
+    Ok(())
 }
 
 fn propagate_aba_accelerations(
@@ -2013,8 +3457,28 @@ fn propagate_aba_accelerations(
     generalized_field: &'static str,
     body_field: &'static str,
 ) -> Result<(Vec<f64>, Vec<Twist>), ArticulatedError> {
-    let mut acceleration = vec![Twist::zero(); model.link_count()];
-    let mut generalized_acceleration = vec![0.0; model.dof_count];
+    let mut output = ForwardDynamics::new(model);
+    propagate_aba_accelerations_into(
+        model,
+        pass,
+        base_acceleration,
+        generalized_field,
+        body_field,
+        &mut output,
+    )?;
+    Ok((output.generalized_acceleration, output.body_acceleration))
+}
+
+fn propagate_aba_accelerations_into(
+    model: &ArticulatedModel,
+    pass: &ArticulatedBodyPass,
+    base_acceleration: Twist,
+    generalized_field: &'static str,
+    body_field: &'static str,
+    output: &mut ForwardDynamics,
+) -> Result<(), ArticulatedError> {
+    let acceleration = &mut output.body_acceleration;
+    let generalized_acceleration = &mut output.generalized_acceleration;
     for link_index in 0..model.link_count() {
         let parent_acceleration = model.links[link_index]
             .parent
@@ -2023,23 +3487,52 @@ fn propagate_aba_accelerations(
             .apply_twist(parent_acceleration)
             .plus(pass.bias_acceleration[link_index]);
         if let Some(dof_index) = model.dof_index[link_index] {
-            let qdd = (pass.scalar_u[link_index]
-                - dot6(pass.u[link_index], link_acceleration.to_array()))
-                / pass.d[link_index];
-            if !qdd.is_finite() {
-                return Err(ArticulatedError::NonFinite {
-                    field: generalized_field,
-                    index: dof_index,
-                });
+            let joint = model.links[link_index].joint;
+            if joint.is_scalar() {
+                let qdd = (pass.scalar_u[link_index]
+                    - dot6(pass.u[link_index], link_acceleration.to_array()))
+                    / pass.d[link_index];
+                if !qdd.is_finite() {
+                    return Err(ArticulatedError::NonFinite {
+                        field: generalized_field,
+                        index: dof_index,
+                    });
+                }
+                generalized_acceleration[dof_index] = qdd;
+                link_acceleration = link_acceleration.plus(joint.motion_subspace().scale(qdd));
+            } else {
+                let subspace = pass.multi_subspace[link_index];
+                let nv = subspace.nv;
+                let a_arr = link_acceleration.to_array();
+                let u_cols = &pass.multi_u[link_index];
+                let mut rhs = pass.multi_rhs[link_index];
+                for col in 0..nv {
+                    let mut u_col = [0.0; 6];
+                    u_col.copy_from_slice(&u_cols[col * 6..col * 6 + 6]);
+                    rhs[col] -= dot6(u_col, a_arr);
+                }
+                let qdd = solve_cholesky_small(
+                    &pass.multi_d_chol[link_index],
+                    nv,
+                    pass.multi_d_scale[link_index],
+                    rhs,
+                );
+                for col in 0..nv {
+                    if !qdd[col].is_finite() {
+                        return Err(ArticulatedError::NonFinite {
+                            field: generalized_field,
+                            index: dof_index + col,
+                        });
+                    }
+                    generalized_acceleration[dof_index + col] = qdd[col];
+                    link_acceleration = link_acceleration.plus(subspace.cols[col].scale(qdd[col]));
+                }
             }
-            generalized_acceleration[dof_index] = qdd;
-            link_acceleration =
-                link_acceleration.plus(model.links[link_index].joint.motion_subspace().scale(qdd));
         }
         validate_twist(link_acceleration, body_field)?;
         acceleration[link_index] = link_acceleration;
     }
-    Ok((generalized_acceleration, acceleration))
+    Ok(())
 }
 
 pub(super) fn validate_forward_dynamics_header(
@@ -2487,6 +3980,236 @@ fn scale6(mut value: [f64; 6], scale: f64) -> [f64; 6] {
         *coordinate *= scale;
     }
     value
+}
+
+fn cholesky_spd_small(
+    matrix: &[f64; 36],
+    n: usize,
+    link: usize,
+) -> Result<([f64; 36], f64), ArticulatedError> {
+    let mut scale = 0.0_f64;
+    for row in 0..n {
+        for col in 0..n {
+            let v = matrix[row * n + col];
+            if !v.is_finite() {
+                return Err(ArticulatedError::SingularArticulatedInertia { link, pivot: v });
+            }
+            scale = scale.max(v.abs());
+        }
+    }
+    if scale == 0.0 || !scale.is_finite() {
+        return Err(ArticulatedError::SingularArticulatedInertia { link, pivot: 0.0 });
+    }
+    let mut lower = [0.0_f64; 36];
+    for row in 0..n {
+        for col in 0..=row {
+            let sym = (0.5 * matrix[row * n + col] + 0.5 * matrix[col * n + row]) / scale;
+            let mut sum = sym;
+            for inner in 0..col {
+                sum -= lower[row * n + inner] * lower[col * n + inner];
+            }
+            if row == col {
+                if !sum.is_finite() || sum <= ARTICULATED_PIVOT_TOLERANCE {
+                    return Err(ArticulatedError::SingularArticulatedInertia {
+                        link,
+                        pivot: sum * scale,
+                    });
+                }
+                lower[row * n + col] = det::sqrt(sum);
+            } else {
+                lower[row * n + col] = sum / lower[col * n + col];
+            }
+        }
+    }
+    Ok((lower, scale))
+}
+
+fn solve_cholesky_small(lower: &[f64; 36], n: usize, scale: f64, rhs: [f64; 6]) -> [f64; 6] {
+    let mut work = [0.0_f64; 6];
+    for row in 0..n {
+        let mut value = rhs[row] / scale;
+        for col in 0..row {
+            value -= lower[row * n + col] * work[col];
+        }
+        work[row] = value / lower[row * n + row];
+    }
+    for row in (0..n).rev() {
+        let mut value = work[row];
+        for col in row + 1..n {
+            value -= lower[col * n + row] * work[col];
+        }
+        work[row] = value / lower[row * n + row];
+    }
+    work
+}
+
+/// Integrate generalized configuration `qpos` by velocity `qvel` over step `dt`
+/// on the manifold `R^n × SO(3)^k × SE(3)^m`.
+///
+/// Matches MuJoCo's `mj_integratePos` semantics: scalar coordinates and `Free`
+/// joint translations advance additively (`q + dt * v`), while `Ball` and `Free`
+/// unit quaternions advance by right (child-body) exponential multiplication
+/// `q * exp(omega * dt)` using `fs-ga`'s [`So3::exp`], returning canonical
+/// re-normalized unit quaternions after strictly validating the inputs.
+///
+/// # Errors
+/// Refuses non-finite `dt`, mismatched lengths, non-finite coordinates, or
+/// non-unit input quaternions.
+pub fn integrate_pos(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    dt: f64,
+) -> Result<Vec<f64>, ArticulatedError> {
+    let mut out = vec![0.0; model.qpos_count()];
+    integrate_pos_into(model, qpos, qvel, dt, &mut out)?;
+    Ok(out)
+}
+
+/// Allocation-free variant of [`integrate_pos`].
+///
+/// # Errors
+/// Refuses non-finite `dt`, mismatched lengths, non-finite coordinates, or
+/// non-unit input quaternions.
+pub fn integrate_pos_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    dt: f64,
+    out: &mut [f64],
+) -> Result<(), ArticulatedError> {
+    if !dt.is_finite() {
+        return Err(ArticulatedError::InvalidTimeStep { dt });
+    }
+    model.validate_qpos_manifold("integrate_pos.qpos", qpos)?;
+    model.validate_generalized("integrate_pos.qvel", qvel)?;
+    require_len("integrate_pos.out", out.len(), model.qpos_count())?;
+
+    for (link_index, link) in model.links.iter().enumerate() {
+        let (Some(qa), Some(va)) = (model.qpos_adr[link_index], model.dof_index[link_index]) else {
+            continue;
+        };
+        match link.joint.kind() {
+            JointKind::Fixed => {}
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                out[qa] = qpos[qa] + dt * qvel[va];
+            }
+            JointKind::Ball => {
+                let q1 = parse_unit_quaternion(link_index, &qpos[qa..qa + 4])?;
+                let delta = So3::exp(So3Tangent::new(
+                    Vec3::new(qvel[va], qvel[va + 1], qvel[va + 2]).scale(dt),
+                ))?;
+                let prod = *q1.as_quat() * *delta.as_quat();
+                let next = canonical_normalized_quat(prod, "integrate_pos.quat")?;
+                out[qa..qa + 4].copy_from_slice(&next);
+            }
+            JointKind::Free => {
+                out[qa] = qpos[qa] + dt * qvel[va];
+                out[qa + 1] = qpos[qa + 1] + dt * qvel[va + 1];
+                out[qa + 2] = qpos[qa + 2] + dt * qvel[va + 2];
+                let q1 = parse_unit_quaternion(link_index, &qpos[qa + 3..qa + 7])?;
+                let delta = So3::exp(So3Tangent::new(
+                    Vec3::new(qvel[va + 3], qvel[va + 4], qvel[va + 5]).scale(dt),
+                ))?;
+                let prod = *q1.as_quat() * *delta.as_quat();
+                let next = canonical_normalized_quat(prod, "integrate_pos.quat")?;
+                out[qa + 3..qa + 7].copy_from_slice(&next);
+            }
+        }
+    }
+    validate_slice(out, "integrate_pos.out")
+}
+
+/// Finite-difference velocity `v = (qpos2 ⊖ qpos1) / dt` on
+/// `R^n × SO(3)^k × SE(3)^m`.
+///
+/// Matches MuJoCo's `mj_differentiatePos`: scalar coordinates and `Free`
+/// translations subtract linearly, while `Ball` and `Free` quaternions compute
+/// the principal right (child-body) logarithm `log(q1^{-1} * q2) / dt` via
+/// `fs-ga`'s [`So3::log`], invariant under antipodal flips `q -> -q` and
+/// accurate up to `π`.
+///
+/// # Errors
+/// Refuses non-finite or zero `dt`, mismatched lengths, non-finite inputs, or
+/// non-unit quaternions.
+pub fn differentiate_pos(
+    model: &ArticulatedModel,
+    qpos1: &[f64],
+    qpos2: &[f64],
+    dt: f64,
+) -> Result<Vec<f64>, ArticulatedError> {
+    let mut out = vec![0.0; model.dof_count()];
+    differentiate_pos_into(model, qpos1, qpos2, dt, &mut out)?;
+    Ok(out)
+}
+
+/// Allocation-free variant of [`differentiate_pos`].
+///
+/// # Errors
+/// Refuses non-finite or zero `dt`, mismatched lengths, non-finite inputs, or
+/// non-unit quaternions.
+pub fn differentiate_pos_into(
+    model: &ArticulatedModel,
+    qpos1: &[f64],
+    qpos2: &[f64],
+    dt: f64,
+    out: &mut [f64],
+) -> Result<(), ArticulatedError> {
+    if !dt.is_finite() || dt == 0.0 {
+        return Err(ArticulatedError::InvalidTimeStep { dt });
+    }
+    model.validate_qpos_manifold("differentiate_pos.qpos1", qpos1)?;
+    model.validate_qpos_manifold("differentiate_pos.qpos2", qpos2)?;
+    require_len("differentiate_pos.out", out.len(), model.dof_count())?;
+
+    let inv_dt = 1.0 / dt;
+    for (link_index, link) in model.links.iter().enumerate() {
+        let (Some(qa), Some(va)) = (model.qpos_adr[link_index], model.dof_index[link_index]) else {
+            continue;
+        };
+        match link.joint.kind() {
+            JointKind::Fixed => {}
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                out[va] = (qpos2[qa] - qpos1[qa]) * inv_dt;
+            }
+            JointKind::Ball => {
+                let r1 = parse_unit_quaternion(link_index, &qpos1[qa..qa + 4])?;
+                let r2 = parse_unit_quaternion(link_index, &qpos2[qa..qa + 4])?;
+                let rel_raw = r1.as_quat().conjugate() * *r2.as_quat();
+                let rel_arr = canonical_normalized_quat(rel_raw, "differentiate_pos.rel")?;
+                let rel = So3::try_from_quat(Quat {
+                    w: rel_arr[0],
+                    x: rel_arr[1],
+                    y: rel_arr[2],
+                    z: rel_arr[3],
+                })?;
+                let omega = rel.log().angular.scale(inv_dt);
+                out[va] = omega.x;
+                out[va + 1] = omega.y;
+                out[va + 2] = omega.z;
+            }
+            JointKind::Free => {
+                out[va] = (qpos2[qa] - qpos1[qa]) * inv_dt;
+                out[va + 1] = (qpos2[qa + 1] - qpos1[qa + 1]) * inv_dt;
+                out[va + 2] = (qpos2[qa + 2] - qpos1[qa + 2]) * inv_dt;
+                let r1 = parse_unit_quaternion(link_index, &qpos1[qa + 3..qa + 7])?;
+                let r2 = parse_unit_quaternion(link_index, &qpos2[qa + 3..qa + 7])?;
+                let rel_raw = r1.as_quat().conjugate() * *r2.as_quat();
+                let rel_arr = canonical_normalized_quat(rel_raw, "differentiate_pos.rel")?;
+                let rel = So3::try_from_quat(Quat {
+                    w: rel_arr[0],
+                    x: rel_arr[1],
+                    y: rel_arr[2],
+                    z: rel_arr[3],
+                })?;
+                let omega = rel.log().angular.scale(inv_dt);
+                out[va + 3] = omega.x;
+                out[va + 4] = omega.y;
+                out[va + 5] = omega.z;
+            }
+        }
+    }
+    validate_slice(out, "differentiate_pos.out")
 }
 
 #[cfg(test)]

@@ -41,8 +41,9 @@ use fs_ga::{GaError, Se3, Twist, Wrench};
 use fs_la::factor::{Cholesky, cholesky};
 use fs_math::dd::Dd;
 
-/// Bound on simultaneous independent scalar rows: a point closure consumes three.
-pub const MAX_BILATERAL_ROWS: usize = 32;
+/// Bound on simultaneous independent scalar rows: a point closure consumes three
+/// (`Vec`-backed; no row-sized stack arrays).
+pub const MAX_BILATERAL_ROWS: usize = 256;
 
 /// Bound on simultaneous independently reacting distance loops.
 pub const MAX_DISTANCE_LOOPS: usize = MAX_BILATERAL_ROWS;
@@ -438,7 +439,7 @@ impl From<GaError> for DistanceLoopError {
 /// by a penalty spring. Forces, finite springs and dampers retain their separate
 /// storage/work account from the unconstrained lane.
 ///
-/// At most 32 independent distance loops and 4096 links are admitted. Cached
+/// At most [`MAX_DISTANCE_LOOPS`] (256) independent distance loops and 4096 links are admitted. Cached
 /// initial inverse-mass columns cost O(loops*links), with O(loops*joints) storage;
 /// each coupled residual adds one original FK pass to the native midpoint work.
 /// The endpoint solves only a loops-by-loops SPD mobility. No dense generalized
@@ -489,7 +490,9 @@ pub fn step_free_floating_distance_loops_with_bushings(
     cancelled: impl FnMut() -> bool,
 ) -> Result<DistanceLoopStep, DistanceLoopError> {
     if loops.len() > MAX_DISTANCE_LOOPS {
-        return Err(DistanceLoopError::Invalid("distance loop count exceeds 32"));
+        return Err(DistanceLoopError::Invalid(
+            "distance loop count exceeds MAX_DISTANCE_LOOPS (256)",
+        ));
     }
     let constraints: Vec<_> = loops.iter().copied().map(BilateralLoop::Distance).collect();
     step_free_floating_bilateral_loops_with_bushings(
@@ -520,7 +523,7 @@ pub fn step_free_floating_distance_loops_with_bushings(
 /// coordinate snapping, frozen base, zero-length distance normalization, large
 /// penalty stiffness, or sequential independent-loop projection.
 ///
-/// Up to 32 independent scalar rows are admitted; each point closure consumes
+/// Up to [`MAX_BILATERAL_ROWS`] (256) independent scalar rows are admitted; each point closure consumes
 /// three. The original bounded midpoint/Krylov solve, full native impulse map,
 /// regularity tests, explicit work defects and cancellation semantics apply.
 /// Point reactions have three components in A's material frame at EACH event;
@@ -817,7 +820,7 @@ pub fn step_free_floating_bilateral_loops_with_coupled_bushings_and_forcing(
 /// may leave the manifold; accepted positions and rates are independently
 /// admitted. No gear is enforced by a sequential velocity projection.
 ///
-/// The combined system admits at most 32 scalar rows; each spherical closure
+/// The combined system admits at most [`MAX_BILATERAL_ROWS`] (256) scalar rows; each spherical closure
 /// consumes three. Mobility refusal indices list the flattened body-loop rows
 /// first, then the joint rows in caller order. Body-specific metre/N s receipt
 /// vectors remain separate from the original-unit joint vectors.
@@ -843,7 +846,7 @@ pub mod joint {
     /// With a nonzero source, actual reactions restore tangent rates and retain
     /// any finite correction work. Empty constraints reproduce the native event.
     ///
-    /// At most 32 scalar rows and 4096 links are admitted. This advances no time,
+    /// At most [`MAX_BILATERAL_ROWS`] (256) scalar rows and 4096 links are admitted. This advances no time,
     /// selects no contact law, and performs no constraint activation or position
     /// repair. Caller-owned physical work budgets can inspect the separate work
     /// receipts before accepting the returned state.
@@ -1060,7 +1063,9 @@ fn apply_bilateral_impulses(
         || joint_rows.len() > MAX_BILATERAL_ROWS
         || loops.iter().map(|c| c.rows()).sum::<usize>() + joint_rows.len() > MAX_BILATERAL_ROWS
     {
-        return Err(BilateralLoopError::Invalid("at most 32 independent bilateral rows"));
+        return Err(BilateralLoopError::Invalid(
+            "at most 256 independent bilateral rows",
+        ));
     }
     if model.link_count() > MAX_FREE_FLOATING_STEP_LINKS {
         return Err(FreeFloatingMotionError::TooManyLinks {
@@ -1311,7 +1316,7 @@ fn step_bilateral_forcing_evaluated<B: BushingLaw>(
         || loops.iter().map(|c| c.rows()).sum::<usize>() + joint_rows.len() > MAX_BILATERAL_ROWS
     {
         return Err(DistanceLoopError::Invalid(
-            "independent bilateral row count must be in 1..=32",
+            "independent bilateral row count must be in 1..=256",
         ));
     }
     validate_bilateral_controls(config)?;

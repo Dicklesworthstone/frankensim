@@ -28,8 +28,9 @@ use super::{
 use crate::articulated::motion::MAX_FREE_FLOATING_STEP_LINKS;
 use operators::{ConstrainedMobility, native_reference_mobility, prepare_bilateral_rows};
 
-/// Maximum independently reacting bilateral distance rows in one impact.
-pub const MAX_IMPACT_DISTANCE_CONSTRAINTS: usize = 32;
+/// Maximum independently reacting bilateral distance rows in one impact
+/// (`Vec`-backed; no row-sized stack arrays).
+pub const MAX_IMPACT_DISTANCE_CONSTRAINTS: usize = 256;
 
 /// A positive rigid distance between material points, within or across trees.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,7 +97,7 @@ pub struct ConstrainedArticulatedContactResult {
 /// or velocity projection is performed. Existing restitution, friction-cone,
 /// nonunique-load, prescribed-support work and global passivity rules apply.
 ///
-/// At most 21 contacts, 32 independent distances, 128 trees and 4096 total links
+/// At most 21 contacts, 256 independent distances, 128 trees and 4096 total links
 /// are admitted when constraints are present. Native response work scales with
 /// involved links per row; only the small constraint block is factored. Empty
 /// constraints delegate to the original contact entry point exactly.

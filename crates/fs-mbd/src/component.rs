@@ -32,6 +32,8 @@
 //! energy. Both take a body torque on an opt-in `torque<i>` port, with the
 //! same meaning as the `torque` port here.
 
+/// Articulated multi-body tree behind the Component v1 contract.
+pub mod articulated;
 /// Rotational gear-mesh, backlash, and dry-clutch mechanism Components.
 pub mod mechanisms;
 /// A damped rigid-body network behind the Component contract.
@@ -39,6 +41,10 @@ pub mod network;
 /// A rigid-body network with Maxwell memory behind the Component contract.
 pub mod relaxation;
 pub(crate) mod snapshot;
+
+pub use articulated::{
+    ArticulatedTreeComponent, ArticulatedTreeConfig, ArticulatedTreeError, ArticulatedTreeState,
+};
 
 use core::num::NonZeroUsize;
 

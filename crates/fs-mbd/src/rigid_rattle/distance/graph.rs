@@ -74,8 +74,17 @@ pub mod joint_friction;
 mod angular;
 pub use angular::{AngularDrive, AngularDriveStep, RevoluteMotorJoint};
 
-/// Maximum simultaneous independent scalar rows in the bounded dense solve.
+/// Stack-bank cap for legacy fixed-array mixed-joint submodules under `graph/`.
+///
+/// Kept at `32` so fixed stack arrays in sibling modules (such as
+/// `graph/friction.rs`'s `[[f64; MAX_DISTANCE_ROWS]; MAX_JOINT_FRICTION_PORTS]`)
+/// stay small on the thread stack. The `Vec`-backed distance-graph solver uses
+/// [`DEFAULT_MAX_DISTANCE_ROWS`] (`256`) together with the caller-supplied
+/// [`DistanceGraphControls::maximum_constraints`] and `maximum_live_bytes`.
 pub const MAX_DISTANCE_ROWS: usize = 32;
+
+/// Default caller-budgeted cap for the `Vec`-backed distance-graph solver.
+pub const DEFAULT_MAX_DISTANCE_ROWS: usize = 256;
 
 /// One positive bilateral rod, with endpoints in the original COM body frames.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -244,7 +253,9 @@ pub struct DistanceGraphControls {
     pub minimum_scaled_pivot: f64,
     /// Maximum borrowed bodies, including unconstrained bodies.
     pub maximum_bodies: usize,
-    /// Maximum simultaneous scalar rows, at most [`MAX_DISTANCE_ROWS`]. A rod
+    /// Maximum simultaneous scalar rows, at most [`DEFAULT_MAX_DISTANCE_ROWS`]
+    /// (`256`) for the `Vec`-backed distance-graph path and [`MAX_DISTANCE_ROWS`]
+    /// (`32`) for fixed-stack mixed-joint submodules. A rod
     /// consumes one row, a spherical joint three, and a revolute hinge or
     /// prismatic joint five, and a driven revolute motor six. An independent
     /// point/plane joint consumes one.
@@ -485,7 +496,7 @@ fn advance_between_with<E: NativeReaction, F: FreeFlow>(
     limit(
         "constraints",
         links.len() as u128,
-        controls.maximum_constraints.min(MAX_DISTANCE_ROWS) as u128,
+        controls.maximum_constraints.min(DEFAULT_MAX_DISTANCE_ROWS) as u128,
     )?;
     limit(
         "trial evaluations",
@@ -1061,8 +1072,9 @@ fn planned_bytes_for_motion<E, FreeStep>(bodies: usize, rows: usize) -> u128 {
     2 * bodies as u128 * (s::<RigidBodyState>() + s::<FreeStep>()) as u128
         + rows as u128 * (2 * s::<E>() + 3 * s::<Geometry>()
             + s::<AngularRow>() + 5 * s::<f64>() + s::<DistanceResidual>()) as u128
-        // Matrix, old/new factors and conservative dense-factor scratch. At
-        // this 32-row bound the original factor uses its unblocked panel.
+        // Matrix, old/new factors and conservative dense-factor scratch. Up to
+        // 32 rows the original factor uses its unblocked panel; larger caller
+        // budgets up to DEFAULT_MAX_DISTANCE_ROWS (256) remain Vec-backed.
         + 6 * rows as u128 * rows as u128 * s::<f64>() as u128
 }
 fn reserved<T>(count: usize) -> Result<Vec<T>, DistanceGraphError> {

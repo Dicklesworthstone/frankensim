@@ -52,8 +52,8 @@
 //! unresolved moving geometry) are unchanged by the wrapping.
 
 use core::num::NonZeroUsize;
-use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
@@ -252,7 +252,7 @@ pub struct ViscousNetwork {
     /// The body torque ports, in the order of their ports.
     torques: Vec<super::TorquePort>,
     ports: Vec<PortSpec>,
-    scratch: RefCell<ViscousComponentScratch>,
+    scratch: Mutex<ViscousComponentScratch>,
 }
 
 impl core::fmt::Debug for ViscousNetwork {
@@ -279,7 +279,7 @@ impl Clone for ViscousNetwork {
             law: self.law.clone(),
             torques: self.torques.clone(),
             ports: self.ports.clone(),
-            scratch: RefCell::new(ViscousComponentScratch::default()),
+            scratch: Mutex::new(ViscousComponentScratch::default()),
         }
     }
 }
@@ -337,7 +337,7 @@ impl ViscousNetwork {
             law: None,
             torques: Vec::new(),
             ports,
-            scratch: RefCell::new(ViscousComponentScratch::default()),
+            scratch: Mutex::new(ViscousComponentScratch::default()),
         })
     }
 
@@ -554,7 +554,7 @@ impl Component for ViscousNetwork {
                 return Err(ViscousNetworkRefusal::Temperature { connector, kelvin });
             }
         }
-        let mut scratch_guard = self.scratch.borrow_mut();
+        let mut scratch_guard = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
         let scratch = &mut *scratch_guard;
         // The forms of the step: the built ones, or the law's at the
         // temperatures the signals carry.

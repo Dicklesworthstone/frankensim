@@ -1,0 +1,536 @@
+//! Gauntlet G0/G2 tests for `fs-mbd-material::robot_import` (URDF & MJCF lowering,
+//! `fusestatic` parallel-axis welding, `inertiafromgeom`, `<mimic>` -> `JointPoly`,
+//! `ComplianceParam` `solref` conversion, and fail-closed `InertiaRepairPolicy`).
+
+use fs_contact::interface_binding::pair_mixing::ComplianceParam;
+use fs_evidence::ColorRank;
+use fs_ga::{Mat3, Se3, Vec3};
+use fs_io::mjcf::MjcfParseOptions;
+use fs_io::urdf::{ImportAuthority, InertiaFromGeom, UrdfParseOptions};
+use fs_mbd::articulated::equality::EqualityConstraint;
+use fs_mbd::articulated::{ArticulatedModel, BaseState, JointKind, forward_kinematics};
+use fs_mbd::robot_models::unitree_g1_29dof_welded;
+use fs_mbd_material::mesh_inertia::MeshInertiaMode;
+use fs_mbd_material::robot_import::{
+    ImportError, InertiaRepairPolicy, RobotImportOptions, TriangleMeshData, import_mjcf_str,
+    import_urdf_str,
+};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Exact composite mass, world CoM, and world-origin 3x3 rotational inertia at neutral `q = 0`.
+fn world_composite_inertia(model: &ArticulatedModel) -> (f64, Vec3, Mat3) {
+    let q = vec![0.0; model.qpos_count()];
+    let v = vec![0.0; model.dof_count()];
+    let kin = forward_kinematics(model, BaseState::stationary(Se3::identity()), &q, &v)
+        .expect("neutral FK");
+    let mut total_m = 0.0_f64;
+    let mut weighted_c = Vec3::new(0.0, 0.0, 0.0);
+    let mut i_origin = Mat3::zero();
+    for (idx, link) in model.links().iter().enumerate() {
+        let si = link.inertia();
+        let m = si.mass();
+        let pose = kin.world_from_link[idx];
+        let r = pose.rotation().matrix();
+        let c_w = pose.transform_point(si.center_of_mass()).expect("pt");
+        let i_w = r.compose(si.inertia_com()).compose(r.transpose());
+        let c2 = c_w.dot(c_w);
+        let shift = [
+            c2 - c_w.x * c_w.x,
+            -c_w.x * c_w.y,
+            -c_w.x * c_w.z,
+            -c_w.x * c_w.y,
+            c2 - c_w.y * c_w.y,
+            -c_w.y * c_w.z,
+            -c_w.x * c_w.z,
+            -c_w.y * c_w.z,
+            c2 - c_w.z * c_w.z,
+        ];
+        total_m += m;
+        weighted_c = weighted_c + c_w.scale(m);
+        for k in 0..9 {
+            i_origin.m[k] += i_w.m[k] + m * shift[k];
+        }
+    }
+    (total_m, weighted_c.scale(1.0 / total_m), i_origin)
+}
+
+#[test]
+fn urdf_fusestatic_preserves_mass_com_and_world_inertia_to_1e_13() {
+    let urdf = r#"
+<robot name="weld_oracle">
+  <link name="base">
+    <inertial>
+      <origin xyz="0.02 -0.01 0.05" rpy="0.1 -0.2 0.3"/>
+      <mass value="4.2"/>
+      <inertia ixx="0.08" ixy="0.005" ixz="-0.002" iyy="0.09" iyz="0.004" izz="0.06"/>
+    </inertial>
+    <collision name="base_box"><geometry><box size="0.2 0.2 0.1"/></geometry></collision>
+  </link>
+  <link name="bracket">
+    <inertial>
+      <origin xyz="0.05 0.03 -0.02" rpy="-0.4 0.25 0.6"/>
+      <mass value="1.35"/>
+      <inertia ixx="0.02" ixy="-0.001" ixz="0.002" iyy="0.025" iyz="-0.0015" izz="0.015"/>
+    </inertial>
+  </link>
+  <link name="sensor_pod">
+    <inertial>
+      <origin xyz="-0.01 0.04 0.08" rpy="0.5 -0.3 -0.7"/>
+      <mass value="0.625"/>
+      <inertia ixx="0.004" ixy="0.0002" ixz="-0.0001" iyy="0.005" iyz="0.0003" izz="0.003"/>
+    </inertial>
+    <collision name="pod_sphere">
+      <origin xyz="0.01 0.02 0.03" rpy="0 0 0"/>
+      <geometry><sphere radius="0.05"/></geometry>
+    </collision>
+  </link>
+  <link name="imu_frame"/>
+  <link name="arm">
+    <inertial>
+      <origin xyz="0.0 0.0 0.2" rpy="0 0 0"/>
+      <mass value="2.1"/>
+      <inertia ixx="0.03" ixy="0" ixz="0" iyy="0.03" iyz="0" izz="0.005"/>
+    </inertial>
+  </link>
+  <link name="hand">
+    <inertial>
+      <origin xyz="0.03 -0.02 0.04" rpy="0.2 0.1 -0.3"/>
+      <mass value="0.45"/>
+      <inertia ixx="0.0012" ixy="0.0001" ixz="0.0" iyy="0.0015" iyz="-0.0001" izz="0.0011"/>
+    </inertial>
+  </link>
+
+  <joint name="j_bracket" type="fixed">
+    <parent link="base"/><child link="bracket"/>
+    <origin xyz="0.15 -0.08 0.12" rpy="0.35 -0.15 0.45"/>
+  </joint>
+  <joint name="j_pod" type="fixed">
+    <parent link="bracket"/><child link="sensor_pod"/>
+    <origin xyz="-0.05 0.12 0.18" rpy="-0.2 0.5 -0.1"/>
+  </joint>
+  <joint name="j_imu" type="fixed">
+    <parent link="sensor_pod"/><child link="imu_frame"/>
+    <origin xyz="0.02 0.01 -0.01" rpy="0 0 0"/>
+  </joint>
+  <joint name="j_arm" type="revolute">
+    <parent link="bracket"/><child link="arm"/>
+    <origin xyz="0.1 0.2 0.05" rpy="0.1 0.0 -0.2"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5" upper="1.5" effort="20" velocity="5"/>
+  </joint>
+  <joint name="j_hand" type="fixed">
+    <parent link="arm"/><child link="hand"/>
+    <origin xyz="0.0 0.0 0.4" rpy="0.0 0.3 0.0"/>
+  </joint>
+</robot>"#;
+
+    let parse_opts = UrdfParseOptions::default();
+    let welded = import_urdf_str(urdf, &parse_opts, &RobotImportOptions::default())
+        .expect("welded URDF");
+    assert_eq!(welded.model.link_count(), 2, "only base and arm survive");
+    assert_eq!(welded.model.dof_count(), 1);
+    // 4 welded fixed links: bracket, sensor_pod, imu_frame (0 kg), hand.
+    assert_eq!(welded.receipt.welded_links.len(), 4);
+    let sum_welded: f64 = welded.receipt.welded_links.iter().map(|w| w.mass_kg).sum();
+    assert!((sum_welded - (1.35 + 0.625 + 0.45)).abs() < 1.0e-14);
+    assert!((welded.receipt.welded_mass_kg - sum_welded).abs() < 1.0e-14);
+    for rec in &welded.receipt.welded_links {
+        assert!(
+            welded.link_index_by_name.contains_key(&rec.parent_name),
+            "welded parent {} must be a surviving link",
+            rec.parent_name
+        );
+    }
+
+    // Compare against explicit unwelded build (strip massless imu_frame since fs-mbd requires mass > 0).
+    let urdf_massive = urdf
+        .replace("<link name=\"imu_frame\"/>", "")
+        .replace(
+            r#"<joint name="j_imu" type="fixed">
+    <parent link="sensor_pod"/><child link="imu_frame"/>
+    <origin xyz="0.02 0.01 -0.01" rpy="0 0 0"/>
+  </joint>"#,
+            "",
+        );
+    let unwelded = import_urdf_str(
+        &urdf_massive,
+        &parse_opts,
+        &RobotImportOptions {
+            fuse_static: Some(false),
+            ..RobotImportOptions::default()
+        },
+    )
+    .expect("unwelded URDF");
+    assert_eq!(unwelded.model.link_count(), 5);
+    assert!(unwelded.receipt.welded_links.is_empty());
+
+    let (mw, cw, iw) = world_composite_inertia(&welded.model);
+    let (mu, cu, iu) = world_composite_inertia(&unwelded.model);
+    let expected_mass = 4.2 + 1.35 + 0.625 + 2.1 + 0.45;
+    assert!((mw - expected_mass).abs() < 1.0e-14);
+    assert!((mw - mu).abs() < 1.0e-14);
+    assert!((cw.x - cu.x).abs() < 1.0e-13);
+    assert!((cw.y - cu.y).abs() < 1.0e-13);
+    assert!((cw.z - cu.z).abs() < 1.0e-13);
+    for k in 0..9 {
+        assert!(
+            (iw.m[k] - iu.m[k]).abs() < 1.0e-13,
+            "world inertia entry {k} mismatch: {} vs {}",
+            iw.m[k],
+            iu.m[k]
+        );
+    }
+
+    // Verify shifted pod_sphere geom sits at identical world coordinates post-weld.
+    let w_pod = welded
+        .geoms
+        .iter()
+        .find(|g| g.name.as_deref() == Some("pod_sphere"))
+        .expect("welded pod_sphere");
+    assert_eq!(w_pod.link_name, "base");
+    let u_kin = forward_kinematics(
+        &unwelded.model,
+        BaseState::stationary(Se3::identity()),
+        &[0.0],
+        &[0.0],
+    )
+    .expect("fk");
+    let u_pod = unwelded
+        .geoms
+        .iter()
+        .find(|g| g.name.as_deref() == Some("pod_sphere"))
+        .expect("unwelded pod_sphere");
+    let u_world = u_kin.world_from_link[u_pod.link_index.expect("link")]
+        .compose(u_pod.pose_in_link)
+        .expect("compose");
+    let dp = w_pod.pose_in_link.translation() - u_world.translation();
+    assert!(dp.norm() < 1.0e-13);
+}
+
+#[test]
+fn urdf_joint_types_mimic_and_g1_torso_weld_parity() {
+    let urdf = r#"
+<robot name="joints_and_mimic">
+  <link name="world"/>
+  <link name="root">
+    <inertial><mass value="2.0"/><inertia ixx="0.1" ixy="0" ixz="0" iyy="0.1" iyz="0" izz="0.1"/></inertial>
+  </link>
+  <link name="l_rev">
+    <inertial><mass value="1.0"/><inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.02"/></inertial>
+  </link>
+  <link name="l_mim">
+    <inertial><mass value="1.0"/><inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.02"/></inertial>
+  </link>
+  <link name="l_ball">
+    <inertial><mass value="0.5"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial>
+  </link>
+  <link name="l_planar">
+    <inertial><mass value="0.5"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial>
+  </link>
+  <link name="l_cont">
+    <inertial><mass value="0.5"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial>
+  </link>
+  <joint name="j_free" type="floating"><parent link="world"/><child link="root"/></joint>
+  <joint name="j_rev" type="revolute">
+    <parent link="root"/><child link="l_rev"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.0" upper="1.0" effort="10" velocity="5"/>
+    <dynamics damping="0.3" friction="0.4"/>
+  </joint>
+  <joint name="j_mim" type="revolute">
+    <parent link="l_rev"/><child link="l_mim"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.0" upper="2.0" effort="10" velocity="5"/>
+    <mimic joint="j_rev" multiplier="-1.5" offset="0.25"/>
+  </joint>
+  <joint name="j_ball" type="spherical"><parent link="root"/><child link="l_ball"/></joint>
+  <joint name="j_planar" type="planar"><parent link="root"/><child link="l_planar"/></joint>
+  <joint name="j_cont" type="continuous"><parent link="root"/><child link="l_cont"/></joint>
+</robot>"#;
+
+    let imp = import_urdf_str(urdf, &UrdfParseOptions::default(), &RobotImportOptions::default())
+        .expect("import ok");
+    assert_eq!(imp.model.links()[0].joint().kind(), JointKind::Free);
+    // DoF count: Free(6) + Rev(1) + Mim(1) + Ball(3) + Planar(3) + Cont(1) = 15.
+    assert_eq!(imp.model.dof_count(), 15);
+    // qpos count: Free(7) + Rev(1) + Mim(1) + Ball(4) + Planar(3) + Cont(1) = 17.
+    assert_eq!(imp.model.qpos_count(), 17);
+    let rev_idx = imp.joint_link_by_name["j_rev"];
+    let mim_idx = imp.joint_link_by_name["j_mim"];
+    assert_eq!(imp.model.links()[rev_idx].joint().dynamics().damping(), 0.3);
+    assert_eq!(
+        imp.model.links()[rev_idx].joint().dynamics().frictionloss(),
+        0.4
+    );
+    assert!(imp.model.links()[imp.joint_link_by_name["j_cont"]].joint().limits().is_none());
+    assert_eq!(imp.equalities.constraints().len(), 1);
+    assert_eq!(
+        imp.equalities.constraints()[0],
+        EqualityConstraint::JointPoly {
+            link_a: mim_idx,
+            link_b: Some(rev_idx),
+            coeffs: [0.25, -1.5, 0.0, 0.0, 0.0],
+            ref0: 0.0,
+            ref1: 0.0,
+        }
+    );
+
+    // Exact parity between URDF runtime fusestatic and unitree_g1_29dof_welded() torso_link!
+    let g1_torso_urdf = r#"
+<robot name="g1_torso_subset">
+  <link name="torso_link">
+    <inertial>
+      <origin xyz="0.000931 0.000346 0.15082" rpy="0 0 0"/>
+      <mass value="6.78"/>
+      <inertia ixx="0.05905" ixy="3.3302e-5" ixz="-0.0017715" iyy="0.047014" iyz="-2.2399e-5" izz="0.025652"/>
+    </inertial>
+  </link>
+  <link name="logo_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.001"/>
+      <inertia ixx="1e-7" ixy="0" ixz="0" iyy="1e-7" iyz="0" izz="1e-7"/>
+    </inertial>
+  </link>
+  <link name="head_link">
+    <inertial>
+      <origin xyz="0.005267 0.000299 0.449869" rpy="0 0 0"/>
+      <mass value="1.036"/>
+      <inertia ixx="0.004085051" ixy="-2.543E-06" ixz="-6.9455E-05" iyy="0.004185212" iyz="-3.726E-06" izz="0.001807911"/>
+    </inertial>
+  </link>
+  <link name="imu_in_torso"/>
+  <joint name="logo_joint" type="fixed">
+    <origin xyz="0.0039635 0 -0.044" rpy="0 0 0"/>
+    <parent link="torso_link"/><child link="logo_link"/>
+  </joint>
+  <joint name="head_joint" type="fixed">
+    <origin xyz="0.0039635 0 -0.044" rpy="0 0 0"/>
+    <parent link="torso_link"/><child link="head_link"/>
+  </joint>
+  <joint name="imu_in_torso_joint" type="fixed">
+    <origin xyz="-0.03959 -0.00224 0.14792" rpy="0 0 0"/>
+    <parent link="torso_link"/><child link="imu_in_torso"/>
+  </joint>
+</robot>"#;
+    let torso_imp = import_urdf_str(
+        g1_torso_urdf,
+        &UrdfParseOptions::default(),
+        &RobotImportOptions::default(),
+    )
+    .expect("torso weld");
+    let catalog_welded = unitree_g1_29dof_welded().expect("g1 welded");
+    let cat_torso = catalog_welded.model().links()[15].inertia();
+    let imp_torso = torso_imp.model.links()[0].inertia();
+    assert!((cat_torso.mass() - imp_torso.mass()).abs() < 1.0e-15);
+    assert!((cat_torso.center_of_mass() - imp_torso.center_of_mass()).norm() < 1.0e-15);
+    for k in 0..9 {
+        assert!((cat_torso.inertia_com().m[k] - imp_torso.inertia_com().m[k]).abs() < 1.0e-15);
+    }
+}
+
+#[test]
+fn mjcf_lowering_inertiafromgeom_mesh_and_fail_closed_repair_policy() {
+    // 1. MJCF with inertiafromgeom primitives + inline exact mesh + direct/standard solref + actuator armature.
+    let mjcf = r#"
+<mujoco model="infer_and_contact">
+  <compiler angle="radian" inertiafromgeom="auto"/>
+  <asset>
+    <mesh name="unit_cube" inertia="exact"
+      vertex="-0.5 -0.5 -0.5  0.5 -0.5 -0.5  0.5 0.5 -0.5  -0.5 0.5 -0.5  -0.5 -0.5 0.5  0.5 -0.5 0.5  0.5 0.5 0.5  -0.5 0.5 0.5"
+      face="0 2 1  0 3 2  4 5 6  4 6 7  0 1 5  0 5 4  2 3 7  2 7 6  0 4 7  0 7 3  1 2 6  1 6 5"/>
+  </asset>
+  <worldbody>
+    <geom name="ground" type="plane" size="0 0 0.1"/>
+    <body name="cube_body" pos="0 0 1" gravcomp="1.0">
+      <freejoint name="root_j"/>
+      <geom name="cube_g" type="mesh" mesh="unit_cube" density="500"/>
+      <body name="cap_body" pos="0 0 0.5">
+        <joint name="j1" type="hinge" axis="0 1 0" range="-1 1" armature="0.05" damping="0.2" stiffness="4.0" frictionloss="0.1" actuatorgravcomp="true"/>
+        <geom name="cap_g" type="capsule" size="0.1 0.3" density="1000"/>
+      </body>
+    </body>
+  </worldbody>
+  <contact>
+    <pair name="p_direct" geom1="cube_g" geom2="ground" solref="-2500 -50"/>
+    <pair name="p_std" geom1="cap_g" geom2="ground" solref="0.015 0.8"/>
+    <exclude body1="cube_body" body2="cap_body"/>
+  </contact>
+  <actuator>
+    <motor name="m1" joint="j1" gear="3" armature="0.01"/>
+  </actuator>
+</mujoco>"#;
+
+    let imp = import_mjcf_str(mjcf, &MjcfParseOptions::default(), &RobotImportOptions::default())
+        .expect("mjcf lower ok");
+    assert_eq!(imp.receipt.inferred_inertias.len(), 2);
+    // Unit cube with density 500 -> mass = 500, I = 500 * (1 + 1) / 12 = 500/6.
+    let cube_i = imp.model.links()[0].inertia();
+    assert!((cube_i.mass() - 500.0).abs() < 1.0e-12);
+    assert!((cube_i.inertia_com().m[0] - 500.0 / 6.0).abs() < 1.0e-12);
+    assert_eq!(imp.model.links()[0].body_gravcomp(), 1.0);
+
+    // Check exact capsule inertia: r=0.1, h=0.3, L=0.6, rho=1000.
+    let pi = core::f64::consts::PI;
+    let r = 0.1_f64;
+    let h = 0.3_f64;
+    let m_c = 1000.0 * pi * r * r * (2.0 * h);
+    let m_s = 1000.0 * (4.0 * pi / 3.0) * r * r * r;
+    let iz_exp = 0.5 * m_c * r * r + 0.4 * m_s * r * r;
+    let it_exp =
+        m_c * (0.25 * r * r + (2.0 * h) * (2.0 * h) / 12.0) + m_s * (0.4 * r * r + 0.75 * r * h + h * h);
+    let cap_i = imp.model.links()[1].inertia();
+    assert!((cap_i.mass() - (m_c + m_s)).abs() < 1.0e-12);
+    assert!((cap_i.inertia_com().m[0] - it_exp).abs() < 1.0e-12);
+    assert!((cap_i.inertia_com().m[8] - iz_exp).abs() < 1.0e-12);
+
+    // Reflected actuator armature: 0.05 + 0.01 * 3^2 = 0.14!
+    let j1 = imp.model.links()[1].joint();
+    assert!((j1.effective_armature() - 0.14).abs() < 1.0e-15);
+    assert!(j1.act_gravcomp());
+
+    // Typed ComplianceParam from sign-dependent solref.
+    assert!(matches!(
+        imp.contact_pairs[0].compliance,
+        ComplianceParam::DirectStiffnessDamping { k, c }
+            if (k.value() - 2500.0).abs() < 1e-12 && (c.value() - 50.0).abs() < 1e-12
+    ));
+    assert!(matches!(
+        imp.contact_pairs[1].compliance,
+        ComplianceParam::TimeConstDampRatio { tau_s, zeta }
+            if (tau_s.value() - 0.015).abs() < 1e-12 && (zeta.value() - 0.8).abs() < 1e-12
+    ));
+
+    // inertiafromgeom = False refuses missing <inertial>.
+    let err = import_mjcf_str(
+        mjcf,
+        &MjcfParseOptions::default(),
+        &RobotImportOptions {
+            inertia_from_geom: Some(InertiaFromGeom::False),
+            ..RobotImportOptions::default()
+        },
+    )
+    .expect_err("must refuse missing inertial");
+    assert!(matches!(err, ImportError::MissingInertial { .. }));
+
+    // 2. Caller-supplied URDF mesh inertia via options.meshes + package:// URI.
+    let mesh_urdf = r#"
+<robot name="mesh_bot">
+  <link name="box_link">
+    <collision><geometry><mesh filename="package://demo/cube.stl" scale="2 1 1"/></geometry></collision>
+  </link>
+</robot>"#;
+    let mut popts = UrdfParseOptions::default();
+    popts
+        .package_roots
+        .insert("demo".to_string(), PathBuf::from("/assets/demo"));
+    let mut meshes = BTreeMap::new();
+    meshes.insert(
+        "cube".to_string(),
+        TriangleMeshData {
+            vertices: vec![
+                [-0.5, -0.5, -0.5],
+                [0.5, -0.5, -0.5],
+                [0.5, 0.5, -0.5],
+                [-0.5, 0.5, -0.5],
+                [-0.5, -0.5, 0.5],
+                [0.5, -0.5, 0.5],
+                [0.5, 0.5, 0.5],
+                [-0.5, 0.5, 0.5],
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [2, 3, 7],
+                [2, 7, 6],
+                [0, 4, 7],
+                [0, 7, 3],
+                [1, 2, 6],
+                [1, 6, 5],
+            ],
+        },
+    );
+    let mimp = import_urdf_str(
+        mesh_urdf,
+        &popts,
+        &RobotImportOptions {
+            meshes,
+            default_density_kg_m3: 100.0,
+            mesh_inertia_mode: MeshInertiaMode::Exact,
+            ..RobotImportOptions::default()
+        },
+    )
+    .expect("urdf mesh inertia");
+    assert!((mimp.model.links()[0].inertia().mass() - 200.0).abs() < 1.0e-12);
+
+    // 3. G0 Fail-closed anti-silent-repair inertia policy:
+    //    EVEN with XML <compiler balanceinertia="true"/>, default Refuse MUST FAIL!
+    let bad_urdf = r#"
+<robot name="bad_inertia">
+  <mujoco><compiler balanceinertia="true"/></mujoco>
+  <link name="bad_link">
+    <inertial>
+      <mass value="2.0"/>
+      <inertia ixx="1.0" ixy="0" ixz="0" iyy="1.0" iyz="0" izz="5.0"/>
+    </inertial>
+  </link>
+</robot>"#;
+    let refused = import_urdf_str(
+        bad_urdf,
+        &UrdfParseOptions::default(),
+        &RobotImportOptions::default(),
+    )
+    .expect_err("bad triangle inertia must refuse by default");
+    assert!(matches!(
+        refused,
+        ImportError::InvalidInertiaTriangle { ref link, .. } if link == "bad_link"
+    ));
+
+    // Opt-in BalanceToMean repairs to mean = 7/3 and downgrades authority to Estimated!
+    let repaired = import_urdf_str(
+        bad_urdf,
+        &UrdfParseOptions::default(),
+        &RobotImportOptions {
+            inertia_repair: InertiaRepairPolicy::BalanceToMean,
+            ..RobotImportOptions::default()
+        },
+    )
+    .expect("BalanceToMean opt-in repairs");
+    let mean = 7.0 / 3.0;
+    assert!((repaired.model.links()[0].inertia().inertia_com().m[0] - mean).abs() < 1.0e-14);
+    assert_eq!(repaired.receipt.repaired_inertias.len(), 1);
+    assert_eq!(repaired.receipt.repaired_inertias[0].policy, "BalanceToMean");
+    assert!(repaired.receipt.authority.is_estimated());
+    assert_eq!(repaired.receipt.authority.color_rank(), ColorRank::Estimated);
+    assert!(matches!(
+        repaired.receipt.authority,
+        ImportAuthority::Estimated { ref reasons } if !reasons.is_empty()
+    ));
+
+    // Negative trace still refuses even under BalanceToMean.
+    let neg_urdf = r#"
+<robot name="neg_inertia">
+  <link name="neg_link">
+    <inertial>
+      <mass value="1.0"/>
+      <inertia ixx="-3.0" ixy="0" ixz="0" iyy="-2.0" iyz="0" izz="1.0"/>
+    </inertial>
+  </link>
+</robot>"#;
+    assert!(matches!(
+        import_urdf_str(
+            neg_urdf,
+            &UrdfParseOptions::default(),
+            &RobotImportOptions {
+                inertia_repair: InertiaRepairPolicy::BalanceToMean,
+                ..RobotImportOptions::default()
+            },
+        ),
+        Err(ImportError::NonPositiveInertia { .. })
+    ));
+}

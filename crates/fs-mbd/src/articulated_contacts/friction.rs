@@ -12,6 +12,10 @@ pub mod constrained;
 /// Directional friction with the same native articulated contact mechanics.
 pub mod elliptic;
 
+/// Tangential/spin contact surface velocities (`surfacevel[3]` and 6D per-geom)
+/// with exact first-law energy accounting via `apply_with_source_work`.
+pub mod surfacevel;
+
 use super::{
     ArticulatedContactError, ArticulatedContactSystem, ContactCounterpart, ContactSystem,
     EventResponse, EventWorkspace, LinkContactPoint, Prepared, finite, poll,

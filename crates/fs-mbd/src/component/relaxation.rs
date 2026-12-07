@@ -82,8 +82,8 @@
 //! the moving geometry) are unchanged by the wrapping.
 
 use core::num::NonZeroUsize;
-use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
@@ -371,7 +371,7 @@ pub struct RelaxationNetwork {
     /// The body torque ports, in the order of their ports.
     torques: Vec<super::TorquePort>,
     ports: Vec<PortSpec>,
-    scratch: RefCell<RelaxationComponentScratch>,
+    scratch: Mutex<RelaxationComponentScratch>,
 }
 
 impl core::fmt::Debug for RelaxationNetwork {
@@ -402,7 +402,7 @@ impl Clone for RelaxationNetwork {
             temperature_input: self.temperature_input,
             torques: self.torques.clone(),
             ports: self.ports.clone(),
-            scratch: RefCell::new(RelaxationComponentScratch::default()),
+            scratch: Mutex::new(RelaxationComponentScratch::default()),
         }
     }
 }
@@ -471,7 +471,7 @@ impl RelaxationNetwork {
             temperature_input: 0,
             torques: Vec::new(),
             ports,
-            scratch: RefCell::new(RelaxationComponentScratch::default()),
+            scratch: Mutex::new(RelaxationComponentScratch::default()),
         })
     }
 
@@ -1029,7 +1029,7 @@ impl Component for RelaxationNetwork {
                 return Err(RelaxationNetworkRefusal::Temperature { connector, kelvin });
             }
         }
-        let mut scratch_guard = self.scratch.borrow_mut();
+        let mut scratch_guard = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
         let scratch = &mut *scratch_guard;
         super::held_wrenches_into(bodies, &self.torques, inputs, &mut scratch.wrenches);
         let summary = self.step_into(old, inputs, dt_s, scratch, cx)?;

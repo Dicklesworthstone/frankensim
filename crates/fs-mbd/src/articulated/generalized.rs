@@ -12,9 +12,9 @@
 
 use super::{
     ArticulatedError, ArticulatedModel, BaseState, FreeFloatingBaseState, Kinematics,
-    forward_kinematics, inverse_dynamics, mat6_add, mat6_apply_twist, require_len,
-    twist_from_array, validate_mat6, validate_slice, validate_twist, validate_vec3,
-    validate_wrench,
+    forward_kinematics, inverse_dynamics, require_len,
+    tree_sparse::{TreeBoundary, TreeSparseMatrix, crba_from_transforms},
+    twist_from_array, validate_slice, validate_twist, validate_vec3, validate_wrench,
 };
 use core::fmt;
 use fs_ga::{GaError, Mat6, Se3, Twist, Vec3, Wrench};
@@ -273,10 +273,10 @@ pub fn free_floating_terms(
         if i % 64 == 0 {
             poll(&mut cancelled)?;
         }
-        let coordinate = model.dof_index(i).map_or(0.0, |dof| joint_position[dof]);
-        let parent_from_child = link
-            .parent_from_child_zero()
-            .compose(link.joint().motion(coordinate)?)?;
+        let (joint_motion, subspace) = link
+            .joint()
+            .eval_pose_and_subspace(i, model.link_qpos(i, joint_position))?;
+        let parent_from_child = link.parent_from_child_zero().compose(joint_motion)?;
         x_up[i] = parent_from_child.inverse()?.adjoint();
         let mut jacobian = vec![Twist::zero(); columns];
         if let Some(parent) = link.parent() {
@@ -291,7 +291,9 @@ pub fn free_floating_terms(
             }
         }
         if let Some(dof) = model.dof_index(i) {
-            jacobian[6 + dof] = link.joint().motion_subspace();
+            for k in 0..subspace.nv {
+                jacobian[6 + dof + k] = subspace.cols[k];
+            }
         }
         for column in &jacobian {
             validate_twist(*column, "generalized.body_jacobian")?;
@@ -299,57 +301,25 @@ pub fn free_floating_terms(
         jacobians.push(jacobian);
         composite.push(link.inertia().matrix()?);
     }
+    let pattern = model.tree_sparsity(TreeBoundary::FreeFloating, columns * (columns + 1) / 2)?;
+    let mut sparse_mass = TreeSparseMatrix::new(&pattern);
+    crba_from_transforms(
+        model,
+        joint_position,
+        &x_up,
+        &mut composite,
+        &mut sparse_mass,
+        || poll(&mut cancelled),
+    )?;
+    // The explicit coupling API still returns dense rows to its existing callers.
     let mut mass = vec![vec![0.0; columns]; columns];
-    for i in (0..links).rev() {
-        if i % 64 == 0 {
-            poll(&mut cancelled)?;
+    for (i, (&start, &count)) in pattern.row_adr().iter().zip(pattern.row_nnz()).enumerate() {
+        for address in start..start + count {
+            let j = pattern.col_ind()[address];
+            let value = sparse_mass.values()[address];
+            mass[i][j] = value;
+            mass[j][i] = value;
         }
-        if let Some(dof) = model.dof_index(i) {
-            let column = 6 + dof;
-            let mut force =
-                mat6_apply_twist(&composite[i], model.links()[i].joint().motion_subspace());
-            mass[column][column] = force.pairing(model.links()[i].joint().motion_subspace());
-            let mut current = i;
-            loop {
-                force = x_up[current].transpose().apply_wrench(force);
-                match model.links()[current].parent() {
-                    Some(parent) => {
-                        if let Some(parent_dof) = model.dof_index(parent) {
-                            let value =
-                                force.pairing(model.links()[parent].joint().motion_subspace());
-                            mass[6 + parent_dof][column] = value;
-                            mass[column][6 + parent_dof] = value;
-                        }
-                        current = parent;
-                    }
-                    None => break,
-                }
-            }
-            for (row, value) in force.to_array().into_iter().enumerate() {
-                mass[row][column] = value;
-                mass[column][row] = value;
-            }
-        }
-        let transformed = x_up[i].transpose().compose(composite[i]).compose(x_up[i]);
-        validate_mat6(&transformed, "generalized.composite_inertia")?;
-        if let Some(parent) = model.links()[i].parent() {
-            composite[parent] = mat6_add(&composite[parent], &transformed);
-            validate_mat6(&composite[parent], "generalized.composite_sum")?;
-        } else {
-            for row in 0..6 {
-                for column in 0..=row {
-                    // Both evaluations are the same symmetric bilinear form;
-                    // remove only its matrix-product rounding asymmetry.
-                    let value = 0.5 * transformed.m[6 * row + column]
-                        + 0.5 * transformed.m[6 * column + row];
-                    mass[row][column] = value;
-                    mass[column][row] = value;
-                }
-            }
-        }
-    }
-    for row in &mass {
-        validate_slice(row, "generalized.mass")?;
     }
     let mut bias = x_up[0]
         .transpose()

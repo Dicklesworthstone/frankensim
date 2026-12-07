@@ -20,12 +20,14 @@ fs-math = { path = "../fs-math" }
 fs-modal = { path = "../fs-modal" }
 fs-phs = { path = "../fs-phs" }
 fs-ports = { path = "../fs-ports" }
+fs-simd = { path = "../fs-simd" }
 fs-solver = { path = "../fs-solver", default-features = false }
 fs-time = { path = "../fs-time" }
 fs-tribo = { path = "../fs-tribo" }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }
+fs-blake3 = { path = "../fs-blake3" }
 fs-evidence = { path = "../fs-evidence" }
 fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb" }

@@ -2853,9 +2853,13 @@ a dynamic, contact, grasp-stability, or force-closure result.
   receipts plus algebraic impulse balance, floating-point linear-momentum
   change, and paired kinetic/work accounting. It does not infer that the two
   declared points coincide or constitute a physical contact.
-- `Wrench` carries a constant world-frame force and declared-body-frame torque
-  for one step. `Gravity` is a validated uniform world-frame acceleration with
-  a private field and `acceleration_world()` getter.
+- `Wrench` holds a world-frame force and a body-frame torque about the center of
+  mass for one step. `from_world_force_body_torque` accepts these frames
+  directly. `from_world_wrench` and `from_body_wrench` convert same-frame
+  inputs at a supplied body-to-world orientation without shifting the torque
+  reference point. `fs_ga::Wrench` expresses both components in the same frame.
+  `Gravity` is a validated uniform world-frame acceleration with a private field
+  and `acceleration_world()` getter.
 - `RigidBodyIntegrator::step` returns a `StepReceipt` with the before/after
   states and diagnostics. Translation uses the midpoint linear momentum under
   the constant total force. Body angular momentum solves implicit midpoint for
