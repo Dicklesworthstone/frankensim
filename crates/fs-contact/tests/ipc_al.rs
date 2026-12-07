@@ -1,0 +1,1296 @@
+//! Gauntlet G0/G2/G3 integration tests for opt-in `[M]` Moonshot barrier-free
+//! Augmented Lagrangian IPC (`feature = "ipc-al"`, `bead frankensim-mujoco-robotics-k6d9k.39`).
+
+#![cfg(feature = "ipc-al")]
+#![forbid(unsafe_code)]
+
+use core::f64::consts::PI;
+
+use fs_contact::ipc_al::{
+    ActiveContactPair, CcdGapMode, ContactPair, DEFAULT_DELTA_CAP_M, DEFAULT_FRICTION_V_EPS_MPS,
+    FlexDim, FrictionRegularization, IPC_AL_NO_CLAIM_CONTRACT, IpcAlConfig, IpcAlError, IpcAlState,
+    IpcAlStepParams, IpcAlWarmStart, ParentJointKind, ParentJointSpec, RigidGeom, RodEdgeSpec,
+    SmoothElasticModel, VertexAttachment, ZeroElasticModel, advance_point_no_fma, ccd_advance_pair,
+    decayed_penalty_scale, deduplicate_seam_pairs, evaluate_pair_gap, friction_mollifier_f1,
+    merge_active_set, pair_ccd_standoff, pair_standoff, rod_twist_torque,
+    segment_rigid_geom_distance, step_al_ipc, update_dual_multipliers, validate_vertex_attachments,
+};
+use fs_math::det;
+use fs_sparse::Coo;
+
+fn vsub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn vnorm(a: [f64; 3]) -> f64 {
+    det::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+}
+
+/// Hookean spring network with exact Gauss--Newton PSD tangent stiffness.
+struct SpringNetwork {
+    springs: Vec<(usize, usize, f64, f64)>,
+}
+
+impl SmoothElasticModel for SpringNetwork {
+    fn accumulate_elastic(
+        &self,
+        positions: &[[f64; 3]],
+        vert_to_dof: &[Option<usize>],
+        energy: &mut f64,
+        grad: &mut [f64],
+        hess_coo: &mut Coo,
+    ) {
+        for &(a, b, rest_len, stiffness) in &self.springs {
+            let diff = vsub(positions[b], positions[a]);
+            let cur_len = vnorm(diff);
+            if rest_len == 0.0_f64 {
+                *energy += 0.5_f64 * stiffness * (cur_len * cur_len);
+                for (p, sp) in [(a, -1.0_f64), (b, 1.0_f64)] {
+                    let Some(bp) = vert_to_dof[p] else {
+                        continue;
+                    };
+                    for (k, &dk) in diff.iter().enumerate() {
+                        grad[bp + k] += sp * stiffness * dk;
+                    }
+                    for (q, sq) in [(a, -1.0_f64), (b, 1.0_f64)] {
+                        let Some(bq) = vert_to_dof[q] else {
+                            continue;
+                        };
+                        let val = sp * sq * stiffness;
+                        for k in 0..3 {
+                            hess_coo.push(bp + k, bq + k, val);
+                        }
+                    }
+                }
+                continue;
+            }
+            if cur_len < 1.0e-12_f64 {
+                continue;
+            }
+            let dir = [diff[0] / cur_len, diff[1] / cur_len, diff[2] / cur_len];
+            let stretch = cur_len - rest_len;
+            *energy += 0.5_f64 * stiffness * (stretch * stretch);
+            let kt = (stiffness * stretch / cur_len).max(0.0_f64);
+            let k_axial_diff = stiffness - kt;
+            for (p, sp) in [(a, -1.0_f64), (b, 1.0_f64)] {
+                let Some(bp) = vert_to_dof[p] else {
+                    continue;
+                };
+                for (k, &dk) in dir.iter().enumerate() {
+                    grad[bp + k] += sp * stiffness * stretch * dk;
+                }
+                for (q, sq) in [(a, -1.0_f64), (b, 1.0_f64)] {
+                    let Some(bq) = vert_to_dof[q] else {
+                        continue;
+                    };
+                    let s_pq = sp * sq;
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            let diag_term = if r == c { kt } else { 0.0_f64 };
+                            let kij = k_axial_diff * (dir[r] * dir[c]) + diag_term;
+                            if kij != 0.0_f64 {
+                                hess_coo.push(bp + r, bq + c, s_pq * kij);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Hooked discrete Euler--Bernoulli cantilever beam model for the snap-fit latch test.
+struct HookedCantileverModel {
+    seg_len: f64,
+    z_profile: [f64; 5],
+    k_axial: f64,
+    k_bend: f64,
+}
+
+impl SmoothElasticModel for HookedCantileverModel {
+    fn accumulate_elastic(
+        &self,
+        positions: &[[f64; 3]],
+        vert_to_dof: &[Option<usize>],
+        energy: &mut f64,
+        grad: &mut [f64],
+        hess_coo: &mut Coo,
+    ) {
+        let n = self.z_profile.len();
+        for i in 0..(n - 1) {
+            let a = i;
+            let b = i + 1;
+            let dx = positions[b][0] - positions[a][0] - self.seg_len;
+            let dy = positions[b][1] - positions[a][1];
+            *energy += 0.5_f64 * self.k_axial * (dx * dx + dy * dy);
+            for (p, sp) in [(a, -1.0_f64), (b, 1.0_f64)] {
+                let Some(bp) = vert_to_dof[p] else {
+                    continue;
+                };
+                grad[bp] += sp * self.k_axial * dx;
+                grad[bp + 1] += sp * self.k_axial * dy;
+                for (q, sq) in [(a, -1.0_f64), (b, 1.0_f64)] {
+                    let Some(bq) = vert_to_dof[q] else {
+                        continue;
+                    };
+                    let val = sp * sq * self.k_axial;
+                    hess_coo.push(bp, bq, val);
+                    hess_coo.push(bp + 1, bq + 1, val);
+                }
+            }
+        }
+        let w: [f64; 5] = core::array::from_fn(|i| positions[i][2] - self.z_profile[i]);
+        // Clamped root slope constraint w[1] - w[0] = 0.
+        let k_root = 4.0_f64 * self.k_bend;
+        let root_slope = w[1] - w[0];
+        *energy += 0.5_f64 * k_root * (root_slope * root_slope);
+        if let Some(b1) = vert_to_dof[1] {
+            grad[b1 + 2] += k_root * root_slope;
+            hess_coo.push(b1 + 2, b1 + 2, k_root);
+        }
+        // Interior discrete bending curvature w[i - 1] - 2 w[i] + w[i + 1] = 0.
+        for i in 1..(n - 1) {
+            let curv = w[i - 1] - 2.0_f64 * w[i] + w[i + 1];
+            *energy += 0.5_f64 * self.k_bend * (curv * curv);
+            let stencil = [(i - 1, 1.0_f64), (i, -2.0_f64), (i + 1, 1.0_f64)];
+            for (p, wp) in stencil {
+                let Some(bp) = vert_to_dof[p] else {
+                    continue;
+                };
+                grad[bp + 2] += self.k_bend * wp * curv;
+                for (q, wq) in stencil {
+                    let Some(bq) = vert_to_dof[q] else {
+                        continue;
+                    };
+                    hess_coo.push(bp + 2, bq + 2, self.k_bend * (wp * wq));
+                }
+            }
+        }
+    }
+}
+
+fn slide_pinned(body_id: usize, joint_id: usize) -> VertexAttachment {
+    VertexAttachment::Pinned {
+        body_id,
+        parent_chain: vec![ParentJointSpec {
+            joint_id,
+            kind: ParentJointKind::Slide,
+        }],
+    }
+}
+
+fn static_pinned(body_id: usize) -> VertexAttachment {
+    VertexAttachment::Pinned {
+        body_id,
+        parent_chain: vec![ParentJointSpec {
+            joint_id: 0,
+            kind: ParentJointKind::Static,
+        }],
+    }
+}
+
+#[test]
+fn g2_1d_cable_crossing_midsurface_and_physical_standoff() {
+    let r = 0.0025_f64;
+    let delta = 2.0_f64 * r;
+    let model = SpringNetwork {
+        springs: vec![
+            (0, 1, 0.0_f64, 200.0_f64),
+            (1, 2, 0.0_f64, 200.0_f64),
+            (3, 4, 0.0_f64, 200.0_f64),
+            (4, 5, 0.0_f64, 200.0_f64),
+        ],
+    };
+    let body_ids = [0_usize, 0, 0, 1, 1, 1];
+    let body_dims = [FlexDim::Rod1D, FlexDim::Rod1D];
+    let masses = [0.0_f64, 0.005_f64, 0.0_f64, 0.0_f64, 0.005_f64, 0.0_f64];
+    let radii = [r; 6];
+    let attachments = [
+        slide_pinned(1, 1),
+        VertexAttachment::FreeWorld,
+        slide_pinned(2, 2),
+        slide_pinned(3, 3),
+        VertexAttachment::FreeWorld,
+        slide_pinned(4, 4),
+    ];
+    let candidates = [
+        ContactPair::EdgeEdge {
+            edge_a: [0, 1],
+            edge_b: [3, 4],
+        },
+        ContactPair::EdgeEdge {
+            edge_a: [0, 1],
+            edge_b: [4, 5],
+        },
+        ContactPair::EdgeEdge {
+            edge_a: [1, 2],
+            edge_b: [3, 4],
+        },
+        ContactPair::EdgeEdge {
+            edge_a: [1, 2],
+            edge_b: [4, 5],
+        },
+    ];
+    let f_ext = [
+        [0.0_f64; 3],
+        [0.0_f64, 0.0_f64, -0.8_f64],
+        [0.0_f64; 3],
+        [0.0_f64; 3],
+        [0.0_f64, 0.0_f64, 0.8_f64],
+        [0.0_f64; 3],
+    ];
+
+    for (mode, cushion) in [
+        (CcdGapMode::Midsurface, 0.0_f64),
+        (CcdGapMode::PhysicalRodSurface, 1.0e-4_f64),
+    ] {
+        let cfg = IpcAlConfig {
+            omega_sq: 5.0e6_f64,
+            ccd_gap_mode: mode,
+            rod_al_cushion_m: cushion,
+            max_outer_iters: 14,
+            condim: 1,
+            ..IpcAlConfig::default()
+        };
+        assert!(
+            (pair_standoff(candidates[0], &radii, &body_ids, &body_dims, &cfg) - (delta + cushion))
+                .abs()
+                <= 1.0e-15_f64
+        );
+
+        let mut x = [
+            [-0.04_f64, 0.0_f64, 0.004_f64],
+            [0.0_f64, 0.0_f64, 0.004_f64],
+            [0.04_f64, 0.0_f64, 0.004_f64],
+            [0.0_f64, -0.04_f64, -0.004_f64],
+            [0.0_f64, 0.0_f64, -0.004_f64],
+            [0.0_f64, 0.04_f64, -0.004_f64],
+        ];
+        let mut v = [[0.0_f64; 3]; 6];
+        let mut state = IpcAlState::new(6);
+        let mut saw_seam_dedup = false;
+
+        for step in 0..40_usize {
+            let z_pull = 0.004_f64 - 0.00018_f64 * ((step + 1) as f64);
+            let mut targets = x;
+            targets[0][2] = z_pull;
+            targets[2][2] = z_pull;
+            targets[3][2] = -z_pull;
+            targets[5][2] = -z_pull;
+
+            let params = IpcAlStepParams {
+                body_ids: &body_ids,
+                body_dims: &body_dims,
+                masses: &masses,
+                radii: &radii,
+                attachments: &attachments,
+                geoms: &[],
+                candidates: &candidates,
+                pinned_targets: Some(&targets),
+                external_forces: Some(&f_ext),
+                vertex_damping: 0.0_f64,
+                rod_edges: &[],
+                rod_twist_damping: 0.0_f64,
+                dt: 0.001_f64,
+                config: &cfg,
+            };
+            let rep = step_al_ipc(
+                &model,
+                &params,
+                &mut x,
+                &mut v,
+                &mut [],
+                &mut [],
+                &mut state,
+            )
+            .expect("cable crossing step");
+            assert!(
+                rep.min_ccd_gap_m > 0.0_f64,
+                "mode={mode:?} step={step}: min_ccd_gap_m={} <= 0",
+                rep.min_ccd_gap_m
+            );
+            assert!(
+                rep.min_geom_dist_m >= delta - 2.0e-4_f64,
+                "mode={mode:?} step={step}: centerline distance {} violated r1+r2={delta}",
+                rep.min_geom_dist_m
+            );
+            if rep.deduped_duplicates == 3 {
+                saw_seam_dedup = true;
+            }
+            assert_eq!(rep.active_pairs, 4, "all 4 duplicates retained for CCD");
+        }
+        assert!(
+            saw_seam_dedup,
+            "4 crossing edges should dedup to 1 live rep"
+        );
+        assert!(
+            x[0][2] < x[3][2],
+            "pinned endpoints must pull past each other"
+        );
+        assert!(
+            x[1][2] > x[4][2],
+            "cable centers must not cross through each other"
+        );
+    }
+}
+
+#[test]
+fn g2_1d_overhand_knot_tightening_self_contact() {
+    let r = 0.002_f64;
+    let delta = 2.0_f64 * r;
+    let n_v = 13_usize;
+    let mut x = vec![[0.0_f64; 3]; n_v];
+    for (i, slot) in x.iter_mut().enumerate().take(n_v - 1).skip(1) {
+        let u = ((i - 1) as f64) / ((n_v - 3) as f64);
+        let t = -2.5_f64 + 5.0_f64 * u;
+        *slot = [
+            0.014_f64 * (det::sin(t) + 1.8_f64 * det::sin(2.0_f64 * t)),
+            0.014_f64 * (det::cos(t) - 1.8_f64 * det::cos(2.0_f64 * t)),
+            0.007_f64 * det::sin(3.0_f64 * t),
+        ];
+    }
+    x[0] = [x[1][0] - 0.02_f64, x[1][1], x[1][2]];
+    x[n_v - 1] = [x[n_v - 2][0] + 0.02_f64, x[n_v - 2][1], x[n_v - 2][2]];
+
+    let mut springs = Vec::new();
+    for i in 0..(n_v - 1) {
+        let rest_len = vnorm(vsub(x[i + 1], x[i]));
+        springs.push((i, i + 1, rest_len, 180.0_f64));
+    }
+    let model = SpringNetwork { springs };
+
+    let mut candidates = Vec::new();
+    for i in 0..(n_v - 1) {
+        for j in (i + 2)..(n_v - 1) {
+            candidates.push(ContactPair::EdgeEdge {
+                edge_a: [i, i + 1],
+                edge_b: [j, j + 1],
+            });
+        }
+    }
+    let body_ids = vec![0_usize; n_v];
+    let body_dims = [FlexDim::Rod1D];
+    let mut masses = vec![0.003_f64; n_v];
+    masses[0] = 0.0_f64;
+    masses[n_v - 1] = 0.0_f64;
+    let radii = vec![r; n_v];
+    let mut attachments = vec![VertexAttachment::FreeWorld; n_v];
+    attachments[0] = slide_pinned(1, 1);
+    attachments[n_v - 1] = slide_pinned(2, 2);
+
+    let cfg = IpcAlConfig {
+        omega_sq: 2.0e6_f64,
+        ccd_gap_mode: CcdGapMode::Midsurface,
+        max_outer_iters: 10,
+        condim: 1,
+        ..IpcAlConfig::default()
+    };
+    let mut v = vec![[0.0_f64; 3]; n_v];
+    let mut state = IpcAlState::new(n_v);
+    let span0 = x[n_v - 1][0] - x[0][0];
+    let mut min_cl = f64::INFINITY;
+    let mut peak_lambda = 0.0_f64;
+
+    for step in 0..45_usize {
+        let mut targets = x.clone();
+        targets[0][0] -= 0.0007_f64;
+        targets[n_v - 1][0] += 0.0007_f64;
+        let params = IpcAlStepParams {
+            body_ids: &body_ids,
+            body_dims: &body_dims,
+            masses: &masses,
+            radii: &radii,
+            attachments: &attachments,
+            geoms: &[],
+            candidates: &candidates,
+            pinned_targets: Some(&targets),
+            external_forces: None,
+            vertex_damping: 0.08_f64,
+            rod_edges: &[],
+            rod_twist_damping: 0.0_f64,
+            dt: 0.001_f64,
+            config: &cfg,
+        };
+        let rep = step_al_ipc(
+            &model,
+            &params,
+            &mut x,
+            &mut v,
+            &mut [],
+            &mut [],
+            &mut state,
+        )
+        .expect("overhand knot step");
+        assert!(
+            rep.min_ccd_gap_m > 0.0_f64,
+            "knot step {step} interpenetrated: {}",
+            rep.min_ccd_gap_m
+        );
+        min_cl = min_cl.min(rep.min_geom_dist_m);
+        peak_lambda = peak_lambda.max(rep.total_lambda);
+    }
+    let span1 = x[n_v - 1][0] - x[0][0];
+    assert!(span1 > span0 + 0.05_f64, "tails must tighten knot");
+    assert!(
+        min_cl >= 0.9_f64 * delta,
+        "knot collapsed below physical diameter: {min_cl} vs {delta}"
+    );
+    assert!(
+        peak_lambda > 0.1_f64,
+        "knot self-contact must develop positive normal load, got {peak_lambda}"
+    );
+}
+
+#[test]
+fn g2_1d_rod_rolling_and_twisting_under_oblique_floor_drag() {
+    let r = 0.005_f64;
+    let e_vec = [0.0_f64, 0.04_f64, 0.0_f64];
+    let floor_n = [0.0_f64, 0.0_f64, 1.0_f64];
+
+    // Direct sign check: dragging +y rod in +x yields floor friction f_t = (-1, 0, 0),
+    // which must produce positive +y axial torque (+r * 1.0) so the rod rolls in +x.
+    let tau_pos = rod_twist_torque(e_vec, floor_n, [-1.0_f64, 0.0_f64, 0.0_f64], r, 1.0_f64);
+    let tau_neg = rod_twist_torque(e_vec, floor_n, [-1.0_f64, 0.0_f64, 0.0_f64], r, -1.0_f64);
+    let tau_axial = rod_twist_torque(e_vec, floor_n, [0.0_f64, -1.0_f64, 0.0_f64], r, 1.0_f64);
+    assert!((tau_pos - r).abs() <= 1.0e-15_f64);
+    assert!((tau_neg + r).abs() <= 1.0e-15_f64);
+    assert!(tau_axial.abs() <= 1.0e-15_f64);
+
+    // Dynamic oblique floor drag of a circular solid-cylinder 1D rod.
+    let total_mass = 0.02_f64;
+    let half_mass = 0.5_f64 * total_mass;
+    let i_polar = 0.5_f64 * total_mass * r * r;
+    let g = 9.81_f64;
+    let speed0 = 0.2_f64;
+    let angle = PI / 6.0_f64;
+    let vx0 = speed0 * det::cos(angle);
+    let vy0 = speed0 * det::sin(angle);
+
+    let model = SpringNetwork {
+        springs: vec![(0, 1, 0.04_f64, 2000.0_f64)],
+    };
+    let geoms = [RigidGeom::Plane {
+        point: [0.0_f64; 3],
+        normal: floor_n,
+    }];
+    let candidates = [ContactPair::EdgeGeom {
+        edge: [0, 1],
+        geom: 0,
+    }];
+    let body_ids = [0_usize, 0];
+    let body_dims = [FlexDim::Rod1D];
+    let masses = [half_mass, half_mass];
+    let radii = [r, r];
+    let attachments = [VertexAttachment::FreeWorld, VertexAttachment::FreeWorld];
+    let rod_edges = [RodEdgeSpec {
+        v0: 0,
+        v1: 1,
+        twist_dof: 0,
+        radius_m: r,
+        chain_sign: 1.0_f64,
+        polar_inertia: i_polar,
+    }];
+    let f_ext = [
+        [0.0_f64, 0.0_f64, -half_mass * g],
+        [0.0_f64, 0.0_f64, -half_mass * g],
+    ];
+    let cfg = IpcAlConfig {
+        omega_sq: 5.0e7_f64,
+        condim: 3,
+        friction_coeff: 0.5_f64,
+        friction_v_eps_mps: DEFAULT_FRICTION_V_EPS_MPS,
+        friction_regularization: FrictionRegularization::SmoothC1Mollifier,
+        max_outer_iters: 8,
+        ..IpcAlConfig::default()
+    };
+
+    let mut x = [[0.0_f64, -0.02_f64, r], [0.0_f64, 0.02_f64, r]];
+    let mut v = [[vx0, vy0, 0.0_f64], [vx0, vy0, 0.0_f64]];
+    let mut theta = [0.0_f64];
+    let mut theta_vel = [0.0_f64];
+    let mut state = IpcAlState::new(2);
+    let mut peak_torque = 0.0_f64;
+
+    for step in 0..200_usize {
+        let params = IpcAlStepParams {
+            body_ids: &body_ids,
+            body_dims: &body_dims,
+            masses: &masses,
+            radii: &radii,
+            attachments: &attachments,
+            geoms: &geoms,
+            candidates: &candidates,
+            pinned_targets: None,
+            external_forces: Some(&f_ext),
+            vertex_damping: 0.0_f64,
+            rod_edges: &rod_edges,
+            rod_twist_damping: 0.0_f64,
+            dt: 0.0005_f64,
+            config: &cfg,
+        };
+        let rep = step_al_ipc(
+            &model,
+            &params,
+            &mut x,
+            &mut v,
+            &mut theta,
+            &mut theta_vel,
+            &mut state,
+        )
+        .expect("rod rolling step");
+        assert!(rep.min_ccd_gap_m > 0.0_f64, "step {step} penetrated floor");
+        peak_torque = peak_torque.max(rep.max_rod_twist_torque);
+    }
+
+    let vx_end = 0.5_f64 * (v[0][0] + v[1][0]);
+    let vy_end = 0.5_f64 * (v[0][1] + v[1][1]);
+    let expected_vx = (2.0_f64 / 3.0_f64) * vx0;
+    let slip_x = (vx_end - r * theta_vel[0]).abs();
+    assert!(
+        peak_torque > 0.0_f64,
+        "friction must inject axial twist torque"
+    );
+    assert!(
+        theta_vel[0] > 0.0_f64 && theta[0] > 0.0_f64,
+        "rod must roll in +x"
+    );
+    assert!(
+        slip_x <= 2.0e-3_f64,
+        "rod did not settle into pure rolling: vx={vx_end}, r*w={}, slip={slip_x}",
+        r * theta_vel[0]
+    );
+    assert!(
+        (vx_end - expected_vx).abs() / expected_vx <= 0.03_f64,
+        "rolling velocity {vx_end} deviated from solid-cylinder (2/3)*vx0={expected_vx}"
+    );
+    assert!(
+        vy_end.abs() < 5.0e-3_f64,
+        "axial sliding component must be damped by floor friction, got vy={vy_end}"
+    );
+}
+
+#[test]
+fn g2_2d_cloth_fold_midsurface_gap_and_delta_cap() {
+    let cfg = IpcAlConfig {
+        omega_sq: 2.0e6_f64,
+        delta_cap_m: DEFAULT_DELTA_CAP_M,
+        max_outer_iters: 10,
+        condim: 1,
+        ..IpcAlConfig::default()
+    };
+    let pair = ContactPair::VertexTriangle {
+        vertex: 3,
+        tri: [0, 1, 2],
+    };
+    let body_ids = [0_usize, 0, 0, 0];
+    let body_dims = [FlexDim::Shell2D];
+    let thick_radii = [0.005_f64; 4]; // 5 mm thick shell > 1 mm cap
+    let thin_radii = [0.0004_f64; 4]; // 0.4 mm silk < 1 mm cap
+
+    assert!(
+        (pair_standoff(pair, &thick_radii, &body_ids, &body_dims, &cfg) - DEFAULT_DELTA_CAP_M)
+            .abs()
+            <= 1.0e-15_f64
+    );
+    assert!(
+        (pair_standoff(pair, &thin_radii, &body_ids, &body_dims, &cfg) - 0.0004_f64).abs()
+            <= 1.0e-15_f64
+    );
+    assert_eq!(
+        pair_ccd_standoff(
+            pair,
+            &thick_radii,
+            &body_ids,
+            &body_dims,
+            CcdGapMode::PhysicalRodSurface
+        ),
+        0.0_f64,
+        "2D cloth flex radii must NEVER be subtracted from CCD gap"
+    );
+
+    // Dynamic tight fold: vertex starts at z = 3 mm < r1 + r2 = 10 mm, moving downward fast.
+    let mut x = [
+        [-0.02_f64, -0.02_f64, 0.0_f64],
+        [0.02_f64, -0.02_f64, 0.0_f64],
+        [0.0_f64, 0.025_f64, 0.0_f64],
+        [0.0_f64, 0.0_f64, 0.003_f64],
+    ];
+    let mut v = [
+        [0.0_f64; 3],
+        [0.0_f64; 3],
+        [0.0_f64; 3],
+        [0.0_f64, 0.0_f64, -0.6_f64],
+    ];
+    let masses = [0.0_f64, 0.0_f64, 0.0_f64, 0.002_f64];
+    let attachments = [
+        static_pinned(0),
+        static_pinned(0),
+        static_pinned(0),
+        VertexAttachment::FreeWorld,
+    ];
+    let f_ext = [
+        [0.0_f64; 3],
+        [0.0_f64; 3],
+        [0.0_f64; 3],
+        [0.0_f64, 0.0_f64, -0.02_f64],
+    ];
+    let mut state = IpcAlState::new(4);
+    for step in 0..30_usize {
+        let params = IpcAlStepParams {
+            body_ids: &body_ids,
+            body_dims: &body_dims,
+            masses: &masses,
+            radii: &thick_radii,
+            attachments: &attachments,
+            geoms: &[],
+            candidates: &[pair],
+            pinned_targets: None,
+            external_forces: Some(&f_ext),
+            vertex_damping: 0.05_f64,
+            rod_edges: &[],
+            rod_twist_damping: 0.0_f64,
+            dt: 0.001_f64,
+            config: &cfg,
+        };
+        let rep = step_al_ipc(
+            &ZeroElasticModel,
+            &params,
+            &mut x,
+            &mut v,
+            &mut [],
+            &mut [],
+            &mut state,
+        )
+        .expect("cloth fold step");
+        assert!(
+            rep.min_ccd_gap_m > 0.0_f64,
+            "step {step} crossed midsurface"
+        );
+    }
+    assert!(
+        x[3][2] >= 0.0008_f64,
+        "cloth fold must rest near 1 mm delta_cap, got {}",
+        x[3][2]
+    );
+}
+
+#[test]
+fn g2_snap_fit_cantilever_latch_past_rigid_cam_detent() {
+    let seg_len = 0.006_f64;
+    let z_prof = [0.0095_f64, 0.0095_f64, 0.0095_f64, 0.0095_f64, 0.0055_f64];
+    let x0_base = 0.008_f64;
+    let cam_cx = 0.042_f64;
+    let cam_cz = 0.004_f64;
+    let cam_r = 0.004_f64;
+    let cam_top = cam_cz + cam_r;
+
+    let model = HookedCantileverModel {
+        seg_len,
+        z_profile: z_prof,
+        k_axial: 2500.0_f64,
+        k_bend: 160.0_f64,
+    };
+    let geoms = [RigidGeom::Capsule {
+        a: [cam_cx, -0.02_f64, cam_cz],
+        b: [cam_cx, 0.02_f64, cam_cz],
+        radius: cam_r,
+    }];
+    let mut candidates = Vec::new();
+    for v_idx in 0..5_usize {
+        candidates.push(ContactPair::VertexGeom {
+            vertex: v_idx,
+            geom: 0,
+        });
+    }
+    for e_idx in 0..4_usize {
+        candidates.push(ContactPair::EdgeGeom {
+            edge: [e_idx, e_idx + 1],
+            geom: 0,
+        });
+    }
+    let body_ids = [0_usize; 5];
+    let body_dims = [FlexDim::Shell2D];
+    let masses = [0.0_f64, 0.004_f64, 0.004_f64, 0.004_f64, 0.004_f64];
+    let radii = [0.0008_f64; 5];
+    let attachments = [
+        slide_pinned(1, 1),
+        VertexAttachment::FreeWorld,
+        VertexAttachment::FreeWorld,
+        VertexAttachment::FreeWorld,
+        VertexAttachment::FreeWorld,
+    ];
+    let cfg = IpcAlConfig {
+        omega_sq: 2.0e6_f64,
+        max_outer_iters: 12,
+        condim: 1,
+        ..IpcAlConfig::default()
+    };
+
+    let mut x: [[f64; 3]; 5] =
+        core::array::from_fn(|i| [x0_base + (i as f64) * seg_len, 0.0_f64, z_prof[i]]);
+    let mut v = [[0.0_f64; 3]; 5];
+    let mut state = IpcAlState::new(5);
+    let mut peak_tip_z = z_prof[4];
+    let mut global_min_gap = f64::INFINITY;
+
+    for step in 0..115_usize {
+        let frac = (((step + 1) as f64) / 65.0_f64).min(1.0_f64);
+        let xb = x0_base + 0.020_f64 * frac;
+        let mut targets = x;
+        targets[0] = [xb, 0.0_f64, z_prof[0]];
+        let params = IpcAlStepParams {
+            body_ids: &body_ids,
+            body_dims: &body_dims,
+            masses: &masses,
+            radii: &radii,
+            attachments: &attachments,
+            geoms: &geoms,
+            candidates: &candidates,
+            pinned_targets: Some(&targets),
+            external_forces: None,
+            vertex_damping: 0.35_f64,
+            rod_edges: &[],
+            rod_twist_damping: 0.0_f64,
+            dt: 0.001_f64,
+            config: &cfg,
+        };
+        let rep = step_al_ipc(
+            &model,
+            &params,
+            &mut x,
+            &mut v,
+            &mut [],
+            &mut [],
+            &mut state,
+        )
+        .expect("snap-fit latch step");
+        assert!(
+            rep.min_ccd_gap_m > 0.0_f64,
+            "step {step} penetrated cam detent"
+        );
+        global_min_gap = global_min_gap.min(rep.min_ccd_gap_m);
+        peak_tip_z = peak_tip_z.max(x[4][2]);
+    }
+    assert!(global_min_gap > 0.0_f64);
+    assert!(
+        peak_tip_z > cam_top + 0.0005_f64,
+        "latch tip must deflect over cam top {cam_top}, got peak_z={peak_tip_z}"
+    );
+    assert!(
+        x[4][0] > cam_cx + cam_r,
+        "latch tip must clear cam right side {}, got {}",
+        cam_cx + cam_r,
+        x[4][0]
+    );
+    assert!(
+        x[4][2] < cam_top - 0.0005_f64,
+        "latch tip must snap down behind cam top {cam_top}, got {}",
+        x[4][2]
+    );
+}
+
+#[test]
+fn g3_mirror_symmetry_across_x_zero_with_reversed_pairs() {
+    fn run_cloth_scene(
+        mirror: bool,
+        reverse_pairs: bool,
+    ) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, Vec<f64>) {
+        let sx = if mirror { -1.0_f64 } else { 1.0_f64 };
+        let mut x = vec![
+            [sx * -0.02_f64, -0.02_f64, 0.0_f64],
+            [sx * 0.02_f64, -0.02_f64, 0.0_f64],
+            [sx * 0.02_f64, 0.02_f64, 0.0_f64],
+            [sx * -0.02_f64, 0.02_f64, 0.0_f64],
+            [sx * -0.008_f64, 0.002_f64, 0.0025_f64],
+            [sx * 0.008_f64, 0.002_f64, 0.0025_f64],
+        ];
+        let mut v = vec![
+            [0.0_f64; 3],
+            [0.0_f64; 3],
+            [0.0_f64; 3],
+            [0.0_f64; 3],
+            [sx * 0.06_f64, -0.02_f64, -0.45_f64],
+            [sx * -0.06_f64, -0.02_f64, -0.45_f64],
+        ];
+        let mut candidates = vec![
+            ContactPair::VertexTriangle {
+                vertex: 4,
+                tri: [0, 1, 2],
+            },
+            ContactPair::VertexTriangle {
+                vertex: 4,
+                tri: [0, 2, 3],
+            },
+            ContactPair::VertexTriangle {
+                vertex: 5,
+                tri: [0, 1, 2],
+            },
+            ContactPair::VertexTriangle {
+                vertex: 5,
+                tri: [0, 2, 3],
+            },
+        ];
+        if reverse_pairs {
+            candidates.reverse();
+            for pair in &mut candidates {
+                if let ContactPair::VertexTriangle { tri, .. } = pair {
+                    tri.swap(0, 2);
+                }
+            }
+        }
+        let body_ids = [0_usize, 0, 0, 0, 1, 1];
+        let body_dims = [FlexDim::Shell2D, FlexDim::Shell2D];
+        let masses = [0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.002_f64, 0.002_f64];
+        let radii = [0.002_f64; 6];
+        let attachments = [
+            static_pinned(0),
+            static_pinned(0),
+            static_pinned(0),
+            static_pinned(0),
+            VertexAttachment::FreeWorld,
+            VertexAttachment::FreeWorld,
+        ];
+        let f_ext = [
+            [0.0_f64; 3],
+            [0.0_f64; 3],
+            [0.0_f64; 3],
+            [0.0_f64; 3],
+            [0.0_f64, 0.0_f64, -0.03_f64],
+            [0.0_f64, 0.0_f64, -0.03_f64],
+        ];
+        let model = SpringNetwork {
+            springs: vec![(4, 5, 0.016_f64, 80.0_f64)],
+        };
+        let cfg = IpcAlConfig {
+            omega_sq: 2.0e6_f64,
+            condim: 3,
+            friction_coeff: 0.35_f64,
+            max_outer_iters: 10,
+            pcg_tol: 1.0e-14_f64,
+            ..IpcAlConfig::default()
+        };
+        let mut state = IpcAlState::new(6);
+        for _ in 0..25_usize {
+            let params = IpcAlStepParams {
+                body_ids: &body_ids,
+                body_dims: &body_dims,
+                masses: &masses,
+                radii: &radii,
+                attachments: &attachments,
+                geoms: &[],
+                candidates: &candidates,
+                pinned_targets: None,
+                external_forces: Some(&f_ext),
+                vertex_damping: 0.01_f64,
+                rod_edges: &[],
+                rod_twist_damping: 0.0_f64,
+                dt: 0.001_f64,
+                config: &cfg,
+            };
+            let rep = step_al_ipc(
+                &model,
+                &params,
+                &mut x,
+                &mut v,
+                &mut [],
+                &mut [],
+                &mut state,
+            )
+            .expect("mirror step");
+            assert!(rep.min_ccd_gap_m > 0.0_f64);
+        }
+        (x, v, state.warm_start.flexvert_lambda)
+    }
+
+    let (x_a, v_a, lam_a) = run_cloth_scene(false, false);
+    let (x_b, v_b, lam_b) = run_cloth_scene(true, true);
+    let mut max_pos_err = 0.0_f64;
+    let mut max_vel_err = 0.0_f64;
+    let mut max_lam_err = 0.0_f64;
+    for i in 0..6_usize {
+        max_pos_err = max_pos_err
+            .max((x_a[i][0] + x_b[i][0]).abs())
+            .max((x_a[i][1] - x_b[i][1]).abs())
+            .max((x_a[i][2] - x_b[i][2]).abs());
+        max_vel_err = max_vel_err
+            .max((v_a[i][0] + v_b[i][0]).abs())
+            .max((v_a[i][1] - v_b[i][1]).abs())
+            .max((v_a[i][2] - v_b[i][2]).abs());
+        max_lam_err = max_lam_err.max((lam_a[i] - lam_b[i]).abs());
+    }
+    assert!(
+        max_pos_err <= 1.0e-12_f64,
+        "mirror position error {max_pos_err:.3e} > 1e-12"
+    );
+    assert!(
+        max_vel_err <= 1.0e-12_f64,
+        "mirror velocity error {max_vel_err:.3e} > 1e-12"
+    );
+    assert!(
+        max_lam_err <= 1.0e-12_f64,
+        "mirror flexvert_lambda error {max_lam_err:.3e} > 1e-12"
+    );
+    assert!(lam_a[4] > 0.0_f64 && lam_a[5] > 0.0_f64);
+}
+
+#[test]
+fn g0_seam_dedup_conservation_and_ccd_retention() {
+    let x = [
+        [-0.04_f64, 0.0_f64, 0.002_f64],
+        [0.0_f64, 0.0_f64, 0.002_f64],
+        [0.04_f64, 0.0_f64, 0.002_f64],
+        [0.0_f64, -0.04_f64, -0.002_f64],
+        [0.0_f64, 0.0_f64, -0.002_f64],
+        [0.0_f64, 0.04_f64, -0.002_f64],
+    ];
+    let pairs = [
+        ContactPair::EdgeEdge {
+            edge_a: [0, 1],
+            edge_b: [3, 4],
+        },
+        ContactPair::EdgeEdge {
+            edge_a: [0, 1],
+            edge_b: [4, 5],
+        },
+        ContactPair::EdgeEdge {
+            edge_a: [1, 2],
+            edge_b: [3, 4],
+        },
+        ContactPair::EdgeEdge {
+            edge_a: [1, 2],
+            edge_b: [4, 5],
+        },
+    ];
+    let init_lams = [1.2_f64, 0.8_f64, 2.5_f64, 0.5_f64];
+    let masses = [0.01_f64; 6];
+    let radii = [0.0025_f64; 6];
+    let body_ids = [0_usize, 0, 0, 1, 1, 1];
+    let body_dims = [FlexDim::Rod1D, FlexDim::Rod1D];
+    let cfg = IpcAlConfig {
+        omega_sq: 1.0e6_f64,
+        ..IpcAlConfig::default()
+    };
+
+    let build_set = |reverse: bool| -> Vec<ActiveContactPair> {
+        let mut set: Vec<ActiveContactPair> = pairs
+            .iter()
+            .zip(init_lams)
+            .map(|(&pair, lambda)| ActiveContactPair {
+                pair,
+                lambda,
+                age: 0,
+                engaged: false,
+                lin: evaluate_pair_gap(pair, &x, &[]).expect("lin"),
+                dup_rep: None,
+            })
+            .collect();
+        if reverse {
+            set.reverse();
+        }
+        set
+    };
+
+    let mut fwd = build_set(false);
+    let mut rev = build_set(true);
+    let rep_fwd = deduplicate_seam_pairs(&mut fwd, &masses, cfg.omega_sq);
+    let rep_rev = deduplicate_seam_pairs(&mut rev, &masses, cfg.omega_sq);
+
+    assert_eq!(
+        fwd.len(),
+        4,
+        "all duplicates retained in active set for CCD"
+    );
+    assert_eq!(rep_fwd.live_count, 1);
+    assert_eq!(rep_fwd.duplicate_count, 3);
+    assert!((rep_fwd.total_lambda_before - 5.0_f64).abs() <= 1.0e-15_f64);
+    assert!((rep_fwd.total_lambda_after - 5.0_f64).abs() <= 1.0e-15_f64);
+
+    let live_fwd = fwd.iter().find(|c| c.dup_rep.is_none()).expect("live fwd");
+    let live_rev = rev.iter().find(|c| c.dup_rep.is_none()).expect("live rev");
+    assert_eq!(
+        live_fwd.pair.canonical(),
+        live_rev.pair.canonical(),
+        "representative selection must be order-independent"
+    );
+    assert_eq!(
+        rep_fwd.total_lambda_after.to_bits(),
+        rep_rev.total_lambda_after.to_bits()
+    );
+
+    // Dual update runs on representative and splits lambda equally across all 4 duplicates.
+    let mut ws = IpcAlWarmStart::new(6);
+    update_dual_multipliers(
+        &mut fwd, &x, &x, &masses, &radii, &body_ids, &body_dims, &cfg, &mut ws,
+    );
+    // d = 0.004, standoff = 0.005 => g_raw = -0.001, mu = 1e6 * 0.01 = 1e4 => lam_new = 5.0 + 10.0 = 15.0
+    let expected_total = 15.0_f64;
+    let expected_each = expected_total / 4.0_f64;
+    for con in &fwd {
+        assert!(con.dup_rep.is_none(), "dup_rep cleared after split-back");
+        assert!((con.lambda - expected_each).abs() <= 1.0e-14_f64);
+    }
+    let sum_after: f64 = fwd.iter().map(|c| c.lambda).sum();
+    assert!((sum_after - expected_total).abs() <= 1.0e-14_f64);
+    assert!((ws.flexvert_lambda[1] - expected_total).abs() <= 1.0e-14_f64);
+    assert!((ws.flexvert_lambda[4] - expected_total).abs() <= 1.0e-14_f64);
+}
+
+#[test]
+fn g0_fma_free_ccd_80_percent_cap_same_body_mean_removal_and_helpers() {
+    // 1) 80% max closure per outer step on head-on closing vertex vs plane.
+    let geoms = [RigidGeom::Plane {
+        point: [0.0_f64; 3],
+        normal: [0.0_f64, 0.0_f64, 1.0_f64],
+    }];
+    let pair_vp = ContactPair::VertexGeom { vertex: 0, geom: 0 };
+    let pos = [[0.3_f64, -0.7_f64, 0.01_f64]];
+    let disp = [[0.0_f64, 0.0_f64, -0.20_f64]];
+    let out = ccd_advance_pair(0, pair_vp, &pos, &disp, &geoms, 0.0_f64, false, 0.2_f64, 32)
+        .expect("ccd");
+    assert!(out.approaching);
+    assert!(out.iters <= 32);
+    assert!((out.t_safe - 0.04_f64).abs() <= 1.0e-12_f64);
+    assert!(out.g_end_m >= 0.2_f64 * out.g0_m - 1.0e-14_f64);
+
+    // Zero displacement leaves coordinate bits untouched (FMA-free conditional).
+    let adv = advance_point_no_fma(pos[0], disp[0], out.t_safe);
+    assert_eq!(adv[0].to_bits(), pos[0][0].to_bits());
+    assert_eq!(adv[1].to_bits(), pos[0][1].to_bits());
+
+    // 2) Mean-displacement subtraction ONLY for same_body == true self-contact.
+    let tri_pair = ContactPair::VertexTriangle {
+        vertex: 0,
+        tri: [1, 2, 3],
+    };
+    let x_tri = [
+        [0.0_f64, 0.0_f64, 0.001_f64],
+        [-0.01_f64, -0.01_f64, 0.0_f64],
+        [0.01_f64, -0.01_f64, 0.0_f64],
+        [0.0_f64, 0.01_f64, 0.0_f64],
+    ];
+    let coherent_dx = [[10.0_f64, 0.0_f64, 0.0_f64]; 4];
+    let same = ccd_advance_pair(
+        0,
+        tri_pair,
+        &x_tri,
+        &coherent_dx,
+        &[],
+        0.0_f64,
+        true,
+        0.2_f64,
+        32,
+    )
+    .expect("same-body");
+    let inter = ccd_advance_pair(
+        0,
+        tri_pair,
+        &x_tri,
+        &coherent_dx,
+        &[],
+        0.0_f64,
+        false,
+        0.2_f64,
+        32,
+    )
+    .expect("inter-body");
+    assert!(
+        same.mean_removed && same.l_bound == 0.0_f64 && same.t_safe >= 1.0_f64 && !same.approaching
+    );
+    assert!(
+        !inter.mean_removed && (inter.l_bound - 20.0_f64).abs() <= 1.0e-12_f64 && inter.approaching
+    );
+
+    // 3) Quiet-step decay exponent & engaged grace window (6 steps).
+    let (s_fresh, e_fresh) = decayed_penalty_scale(100.0_f64, 3, false);
+    assert_eq!(e_fresh, 3);
+    assert!((s_fresh - 72.9_f64).abs() <= 1.0e-12_f64);
+    let (s_grace, e_grace) = decayed_penalty_scale(100.0_f64, 6, true);
+    assert_eq!(e_grace, 0);
+    assert!((s_grace - 100.0_f64).abs() <= 1.0e-15_f64);
+    let (s_past, e_past) = decayed_penalty_scale(100.0_f64, 8, true);
+    assert_eq!(e_past, 2);
+    assert!((s_past - 81.0_f64).abs() <= 1.0e-12_f64);
+
+    // 4) C1 friction mollifier continuity at v_eps and exact segment-vs-box distance.
+    assert_eq!(
+        friction_mollifier_f1(0.0_f64, 1.0e-3_f64).to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert!((friction_mollifier_f1(0.5e-3_f64, 1.0e-3_f64) - 0.75_f64).abs() <= 1.0e-15_f64);
+    assert!((friction_mollifier_f1(1.0e-3_f64, 1.0e-3_f64) - 1.0_f64).abs() <= 1.0e-15_f64);
+    let box_geom = RigidGeom::Box {
+        center: [0.0_f64; 3],
+        axes: [
+            [1.0_f64, 0.0_f64, 0.0_f64],
+            [0.0_f64, 1.0_f64, 0.0_f64],
+            [0.0_f64, 0.0_f64, 1.0_f64],
+        ],
+        half_extents: [0.01_f64, 0.01_f64, 0.01_f64],
+    };
+    let (bd, bn, bs) = segment_rigid_geom_distance(
+        &box_geom,
+        [-0.005_f64, 0.0_f64, 0.015_f64],
+        [0.005_f64, 0.0_f64, 0.015_f64],
+    );
+    assert!((bd - 0.005_f64).abs() <= 1.0e-14_f64);
+    assert!((bn[2] - 1.0_f64).abs() <= 1.0e-14_f64);
+    assert!((bs - 0.5_f64).abs() <= 1.0e-14_f64);
+}
+
+#[test]
+fn g0_typed_refusals_and_no_claim_contract() {
+    assert!(IPC_AL_NO_CLAIM_CONTRACT.contains("[M]"));
+    assert!(IPC_AL_NO_CLAIM_CONTRACT.contains("ipc-al"));
+
+    // 1) Nonlinear parent joint chains refused loudly; Static & Slide allowed.
+    assert!(
+        validate_vertex_attachments(&[
+            VertexAttachment::FreeWorld,
+            static_pinned(0),
+            slide_pinned(1, 7),
+        ])
+        .is_ok()
+    );
+    for bad_kind in [
+        ParentJointKind::Hinge,
+        ParentJointKind::Ball,
+        ParentJointKind::Free,
+        ParentJointKind::CustomNonlinear,
+    ] {
+        let atts = [VertexAttachment::Pinned {
+            body_id: 3,
+            parent_chain: vec![
+                ParentJointSpec {
+                    joint_id: 1,
+                    kind: ParentJointKind::Slide,
+                },
+                ParentJointSpec {
+                    joint_id: 9,
+                    kind: bad_kind,
+                },
+            ],
+        }];
+        assert_eq!(
+            validate_vertex_attachments(&atts),
+            Err(IpcAlError::UnsupportedParentJointChain {
+                vertex: 0,
+                body_id: 3,
+                joint_id: 9,
+                joint_kind: bad_kind,
+            })
+        );
+    }
+    assert_eq!(
+        validate_vertex_attachments(&[VertexAttachment::FreeUnderJointedTree {
+            body_id: 2,
+            tree_id: 5,
+        }]),
+        Err(IpcAlError::FreeVertexUnderJointedTree {
+            vertex: 0,
+            body_id: 2,
+            tree_id: 5,
+        })
+    );
+
+    // 2) Active-set budget exhaustion fails closed.
+    let mut aset = Vec::new();
+    let ws = IpcAlWarmStart::new(4);
+    let tight_cfg = IpcAlConfig {
+        max_active_pairs: 2,
+        ..IpcAlConfig::default()
+    };
+    let cands = [
+        ContactPair::VertexGeom { vertex: 0, geom: 0 },
+        ContactPair::VertexGeom { vertex: 1, geom: 0 },
+        ContactPair::VertexGeom { vertex: 2, geom: 0 },
+    ];
+    assert_eq!(
+        merge_active_set(&mut aset, &cands, &ws, &tight_cfg),
+        Err(IpcAlError::ActiveSetBudgetExceeded {
+            current: 0,
+            requested: 3,
+            max_active_pairs: 2,
+        })
+    );
+
+    // 3) Initial interpenetration (g0 <= 0) refused in both ccd_advance_pair and step_al_ipc.
+    let floor = [RigidGeom::Plane {
+        point: [0.0_f64; 3],
+        normal: [0.0_f64, 0.0_f64, 1.0_f64],
+    }];
+    let pair = ContactPair::VertexGeom { vertex: 0, geom: 0 };
+    assert!(matches!(
+        ccd_advance_pair(
+            0,
+            pair,
+            &[[0.0_f64, 0.0_f64, -1.0e-4_f64]],
+            &[[0.0_f64; 3]],
+            &floor,
+            0.0_f64,
+            false,
+            0.2_f64,
+            32
+        ),
+        Err(IpcAlError::InitialInterpenetration { pair_index: 0, .. })
+    ));
+
+    let mut x = [[0.0_f64, 0.0_f64, 0.0_f64]];
+    let mut v = [[0.0_f64; 3]];
+    let mut state = IpcAlState::new(1);
+    let cfg = IpcAlConfig::default();
+    let params = IpcAlStepParams {
+        body_ids: &[0],
+        body_dims: &[FlexDim::Shell2D],
+        masses: &[0.01_f64],
+        radii: &[0.001_f64],
+        attachments: &[VertexAttachment::FreeWorld],
+        geoms: &floor,
+        candidates: &[pair],
+        pinned_targets: None,
+        external_forces: None,
+        vertex_damping: 0.0_f64,
+        rod_edges: &[],
+        rod_twist_damping: 0.0_f64,
+        dt: 0.001_f64,
+        config: &cfg,
+    };
+    assert!(matches!(
+        step_al_ipc(
+            &ZeroElasticModel,
+            &params,
+            &mut x,
+            &mut v,
+            &mut [],
+            &mut [],
+            &mut state
+        ),
+        Err(IpcAlError::InitialInterpenetration { .. })
+    ));
+
+    // 4) Zero-radius 1D rod and ccd_max_iters > 32 refused.
+    let bad_rod = IpcAlStepParams {
+        body_dims: &[FlexDim::Rod1D],
+        radii: &[0.0_f64],
+        ..params
+    };
+    assert!(matches!(
+        step_al_ipc(
+            &ZeroElasticModel,
+            &bad_rod,
+            &mut [[0.0_f64, 0.0_f64, 0.01_f64]],
+            &mut v,
+            &mut [],
+            &mut [],
+            &mut state
+        ),
+        Err(IpcAlError::InvalidBodyDimension { body_id: 0, .. })
+    ));
+    let bad_cfg = IpcAlConfig {
+        ccd_max_iters: 33,
+        ..IpcAlConfig::default()
+    };
+    assert!(matches!(
+        bad_cfg.validate(),
+        Err(IpcAlError::InvalidConfig(_))
+    ));
+}

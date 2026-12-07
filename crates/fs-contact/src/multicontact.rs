@@ -8,13 +8,17 @@
 
 use fs_math::dd::Dd;
 use fs_solver::orthant::active_set::{
-    SpdOrthantConfig, SpdOrthantError, SpdOrthantSolution, solve_spd_orthant,
+    MAX_SPD_VARIABLES, SpdOrthantConfig, SpdOrthantError, SpdOrthantSolution, solve_spd_orthant,
 };
 use fs_solver::orthant::{
     GramOrthantConfig, GramOrthantError, GramOrthantSolution, solve_gram_orthant,
 };
 
-use crate::frictional_multicontact::{FrictionalContactError, range};
+use crate::frictional_multicontact::{FrictionalContactError, compute_inertia_scale, range};
+
+/// Hard ceiling on simultaneous frictionless normal contacts per island,
+/// matching [`MAX_SPD_VARIABLES`] (`768`).
+pub const MAX_NORMAL_CONTACTS: usize = MAX_SPD_VARIABLES;
 
 /// Geometry and relative motion for one normal contact, in consistent units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,8 +40,60 @@ pub struct MultiImpactConfig {
     /// rows, max_iterations bounds Gram-coordinate sweeps instead of SPD solves.
     pub solver: SpdOrthantConfig,
     /// Nonnegative absolute allowance for numerical positive relative work.
-    /// In SI this is joules; any allowed positive work remains in the receipt.
+    /// In SI this is joules (`[m^2/s^2]` when normalized by `inertia_scale`);
+    /// any allowed positive work remains in the receipt.
     pub energy_tolerance: f64,
+    /// Optional dynamic per-island inverse inertia trace
+    /// `1.0 / max(MIN_INERTIA_TRACE, sum_{dof in island} M_{dof,dof})` matching
+    /// MuJoCo 4.1.1 `inertiaScale` (`engine_solver.c:716-726`).
+    ///
+    /// Velocity gradient tolerances are already mass-invariant; when
+    /// `Some(scale)`, `energy_tolerance` is gated in normalized units
+    /// `scale * work <= energy_tolerance` (raw threshold `energy_tolerance / scale`).
+    pub inertia_scale: Option<f64>,
+}
+
+impl MultiImpactConfig {
+    /// Build a default configuration sized uniformly for up to
+    /// `maximum_contacts` simultaneous normal contacts (in `1..=MAX_NORMAL_CONTACTS`).
+    #[must_use]
+    pub fn for_contact_budget(maximum_contacts: usize) -> Self {
+        let mut config = Self::default();
+        config.solver.max_variables = maximum_contacts;
+        config
+    }
+
+    /// Attach a dynamic per-island `inertia_scale` computed from the island's
+    /// generalized inertia diagonal `M_{dof,dof}`.
+    pub fn with_island_inertia(
+        mut self,
+        dof_inertia_diagonal: &[f64],
+    ) -> Result<Self, MultiImpactError> {
+        self.inertia_scale = Some(
+            compute_inertia_scale(dof_inertia_diagonal)
+                .ok_or(MultiImpactError::Invalid("island inertia diagonal"))?,
+        );
+        Ok(self)
+    }
+
+    fn effective_energy_tolerance(self) -> Result<f64, MultiImpactError> {
+        let Some(scale) = self.inertia_scale else {
+            return Ok(self.energy_tolerance);
+        };
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(MultiImpactError::Invalid("inertia_scale"));
+        }
+        if self.energy_tolerance == 0.0 {
+            return Ok(0.0);
+        }
+        let scaled = self.energy_tolerance / scale;
+        if !scaled.is_finite() || scaled < 0.0 {
+            return Err(MultiImpactError::Invalid(
+                "inertia-scaled energy tolerance out of representable range",
+            ));
+        }
+        Ok(scaled)
+    }
 }
 
 impl Default for MultiImpactConfig {
@@ -51,6 +107,7 @@ impl Default for MultiImpactConfig {
                 relative_pivot_tolerance: 1.0e-12,
             },
             energy_tolerance: 1.0e-10,
+            inertia_scale: None,
         }
     }
 }
@@ -141,6 +198,14 @@ pub struct MultiImpactResult {
 pub enum MultiImpactError {
     /// Invalid shape, cap, or numerical energy allowance.
     Invalid(&'static str),
+    /// Supplied contact count exceeds `config.solver.max_variables`; contacts
+    /// are never silently dropped.
+    ContactBudgetExceeded {
+        /// Contact count demanded by the input.
+        demand: usize,
+        /// Caller-declared `solver.max_variables` ceiling.
+        budget: usize,
+    },
     /// Contact geometry or restitution is inadmissible.
     InvalidContact {
         /// Original contact index.
@@ -234,12 +299,22 @@ pub fn solve_normal_impacts(
 ) -> Result<MultiImpactResult, MultiImpactError> {
     poll(&mut cancelled)?;
     let n = contacts.len();
-    if n > 64 || n > config.solver.max_variables || n.checked_mul(n) != Some(delassus.len()) {
-        return Err(MultiImpactError::Invalid("contact count or Delassus shape"));
+    if !(1..=MAX_NORMAL_CONTACTS).contains(&config.solver.max_variables) {
+        return Err(MultiImpactError::Invalid("solver contact budget"));
+    }
+    if n > config.solver.max_variables {
+        return Err(MultiImpactError::ContactBudgetExceeded {
+            demand: n,
+            budget: config.solver.max_variables,
+        });
+    }
+    if n.checked_mul(n) != Some(delassus.len()) {
+        return Err(MultiImpactError::Invalid("Delassus shape"));
     }
     if !config.energy_tolerance.is_finite() || config.energy_tolerance < 0.0 {
         return Err(MultiImpactError::Invalid("energy tolerance"));
     }
+    let effective_energy_tolerance = config.effective_energy_tolerance()?;
     if delassus.iter().any(|value| !value.is_finite()) {
         return Err(MultiImpactError::NonFinite);
     }
@@ -326,7 +401,7 @@ pub fn solve_normal_impacts(
     finite(work.lo)?;
     finite(work_scale.lo)?;
     let work_scale = finite(work_scale.to_f64())?;
-    let allowed = finite(config.energy_tolerance + 64.0 * f64::EPSILON * work_scale)?;
+    let allowed = finite(effective_energy_tolerance + 64.0 * f64::EPSILON * work_scale)?;
     if relative_work > allowed {
         return Err(MultiImpactError::EnergyIncrease {
             work: relative_work,
@@ -369,7 +444,8 @@ fn solve_mobility(
     };
     // Reuse exactly the same original-matrix PSD, separated-rank, symmetry,
     // eigen-equation and orthogonality admission as simultaneous Coulomb.
-    let admission = range::admit(matrix, linear.len(), config, cancelled).map_err(|error| {
+    let admission = range::admit(matrix, linear.len(), config, config.max_variables, cancelled)
+        .map_err(|error| {
         if matches!(error, FrictionalContactError::Cancelled) {
             MultiImpactError::Cancelled
         } else {
@@ -437,13 +513,18 @@ fn solve_mobility(
     if !reconstruction_residual.is_finite() || reconstruction_residual > 2.0 * admission.zero_band {
         return Err(original_error.into());
     }
+    let rank = admission.retained.len().max(1);
+    let setup_products = n
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(rank))
+        .ok_or(MultiImpactError::Invalid("Gram setup overflow"))?;
     let solution = solve_gram_orthant(
         &factor,
         linear,
         GramOrthantConfig {
             max_variables: config.max_variables,
-            max_columns: 64,
-            max_setup_products: 64 * 64 * 64,
+            max_columns: config.max_variables.max(64),
+            max_setup_products: setup_products.max(64 * 64 * 64),
             max_sweeps: config.max_iterations,
             gradient_tolerance: config.gradient_tolerance,
         },

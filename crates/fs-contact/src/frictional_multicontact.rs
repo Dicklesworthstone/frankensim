@@ -32,7 +32,8 @@ use fs_solver::orthant::active_set::{
     solve_spd_orthant,
 };
 use fs_solver::{
-    NewtonError, NewtonKrylovConfig, NewtonKrylovState, NewtonReport, SolverRunProgress,
+    Globalization, NewtonError, NewtonKrylovConfig, NewtonKrylovState, NewtonReport,
+    NewtonStallDiagnosis, SolverRunProgress,
 };
 use std::cell::{Cell, RefCell};
 
@@ -44,14 +45,144 @@ pub(crate) mod range;
 /// Directional impulse ellipses through the original simultaneous Coulomb owner.
 pub mod elliptic;
 
-/// Maximum supplied contact count for the bounded dense SPD lane. The default
-/// remains 21; larger active groups also require sufficient matrix capacity and
-/// a checked global contraction witness. This is not a PSD/range-analysis cap.
+/// Contact tangential/spin surface velocities (`surfacevel[3]`) and first-law
+/// energy receipts for conveyors, powered rollers, turntables, and tracked treads.
+pub mod surfacevel;
+
+/// Explicit caller-owned, retry-pure cost-guarded warmstart and zero-iteration
+/// optimality early exit.
+pub mod warmstart;
+
+/// Maximum supplied contact count for the bounded dense SPD/PSD lanes (`256`
+/// 3D contacts = `768` scalar contact rows). The default remains `21`; callers
+/// raise `maximum_contacts`, `matrix.max_variables`, and (for rank-deficient
+/// PSD islands) `maximum_range_variables` via [`FrictionalContactConfig::for_contact_budget`].
 pub const MAX_FRICTIONAL_CONTACTS: usize = MAX_SPD_VARIABLES / 3;
 
-// Spectral admission and the dense numerical range inverse retain their
-// original bounded size, independently of the larger SPD input capacity.
-const MAX_RANGE_VARIABLES: usize = 63;
+/// Default scalar row ceiling for dense PSD spectral/range admission (`21` 3D
+/// contacts). Callers opt into larger rank-deficient islands up to
+/// [`MAX_RANGE_VARIABLES`] via `FrictionalContactConfig::maximum_range_variables`.
+pub const DEFAULT_RANGE_VARIABLES: usize = 63;
+
+/// Hard scalar row ceiling for dense PSD spectral/range admission (`256` 3D
+/// contacts = `768` scalar rows per island).
+pub const MAX_RANGE_VARIABLES: usize = MAX_SPD_VARIABLES;
+
+/// Minimum generalized inertia trace floor matching MuJoCo 4.1.1 `mjMINVAL`
+/// (`include/mujoco/mjtype.h:27`, used by `inertiaScale` in
+/// `src/engine/engine_solver.c:716-726`).
+pub const MIN_INERTIA_TRACE: f64 = 1.0e-15;
+
+/// Compute MuJoCo 4.1.1's dynamic per-island inverse inertia trace
+/// `1.0 / max(MIN_INERTIA_TRACE, sum_{dof in island} M_{dof,dof})`.
+///
+/// Matches `/tmp/mujoco/src/engine/engine_solver.c:716-726`. Returns `None` if
+/// any diagonal inertia entry is non-finite or negative, or if the accumulated
+/// trace overflows to infinity.
+#[must_use]
+pub fn compute_inertia_scale(dof_inertia_diagonal: &[f64]) -> Option<f64> {
+    let mut trace = Dd::ZERO;
+    for &entry in dof_inertia_diagonal {
+        if !entry.is_finite() || entry < 0.0 {
+            return None;
+        }
+        trace = trace + Dd::from_f64(entry);
+        if !trace.hi.is_finite() || !trace.lo.is_finite() {
+            return None;
+        }
+    }
+    let trace_f64 = trace.to_f64();
+    if !trace_f64.is_finite() {
+        return None;
+    }
+    let scale = 1.0 / trace_f64.max(MIN_INERTIA_TRACE);
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
+/// Fallible wrapper around [`compute_inertia_scale`] returning a typed refusal
+/// on negative, non-finite, or overflowing inertia diagonal entries.
+pub fn island_inertia_scale(dof_inertia_diagonal: &[f64]) -> Result<f64, FrictionalContactError> {
+    compute_inertia_scale(dof_inertia_diagonal)
+        .ok_or(FrictionalContactError::Invalid("finite nonnegative island inertia diagonal required"))
+}
+
+/// Estimate an inverse inertia trace directly from positive normal diagonals of
+/// a `3N x 3N` row-major Delassus mobility matrix:
+/// `1.0 / max(MIN_INERTIA_TRACE, sum_{i: W_{3i,3i} > 0} 1 / W_{3i,3i})`.
+///
+/// Scales identically (`1 / alpha`) under uniform mass scaling `M -> alpha * M`
+/// (`W -> W / alpha`).
+#[must_use]
+pub fn mobility_inertia_scale(delassus: &[f64], contact_count: usize) -> Option<f64> {
+    let d = contact_count.checked_mul(3)?;
+    if d.checked_mul(d) != Some(delassus.len()) {
+        return None;
+    }
+    let mut trace = Dd::ZERO;
+    for i in 0..contact_count {
+        let diag = delassus[(3 * i) * d + 3 * i];
+        if !diag.is_finite() || diag < 0.0 {
+            return None;
+        }
+        if diag > 0.0 {
+            let inv = 1.0 / diag;
+            if !inv.is_finite() {
+                return None;
+            }
+            trace = trace + Dd::from_f64(inv);
+            if !trace.hi.is_finite() || !trace.lo.is_finite() {
+                return None;
+            }
+        }
+    }
+    let trace_f64 = trace.to_f64();
+    if !trace_f64.is_finite() {
+        return None;
+    }
+    let scale = 1.0 / trace_f64.max(MIN_INERTIA_TRACE);
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
+pub(crate) fn scale_newton_config(
+    mut newton: NewtonKrylovConfig,
+    inertia_scale: Option<f64>,
+) -> Option<NewtonKrylovConfig> {
+    let Some(scale) = inertia_scale else {
+        return Some(newton);
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    if newton.absolute_tolerance > 0.0 {
+        newton.absolute_tolerance /= scale;
+        if !newton.absolute_tolerance.is_finite() || newton.absolute_tolerance <= 0.0 {
+            return None;
+        }
+    }
+    if let Globalization::TrustRegion(tr) = &mut newton.globalization {
+        tr.initial_radius /= scale;
+        tr.minimum_radius /= scale;
+        tr.maximum_radius /= scale;
+        if [tr.initial_radius, tr.minimum_radius, tr.maximum_radius]
+            .iter()
+            .any(|v| !v.is_finite() || *v <= 0.0)
+            || tr.minimum_radius > tr.initial_radius
+            || tr.initial_radius > tr.maximum_radius
+        {
+            return None;
+        }
+    }
+    Some(newton)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EffectiveTolerances {
+    pub inertia_scale: f64,
+    pub impulse_tolerance: f64,
+    pub complementarity_tolerance: f64,
+    pub energy_tolerance: f64,
+    pub newton: NewtonKrylovConfig,
+}
 
 /// What the numerical witness establishes about this accepted response.
 #[derive(Clone, Debug, PartialEq)]
@@ -233,38 +364,126 @@ pub struct FrictionalContact {
 /// Bounded work and separate numerical/physical acceptance controls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrictionalContactConfig {
-    /// In `1..=MAX_FRICTIONAL_CONTACTS`, default 21. More than 21 ACTIVE contacts
-    /// require positive-definite mobility and the global contraction witness;
-    /// large PSD or uncertified responses refuse without spectral fallback.
-    /// `matrix.max_variables` must also cover all active normal/tangent rows.
+    /// In `1..=MAX_FRICTIONAL_CONTACTS`, default 21. Exceeding this cap returns
+    /// [`FrictionalContactError::ContactBudgetExceeded`] without truncation.
+    /// `matrix.max_variables` must cover all active normal/tangent rows, and
+    /// `maximum_range_variables` must cover any active rank-deficient PSD rows.
     pub maximum_contacts: usize,
+    /// Caller scalar-row budget for dense PSD spectral/range admission and
+    /// full-rank energy determinacy, in `0..=MAX_RANGE_VARIABLES` (default 63).
+    /// Larger rank-deficient islands (`> 63` rows, up to `768` rows / `256` 3D
+    /// contacts) use deterministic Householder eigendecomposition and complete
+    /// orthogonal decomposition for the right preconditioner.
+    pub maximum_range_variables: usize,
+    /// Optional dynamic per-island inverse inertia trace
+    /// `1.0 / max(MIN_INERTIA_TRACE, sum_{dof in island} M_{dof,dof})` matching
+    /// MuJoCo 4.1.1 `inertiaScale` (`engine_solver.c:716-726`).
+    ///
+    /// When `Some(scale)`, mass-proportional residuals (impulse, complementarity,
+    /// tangential duality gap, energy allowance, and Newton absolute tolerance)
+    /// are gated in normalized units `scale * residual <= tolerance` (i.e. raw
+    /// threshold `tolerance / scale`). Velocity tolerances remain unscaled.
+    /// When `None`, tolerances are raw absolute SI units (`scale = 1.0`).
+    pub inertia_scale: Option<f64>,
     /// Maximum residual, analytic Jacobian and right-preconditioner calls,
     /// shared across all branch probes. Actions use quadratic work; the PSD
-    /// lane caches one at-most-63-row dense SVD per Newton point for its
-    /// numerical right inverse, with cancellation before/after factorization.
-    /// Energy determinacy additionally uses at most two bounded range-energy
-    /// eigendecompositions and one 63-by-21 representative SVD per solve;
-    /// these fixed-size admission calls are outside the Newton callback count.
-    /// Total-work admission reuses the cached range; only a failed full-range
-    /// check with exactly frictionless tangents may inspect one smaller
-    /// principal mobility using the same bounded eigendecomposition owner.
+    /// lane caches one numerical right inverse per Newton point (dense SVD for
+    /// `<= 63` rows, cancellable in-place complete orthogonal decomposition
+    /// above `63` rows). Energy determinacy additionally uses at most two
+    /// bounded range-energy eigendecompositions and one `d`-by-`n` representative
+    /// factorization per solve; these admission calls are outside the Newton
+    /// callback count. Total-work admission reuses the cached range; only a
+    /// failed full-range check with exactly frictionless tangents may inspect
+    /// one smaller principal mobility using the same eigendecomposition owner.
     pub maximum_evaluations: usize,
     pub maximum_newton_iterations: usize,
     pub velocity_tolerance: f64,
     pub impulse_tolerance: f64,
-    /// Normal complementarity and tangential duality-gap tolerance [J].
+    /// Normal complementarity and tangential duality-gap tolerance [J]
+    /// (or `[m^2/s^2]` when normalized by `inertia_scale`).
     pub complementarity_tolerance: f64,
     pub energy_tolerance: f64,
     /// Numerical admission limits. The default admits 64 scalar rows; opt in to
     /// a larger connected group by increasing this capacity as well as
-    /// `maximum_contacts`. The physical matrix is never shifted or softened.
+    /// `maximum_contacts` (or via [`Self::for_contact_budget`]). The physical
+    /// matrix is never shifted or softened.
     pub matrix: SpdOrthantConfig,
     pub newton: NewtonKrylovConfig,
+}
+impl FrictionalContactConfig {
+    /// Build a default configuration sized uniformly for up to
+    /// `maximum_contacts` active 3D contacts in both SPD and PSD range lanes.
+    #[must_use]
+    pub fn for_contact_budget(maximum_contacts: usize) -> Self {
+        let rows = maximum_contacts.saturating_mul(3);
+        let mut config = Self::default();
+        config.maximum_contacts = maximum_contacts;
+        config.matrix.max_variables = rows;
+        config.maximum_range_variables = rows;
+        config
+    }
+
+    /// Attach a dynamic per-island `inertia_scale` computed from the island's
+    /// generalized inertia diagonal `M_{dof,dof}`.
+    pub fn with_island_inertia(
+        mut self,
+        dof_inertia_diagonal: &[f64],
+    ) -> Result<Self, FrictionalContactError> {
+        self.inertia_scale = Some(island_inertia_scale(dof_inertia_diagonal)?);
+        Ok(self)
+    }
+
+    pub(crate) fn effective_tolerances(
+        self,
+    ) -> Result<EffectiveTolerances, FrictionalContactError> {
+        let Some(scale) = self.inertia_scale else {
+            return Ok(EffectiveTolerances {
+                inertia_scale: 1.0,
+                impulse_tolerance: self.impulse_tolerance,
+                complementarity_tolerance: self.complementarity_tolerance,
+                energy_tolerance: self.energy_tolerance,
+                newton: self.newton,
+            });
+        };
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(FrictionalContactError::Invalid("inertia_scale"));
+        }
+        let impulse_tolerance = self.impulse_tolerance / scale;
+        let complementarity_tolerance = self.complementarity_tolerance / scale;
+        let energy_tolerance = if self.energy_tolerance == 0.0 {
+            0.0
+        } else {
+            self.energy_tolerance / scale
+        };
+        if !impulse_tolerance.is_finite()
+            || impulse_tolerance <= 0.0
+            || !complementarity_tolerance.is_finite()
+            || complementarity_tolerance <= 0.0
+            || !energy_tolerance.is_finite()
+            || energy_tolerance < 0.0
+        {
+            return Err(FrictionalContactError::Invalid(
+                "inertia-scaled tolerances out of representable range",
+            ));
+        }
+        let newton = scale_newton_config(self.newton, Some(scale)).ok_or(
+            FrictionalContactError::Invalid("inertia-scaled Newton configuration"),
+        )?;
+        Ok(EffectiveTolerances {
+            inertia_scale: scale,
+            impulse_tolerance,
+            complementarity_tolerance,
+            energy_tolerance,
+            newton,
+        })
+    }
 }
 impl Default for FrictionalContactConfig {
     fn default() -> Self {
         Self {
             maximum_contacts: 21,
+            maximum_range_variables: DEFAULT_RANGE_VARIABLES,
+            inertia_scale: None,
             maximum_evaluations: 32768,
             maximum_newton_iterations: 96,
             velocity_tolerance: 1e-9,
@@ -295,6 +514,55 @@ pub struct FrictionalContactResiduals {
     pub tangential_duality_gap: f64,
 }
 
+impl FrictionalContactResiduals {
+    /// Normalize mass-proportional residuals (impulse and complementarity /
+    /// duality gap) by `inertia_scale = 1 / max(MIN_INERTIA_TRACE, trace(M))`.
+    /// Normal velocity violation is already mass-invariant (`[m/s]`).
+    #[must_use]
+    pub fn normalized(self, inertia_scale: f64) -> Self {
+        Self {
+            normal_impulse_violation: self.normal_impulse_violation * inertia_scale,
+            normal_velocity_violation: self.normal_velocity_violation,
+            normal_complementarity: self.normal_complementarity * inertia_scale,
+            cone_violation: self.cone_violation * inertia_scale,
+            sliding_impulse_residual: self.sliding_impulse_residual * inertia_scale,
+            tangential_duality_gap: self.tangential_duality_gap * inertia_scale,
+        }
+    }
+
+    /// Maximum across all six Signorini--Coulomb KKT residual components.
+    #[must_use]
+    pub fn max_component(self) -> f64 {
+        self.normal_impulse_violation
+            .max(self.normal_velocity_violation)
+            .max(self.normal_complementarity)
+            .max(self.cone_violation)
+            .max(self.sliding_impulse_residual)
+            .max(self.tangential_duality_gap)
+    }
+
+    fn componentwise_max(self, other: Self) -> Self {
+        Self {
+            normal_impulse_violation: self
+                .normal_impulse_violation
+                .max(other.normal_impulse_violation),
+            normal_velocity_violation: self
+                .normal_velocity_violation
+                .max(other.normal_velocity_violation),
+            normal_complementarity: self
+                .normal_complementarity
+                .max(other.normal_complementarity),
+            cone_violation: self.cone_violation.max(other.cone_violation),
+            sliding_impulse_residual: self
+                .sliding_impulse_residual
+                .max(other.sliding_impulse_residual),
+            tangential_duality_gap: self
+                .tangential_duality_gap
+                .max(other.tangential_duality_gap),
+        }
+    }
+}
+
 /// Complete accepted candidate, in the ORIGINAL caller contact order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrictionalContactResult {
@@ -305,8 +573,21 @@ pub struct FrictionalContactResult {
     /// Original indices, ordered by stable contact ID, including separating
     /// geometrically active contacts that another contact may drive closed.
     pub active_indices: Vec<usize>,
-    /// TOTAL relative midpoint work, independent of any admitted impulse gauge.
+    /// TOTAL relative slip midpoint work (`sum p . v_slip_mid`), independent of
+    /// any admitted impulse gauge. Equals `body_relative_work_j` when all
+    /// `surface_velocity_tangent` entries are zero.
     pub relative_work: f64,
+    /// TOTAL body-relative midpoint work (`sum p . v_body_mid`), in J.
+    /// Equal to `relative_work + surface_drive_work_j` up to rounding.
+    pub body_relative_work_j: f64,
+    /// External surface-drive energy supplied by nonzero contact surface
+    /// velocities (`sum -p_t . v_surf_t`), in J. Zero when all surface
+    /// velocities are zero.
+    pub surface_drive_work_j: f64,
+    /// Normal component of midpoint work (`sum p_n * v_n_mid`), in J.
+    pub normal_relative_work_j: f64,
+    /// Tangential slip midpoint work (`sum p_t . v_slip_t_mid`), in J.
+    pub tangential_slip_work_j: f64,
     /// Nonnegative TOTAL impact loss; no automatic heat or friction partition.
     pub dissipated_energy: f64,
     pub passivity_residual: f64,
@@ -330,14 +611,39 @@ pub struct FrictionalContactResult {
     pub impulse_work_witness: Option<PsdImpulseWorkWitness>,
     /// Minimum SPD pivot, or zero for the admitted semidefinite range lane.
     pub minimum_normalized_pivot: f64,
+    /// Inverse inertia trace applied during tolerance gating (`1.0` when unscaled).
+    pub inertia_scale: f64,
     pub evaluations: usize,
     pub nonlinear: Option<NewtonReport>,
+}
+
+impl FrictionalContactResult {
+    /// First-law energy accounting receipt linking external surface-drive work,
+    /// body-relative midpoint work, irreversible slip dissipation, and signed
+    /// passivity slack (`-passivity_residual`).
+    #[must_use]
+    pub fn surface_energy_receipt(&self) -> surfacevel::SurfaceEnergyReceipt {
+        surfacevel::SurfaceEnergyReceipt::from_balance(
+            self.surface_drive_work_j,
+            self.body_relative_work_j,
+            self.dissipated_energy,
+            -self.passivity_residual,
+        )
+    }
 }
 
 /// No variant publishes a partially accepted contact event.
 #[derive(Debug)]
 pub enum FrictionalContactError {
     Invalid(&'static str),
+    /// Supplied (or connected-island) contact count exceeds the caller's
+    /// declared `maximum_contacts` budget; contacts are never silently dropped.
+    ContactBudgetExceeded {
+        /// Contact count demanded by the input or connected island.
+        demand: usize,
+        /// Caller-declared `maximum_contacts` ceiling.
+        budget: usize,
+    },
     PenetratingContact {
         index: usize,
         gap: f64,
@@ -389,6 +695,540 @@ impl core::fmt::Display for FrictionalContactError {
 }
 impl std::error::Error for FrictionalContactError {}
 
+#[derive(Clone, Debug, Default)]
+struct FrictionalContactScratch {
+    order: Vec<usize>,
+    active: Vec<usize>,
+    targets: Vec<f64>,
+    active_targets: Vec<f64>,
+    free: Vec<f64>,
+    mu: Vec<f64>,
+    steps: Vec<f64>,
+    matrix: Vec<f64>,
+    contraction_l: Vec<f64>,
+    contraction_weights: Vec<f64>,
+    contraction_image: Vec<f64>,
+}
+
+impl FrictionalContactScratch {
+    fn reserve_contacts(&mut self, contacts: usize) {
+        let rows = contacts.saturating_mul(3);
+        let matrix_entries = rows.saturating_mul(rows);
+        self.order.reserve(contacts.saturating_sub(self.order.len()));
+        self.active
+            .reserve(contacts.saturating_sub(self.active.len()));
+        self.targets
+            .reserve(contacts.saturating_sub(self.targets.len()));
+        self.active_targets
+            .reserve(contacts.saturating_sub(self.active_targets.len()));
+        self.mu.reserve(contacts.saturating_sub(self.mu.len()));
+        self.free.reserve(rows.saturating_sub(self.free.len()));
+        self.steps.reserve(rows.saturating_sub(self.steps.len()));
+        self.matrix
+            .reserve(matrix_entries.saturating_sub(self.matrix.len()));
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        use core::mem::size_of;
+        (self.order.capacity() + self.active.capacity()) * size_of::<usize>()
+            + (self.targets.capacity()
+                + self.active_targets.capacity()
+                + self.free.capacity()
+                + self.mu.capacity()
+                + self.steps.capacity()
+                + self.matrix.capacity()
+                + self.contraction_l.capacity()
+                + self.contraction_weights.capacity()
+                + self.contraction_image.capacity())
+                * size_of::<f64>()
+    }
+}
+
+/// Reusable heap-backed scratch storage for frictional multicontact solves.
+///
+/// Pre-sizing one workspace to the caller's per-island contact budget avoids
+/// giant stack arrays and eliminates repeated allocation of dense `3N x 3N`
+/// active submatrices and contraction matrices across steps and islands.
+#[derive(Clone, Debug, Default)]
+pub struct FrictionalContactWorkspace {
+    contact_capacity: usize,
+    inner: FrictionalContactScratch,
+    island_contacts: Vec<FrictionalContact>,
+    island_delassus: Vec<f64>,
+}
+
+impl FrictionalContactWorkspace {
+    /// Allocate reusable scratch storage sized for up to `contact_capacity`
+    /// contacts per island (in `0..=MAX_FRICTIONAL_CONTACTS`).
+    pub fn with_contact_capacity(contact_capacity: usize) -> Result<Self, FrictionalContactError> {
+        if contact_capacity > MAX_FRICTIONAL_CONTACTS {
+            return Err(FrictionalContactError::Invalid(
+                "workspace contact capacity exceeds MAX_FRICTIONAL_CONTACTS",
+            ));
+        }
+        let mut inner = FrictionalContactScratch::default();
+        inner.reserve_contacts(contact_capacity);
+        Ok(Self {
+            contact_capacity,
+            inner,
+            island_contacts: Vec::new(),
+            island_delassus: Vec::new(),
+        })
+    }
+
+    /// Declared pre-sized contact capacity (may grow lazily up to an admitted
+    /// call's contact count).
+    #[must_use]
+    pub fn contact_capacity(&self) -> usize {
+        self.contact_capacity
+    }
+
+    /// Live heap capacity owned by this workspace, in bytes.
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        use core::mem::size_of;
+        self.inner.allocated_bytes()
+            + self.island_contacts.capacity() * size_of::<FrictionalContact>()
+            + self.island_delassus.capacity() * size_of::<f64>()
+    }
+}
+
+/// How [`solve_frictional_contact_islands`] derives each island's dynamic
+/// `inertia_scale` (`1.0 / max(MIN_INERTIA_TRACE, sum_{dof in island} M_{dof,dof})`).
+#[derive(Clone, Copy, Debug)]
+pub enum IslandInertia<'a> {
+    /// Keep `config.inertia_scale` unchanged for every island.
+    Unscaled,
+    /// Estimate each island's trace from its positive normal Delassus diagonals
+    /// (`sum_{i} 1 / W_{3i,3i}`).
+    FromMobility,
+    /// Exact MuJoCo 4.1.1 per-island inverse trace over the deduplicated union
+    /// of DOF indices participating in each island's contacts.
+    FromDofDiagonal {
+        /// Global generalized inertia diagonal `M_{dof,dof}`.
+        dof_inertia_diagonal: &'a [f64],
+        /// One slice of DOF indices per contact, in original caller order.
+        contact_dofs: &'a [&'a [usize]],
+    },
+    /// Explicit inertia diagonal slice per connected island, ordered by each
+    /// island's minimum stable contact ID.
+    PerIslandDiagonal(&'a [&'a [f64]]),
+}
+
+/// One independently solved connected contact island and its caller mapping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrictionalIslandReport {
+    /// Original caller contact indices belonging to this island, ascending.
+    pub contact_indices: Vec<usize>,
+    /// Inverse inertia trace applied to this island (`1.0` when unscaled).
+    pub inertia_scale: f64,
+    /// Native single-island solve result, in `contact_indices` order.
+    pub result: FrictionalContactResult,
+}
+
+/// Aggregated result from solving disjoint connected contact islands
+/// independently while preserving original caller contact order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrictionalIslandsResult {
+    /// Per-island receipts, ordered by each island's minimum stable contact ID.
+    pub islands: Vec<FrictionalIslandReport>,
+    /// Impulses in original caller contact order.
+    pub impulses: Vec<[f64; 3]>,
+    /// Post-event velocities in original caller contact order.
+    pub relative_velocities_after: Vec<[f64; 3]>,
+    /// Normal endpoint velocity targets in original caller contact order.
+    pub normal_targets: Vec<f64>,
+    /// Active original caller contact indices ordered by stable contact ID.
+    pub active_indices: Vec<usize>,
+    /// Total relative slip midpoint work across all islands (double-double sum).
+    pub relative_work: f64,
+    /// Total body-relative midpoint work across all islands (double-double sum), in J.
+    pub body_relative_work_j: f64,
+    /// Total external surface-drive energy supplied across all islands (double-double sum), in J.
+    pub surface_drive_work_j: f64,
+    /// Total normal midpoint work across all islands (double-double sum), in J.
+    pub normal_relative_work_j: f64,
+    /// Total tangential slip midpoint work across all islands (double-double sum), in J.
+    pub tangential_slip_work_j: f64,
+    /// Nonnegative total impact loss across all islands.
+    pub dissipated_energy: f64,
+    /// Nonnegative positive part of total relative work.
+    pub passivity_residual: f64,
+    /// Componentwise maximum raw residuals across all islands.
+    pub residuals: FrictionalContactResiduals,
+    /// Componentwise maximum inertia-normalized residuals across all islands.
+    pub normalized_residuals: FrictionalContactResiduals,
+    /// Sum of nonlinear callback evaluations across all islands.
+    pub total_evaluations: usize,
+}
+
+impl FrictionalIslandsResult {
+    /// Aggregated first-law energy accounting receipt across all islands.
+    #[must_use]
+    pub fn surface_energy_receipt(&self) -> surfacevel::SurfaceEnergyReceipt {
+        surfacevel::SurfaceEnergyReceipt::from_balance(
+            self.surface_drive_work_j,
+            self.body_relative_work_j,
+            self.dissipated_energy,
+            -self.passivity_residual,
+        )
+    }
+}
+
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn uf_union(parent: &mut [usize], rank: &mut [u8], a: usize, b: usize) {
+    let ra = uf_find(parent, a);
+    let rb = uf_find(parent, b);
+    if ra == rb {
+        return;
+    }
+    if rank[ra] < rank[rb] {
+        parent[ra] = rb;
+    } else if rank[ra] > rank[rb] {
+        parent[rb] = ra;
+    } else {
+        parent[rb] = ra;
+        rank[ra] += 1;
+    }
+}
+
+/// Partition `0..contact_count` into connected islands based on nonzero `3 x 3`
+/// coupling blocks in the row-major `3N x 3N` Delassus mobility matrix.
+///
+/// Any nonzero entry in `W_{ij}` OR `W_{ji}` merges contacts `i` and `j`, so an
+/// asymmetric coupling block is never hidden by splitting. Each returned island
+/// lists original contact indices in ascending order; islands are ordered by
+/// their smallest contact index.
+pub fn connected_contact_islands(
+    contact_count: usize,
+    delassus: &[f64],
+) -> Result<Vec<Vec<usize>>, FrictionalContactError> {
+    let d = contact_count
+        .checked_mul(3)
+        .ok_or(FrictionalContactError::Invalid("contact count overflow"))?;
+    if d.checked_mul(d) != Some(delassus.len()) {
+        return Err(FrictionalContactError::Invalid("mobility shape"));
+    }
+    if contact_count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut parent: Vec<usize> = (0..contact_count).collect();
+    let mut rank = vec![0_u8; contact_count];
+    for i in 0..contact_count {
+        for j in (i + 1)..contact_count {
+            let mut coupled = false;
+            'block: for a in 0..3 {
+                let row_ij = (3 * i + a) * d + 3 * j;
+                let row_ji = (3 * j + a) * d + 3 * i;
+                for b in 0..3 {
+                    if delassus[row_ij + b] != 0.0 || delassus[row_ji + b] != 0.0 {
+                        coupled = true;
+                        break 'block;
+                    }
+                }
+            }
+            if coupled {
+                uf_union(&mut parent, &mut rank, i, j);
+            }
+        }
+    }
+    let mut slot_of_root = vec![usize::MAX; contact_count];
+    let mut islands: Vec<Vec<usize>> = Vec::new();
+    for i in 0..contact_count {
+        let root = uf_find(&mut parent, i);
+        let slot = &mut slot_of_root[root];
+        if *slot == usize::MAX {
+            *slot = islands.len();
+            islands.push(Vec::new());
+        }
+        islands[*slot].push(i);
+    }
+    Ok(islands)
+}
+
+/// Decompose a scene mobility matrix into disjoint connected contact islands
+/// and solve each island independently while reusing `workspace`.
+///
+/// `config.maximum_contacts` applies **per connected island**, so two distant
+/// 20-contact robots solve two 20-contact problems rather than one 40-contact
+/// problem. Any connected island with `island.len() > config.maximum_contacts`
+/// refuses immediately with [`FrictionalContactError::ContactBudgetExceeded`].
+pub fn solve_frictional_contact_islands(
+    contacts: &[FrictionalContact],
+    delassus: &[f64],
+    config: FrictionalContactConfig,
+    inertia: IslandInertia<'_>,
+    workspace: &mut FrictionalContactWorkspace,
+    cancelled: impl FnMut() -> bool,
+) -> Result<FrictionalIslandsResult, FrictionalContactError> {
+    solve_islands_in_scratch(
+        contacts, None, delassus, config, inertia, workspace, cancelled,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+fn solve_islands_in_scratch(
+    contacts: &[FrictionalContact],
+    surface_velocities: Option<&[[f64; 3]]>,
+    delassus: &[f64],
+    config: FrictionalContactConfig,
+    inertia: IslandInertia<'_>,
+    workspace: &mut FrictionalContactWorkspace,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<FrictionalIslandsResult, FrictionalContactError> {
+    use FrictionalContactError as E;
+    poll(&mut cancelled)?;
+    validate_config(config)?;
+    let n = contacts.len();
+    if let Some(svs) = surface_velocities {
+        if svs.len() != n {
+            return Err(E::Invalid("surface velocity count mismatch"));
+        }
+        for &sv in svs {
+            surfacevel::validate_surface_velocity(sv)?;
+        }
+    }
+    let d = n
+        .checked_mul(3)
+        .ok_or(E::Invalid("contact count overflow"))?;
+    if d.checked_mul(d) != Some(delassus.len()) || delassus.iter().any(|v| !v.is_finite()) {
+        return Err(E::Invalid("mobility shape or finite entries"));
+    }
+    let mut ids: Vec<u64> = contacts.iter().map(|c| c.id).collect();
+    ids.sort_unstable();
+    if ids.windows(2).any(|w| w[0] == w[1]) {
+        return Err(E::Invalid("duplicate contact ID"));
+    }
+    let mut groups = connected_contact_islands(n, delassus)?;
+    groups.sort_unstable_by_key(|group| {
+        group
+            .iter()
+            .map(|&idx| contacts[idx].id)
+            .min()
+            .unwrap_or(u64::MAX)
+    });
+    match inertia {
+        IslandInertia::Unscaled | IslandInertia::FromMobility => {}
+        IslandInertia::FromDofDiagonal {
+            dof_inertia_diagonal,
+            contact_dofs,
+        } => {
+            if contact_dofs.len() != n
+                || dof_inertia_diagonal
+                    .iter()
+                    .any(|m| !m.is_finite() || *m < 0.0)
+            {
+                return Err(E::Invalid(
+                    "valid nonnegative DOF inertia diagonal and per-contact DOF map required",
+                ));
+            }
+            for &dofs in contact_dofs {
+                if dofs.iter().any(|&dof| dof >= dof_inertia_diagonal.len()) {
+                    return Err(E::Invalid("contact DOF index out of bounds"));
+                }
+            }
+        }
+        IslandInertia::PerIslandDiagonal(diags) => {
+            if diags.len() != groups.len() {
+                return Err(E::Invalid("per-island inertia diagonal count mismatch"));
+            }
+        }
+    }
+    for group in &groups {
+        poll(&mut cancelled)?;
+        if group.len() > config.maximum_contacts {
+            return Err(E::ContactBudgetExceeded {
+                demand: group.len(),
+                budget: config.maximum_contacts,
+            });
+        }
+    }
+    let mut islands = Vec::with_capacity(groups.len());
+    let mut impulses = vec![[0.0; 3]; n];
+    let mut relative_velocities_after = vec![[0.0; 3]; n];
+    let mut normal_targets = vec![0.0; n];
+    let mut active_indices = Vec::new();
+    let mut total_work = Dd::ZERO;
+    let mut total_body_work = Dd::ZERO;
+    let mut total_source_work = Dd::ZERO;
+    let mut total_normal_work = Dd::ZERO;
+    let mut total_tangential_slip_work = Dd::ZERO;
+    let mut residuals = FrictionalContactResiduals::default();
+    let mut normalized_residuals = FrictionalContactResiduals::default();
+    let mut total_evaluations = 0usize;
+    let mut dof_scratch = Vec::new();
+    let mut island_svels: Vec<[f64; 3]> = Vec::new();
+
+    for (slot, group) in groups.into_iter().enumerate() {
+        poll(&mut cancelled)?;
+        let k = group.len();
+        let dk = 3 * k;
+        workspace.island_contacts.clear();
+        workspace
+            .island_contacts
+            .reserve(k.saturating_sub(workspace.island_contacts.capacity()));
+        for &orig in &group {
+            workspace.island_contacts.push(contacts[orig]);
+        }
+        workspace.island_delassus.clear();
+        workspace
+            .island_delassus
+            .reserve((dk * dk).saturating_sub(workspace.island_delassus.capacity()));
+        for &oi in &group {
+            poll(&mut cancelled)?;
+            for a in 0..3 {
+                let row_base = (3 * oi + a) * d;
+                for &oj in &group {
+                    let col_base = row_base + 3 * oj;
+                    workspace
+                        .island_delassus
+                        .extend_from_slice(&delassus[col_base..col_base + 3]);
+                }
+            }
+        }
+        let mut island_config = config;
+        match inertia {
+            IslandInertia::Unscaled => {}
+            IslandInertia::FromMobility => {
+                let scale = mobility_inertia_scale(&workspace.island_delassus, k)
+                    .ok_or(E::Invalid("finite nonnegative normal mobility diagonal required"))?;
+                island_config.inertia_scale = Some(scale);
+            }
+            IslandInertia::FromDofDiagonal {
+                dof_inertia_diagonal,
+                contact_dofs,
+            } => {
+                dof_scratch.clear();
+                for &orig in &group {
+                    dof_scratch.extend_from_slice(contact_dofs[orig]);
+                }
+                dof_scratch.sort_unstable();
+                dof_scratch.dedup();
+                let mut trace = Dd::ZERO;
+                for &dof in &dof_scratch {
+                    trace = trace + Dd::from_f64(dof_inertia_diagonal[dof]);
+                    if !trace.hi.is_finite() || !trace.lo.is_finite() {
+                        return Err(E::Invalid("island inertia trace overflow"));
+                    }
+                }
+                let trace_f64 = trace.to_f64();
+                let scale = 1.0 / trace_f64.max(MIN_INERTIA_TRACE);
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Err(E::Invalid("island inertia scale out of range"));
+                }
+                island_config.inertia_scale = Some(scale);
+            }
+            IslandInertia::PerIslandDiagonal(diags) => {
+                island_config.inertia_scale = Some(island_inertia_scale(diags[slot])?);
+            }
+        }
+        let island_surface = match surface_velocities {
+            None => None,
+            Some(svs) => {
+                island_svels.clear();
+                island_svels.reserve(k.saturating_sub(island_svels.capacity()));
+                let mut any_nonzero = false;
+                for &orig in &group {
+                    let sv = svs[orig];
+                    if sv != [0.0; 3] {
+                        any_nonzero = true;
+                    }
+                    island_svels.push(sv);
+                }
+                any_nonzero.then_some(island_svels.as_slice())
+            }
+        };
+        let report = solve_in_scratch(
+            &workspace.island_contacts,
+            island_surface,
+            &workspace.island_delassus,
+            island_config,
+            &mut workspace.inner,
+            &mut cancelled,
+        )?;
+        let scale = report.inertia_scale;
+        for (local, &orig) in group.iter().enumerate() {
+            impulses[orig] = report.impulses[local];
+            relative_velocities_after[orig] = report.relative_velocities_after[local];
+            normal_targets[orig] = report.normal_targets[local];
+        }
+        for &local_active in &report.active_indices {
+            active_indices.push(group[local_active]);
+        }
+        total_work = total_work + Dd::from_f64(report.relative_work);
+        total_body_work = total_body_work + Dd::from_f64(report.body_relative_work_j);
+        total_source_work = total_source_work + Dd::from_f64(report.surface_drive_work_j);
+        total_normal_work = total_normal_work + Dd::from_f64(report.normal_relative_work_j);
+        total_tangential_slip_work =
+            total_tangential_slip_work + Dd::from_f64(report.tangential_slip_work_j);
+        if [
+            total_work,
+            total_body_work,
+            total_source_work,
+            total_normal_work,
+            total_tangential_slip_work,
+        ]
+        .iter()
+        .any(|acc| !acc.hi.is_finite() || !acc.lo.is_finite())
+        {
+            return Err(E::NonFinite);
+        }
+        residuals = residuals.componentwise_max(report.residuals);
+        normalized_residuals =
+            normalized_residuals.componentwise_max(report.residuals.normalized(scale));
+        total_evaluations = total_evaluations.saturating_add(report.evaluations);
+        workspace.contact_capacity = workspace.contact_capacity.max(k);
+        islands.push(FrictionalIslandReport {
+            contact_indices: group,
+            inertia_scale: scale,
+            result: report,
+        });
+    }
+    active_indices.sort_unstable_by_key(|&i| contacts[i].id);
+    let relative_work = total_work.to_f64();
+    let body_relative_work_j = total_body_work.to_f64();
+    let surface_drive_work_j = total_source_work.to_f64();
+    let normal_relative_work_j = total_normal_work.to_f64();
+    let tangential_slip_work_j = total_tangential_slip_work.to_f64();
+    if [
+        relative_work,
+        body_relative_work_j,
+        surface_drive_work_j,
+        normal_relative_work_j,
+        tangential_slip_work_j,
+    ]
+    .iter()
+    .any(|v| !v.is_finite())
+    {
+        return Err(E::NonFinite);
+    }
+    poll(&mut cancelled)?;
+    Ok(FrictionalIslandsResult {
+        islands,
+        impulses,
+        relative_velocities_after,
+        normal_targets,
+        active_indices,
+        relative_work,
+        body_relative_work_j,
+        surface_drive_work_j,
+        normal_relative_work_j,
+        tangential_slip_work_j,
+        dissipated_energy: (-relative_work).max(0.0),
+        passivity_residual: relative_work.max(0.0),
+        residuals,
+        normalized_residuals,
+        total_evaluations,
+    })
+}
+
 /// Solve one frozen-geometry event using full row-major `3N x 3N` mobility.
 /// Entries have units kg^-1; vectors are normal-first, contact-major. Every
 /// mutation is private scratch. Cancellation, numerical failure, energy growth,
@@ -397,31 +1237,103 @@ pub fn solve_frictional_contacts(
     contacts: &[FrictionalContact],
     delassus: &[f64],
     config: FrictionalContactConfig,
+    cancelled: impl FnMut() -> bool,
+) -> Result<FrictionalContactResult, FrictionalContactError> {
+    let mut workspace = FrictionalContactWorkspace::default();
+    solve_frictional_contacts_in_workspace(contacts, delassus, config, &mut workspace, cancelled)
+}
+
+/// Same contract as [`solve_frictional_contacts`], reusing caller-owned heap
+/// scratch buffers inside `workspace`.
+pub fn solve_frictional_contacts_in_workspace(
+    contacts: &[FrictionalContact],
+    delassus: &[f64],
+    config: FrictionalContactConfig,
+    workspace: &mut FrictionalContactWorkspace,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<FrictionalContactResult, FrictionalContactError> {
+    let result = solve_in_scratch(
+        contacts,
+        None,
+        delassus,
+        config,
+        &mut workspace.inner,
+        &mut cancelled,
+    )?;
+    workspace.contact_capacity = workspace.contact_capacity.max(contacts.len());
+    Ok(result)
+}
+
+fn solve_in_scratch(
+    contacts: &[FrictionalContact],
+    surface_velocities: Option<&[[f64; 3]]>,
+    delassus: &[f64],
+    config: FrictionalContactConfig,
+    scratch: &mut FrictionalContactScratch,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<FrictionalContactResult, FrictionalContactError> {
+    solve_in_scratch_with_warmstart(
+        contacts,
+        surface_velocities,
+        delassus,
+        config,
+        None,
+        scratch,
+        cancelled,
+    )
+    .map(|(result, _)| result)
+}
+
+#[allow(clippy::too_many_lines)]
+fn solve_in_scratch_with_warmstart(
+    contacts: &[FrictionalContact],
+    surface_velocities: Option<&[[f64; 3]]>,
+    delassus: &[f64],
+    config: FrictionalContactConfig,
+    warmstart_req: Option<(&warmstart::WarmstartState, warmstart::WarmstartOptions)>,
+    scratch: &mut FrictionalContactScratch,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(FrictionalContactResult, warmstart::WarmstartReceipt), FrictionalContactError> {
     use FrictionalContactError as E;
-    poll(&mut cancelled)?;
+    poll(cancelled)?;
     validate_config(config)?;
+    let effective = config.effective_tolerances()?;
     let n = contacts.len();
-    if n > config.maximum_contacts
-        || delassus.len() != 9 * n * n
+    if let Some(svs) = surface_velocities {
+        if svs.len() != n {
+            return Err(E::Invalid("surface velocity count mismatch"));
+        }
+        for &sv in svs {
+            surfacevel::validate_surface_velocity(sv)?;
+        }
+    }
+    if n > config.maximum_contacts {
+        return Err(E::ContactBudgetExceeded {
+            demand: n,
+            budget: config.maximum_contacts,
+        });
+    }
+    if n.checked_mul(n)
+        .and_then(|nn| nn.checked_mul(9))
+        != Some(delassus.len())
         || delassus.iter().any(|v| !v.is_finite())
     {
-        return Err(E::Invalid(
-            "contact count, mobility shape or finite entries",
-        ));
+        return Err(E::Invalid("mobility shape or finite entries"));
     }
-    let mut order: Vec<_> = (0..n).collect();
-    order.sort_unstable_by_key(|&i| contacts[i].id);
-    if order
+    scratch.order.clear();
+    scratch.order.extend(0..n);
+    scratch.order.sort_unstable_by_key(|&i| contacts[i].id);
+    if scratch
+        .order
         .windows(2)
         .any(|w| contacts[w[0]].id == contacts[w[1]].id)
     {
         return Err(E::Invalid("duplicate contact ID"));
     }
-    let mut targets = vec![0.0; n];
+    scratch.targets.clear();
+    scratch.targets.resize(n, 0.0);
     for (i, c) in contacts.iter().enumerate() {
-        poll(&mut cancelled)?;
+        poll(cancelled)?;
         if !c.gap.is_finite()
             || !c.activation_tolerance.is_finite()
             || c.activation_tolerance < 0.0
@@ -437,7 +1349,7 @@ pub fn solve_frictional_contacts(
                 gap: c.gap,
             });
         }
-        targets[i] = match c.normal_law {
+        scratch.targets[i] = match c.normal_law {
             NormalVelocityLaw::NewtonRestitution { coefficient }
                 if coefficient.is_finite() && (0.0..=1.0).contains(&coefficient) =>
             {
@@ -447,42 +1359,190 @@ pub fn solve_frictional_contacts(
             _ => return Err(E::Invalid("normal endpoint law")),
         };
     }
-    let active: Vec<_> = order
-        .iter()
-        .copied()
-        .filter(|&i| contacts[i].gap <= contacts[i].activation_tolerance)
-        .collect();
-    let d = 3 * active.len();
-    let mut matrix = Vec::with_capacity(d * d);
-    let mut free = Vec::with_capacity(d);
-    let mut mu = Vec::with_capacity(active.len());
-    for &i in &active {
-        poll(&mut cancelled)?;
-        free.extend_from_slice(&contacts[i].relative_velocity);
-        mu.push(contacts[i].friction_coefficient);
+    scratch.active.clear();
+    for &i in &scratch.order {
+        if contacts[i].gap <= contacts[i].activation_tolerance {
+            scratch.active.push(i);
+        }
+    }
+    let active_len = scratch.active.len();
+    let d = 3 * active_len;
+    scratch.matrix.clear();
+    scratch
+        .matrix
+        .reserve((d * d).saturating_sub(scratch.matrix.capacity()));
+    scratch.free.clear();
+    scratch
+        .free
+        .reserve(d.saturating_sub(scratch.free.capacity()));
+    scratch.mu.clear();
+    scratch
+        .mu
+        .reserve(active_len.saturating_sub(scratch.mu.capacity()));
+    for &i in &scratch.active {
+        poll(cancelled)?;
+        let mut free_v = contacts[i].relative_velocity;
+        if let Some(svs) = surface_velocities {
+            let sv = svs[i];
+            if sv[0] != 0.0 {
+                free_v[1] = (Dd::from_f64(free_v[1]) + Dd::from_f64(sv[0])).to_f64();
+            }
+            if sv[1] != 0.0 {
+                free_v[2] = (Dd::from_f64(free_v[2]) + Dd::from_f64(sv[1])).to_f64();
+            }
+            if !free_v[1].is_finite() || !free_v[2].is_finite() {
+                return Err(E::NonFinite);
+            }
+        }
+        scratch.free.extend_from_slice(&free_v);
+        scratch.mu.push(contacts[i].friction_coefficient);
         for a in 0..3 {
-            for &j in &active {
-                for b in 0..3 {
-                    matrix.push(delassus[(3 * i + a) * (3 * n) + 3 * j + b]);
+            let row_base = (3 * i + a) * (3 * n);
+            for &j in &scratch.active {
+                let col_base = row_base + 3 * j;
+                scratch
+                    .matrix
+                    .extend_from_slice(&delassus[col_base..col_base + 3]);
+            }
+        }
+    }
+    let has_locked_tangent_pairs = locked_tangents::has_locked_pair(&scratch.matrix, d);
+    let mut ws_receipt = warmstart::WarmstartReceipt::empty_problem();
+    let mut warm_seed_plan: Option<(Vec<f64>, NewtonKrylovConfig, bool)> = None;
+    if let Some((ws_state, ws_opts)) = warmstart_req
+        && d > 0
+    {
+        let fast_ok = warmstart::mobility_passes_fast_check(
+            &scratch.matrix,
+            active_len,
+            config.matrix.symmetry_tolerance,
+        );
+        scratch.steps.clear();
+        scratch
+            .steps
+            .reserve(d.saturating_sub(scratch.steps.capacity()));
+        let mut steps_valid = true;
+        for k in 0..active_len {
+            let a = 3 * k;
+            let nn = scratch.matrix[a * d + a];
+            if !nn.is_finite() || nn <= 0.0 {
+                steps_valid = false;
+                break;
+            }
+            let rn = 1.0 / nn;
+            let tangent_diagonal =
+                scratch.matrix[(a + 1) * d + a + 1] + scratch.matrix[(a + 2) * d + a + 2];
+            let rt = if tangent_diagonal == 0.0 {
+                rn
+            } else if tangent_diagonal > 0.0 {
+                2.0 / tangent_diagonal
+            } else {
+                steps_valid = false;
+                break;
+            };
+            if !rn.is_finite() || !rt.is_finite() || rn <= 0.0 || rt <= 0.0 {
+                steps_valid = false;
+                break;
+            }
+            scratch.steps.extend_from_slice(&[rn, rt, rt]);
+        }
+        if steps_valid {
+            scratch.active_targets.clear();
+            for &i in &scratch.active {
+                scratch.active_targets.push(scratch.targets[i]);
+            }
+            let mut capped_newton = effective.newton;
+            if config.inertia_scale.is_some()
+                && capped_newton.absolute_tolerance > 0.0
+                && let Some(min_step) = scratch.steps.iter().copied().reduce(f64::min)
+            {
+                let velocity_impulse_cap = 0.25 * min_step * config.velocity_tolerance;
+                if velocity_impulse_cap.is_finite() && velocity_impulse_cap > 0.0 {
+                    capped_newton.absolute_tolerance =
+                        capped_newton.absolute_tolerance.min(velocity_impulse_cap);
+                }
+            }
+            if let Some(mut eval) = warmstart::evaluate_guard(
+                contacts,
+                &scratch.active,
+                &scratch.matrix,
+                &scratch.free,
+                &scratch.active_targets,
+                &scratch.steps,
+                &scratch.mu,
+                ws_state,
+                capped_newton,
+                effective.inertia_scale,
+                ws_opts,
+                fast_ok && !has_locked_tangent_pairs,
+            ) {
+                if eval.try_zero_iter_exit
+                    && let Some(seed) = eval.projected_seed.as_ref()
+                {
+                    match audit(
+                        contacts,
+                        surface_velocities,
+                        delassus,
+                        &scratch.order,
+                        &scratch.active,
+                        &scratch.targets,
+                        seed,
+                        config,
+                        effective,
+                        cancelled,
+                    ) {
+                        Ok(mut audited) => {
+                            audited.evaluations = 1;
+                            audited.nonlinear = Some(warmstart::zero_iter_newton_report(
+                                eval.receipt.warm_residual_norm,
+                            ));
+                            poll(cancelled)?;
+                            return Ok((audited, eval.receipt));
+                        }
+                        Err(E::Cancelled) => return Err(E::Cancelled),
+                        Err(_) => {
+                            eval.receipt.skipped_factorization = false;
+                            if eval.receipt.warm_residual_norm < eval.receipt.cold_residual_norm {
+                                eval.receipt.disposition = warmstart::WarmstartDisposition::Accepted;
+                            } else {
+                                eval.receipt.disposition =
+                                    warmstart::WarmstartDisposition::RejectedWorseThanCold;
+                                eval.projected_seed = None;
+                            }
+                        }
+                    }
+                }
+                ws_receipt = eval.receipt;
+                if let Some(seed) = eval.projected_seed {
+                    warm_seed_plan = Some((
+                        seed,
+                        eval.warm_newton_config,
+                        ws_opts.fallback_to_cold_on_stall,
+                    ));
                 }
             }
         }
     }
-    let has_locked_tangent_pairs = locked_tangents::has_locked_pair(&matrix, d);
     let (minimum_pivot, range_admission, spd_factor) =
-        match admit_spd_mobility(&matrix, d, config.matrix, &mut cancelled) {
+        match admit_spd_mobility(&scratch.matrix, d, config.matrix, cancelled) {
             Ok((minimum_pivot, factor)) => (minimum_pivot, None, factor),
             Err(SpdOrthantError::Cancelled) => return Err(E::Cancelled),
             Err(
                 error @ (SpdOrthantError::NotPositiveDefinite { .. }
                 | SpdOrthantError::Degenerate { .. }),
             ) => {
-                if d > MAX_RANGE_VARIABLES
-                    || (0..active.len()).any(|k| matrix[(3 * k) * d + 3 * k] <= 0.0)
+                if d > config.maximum_range_variables
+                    || (0..active_len).any(|k| scratch.matrix[(3 * k) * d + 3 * k] <= 0.0)
                 {
                     return Err(E::MobilityNotAdmitted(error));
                 }
-                let admission = range::admit(&matrix, d, config.matrix, &mut cancelled)?;
+                let admission = range::admit(
+                    &scratch.matrix,
+                    d,
+                    config.matrix,
+                    config.maximum_range_variables,
+                    cancelled,
+                )?;
                 match admission {
                     Some(admission) => (0.0, Some(admission), None),
                     None => return Err(E::MobilityNotAdmitted(error)),
@@ -490,12 +1550,16 @@ pub fn solve_frictional_contacts(
             }
             Err(error) => return Err(E::MobilityNotAdmitted(error)),
         };
-    let mut steps = Vec::with_capacity(d);
-    for k in 0..active.len() {
+    scratch.steps.clear();
+    scratch
+        .steps
+        .reserve(d.saturating_sub(scratch.steps.capacity()));
+    for k in 0..active_len {
         let a = 3 * k;
-        let rn = 1.0 / matrix[a * d + a];
+        let rn = 1.0 / scratch.matrix[a * d + a];
         // One common step preserves the Euclidean Coulomb disk in both axes.
-        let tangent_diagonal = matrix[(a + 1) * d + a + 1] + matrix[(a + 2) * d + a + 2];
+        let tangent_diagonal =
+            scratch.matrix[(a + 1) * d + a + 1] + scratch.matrix[(a + 2) * d + a + 2];
         // Any finite positive projection step defines the SAME Coulomb law.
         // A truly locked pair can use the existing normal mobility scale;
         // this is numerical solver scaling, never an entry added to W.
@@ -507,20 +1571,63 @@ pub fn solve_frictional_contacts(
         if !rn.is_finite() || !rt.is_finite() || rn <= 0.0 || rt <= 0.0 {
             return Err(E::NonFinite);
         }
-        steps.extend_from_slice(&[rn, rt, rt]);
+        scratch.steps.extend_from_slice(&[rn, rt, rt]);
     }
     let mut range_witness = match &range_admission {
-        Some(admission) => admission.normal_observable_witness(&mu, &mut cancelled)?,
+        Some(admission) => admission.normal_observable_witness(&scratch.mu, cancelled)?,
         None => None,
     };
     let witness = if range_admission.is_some() {
         None
     } else {
-        contraction_witness(&matrix, &steps, &mu, &mut cancelled)?
+        contraction_witness_in_scratch(
+            &scratch.matrix,
+            &scratch.steps,
+            &scratch.mu,
+            &mut scratch.contraction_l,
+            &mut scratch.contraction_weights,
+            &mut scratch.contraction_image,
+            cancelled,
+        )?
     };
+    scratch.active_targets.clear();
+    for &i in &scratch.active {
+        scratch.active_targets.push(scratch.targets[i]);
+    }
+    let order = &scratch.order;
+    let active = &scratch.active;
+    let targets = &scratch.targets;
+    let active_targets = &scratch.active_targets;
+    let matrix = &scratch.matrix;
+    let free = &scratch.free;
+    let mu = &scratch.mu;
+    let steps = &scratch.steps;
+    let mut newton_config = effective.newton;
+    if config.inertia_scale.is_some()
+        && newton_config.absolute_tolerance > 0.0
+        && let Some(min_step) = steps.iter().copied().reduce(f64::min)
+    {
+        // `inertia_scale = 1 / trace(M)` scales impulse tolerances by the total
+        // island inertia `trace(M)`, which grows with DOF count and can exceed
+        // the smallest per-contact diagonal mass `r_min = min(r_n, r_t)`.
+        // Because `NaturalMap` rows for active normal and sticking tangent
+        // contacts equal `r_k * v_k`, an impulse stopping target above
+        // `r_min * velocity_tolerance` lets inexact Newton terminate with slip
+        // `||v_t|| > velocity_tolerance` on a sticking contact, tripping the
+        // sliding KKT check with a spurious `O(mu * p_n)` residual. Capping at
+        // `0.25 * r_min * velocity_tolerance` stays strictly linear under
+        // uniform mass scaling `M -> alpha * M` (`r_min -> alpha * r_min`)
+        // while guaranteeing `||v_t|| <= 0.25 * velocity_tolerance` on every
+        // sticking contact and `|v_n - target| <= 0.25 * velocity_tolerance` on
+        // every active normal contact when `relative_tolerance == 0`.
+        let velocity_impulse_cap = 0.25 * min_step * config.velocity_tolerance;
+        if velocity_impulse_cap.is_finite() && velocity_impulse_cap > 0.0 {
+            newton_config.absolute_tolerance =
+                newton_config.absolute_tolerance.min(velocity_impulse_cap);
+        }
+    }
     let evaluations = Cell::new(0);
-    let cancel = RefCell::new(&mut cancelled);
-    let active_targets: Vec<_> = active.iter().map(|&i| targets[i]).collect();
+    let cancel = RefCell::new(cancelled);
     let preconditioner = if let Some(factor) = &spd_factor {
         natural::Preconditioner::Mobility(factor)
     } else if range_admission.is_some() {
@@ -528,19 +1635,19 @@ pub fn solve_frictional_contacts(
     } else {
         natural::Preconditioner::Identity
     };
-    let solve = |seed: Vec<f64>| -> Result<(Vec<f64>, NewtonReport), E> {
+    let solve_with_config = |seed: Vec<f64>, cfg: NewtonKrylovConfig| -> Result<(Vec<f64>, NewtonReport), E> {
         let problem = natural::NaturalMap::new(
-            &matrix,
-            &free,
-            &active_targets,
-            &steps,
-            &mu,
+            matrix,
+            free,
+            active_targets,
+            steps,
+            mu,
             &evaluations,
             config.maximum_evaluations,
             preconditioner,
             || (**cancel.borrow_mut())(),
         );
-        let construction = NewtonKrylovState::new(&problem, seed, config.newton);
+        let construction = NewtonKrylovState::new(&problem, seed, cfg);
         if let Some(e) = problem.take_failure() {
             return Err(e);
         }
@@ -562,29 +1669,93 @@ pub fn solve_frictional_contacts(
         }
         if has_locked_tangent_pairs {
             locked_tangents::complete_tractions(
-                &matrix,
-                &free,
-                &mu,
+                matrix,
+                free,
+                mu,
                 &mut state.x,
                 &mut **cancel.borrow_mut(),
             )?;
         }
         Ok((state.x, report.report))
     };
-    let (mut point, report) = if d == 0 {
+    let solve = |seed: Vec<f64>| solve_with_config(seed, newton_config);
+    let warm_outcome = if d > 0
+        && let Some((warm_seed, warm_cfg, allow_cold_fallback)) = warm_seed_plan
+    {
+        match solve_with_config(warm_seed, warm_cfg) {
+            Ok((point, report)) => Some((point, Some(report))),
+            Err(E::Cancelled) => return Err(E::Cancelled),
+            Err(_) if allow_cold_fallback => {
+                ws_receipt.disposition = warmstart::WarmstartDisposition::FallbackToColdAfterStall;
+                None
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    let (mut point, report) = if let Some(warm_done) = warm_outcome {
+        warm_done
+    } else if d == 0 {
         (vec![], None)
     } else {
-        let (point, report) = solve(vec![0.0; d])?;
-        (point, Some(report))
+        match solve(vec![0.0; d]) {
+            Ok((point, report)) => (point, Some(report)),
+            Err(E::NotConverged(first))
+                if range_admission.is_some()
+                    && (first.iterations < config.maximum_newton_iterations
+                        || (config.maximum_newton_iterations > 1
+                            && matches!(
+                                first.diagnosis,
+                                Some(
+                                    NewtonStallDiagnosis::Plateau
+                                        | NewtonStallDiagnosis::LineSearchRejected
+                                )
+                            ))) =>
+            {
+                // The zero seed sits on the collapsed Coulomb disk apex (radius = 0),
+                // where ULP-level residual slip can push a PSD iterate onto the curved
+                // cone boundary (tiny singular value) and stall the line search. Retry
+                // once from a row-sum-scaled pure-normal seed strictly inside the open
+                // disk, sharing the same evaluation budget and audit/determinacy gates.
+                let mut normal_seed = vec![0.0; d];
+                for k in 0..active.len() {
+                    let a = 3 * k;
+                    let gap_speed = (targets[active[k]] - free[a]).max(0.0);
+                    if gap_speed > 0.0 {
+                        let row_sum: f64 =
+                            (0..active.len()).map(|j| matrix[a * d + 3 * j].abs()).sum();
+                        if row_sum.is_finite() && row_sum > 0.0 {
+                            let pn = gap_speed / row_sum;
+                            if pn.is_finite() && pn > 0.0 {
+                                normal_seed[a] = pn;
+                            }
+                        }
+                    }
+                }
+                if normal_seed.iter().any(|&v| v > 0.0) {
+                    match solve(normal_seed) {
+                        Ok((point, report)) => (point, Some(report)),
+                        Err(E::Cancelled) => return Err(E::Cancelled),
+                        Err(_) => return Err(E::NotConverged(first)),
+                    }
+                } else {
+                    return Err(E::NotConverged(first));
+                }
+            }
+            Err(error) => return Err(error),
+        }
     };
     let mut result = audit(
         contacts,
+        surface_velocities,
         delassus,
-        &order,
-        &active,
-        &targets,
+        order,
+        active,
+        targets,
         &point,
         config,
+        effective,
         &mut **cancel.borrow_mut(),
     )?;
     // Newton can converge on an inactive/separating contact with tiny negative
@@ -603,12 +1774,14 @@ pub fn solve_frictional_contacts(
         }
         match audit(
             contacts,
+            surface_velocities,
             delassus,
-            &order,
-            &active,
-            &targets,
+            order,
+            active,
+            targets,
             &snapped,
             config,
+            effective,
             &mut **cancel.borrow_mut(),
         ) {
             Ok(snapped_result) => {
@@ -621,13 +1794,11 @@ pub fn solve_frictional_contacts(
     }
     if range_witness.is_none() {
         if let Some(admission) = &range_admission {
-            let velocity: Vec<_> = active
-                .iter()
-                .flat_map(|&i| result.relative_velocities_after[i])
-                .collect();
+            let velocity =
+                active_slip_velocities(active, &result.relative_velocities_after, surface_velocities)?;
             range_witness = normal_gauge::direction_witness(
                 admission,
-                &mu,
+                mu,
                 &point,
                 &velocity,
                 None,
@@ -644,38 +1815,52 @@ pub fn solve_frictional_contacts(
                 if let Some(mut candidate) = projected {
                     if has_locked_tangent_pairs {
                         locked_tangents::complete_tractions(
-                            &matrix,
-                            &free,
-                            &mu,
+                            matrix,
+                            free,
+                            mu,
                             &mut candidate,
                             &mut **cancel.borrow_mut(),
                         )?;
                     }
                     let checked = audit(
                         contacts,
+                        surface_velocities,
                         delassus,
-                        &order,
-                        &active,
-                        &targets,
+                        order,
+                        active,
+                        targets,
                         &candidate,
                         config,
+                        effective,
                         &mut **cancel.borrow_mut(),
                     );
                     match checked {
                         Ok(representative) => {
-                            let velocity: Vec<_> = active
-                                .iter()
-                                .flat_map(|&i| representative.relative_velocities_after[i])
-                                .collect();
+                            let velocity = active_slip_velocities(
+                                active,
+                                &representative.relative_velocities_after,
+                                surface_velocities,
+                            )?;
                             range_witness = normal_gauge::direction_witness(
                                 admission,
-                                &mu,
+                                mu,
                                 &candidate,
                                 &velocity,
                                 None,
                                 config,
                                 &mut **cancel.borrow_mut(),
                             )?;
+                            if range_witness.is_none() {
+                                range_witness = try_zero_shear_witness(
+                                    admission,
+                                    mu,
+                                    &candidate,
+                                    &velocity,
+                                    config,
+                                    effective,
+                                    &mut **cancel.borrow_mut(),
+                                )?;
+                            }
                             if range_witness.is_some() {
                                 result = representative;
                             }
@@ -688,18 +1873,18 @@ pub fn solve_frictional_contacts(
             if range_witness.is_none() {
                 let proposed = normal_gauge::coherent_representative(
                     admission,
-                    &matrix,
+                    matrix,
                     &point,
-                    &free,
+                    free,
                     config,
                     &mut **cancel.borrow_mut(),
                 )?;
                 if let Some((mut candidate, directions)) = proposed {
                     if has_locked_tangent_pairs {
                         locked_tangents::complete_tractions(
-                            &matrix,
-                            &free,
-                            &mu,
+                            matrix,
+                            free,
+                            mu,
                             &mut candidate,
                             &mut **cancel.borrow_mut(),
                         )?;
@@ -708,23 +1893,26 @@ pub fn solve_frictional_contacts(
                     // full matrix, unilateral law, circular cone or work gate.
                     let checked = audit(
                         contacts,
+                        surface_velocities,
                         delassus,
-                        &order,
-                        &active,
-                        &targets,
+                        order,
+                        active,
+                        targets,
                         &candidate,
                         config,
+                        effective,
                         &mut **cancel.borrow_mut(),
                     );
                     match checked {
                         Ok(representative) => {
-                            let velocity: Vec<_> = active
-                                .iter()
-                                .flat_map(|&i| representative.relative_velocities_after[i])
-                                .collect();
+                            let velocity = active_slip_velocities(
+                                active,
+                                &representative.relative_velocities_after,
+                                surface_velocities,
+                            )?;
                             range_witness = normal_gauge::direction_witness(
                                 admission,
-                                &mu,
+                                mu,
                                 &candidate,
                                 &velocity,
                                 Some(&directions),
@@ -748,17 +1936,23 @@ pub fn solve_frictional_contacts(
     // E + delta_p_n dot C delta_v_t <= 0 holds against every other Coulomb
     // root; positive energy coercivity forces delta_p=0 for an SPD mobility.
     // The spectral work is skipped on the existing contraction fast path.
-    if range_admission.is_none() && witness.is_none() && (1..=MAX_RANGE_VARIABLES).contains(&d) {
-        let admission =
-            range::admit_positive_definite(&matrix, d, config.matrix, &mut **cancel.borrow_mut())?;
+    if range_admission.is_none()
+        && witness.is_none()
+        && (1..=config.maximum_range_variables).contains(&d)
+    {
+        let admission = range::admit_positive_definite(
+            matrix,
+            d,
+            config.matrix,
+            config.maximum_range_variables,
+            &mut **cancel.borrow_mut(),
+        )?;
         if let Some(admission) = admission {
-            let velocity: Vec<_> = active
-                .iter()
-                .flat_map(|&i| result.relative_velocities_after[i])
-                .collect();
+            let velocity =
+                active_slip_velocities(active, &result.relative_velocities_after, surface_velocities)?;
             result.impulse_energy_witness = normal_gauge::direction_witness(
                 &admission,
-                &mu,
+                mu,
                 &point,
                 &velocity,
                 None,
@@ -768,19 +1962,42 @@ pub fn solve_frictional_contacts(
         }
     }
     if let Some(witness) = range_witness {
+        let admission = range_admission
+            .as_ref()
+            .ok_or(E::Invalid("missing mobility range"))?;
         let accepted_point: Vec<_> = active.iter().flat_map(|&i| result.impulses[i]).collect();
         result.impulse_work_witness = Some(range::impulse_work_witness(
             // Only a checked semidefinite range creates range_witness above.
-            range_admission
-                .as_ref()
-                .ok_or(E::Invalid("missing mobility range"))?,
-            &matrix,
-            &free,
-            &mu,
+            admission,
+            matrix,
+            free,
+            mu,
             &accepted_point,
             config,
             &mut **cancel.borrow_mut(),
         )?);
+        if let Some(svs) = surface_velocities {
+            if active
+                .iter()
+                .any(|&i| svs[i][0] != 0.0 || svs[i][1] != 0.0)
+            {
+                // Verify body-relative midpoint work (and therefore surface-drive
+                // work = body_work - slip_work) is also gauge-independent.
+                let free_body: Vec<_> = active
+                    .iter()
+                    .flat_map(|&i| contacts[i].relative_velocity)
+                    .collect();
+                let _ = range::impulse_work_witness(
+                    admission,
+                    matrix,
+                    &free_body,
+                    mu,
+                    &accepted_point,
+                    config,
+                    &mut **cancel.borrow_mut(),
+                )?;
+            }
+        }
         result.determinacy = FrictionalContactDeterminacy::UniqueVelocity(witness);
     } else if let Some((bound, weights)) = witness {
         result.contraction_bound = bound;
@@ -806,12 +2023,14 @@ pub fn solve_frictional_contacts(
             Ok((other, _)) => {
                 match audit(
                     contacts,
+                    surface_velocities,
                     delassus,
-                    &order,
-                    &active,
-                    &targets,
+                    order,
+                    active,
+                    targets,
                     &other,
                     config,
+                    effective,
                     &mut **cancel.borrow_mut(),
                 ) {
                     Ok(second)
@@ -844,9 +2063,10 @@ pub fn solve_frictional_contacts(
     }
     result.minimum_normalized_pivot = minimum_pivot;
     result.evaluations = evaluations.get();
+    ws_receipt.newton_iterations = report.as_ref().map_or(0, |r| r.iterations);
     result.nonlinear = report;
     poll(&mut **cancel.borrow_mut())?;
-    Ok(result)
+    Ok((result, ws_receipt))
 }
 
 // The original small-system owner retains its numerical behavior. Large
@@ -858,7 +2078,7 @@ fn admit_spd_mobility(
     config: SpdOrthantConfig,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(f64, Option<PreparedSpdMatrix>), SpdOrthantError> {
-    if dimension > MAX_RANGE_VARIABLES {
+    if dimension > DEFAULT_RANGE_VARIABLES {
         prepare_spd_matrix(matrix, dimension, config, cancelled)
             .map(|factor| (factor.admission().min_normalized_pivot, Some(factor)))
     } else {
@@ -872,10 +2092,13 @@ fn admit_spd_mobility(
 /// Hence `delta T <= L delta p`; a positive w with Lw < w proves contraction
 /// in max_i |delta p_i|/w_i. This is a sufficient condition, not a failed
 /// uniqueness test when no witness is found. It performs no impulse iteration.
-fn contraction_witness(
+fn contraction_witness_in_scratch(
     w: &[f64],
     steps: &[f64],
     mu: &[f64],
+    l: &mut Vec<f64>,
+    weights: &mut Vec<f64>,
+    image: &mut Vec<f64>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Option<(f64, Vec<f64>)>, FrictionalContactError> {
     let n = mu.len();
@@ -884,7 +2107,8 @@ fn contraction_witness(
     if n == 0 {
         return Ok(Some((0.0, vec![])));
     }
-    let mut l = vec![0.0; blocks * blocks];
+    l.clear();
+    l.resize(blocks * blocks, 0.0);
     for i in 0..n {
         poll(cancelled)?;
         let a = 3 * i;
@@ -911,39 +2135,115 @@ fn contraction_witness(
                 + (0.5 * x - 0.5 * t).hypot(0.5 * z + 0.5 * y);
         }
     }
-    let mut weights = vec![1.0; blocks];
+    weights.clear();
+    weights.resize(blocks, 1.0);
     for _ in 0..128 {
         poll(cancelled)?;
-        let mut image = Vec::with_capacity(blocks);
+        image.clear();
+        image.reserve(blocks.saturating_sub(image.capacity()));
         for row in l.chunks_exact(blocks) {
             poll(cancelled)?;
-            image.push(fs_solver::dot(row, &weights));
+            image.push(fs_solver::dot(row, weights));
         }
         if image.iter().any(|v| !v.is_finite()) {
             return Ok(None);
         }
         let bound = image
             .iter()
-            .zip(&weights)
+            .zip(weights.iter())
             .map(|(a, b)| a / b)
             .fold(0.0, f64::max)
             * (1.0 + 256.0 * f64::EPSILON * (blocks as f64));
         if bound < 1.0 - 1e-8 {
-            return Ok(Some((bound, weights)));
+            return Ok(Some((bound, weights.clone())));
         }
-        weights = image.into_iter().map(|v| 1.0 + v).collect();
+        for (dst, &val) in weights.iter_mut().zip(image.iter()) {
+            *dst = 1.0 + val;
+        }
     }
     Ok(None)
 }
 
+fn try_zero_shear_witness(
+    admission: &range::RangeAdmission,
+    mu: &[f64],
+    candidate: &[f64],
+    velocity: &[f64],
+    config: FrictionalContactConfig,
+    effective: EffectiveTolerances,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Option<PsdVelocityWitness>, FrictionalContactError> {
+    // At pure interior sticking (every active contact has slip <= velocity_tolerance
+    // and projected shear <= impulse_tolerance strictly inside its Coulomb disk),
+    // `c_i = [0, 0]` is an exact disk subgradient with zero nullspace coupling
+    // (`E <= 0 => W delta_p = 0` even for heterogeneous friction). Checking it avoids
+    // dividing ULP-level shear roundoff by its own tiny norm in `direction_witness`.
+    // Cone-boundary or tiny-mu sliding contacts are excluded by both the speed bound
+    // and `shear <= 0.5 * mu * p_n`.
+    let n = mu.len();
+    let interior_sticking = (0..n).all(|k| {
+        let a = 3 * k;
+        let pn = candidate[a];
+        let shear = candidate[a + 1].hypot(candidate[a + 2]);
+        let speed = velocity[a + 1].hypot(velocity[a + 2]);
+        let radius = mu[k] * pn.max(0.0);
+        let strictly_interior = radius == 0.0 || shear <= 0.5 * radius;
+        pn >= 0.0
+            && speed <= config.velocity_tolerance
+            && shear <= effective.impulse_tolerance
+            && strictly_interior
+    });
+    if !interior_sticking {
+        return Ok(None);
+    }
+    let zero_directions = vec![[0.0; 2]; n];
+    normal_gauge::direction_witness(
+        admission,
+        mu,
+        candidate,
+        velocity,
+        Some(&zero_directions),
+        config,
+        cancelled,
+    )
+}
+
+fn active_slip_velocities(
+    active: &[usize],
+    velocities_after: &[[f64; 3]],
+    surface_velocities: Option<&[[f64; 3]]>,
+) -> Result<Vec<f64>, FrictionalContactError> {
+    let mut out = Vec::with_capacity(3 * active.len());
+    for &i in active {
+        let mut v = velocities_after[i];
+        if let Some(svs) = surface_velocities {
+            let sv = svs[i];
+            if sv[0] != 0.0 {
+                v[1] = (Dd::from_f64(v[1]) + Dd::from_f64(sv[0])).to_f64();
+            }
+            if sv[1] != 0.0 {
+                v[2] = (Dd::from_f64(v[2]) + Dd::from_f64(sv[1])).to_f64();
+            }
+            if !v[1].is_finite() || !v[2].is_finite() {
+                return Err(FrictionalContactError::NonFinite);
+            }
+        }
+        out.extend_from_slice(&v);
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn audit(
     contacts: &[FrictionalContact],
+    surface_velocities: Option<&[[f64; 3]]>,
     w: &[f64],
     order: &[usize],
     active: &[usize],
     targets: &[f64],
     point: &[f64],
     config: FrictionalContactConfig,
+    effective: EffectiveTolerances,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<FrictionalContactResult, FrictionalContactError> {
     use FrictionalContactError as E;
@@ -954,8 +2254,13 @@ fn audit(
         impulses[i].copy_from_slice(&point[3 * k..3 * k + 3]);
     }
     let mut velocities: Vec<_> = contacts.iter().map(|c| c.relative_velocity).collect();
+    let mut slip_velocities = velocities.clone();
     let mut work = Dd::ZERO;
     let mut work_scale = Dd::ZERO;
+    let mut body_work = Dd::ZERO;
+    let mut source_work = Dd::ZERO;
+    let mut normal_work = Dd::ZERO;
+    let mut tangential_slip_work = Dd::ZERO;
     for &i in order {
         poll(cancelled)?;
         for a in 0..3 {
@@ -971,19 +2276,52 @@ fn audit(
                 return Err(E::NonFinite);
             }
             velocities[i][a] = velocity.to_f64();
+            let sv_a = if a == 0 {
+                0.0
+            } else {
+                surface_velocities.map_or(0.0, |svs| svs[i][a - 1])
+            };
             // Keep the complete contact response through the work pairing;
             // neither an intermediate velocity nor cancelling row work is
             // rounded before the assembled transfer is formed.
-            let midpoint = before * Dd::from_f64(0.5) + velocity * Dd::from_f64(0.5);
-            let term = Dd::from_f64(impulses[i][a]) * midpoint;
-            work = work + term;
-            work_scale = work_scale + term.abs();
+            let p_ia = Dd::from_f64(impulses[i][a]);
+            let body_midpoint = before * Dd::from_f64(0.5) + velocity * Dd::from_f64(0.5);
+            let body_term = p_ia * body_midpoint;
+            body_work = body_work + body_term;
+            let slip_term = if sv_a == 0.0 {
+                slip_velocities[i][a] = velocities[i][a];
+                body_term
+            } else {
+                let sv_dd = Dd::from_f64(sv_a);
+                let before_slip = before + sv_dd;
+                let after_slip = velocity + sv_dd;
+                if !before_slip.hi.is_finite()
+                    || !before_slip.lo.is_finite()
+                    || !after_slip.hi.is_finite()
+                    || !after_slip.lo.is_finite()
+                {
+                    return Err(E::NonFinite);
+                }
+                slip_velocities[i][a] = after_slip.to_f64();
+                source_work = source_work - p_ia * sv_dd;
+                let slip_midpoint =
+                    before_slip * Dd::from_f64(0.5) + after_slip * Dd::from_f64(0.5);
+                p_ia * slip_midpoint
+            };
+            work = work + slip_term;
+            work_scale = work_scale + slip_term.abs();
+            if a == 0 {
+                normal_work = normal_work + slip_term;
+            } else {
+                tangential_slip_work = tangential_slip_work + slip_term;
+            }
         }
     }
     let mut r = FrictionalContactResiduals::default();
     if impulses
         .iter()
         .chain(&velocities)
+        .chain(&slip_velocities)
         .flatten()
         .any(|v| !v.is_finite())
     {
@@ -991,7 +2329,7 @@ fn audit(
     }
     for &i in active {
         let p = impulses[i];
-        let v = velocities[i];
+        let v = slip_velocities[i];
         let g = v[0] - targets[i];
         let radius = contacts[i].friction_coefficient * p[0];
         let speed = v[1].hypot(v[2]);
@@ -1013,19 +2351,37 @@ fn audit(
                 .max((p[1] + radius * (v[1] / speed)).hypot(p[2] + radius * (v[2] / speed)));
         }
     }
-    if !work.lo.is_finite() || !work_scale.lo.is_finite() {
+    if [
+        work,
+        work_scale,
+        body_work,
+        source_work,
+        normal_work,
+        tangential_slip_work,
+    ]
+    .iter()
+    .any(|acc| !acc.hi.is_finite() || !acc.lo.is_finite())
+    {
         return Err(E::NonFinite);
     }
     let work = work.to_f64();
     let work_scale = work_scale.to_f64();
+    let body_relative_work_j = body_work.to_f64();
+    let surface_drive_work_j = source_work.to_f64();
+    let normal_relative_work_j = normal_work.to_f64();
+    let tangential_slip_work_j = tangential_slip_work.to_f64();
     if impulses
         .iter()
         .chain(&velocities)
         .flatten()
         .any(|v| !v.is_finite())
-        || !work.is_finite()
-        || !work_scale.is_finite()
-        || [
+        || ![
+            work,
+            work_scale,
+            body_relative_work_j,
+            surface_drive_work_j,
+            normal_relative_work_j,
+            tangential_slip_work_j,
             r.normal_impulse_violation,
             r.normal_velocity_violation,
             r.normal_complementarity,
@@ -1034,20 +2390,20 @@ fn audit(
             r.tangential_duality_gap,
         ]
         .iter()
-        .any(|v| !v.is_finite())
+        .all(|v| v.is_finite())
     {
         return Err(E::NonFinite);
     }
-    if r.normal_impulse_violation > config.impulse_tolerance
+    if r.normal_impulse_violation > effective.impulse_tolerance
         || r.normal_velocity_violation > config.velocity_tolerance
-        || r.normal_complementarity > config.complementarity_tolerance
-        || r.cone_violation > config.impulse_tolerance
-        || r.sliding_impulse_residual > config.impulse_tolerance
-        || r.tangential_duality_gap > config.complementarity_tolerance
+        || r.normal_complementarity > effective.complementarity_tolerance
+        || r.cone_violation > effective.impulse_tolerance
+        || r.sliding_impulse_residual > effective.impulse_tolerance
+        || r.tangential_duality_gap > effective.complementarity_tolerance
     {
         return Err(E::ResidualNotSatisfied(r));
     }
-    let allowed = config.energy_tolerance + 64.0 * f64::EPSILON * work_scale;
+    let allowed = effective.energy_tolerance + 64.0 * f64::EPSILON * work_scale;
     if work > allowed {
         return Err(E::EnergyIncrease { work, allowed });
     }
@@ -1059,6 +2415,10 @@ fn audit(
         normal_targets: targets.to_vec(),
         active_indices: active.to_vec(),
         relative_work: work,
+        body_relative_work_j,
+        surface_drive_work_j,
+        normal_relative_work_j,
+        tangential_slip_work_j,
         dissipated_energy: (-work).max(0.0),
         passivity_residual: work.max(0.0),
         residuals: r,
@@ -1067,6 +2427,7 @@ fn audit(
         impulse_energy_witness: None,
         impulse_work_witness: None,
         minimum_normalized_pivot: 0.0,
+        inertia_scale: effective.inertia_scale,
         evaluations: 0,
         nonlinear: None,
     })
@@ -1074,6 +2435,7 @@ fn audit(
 
 fn validate_config(c: FrictionalContactConfig) -> Result<(), FrictionalContactError> {
     if !(1..=MAX_FRICTIONAL_CONTACTS).contains(&c.maximum_contacts)
+        || c.maximum_range_variables > MAX_RANGE_VARIABLES
         || !(1..=1_000_000).contains(&c.maximum_evaluations)
         || !(1..=256).contains(&c.maximum_newton_iterations)
         || [
@@ -1090,7 +2452,12 @@ fn validate_config(c: FrictionalContactConfig) -> Result<(), FrictionalContactEr
     {
         return Err(FrictionalContactError::Invalid("configuration"));
     }
-    c.newton.validate().map_err(FrictionalContactError::Newton)
+    c.newton.validate().map_err(FrictionalContactError::Newton)?;
+    let effective = c.effective_tolerances()?;
+    effective
+        .newton
+        .validate()
+        .map_err(FrictionalContactError::Newton)
 }
 fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), FrictionalContactError> {
     if cancelled() {

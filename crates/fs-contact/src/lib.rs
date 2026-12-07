@@ -34,6 +34,21 @@ pub mod capillary_bridge;
 pub mod broad_phase;
 /// Solver-independent finite-patch normal laws and their generic port embedding.
 pub mod normal_patch;
+/// Symmetric analytic primitive narrowphase (plane, sphere, capsule, ellipsoid,
+/// cylinder, box) over the shared `fs-query` primitive kernels.
+pub mod primitives;
+/// Heightfield terrain narrowphase with internal-edge normal-cone clamping and FPS cap reduction.
+pub mod heightfield;
+/// Symmetric general-convex narrowphase adapter (shrunk-core GJK/EPA + MultiCCD).
+pub mod multiccd;
+/// Strict prefix-ordered parallel narrowphase dispatcher (bit-identical across 1..=8 threads).
+pub mod parallel_narrowphase;
+/// SDF-vs-SDF/primitive (`mjc_SDF`) and mesh-vs-SDF (`mjc_MeshSDF`) narrowphase
+/// (bead `frankensim-mujoco-robotics-k6d9k.41`).
+pub mod sdf;
+/// Opt-in `Estimate`-authority rotating-link speculative rigid-body CCD
+/// (bead `frankensim-mujoco-robotics-k6d9k.21`).
+pub mod speculative;
 /// Analytic continuous contact timing for linearly moving sphere centres.
 pub mod swept_sphere;
 
@@ -42,6 +57,8 @@ pub mod impact;
 
 /// Simultaneous normal/Coulomb events with complete contact-space coupling.
 pub mod frictional_multicontact;
+/// Persistent contact manifold cache, witness migration, and parallel transport.
+pub mod manifold_cache;
 /// Simultaneous frictionless normal impacts with assembled passivity admission.
 pub mod multicontact;
 

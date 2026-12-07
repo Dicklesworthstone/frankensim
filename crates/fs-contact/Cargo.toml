@@ -25,6 +25,7 @@ fs-motion = { path = "../fs-motion" }
 fs-ports = { path = "../fs-ports", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query" }
+fs-simd = { path = "../fs-simd" }
 fs-solver = { path = "../fs-solver", default-features = false }
 fs-sparse = { path = "../fs-sparse" }
 fs-tribo = { path = "../fs-tribo" }

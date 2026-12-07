@@ -363,7 +363,10 @@ fn invalid_axes_budgets_and_cancellation_refuse_without_changing_inputs() {
     };
     assert!(matches!(
         solve_elliptic_frictional_contacts(&contacts, &w, small, || false),
-        Err(EllipticFrictionalContactError::Invalid(_))
+        Err(EllipticFrictionalContactError::ContactBudgetExceeded {
+            demand: 2,
+            budget: 1,
+        })
     ));
     let small = FrictionalContactConfig {
         maximum_evaluations: 1,

@@ -200,7 +200,8 @@ pub(super) fn work_witness(
         }
         work_scale += (point[row] * (0.5 * velocity[row] + 0.5 * after)).abs();
     }
-    let allowed_work = config.energy_tolerance + 64.0 * f64::EPSILON * work_scale;
+    let effective = config.effective_tolerances()?;
+    let allowed_work = effective.energy_tolerance + 64.0 * f64::EPSILON * work_scale;
     if !residual.is_finite() || !allowed_work.is_finite() {
         return Err(FrictionalContactError::NonFinite);
     }
@@ -366,9 +367,15 @@ mod tests {
             -(Dd::from_f64(coefficient) * Dd::from_f64(slip)).to_f64()
         );
         let config = FrictionalContactConfig::default();
-        let admitted = range::admit(&matrix, 6, config.matrix, &mut || false)
-            .unwrap()
-            .unwrap();
+        let admitted = range::admit(
+            &matrix,
+            6,
+            config.matrix,
+            config.maximum_range_variables,
+            &mut || false,
+        )
+        .unwrap()
+        .unwrap();
         let result = work_witness(
             &admitted,
             &matrix,

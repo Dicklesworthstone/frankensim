@@ -4815,3 +4815,34 @@ outward fold requests, detached tails, collapsed/rounded clocks, source budget
 and cancellation. Formatting/parser and whitespace checks passed; integration
 compilation/execution remains blocked by the missing constellation siblings and
 unavailable DSR/RCH runners in this environment.
+
+## Analytic primitive narrowphase dispatch
+
+`primitives` (bead `frankensim-mujoco-robotics-k6d9k.15`) dispatches the
+`fs-query::primitives` pair kernels through a symmetric 6x6 route table.
+`route(a, b)` classifies every pair as `Analytic { max_contacts }`,
+`GeneralConvex` or `NoContactModel` (plane-plane). `collide` validates the
+query and orders the pair canonically: by shape rank first; two shapes of the
+same kind by size, then by pose. It then runs the kernel and flips the result
+when it swapped the arguments. `collide(B, A)` therefore returns the exact
+bitwise mirror of `collide(A, B)`: the normal and second tangent are negated
+and the witnesses swapped. Pairs without an analytic kernel are refused as
+`NeedsGeneralConvexRoute`, and plane-plane as `NoContactModel`. Dispatch never
+allocates. `ContactQuery::tangent_hint_world` (a mecanum or omni roller axis,
+for example) sets the first tangent of every contact. Without a hint,
+plane-capsule contacts use the capsule axis and all other contacts use the
+default axis.
+
+No claims: there is no friction, solver, broadphase, warm start or persistence
+across steps. The contacts are nominal geometry. Integration tests cover rigid
+motion invariance over 10,000 poses per analytic pair (count, depth, normal,
+position and witnesses to 1e-12), exact swap symmetry, the frame law on every
+contact, and oracles built independently of the kernels: signed distance,
+support points, golden-section segment distances, zonotope depth and
+world-frame SAT. They also cover these regressions: parallel capsules, a
+capsule through a box centre, a flat cylinder cap on a tilted plane,
+coincident sphere centres, the 8-point octagon manifold, crossed edges, and a
+capsule lying on a box face. A resting four-plate stack keeps its 4 + 8 + 8 + 8
+manifold under 1e-13 pose noise with less than 1e-12 jitter.
+`tests/primitive_narrowphase_alloc.rs` counts heap allocations per thread and
+finds none.
