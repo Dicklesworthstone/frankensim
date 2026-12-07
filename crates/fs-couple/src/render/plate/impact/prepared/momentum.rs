@@ -39,7 +39,11 @@ fn select_kinematic(inner: &ImpactSystem, workspace: &mut StepWorkspace, pairs: 
     // the shared owner performs exact forward substitution, not independent
     // elimination or a staggered mechanical/acoustic step.
     let pivots:Vec<_>=(0..inner.modes).map(|i|[2*i,2*i+1]).collect();
-    workspace.set_condensed_pivots(&pivots,pairs).map_err(ImpactError::PreparedSolve)
+    if pairs.is_empty() {
+        workspace.set_condensed_pivots(&pivots, pairs)
+    } else {
+        workspace.set_condensed_port_pivots(&pivots, pairs)
+    }.map_err(ImpactError::PreparedSolve)
 }
 
 impl PreparedImpactSystem {

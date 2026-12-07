@@ -173,6 +173,13 @@ impl PreparedImpactSystem {
         self.workspace.linear_solve_counts()
     }
 
+    /// Newton solves accepted by the matrix-free port Schur action in the most
+    /// recent internal solver call. Included in the condensed solve count.
+    #[must_use]
+    pub fn newton_port_schur_solve_count(&self) -> usize {
+        self.workspace.port_schur_solve_count()
+    }
+
     /// Scalar J-R products in analytic Jacobian assembly for the most recent
     /// solver call. Excludes residuals, Hessian actions, and LU. For internal
     /// substeps this is the last attempt, not an aggregate for the output tick.

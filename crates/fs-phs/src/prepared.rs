@@ -121,6 +121,7 @@ pub struct StepWorkspace {
     flow: FlowPattern,
     condensation: Option<condensed::Condensation>,
     linear_solves: (usize, usize),
+    port_schur_solves: usize,
     jacobian_flow_products: usize,
 }
 
@@ -200,7 +201,7 @@ impl StepWorkspace {
             output: zeroed(m)?,
             lu: LuWorkspace::new(n).map_err(|_| dimensions("prepared LU capacity"))?,
             flow: FlowPattern::new(n)?,
-            condensation: None, linear_solves: (0, 0), jacobian_flow_products: 0,
+            condensation: None, linear_solves: (0, 0), port_schur_solves: 0, jacobian_flow_products: 0,
         })
     }
 
@@ -236,6 +237,11 @@ impl StepWorkspace {
     /// Full solves include safe fallbacks from an unsuitable elimination plan.
     #[must_use]
     pub fn linear_solve_counts(&self) -> (usize, usize) { self.linear_solves }
+
+    /// Condensed Newton solves accepted by the matrix-free port action in the
+    /// most recent step call. This is a subset of the first linear-solve count.
+    #[must_use]
+    pub fn port_schur_solve_count(&self) -> usize { self.port_schur_solves }
 
     /// Scalar J-R products used in analytic Jacobian assembly during the most
     /// recent solver call, including rejected Newton attempts. Excludes Hessian
@@ -494,6 +500,7 @@ impl StepWorkspace {
     ) -> Result<PreparedStepRecord, PreparedStepError> {
         self.effort_valid = false;
         self.linear_solves=(0, 0);
+        self.port_schur_solves = 0;
         self.backtracking_work=(0, 0);
         self.jacobian_flow_products=0;
         let mut poll = || {
@@ -653,7 +660,10 @@ impl StepWorkspace {
                         &self.jacobian, &self.residual, &mut self.delta,
                         fixed_columns.as_ref().map(|columns| (columns, &self.flow)), &mut poll,
                     )?;
-                    if solved { self.linear_solves.0+=1; }
+                    if solved {
+                        self.linear_solves.0 += 1;
+                        self.port_schur_solves += usize::from(plan.port_schur_used);
+                    }
                     else {
                         // Restore the FULL analytic Jacobian before dense fallback.
                         for row in 0..n { for col in 0..n {

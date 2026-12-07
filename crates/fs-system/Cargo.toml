@@ -69,6 +69,7 @@ fs-tribo = { path = "../fs-tribo", features = ["component"], optional = true }
 fs-airscrew = { path = "../fs-airscrew", features = ["component"] }
 fs-alloc = { path = "../fs-alloc" }
 fs-conform = { path = "../fs-conform" }
+fs-nuclear = { path = "../fs-nuclear", features = ["component"] }
 
 [[test]]
 name = "rigid_body_slice"

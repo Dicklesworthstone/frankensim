@@ -337,6 +337,12 @@ pub struct PreparedLattice {
 #[derive(Clone, Copy, Debug)]
 struct StripError(&'static str, usize, f64);
 
+impl core::fmt::Display for StripError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} at strip {} (alpha_eff={})", self.0, self.1, self.2)
+    }
+}
+
 struct StripNewtonProblem<'a, F> {
     n_strips: usize,
     chords_m: &'a [f64],
@@ -619,6 +625,7 @@ impl PreparedLattice {
             )
         })?;
 
+        let n_strip_panels = strip_panels.len();
         let mut lattice = Self {
             surfaces,
             panels,
@@ -636,7 +643,7 @@ impl PreparedLattice {
             midpoint_vel: vec![[0.0; 3]; n * n],
             rhs: vec![0.0; n],
             linear_gamma: vec![0.0; n],
-            row_ratios: vec![0.0; strip_panels.len()],
+            row_ratios: vec![0.0; n_strip_panels],
             strip_gamma_init: vec![0.0; n_strips],
             strip_downwash: vec![0.0; n_strips * n_strips],
             strip_alpha_inc: vec![0.0; n_strips],
@@ -1026,15 +1033,12 @@ impl PreparedLattice {
             cx,
         )
         .map_err(|err| match err {
-            FallibleNewtonError::Cancelled { .. } => {
+            FallibleNewtonError::Cancelled => {
                 refuse("cancelled", "Newton solve cancelled".into(), "retry")
             }
-            FallibleNewtonError::Problem { source, .. } => refuse(
+            FallibleNewtonError::Problem(source) => refuse(
                 "nonlinear-did-not-converge",
-                format!(
-                    "{} at strip {} (alpha_eff={})",
-                    source.0, source.1, source.2
-                ),
+                format!("{source}"),
                 "supply a finite smooth section closure over the reachable alpha domain",
             ),
             other => refuse(

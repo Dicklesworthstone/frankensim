@@ -1286,6 +1286,12 @@ fn validate_matrix_contents(
     }
     for row in 0..n {
         let (cols, vals) = mat.row(row);
+        let d_row_raw = mat.get(row, row);
+        let sqrt_d_row = if d_row_raw.is_finite() && d_row_raw > 0.0_f64 {
+            d_row_raw.sqrt()
+        } else {
+            0.0_f64
+        };
         let mut diag: Option<f64> = None;
         for (&col, &val) in cols.iter().zip(vals) {
             if !val.is_finite() {
@@ -1302,7 +1308,16 @@ fn validate_matrix_contents(
                     return Err(EisenstatError::UpperEntryInLowerStorage { row, col });
                 }
                 let mirror = mat.get(col, row);
-                let scale = 1.0_f64.max(val.abs()).max(mirror.abs());
+                let d_col_raw = mat.get(col, col);
+                let diag_scale = if d_col_raw.is_finite() && d_col_raw > 0.0_f64 {
+                    sqrt_d_row * d_col_raw.sqrt()
+                } else {
+                    0.0_f64
+                };
+                let scale = 1.0_f64
+                    .max(val.abs())
+                    .max(mirror.abs())
+                    .max(diag_scale);
                 let allowed = sym_tol * scale;
                 if (val - mirror).abs() > allowed {
                     return Err(EisenstatError::AsymmetricEntry {
@@ -1316,7 +1331,16 @@ fn validate_matrix_contents(
             } else if storage == CsrStorage::FullSymmetric {
                 // Also catch a nonzero lower entry whose upper mirror is absent.
                 let mirror = mat.get(col, row);
-                let scale = 1.0_f64.max(val.abs()).max(mirror.abs());
+                let d_col_raw = mat.get(col, col);
+                let diag_scale = if d_col_raw.is_finite() && d_col_raw > 0.0_f64 {
+                    sqrt_d_row * d_col_raw.sqrt()
+                } else {
+                    0.0_f64
+                };
+                let scale = 1.0_f64
+                    .max(val.abs())
+                    .max(mirror.abs())
+                    .max(diag_scale);
                 let allowed = sym_tol * scale;
                 if (val - mirror).abs() > allowed {
                     return Err(EisenstatError::AsymmetricEntry {

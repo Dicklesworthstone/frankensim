@@ -11,6 +11,7 @@ use super::structure::FlowPattern;
 use std::ops::Range;
 
 mod backward_error;
+mod port_schur;
 mod sparse;
 
 const MAX_REFINEMENTS: usize = 2;
@@ -57,6 +58,8 @@ pub(super) struct Condensation {
     leaf_lu: Vec<LuWorkspace>,
     border_lu: LuWorkspace,
     refinements: usize,
+    port_layout: Option<port_schur::PortLayout>,
+    pub(super) port_schur_used: bool,
 }
 
 // Exact binary scaling, including values whose exponent is subnormal. The
@@ -159,7 +162,7 @@ impl Condensation {
             candidate: zeroed(n)?, correction: zeroed(n)?, error: zeroed(n)?,
             row_scale: zeroed(k)?, col_scale: zeroed(k)?, leaf_lu,
             border_lu: LuWorkspace::new(k).map_err(|_| dimensions("condensed border LU capacity"))?,
-            refinements: 0,
+            refinements: 0, port_layout: None, port_schur_used: false,
         })
     }
     pub(super) fn dimension(&self) -> usize { self.retained.len()+1 }
@@ -204,6 +207,7 @@ impl Condensation {
     ) -> Result<bool, PreparedStepError>
     where F: FnMut() -> Result<(), PreparedStepError> {
         self.refinements=0;
+        self.port_schur_used = false;
         let n=self.n;
         if base.len()!=n*n || rhs.len()!=n || out.len()!=n {
             return Err(dimensions("condensed Newton solve dimensions").into());
@@ -219,6 +223,21 @@ impl Condensation {
         };
         if !indexed { norm(base)?; }
         norm(rhs)?; norm(&self.left)?; norm(&self.right)?;
+        if indexed && let Some((columns, _)) = fixed_columns
+            && let Some(first_pair) = self.port_pole_start(columns)
+            && let Some(mut layout) = self.port_layout.take()
+        {
+            layout.exchange(self);
+            let attempt = self.try_port_schur(first_pair, base, rhs, poll);
+            layout.exchange(self);
+            self.port_layout = Some(layout);
+            if attempt? {
+                poll()?;
+                out.copy_from_slice(&self.candidate);
+                self.port_schur_used = true;
+                return Ok(true);
+            }
+        }
         if !self.factor(base,poll)? { return Ok(false); }
         self.error.copy_from_slice(rhs);
         if !self.solve_rhs(base,poll)? { return Ok(false); }
@@ -249,7 +268,14 @@ impl Condensation {
 
     fn factor<F>(&mut self, base: &[f64], poll: &mut F) -> Result<bool, PreparedStepError>
     where F: FnMut() -> Result<(), PreparedStepError> {
-        let n=self.n; let k=self.dimension(); let last=k-1;
+        if !self.valid_leaf_order(base, poll)? { return Ok(false); }
+        self.balance();
+        self.factor_border(base, self.leaves.len(), poll)
+    }
+
+    fn valid_leaf_order<F>(&self, base: &[f64], poll: &mut F) -> Result<bool, PreparedStepError>
+    where F: FnMut() -> Result<(), PreparedStepError> {
+        let n = self.n;
         // Exact sparsity. Independent plans keep their original contract.
         // A pivot plan additionally admits LOWER inter-leaf blocks; every one
         // of their coefficients participates in forward substitution below.
@@ -271,7 +297,16 @@ impl Condensation {
                 if out_of_order { return Ok(false); }
             }
         }
-        self.balance(); self.matrix.fill(0.0);
+        Ok(true)
+    }
+
+    // Factor every eliminated block. The direct solve assembles every leaf
+    // response, while the port solve uses the mechanical prefix as a preconditioner.
+    fn factor_border<F>(&mut self, base: &[f64], assembled: usize, poll: &mut F)
+        -> Result<bool, PreparedStepError>
+    where F: FnMut() -> Result<(), PreparedStepError> {
+        let n=self.n; let k=self.dimension(); let last=k-1;
+        self.matrix.fill(0.0);
         let ordered_sparse = self.sparse.as_ref().filter(|rows| rows.ready() && self.ordered_leaf_columns);
         for (i,&row) in self.retained_rows.iter().enumerate() {
             for (j,&col) in self.retained.iter().enumerate() { self.matrix[i*k+j]=base[row*n+col]; }
@@ -288,6 +323,7 @@ impl Condensation {
                 for (j,&col) in leaf.coordinates().iter().enumerate() {d[i*leaf.width+j]=base[row*n+col];}
             }
             if self.leaf_lu[p].factor(&d[..leaf.width*leaf.width]).is_err() { return Ok(false); }
+            if p >= assembled { continue; }
             self.predecessors.clear();
             if self.triangular {
                 // Rebuild exact dependencies ONCE per leaf, not for every
@@ -509,10 +545,35 @@ impl super::StepWorkspace {
     /// or unallocatable replacements leave the old plan intact. Different pivot
     /// traversal can change roundoff. No deadline or speedup is certified.
     pub fn set_condensed_pivots(&mut self, pivots: &[[usize; 2]], pairs: &[[usize; 2]]) -> Result<(), PhsError> {
-        let next=if pivots.is_empty() && pairs.is_empty() {None}
-            else {Some(Condensation::with_pivots(self.n,pivots,pairs)?)};
+        self.set_pivots(pivots, pairs, false)
+    }
+
+    /// Use a matrix-free Schur solve for the fixed-diagonal oscillator pairs.
+    /// The supplied pivots and pairs have the same contract as
+    /// [`Self::set_condensed_pivots`]. The port solve keeps both terms of the
+    /// Gonzalez correction and verifies the recovered full-state direction.
+    /// The original direct elimination remains available on refusal.
+    ///
+    /// # Errors
+    /// The same layout and capacity refusals as direct condensation.
+    pub fn set_condensed_port_pivots(
+        &mut self, pivots: &[[usize; 2]], pairs: &[[usize; 2]],
+    ) -> Result<(), PhsError> {
+        self.set_pivots(pivots, pairs, true)
+    }
+
+    fn set_pivots(&mut self, pivots: &[[usize; 2]], pairs: &[[usize; 2]], port_schur: bool) -> Result<(), PhsError> {
+        let next = if pivots.is_empty() && pairs.is_empty() {
+            None
+        } else {
+            let mut plan = Condensation::with_pivots(self.n, pivots, pairs)?;
+            if port_schur && !pivots.is_empty() && !pairs.is_empty() {
+                plan.port_layout = Some(port_schur::PortLayout::new(&plan, pivots.len())?);
+            }
+            Some(plan)
+        };
         self.flow.set_column_traversal(next.is_some())?;
-        self.condensation=next;
+        self.condensation = next;
         Ok(())
     }
 

@@ -637,96 +637,110 @@ fn monolithic_preconditioner_handles_even_stride_anisotropic_thin_slab() {
 
 #[test]
 fn monolithic_preconditioner_is_scale_invariant_at_micro_operator_scale() {
-    // Scale both C and K down by 1e-36 so diagonal entries are ~1e-35..1e-33 (below the
-    // old hardcoded `1e-30` PCG/BiCGSTAB guards). Both SPD and nonsymmetric BiCGSTAB paths
-    // must still precondition cleanly and match the backward-Euler step tightly.
-    let scale = 1.0e-36_f64;
-    for &adv in &[0.0_f64, 0.08 * scale] {
-        let mut comp = BoxConductionBody::new(
-            19,
-            2,
-            1,
-            0.040,
-            0.010,
-            0.010,
-            15.0 * scale,
-            3.6e6 * scale,
-        );
-        comp.adv_x = adv;
-        let t0 = comp.step_initial_field();
-        let g_sink = 0.05 * scale;
-        let dt_s = 200.0;
-        let mut b = SystemBuilder::new();
-        let body = b.add_with_stage_residual("micro", comp, t0.clone()).unwrap();
-        let sink = b
-            .add_with_stage_residual("sink", RobinSink::new(g_sink, 300.0), 0.0_f64)
-            .unwrap();
-        let p_tip = b.port(body, "tip").unwrap();
-        let p_sink = b.port(sink, "port").unwrap();
-        b.bond(p_tip, p_sink).unwrap();
-        let mut sys = b.seal().unwrap();
-        sys.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(
-            MonolithicConfig::default(),
-        ));
-        let _ = sys.guess(p_sink, &[400.0]);
-        let _ = sys.guess(p_tip, &[0.0]);
-        let (rep, diag) =
-            with_cx(|cx| sys.step_diagnosed(dt_s, cx)).expect("micro-scale block must converge");
-        assert_eq!(diag.blocks[0].mode, BlockSolveMode::MonolithicNewtonKrylov);
-        assert!(rep.iterations <= 4, "adv={adv:e} took {} iters", rep.iterations);
-        let actual = sys.state::<Vec<f64>>(body).unwrap();
-        let mut check = BoxConductionBody::new(
-            19,
-            2,
-            1,
-            0.040,
-            0.010,
-            0.010,
-            15.0 * scale,
-            3.6e6 * scale,
-        );
-        check.adv_x = adv;
-        let mut r = vec![0.0_f64; actual.len()];
-        check.apply_k(actual, &mut r);
-        let mut a_inf = 0.0_f64;
-        for i in 0..actual.len() {
-            r[i] = check.cap[i] * (actual[i] - t0[i]) + dt_s * r[i];
-            let op_row = check.cap[i]
-                + dt_s * 2.0 * (check.gx + check.gy + check.gz + check.adv_x);
-            a_inf = a_inf.max(op_row * t0[i].abs());
+    // Exercise 196 orders of magnitude of operator scale across both SPD (PCG) and
+    // nonsymmetric (BiCGSTAB) paths:
+    // - 1e-36: below the old hardcoded `1e-30` Krylov guards (coupled with scaled sink).
+    // - 1e80:  extreme coupled macro-scale (116 decades above 1e-36).
+    // - 1e160: above sqrt(f64::MAX) = 1.34e154 so unnormalized `pc_rhs` dot products
+    //          overflow (`g_sink = 0` keeps interface flux `u` O(1) inside outer FGMRES).
+    for &(scale, g_base) in &[(1.0e-36_f64, 0.05_f64), (1.0e80_f64, 0.05_f64), (1.0e160_f64, 0.0_f64)] {
+        for &adv in &[0.0_f64, 0.08 * scale] {
+            let mut comp = BoxConductionBody::new(
+                19,
+                2,
+                1,
+                0.040,
+                0.010,
+                0.010,
+                15.0 * scale,
+                3.6e6 * scale,
+            );
+            comp.adv_x = adv;
+            let t0 = comp.step_initial_field();
+            let g_sink = g_base * scale;
+            let dt_s = 200.0;
+            let mut b = SystemBuilder::new();
+            let body = b.add_with_stage_residual("scaled", comp, t0.clone()).unwrap();
+            let sink = b
+                .add_with_stage_residual("sink", RobinSink::new(g_sink, 300.0), 0.0_f64)
+                .unwrap();
+            let p_tip = b.port(body, "tip").unwrap();
+            let p_sink = b.port(sink, "port").unwrap();
+            b.bond(p_tip, p_sink).unwrap();
+            let mut sys = b.seal().unwrap();
+            sys.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(
+                MonolithicConfig::default(),
+            ));
+            let _ = sys.guess(p_sink, &[400.0]);
+            let _ = sys.guess(p_tip, &[0.0]);
+            let (rep, diag) = with_cx(|cx| sys.step_diagnosed(dt_s, cx))
+                .unwrap_or_else(|e| panic!("scale={scale:e} adv={adv:e} failed: {e:?}"));
+            assert_eq!(diag.blocks[0].mode, BlockSolveMode::MonolithicNewtonKrylov);
+            assert!(
+                rep.iterations <= 4,
+                "scale={scale:e} adv={adv:e} took {} iters",
+                rep.iterations
+            );
+            let actual = sys.state::<Vec<f64>>(body).unwrap();
+            let mut check = BoxConductionBody::new(
+                19,
+                2,
+                1,
+                0.040,
+                0.010,
+                0.010,
+                15.0 * scale,
+                3.6e6 * scale,
+            );
+            check.adv_x = adv;
+            let mut r = vec![0.0_f64; actual.len()];
+            check.apply_k(actual, &mut r);
+            let mut a_inf = 0.0_f64;
+            for i in 0..actual.len() {
+                r[i] = check.cap[i] * (actual[i] - t0[i]) + dt_s * r[i];
+                let op_row = check.cap[i]
+                    + dt_s * 2.0 * (check.gx + check.gy + check.gz + check.adv_x);
+                a_inf = a_inf.max(op_row * t0[i].abs());
+            }
+            r[0] -= dt_s * (-g_sink * (actual[0] - 300.0));
+            let r_inf = r.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+            let rel = r_inf / a_inf;
+            // True physical scale invariance: compare temperature directly against scale = 1.0.
+            let mut ref_comp = BoxConductionBody::new(19, 2, 1, 0.040, 0.010, 0.010, 15.0, 3.6e6);
+            ref_comp.adv_x = adv / scale;
+            let mut rb = SystemBuilder::new();
+            let r_body = rb.add_with_stage_residual("ref", ref_comp, t0.clone()).unwrap();
+            let r_sink = rb
+                .add_with_stage_residual("sink", RobinSink::new(g_base, 300.0), 0.0_f64)
+                .unwrap();
+            let rp_tip = rb.port(r_body, "tip").unwrap();
+            let rp_sink = rb.port(r_sink, "port").unwrap();
+            rb.bond(rp_tip, rp_sink).unwrap();
+            let mut r_sys = rb.seal().unwrap();
+            r_sys.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(
+                MonolithicConfig::default(),
+            ));
+            let _ = r_sys.guess(rp_sink, &[400.0]);
+            let _ = r_sys.guess(rp_tip, &[0.0]);
+            with_cx(|cx| r_sys.step(dt_s, cx)).expect("unit-scale reference must converge");
+            let ref_t = r_sys.state::<Vec<f64>>(r_body).unwrap();
+            let max_dt = actual
+                .iter()
+                .zip(ref_t)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            eprintln!(
+                "[d0zx5] extreme-scale ({scale:.0e}, adv={adv:.2e}): iters={} rel_op_res={rel:.3e} max_|T_scaled-T_unit|={max_dt:.3e} K",
+                rep.iterations
+            );
+            assert!(
+                rel < 1.0e-12,
+                "scale={scale:e} operator-normalized residual too large: {rel:.3e}"
+            );
+            assert!(
+                max_dt < 1.0e-8,
+                "scale={scale:e} temperature diverged from unit-scale: {max_dt:.3e} K"
+            );
         }
-        r[0] -= dt_s * (-g_sink * (actual[0] - 300.0));
-        let r_inf = r.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        let rel = r_inf / a_inf;
-        // True physical scale invariance: compare temperature directly against scale = 1.0.
-        let mut ref_comp = BoxConductionBody::new(19, 2, 1, 0.040, 0.010, 0.010, 15.0, 3.6e6);
-        ref_comp.adv_x = adv / scale;
-        let mut rb = SystemBuilder::new();
-        let r_body = rb.add_with_stage_residual("ref", ref_comp, t0.clone()).unwrap();
-        let r_sink = rb
-            .add_with_stage_residual("sink", RobinSink::new(0.05, 300.0), 0.0_f64)
-            .unwrap();
-        let rp_tip = rb.port(r_body, "tip").unwrap();
-        let rp_sink = rb.port(r_sink, "port").unwrap();
-        rb.bond(rp_tip, rp_sink).unwrap();
-        let mut r_sys = rb.seal().unwrap();
-        r_sys.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(
-            MonolithicConfig::default(),
-        ));
-        let _ = r_sys.guess(rp_sink, &[400.0]);
-        let _ = r_sys.guess(rp_tip, &[0.0]);
-        with_cx(|cx| r_sys.step(dt_s, cx)).expect("unit-scale reference must converge");
-        let ref_t = r_sys.state::<Vec<f64>>(r_body).unwrap();
-        let max_dt = actual
-            .iter()
-            .zip(ref_t)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        eprintln!(
-            "[d0zx5] micro-scale (1e-36, adv={adv:.2e}): iters={} rel_op_res={rel:.3e} max_|T_micro-T_unit|={max_dt:.3e} K",
-            rep.iterations
-        );
-        assert!(rel < 1.0e-12, "micro-scale operator-normalized residual too large: {rel:.3e}");
-        assert!(max_dt < 1.0e-8, "micro-scale temperature diverged from unit-scale: {max_dt:.3e} K");
     }
 }

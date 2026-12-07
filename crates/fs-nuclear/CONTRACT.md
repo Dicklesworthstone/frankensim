@@ -3952,3 +3952,28 @@ comparison (Operating Rule 5). Extreme stiffness and rate overflow refuse via
 `KineticsError::Budget` or `KineticsError::Arithmetic` without clamping.
 `unsafe` remains denied in library code (`tests/kinetics_no_alloc.rs` is a test
 binary wrapping `std::alloc::System` to count allocations).
+
+## `PointReactor` (`component` feature)
+
+Behind `component = ["dep:fs-exec", "dep:fs-ports"]`, `component::PointReactor`
+exposes point kinetics (`kinetics::PointKineticsState`) and finite-inventory
+prompt + delayed-energy deposition (`FissionState::trial_into`) behind the
+shared `fs_ports::component::Component` v1 contract (`Class::Smooth`). Ports:
+`heat` (`Heat`, `EffortIn`, receives fuel temperature `T_fuel [K]`, returns
+`-P_th [W]`), `reactivity` (`SignalIn`, width 1, external reactivity `rho_ext`),
+and `power` (`SignalOut`, width 4, `[fission_power_w, decay_power_w, n,
+escaped_power_w]`).
+
+The first-law account pairs deposited delayed-energy reservoirs with a
+zero-datum compensated `Heater`-style nuclear source account debited once per
+accepted fission for deposited-channel generation; escaped neutrino energy is
+excluded from `stored_change_j` and reported separately on `power[3]`. Models
+with nonzero `radiation_j` are refused because `PointReactor` exposes no
+separate radiation-transport port. `PointReactorState` retains a transient
+`PointKineticsWorkspace` omitted from `STATE_CHARTER`, `PartialEq`, and
+checkpoint encoding so warm `propose` performs zero heap allocations.
+`PortTangent` is omitted because `PointKineticsState` propagates via the
+multi-stage scaling-and-squaring reaction map; finite-difference / kernel
+nonlinear iteration closes the scalar `(T_fuel, rho_ext)` loop. Non-claims:
+point kinetics carries no spatial neutron transport, no implicit isotope/card
+data, and no equilibrium prehistory unless explicitly constructed by the caller.

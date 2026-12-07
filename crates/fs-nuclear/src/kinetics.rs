@@ -991,6 +991,25 @@ impl TemperatureFeedback {
         &self.data_id
     }
 
+    #[cfg(feature = "component")]
+    pub(crate) fn append_identity_words(&self, words: &mut Vec<u64>) {
+        words.push(self.reference_temperature_k.to_bits());
+        words.push(self.minimum_temperature_k.to_bits());
+        words.push(self.maximum_temperature_k.to_bits());
+        match self.law {
+            TemperatureFeedbackLaw::Linear {
+                coefficient_per_kelvin,
+            } => {
+                words.push(1);
+                words.push(coefficient_per_kelvin.to_bits());
+            }
+            TemperatureFeedbackLaw::Logarithmic { coefficient } => {
+                words.push(2);
+                words.push(coefficient.to_bits());
+            }
+        }
+    }
+
     /// Evaluate only within the admitted domain. Add the returned shift to
     /// independently authored control/reference reactivity before `trial`.
     /// This evaluator does not itself close a thermal feedback iteration.

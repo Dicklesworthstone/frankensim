@@ -37,8 +37,9 @@ pub const DEFAULT_MAX_CONTACTS_PER_PAIR: usize = 8;
 /// Default maximum total committed contacts per call.
 pub const DEFAULT_MAX_TOTAL_CONTACTS: usize = 65_536;
 
-/// Default EPA iteration budget allocated per worker [`GjkEpaScratch`].
-pub const DEFAULT_WORKER_EPA_ITERATIONS: usize = 64;
+/// Default EPA iteration budget allocated per worker [`GjkEpaScratch`]
+/// (matches `GeneralContactConfig::default().max_iterations`).
+pub const DEFAULT_WORKER_EPA_ITERATIONS: usize = 128;
 
 /// Configuration for [`collide_pairs_parallel`] and [`dispatch_pairs_prefix_ordered`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,8 +302,9 @@ pub fn collide_pairs_parallel<'a>(
         requested_threads.min(n_chunks)
     };
 
+    let epa_iters = par_config.epa_iterations.max(contact_config.max_iterations);
     if threads_used == 1 {
-        let mut scratch = GjkEpaScratch::new(par_config.epa_iterations);
+        let mut scratch = GjkEpaScratch::new(epa_iters);
         for (pair_index, (a, b)) in pairs.iter().enumerate() {
             if pair_index % chunk == 0 {
                 cx.checkpoint()
@@ -330,7 +332,6 @@ pub fn collide_pairs_parallel<'a>(
         let queue = Mutex::new(queue_items);
         let cancelled = AtomicBool::new(false);
         let first_err: Mutex<Option<(usize, GeneralContactError)>> = Mutex::new(None);
-        let epa_iters = par_config.epa_iterations;
 
         std::thread::scope(|scope| {
             for _ in 0..threads_used {

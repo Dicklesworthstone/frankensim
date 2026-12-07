@@ -371,7 +371,7 @@
         "persistent catalog identities and replayed rename/import/retirement receipts",
         "generic physical parts, material-state citations and explicit unknown properties, interfaces, typed configuration assignments and provenance, observers and required reference state",
         "measured and reconstructed tolerance sources, carried in the sidecar rather than a historical scenario.ir tolerance encoding",
-        "sorted typed named extension sections (`draft-assembly` promoting DraftAssembly into frozen v2); unrecognized section names refuse explicitly by name (`UnknownSection`)",
+        "sorted typed named extension sections (`draft-assembly` promoting DraftAssembly into frozen v2; optional `draft-nuclear` carrying per-part nuclear_data card refs and initial fission_power, omitted when absent); unrecognized section names refuse explicitly by name (`UnknownSection`)",
         "explicit predecessor v1->v2 migration (`migrate_v1`) with immutable `AssemblyMigrationReceipt` and performance/gesture re-binding receipts (`PerformanceRebindReceipt`, `ScheduleRebindReceipt`)"
       ],
       "minor_bump": "may add new sorted typed named extension sections without altering canonical bytes of documents that omit them; unrecognized section names refuse explicitly by name",

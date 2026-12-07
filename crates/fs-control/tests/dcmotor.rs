@@ -540,18 +540,22 @@ fn g0_exact_exp_current_slew_and_pid_back_emf_compensation() {
         sp = np;
     }
     assert!((sp.integral(&pslots).expect("xi") - 0.25).abs() <= 1.0e-15);
-    // Reverse error immediately unwinds integral below 0.25.
+    assert!((sp.slew(&pslots).expect("slew") - 10.0).abs() <= 1.0e-15);
+    // Reverse error relative to the slew-limited setpoint (10.0 - 20.0*0.01 = 9.8 rad):
+    // position_rad = 12.0 produces err = -2.2 rad and immediately unwinds integral to 0.228.
     pid_spec
         .step(
             &sp,
             0.01,
             DcMotorCommand::pid(0.0, 0.0, 0.0),
-            5.0,
+            12.0,
             0.0,
             KELVIN_AT_20C,
             &mut np,
         )
         .expect("unwind");
+    assert!((np.slew(&pslots).expect("slew") - 9.8).abs() <= 1.0e-14);
+    assert!((np.integral(&pslots).expect("xi") - 0.228).abs() <= 1.0e-14);
     assert!(np.integral(&pslots).expect("xi") < 0.25);
 }
 

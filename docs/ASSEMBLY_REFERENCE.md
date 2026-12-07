@@ -152,15 +152,25 @@ Fields:
 - `:kind` — `rigid-body` | `solid` | `spring-beam` | `driven-body` | `cavity` | `shell` | `duct` | `string` | `flexible-body` | `valve-pattern`
 - `:geometry` — `(box <lx> <ly> <lz>)` | `(cylinder <radius> <height>)` | `(sphere <radius>)` | `(spiral-spring :inner-radius ... :outer-radius ... :turns ... :blade-thickness ... :blade-height ...)` | `(tensioned-disk :radius ... :thickness ... :tension ... :radial-intervals ... :azimuths ...)` | `(gear :teeth <u32> :module <m> :face-width <m> :pressure-angle <rad>)`
 - `:material` — material card identity resolved from `--materials <pack.fsmcdpk>`; optional `:query-temp <K>` or `:query-at (<key> <val> ...)`
-- `:physics` — non-empty set of `mechanics`, `thermal`, `fluid`, `electromagnetics`, `acoustics`, `tribology`, `chemistry`
+- `:nuclear-data` — nuclear-data card identity resolved from `--materials <pack.fsmcdpk>`; required whenever `:physics` includes `nuclear`, refused otherwise
+- `:physics` — non-empty set of `mechanics`, `thermal`, `fluid`, `electromagnetics`, `acoustics`, `tribology`, `chemistry`, `nuclear`
 - `:fidelity` — `lumped` | `(modal <n>)` | `(reduced-order <n>)` | `(one-d-field <cells>)` | `(finite-element :order <1..6> :h-target <m>)` | `(lattice-boltzmann :dx <m>)` | `(boundary-element <panels>)`
-- Optional `:initial (:position (...) :orientation (w x y z) :linear-velocity (...) :angular-velocity (...) [:temperature <K>])`, `:source "<provenance note>"`
+- Optional `:initial (:position (...) :orientation (w x y z) :linear-velocity (...) :angular-velocity (...) [:temperature <K>] [:fission-power <W>])`, `:source "<provenance note>"`
 
 Minimal example (gallery: [`examples/assemblies/forced_oscillator.fsim`](../examples/assemblies/forced_oscillator.fsim)):
 ```lisp
 (part "mass" :kind rigid-body :geometry (box 0.1m 0.05m 0.05m)
   :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
   :physics (mechanics) :fidelity lumped)
+
+;; Fissile part declaring nuclear physics, :nuclear-data, and initial :fission-power [W]:
+(part "fuel" :kind solid :geometry (cylinder 0.004m 1.0m)
+  :material "uo2-fink-2000" :query-temp 900K
+  :nuclear-data "u235-point-reactor"
+  :physics (thermal nuclear) :fidelity lumped
+  :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+            :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+            :temperature 900K :fission-power 50000W))
 ```
 
 ### 3.2 Joints (`joint`)

@@ -541,6 +541,7 @@ impl System {
         one_outputs.fill(0.0);
         r_tmp.clear();
         let mut base_ok = true;
+        let mut has_micro_field = false;
         for (pos, &node) in nodes.iter().enumerate() {
             let zr = z_offsets[pos]..z_offsets[pos + 1];
             let nz_node = zr.len();
@@ -605,12 +606,13 @@ impl System {
                     // For field-sized nodes (e.g. conduction bodies where K * 1 = 0 hides dt * K
                     // inside `(C + dt K) * 1 = C * 1`), probe with dyadic Walsh-Hadamard bit-sign
                     // vectors `w_b[k] = (-1)^((k >> b) & 1)` for `b in 0..ceil(log2(nz))` (capped
-                    // at 12 probes). For any stride `s >= 1` with `b = s.trailing_zeros() < 12`,
+                    // at 16 probes). For any stride `s >= 1` with `b = s.trailing_zeros() < 16`,
                     // `w_b[k ± s] == -w_b[k]` for EVERY vertex `k` deterministically, and for any
-                    // unstructured graph up to 4096 DOFs every edge `(k, j)` flips on at least one
-                    // bit `b` — zero missed vertices on even-stride anisotropic thin slabs.
+                    // unstructured graph up to 65536 DOFs every edge `(k, j)` flips on at least one
+                    // bit `b` — zero missed vertices on even-stride anisotropic thin slabs (zero
+                    // extra probes for nz <= 4096).
                     if nz_node > FIELD_PRECOND_MIN_UNKNOWNS {
-                        let num_bits = (usize::BITS - (nz_node - 1).leading_zeros()).min(12);
+                        let num_bits = (usize::BITS - (nz_node - 1).leading_zeros()).min(16);
                         for v in &mut *dr_probe {
                             *v = v.abs();
                         }
@@ -660,6 +662,7 @@ impl System {
                         // micro-scale operators (`max_diag < 1.0`, e.g. MEMS / 1e-36 scaling)
                         // to scale their residuals to O(1) instead of exiting at iteration 0.
                         let slope_floor = if max_diag > 0.0 && max_diag < 1.0 {
+                            has_micro_field = true;
                             (max_diag * 1.0e-6).max(f64::MIN_POSITIVE)
                         } else {
                             1.0
@@ -708,15 +711,22 @@ impl System {
             0.0
         };
         for (row, &index) in unknowns.iter().enumerate() {
-            let mut s = x0[n_z + row].abs().max(1.0);
+            let mut s_raw = x0[n_z + row].abs();
             if base_ok {
-                s = s
+                s_raw = s_raw
                     .max(work.group_scale[self.input_group[index]])
                     .max(u_rounding[row]);
                 if self.input_is_energy_rate[index] {
-                    s = s.max(power_scale);
+                    s_raw = s_raw.max(power_scale);
                 }
             }
+            // Match uniformly micro-scale field blocks (`max_diag < 1`) so energy-rate / flux
+            // interface wires are not masked beneath the default `1.0` floor.
+            let s = if has_micro_field && s_raw > 0.0 && s_raw < 1.0 {
+                s_raw.max(f64::MIN_POSITIVE)
+            } else {
+                s_raw.max(1.0)
+            };
             if s.is_finite() && s > 0.0 {
                 row_scale[n_z + row] = s;
             }
@@ -911,15 +921,20 @@ impl System {
                     }
 
                     // 2. Exact central directional derivative along du_local (when nonzero).
-                    let mut du_norm2 = 0.0_f64;
+                    // Use max-scaled Euclidean norm so |du| > 1e154 never overflows eps to 0
+                    // and |du| < 1e-154 never underflows du_norm2 to 0.
+                    let mut du_max = 0.0_f64;
                     let mut u_scale = 1.0_f64;
                     for (row, &index) in self.unknowns.iter().enumerate() {
                         if inp_r.contains(&index) {
-                            du_norm2 += du[row] * du[row];
+                            let ad = du[row].abs();
+                            if ad > du_max || !ad.is_finite() {
+                                du_max = ad;
+                            }
                             u_scale = u_scale.max(u[row].abs());
                         }
                     }
-                    if du_norm2 > 0.0 {
+                    if du_max.is_finite() && du_max > 0.0 {
                         if nz_node == 0 && self.system.nodes[node].has_tangent() {
                             // Exact algebraic PortTangent::jvp (avoids FD cancellation).
                             self.charge(inp_r.len().max(1) as u64)?;
@@ -949,8 +964,24 @@ impl System {
                             }
                             continue;
                         }
-                        let du_norm = du_norm2.sqrt();
-                        let mut eps = 1.0e-6 * u_scale / du_norm;
+                        let inv_du = 1.0 / du_max;
+                        let mut du_scaled_sq = 0.0_f64;
+                        for (row, &index) in self.unknowns.iter().enumerate() {
+                            if inp_r.contains(&index) {
+                                let s = if inv_du.is_finite() {
+                                    du[row] * inv_du
+                                } else {
+                                    du[row] / du_max
+                                };
+                                du_scaled_sq += s * s;
+                            }
+                        }
+                        let du_norm = du_max * du_scaled_sq.sqrt();
+                        let mut eps = if du_norm.is_finite() && du_norm > 0.0 {
+                            1.0e-6 * (u_scale / du_norm)
+                        } else {
+                            0.0
+                        };
                         // Keep temperature perturbations strictly positive.
                         for (row, &index) in self.unknowns.iter().enumerate() {
                             if inp_r.contains(&index) && self.system.input_is_temperature[index] {
@@ -1476,20 +1507,29 @@ impl System {
                                     norm2_slice(&sc.pc_t),
                                 )
                             };
-                            if !(t_norm.is_finite() && t_norm > 0.0 && ts.is_finite() && tt.is_finite()) {
+                            if !(t_norm.is_finite() && t_norm > 0.0) {
                                 break;
                             }
-                            omega = if tt > 0.0 {
+                            omega = if tt.is_finite() && tt > 0.0 && ts.is_finite() {
                                 ts / tt
                             } else {
+                                // Overflow- and subnormal-safe fallback when `dot(t, t)` or
+                                // `dot(t, s)` overflows (> 1e154) or underflows to 0 (< 1e-154).
                                 let sc = self.scratch.borrow();
                                 let inv_t = 1.0 / t_norm;
-                                let scaled_ts: f64 = sc
-                                    .pc_t
-                                    .iter()
-                                    .zip(&sc.pc_s)
-                                    .map(|(&ti, &si)| (ti * inv_t) * si)
-                                    .sum();
+                                let scaled_ts: f64 = if inv_t.is_finite() {
+                                    sc.pc_t
+                                        .iter()
+                                        .zip(&sc.pc_s)
+                                        .map(|(&ti, &si)| (ti * inv_t) * si)
+                                        .sum()
+                                } else {
+                                    sc.pc_t
+                                        .iter()
+                                        .zip(&sc.pc_s)
+                                        .map(|(&ti, &si)| (ti / t_norm) * si)
+                                        .sum()
+                                };
                                 scaled_ts / t_norm
                             };
                             if !(omega.is_finite()
@@ -1539,6 +1579,17 @@ impl System {
                                 output[zr.start + k] = sc.pc_best[k] * rhs_max;
                             }
                         }
+                    }
+                }
+                // Match the field block's `A^{-1} D_r` right-preconditioning on interface rows:
+                // each row is `(u - target) / row_scale = 0`, whose diagonal is `1 / row_scale`.
+                // Scaling `output[n_z + row]` by `row_scale` restores unit diagonal and keeps
+                // FGMRES well-conditioned on high-power (MW/GW/1e80) coupled thermal blocks.
+                for row in 0..self.unknowns.len() {
+                    let idx = self.n_z + row;
+                    let scaled = residual[idx] * self.row_scale[idx];
+                    if scaled.is_finite() {
+                        output[idx] = scaled;
                     }
                 }
                 Ok(())
