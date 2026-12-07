@@ -263,7 +263,9 @@ pub fn render(model:&mut Model,bake:&Bake,spec:&Spec,settings:Settings,frames:us
         }
         let acceleration=decimator.preview(&block)?;
         let mut p=0.0;
-        for (filter,&a) in filters.iter_mut().zip(acceleration) { p+=filter.step(a)?; }
+        for (source, filter) in filters.iter_mut().enumerate() {
+            p += filter.step(model.pressure_source(acceleration, source))?;
+        }
         if let Some(delay)=&mut delay {p=delay.push(p)?;}
         if !p.is_finite() { return Err("exterior pressure overflow".into()); }
         decimator.commit(); pressure.push(p);

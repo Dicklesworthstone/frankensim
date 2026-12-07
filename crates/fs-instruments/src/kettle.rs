@@ -12,6 +12,7 @@ pub mod audio;
 pub mod tuning;
 pub mod execution;
 pub mod film_loss;
+mod tail;
 #[cfg(test)]
 mod tests;
 

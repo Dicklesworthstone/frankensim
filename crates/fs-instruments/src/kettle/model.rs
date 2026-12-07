@@ -26,6 +26,7 @@ pub struct Model {
     /// The head modes' viscous coefficients [1/s] as built (2 zeta omega).
     #[cfg_attr(not(test), allow(dead_code))]
     pub head_damping_per_s: Vec<f64>,
+    head_axes: Option<Vec<Vec<f64>>>,
     tensioner: Option<super::tuning::Tensioner>,
     edge_port: Option<(usize,f64)>,
 }
@@ -92,18 +93,34 @@ impl Model {
         spec.validate()?;
         if let Some(t)=&tensioner {t.admit(steps)?;}
         if steps == 0 || gate.is_requested() { return Err("positive step budget and uncancelled preparation required".into()); }
-        let film = TensionedDisk::new(spec.head, ProfileBudget {
+        let mut film = TensionedDisk::new(spec.head, ProfileBudget {
             max_nodes: 2048, max_triangles: 4096, max_feature_evaluations: 100_000 })?;
-        let modes = fs_modal::slice_window(&film.model.k, &film.model.m,
+        let mut modes = fs_modal::slice_window(&film.model.k, &film.model.m,
             ((TAU*spec.head_band_hz[0]).powi(2),(TAU*spec.head_band_hz[1]).powi(2)),
             &fs_plate::SliceOptions::default())?.modes;
         if modes.is_empty() || modes.len() > 32 { return Err("head window must contain 1..32 complete modes; none are truncated".into()); }
         let head_end=modes.len()+1;
         let n=head_end+usize::from(tensioner.is_some());
-        let air = MeridianCavity::new(spec.profile.clone(), AcousticMedium { rho0: spec.air[0], c0: spec.air[1] },
+        let air_for = |upper| MeridianCavity::new(spec.profile.clone(), AcousticMedium { rho0: spec.air[0], c0: spec.air[1] },
             Budget { radial_intervals: spec.air_mesh[0], maximum_azimuthal_order: spec.air_mesh[1],
-                maximum_frequency_hz: spec.air_maximum_hz, maximum_modes: 256, maximum_nodes: 512,
-                maximum_matrix_entries: 2_000_000, relative_tolerance: 1e-7 }, gate)?;
+                maximum_frequency_hz: upper, maximum_modes: 256, maximum_nodes: 512,
+                maximum_matrix_entries: 2_000_000, relative_tolerance: 1e-7 }, gate);
+        let air = air_for(spec.air_maximum_hz)?;
+        let mut bake = Some(bake);
+        let mut tail_load = None;
+        let head_axes = if let Some(upper) = spec.air_finite_tail_hz {
+            if tensioner.is_some() { return Err("finite cavity tail requires a fixed head rim".into()); }
+            let full = air_for(upper)?;
+            let (pressure, overlap) = interface(&film, &modes, &full, gate)?;
+            let exterior = bake.take().expect("the dry load is prepared once")(&film, &modes)?;
+            let tail = super::tail::prepare(&mut film.model, &modes, &pressure,
+                &overlap, spec.air_maximum_hz, spec.rate_hz, exterior, gate)?;
+            modes = tail.modes;
+            tail_load = tail.load;
+            Some(tail.axes)
+        } else {
+            None
+        };
         let (basis,mut overlaps) = interface(&film,&modes,&air,gate)?;
         // Fixed-reference radial edge motion sweeps no cavity volume directly.
         // Preserve all old head rows; append a zero actuator row BEFORE gas inertia.
@@ -150,7 +167,11 @@ impl Model {
             ImpactConfig { dt_s: 1.0/f64::from(spec.rate_hz), max_steps: steps, maximum_energy_j: 20.0,
                 energy_absolute_tolerance_j: 1e-9, energy_relative_tolerance: 1e-6,
                 maximum_generalized_force: 1e6 },gate)?;
-        let reference = match bake(&film,&modes)? {
+        let load = match bake {
+            Some(bake) => bake(&film, &modes)?,
+            None => tail_load,
+        };
+        let reference = match load {
             Some(load) => cavity.attach_exterior_radiation(reference,&load,&(1..head_end).collect::<Vec<_>>(),
                 fs_couple::render::plate::impact::radiation::MAX_JOINT_STATES/2)?,
             None => reference,
@@ -161,7 +182,7 @@ impl Model {
         let force = vec![0.0;cavity.total_modes()];
         let pickup = fs_couple::render::plate::impact::linear::wire::film_shapes(&film,&modes,&[[m[5],m[6]]])?.remove(0);
         Ok(Self { mechanics: execution.prepare(reference)?, cavity, air, film, modes, tip_weight, pickup, force,
-            head_damping_per_s, tensioner, edge_port })
+            head_damping_per_s, head_axes, tensioner, edge_port })
     }
     /// Exact-sample force assignment enters the SAME accepted mechanical tick.
     /// Force scratch is restored on both success and refusal; sample/history
@@ -176,5 +197,13 @@ impl Model {
     }
     pub fn head_displacement(&self) -> f64 {
         self.pickup.iter().enumerate().map(|(j,b)| b*self.mechanics.state()[2*(j+1)]).sum()
+    }
+
+    /// The exterior observer was baked using the original head directions.
+    pub(super) fn pressure_source(&self, acceleration: &[f64], original: usize) -> f64 {
+        match &self.head_axes {
+            None => acceleration[original],
+            Some(axes) => axes.iter().zip(acceleration).map(|(axis, value)| axis[original] * value).sum(),
+        }
     }
 }

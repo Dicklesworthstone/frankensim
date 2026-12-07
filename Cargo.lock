@@ -1971,6 +1971,7 @@ dependencies = [
  "fs-qty",
  "fs-scenario",
  "fs-solid",
+ "fs-sparse",
  "fs-vfit",
 ]
 

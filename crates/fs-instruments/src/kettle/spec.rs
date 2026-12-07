@@ -15,6 +15,9 @@ pub struct Spec {
     pub air: [f64; 3], // rho [kg/m3], c [m/s], momentum drag [1/s]
     pub air_mesh: [usize; 2],
     pub air_maximum_hz: f64,
+    /// Optional upper pressure frequency for the finite passive tail [Hz].
+    /// Below `air_maximum_hz` modes remain part of the explicit pressure field.
+    pub air_finite_tail_hz: Option<f64>,
     pub rate_hz: u32,
     // Effective mass, radius, thickness, gap, speed, strike x, strike y.
     pub mallet: [f64; 7],
@@ -63,7 +66,7 @@ impl Spec {
                     if creep.len() > 4 { return Err("at most four whole-face Kelvin branches".into()); }
                 }
                 "head" | "head_mesh" | "head_band_hz" | "maximum_slope" | "air"
-                | "air_mesh" | "air_maximum_hz" | "rate_hz" | "mallet" | "felt" => {
+                | "air_mesh" | "air_maximum_hz" | "air_finite_tail_hz" | "rate_hz" | "mallet" | "felt" => {
                     if rows.insert(fields[0], fields[1..].to_vec()).is_some() {
                         return Err(format!("duplicate {} record", fields[0]).into());
                     }
@@ -89,6 +92,8 @@ impl Spec {
             profile, exterior, head_band_hz: scalars(row("head_band_hz")?)?, head_damping_ratio,
             maximum_slope: scalars::<1>(row("maximum_slope")?)?[0], air: scalars(row("air")?)?,
             air_mesh: counts("air_mesh")?, air_maximum_hz: scalars::<1>(row("air_maximum_hz")?)?[0],
+            air_finite_tail_hz: rows.get("air_finite_tail_hz")
+                .map(|values| scalars::<1>(values).map(|[frequency]| frequency)).transpose()?,
             rate_hz: rate[0].parse()?, mallet: scalars(row("mallet")?)?, felt: scalars(row("felt")?)?, creep,
             head_film_loss: None,
         };
@@ -121,6 +126,11 @@ impl Spec {
         if self.head_film_loss.is_some() && self.head_damping_ratio != 0.0 {
             return Err(super::film_loss::VISCOUS_RATIO_REFUSAL.into());
         }
+        if self.air_finite_tail_hz.is_some_and(|upper|
+            !upper.is_finite() || upper <= self.air_maximum_hz
+            || self.air_maximum_hz <= self.head_band_hz[1]
+            || self.air[2] != 0.0 || self.head_damping_ratio != 0.0 || self.head_film_loss.is_some())
+        { return Err("finite cavity tail needs an ordered band above the head range and lossless head and cavity".into()); }
         fs_plate::PlateSection::isotropic(h.young_pa, h.poisson, h.thickness_m, h.density_kg_m3)?;
         if self.mallet.iter().chain(&self.felt).any(|v| !v.is_finite())
             || self.mallet[..3].iter().any(|v| *v <= 0.0) || self.mallet[3] < 0.0

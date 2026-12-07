@@ -28,6 +28,7 @@ fs-plate = { path = "../fs-plate" }
 fs-qty = { path = "../fs-qty" }
 fs-scenario = { path = "../fs-scenario" }
 fs-solid = { path = "../fs-solid" }
+fs-sparse = { path = "../fs-sparse" }
 fs-vfit = { path = "../fs-vfit" }
 
 [lints]
