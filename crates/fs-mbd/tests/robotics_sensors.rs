@@ -1984,8 +1984,14 @@ fn potential_and_kinetic_energy_sensors_include_springs_stops_and_armature() {
     let inertia = SpatialInertia::new(2.0, Vec3::new(0.0, 0.0, -0.3), diag_inertia(0.1, 0.12, 0.08))
         .expect("inertia");
     let model = ArticulatedModel::new(vec![
-        Link::new(None, j0, Se3::identity(), inertia).expect("l0"),
-        Link::new(Some(0), j1, se3(So3::identity(), [0.0, 0.0, -0.5]), inertia).expect("l1"),
+        Link::new("l0", None, Se3::identity(), j0, inertia),
+        Link::new(
+            "l1",
+            Some(0),
+            se3(So3::identity(), [0.0, 0.0, -0.5]),
+            j1,
+            inertia,
+        ),
     ])
     .expect("model");
 
