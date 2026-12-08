@@ -20,7 +20,18 @@ Continuous collision detection remains the contact owner's responsibility.
 Geometry factors and row buffers belong to transient state workspaces, never
 shared mutable component state or checkpoints. A failed or cancelled refresh
 cannot become a valid cache hit; warm proposals reuse all storage. The model
-identity distinguishes the two ground frames. `lifting_surface_component`
+identity distinguishes the two ground frames.
+
+Alternatively, `LiftingSurfaceConfig::world_ground = Some(WorldGroundPlane { .. })`
+(mutually exclusive with `ground`) re-poses the world plane at the step midpoint
+`(pos_mid_w, q_mid)` with optional C¹ cubic minimum panel clearance floor/band
+(`clearance_floor_m == 0.0` refuses at/below the plane; non-finite clearance is
+always refused). It adds exact `GroundPlane::image_horseshoe_velocity` mirror
+terms atop the precomputed free-air chordwise row ratios into lazily sized
+transient workspace buffers (`0` bytes when unused, `0` warm allocations when
+active), differentiates ground-plane motion through shared axis-aligned centered
+differences so `jvp` and `vjp` remain exact algebraic transposes, and binds all
+`WorldGroundPlane` parameters into `identity_words`. `lifting_surface_component`
 checks altitude and rotated-CG equivalence against fixed-plane solves, input
 tangents and their transpose, zero warm allocations through a climb, replay
 and refusal recovery, and first-order lift-impulse refinement.

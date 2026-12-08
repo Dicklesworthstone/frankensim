@@ -581,10 +581,13 @@ impl WorldGroundPlane {
                 .max(dot(n_body, ctrl));
         }
         let raw_clearance = raw_offset - max_proj;
+        if !raw_clearance.is_finite() {
+            return Err(LiftingSurfaceError::NonFinite);
+        }
         let eff_clearance = if self.clearance_floor_m > 0.0 {
             smooth_clearance_floor(raw_clearance, self.clearance_floor_m, self.clearance_band_m)
         } else {
-            if !(raw_clearance > 0.0 && raw_clearance.is_finite()) {
+            if !(raw_clearance > 0.0) {
                 return Err(refuse(
                     "aircraft-below-ground",
                     format!("panel clearance {raw_clearance} m is at/below world ground plane"),
@@ -825,8 +828,8 @@ impl LiftingSurfaceWorkspace {
             gamma_p: vec![0.0; n_panels],
             v_ind_p: vec![[0.0; 3]; n_panels],
             world_ground: None,
-            dyn_downwash: vec![0.0; n_strips * n_strips],
-            dyn_midpoint_vel: vec![[0.0; 3]; n_panels * n_panels],
+            dyn_downwash: Vec::new(),
+            dyn_midpoint_vel: Vec::new(),
         })
     }
 
@@ -837,11 +840,27 @@ impl LiftingSurfaceWorkspace {
         *self = Self::new(n_panels, n_strips)?;
         Ok(())
     }
+
+    fn ensure_dyn_ground(&mut self, n_panels: usize, n_strips: usize) {
+        let ds = n_strips * n_strips;
+        if self.dyn_downwash.len() != ds {
+            self.dyn_downwash.resize(ds, 0.0);
+        }
+        let dp = n_panels * n_panels;
+        if self.dyn_midpoint_vel.len() != dp {
+            self.dyn_midpoint_vel.resize(dp, [0.0; 3]);
+        }
+    }
 }
 
 impl Clone for LiftingSurfaceWorkspace {
     fn clone(&self) -> Self {
-        Self::new(self.n_panels, self.n_strips).expect("workspace size already admitted")
+        let mut ws =
+            Self::new(self.n_panels, self.n_strips).expect("workspace size already admitted");
+        if !self.dyn_downwash.is_empty() || !self.dyn_midpoint_vel.is_empty() {
+            ws.ensure_dyn_ground(self.n_panels, self.n_strips);
+        }
+        ws
     }
 }
 
@@ -1288,7 +1307,10 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             }
             None => vec![0.0_f64; self.strips.len()],
         };
-        let workspace = LiftingSurfaceWorkspace::new(self.panels.len(), self.strips.len())?;
+        let mut workspace = LiftingSurfaceWorkspace::new(self.panels.len(), self.strips.len())?;
+        if self.world_ground.is_some() {
+            workspace.ensure_dyn_ground(self.panels.len(), self.strips.len());
+        }
         Ok(LiftingSurfaceState {
             position_world,
             orientation: q,
@@ -1442,6 +1464,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         if let Some(wg) = self.world_ground {
             let pos_mid_w = add(old.position_world, scale(v_mid_w, 0.5 * dt_s));
             let ground = wg.body_plane(pos_mid_w, q_mid, self.cg_m, &self.panel_pts)?;
+            ws.ensure_dyn_ground(n_p, n_s);
             self.fill_world_ground_operators(&ground, &mut ws.dyn_downwash, &mut ws.dyn_midpoint_vel);
         }
         let wg_ws = ws
@@ -1886,6 +1909,7 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
             words.push(c_idx as u64);
             words.push(canon_zero(gain).to_bits());
         }
+        words.push(u64::from(self.world_ground.is_some()));
         if let Some(wg) = self.world_ground {
             words.push(0x5747_4E44_0001_u64); // "WGND\0\1"
             for c in wg.normal_world {

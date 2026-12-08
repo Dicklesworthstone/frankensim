@@ -8,7 +8,7 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::Component;
 use fs_wing::component::{
     ControlSurfaceMap, GroundFrame, LiftingSurfaceComponent, LiftingSurfaceConfig,
-    ThinAirfoilSection,
+    ThinAirfoilSection, WorldGroundPlane,
 };
 use fs_wing::images::{CERT_MAX_RMS_M, CERT_MAX_SLOPE, GroundPlane};
 use fs_wing::nonlinear::StripSpec;
@@ -158,4 +158,70 @@ fn solver_and_power_acceptance_policies_bind_model_identity() {
     for changed in [tolerance, iterations, power] {
         assert_ne!(expected, identity(&wing(changed)));
     }
+}
+
+#[test]
+fn world_ground_plane_binds_model_identity_and_refuses_dual_ground() {
+    let base = LiftingSurfaceConfig::new(1.225, 1.789e-5);
+    let wg = WorldGroundPlane {
+        normal_world: [0.0, 0.0, 1.0],
+        offset_world_m: 1.5,
+        certificate_slope: 0.0,
+        certificate_rms_m: 0.0,
+        clearance_floor_m: 0.4,
+        clearance_band_m: 0.1,
+    };
+    let mut wg_cfg = base.clone();
+    wg_cfg.world_ground = Some(wg);
+    let wg_id = identity(&wing(wg_cfg.clone()));
+    assert_ne!(wg_id, identity(&wing(base.clone())));
+
+    let mut explicit_world = base.clone();
+    explicit_world.ground = Some(GroundPlane::horizontal(1.5, 0.0, 0.0));
+    explicit_world.ground_frame = GroundFrame::World;
+    assert_ne!(wg_id, identity(&wing(explicit_world)));
+
+    for alt in [
+        WorldGroundPlane { offset_world_m: 2.0, ..wg },
+        WorldGroundPlane { clearance_floor_m: 0.0, ..wg },
+        WorldGroundPlane { clearance_band_m: 0.2, ..wg },
+        WorldGroundPlane { certificate_slope: 0.5 * CERT_MAX_SLOPE, ..wg },
+    ] {
+        let mut cfg = base.clone();
+        cfg.world_ground = Some(alt);
+        assert_ne!(wg_id, identity(&wing(cfg)));
+    }
+
+    let mut signed_zero = base.clone();
+    signed_zero.world_ground = Some(WorldGroundPlane {
+        normal_world: [-0.0, -0.0, 1.0],
+        certificate_slope: -0.0,
+        certificate_rms_m: -0.0,
+        ..wg
+    });
+    assert_eq!(wg_id, identity(&wing(signed_zero)));
+
+    let mut both = wg_cfg;
+    both.ground = Some(GroundPlane::horizontal(1.5, 0.0, 0.0));
+    let mut section = ThinAirfoilSection::inviscid_symmetric(1.0e3, 1.0e8);
+    section.cd0 = 0.02;
+    let err = Wing::new(
+        vec![GenericSurface::new(0, "wing")],
+        vec![GenericPanel {
+            surface_index: 0,
+            a: [0.0, -0.5, 0.0],
+            b: [0.0, 0.5, 0.0],
+            ctrl: [-0.5, 0.0, 0.0],
+            normal: [0.0, 0.0, -1.0],
+            width_m: 1.0,
+        }],
+        &[StripSpec {
+            panel_indices: vec![0],
+            chord_m: 1.0,
+            twist_rad: 0.0,
+        }],
+        section,
+        both,
+    );
+    assert!(err.is_err(), "ground and world_ground must be mutually exclusive");
 }
