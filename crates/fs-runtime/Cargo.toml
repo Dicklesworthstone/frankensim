@@ -53,3 +53,7 @@ fs-roofline = { path = "../fs-roofline" }
 [[test]]
 name = "fuel_pin_reactivity_step"
 required-features = ["nuclear-slices"]
+
+[[test]]
+name = "fuel_pin_fe_centreline"
+required-features = ["nuclear-slices", "conduction-slices"]

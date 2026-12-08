@@ -6353,3 +6353,25 @@ receipts. Missing `:nuclear-data`, missing `initial.fission_power`, invalid
 temperatures are refused by name. No claim: spatial neutron diffusion,
 multi-pin radial temperature gradients, burnup-dependent cross sections, or
 two-phase coolant boiling.
+
+## Finite-element cylindrical nuclear fuel pin lowering (bead `frankensim-rc-1109-root-3gc12.11.21.7`)
+
+When both `nuclear-slices` and `conduction-slices` are enabled,
+`lowering::owners::nuclear` also registers
+`(DraftPartKind::Solid, {Thermal, Nuclear}, FidelityRungKind::FiniteElement)`
+via `register_part_verified` against the existing unchanged validated oracle
+rows for `fs_nuclear::component::PointReactor` and
+`fs_conduction::component::ConductionBody`. A `Cylinder { radius, height }`
+part with polynomial order 1 and `h_target` giving `nr = ceil(radius/h_target)
+<= 32` is meshed with the pole-free 5-block O-grid
+`fs_conduction::fixtures::cylinder_grid([m, 1], radius, height)` (`m = ceil(nr/2)`,
+exact bounded-valence centreline vertices at `0` and `12*m^2 + 4*m + 1`,
+conforming global-index prism subdivision, cross-ISA deterministic via
+`fs_math::det`), binds `PointReactor::heat` to `ConductionBody`'s uniform
+volumetric `PatchPort::Volume("fission")` (Doppler feedback at the P1
+volume-mean end temperature), and exposes `PatchPort::Mean("outer")` as
+`thermal` for standard `ThermalContact` coolant interfaces. `thermal_conductivity`
+supports both constant scalar `k` and pinned `LinearInside` `k(T)` curves
+(such as Fink 2000 UO2 95% TD). Non-cylinder geometry, polynomial order `!= 1`,
+and `nr > 32` are refused by name. No claim: axial coolant enthalpy rise,
+fuel-cladding mechanical contact / gap closure, or burnup-dependent `k(T)`.

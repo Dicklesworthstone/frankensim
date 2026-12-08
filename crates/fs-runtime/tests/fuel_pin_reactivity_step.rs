@@ -402,7 +402,11 @@ fn fuel_pin_gallery_prompt_jump_equilibrium_decay_heat_ledger_and_replay() {
     ));
 
     // Full 130 s transient (0.1 s +0.2 beta step, 30 s -10 beta scram, 100 s decay heat).
-    let samples = run_samples(&mut lowered, &ports, seed, 130.0, dt_s);
+    // Stop explicitly at t = 40.0 s (10 s post-scram) and t = 130.0 s (100 s post-scram)
+    // so the ANS-5.1 band comparison lands squarely on those exact cooling times even
+    // when the scram halves a single step.
+    let mut samples = run_samples(&mut lowered, &ports, seed, 40.0, dt_s);
+    samples.extend(run_samples(&mut lowered, &ports, seed, 130.0, dt_s));
     assert!(!samples.is_empty());
 
     // ------------------------------------------------------------------------
@@ -485,11 +489,25 @@ fn fuel_pin_gallery_prompt_jump_equilibrium_decay_heat_ledger_and_replay() {
         .find(|s| s.t_s > 30.0 + 0.5 * dt_s)
         .expect("first sample after scram");
     let drop_ratio = post_scram.n_pop / at_30.n_pop;
-    let expected_drop = 1.0 / 11.0; // beta / (beta - (-10 * beta))
+    // Exact prompt-drop formula from the non-equilibrium state at t = 30 s (`rho_before > 0`
+    // while still climbing toward `T_f,ss`), with one-step Keepin precursor decay across `dt_s`.
+    let rho_before = rho_ext_hold + params.alpha_lin_per_k * (at_30.temp_k - params.t_ref_k);
+    let rho_after = rho_before - 10.0 * params.beta_total
+        + params.alpha_lin_per_k * (post_scram.temp_k - at_30.temp_k);
+    let prec_decay: f64 = params
+        .beta_groups
+        .iter()
+        .map(|&(b, l)| (b / params.beta_total) * (-l * post_scram.dt_s).exp())
+        .sum();
+    let expected_drop =
+        ((params.beta_total - rho_before) / (params.beta_total - rho_after)) * prec_decay;
     assert!(
-        (drop_ratio - expected_drop).abs() / expected_drop < 0.05,
-        "scram prompt drop mismatch: got={drop_ratio:.5} expected~={expected_drop:.5}"
+        (drop_ratio - expected_drop).abs() / expected_drop < 0.03,
+        "scram prompt drop mismatch: got={drop_ratio:.5} expected={expected_drop:.5} (static 1/11={:.5})",
+        1.0 / 11.0
     );
+    // Also stays in the physical ~1/11 neighborhood (slightly below due to rho_before > 0 and precursor decay).
+    assert!(drop_ratio > 0.06 && drop_ratio < 1.0 / 11.0);
 
     // Exact closed-form recurrence for all 23 delayed-energy reservoirs driven by the run's
     // own accepted fission history F_m = P_fiss,m / Q_dep, starting from equilibrium at F_0.
@@ -524,11 +542,13 @@ fn fuel_pin_gallery_prompt_jump_equilibrium_decay_heat_ledger_and_replay() {
             if rel > max_post_scram_decay_rel {
                 max_post_scram_decay_rel = rel;
             }
-            if (s.t_s - 40.0).abs() < 1.0e-9 {
+            if (s.t_s - 40.0).abs() < 0.5 * dt_s && decay_at_10s.is_none() {
+                assert!((s.t_s - 40.0).abs() < 1.0e-5, "40 s sample drift: {}", s.t_s);
                 decay_at_10s = Some(s.p_decay_w);
                 ref_excess_at_10s = p_dec_ref - p_dec_inf;
             }
-            if (s.t_s - 130.0).abs() < 1.0e-9 {
+            if (s.t_s - 130.0).abs() < 0.5 * dt_s {
+                assert!((s.t_s - 130.0).abs() < 1.0e-5, "130 s sample drift: {}", s.t_s);
                 decay_at_100s = Some(s.p_decay_w);
                 ref_excess_at_100s = p_dec_ref - p_dec_inf;
             }
@@ -539,14 +559,14 @@ fn fuel_pin_gallery_prompt_jump_equilibrium_decay_heat_ledger_and_replay() {
         "post-scram decay heat vs 23-group closed form: max_rel={max_post_scram_decay_rel:.3e} > 1e-8"
     );
 
-    // ANSI/ANS-5.1-1979 Table 4 verbatim U-235 thermal infinite-operation decay heat
-    // F(t_s, inf) [MeV/fission] with published 1-sigma uncertainty <= 2.0% (check +/- 2.5% band):
-    //   t_s = 10 s:  9.575 MeV/fiss (1-sigma ~ 2.0%)
-    //   t_s = 100 s: 6.389 MeV/fiss (1-sigma ~ 1.9%)
+    // ANSI/ANS-5.1-1979 U-235 thermal infinite-operation decay heat F(t_s, inf) [MeV/fission]
+    // with NO neutron-capture correction (G = 1, matching the card's scope) and 1-sigma band <= 2.0%:
+    //   t_s = 10 s:  9.494 MeV/fiss (23-group fit: 9.499 MeV/fiss, delta 0.06%)
+    //   t_s = 100 s: 6.198 MeV/fiss (23-group fit: 6.204 MeV/fiss, delta 0.09%)
     let p_dec_10 = decay_at_10s.expect("sample at t = 40 s (10 s post-scram)");
     let p_dec_100 = decay_at_100s.expect("sample at t = 130 s (100 s post-scram)");
-    let ans51_10_w = f0 * 9.575 * MEV_J;
-    let ans51_100_w = f0 * 6.389 * MEV_J;
+    let ans51_10_w = f0 * 9.494 * MEV_J;
+    let ans51_100_w = f0 * 6.198 * MEV_J;
     // Expected full history = ANS-5.1-1979 infinite-operation baseline at F_0 plus the run's
     // incremental 30 s elevated operation & post-scram residual fission contribution.
     let expected_10_w = ans51_10_w + ref_excess_at_10s;
@@ -554,18 +574,18 @@ fn fuel_pin_gallery_prompt_jump_equilibrium_decay_heat_ledger_and_replay() {
     let rel_ans_10 = (p_dec_10 - expected_10_w).abs() / expected_10_w;
     let rel_ans_100 = (p_dec_100 - expected_100_w).abs() / expected_100_w;
     assert!(
-        rel_ans_10 <= 0.025,
-        "10 s post-scram decay heat outside ANS-5.1-1979 band: got={p_dec_10:.4} W expected={expected_10_w:.4} W rel={rel_ans_10:.4}"
+        rel_ans_10 <= 0.02,
+        "10 s post-scram decay heat outside ANS-5.1-1979 1-sigma (2%) band: got={p_dec_10:.4} W expected={expected_10_w:.4} W rel={rel_ans_10:.4}"
     );
     assert!(
-        rel_ans_100 <= 0.025,
-        "100 s post-scram decay heat outside ANS-5.1-1979 band: got={p_dec_100:.4} W expected={expected_100_w:.4} W rel={rel_ans_100:.4}"
+        rel_ans_100 <= 0.02,
+        "100 s post-scram decay heat outside ANS-5.1-1979 1-sigma (2%) band: got={p_dec_100:.4} W expected={expected_100_w:.4} W rel={rel_ans_100:.4}"
     );
     // Physical bracket: strictly above pure infinite-op at F_0 (since power rose during [0.1, 30] s)
     // and strictly below infinite-op at the peak pre-scram rate F(30 s).
     let f_peak = at_30.p_fiss_w / params.q_dep_j;
-    assert!(p_dec_10 > ans51_10_w && p_dec_10 < f_peak * 9.575 * MEV_J);
-    assert!(p_dec_100 > ans51_100_w && p_dec_100 < f_peak * 6.389 * MEV_J);
+    assert!(p_dec_10 > ans51_10_w && p_dec_10 < f_peak * 9.494 * MEV_J);
+    assert!(p_dec_100 > ans51_100_w && p_dec_100 < f_peak * 6.198 * MEV_J);
 
     // ------------------------------------------------------------------------
     // 5. Window energy ledger closure and bitwise replay.
@@ -583,7 +603,8 @@ fn fuel_pin_gallery_prompt_jump_equilibrium_decay_heat_ledger_and_replay() {
 
     // Second completely independent admission, lowering, and run must be bitwise identical.
     let (mut lowered_2, ports_2, dt_2, seed_2) = lower_fsim(&fsim_bytes, &root, None);
-    let samples_2 = run_samples(&mut lowered_2, &ports_2, seed_2, 130.0, dt_2);
+    let mut samples_2 = run_samples(&mut lowered_2, &ports_2, seed_2, 40.0, dt_2);
+    samples_2.extend(run_samples(&mut lowered_2, &ports_2, seed_2, 130.0, dt_2));
     assert_eq!(samples.len(), samples_2.len());
     for (idx, (a, b)) in samples.iter().zip(&samples_2).enumerate() {
         assert_eq!(a.t_s.to_bits(), b.t_s.to_bits(), "replay t_s drift at {idx}");
@@ -605,10 +626,16 @@ fn fuel_pin_gallery_prompt_jump_equilibrium_decay_heat_ledger_and_replay() {
 fn fuel_pin_long_hold_equilibrium_to_1e_6_and_doppler_card_swap() {
     let root = repo_root();
     let fsim_src = fs::read_to_string(root.join(FSIM_REL)).expect("read fsim");
-    // Remove the 30 s scram and extend the horizon to 2000 s (dt = 1.0 s -> 2000 steps)
-    // so the slowest Keepin/coupled mode decays by exp(-slow_rate * 2000) << 1e-6.
+    // Remove the 30 s scram and extend the horizon to 120_000 s so both the slowest Keepin
+    // mode (lambda_1 = 0.0124/s) AND the day-scale ANS-5.1 decay-heat groups (k = 12..13,
+    // lambda ~ 1e-5..2e-5/s, whose slow rise otherwise keeps P_heat ~ 3e-6 above P_ss at 25_000 s)
+    // relax cleanly below 1e-6 relative. Use dt = 1 s across the initial 200 s transient, then
+    // dt = 5 s through the asymptotic tail (stays inside 1e-11 kinetics rel tol).
     let long_hold_src = fsim_src
-        .replace(":horizon 130s :dt 0.05s :sample-rate 20Hz", ":horizon 2000s :dt 1.0s :sample-rate 1Hz")
+        .replace(
+            ":horizon 130s :dt 0.05s :sample-rate 20Hz",
+            ":horizon 120000s :dt 1.0s :sample-rate 1Hz",
+        )
         .replace(":after -0.065", ":after 0");
     assert_ne!(long_hold_src, fsim_src, "expected scram neutralization and horizon extension");
 
@@ -623,7 +650,8 @@ fn fuel_pin_long_hold_equilibrium_to_1e_6_and_doppler_card_swap() {
     let (mut base_sys, base_ports, dt_base, seed_base) =
         lower_fsim(long_hold_src.as_bytes(), &root, None);
     let g_th = find_param_value(&base_sys, "thermal_conductance");
-    let base_samples = run_samples(&mut base_sys, &base_ports, seed_base, 2000.0, dt_base);
+    let _ = run_samples(&mut base_sys, &base_ports, seed_base, 200.0, dt_base);
+    let base_samples = run_samples(&mut base_sys, &base_ports, seed_base, 120_000.0, 5.0);
     let base_end = *base_samples.last().expect("baseline final sample");
 
     let t_ss_base = params.t_ref_k - rho_ext_hold / params.alpha_lin_per_k;
@@ -685,7 +713,8 @@ fn fuel_pin_long_hold_equilibrium_to_1e_6_and_doppler_card_swap() {
 
     let (mut swap_sys, swap_ports, dt_swap, seed_swap) =
         lower_fsim(long_hold_src.as_bytes(), &root, Some(swapped_card));
-    let swap_samples = run_samples(&mut swap_sys, &swap_ports, seed_swap, 2000.0, dt_swap);
+    let _ = run_samples(&mut swap_sys, &swap_ports, seed_swap, 200.0, dt_swap);
+    let swap_samples = run_samples(&mut swap_sys, &swap_ports, seed_swap, 120_000.0, 5.0);
     let swap_end = *swap_samples.last().expect("swapped final sample");
 
     let t_ss_swap = params.t_ref_k - rho_ext_hold / alpha_stronger;
