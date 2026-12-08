@@ -480,3 +480,14 @@ Cayley rotation, local kinematics, Reynolds-dependent section polar, and
 Kutta–Joukowski + profile loads. Non-claims: fixed body-frame straight trailing
 wake (no free-wake rollup or unsteady Wagner/Theodorsen lag), and no reversed
 chordwise flow (`u_c <= 0` refuses).
+
+### Lifting-surface configuration identity
+
+Component identity binds the optional ground image (presence, plane normal,
+offset and flatness certificate), the complete strip-to-control CSR mapping,
+and Newton and negative-power acceptance settings. Equal panel geometry and
+flattened control gains do not make different ground conditions or different
+controlled strips interchangeable. Floating zero signs are canonicalized in
+these configuration words; the persistent-state codec is unchanged.
+`tests/lifting_surface_identity.rs` checks these distinctions against changed
+ground-effect loads and opposite rolling moments from the same flap channel.

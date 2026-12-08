@@ -774,6 +774,7 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     mu_pa_s: f64,
     cg_m: [f64; 3],
     wake_dir_body: [f64; 3],
+    ground: Option<GroundPlane>,
     newton_tol: f64,
     max_newton_iters: usize,
     negative_power_tolerance_w: f64,
@@ -1026,6 +1027,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             mu_pa_s: config.mu_pa_s,
             cg_m: config.cg_m,
             wake_dir_body,
+            ground: config.ground,
             newton_tol: config.newton_tol,
             max_newton_iters: config.max_newton_iters,
             negative_power_tolerance_w: config.negative_power_tolerance_w,
@@ -1533,8 +1535,27 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
         for w in self.wake_dir_body {
             words.push(canon_zero(w).to_bits());
         }
+        // The geometry digest intentionally excludes the operating plane. Its
+        // image system changes the loads even with identical panels and state.
+        words.push(u64::from(self.ground.is_some()));
+        if let Some(ground) = self.ground {
+            for value in ground.normal.into_iter().chain([
+                ground.offset_m,
+                ground.certificate_slope,
+                ground.certificate_rms_m,
+            ]) {
+                words.push(canon_zero(value).to_bits());
+            }
+        }
+        words.push(canon_zero(self.newton_tol).to_bits());
+        words.push(self.max_newton_iters as u64);
+        words.push(canon_zero(self.negative_power_tolerance_w).to_bits());
         words.push(self.n_controls as u64);
         words.push(u64::from(self.enable_incident_port));
+        // Equal flattened entries can act on different strips. Bind the CSR
+        // partition as well as each control channel and gain.
+        words.push(self.ctrl_offsets.len() as u64);
+        words.extend(self.ctrl_offsets.iter().map(|&offset| offset as u64));
         words.push(self.ctrl_entries.len() as u64);
         for &(c_idx, gain) in &self.ctrl_entries {
             words.push(c_idx as u64);
