@@ -622,6 +622,22 @@ warm-step heap allocations on the success path):
   still requires positive spin because its advance ratio and coefficients
   divide by shaft frequency. Shaft friction, clutch behavior, and reversed
   spin remain separate owners or unsupported regimes.
+- **Native coupled blade/wake step:** `UniformAxialInflow::step_rotor` advances
+  actual section loads and uniform induction together, using the same bounded
+  implicit-midpoint solve as `RotorComponent`. Axial incident velocity, shaft
+  speed, geometry, and air density are held over the step; blade thrust and
+  torque are evaluated at the solved midpoint induction. The returned
+  `CoupledRotorStep` includes those loads and an `InflowStep` with endpoint and
+  midpoint induction, momentum impulses, stored wake energy, induced work,
+  transport work, and residuals. This is a second-order step for those held
+  inputs; shaft inertia and complete system coupling remain separate owners.
+  `step_rotor_checkpointed` preserves the caller's typed cancellation error
+  and checkpoints the bounded nonlinear search. A narrow bracket alone is
+  not acceptance: its best force residual must also satisfy the solve
+  tolerance. Both native evaluation and stepping honor the `RotorInput` hub
+  radius in radial integration instead of silently substituting the default
+  hub. The component delegates to this owner and retains its mechanical-port,
+  heat, entropy, and state-codec contracts.
 - **Validated oracle:** Registered in `data/validation/component_oracles.json`
   (`closed_form`, hover thrust step vs analytic `tanh` coupled to a rotational
   `Mass` on `fs_system::System`, expected order 2).

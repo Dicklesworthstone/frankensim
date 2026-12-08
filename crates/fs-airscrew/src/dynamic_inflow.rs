@@ -19,6 +19,10 @@
 
 use super::{MAX_BRAKING_INDUCTION, Refusal, RotorInput, StationProblem, refuse};
 
+const MAX_MIDPOINT_ITERS: usize = 80;
+const MIDPOINT_REL_TOL: f64 = 1.0e-13;
+const MAX_BRACKET_EXPANSIONS: usize = 24;
+
 /// Mean and first spatial harmonics with physical modal air inertia.
 pub mod first_harmonic;
 
@@ -51,7 +55,7 @@ pub struct RotorEvaluation {
     pub inflow: InflowRate,
 }
 
-/// Implicit-midpoint wake step under held thrust and incident axial speed.
+/// Implicit-midpoint wake step using the accepted midpoint thrust.
 /// Work here is thrust times INDUCED velocity; it is not total shaft work.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InflowStep {
@@ -70,7 +74,7 @@ pub struct InflowStep {
     pub kinetic_before_j: f64,
     /// Apparent-fluid kinetic energy after this step [J].
     pub kinetic_after_j: f64,
-    /// Held blade thrust times midpoint induced velocity times duration [J].
+    /// Accepted midpoint thrust times midpoint induced velocity times duration [J].
     pub induced_work_j: f64,
     /// Work carried by the modeled momentum flux [J].
     pub transport_work_j: f64,
@@ -78,11 +82,30 @@ pub struct InflowStep {
     pub energy_residual_j: f64,
 }
 
+/// Coupled blade/wake step with actual section loads at the accepted midpoint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoupledRotorStep {
+    /// Accepted induction and its physical momentum, storage and work accounts.
+    pub inflow: InflowStep,
+    /// Signed midpoint thrust along the positive disk axis [N].
+    pub thrust_n: f64,
+    /// Signed midpoint required torque in the positive blade-spin convention [N m].
+    pub torque_nm: f64,
+}
+
 fn invalid(message: &str) -> Refusal {
     refuse(
         "dynamic-inflow-invalid",
         message.into(),
         "supply finite constant-density normal axial flow and a matching physical rotor",
+    )
+}
+
+fn nonconverged(message: &str) -> Refusal {
+    refuse(
+        "dynamic-inflow-nonconvergence",
+        message.into(),
+        "reduce the timestep or supply a section/wake model covering this operating point",
     )
 }
 
@@ -194,7 +217,15 @@ impl UniformAxialInflow {
                 "rotor radius mismatch or negative/nonfinite blade speed",
             ));
         }
-        let root_radius = rotor.stations[0].r_over_r * 0.8 * rotor.radius_m;
+        let root_ratio = input
+            .hub_radius_ratio()
+            .unwrap_or(rotor.stations[0].r_over_r * 0.8);
+        if !root_ratio.is_finite() || root_ratio < 0.0 || root_ratio >= rotor.stations[0].r_over_r {
+            return Err(invalid(
+                "hub_radius_ratio must be finite, nonnegative, and strictly below first station r/R",
+            ));
+        }
+        let root_radius = root_ratio * rotor.radius_m;
         let mut thrust_n = 0.0;
         let mut torque_nm = 0.0;
         for (index, station) in rotor.stations.iter().enumerate() {
@@ -210,7 +241,16 @@ impl UniformAxialInflow {
                 root_radius,
             }
             .blade_loads(induced_mps)?;
-            let width = rotor.station_width_m(index);
+            let width = if index == 0 {
+                let high = if rotor.stations.len() == 1 {
+                    1.0
+                } else {
+                    (rotor.stations[0].r_over_r + rotor.stations[1].r_over_r) / 2.0
+                };
+                (high - root_ratio) * rotor.radius_m
+            } else {
+                rotor.station_width_m(index)
+            };
             thrust_n += loads.thrust * width;
             torque_nm += loads.torque * width;
         }
@@ -222,6 +262,263 @@ impl UniformAxialInflow {
             torque_nm,
             inflow: self.rate(axial_mps, induced_mps, thrust_n)?,
         })
+    }
+
+    /// Advance blade forces and uniform wake together by implicit midpoint.
+    ///
+    /// Incident axial speed and blade spin are held over the step. The solver
+    /// evaluates the original section law at each trial midpoint induction;
+    /// it does not freeze a previously evaluated thrust. The accepted loads and
+    /// wake accounts use the same midpoint. Normal-flow admission and source
+    /// section domains remain authoritative, including at a stationary shaft.
+    ///
+    /// # Errors
+    /// Native rotor/section and wake refusals, invalid duration, unrepresentable
+    /// accounts, or `dynamic-inflow-nonconvergence` after bounded root search.
+    pub fn step_rotor(
+        self,
+        input: &dyn RotorInput,
+        induced_mps: f64,
+        axial_mps: f64,
+        omega_rad_s: f64,
+        dt_s: f64,
+    ) -> Result<CoupledRotorStep, Refusal> {
+        self.step_rotor_checkpointed::<Refusal>(
+            input,
+            induced_mps,
+            axial_mps,
+            omega_rad_s,
+            dt_s,
+            || Ok(()),
+        )
+    }
+
+    /// The same coupled step with caller-owned cancellation/budget checkpoints.
+    ///
+    /// Checkpoints run before solving, before residual evaluations, and before
+    /// returning an accepted value. Callback errors propagate unchanged. Neither
+    /// input state nor caller-owned output storage is mutated; successful steps
+    /// allocate no heap storage. The callback and section provider own any work
+    /// or allocation they perform themselves.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::step_rotor`] converted into `E`, or the exact
+    /// error returned by `checkpoint`.
+    pub fn step_rotor_checkpointed<E: From<Refusal>>(
+        self,
+        input: &dyn RotorInput,
+        induced_mps: f64,
+        axial_mps: f64,
+        omega_rad_s: f64,
+        dt_s: f64,
+        mut checkpoint: impl FnMut() -> Result<(), E>,
+    ) -> Result<CoupledRotorStep, E> {
+        checkpoint()?;
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return Err(invalid("wake step duration must be positive finite").into());
+        }
+        self.admit_flow(axial_mps, induced_mps)?;
+        let (after, midpoint, thrust_n, torque_nm) = self.solve_rotor_midpoint(
+            input,
+            induced_mps,
+            axial_mps,
+            omega_rad_s,
+            dt_s,
+            &mut checkpoint,
+        )?;
+        let inflow = self.step_receipt(induced_mps, axial_mps, thrust_n, dt_s, midpoint, after)?;
+        checkpoint()?;
+        Ok(CoupledRotorStep {
+            inflow,
+            thrust_n,
+            torque_nm,
+        })
+    }
+
+    fn midpoint_residual(
+        self,
+        input: &dyn RotorInput,
+        v_old: f64,
+        v_rel: f64,
+        omega: f64,
+        dt_s: f64,
+        v_mid: f64,
+    ) -> Result<(f64, f64, f64), Refusal> {
+        let loads = self.evaluate(input, v_rel, v_mid, omega)?;
+        let inertia_term = (2.0 * self.apparent_mass_kg / dt_s) * (v_mid - v_old);
+        let residual = inertia_term + loads.inflow.momentum_flux_n - loads.thrust_n;
+        if !residual.is_finite() {
+            return Err(invalid("unrepresentable coupled midpoint residual"));
+        }
+        Ok((residual, loads.thrust_n, loads.torque_nm))
+    }
+
+    fn solve_rotor_midpoint<E: From<Refusal>>(
+        self,
+        input: &dyn RotorInput,
+        v_old: f64,
+        v_rel: f64,
+        omega: f64,
+        dt_s: f64,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(f64, f64, f64, f64), E> {
+        checkpoint()?;
+        let (g_old, t_old, q_old) =
+            self.midpoint_residual(input, v_old, v_rel, omega, dt_s, v_old)?;
+        let scale0 =
+            (t_old.abs() + (2.0 * self.apparent_mass_kg / dt_s) * (v_old.abs() + 1.0)).max(1.0);
+        let tol = MIDPOINT_REL_TOL * scale0;
+        if !tol.is_finite() {
+            return Err(invalid("unrepresentable midpoint residual tolerance").into());
+        }
+        if g_old.abs() <= tol {
+            return Ok((v_old, v_old, t_old, q_old));
+        }
+
+        // Use the exact held-thrust midpoint as the same O(dt^2) seed. A
+        // rejected seed falls back to v_old without constructing a Refusal:
+        // the coupled blade law may still have an admissible normal-flow root.
+        let v_min = -MAX_BRAKING_INDUCTION * v_rel;
+        let v_seed = self
+            .held_midpoint(v_old, v_rel, t_old, dt_s)
+            .and_then(|midpoint| {
+                let after = midpoint + (midpoint - v_old);
+                if !after.is_finite() || !midpoint.is_finite() || after < v_min || midpoint < v_min
+                {
+                    return None;
+                }
+                self.step_values(v_old, v_rel, t_old, dt_s, midpoint, after)
+                    .map(|s| s.midpoint_induced_mps)
+            })
+            .unwrap_or(v_old)
+            .max(v_min);
+
+        let mut prev_v = v_old;
+        let mut prev_g = g_old;
+        let mut bracket = None;
+        if (v_seed - v_old).abs() > 0.0 {
+            checkpoint()?;
+            let (g_seed, t_seed, q_seed) =
+                self.midpoint_residual(input, v_old, v_rel, omega, dt_s, v_seed)?;
+            if g_seed.abs() <= tol {
+                return Ok((v_seed + (v_seed - v_old), v_seed, t_seed, q_seed));
+            }
+            if (g_old > 0.0) != (g_seed > 0.0) {
+                bracket = Some(if v_old < v_seed {
+                    (v_old, g_old, v_seed, g_seed)
+                } else {
+                    (v_seed, g_seed, v_old, g_old)
+                });
+            } else {
+                prev_v = v_seed;
+                prev_g = g_seed;
+            }
+        }
+        let (mut lo, mut f_lo, mut hi, mut f_hi) = if let Some(b) = bracket {
+            b
+        } else {
+            let dir = if prev_g < 0.0 { 1.0 } else { -1.0 };
+            let mut step_len = (prev_v - v_old)
+                .abs()
+                .max(0.05 * (v_old.abs() + v_rel + 1.0));
+            let mut found = None;
+            for _ in 0..MAX_BRACKET_EXPANSIONS {
+                checkpoint()?;
+                let cand = (prev_v + dir * step_len).max(v_min);
+                if cand == prev_v {
+                    break;
+                }
+                let (gc, tc, qc) =
+                    self.midpoint_residual(input, v_old, v_rel, omega, dt_s, cand)?;
+                if gc.abs() <= tol {
+                    return Ok((cand + (cand - v_old), cand, tc, qc));
+                }
+                if (prev_g > 0.0) != (gc > 0.0) {
+                    found = Some(if prev_v < cand {
+                        (prev_v, prev_g, cand, gc)
+                    } else {
+                        (cand, gc, prev_v, prev_g)
+                    });
+                    break;
+                }
+                prev_v = cand;
+                prev_g = gc;
+                step_len *= 2.0;
+            }
+            let Some(found_bracket) = found else {
+                return Err(nonconverged(
+                    "could not bracket normal-flow implicit-midpoint induction root",
+                )
+                .into());
+            };
+            found_bracket
+        };
+
+        // Illinois regula falsi retains a sign bracket, with bisection when
+        // the interpolant is unrepresentable or falls outside that bracket.
+        let mut last_side = 0_i8;
+        let mut best_v = 0.5 * (lo + hi);
+        let mut best_g = f64::INFINITY;
+        let mut best_t = t_old;
+        let mut best_q = q_old;
+        for _ in 0..MAX_MIDPOINT_ITERS {
+            checkpoint()?;
+            let span = hi - lo;
+            if span <= 8.0 * f64::EPSILON * (lo.abs().max(hi.abs()).max(1.0)) {
+                let mid = 0.5 * (lo + hi);
+                let (gm, tm, qm) = self.midpoint_residual(input, v_old, v_rel, omega, dt_s, mid)?;
+                if gm.abs() < best_g {
+                    best_g = gm.abs();
+                    best_v = mid;
+                    best_t = tm;
+                    best_q = qm;
+                }
+                if best_g > tol {
+                    return Err(nonconverged("midpoint bracket exhausted floating-point resolution before residual convergence").into());
+                }
+                return Ok((best_v + (best_v - v_old), best_v, best_t, best_q));
+            }
+            let denom = f_hi - f_lo;
+            let cand = if denom.is_finite() && denom.abs() > 0.0 {
+                lo - (f_lo / denom) * span
+            } else {
+                0.5 * (lo + hi)
+            };
+            let v_try = if cand > lo && cand < hi {
+                cand
+            } else {
+                0.5 * (lo + hi)
+            };
+            let (gv, tv, qv) = self.midpoint_residual(input, v_old, v_rel, omega, dt_s, v_try)?;
+            if gv.abs() < best_g {
+                best_g = gv.abs();
+                best_v = v_try;
+                best_t = tv;
+                best_q = qv;
+            }
+            if gv.abs() <= tol {
+                return Ok((v_try + (v_try - v_old), v_try, tv, qv));
+            }
+            if (f_lo > 0.0) != (gv > 0.0) {
+                hi = v_try;
+                f_hi = gv;
+                if last_side == -1 {
+                    f_lo *= 0.5;
+                }
+                last_side = -1;
+            } else {
+                lo = v_try;
+                f_lo = gv;
+                if last_side == 1 {
+                    f_hi *= 0.5;
+                }
+                last_side = 1;
+            }
+        }
+        Err(
+            nonconverged("implicit-midpoint induction root exceeded 80 bracketed iterations")
+                .into(),
+        )
     }
 
     /// Advance the nonlinear wake flux with implicit midpoint. The scalar
@@ -245,22 +542,65 @@ impl UniformAxialInflow {
         if !dt_s.is_finite() || dt_s <= 0.0 {
             return Err(invalid("wake step duration must be positive finite"));
         }
+        let midpoint = self
+            .held_midpoint(induced_mps, axial_mps, thrust_n, dt_s)
+            .ok_or_else(|| {
+                refuse(
+                    "dynamic-inflow-step-domain",
+                    "normal midpoint wake root is non-real or unrepresentable".into(),
+                    "reduce the timestep or use an applicable non-normal-flow wake model",
+                )
+            })?;
+        let after = midpoint + (midpoint - induced_mps);
+        self.step_receipt(induced_mps, axial_mps, thrust_n, dt_s, midpoint, after)
+    }
+
+    fn held_midpoint(
+        self,
+        induced_mps: f64,
+        axial_mps: f64,
+        thrust_n: f64,
+        dt_s: f64,
+    ) -> Option<f64> {
         let half_step_per_mass = 0.5 * dt_s / self.apparent_mass_kg;
         let a = half_step_per_mass * 2.0 * self.density_kg_m3 * self.area_m2;
         let b = 1.0 + a * axial_mps;
         let c = induced_mps + half_step_per_mass * thrust_n;
         let discriminant = b * b + 4.0 * a * c;
         if !discriminant.is_finite() || discriminant < 0.0 {
-            return Err(refuse(
-                "dynamic-inflow-step-domain",
-                "normal midpoint wake root is non-real or unrepresentable".into(),
-                "reduce the timestep or use an applicable non-normal-flow wake model",
-            ));
+            return None;
         }
-        let midpoint = 2.0 * c / (b + discriminant.sqrt());
-        let after = midpoint + (midpoint - induced_mps);
+        Some(2.0 * c / (b + discriminant.sqrt()))
+    }
+
+    fn step_receipt(
+        self,
+        induced_mps: f64,
+        axial_mps: f64,
+        thrust_n: f64,
+        dt_s: f64,
+        midpoint: f64,
+        after: f64,
+    ) -> Result<InflowStep, Refusal> {
         self.admit_flow(axial_mps, after)?;
-        let flux = self.rate(axial_mps, midpoint, thrust_n)?.momentum_flux_n;
+        self.admit_flow(axial_mps, midpoint)?;
+        self.step_values(induced_mps, axial_mps, thrust_n, dt_s, midpoint, after)
+            .ok_or_else(|| invalid("unrepresentable wake impulse or work"))
+    }
+
+    // Pure accounting permits a rejected held-thrust seed to fall back without
+    // allocating a Refusal. Callers admit both midpoint and endpoint flow first.
+    fn step_values(
+        self,
+        induced_mps: f64,
+        axial_mps: f64,
+        thrust_n: f64,
+        dt_s: f64,
+        midpoint: f64,
+        after: f64,
+    ) -> Option<InflowStep> {
+        let flux = 2.0 * self.density_kg_m3 * self.area_m2 * midpoint * (axial_mps + midpoint);
+        let acceleration = (thrust_n - flux) / self.apparent_mass_kg;
         let thrust_impulse_ns = dt_s * thrust_n;
         let transport_impulse_ns = dt_s * flux;
         let momentum_residual_ns = self.apparent_mass_kg * (after - induced_mps)
@@ -273,6 +613,9 @@ impl UniformAxialInflow {
         let energy_residual_j =
             kinetic_after_j - kinetic_before_j - induced_work_j + transport_work_j;
         if ![
+            thrust_n,
+            flux,
+            acceleration,
             midpoint,
             after,
             thrust_impulse_ns,
@@ -287,9 +630,9 @@ impl UniformAxialInflow {
         .into_iter()
         .all(f64::is_finite)
         {
-            return Err(invalid("unrepresentable wake impulse or work"));
+            return None;
         }
-        Ok(InflowStep {
+        Some(InflowStep {
             induced_mps: after,
             midpoint_induced_mps: midpoint,
             thrust_impulse_ns,
