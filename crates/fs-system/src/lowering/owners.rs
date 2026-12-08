@@ -47,6 +47,8 @@ pub mod gas;
 pub mod journal;
 pub mod latch;
 pub mod mbd;
+#[cfg(feature = "nuclear-slices")]
+pub mod nuclear;
 pub mod ohmic;
 #[cfg(feature = "plate-slices")]
 pub mod plate;
@@ -142,6 +144,10 @@ pub fn try_register_owners(
     registry
         .oracle_table()
         .require_validated("fs_nlmodal::component::ModalStructure")?;
+    #[cfg(feature = "nuclear-slices")]
+    registry
+        .oracle_table()
+        .require_validated("fs_nuclear::component::PointReactor")?;
 
     registry.register_group_verified(
         mbd::GROUP,
@@ -177,6 +183,8 @@ pub fn try_register_owners(
     escapement::register(registry)?;
     #[cfg(feature = "plate-slices")]
     plate::register(registry)?;
+    #[cfg(feature = "nuclear-slices")]
+    nuclear::register(registry)?;
     registry.register_group_verified(LOSS_ROUTES, &[], select_loss_routes, lower_loss_routes)?;
     Ok(())
 }

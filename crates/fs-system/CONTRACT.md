@@ -6321,3 +6321,35 @@ Euler-Bernoulli cantilever mode (`m_eff = 0.25*rho_s*W*h*L`,
 `k_eff = (beta_1 L)^4*E*W*h^3/(48*L^3)`), eagerly refusing supercritical low-Mach
 inlet speeds (`u_max_lu >= 0.15`). No claim: multi-mode / large-rotation shell
 remeshing, turbulent FSI, or compressible acoustic coupling.
+
+## Lumped point-reactor nuclear fuel lowering (bead `frankensim-rc-1109-root-3gc12.11.21.5`)
+
+Under feature `nuclear-slices = ["slices", "dep:fs-nuclear"]`,
+`lowering::owners::nuclear` registers
+`(DraftPartKind::Solid, {Thermal, Nuclear}, FidelityRungKind::Lumped)` via
+`register_part_verified` against the tracked oracle rows for
+`fs_nuclear::component::PointReactor` and `fs_system::elements::HeatCapacity`.
+A closed primitive fuel part with one UO2 fuel material card (`density`,
+`specific_heat_capacity`, `molar_mass`), one `:nuclear-data` card (Keepin
+delayed-neutron groups, `prompt_neutron_generation_time`,
+`fission_feedback_reference_temperature` queried via semantic
+`AbsoluteTemperature`, linear or logarithmic Doppler reactivity coefficient
+with admitted temperature validity domain, `u235_mass_enrichment`,
+`fission_energy_prompt_deposited`, optional `fission_energy_escaped_neutrino`,
+`fission_energy_delayed_source_flag`, and decay-heat group curves when flag = 1
+without double-counting ENDF MT458 delayed terms, or MT458 delayed recoverable
+energy when flag = 2), and an explicit declared `initial.fission_power` `[W]`
+lowers to `PointReactor` bonded heat-to-heat on `common_effort` to
+`HeatCapacity` (`C = rho * V * c_p`), exposing `thermal`, `reactivity`
+(single source via standard `lower_source`, zero fallback when unconnected,
+additive scheduled boundary when two or more dimensionless sources target it),
+and 4-lane `power`. Initial precursors (`equilibrium_precursors`) and
+delayed-energy reservoirs (`equilibrium` by default, or `fresh` with
+`initial_decay_heat_equilibrium = 0` on `nuclear_data.query_point`) are both
+recorded as explicit assumptions in the lowering receipt alongside derived
+volume, mass, heat capacity, feedback law, fuel U-235 inventory, and card claim
+receipts. Missing `:nuclear-data`, missing `initial.fission_power`, invalid
+`fission_energy_delayed_source_flag`, and out-of-domain initial fuel
+temperatures are refused by name. No claim: spatial neutron diffusion,
+multi-pin radial temperature gradients, burnup-dependent cross sections, or
+two-phase coolant boiling.

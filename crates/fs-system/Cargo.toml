@@ -33,6 +33,8 @@ conduction-slices = ["slices", "dep:fs-alloc", "dep:fs-conduction"]
 cht-slices = ["slices", "dep:fs-alloc", "dep:fs-lbm"]
 # Owner slice for thermo-elasto-plastic solids (fs-solid::thermoelastic_bar::ThermoelasticPlasticBar).
 solid-slices = ["slices", "dep:fs-solid"]
+# Owner slice for lumped nuclear point-reactor fuel (fs-nuclear::component::PointReactor + HeatCapacity).
+nuclear-slices = ["slices", "dep:fs-nuclear"]
 
 [dependencies]
 fs-adjoint = { path = "../fs-adjoint" }
@@ -53,6 +55,7 @@ fs-math = { path = "../fs-math" }
 fs-mbd = { path = "../fs-mbd", optional = true }
 fs-modal = { path = "../fs-modal", optional = true }
 fs-nlmodal = { path = "../fs-nlmodal", optional = true }
+fs-nuclear = { path = "../fs-nuclear", features = ["component"], optional = true }
 fs-phs = { path = "../fs-phs", optional = true }
 fs-plate = { path = "../fs-plate", optional = true }
 fs-porous = { path = "../fs-porous", optional = true }
@@ -179,6 +182,10 @@ required-features = ["mbd-slices"]
 [[test]]
 name = "lifting_surface"
 required-features = ["mbd-slices"]
+
+[[test]]
+name = "nuclear_lowering"
+required-features = ["nuclear-slices"]
 
 [lints]
 workspace = true

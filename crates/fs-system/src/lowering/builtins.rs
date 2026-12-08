@@ -391,7 +391,7 @@ fn time_history_to_boundary(history: &TimeHistory) -> (crate::BoundaryFn, Vec<f6
     (func, events)
 }
 
-fn evaluate_time_history(history: &TimeHistory, t_s: f64) -> f64 {
+pub(crate) fn evaluate_time_history(history: &TimeHistory, t_s: f64) -> f64 {
     match history {
         TimeHistory::Constant(v) => v.value,
         TimeHistory::Harmonic {

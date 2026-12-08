@@ -2155,6 +2155,10 @@ pub(crate) fn build_query_point(
     (claims, property): (&ClaimSet, &str),
 ) -> Result<QueryPoint, LoweringError> {
     let abs_t = QuantitySpec::semantic(SemanticType::new(AbsTemp, ValueForm::Static));
+    let press_q = QuantitySpec::semantic(SemanticType::new(
+        fs_qty::semantic::QuantityKind::Pressure,
+        ValueForm::Static,
+    ));
     let list = claims.claims_for(property);
     let typed_t = !list.is_empty()
         && list
@@ -2173,7 +2177,7 @@ pub(crate) fn build_query_point(
         match first {
             _ if !agreed => Err("its claims disagree on its quantity"),
             Some(s) if s.dims() != dims => Err("its dims are not its claims' axis dims"),
-            Some(s) if s.semantic_type().is_none() || s == abs_t => Ok(Some(s)),
+            Some(s) if s.semantic_type().is_none() || s == abs_t || s == press_q => Ok(Some(s)),
             _ => Ok(None),
         }
         .map_err(|why| LoweringError::Invalid {
@@ -2749,7 +2753,8 @@ mod source_admission_tests {
         feature = "slices",
         feature = "plate-slices",
         feature = "conduction-slices",
-        feature = "cht-slices"
+        feature = "cht-slices",
+        feature = "nuclear-slices"
     ))]
     #[test]
     fn assembly_reference_generated_tables_match_live_registry() {
