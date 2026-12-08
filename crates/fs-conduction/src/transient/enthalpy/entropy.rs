@@ -602,7 +602,7 @@ pub(super) fn evaluate(
     let mut radiation_at_node = Dd::ZERO;
     admit_boundary(context.cx, context.problem)?;
     let model = context.storage;
-    let source_load = assemble_source_load(context.cx, model.mesh, context.problem.source)?;
+    let source_load = assemble_source_load(context.cx, &model.mesh, context.problem.source)?;
     let (mut state, mut temporal, mut residual, mut fixed, mut source) = (
         Sum::default(),
         Sum::default(),
