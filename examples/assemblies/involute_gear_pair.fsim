@@ -1,0 +1,45 @@
+(assembly "involute_gear_pair"
+  (version 1) (units "SI") (seed 0x47)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.001s :dt 0.000002s :sample-rate 500000Hz)
+  ; External 20T/40T A36 steel involute spur gear pair (module 2 mm, face width
+  ; 15 mm, pressure angle 20 deg, standard centre distance 60 mm) coupled by
+  ; the historical ISO 6336:1996 Method C mean line-of-action stiffness card
+  ; (Otto, Fromberger & Stahl, ICSV24 2017, sec. 3.2; c_gamma = 20 N/(mm*um)).
+  ; Bead frankensim-rc-1109-root-3gc12.11.16 (GM3).
+  ; Pinion launches at 20 rad/s into a stationary wheel; no speed ratio, mesh
+  ; frequency, or angular-momentum invariant is prescribed in this file.
+  (part "pinion" :kind rigid-body
+    :geometry (gear :teeth 20 :module 0.002m :face-width 0.015m
+                    :pressure-angle 20deg :bore-radius 0.004m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 20rad/s)))
+  (part "wheel" :kind rigid-body
+    :geometry (gear :teeth 40 :module 0.002m :face-width 0.015m
+                    :pressure-angle 20deg :bore-radius 0.006m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (gear-mesh "mesh" :driver "pinion" :driven "wheel"
+    :pressure-angle 20deg :center-distance 0.06m
+    :card "steel pinion")
+  (probe "pinion_angle" :kind field-quantity :target "pinion"
+    :quantity "angle" :dims (0 0 0 0 0 0) :sample-rate 500000Hz)
+  (probe "wheel_angle" :kind field-quantity :target "wheel"
+    :quantity "angle" :dims (0 0 0 0 0 0) :sample-rate 500000Hz)
+  (probe "pinion_spin" :kind field-quantity :target "pinion"
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0) :sample-rate 500000Hz)
+  (probe "wheel_spin" :kind field-quantity :target "wheel"
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0) :sample-rate 500000Hz)
+  ; Conservative one-millisecond rigid-limit angle envelope (w0 * horizon = 0.02 rad).
+  (requirement "pinion_turn_bound" :probe "pinion_angle" :stat max :relation at-most :limit 0.02rad)
+)

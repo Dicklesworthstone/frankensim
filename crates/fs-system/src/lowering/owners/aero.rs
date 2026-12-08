@@ -162,11 +162,12 @@ impl SectionModel for MultiSectionPolar {
     }
 }
 
-/// Owned `'static` wrapper delegating blade-element polar queries directly to
-/// [`fs_airscrew::PolarRotorSections`].
+/// Owned `'static` wrapper validated once via [`fs_airscrew::PolarRotorSections`]
+/// that evaluates [`SectionPolar`] in `O(1)` per station with exact `r_hub / R`.
 #[derive(Clone, Debug)]
 struct OwnedPolarRotorSections {
     rotor: Rotor,
+    hub_radius_ratio: f64,
     polar: SectionPolar,
     dynamic_viscosity_pa_s: f64,
 }
@@ -174,13 +175,26 @@ struct OwnedPolarRotorSections {
 impl OwnedPolarRotorSections {
     fn new(
         rotor: Rotor,
+        hub_radius_ratio: f64,
         polar: SectionPolar,
         dynamic_viscosity_pa_s: f64,
     ) -> Result<Self, fs_airscrew::Refusal> {
-        // Validate once via the canonical borrowed owner.
+        // Validate geometry and viscosity once via the canonical borrowed owner.
         let _ = PolarRotorSections::new(&rotor, &polar, dynamic_viscosity_pa_s)?;
+        if !(hub_radius_ratio.is_finite()
+            && hub_radius_ratio >= 0.0
+            && hub_radius_ratio < rotor.stations[0].r_over_r)
+        {
+            return Err(fs_airscrew::Refusal {
+                code: "rotor-section-invalid",
+                message: "hub_radius_ratio must be finite, nonnegative, and below first station r/R"
+                    .to_owned(),
+                ranked_repairs: vec!["declare 0 <= hub_radius < radius with at least one station".into()],
+            });
+        }
         Ok(Self {
             rotor,
+            hub_radius_ratio,
             polar,
             dynamic_viscosity_pa_s,
         })
@@ -192,6 +206,10 @@ impl RotorInput for OwnedPolarRotorSections {
         &self.rotor
     }
 
+    fn hub_radius_ratio(&self) -> Option<f64> {
+        Some(self.hub_radius_ratio)
+    }
+
     fn section_cl_cd(
         &self,
         station_index: usize,
@@ -199,13 +217,36 @@ impl RotorInput for OwnedPolarRotorSections {
         density_kg_m3: f64,
         relative_speed_mps: f64,
     ) -> Result<(f64, f64), fs_airfoil::Refusal> {
-        let view = PolarRotorSections::new(&self.rotor, &self.polar, self.dynamic_viscosity_pa_s)
-            .map_err(|e| fs_airfoil::Refusal {
-                code: e.code,
-                message: e.message,
-                ranked_repairs: e.ranked_repairs,
-            })?;
-        view.section_cl_cd(station_index, alpha_rad, density_kg_m3, relative_speed_mps)
+        let Some(station) = self.rotor.stations.get(station_index) else {
+            return Err(fs_airfoil::Refusal {
+                code: "rotor-section-invalid",
+                message: "station index is outside the prepared rotor".to_owned(),
+                ranked_repairs: vec!["query a valid station index within the rotor geometry".into()],
+            });
+        };
+        if !density_kg_m3.is_finite()
+            || density_kg_m3 <= 0.0
+            || !relative_speed_mps.is_finite()
+            || relative_speed_mps <= 0.0
+        {
+            return Err(fs_airfoil::Refusal {
+                code: "rotor-section-invalid",
+                message: "local density and relative speed must be finite and positive".to_owned(),
+                ranked_repairs: vec!["supply positive finite density and relative speed".into()],
+            });
+        }
+        let reynolds =
+            density_kg_m3 * relative_speed_mps * station.chord_m / self.dynamic_viscosity_pa_s;
+        let coeff = self.polar.eval(alpha_rad, reynolds)?;
+        if !coeff.cl.is_finite() || !coeff.cd.is_finite() || coeff.cd < 0.0 {
+            return Err(fs_airfoil::Refusal {
+                code: "rotor-section-invalid",
+                message: "section polar returned nonfinite lift or negative/nonfinite profile drag"
+                    .to_owned(),
+                ranked_repairs: vec!["verify airfoil card lift and drag tables".into()],
+            });
+        }
+        Ok((coeff.cl, coeff.cd))
     }
 }
 
@@ -377,19 +418,19 @@ fn select_flight_bodies(
             continue;
         }
         let scope = format!("part:{}", part.name);
-        let fixed_joints: Vec<usize> = incoming
-            .get(&pidx)
-            .into_iter()
-            .flatten()
+        let all_incoming = incoming.get(&pidx).map_or(&[][..], Vec::as_slice);
+        let fixed_joints: Vec<usize> = all_incoming
+            .iter()
             .copied()
             .filter(|&j| input.joints[j].kind == JointKind::Fixed)
             .collect();
-        if fixed_joints.len() != 1 {
+        if all_incoming.len() != 1 || fixed_joints.len() != 1 {
             return Err(LoweringError::Invalid {
                 item: scope,
                 detail: format!(
-                    "lifting surface `{}` is not fixed to a rigid body (found {} fixed joints)",
+                    "lifting surface `{}` is not fixed exclusively to a rigid body (found {} total, {} fixed)",
                     part.name,
+                    all_incoming.len(),
                     fixed_joints.len()
                 ),
             });
@@ -549,12 +590,20 @@ fn mass_properties_from_sym_tensor(
         item: scope.to_owned(),
         detail,
     };
+    if !tensor.iter().flatten().all(|x| x.is_finite()) {
+        return Err(inv("composite inertia tensor contains non-finite entries".to_owned()));
+    }
     let trace = tensor[0][0] + tensor[1][1] + tensor[2][2];
+    if !(trace.is_finite() && trace > 0.0) {
+        return Err(inv(format!(
+            "composite inertia tensor trace {trace} must be finite and positive"
+        )));
+    }
     let off_max = tensor[0][1]
         .abs()
         .max(tensor[0][2].abs())
         .max(tensor[1][2].abs());
-    if off_max <= 1.0e-14 * trace.max(1.0) {
+    if off_max <= 1.0e-14 * trace {
         return MassProperties::new(
             total_mass,
             Vec3::ZERO,
@@ -569,7 +618,7 @@ fn mass_properties_from_sym_tensor(
         [0.5 * (tensor[0][2] + tensor[2][0]), 0.5 * (tensor[1][2] + tensor[2][1]), tensor[2][2]],
     ];
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let tol = 1.0e-15 * trace.max(1.0);
+    let tol = 1.0e-15 * trace;
     for _ in 0..64 {
         let mut p = 0;
         let mut q = 1;
@@ -591,7 +640,9 @@ fn mass_properties_from_sym_tensor(
         let aqq = a[q][q];
         let apq = a[p][q];
         let tau = (aqq - app) / (2.0 * apq);
-        let t = if tau >= 0.0 {
+        let t = if tau.abs() > 1.0e8 {
+            0.5 / tau
+        } else if tau >= 0.0 {
             1.0 / (tau + det::sqrt(1.0 + tau * tau))
         } else {
             -1.0 / (-tau + det::sqrt(1.0 + tau * tau))
@@ -971,6 +1022,14 @@ fn lower_flight_body(
                 let normal_loc = [n_raw[0] / n_mag, n_raw[1] / n_mag, n_raw[2] / n_mag];
                 let seg_full = [b_loc[0] - a_loc[0], b_loc[1] - a_loc[1], b_loc[2] - a_loc[2]];
                 let width_m = vec3_norm(seg_full);
+                // `LiftingSurfaceComponent` uses `span_m = |b - a|` and `chord_dir` normal to
+                // the swept quarter-chord line, so scale chord by `|seg_yz| / |seg_full|` on
+                // swept wings to preserve exact panel area `cm * |seg_yz|` (0-ULP no-op when unswept).
+                let chord_strip = if sweep.value == 0.0 {
+                    cm
+                } else {
+                    cm * (n_mag / width_m)
+                };
                 let panel_idx = panels.len();
                 panels.push(GenericPanel {
                     surface_index: surf_idx,
@@ -982,7 +1041,7 @@ fn lower_flight_body(
                 });
                 strips.push(StripSpec {
                     panel_indices: vec![panel_idx],
-                    chord_m: cm,
+                    chord_m: chord_strip,
                     twist_rad: etam * twist.value,
                 });
                 strip_polar.push(p_idx);
@@ -1123,10 +1182,6 @@ fn lower_flight_body(
     let mut aero_cfg = LiftingSurfaceConfig::new(air.density, air.dynamic_viscosity);
     aero_cfg.cg_m = cg_fuse;
     aero_cfg.wake_dir_body = [1.0, 0.0, 0.0];
-    // Drive the inner strip-circulation fixed point two orders tighter than the
-    // kernel's default 1e-12 outer tolerance so `carried_beyond` never stalls on
-    // inner Newton termination jitter near zero-torque crossings.
-    aero_cfg.newton_tol = 1.0e-14;
     let section_model = MultiSectionPolar {
         polars,
         strip_polar,
@@ -1273,16 +1328,22 @@ fn lower_rotor_part(
         )));
     };
 
-    // Locate the single revolute joint mounting this rotor.
-    let rev_joints: Vec<_> = input
+    // Locate the single revolute joint mounting this rotor (reject extra incoming joints).
+    let all_joints: Vec<_> = input
         .joints
         .iter()
-        .filter(|j| j.child == part.entity && j.kind == JointKind::Revolute)
+        .filter(|j| j.child == part.entity)
         .collect();
-    if rev_joints.len() != 1 {
+    let rev_joints: Vec<_> = all_joints
+        .iter()
+        .copied()
+        .filter(|j| j.kind == JointKind::Revolute)
+        .collect();
+    if all_joints.len() != 1 || rev_joints.len() != 1 {
         return Err(inv(format!(
-            "rotor `{}` requires exactly one revolute joint (found {})",
+            "rotor `{}` requires exactly one revolute joint (found {} total, {} revolute)",
             part.name,
+            all_joints.len(),
             rev_joints.len()
         )));
     }
@@ -1388,8 +1449,9 @@ fn lower_rotor_part(
         camber_ratio: mean_line_camber(polar.mean_line()),
         stations,
     };
-    let rotor_input = OwnedPolarRotorSections::new(rotor_geom, polar, air.dynamic_viscosity)
-        .map_err(|e| inv(format!("rotor section binding refused [{}]: {}", e.code, e.message)))?;
+    let rotor_input =
+        OwnedPolarRotorSections::new(rotor_geom, r_hub_frac, polar, air.dynamic_viscosity)
+            .map_err(|e| inv(format!("rotor section binding refused [{}]: {}", e.code, e.message)))?;
     let rotor_comp = RotorComponent::new(rotor_input, air.density, mode)
         .map_err(|e| inv(format!("rotor component build refused: {e}")))?;
 

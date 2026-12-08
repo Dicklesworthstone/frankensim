@@ -747,4 +747,163 @@ fn aero_lowering_refusals_name_exact_defect() {
     );
     let e6 = must_err(reg.lower(&bad_camber, &cards), "camber mismatch must refuse").to_string();
     assert!(e6.contains("wing") && e6.contains("camber"), "{e6}");
+
+    // 6. Extra non-fixed joint on a lifting surface and extra non-revolute joint on a rotor.
+    let mut extra_wing_in = build_single_wing_draft(
+        &scenario,
+        hal,
+        h0012,
+        0.0,
+        [15.0, 0.0, 0.0],
+        None,
+        0.05,
+        true,
+        false,
+        None,
+    )
+    .input()
+    .clone();
+    let wing_ent = extra_wing_in.parts.iter().find(|p| p.name == "wing").unwrap().entity;
+    let fuse_ent = extra_wing_in.parts.iter().find(|p| p.name == "fuselage").unwrap().entity;
+    extra_wing_in.joints.push(JointDecl {
+        name: "spurious_hinge".into(),
+        parent: fuse_ent,
+        child: wing_ent,
+        frame: FrameId(0),
+        kind: JointKind::Revolute,
+        axis: [0.0, 1.0, 0.0],
+        pitch: None,
+        limits: None,
+        damping: None,
+        stiffness: None,
+        spring: None,
+        rest: None,
+    });
+    let extra_wing = DraftAssembly::admit(extra_wing_in, &scenario).unwrap();
+    let e7 = must_err(reg.lower(&extra_wing, &cards), "extra wing joint must refuse").to_string();
+    assert!(e7.contains("wing") && e7.contains("not fixed"), "{e7}");
+
+    let mut extra_rotor_in = build_rotor_draft(&scenario, hal, h0012, true, 120.0)
+        .input()
+        .clone();
+    let prop_ent = extra_rotor_in.parts[0].entity;
+    extra_rotor_in.joints.push(JointDecl {
+        name: "spurious_weld".into(),
+        parent: extra_rotor_in.root,
+        child: prop_ent,
+        frame: FrameId(0),
+        kind: JointKind::Fixed,
+        axis: [0.0, 0.0, 1.0],
+        pitch: None,
+        limits: None,
+        damping: None,
+        stiffness: None,
+        spring: None,
+        rest: None,
+    });
+    let extra_rotor = DraftAssembly::admit(extra_rotor_in, &scenario).unwrap();
+    let e8 = must_err(reg.lower(&extra_rotor, &cards), "extra rotor joint must refuse").to_string();
+    assert!(e8.contains("prop") && e8.contains("revolute joint"), "{e8}");
+}
+
+#[test]
+fn rotor_hub_radius_ratio_and_tiny_flight_body_off_diagonal_inertia_are_exact() {
+    let scenario = scenario_stub();
+    let (cards, h0012, _h2412, hal) = load_cards();
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    register_owner_defaults(&mut reg);
+
+    // 1. Rotor with r_hub/R = 0.40 (where legacy 0.8 * stations[0].r_over_r severely overcounts
+    //    station 0 width for large N): N=10 and N=20 must converge tightly on thrust & torque.
+    let run_hub_rotor = |n_cells: u32| -> (f64, f64) {
+        let mut inp = build_rotor_draft(&scenario, hal, h0012, true, 150.0)
+            .input()
+            .clone();
+        inp.parts[0].geometry = DraftGeometrySource::Primitive(PrimitiveShape::Rotor {
+            radius: QtyAny::new(0.40, LEN),
+            hub_radius: QtyAny::new(0.16, LEN),
+            blades: 2,
+            chord: vec![
+                (QtyAny::dimensionless(0.40), QtyAny::new(0.06, LEN)),
+                (QtyAny::dimensionless(1.00), QtyAny::new(0.06, LEN)),
+            ],
+            twist: vec![
+                (QtyAny::dimensionless(0.40), QtyAny::dimensionless(0.10)),
+                (QtyAny::dimensionless(1.00), QtyAny::dimensionless(0.08)),
+            ],
+            section: mat_ref_plain(h0012),
+        });
+        inp.parts[0].fidelity = policy(FidelityRung::OneDField { cells: n_cells });
+        let draft = DraftAssembly::admit(inp, &scenario).unwrap();
+        let mut lowered = reg.lower(&draft, &cards).unwrap();
+        let aero_id = *lowered.node_map.get("aero.rotor.prop").unwrap();
+        let loads_p = lowered.system.port(aero_id, "loads").unwrap();
+        with_cx(|cx| lowered.system.step(0.002, cx).unwrap());
+        let l = lowered.system.last_output(loads_p);
+        (l[0], l[1])
+    };
+    let (t10, q10) = run_hub_rotor(10);
+    let (t20, q20) = run_hub_rotor(20);
+    let (t40, q40) = run_hub_rotor(40);
+    // With legacy 0.8*u0, r_root drifted with N (0.344 -> 0.332 -> 0.326), causing >5% drift!
+    // With exact hub_radius_ratio = 0.40, midpoint quadrature is O(1/N^2) (< 0.1% between 20 and 40).
+    let rel_t_20_40 = (t20 - t40).abs() / t40;
+    let rel_q_20_40 = (q20 - q40).abs() / q40;
+    assert!(
+        t10 > 0.0 && q10 > 0.0 && rel_t_20_40 < 2.0e-3 && rel_q_20_40 < 2.0e-3,
+        "hub_radius_ratio convergence failed: T=({t10:.4}, {t20:.4}, {t40:.4}) rel={rel_t_20_40:.4e}, Q=({q10:.5}, {q20:.5}, {q40:.5}) rel={rel_q_20_40:.4e}"
+    );
+
+    // 2. Micro-scale flight body (trace ~ 1e-13 kg*m^2 << 1.0) with nonzero I_xz ballast product:
+    //    pure pitch/roll spin must yield nonzero off-axis body angular momentum (principal frame kept).
+    let mut inp = build_single_wing_draft(
+        &scenario,
+        hal,
+        h0012,
+        0.0,
+        [20.0, 0.0, 0.0],
+        None,
+        0.0,
+        true,
+        false,
+        Some(0.0002),
+    )
+    .input()
+    .clone();
+    let fuse = inp.parts.iter_mut().find(|p| p.name == "fuselage").unwrap();
+    fuse.geometry = DraftGeometrySource::Primitive(PrimitiveShape::Box {
+        lx: QtyAny::new(0.0002, LEN),
+        ly: QtyAny::new(0.0001, LEN),
+        lz: QtyAny::new(0.0001, LEN),
+    });
+    fuse.initial.as_mut().unwrap().angular_velocity = [
+        QtyAny::new(10.0, FREQ),
+        QtyAny::new(0.0, FREQ),
+        QtyAny::new(0.0, FREQ),
+    ];
+    let bal = inp.parts.iter_mut().find(|p| p.name == "ballast").unwrap();
+    bal.geometry = DraftGeometrySource::Primitive(PrimitiveShape::Box {
+        lx: QtyAny::new(0.0001, LEN),
+        ly: QtyAny::new(0.0001, LEN),
+        lz: QtyAny::new(0.0001, LEN),
+    });
+    bal.initial.as_mut().unwrap().position = [
+        QtyAny::new(0.0002, LEN),
+        QtyAny::new(0.0, LEN),
+        QtyAny::new(10.0002, LEN),
+    ];
+    let draft = DraftAssembly::admit(inp, &scenario).unwrap();
+    let lowered = reg.lower(&draft, &cards).unwrap();
+    let rb_id = *lowered.node_map.get("fuselage").unwrap();
+    let st = lowered.system.state::<RigidBodyState>(rb_id).unwrap();
+    let l_b = st.angular_momentum_body();
+    // With trace.max(1.0), off_max ~ 2.7e-13 <= 1e-14 was dropped for smaller scales;
+    // verify I_xz coupling is strictly nonzero (`L_z / L_x` matches exact parallel-axis ratio).
+    assert!(
+        l_b.x > 0.0 && l_b.z.abs() > 0.05 * l_b.x,
+        "micro-scale off-diagonal I_xz was dropped: L_body = ({:.3e}, {:.3e}, {:.3e})",
+        l_b.x,
+        l_b.y,
+        l_b.z
+    );
 }

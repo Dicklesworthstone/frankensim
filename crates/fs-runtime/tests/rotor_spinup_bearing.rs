@@ -798,17 +798,29 @@ fn rotor_spinup_bearing_bitwise_replay_and_low_reynolds_refusal() {
         assert_eq!(last1[k].to_bits(), last2[k].to_bits(), "lane {k} differed");
     }
 
-    // Starting from rest (0 rad/s) or below Re = 10^4 (5 rad/s) must refuse on section/Re domain.
-    for low_omega in ["0rad/s", "5rad/s"] {
-        let low_src = source.replace("45rad/s", low_omega);
-        assert_ne!(low_src, source);
-        let mut rt = AssemblyRuntime::load(low_src.as_bytes(), &pack_slices, None)
-            .expect("low-omega lowers before step domain refusal");
-        let err = rt.step(0.005).expect_err("expected Reynolds domain refusal");
-        assert!(
-            err.message.contains("station-section-domain")
-                || err.message.contains("admitted domain [10000"),
-            "refusal for {low_omega} should cite Reynolds/section domain, got: {err:?}"
-        );
-    }
+    // Starting below Re = 10^4 (5 rad/s) must refuse on the section card's Reynolds domain.
+    let low_re_src = source.replace("45rad/s", "5rad/s");
+    assert_ne!(low_re_src, source);
+    let mut rt_low = AssemblyRuntime::load(low_re_src.as_bytes(), &pack_slices, None)
+        .expect("low-Re lowers before step domain refusal");
+    let err_low = rt_low.step(0.005).expect_err("expected Reynolds domain refusal");
+    assert!(
+        err_low.message.contains("station-section-domain")
+            && err_low.message.contains("admitted domain [10000"),
+        "refusal for 5rad/s should cite SAND80-2114 Reynolds domain, got: {err_low:?}"
+    );
+
+    // Starting from rest (0 rad/s) sits on the Omega >= 0 rotor boundary and must also refuse
+    // cleanly (either reversed-speed Jacobian probe or section Reynolds domain).
+    let rest_src = source.replace("45rad/s", "0rad/s");
+    assert_ne!(rest_src, source);
+    let mut rt_rest = AssemblyRuntime::load(rest_src.as_bytes(), &pack_slices, None)
+        .expect("0 rad/s lowers before step domain refusal");
+    let err_rest = rt_rest.step(0.005).expect_err("expected from-rest refusal");
+    assert!(
+        err_rest.message.contains("aero.rotor.rotor")
+            && (err_rest.message.contains("outside normal rotor domain")
+                || err_rest.message.contains("station-section-domain")),
+        "refusal for 0rad/s should originate from aero.rotor.rotor domain check, got: {err_rest:?}"
+    );
 }

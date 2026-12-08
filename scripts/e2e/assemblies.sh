@@ -70,6 +70,7 @@ PWR_COOL_PACK="$ASM_DIR/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk
 BASSWOOD_PACK="$ASM_DIR/packs/basswood-american-fpl-gtr282.fsmcdpk"
 BALSA_PACK="$ASM_DIR/packs/balsa-fpl-gtr282.fsmcdpk"
 NACA0012_PACK="$ASM_DIR/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk"
+GEAR_ISO_PACK="$ASM_DIR/packs/iso1996-method-c-spur-20t-40t.fsintpk"
 FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR/srm1453_slab.fsim" "$SRM_PACK"
   "$ASM_DIR/two_mass_chain.fsim" "$ASM_DIR/gas_piston.fsim" "$N2_PACK"
   "$ASM_DIR/block_on_belt.fsim" "$KATS_PACK"
@@ -83,7 +84,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim"
   "$ASM_DIR/fuel_pin_reactivity_step.fsim" "$UO2_PACK" "$SPERT3_PACK" "$PWR_COOL_PACK"
   "$ASM_DIR/rotor_spinup_bearing.fsim" "$BASSWOOD_PACK" "$NACA0012_PACK"
-  "$ASM_DIR/glider_phugoid.fsim" "$BALSA_PACK")
+  "$ASM_DIR/glider_phugoid.fsim" "$BALSA_PACK"
+  "$ASM_DIR/involute_gear_pair.fsim" "$GEAR_ISO_PACK")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -191,6 +193,8 @@ run_case fuel_pin "$ASM_DIR/fuel_pin_reactivity_step.fsim" --materials "$UO2_PAC
 run_case rotor_bearing "$ASM_DIR/rotor_spinup_bearing.fsim" --materials "$BASSWOOD_PACK" --materials "$NACA0012_PACK" --materials "$ALUM_PACK" --materials "$OIL_PACK"
 # Free-flight ballasted balsa NACA 0012 glider phugoid (.11.20.7)
 run_case glider "$ASM_DIR/glider_phugoid.fsim" --materials "$BALSA_PACK" --materials "$ALUM_PACK" --materials "$NACA0012_PACK"
+# External 20T/40T A36 steel involute spur gear pair with ISO 6336:1996 Method C stiffness (.11.16 GM3)
+run_case gear_pair "$ASM_DIR/involute_gear_pair.fsim" --materials "$A36_PACK" --interfaces "$GEAR_ISO_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -837,9 +841,40 @@ gl_rel_res = wres(e_gl) / gl_drop
 assert gl_drop > 200.0 and gl_diss_rel <= 1e-9 and gl_rel_res <= 1e-9, (gl_tot, gl_diss_rel, gl_rel_res)
 bv_gl = check_budget(e_gl, "subsonic_forward_speed")
 
+# 23. 20T/40T A36 steel involute spur gear pair with ISO 6336:1996 Method C stiffness (.11.16 GM3):
+e_gr = ld("gear_pair.explain.json"); pgr = probes(e_gr)
+gr_a1, gr_a2, gr_w1, gr_w2 = pgr["pinion_angle"], pgr["wheel_angle"], pgr["pinion_spin"], pgr["wheel_spin"]
+gr_ps = {c["part_name"]: {s["parameter"]: s["value"] for s in c["parameter_sources"]} for c in e_gr["lowering_receipt"]["body"]["components"]}
+gr_i1, gr_i2 = gr_ps["pinion"]["moment_of_inertia"], gr_ps["wheel"]["moment_of_inertia"]
+gr_gm = e_gr["lowering_receipt"]["body"]["gear_meshes"][0]
+gr_k = {s["parameter"]: s for s in gr_gm["parameter_sources"]}["mesh_stiffness"]
+assert gr_gm["ratio"] == -0.5 and gr_k["source"]["kind"] == "matdb_claim"
+gr_kt, gr_dt, gr_invr = gr_k["value"], 2.0e-6, 2.0
+assert len(gr_a1) == 501 and gr_w1[0] == 20.0 and gr_w2[0] == 0.0
+gr_q1 = gr_q2 = gr_v2 = 0.0; gr_v1 = 20.0
+gr_wn2 = gr_kt * (1.0 / gr_i1 + 4.0 / gr_i2); gr_cm = 1.0 + 0.25 * gr_dt * gr_dt * gr_wn2
+gr_ea = gr_ew = gr_emom = gr_eh = 0.0
+gr_inv0 = gr_invr * gr_i1 * 20.0; gr_h0 = 0.5 * gr_i1 * 400.0
+for s in range(len(gr_a1)):
+  gr_ea = max(gr_ea, abs(gr_a1[s] - gr_q1), abs(gr_a2[s] - gr_q2))
+  gr_ew = max(gr_ew, abs(gr_w1[s] - gr_v1), abs(gr_w2[s] - gr_v2))
+  gr_emom = max(gr_emom, abs((gr_invr * gr_i1 * gr_w1[s] - gr_i2 * gr_w2[s]) - gr_inv0))
+  gr_d = gr_a1[s] + gr_invr * gr_a2[s]
+  gr_eh = max(gr_eh, abs(0.5 * gr_i1 * gr_w1[s] ** 2 + 0.5 * gr_i2 * gr_w2[s] ** 2 + 0.5 * gr_kt * gr_d ** 2 - gr_h0))
+  gr_umid = ((gr_q1 + gr_invr * gr_q2) + 0.5 * gr_dt * (gr_v1 + gr_invr * gr_v2)) / gr_cm
+  gr_tau = gr_kt * gr_umid
+  gr_v1n = gr_v1 - gr_dt * gr_tau / gr_i1
+  gr_v2n = gr_v2 - gr_dt * gr_invr * gr_tau / gr_i2
+  gr_q1 += 0.5 * gr_dt * (gr_v1 + gr_v1n); gr_q2 += 0.5 * gr_dt * (gr_v2 + gr_v2n)
+  gr_v1, gr_v2 = gr_v1n, gr_v2n
+gr_ratio_turn = gr_a2[-1] / gr_a1[-1]
+assert abs(gr_ratio_turn - (-0.5)) < 0.05 and abs(gr_ratio_turn - (-2.0)) > 1.0, gr_ratio_turn
+assert gr_ea < 1e-14 and gr_ew < 1e-11 and gr_emom < 1e-15 and gr_eh < 1e-14 and wres(e_gr) < 1e-15, (gr_ea, gr_ew, gr_emom, gr_eh, wres(e_gr))
+bv_gr = check_budget(e_gr, "pinion_turn_bound", roundoff_measured=False)
+
 # Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
 all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
-assert len(all_explains) >= 34, f"expected >= 34 gallery explains, got {len(all_explains)}"
+assert len(all_explains) >= 35, f"expected >= 35 gallery explains, got {len(all_explains)}"
 for exp_p in all_explains:
   exp_j = json.loads(exp_p.read_text())
   qb_j = exp_j.get("qoi_budget")
@@ -927,6 +962,10 @@ receipt = {
       "lanchester_period_s": gl_t_lanch, "mechanical_drop_j": gl_drop,
       "errors": {"lanchester_period_rel": gl_t_rel, "dissipated_rel": gl_diss_rel,
                  "energy_residual_j": wres(e_gl), "energy_residual_rel": gl_rel_res}},
+    "involute_gear_pair": {"run": ld("gear_pair.run.json")["run"], "verdict": bv_gr,
+      "mesh_stiffness_nm_rad": gr_kt, "receipt_ratio": gr_gm["ratio"], "final_turn_ratio": gr_ratio_turn,
+      "errors": {"angle_im_rad": gr_ea, "spin_im_rad_s": gr_ew, "momentum_invariant_nms": gr_emom,
+                 "hamiltonian_j": gr_eh, "energy_residual_j": wres(e_gr)}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re", "fp_ood_temp", "rb_low_re"]},
 }

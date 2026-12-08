@@ -308,6 +308,7 @@ fn tracked_gallery_assemblies_allocate_zero_bytes_per_warm_step() {
     const STEEL316: &str = "examples/system/steel316/stainless-316-nasa.fsmcdpk";
     const WATER: &str = "examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk";
     const AL2024: &str = "examples/assemblies/packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk";
+    const GEAR_ISO: &str = "examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk";
 
     let mut cases = vec![
         GalleryCase {
@@ -470,6 +471,13 @@ fn tracked_gallery_assemblies_allocate_zero_bytes_per_warm_step() {
             packs_rel: &[AL2024],
             warmup_steps: 2,
             measured_steps: 10,
+        },
+        GalleryCase {
+            name: "involute_gear_pair",
+            fsim_rel: "examples/assemblies/involute_gear_pair.fsim",
+            packs_rel: &[A36, GEAR_ISO],
+            warmup_steps: 2,
+            measured_steps: 20,
         },
     ];
     #[cfg(feature = "conduction-slices")]
