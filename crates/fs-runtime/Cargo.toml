@@ -21,17 +21,31 @@ nuclear-slices = ["fs-system/nuclear-slices"]
 aero-slices = ["fs-system/aero-slices"]
 # Opt in to [F] frontier octree-SDF vertex tactile & spherical touch-grid sensors (bead k6d9k.37).
 tactile-sensors = ["dep:fs-math", "dep:fs-rep-sdf"]
+# Opt in to unified multi-robot / dynamic-prop RoboticsWorld facade (SAP + dispatch + discrete_metric + primal_proximal + sensors).
+robotics-world = [
+    "dep:fs-contact",
+    "dep:fs-ga",
+    "dep:fs-geom",
+    "dep:fs-math",
+    "dep:fs-mbd",
+    "dep:fs-query",
+]
 
 [dependencies]
 fs-alloc = { path = "../fs-alloc" }
+fs-contact = { path = "../fs-contact", optional = true }
 # Probe history channels (delayed, held and multi-rate readouts).
 fs-control = { path = "../fs-control" }
 fs-exec = { path = "../fs-exec" }
 fs-fsim = { path = "../fs-fsim" }
+fs-ga = { path = "../fs-ga", optional = true }
+fs-geom = { path = "../fs-geom", optional = true }
 fs-matdb = { path = "../fs-matdb" }
 fs-math = { path = "../fs-math", optional = true }
+fs-mbd = { path = "../fs-mbd", optional = true }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }
+fs-query = { path = "../fs-query", optional = true }
 fs-rep-sdf = { path = "../fs-rep-sdf", optional = true }
 fs-scenario = { path = "../fs-scenario" }
 fs-system = { path = "../fs-system", features = ["plate-slices"] }
