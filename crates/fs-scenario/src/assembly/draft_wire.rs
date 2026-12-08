@@ -151,6 +151,43 @@ pub(super) fn decode_draft(
     })
 }
 
+pub(super) fn has_draft_aero(input: &DraftAssemblyInput) -> bool {
+    input.environment.wind.is_some()
+}
+
+pub(super) fn encode_draft_aero(
+    input: &DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<Vec<u8>, AssemblyError> {
+    let mut w = Writer::new(b);
+    let Some(wind) = input.environment.wind else {
+        w.tag(0);
+        return w.finish();
+    };
+    w.tag(1);
+    for component in wind {
+        w.qty(component);
+    }
+    w.finish()
+}
+
+pub(super) fn apply_draft_aero(
+    bytes: &[u8],
+    draft: &mut DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<(), AssemblyError> {
+    let mut r = Reader::new(bytes, b)?;
+    if !r.boolean()? {
+        return Err(r.fail("empty draft-aero extension section"));
+    }
+    let wind = [r.qty()?, r.qty()?, r.qty()?];
+    if !r.is_eof() {
+        return Err(AssemblyError::TrailingBytes);
+    }
+    draft.environment.wind = Some(wind);
+    Ok(())
+}
+
 pub(super) fn has_draft_nuclear(input: &DraftAssemblyInput) -> bool {
     input.parts.iter().any(|part| {
         part.nuclear_data.is_some()
@@ -295,6 +332,7 @@ fn read_environment(r: &mut Reader<'_>) -> Result<DraftEnvironment, AssemblyErro
         magnetic_field,
         relative_humidity,
         gas_composition,
+        wind: None,
     })
 }
 
@@ -429,6 +467,50 @@ fn write_part(w: &mut Writer, p: &DraftPartDecl) {
                     w.qty(*outer_radius);
                     w.qty(*length);
                 }
+                PrimitiveShape::Planform {
+                    span,
+                    root_chord,
+                    tip_chord,
+                    sweep,
+                    dihedral,
+                    twist,
+                    camber,
+                    section,
+                } => {
+                    w.tag(4);
+                    w.qty(*span);
+                    w.qty(*root_chord);
+                    w.qty(*tip_chord);
+                    w.qty(*sweep);
+                    w.qty(*dihedral);
+                    w.qty(*twist);
+                    w.qty(*camber);
+                    encode_material_ref(w, section);
+                }
+                PrimitiveShape::Rotor {
+                    radius,
+                    hub_radius,
+                    blades,
+                    chord,
+                    twist,
+                    section,
+                } => {
+                    w.tag(5);
+                    w.qty(*radius);
+                    w.qty(*hub_radius);
+                    w.integer(u64::from(*blades));
+                    w.count(chord.len(), w.budget.max_nested_items, "rotor chord stations");
+                    for (r, c) in chord {
+                        w.qty(*r);
+                        w.qty(*c);
+                    }
+                    w.count(twist.len(), w.budget.max_nested_items, "rotor twist stations");
+                    for (r, theta) in twist {
+                        w.qty(*r);
+                        w.qty(*theta);
+                    }
+                    encode_material_ref(w, section);
+                }
             }
         }
     }
@@ -447,6 +529,7 @@ fn write_part(w: &mut Writer, p: &DraftPartDecl) {
             PhysicsDomain::Tribology => 5,
             PhysicsDomain::Chemistry => 6,
             PhysicsDomain::Nuclear => 7,
+            PhysicsDomain::Aerodynamics => 8,
         });
     }
     write_fidelity(w, &p.fidelity);
@@ -535,6 +618,40 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
                 outer_radius: r.qty()?,
                 length: r.qty()?,
             },
+            4 => PrimitiveShape::Planform {
+                span: r.qty()?,
+                root_chord: r.qty()?,
+                tip_chord: r.qty()?,
+                sweep: r.qty()?,
+                dihedral: r.qty()?,
+                twist: r.qty()?,
+                camber: r.qty()?,
+                section: decode_material_ref(r)?,
+            },
+            5 => {
+                let radius = r.qty()?;
+                let hub_radius = r.qty()?;
+                let blades = u32_value(r)?;
+                let n_chord = r.count(r.budget.max_nested_items, "rotor chord stations")?;
+                let mut chord = Vec::with_capacity(n_chord);
+                for _ in 0..n_chord {
+                    chord.push((r.qty()?, r.qty()?));
+                }
+                let n_twist = r.count(r.budget.max_nested_items, "rotor twist stations")?;
+                let mut twist = Vec::with_capacity(n_twist);
+                for _ in 0..n_twist {
+                    twist.push((r.qty()?, r.qty()?));
+                }
+                let section = decode_material_ref(r)?;
+                PrimitiveShape::Rotor {
+                    radius,
+                    hub_radius,
+                    blades,
+                    chord,
+                    twist,
+                    section,
+                }
+            }
             _ => return Err(r.fail("primitive shape tag")),
         }),
         _ => return Err(r.fail("draft geometry source tag")),
@@ -556,6 +673,7 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
             5 => PhysicsDomain::Tribology,
             6 => PhysicsDomain::Chemistry,
             7 => PhysicsDomain::Nuclear,
+            8 => PhysicsDomain::Aerodynamics,
             _ => return Err(r.fail("physics domain tag")),
         };
         if !physics.insert(dom) {

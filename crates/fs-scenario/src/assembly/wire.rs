@@ -555,6 +555,9 @@ pub(super) fn encode(
     // Typed, named v2 extension sections in canonical lexicographic name order.
     let mut sections: Vec<(&'static str, Vec<u8>)> = Vec::new();
     if let Some(draft) = &value.draft {
+        if draft_wire::has_draft_aero(draft) {
+            sections.push((SECTION_DRAFT_AERO, draft_wire::encode_draft_aero(draft, b)?));
+        }
         sections.push((SECTION_DRAFT_ASSEMBLY, draft_wire::encode_draft(draft, b)?));
         if draft_wire::has_draft_nuclear(draft) {
             sections.push((
@@ -748,6 +751,7 @@ pub(super) fn decode(
     let n_sections = r.count(b.max_nested_items, "extension sections")?;
     let mut prev_name: Option<String> = None;
     let mut draft_ext = None;
+    let mut pending_aero: Option<&[u8]> = None;
     for _ in 0..n_sections {
         let name = r.text()?;
         if let Some(prev) = &prev_name {
@@ -759,6 +763,9 @@ pub(super) fn decode(
         let payload_len = r.count(b.max_wire_bytes, "extension section bytes")?;
         let payload = r.take(payload_len)?;
         match name.as_str() {
+            SECTION_DRAFT_AERO => {
+                pending_aero = Some(payload);
+            }
             SECTION_DRAFT_ASSEMBLY => {
                 draft_ext = Some(draft_wire::decode_draft(payload, b)?);
             }
@@ -770,6 +777,12 @@ pub(super) fn decode(
             }
             _ => return Err(AssemblyError::UnknownSection { name }),
         }
+    }
+    if let Some(payload) = pending_aero {
+        let Some(decoded_draft) = draft_ext.as_mut() else {
+            return Err(r.fail("draft-aero requires draft-assembly section"));
+        };
+        draft_wire::apply_draft_aero(payload, decoded_draft, b)?;
     }
     if let Some(decoded_draft) = &draft_ext {
         draft::DraftAssembly::admit(decoded_draft.clone(), scenario)

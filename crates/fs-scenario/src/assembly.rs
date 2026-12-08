@@ -25,6 +25,10 @@ pub const ASSEMBLY_DESCRIPTION_SCHEMA_VERSION: u32 = 2;
 pub const LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION: u32 = 1;
 /// Artifact kind for the content-addressed sidecar.
 pub const ASSEMBLY_DESCRIPTION_ARTIFACT_KIND: &str = "scenario-assembly-v2";
+/// Canonical typed minor extension section carrying optional ambient wind
+/// velocity in `DraftEnvironment` (omitted when absent so non-aero v2
+/// `AssemblyDescription` bytes remain bit-identical).
+pub const SECTION_DRAFT_AERO: &str = "draft-aero";
 /// Canonical typed section name carrying the promoted `DraftAssembly` model.
 pub const SECTION_DRAFT_ASSEMBLY: &str = "draft-assembly";
 /// Canonical typed minor extension section carrying optional per-part nuclear

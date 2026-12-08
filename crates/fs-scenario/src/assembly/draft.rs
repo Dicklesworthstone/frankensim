@@ -110,6 +110,8 @@ pub enum PhysicsDomain {
     Chemistry,
     /// Point or continuum nuclear kinetics and energy release.
     Nuclear,
+    /// Aerodynamic lifting surfaces, rotors, and wake induction.
+    Aerodynamics,
 }
 
 impl PhysicsDomain {
@@ -125,6 +127,7 @@ impl PhysicsDomain {
             Self::Tribology => "tribology",
             Self::Chemistry => "chemistry",
             Self::Nuclear => "nuclear",
+            Self::Aerodynamics => "aerodynamics",
         }
     }
 }
@@ -315,9 +318,321 @@ pub enum PrimitiveShape {
         /// Axial length [m].
         length: QtyAny,
     },
+    /// Trapezoidal lifting-surface planform bound to an airfoil section card.
+    Planform {
+        /// Full wingspan `b` [m] (strictly positive).
+        span: QtyAny,
+        /// Root chord `c_r` [m] (strictly positive).
+        root_chord: QtyAny,
+        /// Tip chord `c_t` [m] (strictly positive).
+        tip_chord: QtyAny,
+        /// Quarter-chord sweep angle [rad] (`Dims::NONE`, finite in `(-pi/2, pi/2)`).
+        sweep: QtyAny,
+        /// Dihedral angle [rad] (`Dims::NONE`, finite in `(-pi/2, pi/2)`).
+        dihedral: QtyAny,
+        /// Linear geometric twist (tip minus root) [rad] (`Dims::NONE`, finite in `[-pi/2, pi/2]`).
+        twist: QtyAny,
+        /// Section maximum camber ratio `m/c` (`Dims::NONE`, finite in `[0, 0.25]`).
+        camber: QtyAny,
+        /// Airfoil section card reference (`:section "<card>"`).
+        section: MaterialRef,
+    },
+    /// Multi-blade axial rotor/propeller bound to an airfoil section card.
+    Rotor {
+        /// Tip radius `R` [m] (strictly positive).
+        radius: QtyAny,
+        /// Hub cutout radius `R_hub` [m] (`>= 0`, strictly less than `radius`).
+        hub_radius: QtyAny,
+        /// Blade count `B` (`>= 1`).
+        blades: u32,
+        /// Radial chord distribution `(r/R, c [m])` (non-empty, strictly ascending `r/R` in `[hub_radius/radius, 1]`).
+        chord: Vec<(QtyAny, QtyAny)>,
+        /// Radial pitch/twist distribution `(r/R, theta [rad])` (non-empty, strictly ascending `r/R` in `[hub_radius/radius, 1]`).
+        twist: Vec<(QtyAny, QtyAny)>,
+        /// Airfoil section card reference (`:section "<card>"`).
+        section: MaterialRef,
+    },
+}
+
+/// 3-point Gauss–Legendre nodes and weights on `[0, 1]` (exact for polynomials up to degree 5).
+const GL3_UNIT: [(f64, f64); 3] = [
+    (0.112_701_665_379_258_31, 5.0 / 18.0),
+    (0.5, 8.0 / 18.0),
+    (0.887_298_334_620_741_7, 5.0 / 18.0),
+];
+
+/// Build piecewise-linear chord segments `(r_lo, c_lo, r_hi, c_hi)` spanning `[r_hub_frac, 1.0]`,
+/// clamping flat to the nearest declared knot outside `[chord.first, chord.last]`.
+fn rotor_chord_segments(r_hub_frac: f64, chord: &[(QtyAny, QtyAny)]) -> Vec<(f64, f64, f64, f64)> {
+    if chord.is_empty() || !(0.0..1.0).contains(&r_hub_frac) {
+        return Vec::new();
+    }
+    let mut segs = Vec::with_capacity(chord.len() + 1);
+    let (r0, c0) = (chord[0].0.value, chord[0].1.value);
+    if r0 > r_hub_frac {
+        segs.push((r_hub_frac, c0, r0.min(1.0), c0));
+    }
+    for pair in chord.windows(2) {
+        let (ra, ca) = (pair[0].0.value, pair[0].1.value);
+        let (rb, cb) = (pair[1].0.value, pair[1].1.value);
+        if rb <= r_hub_frac || ra >= 1.0 || rb <= ra {
+            continue;
+        }
+        let lo = ra.max(r_hub_frac);
+        let hi = rb.min(1.0);
+        let interp = |r: f64| ca + (cb - ca) * ((r - ra) / (rb - ra));
+        segs.push((lo, interp(lo), hi, interp(hi)));
+    }
+    let (rn, cn) = (chord[chord.len() - 1].0.value, chord[chord.len() - 1].1.value);
+    if rn < 1.0 {
+        segs.push((rn.max(r_hub_frac), cn, 1.0, cn));
+    }
+    segs
 }
 
 impl PrimitiveShape {
+    /// Projected trapezoidal planform area `S = 0.5 * b * (c_r + c_t)` [m²] for [`Self::Planform`].
+    #[must_use]
+    pub fn planform_area_m2(&self) -> Option<f64> {
+        let Self::Planform {
+            span,
+            root_chord,
+            tip_chord,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let area = 0.5 * span.value * (root_chord.value + tip_chord.value);
+        (area.is_finite() && area > 0.0).then_some(area)
+    }
+
+    /// Mean aerodynamic chord `(2/3) * (c_r^2 + c_r*c_t + c_t^2) / (c_r + c_t)` [m] for [`Self::Planform`].
+    #[must_use]
+    pub fn planform_mean_aerodynamic_chord_m(&self) -> Option<f64> {
+        let Self::Planform {
+            root_chord,
+            tip_chord,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let cr = root_chord.value;
+        let ct = tip_chord.value;
+        let denom = cr + ct;
+        if !(cr.is_finite() && ct.is_finite() && denom > 0.0) {
+            return None;
+        }
+        let mac = (2.0 / 3.0) * (cr * cr + cr * ct + ct * ct) / denom;
+        (mac.is_finite() && mac > 0.0).then_some(mac)
+    }
+
+    /// Aspect ratio `b^2 / S` for [`Self::Planform`].
+    #[must_use]
+    pub fn planform_aspect_ratio(&self) -> Option<f64> {
+        let Self::Planform { span, .. } = self else {
+            return None;
+        };
+        let area = self.planform_area_m2()?;
+        let ar = (span.value * span.value) / area;
+        (ar.is_finite() && ar > 0.0).then_some(ar)
+    }
+
+    /// Exact projected mass [kg], center of mass `[x, 0, z]` [m] relative to the root quarter-chord
+    /// (`+x` forward, `+y` starboard, `+z` upward along positive dihedral), and diagonal inertia
+    /// `[I_xx, I_yy, I_zz]` [kg·m²] about the center of mass for [`Self::Planform`], given solid
+    /// density `rho_kg_m3` [kg/m³], section thickness ratio `t/c`, and cross-section area fill
+    /// factor `section_area_factor` (`1.0` for a rectangular section of thickness `(t/c)*c`).
+    #[must_use]
+    pub fn planform_mass_and_inertia_kg(
+        &self,
+        rho_kg_m3: f64,
+        thickness_ratio: f64,
+        section_area_factor: f64,
+    ) -> Option<(f64, [f64; 3], [f64; 3])> {
+        let Self::Planform {
+            span,
+            root_chord,
+            tip_chord,
+            sweep,
+            dihedral,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if !(rho_kg_m3.is_finite()
+            && rho_kg_m3 > 0.0
+            && thickness_ratio.is_finite()
+            && thickness_ratio > 0.0
+            && section_area_factor.is_finite()
+            && section_area_factor > 0.0
+            && span.value.is_finite()
+            && span.value > 0.0
+            && root_chord.value.is_finite()
+            && root_chord.value > 0.0
+            && tip_chord.value.is_finite()
+            && tip_chord.value > 0.0
+            && sweep.value.is_finite()
+            && sweep.value.abs() < core::f64::consts::FRAC_PI_2
+            && dihedral.value.is_finite()
+            && dihedral.value.abs() < core::f64::consts::FRAC_PI_2)
+        {
+            return None;
+        }
+        let s = 0.5 * span.value;
+        let cr = root_chord.value;
+        let ct = tip_chord.value;
+        let tan_sw = sweep.value.tan();
+        let tan_di = dihedral.value.tan();
+        let scale = 2.0 * rho_kg_m3 * section_area_factor * thickness_ratio * s;
+        let (mut mass, mut mx, mut mz) = (0.0, 0.0, 0.0);
+        for (eta, w) in GL3_UNIT {
+            let c = cr + (ct - cr) * eta;
+            let dm = scale * c * c * w;
+            let x = -s * eta * tan_sw - 0.25 * c;
+            let z = s * eta * tan_di;
+            mass += dm;
+            mx += dm * x;
+            mz += dm * z;
+        }
+        if !(mass.is_finite() && mass > 0.0) {
+            return None;
+        }
+        let x_bar = mx / mass;
+        let z_bar = mz / mass;
+        let (mut ixx, mut iyy, mut izz) = (0.0, 0.0, 0.0);
+        for (eta, w) in GL3_UNIT {
+            let c = cr + (ct - cr) * eta;
+            let t = thickness_ratio * c;
+            let dm = scale * c * c * w;
+            let rx = (-s * eta * tan_sw - 0.25 * c) - x_bar;
+            let ry = s * eta;
+            let rz = (s * eta * tan_di) - z_bar;
+            ixx += dm * (t * t / 12.0 + ry * ry + rz * rz);
+            iyy += dm * ((c * c + t * t) / 12.0 + rx * rx + rz * rz);
+            izz += dm * (c * c / 12.0 + rx * rx + ry * ry);
+        }
+        let ok = [x_bar, z_bar, ixx, iyy, izz].iter().all(|v| v.is_finite());
+        ok.then_some((mass, [x_bar, 0.0, z_bar], [ixx, iyy, izz]))
+    }
+
+    /// Swept rotor disk area `pi * R^2` [m²] for [`Self::Rotor`].
+    #[must_use]
+    pub fn rotor_disk_area_m2(&self) -> Option<f64> {
+        let Self::Rotor { radius, .. } = self else {
+            return None;
+        };
+        let area = core::f64::consts::PI * radius.value * radius.value;
+        (area.is_finite() && area > 0.0).then_some(area)
+    }
+
+    /// Total blade planform area `B * R * integral_{r_hub/R}^{1} c(r) dr` [m²] for [`Self::Rotor`].
+    #[must_use]
+    pub fn rotor_blade_area_m2(&self) -> Option<f64> {
+        let Self::Rotor {
+            radius,
+            hub_radius,
+            blades,
+            chord,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if *blades == 0
+            || !(radius.value.is_finite() && radius.value > 0.0)
+            || !(hub_radius.value.is_finite()
+                && hub_radius.value >= 0.0
+                && hub_radius.value < radius.value)
+        {
+            return None;
+        }
+        let r_hub_frac = hub_radius.value / radius.value;
+        let segs = rotor_chord_segments(r_hub_frac, chord);
+        if segs.is_empty() {
+            return None;
+        }
+        let one_blade: f64 = segs
+            .iter()
+            .map(|&(lo, c_lo, hi, c_hi)| 0.5 * (c_lo + c_hi) * (hi - lo) * radius.value)
+            .sum();
+        let total = f64::from(*blades) * one_blade;
+        (total.is_finite() && total > 0.0).then_some(total)
+    }
+
+    /// Exact total blade mass [kg] and diagonal inertia `[I_xx, I_yy, I_zz]` [kg·m²] about the
+    /// rotor hub origin (`z` = spin axis; for `blades <= 2`, blades lie along `±x`) for
+    /// [`Self::Rotor`], given solid density `rho_kg_m3` [kg/m³], section thickness ratio `t/c`,
+    /// and cross-section area fill factor `section_area_factor`.
+    #[must_use]
+    pub fn rotor_mass_and_inertia_kg(
+        &self,
+        rho_kg_m3: f64,
+        thickness_ratio: f64,
+        section_area_factor: f64,
+    ) -> Option<(f64, [f64; 3])> {
+        let Self::Rotor {
+            radius,
+            hub_radius,
+            blades,
+            chord,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if *blades == 0
+            || !(rho_kg_m3.is_finite()
+                && rho_kg_m3 > 0.0
+                && thickness_ratio.is_finite()
+                && thickness_ratio > 0.0
+                && section_area_factor.is_finite()
+                && section_area_factor > 0.0
+                && radius.value.is_finite()
+                && radius.value > 0.0
+                && hub_radius.value.is_finite()
+                && hub_radius.value >= 0.0
+                && hub_radius.value < radius.value)
+        {
+            return None;
+        }
+        let segs = rotor_chord_segments(hub_radius.value / radius.value, chord);
+        if segs.is_empty() {
+            return None;
+        }
+        let coeff = rho_kg_m3 * section_area_factor * thickness_ratio;
+        let (mut m_blade, mut i_r, mut i_c, mut i_t) = (0.0, 0.0, 0.0, 0.0);
+        for (lo, c_lo, hi, c_hi) in segs {
+            let dr_m = (hi - lo) * radius.value;
+            for (u, w) in GL3_UNIT {
+                let r_m = (lo + (hi - lo) * u) * radius.value;
+                let c = c_lo + (c_hi - c_lo) * u;
+                if !(c.is_finite() && c > 0.0) {
+                    return None;
+                }
+                let t = thickness_ratio * c;
+                let dm = coeff * c * c * dr_m * w;
+                m_blade += dm;
+                i_r += dm * r_m * r_m;
+                i_c += dm * (c * c / 12.0);
+                i_t += dm * (t * t / 12.0);
+            }
+        }
+        let b = f64::from(*blades);
+        let mass = b * m_blade;
+        let izz = b * (i_r + i_c);
+        let (ixx, iyy) = if *blades <= 2 {
+            (b * (i_c + i_t), b * (i_r + i_t))
+        } else {
+            let it = b * (0.5 * (i_r + i_c) + i_t);
+            (it, it)
+        };
+        let ok = [mass, ixx, iyy, izz].iter().all(|v| v.is_finite() && *v > 0.0);
+        ok.then_some((mass, [ixx, iyy, izz]))
+    }
+
     /// Convert to the v1 `GeometrySource::Parametric` parameter table.
     #[must_use]
     pub fn to_geometry_source(&self) -> GeometrySource {
@@ -353,6 +668,58 @@ impl PrimitiveShape {
                     (ParameterKey::new("length", LENGTH), *length),
                 ],
             },
+            Self::Planform {
+                span,
+                root_chord,
+                tip_chord,
+                sweep,
+                dihedral,
+                twist,
+                camber,
+                ..
+            } => GeometrySource::Parametric {
+                generator: "Primitive.Planform.draft.v1".to_owned(),
+                params: vec![
+                    (ParameterKey::new("span", LENGTH), *span),
+                    (ParameterKey::new("root_chord", LENGTH), *root_chord),
+                    (ParameterKey::new("tip_chord", LENGTH), *tip_chord),
+                    (ParameterKey::new("sweep", Dims::NONE), *sweep),
+                    (ParameterKey::new("dihedral", Dims::NONE), *dihedral),
+                    (ParameterKey::new("twist", Dims::NONE), *twist),
+                    (ParameterKey::new("camber", Dims::NONE), *camber),
+                ],
+            },
+            Self::Rotor {
+                radius,
+                hub_radius,
+                blades,
+                chord,
+                twist,
+                ..
+            } => {
+                let mut params = Vec::with_capacity(3 + 2 * (chord.len() + twist.len()));
+                params.push((ParameterKey::new("radius", LENGTH), *radius));
+                params.push((ParameterKey::new("hub_radius", LENGTH), *hub_radius));
+                params.push((
+                    ParameterKey::new("blades", Dims::NONE),
+                    QtyAny::dimensionless(f64::from(*blades)),
+                ));
+                for (i, (r, c)) in chord.iter().enumerate() {
+                    params.push((ParameterKey::new(format!("chord_r_{i}"), Dims::NONE), *r));
+                    params.push((ParameterKey::new(format!("chord_c_{i}"), LENGTH), *c));
+                }
+                for (i, (r, theta)) in twist.iter().enumerate() {
+                    params.push((ParameterKey::new(format!("twist_r_{i}"), Dims::NONE), *r));
+                    params.push((
+                        ParameterKey::new(format!("twist_theta_{i}"), Dims::NONE),
+                        *theta,
+                    ));
+                }
+                GeometrySource::Parametric {
+                    generator: "Primitive.Rotor.draft.v1".to_owned(),
+                    params,
+                }
+            }
         }
     }
 }
@@ -866,9 +1233,9 @@ pub struct GasComponent {
     pub mole_fraction: f64,
 }
 
-/// Extended ambient environment adding applied magnetic field, humidity, and
-/// explicit gas composition atop [`Environment`].
-#[derive(Debug, Clone, PartialEq)]
+/// Extended ambient environment adding applied magnetic field, humidity,
+/// explicit gas composition, and optional uniform ambient wind atop [`Environment`].
+#[derive(Clone, PartialEq)]
 pub struct DraftEnvironment {
     /// Base gravity, ambient temperature, and ambient pressure.
     pub base: Environment,
@@ -878,10 +1245,28 @@ pub struct DraftEnvironment {
     pub relative_humidity: f64,
     /// Ambient gas mole fractions (when non-empty, must sum to `1.0` within `1e-9`).
     pub gas_composition: Vec<GasComponent>,
+    /// Optional uniform ambient wind velocity `[u, v, w]` [m/s] in the assembly world frame.
+    /// Omitted from `Debug` when `None` so non-aero draft hashes remain bit-identical.
+    pub wind: Option<[QtyAny; 3]>,
+}
+
+impl fmt::Debug for DraftEnvironment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("DraftEnvironment");
+        d.field("base", &self.base)
+            .field("magnetic_field", &self.magnetic_field)
+            .field("relative_humidity", &self.relative_humidity)
+            .field("gas_composition", &self.gas_composition);
+        if let Some(wind) = &self.wind {
+            d.field("wind", wind);
+        }
+        d.finish()
+    }
 }
 
 impl DraftEnvironment {
-    /// Standard Earth lab environment with zero magnetic field, 45% RH, and dry air composition.
+    /// Standard Earth lab environment with zero magnetic field, 45% RH, dry air composition,
+    /// and no declared wind (`wind: None`).
     #[must_use]
     pub fn earth_lab_air() -> Self {
         Self {
@@ -906,6 +1291,7 @@ impl DraftEnvironment {
                     mole_fraction: 0.01,
                 },
             ],
+            wind: None,
         }
     }
 }
@@ -1424,6 +1810,7 @@ fn check_geometry(
     geom: &DraftGeometrySource,
     part_entity: EntityId,
     catalog: &EntityCatalog,
+    scenario: &Scenario,
     item: &str,
 ) -> Result<(), DraftAssemblyError> {
     match geom {
@@ -1659,6 +2046,188 @@ fn check_geometry(
                     false,
                 )?;
             }
+            PrimitiveShape::Planform {
+                span,
+                root_chord,
+                tip_chord,
+                sweep,
+                dihedral,
+                twist,
+                camber,
+                section,
+            } => {
+                check_qty(*span, LENGTH, &format!("{item}.planform.span"), true, false)?;
+                check_qty(
+                    *root_chord,
+                    LENGTH,
+                    &format!("{item}.planform.root_chord"),
+                    true,
+                    false,
+                )?;
+                check_qty(
+                    *tip_chord,
+                    LENGTH,
+                    &format!("{item}.planform.tip_chord"),
+                    true,
+                    false,
+                )?;
+                check_qty(
+                    *sweep,
+                    Dims::NONE,
+                    &format!("{item}.planform.sweep"),
+                    false,
+                    false,
+                )?;
+                if sweep.value.abs() >= core::f64::consts::FRAC_PI_2 {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.planform.sweep"),
+                        "sweep angle must satisfy |sweep| < pi/2 rad",
+                    ));
+                }
+                check_qty(
+                    *dihedral,
+                    Dims::NONE,
+                    &format!("{item}.planform.dihedral"),
+                    false,
+                    false,
+                )?;
+                if dihedral.value.abs() >= core::f64::consts::FRAC_PI_2 {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.planform.dihedral"),
+                        "dihedral angle must satisfy |dihedral| < pi/2 rad",
+                    ));
+                }
+                check_qty(
+                    *twist,
+                    Dims::NONE,
+                    &format!("{item}.planform.twist"),
+                    false,
+                    false,
+                )?;
+                if twist.value.abs() > core::f64::consts::FRAC_PI_2 {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.planform.twist"),
+                        "twist angle must satisfy |twist| <= pi/2 rad",
+                    ));
+                }
+                check_qty(
+                    *camber,
+                    Dims::NONE,
+                    &format!("{item}.planform.camber"),
+                    false,
+                    true,
+                )?;
+                if camber.value > 0.25 {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.planform.camber"),
+                        format!("camber ratio must be in [0, 0.25], got {}", camber.value),
+                    ));
+                }
+                check_material_ref(section, scenario, &format!("{item}.planform.section"))?;
+            }
+            PrimitiveShape::Rotor {
+                radius,
+                hub_radius,
+                blades,
+                chord,
+                twist,
+                section,
+            } => {
+                check_qty(
+                    *radius,
+                    LENGTH,
+                    &format!("{item}.rotor.radius"),
+                    true,
+                    false,
+                )?;
+                check_qty(
+                    *hub_radius,
+                    LENGTH,
+                    &format!("{item}.rotor.hub_radius"),
+                    false,
+                    true,
+                )?;
+                if hub_radius.value >= radius.value {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.rotor.hub_radius"),
+                        "rotor hub_radius must be strictly smaller than radius",
+                    ));
+                }
+                if *blades == 0 {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.rotor.blades"),
+                        "rotor requires at least 1 blade",
+                    ));
+                }
+                let r_hub_tol = hub_radius.value - 1.0e-12 * radius.value;
+                if chord.is_empty() {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.rotor.chord"),
+                        "rotor chord distribution requires at least one (r, c) station",
+                    ));
+                }
+                for (idx, (r, c)) in chord.iter().enumerate() {
+                    let r_item = format!("{item}.rotor.chord[{idx}].r");
+                    check_qty(*r, Dims::NONE, &r_item, false, true)?;
+                    if r.value > 1.0 || r.value * radius.value < r_hub_tol {
+                        return Err(DraftAssemblyError::new(
+                            r_item,
+                            format!(
+                                "station r/R {} must lie in [hub_radius/radius ({}), 1]",
+                                r.value,
+                                hub_radius.value / radius.value
+                            ),
+                        ));
+                    }
+                    if idx > 0 && !(r.value > chord[idx - 1].0.value) {
+                        return Err(DraftAssemblyError::new(
+                            format!("{item}.rotor.chord[{idx}].r"),
+                            "rotor chord station r/R values must be strictly increasing",
+                        ));
+                    }
+                    check_qty(*c, LENGTH, &format!("{item}.rotor.chord[{idx}].c"), true, false)?;
+                }
+                if twist.is_empty() {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.rotor.twist"),
+                        "rotor twist distribution requires at least one (r, theta) station",
+                    ));
+                }
+                for (idx, (r, theta)) in twist.iter().enumerate() {
+                    let r_item = format!("{item}.rotor.twist[{idx}].r");
+                    check_qty(*r, Dims::NONE, &r_item, false, true)?;
+                    if r.value > 1.0 || r.value * radius.value < r_hub_tol {
+                        return Err(DraftAssemblyError::new(
+                            r_item,
+                            format!(
+                                "station r/R {} must lie in [hub_radius/radius ({}), 1]",
+                                r.value,
+                                hub_radius.value / radius.value
+                            ),
+                        ));
+                    }
+                    if idx > 0 && !(r.value > twist[idx - 1].0.value) {
+                        return Err(DraftAssemblyError::new(
+                            format!("{item}.rotor.twist[{idx}].r"),
+                            "rotor twist station r/R values must be strictly increasing",
+                        ));
+                    }
+                    check_qty(
+                        *theta,
+                        Dims::NONE,
+                        &format!("{item}.rotor.twist[{idx}].theta"),
+                        false,
+                        false,
+                    )?;
+                    if theta.value.abs() > core::f64::consts::FRAC_PI_2 {
+                        return Err(DraftAssemblyError::new(
+                            format!("{item}.rotor.twist[{idx}].theta"),
+                            "rotor blade twist angle must satisfy |theta| <= pi/2 rad",
+                        ));
+                    }
+                }
+                check_material_ref(section, scenario, &format!("{item}.rotor.section"))?;
+            }
         },
     }
     Ok(())
@@ -1781,6 +2350,11 @@ impl DraftAssembly {
                 ));
             }
         }
+        if let Some(wind) = &input.environment.wind {
+            for (i, w) in wind.iter().enumerate() {
+                check_qty(*w, VELOCITY, &format!("environment.wind[{i}]"), false, false)?;
+            }
+        }
 
         // 2. Time plan validation.
         check_qty(
@@ -1878,7 +2452,13 @@ impl DraftAssembly {
                     "part must declare at least one PhysicsDomain",
                 ));
             }
-            check_geometry(&part.geometry, part.entity, &input.catalog, &scope)?;
+            check_geometry(
+                &part.geometry,
+                part.entity,
+                &input.catalog,
+                scenario,
+                &scope,
+            )?;
             if let Some(initial) = &part.initial {
                 check_initial_state(initial, &scope)?;
             }
