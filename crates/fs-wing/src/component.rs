@@ -371,6 +371,119 @@ impl SectionModel for ThinAirfoilSection {
     }
 }
 
+/// Shared [`fs_airfoil::polar::SectionPolar`] adapter implementing [`SectionModel`]
+/// so `LiftingSurfaceComponent<SectionPolar>` evaluates cited `fs-matdb` airfoil
+/// packs directly with allocation-free domain pre-checks during Newton backtracking.
+impl SectionModel for fs_airfoil::polar::SectionPolar {
+    fn in_domain(&self, _strip: usize, alpha_rad: f64, reynolds: f64) -> bool {
+        fs_airfoil::polar::SectionPolar::in_domain(self, alpha_rad, reynolds)
+    }
+
+    fn eval(&self, _strip: usize, alpha_rad: f64, reynolds: f64) -> Result<SectionSample, Refusal> {
+        let map_err = |e: fs_airfoil::Refusal| Refusal {
+            code: e.code,
+            message: e.message,
+            ranked_repairs: e.ranked_repairs,
+        };
+        let (base, regime) = self
+            .eval_with_regime(alpha_rad, reynolds)
+            .map_err(map_err)?;
+
+        let h_a = 1.0e-6_f64;
+        let a_p_ok = fs_airfoil::polar::SectionPolar::in_domain(self, alpha_rad + h_a, reynolds);
+        let a_m_ok = fs_airfoil::polar::SectionPolar::in_domain(self, alpha_rad - h_a, reynolds);
+        let (mut dcl_da, dcd_da, mut dcm_da) = if a_p_ok && a_m_ok {
+            let p = self.eval(alpha_rad + h_a, reynolds).map_err(map_err)?;
+            let m = self.eval(alpha_rad - h_a, reynolds).map_err(map_err)?;
+            let inv = 0.5 / h_a;
+            (
+                (p.cl - m.cl) * inv,
+                (p.cd - m.cd) * inv,
+                (p.cm_quarter - m.cm_quarter) * inv,
+            )
+        } else if a_p_ok {
+            let p = self.eval(alpha_rad + h_a, reynolds).map_err(map_err)?;
+            let inv = 1.0 / h_a;
+            (
+                (p.cl - base.cl) * inv,
+                (p.cd - base.cd) * inv,
+                (p.cm_quarter - base.cm_quarter) * inv,
+            )
+        } else if a_m_ok {
+            let m = self.eval(alpha_rad - h_a, reynolds).map_err(map_err)?;
+            let inv = 1.0 / h_a;
+            (
+                (base.cl - m.cl) * inv,
+                (base.cd - m.cd) * inv,
+                (base.cm_quarter - m.cm_quarter) * inv,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+
+        let h_re = (1.0e-4 * reynolds).max(1.0e-3);
+        let r_p_ok = fs_airfoil::polar::SectionPolar::in_domain(self, alpha_rad, reynolds + h_re);
+        let r_m_ok = fs_airfoil::polar::SectionPolar::in_domain(self, alpha_rad, reynolds - h_re);
+        let (mut dcl_dr, dcd_dr, mut dcm_dr) = if r_p_ok && r_m_ok {
+            let p = self.eval(alpha_rad, reynolds + h_re).map_err(map_err)?;
+            let m = self.eval(alpha_rad, reynolds - h_re).map_err(map_err)?;
+            let inv = 0.5 / h_re;
+            (
+                (p.cl - m.cl) * inv,
+                (p.cd - m.cd) * inv,
+                (p.cm_quarter - m.cm_quarter) * inv,
+            )
+        } else if r_p_ok {
+            let p = self.eval(alpha_rad, reynolds + h_re).map_err(map_err)?;
+            let inv = 1.0 / h_re;
+            (
+                (p.cl - base.cl) * inv,
+                (p.cd - base.cd) * inv,
+                (p.cm_quarter - base.cm_quarter) * inv,
+            )
+        } else if r_m_ok {
+            let m = self.eval(alpha_rad, reynolds - h_re).map_err(map_err)?;
+            let inv = 1.0 / h_re;
+            (
+                (base.cl - m.cl) * inv,
+                (base.cd - m.cd) * inv,
+                (base.cm_quarter - m.cm_quarter) * inv,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+
+        // Inside the attached regime, lift and quarter-chord moment are exact analytic
+        // Glauert thin-airfoil linear functions independent of Reynolds number.
+        if regime == fs_airfoil::polar::PolarRegime::Attached {
+            dcl_da = 2.0 * core::f64::consts::PI;
+            dcl_dr = 0.0;
+            dcm_da = 0.0;
+            dcm_dr = 0.0;
+        }
+
+        Ok(SectionSample {
+            cl: base.cl,
+            cd: base.cd,
+            cm: base.cm_quarter,
+            dcl_dalpha: dcl_da,
+            dcl_dre: dcl_dr,
+            dcd_dalpha: dcd_da,
+            dcd_dre: dcd_dr,
+            dcm_dalpha: dcm_da,
+            dcm_dre: dcm_dr,
+        })
+    }
+
+    fn append_identity_words(&self, words: &mut Vec<u64>) {
+        words.push(0x504F_4C41_525F_5631_u64); // "POLAR_V1"
+        let bytes = self.identity_hash();
+        for chunk in bytes.as_bytes().chunks_exact(8) {
+            words.push(u64::from_le_bytes(chunk.try_into().expect("8-byte chunk")));
+        }
+    }
+}
+
 /// One control-surface channel mapping an input deflection `delta [rad]` onto a
 /// subset of spanwise strips via `(strip_index, incidence_gain)` pairs.
 #[derive(Clone, Debug, PartialEq)]

@@ -122,5 +122,12 @@ pub fn validate_airfoil_property_key(key: &PropertyKey) -> Result<(), &'static s
     if key.quantity().semantic_type().is_some() {
         return Err("airfoil property must use dimension-only coherent-SI quantity spec");
     }
+    if key.hardness_test().is_some()
+        || key.elastic_component().is_some()
+        || key.strain_component().is_some()
+        || key.stress_component().is_some()
+    {
+        return Err("airfoil property must not carry hardness or tensor component context");
+    }
     Ok(())
 }

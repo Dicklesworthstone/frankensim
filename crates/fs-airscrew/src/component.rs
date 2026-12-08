@@ -419,7 +419,7 @@ impl<R: RotorInput> RotorComponent<R> {
             }
             let denom = f_hi - f_lo;
             let cand = if denom.is_finite() && denom.abs() > 0.0 {
-                lo - f_lo * span / denom
+                lo - (f_lo / denom) * span
             } else {
                 0.5 * (lo + hi)
             };

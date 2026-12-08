@@ -217,21 +217,43 @@ impl<'a> PolarStripAdapter<'a> {
         self.first_refusal.borrow_mut().take()
     }
 
-    /// Combine a nonlinear solver result with any latched polar refusal,
-    /// preferring the root-cause polar refusal when one occurred.
+    /// Combine a nonlinear solver result with any latched polar refusal.
+    ///
+    /// - If `solve` returned `Ok(report)` after discarding an out-of-domain trial or
+    ///   finite-difference probe during Newton backtracking, every converged strip
+    ///   `(s, report.alpha_eff_rad[s])` is re-validated against the polar; when all
+    ///   converged strips lie inside the domain, the discarded trial refusal is
+    ///   cleared and `Ok(report)` is returned.
+    /// - If `solve` returned `Err`, any latched polar refusal is preferred over a
+    ///   generic solver non-convergence error.
     ///
     /// # Errors
-    /// Returns the latched polar refusal converted to [`Refusal`], or the
+    /// Returns the root-cause polar refusal converted to [`Refusal`], or the
     /// solver's own [`Refusal`].
     pub fn finish(&self, solve: Result<NonlinearReport, Refusal>) -> Result<NonlinearReport, Refusal> {
-        if let Some(polar_err) = self.take_refusal() {
-            return Err(Refusal {
-                code: polar_err.code,
-                message: polar_err.message,
-                ranked_repairs: polar_err.ranked_repairs,
-            });
+        let latched = self.take_refusal();
+        match solve {
+            Ok(report) => {
+                for (s, &alpha_eff) in report.alpha_eff_rad.iter().enumerate() {
+                    if let Err(err) = self.eval_strip(s, alpha_eff) {
+                        return Err(Refusal {
+                            code: err.code,
+                            message: err.message,
+                            ranked_repairs: err.ranked_repairs,
+                        });
+                    }
+                }
+                Ok(report)
+            }
+            Err(solver_err) => match latched {
+                Some(polar_err) => Err(Refusal {
+                    code: polar_err.code,
+                    message: polar_err.message,
+                    ranked_repairs: polar_err.ranked_repairs,
+                }),
+                None => Err(solver_err),
+            },
         }
-        solve
     }
 }
 

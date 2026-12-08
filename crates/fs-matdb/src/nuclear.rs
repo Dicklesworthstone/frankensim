@@ -289,11 +289,13 @@ pub fn nuclear_property_key(name: &str) -> Option<PropertyKey> {
 }
 
 /// Validate that a [`PropertyKey`] matching a canonical nuclear property name carries
-/// the exact required coherent-SI dimensions (and semantic kind when declared).
+/// the exact required coherent-SI dimensions, semantic kind/form (rejecting unexpected
+/// semantic descriptors on dimension-only entries), and no extraneous hardness or
+/// tensor context.
 ///
 /// # Errors
-/// Returns a static diagnostic if the property name is registered in
-/// [`NUCLEAR_PROPERTY_SCHEMA`] with different dimensions or semantic kind.
+/// Returns a static diagnostic if the property name is unregistered or carries
+/// mismatched dimensions, semantic kind/form, or tensor/hardness context.
 pub fn validate_nuclear_property_key(key: &PropertyKey) -> Result<(), &'static str> {
     let Some(spec) = lookup_nuclear_property(key.name()) else {
         return Err("unregistered nuclear property name");
@@ -301,10 +303,19 @@ pub fn validate_nuclear_property_key(key: &PropertyKey) -> Result<(), &'static s
     if key.dims() != spec.dims {
         return Err("nuclear property dimensions do not match fs-matdb schema");
     }
-    if let Some(expected_kind) = spec.kind
-        && key.quantity().semantic_type().map(SemanticType::kind) != Some(expected_kind)
+    let expected_qty = match spec.kind {
+        Some(kind) => QuantitySpec::semantic(SemanticType::new(kind, ValueForm::Static)),
+        None => QuantitySpec::dimensional(spec.dims),
+    };
+    if key.quantity() != expected_qty {
+        return Err("nuclear property semantic quantity kind/form does not match fs-matdb schema");
+    }
+    if key.hardness_test().is_some()
+        || key.elastic_component().is_some()
+        || key.strain_component().is_some()
+        || key.stress_component().is_some()
     {
-        return Err("nuclear property semantic quantity kind does not match fs-matdb schema");
+        return Err("nuclear property must not carry hardness or tensor component context");
     }
     Ok(())
 }

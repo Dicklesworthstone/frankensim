@@ -127,4 +127,49 @@ fn polar_strip_adapter_solves_naca0012_and_naca2412_and_refuses_out_of_domain() 
         ))
         .unwrap_err();
     assert_eq!(bad_err.code, "alpha-outside-domain");
+
+    // 4. A discarded out-of-domain probe during backtracking must NOT poison a valid converged Ok(report).
+    let (cl_probe, _) = adapter_2412.call(0, (-25.0_f64).to_radians());
+    assert!(cl_probe.is_nan());
+    let recovered = adapter_2412
+        .finish(solve_nonlinear(
+            &op_f,
+            &panels_f,
+            &strips_f,
+            u_zero,
+            rho,
+            &closure_2412,
+            None,
+            None,
+        ))
+        .expect("valid converged solution clears discarded trial refusal");
+    assert_eq!(recovered.total_lift_n.to_bits(), rep_2412.total_lift_n.to_bits());
+}
+
+#[cfg(feature = "component")]
+#[test]
+fn section_polar_implements_lifting_surface_section_model_with_exact_attached_slope() {
+    use fs_wing::component::SectionModel;
+
+    let polar = load_pack(
+        "airfoil-naca2412-naca-tr824.fsmcdpk",
+        SeparatedModel::CardTable,
+    );
+    assert!(SectionModel::in_domain(&polar, 0, 0.05, 5_700_000.0));
+    assert!(!SectionModel::in_domain(&polar, 0, 0.05, 200_000.0));
+    assert!(!SectionModel::in_domain(&polar, 0, (-20.0_f64).to_radians(), 5_700_000.0));
+
+    let sample = SectionModel::eval(&polar, 0, 0.05, 5_700_000.0).expect("valid sample");
+    assert!((sample.dcl_dalpha - 2.0 * core::f64::consts::PI).abs() < 1.0e-14);
+    assert_eq!(sample.dcl_dre, 0.0);
+    assert_eq!(sample.dcm_dalpha, 0.0);
+    assert!(sample.cd > 0.005 && sample.dcd_dalpha.is_finite() && sample.dcd_dre.is_finite());
+
+    // Exact boundary Re=3.1e6 uses one-sided forward Re derivative cleanly without refusing.
+    let edge = SectionModel::eval(&polar, 0, 0.0, 3_100_000.0).expect("boundary sample");
+    assert!(edge.dcd_dre.is_finite());
+
+    let mut words = Vec::new();
+    polar.append_identity_words(&mut words);
+    assert_eq!(words.len(), 5);
 }

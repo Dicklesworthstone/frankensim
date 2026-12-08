@@ -442,7 +442,7 @@ fn separated_residual_table_uses_eval_strict_and_refuses_outside_fitted_re() {
             axes: [
                 BsplineAxis { name: "alpha", lo: 0.25, hi: 1.5, n_coef: 4 },
                 BsplineAxis { name: "log10_re", lo: 5.5, hi: 6.5, n_coef: 4 },
-                BsplineAxis { name: "delta", lo: 0.0, hi: 0.0, n_coef: 1 },
+                BsplineAxis { name: "delta", lo: -0.1, hi: 0.1, n_coef: 1 },
             ],
             coef: vec![val; 16],
             constraints: vec![],
@@ -488,8 +488,193 @@ fn separated_residual_table_uses_eval_strict_and_refuses_outside_fitted_re() {
     assert_close(ok.cd, fp_cd + 0.02, 1.0e-12, "residual cd");
 
     // Re = 2e5 (log10 = 5.301) is inside drag slices [1e5, 1e7], but outside residual box [5.5, 6.5] -> strict refusal!
+    assert!(!polar.in_domain(0.6, 2.0e5));
+    assert!(polar.in_domain(0.6, 1.0e6));
     assert_eq!(
         polar.eval(0.6, 2.0e5).unwrap_err().code,
         "query-outside-fitted-domain"
     );
+}
+
+#[test]
+fn fresh_eyes_polar_guards_reject_malformed_tables_inverted_interior_stall_and_mixed_symmetry() {
+    let conv = ConventionBlock {
+        axes_id: AXES_ID.into(),
+        moment_signs_id: MOMENT_SIGNS_ID.into(),
+        angles_id: ANGLES_ID.into(),
+        reference_area_convention: "chord-planform-v1".into(),
+        wind_reference: "not-applicable".into(),
+    };
+    // 1. Truncated ResidualSurface coefficient buffer must refuse cleanly, never panic.
+    let bad_tbl = CoefficientTable {
+        kind: SurfaceKind::Wing,
+        channel: "cl-residual",
+        dossier_record: "bad-coef-len".into(),
+        conventions: conv.clone(),
+        patches: vec![RegimePatch {
+            regime: "separated",
+            surface: ResidualSurface {
+                axes: [
+                    BsplineAxis { name: "alpha", lo: 0.25, hi: 1.5, n_coef: 4 },
+                    BsplineAxis { name: "log10_re", lo: 5.5, hi: 6.5, n_coef: 4 },
+                    BsplineAxis { name: "delta", lo: -0.1, hi: 0.1, n_coef: 1 },
+                ],
+                coef: vec![0.0; 2], // should be 16!
+                constraints: vec![],
+            },
+        }],
+    };
+    let ok_drag = vec![
+        ReAlphaSlice::new(1.0e5, vec![(0.0, 0.01), (1.5, 1.8)]).unwrap(),
+        ReAlphaSlice::new(1.0e7, vec![(0.0, 0.006), (1.5, 1.8)]).unwrap(),
+    ];
+    assert_eq!(
+        SectionPolar::from_parts(
+            "bad-residual".into(),
+            None,
+            MeanLine::Symmetric,
+            0.12,
+            true,
+            vec![(1.0e5, 0.2), (1.0e7, 0.2)],
+            vec![(1.0e5, -0.2), (1.0e7, -0.2)],
+            vec![(1.0e5, 0.35), (1.0e7, 0.35)],
+            vec![(1.0e5, -0.35), (1.0e7, -0.35)],
+            ok_drag.clone(),
+            vec![],
+            vec![],
+            vec![],
+            SeparatedModel::ResidualTables {
+                lift_residual: Box::new(bad_tbl.clone()),
+                drag_residual: Box::new(bad_tbl),
+                moment_residual: None,
+            },
+        )
+        .unwrap_err()
+        .code,
+        "polar-card-invalid"
+    );
+
+    // 2. Inverted stall_pos < stall_neg at an interior Re knot NOT present in drag_slices refuses.
+    assert_eq!(
+        SectionPolar::from_parts(
+            "bad-interior-stall".into(),
+            None,
+            MeanLine::Symmetric,
+            0.12,
+            true,
+            vec![(1.0e5, 0.2), (1.0e6, -0.3), (1.0e7, 0.2)],
+            vec![(1.0e5, -0.2), (1.0e7, -0.2)],
+            vec![(1.0e5, 0.35), (1.0e7, 0.35)],
+            vec![(1.0e5, -0.35), (1.0e7, -0.35)],
+            ok_drag.clone(),
+            vec![],
+            vec![],
+            vec![],
+            SeparatedModel::FlatPlate {
+                allow_alpha_beyond_card: true,
+            },
+        )
+        .unwrap_err()
+        .code,
+        "polar-card-invalid"
+    );
+
+    // 3. Mixing half-range [0, hi] and signed [-lo, hi] slices in a symmetric family refuses.
+    let mixed = vec![
+        ReAlphaSlice::new(1.0e5, vec![(0.0, 0.01), (0.3, 0.02)]).unwrap(),
+        ReAlphaSlice::new(1.0e7, vec![(-0.3, 0.02), (0.3, 0.02)]).unwrap(),
+    ];
+    assert_eq!(
+        SectionPolar::from_parts(
+            "mixed-sym".into(),
+            None,
+            MeanLine::Symmetric,
+            0.12,
+            true,
+            vec![(1.0e5, 0.2), (1.0e7, 0.2)],
+            vec![(1.0e5, -0.2), (1.0e7, -0.2)],
+            vec![(1.0e5, 0.35), (1.0e7, 0.35)],
+            vec![(1.0e5, -0.35), (1.0e7, -0.35)],
+            mixed,
+            vec![],
+            vec![],
+            vec![],
+            SeparatedModel::FlatPlate {
+                allow_alpha_beyond_card: true,
+            },
+        )
+        .unwrap_err()
+        .code,
+        "polar-card-invalid"
+    );
+
+    // 4. Global [1e4, 1e8] Re intersection keeps stall_angles_rad() and eval() consistent.
+    let wide = SectionPolar::from_parts(
+        "wide-re".into(),
+        None,
+        MeanLine::Symmetric,
+        0.12,
+        true,
+        vec![(5.0e3, 0.2), (2.0e8, 0.2)],
+        vec![(5.0e3, -0.2), (2.0e8, -0.2)],
+        vec![(5.0e3, 0.35), (2.0e8, 0.35)],
+        vec![(5.0e3, -0.35), (2.0e8, -0.35)],
+        vec![
+            ReAlphaSlice::new(5.0e3, vec![(0.0, 0.02), (0.3, 0.04)]).unwrap(),
+            ReAlphaSlice::new(2.0e8, vec![(0.0, 0.005), (0.3, 0.01)]).unwrap(),
+        ],
+        vec![],
+        vec![],
+        vec![],
+        SeparatedModel::FlatPlate {
+            allow_alpha_beyond_card: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(wide.reynolds_domain(), (1.0e4, 1.0e8));
+    assert_eq!(wide.stall_angles_rad(5.0e3).unwrap_err().code, "reynolds-outside-domain");
+    assert!(!wide.in_domain(0.0, 5.0e3));
+    assert!(wide.in_domain(0.0, 1.0e4));
+    assert!(wide.in_domain(0.0, 1.0e8));
+    assert_eq!(wide.eval(0.0, 1.0e8).is_ok(), true);
+
+    // 5. Distinct drag data changes identity_hash deterministically.
+    let p_a = SectionPolar::from_parts(
+        "same-id".into(),
+        None,
+        MeanLine::Symmetric,
+        0.12,
+        true,
+        vec![(1.0e5, 0.2), (1.0e7, 0.2)],
+        vec![(1.0e5, -0.2), (1.0e7, -0.2)],
+        vec![(1.0e5, 0.35), (1.0e7, 0.35)],
+        vec![(1.0e5, -0.35), (1.0e7, -0.35)],
+        ok_drag,
+        vec![],
+        vec![],
+        vec![],
+        SeparatedModel::FlatPlate { allow_alpha_beyond_card: true },
+    )
+    .unwrap();
+    let p_b = SectionPolar::from_parts(
+        "same-id".into(),
+        None,
+        MeanLine::Symmetric,
+        0.12,
+        true,
+        vec![(1.0e5, 0.2), (1.0e7, 0.2)],
+        vec![(1.0e5, -0.2), (1.0e7, -0.2)],
+        vec![(1.0e5, 0.35), (1.0e7, 0.35)],
+        vec![(1.0e5, -0.35), (1.0e7, -0.35)],
+        vec![
+            ReAlphaSlice::new(1.0e5, vec![(0.0, 0.011), (1.5, 1.8)]).unwrap(),
+            ReAlphaSlice::new(1.0e7, vec![(0.0, 0.006), (1.5, 1.8)]).unwrap(),
+        ],
+        vec![],
+        vec![],
+        vec![],
+        SeparatedModel::FlatPlate { allow_alpha_beyond_card: true },
+    )
+    .unwrap();
+    assert_ne!(p_a.identity_hash(), p_b.identity_hash());
 }

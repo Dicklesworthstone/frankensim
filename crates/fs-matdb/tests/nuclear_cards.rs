@@ -109,6 +109,23 @@ fn nuclear_schema_round_trip_and_negative_refusals() {
     );
     assert!(validate_nuclear_property_key(&diff_temp).is_err());
 
+    // Peak/RMS ValueForm must be rejected for static absolute T_ref.
+    let peak_temp = PropertyKey::with_quantity(
+        "fission_feedback_reference_temperature",
+        QuantitySpec::semantic(SemanticType::new(
+            QuantityKind::AbsoluteTemperature,
+            ValueForm::Peak,
+        )),
+    );
+    assert!(validate_nuclear_property_key(&peak_temp).is_err());
+
+    // Unexpected semantic kind (e.g. Torque sharing Energy dims) must be rejected on dimension-only entries.
+    let torque_as_energy = PropertyKey::with_quantity(
+        "fission_energy_prompt_deposited",
+        QuantitySpec::semantic(SemanticType::new(QuantityKind::Torque, ValueForm::Static)),
+    );
+    assert!(validate_nuclear_property_key(&torque_as_energy).is_err());
+
     // Unknown property name must be rejected.
     let unknown = PropertyKey::new("unregistered_nuclear_knob", Dims::NONE);
     assert!(validate_nuclear_property_key(&unknown).is_err());
