@@ -1306,7 +1306,7 @@ impl DiscreteMetricWorkspace {
                 capacity: hard_cap,
             });
         }
-        let mut new_cap = self.max_constraints.max(64);
+        let mut new_cap = self.max_constraints.max(64).min(hard_cap);
         while new_cap < required {
             new_cap = new_cap.saturating_mul(2).min(hard_cap);
         }
@@ -3392,12 +3392,19 @@ pub fn step_integrator_into(
                     }
                     ws.dual_a[i * nc + i] += ws.dual_r_eff[i];
                 }
-                let iters = solve_box_qp_spd(
+                ws.last_dual_nc = 0;
+                let iters = solve_box_qp_spd_bounds(
                     nc,
                     &ws.dual_a[..nc * nc],
                     &ws.dual_b[..nc],
-                    params.constraints,
+                    |i| {
+                        (
+                            params.constraints[i].force_lower,
+                            params.constraints[i].force_upper,
+                        )
+                    },
                     DEFAULT_CONSTRAINT_TOL,
+                    false,
                     &mut ws.dual_state[..nc],
                     &mut ws.dual_force[..nc],
                     &mut ws.dual_force_trial[..nc],

@@ -242,6 +242,32 @@ fn sdf_from_primitive(shape: ColliderShape) -> SdfGeometry<'static> {
     SdfGeometry::Primitive(shape)
 }
 
+#[inline]
+fn combined_query_margin(query_margin: f64, margin_a: f64, margin_b: f64) -> f64 {
+    if query_margin.is_finite()
+        && query_margin >= 0.0
+        && margin_a.is_finite()
+        && margin_a >= 0.0
+        && margin_b.is_finite()
+        && margin_b >= 0.0
+    {
+        query_margin + margin_a + margin_b
+    } else {
+        f64::NAN
+    }
+}
+
+#[inline]
+fn max_margin_propagating_invalid(cfg_margin: f64, req_margin: f64) -> f64 {
+    if !cfg_margin.is_finite() || cfg_margin < 0.0 {
+        cfg_margin
+    } else if !req_margin.is_finite() || req_margin < 0.0 {
+        req_margin
+    } else {
+        cfg_margin.max(req_margin)
+    }
+}
+
 /// Dispatch any supported collider pair `(a, b)` symmetrically into `out`.
 ///
 /// Zero warm heap allocations when reusing `scratch`.
@@ -278,16 +304,19 @@ pub fn collide_geom_pair(
             Primitive(_) | Hull(_) | HFieldPrism { .. },
             Primitive(_) | Hull(_) | HFieldPrism { .. },
         ) => {
-            let to_convex = |g: &PosedGeom<'_>| PosedConvexCollider {
-                collider: match g.collider {
-                    Primitive(s) => ConvexCollider::Primitive(s),
-                    Hull(h) => ConvexCollider::Hull(h),
-                    HFieldPrism { vertices } => ConvexCollider::HFieldPrism { vertices },
-                    HeightField(_) | Sdf(_) | TriangleMesh(_) => unreachable!(),
-                },
-                pose: g.pose,
-                margin: g.margin,
-            };
+            fn to_convex<'a>(g: &PosedGeom<'a>) -> PosedConvexCollider<'a> {
+                use GeomCollider::{HFieldPrism, HeightField, Hull, Primitive, Sdf, TriangleMesh};
+                PosedConvexCollider {
+                    collider: match g.collider {
+                        Primitive(s) => ConvexCollider::Primitive(s),
+                        Hull(h) => ConvexCollider::Hull(h),
+                        HFieldPrism { vertices } => ConvexCollider::HFieldPrism { vertices },
+                        HeightField(_) | Sdf(_) | TriangleMesh(_) => unreachable!(),
+                    },
+                    pose: g.pose,
+                    margin: g.margin,
+                }
+            }
             let ca = to_convex(a);
             let cb = to_convex(b);
             let rec = collide_convex(&ca, &cb, query, &config.convex, &mut scratch.gjk, warm_start, out)
@@ -303,20 +332,29 @@ pub fn collide_geom_pair(
             })
         }
         (HeightField(chart), Primitive(shape)) => {
+            if config.heightfield_max_contacts == 0 {
+                return Err(DispatchError::HeightField(
+                    HeightFieldContactError::InvalidContactCap,
+                ));
+            }
             let cap = config.heightfield_max_contacts.min(out.len());
             if cap == 0 {
                 return Err(DispatchError::OutputBufferTooSmall {
-                    needed: config.heightfield_max_contacts.max(1),
+                    needed: config.heightfield_max_contacts,
                     available: out.len(),
                 });
             }
+            let local_query = ContactQuery {
+                margin: combined_query_margin(query.margin, a.margin, b.margin),
+                tangent_hint_world: query.tangent_hint_world,
+            };
             let prim = PosedPrimitive::new(shape, b.pose)
                 .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
             let rep = collide_heightfield(
                 chart,
                 &a.pose,
                 &prim,
-                query,
+                &local_query,
                 cap,
                 out,
                 &mut scratch.heightfield,
@@ -335,19 +373,28 @@ pub fn collide_geom_pair(
             Ok(rec)
         }
         (HeightField(chart), Hull(hull)) => {
+            if config.heightfield_max_contacts == 0 {
+                return Err(DispatchError::HeightField(
+                    HeightFieldContactError::InvalidContactCap,
+                ));
+            }
             let cap = config.heightfield_max_contacts.min(out.len());
             if cap == 0 {
                 return Err(DispatchError::OutputBufferTooSmall {
-                    needed: config.heightfield_max_contacts.max(1),
+                    needed: config.heightfield_max_contacts,
                     available: out.len(),
                 });
             }
+            let local_query = ContactQuery {
+                margin: combined_query_margin(query.margin, a.margin, b.margin),
+                tangent_hint_world: query.tangent_hint_world,
+            };
             let rep = collide_heightfield_hull(
                 chart,
                 &a.pose,
                 hull,
                 &b.pose,
-                query,
+                &local_query,
                 &config.convex,
                 cap,
                 &mut scratch.gjk,
@@ -369,7 +416,10 @@ pub fn collide_geom_pair(
         }
         (Sdf(sa), Sdf(sb)) => {
             let mut sdf_cfg = config.sdf;
-            sdf_cfg.margin = sdf_cfg.margin.max(query.margin + a.margin + b.margin);
+            sdf_cfg.margin = max_margin_propagating_invalid(
+                sdf_cfg.margin,
+                combined_query_margin(query.margin, a.margin, b.margin),
+            );
             let pa = PosedSdf::new(sa, a.pose)
                 .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
             let pb = PosedSdf::new(sb, b.pose)
@@ -408,7 +458,10 @@ pub fn collide_geom_pair(
         }
         (TriangleMesh(mesh), Sdf(sb)) => {
             let mut sdf_cfg = config.sdf;
-            sdf_cfg.margin = sdf_cfg.margin.max(query.margin + a.margin + b.margin);
+            sdf_cfg.margin = max_margin_propagating_invalid(
+                sdf_cfg.margin,
+                combined_query_margin(query.margin, a.margin, b.margin),
+            );
             let pb = PosedSdf::new(sb, b.pose)
                 .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
             collide_mesh_sdf_into(
@@ -481,7 +534,7 @@ mod tests {
             GeomCollider::Primitive(ColliderShape::Box {
                 half_extents: [0.5, 0.5, 0.5],
             }),
-            ColliderPose::identity(),
+            ColliderPose::IDENTITY,
         );
         let r_ab = collide_geom_pair(&sphere, &bx, &q, &cfg, &mut scratch, None, &mut out_ab)
             .expect("sphere-box");
@@ -508,13 +561,13 @@ mod tests {
         let chart = HeightFieldChart::new(
             3,
             3,
-            vec![0.0; 9],
             HeightFieldExtent {
                 size_x_m: 2.0,
                 size_y_m: 2.0,
                 elev_scale_m: 1.0,
                 base_thickness_m: 0.5,
             },
+            vec![0.0; 9],
         )
         .expect("flat hf");
         let pts = [
@@ -528,7 +581,7 @@ mod tests {
             [-0.2, 0.2, 0.2],
         ];
         let hull = ConvexHull::from_points(&pts).expect("cube hull");
-        let hf_geom = PosedGeom::new(GeomCollider::HeightField(&chart), ColliderPose::identity());
+        let hf_geom = PosedGeom::new(GeomCollider::HeightField(&chart), ColliderPose::IDENTITY);
         let hull_geom = PosedGeom::new(
             GeomCollider::Hull(&hull),
             ColliderPose::from_translation([0.0, 0.0, 0.15]),
@@ -551,5 +604,79 @@ mod tests {
             .expect("sdf-box");
         assert_eq!(s_ab.route, NarrowphaseRoute::SdfPair);
         assert!(s_ab.count >= 1);
+
+        // 5. HeightField respects zero cap (InvalidContactCap), additive per-geom
+        //    margins, and refuses NaN/negative margins on HeightField & SDF pairs.
+        let mut zero_cap_cfg = cfg;
+        zero_cap_cfg.heightfield_max_contacts = 0;
+        let err = collide_geom_pair(
+            &hf_geom,
+            &hull_geom,
+            &q,
+            &zero_cap_cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect_err("zero heightfield_max_contacts must refuse");
+        assert_eq!(
+            err,
+            DispatchError::HeightField(HeightFieldContactError::InvalidContactCap)
+        );
+
+        let hovering_sphere = PosedGeom {
+            collider: GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+            pose: ColliderPose::from_translation([0.0, 0.0, 0.12]),
+            margin: 0.0,
+        };
+        let miss = collide_geom_pair(
+            &hf_geom,
+            &hovering_sphere,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hovering sphere miss");
+        assert_eq!(miss.count, 0);
+        let padded_sphere = PosedGeom {
+            margin: 0.03,
+            ..hovering_sphere
+        };
+        let hit = collide_geom_pair(
+            &hf_geom,
+            &padded_sphere,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hovering sphere with per-geom margin");
+        assert!(hit.count >= 1);
+
+        let nan_sphere = PosedGeom {
+            margin: f64::NAN,
+            ..hovering_sphere
+        };
+        assert!(
+            collide_geom_pair(&hf_geom, &nan_sphere, &q, &cfg, &mut scratch, None, &mut out_ab)
+                .is_err()
+        );
+        let neg_sdf = PosedGeom {
+            margin: -0.01,
+            ..sdf_geom
+        };
+        let nan_sdf = PosedGeom {
+            margin: f64::NAN,
+            ..sdf_geom
+        };
+        assert!(
+            collide_geom_pair(&neg_sdf, &bx, &q, &cfg, &mut scratch, None, &mut out_ab).is_err()
+        );
+        assert!(
+            collide_geom_pair(&nan_sdf, &bx, &q, &cfg, &mut scratch, None, &mut out_ab).is_err()
+        );
     }
 }

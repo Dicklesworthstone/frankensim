@@ -387,6 +387,8 @@ pub struct PreparedSubstep {
     pub link_twists: Vec<Twist>,
     /// Internal broadphase+narrowphase contacts detected at `t`.
     pub detected_contacts: Vec<ExternalContact>,
+    /// Number of candidate broadphase body pairs checked at `t`.
+    pub broadphase_pairs: usize,
     /// Effective per-tree awake flags at `t` (after waking contact pairs).
     pub tree_awake: Vec<bool>,
     /// Command cloned for preview/finish purity.
@@ -490,6 +492,14 @@ impl RoboticsWorld {
                 "initial qpos/qvel length mismatch with ArticulatedModel",
             ));
         }
+        if !qpos.iter().all(|v| v.is_finite()) || !qvel.iter().all(|v| v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid(
+                "initial qpos/qvel must be finite",
+            ));
+        }
+        if !config.gravity_world.iter().all(|g| g.is_finite()) {
+            return Err(RoboticsWorldError::Invalid("gravity_world must be finite"));
+        }
         if !config.contact_impedance.is_finite()
             || config.contact_impedance <= 0.0
             || config.contact_impedance >= 1.0
@@ -499,6 +509,20 @@ impl RoboticsWorld {
             || config.normal_compliance <= 0.0
             || !config.impratio.is_finite()
             || config.impratio <= 0.0
+            || !config.limit_compliance.is_finite()
+            || config.limit_compliance <= 0.0
+            || !config.limit_engage_margin.is_finite()
+            || config.limit_engage_margin < 0.0
+            || !config.grasp_compliance.is_finite()
+            || config.grasp_compliance <= 0.0
+            || !config.margin_min_m.is_finite()
+            || config.margin_min_m < 0.0
+            || !config.margin_max_m.is_finite()
+            || config.margin_max_m < config.margin_min_m
+            || !config.constraint_tolerance.is_finite()
+            || config.constraint_tolerance <= 0.0
+            || !config.sleep_vel_tol.is_finite()
+            || config.sleep_vel_tol < 0.0
         {
             return Err(RoboticsWorldError::Invalid(
                 "invalid contact impedance/compliance configuration",
@@ -612,6 +636,16 @@ impl RoboticsWorld {
             && link >= self.model.link_count()
         {
             return Err(RoboticsWorldError::Invalid("geom link index out of range"));
+        }
+        if !geom.friction_mu.is_finite() || geom.friction_mu < 0.0 {
+            return Err(RoboticsWorldError::Invalid(
+                "geom friction_mu must be finite and >= 0",
+            ));
+        }
+        if !geom.margin_m.is_finite() || geom.margin_m < 0.0 {
+            return Err(RoboticsWorldError::Invalid(
+                "geom margin_m must be finite and >= 0",
+            ));
         }
         let id = self.geoms.len();
         self.geoms.push(geom);
@@ -912,6 +946,7 @@ impl RoboticsWorld {
             link_poses,
             link_twists,
             detected_contacts: detected,
+            broadphase_pairs: body_pairs.len(),
             tree_awake: awake_next,
             command: command.clone(),
         });
@@ -942,7 +977,13 @@ impl RoboticsWorld {
             .prepared
             .take()
             .ok_or(RoboticsWorldError::NoPreparedSubstep)?;
-        let (qn, vn, rep, mut awake_after) = self.solve_prepared(&prep, extra_contacts)?;
+        let (qn, vn, rep, mut awake_after) = match self.solve_prepared(&prep, extra_contacts) {
+            Ok(res) => res,
+            Err(err) => {
+                self.prepared = Some(prep);
+                return Err(err);
+            }
+        };
         self.qpos.copy_from_slice(&qn);
         self.qvel.copy_from_slice(&vn);
         self.qacc_last.copy_from_slice(self.metric_ws.qacc());
@@ -1136,6 +1177,12 @@ impl RoboticsWorld {
             RoboticsSolverLane::PrimalCoupledCones { encoding, solver } => {
                 let mut primal_contacts = Vec::with_capacity(total_contacts);
                 for c in all_contacts {
+                    if !c.friction_mu.is_finite() || c.friction_mu < 0.0 || !c.distance.is_finite()
+                    {
+                        return Err(RoboticsWorldError::Invalid(
+                            "contact friction_mu must be finite >= 0 and distance must be finite",
+                        ));
+                    }
                     let pt = Vec3::new(c.position[0], c.position[1], c.position[2]);
                     if let Some(la) = c.link_a {
                         com_point_jacobian_world_into(&self.com_ws, la, pt, &mut ja_ang, &mut ja_lin)
@@ -1396,6 +1443,12 @@ impl RoboticsWorld {
                 }
                 let mut owned_rows: Vec<OwnedRow> = Vec::with_capacity(total_contacts);
                 for c in all_contacts {
+                    if !c.friction_mu.is_finite() || c.friction_mu < 0.0 || !c.distance.is_finite()
+                    {
+                        return Err(RoboticsWorldError::Invalid(
+                            "contact friction_mu must be finite >= 0 and distance must be finite",
+                        ));
+                    }
                     let pt = Vec3::new(c.position[0], c.position[1], c.position[2]);
                     if let Some(la) = c.link_a {
                         com_point_jacobian_world_into(&self.com_ws, la, pt, &mut ja_ang, &mut ja_lin)
@@ -1554,10 +1607,13 @@ mod tests {
     #[test]
     fn cylinder_pan_rests_on_box_counter_with_zero_narrowphase_errors() {
         let model = Arc::new(
-            ArticulatedModel::new(vec![
-                Link::new(None, JointModel::free(), Se3::identity(), iso_inertia(1.2, 0.02))
-                    .expect("pan link"),
-            ])
+            ArticulatedModel::new(vec![Link::new(
+                "pan",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.2, 0.02),
+            )])
             .expect("model"),
         );
         // Box counter top at z = 0.0; cylinder half_length = 0.04 rests at z = 0.04.
@@ -1602,10 +1658,13 @@ mod tests {
     #[test]
     fn split_peer_substep_preview_is_non_mutating_and_accepts_external_contact() {
         let model = Arc::new(
-            ArticulatedModel::new(vec![
-                Link::new(None, JointModel::free(), Se3::identity(), iso_inertia(1.0, 0.1))
-                    .expect("box"),
-            ])
+            ArticulatedModel::new(vec![Link::new(
+                "box",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.1),
+            )])
             .expect("model"),
         );
         let q0 = vec![0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0];
@@ -1640,5 +1699,66 @@ mod tests {
         let rep = world.finish_substep(&[floor]).expect("finish");
         assert_eq!(rep.contact_count, 1);
         assert!(world.qvel()[2] > prev_v[2], "external contact arrested fall");
+    }
+
+    #[test]
+    fn refuses_invalid_config_geom_and_preserves_prepared_substep_on_bad_contact() {
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "body",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.1),
+            )])
+            .expect("model"),
+        );
+        let q0 = vec![0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0];
+        let v0 = vec![0.0; 6];
+
+        let bad_margin_cfg = RoboticsWorldConfig {
+            margin_min_m: 0.2,
+            margin_max_m: 0.1,
+            ..RoboticsWorldConfig::default()
+        };
+        assert!(RoboticsWorld::new(model.clone(), q0.clone(), v0.clone(), bad_margin_cfg).is_err());
+
+        let mut bad_q = q0.clone();
+        bad_q[0] = f64::NAN;
+        assert!(
+            RoboticsWorld::new(model.clone(), bad_q, v0.clone(), RoboticsWorldConfig::default())
+                .is_err()
+        );
+
+        let mut world = RoboticsWorld::new(model, q0, v0, RoboticsWorldConfig::default())
+            .expect("valid world");
+        let bad_geom = WorldGeom::new(
+            Some(0),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+            f64::NAN,
+        );
+        assert!(world.add_geom(bad_geom).is_err());
+
+        let cmd = WorldCommand::zero(6);
+        let prep = world.prepare_substep(0.002, &cmd).expect("prepare");
+        assert_eq!(prep.broadphase_pairs, 0);
+
+        let bad_contact = ExternalContact {
+            link_a: None,
+            link_b: Some(0),
+            position: [0.0, 0.0, 0.5],
+            normal: [0.0, 0.0, 1.0],
+            tangent1: [1.0, 0.0, 0.0],
+            tangent2: [0.0, 1.0, 0.0],
+            distance: -0.001,
+            friction_mu: f64::NAN,
+            condim: ContactDim::Slide3,
+        };
+        assert!(world.finish_substep(&[bad_contact]).is_err());
+        let rep = world
+            .finish_substep(&[])
+            .expect("prepared substep preserved after refused finish");
+        assert_eq!(rep.broadphase_pairs, 0);
     }
 }

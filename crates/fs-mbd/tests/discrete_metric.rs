@@ -2014,9 +2014,13 @@ fn discrete_metric_refuses_oversized_dual_alloc_and_grows_cleanly() {
         },
     )
     .expect("inertia");
-    let model = ArticulatedModel::new(vec![
-        Link::new(None, JointModel::free(), Se3::identity(), inertia).expect("link"),
-    ])
+    let model = ArticulatedModel::new(vec![Link::new(
+        "link",
+        None,
+        Se3::identity(),
+        JointModel::free(),
+        inertia,
+    )])
     .expect("model");
 
     // 24,576 constraint rows would allocate ~9.66 GiB dense dual matrices; must fail closed.
@@ -2059,8 +2063,8 @@ fn discrete_metric_tree_awake_freezes_sleeping_tree_and_steps_awake_tree() {
     )
     .expect("inertia");
     let model = ArticulatedModel::new(vec![
-        Link::new(None, JointModel::free(), Se3::identity(), inertia).expect("t0"),
-        Link::new(None, JointModel::free(), Se3::identity(), inertia).expect("t1"),
+        Link::new("t0", None, Se3::identity(), JointModel::free(), inertia),
+        Link::new("t1", None, Se3::identity(), JointModel::free(), inertia),
     ])
     .expect("two-tree forest");
     let q0 = [
@@ -2117,9 +2121,13 @@ fn discrete_metric_primal_solves_coupled_elliptic_cone_in_one_pass() {
         },
     )
     .expect("inertia");
-    let model = ArticulatedModel::new(vec![
-        Link::new(None, JointModel::free(), Se3::identity(), inertia).expect("free box"),
-    ])
+    let model = ArticulatedModel::new(vec![Link::new(
+        "free_box",
+        None,
+        Se3::identity(),
+        JointModel::free(),
+        inertia,
+    )])
     .expect("model");
     let q0 = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
     let v0 = [0.0; 6];
@@ -2189,4 +2197,36 @@ fn discrete_metric_primal_solves_coupled_elliptic_cone_in_one_pass() {
         cf[2]
     );
     assert!(rec.energy.energy_residual_j.abs() <= 1.0e-10);
+}
+
+#[test]
+fn ensure_constraint_capacity_clamps_small_caps_below_64() {
+    let model = build_single_revolute_arm(0.5);
+
+    // Case 1: tight byte budget smaller than the 64-row initial growth step.
+    let tight_budget = 2 * 16 * 16 * core::mem::size_of::<f64>();
+    let mut tight_ws = DiscreteMetricWorkspace::with_budget(&model, 0, tight_budget, true)
+        .expect("zero-row workspace under tight budget");
+    assert!(
+        tight_ws
+            .ensure_constraint_capacity(10, 32)
+            .expect("10 <= 16 budget rows must succeed")
+    );
+    assert_eq!(tight_ws.max_constraints(), 16);
+    assert!(tight_ws.ensure_constraint_capacity(17, 32).is_err());
+
+    // Case 2: generous byte budget, tight caller max_rows < 64.
+    let mut capped_ws = DiscreteMetricWorkspace::new(&model, 0).expect("default budget ws");
+    assert!(
+        capped_ws
+            .ensure_constraint_capacity(10, 16)
+            .expect("10 <= 16 max_rows must succeed")
+    );
+    assert_eq!(capped_ws.max_constraints(), 16);
+    assert!(
+        !capped_ws
+            .ensure_constraint_capacity(16, 16)
+            .expect("already at capacity")
+    );
+    assert!(capped_ws.ensure_constraint_capacity(17, 16).is_err());
 }

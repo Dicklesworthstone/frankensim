@@ -1143,15 +1143,21 @@ fn moreau_jean_steps_floating_base_free_and_ball_joints_with_ground_contact() {
     )
     .expect("inertia");
     let model = ArticulatedModel::new(vec![
-        Link::new(None, JointModel::free(), fs_ga::Se3::identity(), inertia).expect("free base"),
         Link::new(
+            "free_base",
+            None,
+            fs_ga::Se3::identity(),
+            JointModel::free(),
+            inertia,
+        ),
+        Link::new(
+            "ball_child",
             Some(0),
-            JointModel::ball(),
             fs_ga::Se3::from_parts(fs_ga::So3::identity(), GaVec3::new(0.0, 0.0, 0.25))
                 .expect("se3"),
+            JointModel::ball(),
             inertia,
-        )
-        .expect("ball child"),
+        ),
     ])
     .expect("free+ball model");
     assert_eq!(model.qpos_count(), 11);
@@ -1166,8 +1172,8 @@ fn moreau_jean_steps_floating_base_free_and_ball_joints_with_ground_contact() {
     let ext = vec![fs_ga::Wrench::default(); 2];
     let g = GaVec3::new(0.0, 0.0, -9.81);
     let mut art_ws = ArticulatedWorkspace::new(&model);
-    let mut c_ws = FrictionalContactWorkspace::new();
-    let mut cache = ContactManifoldCache::new(Default::default());
+    let mut c_ws = FrictionalContactWorkspace::with_contact_capacity(4).expect("contact ws");
+    let mut cache = ContactManifoldCache::new(Default::default()).expect("manifold cache");
     let mut warm = WarmstartState::new();
     for _ in 0..5 {
         let out = step_articulated_moreau_jean(
@@ -1188,7 +1194,7 @@ fn moreau_jean_steps_floating_base_free_and_ball_joints_with_ground_contact() {
                 let p = poses[0].translation();
                 Ok(vec![PersistentArticulatedContact {
                     id: 1,
-                    key: ManifoldKey::new(0, u32::MAX, 0),
+                    key: ManifoldKey::new(0, u64::from(u32::MAX), 0),
                     link_a: 0,
                     point_link_a: GaVec3::new(0.0, 0.0, 0.0),
                     link_b: None,

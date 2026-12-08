@@ -638,7 +638,6 @@ pub fn import_mjcf_str(
 // Internal intermediate tree for uniform welding + emission
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
 /// Reference-frame alignment, anisotropic scaling, and optional convex-hull
 /// vertex budget parsed from an MJCF `<mesh>` asset (`user_mesh.cc:1340-1423`).
 ///
@@ -708,6 +707,7 @@ pub fn transform_mjcf_mesh_vertices(
     Ok(out)
 }
 
+#[derive(Clone)]
 struct PendingGeom {
     name: Option<String>,
     pose: Se3,
