@@ -63,6 +63,19 @@ pub const MIN_LU6_PIVOT: f64 = 1.0e-15;
 /// the dense Cholesky fallback buffer (`256² × 8 B = 512 KiB`).
 pub const DEFAULT_DENSE_FALLBACK_MAX_DOF: usize = 256;
 
+/// Recommended WASM-safe constraint-row ceiling (`2 × 2048² × 8 B = 64 MiB`).
+pub const DEFAULT_MAX_CONSTRAINT_ROWS: usize = 2048;
+
+/// Default hard byte limit on the two dense `max_constraints × max_constraints`
+/// dual scratch matrices in [`DiscreteMetricWorkspace::with_options`]
+/// (`2 × 4096² × 8 B = 256 MiB`).
+///
+/// Prevents catastrophic unchecked allocations such as `24_576² × 16 B ≈ 9.66 GiB`
+/// aborting `wasm32` hosts; pass an explicit budget via
+/// [`DiscreteMetricWorkspace::with_budget`] to tighten (e.g. `64 MiB` on WASM)
+/// or raise it intentionally.
+pub const DEFAULT_MAX_DUAL_MATRIX_BYTES: usize = 2 * 4096 * 4096 * core::mem::size_of::<f64>();
+
 /// Default KKT residual tolerance for the compliant constraint dual solver.
 pub const DEFAULT_CONSTRAINT_TOL: f64 = 1.0e-12;
 
@@ -236,6 +249,8 @@ pub enum DiscreteMetricError {
         /// Strict upper limit (`π` rad).
         limit_rad: f64,
     },
+    /// Coupled primal proximal solver (`fs-contact::primal_proximal`) refused input.
+    PrimalSolver(fs_contact::primal_proximal::PrimalProximalError),
 }
 
 impl fmt::Display for DiscreteMetricError {
@@ -318,6 +333,7 @@ impl fmt::Display for DiscreteMetricError {
                 f,
                 "RKMK4 chart radius exceeded at link {link}: {angle_rad:.4} rad >= {limit_rad:.4} rad"
             ),
+            Self::PrimalSolver(err) => write!(f, "primal proximal contact solver error: {err}"),
         }
     }
 }
@@ -1009,7 +1025,9 @@ pub struct DiscreteStepReceipt {
 pub struct DiscreteMetricWorkspace {
     nv: usize,
     nq: usize,
+    tree_count: usize,
     max_constraints: usize,
+    max_dual_bytes: usize,
     enable_dense_fallback: bool,
     pattern: Arc<TreeSparsityPattern>,
     stage: MetricStage,
@@ -1017,6 +1035,12 @@ pub struct DiscreteMetricWorkspace {
     active_integrator: ArticulatedIntegrator,
     active_timestep: f64,
     clamp_counts: SpdClampCounts,
+    // Precomputed per-DoF tree ownership & effective awake masks for O(nv_awake) sleep skip.
+    dof_tree: Vec<usize>,
+    tree_eff_awake: Vec<bool>,
+    dof_awake: Vec<bool>,
+    any_sleeping: bool,
+    last_dual_nc: usize,
     // Precomputed standalone Free rigid subtrees & per-step decoupled flags.
     free_subtrees: Vec<StandaloneFreeSubtree>,
     free_decoupled: Vec<bool>,
@@ -1100,18 +1124,69 @@ impl DiscreteMetricWorkspace {
         max_constraints: usize,
         enable_dense_fallback: bool,
     ) -> Result<Self, DiscreteMetricError> {
+        Self::with_budget(
+            model,
+            max_constraints,
+            DEFAULT_MAX_DUAL_MATRIX_BYTES,
+            enable_dense_fallback,
+        )
+    }
+
+    /// Allocate a reusable workspace with an explicit byte budget on the two
+    /// dense `max_constraints × max_constraints` dual scratch matrices
+    /// (`2 * max_constraints² * sizeof(f64) <= max_dual_bytes`), using checked
+    /// arithmetic so oversized row requests fail closed with
+    /// [`DiscreteMetricError::CapacityExceeded`] before allocating.
+    ///
+    /// # Errors
+    /// Returns [`DiscreteMetricError::CapacityExceeded`] when `max_constraints`
+    /// or `nv` overflows `usize` or exceeds `max_dual_bytes`, or propagates
+    /// tree-sparsity compilation errors.
+    pub fn with_budget(
+        model: &ArticulatedModel,
+        max_constraints: usize,
+        max_dual_bytes: usize,
+        enable_dense_fallback: bool,
+    ) -> Result<Self, DiscreteMetricError> {
         let nv = model.dof_count();
         let nq = model.qpos_count();
-        let max_entries = nv.saturating_mul(nv).max(1);
+        let tree_count = model.tree_count();
+        let max_entries = nv.checked_mul(nv).map_or(usize::MAX, |v| v.max(1));
         let pattern = model.tree_sparsity(TreeBoundary::Prescribed, max_entries)?;
 
         let mut free_subtrees = Vec::new();
         discover_standalone_free_subtrees(model, &mut free_subtrees)?;
         let nfree = free_subtrees.len();
 
-        let dense_len = if enable_dense_fallback { nv * nv } else { 0 };
-        let dual_mat_len = max_constraints * max_constraints;
-        let dual_w_len = max_constraints * nv;
+        let dense_len = if enable_dense_fallback {
+            nv.checked_mul(nv)
+                .ok_or(DiscreteMetricError::CapacityExceeded {
+                    field: "dense_metric",
+                    required: usize::MAX,
+                    capacity: usize::MAX,
+                })?
+        } else {
+            0
+        };
+        let dual_cap_rows = max_dual_rows_for_bytes(max_dual_bytes);
+        let dual_mat_len = checked_dual_matrix_len(max_constraints, max_dual_bytes, dual_cap_rows)?;
+        let dual_w_len =
+            max_constraints
+                .checked_mul(nv)
+                .ok_or(DiscreteMetricError::CapacityExceeded {
+                    field: "dual_w_cols",
+                    required: max_constraints,
+                    capacity: dual_cap_rows,
+                })?;
+
+        let mut dof_tree = vec![0usize; nv];
+        for (link_idx, link) in model.links().iter().enumerate() {
+            if let (Some(va), Some(tid)) = (model.dof_index(link_idx), model.tree_id(link_idx)) {
+                for slot in va..va + link.joint().dof_count() {
+                    dof_tree[slot] = tid;
+                }
+            }
+        }
 
         let default_refsafe = RefsafeResult {
             stiffness_eff: 0.0,
@@ -1128,7 +1203,9 @@ impl DiscreteMetricWorkspace {
         Ok(Self {
             nv,
             nq,
+            tree_count,
             max_constraints,
+            max_dual_bytes,
             enable_dense_fallback,
             raw_mass: TreeSparseMatrix::new(&pattern),
             metric_sparse: TreeSparseMatrix::new(&pattern),
@@ -1139,6 +1216,11 @@ impl DiscreteMetricWorkspace {
             active_integrator: ArticulatedIntegrator::DiscreteMetric,
             active_timestep: 0.0,
             clamp_counts: SpdClampCounts::default(),
+            dof_tree,
+            tree_eff_awake: vec![true; tree_count],
+            dof_awake: vec![true; nv],
+            any_sleeping: false,
+            last_dual_nc: 0,
             free_subtrees,
             free_decoupled: vec![false; nfree],
             free_dof_decoupled: vec![false; nv],
@@ -1189,6 +1271,125 @@ impl DiscreteMetricWorkspace {
     #[must_use]
     pub const fn dof_count(&self) -> usize {
         self.nv
+    }
+
+    /// Clear cached active-set warmstart state so the next box-QP constraint
+    /// solve starts cold from all-free rows.
+    pub fn reset_constraint_warmstart(&mut self) {
+        self.last_dual_nc = 0;
+        self.dual_state.fill(0);
+    }
+
+    /// Grow dual constraint scratch buffers by doubling when `required` exceeds
+    /// the current capacity, up to `max_rows` and this workspace's byte budget.
+    ///
+    /// Returns `Ok(false)` without allocating when `required <= max_constraints`,
+    /// keeping steady-state steps strictly zero-allocation.
+    ///
+    /// # Errors
+    /// Returns [`DiscreteMetricError::CapacityExceeded`] when `required` exceeds
+    /// `max_rows` or the workspace `max_dual_bytes` budget.
+    pub fn ensure_constraint_capacity(
+        &mut self,
+        required: usize,
+        max_rows: usize,
+    ) -> Result<bool, DiscreteMetricError> {
+        if required <= self.max_constraints {
+            return Ok(false);
+        }
+        let budget_rows = max_dual_rows_for_bytes(self.max_dual_bytes);
+        let hard_cap = max_rows.min(budget_rows);
+        if required > hard_cap {
+            return Err(DiscreteMetricError::CapacityExceeded {
+                field: "constraints",
+                required,
+                capacity: hard_cap,
+            });
+        }
+        let mut new_cap = self.max_constraints.max(64);
+        while new_cap < required {
+            new_cap = new_cap.saturating_mul(2).min(hard_cap);
+        }
+        let dual_mat_len = checked_dual_matrix_len(new_cap, self.max_dual_bytes, budget_rows)?;
+        let dual_w_len =
+            new_cap
+                .checked_mul(self.nv)
+                .ok_or(DiscreteMetricError::CapacityExceeded {
+                    field: "dual_w_cols",
+                    required: new_cap,
+                    capacity: hard_cap,
+                })?;
+        let default_refsafe = RefsafeResult {
+            stiffness_eff: 0.0,
+            damping_eff: 0.0,
+            factor: 1.0,
+            factor_unclamped: 1.0,
+            resistance_eff: 0.0,
+            clamped: false,
+            unclamped_restitution: 0.0,
+            effective_restitution: 0.0,
+        };
+        self.dual_a.resize(dual_mat_len, 0.0);
+        self.dual_b.resize(new_cap, 0.0);
+        self.dual_sub_a.resize(dual_mat_len, 0.0);
+        self.dual_sub_b.resize(new_cap, 0.0);
+        self.dual_sub_x.resize(new_cap, 0.0);
+        self.dual_free_idx.resize(new_cap, 0);
+        self.dual_state.resize(new_cap, 0);
+        self.dual_w_cols.resize(dual_w_len, 0.0);
+        self.dual_force.resize(new_cap, 0.0);
+        self.dual_force_trial.resize(new_cap, 0.0);
+        self.dual_r_eff.resize(new_cap, 0.0);
+        self.dual_refsafe.resize(new_cap, default_refsafe);
+        self.max_constraints = new_cap;
+        self.last_dual_nc = 0;
+        Ok(true)
+    }
+
+    /// Compute effective per-tree and per-DoF awake masks, automatically keeping
+    /// any tree awake if a nonzero `cross_coupling` or `constraint` row touches it.
+    fn refresh_awake_masks(
+        &mut self,
+        tree_awake: Option<&[bool]>,
+        cross_couplings: &[CrossBranchCoupling<'_>],
+        constraints: &[CompliantConstraintRow<'_>],
+    ) {
+        let Some(flags) = tree_awake else {
+            self.tree_eff_awake.fill(true);
+            self.dof_awake.fill(true);
+            self.any_sleeping = false;
+            return;
+        };
+        if flags.iter().all(|&a| a) {
+            self.tree_eff_awake.fill(true);
+            self.dof_awake.fill(true);
+            self.any_sleeping = false;
+            return;
+        }
+        self.tree_eff_awake.copy_from_slice(flags);
+        for coupling in cross_couplings {
+            for (&dof, &jac) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                if jac != 0.0 && dof < self.nv {
+                    self.tree_eff_awake[self.dof_tree[dof]] = true;
+                }
+            }
+        }
+        for row in constraints {
+            for (&dof, &jac) in row.dof_indices.iter().zip(row.jacobian) {
+                if jac != 0.0 && dof < self.nv {
+                    self.tree_eff_awake[self.dof_tree[dof]] = true;
+                }
+            }
+        }
+        let mut any_sleep = false;
+        for d in 0..self.nv {
+            let awake = self.tree_eff_awake[self.dof_tree[d]];
+            self.dof_awake[d] = awake;
+            if !awake {
+                any_sleep = true;
+            }
+        }
+        self.any_sleeping = any_sleep;
     }
 
     /// Number of position coordinates (`nq`) this workspace was built for.
@@ -1668,6 +1869,13 @@ impl DiscreteMetricWorkspace {
                     actual: awake.len(),
                 });
             }
+            if tree_count != self.tree_count {
+                return Err(DiscreteMetricError::LengthMismatch {
+                    field: "tree_awake",
+                    expected: self.tree_count,
+                    actual: tree_count,
+                });
+            }
         }
         if constraints.len() > self.max_constraints {
             return Err(DiscreteMetricError::CapacityExceeded {
@@ -1679,12 +1887,18 @@ impl DiscreteMetricWorkspace {
         for (row_idx, row) in constraints.iter().enumerate() {
             validate_constraint_row(row_idx, row, self.nv)?;
         }
+        self.refresh_awake_masks(tree_awake, cross_couplings, constraints);
 
         let h = self.active_timestep;
         let hh = h * h;
         let include_k = self.active_integrator.includes_stiffness_metric();
 
         for i in 0..self.nv {
+            if !self.dof_awake[i] {
+                self.efm_ca[i] = 0.0;
+                self.qfrc_act[i] = 0.0;
+                continue;
+            }
             let kp = act_stiffness[i];
             let kd = act_damping[i];
             let kp_pos = if kp < 0.0 {
@@ -1735,7 +1949,7 @@ impl DiscreteMetricWorkspace {
         // awake, no active cross-branch coupling on its 6 DoFs, and no nonzero constraint entry.
         self.free_dof_decoupled.fill(false);
         for (slot, subtree) in self.free_subtrees.iter().enumerate() {
-            let awake = tree_awake.is_none_or(|flags| flags[subtree.tree_id]);
+            let awake = self.tree_eff_awake[subtree.tree_id];
             let adr = subtree.dof_adr;
             let end = adr + 6;
             let mut decoupled = awake;
@@ -1834,14 +2048,26 @@ impl DiscreteMetricWorkspace {
         // Always keep `metric_sparse` refreshed when tree-sparse; reset decoupled free
         // blocks back to raw symmetric `M` so global `qH` stays clean and symmetric.
         if !needs_dense {
-            self.metric_sparse
-                .values_mut()
-                .copy_from_slice(self.raw_mass.values());
             let row_adr = self.pattern.row_adr();
             let row_nnz = self.pattern.row_nnz();
+            if !self.any_sleeping {
+                self.metric_sparse
+                    .values_mut()
+                    .copy_from_slice(self.raw_mass.values());
+            } else {
+                let raw_vals = self.raw_mass.values();
+                let vals_mut = self.metric_sparse.values_mut();
+                for i in 0..self.nv {
+                    if self.dof_awake[i] {
+                        let start = row_adr[i];
+                        let end = start + row_nnz[i];
+                        vals_mut[start..end].copy_from_slice(&raw_vals[start..end]);
+                    }
+                }
+            }
             let vals_mut = self.metric_sparse.values_mut();
             for i in 0..self.nv {
-                if !self.free_dof_decoupled[i] {
+                if self.dof_awake[i] && !self.free_dof_decoupled[i] {
                     let diag_slot = row_adr[i] + row_nnz[i] - 1;
                     vals_mut[diag_slot] += self.efm_diag[i];
                 }
@@ -1870,7 +2096,12 @@ impl DiscreteMetricWorkspace {
                 }
             }
             if factor {
-                self.metric_factor.factor_into(&self.metric_sparse)?;
+                if self.any_sleeping {
+                    self.metric_factor
+                        .factor_into_masked(&self.metric_sparse, &self.dof_awake)?;
+                } else {
+                    self.metric_factor.factor_into(&self.metric_sparse)?;
+                }
                 self.backend = FactorBackend::TreeSparseLdlt;
                 self.stage = MetricStage::ActuationFactored;
             } else {
@@ -2196,21 +2427,28 @@ pub fn step_discrete_metric_from_mass_into(
         true,
     )?;
 
-    // Assemble smooth generalized force and shifted RHS.
+    // Assemble smooth generalized force and shifted RHS (sleeping DoFs held at zero).
     for i in 0..nv {
+        if !ws.dof_awake[i] {
+            ws.qfrc_smooth[i] = 0.0;
+            ws.rhs_eff[i] = 0.0;
+            continue;
+        }
         let smooth =
             inputs.qfrc_applied[i] + ws.qfrc_passive[i] + ws.qfrc_act[i] - inputs.qfrc_bias[i];
         ws.qfrc_smooth[i] = smooth;
         ws.rhs_eff[i] = smooth + ws.efm_c[i] + ws.efm_ca[i];
     }
 
-    // Unconstrained acceleration under symmetric Mtilde.
-    solve_symmetric_borrowed(
+    // Unconstrained acceleration under symmetric Mtilde (O(nv_awake) when masked).
+    let awake_mask = ws.any_sleeping.then_some(ws.dof_awake.as_slice());
+    solve_symmetric_borrowed_masked(
         nv,
         ws.backend,
         &ws.metric_factor,
         &ws.dense_chol,
         &ws.rhs_eff,
+        awake_mask,
         &mut ws.qacc_smooth,
     )?;
 
@@ -2223,6 +2461,7 @@ pub fn step_discrete_metric_from_mass_into(
 
     ws.qfrc_constraint.fill(0.0);
     if nc == 0 {
+        ws.last_dual_nc = 0;
         ws.qacc.copy_from_slice(&ws.qacc_smooth);
     } else {
         for (row_idx, row) in inputs.constraints.iter().enumerate() {
@@ -2255,12 +2494,13 @@ pub fn step_discrete_metric_from_mass_into(
                 ws.dual_rhs_col[dof] += jac;
             }
             let col_slice = &mut ws.dual_w_cols[row_idx * nv..(row_idx + 1) * nv];
-            solve_symmetric_borrowed(
+            solve_symmetric_borrowed_masked(
                 nv,
                 ws.backend,
                 &ws.metric_factor,
                 &ws.dense_chol,
                 &ws.dual_rhs_col,
+                awake_mask,
                 col_slice,
             )?;
         }
@@ -2279,12 +2519,14 @@ pub fn step_discrete_metric_from_mass_into(
             ws.dual_a[i * nc + i] += ws.dual_r_eff[i];
         }
 
-        constraint_iterations = solve_box_qp_spd(
+        let warm = nc == ws.last_dual_nc;
+        constraint_iterations = solve_box_qp_spd_bounds(
             nc,
             &ws.dual_a[..nc * nc],
             &ws.dual_b[..nc],
-            inputs.constraints,
+            |i| (inputs.constraints[i].force_lower, inputs.constraints[i].force_upper),
             inputs.constraint_tolerance,
+            warm,
             &mut ws.dual_state[..nc],
             &mut ws.dual_force[..nc],
             &mut ws.dual_force_trial[..nc],
@@ -2293,6 +2535,7 @@ pub fn step_discrete_metric_from_mass_into(
             &mut ws.dual_sub_b[..nc],
             &mut ws.dual_sub_x[..nc],
         )?;
+        ws.last_dual_nc = nc;
 
         for i in 0..nc {
             let f_i = ws.dual_force[i];
@@ -2307,14 +2550,19 @@ pub fn step_discrete_metric_from_mass_into(
 
         // Direct single solve Mtilde * qacc = rhs_eff + J^T f minimizes column-sum roundoff.
         for i in 0..nv {
-            ws.total_rhs[i] = ws.rhs_eff[i] + ws.qfrc_constraint[i];
+            ws.total_rhs[i] = if ws.dof_awake[i] {
+                ws.rhs_eff[i] + ws.qfrc_constraint[i]
+            } else {
+                0.0
+            };
         }
-        solve_symmetric_borrowed(
+        solve_symmetric_borrowed_masked(
             nv,
             ws.backend,
             &ws.metric_factor,
             &ws.dense_chol,
             &ws.total_rhs,
+            awake_mask,
             &mut ws.qacc,
         )?;
 
@@ -2347,12 +2595,24 @@ pub fn step_discrete_metric_from_mass_into(
         &mut ws.qacc,
     )?;
 
-    // Semi-implicit velocity kick and Lie-group configuration update.
-    for i in 0..nv {
-        qvel_next[i] = qvel[i] + h * ws.qacc[i];
+    // Semi-implicit velocity kick and Lie-group configuration update (skip sleeping trees).
+    if ws.any_sleeping {
+        for i in 0..nv {
+            qvel_next[i] = if ws.dof_awake[i] {
+                qvel[i] + h * ws.qacc[i]
+            } else {
+                qvel[i]
+            };
+        }
+        check_slice_finite("qvel_next", qvel_next)?;
+        super::integrate_pos_masked_into(model, qpos, qvel_next, h, &ws.tree_eff_awake, qpos_next)?;
+    } else {
+        for i in 0..nv {
+            qvel_next[i] = qvel[i] + h * ws.qacc[i];
+        }
+        check_slice_finite("qvel_next", qvel_next)?;
+        integrate_pos_into(model, qpos, qvel_next, h, qpos_next)?;
     }
-    check_slice_finite("qvel_next", qvel_next)?;
-    integrate_pos_into(model, qpos, qvel_next, h, qpos_next)?;
 
     // Exact cancellation-free first-law energy ledger.
     let energy = compute_discrete_energy_ledger(qvel, qvel_next, inputs, ws)?;
@@ -2388,8 +2648,295 @@ pub fn step_discrete_metric_into(
     qpos_next: &mut [f64],
     qvel_next: &mut [f64],
 ) -> Result<DiscreteStepReceipt, DiscreteMetricError> {
-    super::tree_sparse::crba_into(model, qpos, articulated_ws, ws.raw_mass_mut())?;
+    if let Some(flags) = inputs.tree_awake {
+        check_len("tree_awake", flags.len(), model.tree_count())?;
+        if ws.tree_count != model.tree_count() {
+            return Err(DiscreteMetricError::Articulated(
+                ArticulatedError::WorkspaceModelMismatch,
+            ));
+        }
+        ws.refresh_awake_masks(Some(flags), inputs.cross_couplings, inputs.constraints);
+        super::tree_sparse::crba_into_masked(
+            model,
+            qpos,
+            Some(&ws.tree_eff_awake),
+            articulated_ws,
+            &mut ws.raw_mass,
+        )?;
+    } else {
+        super::tree_sparse::crba_into(model, qpos, articulated_ws, ws.raw_mass_mut())?;
+    }
     step_discrete_metric_from_mass_into(model, qpos, qvel, inputs, ws, qpos_next, qvel_next)
+}
+
+/// Coupled `condim in {1, 3, 4, 6}` discrete effective-metric step backed by
+/// [`fs_contact::primal_proximal::solve_primal_proximal`] (`Estimate` authority,
+/// associated elliptic or pyramidal friction cones with optional `primalnoslip`).
+///
+/// Unlike the scalar box-constrained dual path in [`step_discrete_metric_into`],
+/// this avoids forming any dense `nc × nc` Delassus matrix and solves normal +
+/// tangential/spin/rolling friction cones simultaneously in one pass (no two-pass
+/// scalar box-friction approximation).
+///
+/// # Errors
+/// Propagates CRBA, discrete-metric stage validation, or primal-proximal errors.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn step_discrete_metric_primal_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    equalities: &[fs_contact::primal_proximal::EqualityRow],
+    friction_loss: &[fs_contact::primal_proximal::FrictionLossRow],
+    contacts: &[fs_contact::primal_proximal::PrimalContact],
+    primal_cfg: fs_contact::primal_proximal::PrimalSolverConfig,
+    initial_qacc: Option<&[f64]>,
+    articulated_ws: &mut ArticulatedWorkspace,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<(DiscreteStepReceipt, fs_contact::primal_proximal::PrimalSolution), DiscreteMetricError>
+{
+    let nv = model.dof_count();
+    let nq = model.qpos_count();
+    if ws.nv != nv || ws.nq != nq || ws.tree_count != model.tree_count() {
+        return Err(DiscreteMetricError::Articulated(
+            ArticulatedError::WorkspaceModelMismatch,
+        ));
+    }
+    check_len_finite("qpos", qpos, nq)?;
+    check_len_finite("qvel", qvel, nv)?;
+    check_len_finite("qfrc_applied", inputs.qfrc_applied, nv)?;
+    check_len_finite("qfrc_bias", inputs.qfrc_bias, nv)?;
+    check_len("qpos_next", qpos_next.len(), nq)?;
+    check_len("qvel_next", qvel_next.len(), nv)?;
+    if let Some(flags) = inputs.tree_awake {
+        check_len("tree_awake", flags.len(), model.tree_count())?;
+    }
+
+    // Wake any tree touched by a primal equality, frictionloss, or contact row.
+    let effective_tree_awake: Option<Vec<bool>> = inputs.tree_awake.map(|flags| {
+        let mut eff = flags.to_vec();
+        let mut wake_row = |row: &[f64]| {
+            for (d, &val) in row.iter().enumerate().take(nv) {
+                if val != 0.0 {
+                    eff[ws.dof_tree[d]] = true;
+                }
+            }
+        };
+        for eq in equalities {
+            wake_row(&eq.jacobian);
+        }
+        for fl in friction_loss {
+            wake_row(&fl.jacobian);
+        }
+        for c in contacts {
+            let dim = c.dim as usize;
+            for r in 0..dim {
+                let start = r * nv;
+                if start + nv <= c.jacobian.len() {
+                    wake_row(&c.jacobian[start..start + nv]);
+                }
+            }
+        }
+        eff
+    });
+
+    super::tree_sparse::crba_into_masked(
+        model,
+        qpos,
+        effective_tree_awake.as_deref(),
+        articulated_ws,
+        &mut ws.raw_mass,
+    )?;
+
+    let h = inputs.timestep;
+    let include_k = inputs.integrator.includes_stiffness_metric();
+    ws.stage_position(h, inputs.integrator, inputs.passive_stiffness)?;
+    ws.stage_velocity(
+        qvel,
+        inputs.passive_stiffness,
+        inputs.passive_displacement,
+        inputs.passive_damping,
+        inputs.qfrc_passive_other,
+        inputs.cross_couplings,
+    )?;
+    let backend = ws.stage_actuation(
+        qpos,
+        qvel,
+        inputs.act_stiffness,
+        inputs.act_displacement,
+        inputs.act_damping,
+        inputs.qfrc_act_other,
+        inputs.cross_couplings,
+        &[],
+        effective_tree_awake.as_deref(),
+        model.tree_count(),
+        false,
+    )?;
+
+    // Disable decoupled standalone Free 6x6 overwrite for any body touched by a primal row.
+    for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
+        if !ws.free_decoupled[slot] {
+            continue;
+        }
+        let adr = subtree.dof_adr;
+        let end = adr + 6;
+        let touched_row = |row: &[f64]| {
+            row.len() >= end && row[adr..end].iter().any(|&v| v != 0.0)
+        };
+        let mut touched = equalities.iter().any(|e| touched_row(&e.jacobian))
+            || friction_loss.iter().any(|f| touched_row(&f.jacobian));
+        if !touched {
+            'contact_scan: for c in contacts {
+                let dim = c.dim as usize;
+                for r in 0..dim {
+                    let start = r * nv;
+                    if start + nv <= c.jacobian.len() && touched_row(&c.jacobian[start..start + nv])
+                    {
+                        touched = true;
+                        break 'contact_scan;
+                    }
+                }
+            }
+        }
+        if touched {
+            ws.free_decoupled[slot] = false;
+            for d in adr..end {
+                ws.free_dof_decoupled[d] = false;
+            }
+        }
+    }
+
+    for i in 0..nv {
+        if !ws.dof_awake[i] {
+            ws.qfrc_smooth[i] = 0.0;
+            ws.rhs_eff[i] = 0.0;
+            continue;
+        }
+        let smooth =
+            inputs.qfrc_applied[i] + ws.qfrc_passive[i] + ws.qfrc_act[i] - inputs.qfrc_bias[i];
+        ws.qfrc_smooth[i] = smooth;
+        ws.rhs_eff[i] = smooth + ws.efm_c[i] + ws.efm_ca[i];
+    }
+
+    // Materialize symmetric M and metric addition S = h*D+ + h^2*K+ (sleeping diagonal = 1).
+    let nn = nv
+        .checked_mul(nv)
+        .ok_or(DiscreteMetricError::CapacityExceeded {
+            field: "primal_mass",
+            required: usize::MAX,
+            capacity: usize::MAX,
+        })?;
+    let mut mass_dense = vec![0.0_f64; nn];
+    let mut add_dense = vec![0.0_f64; nn];
+    let row_adr = ws.pattern.row_adr();
+    let row_nnz = ws.pattern.row_nnz();
+    let col_ind = ws.pattern.col_ind();
+    let raw_vals = ws.raw_mass.values();
+    for r in 0..nv {
+        if !ws.dof_awake[r] {
+            mass_dense[r * nv + r] = 1.0;
+            continue;
+        }
+        let start = row_adr[r];
+        let end = start + row_nnz[r];
+        for slot in start..end {
+            let c = col_ind[slot];
+            let v = raw_vals[slot];
+            mass_dense[r * nv + c] = v;
+            mass_dense[c * nv + r] = v;
+        }
+        if !ws.free_dof_decoupled[r] {
+            add_dense[r * nv + r] += ws.efm_diag[r];
+        }
+    }
+    for coupling in inputs.cross_couplings {
+        let w = coupling_metric_weight(coupling, h, include_k);
+        if w == 0.0 {
+            continue;
+        }
+        for (&ra, &ja) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+            if ja == 0.0 {
+                continue;
+            }
+            for (&rb, &jb) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                if jb != 0.0 {
+                    add_dense[ra * nv + rb] += w * ja * jb;
+                }
+            }
+        }
+    }
+
+    let problem = fs_contact::primal_proximal::PrimalProblem {
+        nv,
+        mass_matrix: &mass_dense,
+        metric_addition: Some(&add_dense),
+        qfrc_smooth: &ws.rhs_eff,
+        initial_qacc,
+        equalities,
+        friction_loss,
+        contacts,
+    };
+    let sol = fs_contact::primal_proximal::solve_primal_proximal(&problem, primal_cfg)
+        .map_err(DiscreteMetricError::PrimalSolver)?;
+
+    for i in 0..nv {
+        if ws.dof_awake[i] {
+            ws.qacc[i] = sol.qacc[i];
+            ws.qfrc_constraint[i] = sol.qfrc_constraint[i];
+        } else {
+            ws.qacc[i] = 0.0;
+            ws.qfrc_constraint[i] = 0.0;
+        }
+    }
+    let gyro_patches_applied = apply_gyro_patches_raw(
+        &ws.free_subtrees,
+        &ws.free_decoupled,
+        &ws.free_mhat,
+        &ws.rhs_eff,
+        &mut ws.qacc,
+    )?;
+
+    if ws.any_sleeping {
+        for i in 0..nv {
+            qvel_next[i] = if ws.dof_awake[i] {
+                qvel[i] + h * ws.qacc[i]
+            } else {
+                qvel[i]
+            };
+        }
+        check_slice_finite("qvel_next", qvel_next)?;
+        super::integrate_pos_masked_into(model, qpos, qvel_next, h, &ws.tree_eff_awake, qpos_next)?;
+    } else {
+        for i in 0..nv {
+            qvel_next[i] = qvel[i] + h * ws.qacc[i];
+        }
+        check_slice_finite("qvel_next", qvel_next)?;
+        integrate_pos_into(model, qpos, qvel_next, h, qpos_next)?;
+    }
+
+    let active_constraints = sol
+        .efc_state
+        .iter()
+        .filter(|&&st| st != fs_contact::primal_proximal::ConstraintState::Satisfied)
+        .count();
+    let constraint_residual = sol.receipt.final_scaled_gradient.max(sol.receipt.max_cone_violation);
+    let energy = compute_discrete_energy_ledger(qvel, qvel_next, inputs, ws)?;
+    let port_receipt = energy.to_port_receipt(constraint_residual, primal_cfg.tolerance);
+    let receipt = DiscreteStepReceipt {
+        integrator: inputs.integrator,
+        backend,
+        spd_clamps: ws.clamp_counts,
+        gyro_patches_applied,
+        refsafe_clamped_rows: 0,
+        active_constraints,
+        constraint_iterations: sol.receipt.inner_iterations,
+        constraint_residual,
+        energy,
+        port_receipt,
+    };
+    Ok((receipt, sol))
 }
 
 /// Direct delegation to `fs-time`'s Bortz-corrected 4th-order RKMK rigid-body
@@ -3242,6 +3789,9 @@ fn compute_discrete_energy_ledger(
     let mut bias_work_j = 0.0;
 
     for i in 0..nv {
+        if !ws.dof_awake[i] {
+            continue;
+        }
         let v0 = qvel[i];
         let v1 = qvel_next[i];
 
@@ -3431,21 +3981,33 @@ fn solve_cholesky_dense(n: usize, chol: &[f64], rhs: &[f64], out: &mut [f64]) {
     }
 }
 
-fn solve_symmetric_borrowed(
+fn solve_symmetric_borrowed_masked(
     nv: usize,
     backend: FactorBackend,
     tree_factor: &TreeSparseFactor,
     dense_chol: &[f64],
     rhs: &[f64],
+    dof_awake: Option<&[bool]>,
     out: &mut [f64],
 ) -> Result<(), DiscreteMetricError> {
     match backend {
         FactorBackend::TreeSparseLdlt => {
-            tree_factor.solve_into(rhs, out)?;
+            if let Some(mask) = dof_awake {
+                tree_factor.solve_into_masked(rhs, mask, out)?;
+            } else {
+                tree_factor.solve_into(rhs, out)?;
+            }
             Ok(())
         }
         FactorBackend::DenseCholesky => {
             solve_cholesky_dense(nv, dense_chol, rhs, out);
+            if let Some(mask) = dof_awake {
+                for (i, &awake) in mask.iter().enumerate() {
+                    if !awake {
+                        out[i] = 0.0;
+                    }
+                }
+            }
             check_slice_finite("solve.out", out)
         }
         FactorBackend::None => Err(DiscreteMetricError::InvalidStageOrder {
@@ -3455,19 +4017,80 @@ fn solve_symmetric_borrowed(
     }
 }
 
-/// Strictly-SPD box-constrained QP solver:
-/// `min_{lo <= f <= hi} 0.5 fᵀ A f - bᵀ f`
+fn max_dual_rows_for_bytes(max_dual_bytes: usize) -> usize {
+    let pair_bytes = 2 * core::mem::size_of::<f64>();
+    let max_entries = max_dual_bytes / pair_bytes;
+    // Exact integer floor(sqrt(max_entries)) avoiding float precision loss above 2^53.
+    let mut lo = 0usize;
+    let mut hi = (max_entries.min(usize::MAX)).min(1usize << (usize::BITS / 2 - 1));
+    while hi.checked_mul(hi).is_some_and(|sq| sq < max_entries) {
+        lo = hi;
+        match hi.checked_mul(2) {
+            Some(next) => hi = next,
+            None => {
+                hi = usize::MAX;
+                break;
+            }
+        }
+    }
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if mid.checked_mul(mid).is_some_and(|sq| sq <= max_entries) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn checked_dual_matrix_len(
+    max_constraints: usize,
+    max_dual_bytes: usize,
+    dual_cap_rows: usize,
+) -> Result<usize, DiscreteMetricError> {
+    let entries =
+        max_constraints
+            .checked_mul(max_constraints)
+            .ok_or(DiscreteMetricError::CapacityExceeded {
+                field: "dual_a",
+                required: max_constraints,
+                capacity: dual_cap_rows,
+            })?;
+    let bytes = entries
+        .checked_mul(2 * core::mem::size_of::<f64>())
+        .ok_or(DiscreteMetricError::CapacityExceeded {
+            field: "dual_a",
+            required: max_constraints,
+            capacity: dual_cap_rows,
+        })?;
+    if bytes > max_dual_bytes {
+        return Err(DiscreteMetricError::CapacityExceeded {
+            field: "dual_a",
+            required: max_constraints,
+            capacity: dual_cap_rows,
+        });
+    }
+    Ok(entries)
+}
+
+/// Strictly-SPD box-constrained QP solver shared across `discrete_metric` and
+/// `derivatives`: `min_{lo <= f <= hi} 0.5 fᵀ A f - bᵀ f`.
 ///
 /// Phase 1: block principal pivoting with exact lower-triangular Cholesky on the free set.
 /// Phase 2: smallest-index Bland/Murty fallback if block pivoting cycles.
 /// Phase 3: projected Gauss–Seidel polish if needed.
+///
+/// When `warm_start` is `true`, preserves valid `state[i] in {-1, 0, 1}` entries
+/// whose bound is finite (`-1` needs finite `lo`, `+1` needs finite `hi`).
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn solve_box_qp_spd(
+pub(crate) fn solve_box_qp_spd_bounds(
     nc: usize,
     a: &[f64],
     b: &[f64],
-    rows: &[CompliantConstraintRow<'_>],
+    bounds: impl Fn(usize) -> (f64, f64),
     tol: f64,
+    warm_start: bool,
     state: &mut [i8],
     force: &mut [f64],
     trial: &mut [f64],
@@ -3476,11 +4099,22 @@ fn solve_box_qp_spd(
     sub_b: &mut [f64],
     sub_x: &mut [f64],
 ) -> Result<usize, DiscreteMetricError> {
-    state.fill(0);
-    force.fill(0.0);
+    if warm_start {
+        for (i, st) in state[..nc].iter_mut().enumerate() {
+            let (lo, hi) = bounds(i);
+            *st = match *st {
+                -1 if lo.is_finite() => -1,
+                1 if hi.is_finite() => 1,
+                _ => 0,
+            };
+        }
+    } else {
+        state[..nc].fill(0);
+    }
+    force[..nc].fill(0.0);
     let dual_tol = (0.01 * tol).min(1.0e-13);
-    let max_block = (4 * nc).clamp(16, 128);
-    let max_single = (4 * nc).clamp(16, 128);
+    let max_block = (4 * nc).clamp(16, 512);
+    let max_single = (4 * nc).clamp(16, 512);
     let mut total_iters = 0usize;
 
     for phase in 0..2 {
@@ -3490,9 +4124,10 @@ fn solve_box_qp_spd(
             total_iters += 1;
             let mut nf = 0usize;
             for i in 0..nc {
+                let (lo, hi) = bounds(i);
                 match state[i] {
-                    -1 => trial[i] = rows[i].force_lower,
-                    1 => trial[i] = rows[i].force_upper,
+                    -1 => trial[i] = lo,
+                    1 => trial[i] = hi,
                     _ => {
                         trial[i] = 0.0;
                         free_idx[nf] = i;
@@ -3546,17 +4181,18 @@ fn solve_box_qp_spd(
 
             let mut changed = false;
             for i in 0..nc {
+                let (lo, hi) = bounds(i);
                 if state[i] == 0 {
-                    if trial[i] < rows[i].force_lower {
+                    if trial[i] < lo {
                         state[i] = -1;
-                        trial[i] = rows[i].force_lower;
+                        trial[i] = lo;
                         changed = true;
                         if single_flip {
                             break;
                         }
-                    } else if trial[i] > rows[i].force_upper {
+                    } else if trial[i] > hi {
                         state[i] = 1;
-                        trial[i] = rows[i].force_upper;
+                        trial[i] = hi;
                         changed = true;
                         if single_flip {
                             break;
@@ -3565,6 +4201,10 @@ fn solve_box_qp_spd(
                 }
             }
             if !changed {
+                let mut f_scale = 1.0_f64;
+                for &v in &trial[..nc] {
+                    f_scale = f_scale.max(v.abs());
+                }
                 for i in 0..nc {
                     if state[i] == 0 {
                         continue;
@@ -3573,7 +4213,8 @@ fn solve_box_qp_spd(
                     for j in 0..nc {
                         g += a[i * nc + j] * trial[j];
                     }
-                    if (state[i] == -1 && g < -dual_tol) || (state[i] == 1 && g > dual_tol) {
+                    let eps_kkt = dual_tol * f_scale.max(g.abs());
+                    if (state[i] == -1 && g < -eps_kkt) || (state[i] == 1 && g > eps_kkt) {
                         state[i] = 0;
                         changed = true;
                         if single_flip {
@@ -3582,7 +4223,7 @@ fn solve_box_qp_spd(
                     }
                 }
             }
-            force.copy_from_slice(trial);
+            force[..nc].copy_from_slice(&trial[..nc]);
             if !changed {
                 return Ok(total_iters);
             }
@@ -3591,12 +4232,16 @@ fn solve_box_qp_spd(
 
     // Phase 3: Projected Gauss-Seidel fallback (guaranteed convergent for SPD A).
     for i in 0..nc {
-        force[i] = force[i].clamp(rows[i].force_lower, rows[i].force_upper);
+        let (lo, hi) = bounds(i);
+        force[i] = force[i].clamp(lo, hi);
     }
-    for _ in 0..4000 {
+    let max_pgs = (200 * nc).clamp(256, 4096);
+    for _ in 0..max_pgs {
         total_iters += 1;
         let mut max_delta = 0.0_f64;
+        let mut f_scale = 1.0_f64;
         for i in 0..nc {
+            let (lo, hi) = bounds(i);
             let diag = a[i * nc + i];
             let mut sum = b[i];
             for j in 0..nc {
@@ -3604,11 +4249,12 @@ fn solve_box_qp_spd(
                     sum -= a[i * nc + j] * force[j];
                 }
             }
-            let updated = (sum / diag).clamp(rows[i].force_lower, rows[i].force_upper);
+            let updated = (sum / diag).clamp(lo, hi);
             max_delta = max_delta.max((updated - force[i]).abs());
             force[i] = updated;
+            f_scale = f_scale.max(updated.abs());
         }
-        if max_delta <= 0.01 * tol {
+        if max_delta <= 0.01 * tol * f_scale {
             break;
         }
     }

@@ -4120,6 +4120,80 @@ pub fn integrate_pos_into(
     validate_slice(out, "integrate_pos.out")
 }
 
+/// Integrate generalized position coordinates by `dt` only for links belonging
+/// to awake trees (`tree_awake[tid] == true`), copying sleeping-tree coordinates
+/// verbatim without evaluating Lie exponentials.
+///
+/// Awake trees are updated bit-for-bit identically to [`integrate_pos_into`].
+pub fn integrate_pos_masked_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    dt: f64,
+    tree_awake: &[bool],
+    out: &mut [f64],
+) -> Result<(), ArticulatedError> {
+    if !dt.is_finite() {
+        return Err(ArticulatedError::InvalidTimeStep { dt });
+    }
+    require_len("integrate_pos.tree_awake", tree_awake.len(), model.tree_count())?;
+    if tree_awake.iter().all(|&a| a) {
+        return integrate_pos_into(model, qpos, qvel, dt, out);
+    }
+    require_len("integrate_pos.qpos", qpos.len(), model.qpos_count())?;
+    require_len("integrate_pos.qvel", qvel.len(), model.dof_count())?;
+    require_len("integrate_pos.out", out.len(), model.qpos_count())?;
+
+    for (link_index, link) in model.links.iter().enumerate() {
+        let Some(qa) = model.qpos_adr[link_index] else {
+            continue;
+        };
+        let nq_j = link.joint.qpos_count();
+        let awake = model.tree_id(link_index).is_some_and(|tid| tree_awake[tid]);
+        if !awake {
+            out[qa..qa + nq_j].copy_from_slice(&qpos[qa..qa + nq_j]);
+            continue;
+        }
+        let Some(va) = model.dof_index[link_index] else {
+            continue;
+        };
+        match link.joint.kind() {
+            JointKind::Fixed => {}
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                validate_slice(&[qpos[qa]], "integrate_pos.qpos")?;
+                validate_slice(&[qvel[va]], "integrate_pos.qvel")?;
+                out[qa] = qpos[qa] + dt * qvel[va];
+            }
+            JointKind::Ball => {
+                validate_slice(&qvel[va..va + 3], "integrate_pos.qvel")?;
+                let q1 = parse_unit_quaternion(link_index, &qpos[qa..qa + 4])?;
+                let delta = So3::exp(So3Tangent::new(
+                    Vec3::new(qvel[va], qvel[va + 1], qvel[va + 2]).scale(dt),
+                ))?;
+                let prod = *q1.as_quat() * *delta.as_quat();
+                let next = canonical_normalized_quat(prod, "integrate_pos.quat")?;
+                out[qa..qa + 4].copy_from_slice(&next);
+            }
+            JointKind::Free => {
+                validate_slice(&qpos[qa..qa + 3], "integrate_pos.qpos")?;
+                validate_slice(&qvel[va..va + 6], "integrate_pos.qvel")?;
+                out[qa] = qpos[qa] + dt * qvel[va];
+                out[qa + 1] = qpos[qa + 1] + dt * qvel[va + 1];
+                out[qa + 2] = qpos[qa + 2] + dt * qvel[va + 2];
+                let q1 = parse_unit_quaternion(link_index, &qpos[qa + 3..qa + 7])?;
+                let delta = So3::exp(So3Tangent::new(
+                    Vec3::new(qvel[va + 3], qvel[va + 4], qvel[va + 5]).scale(dt),
+                ))?;
+                let prod = *q1.as_quat() * *delta.as_quat();
+                let next = canonical_normalized_quat(prod, "integrate_pos.quat")?;
+                out[qa + 3..qa + 7].copy_from_slice(&next);
+            }
+        }
+        validate_slice(&out[qa..qa + nq_j], "integrate_pos.out")?;
+    }
+    Ok(())
+}
+
 /// Finite-difference velocity `v = (qpos2 ⊖ qpos1) / dt` on
 /// `R^n × SO(3)^k × SE(3)^m`.
 ///
