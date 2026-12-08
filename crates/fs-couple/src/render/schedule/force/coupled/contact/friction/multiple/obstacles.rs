@@ -722,6 +722,11 @@ impl ObstacleSet {
     pub(super) fn normal_reaction(&self, index: usize) -> Option<f64> {
         self.reactions.get(index).copied()
     }
+    pub(super) fn has_staged_compression(&self, index: usize) -> bool {
+        self.points.get(index).zip(self.staged.get(index)).is_some_and(|(point, frame)| {
+            point.old > point.contact.law.gaps()[0] && frame.penetration_m > 0.0
+        })
+    }
     // Whether the last stage refused at an actual endpoint; reading clears it.
     pub(super) fn take_endpoint_miss(&mut self) -> bool { std::mem::take(&mut self.endpoint_missed) }
     pub(super) fn set_headroom(&mut self, headroom: bool) { self.headroom = headroom; }

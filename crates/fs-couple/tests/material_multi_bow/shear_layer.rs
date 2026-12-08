@@ -420,7 +420,8 @@ fn solved_normal_contact_reaches_layer_and_opening_retains_the_whole_instrument(
     use fs_couple::bowed_string::runtime::reciprocal::bank::polarization::{
         TransverseDirection, TransverseDirections,
     };
-    use fs_couple::render::schedule::force::coupled::contact::ModalContactConfig;
+    use fs_couple::render::schedule::force::coupled::{ModalCouplingError, contact::ModalContactConfig};
+    use fs_couple::render::schedule::force::coupled::contact::friction::ModalFrictionError;
     use fs_couple::render::schedule::force::coupled::contact::friction::multiple::obstacles::FrictionObstacleConfig;
     use fs_dcontact::Obstacle;
     with_cx(|cx, gate| {
@@ -500,9 +501,9 @@ fn solved_normal_contact_reaches_layer_and_opening_retains_the_whole_instrument(
         let drives = [drive(0.0001, 0.0), drive(0.0, 0.0)];
         for _ in 0..4 {
             let frame = bank.step(&zero, &drives).unwrap().clone();
-            let normal = bank.system().last_obstacle_frames().unwrap()[0].normal_force_n;
-            assert!(normal > 0.0);
-            assert_eq!(frame.ports[0].normal_force_n, normal);
+            let stop = bank.system().last_obstacle_frames().unwrap()[0];
+            assert!(stop.normal_force_n > 0.0 && stop.penetration_m > 0.0);
+            assert_eq!(frame.ports[0].normal_force_n, stop.normal_force_n);
             assert!(frame.ports[0].shear_layer.is_some());
             assert!(frame.energy_residual_j.abs() <= frame.energy_tolerance_j);
         }
@@ -510,10 +511,10 @@ fn solved_normal_contact_reaches_layer_and_opening_retains_the_whole_instrument(
         let old_layer = bank.system().material_shear_state(0).unwrap().clone();
         let old_frame = bank.system().last_frame().unwrap().clone();
         let old_normal = bank.system().last_obstacle_frames().unwrap().to_vec();
-        assert!(
-            bank.step_with_stop_offsets(&zero, &drives, &[0.001])
-                .is_err()
-        );
+        let opening = bank.step_with_stop_offsets(&zero, &drives, &[0.001]);
+        assert!(matches!(&opening, Err(ModalFrictionError::Network(ModalCouplingError::Invalid {
+            what: "material shear layer requires compression at both step endpoints",
+        }))), "{opening:?}");
         assert_eq!(states(&bank), old_states);
         assert_eq!(bank.system().material_shear_state(0), Some(&old_layer));
         assert_eq!(bank.system().last_frame(), Some(&old_frame));

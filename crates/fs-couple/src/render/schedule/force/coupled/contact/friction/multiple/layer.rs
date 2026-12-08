@@ -224,7 +224,8 @@ impl MultiFrictionModalSystem {
     /// band through Nyquist. This admits a discretized constitutive model, not
     /// spectral accuracy or an identified rosin material.
     ///
-    /// A layer needs positive compression throughout every accepted sample.
+    /// A layer needs a positive held load and positive compression at both
+    /// endpoints when an original normal contact supplies the load.
     /// Opening refuses without erasing storage; layer fracture/detachment is
     /// not implemented. Dynamic relocation refuses. Bound nonlinear mechanical
     /// storage uses the existing joint discrete-gradient iteration, retaining

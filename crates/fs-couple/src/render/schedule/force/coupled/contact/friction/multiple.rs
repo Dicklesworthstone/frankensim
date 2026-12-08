@@ -1221,6 +1221,13 @@ impl MultiFrictionModalSystem {
             let creep = self.creep(i);
             let line_slip = match end_slip { Some(e) => finite(e+creep)?, None => slip };
             let (dissipation, port_declared, residual, shear_layer, mindlin) = if let Some(layer) = &mut self.shear_layers[i] {
+                // The held reaction can stay positive while the contact opens
+                // during the interval. A retained film cannot cross that event.
+                if let Some(stop) = self.contact_loads[i] {
+                    if !self.obstacles.as_ref().is_some_and(|stops| stops.has_staged_compression(stop)) {
+                        return Err(invalid("material shear layer requires compression at both step endpoints").into());
+                    }
+                }
                 let config = self.points[i].config;
                 let declared = if end_slip.is_some() {
                     limit("material-layer slip speed", finite(slip / dt)?.abs(),
