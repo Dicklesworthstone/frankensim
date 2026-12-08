@@ -1422,3 +1422,153 @@ fn an_enthalpy_body_reads_the_state_it_wrote_and_its_identity_follows_its_chart_
         assert!(phased.decode_state(&words).is_none());
     });
 }
+
+#[test]
+fn interior_datum_zero_net_enthalpy_keeps_positive_rounding_tolerance_and_rejects_bad_encode() {
+    use fs_material::phase::{EnthalpyPhaseKnot, EquilibriumEnthalpyPhaseCurve, SolidLiquidPhase};
+
+    with_cx(|cx| {
+        let parts = parts();
+        let mesh = owned_mesh();
+        let rho = 8000.0;
+        let cp = 500.0;
+        // Interior enthalpy datum at 350 K: h(300 K) = -25 kJ/kg, h(400 K) = +25 kJ/kg.
+        let curve = EquilibriumEnthalpyPhaseCurve::try_single_phase(
+            fs_blake3::hash_bytes(b"interior-datum enthalpy tolerance test"),
+            SolidLiquidPhase::Solid,
+            [300.0, 400.0]
+                .into_iter()
+                .map(|temperature_k| EnthalpyPhaseKnot {
+                    specific_enthalpy_j_kg: cp * (temperature_k - 350.0),
+                    temperature_k,
+                    liquid_mass_fraction: 0.0,
+                    bulk_density_kg_m3: rho,
+                })
+                .collect(),
+        )
+        .unwrap();
+        let ports = [PatchPort::Mean("left"), PatchPort::Mean("right")];
+        let body = EnthalpyBody::owned(
+            cx,
+            mesh,
+            parts.boundary.clone(),
+            parts.transport.conductivity().clone(),
+            curve,
+            rho,
+            &ports,
+            config(),
+            adjoint(),
+        )
+        .unwrap();
+        // Construct antisymmetric nodal enthalpies with exact zero net stored energy.
+        let masses = body.reference_nodal_masses_kg();
+        let n = masses.len();
+        let mut old = vec![0.0; n];
+        let half_mass: f64 = masses[..n / 2].iter().sum();
+        let rest_mass: f64 = masses[n / 2..].iter().sum();
+        let h_hi = 5_000.0;
+        let h_lo = -h_hi * (half_mass / rest_mass);
+        assert!(h_lo > -25_000.0 && h_lo < 0.0, "unexpected mass ratio: h_lo={h_lo}");
+        for (v, slot) in old.iter_mut().enumerate() {
+            *slot = if v < n / 2 { h_hi } else { h_lo };
+        }
+        assert!(body.stored_energy_j(&old).unwrap().abs() < 1.0e-11);
+
+        let dt_s = 0.5;
+        let inputs = [25.0, -25.0]; // Zero net heat_j = 0.0, nonzero L1 port load.
+        let mut end = Vec::new();
+        let mut outputs = [0.0; 2];
+        let Proposal::Step(receipt) = body
+            .propose(&old, dt_s, &inputs, &mut end, &mut outputs, cx)
+            .unwrap()
+        else {
+            panic!("expected accepted step");
+        };
+        let units = (n + 16) as f64 * f64::EPSILON;
+        let abs_old: f64 = masses.iter().zip(&old).map(|(m, h)| (m * h).abs()).sum();
+        let abs_new: f64 = masses.iter().zip(&end).map(|(m, h)| (m * h).abs()).sum();
+        let abs_heat: f64 = inputs.iter().map(|q| (dt_s * q).abs()).sum();
+        let expected_tol = units * (abs_old + abs_new + abs_heat);
+        assert!(expected_tol > 1.0e-12);
+        assert!(
+            (receipt.energy_tolerance_j - expected_tol).abs() <= 1.0e-15 * expected_tol,
+            "got {}, expected {expected_tol}",
+            receipt.energy_tolerance_j
+        );
+        // Net-signed tolerance would have collapsed close to zero.
+        let net_old = body.stored_energy_j(&old).unwrap().abs();
+        let net_new = body.stored_energy_j(&end).unwrap().abs();
+        assert!(receipt.energy_tolerance_j > 1.0e6 * units * (net_old + net_new));
+
+        // encode_state refuses malformed states without writing any words.
+        let mut words = Vec::new();
+        assert!(!body.encode_state(&old[..n - 1].to_vec(), &mut words) && words.is_empty());
+        let mut bad = old.clone();
+        bad[0] = f64::NAN;
+        assert!(!body.encode_state(&bad, &mut words) && words.is_empty());
+        bad[0] = f64::INFINITY;
+        assert!(!body.encode_state(&bad, &mut words) && words.is_empty());
+
+        // Refused propose preserves caller's output buffer intact.
+        let sentinel = [9876.5, -4321.25];
+        let mut preserved = sentinel;
+        let mut preserved_state = old.clone();
+        assert!(
+            body.propose(
+                &old,
+                dt_s,
+                &[1.0e6, 0.0],
+                &mut preserved_state,
+                &mut preserved,
+                cx,
+            )
+            .is_err()
+        );
+        assert_eq!(preserved, sentinel);
+        assert_eq!(preserved_state, old);
+
+        // Full adiabatic kernel step with zero net stored energy (straddling h(350 K) = 0)
+        // accepts cleanly without tripping a collapsed zero energy_tolerance_j.
+        let mut expected_adiabatic = Vec::new();
+        let mut adiabatic_out = [0.0; 2];
+        let Proposal::Step(adiabatic_receipt) = body
+            .propose(
+                &old,
+                dt_s,
+                &[0.0, 0.0],
+                &mut expected_adiabatic,
+                &mut adiabatic_out,
+                cx,
+            )
+            .unwrap()
+        else {
+            panic!("expected accepted adiabatic step");
+        };
+        assert!(adiabatic_receipt.energy_tolerance_j > 1.0e-12);
+
+        let mut builder = SystemBuilder::new();
+        let node = builder.add_with_tangent("enthalpy", body, old).unwrap();
+        let mut heat_ports = Vec::new();
+        for name in ["left", "right"] {
+            let heater = builder
+                .add_with_tangent(
+                    name,
+                    Heater::new(Waveform::constant(0.0).unwrap()).unwrap(),
+                    SourceAccount::default(),
+                )
+                .unwrap();
+            let heat = builder.port(heater, "heat").unwrap();
+            builder
+                .bond(builder.port(node, name).unwrap(), heat)
+                .unwrap();
+            heat_ports.push(heat);
+        }
+        let mut system = builder.seal().unwrap();
+        for heat in heat_ports {
+            assert!(system.guess(heat, &[350.0]));
+        }
+        system.step(dt_s, cx).unwrap();
+        assert_eq!(system.state::<Vec<f64>>(node), Some(&expected_adiabatic));
+        assert!(system.ledger().energy_residual_j().abs() <= ENERGY_TOLERANCE_J);
+    });
+}
