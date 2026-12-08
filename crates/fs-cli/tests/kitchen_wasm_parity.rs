@@ -37,7 +37,11 @@
 //! the griddle family's own fixture. Its plate, idle and preheat are the F1275 unit's widened to
 //! 48 in at the same input per square foot (illustrative, not a measured 48 in unit's); its input,
 //! surface and set point lie inside the F1275 envelope, so its production-day row, cooking the
-//! quarter-pound patties that envelope names, carries that grade.
+//! quarter-pound patties that envelope names, carries that grade. `commissary_cabinet_3200` runs
+//! the commissary's three holding cabinets on the holding cabinet's appliance-day model
+//! (frankensim-hzfis.4.7) as the F2140 calibration cabinet, its construction, idle and preheat as
+//! its report and sheet print them, with a door opening every 10 minutes through the two busy
+//! periods (illustrative): the cabinet family's own fixtures, graded inside the F2140 envelopes.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,7 +54,7 @@ use fs_cli::kitchen_run::KITCHEN_RUN_REPORT_FILE;
 use fs_cli::kitchen_whatif::{KITCHEN_WHATIF_FILE, KITCHEN_WHATIF_HTML};
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
-const EXEMPLARS: [&str; 11] = [
+const EXEMPLARS: [&str; 12] = [
     "mall_qsr_400",
     "freestanding_qsr_1450",
     "fast_casual_1100",
@@ -62,6 +66,7 @@ const EXEMPLARS: [&str; 11] = [
     "commissary_induction_3200",
     "commissary_oven_3200",
     "commissary_griddle_3200",
+    "commissary_cabinet_3200",
 ];
 
 /// The exemplar whose appliances run their physics models.
@@ -79,16 +84,20 @@ const OVEN_EXEMPLAR: &str = "commissary_oven_3200";
 /// The exemplar whose griddle, made electric, runs the electric griddle's model.
 const GRIDDLE_EXEMPLAR: &str = "commissary_griddle_3200";
 
+/// The exemplar whose three holding cabinets run the holding cabinet's model.
+const CABINET_EXEMPLAR: &str = "commissary_cabinet_3200";
+
 /// The exemplars that run a fryer and a range model (the second with fried loads, the third with
 /// an infrared propane range, the fourth with an induction range, the fifth with an oven model
-/// too, the sixth with a griddle model too).
-const PHYSICS_EXEMPLARS: [&str; 6] = [
+/// too, the sixth with a griddle model too, the seventh with three cabinet models too).
+const PHYSICS_EXEMPLARS: [&str; 7] = [
     PHYSICS_EXEMPLAR,
     "commissary_fried_3200",
     LPG_EXEMPLAR,
     INDUCTION_EXEMPLAR,
     OVEN_EXEMPLAR,
     GRIDDLE_EXEMPLAR,
+    CABINET_EXEMPLAR,
 ];
 
 /// One therm [kWh] (105.505585 MJ, the HHV therm the bill uses).
@@ -393,16 +402,16 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
         let physics = physics_coverage(&json_file(&request), &report_of(&run_json))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         if PHYSICS_EXEMPLARS.contains(&name) {
-            let models = if [OVEN_EXEMPLAR, GRIDDLE_EXEMPLAR].contains(&name) {
-                3
-            } else {
-                2
+            let models = match name {
+                OVEN_EXEMPLAR | GRIDDLE_EXEMPLAR => 3,
+                CABINET_EXEMPLAR => 5,
+                _ => 2,
             };
             assert_eq!(
                 physics.len(),
                 models,
                 "{name} runs a fryer and a range model (and the oven and griddle exemplars their \
-                 oven's and griddle's): {physics:?}"
+                 oven's and griddle's, the cabinet exemplar its three cabinets'): {physics:?}"
             );
         }
         println!(

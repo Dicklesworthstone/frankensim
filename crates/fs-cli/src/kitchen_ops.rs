@@ -49,11 +49,12 @@ use fs_scenario::kitchen::{
 use fs_kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::kitchen_appliance::{
-    BurnerFuel, BurnerStyle, DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec,
-    GRADED, GriddleCalibration, GriddleSpec, HobBurner, OperatingDay, OvenSpec, PanBase,
-    PanMaterial, PotSpec, THERM_J, basis_at, basis_for, calibrate_convection_oven,
-    calibrate_griddle, k_to_f, run_day, with_cx,
+    BurnerFuel, BurnerStyle, CabinetCalibration, CabinetSpec, DayAppliance, DayEvent, DayPhase,
+    DayTrace, FoodLoad, FryerSpec, GRADED, GriddleCalibration, GriddleSpec, HobBurner,
+    OperatingDay, OvenSpec, PanBase, PanMaterial, PotSpec, THERM_J, basis_at, basis_for,
+    calibrate_cabinet, calibrate_convection_oven, calibrate_griddle, k_to_f, run_day, with_cx,
 };
+use crate::kitchen_cooling::parse_cabinet_fields;
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, strings, text};
 
@@ -95,6 +96,7 @@ impl Model {
             DayAppliance::InductionHob { .. } => "electric-and-induction-ranges",
             DayAppliance::Oven { .. } => "commercial-ovens-and-steamers",
             DayAppliance::Griddle { .. } => "griddles-charbroilers-and-salamanders",
+            DayAppliance::Cabinet { .. } => "hot-holding-cabinets-and-cambros",
         }
     }
 
@@ -111,15 +113,15 @@ impl Model {
         }
     }
 
-    /// The set point the model holds when its day gives none (fryers, ovens, griddles); hobs
-    /// hold the boil.
+    /// The set point the model holds when its day gives none (fryers, ovens, griddles, holding
+    /// cabinets); hobs hold the boil.
     #[must_use]
     pub const fn own_setpoint_k(&self) -> Option<f64> {
         match &self.appliance {
             DayAppliance::Fryer(spec) => Some(spec.setpoint_k),
-            DayAppliance::Oven { setpoint_k, .. } | DayAppliance::Griddle { setpoint_k, .. } => {
-                Some(*setpoint_k)
-            }
+            DayAppliance::Oven { setpoint_k, .. }
+            | DayAppliance::Griddle { setpoint_k, .. }
+            | DayAppliance::Cabinet { setpoint_k, .. } => Some(*setpoint_k),
             _ => None,
         }
     }
@@ -189,6 +191,7 @@ impl Schedule {
                 setpoints: Vec::new(),
                 settings: Vec::new(),
                 loads: Vec::new(),
+                door_openings: Vec::new(),
             })
     }
 }
@@ -477,10 +480,12 @@ pub(crate) fn parse_model(
         "fryer" => matches!(fx.heating_source, HeatingSourceKind::ElectricResistance),
         "gas_hob" => matches!(fx.heating_source, HeatingSourceKind::GasBurner),
         "induction_hob" => matches!(fx.heating_source, HeatingSourceKind::InductionCoil),
-        "oven" | "griddle" => matches!(fx.heating_source, HeatingSourceKind::ElectricResistance),
+        "oven" | "griddle" | "cabinet" => {
+            matches!(fx.heating_source, HeatingSourceKind::ElectricResistance)
+        }
         other => {
             return Err(format!(
-                "{p}.kind {other:?} is not fryer, gas_hob, induction_hob, oven or griddle"
+                "{p}.kind {other:?} is not fryer, gas_hob, induction_hob, oven, griddle or cabinet"
             ));
         }
     };
@@ -496,8 +501,8 @@ pub(crate) fn parse_model(
     })
 }
 
-/// The appliance a model at `p` describes (`kind` fryer, gas_hob, induction_hob, oven or
-/// griddle), apart from the fixture it runs.
+/// The appliance a model at `p` describes (`kind` fryer, gas_hob, induction_hob, oven, griddle
+/// or cabinet), apart from the fixture it runs.
 pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, String> {
     let m = obj_of(v, p)?;
     let appliance = match str_in(m, "kind", p)? {
@@ -551,13 +556,62 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
         }
         "oven" => parse_oven(m, p)?,
         "griddle" => parse_griddle(m, p)?,
+        "cabinet" => parse_cabinet_model(m, p)?,
         other => {
             return Err(format!(
-                "{p}.kind {other:?} is not fryer, gas_hob, induction_hob, oven or griddle"
+                "{p}.kind {other:?} is not fryer, gas_hob, induction_hob, oven, griddle or cabinet"
             ));
         }
     };
     Ok(appliance)
+}
+
+/// An electric hot-food holding cabinet (`kind` cabinet): its construction under `cabinet`, as
+/// the cooling validator's holders take it but for the two numbers no sheet gives (the door-edge
+/// conductance and the fittings' heat capacity), its set point, an optional humidity setting
+/// (`rh_set`) and the kitchen's relative humidity. Those two come from a published dry idle rate
+/// and preheat at the test site's pressure (`test_p_pa`), calibrated as the F2140 grade
+/// calibrates its record ([`calibrate_cabinet`], preheats stepped at 1 s, the test room at the
+/// kitchen's humidity, which a dry cabinet with its doors shut does not exchange).
+fn parse_cabinet_model(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    let cp = format!("{p}.cabinet");
+    let c = obj_of(req(m, "cabinet", p)?, &cp)?;
+    for k in ["door_edge_w_m_k", "fittings_j_k_m3"] {
+        if field(c, k).is_some() {
+            return Err(format!(
+                "{cp}.{k}: kitchen-run calibrates it from the published idle and preheat; \
+                 remove it"
+            ));
+        }
+    }
+    let base: CabinetSpec = parse_cabinet_fields(c, &cp, Some((0.0, 0.0)))?;
+    base.validate().map_err(|e| format!("{cp}: {e}"))?;
+    let room_rh = num_in(m, "room_rh", p, 0.0, 1.0)?;
+    let calibration = CabinetCalibration {
+        idle_room_k: num_in(m, "idle_room_k", p, 250.0, 330.0)?,
+        idle_k: num_in(m, "idle_k", p, 300.0, 400.0)?,
+        idle_w: num_in(m, "idle_w", p, 1.0, 2.0e4)?,
+        preheat_room_k: num_in(m, "preheat_room_k", p, 250.0, 330.0)?,
+        final_k: num_in(m, "preheat_final_k", p, 300.0, 400.0)?,
+        preheat_s: num_in(m, "preheat_s", p, 1.0, 14_400.0)?,
+        preheat_j: num_in(m, "preheat_j", p, 1.0e3, 1.0e9)?,
+    };
+    let test_p_pa = num_in(m, "test_p_pa", p, 5.0e4, 1.2e5)?;
+    let (door_edge_w_m_k, fittings_j_k_m3) =
+        calibrate_cabinet(&base, test_p_pa, room_rh, &calibration, 1.0)
+            .map_err(|e| format!("{p}: {e}"))?;
+    let spec = CabinetSpec {
+        fittings_j_k_m3,
+        door_edge_w_m_k,
+        ..base
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::Cabinet {
+        spec,
+        setpoint_k: num_in(m, "setpoint_k", p, 300.0, 400.0)?,
+        rh_set: crate::kitchen_run::opt_num_in(m, "rh_set", p, 0.01, 0.99)?,
+        room_rh,
+    })
 }
 
 /// An electric convection oven (`kind` oven): its cavity, measured element input, thermostat
@@ -889,6 +943,13 @@ fn parse_day(
         }
         Some(_) => return Err(format!("{p}.loads must be an array")),
     };
+    let dp = format!("{p}.door_openings");
+    let door_openings = time_pairs(field(m, "door_openings"), &dp)?;
+    if !door_openings.is_empty() && !matches!(model.appliance, DayAppliance::Cabinet { .. }) {
+        return Err(format!(
+            "{dp}: only a holding cabinet's doors are scheduled"
+        ));
+    }
     Ok(OperatingDay {
         horizon_s: DAY_S,
         step_s: cx.step_s,
@@ -898,6 +959,7 @@ fn parse_day(
         setpoints: time_pairs(field(m, "setpoints"), &format!("{p}.setpoints"))?,
         settings: time_pairs(field(m, "settings"), &format!("{p}.settings"))?,
         loads,
+        door_openings,
     })
 }
 
@@ -1242,7 +1304,7 @@ fn run_model(model: &Model, day: &OperatingDay) -> Result<DayTrace, String> {
 }
 
 /// One model's row of a day type: its series from `trace`, the run of `day`, and its basis at
-/// the point the appliance and the day's food give.
+/// the point the appliance, the day's food and the run give.
 fn model_series(
     id: &str,
     model: &Model,
@@ -1261,7 +1323,7 @@ fn model_series(
         basis: basis_at(
             "appliance-day",
             model.grade_family(),
-            &model.appliance.day_envelope_point(day),
+            &model.appliance.day_envelope_point(day, Some(&trace)),
         ),
         electric_w: trace.electric_w.iter().map(|w| w * model.units).collect(),
         gas_w: trace.gas_w.iter().map(|w| w * model.units).collect(),
@@ -1760,6 +1822,7 @@ pub fn startup_card(
                 .map(|v| vec![(0.0, v)])
                 .unwrap_or_default(),
             loads: Vec::new(),
+            door_openings: Vec::new(),
         };
         let curve = run_model(model, &curve_day).map_err(|e| format!("{id} preheat: {e}"))?;
         let preheat_s = match curve.preheats().next() {
@@ -3654,6 +3717,7 @@ mod tests {
             setpoints: Vec::new(),
             settings: Vec::new(),
             loads: Vec::new(),
+            door_openings: Vec::new(),
         };
         let s = schedule(vec![("oven", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("oven day");
@@ -3790,6 +3854,7 @@ mod tests {
             setpoints: Vec::new(),
             settings: Vec::new(),
             loads: Vec::new(),
+            door_openings: Vec::new(),
         };
         let s = schedule(vec![("griddle", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("griddle day");
@@ -3878,6 +3943,153 @@ mod tests {
         let e = parse_appliance("models.griddle", &griddle_json(vec![("idle_w", n(100.0))]))
             .expect_err("idle below the surface loss");
         assert!(e.contains("cooking surface alone"), "{e}");
+    }
+
+    /// The F2140 calibration cabinet as a kitchen-run model, from the numbers its report and
+    /// sheet print: its dry idle and preheat calibrate its two hidden numbers, it runs a metered
+    /// day with lunch-hour door openings, carries the cabinet family's grades inside their
+    /// envelope, and the start-up card switches it on in time.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_cabinet_model_calibrates_runs_its_day_and_starts_up_in_time() {
+        let n = JsonValue::Number;
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let inch = 0.0254;
+        let (liner, skin) = (0.0312 * inch, 0.0375 * inch);
+        let construction = |extra: Vec<(&str, JsonValue)>| {
+            let mut pairs = vec![
+                (
+                    "interior_m",
+                    JsonValue::Array(vec![n(23.0 * inch), n(25.5 * inch), n(58.5 * inch)]),
+                ),
+                ("wall_m", n(0.5 * (32.75 - 23.0) * inch - liner - skin)),
+                ("liner_m", n(liner)),
+                ("skin_m", n(skin)),
+                ("insulation_k_w_m_k", n(0.04)),
+                ("insulation_rho_kg_m3", n(105.0)),
+                ("insulation_cp_j_kg_k", n(720.0)),
+                ("doors", n(1.0)),
+                (
+                    "door_m",
+                    JsonValue::Array(vec![n(23.0 * inch), n(58.5 * inch)]),
+                ),
+                ("element_w", n(1_200.0)),
+                ("differential_k", n(1.0)),
+                ("skin_emissivity", n(0.17)),
+                ("pan_water_kg", n(0.0)),
+                ("humidity_w", n(0.0)),
+                ("seal_air_kg_s", n(0.0)),
+                ("hold_k", n(f_to_k(150.0))),
+            ];
+            pairs.extend(extra);
+            obj(pairs)
+        };
+        let cabinet_json = |extra: Vec<(&str, JsonValue)>, build: JsonValue| {
+            let mut pairs = vec![
+                ("kind", JsonValue::String("cabinet".to_owned())),
+                ("cabinet", build),
+                ("setpoint_k", n(f_to_k(150.0))),
+                ("room_rh", n(0.5)),
+                ("idle_w", n(296.2)),
+                ("idle_k", n(f_to_k(148.5))),
+                ("idle_room_k", n(f_to_k(75.0))),
+                ("preheat_j", n(260.8 * 3_600.0)),
+                ("preheat_s", n(13.92 * 60.0)),
+                ("preheat_final_k", n(f_to_k(150.0))),
+                ("preheat_room_k", n(f_to_k(75.0))),
+                ("test_p_pa", n(99_559.6)),
+            ];
+            pairs.extend(extra);
+            obj(pairs)
+        };
+        let appliance = parse_appliance(
+            "models.cabinet",
+            &cabinet_json(Vec::new(), construction(Vec::new())),
+        )
+        .expect("cabinet");
+        let DayAppliance::Cabinet { spec, .. } = &appliance else {
+            panic!("a cabinet model: {appliance:?}");
+        };
+        println!(
+            "case=ops-cabinet-calibration door_edge_w_m_k={:.6} fittings_j_k_m3={:.1}",
+            spec.door_edge_w_m_k, spec.fittings_j_k_m3
+        );
+        assert!(spec.door_edge_w_m_k > 0.0 && spec.fittings_j_k_m3 > 0.0);
+        let model = Model {
+            appliance: appliance.clone(),
+            units: 1.0,
+        };
+        assert_eq!(model.family(), "hot-holding-cabinets-and-cambros");
+        assert_eq!(model.own_setpoint_k(), Some(f_to_k(150.0)));
+        let day = OperatingDay {
+            horizon_s: DAY_S,
+            step_s: STEP,
+            room_k: f_to_k(75.0),
+            p_pa: 101_325.0,
+            on: vec![(6.0 * 3_600.0, 21.0 * 3_600.0)],
+            setpoints: Vec::new(),
+            settings: Vec::new(),
+            loads: Vec::new(),
+            door_openings: (0..8)
+                .map(|k| (11.0 * 3_600.0 + 900.0 * f64::from(k), 20.0))
+                .collect(),
+        };
+        let s = schedule(vec![("cabinet", model, day)]);
+        let run = run_day_type(&s, "weekday", None).expect("cabinet day");
+        let f = &run.fixtures[0];
+        let kwh: f64 = f.electric_w.iter().sum::<f64>() * STEP / 3.6e6;
+        let trace = f.trace.as_ref().expect("a model trace");
+        println!(
+            "case=ops-cabinet kwh={kwh:.3} peak_kw={:.3} preheat_kwh={:.3} idle_kwh={:.3} \
+             in_use_kwh={:.3} held_w={:.1} basis={}",
+            run.peak_kw,
+            trace.totals.preheat_kwh,
+            trace.totals.idle_kwh,
+            trace.totals.cooking_kwh,
+            trace.held_mean_w().unwrap_or(f64::NAN),
+            f.basis
+        );
+        assert!(
+            f.basis.starts_with("graded") && f.basis.contains("astm-f2140"),
+            "{}",
+            f.basis
+        );
+        // Calibrated to a 296 W dry idle: 15 h held near that, a preheat and the lunch's doors.
+        assert!(kwh > 15.0 * 0.25 && kwh < 15.0 * 0.35 + 1.0, "{kwh} kWh");
+        assert!(trace.totals.cooking_kwh > 0.0, "the doors put it in use");
+        let req = StartupRequest {
+            day_type: "weekday".to_owned(),
+            staff_arrive_s: 5.0 * 3_600.0,
+            ready_by: BTreeMap::from([("cabinet".to_owned(), 6.5 * 3_600.0)]),
+        };
+        let card = startup_card(&s, &req, &run, None).expect("card");
+        let row = &card.rows[0];
+        println!(
+            "case=ops-cabinet-startup on={} ready={} preheat_s={:.0}",
+            clock(row.switch_on_s),
+            clock(row.ready_s),
+            row.preheat_s
+        );
+        assert!(
+            row.ready_s <= row.ready_by_s && row.preheat_s > 60.0,
+            "{row:?}"
+        );
+        // The two calibrated numbers are not inputs; an idle under the walls' own loss calibrates
+        // nothing.
+        let e = parse_appliance(
+            "models.cabinet",
+            &cabinet_json(Vec::new(), construction(vec![("door_edge_w_m_k", n(1.0))])),
+        )
+        .expect_err("a calibrated number given");
+        assert!(e.contains("calibrates it"), "{e}");
+        let e = parse_appliance(
+            "models.cabinet",
+            &cabinet_json(vec![("idle_w", n(20.0))], construction(Vec::new())),
+        )
+        .expect_err("idle below the walls' loss");
+        assert!(e.contains("walls alone"), "{e}");
     }
 
     /// A pan base stated at the pot's own diameter is the graded default pan (it builds the same
@@ -3975,6 +4187,7 @@ mod tests {
             setpoints: Vec::new(),
             settings: Vec::new(),
             loads,
+            door_openings: Vec::new(),
         }
     }
 
