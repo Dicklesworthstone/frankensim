@@ -279,11 +279,34 @@ pub fn bundle_current_imbalance(currents: &[C64]) -> Option<f64> {
         return None;
     }
     let largest = currents.iter().map(|i| i.abs()).fold(0.0, f64::max);
-    if largest == 0.0 {
+    let sum = currents.iter().fold(C64::ZERO, |sum, &i| sum + i);
+    let sum_abs = sum.abs();
+    if largest > 0.0
+        && largest.is_finite()
+        && sum.re.is_finite()
+        && sum.im.is_finite()
+        && sum_abs.is_finite()
+    {
+        return Some(sum_abs / largest);
+    }
+    let peak = currents
+        .iter()
+        .fold(0.0_f64, |m, i| m.max(i.re.abs()).max(i.im.abs()));
+    if peak == 0.0 {
         return None;
     }
-    let sum = currents.iter().fold(C64::ZERO, |sum, &i| sum + i);
-    Some(sum.abs() / largest)
+    let mut scaled_largest = 0.0_f64;
+    let mut scaled_sum = C64::ZERO;
+    for &i in currents {
+        let s = C64::new(i.re / peak, i.im / peak);
+        let mag = s.abs();
+        if mag > scaled_largest {
+            scaled_largest = mag;
+        }
+        scaled_sum = scaled_sum + s;
+    }
+    let ratio = scaled_sum.abs() / scaled_largest;
+    ratio.is_finite().then_some(ratio)
 }
 
 /// A model statement carried on a result, as `(key, value)` in FE's

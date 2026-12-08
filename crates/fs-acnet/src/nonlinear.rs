@@ -312,10 +312,14 @@ fn exact_residual(net: &FactoredNetwork, loads: &[Load<'_>], x: &[C64]) -> Resul
 }
 
 /// The largest power mismatch and its unknown, first on ties.
+/// Any `NaN` product propagates immediately instead of being dropped by `>`.
 pub(crate) fn power_mismatch(x: &[C64], residual: &[C64]) -> (f64, Option<usize>) {
     let mut worst = (0.0, None);
     for (u, (v, r)) in x.iter().zip(residual).enumerate() {
         let m = v.abs() * r.abs();
+        if m.is_nan() {
+            return (f64::NAN, Some(u));
+        }
         if worst.1.is_none() || m > worst.0 {
             worst = (m, Some(u));
         }
@@ -328,9 +332,19 @@ fn merit(residual: &[C64]) -> f64 {
     residual.iter().map(|r| r.norm_sq()).sum()
 }
 
-/// The largest magnitude in `v`.
+/// The largest magnitude in `v`, propagating `NaN`.
 pub(crate) fn max_abs(v: &[C64]) -> f64 {
-    v.iter().fold(0.0_f64, |m, z| m.max(z.abs()))
+    let mut best = 0.0_f64;
+    for z in v {
+        let a = z.abs();
+        if a.is_nan() {
+            return f64::NAN;
+        }
+        if a > best {
+            best = a;
+        }
+    }
+    best
 }
 
 /// The nonlinear steady state of `spec` (ZIP loads allowed): fixed-point
@@ -839,5 +853,17 @@ mod tests {
             );
             factor_nonlinear(spec, &cx).expect("factor")
         })
+    }
+
+    #[test]
+    fn max_abs_and_power_mismatch_propagate_nan() {
+        assert!(max_abs(&[C64::new(0.0, 0.0), C64::new(f64::NAN, 0.0)]).is_nan());
+        assert!(max_abs(&[C64::new(1.0, 0.0), C64::new(0.0, f64::NAN)]).is_nan());
+        let (m, idx) = power_mismatch(
+            &[C64::new(1.0, 0.0), C64::new(0.0, 0.0)],
+            &[C64::new(0.0, 0.0), C64::new(f64::INFINITY, 0.0)],
+        );
+        assert!(m.is_nan());
+        assert_eq!(idx, Some(1));
     }
 }

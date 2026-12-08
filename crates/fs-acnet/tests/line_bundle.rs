@@ -373,10 +373,36 @@ fn o0_imbalance_measures_the_return_outside_the_bundle() {
     );
     let direct = bundle_current_imbalance(&[C64::new(20.0, 0.0), C64::new(-12.0, 0.0)]);
     let zero = bundle_current_imbalance(&[C64::ZERO, C64::ZERO]);
+    let huge_half = bundle_current_imbalance(&[
+        C64::new(1.5e308, 1.5e308),
+        C64::new(-0.75e308, -0.75e308),
+    ]);
+    let huge_same = bundle_current_imbalance(&[
+        C64::new(1.5e308, 1.5e308),
+        C64::new(1.5e308, 1.5e308),
+    ]);
+    let huge_closed = bundle_current_imbalance(&[
+        C64::new(1.5e308, 1.5e308),
+        C64::new(-1.5e308, -1.5e308),
+    ]);
+    let subnormal = bundle_current_imbalance(&[C64::new(f64::from_bits(1), 0.0)]);
+    let extreme_ok = huge_half.is_some_and(|v| (v - 0.5).abs() <= 1e-15)
+        && huge_same.is_some_and(|v| (v - 2.0).abs() <= 1e-15)
+        && huge_closed == Some(0.0)
+        && subnormal == Some(1.0)
+        && matches!(
+            gmd_validity(
+                &[C64::new(1.5e308, 1.5e308), C64::new(-0.75e308, -0.75e308)],
+                0.01
+            ),
+            Ok(GmdValidity::LeavesBundle { imbalance, .. }) if (imbalance - 0.5).abs() <= 1e-15
+        );
     verdict(
         "o0_imbalance_definition",
-        direct == Some(0.4) && zero.is_none(),
-        &format!("[20, -12] gives {direct:?}; all zero gives {zero:?}"),
+        direct == Some(0.4) && zero.is_none() && extreme_ok,
+        &format!(
+            "[20, -12]={direct:?}; zero={zero:?}; huge_half={huge_half:?}; huge_same={huge_same:?}; huge_closed={huge_closed:?}; subnormal={subnormal:?}"
+        ),
     );
 }
 
