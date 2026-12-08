@@ -480,8 +480,12 @@ fn observation_windows_cannot_supply_missing_causal_load_support() {
         &gate,
     )
     .unwrap();
-    // Its native zero impedance lies strictly between grid samples. Entire
-    // interval admission refuses before the fitter can miss that singularity.
+    // This matrix-free owner retains the pressure-release limit at the wall
+    // resonance. A zero solve budget lets us check that the full interval
+    // reaches the existing work gate before paying for the fit.
+    let mut admission_only = sampling();
+    let required_solves = admission_only.maximum_source_solves as u64;
+    admission_only.maximum_source_solves = 0;
     assert!(matches!(
         bake_boundary_mimo(
             &owner,
@@ -490,13 +494,25 @@ fn observation_windows_cannot_supply_missing_causal_load_support() {
             [20.0, 2000.0],
             options(),
             limits(),
-            sampling(),
+            admission_only,
             &gate
         ),
-        Err(BoundaryMimoBakeError::Source(
-            IterativeObservationError::Transfer(TransferError::Invalid(
-                "lossless wall resonance requires a pressure-release boundary owner"
-            ))
-        ))
+        Err(BoundaryMimoBakeError::Work {
+            kind: "complete source solves",
+            required,
+            allowed: 0,
+        }) if required == required_solves
     ));
+
+    // The resonance at 2000 rad/s lies below the observation window. The
+    // actual bake sampler still solves both physical sources at that point
+    // and applies its original matrix reciprocity and passivity checks.
+    let sampler = sampler(&owner);
+    let matrix = sampler.rows(&[2000.0 / TAU], &gate).unwrap();
+    assert_eq!(matrix.len(), 1);
+    assert_eq!(matrix[0].len(), ids.len() * ids.len());
+    assert!(matrix[0].iter().any(|value| *value != C64::ZERO));
+    let statistics = sampler.statistics.borrow();
+    assert_eq!(statistics.solves, ids.len());
+    assert!(statistics.residual <= owner.solver_options().tol);
 }
