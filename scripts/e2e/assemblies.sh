@@ -67,6 +67,8 @@ BOUGOFFA_PACK="$ASM_DIR/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsin
 UO2_PACK="$ASM_DIR/packs/uo2-solid-fink2000-iaea1496.fsmcdpk"
 SPERT3_PACK="$ASM_DIR/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk"
 PWR_COOL_PACK="$ASM_DIR/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk"
+BASSWOOD_PACK="$ASM_DIR/packs/basswood-american-fpl-gtr282.fsmcdpk"
+NACA0012_PACK="$ASM_DIR/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk"
 FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR/srm1453_slab.fsim" "$SRM_PACK"
   "$ASM_DIR/two_mass_chain.fsim" "$ASM_DIR/gas_piston.fsim" "$N2_PACK"
   "$ASM_DIR/block_on_belt.fsim" "$KATS_PACK"
@@ -78,7 +80,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/elevator.fsim" "$A36_PACK" "$ROPE_PACK"
   "$ASM_DIR/pocket_watch_escapement.fsim" "$OIL_PACK" "$BOUGOFFA_PACK"
   "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim"
-  "$ASM_DIR/fuel_pin_reactivity_step.fsim" "$UO2_PACK" "$SPERT3_PACK" "$PWR_COOL_PACK")
+  "$ASM_DIR/fuel_pin_reactivity_step.fsim" "$UO2_PACK" "$SPERT3_PACK" "$PWR_COOL_PACK"
+  "$ASM_DIR/rotor_spinup_bearing.fsim" "$BASSWOOD_PACK" "$NACA0012_PACK")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -182,6 +185,8 @@ run_case pocket_watch "$ASM_DIR/pocket_watch_escapement.fsim" --materials "$STEE
 run_case pires_fonseca "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim" --materials "$ALUM_PACK"
 # UO2 fuel pin under +0.2 beta reactivity step (0.1 s) and -10 beta scram (30 s) (.11.21.6)
 run_case fuel_pin "$ASM_DIR/fuel_pin_reactivity_step.fsim" --materials "$UO2_PACK" --materials "$SPERT3_PACK" --interfaces "$PWR_COOL_PACK"
+# Two-blade basswood NACA 0012 rotor on a Shell S2 hydrodynamic journal bearing (.11.20.8)
+run_case rotor_bearing "$ASM_DIR/rotor_spinup_bearing.fsim" --materials "$BASSWOOD_PACK" --materials "$NACA0012_PACK" --materials "$ALUM_PACK" --materials "$OIL_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -228,6 +233,9 @@ expect_refusal pf_supercritical_re 4 "exceeds laminar CHT ceiling" --json run "$
 FP_OOD="$ARTIFACT_DIR/fuel_pin_ood_temp.fsim"
 sed 's/:temperature 600K/:temperature 400K/' "$ASM_DIR/fuel_pin_reactivity_step.fsim" > "$FP_OOD"
 expect_refusal fp_ood_temp 4 "outside feedback temperature domain" --json run "$FP_OOD" "$ARTIFACT_DIR/ledgers/ref9.db" --materials "$UO2_PACK" --materials "$SPERT3_PACK" --interfaces "$PWR_COOL_PACK"
+RB_LOW_RE="$ARTIFACT_DIR/rotor_bearing_low_re.fsim"
+sed 's/45rad\/s/5rad\/s/' "$ASM_DIR/rotor_spinup_bearing.fsim" > "$RB_LOW_RE"
+expect_refusal rb_low_re 5 "reynolds" --json run "$RB_LOW_RE" "$ARTIFACT_DIR/ledgers/ref10.db" --materials "$BASSWOOD_PACK" --materials "$NACA0012_PACK" --materials "$ALUM_PACK" --materials "$OIL_PACK"
 
 # Independent closed-form Python oracles + summary receipt emission
 python3 - "$ARTIFACT_DIR" "$SOURCE_IDENTITY" "$RUNNER_SHA256" "$JSONL" "$RECEIPT" \
@@ -754,9 +762,40 @@ fp_rel_res = wres(e_fp) / max(1.0, fp_ps["nuclear.initial_delayed_energy_total_j
 assert fp_rel_res < 1e-12, (wres(e_fp), fp_rel_res)
 bv_fp = check_budget(e_fp, "pin_temp_domain")
 
+# 21. Two-blade basswood NACA 0012 rotor on a Shell S2 journal bearing (.11.20.8):
+e_rb = ld("rotor_bearing.explain.json"); prb = probes(e_rb)
+rb_w, rb_t, rb_q, rb_vi, rb_th = (
+    prb["rotor_spin"], prb["rotor_thrust"], prb["rotor_aero_torque"],
+    prb["rotor_inflow"], prb["housing_temp"],
+)
+rb_ps = {s["parameter"]: s for c in e_rb["lowering_receipt"]["body"]["components"] if c["part_name"] == "rotor" for s in c["parameter_sources"]}
+assert rb_ps["density"]["source"]["kind"] == "matdb_claim" and abs(rb_ps["density"]["value"] - 414.4) < 1e-9
+assert "DynamicInflow" in rb_ps["rotor.inflow_mode"]["source"]["field"]
+assert rb_ps["air.density"]["value"] > 1.0 and rb_ps["air.dynamic_viscosity"]["value"] > 1.0e-5
+assert len(rb_w) == 601 and rb_w[0] == 45.0 and rb_th[0] == 313.15
+assert all(rb_th[i + 1] > rb_th[i] for i in range(600)) and rb_th[-1] > 316.0, (rb_th[0], rb_th[-1])
+# Shell S2 linear [313.15, 373.15] K viscosity * Petroff * Sommerfeld M(0.5).
+rb_tf = rb_th[-1]
+rb_u = (rb_tf - 313.15) / 60.0
+rb_mu = (850.0 + (811.0 - 850.0) * rb_u) * (25.0e-6 + (4.7e-6 - 25.0e-6) * rb_u)
+rb_meps = 2.0 * (1.0 + 2.0 * 0.25) / ((2.0 + 0.25) * math.sqrt(0.75))
+rb_cp = 2.0 * math.pi * rb_mu * (0.025 ** 3) * 0.06 / 0.0001 * rb_meps
+rb_k = rb_q[-1] / (rb_w[-1] ** 2)
+rb_wss_p = (-rb_cp + math.sqrt(rb_cp * rb_cp + 4.0 * rb_k * 1.0)) / (2.0 * rb_k)
+rb_err_p = abs(rb_w[-1] - rb_wss_p) / rb_wss_p
+assert rb_err_p < 0.01, (rb_w[-1], rb_wss_p, rb_err_p)
+# Uniform-disk momentum balance check at final step: T ~= 2 * rho * pi * R^2 * v_i^2.
+rb_tmom = 2.0 * rb_ps["air.density"]["value"] * math.pi * (0.4 ** 2) * (rb_vi[-1] ** 2)
+rb_terr = abs(rb_t[-1] - rb_tmom) / rb_tmom
+assert rb_t[-1] > 10.0 and rb_terr < 0.01, (rb_t[-1], rb_tmom, rb_terr)
+rb_work_est = 0.005 * sum(0.5 * (rb_w[i] + rb_w[i + 1]) for i in range(600))
+rb_rel_res = wres(e_rb) / max(1.0, rb_work_est)
+assert rb_rel_res <= 1.0e-9, (wres(e_rb), rb_rel_res)
+bv_rb = check_budget(e_rb, "oil_temp_domain")
+
 # Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
 all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
-assert len(all_explains) >= 32, f"expected >= 32 gallery explains, got {len(all_explains)}"
+assert len(all_explains) >= 33, f"expected >= 33 gallery explains, got {len(all_explains)}"
 for exp_p in all_explains:
   exp_j = json.loads(exp_p.read_text())
   qb_j = exp_j.get("qoi_budget")
@@ -834,8 +873,13 @@ receipt = {
       "peak_temp_k": fp_peak, "equilibrium_temp_k": fp_t_ss, "final_decay_temp_k": pfp[-1],
       "thermal_conductance_w_k": fp_g,
       "errors": {"energy_residual_j": wres(e_fp), "energy_residual_rel": fp_rel_res}},
+    "rotor_spinup_bearing": {"run": ld("rotor_bearing.run.json")["run"], "verdict": bv_rb,
+      "final_omega_rad_s": rb_w[-1], "petroff_omega_ss_rad_s": rb_wss_p,
+      "final_thrust_n": rb_t[-1], "final_temp_k": rb_tf, "final_inflow_m_s": rb_vi[-1],
+      "errors": {"omega_ss_petroff_rel": rb_err_p, "thrust_momentum_rel": rb_terr,
+                 "energy_residual_j": wres(e_rb), "energy_residual_rel": rb_rel_res}},
   },
-  "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re", "fp_ood_temp"]},
+  "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re", "fp_ood_temp", "rb_low_re"]},
 }
 pathlib.Path(rcpt_p).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 with open(jsonl_p, "a") as w:
