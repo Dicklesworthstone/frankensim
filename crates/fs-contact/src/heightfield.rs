@@ -928,7 +928,7 @@ pub fn collide_heightfield_hull(
     );
     let local_query = ContactQuery {
         margin: query.margin,
-        tangent_hint: None,
+        tangent_hint_world: None,
     };
     let mut prism_buf = [ContactPoint {
         position: [0.0; 3],
@@ -958,7 +958,7 @@ pub fn collide_heightfield_hull(
             ];
             let prism_posed = crate::multiccd::PosedConvexCollider::new(
                 crate::multiccd::ConvexCollider::HFieldPrism { vertices: verts },
-                ColliderPose::identity(),
+                ColliderPose::IDENTITY,
             );
             let receipt = crate::multiccd::collide_convex(
                 &prism_posed,
