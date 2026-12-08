@@ -30,9 +30,11 @@
 //!
 //! Air density and dynamic viscosity are derived from
 //! [`fs_material::gas::GasState::try_new_moist_air`] at `(ambient_temp_k,
-//! ambient_pressure_pa, relative_humidity)`. Low-speed regimes outside the lattice or rotor
-//! validity domains (`u_c <= 0` reversed chordwise flow or stopped rotor in flow) return
-//! typed refusals honestly rather than blending into a scripted closure.
+//! ambient_pressure_pa, relative_humidity)`. Low-speed regimes outside the lattice
+//! validity domain (`u_c <= 0` reversed chordwise flow or `V_air == 0`) return
+//! typed refusals honestly rather than blending into a scripted closure; a stopped rotor
+//! (`Omega == 0`) in nonzero forward axial flow uses the exact axial-only blade-element
+//! momentum limit (`phi = pi/2`, drag + windmilling start-up torque).
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -4040,20 +4042,83 @@ mod tests {
 
     #[test]
     fn skid_landing_stops_purely_by_sand_friction_with_exact_energy_to_heat() {
-        // Without the legacy fitted low-speed smoothstep closure (bead 3gc12.11.20.9),
-        // the composed engine refuses honestly when a stopped rotor (Omega == 0) meets
-        // nonzero axial flow (tracked in physics-gap bead frankensim-rc-1109-root-3gc12.11.20.11).
+        // Bead 3gc12.11.20.11: composed engine admits stopped rotor (Omega == 0) in nonzero
+        // axial flow via exact axial-only blade-element drag + windmilling start-up torque.
         let card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.15);
         let dt = 1.0 / 120.0;
         let mut composed = FlyerFlightSystem::new(card.clone()).expect("build skid sandbox");
-        let refusal = composed
+        let rep0 = composed
             .step(dt)
-            .expect_err("composed engine must honestly refuse stopped rotor in 6 m/s axial flow");
-        let msg = refusal.to_string();
-        assert!(
-            msg.contains("stopped rotor (Omega == 0) in nonzero axial flow"),
-            "unexpected refusal for stopped rotor: {msg}"
+            .expect("composed engine must advance stopped rotor in 6 m/s axial flow");
+        let cs1 = composed.snapshot();
+        eprintln!(
+            "composed skid step 1: iters={} vx={:.4} omega_prop={:.4} prop_thrust={:.2}",
+            rep0.iterations, cs1.vel_world_mps[0], cs1.omega_prop_rad_s, cs1.thrust_n
         );
+        assert!(
+            cs1.omega_prop_rad_s > 0.0,
+            "stopped positive-pitch propellers must accelerate into positive windmilling, got {}",
+            cs1.omega_prop_rad_s
+        );
+        assert!(
+            cs1.thrust_n < 0.0,
+            "stopped propellers in 6 m/s flow must exert axial braking drag, got {}",
+            cs1.thrust_n
+        );
+        let mut composed_touched_sand = cs1.skid_in_contact;
+        let mut composed_steps = 1_usize;
+        let mut composed_stop_err: Option<String> = None;
+        for _ in 1..360 {
+            match composed.step(dt) {
+                Ok(_) => {
+                    composed_steps += 1;
+                    if composed.snapshot().skid_in_contact {
+                        composed_touched_sand = true;
+                    }
+                }
+                Err(err) => {
+                    composed_stop_err = Some(err.to_string());
+                    break;
+                }
+            }
+        }
+        let cs_end = composed.snapshot();
+        eprintln!(
+            "composed skid rollout: steps={composed_steps} t={:.3}s vx={:.4} omega_prop={:.4} skid={} heat_gnd={:.1} heat_air={:.1} ledger_res={:.3e} err={:?}",
+            cs_end.time_s,
+            cs_end.vel_world_mps[0],
+            cs_end.omega_prop_rad_s,
+            composed_touched_sand,
+            cs_end.ground_skid_heat_j,
+            cs_end.atmosphere_heat_j,
+            cs_end.ledger_energy_residual_j,
+            composed_stop_err
+        );
+        assert!(
+            cs_end.ledger_energy_residual_j.abs() < 1.0e-6,
+            "composed First-Law Ledger residual must be < 1e-6 J, got {:.3e} J",
+            cs_end.ledger_energy_residual_j
+        );
+        assert!(
+            cs_end.ledger_entropy_generated_j_per_k > 0.0,
+            "composed Second-Law entropy generation must be strictly positive"
+        );
+        assert!(
+            composed_touched_sand,
+            "composed Flyer skids must contact Kitty Hawk sand during deceleration"
+        );
+        assert!(
+            cs_end.vel_world_mps[0] < 1.0,
+            "composed Flyer must brake sharply on sand before any low-speed wing refusal, got vx={:.4} err={:?}",
+            cs_end.vel_world_mps[0],
+            composed_stop_err
+        );
+        if let Some(ref msg) = composed_stop_err {
+            assert!(
+                !msg.contains("stopped rotor"),
+                "stopped rotor must no longer refuse: {msg}"
+            );
+        }
 
         // Full friction-braking and energy-to-heat regression stays verified on the
         // retained legacy oracle (Operating Rule 5 / MIGRATION_PROTOCOL §1).
@@ -4490,15 +4555,47 @@ mod tests {
 
     #[test]
     fn skid_landing_comes_to_rest_and_reports_stopped() {
-        // Composed engine refuses stopped rotor (Omega == 0) in nonzero axial flow honestly
-        // (gap bead frankensim-rc-1109-root-3gc12.11.20.11); full braking-to-rest regression
-        // runs on the retained legacy oracle.
+        // Bead 3gc12.11.20.11: composed engine now advances through Omega == 0 at V = 6 m/s
+        // cleanly (windmilling start-up + axial drag) and decelerates on sand until hitting
+        // the zero-airspeed lifting-surface domain boundary (bead 3gc12.11.20.10), if reached;
+        // full rest-hold regression stays verified on the retained legacy oracle.
         let card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.15);
         let mut composed = FlyerFlightSystem::new(card.clone()).unwrap();
-        let err = composed
+        composed
             .step(1.0 / 60.0)
-            .expect_err("composed engine must refuse Omega==0 at V=6 m/s");
-        assert!(err.to_string().contains("stopped rotor"), "got: {err}");
+            .expect("composed engine must advance Omega == 0 at V = 6 m/s");
+        assert!(composed.snapshot().omega_prop_rad_s > 0.0);
+        assert!(composed.snapshot().thrust_n < 0.0);
+        let mut composed_saw_skids = false;
+        let mut composed_err: Option<String> = None;
+        for _ in 1..600 {
+            match composed.step(1.0 / 60.0) {
+                Ok(_) => {
+                    if composed.snapshot().outcome == Outcome::OnSkids {
+                        composed_saw_skids = true;
+                    }
+                    if composed.snapshot().outcome == Outcome::Stopped {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    composed_err = Some(err.to_string());
+                    break;
+                }
+            }
+        }
+        let ce = composed.snapshot();
+        eprintln!(
+            "composed skid 60Hz: t={:.3}s outcome={:?} vx={:.4} omega_prop={:.4} err={:?}",
+            ce.time_s, ce.outcome, ce.vel_world_mps[0], ce.omega_prop_rad_s, composed_err
+        );
+        assert!(composed_saw_skids, "composed Flyer must reach Outcome::OnSkids");
+        if let Some(ref msg) = composed_err {
+            assert!(
+                !msg.contains("stopped rotor"),
+                "stopped rotor must no longer refuse: {msg}"
+            );
+        }
 
         let mut sim = LegacyFlyerFlightSystem::new(card).unwrap();
         assert_eq!(sim.snapshot().outcome, Outcome::Airborne);

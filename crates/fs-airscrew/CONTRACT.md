@@ -604,11 +604,16 @@ warm-step heap allocations on the success path):
 - **`PortTangent` omission:** Intentionally omitted in v1 because generic
   `RotorInput` providers (including residual spline tables and stalled local
   brackets) do not expose analytic section partials `(dcl/dalpha, dcd/dalpha,
-  dcl/dRe, dcd/dRe)`. Reversed blade spin (`Omega < 0`), stopped rotor in
-  nonzero axial flow (`Omega == 0, V_rel > 0`; still air `Omega == 0, V_rel == 0`
-  yields zero loads and decays stored wake via `step_held`), reversed incident
-  relative flow (`V_rel < 0`), excessive braking induction (`a > 0.4`), and
-  non-positive ambient temperature return typed refusals.
+  dcl/dRe, dcd/dRe)`. Stopped rotor in nonzero forward axial flow
+  (`Omega == 0, V_rel > 0`) evaluates the exact axial-only blade-element
+  momentum limit (`phi = pi/2`, `alpha = beta - pi/2`, `dT = -B q c cd <= 0`,
+  start-up torque `dQ = B q c cl r`, continuous as `Omega -> 0+`), delegating
+  incidence and Reynolds admission to the section law (narrow attached-only
+  polars refuse with `station-section-domain`; excessive solidity refuses at
+  `a > 0.4`), while still air (`Omega == 0, V_rel == 0`) yields zero loads and
+  decays stored wake via `step_held`. Reversed blade spin (`Omega < 0`),
+  reversed incident relative flow (`V_rel < 0`), excessive braking induction
+  (`a > 0.4`), and non-positive ambient temperature return typed refusals.
 - **Validated oracle:** Registered in `data/validation/component_oracles.json`
   (`closed_form`, hover thrust step vs analytic `tanh` coupled to a rotational
   `Mass` on `fs_system::System`, expected order 2).

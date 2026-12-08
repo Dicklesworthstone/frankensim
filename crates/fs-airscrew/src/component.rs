@@ -335,12 +335,7 @@ impl<R: RotorInput> RotorComponent<R> {
         dt_s: f64,
         cx: &Cx<'_>,
     ) -> Result<(f64, f64, f64, f64), RotorComponentError> {
-        if omega == 0.0 {
-            if v_rel > 0.0 {
-                return Err(RotorComponentError::Invalid(
-                    "stopped rotor (Omega == 0) in nonzero axial flow is outside rotating actuator-disk domain",
-                ));
-            }
+        if omega == 0.0 && v_rel == 0.0 {
             let step = self.inflow.step_held(v_old, 0.0, 0.0, dt_s)?;
             return Ok((step.induced_mps, step.midpoint_induced_mps, 0.0, 0.0));
         }
@@ -499,18 +494,20 @@ impl<R: RotorInput> RotorComponent<R> {
         omega: f64,
         cx: &Cx<'_>,
     ) -> Result<(f64, f64, f64), RotorComponentError> {
-        if omega == 0.0 {
-            if v_rel > 0.0 {
-                return Err(RotorComponentError::Invalid(
-                    "stopped rotor (Omega == 0) in nonzero axial flow is outside rotating actuator-disk domain",
-                ));
-            }
+        if omega == 0.0 && v_rel == 0.0 {
             return Ok((0.0, 0.0, 0.0));
         }
         let rotor = self.input.geometry();
         let rho = self.inflow.density_kg_m3();
         let root_radius = self.root_radius_ratio() * rotor.radius_m;
-        let mut warm = 0.1 * v_rel.max(1.0);
+        // For a stopped rotor in forward axial flow, thrust is purely braking drag (T <= 0),
+        // so every admitted station root satisfies w <= 0; start on the braking side at 0.0
+        // (while keeping 0.1 * max(v_rel, 1.0) for omega > 0 for 0-ULP parity with bemt_solve).
+        let mut warm = if omega == 0.0 {
+            0.0
+        } else {
+            0.1 * v_rel.max(1.0)
+        };
         let mut thrust_n = 0.0_f64;
         let mut torque_nm = 0.0_f64;
         let mut w_weighted = 0.0_f64;
@@ -619,8 +616,8 @@ impl<R: RotorInput> Component for RotorComponent<R> {
         //   shaft: receives -Omega, returns -Q  => power in = +Q * Omega
         //   mount: receives -v_axial, returns +T => power in = -T * v_axial
         //   wind:  receives +v_wind, returns -T  => power in = -T * v_wind
-        let omega = -inputs[0];
-        let v_axial = -inputs[1];
+        let omega = if inputs[0] == 0.0 { 0.0 } else { -inputs[0] };
+        let v_axial = if inputs[1] == 0.0 { 0.0 } else { -inputs[1] };
         let v_wind = inputs[2];
         let v_rel = v_axial + v_wind;
         let t_amb = inputs[3];

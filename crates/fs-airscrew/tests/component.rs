@@ -237,16 +237,7 @@ fn rotor_component_conformance_zero_alloc_and_state_codec() {
             dyn_comp.propose(&dyn_state, 0.01, &[-40.0, 0.0, 0.0, 0.0], &mut next, &mut out, cx),
             Err(RotorComponentError::TemperatureOutOfDomain(_))
         ));
-        // Stopped rotor in nonzero axial flow refuses in both modes (matches bemt_solve /
-        // UniformAxialInflow::evaluate), while still air (Omega=0, V_rel=0) decays wake energy.
-        assert!(matches!(
-            dyn_comp.propose(&dyn_state, 0.01, &[0.0, -5.0, 0.0, T_AMB_K], &mut next, &mut out, cx),
-            Err(RotorComponentError::Invalid(_))
-        ));
-        assert!(matches!(
-            qs_comp.propose(&qs_state, 0.01, &[0.0, -5.0, 0.0, T_AMB_K], &mut next, &mut out, cx),
-            Err(RotorComponentError::Invalid(_))
-        ));
+        // Still air (Omega=0, V_rel=0) decays stored wake energy with zero blade loads.
         let decay = dyn_comp
             .propose(&dyn_state, 0.05, &[0.0, 0.0, 0.0, T_AMB_K], &mut next, &mut out, cx)
             .expect("still-air wake decay must succeed");
@@ -487,4 +478,314 @@ fn propulsive_efficiency_never_exceeds_ideal_momentum_bound_across_advance_ratio
             );
         }
     }
+}
+
+struct NarrowAttachedRotor {
+    rotor: Rotor,
+    max_alpha_rad: f64,
+}
+
+impl RotorInput for NarrowAttachedRotor {
+    fn geometry(&self) -> &Rotor {
+        &self.rotor
+    }
+
+    fn section_cl_cd(
+        &self,
+        _station_index: usize,
+        alpha_rad: f64,
+        _density_kg_m3: f64,
+        _relative_speed_mps: f64,
+    ) -> Result<(f64, f64), fs_airfoil::Refusal> {
+        if alpha_rad.abs() > self.max_alpha_rad {
+            return Err(fs_airfoil::Refusal {
+                code: "alpha-out-of-domain",
+                message: format!("incidence {alpha_rad:.4} rad outside attached polar domain"),
+                ranked_repairs: vec!["provide a full-circle post-stall section polar".into()],
+            });
+        }
+        Ok((2.0 * PI * alpha_rad, 0.012 + 0.5 * alpha_rad * alpha_rad))
+    }
+}
+
+struct ConstantCoeffRotor {
+    rotor: Rotor,
+    cl: f64,
+    cd: f64,
+}
+
+impl RotorInput for ConstantCoeffRotor {
+    fn geometry(&self) -> &Rotor {
+        &self.rotor
+    }
+
+    fn section_cl_cd(
+        &self,
+        _station_index: usize,
+        _alpha_rad: f64,
+        _density_kg_m3: f64,
+        _relative_speed_mps: f64,
+    ) -> Result<(f64, f64), fs_airfoil::Refusal> {
+        Ok((self.cl, self.cd))
+    }
+}
+
+#[test]
+fn stopped_rotor_in_axial_flow_gives_exact_drag_startup_torque_and_continuity() {
+    let rotor = sample_rotor();
+    let dyn_comp = RotorComponent::dynamic_inflow(rotor.clone(), RHO).expect("dynamic rotor");
+    let qs_comp = RotorComponent::quasi_steady(rotor.clone(), RHO).expect("quasi-steady rotor");
+    let v_rel = 6.0_f64;
+    let dt = 1.0 / 120.0;
+    let inputs_zero = [0.0, -v_rel, 0.0, T_AMB_K];
+    let inputs_eps = [-1.0e-6, -v_rel, 0.0, T_AMB_K];
+
+    // 1. Full conformance + zero-alloc at Omega == 0, V_rel == 6 m/s (1st/2nd law included).
+    let dyn_state = RotorInflowState::new(0.0);
+    let dyn_stale = RotorInflowState::new(1.5);
+    let qs_state = RotorInflowState::default();
+    let qs_stale = RotorInflowState::new(1.5);
+    with_cx(|cx| {
+        let dyn_case = Case {
+            state: &dyn_state,
+            stale: &dyn_stale,
+            dt_s: dt,
+            inputs: &inputs_zero,
+        };
+        let qs_case = Case {
+            state: &qs_state,
+            stale: &qs_stale,
+            dt_s: dt,
+            inputs: &inputs_zero,
+        };
+        check_component(&dyn_comp, &dyn_case, cx).expect("dynamic stopped-rotor conformance");
+        check_zero_alloc_propose(&dyn_comp, &dyn_case, 2, 10, |f| allocations_of(f), cx)
+            .expect("dynamic stopped-rotor zero-alloc");
+        check_component(&qs_comp, &qs_case, cx).expect("quasi-steady stopped-rotor conformance");
+        check_zero_alloc_propose(&qs_comp, &qs_case, 2, 10, |f| allocations_of(f), cx)
+            .expect("quasi-steady stopped-rotor zero-alloc");
+
+        // 2. DynamicInflow: negative axial thrust (drag), negative resisting Q (positive
+        // windmilling start-up torque -Q > 0 on positive-pitch blades), exact midpoint
+        // balance, positive dissipation, and smooth continuity from Omega -> 0+.
+        let mut st_dyn = dyn_state;
+        let mut out_dyn = [0.0; 7];
+        let prop = dyn_comp
+            .propose(&dyn_state, dt, &inputs_zero, &mut st_dyn, &mut out_dyn, cx)
+            .expect("dynamic stopped-rotor step");
+        let fs_ports::component::Proposal::Step(rcpt) = prop else {
+            panic!("expected accepted stopped-rotor step");
+        };
+        let t_dyn = out_dyn[4];
+        let q_dyn = out_dyn[5];
+        assert!(t_dyn < 0.0, "expected axial braking drag T < 0, got {t_dyn}");
+        assert!(
+            q_dyn < 0.0 && out_dyn[0] > 0.0,
+            "expected positive windmilling start-up torque (-Q > 0) for beta > 0, got Q={q_dyn}"
+        );
+        assert!(
+            st_dyn.induced_mps < 0.0 && st_dyn.induced_mps > -0.4 * v_rel,
+            "expected braking induction in (-0.4*V, 0), got {}",
+            st_dyn.induced_mps
+        );
+        assert!(rcpt.dissipated_j > 0.0 && rcpt.entropy_generated_j_per_k > 0.0);
+
+        // Exact independent blade-element integral at v_mid (phi = pi/2, alpha = beta - pi/2).
+        let v_mid = 0.5 * st_dyn.induced_mps;
+        let u_ax = v_rel + v_mid;
+        let q_dyn_pa = 0.5 * RHO * u_ax * u_ax;
+        let mut ref_t = 0.0;
+        let mut ref_q = 0.0;
+        for (i, st) in rotor.stations.iter().enumerate() {
+            let alpha = st.beta_rad - core::f64::consts::FRAC_PI_2;
+            let (cl, cd) = rotor.section_cl_cd(i, alpha, RHO, u_ax).unwrap();
+            let low = if i == 0 {
+                rotor.stations[0].r_over_r * 0.8
+            } else {
+                0.5 * (rotor.stations[i - 1].r_over_r + st.r_over_r)
+            };
+            let high = if i + 1 == rotor.stations.len() {
+                1.0
+            } else {
+                0.5 * (st.r_over_r + rotor.stations[i + 1].r_over_r)
+            };
+            let dr = (high - low) * rotor.radius_m;
+            let r = st.r_over_r * rotor.radius_m;
+            ref_t -= q_dyn_pa * st.chord_m * cd * f64::from(rotor.n_blades) * dr;
+            ref_q += q_dyn_pa * st.chord_m * cl * f64::from(rotor.n_blades) * r * dr;
+        }
+        assert!((t_dyn - ref_t).abs() < 1.0e-12 * ref_t.abs().max(1.0));
+        assert!((q_dyn - ref_q).abs() < 1.0e-12 * ref_q.abs().max(1.0));
+        let m_a = dyn_comp.inflow().apparent_mass_kg();
+        let k_mom = 2.0 * RHO * dyn_comp.inflow().area_m2();
+        let mid_res = (2.0 * m_a / dt) * v_mid + k_mom * v_mid * u_ax - ref_t;
+        let mid_scale = (ref_t.abs() + 2.0 * m_a / dt).max(1.0);
+        assert!(
+            mid_res.abs() < 1.0e-12 * mid_scale,
+            "midpoint residual {mid_res:.3e} (rel {:.3e})",
+            mid_res.abs() / mid_scale
+        );
+
+        // Continuity as Omega -> 0+ in both DynamicInflow and QuasiSteady.
+        let mut st_eps = dyn_state;
+        let mut out_eps = [0.0; 7];
+        dyn_comp
+            .propose(&dyn_state, dt, &inputs_eps, &mut st_eps, &mut out_eps, cx)
+            .expect("dynamic omega=1e-6 step");
+        assert!((t_dyn - out_eps[4]).abs() <= 1.0e-6 * t_dyn.abs());
+        assert!((q_dyn - out_eps[5]).abs() <= 1.0e-6 * q_dyn.abs());
+        assert!((st_dyn.induced_mps - st_eps.induced_mps).abs() <= 1.0e-6 * st_dyn.induced_mps.abs());
+
+        let mut st_qs = qs_state;
+        let mut out_qs = [0.0; 7];
+        let mut out_qs_eps = [0.0; 7];
+        qs_comp
+            .propose(&qs_state, dt, &inputs_zero, &mut st_qs, &mut out_qs, cx)
+            .expect("quasi-steady stopped-rotor step");
+        qs_comp
+            .propose(&qs_state, dt, &inputs_eps, &mut st_qs, &mut out_qs_eps, cx)
+            .expect("quasi-steady omega=1e-6 step");
+        assert!(out_qs[4] < 0.0 && out_qs[5] < 0.0 && out_qs[6] < 0.0);
+        assert!((out_qs[4] - out_qs_eps[4]).abs() <= 1.0e-6 * out_qs[4].abs());
+        assert!((out_qs[5] - out_qs_eps[5]).abs() <= 1.0e-6 * out_qs[5].abs());
+
+        // -0.0 and +0.0 shaft flow inputs must be bit-identical.
+        let mut st_neg0 = dyn_state;
+        let mut out_neg0 = [0.0; 7];
+        dyn_comp
+            .propose(&dyn_state, dt, &[-0.0, -v_rel, 0.0, T_AMB_K], &mut st_neg0, &mut out_neg0, cx)
+            .expect("dynamic -0.0 shaft input");
+        assert_eq!(st_neg0.induced_mps.to_bits(), st_dyn.induced_mps.to_bits());
+        assert_eq!(out_neg0[4].to_bits(), out_dyn[4].to_bits());
+        assert_eq!(out_neg0[5].to_bits(), out_dyn[5].to_bits());
+
+        // 3. Exact cos(pi/2) == 0 trigonometric limit: symmetric drag-only blade yields exact
+        // zero torque (0.0), and zero-drag blade yields exact zero thrust (0.0).
+        let drag_only = RotorComponent::quasi_steady(
+            ConstantCoeffRotor {
+                rotor: rotor.clone(),
+                cl: 0.0,
+                cd: 1.98,
+            },
+            RHO,
+        )
+        .unwrap();
+        let mut out_do = [0.0; 7];
+        drag_only
+            .propose(&qs_state, dt, &inputs_zero, &mut st_qs, &mut out_do, cx)
+            .unwrap();
+        assert!(out_do[4] < 0.0);
+        assert_eq!(out_do[5], 0.0, "drag-only stopped blade must produce exact zero torque");
+
+        let zero_drag = RotorComponent::quasi_steady(
+            ConstantCoeffRotor {
+                rotor: rotor.clone(),
+                cl: -0.75,
+                cd: 0.0,
+            },
+            RHO,
+        )
+        .unwrap();
+        let mut out_zd = [0.0; 7];
+        zero_drag
+            .propose(&qs_state, dt, &inputs_zero, &mut st_qs, &mut out_zd, cx)
+            .unwrap();
+        assert_eq!(out_zd[4], 0.0, "zero-drag stopped blade must produce exact zero thrust");
+        assert_eq!(out_zd[6], 0.0, "zero-drag stopped blade must produce exact zero induction");
+        assert!(out_zd[5] < 0.0);
+
+        // 4. Narrow attached-only polar still refuses honestly via station-section-domain.
+        let narrow = NarrowAttachedRotor {
+            rotor: rotor.clone(),
+            max_alpha_rad: 0.30,
+        };
+        let narrow_dyn = RotorComponent::dynamic_inflow(narrow, RHO).unwrap();
+        let narrow_qs = RotorComponent::quasi_steady(
+            NarrowAttachedRotor {
+                rotor: rotor.clone(),
+                max_alpha_rad: 0.30,
+            },
+            RHO,
+        )
+        .unwrap();
+        let mut out_err = [0.0; 7];
+        match narrow_dyn.propose(&dyn_state, dt, &inputs_zero, &mut st_dyn, &mut out_err, cx) {
+            Err(RotorComponentError::Refused(r)) => assert_eq!(r.code, "station-section-domain"),
+            other => panic!("expected station-section-domain refusal in dynamic mode, got {other:?}"),
+        }
+        match narrow_qs.propose(&qs_state, dt, &inputs_zero, &mut st_qs, &mut out_err, cx) {
+            Err(RotorComponentError::Refused(r)) => assert_eq!(r.code, "station-section-domain"),
+            other => panic!("expected station-section-domain refusal in quasi-steady mode, got {other:?}"),
+        }
+
+        // 5. Analytic braking momentum equilibrium across all stations of sample_rotor():
+        //    for constant cd = 1.98 at Omega == 0, k_i*(V+w_i)^2 = -(V+w_i)*w_i
+        //    => w_i* = -(k_i / (1 + k_i)) * V where k_i = B*c_i*cd/(8*pi*r_i*F_i).
+        let r_root = rotor.stations[0].r_over_r * 0.8 * rotor.radius_m;
+        let b_f64 = f64::from(rotor.n_blades);
+        let mut ref_t_do = 0.0;
+        let mut ref_w_num = 0.0;
+        let mut ref_span = 0.0;
+        for (i, st) in rotor.stations.iter().enumerate() {
+            let r = st.r_over_r * rotor.radius_m;
+            let f_tip = (2.0 / PI) * (-0.5 * b_f64 * (rotor.radius_m - r) / r).exp().acos();
+            let f_root = (2.0 / PI) * (-0.5 * b_f64 * (r - r_root) / r).exp().acos();
+            let prandtl = (f_tip * f_root).clamp(1.0e-3, 1.0);
+            let k_i = b_f64 * st.chord_m * 1.98 / (8.0 * PI * r * prandtl);
+            let w_star = -(k_i / (1.0 + k_i)) * v_rel;
+            let u_i = v_rel + w_star;
+            let low = if i == 0 {
+                rotor.stations[0].r_over_r * 0.8
+            } else {
+                0.5 * (rotor.stations[i - 1].r_over_r + st.r_over_r)
+            };
+            let high = if i + 1 == rotor.stations.len() {
+                1.0
+            } else {
+                0.5 * (st.r_over_r + rotor.stations[i + 1].r_over_r)
+            };
+            let dr = (high - low) * rotor.radius_m;
+            ref_t_do -= 0.5 * RHO * u_i * u_i * st.chord_m * 1.98 * b_f64 * dr;
+            ref_w_num += w_star * dr;
+            ref_span += dr;
+        }
+        assert!((out_do[4] - ref_t_do).abs() < 1.0e-9 * ref_t_do.abs());
+        assert!((out_do[6] - ref_w_num / ref_span).abs() < 1.0e-9);
+
+        // 6. Extreme drag solidity pushing braking induction past a = 0.4 refuses honestly.
+        let mut dense_rotor = rotor;
+        dense_rotor.n_blades = 8;
+        let bluff_qs = RotorComponent::quasi_steady(
+            ConstantCoeffRotor {
+                rotor: dense_rotor.clone(),
+                cl: 0.0,
+                cd: 8.0,
+            },
+            RHO,
+        )
+        .unwrap();
+        match bluff_qs.propose(&qs_state, dt, &inputs_zero, &mut st_qs, &mut out_err, cx) {
+            Err(RotorComponentError::Refused(r)) => assert!(
+                matches!(r.code, "station-wake-domain" | "station-did-not-converge"),
+                "unexpected refusal code {}",
+                r.code
+            ),
+            other => panic!("expected wake-domain/nonconvergence refusal for high-solidity drag, got {other:?}"),
+        }
+        let bluff_dyn = RotorComponent::dynamic_inflow(
+            ConstantCoeffRotor {
+                rotor: dense_rotor,
+                cl: 0.0,
+                cd: 8.0,
+            },
+            RHO,
+        )
+        .unwrap();
+        assert!(
+            bluff_dyn
+                .propose(&dyn_state, 10.0, &inputs_zero, &mut st_dyn, &mut out_err, cx)
+                .is_err(),
+            "high-solidity dynamic stopped rotor exceeding a=0.4 must refuse"
+        );
+    });
 }
