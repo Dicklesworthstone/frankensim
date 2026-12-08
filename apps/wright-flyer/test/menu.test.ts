@@ -153,8 +153,9 @@ test("origin table labels core, scripted, display-only, and unavailable subsyste
   for (const required of ["core solve", "scripted", "display only", "unavailable"] as const) {
     assert.ok(classes.has(required), `origin table covers ${required}`);
   }
-  assert.match(NOT_MODELLED_NOTE, /ground effect/i);
-  assert.match(NOT_MODELLED_NOTE, /skid contact/i);
+  assert.match(NOT_MODELLED_NOTE, /added mass/i);
+  assert.match(NOT_MODELLED_NOTE, /structural impact/i);
+  assert.match(NOT_MODELLED_NOTE, /zero-airspeed/i);
   assert.ok(
     ORIGIN_ROWS.some(
       (r) => /attract|demo=1/i.test(r.part) && r.origin === "scripted" && /kinematic illustration/i.test(r.detail),

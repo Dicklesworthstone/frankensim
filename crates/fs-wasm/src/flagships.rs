@@ -1975,6 +1975,15 @@ const RATE: Dims = Dims([0, 0, -1, 0, 0, 0]);
 /// 48 seeds refused, 0.001 one, and this value none.
 const FRAME_KT_S0: f64 = 7.0e-4;
 
+/// Declared interstory drift-ratio threshold `[m/m]` for both Stage 4 seismic
+/// fragility and Stage 5 CVaR mass-minimization: Hazus-MH 2.1 Advanced
+/// Engineering Building Module (AEBM) Technical Manual, Table 6.3, median
+/// threshold of the Slight structural damage state for a low-rise
+/// reinforced-concrete moment frame (`C1L`, High / Moderate / Low Code;
+/// Pre-Code is `0.004`). Chosen independently of ensemble output (bead
+/// `frankensim-rc-1109-root-3gc12.4`, Operating Rule 2).
+const FRAME_DRIFT_LIMIT_RATIO: f64 = 0.005;
+
 /// Build the seismic ensemble (Kanai–Tajimi), sized for interactivity.
 fn frame_ensemble(seed: u32, members: u32, duration: f64, dt: f64) -> StochasticEnsemble {
     StochasticEnsemble {
@@ -2127,28 +2136,8 @@ pub fn run_frame(seed: u32) -> Vec<f64> {
     let peak = fs_frame::peak_drift(&xs, base.h);
     let vy = vs.iter().fold(0.0f64, |m, &v| m.max(v.abs()));
 
-    // choose a drift_limit at the median member peak drift so p_hat ∈ (0,1)
-    // (a thinned pre-pass — every third member — keeps this cheap).
     let history_limits = fs_frame::HistoryLimits::new(ag.len(), 30, 1e-12, 1.0);
-    let mut peaks = Vec::new();
-    for member in (0..members).step_by(3) {
-        let Ok(record) = ensemble.realize(member) else {
-            return frame_nan_body(seed);
-        };
-        let Ok(response) = fs_frame::StoryFrame::new(base).run_from_time_zero(
-            fs_frame::GroundMotion::new(&record.values, dt),
-            history_limits,
-        ) else {
-            return frame_nan_body(seed);
-        };
-        peaks.push(response.peak_abs_displacement_m / base.h);
-    }
-    peaks.sort_by(f64::total_cmp);
-    let drift_limit = if peaks.is_empty() {
-        base.h * 0.01
-    } else {
-        peaks[peaks.len() / 2]
-    };
+    let drift_limit = FRAME_DRIFT_LIMIT_RATIO;
 
     // ---- STAGE 4: FRAGILITY (real e-stopped anytime CS + MLMC) ----------
     let (alpha, margin) = (0.1f64, 0.30f64);
@@ -2206,17 +2195,12 @@ pub fn run_frame(seed: u32) -> Vec<f64> {
             _ => return frame_nan_body(seed),
         }
     }
-    // feasible limit: the CVaR at scale 1.0 (guarantees cvar_at(4.0) ≤ limit).
-    let cvar_at_1 = cvar_curve
-        .iter()
-        .find(|(s, _)| (*s - 1.0).abs() < 1e-9)
-        .map_or(f64::NAN, |&(_, c)| c);
     let cvar_at_4 = cvar_curve
         .iter()
         .find(|(s, _)| (*s - 4.0).abs() < 1e-9)
         .map_or(f64::NAN, |&(_, c)| c);
-    let limit = cvar_at_1 * 1.0001;
-    let design = if limit.is_finite() && cvar_at_4.is_finite() && cvar_at_4 <= limit {
+    let limit = FRAME_DRIFT_LIMIT_RATIO;
+    let design = if cvar_at_4.is_finite() && cvar_at_4 <= limit {
         fs_frame::try_cvar_mass_min(&ens_cvar, base, beta, limit, &cvar_catalog).ok()
     } else {
         None
@@ -3821,8 +3805,19 @@ mod tests {
         assert!(optimality[2].is_finite() && optimality[3].is_finite());
         assert!(optimality[2] > 0.0 && optimality[2] <= optimality[3]);
         assert_eq!(all_pass, 1.0, "sizing all_pass");
-        assert!(p_hat > 0.0 && p_hat < 1.0, "fragility p_hat {p_hat}");
-        assert!(members_used < 48.0, "members_used {members_used}");
+        let drift_limit = v[off_fragility + 7];
+        assert_eq!(
+            drift_limit, FRAME_DRIFT_LIMIT_RATIO,
+            "fragility drift_limit must equal declared Hazus-MH 2.1 C1L Slight ratio"
+        );
+        assert!(
+            p_hat.is_finite() && (0.0..=1.0).contains(&p_hat),
+            "fragility p_hat {p_hat}"
+        );
+        assert!(
+            (1.0..=48.0).contains(&members_used),
+            "members_used {members_used}"
+        );
         assert_eq!(v[off_fragility + 10], 1.0, "original-spectrum level count");
         let off_history = v[5] as usize;
         let history_samples = v[off_history + 2] as usize;
@@ -3859,26 +3854,45 @@ mod tests {
         let beta = v[off_cvar + 7];
         let cvar_curve_len = v[off_cvar + 8] as usize;
         let cvar_cat_len = v[off_cvar + 9] as usize;
-        assert!(
-            scale_star.is_finite() && scale_star > 0.0,
-            "scale_star {scale_star}"
+        assert_eq!(
+            limit, FRAME_DRIFT_LIMIT_RATIO,
+            "CVaR design limit must equal declared Hazus-MH 2.1 C1L Slight ratio"
         );
-        assert!(
-            scale_snapped.is_finite() && scale_snapped >= scale_star,
-            "scale_snapped {scale_snapped}"
-        );
-        assert!(
-            cvar_star.is_finite() && cvar_star > 0.0,
-            "cvar_star {cvar_star}"
-        );
-        assert!(
-            cvar_snapped.is_finite() && cvar_snapped <= limit,
-            "cvar_snapped {cvar_snapped} <= limit {limit}"
-        );
-        assert!(mass.is_finite() && mass > 0.0, "mass {mass}");
         assert_eq!(beta, 0.9, "beta");
         assert_eq!(cvar_curve_len, 7, "cvar_curve_len");
         assert_eq!(cvar_cat_len, 7, "cvar_cat_len");
+        let curve_start = off_cvar + 10 + cvar_cat_len;
+        let max_scale_cvar = v[curve_start + 2 * (cvar_curve_len - 1) + 1];
+        assert!(max_scale_cvar.is_finite() && max_scale_cvar > 0.0);
+        if max_scale_cvar <= limit {
+            assert!(
+                scale_star.is_finite() && scale_star > 0.0,
+                "scale_star {scale_star}"
+            );
+            assert!(
+                scale_snapped.is_finite() && scale_snapped >= scale_star,
+                "scale_snapped {scale_snapped}"
+            );
+            assert!(
+                cvar_star.is_finite() && cvar_star > 0.0,
+                "cvar_star {cvar_star}"
+            );
+            assert!(
+                cvar_snapped.is_finite() && cvar_snapped <= limit,
+                "cvar_snapped {cvar_snapped} <= limit {limit}"
+            );
+            assert!(mass.is_finite() && mass > 0.0, "mass {mass}");
+        } else {
+            assert!(scale_star.is_nan(), "infeasible catalog must report NaN scale_star");
+            assert!(scale_snapped.is_nan(), "infeasible catalog must report NaN scale_snapped");
+        }
+
+        // Seed independence proof: the threshold never adapts to ensemble outputs.
+        let other = run_frame(1);
+        let other_frag = other[6] as usize;
+        let other_cvar = other[7] as usize;
+        assert_eq!(other[other_frag + 7], FRAME_DRIFT_LIMIT_RATIO);
+        assert_eq!(other[other_cvar + 4], FRAME_DRIFT_LIMIT_RATIO);
     }
 
     #[test]

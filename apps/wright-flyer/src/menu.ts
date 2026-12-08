@@ -135,19 +135,26 @@ export const ORIGIN_ROWS: readonly {
   readonly detail: string;
 }[] = [
   {
-    part: "Flight, wing & canard VLM, propellers, gusts",
+    part: "6-DOF flight body, lifting surfaces, ground effect & twin rotors",
     origin: "core solve",
-    detail: "fs-flyer, fs-wing, fs-airscrew, fs-atmo (free air; reduced roll/yaw without sideslip)",
+    detail:
+      "fs-mbd RigidBody, fs-wing LiftingSurfaceComponent (WorldGroundPlane vortex images, 3-D Kutta–Joukowski adverse yaw), 2x fs-airscrew RotorComponent (dynamic inflow), fs-material moist air, fs-atmo OU gusts, composed on fs-system",
   },
   {
-    part: "Rudder gain, engine rating & landing thresholds",
+    part: "Launch monorail truck, ash-skid sand contact & parasite drag",
+    origin: "in-app model",
+    detail:
+      "FlyerRailSkidContactComponent & AirframeParasiteDrag in crates/fs-flyer-wasm (unilateral contact, regularized Coulomb friction, catapult weight potential, OpenLoopDesign drag ledger) routed into fs-system",
+  },
+  {
+    part: "Optional pitch damper assist",
     origin: "scripted",
-    detail: "66 N·m/rad rudder estimate, 8948 W @ 1025 rpm rating, height=0 GroundContact stop",
+    detail: "Fixed-gain PD canard damper on the signal port (off in authentic mode)",
   },
   {
     part: "Player controls",
     origin: "in-app model",
-    detail: "Keys/gamepad mapped to ±220 N canard lever and ±0.148 rad warp with slew limits",
+    detail: "Keys/gamepad mapped to ±30 deg canard stop and ±0.148 rad warp with slew limits",
   },
   {
     part: "Field instruments (tracers, eigenmodes, glyphs)",
@@ -172,4 +179,4 @@ export const ORIGIN_ROWS: readonly {
 ];
 
 export const NOT_MODELLED_NOTE =
-  "Not modelled: ground effect (free-air VLM), added mass, sideslip/banked translation, skid contact on landing.";
+  "Not modelled: air-density lapse with altitude, two-way wing-to-disk downwash feedback, zero-airspeed bluff drag (V_air=0 refuses), added mass, structural impact or wingtip/canard strike.";
