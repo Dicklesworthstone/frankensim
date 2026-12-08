@@ -3811,13 +3811,11 @@ mod tests {
             "fragility drift_limit must equal declared Hazus-MH 2.1 C1L Slight ratio"
         );
         assert!(
-            p_hat.is_finite() && (0.0..=1.0).contains(&p_hat),
-            "fragility p_hat {p_hat}"
+            p_hat > 0.0 && p_hat < 1.0,
+            "fragility p_hat {p_hat} against declared 0.005 limit"
         );
-        assert!(
-            (1.0..=48.0).contains(&members_used),
-            "members_used {members_used}"
-        );
+        assert!(members_used < 48.0, "members_used {members_used}");
+        assert_eq!(stopped_early, 1.0, "seed 90210 e-stops before 48 members");
         assert_eq!(v[off_fragility + 10], 1.0, "original-spectrum level count");
         let off_history = v[5] as usize;
         let history_samples = v[off_history + 2] as usize;
@@ -3863,6 +3861,10 @@ mod tests {
         assert_eq!(cvar_cat_len, 7, "cvar_cat_len");
         let curve_start = off_cvar + 10 + cvar_cat_len;
         let max_scale_cvar = v[curve_start + 2 * (cvar_curve_len - 1) + 1];
+        eprintln!(
+            "frame cvar: scale_star={scale_star} scale_snapped={scale_snapped} \
+             cvar_star={cvar_star} cvar_snapped={cvar_snapped} max_scale_cvar={max_scale_cvar} limit={limit}"
+        );
         assert!(max_scale_cvar.is_finite() && max_scale_cvar > 0.0);
         if max_scale_cvar <= limit {
             assert!(
@@ -3888,11 +3890,13 @@ mod tests {
         }
 
         // Seed independence proof: the threshold never adapts to ensemble outputs.
-        let other = run_frame(1);
-        let other_frag = other[6] as usize;
-        let other_cvar = other[7] as usize;
-        assert_eq!(other[other_frag + 7], FRAME_DRIFT_LIMIT_RATIO);
-        assert_eq!(other[other_cvar + 4], FRAME_DRIFT_LIMIT_RATIO);
+        for seed in [1u32, 42] {
+            let other = run_frame(seed);
+            let other_frag = other[6] as usize;
+            let other_cvar = other[7] as usize;
+            assert_eq!(other[other_frag + 7], FRAME_DRIFT_LIMIT_RATIO, "seed {seed} frag limit");
+            assert_eq!(other[other_cvar + 4], FRAME_DRIFT_LIMIT_RATIO, "seed {seed} cvar limit");
+        }
     }
 
     #[test]

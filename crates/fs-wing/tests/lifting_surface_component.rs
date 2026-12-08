@@ -1159,5 +1159,22 @@ fn world_ground_plane_matches_static_image_tangent_and_zero_alloc() {
             comp_world.jvp(&s_dyn, 0.02, &inputs_dyn, &d_in, &mut d_out, cx).unwrap();
         });
         assert_eq!(jvp_allocs, 0, "warm jvp must not heap-allocate");
+
+        // Post-checkpoint restore must pre-size dynamic ground buffers so even the
+        // very first propose (no warmup calls) performs zero heap allocations.
+        let mut encoded = Vec::new();
+        assert!(comp_world.encode_state(&s_dyn, &mut encoded));
+        let restored = comp_world.decode_state(&encoded).expect("decode world ground state");
+        let mut restored_next = restored.clone();
+        let mut restored_out = [0.0; 14];
+        let first_restore_allocs = measure_allocs(&mut || {
+            comp_world
+                .propose(&restored, 0.02, &inputs_dyn, &mut restored_next, &mut restored_out, cx)
+                .unwrap();
+        });
+        assert_eq!(
+            first_restore_allocs, 0,
+            "first propose after decode_state must not heap-allocate"
+        );
     });
 }

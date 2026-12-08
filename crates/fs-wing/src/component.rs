@@ -1976,7 +1976,10 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
             }
             gamma.push(g);
         }
-        let workspace = LiftingSurfaceWorkspace::new(self.panels.len(), n_s).ok()?;
+        let mut workspace = LiftingSurfaceWorkspace::new(self.panels.len(), n_s).ok()?;
+        if self.world_ground.is_some() {
+            workspace.ensure_dyn_ground(self.panels.len(), n_s);
+        }
         Some(LiftingSurfaceState {
             position_world: pos,
             orientation: ori,
