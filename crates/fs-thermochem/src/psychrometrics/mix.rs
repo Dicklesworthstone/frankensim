@@ -65,6 +65,7 @@ pub fn mix(
     if a.mode != b.mode {
         return Err(PsyError::ModeMismatch);
     }
+    super::admit_mode(a.mode)?;
     if !a.pressure_pa.is_finite() || !b.pressure_pa.is_finite() {
         return Err(PsyError::NonFinite);
     }
@@ -231,6 +232,8 @@ mod tests {
         b.pressure_pa = f64::NAN;
         assert_eq!(mix(&a, 1.0, &b, 1.0), Err(PsyError::NonFinite));
         assert_eq!(mix(&b, 1.0, &b, 1.0), Err(PsyError::NonFinite));
+        b.mode = Mode::Rp1485;
+        assert_eq!(mix(&b, 1.0, &b, 1.0), Err(PsyError::Rp1485Unavailable));
     }
 
     #[test]

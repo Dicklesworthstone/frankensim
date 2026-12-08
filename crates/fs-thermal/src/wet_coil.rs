@@ -273,12 +273,15 @@ fn phase_admitted<P: MoistAirProperties>(
     t: f64,
     w: f64,
 ) -> Result<bool, CoilError<P::Error>> {
-    Ok(
-        match props.saturated_gas(t).map_err(CoilError::Properties)? {
-            Some(s) => w <= s.humidity_ratio + 64.0 * f64::EPSILON * w.max(s.humidity_ratio),
-            None => true,
-        },
-    )
+    match props.saturated_gas(t).map_err(CoilError::Properties)? {
+        Some(s) => {
+            if !s.humidity_ratio.is_finite() || s.humidity_ratio < 0.0 {
+                return Err(CoilError::InvalidInput("saturated humidity ratio"));
+            }
+            Ok(w <= s.humidity_ratio + 64.0 * f64::EPSILON * w.max(s.humidity_ratio))
+        }
+        None => Ok(true),
+    }
 }
 impl<P: MoistAirProperties> Problem<'_, P> {
     fn film(&self, h: f64, w: f64, water: f64) -> TrialResult<Film, P::Error> {
@@ -291,6 +294,11 @@ impl<P: MoistAirProperties> Problem<'_, P> {
             return Err(TrialError::Hot);
         }
         let t = self.props.gas_temperature(h, w).map_err(fail)?;
+        if !t.is_finite() {
+            return Err(TrialError::Failed(CoilError::InvalidInput(
+                "gas temperature",
+            )));
+        }
         if water > t + guard {
             return Err(TrialError::Hot);
         }
@@ -342,37 +350,77 @@ impl<P: MoistAirProperties> Problem<'_, P> {
         // film law as the finite-conductance limit.
         if self.uw.is_infinite() {
             let s = saturation.expect("wet branch has finite saturation");
+            let heat = coefficient * (h - s.enthalpy_j_per_kg_dry_air);
+            let mass = coefficient * (w - s.humidity_ratio);
+            let hc = self.props.condensate_enthalpy(water).map_err(fail)?;
+            if !heat.is_finite() || !mass.is_finite() || !hc.is_finite() {
+                return Err(TrialError::Failed(CoilError::SurfaceDidNotConverge));
+            }
             return Ok(Film {
-                heat_from_air: coefficient * (h - s.enthalpy_j_per_kg_dry_air),
-                condensate: coefficient * (w - s.humidity_ratio),
-                condensate_h: self.props.condensate_enthalpy(water).map_err(fail)?,
+                heat_from_air: heat,
+                condensate: mass,
+                condensate_h: hc,
                 surface: water,
                 wet: true,
             });
         }
+        if dry_surface > t {
+            let (film, residual) = evaluate(dry_surface)?;
+            let scale = film.heat_from_air.abs() + (self.uw * (dry_surface - water)).abs() + 1.0;
+            if residual.is_finite() && residual.abs() <= 2e-12 * scale {
+                return Ok(film);
+            }
+            return Err(TrialError::Hot);
+        }
         let (mut lo, mut hi) = (dry_surface, t);
-        let (_, mut flo) = evaluate(lo)?;
-        let (_, mut fhi) = evaluate(hi)?;
-        for _ in 0..64 {
+        let (mut film_lo, mut flo) = evaluate(lo)?;
+        let (mut film_hi, mut fhi) = evaluate(hi)?;
+        if !flo.is_finite() || !fhi.is_finite() {
+            return Err(TrialError::Failed(CoilError::SurfaceDidNotConverge));
+        }
+        let scale_lo = film_lo.heat_from_air.abs() + (self.uw * (lo - water)).abs() + 1.0;
+        if flo.abs() <= 2e-12 * scale_lo {
+            return Ok(film_lo);
+        }
+        let pinch_roundoff =
+            256.0 * f64::EPSILON * coefficient * (h.abs() + (w * film_hi.condensate_h).abs());
+        let scale_hi = film_hi.heat_from_air.abs() + (self.uw * (hi - water)).abs() + 1.0;
+        if fhi.abs() <= (2e-12 * scale_hi).max(pinch_roundoff) {
+            return Ok(film_hi);
+        }
+        if flo < 0.0 || fhi > 0.0 {
+            return Err(TrialError::Failed(CoilError::SurfaceDidNotConverge));
+        }
+        let mut bisect_next = false;
+        for _ in 0..112 {
             let span = hi - lo;
             let secant = lo + span * (flo / (flo - fhi));
-            let mid = if secant > lo + 0.05 * span && secant < hi - 0.05 * span {
+            let mid = if !bisect_next && secant > lo + 0.05 * span && secant < hi - 0.05 * span {
                 secant
             } else {
                 lo.midpoint(hi)
             };
+            if mid == lo || mid == hi {
+                return Ok(if flo <= -fhi { film_lo } else { film_hi });
+            }
             let (film, residual) = evaluate(mid)?;
+            if !residual.is_finite() {
+                return Err(TrialError::Failed(CoilError::SurfaceDidNotConverge));
+            }
             let scale = film.heat_from_air.abs() + (self.uw * (mid - water)).abs() + 1.0;
-            if residual.abs() <= 2e-12 * scale || span <= 1e-10 {
+            if residual.abs() <= 2e-12 * scale {
                 return Ok(film);
             }
             if residual > 0.0 {
                 lo = mid;
                 flo = residual;
+                film_lo = film;
             } else {
                 hi = mid;
                 fhi = residual;
+                film_hi = film;
             }
+            bisect_next = (hi - lo) > 0.5 * span;
         }
         Err(TrialError::Failed(CoilError::SurfaceDidNotConverge))
     }
@@ -485,23 +533,47 @@ impl<P: MoistAirProperties> Problem<'_, P> {
                         * (self.m * (self.hin - fine[0])).abs().max(fine[2].abs()),
                 o.wet_fraction_tolerance,
             ];
-            let error = (0..4)
-                .map(|i| (fine[i] - coarse[i]).abs() / (15.0 * tolerances[i]))
-                .fold(0.0_f64, f64::max);
+            let error =
+                if fine.into_iter().all(f64::is_finite) && coarse.into_iter().all(f64::is_finite) {
+                    let mut max_err = 0.0_f64;
+                    for i in 0..4 {
+                        let ratio = (fine[i] - coarse[i]).abs() / (15.0 * tolerances[i]);
+                        if !ratio.is_finite() {
+                            max_err = f64::INFINITY;
+                            break;
+                        }
+                        if ratio > max_err {
+                            max_err = ratio;
+                        }
+                    }
+                    max_err
+                } else {
+                    f64::INFINITY
+                };
             if error <= 1.0 {
+                let reached_end = step >= 1.0 - x;
                 y = fine;
-                x += step;
+                x = if reached_end { 1.0 } else { x + step };
                 let factor = if error < 1.0 / 32.0 {
                     2.0
                 } else {
                     (0.9 * det::exp(-0.2 * det::ln(error))).clamp(0.2, 2.0)
                 };
-                step = (step * factor).min(1.0 - x);
+                let next_step = step * factor;
+                if x < 1.0 && (!next_step.is_finite() || next_step < 1e-12) {
+                    return Err(TrialError::Failed(CoilError::IntegrationDidNotConverge));
+                }
+                step = next_step.min(1.0 - x);
             } else {
-                step *= (0.8 * det::exp(-0.2 * det::ln(error))).clamp(0.1, 0.8);
-            }
-            if x < 1.0 && (!step.is_finite() || step < 1e-12) {
-                return Err(TrialError::Failed(CoilError::IntegrationDidNotConverge));
+                let factor = if error.is_finite() {
+                    (0.8 * det::exp(-0.2 * det::ln(error))).clamp(0.1, 0.8)
+                } else {
+                    0.5
+                };
+                step *= factor;
+                if !step.is_finite() || step < 1e-12 {
+                    return Err(TrialError::Failed(CoilError::IntegrationDidNotConverge));
+                }
             }
         }
         let water_end = water_out
@@ -693,6 +765,12 @@ pub fn evaluate_cancellable<P: MoistAirProperties>(
             surface_temperature(inlet_temperature_k, water_out_dry, ua, uw);
         result.surface_temperature_at_air_outlet_k = cold_surface;
         result.energy_residual_w = result.air_enthalpy_removed_w - q_dry;
+        if !hout.is_finite()
+            || !result.air_enthalpy_removed_w.is_finite()
+            || !result.energy_residual_w.is_finite()
+        {
+            return Err(CoilError::InvalidInput("gas caloric properties"));
+        }
         return Ok(result);
     }
     let (water_out, trace, iterations) = if cw.is_infinite() {
@@ -707,7 +785,7 @@ pub fn evaluate_cancellable<P: MoistAirProperties>(
     } else {
         let (mut lo, mut hi) = (liquid.inlet_temperature_k, inlet_temperature_k);
         let mut solved = None;
-        let mut saw_fog = false;
+        let mut lo_is_fog = false;
         for iteration in 1..=options.max_boundary_iterations {
             if cancel() {
                 return Err(CoilError::Cancelled);
@@ -721,6 +799,9 @@ pub fn evaluate_cancellable<P: MoistAirProperties>(
                     let residual = mid
                         - (m * (problem.hin - trace.y[0]) - trace.y[2]) / cw
                         - liquid.inlet_temperature_k;
+                    if !residual.is_finite() {
+                        return Err(CoilError::IntegrationDidNotConverge);
+                    }
                     if residual.abs() <= options.boundary_temperature_tolerance_k {
                         solved = Some((mid, trace, iteration));
                         break;
@@ -729,18 +810,22 @@ pub fn evaluate_cancellable<P: MoistAirProperties>(
                         hi = mid;
                     } else {
                         lo = mid;
+                        lo_is_fog = false;
                     }
                 }
-                Err(TrialError::Cold) => lo = mid,
+                Err(TrialError::Cold) => {
+                    lo = mid;
+                    lo_is_fog = false;
+                }
                 Err(TrialError::Hot) => hi = mid,
                 Err(TrialError::Fog) => {
                     lo = mid;
-                    saw_fog = true;
+                    lo_is_fog = true;
                 }
                 Err(TrialError::Failed(e)) => return Err(e),
             }
         }
-        solved.ok_or(if saw_fog {
+        solved.ok_or(if lo_is_fog {
             CoilError::BulkFogUnsupported
         } else {
             CoilError::BoundaryDidNotConverge
@@ -980,5 +1065,175 @@ mod tests {
         ));
         assert!(DryAirMassFlow::new(f64::INFINITY).is_err());
         assert!(DryAirMassFlow::new(-1.0).is_err());
+    }
+
+    #[test]
+    fn surface_solver_rejects_nonfinite_and_unbracketed_properties_without_accepting_nan() {
+        struct BadCondensate(f64);
+        impl MoistAirProperties for BadCondensate {
+            type Error = core::convert::Infallible;
+            fn gas_caloric(&self, t: f64, w: f64) -> Result<GasCaloric, Self::Error> {
+                LinearProperties.gas_caloric(t, w)
+            }
+            fn gas_temperature(&self, h: f64, w: f64) -> Result<f64, Self::Error> {
+                LinearProperties.gas_temperature(h, w)
+            }
+            fn saturated_gas(&self, t: f64) -> Result<Option<SaturatedGas>, Self::Error> {
+                LinearProperties.saturated_gas(t)
+            }
+            fn condensate_enthalpy(&self, _t: f64) -> Result<f64, Self::Error> {
+                Ok(self.0)
+            }
+            fn minimum_liquid_temperature_k(&self) -> f64 {
+                273.15
+            }
+        }
+        let flow = DryAirMassFlow::new(1.0).unwrap();
+        // NaN condensate enthalpy must refuse with SurfaceDidNotConverge in both finite and infinite uw.
+        assert!(matches!(
+            evaluate(
+                &BadCondensate(f64::NAN),
+                303.15,
+                0.014,
+                flow,
+                boundary(),
+                parameters(),
+                CoilSolverOptions::default(),
+            ),
+            Err(CoilError::SurfaceDidNotConverge)
+        ));
+        let mut fixed_surface = parameters();
+        fixed_surface.liquid_side_ua_w_per_k = f64::INFINITY;
+        assert!(matches!(
+            evaluate(
+                &BadCondensate(f64::NAN),
+                303.15,
+                0.014,
+                flow,
+                boundary(),
+                fixed_surface,
+                CoilSolverOptions::default(),
+            ),
+            Err(CoilError::SurfaceDidNotConverge)
+        ));
+        // Inverted condensate enthalpy (hc > h_vapor -> flo < 0) cannot bracket a surface root.
+        assert!(matches!(
+            evaluate(
+                &BadCondensate(1.0e9),
+                303.15,
+                0.014,
+                flow,
+                boundary(),
+                parameters(),
+                CoilSolverOptions::default(),
+            ),
+            Err(CoilError::SurfaceDidNotConverge)
+        ));
+        // Non-finite gas_temperature inside trial evaluation must report InvalidInput, not BulkFogUnsupported.
+        struct NanTemp;
+        impl MoistAirProperties for NanTemp {
+            type Error = core::convert::Infallible;
+            fn gas_caloric(&self, t: f64, w: f64) -> Result<GasCaloric, Self::Error> {
+                LinearProperties.gas_caloric(t, w)
+            }
+            fn gas_temperature(&self, _h: f64, _w: f64) -> Result<f64, Self::Error> {
+                Ok(f64::NAN)
+            }
+            fn saturated_gas(&self, t: f64) -> Result<Option<SaturatedGas>, Self::Error> {
+                LinearProperties.saturated_gas(t)
+            }
+            fn condensate_enthalpy(&self, t: f64) -> Result<f64, Self::Error> {
+                LinearProperties.condensate_enthalpy(t)
+            }
+            fn minimum_liquid_temperature_k(&self) -> f64 {
+                273.15
+            }
+        }
+        assert!(matches!(
+            evaluate(
+                &NanTemp,
+                303.15,
+                0.014,
+                flow,
+                boundary(),
+                parameters(),
+                CoilSolverOptions::default(),
+            ),
+            Err(CoilError::InvalidInput("gas temperature"))
+        ));
+    }
+
+    #[test]
+    fn finite_coolant_convex_saturation_fog_reports_bulk_fog_unsupported() {
+        struct ExpSat;
+        impl MoistAirProperties for ExpSat {
+            type Error = core::convert::Infallible;
+            fn gas_caloric(&self, t: f64, w: f64) -> Result<GasCaloric, Self::Error> {
+                LinearProperties.gas_caloric(t, w)
+            }
+            fn gas_temperature(&self, h: f64, w: f64) -> Result<f64, Self::Error> {
+                LinearProperties.gas_temperature(h, w)
+            }
+            fn saturated_gas(&self, t: f64) -> Result<Option<SaturatedGas>, Self::Error> {
+                let dt = t - 273.15;
+                let w = 0.004 * det::exp(0.07 * dt);
+                Ok(Some(SaturatedGas {
+                    humidity_ratio: w,
+                    enthalpy_j_per_kg_dry_air: 1000.0 * dt + 2_500_000.0 * w,
+                }))
+            }
+            fn condensate_enthalpy(&self, _t: f64) -> Result<f64, Self::Error> {
+                Ok(0.0)
+            }
+            fn minimum_liquid_temperature_k(&self) -> f64 {
+                273.15
+            }
+        }
+        let w_sat_35 = 0.004 * det::exp(0.07 * 35.0);
+        let liquid = LiquidBoundary {
+            inlet_temperature_k: 280.15,
+            heat_capacity_rate_w_per_k: 3500.0,
+        };
+        let params = CoilParameters {
+            air_side_ua_w_per_k: 1500.0,
+            liquid_side_ua_w_per_k: f64::INFINITY,
+            fin_efficiency: 1.0,
+        };
+        assert!(matches!(
+            evaluate(
+                &ExpSat,
+                308.15,
+                0.90 * w_sat_35,
+                DryAirMassFlow::new(1.0).unwrap(),
+                liquid,
+                params,
+                CoilSolverOptions::default(),
+            ),
+            Err(CoilError::BulkFogUnsupported)
+        ));
+    }
+
+    #[test]
+    fn high_ntu_finite_liquid_ua_and_tiny_final_remainder_converge() {
+        let mut params = parameters();
+        params.air_side_ua_w_per_k = 50_000.0;
+        params.liquid_side_ua_w_per_k = 100_000.0;
+        let isothermal = LiquidBoundary {
+            inlet_temperature_k: 280.15,
+            heat_capacity_rate_w_per_k: f64::INFINITY,
+        };
+        let result = evaluate(
+            &LinearProperties,
+            303.15,
+            0.014,
+            DryAirMassFlow::new(1.0).unwrap(),
+            isothermal,
+            params,
+            CoilSolverOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(result.regime, CoilRegime::FullyWet);
+        close(result.outlet_temperature_k, 280.15, 1e-6);
+        close(result.energy_residual_w, 0.0, 1e-7);
     }
 }
