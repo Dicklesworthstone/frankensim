@@ -291,6 +291,21 @@ pub fn compute_mesh_inertia(
     density_kg_m3: f64,
     mode: MeshInertiaMode,
 ) -> Result<MeshInertiaResult, MeshInertiaError> {
+    compute_mesh_inertia_capped(vertices, triangles, scale, density_kg_m3, mode, None)
+}
+
+/// Compute exact rigid-body mass properties from indexed triangles with an
+/// optional `max_hull_vert` vertex cap applied when `mode == MeshInertiaMode::Convex`
+/// (matching MuJoCo `mesh/maxhullvert` / Qhull `Q9 TA(max-4)` furthest-vertex stopping).
+#[allow(clippy::too_many_lines)]
+pub fn compute_mesh_inertia_capped(
+    vertices: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    scale: [f64; 3],
+    density_kg_m3: f64,
+    mode: MeshInertiaMode,
+    max_hull_vert: Option<usize>,
+) -> Result<MeshInertiaResult, MeshInertiaError> {
     if !density_kg_m3.is_finite() || density_kg_m3 <= 0.0 {
         return Err(MeshInertiaError::InvalidDensity(density_kg_m3));
     }
@@ -332,7 +347,11 @@ pub fn compute_mesh_inertia(
                     reason: "convex mesh inertia requires at least 4 vertices",
                 });
             }
-            let hull = ConvexHull::from_points(&scaled)?;
+            let hull = ConvexHull::from_points_capped(
+                &scaled,
+                max_hull_vert,
+                fs_query::hull::DEFAULT_COPLANAR_ANGLE_TOL_RAD,
+            )?;
             let mut res = integrate_closed_exact(
                 hull.vertices(),
                 hull.triangles(),
