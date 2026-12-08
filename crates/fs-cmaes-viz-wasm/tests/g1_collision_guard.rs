@@ -275,10 +275,11 @@ fn default_contact_forces_react_to_walls_without_body_obstacle_termination() {
             receipt.maximum_body_penetration_m > 0.0,
             "{label} wall must register contact penetration"
         );
-        assert_ne!(
-            receipt.distance_m.to_bits(),
-            clear.distance_m.to_bits(),
-            "{label} wall contact wrenches must alter the trajectory"
+        assert!(
+            receipt.distance_m < clear.distance_m,
+            "{label} wall contact wrenches must impede forward travel ({} vs {})",
+            receipt.distance_m,
+            clear.distance_m
         );
     }
 }

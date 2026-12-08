@@ -566,7 +566,59 @@ const OBSTACLE_CONTACT_MU: f64 = 0.45;
 const OBSTACLE_CONTACT_V_REG_MPS: f64 = 0.02;
 const OBSTACLE_CONTACT_MAX_FORCE_N: f64 = 2_500.0;
 
+/// Precomputed per-obstacle constants for the `ContactForces` loop, avoiding
+/// repeated `det::sin_cos` evaluations and distant narrow-phase checks while
+/// preserving bit-identical narrow-phase contact queries.
+struct PreparedContactObstacle {
+    center_m: [f64; 3],
+    half_extents_m: [f64; 3],
+    sin_yaw: f64,
+    cos_yaw: f64,
+    bound_radius_m: f64,
+    contact_exempt: bool,
+}
+
+impl PreparedContactObstacle {
+    fn from_obstacle(obs: &ObstacleBox) -> Self {
+        let (sin_yaw, cos_yaw) = det::sin_cos(obs.yaw_rad);
+        let hx = obs.half_extents_m[0];
+        let hy = obs.half_extents_m[1];
+        let hz = obs.half_extents_m[2];
+        Self {
+            center_m: obs.center_m,
+            half_extents_m: obs.half_extents_m,
+            sin_yaw,
+            cos_yaw,
+            bound_radius_m: (hx * hx + hy * hy + hz * hz).sqrt(),
+            contact_exempt: obs.role == BodyRole::Support,
+        }
+    }
+
+    #[inline]
+    fn contact(&self, p: &[f64; 3], r: f64) -> Option<(f64, Vec3, Vec3)> {
+        let dx = p[0] - self.center_m[0];
+        let dy = p[1] - self.center_m[1];
+        let dz = p[2] - self.center_m[2];
+        let reach = r + self.bound_radius_m;
+        // Conservative reject: never discards a valid sphere-box hit or NaN.
+        if dx * dx + dy * dy + dz * dz > reach * reach * (1.0 + 8.0 * f64::EPSILON) {
+            return None;
+        }
+        sphere_box_contact_with_trig(
+            dx,
+            dy,
+            dz,
+            r,
+            &self.center_m,
+            &self.half_extents_m,
+            self.sin_yaw,
+            self.cos_yaw,
+        )
+    }
+}
+
 /// Exact sphere-vs-yawed-box contact query returning `(penetration_m, outward_normal_world, contact_point_world)`.
+#[cfg_attr(not(test), allow(dead_code))]
 fn sphere_box_contact(
     p: &[f64; 3],
     r: f64,
@@ -574,10 +626,33 @@ fn sphere_box_contact(
     half: &[f64; 3],
     yaw_rad: f64,
 ) -> Option<(f64, Vec3, Vec3)> {
-    let dx = p[0] - center_m[0];
-    let dy = p[1] - center_m[1];
-    let dz = p[2] - center_m[2];
     let (s, c) = det::sin_cos(yaw_rad);
+    sphere_box_contact_with_trig(
+        p[0] - center_m[0],
+        p[1] - center_m[1],
+        p[2] - center_m[2],
+        r,
+        center_m,
+        half,
+        s,
+        c,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sphere_box_contact_with_trig(
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    r: f64,
+    center_m: &[f64; 3],
+    half: &[f64; 3],
+    s: f64,
+    c: f64,
+) -> Option<(f64, Vec3, Vec3)> {
+    if !r.is_finite() || r < 0.0 || !half.iter().all(|h| h.is_finite() && *h >= 0.0) {
+        return None;
+    }
     // world -> box frame: rotate by -yaw about Z
     let lx = c * dx + s * dy;
     let ly = -s * dx + c * dy;
@@ -660,6 +735,9 @@ pub fn sphere_box_penetration(
     half: &[f64; 3],
     yaw_rad: f64,
 ) -> f64 {
+    if !r.is_finite() || r < 0.0 || !half.iter().all(|h| h.is_finite() && *h >= 0.0) {
+        return 0.0;
+    }
     let dx = p[0] - center_m[0];
     let dy = p[1] - center_m[1];
     let dz = p[2] - center_m[2];
@@ -679,13 +757,16 @@ pub fn sphere_box_penetration(
     let ddy = ly - qy;
     let ddz = lz - qz;
     let outside_sq = ddx * ddx + ddy * ddy + ddz * ddz;
+    if !outside_sq.is_finite() {
+        return 0.0;
+    }
     if outside_sq > 0.0 {
         // center outside: penetration iff r > distance to surface
         (r - outside_sq.sqrt()).max(0.0)
     } else {
         // center inside the solid: depth = r + distance to nearest face
         let face = (half[0] - lx.abs()).min((half[1] - ly.abs()).min(half[2] - lz.abs()));
-        r + face
+        (r + face).max(0.0)
     }
 }
 
@@ -1120,15 +1201,30 @@ impl G1WalkingEvaluator {
         let mut maximum_body_penetration_m = 0.0_f64;
         let mut terminal_guard_penalty = 0.0;
 
-        // The static environment this rollout moves through. Built once from
-        // the admitted config; every per-step query is an fs-scene call.
-        let (keep_out_scene, support_scene) = self.static_scenes()?;
-        // Per-body constants (yaw trig, bounding radius) are hoisted once per
-        // rollout. Recomputing them per (body, collider) pair costs a sin/cos
-        // for every one of the ~1,400 pairs a furnished room produces, every
-        // step.
-        let mut prepared_bodies = keep_out_scene.prepare();
-        prepared_bodies.extend(support_scene.prepare());
+        // Hoist per-obstacle constants (yaw trig, bounding radius) once per
+        // rollout for the active obstacle response mode only; an empty roster
+        // does zero heap allocation.
+        let (prepared_bodies, prepared_contacts) = if self.config.obstacles.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            match self.obstacle_response {
+                G1ObstacleResponse::TerminateOnBreach => {
+                    let (keep_out_scene, support_scene) = self.static_scenes()?;
+                    let mut bodies = keep_out_scene.prepare();
+                    bodies.extend(support_scene.prepare());
+                    (bodies, Vec::new())
+                }
+                G1ObstacleResponse::ContactForces => {
+                    let contacts = self
+                        .config
+                        .obstacles
+                        .iter()
+                        .map(PreparedContactObstacle::from_obstacle)
+                        .collect();
+                    (Vec::new(), contacts)
+                }
+            }
+        };
 
         'rollout: for step in 0..self.step_count {
             let time_s = step as f64 * self.config.step_s;
@@ -1260,24 +1356,17 @@ impl G1WalkingEvaluator {
                 );
                 push_impulse_n_s += push_force_n * self.config.step_s;
             }
-            if self.obstacle_response == G1ObstacleResponse::ContactForces
-                && !self.config.obstacles.is_empty()
-            {
-                for obs in &self.config.obstacles {
-                    let contact_exempt = obs.role == BodyRole::Support;
+            if !prepared_contacts.is_empty() {
+                for obs in &prepared_contacts {
                     for &(link, radius) in &BODY_COLLIDER_SPHERES {
-                        if contact_exempt && CONTACT_COLLIDER_LINKS.contains(&link) {
+                        if obs.contact_exempt && CONTACT_COLLIDER_LINKS.contains(&link) {
                             continue;
                         }
                         let pose = kinematics.world_from_link[link];
                         let p = pose.translation();
-                        let Some((depth, normal_world, contact_world)) = sphere_box_contact(
-                            &[p.x, p.y, p.z],
-                            radius,
-                            &obs.center_m,
-                            &obs.half_extents_m,
-                            obs.yaw_rad,
-                        ) else {
+                        let Some((depth, normal_world, contact_world)) =
+                            obs.contact(&[p.x, p.y, p.z], radius)
+                        else {
                             continue;
                         };
                         if depth > maximum_body_penetration_m {
@@ -1286,8 +1375,8 @@ impl G1WalkingEvaluator {
                         let r_world = contact_world - p;
                         let rot = pose.rotation();
                         let twist = kinematics.body_twist[link];
-                        let v_world = rot.rotate(twist.linear)?
-                            + rot.rotate(twist.angular)?.cross(r_world);
+                        let v_world =
+                            rot.rotate(twist.linear)? + rot.rotate(twist.angular)?.cross(r_world);
                         let v_n = v_world.dot(normal_world);
                         let f_n = (OBSTACLE_CONTACT_STIFFNESS_N_PER_M * depth
                             - OBSTACLE_CONTACT_DAMPING_N_S_PER_M * v_n)
@@ -2631,11 +2720,11 @@ mod tests {
         let receipt = evaluator.evaluate(&mean)?;
         assert_eq!(receipt.termination_reason, G1TerminationReason::Horizon);
         assert_eq!(receipt.completed_steps, evaluator.step_count);
-        // The constraint-aware v073 retune is a robust initialization for the
-        // in-page CMA-ES, not a completed >0.5 m/s walker. It clears the same
-        // distance, anti-jump, and tracking gates in flat and challenged
-        // environments; further CMA refinement remains the path to the larger
-        // distance/speed target.
+        // The constraint-aware curriculum refresh (v073 -> n7kbk) is a robust
+        // initialization for the in-page CMA-ES, not a completed >0.5 m/s
+        // walker. It clears the same distance, anti-jump, and tracking gates in
+        // flat and challenged environments; further CMA refinement remains the
+        // path to the larger distance/speed target.
         assert!(
             receipt.distance_m >= 0.30,
             "curriculum must cover at least 0.30 m, got {} m",
@@ -2801,7 +2890,10 @@ fn walking_into_wall_with_contact_forces_blocks_without_body_obstacle_terminatio
         obstacles: vec![wall],
         ..G1WalkingConfig::default()
     })?;
-    assert_eq!(contact_eval.obstacle_response, G1ObstacleResponse::ContactForces);
+    assert_eq!(
+        contact_eval.obstacle_response,
+        G1ObstacleResponse::ContactForces
+    );
     let first = contact_eval.evaluate(&curriculum)?;
     let second = contact_eval.evaluate(&curriculum)?;
     assert_eq!(first, second);
@@ -2825,7 +2917,47 @@ fn walking_into_wall_with_contact_forces_blocks_without_body_obstacle_terminatio
     // Explicit opt-in legacy TerminateOnBreach remains available when requested.
     let guard_eval = contact_eval.with_obstacle_response(G1ObstacleResponse::TerminateOnBreach);
     let guarded = guard_eval.evaluate(&curriculum)?;
-    assert_eq!(guarded.termination_reason, G1TerminationReason::BodyObstacle);
+    assert_eq!(
+        guarded.termination_reason,
+        G1TerminationReason::BodyObstacle
+    );
     assert!(guarded.maximum_body_penetration_m > 0.0);
     Ok(())
+}
+
+#[test]
+fn sphere_box_guards_nonfinite_and_negative_inputs_and_matches_prepared_contact() {
+    let center = [0.3, -0.2, 0.5];
+    let half = [0.15, 0.25, 0.4];
+    let yaw = 0.63;
+    for (p, r, h, y) in [
+        ([f64::NAN, 0.0, 0.5], 0.1, half, yaw),
+        ([0.3, f64::INFINITY, 0.5], 0.1, half, yaw),
+        ([0.3, -0.2, 0.5], f64::NAN, half, yaw),
+        ([0.3, -0.2, 0.5], -0.05, half, yaw),
+        ([0.3, -0.2, 0.5], 0.1, [f64::NAN, 0.2, 0.2], yaw),
+        ([0.3, -0.2, 0.5], 0.1, [-0.1, 0.2, 0.2], yaw),
+        ([0.3, -0.2, 0.5], 0.1, half, f64::NAN),
+    ] {
+        assert_eq!(sphere_box_penetration(&p, r, &center, &h, y), 0.0);
+        assert!(sphere_box_contact(&p, r, &center, &h, y).is_none());
+    }
+
+    let prepared = PreparedContactObstacle::from_obstacle(&ObstacleBox {
+        center_m: center,
+        half_extents_m: half,
+        yaw_rad: yaw,
+        role: BodyRole::KeepOut,
+    });
+    for p in [
+        [0.3, -0.2, 0.5],   // deep inside
+        [0.45, -0.15, 0.5], // grazing yawed face
+        [0.52, -0.05, 0.6], // overlapping outside
+        [0.3, -0.2, 0.999], // barely overlapping +z face
+        [2.5, 2.5, 2.5],    // far outside bounding sphere
+    ] {
+        let direct = sphere_box_contact(&p, 0.1, &center, &half, yaw);
+        let hoisted = prepared.contact(&p, 0.1);
+        assert_eq!(direct, hoisted, "point {p:?} must match bit-for-bit");
+    }
 }

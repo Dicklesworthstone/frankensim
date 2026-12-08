@@ -2616,6 +2616,12 @@ mod schema_two_tests {
             clear_receipt[5].to_bits(),
             "obstacle contact forces must alter the evaluated rollout"
         );
+        assert!(
+            blocked_receipt[6] < clear_receipt[6],
+            "frontal wall contact forces must impede forward distance ({} vs {})",
+            blocked_receipt[6],
+            clear_receipt[6]
+        );
 
         // The same wall behind the robot leaves the rollout untouched.
         let behind = crate::g1_walking::ObstacleBox {
