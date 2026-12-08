@@ -188,7 +188,9 @@ fn one_shared_harvest_preserves_every_body_coefficient_and_signed_surface_integr
             support: EdgeSupport::SimplySupported,
             pretension: 0.0,
         },
-        eigenvalue_window: (1.0, 6e6),
+        // The coarse consistent-DKT pencil puts its third mode at 6.84e6.
+        // Admit three modes for both mass discretizations on this same mesh.
+        eigenvalue_window: (1.0, 1e7),
         n_modes: 3,
         damping_ratio: 0.02,
         unit_force_weights: force,
