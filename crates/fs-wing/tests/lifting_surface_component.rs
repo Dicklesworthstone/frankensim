@@ -18,7 +18,8 @@ use fs_ports::component::{Component, PortTangent, Proposal};
 use fs_wing::component::{
     ControlSurfaceMap, GroundFrame, LOAD_ALPHA_RAD, LOAD_BETA_RAD, LOAD_DRAG_N, LOAD_LIFT_N,
     LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceError, LiftingSurfaceState,
-    SectionModel, SectionSample, ThinAirfoilSection, quat_right_cayley_canonical, quat_right_exp,
+    SectionModel, SectionSample, ThinAirfoilSection, WorldGroundPlane,
+    quat_right_cayley_canonical, quat_right_exp,
 };
 use fs_wing::images::GroundPlane;
 use fs_wing::nonlinear::StripSpec;
@@ -1040,5 +1041,123 @@ fn world_ground_start_pose_sampling_has_first_order_impulse_convergence() {
             (0.8..1.2).contains(&order),
             "declared first-order moving geometry: order={order}, errors={errors:?}"
         );
+    });
+}
+
+#[test]
+fn world_ground_plane_matches_static_image_tangent_and_zero_alloc() {
+    let mut panels = Vec::new();
+    let mut strips = Vec::new();
+    build_rectangular_surface(0, 0.0, 0.0, 10.0, 1.5, 8, 1, 0.08, &mut panels, &mut strips);
+    let sec = ThinAirfoilSection {
+        camber_ratio: 0.04,
+        cd0: 0.02,
+        cd_alpha2: 0.0,
+        alpha_cd_min_rad: 0.0,
+        include_cm: true,
+        stall_window_rad: Some((0.30, 0.45)),
+        max_abs_alpha_rad: 1.4,
+        re_domain: (1.0e2, 1.0e9),
+    };
+    let h_m = 2.4;
+
+    let mut cfg_free = LiftingSurfaceConfig::new(1.294, 1.74e-5);
+    cfg_free.cg_m = [0.0, 0.0, 0.0];
+    let comp_free = LiftingSurfaceComponent::new(
+        vec![GenericSurface::new(0, "w")],
+        panels.clone(),
+        &strips,
+        sec,
+        cfg_free,
+    )
+    .unwrap();
+
+    let mut cfg_static = LiftingSurfaceConfig::new(1.294, 1.74e-5);
+    cfg_static.ground = Some(GroundPlane::horizontal(h_m, 0.0, 0.0));
+    let comp_static = LiftingSurfaceComponent::new(
+        vec![GenericSurface::new(0, "w")],
+        panels.clone(),
+        &strips,
+        sec,
+        cfg_static,
+    )
+    .unwrap();
+
+    let mut cfg_world = LiftingSurfaceConfig::new(1.294, 1.74e-5);
+    cfg_world.world_ground = Some(WorldGroundPlane {
+        normal_world: [0.0, 0.0, 1.0],
+        offset_world_m: 0.0,
+        certificate_slope: 0.0,
+        certificate_rms_m: 0.0,
+        clearance_floor_m: 0.60,
+        clearance_band_m: 0.20,
+    });
+    let comp_world = LiftingSurfaceComponent::new(
+        vec![GenericSurface::new(0, "w")],
+        panels,
+        &strips,
+        sec,
+        cfg_world,
+    )
+    .unwrap();
+
+    // Level flight at altitude h_m (NED z = -h_m) with zero vertical velocity: world ground matches static ground.
+    let s_free = comp_free.initial_state([0.0, 0.0, -h_m], [1.0, 0.0, 0.0, 0.0], None).unwrap();
+    let s_stat = comp_static.initial_state([0.0, 0.0, -h_m], [1.0, 0.0, 0.0, 0.0], None).unwrap();
+    let s_wrld = comp_world.initial_state([0.0, 0.0, -h_m], [1.0, 0.0, 0.0, 0.0], None).unwrap();
+    let inputs_level = [-13.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 277.0];
+    let (mut o_free, mut o_stat, mut o_wrld) = ([0.0; 14], [0.0; 14], [0.0; 14]);
+    let (mut n_free, mut n_stat, mut n_wrld) = (s_free.clone(), s_stat.clone(), s_wrld.clone());
+    with_cx(|cx| {
+        comp_free.propose(&s_free, 0.01, &inputs_level, &mut n_free, &mut o_free, cx).unwrap();
+        comp_static.propose(&s_stat, 0.01, &inputs_level, &mut n_stat, &mut o_stat, cx).unwrap();
+        comp_world.propose(&s_wrld, 0.01, &inputs_level, &mut n_wrld, &mut o_wrld, cx).unwrap();
+    });
+    for k in 0..14 {
+        assert!(
+            (o_wrld[k] - o_stat[k]).abs() <= 1.0e-12 * (1.0 + o_stat[k].abs()),
+            "slot {k}: world={} vs static={}",
+            o_wrld[k],
+            o_stat[k]
+        );
+    }
+    // Wieselsberger AR=6.67 at h/b=0.24 predicts ~+4% lift gain from reduced downwash.
+    let lift_ratio = o_wrld[10 + LOAD_LIFT_N] / o_free[10 + LOAD_LIFT_N];
+    assert!(
+        (1.03..=1.06).contains(&lift_ratio),
+        "ground effect at h/b=0.24 must increase lift by ~4% (Wieselsberger): ratio={lift_ratio:.5} ground={} free={}",
+        o_wrld[10 + LOAD_LIFT_N],
+        o_free[10 + LOAD_LIFT_N]
+    );
+
+    // Pitched + descending + pitching state: exact PortTangent conformance and 0 warm allocs (propose + jvp).
+    let half_th: f64 = 0.04;
+    let s_dyn = comp_world
+        .initial_state([0.0, 0.0, -2.0], [half_th.cos(), 0.0, half_th.sin(), 0.0], None)
+        .unwrap();
+    let s_stale = comp_world
+        .initial_state([12.0, -3.0, -9.0], [1.0, 0.0, 0.0, 0.0], Some(vec![0.9; strips.len()]))
+        .unwrap();
+    let inputs_dyn = [-13.0, -0.4, -0.8, -0.1, -0.15, 0.05, -2.0, 0.0, 0.0, 277.0];
+    let case = Case {
+        state: &s_dyn,
+        stale: &s_stale,
+        dt_s: 0.02,
+        inputs: &inputs_dyn,
+    };
+    with_cx(|cx| {
+        check_component(&comp_world, &case, cx).expect("world ground check_component");
+        check_port_tangent(&comp_world, &case, 1.0e-5, 1.0e-6, cx)
+            .expect("world ground check_port_tangent");
+        check_zero_alloc_propose(&comp_world, &case, 3, 20, measure_allocs, cx)
+            .expect("world ground zero-alloc propose");
+        let mut d_in = [0.0; 10];
+        d_in[2] = 1.0;
+        let mut d_out = [0.0; 14];
+        comp_world.jvp(&s_dyn, 0.02, &inputs_dyn, &d_in, &mut d_out, cx).unwrap();
+        let jvp_allocs = measure_allocs(&mut || {
+            comp_world.jvp(&s_dyn, 0.02, &inputs_dyn, &d_in, &mut d_out, cx).unwrap();
+        });
+        assert_eq!(jvp_allocs, 0, "warm jvp must not heap-allocate");
     });
 }

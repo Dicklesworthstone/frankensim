@@ -22,7 +22,8 @@ fs-alloc = { path = "../fs-alloc" }
 fs-exec = { path = "../fs-exec" }
 fs-flyer = { path = "../fs-flyer" }
 fs-ga = { path = "../fs-ga" }
-fs-airscrew = { path = "../fs-airscrew" }
+fs-airscrew = { path = "../fs-airscrew", features = ["component"] }
+fs-wing = { path = "../fs-wing", features = ["component"] }
 fs-atmo = { path = "../fs-atmo" }
 fs-math = { path = "../fs-math" }
 fs-material = { path = "../fs-material" }

@@ -55,7 +55,7 @@ npm run deploy:cf   # gate, wasm engine, kernel tests, web bundle under /wright-
    `Cargo.toml`, build script and `src/`), plus the flyer's `Cargo.lock`.
 2. `npm run wasm` builds the engine from that kernel.
 3. `npm run test:kernel` runs the engine's unit tests natively in release
-   (`cargo ltest --release --lib system::`, twenty-four tests today); its log is
+   (`cargo ltest --release --lib system::`, twenty-seven tests plus one ignored today); its log is
    `wright-flyer-kernel-test.log` under `$BIG_SCRATCH` (or the temp directory).
    The crate's six other unit tests wrap the earlier JSON path's hello-kernel
    calls (all six pass since `frankensim-zjdcm`), and the page does not call that path.
@@ -266,16 +266,18 @@ The classes match the other demos:
 |---|---|---|---|
 | Coupled stepping, energy ledger | **core solve** | `FlyerFlightSystem::step` | `fs-system`, `fs-ports` |
 | Six-degree-of-freedom airframe | **core solve** | `fs_mbd::component::RigidBody` | `fs-mbd` |
-| Wing and canard lift, pitch moment, profile and induced drag | **core solve** through `GearedPropulsion::new_spatial` + `LiftingSurfaces` | `FlyerAeroPropulsionComponent::propose` | `fs-wing` (nonlinear Weissinger lattice), `fs-flyer` |
-| Propeller thrust and load torque, engine drive | **core solve**: 3-D blade-element momentum and the shaft drive | same | `fs-airscrew`, `fs-flyer` |
+| Wing, canard, and twin vertical rudder lift, pitch/roll/yaw moments, profile drag, and 3-D induced drag | **core solve** directly through `fs_wing::component::LiftingSurfaceComponent<FlyerSectionMux>` (`ThinAirfoilSection`, per-panel Kutta–Joukowski `v_tot × seg`, zero hard-coded `-42.0` induced-drag yaw term); aeroelastic wing warp (`ReducedAeroelasticWarp`) enters as per-strip control channels (`warp_0..warp_15`), twin vertical rudders are `SurfaceId::Vertical` panels (`rudder_z_center_m` and `rudder_half_spacing_m` declared Estimated on `FlyerDynamicCard`) | `system.rs`, `build_flyer_lifting_surface` | `fs-wing` (nonlinear Weissinger lattice), `fs-flyer` |
+| Twin counter-rotating propellers, dynamic inflow wake, shared chain shaft, engine drive | **core solve**: two `fs_airscrew::component::RotorComponent<Rotor>` instances (Carpenter–Fridovich `DynamicInflow`) bonded to a shared `fs_system::elements::Mass` rotational inertia through lossless `TwinRotorMountCoupler`, driven by sourced `ShaftDrive` torque boundary | `system.rs`, `FlyerFlightSystem::new` | `fs-airscrew`, `fs-system`, `fs-flyer` |
+| One-way propeller slipstream on wing strips | **core solve** signal coupling: `SlipstreamJoiner` reads `[v_i_left, v_i_right]` from the two rotors' `loads` ports and maps axial wash onto `surfaces.incident` via `SystemBuilder::signal_map` (`DiskAxes::wash_factors`; `+28.0 N` lift at `15.0 m/s`, `+37.3 N` at `12.07 m/s`, `-0.10 s` Dec-17 liftoff; one-way — wing downwash back onto rotor disks is not fed back in the composed graph) | `system.rs`, `build_slipstream_signal_map` | `fs-system`, `fs-wing`, `fs-airscrew`, `fs-flyer` |
+| Airframe parasite drag | **component model**: passive quadratic drag from `OpenLoopDesign::ledger` (`CdA_eff` at `drag_z_m`), strictly dissipative into `atmosphere_ambient` | `system.rs`, `AirframeParasiteDrag` | `fs-ports`, `fs-flyer` |
 | Launch rail and sand contact | **component model**: unilateral springs, damping and regularized Coulomb friction that exert force; first touch and the rail's end are events that cut the step | `FlyerRailSkidContactComponent::propose` | `fs-ports` |
-| Side force, roll from wing warp, roll damping, weathercock yaw, yaw damping and linked twin-rudder yaw | **core solve** through `GearedPropulsion::new_spatial` + `LiftingSurfaces`: aeroelastic wing warp (`ReducedAeroelasticWarp`) enters wing `StripSpec::twist_rad`, twin vertical rudders are `SurfaceId::Vertical` panels (`rudder_z_center_m` and `rudder_half_spacing_m` declared Estimated on `FlyerDynamicCard`), and parasite sideforce comes from the drag ledger. One declared differential induced-drag yaw field (`induced_yaw_nm_per_rad_at_ref_q = -42.0` from `fs_flyer::lateral`) remains where CG-lumped `InducedDragGroup` does not resolve left/right induced-drag asymmetry | `system.rs`, `eval_weissinger` | `fs-wing`, `fs-flyer` |
-| Ground effect (mirror horseshoe vortex images across flat world sand `z = 0`) | **core solve** through `fs_wing::images::GroundPlane` + `GearedPropulsion::with_ground_plane` (exact mirror images in linear/nonlinear lattice and propeller inflow; C^1 clearance floor `0.60 m` blended over `[0.40, 0.80] m` protects skid-landing canard clearance without altering rail or flight poses) | `system.rs`, `eval_weissinger`, `fs-wing/src/images.rs` | `fs-wing`, `fs-flyer` |
-| Loads below about 2.4 m/s, below advance ratio `v_xz/omega` 0.090, past 31° angle of attack, or with the propellers below 12.5 rad/s | **scripted**: a fixed low-speed closure with no canard or warp term (rotational damping `[45, 22, 55]` declared on `FlyerDynamicCard::low_speed_rot_damping_m4`) | `system.rs`, `eval_low_speed` | — |
-| Air density, inertia tensor, rail and sand stiffness, damping and friction, propeller inertia | declared in `FlyerDynamicCard` | `system.rs` | — |
+| Ground effect (mirror horseshoe vortex images across flat world sand `z = 0`) | **core solve** through `fs_wing::component::WorldGroundPlane` + `GroundPlane::image_horseshoe_velocity` (exact mirror images re-posed dynamically in both downwash and panel midpoint velocity, capturing both lift gain `+509.8 N` and induced-drag reduction `-27.8 N` at `15.0 m/s, h = 2.40 m`; C¹ clearance floor `0.60 m` blended over `[0.40, 0.80] m` protects skid-landing canard clearance without altering rail or flight poses) | `fs-wing/src/component.rs`, `fs-wing/src/images.rs` | `fs-wing` |
+| Zero-airspeed calm-wind launch (`V_air = 0`) and stopped rotor (`Omega = 0`) in nonzero axial flow | **refused honestly** (legacy 7-smoothstep `eval_low_speed` closure removed from active `FlyerFlightSystem` and retained solely in `legacy.rs` as the same-binary regression oracle; physics gaps tracked in `frankensim-rc-1109-root-3gc12.11.20.10` and `frankensim-rc-1109-root-3gc12.11.20.11`) | `system.rs` (`legacy.rs` oracle only) | `fs-wing`, `fs-airscrew` |
+| Air density and dynamic viscosity | **core solve** thermodynamic state via `fs_material::gas::GasState::try_new_moist_air(ambient_temp_k, ambient_pressure_pa, relative_humidity)` (Dec-17 `274.3 K`, `101,900 Pa`, `RH = 0.0` per `data/wright-flyer/air-state-v1.json` → `1.2942 kg/m³`, `1.721e-5 Pa·s`; Huffman `294.0 K`, `98,376 Pa`, `RH = 0.0` → `1.1657 kg/m³`) | `system.rs`, `FlyerDynamicCard::air_state` | `fs-material` |
+| Inertia tensor, rail and sand stiffness, damping and friction, propeller inertia | declared in `FlyerDynamicCard` | `system.rs` | — |
 | Mean wind and opt-in seeded gusts | Mean wind declared in `FlyerControls::wind_world_mps`; opt-in gusts **core solve** via 120 Hz exact-discrete Ornstein-Uhlenbeck (`fs_atmo::ou::StationaryOuPath`, `FlyerGustSpec::kitty_hawk_dec17_estimated` declared Estimated) | `system.rs`, `FlyerDynamicAircraft::set_gusts` | `fs-atmo` |
 | Assist | **scripted**: a pitch damper with hand-tuned gains | `PitchDamper` | — |
-| Air density with altitude, ground-effect induced-drag reduction in CG-lumped `InducedDragGroup`, added mass, structural impact, wingtip or canard strike | not modelled | — | — |
+| Air density with altitude, two-way wing-to-disk downwash feedback, zero-airspeed bluff drag, stopped-rotor windmilling drag, added mass, structural impact, wingtip or canard strike | not modelled (`V_air = 0` and `Omega = 0, V > 0` return typed refusals) | — | — |
 | Eigenmodes tile: poles | core solve: fs-flyer's augmented linearization (rigid u, w, q, θ; canard angle and rate; common prop speed; no pilot) at the canonical trim, with structural mode-family attribution, computed once by the wasm export `flyer_modes_json`. The poles belong to the trim, not the live state | `fs-flyer` `augmented.rs` (`canard_control_column`, `build_engine`, `attribute_modes`), `fs-flyer-wasm` `modes_json` | fs-flyer |
 | Field instruments: force overlay, tracers, porpoising, the eigenmodes tile's live-state projection, field glyphs, sweeps, lateral view | scripted. Each of these readouts is made up in the page from the live state, and its first line says so ("ILLUSTRATION" or "APPROX"). Example: the glyph field is the aircraft's velocity with a 2 % shear. fs-flyer's field service is not called | `src/instruments.ts` | — |
 | Readouts, Lab panel, flight card | **display only**: every number is a snapshot field or a fact read off snapshots | `src/hud.ts`, `src/kernel/engineClient.ts` | — |
@@ -284,9 +286,14 @@ The classes match the other demos:
 
 ## Not modelled, and what the page does about it
 
-- **Ground-effect induced-drag factor.** Vortex images raise wing and canard
-  lift/circulation through `fs-wing`, while the classical CG-lumped
-  `InducedDragGroup` still scales induced drag with free-air `|F_perp|^2`.
+- **Low-speed / stopped-rotor domains.** With the legacy 7-smoothstep
+  `eval_low_speed` closure moved to `legacy.rs` (bead `3gc12.11.20.9`), starting
+  at `V_air = 0` (dead-calm rail) or stepping a stopped rotor (`Omega = 0`) in
+  nonzero axial flow returns an honest typed refusal instead of falling back to
+  fitted drag constants (tracked in physics-gap beads `3gc12.11.20.10` and
+  `3gc12.11.20.11`). Ground-effect induced-drag reduction IS now computed
+  directly from per-panel Kutta–Joukowski velocities with mirror vortex images
+  (`-27.8 N` at `15.0 m/s, h = 2.40 m`).
 - **Structural impact.** An arrival on the canard or a wingtip is not caught; the
   skids' contact is the only ground contact. A touchdown faster than 2 m/s of sink
   is reported as a hard arrival, with its sink rate and this limit. The 2 m/s is a
@@ -296,8 +303,9 @@ The classes match the other demos:
   numbers.
 - **Range.** The engine has none; the page ends a run that leaves the ground the
   diorama covers (`OUT_OF_SITE_M`) and says so.
-- **Engine-off flight.** Below about 11 rad/s of propeller speed the fixed closure
-  replaces the lattice and carries no canard term. The page holds full throttle.
+- **Engine-off flight.** Spinning coast-down (`Omega > 0`) runs directly on
+  `RotorComponent`; a completely stopped rotor (`Omega = 0`) in nonzero axial
+  flow returns a typed refusal (`3gc12.11.20.11`). The page holds full throttle.
 - **The sand has no static friction.** The regularized friction creeps: a parked
   aircraft drifts downwind at a few centimetres per second.
 - **Engine speed.** The drive card's flat torque curve lets the engine rise to
