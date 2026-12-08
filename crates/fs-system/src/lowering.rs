@@ -2669,6 +2669,15 @@ pub enum Observed {
     },
     /// A 1-D thermal conductance's steady heat rate [W] entering port `"a"`.
     HeatRate(f64),
+    /// A rotor's accepted aerodynamic blade loads from its `loads` signal port.
+    RotorLoads {
+        /// Axial thrust along the joint axis, N.
+        thrust_n: f64,
+        /// Aerodynamic resisting torque about the joint axis, N*m.
+        torque_nm: f64,
+        /// Axial induced velocity at the rotor disk, m/s.
+        induced_velocity_m_s: f64,
+    },
 }
 
 /// Reads one part's [`Observed`] value from a state of its lowered system.

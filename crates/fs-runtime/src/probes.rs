@@ -29,6 +29,7 @@ const PWR_D: [i8; 6] = [2, 1, -3, 0, 0, 0];
 const PRS_D: [i8; 6] = [-1, 1, -2, 0, 0, 0];
 const VOL_D: [i8; 6] = [3, 0, 0, 0, 0, 0];
 const ENG_D: [i8; 6] = [2, 1, -2, 0, 0, 0];
+const FRC_D: [i8; 6] = [1, 1, -2, 0, 0, 0];
 
 pub(crate) fn load_err(code: &'static str, msg: impl Into<String>) -> RuntimeRefusal {
     RuntimeRefusal::new(code, "load", msg)
@@ -330,6 +331,12 @@ impl ProbeCtx<'_> {
             ("heat_rate", PWR_D) => {
                 Ok(obs(|o| matches!(o, Observed::HeatRate(_))).map(ProbeTarget::ObserverHeatRate))
             }
+            ("thrust", FRC_D) => Ok(obs(|o| matches!(o, Observed::RotorLoads { .. }))
+                .map(|i| ProbeTarget::ObserverRotorLoads(i, 0))),
+            ("aerodynamic-torque", ENG_D) => Ok(obs(|o| matches!(o, Observed::RotorLoads { .. }))
+                .map(|i| ProbeTarget::ObserverRotorLoads(i, 1))),
+            ("induced-velocity", VEL_D) => Ok(obs(|o| matches!(o, Observed::RotorLoads { .. }))
+                .map(|i| ProbeTarget::ObserverRotorLoads(i, 2))),
             (other, d) => Ok(motion_axis(other, d)
                 .and_then(|c| obs(|o| matches!(o, Observed::Body { .. })).map(|i| (i, c)))
                 .map(|(i, c)| ProbeTarget::ObserverBody(i, c))),

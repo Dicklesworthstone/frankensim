@@ -509,6 +509,15 @@ impl AssemblyPipeline<'_> {
                         s.internal_energy_j = Some(internal_energy_j);
                     }
                     Some(Observed::HeatRate(q)) => s.heat_rate_w = Some(q),
+                    Some(Observed::RotorLoads {
+                        thrust_n,
+                        torque_nm,
+                        induced_velocity_m_s,
+                    }) => {
+                        s.thrust_n = Some(thrust_n);
+                        s.torque_nm = Some(torque_nm);
+                        s.induced_velocity_m_s = Some(induced_velocity_m_s);
+                    }
                     None => {}
                 }
                 for &node in lowered.entity_nodes.get(&part.entity).into_iter().flatten() {

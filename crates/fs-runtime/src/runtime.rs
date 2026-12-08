@@ -74,6 +74,8 @@ pub(crate) enum ProbeTarget {
     ObserverGas(usize, usize),
     ObserverHeatRate(usize),
     ObserverBody(usize, usize),
+    /// Rotor thrust [N], aerodynamic torque [N*m], or induced velocity [m/s].
+    ObserverRotorLoads(usize, usize),
     AcousticMic(usize),
     Custom(CustomProbeFn),
 }
@@ -755,6 +757,16 @@ impl AssemblyRuntime {
                         velocity_m_s: v,
                         angular_velocity_rad_s: w,
                     }) => [v[0], v[1], v[2], w[0], w[1], w[2]][*c],
+                    _ => f64::NAN,
+                };
+            }
+            ProbeTarget::ObserverRotorLoads(i, field) => {
+                dst[0] = match (self.observers[*i])(&self.system) {
+                    Some(Observed::RotorLoads {
+                        thrust_n,
+                        torque_nm,
+                        induced_velocity_m_s,
+                    }) => [thrust_n, torque_nm, induced_velocity_m_s][*field],
                     _ => f64::NAN,
                 };
             }

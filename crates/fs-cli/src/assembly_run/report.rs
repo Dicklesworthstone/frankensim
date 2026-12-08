@@ -37,6 +37,7 @@ const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
 const PRESSURE: Dims = Dims([-1, 1, -2, 0, 0, 0]);
 const VOLUME: Dims = Dims([3, 0, 0, 0, 0, 0]);
 const ENERGY: Dims = Dims([2, 1, -2, 0, 0, 0]);
+const FORCE: Dims = Dims([1, 1, -2, 0, 0, 0]);
 
 pub(crate) use fs_fsim::{UNIT_DIMS, dims_to_unit};
 
@@ -55,6 +56,9 @@ pub(crate) struct EntitySample {
     /// A body moving in 3-D: velocity (m/s), then angular velocity (rad/s).
     pub(crate) motion: Option<[f64; 6]>,
     pub(crate) heat_rate_w: Option<f64>,
+    pub(crate) thrust_n: Option<f64>,
+    pub(crate) torque_nm: Option<f64>,
+    pub(crate) induced_velocity_m_s: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +142,15 @@ impl RunTrace {
                 }
                 if let Some(v) = s.heat_rate_w {
                     parts.push(format!("\"heat_rate_w\":{v:.17e}"));
+                }
+                for (key, value) in [
+                    ("thrust_n", s.thrust_n),
+                    ("torque_nm", s.torque_nm),
+                    ("induced_velocity_m_s", s.induced_velocity_m_s),
+                ] {
+                    if let Some(v) = value {
+                        parts.push(format!("\"{key}\":{v:.17e}"));
+                    }
                 }
                 let _ = write!(out, "{{{}}}", parts.join(","));
             }
@@ -239,6 +252,9 @@ impl RunTrace {
                                 internal_energy_j: o.f64_field("internal_energy_j"),
                                 motion: motion_field(o),
                                 heat_rate_w: o.f64_field("heat_rate_w"),
+                                thrust_n: o.f64_field("thrust_n"),
+                                torque_nm: o.f64_field("torque_nm"),
+                                induced_velocity_m_s: o.f64_field("induced_velocity_m_s"),
                             })
                             .collect(),
                     );
@@ -683,6 +699,42 @@ pub(crate) fn evaluate_probes(
                             &p.name,
                             |s| s.internal_energy_j,
                             "internal_energy_j",
+                        )?,
+                    ),
+                    ("thrust", d) if d == FORCE => (
+                        "field-quantity",
+                        "N",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.thrust_n,
+                            "thrust_n",
+                        )?,
+                    ),
+                    ("aerodynamic-torque", d) if d == ENERGY => (
+                        "field-quantity",
+                        "N*m",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.torque_nm,
+                            "torque_nm",
+                        )?,
+                    ),
+                    ("induced-velocity", d) if d == VELOCITY => (
+                        "field-quantity",
+                        "m/s",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.induced_velocity_m_s,
+                            "induced_velocity_m_s",
                         )?,
                     ),
                     (name, dims) => {
