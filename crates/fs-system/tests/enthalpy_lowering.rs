@@ -492,7 +492,14 @@ fn source_heat_capacity_integrates_and_inverts_original_curve_in_both_pure_phase
                 scheme,
                 Case::Isolated,
                 heat_capacity_claims(),
-                |_| {},
+                |input| {
+                    input.sources[0].history = TimeHistory::PiecewiseLinear {
+                        knots: vec![
+                            (QtyAny::new(0.0, TIME), QtyAny::new(1000.0, POWER)),
+                            (QtyAny::new(10.0, TIME), QtyAny::new(1000.0, POWER)),
+                        ],
+                    };
+                },
             )
             .unwrap();
             run.receipt.verify_completeness().unwrap();
@@ -542,8 +549,9 @@ fn source_heat_capacity_integrates_and_inverts_original_curve_in_both_pure_phase
                     let source = run.system.state::<SourceAccount>(heater).unwrap();
                     assert_eq!(source.time_s(), f64::from(step));
                     assert!((source.energy_in_j + work).abs() < 1e-7);
-                    assert!((run.system.ledger().boundary_energy_in_j() - work).abs() < 1e-7);
-                    assert!((run.system.ledger().stored_change_j() - work).abs() < 1e-7);
+                    assert!(run.system.ledger().boundary_energy_in_j().abs() < 1e-7);
+                    assert!(run.system.ledger().sink_heat_j().abs() < 1e-7);
+                    assert!(run.system.ledger().stored_change_j().abs() < 1e-7);
                     assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
                 }
             });
@@ -607,7 +615,17 @@ fn source_heat_capacity_domain_exit_rolls_back_material_source_and_clock_then_re
             scheme,
             Case::Isolated,
             heat_capacity_claims(),
-            |_| {},
+            |input| {
+                input.time_plan.step_policy = StepPolicy::Fixed {
+                    dt: QtyAny::new(2.0, TIME),
+                };
+                input.sources[0].history = TimeHistory::PiecewiseLinear {
+                    knots: vec![
+                        (QtyAny::new(0.0, TIME), QtyAny::new(1000.0, POWER)),
+                        (QtyAny::new(10.0, TIME), QtyAny::new(1000.0, POWER)),
+                    ],
+                };
+            },
         )
         .unwrap();
         let node = run.node_map["thermal-timeline"];
@@ -621,31 +639,66 @@ fn source_heat_capacity_domain_exit_rolls_back_material_source_and_clock_then_re
                 .clone();
             let source = *run.system.state::<SourceAccount>(heater).unwrap();
             let ledger = run.system.ledger().clone();
-            // The attempted 320.5 K exceeds the pinned Cp chart's support.
-            assert!(run.system.step(2.0, cx).is_err());
-            assert_eq!(
-                run.system.state::<TimelineState<'static>>(node),
-                Some(&material)
-            );
-            assert_eq!(run.system.state::<SourceAccount>(heater), Some(&source));
-            assert_eq!(run.system.time_s(), 1.0);
-            assert_eq!(run.system.ledger(), &ledger);
+            // The attempted 320.5 K exceeds the pinned Cp chart's support:
+            // Explicit refuses outright (and retries at 0.5 s -> 319.75 K);
+            // implicit timelines may shorten `dt` to stay inside [300, 320] K,
+            // and must refuse with full rollback once at the 320 K bound.
+            match scheme {
+                TimeScheme::Explicit => {
+                    assert!(run.system.step(2.0, cx).is_err());
+                    assert_eq!(
+                        run.system.state::<TimelineState<'static>>(node),
+                        Some(&material)
+                    );
+                    assert_eq!(run.system.state::<SourceAccount>(heater), Some(&source));
+                    assert_eq!(run.system.time_s(), 1.0);
+                    assert_eq!(run.system.ledger(), &ledger);
 
-            run.system.step(0.5, cx).unwrap();
-            let sim = run
-                .system
-                .state::<TimelineState<'static>>(node)
-                .unwrap()
-                .simulation();
-            assert!((sim.energy_j() - 19_500.0).abs() < 1e-7);
-            assert!((sim.temperature_k(CellId(0)).unwrap() - 319.75).abs() < 1e-9);
-            let source = run.system.state::<SourceAccount>(heater).unwrap();
-            assert_eq!(source.time_s(), 1.5);
-            assert!((source.energy_in_j + 1500.0).abs() < 1e-7);
-            assert_eq!(run.system.time_s(), 1.5);
-            assert!((run.system.ledger().boundary_energy_in_j() - 1500.0).abs() < 1e-7);
-            assert!((run.system.ledger().stored_change_j() - 1500.0).abs() < 1e-7);
-            assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+                    run.system.step(0.5, cx).unwrap();
+                    let sim = run
+                        .system
+                        .state::<TimelineState<'static>>(node)
+                        .unwrap()
+                        .simulation();
+                    assert!((sim.energy_j() - 19_500.0).abs() < 1e-7);
+                    assert!((sim.temperature_k(CellId(0)).unwrap() - 319.75).abs() < 1e-9);
+                    let source = run.system.state::<SourceAccount>(heater).unwrap();
+                    assert_eq!(source.time_s(), 1.5);
+                    assert!((source.energy_in_j + 1500.0).abs() < 1e-7);
+                    assert_eq!(run.system.time_s(), 1.5);
+                    assert!(run.system.ledger().boundary_energy_in_j().abs() < 1e-7);
+                    assert!(run.system.ledger().stored_change_j().abs() < 1e-7);
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+                }
+                TimeScheme::BackwardEuler | TimeScheme::Sdirk2 => {
+                    let shortened = run.system.step(2.0, cx).unwrap();
+                    assert!((shortened.dt_s - 1.0).abs() < 1e-12, "{shortened:?}");
+                    let at_bound = run
+                        .system
+                        .state::<TimelineState<'static>>(node)
+                        .unwrap()
+                        .clone();
+                    assert!(
+                        (at_bound.simulation().temperature_k(CellId(0)).unwrap() - 320.0).abs()
+                            < 1e-9
+                    );
+                    let source_at_bound = *run.system.state::<SourceAccount>(heater).unwrap();
+                    assert!((source_at_bound.energy_in_j + 2000.0).abs() < 1e-7);
+                    let ledger_at_bound = run.system.ledger().clone();
+                    assert!(run.system.step(1.0, cx).is_err());
+                    assert_eq!(
+                        run.system.state::<TimelineState<'static>>(node),
+                        Some(&at_bound)
+                    );
+                    assert_eq!(
+                        run.system.state::<SourceAccount>(heater),
+                        Some(&source_at_bound)
+                    );
+                    assert_eq!(run.system.time_s(), 2.0);
+                    assert_eq!(run.system.ledger(), &ledger_at_bound);
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+                }
+            }
         });
     }
 }
@@ -1447,37 +1500,41 @@ fn conductivity_domain_exit_preserves_accepted_state_clock_and_source_debit() {
                 scheme,
                 Case::Isolated,
                 claims,
-                |_| {},
+                |input| {
+                    input.time_plan.step_policy = StepPolicy::Fixed {
+                        dt: QtyAny::new(2.0, TIME),
+                    };
+                },
             )
             .unwrap();
             let node = run.node_map["thermal-timeline"];
             with_cx(|cx| {
                 run.system.step(1.0, cx).unwrap();
-                let before = run
+                // 2.0 s would reach 316.5 K (outside k(T) support, still inside
+                // the caloric chart). The implicit timeline halves the step to
+                // 1.0 s (landing right on 316.0 K) instead of crossing the bound,
+                // and then refuses stepping past 316.0 K with full rollback.
+                let shortened = run.system.step(2.0, cx).unwrap();
+                assert!((shortened.dt_s - 1.0).abs() < 1e-12, "{shortened:?}");
+                let at_bound = run
                     .system
                     .state::<TimelineState<'static>>(node)
                     .unwrap()
                     .clone();
-                let ledger = run.system.ledger().clone();
-                // This would reach 316.5 K, still inside the caloric chart.
-                assert!(run.system.step(2.0, cx).is_err());
+                assert!(
+                    (at_bound.simulation().temperature_k(CellId(0)).unwrap() - 316.0).abs() < 1e-9
+                );
+                assert!((at_bound.simulation().energy_j() - 42_000.0).abs() < 1e-7);
+                let ledger_at_bound = run.system.ledger().clone();
+                assert!(run.system.step(1.0, cx).is_err());
                 assert_eq!(
                     run.system.state::<TimelineState<'static>>(node),
-                    Some(&before)
+                    Some(&at_bound)
                 );
-                assert_eq!(run.system.time_s(), 1.0);
-                assert_eq!(run.system.ledger(), &ledger);
-
-                run.system.step(0.5, cx).unwrap();
-                let sim = run
-                    .system
-                    .state::<TimelineState<'static>>(node)
-                    .unwrap()
-                    .simulation();
-                assert!((sim.temperature_k(CellId(0)).unwrap() - 315.75).abs() < 1e-9);
-                assert!((sim.energy_j() - 41_500.0).abs() < 1e-7);
-                assert_eq!(run.system.time_s(), 1.5);
-                assert!((run.system.ledger().boundary_energy_in_j() - 1500.0).abs() < 1e-7);
+                assert_eq!(run.system.time_s(), 2.0);
+                assert_eq!(run.system.ledger(), &ledger_at_bound);
+                assert!((run.system.ledger().stored_change_j() - 2000.0).abs() < 1e-7);
+                assert!((run.system.ledger().sink_heat_j() + 2000.0).abs() < 1e-7);
                 assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
             });
         }
@@ -1514,6 +1571,9 @@ fn named_temperature_conductivity_requires_absolute_temperature_semantics() {
                 validity,
             ),
             |input| {
+                input.time_plan.step_policy = StepPolicy::Fixed {
+                    dt: QtyAny::new(2.0, TIME),
+                };
                 input.parts[0].materials[0].query_point = vec![(
                     ParameterKey::new("temperature", TEMPERATURE),
                     QtyAny::new(300.0, TEMPERATURE),
@@ -1534,19 +1594,22 @@ fn named_temperature_conductivity_requires_absolute_temperature_semantics() {
         with_cx(|cx| {
             run.system.step(1.0, cx).unwrap();
             let node = run.node_map["thermal-timeline"];
-            let before = run
+            let shortened = run.system.step(2.0, cx).unwrap();
+            assert!((shortened.dt_s - 1.0).abs() < 1e-12, "{shortened:?}");
+            let at_bound = run
                 .system
                 .state::<TimelineState<'static>>(node)
                 .unwrap()
                 .clone();
-            let ledger = run.system.ledger().clone();
-            assert!(run.system.step(2.0, cx).is_err());
+            assert!((at_bound.simulation().temperature_k(CellId(0)).unwrap() - 316.0).abs() < 1e-9);
+            let ledger_at_bound = run.system.ledger().clone();
+            assert!(run.system.step(1.0, cx).is_err());
             assert_eq!(
                 run.system.state::<TimelineState<'static>>(node),
-                Some(&before)
+                Some(&at_bound)
             );
-            assert_eq!(run.system.time_s(), 1.0);
-            assert_eq!(run.system.ledger(), &ledger);
+            assert_eq!(run.system.time_s(), 2.0);
+            assert_eq!(run.system.ledger(), &ledger_at_bound);
         });
     }
 }
@@ -1567,12 +1630,17 @@ fn a_point_only_scalar_conductivity_remains_an_explicitly_held_value() {
                 },
                 ValidityDomain::unconstrained().with("T", 300.0, 300.0),
             ),
-            |_| {},
+            |input| {
+                input.time_plan.step_policy = StepPolicy::Fixed {
+                    dt: QtyAny::new(2.0, TIME),
+                };
+            },
         )
         .unwrap();
         let node = run.node_map["thermal-timeline"];
         with_cx(|cx| {
-            run.system.step(2.0, cx).unwrap();
+            let report = run.system.step(2.0, cx).unwrap();
+            assert_eq!(report.dt_s, 2.0);
         });
         let sim = run
             .system
@@ -1580,7 +1648,9 @@ fn a_point_only_scalar_conductivity_remains_an_explicitly_held_value() {
             .unwrap()
             .simulation();
         assert!((sim.temperature_k(CellId(0)).unwrap() - 316.0).abs() < 1e-9);
-        assert!((run.system.ledger().boundary_energy_in_j() - 2000.0).abs() < 1e-7);
+        assert!((run.system.ledger().stored_change_j() - 2000.0).abs() < 1e-7);
+        assert!((run.system.ledger().sink_heat_j() + 2000.0).abs() < 1e-7);
+        assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
     }
 }
 
