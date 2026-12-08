@@ -891,16 +891,15 @@ fn observe_enthalpy_body(
     let total_mass: f64 = masses.iter().sum();
     let read = move |system: &System| {
         let field = system.state::<Vec<f64>>(node)?;
-        if field.len() != masses.len() || !(total_mass > 0.0) {
+        if field.len() != masses.len() || !(total_mass.is_finite() && total_mass > 0.0) {
             return None;
         }
         let mut temperature = 0.0;
         for (mass, h) in masses.iter().zip(field) {
             temperature += mass * curve.values_at_specific_enthalpy(*h).ok()?.temperature_k;
         }
-        temperature
-            .is_finite()
-            .then_some(Observed::Cell(temperature / total_mass))
+        let mean = temperature / total_mass;
+        mean.is_finite().then_some(Observed::Cell(mean))
     };
     graph.observers.insert(entity, Box::new(read));
 }

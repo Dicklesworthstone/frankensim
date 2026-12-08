@@ -29,6 +29,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::conduction_body_diffusion_decay_temporal_order"
     },
     {
+      "component": "fs_conduction::component::enthalpy::EnthalpyBody",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 1.0,
+      "observed_order": 0.926950,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::enthalpy_body_diffusion_decay_temporal_order"
+    },
+    {
       "component": "fs_dcontact::component::ContactInterface",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

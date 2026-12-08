@@ -46,8 +46,16 @@ class TestReportClient(unittest.TestCase):
         row = {"name": "temperature-max", "unit": "K", "value": 313.5, "color": "Verified",
                "discretization_error": 0.125, "parameter_uncertainty": None,
                "surrogate_error": 0.0, "total_budget": None, "source_root": "source"}
-        twin = {"schema": "frankensim.report.engineering.v1", "project_name": "cooling",
-                "qois": [row], "requirements": [{"outcome": "indeterminate"}]}
+        twin = {
+            "schema": "frankensim.report.engineering.v1",
+            "run_id": "run",
+            "project_name": "cooling",
+            "provenance": {"rng_seed": 1, "units_system": "SI"},
+            "qois": [row],
+            "requirements": [{"outcome": "indeterminate"}],
+            "budget_terms": [],
+            "no_claims": [],
+        }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "engineering report.json"
             path.write_text(json.dumps(twin), encoding="utf-8")
@@ -129,8 +137,15 @@ class TestComparisonClient(unittest.TestCase):
 
     def test_system_comparison_preserves_scene_and_state_differences(self):
         client = FrankenSimClient()
-        record = {"status": "ok", "changed": True, "same_scene": False,
-                  "states": [{"name": "speed", "left": 0, "right": 2, "rel_delta": None}]}
+        record = {
+            "status": "ok",
+            "changed": True,
+            "same_scene": False,
+            "states": [
+                {"name": "speed", "left": 0, "right": 2, "delta": 2, "rel_delta": None,
+                 "classification": "changed"},
+            ],
+        }
         with patch.object(client, "_execute", return_value=(0, record, [], "", "")):
             result = client.compare("system-a", "system-b")
         self.assertIsNone(result.same_project)

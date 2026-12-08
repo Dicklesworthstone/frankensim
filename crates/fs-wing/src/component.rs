@@ -1373,7 +1373,28 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         if self.ground_frame != GroundFrame::World {
             return None;
         }
-        let normal = quat_rotate_w2b(orientation, ground.normal);
+        // `verify_state` and `decode_state` admit quaternions within `|q|^2 - 1 <= 1e-6`,
+        // while `GroundPlane::admit` requires `|n|^2 - 1 <= 1e-9`. Normalize drifted poses
+        // onto SO(3) while leaving exact unit quaternions bit-identical.
+        let q2 = quat_norm2(orientation);
+        let q_unit = if q2 > 0.0 && q2.is_finite() && q2 != 1.0 {
+            let inv_q = 1.0 / det::sqrt(q2);
+            [
+                orientation[0] * inv_q,
+                orientation[1] * inv_q,
+                orientation[2] * inv_q,
+                orientation[3] * inv_q,
+            ]
+        } else {
+            orientation
+        };
+        let n_raw = quat_rotate_w2b(q_unit, ground.normal);
+        let n2 = dot(n_raw, n_raw);
+        let normal = if n2 > 0.0 && n2.is_finite() && (n2 - 1.0).abs() > 1.0e-12 {
+            scale(n_raw, 1.0 / det::sqrt(n2))
+        } else {
+            n_raw
+        };
         Some(GroundPlane {
             normal,
             // position is the world CG, whereas panel coordinates are relative

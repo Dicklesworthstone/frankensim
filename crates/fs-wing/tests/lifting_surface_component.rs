@@ -994,6 +994,61 @@ fn world_ground_reuses_moving_workspace_and_replays_after_refusal() {
 }
 
 #[test]
+fn world_ground_accepts_admitted_quaternion_norm_drift_without_allocating() {
+    let component = ground_wing(
+        GroundFrame::World,
+        GroundPlane::horizontal(0.0, 0.0, 0.0),
+        [0.0; 3],
+    );
+    // 10 deg pitch rotated quaternion scaled so |q|^2 = 1 + 5e-7 (inside verify_state's 1e-6
+    // tolerance, whereas unnormalized quat_rotate_w2b would push |n|^2 past GroundPlane's 1e-9).
+    let half = 0.087_266_462_599_716_47_f64; // 5 deg
+    let unit_q = [half.cos(), 0.0, half.sin(), 0.0];
+    let drift_scale = (1.0_f64 + 5.0e-7).sqrt();
+    let drifted_q = unit_q.map(|c| c * drift_scale);
+
+    let exact_state = component
+        .initial_state([0.0, 0.0, -1.2], unit_q, None)
+        .unwrap();
+    let mut drifted_state = exact_state.clone();
+    drifted_state.orientation = drifted_q;
+    let mut encoded = Vec::new();
+    assert!(component.encode_state(&drifted_state, &mut encoded));
+    let decoded_drifted = component.decode_state(&encoded).unwrap();
+    let mut exact_cand = exact_state.clone();
+    let mut drifted_cand = decoded_drifted.clone();
+    let inputs = [-16.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 288.15];
+    let mut exact_out = [0.0; 14];
+    let mut drifted_out = [0.0; 14];
+
+    with_cx(|cx| {
+        component
+            .propose(&exact_state, 0.02, &inputs, &mut exact_cand, &mut exact_out, cx)
+            .unwrap();
+        let allocs = measure_allocs(&mut || {
+            component
+                .propose(
+                    &decoded_drifted,
+                    0.02,
+                    &inputs,
+                    &mut drifted_cand,
+                    &mut drifted_out,
+                    cx,
+                )
+                .unwrap();
+        });
+        assert_eq!(allocs, 0);
+        for (a, b) in exact_out.iter().zip(&drifted_out) {
+            let scale = a.abs().max(1.0);
+            assert!(
+                (a - b).abs() <= 1.0e-5 * scale,
+                "drifted quaternion load diverged: exact={a} drifted={b}"
+            );
+        }
+    });
+}
+
+#[test]
 fn world_ground_start_pose_sampling_has_first_order_impulse_convergence() {
     let total_time = 0.8;
     let initial_height = 0.4;
