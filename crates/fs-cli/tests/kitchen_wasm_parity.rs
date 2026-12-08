@@ -27,7 +27,11 @@
 //! day it fired, and a burner or fuel no reference measured must not carry its family's grade.
 //! `commissary_induction_3200` replaces that range with a six-zone induction range under cast-iron
 //! pans (frankensim-jm0o9.2.10): the induction family's own fixture, and a pan no reference
-//! measured is ungraded too.
+//! measured is ungraded too. `commissary_oven_3200` runs one of the commissary's roll-in
+//! combination ovens on the convection oven's appliance-day model (frankensim-hzfis.4.5), with a
+//! load of whole russets on its racks: the oven family's own fixture. Its idle and preheat are
+//! illustrative request inputs, not a measured unit's, and a 37 kW, 20-pan roll-in lies outside
+//! both graded oven envelopes, so its row is ungraded.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,7 +44,7 @@ use fs_cli::kitchen_run::KITCHEN_RUN_REPORT_FILE;
 use fs_cli::kitchen_whatif::{KITCHEN_WHATIF_FILE, KITCHEN_WHATIF_HTML};
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
-const EXEMPLARS: [&str; 9] = [
+const EXEMPLARS: [&str; 10] = [
     "mall_qsr_400",
     "freestanding_qsr_1450",
     "fast_casual_1100",
@@ -50,6 +54,7 @@ const EXEMPLARS: [&str; 9] = [
     "commissary_fried_3200",
     "commissary_lpg_3200",
     "commissary_induction_3200",
+    "commissary_oven_3200",
 ];
 
 /// The exemplar whose appliances run their physics models.
@@ -61,13 +66,18 @@ const LPG_EXEMPLAR: &str = "commissary_lpg_3200";
 /// The exemplar whose range is an induction range under cast-iron pans.
 const INDUCTION_EXEMPLAR: &str = "commissary_induction_3200";
 
+/// The exemplar whose roll-in combination oven runs the convection oven's model.
+const OVEN_EXEMPLAR: &str = "commissary_oven_3200";
+
 /// The exemplars that run a fryer and a range model (the second with fried loads, the third with
-/// an infrared propane range, the fourth with an induction range).
-const PHYSICS_EXEMPLARS: [&str; 4] = [
+/// an infrared propane range, the fourth with an induction range, the fifth with an oven model
+/// too).
+const PHYSICS_EXEMPLARS: [&str; 5] = [
     PHYSICS_EXEMPLAR,
     "commissary_fried_3200",
     LPG_EXEMPLAR,
     INDUCTION_EXEMPLAR,
+    OVEN_EXEMPLAR,
 ];
 
 /// One therm [kWh] (105.505585 MJ, the HHV therm the bill uses).
@@ -372,10 +382,12 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
         let physics = physics_coverage(&json_file(&request), &report_of(&run_json))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         if PHYSICS_EXEMPLARS.contains(&name) {
+            let models = if name == OVEN_EXEMPLAR { 3 } else { 2 };
             assert_eq!(
                 physics.len(),
-                2,
-                "{name} runs a fryer and a range model: {physics:?}"
+                models,
+                "{name} runs a fryer and a range model (and the oven exemplar its oven's): \
+                 {physics:?}"
             );
         }
         println!(

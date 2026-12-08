@@ -311,10 +311,12 @@ pub const GRADED: &[GradedMetric] = &[
 /// graded model without sharing its grade (a salamander is not the F1275 griddle), so it starts
 /// out unlisted and is listed here only once a grade measures it.
 pub const GRADED_OUTPUTS: &[(&str, &str)] = &[
-    // The appliance-day models (fryer, gas hob, induction hob): preheat, idle and load energy.
+    // The appliance-day models (fryer, gas hob, induction hob, convection oven): preheat, idle
+    // and load energy.
     ("appliance-day", "commercial-deep-fryers"),
     ("appliance-day", "gas-ranges-and-woks"),
     ("appliance-day", "electric-and-induction-ranges"),
+    ("appliance-day", "commercial-ovens-and-steamers"),
     // Idle energy and what a setback saves: the fryer's idle-energy-rate grade.
     ("idle-energy", "commercial-deep-fryers"),
     // A checkup reads the test the family's grade measured (cold-oil preheat, water heat-up).
@@ -670,6 +672,17 @@ pub fn induction_envelope_point(input_w: f64, pot: &PotSpec, pan: PanBase) -> En
         .axis("water_kg", pot.water_kg)
         .category("pan", material)
         .category("pan_base_diameter", &base)
+}
+
+/// A convection oven's envelope point: its measured element input, the full-size pans it holds,
+/// its cavity volume, and the mode it runs in (a kitchen-run oven heats by convection).
+#[must_use]
+pub fn oven_envelope_point(spec: &OvenSpec, pan_capacity: f64) -> EnvelopePoint {
+    EnvelopePoint::default()
+        .axis("input_w", spec.element_w)
+        .axis("pan_capacity", pan_capacity)
+        .axis("cavity_m3", spec.volume_m3())
+        .category("mode", "convection")
 }
 
 /// Fahrenheit to kelvin.
@@ -3675,6 +3688,61 @@ impl OvenSpec {
     }
 }
 
+/// An oven's two hidden numbers from a convection idle and preheat: `(ua_w_k, cavity_j_k)`.
+/// The conductance to the room is the idle rate `idle_w` over the cavity's rise above the room
+/// (`idle_cavity_k` over `idle_room_k`); the heat capacity heated with the cavity air is the one
+/// that brings a lumped node, driven at the preheat's mean power (`preheat_j` over `preheat_s`),
+/// from `preheat_room_k` to `preheat_final_k` in the preheat's time.
+///
+/// # Errors
+/// A number is not finite and positive, or the preheat's mean power cannot hold its final
+/// temperature against the idle's wall loss.
+pub fn calibrate_convection_oven(
+    idle_w: f64,
+    idle_cavity_k: f64,
+    idle_room_k: f64,
+    preheat_j: f64,
+    preheat_s: f64,
+    preheat_final_k: f64,
+    preheat_room_k: f64,
+) -> Result<(f64, f64), String> {
+    let given = [
+        idle_w,
+        idle_cavity_k,
+        idle_room_k,
+        preheat_j,
+        preheat_s,
+        preheat_final_k,
+        preheat_room_k,
+    ];
+    if !given.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return Err("an oven's idle and preheat numbers must be finite and positive".to_owned());
+    }
+    let ua_w_k = idle_w / (idle_cavity_k - idle_room_k);
+    let power_w = preheat_j / preheat_s;
+    let rise_k = preheat_final_k - preheat_room_k;
+    if !(ua_w_k > 0.0 && rise_k > 0.0 && ua_w_k * rise_k < power_w) {
+        return Err(
+            "the convection preheat's mean power cannot hold its final temperature against the \
+             idle's wall loss"
+                .to_owned(),
+        );
+    }
+    let cavity_j_k = -preheat_s * ua_w_k / (1.0 - ua_w_k * rise_k / power_w).ln();
+    Ok((ua_w_k, cavity_j_k))
+}
+
+/// The share of an oven's room heat that reaches the kitchen space with its exhaust hood
+/// capturing the rest: the heat gain to the space of a full-size electric convection oven idling
+/// at 350 F under a wall-mounted canopy hood, at and above its idle capture-and-containment
+/// exhaust rate, over its energy input in the same tests (EPRI report TR-106493-V7, 1997, Table
+/// 1: twelve tests at 575 to 2,000 scfm, 22.47 of 79.86 kBtu/h in all). The report gives that
+/// heat gain as primarily radiation, so a day's trace books it as the oven's radiant heat, which
+/// no hood captures. MEASURED at idle; while cooking, the same report finds a larger share (6.44
+/// of the 11.68 kBtu/h that did not go into the food), through walls warmed by longer element
+/// on-time, which one lumped cavity node does not resolve.
+pub const OVEN_SPACE_HEAT_SHARE: f64 = 22.47 / 79.86;
+
 /// How an oven heats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OvenMode {
@@ -4408,6 +4476,19 @@ pub enum DayAppliance {
         /// another).
         pan: PanBase,
     },
+    /// Electric convection oven: the [`Oven`] model in convection mode, its thermostat at the
+    /// day's set point, food loads on its racks in the fan-stirred cavity air.
+    Oven {
+        /// The calibrated oven (a combination oven's generator stays off).
+        spec: OvenSpec,
+        /// Set point when the day gives none [K].
+        setpoint_k: f64,
+        /// Full-size pans the cavity holds (where it sits for the grade-envelope label).
+        pan_capacity: f64,
+        /// Relative humidity of the kitchen air, which the vent keeps in the cavity air at the
+        /// kitchen's vapour pressure.
+        room_rh: f64,
+    },
 }
 
 impl DayAppliance {
@@ -4426,6 +4507,9 @@ impl DayAppliance {
             Self::InductionHob {
                 input_w, pot, pan, ..
             } => induction_envelope_point(*input_w, pot, *pan),
+            Self::Oven {
+                spec, pan_capacity, ..
+            } => oven_envelope_point(spec, *pan_capacity),
         }
     }
 }
@@ -4596,10 +4680,11 @@ pub struct DayTrace {
     pub plume_w: Vec<f64>,
     /// The part of `room_heat_w` that leaves hot surfaces as radiation [W]; no hood captures it.
     pub radiant_w: Vec<f64>,
-    /// Water vapour released into the kitchen air over each step [kg/s]: steam from frying food
-    /// and a pot's boil-off. On a hob, `room_heat_w = plume_w + radiant_w + vapour_kg_s * h_fg`
-    /// (the boil-off's latent heat is room heat); on a fryer `room_heat_w = plume_w + radiant_w`
-    /// and the frying steam's heat is counted in the food's.
+    /// Water vapour released into the kitchen air over each step [kg/s]: steam from frying food,
+    /// a pot's boil-off, and the water an oven's food gives off, which its vent carries out. On
+    /// a hob and an oven, `room_heat_w = plume_w + radiant_w + vapour_kg_s * h_fg` (the vapour's
+    /// latent heat is room heat); on a fryer `room_heat_w = plume_w + radiant_w` and the frying
+    /// steam's heat is counted in the food's.
     pub vapour_kg_s: Vec<f64>,
     /// Where the appliance was in its day over each step.
     pub phase: Vec<DayPhase>,
@@ -4786,6 +4871,12 @@ pub fn run_day(
             day,
             cx,
         ),
+        DayAppliance::Oven {
+            spec,
+            setpoint_k,
+            room_rh,
+            ..
+        } => run_oven_day(spec, *setpoint_k, *room_rh, day, cx),
     }
 }
 
@@ -5712,6 +5803,206 @@ fn run_hob_day(
             switch.mark_ready(t, &mut trace.events);
         }
     }
+    Ok(trace)
+}
+
+/// A food load on an oven's racks: its index in the day, its body, and when it comes out [s].
+struct OnRack {
+    load: usize,
+    body: FoodBody,
+    out_at_s: f64,
+}
+
+/// A load's pull on the cavity: the load, when it went in [s], the lowest cavity temperature
+/// since [K], and whether the load has drawn more than the elements give (the cavity fell over a
+/// step the elements ran throughout).
+#[derive(Clone, Copy)]
+struct OvenRecovery {
+    load: usize,
+    at_s: f64,
+    low_k: f64,
+    dipped: bool,
+}
+
+/// Step an electric convection oven through `day`, its thermostat at the day's set point (else
+/// `setpoint_k`). Each food load sits on the racks from its time in for its duration, its faces
+/// in the fan-stirred cavity air at the spec's coefficient and at the kitchen's vapour pressure,
+/// which the vent keeps in the cavity (as [`run_oven_cook`] runs the heavy-load test); pans are
+/// not modelled. Switched off, the elements never run and the cavity cools to the room.
+///
+/// The medium is the cavity air. The oven is ready once the cavity is inside the thermostat's
+/// band (at most its differential below the set point). A load that draws more heat than the
+/// elements give (the cavity falls over a step they run throughout) has recovered once the
+/// cavity is back in the band; the thermostat's own cycling, which can end a step just below
+/// the band with the elements off, is not a recovery. Room heat is the walls', door's and vent's loss plus
+/// the latent heat of the water the food gives off, which the vent carries into the kitchen; of
+/// the loss, [`OVEN_SPACE_HEAT_SHARE`] is booked radiant and the rest plume.
+///
+/// # Errors
+/// The oven, its set points or the room humidity are refused, the day carries burner settings,
+/// or a food body or IF97 fails.
+#[allow(clippy::too_many_lines)]
+fn run_oven_day(
+    spec: &OvenSpec,
+    setpoint_k: f64,
+    room_rh: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    if !(0.0..=1.0).contains(&room_rh) {
+        return Err(format!("oven room humidity {room_rh} is not a fraction"));
+    }
+    for sp in std::iter::once(setpoint_k).chain(day.setpoints.iter().map(|&(_, s)| s)) {
+        if !(sp.is_finite() && sp > day.room_k + spec.differential_k && sp <= 600.0) {
+            return Err(format!(
+                "oven set point {sp} K must lie more than the thermostat's differential above \
+                 the room and at most 600 K"
+            ));
+        }
+    }
+    if !day.settings.is_empty() {
+        return Err("an oven day takes no burner settings: its thermostat decides".to_owned());
+    }
+    let mut oven = Oven::new(spec, day.room_k, day.p_pa)?;
+    let h_fg = {
+        let sat = If97SaturationPair::at_pressure(Pressure::new(day.p_pa))
+            .map_err(|e| format!("IF97 saturation: {e:?}"))?;
+        sat.vapor().specific_enthalpy().value() - sat.liquid().specific_enthalpy().value()
+    };
+    let room_pv_pa = room_rh * saturation_vapor_pressure_water_pa(day.room_k);
+    let mut order: Vec<usize> = (0..day.loads.len()).collect();
+    order.sort_by(|&a, &b| day.loads[a].at_s.total_cmp(&day.loads[b].at_s));
+    let mut next_load = 0usize;
+    let mut racks: Vec<OnRack> = Vec::new();
+    let mut recovery: Option<OvenRecovery> = None;
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    let e_start = oven.stored_energy_j(OvenMode::Convection)?;
+    let (mut input_j, mut port_j) = (0.0_f64, 0.0_f64);
+    let mut was_heating = false;
+    let mut t = 0.0_f64;
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let on = switch.update(day, t, &mut trace.events);
+        while next_load < order.len() && day.loads[order[next_load]].at_s <= t + 1.0e-9 {
+            let i = order[next_load];
+            let l = &day.loads[i];
+            racks.push(OnRack {
+                load: i,
+                body: FoodBody::new(&l.food, l.t0_k, l.mass_kg)?,
+                out_at_s: l.at_s + l.duration_s,
+            });
+            recovery = Some(OvenRecovery {
+                load: i,
+                at_s: t,
+                low_k: oven.cavity_k(),
+                dipped: false,
+            });
+            trace.events.push(DayEvent::LoadIn { at_s: t, load: i });
+            next_load += 1;
+        }
+        let cavity_k = oven.cavity_k();
+        let (mut food_j, mut water_kg) = (0.0_f64, 0.0_f64);
+        for r in &mut racks {
+            let surface = Surface::Air {
+                t_k: cavity_k,
+                rh: (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0),
+                h_w_m2_k: spec.food_h_w_m2_k,
+            };
+            let fs = r.body.step(dt, Boundary::all(surface, day.p_pa), cx)?;
+            food_j += fs.heat_in_j;
+            water_kg += fs.water_out_kg;
+        }
+        let setpoint = piecewise(&day.setpoints, t, setpoint_k);
+        // Switched off, the thermostat never calls for heat.
+        let target = if on { setpoint } else { f64::NEG_INFINITY };
+        let st = oven.step(
+            OvenMode::Convection,
+            dt,
+            target,
+            day.room_k,
+            food_j,
+            0.0,
+            0.0,
+            false,
+        )?;
+        input_j += st.electric_j;
+        port_j += st.electric_j - st.wall_j - st.food_j - st.pans_j;
+        let elec_w = st.electric_j / dt;
+        if elec_w > 0.0 && !was_heating {
+            trace.totals.cycles += 1;
+        }
+        was_heating = elec_w > 0.0;
+        let wall_w = st.wall_j / dt;
+        let vapour_kg_s = water_kg / dt;
+        let radiant_w = OVEN_SPACE_HEAT_SHARE * wall_w;
+        let room_w = wall_w + vapour_kg_s * h_fg;
+        let phase = switch.phase(!racks.is_empty() || recovery.is_some());
+        let totals = &mut trace.totals;
+        totals.max_step_defect_rel = totals.max_step_defect_rel.max(st.defect_rel);
+        let kwh = st.electric_j / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.food_kwh += food_j / 3.6e6;
+        totals.room_heat_kwh += room_w * dt / 3.6e6;
+        totals.food_water_out_kg += water_kg;
+        t += dt;
+        let cavity_after = oven.cavity_k();
+        // The elements ran the whole step and the cavity still fell: the load outdraws them.
+        let outdrawn =
+            st.electric_j >= spec.element_w * dt * (1.0 - 1.0e-12) && cavity_after < cavity_k;
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_w);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(cavity_after);
+        trace.room_heat_w.push(room_w);
+        trace.plume_w.push(wall_w - radiant_w);
+        trace.radiant_w.push(radiant_w);
+        trace.vapour_kg_s.push(vapour_kg_s);
+        trace.phase.push(phase);
+        let mut k = 0;
+        while k < racks.len() {
+            if racks[k].out_at_s <= t + 1.0e-9 {
+                let r = racks.remove(k);
+                trace.events.push(DayEvent::LoadOut {
+                    at_s: t,
+                    load: r.load,
+                    core_k: r.body.core_k(),
+                    water_loss_fraction: r.body.water_loss_fraction(),
+                    crust_mm: r.body.crust_mm(),
+                });
+            } else {
+                k += 1;
+            }
+        }
+        let in_band = on && cavity_after >= setpoint - spec.differential_k;
+        if in_band {
+            switch.mark_ready(t, &mut trace.events);
+        }
+        if let Some(r) = recovery.as_mut() {
+            r.low_k = r.low_k.min(cavity_after);
+            r.dipped |= outdrawn;
+        }
+        if let Some(r) = recovery {
+            if r.dipped && in_band {
+                trace.events.push(DayEvent::Recovered {
+                    at_s: t,
+                    load: r.load,
+                    recovery_s: t - r.at_s,
+                    low_k: r.low_k,
+                });
+                recovery = None;
+            } else if !r.dipped && racks.is_empty() {
+                // The loads came out without ever drawing more than the elements gave.
+                recovery = None;
+            }
+        }
+    }
+    let e_end = oven.stored_energy_j(OvenMode::Convection)?;
+    trace.totals.energy_residual_rel = ((e_end - e_start) - port_j).abs() / input_j.max(1.0);
     Ok(trace)
 }
 
@@ -7200,6 +7491,255 @@ mod tests {
             step_s: 1.0,
             max_cook_s: 3.0 * 3_600.0,
         }
+    }
+
+    /// The combination oven as a kitchen-run convection oven at 350 F in a 75 F, 50 % kitchen.
+    fn oven_day_appliance() -> DayAppliance {
+        DayAppliance::Oven {
+            spec: combi(),
+            setpoint_k: f_to_k(350.0),
+            pan_capacity: 12.0,
+            room_rh: 0.5,
+        }
+    }
+
+    /// An oven day switched on from 06:00 to 22:00 with `loads`, in 5 s steps.
+    fn oven_day(loads: Vec<FoodLoad>) -> OperatingDay {
+        OperatingDay {
+            horizon_s: 86_400.0,
+            step_s: 5.0,
+            room_k: f_to_k(75.0),
+            p_pa: 101_325.0,
+            on: vec![(6.0 * 3_600.0, 22.0 * 3_600.0)],
+            setpoints: Vec::new(),
+            settings: Vec::new(),
+            loads,
+        }
+    }
+
+    /// `mass_kg` of whole russets (217 g spheres, room temperature) in at 08:00 for an hour.
+    fn potato_load(mass_kg: f64) -> FoodLoad {
+        FoodLoad {
+            at_s: 8.0 * 3_600.0,
+            duration_s: 3_600.0,
+            basket: 0,
+            food: potato_test(OvenMode::Convection, 1).food,
+            mass_kg,
+            t0_k: f_to_k(75.0),
+        }
+    }
+
+    #[test]
+    fn oven_day_idles_at_the_models_steady_rate_and_books_close() {
+        let day = oven_day(Vec::new());
+        let trace = with_cx(31, |cx| run_day(&oven_day_appliance(), &day, cx)).expect("oven day");
+        let preheat_s: Vec<f64> = trace.preheats().collect();
+        assert_eq!(preheat_s.len(), 1, "one switch-on, one ready");
+        assert!(
+            preheat_s[0] > 60.0 && preheat_s[0] < 3_600.0,
+            "{preheat_s:?}"
+        );
+        // Off before 06:00 and after 22:00: no electricity, and the cavity cools.
+        let at = |s: f64| trace.t_s.iter().position(|&t| t >= s).expect("in the day");
+        assert!(
+            trace.electric_w[..at(6.0 * 3_600.0)]
+                .iter()
+                .all(|&w| w == 0.0)
+        );
+        assert!(
+            trace.electric_w[at(22.0 * 3_600.0) + 1..]
+                .iter()
+                .all(|&w| w == 0.0)
+        );
+        let (off_k, end_k) = (
+            trace.medium_k[at(22.0 * 3_600.0)],
+            trace.medium_k[trace.t_s.len() - 1],
+        );
+        assert!(
+            end_k < off_k - 50.0,
+            "cools after switch-off: {off_k} -> {end_k}"
+        );
+        // The idle over whole thermostat cycles draws the model's steady idle rate.
+        let (a, b, cycles) = trace
+            .whole_cycles(&trace.electric_w, 10.0 * 3_600.0, 20.0 * 3_600.0)
+            .expect("cycles");
+        let idle_w = trace.mean_over(&trace.electric_w, a, b);
+        let oven = Oven::new(&combi(), day.room_k, day.p_pa).expect("oven");
+        let steady_w = oven
+            .steady_idle_w(OvenMode::Convection, f_to_k(350.0), day.room_k)
+            .expect("steady idle");
+        let rel = (idle_w - steady_w).abs() / steady_w;
+        println!(
+            "case=oven-day-idle preheat_s={:.0} idle_w={idle_w:.1} steady_w={steady_w:.1} \
+             cycles={cycles} rel={rel:.2e} residual={:.2e} kwh={:.3}",
+            preheat_s[0], trace.totals.energy_residual_rel, trace.totals.electric_kwh
+        );
+        assert!(
+            cycles > 10 && rel < 0.01,
+            "idle {idle_w} W against {steady_w} W"
+        );
+        assert!(trace.totals.energy_residual_rel < 1.0e-9);
+        assert!(trace.totals.cooking_kwh.abs() <= 0.0);
+        assert!(trace.totals.preheat_kwh > 0.0 && trace.totals.idle_kwh > 0.0);
+        // The measured space share of the loss is radiant; nothing is vapour with no food in.
+        for k in 0..trace.t_s.len() {
+            let loss = trace.plume_w[k] + trace.radiant_w[k];
+            assert!(trace.vapour_kg_s[k].abs() <= 0.0);
+            assert!((trace.room_heat_w[k] - loss).abs() <= 1.0e-9 * loss.abs().max(1.0));
+            assert!(
+                (trace.radiant_w[k] - OVEN_SPACE_HEAT_SHARE * loss).abs()
+                    <= 1.0e-12 * loss.abs().max(1.0)
+            );
+        }
+    }
+
+    #[test]
+    fn an_oven_load_takes_heat_pulls_the_cavity_down_and_comes_out_cooked() {
+        // An 8 kW oven: 10 kg of potatoes draw less than its elements give (the cavity holds its
+        // band), 40 kg more (it falls out of the band and recovers).
+        let mut spec = combi();
+        spec.element_w = 8_000.0;
+        let oven = DayAppliance::Oven {
+            spec,
+            setpoint_k: f_to_k(350.0),
+            pan_capacity: 12.0,
+            room_rh: 0.5,
+        };
+        let empty = with_cx(32, |cx| run_day(&oven, &oven_day(Vec::new()), cx)).expect("empty day");
+        let run = |kg: f64| {
+            with_cx(32, |cx| {
+                run_day(&oven, &oven_day(vec![potato_load(kg)]), cx)
+            })
+            .expect("loaded day")
+        };
+        let (light, heavy) = (run(10.0), run(40.0));
+        assert_eq!(
+            light.recoveries().count(),
+            0,
+            "10 kg keeps the cavity in its band"
+        );
+        assert!(
+            light
+                .phase
+                .iter()
+                .zip(&light.t_s)
+                .all(|(p, &t)| *p != DayPhase::Cooking
+                    || (8.0 * 3_600.0..=9.0 * 3_600.0).contains(&t)),
+            "cooking only while the load is in"
+        );
+        for (kg, d) in [(10.0, &light), (40.0, &heavy)] {
+            let out = d
+                .events
+                .iter()
+                .find_map(|e| match *e {
+                    DayEvent::LoadOut {
+                        at_s,
+                        core_k,
+                        water_loss_fraction,
+                        ..
+                    } => Some((at_s, core_k, water_loss_fraction)),
+                    _ => None,
+                })
+                .expect("the load came out");
+            let recovered = d.recoveries().next().unwrap_or((0, 0.0, f64::NAN));
+            println!(
+                "case=oven-day-load kg={kg} out_s={:.0} core_c={:.1} water_loss={:.4} \
+                 recovery_s={:.0} low_c={:.1} extra_kwh={:.3} food_kwh={:.3} residual={:.2e}",
+                out.0,
+                out.1 - 273.15,
+                out.2,
+                recovered.1,
+                recovered.2 - 273.15,
+                d.totals.electric_kwh - empty.totals.electric_kwh,
+                d.totals.food_kwh,
+                d.totals.energy_residual_rel
+            );
+            assert!(
+                d.events
+                    .iter()
+                    .any(|e| matches!(e, DayEvent::LoadIn { load: 0, .. }))
+            );
+            assert!((out.0 - 9.0 * 3_600.0).abs() < 1.0e-6, "out at 09:00");
+            assert!(
+                out.1 > f_to_k(150.0) && out.2 > 0.0,
+                "an hour at 350 F cooks it"
+            );
+            assert!(d.totals.energy_residual_rel < 1.0e-9);
+            assert!(d.totals.cooking_kwh > 0.0 && d.totals.food_water_out_kg > 0.0);
+            // The extra electricity over the empty day is the food's heat, give or take the
+            // walls' smaller loss from a cooler cavity while it recovers.
+            let extra = d.totals.electric_kwh - empty.totals.electric_kwh;
+            assert!(
+                extra > 0.9 * d.totals.food_kwh && extra < 1.05 * d.totals.food_kwh,
+                "extra {extra} kWh for {} kWh into the food",
+                d.totals.food_kwh
+            );
+        }
+        assert!(
+            heavy.totals.food_kwh > 3.0 * light.totals.food_kwh,
+            "four times the load"
+        );
+        let (_, recovery_s, low_k) = heavy.recoveries().next().expect("40 kg: recovered");
+        assert!(
+            recovery_s > 60.0 && low_k < f_to_k(350.0) - 2.0,
+            "40 kg pulls the cavity out of its band: {recovery_s} s, low {low_k} K"
+        );
+    }
+
+    #[test]
+    fn an_oven_refuses_burner_settings_a_cold_set_point_and_a_bad_humidity() {
+        let mut day = oven_day(Vec::new());
+        day.settings = vec![(0.0, 0.5)];
+        let e = with_cx(33, |cx| run_day(&oven_day_appliance(), &day, cx)).expect_err("settings");
+        assert!(e.contains("thermostat decides"), "{e}");
+        let mut day = oven_day(Vec::new());
+        day.setpoints = vec![(0.0, f_to_k(76.0))];
+        let e = with_cx(33, |cx| run_day(&oven_day_appliance(), &day, cx)).expect_err("cold");
+        assert!(e.contains("set point"), "{e}");
+        let wet = DayAppliance::Oven {
+            spec: combi(),
+            setpoint_k: f_to_k(350.0),
+            pan_capacity: 12.0,
+            room_rh: 1.5,
+        };
+        let e = with_cx(33, |cx| run_day(&wet, &oven_day(Vec::new()), cx)).expect_err("rh");
+        assert!(e.contains("humidity"), "{e}");
+    }
+
+    #[test]
+    fn the_shared_oven_calibration_inverts_its_own_preheat_and_idle() {
+        let (ua, c) = calibrate_convection_oven(
+            1_500.0,
+            f_to_k(350.0),
+            f_to_k(75.0),
+            2.0 * 3.6e6,
+            15.0 * 60.0,
+            f_to_k(340.0),
+            f_to_k(75.0),
+        )
+        .expect("calibrates");
+        // The idle: ua times the rise is the idle rate.
+        assert!((ua * (f_to_k(350.0) - f_to_k(75.0)) - 1_500.0).abs() < 1.0e-9);
+        // The preheat: a node of capacity c at the mean power reaches 340 F in 15 minutes.
+        let p = 2.0 * 3.6e6 / (15.0 * 60.0);
+        let rise = p / ua * (1.0 - (-ua * 15.0 * 60.0 / c).exp());
+        assert!(
+            (rise - (f_to_k(340.0) - f_to_k(75.0))).abs() < 1.0e-9,
+            "{rise}"
+        );
+        // A preheat too weak to hold its final temperature is refused.
+        assert!(
+            calibrate_convection_oven(
+                1_500.0,
+                f_to_k(350.0),
+                f_to_k(75.0),
+                0.3 * 3.6e6,
+                15.0 * 60.0,
+                f_to_k(340.0),
+                f_to_k(75.0),
+            )
+            .is_err()
+        );
     }
 
     #[test]
