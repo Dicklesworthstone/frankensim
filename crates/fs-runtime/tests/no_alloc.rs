@@ -621,5 +621,15 @@ fn articulated_tree_runtime_step_and_read_probes_allocate_zero_bytes_when_warm()
             allocs, 0,
             "{rel}: expected 0 warm step+read_probes allocations, got {allocs}"
         );
+        assert!(
+            buf[..n_probes].iter().all(|v| v.is_finite()),
+            "{rel}: expected finite articulated probe samples, got {:?}",
+            &buf[..n_probes]
+        );
+        assert!(
+            buf[..n_probes].iter().any(|&v| v.abs() > 0.0),
+            "{rel}: expected nonzero articulated probe motion after 12 steps, got {:?}",
+            &buf[..n_probes]
+        );
     }
 }
