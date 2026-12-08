@@ -1054,3 +1054,266 @@ fn ad_014_v2_draft_nuclear_extension_round_trip_and_refusals() {
 
     event("ad_014_v2_draft_nuclear_extension_round_trip_and_refusals");
 }
+
+#[test]
+fn ad_015_v2_draft_aero_extension_round_trip_and_refusals() {
+    use fs_scenario::{SECTION_DRAFT_AERO, SECTION_DRAFT_ASSEMBLY, SECTION_DRAFT_NUCLEAR};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource, DraftPartDecl,
+        DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, PhysicsDomain,
+        PrimitiveShape, StepPolicy, TimePlan, TimeScheme,
+    };
+    use std::collections::BTreeSet;
+
+    let (s, base_input) = fixture();
+    let card_hash = base_input.parts[0].materials[0].card;
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("test-fixture:v2-aero"))
+        .unwrap();
+    let wing = catalog
+        .declare(EntityDeclaration::part(root, "test-fixture:wing"))
+        .unwrap();
+    let prop = catalog
+        .declare(EntityDeclaration::part(root, "test-fixture:prop"))
+        .unwrap();
+    let len = Dims([1, 0, 0, 0, 0, 0]);
+    let vel = Dims([1, 0, -1, 0, 0, 0]);
+    let freq = Dims([0, 0, -1, 0, 0, 0]);
+    let sec_ref = MaterialRef {
+        card: card_hash,
+        query_point: vec![],
+        frame: FrameId(0),
+        layer: None,
+        unknown: vec![],
+    };
+
+    let planform_shape = PrimitiveShape::Planform {
+        span: QtyAny::new(2.0, len),
+        root_chord: QtyAny::new(0.25, len),
+        tip_chord: QtyAny::new(0.15, len),
+        sweep: QtyAny::new(0.1, Dims::NONE),
+        dihedral: QtyAny::new(0.05, Dims::NONE),
+        twist: QtyAny::new(-0.03, Dims::NONE),
+        camber: QtyAny::dimensionless(0.02),
+        section: sec_ref.clone(),
+    };
+    let rotor_shape = PrimitiveShape::Rotor {
+        radius: QtyAny::new(0.5, len),
+        hub_radius: QtyAny::new(0.1, len),
+        blades: 2,
+        chord: vec![
+            (QtyAny::dimensionless(0.2), QtyAny::new(0.06, len)),
+            (QtyAny::dimensionless(0.6), QtyAny::new(0.08, len)),
+            (QtyAny::dimensionless(1.0), QtyAny::new(0.04, len)),
+        ],
+        twist: vec![
+            (QtyAny::dimensionless(0.2), QtyAny::dimensionless(0.6)),
+            (QtyAny::dimensionless(1.0), QtyAny::dimensionless(0.2)),
+        ],
+        section: sec_ref.clone(),
+    };
+
+    // Generator naming and exact derived geometry formulas.
+    assert!(matches!(
+        planform_shape.to_geometry_source(),
+        GeometrySource::Parametric { ref generator, .. } if generator == "Primitive.Planform.draft.v1"
+    ));
+    assert!(matches!(
+        rotor_shape.to_geometry_source(),
+        GeometrySource::Parametric { ref generator, .. } if generator == "Primitive.Rotor.draft.v1"
+    ));
+    assert!((planform_shape.planform_area_m2().unwrap() - 0.4).abs() < 1e-14);
+    assert!((planform_shape.planform_aspect_ratio().unwrap() - 10.0).abs() < 1e-14);
+    let mac_expected = (2.0 / 3.0) * (0.25_f64 * 0.25 + 0.25 * 0.15 + 0.15 * 0.15) / 0.40;
+    assert!((planform_shape.planform_mean_aerodynamic_chord_m().unwrap() - mac_expected).abs() < 1e-14);
+
+    // Untapered unswept rectangular planform matches exact solid box mass and inertia.
+    let rect_wing = PrimitiveShape::Planform {
+        span: QtyAny::new(2.0, len),
+        root_chord: QtyAny::new(0.2, len),
+        tip_chord: QtyAny::new(0.2, len),
+        sweep: QtyAny::dimensionless(0.0),
+        dihedral: QtyAny::dimensionless(0.0),
+        twist: QtyAny::dimensionless(0.0),
+        camber: QtyAny::dimensionless(0.0),
+        section: sec_ref.clone(),
+    };
+    let (m_box, com_box, i_box) = rect_wing.planform_mass_and_inertia_kg(160.0, 0.12, 1.0).unwrap();
+    let t_box = 0.12 * 0.2;
+    let m_ref = 160.0 * 2.0 * 0.2 * t_box;
+    assert!((m_box - m_ref).abs() <= 1e-14 * m_ref);
+    assert!((com_box[0] + 0.05).abs() <= 1e-15 && com_box[1] == 0.0 && com_box[2] == 0.0);
+    assert!((i_box[0] - m_ref * (4.0 + t_box * t_box) / 12.0).abs() <= 1e-13);
+    assert!((i_box[1] - m_ref * (0.04 + t_box * t_box) / 12.0).abs() <= 1e-13);
+    assert!((i_box[2] - m_ref * (4.0 + 0.04) / 12.0).abs() <= 1e-13);
+
+    // Constant-chord 2-blade rotor matches exact bar-plus-chord inertia about hub.
+    let const_rotor = PrimitiveShape::Rotor {
+        radius: QtyAny::new(0.5, len),
+        hub_radius: QtyAny::new(0.0, len),
+        blades: 2,
+        chord: vec![(QtyAny::dimensionless(0.5), QtyAny::new(0.05, len))],
+        twist: vec![(QtyAny::dimensionless(0.5), QtyAny::dimensionless(0.3))],
+        section: sec_ref.clone(),
+    };
+    assert!((const_rotor.rotor_disk_area_m2().unwrap() - core::f64::consts::PI * 0.25).abs() < 1e-14);
+    assert!((const_rotor.rotor_blade_area_m2().unwrap() - 0.05).abs() < 1e-14);
+    let (mr, ir) = const_rotor.rotor_mass_and_inertia_kg(500.0, 0.12, 1.0).unwrap();
+    let tr = 0.12 * 0.05;
+    let mr_ref = 2.0 * 500.0 * 0.5 * 0.05 * tr;
+    assert!((mr - mr_ref).abs() <= 1e-14 * mr_ref);
+    assert!((ir[2] - mr_ref * (0.25 / 3.0 + 0.0025 / 12.0)).abs() <= 1e-13);
+
+    let make_env = |wind: Option<[QtyAny; 3]>| {
+        let mut e = DraftEnvironment::earth_lab_air();
+        e.wind = wind;
+        e
+    };
+    let aero_input = DraftAssemblyInput {
+        name: "glider-and-prop".into(),
+        root,
+        catalog: catalog.clone(),
+        reference_state: Some(ReferenceState::Unloaded),
+        environment: make_env(Some([
+            QtyAny::new(12.0, vel),
+            QtyAny::new(-1.5, vel),
+            QtyAny::new(0.25, vel),
+        ])),
+        time_plan: TimePlan {
+            horizon: QtyAny::new(1.0, Dims([0, 0, 1, 0, 0, 0])),
+            step_policy: StepPolicy::Fixed {
+                dt: QtyAny::new(1.0e-2, Dims([0, 0, 1, 0, 0, 0])),
+            },
+            default_sample_rate: QtyAny::new(100.0, freq),
+            scheme: TimeScheme::Explicit,
+        },
+        parts: vec![
+            DraftPartDecl {
+                name: "wing".into(),
+                entity: wing,
+                kind: DraftPartKind::Shell,
+                geometry: DraftGeometrySource::Primitive(planform_shape.clone()),
+                materials: vec![],
+                physics: BTreeSet::from([PhysicsDomain::Mechanics, PhysicsDomain::Aerodynamics]),
+                fidelity: FidelityPolicy {
+                    rungs: vec![FidelityRung::BoundaryElement { panels: 12 }],
+                    error_budget: FidelityErrorBudget {
+                        relative_tol: 1.0e-5,
+                        absolute_tol: QtyAny::dimensionless(1.0e-12),
+                        max_work_units: Some(100_000),
+                    },
+                },
+                uncertainty: vec![],
+                initial: None,
+                nuclear_data: None,
+            },
+            DraftPartDecl {
+                name: "prop".into(),
+                entity: prop,
+                kind: DraftPartKind::RigidBody,
+                geometry: DraftGeometrySource::Primitive(rotor_shape.clone()),
+                materials: vec![],
+                physics: BTreeSet::from([PhysicsDomain::Mechanics, PhysicsDomain::Aerodynamics]),
+                fidelity: FidelityPolicy {
+                    rungs: vec![FidelityRung::OneDField { cells: 8 }],
+                    error_budget: FidelityErrorBudget {
+                        relative_tol: 1.0e-5,
+                        absolute_tol: QtyAny::dimensionless(1.0e-12),
+                        max_work_units: Some(100_000),
+                    },
+                },
+                uncertainty: vec![],
+                initial: None,
+                nuclear_data: None,
+            },
+        ],
+        joints: vec![],
+        gear_meshes: vec![],
+        interfaces: vec![],
+        sources: vec![],
+        controllers: vec![],
+        probes: vec![],
+    };
+
+    // Valid aero draft round-trips with sorted `draft-aero` before `draft-assembly`.
+    let promoted = AssemblyDescription::from_draft(&s, aero_input.clone(), B).unwrap();
+    let bytes = promoted.to_bytes(B).unwrap();
+    let pos_aero = bytes
+        .windows(SECTION_DRAFT_AERO.len())
+        .position(|w| w == SECTION_DRAFT_AERO.as_bytes())
+        .expect("draft-aero section present");
+    let pos_asm = bytes
+        .windows(SECTION_DRAFT_ASSEMBLY.len())
+        .position(|w| w == SECTION_DRAFT_ASSEMBLY.as_bytes())
+        .expect("draft-assembly section present");
+    assert!(pos_aero < pos_asm, "draft-aero must sort before draft-assembly");
+    let decoded = AssemblyDescription::from_bytes(&bytes, &s, B).unwrap();
+    assert_eq!(decoded, promoted);
+    assert_eq!(decoded.draft(), Some(&aero_input));
+
+    // Combined aero + nuclear draft emits all three sorted sections and round-trips.
+    let mut both = aero_input.clone();
+    both.parts[0].physics.insert(PhysicsDomain::Nuclear);
+    both.parts[0].nuclear_data = Some(sec_ref.clone());
+    let both_desc = AssemblyDescription::from_draft(&s, both.clone(), B).unwrap();
+    let both_bytes = both_desc.to_bytes(B).unwrap();
+    let p_a = both_bytes.windows(SECTION_DRAFT_AERO.len()).position(|w| w == SECTION_DRAFT_AERO.as_bytes()).unwrap();
+    let p_d = both_bytes.windows(SECTION_DRAFT_ASSEMBLY.len()).position(|w| w == SECTION_DRAFT_ASSEMBLY.as_bytes()).unwrap();
+    let p_n = both_bytes.windows(SECTION_DRAFT_NUCLEAR.len()).position(|w| w == SECTION_DRAFT_NUCLEAR.as_bytes()).unwrap();
+    assert!(p_a < p_d && p_d < p_n);
+    assert_eq!(AssemblyDescription::from_bytes(&both_bytes, &s, B).unwrap().draft(), Some(&both));
+
+    // Omitting `wind` omits `draft-aero` and omits `wind` from `DraftEnvironment`'s `Debug`.
+    let mut no_wind = aero_input.clone();
+    no_wind.environment.wind = None;
+    assert!(!format!("{:?}", no_wind.environment).contains("wind"));
+    let no_wind_bytes = AssemblyDescription::from_draft(&s, no_wind, B)
+        .unwrap()
+        .to_bytes(B)
+        .unwrap();
+    assert!(!no_wind_bytes
+        .windows(SECTION_DRAFT_AERO.len())
+        .any(|w| w == SECTION_DRAFT_AERO.as_bytes()));
+
+    // Refusals: non-positive span, hub_radius >= radius, unsorted rotor stations, wrong wind dims.
+    let mut bad_span = aero_input.clone();
+    if let DraftGeometrySource::Primitive(PrimitiveShape::Planform { ref mut span, .. }) = bad_span.parts[0].geometry {
+        *span = QtyAny::new(0.0, len);
+    }
+    let e_span = DraftAssembly::admit(bad_span, &s).unwrap_err();
+    assert!(e_span.to_string().contains("planform.span"), "{e_span}");
+
+    let mut bad_hub = aero_input.clone();
+    if let DraftGeometrySource::Primitive(PrimitiveShape::Rotor { ref mut hub_radius, .. }) = bad_hub.parts[1].geometry {
+        *hub_radius = QtyAny::new(0.5, len);
+    }
+    let e_hub = DraftAssembly::admit(bad_hub, &s).unwrap_err();
+    assert!(e_hub.to_string().contains("rotor.hub_radius"), "{e_hub}");
+
+    let mut bad_order = aero_input.clone();
+    if let DraftGeometrySource::Primitive(PrimitiveShape::Rotor { ref mut chord, .. }) = bad_order.parts[1].geometry {
+        chord.swap(0, 1);
+    }
+    let e_order = DraftAssembly::admit(bad_order, &s).unwrap_err();
+    assert!(e_order.to_string().contains("rotor.chord"), "{e_order}");
+
+    let mut bad_wind = aero_input;
+    bad_wind.environment.wind = Some([QtyAny::new(5.0, len), QtyAny::new(0.0, vel), QtyAny::new(0.0, vel)]);
+    let e_wind = DraftAssembly::admit(bad_wind, &s).unwrap_err();
+    assert!(e_wind.to_string().contains("environment.wind[0]"), "{e_wind}");
+
+    // Orphaned `draft-aero` without `draft-assembly` is refused.
+    let base = AssemblyDescription::new(&s, base_input, B).unwrap();
+    let mut orphan = base.to_bytes(B).unwrap();
+    let n = orphan.len();
+    orphan[n - 8..].copy_from_slice(&1u64.to_le_bytes());
+    let sec = SECTION_DRAFT_AERO.as_bytes();
+    orphan.extend_from_slice(&(sec.len() as u64).to_le_bytes());
+    orphan.extend_from_slice(sec);
+    orphan.extend_from_slice(&1u64.to_le_bytes());
+    orphan.push(0);
+    assert!(AssemblyDescription::from_bytes(&orphan, &s, B).is_err());
+
+    event("ad_015_v2_draft_aero_extension_round_trip_and_refusals");
+}

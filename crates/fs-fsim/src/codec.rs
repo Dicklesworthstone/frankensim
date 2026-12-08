@@ -4991,4 +4991,154 @@ mod tests {
             err_neg.what
         );
     }
+
+    #[test]
+    fn aerodynamics_primitives_wind_and_boundary_element_round_trip_and_refuse_by_name() {
+        let pack_bytes: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk"
+        );
+        let packs = PackCatalog::from_raw_bytes(&[pack_bytes]).unwrap();
+        let card_name = "airfoil-naca0012-sheldahl-klimas-1981";
+        let ok_src = format!(
+            "(assembly \"glider-test\" (version 1) (units \"SI\") (seed 0x42) \
+             (versions (constellation \"2026-07\") (workspace \"aero1\")) \
+             (budget (wall 60s) (mem 64MiB)) \
+             (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+             (reference-state unloaded) \
+             (environment earth-lab-air :wind (10m/s -1.5m/s 0.25m/s)) \
+             (time-plan :horizon 2.0s :dt 0.01s :sample-rate 100Hz) \
+             (part \"wing\" :kind shell \
+               :geometry (planform :span 1.6m :root-chord 0.2m :tip-chord 0.12m \
+                                   :sweep 5deg :dihedral 3deg :twist -2deg :camber 0.02 \
+                                   :section \"{card_name}\") \
+               :physics (mechanics aerodynamics) :fidelity (boundary-element 12)) \
+             (part \"prop\" :kind rigid-body \
+               :geometry (rotor :radius 0.4m :hub-radius 0.08m :blades 2 \
+                                :chord ((0.2 0.05m) (0.6 0.07m) (1.0 0.04m)) \
+                                :twist ((0.2 35deg) (0.6 20deg) (1.0 12deg)) \
+                                :section \"{card_name}\") \
+               :physics (mechanics aerodynamics) :fidelity (one-d-field 8)))\n"
+        );
+        let admitted = admit_assembly_source(ok_src.as_bytes(), &packs).expect("aero admits");
+        let input = admitted.draft.input();
+        assert_eq!(
+            input.environment.wind,
+            Some([
+                QtyAny::new(10.0, VELOCITY),
+                QtyAny::new(-1.5, VELOCITY),
+                QtyAny::new(0.25, VELOCITY),
+            ])
+        );
+        assert!(input.parts[0].physics.contains(&PhysicsDomain::Aerodynamics));
+        assert_eq!(
+            input.parts[0].fidelity.rungs,
+            vec![FidelityRung::BoundaryElement { panels: 12 }]
+        );
+        assert!(matches!(
+            input.parts[0].geometry,
+            DraftGeometrySource::Primitive(PrimitiveShape::Planform { .. })
+        ));
+        assert!(matches!(
+            input.parts[1].geometry,
+            DraftGeometrySource::Primitive(PrimitiveShape::Rotor { blades: 2, .. })
+        ));
+
+        // Plain `(environment :wind ...)` without `earth-lab-air` also admits identically.
+        let alt_env_src = ok_src.replace(
+            "(environment earth-lab-air :wind",
+            "(environment :wind",
+        );
+        let alt = admit_assembly_source(alt_env_src.as_bytes(), &packs).expect("alt env admits");
+        assert_eq!(alt.draft.input().environment, input.environment);
+
+        // S-expression canonical round-trip.
+        let rt_sexpr = admit_assembly_source(&admitted.canonical_source, &packs)
+            .expect("aero s-expr round-trip");
+        assert_eq!(rt_sexpr.draft.input(), input);
+        assert_eq!(rt_sexpr.source_hash, admitted.source_hash);
+
+        // Isomorphic JSON round-trip.
+        let ast = crate::sexpr::parse(std::str::from_utf8(&admitted.canonical_source).unwrap())
+            .expect("parse canonical s-expr");
+        let json = crate::json::print_checked(&ast).expect("print json");
+        let rt_json =
+            admit_assembly_source(json.as_bytes(), &packs).expect("aero json round-trip");
+        assert_eq!(rt_json.draft.input(), input);
+        assert_eq!(rt_json.source_hash, admitted.source_hash);
+
+        let must_err = |src: &str, msg: &str| match admit_assembly_source(src.as_bytes(), &packs) {
+            Err(e) => e,
+            Ok(_) => panic!("{msg}"),
+        };
+
+        // 1. Unknown section key refuses by name (planform & rotor).
+        let bad_sec = ok_src.replacen(card_name, "nonexistent-airfoil-9999", 1);
+        let e_sec = must_err(&bad_sec, "unknown planform section must refuse");
+        assert_eq!(e_sec.code, "cli-assembly-card-missing");
+        assert!(e_sec.what.contains("nonexistent-airfoil-9999"), "{}", e_sec.what);
+
+        let bad_rsec = ok_src.replace(
+            &format!(":twist ((0.2 35deg) (0.6 20deg) (1.0 12deg)) :section \"{card_name}\""),
+            ":twist ((0.2 35deg) (0.6 20deg) (1.0 12deg)) :section \"missing-prop-foil\"",
+        );
+        let e_rsec = must_err(&bad_rsec, "unknown rotor section must refuse");
+        assert_eq!(e_rsec.code, "cli-assembly-card-missing");
+        assert!(e_rsec.what.contains("missing-prop-foil"), "{}", e_rsec.what);
+
+        // 2. Non-positive span refuses by name.
+        for bad in ["0m", "-1.2m"] {
+            let e_span = must_err(
+                &ok_src.replace(":span 1.6m", &format!(":span {bad}")),
+                "non-positive span must refuse",
+            );
+            assert!(e_span.what.contains("planform.span"), "{bad}: {}", e_span.what);
+        }
+
+        // 3. Wind with wrong dimensions or arity refuses by name.
+        let e_wdim = must_err(
+            &ok_src.replace("10m/s -1.5m/s 0.25m/s", "10m -1.5m/s 0.25m/s"),
+            "wrong wind dims must refuse",
+        );
+        assert!(
+            e_wdim.what.contains("environment.wind") && e_wdim.what.contains("dimensions"),
+            "{}",
+            e_wdim.what
+        );
+        let e_wlen = must_err(
+            &ok_src.replace("10m/s -1.5m/s 0.25m/s", "10m/s 0m/s"),
+            "2-element wind must refuse",
+        );
+        assert!(e_wlen.what.contains("environment.wind"), "{}", e_wlen.what);
+
+        // 4. Invalid (boundary-element ...) panel counts refuse by name.
+        for bad_be in [
+            "(boundary-element 0)",
+            "(boundary-element -4)",
+            "(boundary-element 4.5)",
+            "(boundary-element 4 8)",
+        ] {
+            let e_be = must_err(
+                &ok_src.replace("(boundary-element 12)", bad_be),
+                "invalid boundary-element must refuse",
+            );
+            assert!(
+                e_be.what.contains("boundary-element"),
+                "{bad_be}: {}",
+                e_be.what
+            );
+        }
+
+        // 5. Invalid rotor geometry refuses by name.
+        let e_hub = must_err(
+            &ok_src.replace(":hub-radius 0.08m", ":hub-radius 0.45m"),
+            "hub_radius >= radius must refuse",
+        );
+        assert!(e_hub.what.contains("rotor.hub_radius"), "{}", e_hub.what);
+
+        let e_sort = must_err(
+            &ok_src.replace("(0.2 0.05m) (0.6 0.07m)", "(0.6 0.07m) (0.2 0.05m)"),
+            "unsorted rotor stations must refuse",
+        );
+        assert!(e_sort.what.contains("rotor.chord"), "{}", e_sort.what);
+    }
 }

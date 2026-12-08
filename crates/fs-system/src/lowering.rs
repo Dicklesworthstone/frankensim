@@ -1161,6 +1161,8 @@ pub fn geometry_generator_label(geom: &DraftGeometrySource) -> String {
             PrimitiveShape::Cylinder { .. } => "Primitive.Cylinder.draft.v1".to_owned(),
             PrimitiveShape::Sphere { .. } => "Primitive.Sphere.draft.v1".to_owned(),
             PrimitiveShape::Tube { .. } => "Primitive.Tube.draft.v1".to_owned(),
+            PrimitiveShape::Planform { .. } => "Primitive.Planform.draft.v1".to_owned(),
+            PrimitiveShape::Rotor { .. } => "Primitive.Rotor.draft.v1".to_owned(),
         },
     }
 }
@@ -1210,7 +1212,8 @@ pub fn geometry_volume_m3(geom: &DraftGeometrySource) -> Option<(f64, &'static s
             PI * d.radius.value * d.radius.value * d.thickness.value,
             "volume = pi * radius^2 * thickness",
         )),
-        DraftGeometrySource::Standard(_) => None,
+        DraftGeometrySource::Primitive(PrimitiveShape::Planform { .. } | PrimitiveShape::Rotor { .. })
+        | DraftGeometrySource::Standard(_) => None,
     }
 }
 

@@ -1084,7 +1084,7 @@ pub fn principal_inertia_per_mass(
     let DraftGeometrySource::Primitive(shape) = geometry else {
         return None;
     };
-    Some(match *shape {
+    Some(match shape {
         PrimitiveShape::Box { lx, ly, lz } => {
             let [x, y, z] = [lx.value, ly.value, lz.value].map(|side| side * side / 12.0);
             (
@@ -1116,6 +1116,7 @@ pub fn principal_inertia_per_mass(
                 "tube: I_x = m (3 (a^2 + b^2) + l^2) / 12, I_z = m (a^2 + b^2) / 2",
             )
         }
+        PrimitiveShape::Planform { .. } | PrimitiveShape::Rotor { .. } => return None,
     })
 }
 

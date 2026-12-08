@@ -23,7 +23,7 @@ Every `.fsim` assembly begins with `(assembly "<name>" ...)` (or the isomorphic 
 4. **Budgets & Capabilities**: `(budget (wall 60s) (mem 64MiB))` and `(capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))`.
 5. **Reference State, Environment & Time Plan**:
    - `(reference-state unloaded | assembled | operating)`
-   - `(environment earth-lab-air)` or `(environment :ambient-temp 293.15K :ambient-pressure 101325Pa [:relative-humidity 0.45] [:gravity (0m/s^2 0m/s^2 -9.80665m/s^2)] [:magnetic-field (0T 0T 0T)])`
+   - `(environment earth-lab-air)` or `(environment [earth-lab-air] [:ambient-temp 293.15K] [:ambient-pressure 101325Pa] [:relative-humidity 0.45] [:wind (0m/s 0m/s 0m/s)])`
    - `(time-plan :horizon 0.05s :dt 0.001s :sample-rate 1000Hz [:scheme explicit|backward-euler|sdirk2])` or adaptive stepping `:adaptive (:dt-initial ... :dt-min ... :dt-max ... :relative-tol ... :order ...)`.
 
 Optional top-level clauses:
@@ -151,12 +151,13 @@ All gallery files cited below live in [`examples/assemblies/`](../examples/assem
 
 Fields:
 - `:kind` — `rigid-body` | `solid` | `spring-beam` | `driven-body` | `cavity` | `shell` | `duct` | `string` | `flexible-body` | `valve-pattern`
-- `:geometry` — `(box <lx> <ly> <lz>)` | `(cylinder <radius> <height>)` | `(sphere <radius>)` | `(spiral-spring :inner-radius ... :outer-radius ... :turns ... :blade-thickness ... :blade-height ...)` | `(tensioned-disk :radius ... :thickness ... :tension ... :radial-intervals ... :azimuths ...)` | `(gear :teeth <u32> :module <m> :face-width <m> :pressure-angle <rad>)`
+- `:geometry` — `(box <lx> <ly> <lz>)` | `(cylinder <radius> <height>)` | `(sphere <radius>)` | `(tube <ri> <ro> <length>)` | `(planform :span <m> :root-chord <m> :tip-chord <m> :sweep <rad|deg> :dihedral <rad|deg> :twist <rad|deg> :camber <1|%> :section "<card>")` | `(rotor :radius <m> :hub-radius <m> :blades <u32> :chord ((<r/R> <m>) ...) :twist ((<r/R> <rad|deg>) ...) :section "<card>")` | `(spiral-spring :inner-radius ... :outer-radius ... :turns ... :blade-thickness ... :blade-height ...)` | `(tensioned-disk :radius ... :thickness ... :tension ... :radial-intervals ... :azimuths ...)` | `(gear :teeth <u32> :module <m> :face-width <m> :pressure-angle <rad>)`
 - `:material` — material card identity resolved from `--materials <pack.fsmcdpk>`; optional `:query-temp <K>` or `:query-at (<key> <val> ...)`
 - `:nuclear-data` — nuclear-data card identity resolved from `--materials <pack.fsmcdpk>`; required whenever `:physics` includes `nuclear`, refused otherwise
-- `:physics` — non-empty set of `mechanics`, `thermal`, `fluid`, `electromagnetics`, `acoustics`, `tribology`, `chemistry`, `nuclear`
-- `:fidelity` — `lumped` | `(modal <n>)` | `(reduced-order <n>)` | `(one-d-field <cells>)` | `(finite-element :order <1..6> :h-target <m>)` | `(lattice-boltzmann :dx <m>)` | `(boundary-element <panels>)`
+- `:physics` — non-empty set of `mechanics`, `thermal`, `fluid`, `electromagnetics`, `acoustics`, `tribology`, `chemistry`, `nuclear`, `aerodynamics`
+- `:fidelity` — `lumped` | `(modal <n>)` | `(reduced-order <n>)` | `(one-d-field <cells>)` | `(finite-element :order <1..6> :h-target <m>)` | `(lattice-boltzmann :dx <m>)` | `(boundary-element <panels>)` (lifting-surface vortex lattice uses `(boundary-element <spanwise panels>)`; blade-element rotor uses `(one-d-field <stations>)`)
 - Optional `:initial (:position (...) :orientation (w x y z) :linear-velocity (...) :angular-velocity (...) [:temperature <K>] [:fission-power <W>])`, `:source "<provenance note>"`
+- Environment wind: `(environment [earth-lab-air] [:ambient-temp <K>] [:ambient-pressure <Pa>] [:relative-humidity <0..1>] [:wind (<u> <v> <w>)])` where each wind component has velocity dimensions `[1, 0, -1, 0, 0, 0]` (`m/s`). Omitting `:wind` omits the optional `draft-aero` v2 wire extension section.
 
 Minimal example (gallery: [`examples/assemblies/forced_oscillator.fsim`](../examples/assemblies/forced_oscillator.fsim)):
 ```lisp
@@ -172,6 +173,20 @@ Minimal example (gallery: [`examples/assemblies/forced_oscillator.fsim`](../exam
   :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
             :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
             :temperature 900K :fission-power 50000W))
+
+;; Lifting surface (planform) and blade-element rotor referencing airfoil section cards:
+(environment earth-lab-air :wind (10m/s 0m/s 0m/s))
+(part "wing" :kind shell
+  :geometry (planform :span 1.2m :root-chord 0.18m :tip-chord 0.12m
+                      :sweep 5deg :dihedral 3deg :twist -2deg :camber 0.02
+                      :section "airfoil-naca2412-naca-tr824")
+  :physics (mechanics aerodynamics) :fidelity (boundary-element 12))
+(part "prop" :kind rigid-body
+  :geometry (rotor :radius 0.45m :hub-radius 0.09m :blades 2
+                   :chord ((0.2 0.06m) (0.6 0.08m) (1.0 0.04m))
+                   :twist ((0.2 35deg) (0.6 20deg) (1.0 12deg))
+                   :section "airfoil-naca0012-sheldahl-klimas-1981")
+  :physics (mechanics aerodynamics) :fidelity (one-d-field 8))
 ```
 
 ### 3.2 Joints (`joint`)
