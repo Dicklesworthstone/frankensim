@@ -855,3 +855,37 @@ fn g5_warm_start_determinism_and_zero_alloc_scratch() {
         half_extents: [1.0, 1.0, 1.0],
     };
 }
+
+#[test]
+fn gjk_epa_scratch_default_for_config_and_ensure_capacity() {
+    let default_cfg = CcdConfig::default();
+    let s_def = GjkEpaScratch::default();
+    assert_eq!(s_def.capacity_iterations(), default_cfg.max_iterations);
+    let s_cfg = GjkEpaScratch::for_config(&default_cfg);
+    assert_eq!(s_cfg.capacity_iterations(), default_cfg.max_iterations);
+
+    // Undersized scratch grows once via ensure_capacity, then stays zero-alloc.
+    let mut s = GjkEpaScratch::new(64);
+    let cyl = PosedConvex::new(
+        ConvexGeom::Cylinder {
+            radius: 0.12,
+            half_length: 0.04,
+        },
+        ColliderPose::identity(),
+    );
+    let bx = PosedConvex::new(
+        ConvexGeom::Box {
+            half_extents: [0.5, 0.5, 0.05],
+        },
+        ColliderPose::from_translation([0.0, 0.0, -0.07]),
+    );
+    let err = ccd_query(&cyl, &bx, &default_cfg, &mut s, None).expect_err("64 < 128");
+    assert!(err.to_string().contains("GjkEpaScratch::for_config"));
+
+    s.ensure_capacity(default_cfg.max_iterations);
+    let fp = s.allocation_fingerprint();
+    let res = ccd_query(&cyl, &bx, &default_cfg, &mut s, None).expect("sized scratch succeeds");
+    assert!(!res.separated && res.distance < 0.0);
+    s.ensure_capacity(default_cfg.max_iterations);
+    assert_eq!(s.allocation_fingerprint(), fp);
+}
