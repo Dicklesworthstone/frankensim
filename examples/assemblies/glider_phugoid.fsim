@@ -1,6 +1,6 @@
-; Free-flight balsa glider (bead frankensim-rc-1109-root-3gc12.11.20.7).
-; Balsa fuselage, tapered NACA 0012 main wing (+1.2 deg nose-up incidence) and
-; NACA 0012 horizontal tailplane (0 deg incidence, +0.04 m vertical offset above
+; Free-flight ballasted balsa slope glider (bead frankensim-rc-1109-root-3gc12.11.20.7).
+; Balsa fuselage, tapered NACA 0012 main wing (+3.5 deg nose-up incidence) and
+; NACA 0012 horizontal tailplane (-3.5 deg incidence, +0.04 m vertical offset above
 ; wing wake), plus pure-aluminum nose ballast, launched in still earth-lab-air.
 ; Material data: FPL-GTR-282 balsa at 12% moisture content, NBS C447 aluminum,
 ; and Sheldahl & Klimas (1981) SAND80-2114 full-circle NACA 0012 section polar
@@ -12,59 +12,60 @@
   (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
   (reference-state unloaded)
   (environment earth-lab-air)
-  (time-plan :horizon 20.0s :dt 0.025s :sample-rate 40Hz)
+  (time-plan :horizon 32.0s :dt 0.04s :sample-rate 25Hz)
 
-  ; Balsa fuselage boom centered at x = -0.14 m, z = 100 m (Z-up, +x forward, +y port).
-  (part "fuselage" :kind rigid-body :geometry (box 0.76m 0.022m 0.028m)
+  ; Balsa fuselage boom centered at x = -0.08 m, z = 100 m (Z-up, +x forward, +y port).
+  (part "fuselage" :kind rigid-body :geometry (box 0.48m 0.036m 0.044m)
     :material "balsa-fpl-gtr282"
     :query-at (moisture_content 0.12 clear_specimen 1 engineering_reference_model 1 source_test_temperature_known 0)
     :physics (mechanics) :fidelity lumped
-    :initial (:position (-0.14m 0m 100m) :orientation (1 0 0 0)
-              :linear-velocity (12.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+    :initial (:position (-0.08m 0m 100m) :orientation (1 0 0 0)
+              :linear-velocity (21.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
 
-  ; Main wing: 1.20 m span solid balsa NACA 0012, quarter-chord at x = 0, pitched +1.2 deg nose-up
-  ; about -y: q = [cos(-0.6 deg), 0, sin(-0.6 deg), 0].
+  ; Main wing: 1.00 m span solid balsa NACA 0012, quarter-chord at x = 0, pitched +3.5 deg nose-up
+  ; about -y: q = [cos(-1.75 deg), 0, sin(-1.75 deg), 0].
   (part "wing" :kind shell
-    :geometry (planform :span 1.20m :root-chord 0.11m :tip-chord 0.09m
+    :geometry (planform :span 1.00m :root-chord 0.12m :tip-chord 0.10m
                         :sweep 0deg :dihedral 3deg :twist 0deg :camber 0
                         :section "airfoil-naca0012-sheldahl-klimas-1981")
     :material "balsa-fpl-gtr282"
     :query-at (moisture_content 0.12 clear_specimen 1 engineering_reference_model 1 source_test_temperature_known 0)
     :physics (mechanics aerodynamics) :fidelity (boundary-element 8)
     :initial (:position (0m 0m 100m)
-              :orientation (0.9999451693655122 0 -0.010471784116245794 0)
-              :linear-velocity (12.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+              :orientation (0.9995335908367129 0 -0.0305385132098227 0)
+              :linear-velocity (21.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
 
-  ; Horizontal tailplane: 0.40 m span solid balsa NACA 0012, quarter-chord at x = -0.52 m,
-  ; raised +0.04 m above the wing chord plane to clear bound/trailing horseshoe cores.
+  ; Horizontal tailplane: 0.24 m span solid balsa NACA 0012, quarter-chord at x = -0.26 m,
+  ; raised +0.04 m above the wing chord plane, pitched -3.5 deg nose-down about -y.
   (part "tailplane" :kind shell
-    :geometry (planform :span 0.40m :root-chord 0.07m :tip-chord 0.07m
+    :geometry (planform :span 0.24m :root-chord 0.055m :tip-chord 0.055m
                         :sweep 0deg :dihedral 0deg :twist 0deg :camber 0
                         :section "airfoil-naca0012-sheldahl-klimas-1981")
     :material "balsa-fpl-gtr282"
     :query-at (moisture_content 0.12 clear_specimen 1 engineering_reference_model 1 source_test_temperature_known 0)
     :physics (mechanics aerodynamics) :fidelity (boundary-element 6)
-    :initial (:position (-0.52m 0m 100.04m) :orientation (1 0 0 0)
-              :linear-velocity (12.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+    :initial (:position (-0.26m 0m 100.04m)
+              :orientation (0.9995335908367129 0 0.0305385132098227 0)
+              :linear-velocity (21.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
 
   ; Pure aluminum nose ballast block setting longitudinal centre of gravity.
-  (part "ballast" :kind solid :geometry (box 0.045m 0.022m 0.028m)
+  (part "ballast" :kind solid :geometry (box 0.11m 0.045m 0.052m)
     :material "aluminum-pure-nbs-c447" :query-temp 293.15K
     :physics (mechanics) :fidelity lumped
-    :initial (:position (0.22m 0m 100m) :orientation (1 0 0 0)
-              :linear-velocity (12.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+    :initial (:position (0.060m 0m 100m) :orientation (1 0 0 0)
+              :linear-velocity (21.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
 
   (joint "wing_mount" :kind fixed :parent "fuselage" :child "wing" :axis (0 0 1))
   (joint "tail_mount" :kind fixed :parent "fuselage" :child "tailplane" :axis (0 0 1))
   (joint "ballast_mount" :kind fixed :parent "fuselage" :child "ballast" :axis (0 0 1))
 
   (probe "vx" :kind field-quantity :target "fuselage"
-    :quantity "velocity-x" :dims (1 0 -1 0 0 0) :sample-rate 40Hz)
+    :quantity "velocity-x" :dims (1 0 -1 0 0 0) :sample-rate 25Hz)
   (probe "vz" :kind field-quantity :target "fuselage"
-    :quantity "velocity-z" :dims (1 0 -1 0 0 0) :sample-rate 40Hz)
+    :quantity "velocity-z" :dims (1 0 -1 0 0 0) :sample-rate 25Hz)
   (probe "pitch_rate" :kind field-quantity :target "fuselage"
-    :quantity "angular-velocity-y" :dims (0 0 -1 0 0 0) :sample-rate 40Hz)
+    :quantity "angular-velocity-y" :dims (0 0 -1 0 0 0) :sample-rate 25Hz)
 
-  ; Forward-flight envelope check (keeps blade/wing Reynolds numbers positive and subsonic).
-  (requirement "subsonic_forward_speed" :probe "vx" :stat max :relation at-most :limit 30m/s)
+  ; Forward-flight envelope check (keeps wing and tail subsonic and positive-airspeed).
+  (requirement "subsonic_forward_speed" :probe "vx" :stat max :relation at-most :limit 40m/s)
 )

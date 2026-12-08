@@ -25,7 +25,7 @@ use fs_mbd::RigidBodyState;
 use fs_scenario::assembly::draft::StepPolicy;
 use fs_system::lowering::owners::register_owner_defaults;
 use fs_system::lowering::{Observed, ParameterSource};
-use fs_system::{LoweredSystem, LoweringRegistry, PortRef, SolveConfig};
+use fs_system::{LoweredSystem, LoweringRegistry, PortRef};
 
 const G_ACCEL: f64 = 9.806_65;
 const FSIM_REL: &str = "examples/assemblies/glider_phugoid.fsim";
@@ -75,14 +75,9 @@ fn load_glider(source_override: Option<&str>) -> (LoweredSystem, f64, f64, f64, 
 
     let mut reg = LoweringRegistry::with_kernel_defaults();
     register_owner_defaults(&mut reg);
-    let mut lowered = reg
+    let lowered = reg
         .lower(&admitted.draft, &admitted.card_store)
         .expect("lower glider_phugoid.fsim");
-    lowered.system.set_config(SolveConfig {
-        absolute_tolerance: 1.0e-12,
-        relative_tolerance: 1.0e-12,
-        ..SolveConfig::default()
-    });
 
     let fuse_rec = lowered
         .receipt
@@ -308,9 +303,11 @@ fn run_glider(source_override: Option<&str>, horizon_override: Option<f64>) -> R
             let loads = lowered.system.last_output(loads_port);
             assert_eq!(loads.len(), 4);
             final_loads = [loads[0], loads[1], loads[2], loads[3]];
-            lift_n.push(loads[0]);
+            // `LiftingSurfaceComponent` projects `loads[0]` onto NED `-z` and `alpha = atan2(vz, vx)`.
+            // In Z-up (`+z` up), upward lift is `-loads[0]` and nose-up angle of attack is `-loads[2]`.
+            lift_n.push(-loads[0]);
             drag_n.push(loads[1]);
-            alpha_rad.push(loads[2]);
+            alpha_rad.push(-loads[2]);
         }
     });
 
@@ -361,8 +358,8 @@ fn glider_phugoid_emergence_period_damping_ledger_and_replay() {
     );
 
     // 1. Phugoid period vs Lanchester T = pi * sqrt(2) * V_trim / g within 5%.
-    let maxima = find_extrema(&run_a.times, &run_a.speed, 1.0, true);
-    let minima = find_extrema(&run_a.times, &run_a.speed, 1.0, false);
+    let maxima = find_extrema(&run_a.times, &run_a.speed, 1.5, true);
+    let minima = find_extrema(&run_a.times, &run_a.speed, 1.5, false);
     assert!(
         maxima.len() >= 3 && minima.len() >= 3,
         "expected >= 3 phugoid peaks and troughs after t=1s; got max={maxima:?} min={minima:?}"
@@ -482,12 +479,12 @@ fn glider_phugoid_emergence_period_damping_ledger_and_replay() {
         "phugoid period {t_meas:.4}s deviates {:.2}% from Lanchester {t_lanchester:.4}s (> 5%)",
         t_rel_err * 100.0
     );
-    // Classical Lanchester damping (1/sqrt(2))*(D/L) neglects low-Re profile-drag Re-slope
-    // (dCD/dRe < 0 adds slight negative/positive damping shift) and finite pitch dynamics;
-    // require positive damping within [0.55, 1.45] * zeta_lanchester.
+    // Classical Lanchester damping (1/sqrt(2))*(D/L) neglects finite static-margin / pitch-damping
+    // coupling and low-Re profile-drag slope (dCD/dRe < 0 from SAND80-2114); require positive
+    // damping within the explicit stated band [0.60, 1.40] * zeta_lanchester.
     assert!(
-        zeta_meas > 0.0 && (0.55..=1.45).contains(&zeta_ratio),
-        "phugoid damping ratio {zeta_meas:.5} outside [0.55, 1.45] * Lanchester {zeta_lanchester:.5} (ratio={zeta_ratio:.3})"
+        zeta_meas > 0.0 && (0.60..=1.40).contains(&zeta_ratio),
+        "phugoid damping ratio {zeta_meas:.5} outside [0.60, 1.40] * Lanchester {zeta_lanchester:.5} (ratio={zeta_ratio:.3})"
     );
     assert!(
         mech_drop_j > 10.0,
@@ -558,53 +555,59 @@ fn glider_ballast_shift_lengthens_short_period_and_diverges_past_neutral_point()
     let root = repo_root();
     let base_src = fs::read_to_string(root.join(FSIM_REL)).expect("read glider_phugoid.fsim");
 
-    // Helper: move ballast x-position, refine dt to 0.005 s for crisp short-period zero-crossings,
-    // and impart a small nose-up pitch-rate impulse (0.4 rad/s about -y => -0.4 rad/s about +y).
+    // Helper: move ballast x-position, refine dt to 0.004 s for crisp short-period zero-crossings,
+    // and impart a small nose-up pitch-rate impulse (0.6 rad/s about -y => -0.6 rad/s about +y).
     let make_variant = |ballast_x: f64| -> String {
         let mut s = base_src.replace(
-            ":horizon 20.0s :dt 0.025s :sample-rate 40Hz",
-            ":horizon 1.5s :dt 0.005s :sample-rate 200Hz",
+            ":horizon 32.0s :dt 0.04s :sample-rate 25Hz",
+            ":horizon 1.2s :dt 0.004s :sample-rate 250Hz",
         );
-        let old_pos = ":position (0.22m 0m 100m)";
+        let old_pos = ":position (0.060m 0m 100m)";
         let new_pos = format!(":position ({ballast_x:.3}m 0m 100m)");
         assert!(s.contains(old_pos), "expected ballast position marker in .fsim");
         s = s.replace(old_pos, &new_pos);
         // Apply impulse to fuselage (aero lowering reads initial angular_velocity from fuselage).
-        let old_w = ":linear-velocity (12.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))";
-        let new_w = ":linear-velocity (12.5m/s 0m/s 0m/s) :angular-velocity (0rad/s -0.4rad/s 0rad/s)))";
+        let old_w = ":linear-velocity (21.5m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))";
+        let new_w = ":linear-velocity (21.5m/s 0m/s 0m/s) :angular-velocity (0rad/s -0.6rad/s 0rad/s)))";
         assert!(s.contains(old_w), "expected fuselage initial angular velocity marker");
         s.replacen(old_w, new_w, 1)
     };
 
-    // Measure first short-period half-cycle from the first zero crossing of pitch rate omega_y
-    // (negative -> positive) to the next zero crossing (positive -> negative).
-    let first_short_period = |trace: &RunTrace| -> f64 {
-        let mut crossings = Vec::new();
-        for i in 1..trace.pitch_rate_rad_s.len() {
-            let y0 = trace.pitch_rate_rad_s[i - 1];
-            let y1 = trace.pitch_rate_rad_s[i];
-            if (y0 < 0.0 && y1 >= 0.0) || (y0 > 0.0 && y1 <= 0.0) {
-                let frac = y0.abs() / (y0.abs() + y1.abs());
-                let tc = trace.times[i - 1] + frac * (trace.times[i] - trace.times[i - 1]);
-                crossings.push(tc);
-                if crossings.len() >= 2 {
-                    return 2.0 * (crossings[1] - crossings[0]);
-                }
+    // Measure short-period period from consecutive turning points of pitch rate `omega_y(t)`
+    // (immune to any slow phugoid DC bias caused by shifting CG away from the initial speed's trim).
+    let first_short_period = |label: &str, trace: &RunTrace| -> f64 {
+        let mut peaks = Vec::new();
+        let mut troughs = Vec::new();
+        for i in 1..trace.pitch_rate_rad_s.len().saturating_sub(1) {
+            let ym = trace.pitch_rate_rad_s[i - 1];
+            let y0 = trace.pitch_rate_rad_s[i];
+            let yp = trace.pitch_rate_rad_s[i + 1];
+            if y0 > ym && y0 >= yp {
+                peaks.push(refine_extremum(&trace.times, &trace.pitch_rate_rad_s, i).0);
+            } else if y0 < ym && y0 <= yp {
+                troughs.push(refine_extremum(&trace.times, &trace.pitch_rate_rad_s, i).0);
             }
         }
-        panic!(
-            "fewer than 2 pitch-rate zero crossings found (got {crossings:?}); final q={:.4} rad/s",
-            trace.pitch_rate_rad_s.last().copied().unwrap_or(0.0)
-        );
+        if peaks.len() >= 2 {
+            peaks[1] - peaks[0]
+        } else if troughs.len() >= 2 {
+            troughs[1] - troughs[0]
+        } else if !peaks.is_empty() && !troughs.is_empty() {
+            2.0 * (peaks[0] - troughs[0]).abs()
+        } else {
+            panic!(
+                "{label}: could not extract short-period extremum (peaks={peaks:?} troughs={troughs:?})"
+            );
+        }
     };
 
-    let fwd = run_glider(Some(&make_variant(0.24)), Some(1.5));
-    let mid = run_glider(Some(&make_variant(0.16)), Some(1.5));
-    let t_sp_fwd = first_short_period(&fwd);
-    let t_sp_mid = first_short_period(&mid);
+    let fwd = run_glider(Some(&make_variant(0.090)), Some(0.9));
+    let mid = run_glider(Some(&make_variant(0.055)), Some(0.9));
+    let t_sp_fwd = first_short_period("fwd(0.090)", &fwd);
+    let t_sp_mid = first_short_period("mid(0.055)", &mid);
 
-    // Move ballast well aft of the neutral point (x_bal = -0.35 m => CG behind NP, SM < 0).
-    let (mut lowered_aft, _m, dt, _h, _i, loads_port) = load_glider(Some(&make_variant(-0.35)));
+    // Move ballast well aft of the neutral point (x_bal = -0.100 m => CG behind NP, SM < 0).
+    let (mut lowered_aft, _m, dt, _h, _i, loads_port) = load_glider(Some(&make_variant(-0.100)));
     let rb_id = *lowered_aft.node_map.get("fuselage").expect("fuselage node");
     let mut max_pitch_aft_deg = 0.0_f64;
     let mut max_q_aft = 0.0_f64;
@@ -634,12 +637,12 @@ fn glider_ballast_shift_lengthens_short_period_and_diverges_past_neutral_point()
         .fold(0.0_f64, f64::max);
 
     eprintln!(
-        "GLIDER_BALLAST T_sp(x=0.24)={t_sp_fwd:.4}s T_sp(x=0.16)={t_sp_mid:.4}s max_theta_fwd={max_pitch_fwd_deg:.2}deg max_theta_aft(x=-0.35)={max_pitch_aft_deg:.2}deg diverged={diverged_or_refused}"
+        "GLIDER_BALLAST T_sp(x=0.090)={t_sp_fwd:.4}s T_sp(x=0.055)={t_sp_mid:.4}s max_theta_fwd={max_pitch_fwd_deg:.2}deg max_theta_aft(x=-0.100)={max_pitch_aft_deg:.2}deg diverged={diverged_or_refused}"
     );
 
     assert!(
         t_sp_mid > t_sp_fwd * 1.05,
-        "moving ballast aft must lengthen short period: T_sp(0.16)={t_sp_mid:.4}s vs T_sp(0.24)={t_sp_fwd:.4}s"
+        "moving ballast aft must lengthen short period: T_sp(0.055)={t_sp_mid:.4}s vs T_sp(0.090)={t_sp_fwd:.4}s"
     );
     assert!(
         diverged_or_refused || max_pitch_aft_deg > 3.0 * max_pitch_fwd_deg,
