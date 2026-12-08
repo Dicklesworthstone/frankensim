@@ -28,10 +28,9 @@
     :query-at (temperature 573.15K theoretical_density_fraction 0.95)
     :physics (mechanics) :fidelity lumped)
   (interface "pin_to_coolant" :kind thermal-contact :a "pin" :b "coolant"
-    :card "pwr-uo2-pin-to-coolant-vera-dittus-boelter-interface"
+    :card "UO2"
     :family "thermal-contact-resistance"
-    :area 0.0029845130209103036m^2
-    :query-at (temperature 573.15K pressure 15513000Pa))
+    :area 0.0029845130209103036m^2)
   ; Critical trim at declared initial temperature T0 = 600 K: -alpha_lin * (600 - 533).
   (source "critical_trim" :part "pin" :port "reactivity"
     :history (constant 0.0012738461986539855))

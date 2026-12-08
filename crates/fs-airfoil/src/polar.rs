@@ -19,7 +19,7 @@ use core::f64::consts::{LN_10, PI};
 
 use fs_blake3::{ContentHash, hash_domain};
 use fs_matdb::airfoil::validate_airfoil_property_key;
-use fs_matdb::{NormalizedMaterialCardPack, PropertyValue};
+use fs_matdb::{ClaimSet, MaterialCard, NormalizedMaterialCardPack, PropertyValue};
 use fs_math::det;
 
 use crate::table::CoefficientTable;
@@ -346,7 +346,38 @@ impl SectionPolar {
         pack: &NormalizedMaterialCardPack,
         separated: SeparatedModel,
     ) -> Result<Self, Refusal> {
-        let claims = pack.claims_pack().claims();
+        Self::from_claims(
+            pack.pack_id().to_owned(),
+            Some(pack.content_hash()),
+            pack.claims_pack().claims(),
+            separated,
+        )
+    }
+
+    /// Build a [`SectionPolar`] directly from a decoded `fs-matdb` [`MaterialCard`].
+    ///
+    /// Every claim key in the card is checked against [`validate_airfoil_property_key`].
+    ///
+    /// # Errors
+    /// Same as [`Self::from_material_pack`].
+    pub fn from_material_card(
+        card: &MaterialCard,
+        separated: SeparatedModel,
+    ) -> Result<Self, Refusal> {
+        Self::from_claims(
+            card.id().to_string(),
+            Some(card.content_hash()),
+            card.claims(),
+            separated,
+        )
+    }
+
+    fn from_claims(
+        pack_id: String,
+        pack_hash: Option<ContentHash>,
+        claims: &ClaimSet,
+        separated: SeparatedModel,
+    ) -> Result<Self, Refusal> {
         for (_, claim) in claims.claims_ordered() {
             validate_airfoil_property_key(&claim.key).map_err(|msg| {
                 polar_invalid(&format!(
@@ -400,8 +431,8 @@ impl SectionPolar {
             read_optional_re_curve(claims, "section_aerodynamic_center_x_over_c")?;
 
         let mut polar = Self::from_parts(
-            pack.pack_id().to_owned(),
-            Some(pack.content_hash()),
+            pack_id,
+            pack_hash,
             mean_line,
             thickness_ratio,
             symmetric,

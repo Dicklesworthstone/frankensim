@@ -64,6 +64,9 @@ A36_PACK="$ASM_DIR/packs/steel-a36-onlinemetals-reference.fsmcdpk"
 ROPE_PACK="$ASM_DIR/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk"
 OIL_PACK="$ASM_DIR/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk"
 BOUGOFFA_PACK="$ASM_DIR/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk"
+UO2_PACK="$ASM_DIR/packs/uo2-solid-fink2000-iaea1496.fsmcdpk"
+SPERT3_PACK="$ASM_DIR/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk"
+PWR_COOL_PACK="$ASM_DIR/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk"
 FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR/srm1453_slab.fsim" "$SRM_PACK"
   "$ASM_DIR/two_mass_chain.fsim" "$ASM_DIR/gas_piston.fsim" "$N2_PACK"
   "$ASM_DIR/block_on_belt.fsim" "$KATS_PACK"
@@ -74,7 +77,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/gas_piston_double_acting.fsim"
   "$ASM_DIR/elevator.fsim" "$A36_PACK" "$ROPE_PACK"
   "$ASM_DIR/pocket_watch_escapement.fsim" "$OIL_PACK" "$BOUGOFFA_PACK"
-  "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim")
+  "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim"
+  "$ASM_DIR/fuel_pin_reactivity_step.fsim" "$UO2_PACK" "$SPERT3_PACK" "$PWR_COOL_PACK")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -176,6 +180,8 @@ run_case dp_eq "$DP_EQ" --materials "$STEEL_PACK" --materials "$N2_PACK"
 run_case pocket_watch "$ASM_DIR/pocket_watch_escapement.fsim" --materials "$STEEL_PACK" --materials "$OIL_PACK" --interfaces "$BOUGOFFA_PACK"
 # Pires & Fonseca (2024) Model 2 laminar flat-strip aluminum fin CHT (.11.10 item 6 / .11.19 L4 bridge)
 run_case pires_fonseca "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim" --materials "$ALUM_PACK"
+# UO2 fuel pin under +0.2 beta reactivity step (0.1 s) and -10 beta scram (30 s) (.11.21.6)
+run_case fuel_pin "$ASM_DIR/fuel_pin_reactivity_step.fsim" --materials "$UO2_PACK" --materials "$SPERT3_PACK" --interfaces "$PWR_COOL_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -219,6 +225,9 @@ expect_refusal bob_ood_n 4 "outside the validity" --json run "$BOB_OOD" "$ARTIFA
 PF_SUPER="$ARTIFACT_DIR/pires_fonseca_supercritical_re.fsim"
 sed 's/5.695713163720512m\/s/12.0m\/s/' "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim" > "$PF_SUPER"
 expect_refusal pf_supercritical_re 4 "exceeds laminar CHT ceiling" --json run "$PF_SUPER" "$ARTIFACT_DIR/ledgers/ref8.db" --materials "$ALUM_PACK"
+FP_OOD="$ARTIFACT_DIR/fuel_pin_ood_temp.fsim"
+sed 's/:temperature 600K/:temperature 400K/' "$ASM_DIR/fuel_pin_reactivity_step.fsim" > "$FP_OOD"
+expect_refusal fp_ood_temp 4 "outside feedback temperature domain" --json run "$FP_OOD" "$ARTIFACT_DIR/ledgers/ref9.db" --materials "$UO2_PACK" --materials "$SPERT3_PACK" --interfaces "$PWR_COOL_PACK"
 
 # Independent closed-form Python oracles + summary receipt emission
 python3 - "$ARTIFACT_DIR" "$SOURCE_IDENTITY" "$RUNNER_SHA256" "$JSONL" "$RECEIPT" \
@@ -723,9 +732,31 @@ assert pf_tot["stored_change_j"] > 20.0 and abs(pf_tot["boundary_energy_in_j"] -
 assert pf_tot["dissipated_j"] == 0.0 and wres(e_pf) <= 1e-12, pf_tot
 bv_pf = check_budget(e_pf, "fin_temp_cap", roundoff_measured=False)
 
+# 20. UO2 fuel pin under +0.2 beta step (0.1 s) and -10 beta scram (30 s) (.11.21.6):
+e_fp = ld("fuel_pin.explain.json"); pfp = probes(e_fp)["pin_temp"]
+fp_ps = {s["parameter"]: s for c in e_fp["lowering_receipt"]["body"]["components"] for s in c["parameter_sources"]}
+fp_is = {s["parameter"]: s for i in e_fp["lowering_receipt"]["body"]["interfaces"] for s in i["parameter_sources"]}
+assert fp_ps["fuel.density"]["source"]["kind"] == "matdb_claim"
+assert fp_ps["nuclear.feedback.coefficient"]["source"]["kind"] == "matdb_claim"
+assert fp_ps["nuclear.delayed_energy_authority"]["value"] == 1.0
+assert fp_ps["nuclear.initial_precursors_assumption"]["value"] == 1.0
+assert fp_ps["nuclear.initial_delayed_reservoirs_assumption"]["value"] == 1.0
+assert fp_ps["nuclear.initial_u235_nuclei"]["value"] > 5.0e21
+fp_alpha = fp_ps["nuclear.feedback.coefficient"]["value"]
+fp_tref = fp_ps["nuclear.feedback.reference_temperature_k"]["value"]
+fp_t_ss = fp_tref - (-fp_alpha * (600.0 - fp_tref) + 0.0013) / fp_alpha
+fp_g = fp_is["thermal_conductance"]["value"]
+fp_peak = max(pfp)
+assert pfp[0] == 600.0 and 620.0 < fp_peak < fp_t_ss and pfp[-1] < 576.0, (pfp[0], fp_peak, fp_t_ss, pfp[-1])
+# At 100 s post-scram, residual ANS-5.1 decay heat (~10 W) keeps pin strictly above 573.15 K coolant.
+assert pfp[-1] > 573.15 + 0.7, (pfp[-1], fp_g)
+fp_rel_res = wres(e_fp) / max(1.0, fp_ps["nuclear.initial_delayed_energy_total_j"]["value"])
+assert fp_rel_res < 1e-12, (wres(e_fp), fp_rel_res)
+bv_fp = check_budget(e_fp, "pin_temp_domain")
+
 # Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
 all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
-assert len(all_explains) >= 31, f"expected >= 31 gallery explains, got {len(all_explains)}"
+assert len(all_explains) >= 32, f"expected >= 32 gallery explains, got {len(all_explains)}"
 for exp_p in all_explains:
   exp_j = json.loads(exp_p.read_text())
   qb_j = exp_j.get("qoi_budget")
@@ -799,8 +830,12 @@ receipt = {
       "stored_change_j": pf_tot["stored_change_j"],
       "errors": {"boundary_stored_mismatch_j": abs(pf_tot["boundary_energy_in_j"] - pf_tot["stored_change_j"]),
                  "tail_drift_k": ppf[-1] - ppf[-2], "energy_residual_j": wres(e_pf)}},
+    "fuel_pin_reactivity_step": {"run": ld("fuel_pin.run.json")["run"], "verdict": bv_fp,
+      "peak_temp_k": fp_peak, "equilibrium_temp_k": fp_t_ss, "final_decay_temp_k": pfp[-1],
+      "thermal_conductance_w_k": fp_g,
+      "errors": {"energy_residual_j": wres(e_fp), "energy_residual_rel": fp_rel_res}},
   },
-  "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re"]},
+  "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re", "fp_ood_temp"]},
 }
 pathlib.Path(rcpt_p).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 with open(jsonl_p, "a") as w:

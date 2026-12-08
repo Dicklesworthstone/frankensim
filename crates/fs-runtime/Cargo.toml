@@ -17,6 +17,8 @@ conduction-slices = ["fs-system/conduction-slices"]
 cht-slices = ["fs-system/cht-slices"]
 # Opt in to lumped point-reactor nuclear fuel components in assembly files.
 nuclear-slices = ["fs-system/nuclear-slices"]
+# Opt in to lifting-surface flight bodies and axial rotor components in assembly files.
+aero-slices = ["fs-system/aero-slices"]
 # Opt in to [F] frontier octree-SDF vertex tactile & spherical touch-grid sensors (bead k6d9k.37).
 tactile-sensors = ["dep:fs-math", "dep:fs-rep-sdf"]
 
@@ -53,3 +55,7 @@ fs-roofline = { path = "../fs-roofline" }
 [[test]]
 name = "fuel_pin_reactivity_step"
 required-features = ["nuclear-slices"]
+
+[[test]]
+name = "fuel_pin_fe_centreline"
+required-features = ["nuclear-slices", "conduction-slices"]

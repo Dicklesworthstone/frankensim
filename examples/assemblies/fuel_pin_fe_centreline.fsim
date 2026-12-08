@@ -1,0 +1,43 @@
+(assembly "fuel_pin_fe_centreline"
+  (version 1) (units "SI") (seed 0x2107)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 573.15K :ambient-pressure 15513000Pa)
+  (time-plan :horizon 20s :dt 0.25s :sample-rate 4Hz)
+  ; 3-D P1 finite-element VERA 17x17 UO2 fuel-pin axial segment (r_fo = 4.096 mm,
+  ; h = 0.10 m, 95% TD) driven by uniform volumetric fission heat from PointReactor
+  ; via ConductionBody's PatchPort::Volume("fission"), with Doppler reactivity
+  ; feedback evaluated at the P1 volume-mean temperature and live nonlinear Fink 2000
+  ; thermal conductivity k_95(T) [W/(m*K)].
+  ; Outer lateral surface couples via the VERA/Dittus-Boelter gap-clad-film contact
+  ; resistance card (clad OD r_co = 4.750 mm -> A = 2*pi*r_co*h) to 573.15 K coolant.
+  ; Neither the radial centreline rise nor steady-state power is stated in this file.
+  (part "pin" :kind solid :geometry (cylinder 0.004096m 0.1m)
+    :material "uo2-solid-fink2000-iaea1496"
+    :query-at (temperature 650K theoretical_density_fraction 0.95)
+    :nuclear-data "point-reactor-spert3-ecore-u235-thermal"
+    :physics (thermal nuclear) :fidelity (finite-element :order 1 :h-target 0.0007m)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 650K :fission-power 1500W))
+  ; Stationary boundary frame representing the constant-temperature 573.15 K coolant bath.
+  (part "coolant" :kind driven-body :geometry (box 0.01m 0.01m 0.01m)
+    :material "uo2-solid-fink2000-iaea1496"
+    :query-at (temperature 573.15K theoretical_density_fraction 0.95)
+    :physics (mechanics) :fidelity lumped)
+  (interface "pin_to_coolant" :kind thermal-contact :a "pin" :b "coolant"
+    :card "UO2"
+    :family "thermal-contact-resistance"
+    :area 0.0029845130209103036m^2)
+  ; Hold external reactivity balancing Doppler feedback at initial volume-mean temperature 650 K
+  ; (-alpha_lin * (650 - 533)) plus a +0.15 beta step so a genuine radial temperature profile emerges.
+  (source "critical_trim" :part "pin" :port "reactivity"
+    :history (constant 0.0022244776901868107))
+  (source "power_step" :part "pin" :port "reactivity"
+    :history (step :t 0.25s :before 0 :after 0.000975))
+  (probe "pin_mean_temp" :kind thermocouple :target "pin" :sample-rate 4Hz)
+  ; Keep volume-mean temperature below SPERT-III E-Core Doppler card validity ceiling (1200 K).
+  (requirement "pin_mean_temp_domain" :probe "pin_mean_temp" :stat max :relation at-most :limit 1200K)
+)

@@ -1087,23 +1087,18 @@ fn parse_geom(
     ))
 }
 
+fn as_history_qty(n: &Node, w: &str) -> Result<QtyAny, SolveRefusal> {
+    match &n.kind {
+        NodeKind::Qty { .. } => as_qty(n, w),
+        NodeKind::Float(_) | NodeKind::Int(_) => Ok(QtyAny::dimensionless(as_f64(n, w)?)),
+        _ => Err(err(format!("expected dimensioned quantity or number for {w}"))),
+    }
+}
+
 fn parse_history(n: &Node) -> Result<TimeHistory, SolveRefusal> {
     let v = as_list(n, "history")?;
     match as_sym(&v[0], "history")? {
-        "constant" if v.len() == 2 => {
-            let qty = match &v[1].kind {
-                NodeKind::Qty { .. } => as_qty(&v[1], "constant")?,
-                NodeKind::Float(_) | NodeKind::Int(_) => {
-                    QtyAny::dimensionless(as_f64(&v[1], "constant")?)
-                }
-                _ => {
-                    return Err(err(
-                        "expected dimensioned quantity or number for constant".to_string(),
-                    ));
-                }
-            };
-            Ok(TimeHistory::Constant(qty))
-        }
+        "constant" if v.len() == 2 => Ok(TimeHistory::Constant(as_history_qty(&v[1], "constant")?)),
         "harmonic" => {
             let kw = kwargs(
                 &v[1..],
@@ -1122,8 +1117,8 @@ fn parse_history(n: &Node) -> Result<TimeHistory, SolveRefusal> {
             let kw = kwargs(&v[1..], &["t", "before", "after"], "step")?;
             Ok(TimeHistory::Step {
                 t_switch: as_qty_d(req(&kw, "t", "step")?, TIME, "t")?,
-                before: as_qty(req(&kw, "before", "step")?, "before")?,
-                after: as_qty(req(&kw, "after", "step")?, "after")?,
+                before: as_history_qty(req(&kw, "before", "step")?, "before")?,
+                after: as_history_qty(req(&kw, "after", "step")?, "after")?,
             })
         }
         "table" if v.len() >= 3 => {
@@ -1135,7 +1130,7 @@ fn parse_history(n: &Node) -> Result<TimeHistory, SolveRefusal> {
                 }
                 knots.push((
                     as_qty_d(&pair[0], TIME, "table.time")?,
-                    as_qty(&pair[1], "table.value")?,
+                    as_history_qty(&pair[1], "table.value")?,
                 ));
             }
             Ok(TimeHistory::PiecewiseLinear { knots })

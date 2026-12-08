@@ -51,7 +51,7 @@ use fs_matdb::nuclear::{
     nuclear_property_key,
 };
 use fs_matdb::{MaterialCard, PropertySample, PropertyUsageReceipt, QueryPoint};
-use fs_nuclear::component::PointReactor;
+use fs_nuclear::component::{PointReactor, PointReactorState};
 use fs_nuclear::kinetics::{
     DelayedNeutronGroup, KineticsBudget, PointKineticsModel, TemperatureFeedback,
     TemperatureFeedbackLaw,
@@ -60,7 +60,11 @@ use fs_nuclear::{DecayHeatGroup, EnergyChannels, FissionBudget, FissionModel};
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Dims, QuantitySpec};
 use fs_scenario::assembly::MaterialRef;
-use fs_scenario::assembly::draft::{DraftPartKind, PhysicsDomain, SourceTarget, TimeHistory};
+use fs_scenario::assembly::draft::{
+    DraftPartKind, PhysicsDomain, SourceTarget, TimeHistory,
+};
+#[cfg(feature = "conduction-slices")]
+use fs_scenario::assembly::draft::{DraftGeometrySource, FidelityRung, PrimitiveShape};
 
 use super::super::builtins::{evaluate_time_history, record_time_history_provenance};
 use super::super::control;
@@ -74,6 +78,8 @@ use crate::lowering::{
 
 const POINT_REACTOR_COMPONENT: &str = "fs_nuclear::component::PointReactor";
 const HEAT_CAPACITY_COMPONENT: &str = "fs_system::elements::HeatCapacity";
+#[cfg(feature = "conduction-slices")]
+const CONDUCTION_BODY_COMPONENT: &str = "fs_conduction::component::ConductionBody";
 
 const ENERGY_DIMS: Dims = Dims([2, 1, -2, 0, 0, 0]);
 const RATE_DIMS: Dims = Dims([0, 0, -1, 0, 0, 0]);
@@ -97,18 +103,32 @@ pub const RESERVOIR_EQUILIBRIUM_AXIS: &str = "initial_decay_heat_equilibrium";
 /// Query-point selector on `nuclear_data`: `1` = linear Doppler (default), `2` = logarithmic Doppler.
 pub const FEEDBACK_LAW_AXIS: &str = "feedback_law";
 
-/// Register the lumped nuclear fuel part constructor.
+/// Register the lumped (and, with `conduction-slices`, finite-element) nuclear fuel part constructors.
 pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
-    let key = PartLoweringKey::new(
+    let lumped_key = PartLoweringKey::new(
         DraftPartKind::Solid,
         [PhysicsDomain::Thermal, PhysicsDomain::Nuclear],
         FidelityRungKind::Lumped,
     );
     registry.register_part_verified(
-        key,
+        lumped_key,
         &[POINT_REACTOR_COMPONENT, HEAT_CAPACITY_COMPONENT],
         lower_nuclear_fuel_lumped,
-    )
+    )?;
+    #[cfg(feature = "conduction-slices")]
+    {
+        let fe_key = PartLoweringKey::new(
+            DraftPartKind::Solid,
+            [PhysicsDomain::Thermal, PhysicsDomain::Nuclear],
+            FidelityRungKind::FiniteElement,
+        );
+        registry.register_part_verified(
+            fe_key,
+            &[POINT_REACTOR_COMPONENT, CONDUCTION_BODY_COMPONENT],
+            lower_nuclear_fuel_finite_element,
+        )?;
+    }
+    Ok(())
 }
 
 fn abs_temp_spec() -> QuantitySpec {
@@ -523,10 +543,26 @@ fn wire_multi_reactivity_sources(
     Ok(())
 }
 
-fn lower_nuclear_fuel_lumped(
-    ctx: &PartLoweringContext<'_>,
-    graph: &mut LoweringGraph,
-) -> Result<LoweredPartOutput, LoweringError> {
+struct BuiltNuclearFuel<'a> {
+    scope: String,
+    recorder: ProvenanceRecorder,
+    fuel_card: &'a MaterialCard,
+    mat_ref: &'a MaterialRef,
+    gen_label: String,
+    t_init: f64,
+    rho_kg_m3: f64,
+    cp_j_kg_k: f64,
+    mass_kg: f64,
+    capacity_j_k: f64,
+    p_th_0: f64,
+    reactor: PointReactor,
+    init_state: PointReactorState,
+}
+
+fn build_nuclear_fuel<'a>(
+    ctx: &'a PartLoweringContext<'a>,
+    volume_override: Option<(f64, &'static str)>,
+) -> Result<BuiltNuclearFuel<'a>, LoweringError> {
     let scope = format!("part:{}", ctx.part.name);
     let mut recorder = ProvenanceRecorder::default();
 
@@ -687,12 +723,14 @@ fn lower_nuclear_fuel_lumped(
     };
 
     // 4. Geometry volume and UO2 fuel material card queries (mass, heat capacity, molar mass).
-    let (vol_m3, vol_formula) =
-        geometry_volume_m3(&ctx.part.geometry).ok_or_else(|| LoweringError::Invalid {
+    let (vol_m3, vol_formula) = match volume_override {
+        Some(v) => v,
+        None => geometry_volume_m3(&ctx.part.geometry).ok_or_else(|| LoweringError::Invalid {
             item: scope.clone(),
             detail: "lumped nuclear fuel part requires a closed primitive geometry with analytic volume"
                 .to_owned(),
-        })?;
+        })?,
+    };
     if !(vol_m3.is_finite() && vol_m3 > 0.0) {
         return Err(LoweringError::Invalid {
             item: scope,
@@ -1385,32 +1423,62 @@ fn lower_nuclear_fuel_lumped(
         "initial.fission_power / total_deposited_energy_per_fission_j",
     );
 
-    // 9. Instantiate HeatCapacity + PointReactor, bond heat-to-heat, expose ports.
+    let p_th_0 = if eq_decay_heat {
+        p0_w
+    } else {
+        f0 * prompt_deposited_j
+    };
+    Ok(BuiltNuclearFuel {
+        scope,
+        recorder,
+        fuel_card,
+        mat_ref,
+        gen_label,
+        t_init,
+        rho_kg_m3: rho.value,
+        cp_j_kg_k: cp.value,
+        mass_kg,
+        capacity_j_k,
+        p_th_0,
+        reactor,
+        init_state,
+    })
+}
+
+fn lower_nuclear_fuel_lumped(
+    ctx: &PartLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredPartOutput, LoweringError> {
+    let built = build_nuclear_fuel(ctx, None)?;
     let therm_name = format!("{}.thermal", ctx.part.name);
     let reactor_name = format!("{}.reactor", ctx.part.name);
-    let cap = HeatCapacity::new(capacity_j_k).map_err(|source| LoweringError::Element {
-        item: scope,
+    let cap = HeatCapacity::new(built.capacity_j_k).map_err(|source| LoweringError::Element {
+        item: built.scope,
         source,
     })?;
     let cap = control::publish_heat_if_sensed(ctx, cap);
 
-    let therm_node =
-        graph.add_with_tangent_and_residual(&therm_name, Some(ctx.part.entity), cap, t_init)?;
-    let reactor_node = graph.add(&reactor_name, Some(ctx.part.entity), reactor, init_state)?;
+    let therm_node = graph.add_with_tangent_and_residual(
+        &therm_name,
+        Some(ctx.part.entity),
+        cap,
+        built.t_init,
+    )?;
+    let reactor_node = graph.add(
+        &reactor_name,
+        Some(ctx.part.entity),
+        built.reactor,
+        built.init_state,
+    )?;
 
     let therm_p = graph.port(therm_node, "heat")?;
     let reactor_heat = graph.port(reactor_node, "heat")?;
     let reactor_reactivity = graph.port(reactor_node, "reactivity")?;
     let reactor_power = graph.port(reactor_node, "power")?;
 
-    let p_th_0 = if eq_decay_heat {
-        p0_w
-    } else {
-        f0 * prompt_deposited_j
-    };
     graph.attach_common_effort(therm_p, reactor_heat, 1.0);
-    graph.set_initial_guess(therm_p, vec![p_th_0]);
-    graph.set_initial_guess(reactor_heat, vec![t_init]);
+    graph.set_initial_guess(therm_p, vec![built.p_th_0]);
+    graph.set_initial_guess(reactor_heat, vec![built.t_init]);
 
     wire_multi_reactivity_sources(ctx, graph, reactor_reactivity, &reactor_name)?;
     graph.bind_zero_boundary_if_unconnected(reactor_reactivity);
@@ -1418,12 +1486,421 @@ fn lower_nuclear_fuel_lumped(
     graph.expose_port(ctx.part.entity, "thermal", therm_p);
     graph.expose_port(ctx.part.entity, "reactivity", reactor_reactivity);
     graph.expose_port(ctx.part.entity, "power", reactor_power);
-    graph.record_mass(ctx, mass_kg);
+    graph.record_mass(ctx, built.mass_kg);
     control::expose_signals(graph, ctx.part.entity, therm_node);
 
-    let (property_receipts, parameter_sources) = recorder.finish();
+    let (property_receipts, parameter_sources) = built.recorder.finish();
     Ok(LoweredPartOutput {
         created_nodes: vec![therm_name, reactor_name],
+        property_receipts,
+        parameter_sources,
+    })
+}
+
+#[cfg(feature = "conduction-slices")]
+fn build_fe_conductivity_model(
+    ctx: &PartLoweringContext<'_>,
+    recorder: &mut ProvenanceRecorder,
+    scope: &str,
+    fuel_card: &MaterialCard,
+    mat_ref: &MaterialRef,
+    t_init: f64,
+) -> Result<fs_conduction::ConductivityModel, LoweringError> {
+    use fs_conduction::{ConductivityModel, ConductivityTable};
+    use fs_matdb::{InterpolationPolicy, PropertyValue};
+
+    const COND_DIMS: Dims = Dims([1, 1, -3, -1, 0, 0]);
+    let k_prop = pick_property_name(fuel_card, &["thermal_conductivity", "thermal-conductivity"])
+        .unwrap_or("thermal_conductivity");
+    let (k_sample, k_receipt) = query_card_property(
+        ctx,
+        recorder,
+        scope,
+        fuel_card,
+        mat_ref,
+        k_prop,
+        "fuel.thermal_conductivity",
+        COND_DIMS,
+        t_init,
+        None,
+    )?;
+    if !(k_sample.value.is_finite() && k_sample.value > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!(
+                "fuel thermal_conductivity must be finite positive, got {}",
+                k_sample.value
+            ),
+        });
+    }
+    let Some(claim) = fuel_card.claims().claim(k_receipt.selected) else {
+        return ConductivityModel::isotropic_declared(k_sample.value).map_err(|err| {
+            LoweringError::Invalid {
+                item: scope.to_owned(),
+                detail: format!("thermal_conductivity: {err}"),
+            }
+        });
+    };
+    let PropertyValue::Curve {
+        abscissa,
+        abscissa_dims,
+        knots,
+        ..
+    } = &claim.value
+    else {
+        return ConductivityModel::isotropic_declared(k_sample.value).map_err(|err| {
+            LoweringError::Invalid {
+                item: scope.to_owned(),
+                detail: format!("thermal_conductivity: {err}"),
+            }
+        });
+    };
+    if !(matches!(abscissa.as_str(), "temperature" | "T")
+        && *abscissa_dims == TEMPERATURE_DIMS
+        && claim.interpolation == InterpolationPolicy::LinearInside)
+    {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: "FE fuel thermal_conductivity curve must be LinearInside over kelvin"
+                .to_owned(),
+        });
+    }
+    let (lo, hi) = claim
+        .validity
+        .bound(abscissa)
+        .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    let low = lo.max(knots[0].0).max(f64::from_bits(1));
+    let high = hi.min(knots[knots.len() - 1].0);
+    if t_init < low || t_init > high {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!(
+                "initial temperature {t_init} K outside thermal_conductivity curve domain [{low}, {high}] K"
+            ),
+        });
+    }
+    let base_pt = build_card_query_point(
+        scope,
+        fuel_card,
+        mat_ref,
+        k_prop,
+        t_init,
+        ctx.ambient_pressure_pa(),
+        None,
+    )?;
+    let axis_spec = claim.validity.axis_quantities().get(abscissa).copied();
+    let make_pt = |t: f64| -> Result<QueryPoint, LoweringError> {
+        let mut pt = QueryPoint::new();
+        for (name, val) in base_pt.axes() {
+            if name == abscissa {
+                continue;
+            }
+            pt = match claim.validity.axis_quantities().get(name).copied() {
+                Some(s) => pt.with_quantity(name, s, *val),
+                None => pt.with(name, *val),
+            }
+            .map_err(|source| LoweringError::MatDb {
+                item: scope.to_owned(),
+                source: Box::new(source),
+            })?;
+        }
+        match axis_spec {
+            Some(s) => pt.with_quantity(abscissa, s, t),
+            None => pt.with(abscissa, t),
+        }
+        .map_err(|source| LoweringError::MatDb {
+            item: scope.to_owned(),
+            source: Box::new(source),
+        })
+    };
+    let endpoints = [make_pt(low)?, make_pt(high)?];
+    let table = ConductivityTable::from_claims_pinned_at_query_points(
+        fuel_card.claims(),
+        &claim.key,
+        abscissa,
+        &endpoints,
+        k_receipt.selected,
+    )
+    .map_err(|err| LoweringError::Invalid {
+        item: scope.to_owned(),
+        detail: format!("thermal_conductivity table: {err}"),
+    })?;
+    Ok(ConductivityModel::isotropic(table))
+}
+
+#[cfg(feature = "conduction-slices")]
+fn lower_nuclear_fuel_finite_element(
+    ctx: &PartLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredPartOutput, LoweringError> {
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_conduction::component::{ConductionBody, PatchPort};
+    use fs_conduction::fixtures::{cylinder_grid, cylindrical_radius};
+    use fs_conduction::transient::VolumetricHeatCapacity;
+    use fs_conduction::transient::backward_euler::{NonlinearStepConfig, StepConfig};
+    use fs_conduction::{ConductionMesh, LinearConfig, ThermalBc, ThermalBoundaryBuilder};
+    use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+
+    const MAX_RADIAL_RINGS: usize = 32;
+    const VOL_CAP_DIMS: Dims = Dims([-1, 1, -2, -1, 0, 0]);
+    const AREA_DIMS: Dims = Dims([2, 0, 0, 0, 0, 0]);
+
+    let scope = format!("part:{}", ctx.part.name);
+    let DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { radius, height }) =
+        &ctx.part.geometry
+    else {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "finite-element nuclear fuel pin requires Cylinder { radius, height } geometry"
+                .to_owned(),
+        });
+    };
+    let (radius_m, height_m) = (radius.value, height.value);
+    if !(radius_m.is_finite() && radius_m > 0.0 && height_m.is_finite() && height_m > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "cylinder radius ({radius_m} m) and height ({height_m} m) must be finite positive"
+            ),
+        });
+    }
+    let FidelityRung::FiniteElement { order, h_target } = ctx.chosen_rung else {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "finite-element nuclear fuel pin requires FiniteElement fidelity rung"
+                .to_owned(),
+        });
+    };
+    if *order != 1 {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "finite-element nuclear fuel pin supports polynomial order 1 only, got {order}"
+            ),
+        });
+    }
+    if !(h_target.value.is_finite() && h_target.value > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!("h_target must be finite positive, got {}", h_target.value),
+        });
+    }
+    let raw_nr = (radius_m / h_target.value).ceil();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let nr = if !raw_nr.is_finite() || raw_nr > MAX_RADIAL_RINGS as f64 {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "requested h_target={} m gives {raw_nr} radial rings, exceeding budget MAX_RADIAL_RINGS={MAX_RADIAL_RINGS}",
+                h_target.value
+            ),
+        });
+    } else {
+        (raw_nr as usize).max(2)
+    };
+    let ogrid_m = nr.div_ceil(2);
+    let ntheta = 8 * ogrid_m;
+    let nz = 1usize;
+
+    let (complex, positions) = cylinder_grid([ogrid_m, nz], radius_m, height_m);
+    let tet_count = complex.tets.len();
+    let mesh = ConductionMesh::new(complex, positions).map_err(|err| LoweringError::Invalid {
+        item: scope.clone(),
+        detail: format!("cylinder ConductionMesh refused: {err}"),
+    })?;
+    let mesh_vol = mesh.total_volume();
+
+    let mut built = build_nuclear_fuel(ctx, Some((mesh_vol, "sum_tet V_tet (cylinder_grid)")))?;
+    let conductivity = build_fe_conductivity_model(
+        ctx,
+        &mut built.recorder,
+        &built.scope,
+        built.fuel_card,
+        built.mat_ref,
+        built.t_init,
+    )?;
+    let nonlinear = conductivity
+        .is_temperature_dependent()
+        .then(NonlinearStepConfig::default);
+
+    // Every boundary triangle on the curved side has 0 < z_centroid < height_m and sits on
+    // one of the 8*m outer chords; the top and bottom cap triangles have z_centroid == 0 or H.
+    let z_eps = 1.0e-9 * height_m;
+    let boundary = ThermalBoundaryBuilder::new(&mesh)
+        .region(
+            "outer",
+            move |face| {
+                face.centroid[2] > z_eps
+                    && face.centroid[2] < height_m - z_eps
+                    && cylindrical_radius(face.centroid) > 0.5 * radius_m
+            },
+            ThermalBc::adiabatic(),
+        )
+        .map_err(|err| LoweringError::Invalid {
+            item: built.scope.clone(),
+            detail: format!("cylinder outer boundary tagging failed: {err}"),
+        })?
+        .adiabatic_remainder()
+        .finish()
+        .map_err(|err| LoweringError::Invalid {
+            item: built.scope.clone(),
+            detail: format!("cylinder boundary finish failed: {err}"),
+        })?;
+
+    let rho_c = built.rho_kg_m3 * built.cp_j_kg_k;
+    let vol_cap =
+        VolumetricHeatCapacity::declared(rho_c).map_err(|err| LoweringError::Invalid {
+            item: built.scope.clone(),
+            detail: format!("volumetric heat capacity refused: {err}"),
+        })?;
+    let step_cfg = StepConfig {
+        linear: LinearConfig {
+            tolerance: 1.0e-13,
+            max_iterations: 4000,
+            restart: 20,
+        },
+        energy_tolerance_j: 1.0e-8,
+    };
+    let gate = CancelGate::new_clock_free();
+    let body = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        let key = StreamKey {
+            seed: 0,
+            kernel_id: 0x4E55_4346, // "NUCF"
+            tile: 0,
+            iteration: 0,
+        };
+        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        ConductionBody::owned_with_policy(
+            &cx,
+            mesh,
+            boundary,
+            conductivity,
+            vol_cap,
+            &[PatchPort::Mean("outer"), PatchPort::Volume("fission")],
+            step_cfg,
+            nonlinear,
+        )
+        .map_err(|err| LoweringError::Invalid {
+            item: built.scope.clone(),
+            detail: format!("ConductionBody construction refused: {err}"),
+        })
+    })?;
+
+    let n_verts = body.vertex_count();
+    let outer_area_m2 = body.patch_area_m2(0);
+    let weights = body.capacitance_weights().to_vec();
+    let total_c = body.total_capacitance_j_per_k();
+
+    #[allow(clippy::cast_precision_loss)]
+    {
+        built.recorder.record_geometry_derived(
+            "fe.radial_rings",
+            (2 * ogrid_m) as f64,
+            Dims::NONE,
+            ctx.geometry_fingerprint,
+            &built.gen_label,
+            "2 * ceil(ceil(radius / h_target).max(2) / 2) (5-block O-grid)",
+        );
+        built.recorder.record_geometry_derived(
+            "fe.angular_sectors",
+            ntheta as f64,
+            Dims::NONE,
+            ctx.geometry_fingerprint,
+            &built.gen_label,
+            "8 * ogrid_m",
+        );
+        built.recorder.record_geometry_derived(
+            "fe.vertex_count",
+            n_verts as f64,
+            Dims::NONE,
+            ctx.geometry_fingerprint,
+            &built.gen_label,
+            "(nz + 1) * (12 * m^2 + 4 * m + 1)",
+        );
+        built.recorder.record_geometry_derived(
+            "fe.tet_count",
+            tet_count as f64,
+            Dims::NONE,
+            ctx.geometry_fingerprint,
+            &built.gen_label,
+            "72 * nz * m^2",
+        );
+        built.recorder.record_geometry_derived(
+            "fe.centreline_vertex_index",
+            0.0,
+            Dims::NONE,
+            ctx.geometry_fingerprint,
+            &built.gen_label,
+            "vertex 0 at (0, 0, 0) on z-axis",
+        );
+        built.recorder.record_geometry_derived(
+            "fe.outer_area_m2",
+            outer_area_m2,
+            AREA_DIMS,
+            ctx.geometry_fingerprint,
+            &built.gen_label,
+            "sum of lateral cylinder boundary triangle areas",
+        );
+        built.recorder.record_geometry_derived(
+            "fe.volumetric_heat_capacity",
+            rho_c,
+            VOL_CAP_DIMS,
+            ctx.geometry_fingerprint,
+            &built.gen_label,
+            "density * specific_heat_capacity",
+        );
+    }
+
+    let fe_name = format!("{}.conduction", ctx.part.name);
+    let reactor_name = format!("{}.reactor", ctx.part.name);
+    let start_field = vec![built.t_init; n_verts];
+    let fe_node =
+        graph.add_with_tangent_and_residual(&fe_name, Some(ctx.part.entity), body, start_field)?;
+    let reactor_node = graph.add(
+        &reactor_name,
+        Some(ctx.part.entity),
+        built.reactor,
+        built.init_state,
+    )?;
+
+    let fe_outer = graph.port(fe_node, "outer")?;
+    let fe_fission = graph.port(fe_node, "fission")?;
+    let reactor_heat = graph.port(reactor_node, "heat")?;
+    let reactor_reactivity = graph.port(reactor_node, "reactivity")?;
+    let reactor_power = graph.port(reactor_node, "power")?;
+
+    // Volume-mean feedback: PointReactor receives P1 volume-mean end temperature from
+    // ConductionBody's `PatchPort::Volume("fission")` and injects uniform volumetric heat.
+    graph.attach_common_effort(fe_fission, reactor_heat, 1.0);
+    graph.set_initial_guess(fe_fission, vec![built.p_th_0]);
+    graph.set_initial_guess(reactor_heat, vec![built.t_init]);
+
+    wire_multi_reactivity_sources(ctx, graph, reactor_reactivity, &reactor_name)?;
+    graph.bind_zero_boundary_if_unconnected(reactor_reactivity);
+    graph.bind_zero_boundary_if_unconnected(fe_outer);
+
+    graph.expose_port(ctx.part.entity, "thermal", fe_outer);
+    graph.expose_port(ctx.part.entity, "outer", fe_outer);
+    graph.expose_port(ctx.part.entity, "fission", fe_fission);
+    graph.expose_port(ctx.part.entity, "reactivity", reactor_reactivity);
+    graph.expose_port(ctx.part.entity, "power", reactor_power);
+    graph.record_mass(ctx, built.mass_kg);
+
+    let read = move |system: &crate::System| {
+        let field = system.state::<Vec<f64>>(fe_node)?;
+        if field.len() != weights.len() || !(total_c > 0.0) {
+            return None;
+        }
+        let energy: f64 = weights.iter().zip(field).map(|(w, t)| w * t).sum();
+        energy
+            .is_finite()
+            .then_some(crate::lowering::Observed::Cell(energy / total_c))
+    };
+    graph.observers.insert(ctx.part.entity, Box::new(read));
+
+    let (property_receipts, parameter_sources) = built.recorder.finish();
+    Ok(LoweredPartOutput {
+        created_nodes: vec![fe_name, reactor_name],
         property_receipts,
         parameter_sources,
     })

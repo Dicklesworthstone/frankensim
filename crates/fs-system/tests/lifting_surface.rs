@@ -280,3 +280,181 @@ fn free_flight_glider_ledger_closes_to_1e_9_and_shadow_pose_tracks_rigid_body() 
         "expected nonzero pitch motion, got {pitched_rad:e} rad"
     );
 }
+
+#[test]
+fn lifting_surface_coupled_quadratic_drag_and_prandtl_elliptic_closed_form_order2() {
+    use core::f64::consts::PI;
+
+    // Part A: Pure closed-form coupled quadratic-drag deceleration on `fs-system`
+    // (`RigidBody` + `LiftingSurfaceComponent` + ambient `HeatCapacity`), g = 0, alpha = 0:
+    //   m * dv/dt = -k * v^2,  k = 0.5 * rho * S * cd0
+    //   v_exact(t) = v0 / (1 + (k / m) * v0 * t)
+    //   x_exact(t) = (m / k) * ln(1 + (k / m) * v0 * t)
+    //   Q_exact(t) = 0.5 * m * (v0^2 - v_exact(t)^2)
+    let rho = 1.225_f64;
+    let mu = 1.789e-5_f64;
+    let span = 2.0_f64;
+    let chord = 0.25_f64;
+    let area = span * chord;
+    let cd0 = 0.08_f64;
+    let mass = 1.5_f64;
+    let v0 = 25.0_f64;
+    let t_end = 1.0_f64;
+    let t_amb = 293.15_f64;
+    let c_bath = 1.0e5_f64;
+    let k = 0.5 * rho * area * cd0;
+    let v_exact = v0 / (1.0 + (k / mass) * v0 * t_end);
+    let x_exact = (mass / k) * (1.0 + (k / mass) * v0 * t_end).ln();
+    let q_exact = 0.5 * mass * (v0 * v0 - v_exact * v_exact);
+
+    let mut sec = ThinAirfoilSection::inviscid_symmetric(1.0e3, 1.0e9);
+    sec.cd0 = cd0;
+
+    let mut v_errs = Vec::new();
+    for &steps in &[10_u32, 20, 40] {
+        let dt = t_end / f64::from(steps);
+        let surfaces = vec![GenericSurface::new(0, "main")];
+        let mut panels = Vec::new();
+        let mut strips = Vec::new();
+        add_rect_surface(0, 0.0, 0.0, span, chord, 8, 0.0, &mut panels, &mut strips);
+        let cfg = LiftingSurfaceConfig::new(rho, mu);
+        let aero = LiftingSurfaceComponent::new(surfaces, panels, &strips, sec, cfg).unwrap();
+        let aero_init = aero
+            .initial_state([0.0; 3], [1.0, 0.0, 0.0, 0.0], None)
+            .unwrap();
+
+        let props = MassProperties::new(mass, Vec3::ZERO, Vec3::new(0.2, 0.2, 0.3)).unwrap();
+        let rb = RigidBody::new(RigidBodyIntegrator::new(Gravity::new(Vec3::ZERO).unwrap()), props)
+            .unwrap();
+        let rb_init = RigidBodyState::new(
+            Pose::new(Vec3::ZERO, UnitQuaternion::IDENTITY).unwrap(),
+            Vec3::new(mass * v0, 0.0, 0.0),
+            Vec3::ZERO,
+        )
+        .unwrap();
+
+        let mut b = SystemBuilder::new();
+        let n_rb = b.add_with_tangent("body", rb, rb_init).unwrap();
+        let n_aero = b.add_with_tangent("aero", aero, aero_init).unwrap();
+        let n_bath = b
+            .add("ambient", HeatCapacity::new(c_bath).unwrap(), t_amb)
+            .unwrap();
+        let p_rf = b.port(n_rb, "force").unwrap();
+        let p_rt = b.port(n_rb, "torque").unwrap();
+        let p_af = b.port(n_aero, "body_force").unwrap();
+        let p_at = b.port(n_aero, "body_torque").unwrap();
+        let p_aw = b.port(n_aero, "wind").unwrap();
+        let p_ah = b.port(n_aero, "heat").unwrap();
+        let p_bh = b.port(n_bath, "heat").unwrap();
+        b.bond(p_af, p_rf).unwrap();
+        b.bond(p_at, p_rt).unwrap();
+        b.bond(p_ah, p_bh).unwrap();
+        b.boundary(p_aw, Box::new(|_, _, out| out.fill(0.0))).unwrap();
+
+        let mut sys = b.seal().unwrap();
+        sys.set_config(SolveConfig {
+            absolute_tolerance: 1.0e-12,
+            ..SolveConfig::default()
+        });
+        let _ = sys.guess(p_af, &[-v0, 0.0, 0.0]);
+        let _ = sys.guess(p_ah, &[t_amb]);
+        with_cx(|cx| {
+            for _ in 0..steps {
+                sys.step(dt, cx).expect("drag decay step");
+            }
+        });
+        let st = sys.state::<RigidBodyState>(n_rb).unwrap();
+        let v_num = st.linear_momentum_world().x / mass;
+        let x_num = st.pose().position_world().x;
+        let q_num = c_bath * (*sys.state::<f64>(n_bath).unwrap() - t_amb);
+        assert!((x_num - x_exact).abs() < 1.0e-3 * x_exact);
+        assert!((q_num - q_exact).abs() < 1.0e-3 * q_exact);
+        assert!(sys.ledger().energy_residual_j().abs() < 1.0e-9);
+        v_errs.push((v_num - v_exact).abs());
+    }
+    let observed_order = (v_errs[1] / v_errs[2]).log2();
+    eprintln!(
+        "[3gc12.11.20.6-oracle] quadratic-drag closed-form v_exact={v_exact:.9} errs={v_errs:?} observed_order={observed_order:.6}"
+    );
+    assert!(
+        (observed_order - 2.0).abs() < 0.05,
+        "expected order 2.0, got {observed_order:.6}"
+    );
+
+    // Part B: Prandtl (1918) exact elliptic lifting-line closed-form check:
+    //   C_L = 2*pi*alpha / (1 + 2/AR),  e = C_L^2 / (pi * AR * C_{D,i}) = 1.0
+    let ar = 16.0_f64;
+    let b_ell = 16.0_f64;
+    let s_ell = b_ell * b_ell / ar;
+    let c_root = 4.0 * b_ell / (PI * ar);
+    let alpha = 0.05_f64;
+    let n_span = 48_usize;
+    let mut panels = Vec::with_capacity(n_span);
+    let mut strips = Vec::with_capacity(n_span);
+    for idx in 0..n_span {
+        let th0 = PI * (idx as f64) / (n_span as f64);
+        let th1 = PI * ((idx + 1) as f64) / (n_span as f64);
+        let y0 = -0.5 * b_ell * th0.cos();
+        let y1 = -0.5 * b_ell * th1.cos();
+        let ym = 0.5 * (y0 + y1);
+        let eta = (2.0 * ym) / b_ell;
+        let c = c_root * (1.0 - eta * eta).max(1.0e-8).sqrt();
+        panels.push(GenericPanel {
+            surface_index: 0,
+            a: [0.0, y0, 0.0],
+            b: [0.0, y1, 0.0],
+            ctrl: [-0.5 * c, ym, 0.0],
+            normal: [0.0, 0.0, -1.0],
+            width_m: y1 - y0,
+        });
+        strips.push(StripSpec {
+            panel_indices: vec![idx],
+            chord_m: c,
+            twist_rad: 0.0,
+        });
+    }
+    let mut cfg = LiftingSurfaceConfig::new(rho, mu);
+    cfg.wake_dir_body = [alpha.cos(), 0.0, alpha.sin()];
+    let inviscid = ThinAirfoilSection::inviscid_symmetric(1.0e3, 1.0e9);
+    let ell = LiftingSurfaceComponent::new(
+        vec![GenericSurface::new(0, "elliptic")],
+        panels,
+        &strips,
+        inviscid,
+        cfg,
+    )
+    .unwrap();
+    let old = ell
+        .initial_state([0.0; 3], [1.0, 0.0, 0.0, 0.0], None)
+        .unwrap();
+    let mut new = old.clone();
+    let v_ell = 20.0_f64;
+    let inputs = [
+        -v_ell * alpha.cos(),
+        0.0,
+        -v_ell * alpha.sin(),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        t_amb,
+    ];
+    let mut out = [0.0_f64; 14];
+    use fs_ports::component::Component as _;
+    with_cx(|cx| ell.propose(&old, 0.01, &inputs, &mut new, &mut out, cx)).unwrap();
+    let q_dyn = 0.5 * rho * v_ell * v_ell;
+    let cl = out[10 + LOAD_LIFT_N] / (q_dyn * s_ell);
+    let cdi = out[10 + LOAD_DRAG_N] / (q_dyn * s_ell);
+    let cl_prandtl = 2.0 * PI * alpha / (1.0 + 2.0 / ar);
+    let span_eff = (cl * cl) / (PI * ar * cdi);
+    assert!(
+        (cl - cl_prandtl).abs() / cl_prandtl < 0.03,
+        "elliptic C_L {cl} vs Prandtl {cl_prandtl}"
+    );
+    assert!(
+        (span_eff - 1.0).abs() < 0.03,
+        "elliptic span efficiency {span_eff} vs Prandtl 1.0"
+    );
+}

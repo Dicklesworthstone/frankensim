@@ -3112,6 +3112,7 @@ name = "fs-system"
 version = "0.0.1"
 dependencies = [
  "fs-adjoint",
+ "fs-airfoil",
  "fs-airscrew",
  "fs-alloc",
  "fs-blake3",
