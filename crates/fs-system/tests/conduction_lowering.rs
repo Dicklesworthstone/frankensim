@@ -3,14 +3,20 @@
 
 #![cfg(feature = "conduction-slices")]
 
+#[path = "support/conduction_oracle.rs"]
+mod conduction_oracle;
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::hash_bytes;
 use fs_evidence::ValidityDomain;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_matdb::{
-    ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialCard, MaterialStateId,
-    PropertyClaim, PropertyKey, PropertyValue, Provenance, SurfaceSpec, SystemContext,
-    UncertaintyModel,
+    ClaimSet, ConstitutiveModelCard, InitialStatePolicy, InterfaceSystemCard, InterpolationPolicy,
+    LawId, LawParameter, MaterialCard, MaterialStateId, PropertyClaim, PropertyKey, PropertyValue,
+    Provenance, SurfaceSpec, SystemContext, UncertaintyModel,
 };
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
@@ -24,13 +30,16 @@ use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scen
 use fs_system::lowering::Observed;
 use fs_system::lowering::owners::register_owner_defaults;
 use fs_system::{
-    BlockSolverPolicy, CardStore, LoweredSystem, LoweringError, LoweringRegistry, MonolithicConfig,
+    BlockSolverPolicy, CardStore, ComponentOracleRow, ComponentOracleTable, LoweredSystem,
+    LoweringError, LoweringRegistry, MonolithicConfig,
 };
 
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
 const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
 const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
+const SPECIFIC_HEAT: Dims = Dims([2, 0, -2, -1, 0, 0]);
+const SPECIFIC_ENERGY: Dims = Dims([2, 0, -2, 0, 0, 0]);
 const CAPACITANCE: f64 = 100.0; // rho * c_p * V = 2 * 50 * 1 J/K.
 
 fn claims(values: &[(&str, f64, Dims)]) -> ClaimSet {
@@ -236,11 +245,32 @@ fn constant(power_w: f64) -> TimeHistory {
 }
 
 fn lower(input: DraftAssemblyInput, cards: &CardStore) -> Result<LoweredSystem, LoweringError> {
+    lower_using(input, cards, LoweringRegistry::with_kernel_defaults())
+}
+
+fn lower_using(
+    input: DraftAssemblyInput,
+    cards: &CardStore,
+    mut registry: LoweringRegistry,
+) -> Result<LoweredSystem, LoweringError> {
     let scenario = Scenario::new(&input.name, 113, input.environment.base.clone());
     let draft = DraftAssembly::admit(input, &scenario).unwrap();
-    let mut registry = LoweringRegistry::with_kernel_defaults();
     register_owner_defaults(&mut registry);
     registry.lower(&draft, cards)
+}
+
+fn lower_caloric(
+    input: DraftAssemblyInput,
+    cards: &CardStore,
+) -> Result<LoweredSystem, LoweringError> {
+    // The isolated test registry admits the owner only after this executable
+    // run has measured its independent diffusion order. No result is assumed
+    // or written into the tracked production table.
+    static ROW: OnceLock<ComponentOracleRow> = OnceLock::new();
+    let row = ROW.get_or_init(|| conduction_oracle::enthalpy_body_diffusion().0);
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    registry.register_oracle_row(row.clone()).unwrap();
+    lower_using(input, cards, registry)
 }
 
 fn advance(run: &mut LoweredSystem, end: f64) -> Vec<f64> {
@@ -268,6 +298,349 @@ fn mean(run: &LoweredSystem, part: usize) -> f64 {
     match run.observers[&entity](&run.system).unwrap() {
         Observed::Cell(kelvin) => kelvin,
         other => panic!("expected capacitance-weighted temperature, got {other:?}"),
+    }
+}
+
+fn caloric_material(
+    input: &mut DraftAssemblyInput,
+    cards: &mut CardStore,
+    part: usize,
+    latent: bool,
+    cp_property: &str,
+) {
+    let provenance = Provenance {
+        source: "declared analytic spatial calorimeter, not measured".into(),
+        license: "CC0-1.0".into(),
+        artifact: None,
+    };
+    let mut parameters = BTreeMap::new();
+    if latent {
+        for (i, (h, t, fraction)) in [
+            (0.0, 280.0, 0.0),
+            (1500.0, 310.0, 0.0),
+            (2500.0, 310.0, 1.0),
+            (7500.0, 360.0, 1.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (name, value, dims) in [
+                ("specific_enthalpy", h, SPECIFIC_ENERGY),
+                ("temperature", t, TEMPERATURE),
+                ("liquid_mass_fraction", fraction, Dims::NONE),
+            ] {
+                parameters.insert(format!("{name}_{i}"), LawParameter { value, dims });
+            }
+        }
+    } else {
+        parameters.insert(
+            "datum_temperature".into(),
+            LawParameter {
+                value: 305.0,
+                dims: TEMPERATURE,
+            },
+        );
+        parameters.insert(
+            "liquid_mass_fraction".into(),
+            LawParameter {
+                value: 0.0,
+                dims: Dims::NONE,
+            },
+        );
+    }
+    let model = ConstitutiveModelCard {
+        law: LawId(
+            if latent {
+                "equilibrium-enthalpy"
+            } else {
+                "heat-capacity"
+            }
+            .into(),
+        ),
+        law_version: 1,
+        parameters,
+        state_schema_version: 1,
+        initial_state: InitialStatePolicy::ZeroInternalState,
+        validity: ValidityDomain::unconstrained().with("T", 280.0, 360.0),
+        sources: Vec::new(),
+        provenance: provenance.clone(),
+    };
+    let mut properties = claims(&[
+        ("density", 2.0, Dims([-3, 1, 0, 0, 0, 0])),
+        ("thermal_conductivity", 10.0, Dims([1, 1, -3, -1, 0, 0])),
+    ]);
+    if !latent {
+        properties
+            .insert_claim(PropertyClaim {
+                key: PropertyKey::new(cp_property, SPECIFIC_HEAT),
+                value: PropertyValue::Curve {
+                    abscissa: "T".into(),
+                    abscissa_dims: TEMPERATURE,
+                    knots: vec![(280.0, 50.0), (300.0, 50.0), (310.0, 100.0), (360.0, 100.0)],
+                    dims: SPECIFIC_HEAT,
+                },
+                validity: ValidityDomain::unconstrained().with("T", 280.0, 360.0),
+                uncertainty: UncertaintyModel::Unstated,
+                interpolation: InterpolationPolicy::LinearInside,
+                observations: Vec::new(),
+                provenance,
+            })
+            .unwrap();
+    }
+    let card = MaterialCard::assemble(
+        MaterialStateId {
+            chemistry: "synthetic-conductor".into(),
+            phase: "solid".into(),
+            process: "analytic-fixture".into(),
+            revision: 0,
+        },
+        properties,
+        vec![model],
+    )
+    .unwrap();
+    input.parts[part].materials[0].card = cards.insert_material(card);
+}
+
+fn caloric_h(temperature: f64) -> f64 {
+    let x = temperature - 300.0;
+    if temperature <= 310.0 {
+        50.0 * x + 2.5 * x * x - 312.5
+    } else {
+        437.5 + 100.0 * (temperature - 310.0)
+    }
+}
+
+fn caloric_temperature(h: f64) -> f64 {
+    if h <= 437.5 {
+        300.0 + ((2500.0 + 10.0 * (h + 312.5)).sqrt() - 50.0) / 5.0
+    } else {
+        310.0 + (h - 437.5) / 100.0
+    }
+}
+
+fn field_volume_mean(run: &LoweredSystem, part: usize, transform: impl Fn(f64) -> f64) -> f64 {
+    let name = if part == 0 {
+        "fe_conduction.sample"
+    } else {
+        "fe_conduction.neighbour"
+    };
+    let field = run.system.state::<Vec<f64>>(run.node_map[name]).unwrap();
+    let (complex, positions) =
+        fs_conduction::fixtures::box_grid(if part == 0 { [2; 3] } else { [1; 3] }, [1.0; 3]);
+    let mesh = fs_conduction::ConductionMesh::new(complex, positions).unwrap();
+    mesh.complex()
+        .tets
+        .iter()
+        .enumerate()
+        .map(|(e, tet)| {
+            mesh.element_volume(e)
+                * tet
+                    .iter()
+                    .map(|v| transform(field[*v as usize]))
+                    .sum::<f64>()
+                / 4.0
+        })
+        .sum::<f64>()
+        / mesh.total_volume()
+}
+
+#[test]
+fn authored_fe_heat_capacity_uses_original_cp_knots_and_enthalpy_datum() {
+    for property in ["specific_heat_capacity", "specific-heat-capacity"] {
+        let (mut input, mut cards) = fixture(false);
+        caloric_material(&mut input, &mut cards, 0, false, property);
+        source(&mut input, "heat_source", constant(2000.0));
+        let mut run = lower_caloric(input, &cards).unwrap();
+        let initial_h = field_volume_mean(&run, 0, |h| h);
+        assert!((initial_h - caloric_h(300.0)).abs() < 1e-9);
+        advance(&mut run, 1.0);
+        // Exact integral: 750 J/kg reaches 310 K, then 250 J/kg reaches 312.5 K.
+        assert!((mean(&run, 0) - 312.5).abs() < 1e-8);
+        let final_h = field_volume_mean(&run, 0, |h| h);
+        assert!((2.0 * (final_h - initial_h) - 2000.0).abs() < 1e-6);
+        assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+        assert!(
+            (mean(&run, 0) - 320.0).abs() > 1.0,
+            "Cp must not be held at 300 K"
+        );
+    }
+}
+
+#[test]
+fn authored_fe_latent_storage_evolves_through_its_plateau_without_a_cp_claim() {
+    let (mut input, mut cards) = fixture(false);
+    caloric_material(&mut input, &mut cards, 0, true, "unused");
+    let mut ambiguous = input.clone();
+    ambiguous.parts[0].initial.as_mut().unwrap().temperature =
+        Some(QtyAny::new(310.0, TEMPERATURE));
+    assert!(
+        lower(ambiguous, &cards)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("latent plateau")
+    );
+    source(&mut input, "heat_source", constant(2000.0));
+    let mut run = lower_caloric(input, &cards).unwrap();
+    advance(&mut run, 1.0);
+    assert!((field_volume_mean(&run, 0, |h| h) - 2000.0).abs() < 1e-6);
+    assert!((mean(&run, 0) - 310.0).abs() < 1e-8);
+    advance(&mut run, 2.0);
+    assert!((field_volume_mean(&run, 0, |h| h) - 3000.0).abs() < 1e-6);
+    assert!((mean(&run, 0) - 315.0).abs() < 1e-8);
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+}
+
+#[test]
+fn fe_enthalpy_contacts_share_heat_with_both_storage_types_and_solver_tiers() {
+    for neighbour_enthalpy in [false, true] {
+        let mut results = Vec::new();
+        for policy in [
+            BlockSolverPolicy::InterfaceNewton,
+            BlockSolverPolicy::MonolithicNewtonKrylov(MonolithicConfig::default()),
+        ] {
+            let (mut input, mut cards) = fixture(true);
+            caloric_material(&mut input, &mut cards, 0, false, "specific_heat_capacity");
+            if neighbour_enthalpy {
+                caloric_material(&mut input, &mut cards, 1, false, "specific_heat_capacity");
+            }
+            input.parts[0].initial.as_mut().unwrap().temperature =
+                Some(QtyAny::new(320.0, TEMPERATURE));
+            source(&mut input, "heat_source", constant(200.0));
+            let mut run = lower_caloric(input, &cards).unwrap();
+            run.system.set_solver_policy(policy);
+            advance(&mut run, 1.0);
+            let stored_a = 2.0 * (field_volume_mean(&run, 0, |h| h) - caloric_h(320.0));
+            let stored_b = if neighbour_enthalpy {
+                2.0 * (field_volume_mean(&run, 1, |h| h) - caloric_h(300.0))
+            } else {
+                CAPACITANCE * (mean(&run, 1) - 300.0)
+            };
+            assert!((stored_a + stored_b - 200.0).abs() < 1e-6);
+            assert!(mean(&run, 1) > 300.0 + 1e-5);
+            assert!((mean(&run, 0) - field_volume_mean(&run, 0, caloric_temperature)).abs() < 1e-9);
+            assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+            let fields: Vec<f64> = ["fe_conduction.sample", "fe_conduction.neighbour"]
+                .iter()
+                .flat_map(|name| {
+                    run.system
+                        .state::<Vec<f64>>(run.node_map[*name])
+                        .unwrap()
+                        .iter()
+                        .copied()
+                })
+                .collect();
+            results.push(fields);
+        }
+        assert!(
+            results[0]
+                .iter()
+                .zip(&results[1])
+                .all(|(a, b)| (a - b).abs() < 1e-6)
+        );
+    }
+}
+
+#[test]
+fn fe_caloric_selection_refuses_conflicting_models_and_untyped_temperature_bounds() {
+    for untyped_axis in [false, true] {
+        let (mut input, mut cards) = fixture(false);
+        caloric_material(&mut input, &mut cards, 0, false, "specific_heat_capacity");
+        let original = cards.material(&input.parts[0].materials[0].card).unwrap();
+        let mut models = original.models().to_vec();
+        let properties = if untyped_axis {
+            let mut properties = ClaimSet::new();
+            for name in ["density", "specific_heat_capacity", "thermal_conductivity"] {
+                let mut claim = original.claims().claims_for(name)[0].1.clone();
+                if name == "thermal_conductivity" {
+                    claim.validity =
+                        ValidityDomain::unconstrained().with("temperature", 300.0, 316.0);
+                }
+                properties.insert_claim(claim).unwrap();
+            }
+            input.parts[0].materials[0].query_point.push((
+                ParameterKey::new("temperature", TEMPERATURE),
+                QtyAny::new(300.0, TEMPERATURE),
+            ));
+            properties
+        } else {
+            let mut sensible = models[0].clone();
+            sensible.law = LawId("sensible-heat".into());
+            models.insert(0, sensible);
+            original.claims().clone()
+        };
+        let card = MaterialCard::assemble(original.id().clone(), properties, models).unwrap();
+        input.parts[0].materials[0].card = cards.insert_material(card);
+        let error = lower(input, &cards)
+            .err()
+            .expect("ambiguous source semantics admitted");
+        let reason = if untyped_axis {
+            "absolute temperature"
+        } else {
+            "unambiguous caloric model"
+        };
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn fe_caloric_domain_escape_leaves_accepted_state_source_and_clock_unchanged() {
+    let (mut input, mut cards) = fixture(false);
+    caloric_material(&mut input, &mut cards, 0, false, "specific_heat_capacity");
+    source(&mut input, "heat_source", constant(1.0e6));
+    let mut run = lower_caloric(input, &cards).unwrap();
+    let before = run.system.checkpoint().unwrap();
+    let gate = CancelGate::new_clock_free();
+    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        let key = StreamKey {
+            seed: 113,
+            kernel_id: 1,
+            tile: 0,
+            iteration: 0,
+        };
+        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        assert!(run.system.step_toward(0.2, 0.2, &cx).is_err());
+    });
+    assert_eq!(run.system.steps(), before.steps());
+    assert_eq!(run.system.time_s(), before.time_s());
+    assert_eq!(run.system.ledger(), before.ledger());
+    let node = run.node_map["fe_conduction.sample"];
+    assert_eq!(
+        run.system.state::<Vec<f64>>(node),
+        before.state::<Vec<f64>>(node)
+    );
+    let heater = run.node_map["source.heater_0"];
+    assert_eq!(
+        run.system
+            .state::<fs_system::elements::SourceAccount>(heater),
+        before.state::<fs_system::elements::SourceAccount>(heater),
+    );
+}
+
+#[test]
+fn fe_caloric_selection_requires_its_own_oracle_without_blocking_temperature_bodies() {
+    let component = "fs_conduction::component::enthalpy::EnthalpyBody";
+    for caloric in [false, true] {
+        let (mut input, mut cards) = fixture(false);
+        if caloric {
+            caloric_material(&mut input, &mut cards, 0, false, "specific_heat_capacity");
+        }
+        let mut table = ComponentOracleTable::tracked_defaults();
+        table.remove(component);
+        let registry = LoweringRegistry::with_kernel_defaults().with_oracle_table(table);
+        let result = lower_using(input, &cards, registry);
+        if caloric {
+            assert!(matches!(
+                result,
+                Err(LoweringError::MissingOracleRow { component: name, .. }) if name == component
+            ));
+        } else {
+            assert!(
+                result.is_ok(),
+                "temperature body refused: {:?}",
+                result.err()
+            );
+        }
     }
 }
 

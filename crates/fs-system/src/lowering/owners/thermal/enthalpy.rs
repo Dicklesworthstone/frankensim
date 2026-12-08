@@ -116,6 +116,15 @@ pub(super) fn equilibrium_enthalpy(
     request: &CaloricRequest<'_>,
     recorder: &mut ProvenanceRecorder,
 ) -> Result<CaloricCell, LoweringError> {
+    let (curve, initial_h) = prepare_curve(request, recorder)?;
+    caloric_cell(request, recorder, curve, initial_h)
+}
+
+/// Admit the original material chart without constructing a timeline law.
+pub(super) fn prepare_curve(
+    request: &CaloricRequest<'_>,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<(EquilibriumEnthalpyPhaseCurve, f64), LoweringError> {
     let model = request.model;
     let refuse = |detail: &str| LoweringError::Invalid {
         item: request.item.to_owned(),
@@ -247,7 +256,7 @@ pub(super) fn equilibrium_enthalpy(
     let specific_energy_j_kg = curve
         .specific_enthalpy_on_sensible_interval(interval, temperature)
         .map_err(|error| refuse(&error.to_string()))?;
-    caloric_cell(request, recorder, curve, specific_energy_j_kg)
+    Ok((curve, specific_energy_j_kg))
 }
 
 /// Retain the material owner's original caloric chart and enthalpy coordinate
