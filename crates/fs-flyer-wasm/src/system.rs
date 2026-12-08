@@ -13,15 +13,18 @@
 //! 1. `surfaces` — [`fs_wing::component::LiftingSurfaceComponent`]: biplane wings, biplane
 //!    canard, and twin vertical rudders driven by `ThinAirfoilSection` with dynamic
 //!    [`fs_wing::component::WorldGroundPlane`] vortex images, per-strip
-//!    [`fs_flyer::aerowarp::ReducedAeroelasticWarp`] twist controls, and one-way propeller
-//!    slipstream wash via `incident` signal mapping.
+//!    [`fs_flyer::aerowarp::ReducedAeroelasticWarp`] twist controls, and selectable
+//!    prescribed or reciprocal propeller slipstream wash through `incident`.
 //! 2. `prop_left`, `prop_right` — two [`fs_airscrew::component::RotorComponent`]s
 //!    (Carpenter–Fridovich dynamic inflow) coupled to the shared chain-driven rotational
 //!    inertia `prop_shaft` ([`fs_system::elements::Mass`]) through the lossless kinematic
 //!    coupler `prop_mounts` ([`TwinRotorMountCoupler`]).
 //! 3. `slipstream` — [`SlipstreamJoiner`] forwarding `[v_i0, v_i1]` from the two rotors'
 //!    `loads` ports through `SystemBuilder::signal_map` (`DiskAxes::wash_factors`) into
-//!    `surfaces.incident` (one-way slipstream coupling).
+//!    `surfaces.incident` in prescribed mode. Reciprocal mode instead connects the
+//!    two rotor `wake` power ports directly to `surfaces.incident` through the
+//!    negative columns of that same fixed-geometry map, returning wing loads to
+//!    the physical wake states at their solved midpoint velocities.
 //! 4. `parasite_drag` — [`AirframeParasiteDrag`] applying the sourced `OpenLoopDesign::ledger`
 //!    quadratic drag area at `drag_z_m` with strictly dissipative heat routing.
 //! 5. `rail_skid_contact` — [`FlyerRailSkidContactComponent`]: geometric variational 6-DOF
@@ -61,7 +64,9 @@ use fs_mbd::component::RigidBody;
 use fs_mbd::{
     Gravity, MassProperties, Pose, RigidBodyIntegrator, RigidBodyState, UnitQuaternion, Vec3,
 };
-use fs_ports::component::{Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt};
+use fs_ports::component::{
+    Class, Component, PortLayout, PortRole, PortSpec, PortTangent, Proposal, Receipt,
+};
 use fs_ports::{PortKind, StableId};
 use fs_system::elements::{Mass, Motion};
 use fs_system::{
@@ -1303,6 +1308,19 @@ pub fn build_flyer_lifting_surface(
     design: &OpenLoopDesign,
     enable_incident_port: bool,
 ) -> Result<(LiftingSurfaceComponent<FlyerSectionMux>, Vec<Panel>, Vec<StripSpec>, usize), FlyerSystemError> {
+    let coupling = if enable_incident_port {
+        SlipstreamCoupling::Prescribed
+    } else {
+        SlipstreamCoupling::Disabled
+    };
+    build_flyer_lifting_surface_for_coupling(card, design, coupling)
+}
+
+fn build_flyer_lifting_surface_for_coupling(
+    card: &FlyerDynamicCard,
+    design: &OpenLoopDesign,
+    coupling: SlipstreamCoupling,
+) -> Result<(LiftingSurfaceComponent<FlyerSectionMux>, Vec<Panel>, Vec<StripSpec>, usize), FlyerSystemError> {
     let gas = card.air_state()?;
     let (panels, strips, rudder_strip_start) = build_flyer_surface_geometry(design, card);
     let (generic_surfaces, generic_panels) = generic_from_legacy_panels(&panels);
@@ -1327,7 +1345,8 @@ pub fn build_flyer_lifting_surface(
     cfg.cg_m = design.cg_m;
     cfg.wake_dir_body = [1.0, 0.0, 0.0];
     cfg.controls = controls;
-    cfg.enable_incident_port = enable_incident_port;
+    cfg.enable_incident_port = coupling == SlipstreamCoupling::Prescribed;
+    cfg.enable_incident_power_port = coupling == SlipstreamCoupling::Reciprocal;
     cfg.world_ground = card.ground_effect.then_some(WorldGroundPlane {
         normal_world: [0.0, 0.0, 1.0],
         offset_world_m: 0.0,
@@ -1974,26 +1993,37 @@ impl PortTangent for AirframeParasiteDrag {
     }
 }
 
-/// Solve the steady uniform Carpenter–Fridovich equilibrium induced velocity `v_i` [m/s]
-/// so `RotorInflowMode::DynamicInflow` starts free of a step-1 apparent-mass impulse.
+/// Warm the isolated uniform wake with bounded pseudo-steps and zero receiver force.
+/// This supplies an initial state, not a coupled rotor/wing trim: a reciprocal
+/// receiver first loads the wake during the actual system step. A stopped shaft
+/// starts with undeveloped wake and acquires its signed air loads in that step.
 fn steady_rotor_inflow(
     comp: &RotorComponent<Rotor>,
     v_rel: f64,
     omega: f64,
     t_amb: f64,
-) -> f64 {
-    if !(omega > 0.0 && v_rel >= 0.0 && v_rel.is_finite() && omega.is_finite()) {
-        return 0.0;
+) -> Result<f64, FlyerSystemError> {
+    if !(omega >= 0.0 && v_rel >= 0.0 && v_rel.is_finite() && omega.is_finite()) {
+        return Err(FlyerSystemError::AeroRefusal(
+            "isolated wake initialization requires finite nonnegative axial and shaft speeds".into(),
+        ));
+    }
+    if omega == 0.0 {
+        return Ok(0.0);
     }
     // Relax to the steady equilibrium root via bounded implicit-midpoint pseudo-steps
     // with a clock-free Cx (zero extra blade-element code duplicated).
     let pool = ArenaPool::new(ArenaConfig::default());
     let gate = CancelGate::new_clock_free();
-    let inputs = [-omega, -v_rel, 0.0, t_amb];
+    let layout = PortLayout::new(comp.ports())
+        .map_err(|e| FlyerSystemError::AeroRefusal(format!("rotor warm-start layout: {e}")))?;
+    let mut inputs = vec![0.0; layout.input_len()];
+    inputs[..4].copy_from_slice(&[-omega, -v_rel, 0.0, t_amb]);
+    // Any optional wake input stays exactly zero during isolated preparation.
     let mut state = RotorInflowState::new(0.0);
     let mut next = state;
-    let mut out = [0.0_f64; 7];
-    let ok = pool.scope(|arena| {
+    let mut out = vec![0.0_f64; layout.output_len()];
+    pool.scope(|arena| -> Result<(), FlyerSystemError> {
         let key = StreamKey {
             seed: 1903,
             kernel_id: 0x5254_5230,
@@ -2002,8 +2032,12 @@ fn steady_rotor_inflow(
         };
         let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
         for _ in 0..24 {
-            if comp.propose(&state, 0.15, &inputs, &mut next, &mut out, &cx).is_err() {
-                return false;
+            let proposal = comp.propose(&state, 0.15, &inputs, &mut next, &mut out, &cx)
+                .map_err(|e| FlyerSystemError::AeroRefusal(format!("isolated rotor wake: {e}")))?;
+            if !matches!(proposal, Proposal::Step(_)) {
+                return Err(FlyerSystemError::AeroRefusal(
+                    "isolated rotor wake initialization requested a shorter step".into(),
+                ));
             }
             let diff = (next.induced_mps - state.induced_mps).abs();
             state = next;
@@ -2011,12 +2045,14 @@ fn steady_rotor_inflow(
                 break;
             }
         }
-        true
-    });
-    if ok && state.induced_mps.is_finite() && state.induced_mps >= 0.0 {
-        state.induced_mps
+        Ok(())
+    })?;
+    if state.induced_mps.is_finite() {
+        Ok(state.induced_mps)
     } else {
-        0.0
+        Err(FlyerSystemError::AeroRefusal(
+            "isolated rotor wake initialization produced nonfinite induction".into(),
+        ))
     }
 }
 
@@ -2054,9 +2090,9 @@ fn make_wind_boundary(
     })
 }
 
-/// Build the row-major `signal_map` matrix projecting `[v_i_left, v_i_right]` onto
+/// Build the row-major map projecting `[v_i_left, v_i_right]` onto
 /// `surfaces.incident` (`3 * n_strips` body-frame wash [m/s]) via `DiskAxes::wash_factors`.
-fn build_slipstream_signal_map(
+fn build_slipstream_map(
     design: &OpenLoopDesign,
     panels: &[Panel],
     strips: &[StripSpec],
@@ -2946,6 +2982,18 @@ pub struct FlyerDynamicSnapshot {
 }
 
 
+/// How the composed aircraft connects propeller wake to its lifting surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlipstreamCoupling {
+    /// No additional propeller wash enters the lifting surfaces.
+    Disabled,
+    /// Existing one-way wash from diagnostic endpoint induction, carried as signals.
+    Prescribed,
+    /// Midpoint wash and wing reaction forces share an ordinary lossless power map.
+    /// The two physical rotor wake states receive the receiver's generalized loads.
+    Reciprocal,
+}
+
 /// Sealed 6-DOF convergence Wright Flyer system composed from general `fs_ports::Component`
 /// owners (`RigidBody`, `LiftingSurfaceComponent`, two `RotorComponent`s, rotational `Mass`,
 /// `TwinRotorMountCoupler`, `SlipstreamJoiner`, `AirframeParasiteDrag`, and
@@ -2956,7 +3004,7 @@ pub struct FlyerFlightSystem {
     mass_props: MassProperties,
     warp_model: ReducedAeroelasticWarp,
     wing_strip_count: usize,
-    slipstream_enabled: bool,
+    slipstream_coupling: SlipstreamCoupling,
     system: System,
     controls: Rc<RefCell<FlyerControls>>,
     gust_spec: Rc<Cell<Option<FlyerGustSpec>>>,
@@ -2999,8 +3047,31 @@ impl FlyerFlightSystem {
     /// # Errors
     /// Same as [`Self::new`].
     pub fn new_with_slipstream(
-        mut card: FlyerDynamicCard,
+        card: FlyerDynamicCard,
         slipstream_enabled: bool,
+    ) -> Result<Self, FlyerSystemError> {
+        let coupling = if slipstream_enabled {
+            SlipstreamCoupling::Prescribed
+        } else {
+            SlipstreamCoupling::Disabled
+        };
+        Self::new_with_slipstream_coupling(card, coupling)
+    }
+
+    /// Construct the aircraft with an explicit propeller-wake coupling mode.
+    ///
+    /// In reciprocal mode, the same fixed body-frame geometry map supplies
+    /// midpoint wash to each wing strip and returns its force to both uniform
+    /// rotor wakes. Initial wake states are warmed in isolation at zero receiver
+    /// force; the first physical step resolves the actual coupled interaction.
+    /// This is not a full-aircraft trim or a moving-wake model.
+    ///
+    /// # Errors
+    /// The errors of [`Self::new`], including any native rotor refusal during
+    /// isolated wake initialization; an unavailable warm start is not replaced by zero.
+    pub fn new_with_slipstream_coupling(
+        mut card: FlyerDynamicCard,
+        coupling: SlipstreamCoupling,
     ) -> Result<Self, FlyerSystemError> {
         card.validate()?;
         let gas = card.sync_air_density()?;
@@ -3032,17 +3103,21 @@ impl FlyerFlightSystem {
         let init_contact = RailSkidContactState::initial(&card)?;
 
         let (surfaces_comp, panels, strips, _rudder_start) =
-            build_flyer_lifting_surface(&card, &design, slipstream_enabled)?;
+            build_flyer_lifting_surface_for_coupling(&card, &design, coupling)?;
         let init_surfaces = surfaces_comp
             .initial_state(card.initial_pos_world_m, init_quat, None)
             .map_err(|e| FlyerSystemError::AeroRefusal(e.to_string()))?;
 
-        let prop_left_comp =
-            RotorComponent::new(design.rotor.clone(), rho, RotorInflowMode::DynamicInflow)
-                .map_err(|e| FlyerSystemError::AeroRefusal(e.to_string()))?;
-        let prop_right_comp =
-            RotorComponent::new(design.rotor.clone(), rho, RotorInflowMode::DynamicInflow)
-                .map_err(|e| FlyerSystemError::AeroRefusal(e.to_string()))?;
+        let build_rotor = || {
+            let component = if coupling == SlipstreamCoupling::Reciprocal {
+                RotorComponent::dynamic_inflow_with_wake(design.rotor.clone(), rho)
+            } else {
+                RotorComponent::new(design.rotor.clone(), rho, RotorInflowMode::DynamicInflow)
+            };
+            component.map_err(|e| FlyerSystemError::AeroRefusal(e.to_string()))
+        };
+        let prop_left_comp = build_rotor()?;
+        let prop_right_comp = build_rotor()?;
 
         let v_rel_world0 = v3_sub(card.initial_vel_world_mps, init_effective_wind);
         let v_rel_body0 = from_vec3(
@@ -3055,7 +3130,7 @@ impl FlyerFlightSystem {
             v_rel_body0[0].max(0.0),
             card.initial_omega_prop_rad_s,
             card.ambient_temp_k,
-        );
+        )?;
         let init_prop_state = RotorInflowState::new(v_i0);
 
         let prop_shaft_comp = Mass::in_domain(
@@ -3179,20 +3254,31 @@ impl FlyerFlightSystem {
         b.bond(p_mnt_wl, p_pl_w).expect("bond wind_left");
         b.bond(p_mnt_wr, p_pr_w).expect("bond wind_right");
 
-        // Optional one-way propeller slipstream wash: rotors' loads[2] (v_i) -> surfaces.incident.
-        if slipstream_enabled {
-            let n_slip = b
-                .add_with_tangent("slipstream", SlipstreamJoiner::new(), ())
-                .expect("add slipstream SlipstreamJoiner");
-            let p_sl_l = b.port(n_slip, "left_loads").expect("slipstream.left_loads");
-            let p_sl_r = b.port(n_slip, "right_loads").expect("slipstream.right_loads");
-            let p_sl_out = b.port(n_slip, "induced").expect("slipstream.induced");
+        // Both modes use the same fixed body-frame disk-to-strip geometry.
+        if coupling != SlipstreamCoupling::Disabled {
             let p_surf_inc = b.port(n_surfaces, "incident").expect("surfaces.incident");
-            let map = build_slipstream_signal_map(&design, &panels, &strips);
-            b.signal(p_prop_l_loads, p_sl_l).expect("signal prop_left -> slipstream");
-            b.signal(p_prop_r_loads, p_sl_r).expect("signal prop_right -> slipstream");
-            b.signal_map(p_sl_out, p_surf_inc, map)
-                .expect("signal_map slipstream -> surfaces.incident");
+            let map = build_slipstream_map(&design, &panels, &strips);
+            if coupling == SlipstreamCoupling::Reciprocal {
+                let p_left = b.port(n_prop_l, "wake").expect("prop_left.wake");
+                let p_right = b.port(n_prop_r, "wake").expect("prop_right.wake");
+                let left = map.chunks_exact(2).map(|row| -row[0]).collect();
+                let right = map.chunks_exact(2).map(|row| -row[1]).collect();
+                // The kernel uses f_receiver = -P f_wake and e_wake = P^T e_receiver.
+                // P=-A therefore supplies A*vi and returns A^T*F_strip to each wake.
+                b.power_map_members(vec![(p_left, left), (p_right, right)], p_surf_inc)
+                    .expect("power_map twin wakes -> surfaces.incident");
+            } else {
+                let n_slip = b
+                    .add_with_tangent("slipstream", SlipstreamJoiner::new(), ())
+                    .expect("add slipstream SlipstreamJoiner");
+                let p_sl_l = b.port(n_slip, "left_loads").expect("slipstream.left_loads");
+                let p_sl_r = b.port(n_slip, "right_loads").expect("slipstream.right_loads");
+                let p_sl_out = b.port(n_slip, "induced").expect("slipstream.induced");
+                b.signal(p_prop_l_loads, p_sl_l).expect("signal prop_left -> slipstream");
+                b.signal(p_prop_r_loads, p_sl_r).expect("signal prop_right -> slipstream");
+                b.signal_map(p_sl_out, p_surf_inc, map)
+                    .expect("signal_map slipstream -> surfaces.incident");
+            }
         }
 
         // Audited thermal sinks (all atmospheric dissipation aggregates into one sink row).
@@ -3308,7 +3394,7 @@ impl FlyerFlightSystem {
             mass_props,
             warp_model: ReducedAeroelasticWarp::wright_v1(),
             wing_strip_count,
-            slipstream_enabled,
+            slipstream_coupling: coupling,
             system,
             controls,
             gust_spec,
@@ -3335,10 +3421,16 @@ impl FlyerFlightSystem {
         })
     }
 
-    /// Whether one-way propeller slipstream wash into `surfaces.incident` is active.
+    /// Whether propeller slipstream wash into `surfaces.incident` is active.
     #[must_use]
     pub const fn slipstream_enabled(&self) -> bool {
-        self.slipstream_enabled
+        !matches!(self.slipstream_coupling, SlipstreamCoupling::Disabled)
+    }
+
+    /// Selected prescribed, reciprocal, or disabled wake connection.
+    #[must_use]
+    pub const fn slipstream_coupling(&self) -> SlipstreamCoupling {
+        self.slipstream_coupling
     }
 
     /// The aircraft as a browser launch builds it: in a steady headwind of `headwind_mps`
@@ -6216,5 +6308,86 @@ mod tests {
         assert!(huf_dh_rel <= 0.05, "[Huffman-1904] peak altitude diff {:.2}% > 5%", huf_dh_rel * 100.0);
         assert!(h_cmp_g.liftoff_t_s.is_some() && h_leg_g.liftoff_t_s.is_some());
         assert!(h_cmp_g.ledger_res_j.abs() < 1.0e-9, "[Huffman-1904] ledger residual {}", h_cmp_g.ledger_res_j);
+    }
+
+    #[test]
+    fn reciprocal_wake_initialization_uses_the_actual_rotor_port_layout() {
+        let card = FlyerDynamicCard::airborne_trim_cruise(true);
+        let design = wright_openloop_v1();
+        let rho = card.air_state().unwrap().density;
+        let prescribed = RotorComponent::dynamic_inflow(design.rotor.clone(), rho).unwrap();
+        let reciprocal = RotorComponent::dynamic_inflow_with_wake(design.rotor.clone(), rho).unwrap();
+        let v_prescribed = steady_rotor_inflow(&prescribed, 12.0, 45.0, card.ambient_temp_k).unwrap();
+        let v_reciprocal = steady_rotor_inflow(&reciprocal, 12.0, 45.0, card.ambient_temp_k).unwrap();
+        assert!(v_prescribed > 0.0, "the powered isolated wake must actually initialize");
+        assert_eq!(v_prescribed.to_bits(), v_reciprocal.to_bits());
+        assert_eq!(steady_rotor_inflow(&reciprocal, 6.0, 0.0, card.ambient_temp_k).unwrap(), 0.0);
+        assert!(matches!(
+            steady_rotor_inflow(&reciprocal, 12.0, 45.0, -1.0),
+            Err(FlyerSystemError::AeroRefusal(_))
+        ), "an actual component refusal must not silently initialize an empty wake");
+        assert!(steady_rotor_inflow(&reciprocal, 12.0, f64::NAN, card.ambient_temp_k).is_err());
+    }
+
+    #[test]
+    fn reciprocal_flyer_surface_layout_preserves_prescribed_input_and_load_lanes() {
+        let card = FlyerDynamicCard::airborne_trim_cruise(true);
+        let design = wright_openloop_v1();
+        let (prescribed, _, strips, _) = build_flyer_lifting_surface(&card, &design, true).unwrap();
+        let (reciprocal, _, _, _) = build_flyer_lifting_surface_for_coupling(
+            &card, &design, SlipstreamCoupling::Reciprocal,
+        ).unwrap();
+        let signal = prescribed.ports().iter().find(|p| p.id().as_str() == "incident").unwrap();
+        let power = reciprocal.ports().iter().find(|p| p.id().as_str() == "incident").unwrap();
+        assert_eq!(signal.role(), PortRole::SignalIn);
+        assert_eq!(power.role(), PortRole::FlowIn);
+        let signal_layout = PortLayout::new(prescribed.ports()).unwrap();
+        let power_layout = PortLayout::new(reciprocal.ports()).unwrap();
+        assert_eq!(signal_layout.input_len(), power_layout.input_len());
+        assert_eq!(signal_layout.output_len(), 14);
+        assert_eq!(power_layout.output_len(), 14 + 3 * strips.len());
+        for component in [&prescribed, &reciprocal] {
+            let loads = component.ports().iter().position(|p| p.id().as_str() == "loads").unwrap();
+            assert_eq!(PortLayout::new(component.ports()).unwrap().output_range(loads), 10..14);
+        }
+    }
+
+    #[test]
+    fn reciprocal_flyer_advances_with_reaction_loads_and_replays_a_kernel_checkpoint() {
+        let mut card = FlyerDynamicCard::airborne_trim_cruise(true);
+        card.gusts = None;
+        let mut prescribed = FlyerFlightSystem::new_with_slipstream(card.clone(), true).unwrap();
+        let mut reciprocal = FlyerFlightSystem::new_with_slipstream_coupling(
+            card, SlipstreamCoupling::Reciprocal,
+        ).unwrap();
+        assert_eq!(prescribed.slipstream_coupling(), SlipstreamCoupling::Prescribed);
+        assert_eq!(reciprocal.slipstream_coupling(), SlipstreamCoupling::Reciprocal);
+        assert!(prescribed.slipstream_enabled() && reciprocal.slipstream_enabled());
+        let dt = 1.0 / 240.0;
+        prescribed.step(dt).expect("prescribed comparison flight step");
+        reciprocal.step(dt).expect("reciprocal flight step");
+        let first = reciprocal.snapshot();
+        assert_eq!(first.outcome, Outcome::Airborne);
+        assert!(first.atmosphere_heat_j.is_finite() && first.atmosphere_heat_j >= 0.0);
+        assert!(first.ledger_entropy_generated_j_per_k >= 0.0);
+        assert!(first.ledger_energy_residual_j.abs() < 1.0e-5);
+        assert!((first.thrust_n - prescribed.snapshot().thrust_n).abs() > 1.0e-8,
+            "receiver feedback must change the native rotor loads");
+
+        // Rewind the actual sealed kernel with the external control/wind cells
+        // held fixed. This exercises both wake states, surface state, power-map
+        // inputs/outputs and ledger together; it is not a full driver checkpoint.
+        let checkpoint = reciprocal.system.checkpoint().unwrap();
+        let gate = CancelGate::new_clock_free();
+        with_cx(&gate, |cx| reciprocal.system.step(dt, cx)).expect("second reciprocal kernel step");
+        let mut expected = [0.0; SNAPSHOT_F64S];
+        reciprocal.snapshot_into(&mut expected).unwrap();
+        reciprocal.system.restore(&checkpoint).unwrap();
+        assert_eq!(reciprocal.system.steps(), 1);
+        with_cx(&gate, |cx| reciprocal.system.step(dt, cx)).expect("replayed reciprocal kernel step");
+        let mut replayed = [0.0; SNAPSHOT_F64S];
+        reciprocal.snapshot_into(&mut replayed).unwrap();
+        assert_eq!(replayed.map(f64::to_bits), expected.map(f64::to_bits));
+        assert!(reciprocal.snapshot().ledger_energy_residual_j.abs() < 1.0e-5);
     }
 }
