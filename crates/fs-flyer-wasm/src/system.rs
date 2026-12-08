@@ -641,6 +641,21 @@ pub(crate) fn check_step_and_inputs(dt_s: f64, inputs: &[f64], cx: &Cx<'_>) -> R
     Ok(())
 }
 
+#[inline]
+fn check_io_lens(
+    got_in: usize,
+    exp_in: usize,
+    got_out: usize,
+    exp_out: usize,
+) -> Result<(), FlyerSystemError> {
+    if got_in != exp_in || got_out != exp_out {
+        return Err(FlyerSystemError::AeroRefusal(format!(
+            "unexpected port slice lengths: inputs={got_in} (expected {exp_in}), outputs={got_out} (expected {exp_out})"
+        )));
+    }
+    Ok(())
+}
+
 // ============================================================================
 // Parameter Card
 // ============================================================================
@@ -834,12 +849,13 @@ pub struct FlyerDynamicCard {
     pub rudder_half_spacing_m: f64,
     /// Declared/estimated differential induced-drag yaw coefficient at
     /// `REF_DYNAMIC_PRESSURE_PA = 76.8 Pa` [N*m/rad] (`fs_flyer::lateral`
-    /// `K_INDUCED_YAW_NM_PER_RAD_AT_REF_Q = -42.0`, first-order `CL_trim * dCL`
-    /// differential induced-drag yaw not resolved by CG-lumped `InducedDragGroup`).
+    /// `K_INDUCED_YAW_NM_PER_RAD_AT_REF_Q = -42.0`). Retained for the legacy
+    /// regression oracle ([`crate::legacy`]); unused by composed [`FlyerFlightSystem`],
+    /// where adverse yaw emerges directly from 3-D Kutta–Joukowski panel forces.
     pub induced_yaw_nm_per_rad_at_ref_q: f64,
     /// Declared/estimated rotational aerodynamic damping factors `[roll, pitch, yaw]` [m^4]
-    /// for the low-speed / post-stall / engine-off smooth closure outside the Weissinger
-    /// lattice domain (declared engineering closure in `fs-flyer-wasm`, not historical data).
+    /// for the legacy low-speed closure ([`crate::legacy`] oracle only; unused by
+    /// composed [`FlyerFlightSystem`]).
     pub low_speed_rot_damping_m4: [f64; 3],
     /// Initial CG position in world NED [m] (`z = -altitude`).
     pub initial_pos_world_m: [f64; 3],
@@ -857,7 +873,7 @@ pub struct FlyerDynamicCard {
     pub start_airborne: bool,
     /// Whether exact `fs-wing` flat-plane vortex images across the Kitty Hawk /
     /// Huffman Prairie ground plane (`z_world = 0`) are active in the lifting-surface
-    /// influence operator and propeller inflow.
+    /// influence operator (`RotorComponent` uses free-air Carpenter–Fridovich inflow).
     pub ground_effect: bool,
     /// Optional seeded `fs-atmo` Ornstein-Uhlenbeck wind-gust sequence added on
     /// top of `wind_world_mps` (`None` = steady wind).
@@ -895,7 +911,8 @@ static DEC17_TRIM: LazyLock<(f64, f64, f64, f64)> = LazyLock::new(|| {
 impl FlyerDynamicCard {
     /// Sourced 1903-12-17 Kitty Hawk first-flight configuration:
     /// 60 ft (`18.288 m`) launch monorail, 27 mph (`12.07008 m/s`) steady headwind,
-    /// cold sea-level air (`1.294 kg/m^3`, `277 K`), full engine throttle, no catapult.
+    /// cold sea-level air (`274.3 K` / `34 F`, `101,900 Pa` / `30.1 inHg`, `RH = 0.0` -> `1.2942 kg/m^3`),
+    /// full engine throttle, no catapult.
     #[must_use]
     pub fn kitty_hawk_dec17_1903() -> Self {
         let design = wright_openloop_v1();
@@ -1498,6 +1515,7 @@ impl Component for TwinRotorMountCoupler {
         outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<Proposal, Self::Error> {
+        check_io_lens(inputs.len(), 15, outputs.len(), 15)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         let v_mid_w = [-inputs[0], -inputs[1], -inputs[2]];
         let om_b = [-inputs[3], -inputs[4], -inputs[5]];
@@ -1570,6 +1588,8 @@ impl PortTangent for TwinRotorMountCoupler {
         d_outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
+        check_io_lens(inputs.len(), 15, d_outputs.len(), 15)?;
+        check_io_lens(d_inputs.len(), 15, d_outputs.len(), 15)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         if !d_inputs.iter().all(|v| v.is_finite()) {
             return Err(FlyerSystemError::NonFiniteInput);
@@ -1590,6 +1610,8 @@ impl PortTangent for TwinRotorMountCoupler {
         bar_inputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
+        check_io_lens(inputs.len(), 15, bar_outputs.len(), 15)?;
+        check_io_lens(bar_inputs.len(), 15, bar_outputs.len(), 15)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         if !bar_outputs.iter().all(|v| v.is_finite()) {
             return Err(FlyerSystemError::NonFiniteInput);
@@ -1663,6 +1685,7 @@ impl Component for SlipstreamJoiner {
         outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<Proposal, Self::Error> {
+        check_io_lens(inputs.len(), 6, outputs.len(), 2)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         outputs[0] = inputs[2];
         outputs[1] = inputs[5];
@@ -1688,6 +1711,8 @@ impl PortTangent for SlipstreamJoiner {
         d_outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
+        check_io_lens(inputs.len(), 6, d_outputs.len(), 2)?;
+        check_io_lens(d_inputs.len(), 6, d_outputs.len(), 2)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         if !d_inputs.iter().all(|v| v.is_finite()) {
             return Err(FlyerSystemError::NonFiniteInput);
@@ -1706,6 +1731,8 @@ impl PortTangent for SlipstreamJoiner {
         bar_inputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
+        check_io_lens(inputs.len(), 6, bar_outputs.len(), 2)?;
+        check_io_lens(bar_inputs.len(), 6, bar_outputs.len(), 2)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         if !bar_outputs.iter().all(|v| v.is_finite()) {
             return Err(FlyerSystemError::NonFiniteInput);
@@ -1791,7 +1818,7 @@ impl AirframeParasiteDrag {
         let tau_b = d3_cross(arm, f_b);
         let f_w = dq_rotate_body_to_world(q_mid, f_b);
         let p_diss = speed_p.mul(speed_p).mul(speed_p).scale(-k);
-        let drag_mag = d3_norm(f_b);
+        let drag_mag = speed_p.mul(speed_p).scale(-k);
         [
             f_w[0],
             f_w[1],
@@ -1833,6 +1860,7 @@ impl Component for AirframeParasiteDrag {
         outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<Proposal, Self::Error> {
+        check_io_lens(inputs.len(), 10, outputs.len(), 11)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         let t_amb_k = inputs[9];
         if !(t_amb_k > 0.0) {
@@ -1894,6 +1922,8 @@ impl PortTangent for AirframeParasiteDrag {
         d_outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
+        check_io_lens(inputs.len(), 10, d_outputs.len(), 11)?;
+        check_io_lens(d_inputs.len(), 10, d_outputs.len(), 11)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         if !(inputs[9] > 0.0) {
             return Err(FlyerSystemError::InvalidTemperature(inputs[9]));
@@ -1917,6 +1947,8 @@ impl PortTangent for AirframeParasiteDrag {
         bar_inputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
+        check_io_lens(inputs.len(), 10, bar_outputs.len(), 11)?;
+        check_io_lens(bar_inputs.len(), 10, bar_outputs.len(), 11)?;
         check_step_and_inputs(dt_s, inputs, cx)?;
         if !(inputs[9] > 0.0) {
             return Err(FlyerSystemError::InvalidTemperature(inputs[9]));
@@ -1951,8 +1983,8 @@ fn steady_rotor_inflow(
     if !(omega > 0.0 && v_rel >= 0.0 && v_rel.is_finite() && omega.is_finite()) {
         return 0.0;
     }
-    // Advance one large implicit-midpoint pseudo-step from 0 to approach the steady root,
-    // repeated three times with a clock-free Cx (zero extra blade-element code duplicated).
+    // Relax to the steady equilibrium root via bounded implicit-midpoint pseudo-steps
+    // with a clock-free Cx (zero extra blade-element code duplicated).
     let pool = ArenaPool::new(ArenaConfig::default());
     let gate = CancelGate::new_clock_free();
     let inputs = [-omega, -v_rel, 0.0, t_amb];
@@ -1967,11 +1999,15 @@ fn steady_rotor_inflow(
             iteration: 0,
         };
         let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
-        for _ in 0..6 {
-            if comp.propose(&state, 0.25, &inputs, &mut next, &mut out, &cx).is_err() {
+        for _ in 0..24 {
+            if comp.propose(&state, 0.15, &inputs, &mut next, &mut out, &cx).is_err() {
                 return false;
             }
+            let diff = (next.induced_mps - state.induced_mps).abs();
             state = next;
+            if diff <= 1.0e-10 * (1.0 + state.induced_mps.abs()) {
+                break;
+            }
         }
         true
     });
@@ -3049,7 +3085,10 @@ impl FlyerFlightSystem {
         let gust_spec = Rc::new(Cell::new(card.gusts));
         let gust_path = Rc::new(RefCell::new(init_gust_path));
         let last_effective_wind = Rc::new(Cell::new(init_effective_wind));
-        let applied_canard = Rc::new(Cell::new(card.initial_canard_rad));
+        let applied_canard = Rc::new(Cell::new(
+            card.initial_canard_rad
+                .clamp(-card.canard_stop_rad, card.canard_stop_rad),
+        ));
         let applied_warp_strips = Rc::new(RefCell::new(vec![0.0_f64; wing_strip_count]));
         let applied_rudder = Rc::new(Cell::new(0.0_f64));
         let last_omega_prop = Rc::new(Cell::new(card.initial_omega_prop_rad_s));
@@ -3193,7 +3232,12 @@ impl FlyerFlightSystem {
             b.boundary(
                 p_mnt_eng,
                 Box::new(move |_t0, _dt, out| {
-                    let th = ctrl.borrow().throttle.clamp(0.0, 1.0);
+                    let raw_th = ctrl.borrow().throttle;
+                    if !raw_th.is_finite() {
+                        out[0] = raw_th;
+                        return;
+                    }
+                    let th = raw_th.clamp(0.0, 1.0);
                     let om = om_cell.get().max(0.0);
                     out[0] = if th <= 0.0 {
                         0.0
@@ -3438,8 +3482,12 @@ impl FlyerFlightSystem {
     /// [`ReducedAeroelasticWarp`], and linked twin-rudder deflection for this step.
     fn apply_controls(&self) {
         let ctrl = *self.controls.borrow();
-        let applied = (ctrl.delta_canard_rad + self.assist_correction_rad())
-            .clamp(-self.card.canard_stop_rad, self.card.canard_stop_rad);
+        let applied = if ctrl.delta_canard_rad.is_finite() {
+            (ctrl.delta_canard_rad + self.assist_correction_rad())
+                .clamp(-self.card.canard_stop_rad, self.card.canard_stop_rad)
+        } else {
+            ctrl.delta_canard_rad
+        };
         self.applied_canard.set(applied);
 
         let warp_cmd = if ctrl.warp_cmd_rad.is_finite() {
@@ -3510,6 +3558,9 @@ impl FlyerFlightSystem {
                 self.system.guess(self.p_prop_r_wind, &[-wb[0]]);
             }
         }
+        let prev_applied_canard = self.applied_canard.get();
+        let prev_applied_rudder = self.applied_rudder.get();
+        let prev_effective_wind = self.last_effective_wind.get();
         self.apply_controls();
         let gate = &self.gate;
         let mut attempt = dt_s;
@@ -3534,7 +3585,12 @@ impl FlyerFlightSystem {
                     return Ok(rep);
                 }
                 Err(err) => match step_length_independent(&err) {
-                    Some(error) => return Err(error),
+                    Some(error) => {
+                        self.applied_canard.set(prev_applied_canard);
+                        self.applied_rudder.set(prev_applied_rudder);
+                        self.last_effective_wind.set(prev_effective_wind);
+                        return Err(error);
+                    }
                     None => {
                         last_refusal = format_sys_err(&err);
                         attempt *= 0.5;
@@ -3542,6 +3598,9 @@ impl FlyerFlightSystem {
                 },
             }
         }
+        self.applied_canard.set(prev_applied_canard);
+        self.applied_rudder.set(prev_applied_rudder);
+        self.last_effective_wind.set(prev_effective_wind);
         Err(FlyerSystemError::SystemStep(format!(
             "{last_refusal} (not closed at 1/2, 1/4 and 1/8 of the step either)"
         )))
@@ -4603,11 +4662,46 @@ mod tests {
 
     #[test]
     fn a_non_finite_input_is_refused_at_once_and_not_retried() {
-        let mut sim = FlyerFlightSystem::launched(FlyerDynamicCard::airborne_trim_cruise(true), 0.0, false).unwrap();
-        let mut ctrl = sim.controls();
-        ctrl.wind_world_mps[1] = f64::NAN;
-        sim.set_controls(ctrl);
-        assert!(matches!(sim.step(1.0 / 30.0), Err(FlyerSystemError::NonFiniteInput)));
+        let cases: &[(&str, fn(&mut FlyerControls))] = &[
+            ("wind_nan", |c| c.wind_world_mps[1] = f64::NAN),
+            ("wind_inf", |c| c.wind_world_mps[0] = f64::INFINITY),
+            ("throttle_nan", |c| c.throttle = f64::NAN),
+            ("throttle_inf", |c| c.throttle = f64::INFINITY),
+            ("canard_nan", |c| c.delta_canard_rad = f64::NAN),
+            ("canard_inf", |c| c.delta_canard_rad = f64::INFINITY),
+            ("warp_neg_inf", |c| c.warp_cmd_rad = f64::NEG_INFINITY),
+        ];
+        for &(label, mutate) in cases {
+            let mut card = FlyerDynamicCard::airborne_trim_cruise(true);
+            card.gusts = Some(FlyerGustSpec::kitty_hawk_dec17_estimated(1903_12_17));
+            let mut sim = FlyerFlightSystem::launched(card, 0.0, false).unwrap();
+            let seq_before = sim.step_seq;
+            let mut ctrl = sim.controls();
+            mutate(&mut ctrl);
+            sim.set_controls(ctrl);
+            let snap_before = sim.snapshot();
+            let err = sim.step(1.0 / 30.0);
+            assert!(
+                matches!(err, Err(FlyerSystemError::NonFiniteInput)),
+                "[{label}] expected NonFiniteInput, got {err:?}"
+            );
+            assert_eq!(
+                sim.step_seq,
+                seq_before + 1,
+                "[{label}] non-finite input must not retry shorter steps"
+            );
+            let snap_after = sim.snapshot();
+            assert_eq!(
+                snap_after.applied_canard_rad.to_bits(),
+                snap_before.applied_canard_rad.to_bits(),
+                "[{label}] refused step must preserve applied_canard_rad"
+            );
+            assert_eq!(
+                snap_after.wind_world_mps.map(f64::to_bits),
+                snap_before.wind_world_mps.map(f64::to_bits),
+                "[{label}] refused step must preserve committed effective wind"
+            );
+        }
     }
 
     /// What one launch came to under the page's own pilot.
