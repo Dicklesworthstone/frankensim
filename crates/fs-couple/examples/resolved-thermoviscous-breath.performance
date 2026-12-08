@@ -34,6 +34,7 @@ field_port 1 2
 field_face 4 6 7
 field_face 4 5 7
 field_connect 0 1
+field_interface uniform-effort -50 50
 resolved_source
 frankensim-resolved-dg-performance-v1
 clock 96000 10
