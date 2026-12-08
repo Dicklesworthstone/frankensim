@@ -871,7 +871,7 @@ fn gjk_epa_scratch_default_for_config_and_ensure_capacity() {
             radius: 0.12,
             half_length: 0.04,
         },
-        ColliderPose::identity(),
+        ColliderPose::IDENTITY,
     );
     let bx = PosedConvex::new(
         ConvexGeom::Box {
