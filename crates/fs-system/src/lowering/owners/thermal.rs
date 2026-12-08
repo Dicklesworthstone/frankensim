@@ -122,6 +122,24 @@ pub struct CaloricCell {
     pub specific_energy_j_kg: f64,
 }
 
+/// Prepare the authored caloric chart and initial enthalpy for a spatial owner.
+/// Transport remains with that owner; this does not construct a timeline law
+/// or query its conductivity, irrespective of `request.implicit`.
+#[cfg(feature = "conduction-slices")]
+pub(super) fn prepare_caloric_chart(
+    request: &CaloricRequest<'_>,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<(fs_material::phase::EquilibriumEnthalpyPhaseCurve, f64), LoweringError> {
+    match request.model.law.0.as_str() {
+        HEAT_CAPACITY_LAW => heat_capacity::prepare_curve(request, recorder),
+        EQUILIBRIUM_ENTHALPY_LAW => enthalpy::prepare_curve(request, recorder),
+        law => Err(LoweringError::Invalid {
+            item: request.item.to_owned(),
+            detail: format!("no spatial caloric chart for law `{law}`"),
+        }),
+    }
+}
+
 /// A caloric law with its implicit conduction form, as one object: the
 /// implicit graph matches a law to the simulation's by address.
 pub trait ImplicitCaloricLaw: ImplicitConductionLaw + ConductivityLaw + ThermalLaw {}

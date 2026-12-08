@@ -18,6 +18,15 @@ pub(super) fn heat_capacity(
     request: &CaloricRequest<'_>,
     recorder: &mut ProvenanceRecorder,
 ) -> Result<CaloricCell, LoweringError> {
+    let (curve, initial_h) = prepare_curve(request, recorder)?;
+    enthalpy::caloric_cell(request, recorder, curve, initial_h)
+}
+
+/// Admit the original material chart without constructing a timeline law.
+pub(super) fn prepare_curve(
+    request: &CaloricRequest<'_>,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<(EquilibriumEnthalpyPhaseCurve, f64), LoweringError> {
     let invalid = |detail: &str| LoweringError::Invalid {
         item: request.item.to_owned(),
         detail: format!("heat-capacity: {detail}"),
@@ -92,11 +101,41 @@ pub(super) fn heat_capacity(
     }) {
         return Err(invalid("reference temperature requires kelvin"));
     }
+    // Packs use both spellings. Neither can bypass an explicit unknown, and
+    // two declarations must not silently select different sources by owner.
+    let names = ["specific_heat_capacity", "specific-heat-capacity"];
+    for name in names {
+        if request.material.require_known(name).is_err() {
+            return Err(LoweringError::UnknownPropertyDefaulted {
+                item: request.item.to_owned(),
+                property: name.to_owned(),
+            });
+        }
+    }
+    let card =
+        request
+            .cards
+            .material(&request.material.card)
+            .ok_or(LoweringError::MissingCard {
+                item: request.item.to_owned(),
+                card_kind: "material",
+                card_hash: request.material.card,
+            })?;
+    let has = |name| !card.claims().claims_for(name).is_empty();
+    let property = match (has(names[0]), has(names[1])) {
+        (true, true) => {
+            return Err(invalid(
+                "both specific_heat_capacity and specific-heat-capacity are declared; the material property is ambiguous",
+            ));
+        }
+        (false, true) => names[1],
+        _ => names[0],
+    };
     let (card, point, answer) = ProvenanceRecorder::select_material_property(
         request.item,
         request.cards,
         request.material,
-        "specific_heat_capacity",
+        property,
         request.env,
     )?;
     let sample = &answer.evidence.value;
@@ -255,5 +294,5 @@ pub(super) fn heat_capacity(
     let offset = enthalpy_at(&unshifted, datum)?;
     let curve = build(-offset)?;
     let initial_h = enthalpy_at(&curve, request.temperature_k)?;
-    enthalpy::caloric_cell(request, recorder, curve, initial_h)
+    Ok((curve, initial_h))
 }

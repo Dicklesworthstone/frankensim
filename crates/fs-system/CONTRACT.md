@@ -512,15 +512,40 @@ constructors:
   time or ledger. A law without an implicit form is refused by name.
 - `owners::conduction` (feature `conduction-slices`): axis-aligned thermal-only
   `Solid` box parts declaring `FidelityRung::FiniteElement` (`order: 1`,
-  `h_target`) lower onto owned `fs-conduction` `ConductionBody<'static>` nodes
+  `h_target`) lower onto owned `fs-conduction` thermal body nodes
   with Kuhn-tetrahedron meshes sized by `round(side / h_target)` (`<= 64` per
   axis, `<= 4096` cells total). `thermal-contact-resistance` interfaces joining
   abutting box faces of matching rectangle and declared `:area` lower via
-  `ConductionBody::mapped_contact` onto `ConductanceMatrix` trace contacts,
+  the bodies' shared `HeatTrace` geometry onto `ConductanceMatrix` trace contacts,
   supporting both matching and non-matching cross grids. Both bodies and
   contacts register their existing `StageResidual` tier, admitting monolithic
   Newton-Krylov as well as interface Newton. Each body's observer publishes
-  its capacitance-weighted mean temperature `Observed::Cell`.
+  its mean temperature `Observed::Cell`: capacitance-weighted for a
+  temperature-state body, or the reference-mass-weighted mean of pointwise
+  `T(h_v)` for an enthalpy-state body. With the current uniform reference
+  density, the latter is also the geometric volume mean.
+  An explicitly authored version-1 `heat-capacity` or `equilibrium-enthalpy`
+  model selects `EnthalpyBody<'static, 'static>`. The existing caloric
+  preparation is shared with the thermal timeline: original pinned Cp knots
+  are integrated and inverted exactly with the authored datum and phase, or
+  authored enthalpy/temperature/phase knots retain their latent plateaus.
+  Initial nodal storage is `h(T_initial)` on that same chart. A temperature
+  on a latent plateau is ambiguous and refuses initialization; missing,
+  conflicting or unsupported caloric data is never replaced by held Cp.
+  A latent chart does not require a redundant specific-heat claim.
+  The mesh and reference nodal masses stay fixed. Temperature-state and
+  enthalpy-state bodies share the same boundary, source and mapped-contact
+  laws, including mixed contacts and both Newton solver tiers. Accepted
+  observers convert each nodal enthalpy to temperature before averaging.
+  Multiple candidate caloric models refuse as ambiguous. A card without
+  either authored model retains the existing fixed-capacity `ConductionBody`.
+  Typed graph insertion requires an independently measured oracle row for
+  the selected owner. The tracked table does not yet contain the
+  `fs_conduction::component::enthalpy::EnthalpyBody` row: authored caloric FE
+  selection returns `MissingOracleRow` until that result is recorded, while
+  ordinary temperature-state bodies remain admitted. The shared diffusion
+  oracle and caloric lowering tests measure the order on execution; their
+  isolated registry receives only the result of that successful measurement.
   Free box faces expose scalar heat ports `x_min`, `x_max`, `y_min`, `y_max`,
   `z_min`, and `z_max`. A declared source supplies total power [W], spread as
   uniform flux over its named face by `PatchPort::Mean`; multiple sources on
@@ -535,7 +560,7 @@ constructors:
   uniformly through the body's volume. Multiple sources on that port sum
   through the existing thermal junction; volume and face heating add without
   changing contact traces. The port returns the geometric volume-mean END
-  temperature, while the part observer retains its capacitance-weighted mean.
+  temperature, while the part observer uses the storage-specific mean above.
   Source histories use the same event, unit and provenance checks as face
   sources. A body without an authored volume input keeps its existing
   boundary-only cached paths.
@@ -570,8 +595,9 @@ constructors:
   No claim: these validity checks cover contact quadrature points, not every
   point of either trace. The owner's constant scalar and supported linear
   curves are admitted; surfaces over temperature coordinates and unsupported
-  interpolation are refused. Bulk density and specific heat stay fixed at the authored reference
-  state. A conductivity curve over `T` [K] or a source-declared absolute
+  interpolation are refused. Bulk density stays fixed at the authored reference
+  state; specific heat also stays fixed when no caloric model is authored.
+  A conductivity curve over `T` [K] or a source-declared absolute
   `temperature` pins the selected claim, intersects its knots with its
   validity, and drives the owner's nonlinear backward-Euler field solve.
   `specific-heat-capacity` and `thermal-conductivity` accept the normalized
@@ -595,7 +621,9 @@ constructors:
   cases in `tests/conduction_lowering.rs` and `tests/lowering_registry.rs`
   cover surface and volume heating, ambient cooling, FE-to-lumped exchange, diffusion,
   pulse events, nonmatching contact, live contact resistance, validity
-  refusals, and solver parity.
+  refusals, and solver parity. Caloric regressions cross a source Cp knot,
+  traverse a latent plateau without a separate Cp claim, couple both storage
+  types on nonmatching meshes, and check transactional chart-domain refusal.
 - Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
   interface) from a part that exactly one bushing joins to a cell carries its
   declared fraction of that bushing's heat. The rest goes to a sink named

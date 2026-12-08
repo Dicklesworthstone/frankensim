@@ -20,6 +20,9 @@
 //! from the finite-element temperature field by the nonlinear conduction owner.
 //! Scalar conductivities with a positive-width temperature band keep that band.
 //! A scalar observed only at the reference temperature is held there by declaration.
+//! An authored `heat-capacity` or `equilibrium-enthalpy` model selects the
+//! existing enthalpy owner, retaining its exact Cp integral or latent chart.
+//! Without a caloric model, heat capacity retains its held reference value.
 //! Contact resistance follows the local mean of both interpolated trace temperatures at every mapped
 //! quadrature point. Its claim is pinned at the declared reference state
 //! (ambient T when omitted), and non-temperature coordinates stay fixed.
@@ -33,18 +36,22 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
-use fs_conduction::component::{ConductionBody, PatchPort, TraceResistanceLaw};
+use fs_conduction::component::{
+    ConductionBody, EnthalpyBody, HeatTrace, PatchPort, TraceResistanceLaw,
+};
 use fs_conduction::fixtures::box_grid;
 use fs_conduction::interface::NonmatchingOptions;
 use fs_conduction::interface::temperature::TemperatureContactCoordinates;
 use fs_conduction::transient::VolumetricHeatCapacity;
 use fs_conduction::transient::backward_euler::{NonlinearStepConfig, StepConfig};
+use fs_conduction::transient::enthalpy::EnthalpyStepConfig;
 use fs_conduction::{
     AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, ConductionMesh, ConductivityModel,
     ConductivityTable, LinearConfig, ThermalBc, ThermalBoundaryBuilder,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_matdb::{InterpolationPolicy, PropertyValue};
+use fs_material::phase::EquilibriumEnthalpyPhaseCurve;
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Dims, QtyAny, QuantitySpec};
 use fs_scenario::assembly::MaterialRef;
@@ -53,8 +60,9 @@ use fs_scenario::assembly::draft::{
     FidelityRung, PhysicsDomain, PrimitiveShape, SourceTarget,
 };
 use fs_scenario::entity::{EntityId, EntityKind};
+use fs_solver::NewtonKrylovConfig;
 
-use super::{Scoped, family_entry, of_family, owning_part, query_env, slot};
+use super::{Scoped, family_entry, of_family, owning_part, query_env, slot, thermal};
 use crate::elements::{ConductanceLaw, ConductanceMatrix, InterfacePoint};
 use crate::lowering::{
     AREA_DIMS, CONDUCTANCE_DIMS, CardStore, GroupLoweringContext, GroupSelection,
@@ -137,9 +145,34 @@ struct BoxSpec {
     cells: [usize; 3],
     t0_k: f64,
     conductivity: ConductivityModel,
-    rho_c: f64,
+    storage: StorageSpec,
     faces: Vec<FaceTag>,
     volume_heat: bool,
+}
+
+enum StorageSpec {
+    Capacity(f64),
+    Enthalpy {
+        curve: Arc<EquilibriumEnthalpyPhaseCurve>,
+        reference_density_kg_m3: f64,
+        initial_h_j_kg: f64,
+    },
+}
+
+/// The description chooses storage; both variants use the same heat ports
+/// and native contact geometry before entering the generic system graph.
+enum PreparedBody {
+    Temperature(Box<ConductionBody<'static>>),
+    Enthalpy(Box<EnthalpyBody<'static, 'static>>),
+}
+
+impl PreparedBody {
+    fn heat_trace(&self, port: usize) -> Option<HeatTrace<'_>> {
+        match self {
+            Self::Temperature(body) => body.heat_trace(port),
+            Self::Enthalpy(body) => body.heat_trace(port),
+        }
+    }
 }
 
 struct ContactSpec {
@@ -175,6 +208,22 @@ fn step_config() -> StepConfig {
             restart: 20,
         },
         energy_tolerance_j: 1.0e-8,
+    }
+}
+
+fn enthalpy_config() -> EnthalpyStepConfig {
+    EnthalpyStepConfig {
+        newton: NewtonKrylovConfig {
+            absolute_tolerance: 1.0e-10,
+            relative_tolerance: 1.0e-12,
+            linear_restart: 20,
+            max_linear_cycles: 8,
+            forcing_minimum: 1.0e-12,
+            forcing_maximum: 1.0e-4,
+            ..NewtonKrylovConfig::default()
+        },
+        max_newton_iterations: 32,
+        energy_tolerance_j: step_config().energy_tolerance_j,
     }
 }
 
@@ -276,6 +325,14 @@ fn box_conductivity(
     ));
     let named_temperature =
         claim.validity.axis_quantities().get("temperature") == Some(&absolute_temperature);
+    if !named_temperature
+        && (claim.validity.bound("temperature").is_some()
+            || claim.value.axes().any(|(axis, _)| axis == "temperature"))
+    {
+        return Err(
+            it.invalid("thermal_conductivity named temperature must declare absolute temperature")
+        );
+    }
     let temperature_axis = if named_temperature {
         if claim.validity.bound("T").is_some() || claim.value.axes().any(|(axis, _)| axis == "T") {
             return Err(it.invalid("thermal_conductivity has two candidate live temperature axes"));
@@ -359,12 +416,57 @@ fn box_conductivity(
 fn query_box_material(
     ctx: &GroupLoweringContext<'_>,
     part: &DraftPartDecl,
+    temperature_k: f64,
     it: &mut Scoped,
-) -> Result<(ConductivityModel, f64), LoweringError> {
+) -> Result<(ConductivityModel, StorageSpec), LoweringError> {
     let [material] = part.materials.as_slice() else {
         return Err(it.invalid("finite-element body requires exactly one material card"));
     };
     let env = query_env(ctx);
+    let card = ctx
+        .cards
+        .material(&material.card)
+        .ok_or(LoweringError::MissingCard {
+            item: it.item.clone(),
+            card_kind: "material",
+            card_hash: material.card,
+        })?;
+    let mut caloric_models = card.models().iter().filter(|model| {
+        matches!(
+            model.law.0.as_str(),
+            thermal::HEAT_CAPACITY_LAW
+                | thermal::EQUILIBRIUM_ENTHALPY_LAW
+                | thermal::SENSIBLE_HEAT_LAW
+        )
+    });
+    let model = caloric_models.next();
+    if caloric_models.next().is_some() {
+        return Err(it.invalid("finite-element body requires one unambiguous caloric model"));
+    }
+    if let Some(model) = model.filter(|model| model.law.0 != thermal::SENSIBLE_HEAT_LAW) {
+        let request = thermal::CaloricRequest {
+            item: &it.item,
+            cards: ctx.cards,
+            material,
+            model,
+            env,
+            temperature_k,
+            implicit: false,
+        };
+        let (curve, initial_h_j_kg) = thermal::prepare_caloric_chart(&request, &mut it.r)?;
+        // Both chart factories record the held reference density at every knot.
+        // Storage uses that fixed mass; evolving phase never changes body mass.
+        let reference_density_kg_m3 = curve.knots()[0].bulk_density_kg_m3;
+        let conductivity = box_conductivity(ctx, material, it)?;
+        return Ok((
+            conductivity,
+            StorageSpec::Enthalpy {
+                curve: Arc::new(curve),
+                reference_density_kg_m3,
+                initial_h_j_kg,
+            },
+        ));
+    }
     let rho = it.material(ctx, material, "density", DENSITY_DIMS)?;
     let cp = material_key(
         ctx,
@@ -394,7 +496,7 @@ fn query_box_material(
         &it.item,
         "density * specific_heat_capacity (held)",
     );
-    Ok((conductivity, rho_c))
+    Ok((conductivity, StorageSpec::Capacity(rho_c)))
 }
 
 fn parse_box_part(
@@ -477,7 +579,7 @@ fn parse_box_part(
             "round(side / h_target)",
         );
     }
-    let (conductivity, rho_c) = query_box_material(ctx, part, &mut it)?;
+    let (conductivity, storage) = query_box_material(ctx, part, temp.value, &mut it)?;
     conductivity
         .temperature_span()
         .check(temp.value)
@@ -508,7 +610,7 @@ fn parse_box_part(
             cells,
             t0_k: temp.value,
             conductivity,
-            rho_c,
+            storage,
             faces: Vec::new(),
             volume_heat,
         },
@@ -672,11 +774,7 @@ fn parse_contacts(
     Ok((contacts, scopes))
 }
 
-fn build_body(
-    cx: &Cx<'_>,
-    spec: &BoxSpec,
-    it: &Scoped,
-) -> Result<ConductionBody<'static>, LoweringError> {
+fn build_body(cx: &Cx<'_>, spec: &BoxSpec, it: &Scoped) -> Result<PreparedBody, LoweringError> {
     let (complex, positions) = box_grid(spec.cells, spec.extent);
     let mesh = ConductionMesh::new(complex, positions)
         .map_err(|err| it.invalid(format!("mesh construction: {err}")))?;
@@ -697,12 +795,6 @@ fn build_body(
         .adiabatic_remainder()
         .finish()
         .map_err(|err| it.invalid(format!("boundary finish: {err}")))?;
-    let nonlinear = spec
-        .conductivity
-        .is_temperature_dependent()
-        .then(NonlinearStepConfig::default);
-    let cap = VolumetricHeatCapacity::declared(spec.rho_c)
-        .map_err(|err| it.invalid(format!("heat capacity: {err}")))?;
     let ports: Vec<PatchPort<'_>> = spec
         .faces
         .iter()
@@ -713,17 +805,45 @@ fn build_body(
                 .then_some(PatchPort::Volume(HEAT_SOURCE_PORT)),
         )
         .collect();
-    ConductionBody::owned_with_policy(
-        cx,
-        mesh,
-        boundary,
-        spec.conductivity.clone(),
-        cap,
-        &ports,
-        step_config(),
-        nonlinear,
-    )
-    .map_err(|err| it.invalid(format!("conduction body: {err}")))
+    match &spec.storage {
+        StorageSpec::Capacity(rho_c) => {
+            let nonlinear = spec
+                .conductivity
+                .is_temperature_dependent()
+                .then(NonlinearStepConfig::default);
+            let cap = VolumetricHeatCapacity::declared(*rho_c)
+                .map_err(|err| it.invalid(format!("heat capacity: {err}")))?;
+            ConductionBody::owned_with_policy(
+                cx,
+                mesh,
+                boundary,
+                spec.conductivity.clone(),
+                cap,
+                &ports,
+                step_config(),
+                nonlinear,
+            )
+            .map(|body| PreparedBody::Temperature(Box::new(body)))
+            .map_err(|err| it.invalid(format!("conduction body: {err}")))
+        }
+        StorageSpec::Enthalpy {
+            curve,
+            reference_density_kg_m3,
+            ..
+        } => EnthalpyBody::owned(
+            cx,
+            mesh,
+            boundary,
+            spec.conductivity.clone(),
+            curve.as_ref().clone(),
+            *reference_density_kg_m3,
+            &ports,
+            enthalpy_config(),
+            step_config().linear,
+        )
+        .map(|body| PreparedBody::Enthalpy(Box::new(body)))
+        .map_err(|err| it.invalid(format!("enthalpy body: {err}"))),
+    }
 }
 
 /// Contact traces keep their original port order. Every other geometric face
@@ -761,6 +881,30 @@ fn observe_body(
     graph.observers.insert(entity, Box::new(read));
 }
 
+fn observe_enthalpy_body(
+    graph: &mut LoweringGraph,
+    node: NodeId,
+    entity: EntityId,
+    masses: Vec<f64>,
+    curve: Arc<EquilibriumEnthalpyPhaseCurve>,
+) {
+    let total_mass: f64 = masses.iter().sum();
+    let read = move |system: &System| {
+        let field = system.state::<Vec<f64>>(node)?;
+        if field.len() != masses.len() || !(total_mass > 0.0) {
+            return None;
+        }
+        let mut temperature = 0.0;
+        for (mass, h) in masses.iter().zip(field) {
+            temperature += mass * curve.values_at_specific_enthalpy(*h).ok()?.temperature_k;
+        }
+        temperature
+            .is_finite()
+            .then_some(Observed::Cell(temperature / total_mass))
+    };
+    graph.observers.insert(entity, Box::new(read));
+}
+
 fn lower(
     ctx: &GroupLoweringContext<'_>,
     graph: &mut LoweringGraph,
@@ -792,12 +936,16 @@ fn lower(
                 .iter()
                 .position(|&(n, _, _)| n == c.face_b)
                 .ok_or_else(|| scope.invalid("missing trace port on side b"))?;
-            let joint = bodies[c.a]
+            let trace_a = bodies[c.a]
+                .heat_trace(port_a)
+                .ok_or_else(|| scope.invalid("missing heat trace on side a"))?;
+            let trace_b = bodies[c.b]
+                .heat_trace(port_b)
+                .ok_or_else(|| scope.invalid("missing heat trace on side b"))?;
+            let joint = trace_a
                 .mapped_contact(
                     cx,
-                    port_a,
-                    &bodies[c.b],
-                    port_b,
+                    trace_b,
                     c.offset_m,
                     c.law.reference_resistance(),
                     refinement_options(),
@@ -843,12 +991,42 @@ fn lower(
     let mut out = LoweredGroupOutput::default();
     let mut body_nodes = Vec::with_capacity(bodies.len());
     for ((spec, body), scope) in specs.iter().zip(bodies).zip(part_scopes) {
-        let start = vec![spec.t0_k; body.vertex_count()];
-        let weights = body.capacitance_weights().to_vec();
-        let total_c = body.total_capacitance_j_per_k();
         let node_name = format!("fe_conduction.{}", spec.name);
-        let node =
-            graph.add_with_tangent_and_residual(&node_name, Some(spec.entity), body, start)?;
+        let node = match (body, &spec.storage) {
+            (PreparedBody::Temperature(body), StorageSpec::Capacity(_)) => {
+                let start = vec![spec.t0_k; body.vertex_count()];
+                let weights = body.capacitance_weights().to_vec();
+                let total_c = body.total_capacitance_j_per_k();
+                let node = graph.add_with_tangent_and_residual(
+                    &node_name,
+                    Some(spec.entity),
+                    *body,
+                    start,
+                )?;
+                observe_body(graph, node, spec.entity, weights, total_c);
+                node
+            }
+            (
+                PreparedBody::Enthalpy(body),
+                StorageSpec::Enthalpy {
+                    curve,
+                    initial_h_j_kg,
+                    ..
+                },
+            ) => {
+                let start = vec![*initial_h_j_kg; body.vertex_count()];
+                let masses = body.reference_nodal_masses_kg().to_vec();
+                let node = graph.add_with_tangent_and_residual(
+                    &node_name,
+                    Some(spec.entity),
+                    *body,
+                    start,
+                )?;
+                observe_enthalpy_body(graph, node, spec.entity, masses, Arc::clone(curve));
+                node
+            }
+            _ => return Err(scope.invalid("prepared thermal owner does not match its storage")),
+        };
         for (name, _, _) in spec.faces.iter().copied().chain(mean_faces(spec)) {
             graph.expose_port(spec.entity, name, graph.port(node, name)?);
         }
@@ -868,7 +1046,6 @@ fn lower(
             }
             graph.bind_zero_boundary_if_unconnected(port);
         }
-        observe_body(graph, node, spec.entity, weights, total_c);
         body_nodes.push(node);
         out.parts.push(scope.part(&node_name));
     }
