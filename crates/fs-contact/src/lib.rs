@@ -32,6 +32,9 @@ pub mod ballistic;
 pub mod capillary_bridge;
 /// Shared conservative spatial sweep with explicit work budgets.
 pub mod broad_phase;
+/// Canonical symmetric narrowphase pair dispatcher unifying `primitives`,
+/// `multiccd`, `heightfield` (incl. `ConvexHull`), and `sdf`.
+pub mod dispatch;
 /// Solver-independent finite-patch normal laws and their generic port embedding.
 pub mod normal_patch;
 /// Symmetric analytic primitive narrowphase (plane, sphere, capsule, ellipsoid,
