@@ -340,17 +340,17 @@ are capped at 64, must be finite, and must have strictly positive half
 extents; anything else is refused, never clamped. An empty roster leaves
 the rollout identical to schema 7.
 
-The body-vs-obstacle guard has always been implemented: every step, each
-body collider sphere is tested against every declared box, the deepest
-penetration is tracked, and the first penetration past the 0.01 m skin
-depth terminates the rollout as `BodyObstacle` with a shaped terminal
-penalty. Until schema 8 no packet could declare a box, so the guard was
-unreachable from the browser and the renderer carried the whole burden of
-keeping the robot out of the furniture. It no longer does: the walking
-policy is scored against solid geometry, so passing through a wall costs
-the optimizer its rollout. The evaluation receipt now reports the deepest
-penetration the guard measured, so the browser states the number the
-kernel computed instead of re-deriving contact from rendered poses.
+By default (`G1ObstacleResponse::ContactForces`, bead `3gc12.13.3`), each step
+tests every body collider sphere against every declared box, tracks the deepest
+penetration (`maximum_body_penetration_m`), and applies unilateral viscoelastic
+normal repulsion plus regularized Coulomb friction wrenches through articulated
+`free_floating_forward_dynamics` without terminating on obstacle contact. The
+legacy `G1ObstacleResponse::TerminateOnBreach` guard (terminating as
+`BodyObstacle` past the 0.01 m skin depth) remains available strictly by
+explicit opt-in via `G1WalkingEvaluator::with_obstacle_response`. Until schema 8
+no packet could declare a box, so obstacles were unreachable from the browser;
+the evaluation receipt reports the deepest measured penetration directly from
+the kernel instead of re-deriving contact from rendered poses.
 
 Task IDs are 0 balance, 1 stepping, and 2 walking.
 Challenge IDs are 0 flat and 1 terrain plus lateral push. The combined challenge

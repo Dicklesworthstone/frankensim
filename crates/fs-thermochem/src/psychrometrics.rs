@@ -51,14 +51,23 @@ pub enum Spec {
 /// A failed model selection, physical admission or inverse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PsyError {
+    /// Real-gas RP-1485 mode is not yet available (reserved for UP-30).
     Rp1485Unavailable,
+    /// Two moist-air states were built with different formulations.
     ModeMismatch,
+    /// Isobaric mixing received inlet states at different pressures.
     PressureMismatch,
+    /// Dry-air mass flows were non-finite, negative, or both zero.
     InvalidMassFlow,
+    /// An input coordinate or derived thermodynamic quantity was not finite.
     NonFinite,
+    /// A coordinate lies outside the physical or handbook correlation domain.
     OutsideDomain,
+    /// Vapor content exceeds saturation at the given dry-bulb temperature.
     Supersaturated,
+    /// Humidity ratio and dew point are dependent at fixed pressure.
     DependentPair,
+    /// Enthalpy and wet bulb are ill-conditioned, or mixing could not close energy.
     IllConditionedPair,
 }
 impl fmt::Display for PsyError {
@@ -95,13 +104,21 @@ const H_VAPOR_ZERO_C: f64 = 2_501_000.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct MoistAirState {
+    /// Thermodynamic formulation used to construct this state.
     pub mode: Mode,
+    /// Total barometric pressure [Pa].
     pub pressure_pa: f64,
+    /// Dry-bulb temperature [K].
     pub temperature_k: f64,
+    /// Humidity ratio [kg water vapor / kg dry air].
     pub humidity_ratio: f64,
+    /// Relative humidity fraction in `[0, 1]`.
     pub relative_humidity: f64,
+    /// Specific enthalpy on the 0 °C dry-air/liquid-water datum [J / kg dry air].
     pub enthalpy_j_per_kg_dry_air: f64,
+    /// Specific volume per unit dry air [m³ / kg dry air].
     pub specific_volume_m3_per_kg_dry_air: f64,
+    /// Water-vapor partial pressure [Pa].
     pub vapor_pressure_pa: f64,
 }
 
@@ -134,7 +151,10 @@ pub fn saturation_pressure(t_k: f64) -> Result<f64, PsyError> {
 }
 
 fn humidity_ratio(p: f64, pv: f64) -> Result<f64, PsyError> {
-    if pv < 0.0 || pv >= p {
+    if !p.is_finite() || !pv.is_finite() {
+        return Err(PsyError::NonFinite);
+    }
+    if p <= 0.0 || pv < 0.0 || pv >= p {
         return Err(PsyError::OutsideDomain);
     }
     Ok(MOLAR_MASS_RATIO * (pv / (p - pv)))
@@ -159,7 +179,9 @@ fn wick_h(t_k: f64) -> f64 {
 /// iterates to transport solvers. Final phase admission remains [state].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GasCaloricProperties {
+    /// Specific enthalpy on the handbook 0 °C datum [J / kg dry air].
     pub enthalpy_j_per_kg_dry_air: f64,
+    /// Constant-`W` isobaric heat capacity [J / (kg dry air · K)].
     pub heat_capacity_j_per_kg_dry_air_k: f64,
 }
 
@@ -325,7 +347,7 @@ pub fn state(mode: Mode, p_pa: f64, a: f64, b: f64, spec: Spec) -> Result<MoistA
                 if b > saturated_h {
                     return Err(PsyError::Supersaturated);
                 }
-                if b == saturated_h { ws } else { inferred }
+                if b == saturated_h { ws } else { inferred.min(ws) }
             } else { inferred }
         },
         Spec::WTdp => return Err(PsyError::DependentPair),
@@ -377,7 +399,20 @@ impl MoistAirState {
 
     /// Dew/frost point [K]. Completely dry air has no finite dew point.
     /// A positive vapor pressure below the handbook range refuses extrapolation.
+    /// Re-admits from primary `(mode, pressure_pa, temperature_k, humidity_ratio)`
+    /// so mutated public fields cannot bypass domain checks.
     pub fn dew_point(&self) -> Result<Option<f64>, PsyError> {
+        let admitted = state(
+            self.mode,
+            self.pressure_pa,
+            self.temperature_k,
+            self.humidity_ratio,
+            Spec::TW,
+        )?;
+        admitted.dew_point_admitted()
+    }
+
+    fn dew_point_admitted(&self) -> Result<Option<f64>, PsyError> {
         if self.humidity_ratio == 0.0 { return Ok(None); }
         let (mut lo, mut hi) = (MIN_T_K, self.temperature_k);
         if self.relative_humidity == 1.0 { return Ok(Some(hi)); }
@@ -410,7 +445,7 @@ impl MoistAirState {
 pub fn wet_bulb(mode: Mode, p_pa: f64, t_k: f64, w: f64) -> Result<f64, PsyError> {
     let air = state(mode, p_pa, t_k, w, Spec::TW)?;
     if air.relative_humidity == 1.0 { return Ok(t_k); }
-    let mut lo = match air.dew_point() {
+    let mut lo = match air.dew_point_admitted() {
         Ok(Some(t)) => t,
         Ok(None) | Err(PsyError::OutsideDomain) => MIN_T_K,
         Err(e) => return Err(e),

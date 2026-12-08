@@ -539,13 +539,14 @@ constructors:
   observers convert each nodal enthalpy to temperature before averaging.
   Multiple candidate caloric models refuse as ambiguous. A card without
   either authored model retains the existing fixed-capacity `ConductionBody`.
-  Typed graph insertion requires an independently measured oracle row for
-  the selected owner. The tracked table does not yet contain the
-  `fs_conduction::component::enthalpy::EnthalpyBody` row: authored caloric FE
-  selection returns `MissingOracleRow` until that result is recorded, while
-  ordinary temperature-state bodies remain admitted. The shared diffusion
-  oracle and caloric lowering tests measure the order on execution; their
-  isolated registry receives only the result of that successful measurement.
+  Typed graph insertion requires a measured oracle row for the selected owner.
+  `data/validation/component_oracles.json` records the measured
+  `fs_conduction::component::enthalpy::EnthalpyBody` row (`closed_form`,
+  `expected_order = 1.0`, `observed_order = 0.926950`, `tolerance = 0.2` from
+  `owner_component_oracles::enthalpy_body_diffusion_decay_temporal_order`),
+  admitting authored caloric FE boxes under default lowering; removing that row
+  from an oracle table returns `MissingOracleRow` only for authored caloric FE
+  selection while ordinary temperature-state bodies remain admitted.
   Free box faces expose scalar heat ports `x_min`, `x_max`, `y_min`, `y_max`,
   `z_min`, and `z_max`. A declared source supplies total power [W], spread as
   uniform flux over its named face by `PatchPort::Mean`; multiple sources on

@@ -4,6 +4,8 @@
 //! over each window leaves the component's input JVP and VJP exact, while the
 //! evolving image operator is a first-order explicit treatment in time.
 
+use std::sync::Arc;
+
 use super::{LiftingSurfaceError, StripGeom, dot};
 use crate::images::GroundPlane;
 use crate::nonlinear::StripSpec;
@@ -26,11 +28,13 @@ pub(super) struct GroundGeometry {
     pub(super) surfaces: Vec<GenericSurface>,
     pub(super) panels: Vec<GenericPanel>,
     pub(super) strips: Vec<StripSpec>,
+    pub(super) wake_dir_body: [f64; 3],
 }
 
 /// Neither checkpoint state nor shared mutable component state.
 #[derive(Debug)]
 pub(super) struct GroundWorkspace {
+    geometry: Arc<GroundGeometry>,
     geometry_digest: [u8; 32],
     lattice: PreparedLattice,
     row_slots: Vec<f64>,
@@ -40,21 +44,26 @@ pub(super) struct GroundWorkspace {
     ready: bool,
 }
 
+impl Clone for GroundWorkspace {
+    fn clone(&self) -> Self {
+        Self::new(Arc::clone(&self.geometry))
+            .expect("world-ground geometry already admitted at construction")
+    }
+}
+
 impl GroundWorkspace {
-    pub(super) fn new(
-        geometry: &GroundGeometry,
-        wake: [f64; 3],
-    ) -> Result<Self, LiftingSurfaceError> {
+    pub(super) fn new(geometry: Arc<GroundGeometry>) -> Result<Self, LiftingSurfaceError> {
         let lattice = PreparedLattice::new(
             geometry.surfaces.clone(),
             geometry.panels.clone(),
             &geometry.strips,
-            wake,
+            geometry.wake_dir_body,
             None,
         )?;
         let n_p = lattice.panel_count();
         let n_s = lattice.strip_count();
         Ok(Self {
+            geometry,
             geometry_digest: lattice.geometry_digest(),
             lattice,
             row_slots: vec![0.0; n_p],

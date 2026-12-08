@@ -471,24 +471,38 @@ fn selected_escape_observer_replays_original_rayleigh_without_mixing_breath_tile
 fn selected_escape_observer_preserves_projected_clock_callback_identity_and_refuses_ambiguity() {
     let render = |block: usize| {
         let mut renderer = paired_reservoir_observer_source(72000, 48)
-            .with_reservoir_observation_at(1, escape_placement()).unwrap();
+            .with_reservoir_observation_at(1, escape_placement())
+            .unwrap();
         let mut pressure = vec![0.0; 48];
-        for chunk in pressure.chunks_mut(block) { renderer.block(chunk).unwrap(); }
-        (pressure, renderer)
+        for chunk in pressure.chunks_mut(block) {
+            renderer.block(chunk).unwrap();
+        }
+        let system = renderer.system();
+        assert_eq!(system.accepted_steps(), renderer.drive_history().len() as u64);
+        assert_eq!(renderer.reservoir_observation_aperture(), Some(1));
+        (
+            pressure,
+            system.zone().state_hash(),
+            system.load().state().clone(),
+        )
     };
-    let (a, whole) = render(8);
-    let (b, split) = render(3);
-    assert_eq!(a, b);
-    assert!(a.iter().any(|value| value.abs() > 1e-9));
-    assert_eq!(whole.system().accepted_steps(), whole.drive_history().len() as u64);
-    assert_eq!(whole.system().zone().state_hash(), split.system().zone().state_hash());
-    assert_eq!(whole.system().load().state(), split.system().load().state());
-    assert_eq!(whole.reservoir_observation_aperture(), Some(1));
-    assert!(paired_reservoir_observer_source(RATE, 64)
-        .with_reservoir_observation(escape_placement()).is_err());
-    assert!(paired_reservoir_observer_source(RATE, 64)
-        .with_reservoir_observation_at(2, escape_placement()).is_err());
+    let (whole_pressure, whole_zone, whole_load) = render(8);
+    let (split_pressure, split_zone, split_load) = render(3);
+    assert_eq!(whole_pressure, split_pressure);
+    assert!(whole_pressure.iter().any(|value| value.abs() > 1e-9));
+    assert_eq!(whole_zone, split_zone);
+    assert_eq!(whole_load, split_load);
+
+    let refuses = |aperture| {
+        let renderer = paired_reservoir_observer_source(RATE, 64);
+        match aperture {
+            None => renderer.with_reservoir_observation(escape_placement()),
+            Some(index) => renderer.with_reservoir_observation_at(index, escape_placement()),
+        }
+        .is_err()
+    };
+    assert!(refuses(None));
+    assert!(refuses(Some(2)));
     // The warm source cannot be reinterpreted as a quiescent ambient escape.
-    assert!(paired_reservoir_observer_source(RATE, 64)
-        .with_reservoir_observation_at(0, escape_placement()).is_err());
+    assert!(refuses(Some(0)));
 }

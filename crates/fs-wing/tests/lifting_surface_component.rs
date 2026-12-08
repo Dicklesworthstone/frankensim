@@ -893,14 +893,10 @@ fn world_ground_reuses_moving_workspace_and_replays_after_refusal() {
     let inputs = [-16.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 288.15];
     let mut outputs = [0.0; 14];
     with_cx(|cx| {
-        for _ in 0..2 {
-            component
-                .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
-                .unwrap();
-            std::mem::swap(&mut old, &mut candidate);
-        }
+        // First step writes into `old.clone()`'s workspace and second into `initial_state`'s:
+        // neither cold path may allocate on its first `propose`.
         let allocations = measure_allocs(&mut || {
-            for _ in 0..12 {
+            for _ in 0..14 {
                 component
                     .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
                     .unwrap();
@@ -909,31 +905,54 @@ fn world_ground_reuses_moving_workspace_and_replays_after_refusal() {
         });
         assert_eq!(
             allocations, 0,
-            "moving ground must reuse its matrices and row-ratio buffers"
+            "moving ground must pre-size and reuse its matrices and row-ratio buffers from step 1"
         );
         assert!(old.position_world[2] < -0.85);
 
         let mut encoded = Vec::new();
         assert!(component.encode_state(&old, &mut encoded));
-        let decoded = component.decode_state(&encoded).unwrap();
+        let mut decoded = component.decode_state(&encoded).unwrap();
         assert_eq!(old, decoded);
         let mut replay_candidate = decoded.clone();
         let mut replay_outputs = [0.0; 14];
         component
             .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
             .unwrap();
-        component
-            .propose(
-                &decoded,
-                0.02,
-                &inputs,
-                &mut replay_candidate,
-                &mut replay_outputs,
-                cx,
-            )
-            .unwrap();
+        let replay_allocs_cloned = measure_allocs(&mut || {
+            component
+                .propose(
+                    &decoded,
+                    0.02,
+                    &inputs,
+                    &mut replay_candidate,
+                    &mut replay_outputs,
+                    cx,
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            replay_allocs_cloned, 0,
+            "first propose after decode_state().clone() must not allocate"
+        );
         assert_eq!(outputs.map(f64::to_bits), replay_outputs.map(f64::to_bits));
         assert_eq!(candidate, replay_candidate);
+        let mut replay_outputs_step2 = [0.0; 14];
+        let replay_allocs_decoded = measure_allocs(&mut || {
+            component
+                .propose(
+                    &replay_candidate,
+                    0.02,
+                    &inputs,
+                    &mut decoded,
+                    &mut replay_outputs_step2,
+                    cx,
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            replay_allocs_decoded, 0,
+            "first propose into decoded state's workspace must not allocate"
+        );
 
         let mut below = old.clone();
         below.position_world[2] = 0.1;
@@ -971,6 +990,61 @@ fn world_ground_reuses_moving_workspace_and_replays_after_refusal() {
             replay_outputs.map(f64::to_bits)
         );
         assert_eq!(candidate, replay_candidate);
+    });
+}
+
+#[test]
+fn world_ground_accepts_admitted_quaternion_norm_drift_without_allocating() {
+    let component = ground_wing(
+        GroundFrame::World,
+        GroundPlane::horizontal(0.0, 0.0, 0.0),
+        [0.0; 3],
+    );
+    // 10 deg pitch rotated quaternion scaled so |q|^2 = 1 + 5e-7 (inside verify_state's 1e-6
+    // tolerance, whereas unnormalized quat_rotate_w2b would push |n|^2 past GroundPlane's 1e-9).
+    let half = 0.087_266_462_599_716_47_f64; // 5 deg
+    let unit_q = [half.cos(), 0.0, half.sin(), 0.0];
+    let drift_scale = (1.0_f64 + 5.0e-7).sqrt();
+    let drifted_q = unit_q.map(|c| c * drift_scale);
+
+    let exact_state = component
+        .initial_state([0.0, 0.0, -1.2], unit_q, None)
+        .unwrap();
+    let mut drifted_state = exact_state.clone();
+    drifted_state.orientation = drifted_q;
+    let mut encoded = Vec::new();
+    assert!(component.encode_state(&drifted_state, &mut encoded));
+    let decoded_drifted = component.decode_state(&encoded).unwrap();
+    let mut exact_cand = exact_state.clone();
+    let mut drifted_cand = decoded_drifted.clone();
+    let inputs = [-16.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 288.15];
+    let mut exact_out = [0.0; 14];
+    let mut drifted_out = [0.0; 14];
+
+    with_cx(|cx| {
+        component
+            .propose(&exact_state, 0.02, &inputs, &mut exact_cand, &mut exact_out, cx)
+            .unwrap();
+        let allocs = measure_allocs(&mut || {
+            component
+                .propose(
+                    &decoded_drifted,
+                    0.02,
+                    &inputs,
+                    &mut drifted_cand,
+                    &mut drifted_out,
+                    cx,
+                )
+                .unwrap();
+        });
+        assert_eq!(allocs, 0);
+        for (a, b) in exact_out.iter().zip(&drifted_out) {
+            let scale = a.abs().max(1.0);
+            assert!(
+                (a - b).abs() <= 1.0e-5 * scale,
+                "drifted quaternion load diverged: exact={a} drifted={b}"
+            );
+        }
     });
 }
 
@@ -1159,5 +1233,22 @@ fn world_ground_plane_matches_static_image_tangent_and_zero_alloc() {
             comp_world.jvp(&s_dyn, 0.02, &inputs_dyn, &d_in, &mut d_out, cx).unwrap();
         });
         assert_eq!(jvp_allocs, 0, "warm jvp must not heap-allocate");
+
+        // Post-checkpoint restore must pre-size dynamic ground buffers so even the
+        // very first propose (no warmup calls) performs zero heap allocations.
+        let mut encoded = Vec::new();
+        assert!(comp_world.encode_state(&s_dyn, &mut encoded));
+        let restored = comp_world.decode_state(&encoded).expect("decode world ground state");
+        let mut restored_next = restored.clone();
+        let mut restored_out = [0.0; 14];
+        let first_restore_allocs = measure_allocs(&mut || {
+            comp_world
+                .propose(&restored, 0.02, &inputs_dyn, &mut restored_next, &mut restored_out, cx)
+                .unwrap();
+        });
+        assert_eq!(
+            first_restore_allocs, 0,
+            "first propose after decode_state must not heap-allocate"
+        );
     });
 }

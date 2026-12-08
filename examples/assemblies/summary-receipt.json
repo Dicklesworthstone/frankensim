@@ -4,8 +4,8 @@
       "amplitude_rad": 3.7687289916998163,
       "beat_hz": 3.378432218234114,
       "errors": {
-        "energy_residual_j": 5.161607022330893e-22,
-        "turn_rad": 1.2434497875801753e-14
+        "energy_residual_j": 8.897154668620366e-20,
+        "turn_rad": 1.8207657603852567e-14
       },
       "first_return_step": 149,
       "run": "489434ed98dec977951c4f875d211800cb5a1764df2fb36dee257d56c3acc3ff",
@@ -167,6 +167,29 @@
         ]
       }
     },
+    "fuel_pin_reactivity_step": {
+      "equilibrium_temp_k": 668.3756014596067,
+      "errors": {
+        "energy_residual_j": 0.0020335361248162162,
+        "energy_residual_rel": 3.427945969309404e-15
+      },
+      "final_decay_temp_k": 574.1465860971409,
+      "peak_temp_k": 629.6634163292214,
+      "run": "4fd0e795c53cb58d0a9343664bb95b9996204dd652941de04edf5fe1c92e0f51",
+      "thermal_conductance_w_k": 11.001330970233559,
+      "verdict": {
+        "id": "pin_temp_domain",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
     "gas_piston": {
       "errors": {
         "adiabatic_zeta": 2.8450577188342505e-09,
@@ -274,13 +297,64 @@
         "transient": "498712d98c1041a8bbf97ab5a9babde2aae76f9003d453260af6f7c1ec2ee52a"
       }
     },
+    "glider_phugoid": {
+      "errors": {
+        "dissipated_rel": 1.7825432070114377e-13,
+        "energy_residual_j": 2.4736935451895265e-15,
+        "energy_residual_rel": 7.30434459840627e-18,
+        "lanchester_period_rel": 0.027350956911063446
+      },
+      "lanchester_period_s": 9.10359305869184,
+      "mechanical_drop_j": 338.6605754784981,
+      "phugoid_period_s": 9.352585040175978,
+      "run": "b7fce99f18b1800c2ce99c90b1a3d5b60746095448af55a97a070a690deb2def",
+      "trim_speed_m_s": 20.09410378613899,
+      "verdict": {
+        "id": "subsonic_forward_speed",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "involute_gear_pair": {
+      "errors": {
+        "angle_im_rad": 7.806255641895632e-18,
+        "energy_residual_j": 1.249956759531943e-19,
+        "hamiltonian_j": 9.107298248878237e-17,
+        "momentum_invariant_nms": 1.951563910473908e-18,
+        "spin_im_rad_s": 1.021405182655144e-13
+      },
+      "final_turn_ratio": -0.5343487421132336,
+      "mesh_stiffness_nm_rad": 105962.6665871387,
+      "receipt_ratio": -0.5,
+      "run": "f9c27019b2aa8b98d403a7ff19c836d99e76587f32154e7700cfb3c83209b26c",
+      "verdict": {
+        "id": "pinion_turn_bound",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "roundoff",
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
     "nonmatching_thermal_pair": {
       "biot_number": 14.230174254412985,
       "errors": {
-        "energy_residual_j": 4.6629367034256575e-15,
-        "enthalpy_j": 2.4073187887552194e-11,
-        "entropy_generated_j_per_k": 0.019567649474292542,
-        "fe_crossed_heat_rel": 0.008622031173299028,
+        "energy_residual_j": 0.0,
+        "enthalpy_j": 1.2050804798491299e-11,
+        "entropy_generated_j_per_k": 0.01956764947429269,
+        "fe_crossed_heat_rel": 0.008622031173291458,
         "lumped_crossed_heat_rel": 0.4639619342366882
       },
       "overlap_quadrature_points": 144,
@@ -353,14 +427,40 @@
         ]
       }
     },
+    "rotor_spinup_bearing": {
+      "errors": {
+        "energy_residual_j": 1.7022221780456197e-13,
+        "energy_residual_rel": 4.117078568148798e-16,
+        "omega_ss_petroff_rel": 0.004832785292985565,
+        "thrust_momentum_rel": 0.0003046227575541915
+      },
+      "final_inflow_m_s": 4.184359607487227,
+      "final_omega_rad_s": 158.89898373862667,
+      "final_temp_k": 317.98862120342625,
+      "final_thrust_n": 21.11768825142245,
+      "petroff_omega_ss_rad_s": 159.67063764797342,
+      "run": "22623c0accdc62c018faa4620ab02f4ed31987620757ee4ef6a5d6730fbd8c85",
+      "verdict": {
+        "id": "oil_temp_domain",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
     "rubber_mount_creep": {
       "errors": {
         "rubber_288k": {
           "a_t": 2.1819256174375696,
-          "a_t_drift_rel": 1.376543225377554e-10,
-          "cell_heat_over_2ulp_floor": 0.17250195551225062,
-          "energy_residual_j": 3.0071666923154347e-23,
-          "ledger_rel": 4.0684788871203637e-11,
+          "a_t_drift_rel": 1.3765432253815726e-10,
+          "cell_heat_over_2ulp_floor": 0.17250193366166539,
+          "energy_residual_j": 4.330655672400279e-23,
+          "ledger_rel": 3.494671219073098e-11,
           "smallest_plant_rel": 0.046576188660474666,
           "vel_rel": 3.62070722864493e-11,
           "verdict": {
@@ -378,10 +478,10 @@
         },
         "rubber_298k": {
           "a_t": 0.49373277189641596,
-          "a_t_drift_rel": 1.5967209415539307e-10,
-          "cell_heat_over_2ulp_floor": 0.20228204667387242,
-          "energy_residual_j": 6.195036844999806e-23,
-          "ledger_rel": 1.6212631237522146e-10,
+          "a_t_drift_rel": 1.5967209413006429e-10,
+          "cell_heat_over_2ulp_floor": 0.20228046303975797,
+          "energy_residual_j": 8.097552253871769e-23,
+          "ledger_rel": 2.502531515347073e-11,
           "smallest_plant_rel": 0.053982486524994946,
           "vel_rel": 1.5914268518022363e-12,
           "verdict": {
@@ -463,7 +563,7 @@
     },
     "thermo_mech_slider": {
       "errors": {
-        "energy_residual_j": 3.905293400470995e-17,
+        "energy_residual_j": 3.845302291981709e-17,
         "midpoint_thermal_energy_j": 1.6588376765963586e-10,
         "midpoint_total_energy_j": 1.6588376505755065e-10,
         "pos_m": 1.2025140031673466e-07,
@@ -531,15 +631,15 @@
     "two_mass_chain": {
       "added_as_file_only": true,
       "errors": {
-        "energy_residual_j": 2.0063965383944983e-15,
+        "energy_residual_j": 1.9394747445281202e-15,
         "half_step_error_ratio": [
-          3.999841957211061,
-          3.9999444656020176
+          3.9998419571104993,
+          3.99994446543578
         ],
         "half_step_x_m": 5.008907388581729e-07,
-        "modal_max": 9.9262820185686e-12,
-        "stationary_max": 6.273663974349656e-16,
-        "transient_x_m": 2.003535138767054e-06
+        "modal_max": 9.796607969292381e-12,
+        "stationary_max": 3.1569897481424693e-15,
+        "transient_x_m": 2.0035351386837874e-06
       },
       "mode_verdicts": {
         "half": {
@@ -610,7 +710,9 @@
       "srm_bad_dt",
       "srm_bad_lx",
       "bob_ood_n",
-      "pf_supercritical_re"
+      "pf_supercritical_re",
+      "fp_ood_temp",
+      "rb_low_re"
     ],
     "replay_audit_clean": true,
     "resume_idempotent": true
@@ -623,23 +725,34 @@
     "examples/assemblies/drum_strike.fsim": "94195fb534e43e33170ba2244d103b42ad8303aa5fdc259c6fb634bb8f1d1512",
     "examples/assemblies/elevator.fsim": "65daed665195e40f50b97d9e9407c97f5850f0baee9257650e36969655890739",
     "examples/assemblies/forced_oscillator.fsim": "680a9eedda0427450eaeba07e785f1c35cbf9521d5006491ffcf7c5a9592bee6",
+    "examples/assemblies/fuel_pin_reactivity_step.fsim": "6f93c5069165ebe0bccbb0f4854449b04fdde2f6d39dd63c71a84a255e6a21ce",
     "examples/assemblies/gas_piston.fsim": "3f320ed29e260e77a98b35e263a94ffc6ac9a7cc3ad260e56b1ab65cf6a7991e",
     "examples/assemblies/gas_piston_double_acting.fsim": "b79b41879149946c4af12c5ad3e9987343386790dd18669818e4af3869af4d8a",
+    "examples/assemblies/glider_phugoid.fsim": "c428eae06c90e8395606a2966c9553d778b9beee770461fd6b45c0adc7701abc",
+    "examples/assemblies/involute_gear_pair.fsim": "b5f760b3df67cbcf4faf56e59d9dfb241e3b92a9ff299b937796e1ae0c83d60a",
     "examples/assemblies/nonmatching_thermal_pair.fsim": "2dfbe6fbd8ff4fc1b00c37ca4fa6a924bacaef69f4bbb8942d3bd286ae64af2d",
+    "examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk": "ae7570a23575f63a63c4e6a4e9f069057ef35f9247e6353bf112848cc309969b",
     "examples/assemblies/packs/aluminum-pure-nbs-c447-sensible-heat.fsmcdpk": "427218bce3e5eb6079d7af8fc1a44cdfffefb04764668dc5e3086fef5e7cac6e",
     "examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk": "4b18a03d269abf39f9f0c7bd5286e85bc29b8b98bb127b42a0e376f9c9fb01fd",
+    "examples/assemblies/packs/balsa-fpl-gtr282.fsmcdpk": "49ea94fb2452da90238bf944e87029d0ca77471a3e07493a2df367d9a1f9efe4",
+    "examples/assemblies/packs/basswood-american-fpl-gtr282.fsmcdpk": "397de3c5fa1dae61d0bbd35d29e7d6622204ddf817b42016898e5acfceac209a",
     "examples/assemblies/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk": "9b7344bfee69b8c10a95611a032943ec3bc6b2fdb26d8d8490f64c8fadff35e0",
     "examples/assemblies/packs/dowfrost-pg50-40-60c.fsmcdpk": "ec466601512c8eb7db0579af124d0d6dada9c3252935898ef9e7ba1a445e2476",
     "examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk": "5c9ffa40d09cb0596cbc91170f139b0c4226318df183eaa0ecc288a184707d1c",
+    "examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk": "00e1c360d2781f0e8f1e7fc5e514ca2e27c4a33c75c88b739614c06c345b0693",
     "examples/assemblies/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk": "f8ff46e5a479c3b4138e922125c646f2993ee1e701ef6aa3049c487c66bd5037",
     "examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk": "0e955fee33868e8d5adf96d994fe51ac7a606b5cde11d05ec9285331c7826e4d",
+    "examples/assemblies/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk": "4ab19a620064ab44aa3714587ac9af014a4df36ae5192297562251e75dcd2733",
+    "examples/assemblies/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk": "c395e2755c6fcaf17f43bb14436004a3e992cfaee818d29de9ec29e609047c43",
     "examples/assemblies/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk": "8eec9a6786d166a63660c8c6ee27e56c774cdbbf7f6be10b30d7b45bcfc63841",
     "examples/assemblies/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk": "a9ad8f15c375b71a02df040f110cf5f8ccda3ad7d32dfcf81682a493f127c130",
     "examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk": "ccbed9767733e75a371b115b5151a59c698ee8d41e04968d8b2f5abdf53c065e",
     "examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk": "2771a7c1c55dc0a6e4c9dcab0648c6d6b6de3332ba31bee34bea2c04cde3fbb2",
+    "examples/assemblies/packs/uo2-solid-fink2000-iaea1496.fsmcdpk": "74a88b32936af38154ca8308f0d638634f6d6dc487a584394d2e8745746d7caa",
     "examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk": "4b2d118b5bab683196a9270f171fb1e8f3cb13eed21042b328d574421bac6453",
     "examples/assemblies/pires_fonseca_laminar_fin_cht.fsim": "21b5087b8e95e2dfe0e537591843f3a40f782f6bd646442d819ac5859dd666a0",
     "examples/assemblies/pocket_watch_escapement.fsim": "a6df62f58906f84d43264deb4884f6402d2dfc0992e02f251baa15dedbf6ecbc",
+    "examples/assemblies/rotor_spinup_bearing.fsim": "6d326602f76db10355815821415976d5ec595419faaff99472ee812db752c20f",
     "examples/assemblies/rubber_mount_creep_288k.fsim": "e376ab25702c1ffb28f3baf675b16922278bfa1249c8f6588764eff0f11f21eb",
     "examples/assemblies/rubber_mount_creep_298k.fsim": "a802780bb583b855e5e68bd1ac7860008ff09e62303f863524a4f6fc589e5bd9",
     "examples/assemblies/servo_mass.fsim": "7ede1fc708e9db9924fb17014d2920e343b93ecb0b82be076a4ef30062ebb84f",
@@ -652,7 +765,7 @@
     "examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk": "6c95137f10ee79c08c20d03faa533299930f9d688f8959fa5ee37b79e16d98d5"
   },
   "no_claim": "Numerical, conservation, determinism, and provenance check against closed-form analytical oracles only; no experimental or physical validation claim.",
-  "runner_sha256": "2bb1ce0c01bc2a09f0c08def6a0ec78e64ae6c4f03752d33e3ec8fd06b013b55",
+  "runner_sha256": "9747323ccb89bd08b78bcba3eb8d1f51cad2a0dcd9b92d6158bd4dd5b8d25035",
   "schema": "frankensim.e2e.assemblies-summary.v1",
-  "source_identity": "prebuilt-binary-sha256:8e5de0b81bdcc5aac5526f1d57710ec69fc3738a27e7ed614988ca5e38754eab"
+  "source_identity": "prebuilt-binary-sha256:4e305e6d36842334354193bc6422068379ea2ba37c4d63c8e406910392480e7d"
 }

@@ -2569,11 +2569,11 @@ mod schema_two_tests {
         assert_eq!(refusal[6], 1.0);
     }
 
-    /// The walking owner's body-vs-obstacle guard has always been
-    /// implemented; schema 8 is the first packet that can reach it. An empty
-    /// roster must leave the rollout exactly as schema 7 produced it, and a
-    /// wall across the walking axis must terminate it as `BodyObstacle` with
-    /// a measured penetration the receipt now reports.
+    /// Declared obstacles default to unilateral contact + Coulomb friction
+    /// (`G1ObstacleResponse::ContactForces`, bead `3gc12.13.3`): an empty roster
+    /// leaves the rollout untouched, and a wall across the walking axis resists
+    /// forward progress with real wrenches and reported penetration instead of
+    /// terminating with `BodyObstacle`.
     #[test]
     fn g1_declared_obstacles_stop_the_body_and_report_penetration() {
         let clear = PackedG1WalkingEvaluator::new(&g1_config_packet(1.5, 12));
@@ -2581,8 +2581,6 @@ mod schema_two_tests {
         let clear_receipt = clear.evaluate_packet(&mean);
         assert_g1_success(&clear_receipt, G1_PACKET_KIND_EVALUATION);
         assert_eq!(clear_receipt.len(), G1_RECEIPT_WORDS);
-        // With no declared geometry the guard never fires, whatever else
-        // ends the rollout at this step size.
         assert_ne!(
             clear_receipt[27],
             f64::from(crate::g1_walking::G1TerminationReason::BodyObstacle as u32),
@@ -2593,29 +2591,36 @@ mod schema_two_tests {
             "no roster means no measured penetration"
         );
 
-        // A wall straddling the start pose on the walking axis: the body
-        // spheres are inside it from the first step.
+        // A wall just ahead on the walking axis: contact forces must oppose the
+        // body, report penetration, and never trigger BodyObstacle termination.
         let wall = crate::g1_walking::ObstacleBox {
-            center_m: [0.1, 0.0, 0.6],
-            half_extents_m: [0.15, 1.0, 0.6],
+            center_m: [0.30, 0.0, 0.60],
+            half_extents_m: [0.05, 1.0, 0.60],
             yaw_rad: 0.0,
             role: fs_scene::BodyRole::KeepOut,
         };
         let blocked = PackedG1WalkingEvaluator::new(&g1_config_packet_with(1.5, 12, &[wall]));
         let blocked_receipt = blocked.evaluate_packet(&mean);
         assert_g1_success(&blocked_receipt, G1_PACKET_KIND_EVALUATION);
-        assert_eq!(
+        assert_ne!(
             blocked_receipt[27],
             f64::from(crate::g1_walking::G1TerminationReason::BodyObstacle as u32),
-            "a wall on the walking axis must terminate the rollout"
+            "default ContactForces mode must exert wrenches instead of terminating as BodyObstacle"
         );
         assert!(
             blocked_receipt[28] > 0.0,
-            "the guard must report the penetration it measured"
+            "contact mode must report the penetration it measured"
+        );
+        assert_ne!(
+            blocked_receipt[5].to_bits(),
+            clear_receipt[5].to_bits(),
+            "obstacle contact forces must alter the evaluated rollout"
         );
         assert!(
-            blocked_receipt[26] < clear_receipt[26],
-            "termination must cut the completed step count"
+            blocked_receipt[6] < clear_receipt[6],
+            "frontal wall contact forces must impede forward distance ({} vs {})",
+            blocked_receipt[6],
+            clear_receipt[6]
         );
 
         // The same wall behind the robot leaves the rollout untouched.

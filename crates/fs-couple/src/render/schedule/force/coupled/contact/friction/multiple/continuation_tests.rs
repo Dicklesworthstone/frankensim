@@ -282,7 +282,7 @@ fn g1_multi_owner_discloses_roots_for_stribeck_and_hyperbolic() {
 }
 
 #[test]
-fn g0_coulomb_multi_port_discloses_nothing() {
+fn g0_coulomb_multi_port_discloses_only_the_loaded_root() {
     let mut system = system(FrictionLaw::Coulomb {
         static_mu: 0.8,
         kinetic_mu: 0.4,
@@ -302,7 +302,17 @@ fn g0_coulomb_multi_port_discloses_nothing() {
             ],
         )
         .unwrap();
-    assert!(frame.ports.iter().all(|p| p.roots.is_none()));
+    // The prescribed speed puts the first port beyond the static threshold.
+    // Its positive kinetic branch meets the load line once.
+    let loaded = &frame.ports[0];
+    assert_eq!(loaded.regime, ModalFrictionRegime::Sliding);
+    assert_eq!(loaded.roots, Some(FrictionRoots { found: 1, selected: 0 }));
+    assert!((loaded.traction_n - 0.4).abs() < 1e-12);
+
+    let released = &frame.ports[1];
+    assert_eq!(released.regime, ModalFrictionRegime::Released);
+    assert_eq!(released.roots, None);
+    assert_eq!(released.traction_n, 0.0);
 }
 
 fn residual_system(g: Vec<f64>) -> MultiFrictionModalSystem {
@@ -313,11 +323,21 @@ fn residual_system(g: Vec<f64>) -> MultiFrictionModalSystem {
     joint.with_friction_residual_ports(maps, g, &CancelGate::new_clock_free()).unwrap()
 }
 
+fn use_analytic_force_precision(joint: &mut MultiFrictionModalSystem) {
+    // These fixtures compare against a direct solve at 1e-10 N. With
+    // compliance on the order of 2e-5 m/N, the usual 1e-12 m sticking
+    // tolerance can leave too much force error for that comparison.
+    for point in &mut joint.points {
+        point.config.sticking_tolerance_m = 1e-16;
+    }
+}
+
 #[test]
 fn friction_residual_cross_terms_match_the_analytic_first_sticking_step() {
     // Independent retained modes; the omitted spectrum supplies the only cross-term.
     let g = vec![2e-5, 5e-6, 5e-6, 4e-5];
     let mut joint = residual_system(g.clone());
+    use_analytic_force_precision(&mut joint);
     let a: Vec<f64> = joint.compliance.iter().zip(&g).map(|(s,g)| s+g).collect();
     let drive = [FrictionDrive { speed_m_s: 0.0, normal_force_n: 1.0 },
         FrictionDrive { speed_m_s: 0.02, normal_force_n: 1.0 }];
@@ -327,7 +347,7 @@ fn friction_residual_cross_terms_match_the_analytic_first_sticking_step() {
     let f = joint.step(&[0.0,0.0], &drive).unwrap();
     for (port, force) in f.ports.iter().zip(expected) {
         assert_eq!(port.regime, ModalFrictionRegime::Sticking);
-        assert!((port.traction_n-force).abs() < 1e-10);
+        assert!((port.traction_n - force).abs() < 1e-10, "actual={}, expected={force}", port.traction_n);
     }
     let storage = 0.5*(g[0]*expected[0]*expected[0]
         +2.0*g[1]*expected[0]*expected[1]+g[3]*expected[1]*expected[1]);
@@ -343,6 +363,7 @@ fn friction_residual_and_material_drive_share_one_load_line_and_separate_losses(
     let mut joint = residual_system(g.clone())
         .with_series_compliant_drives(vec![(0, 4e4, 0.4), (1, 7e4, 0.8)], &gate)
         .unwrap();
+    use_analytic_force_precision(&mut joint);
     let dt = joint.sample_period_s();
     // Independent two-contact static solve: retained response + string tail +
     // hair compliance. Cross-port coupling belongs only to the original string.
@@ -362,7 +383,10 @@ fn friction_residual_and_material_drive_share_one_load_line_and_separate_losses(
         let stored = 0.5 * k * stretch * stretch;
         let heat = c * stretch * stretch / dt;
         assert_eq!(frame.ports[i].regime, ModalFrictionRegime::Sticking);
-        assert!((frame.ports[i].traction_n - expected[i]).abs() < 1e-10);
+        assert!(
+            (frame.ports[i].traction_n - expected[i]).abs() < 1e-10,
+            "actual={}, expected={}", frame.ports[i].traction_n, expected[i],
+        );
         assert!((frame.ports[i].series_drive_dissipation_j - heat).abs() < 1e-14);
         assert_eq!(frame.ports[i].dissipation_j, 0.0);
         hair_storage += stored;

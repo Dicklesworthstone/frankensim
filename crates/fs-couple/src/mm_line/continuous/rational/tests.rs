@@ -392,17 +392,38 @@ fn original_history_refusals_and_failed_pushes_are_transactional() {
     );
     let mut mixed = model(2, false, false);
     mixed.d[0] = reference();
-    let error = RationalModalLine::new(
+    let mut mixed_line = line(&mixed, dt, 0.035, 3);
+    assert_eq!(mixed_line.load().source_model(), &mixed);
+    assert_eq!(mixed_line.state().len(), 16 + mixed.order() * mixed.ports);
+    let exchange = mixed_line.push(&[10.0, -30.0], &gate).unwrap();
+    let energy_scale =
+        exchange.incident_energy_j + exchange.reflected_energy_j + exchange.terminal_work_j.abs();
+    for port in mixed_line.terminal_accounts() {
+        close(port.mean_duct_pressure_pa, port.mean_load_pressure_pa, 100.0, 2e-9);
+        close(port.duct_work_j, port.load_work_j, energy_scale, 2e-8);
+    }
+    assert_eq!(
+        mixed_line.load_state(),
+        mixed_line.load().continuous_operator().real_coordinates()
+    );
+
+    // The first port drives mutual pole history in the second, D-null
+    // coordinate. Its nonzero load pressure cannot match an empty duct.
+    let mut inconsistent = load(&mixed, dt);
+    inconsistent
+        .step_mean_into(&[1e-5, 0.0], &mut [0.0; 2])
+        .unwrap();
+    let Err(error) = RationalModalLine::new(
         &profile,
         &gas(),
         3,
-        ModalRationalLoad::new(load(&mixed, dt), 0.025, gas()).unwrap(),
+        ModalRationalLoad::new(inconsistent, 0.025, gas()).unwrap(),
         budget(),
         &gate,
-    )
-    .err()
-    .unwrap();
-    assert!(error.to_string().contains("mixed-rank"), "{error}");
+    ) else {
+        panic!("accepted preload violates the mixed-rank null-pressure constraint");
+    };
+    assert!(error.to_string().contains("null-pressure constraint is inconsistent"), "{error}");
     assert!(
         RationalModalLine::new(
             &profile,

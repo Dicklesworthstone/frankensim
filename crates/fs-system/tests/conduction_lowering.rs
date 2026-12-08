@@ -30,7 +30,7 @@ use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scen
 use fs_system::lowering::Observed;
 use fs_system::lowering::owners::register_owner_defaults;
 use fs_system::{
-    BlockSolverPolicy, CardStore, ComponentOracleRow, ComponentOracleTable, LoweredSystem,
+    BlockSolverPolicy, CardStore, ComponentOracleTable, LoweredSystem,
     LoweringError, LoweringRegistry, MonolithicConfig,
 };
 
@@ -263,14 +263,26 @@ fn lower_caloric(
     input: DraftAssemblyInput,
     cards: &CardStore,
 ) -> Result<LoweredSystem, LoweringError> {
-    // The isolated test registry admits the owner only after this executable
-    // run has measured its independent diffusion order. No result is assumed
-    // or written into the tracked production table.
-    static ROW: OnceLock<ComponentOracleRow> = OnceLock::new();
-    let row = ROW.get_or_init(|| conduction_oracle::enthalpy_body_diffusion().0);
-    let mut registry = LoweringRegistry::with_kernel_defaults();
-    registry.register_oracle_row(row.clone()).unwrap();
-    lower_using(input, cards, registry)
+    // Verify once per process that the live-measured diffusion oracle matches
+    // the tracked default row, then lower through the unmodified default registry.
+    static CHECKED: OnceLock<()> = OnceLock::new();
+    CHECKED.get_or_init(|| {
+        let measured = conduction_oracle::enthalpy_body_diffusion().0;
+        let defaults = ComponentOracleTable::tracked_defaults();
+        let tracked = defaults
+            .get(&measured.component)
+            .expect("tracked defaults must include measured EnthalpyBody oracle row");
+        assert_eq!(tracked.oracle_kind, measured.oracle_kind);
+        assert!(tracked.counts_as_validation);
+        assert_eq!(tracked.test_path, measured.test_path);
+        assert!(
+            (tracked.observed_order - measured.observed_order).abs() <= 1.0e-6,
+            "tracked EnthalpyBody observed_order={} drifted from live measurement={}",
+            tracked.observed_order,
+            measured.observed_order
+        );
+    });
+    lower(input, cards)
 }
 
 fn advance(run: &mut LoweredSystem, end: f64) -> Vec<f64> {

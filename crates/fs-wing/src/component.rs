@@ -65,6 +65,7 @@
 
 use core::fmt;
 use core::num::NonZeroUsize;
+use std::sync::Arc;
 
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
@@ -860,6 +861,9 @@ impl Clone for LiftingSurfaceWorkspace {
         if !self.dyn_downwash.is_empty() || !self.dyn_midpoint_vel.is_empty() {
             ws.ensure_dyn_ground(self.n_panels, self.n_strips);
         }
+        if let Some(world_ground) = &self.world_ground {
+            ws.world_ground = Some(world_ground.clone());
+        }
         ws
     }
 }
@@ -935,7 +939,7 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     wake_dir_body: [f64; 3],
     ground: Option<GroundPlane>,
     ground_frame: GroundFrame,
-    ground_geometry: Option<GroundGeometry>,
+    ground_geometry: Option<Arc<GroundGeometry>>,
     newton_tol: f64,
     max_newton_iters: usize,
     negative_power_tolerance_w: f64,
@@ -1023,11 +1027,12 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         // pose is supplied. Keep only immutable geometry for cold reconstruction.
         let ground_geometry =
             if config.ground.is_some() && config.ground_frame == GroundFrame::World {
-                Some(GroundGeometry {
+                Some(Arc::new(GroundGeometry {
                     surfaces: surfaces.clone(),
                     panels: panels.clone(),
                     strips: strip_specs.to_vec(),
-                })
+                    wake_dir_body: config.wake_dir_body,
+                }))
             } else {
                 None
             };
@@ -1311,6 +1316,9 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         if self.world_ground.is_some() {
             workspace.ensure_dyn_ground(self.panels.len(), self.strips.len());
         }
+        if let Some(geometry) = &self.ground_geometry {
+            workspace.world_ground = Some(GroundWorkspace::new(Arc::clone(geometry))?);
+        }
         Ok(LiftingSurfaceState {
             position_world,
             orientation: q,
@@ -1365,7 +1373,28 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         if self.ground_frame != GroundFrame::World {
             return None;
         }
-        let normal = quat_rotate_w2b(orientation, ground.normal);
+        // `verify_state` and `decode_state` admit quaternions within `|q|^2 - 1 <= 1e-6`,
+        // while `GroundPlane::admit` requires `|n|^2 - 1 <= 1e-9`. Normalize drifted poses
+        // onto SO(3) while leaving exact unit quaternions bit-identical.
+        let q2 = quat_norm2(orientation);
+        let q_unit = if q2 > 0.0 && q2.is_finite() && q2 != 1.0 {
+            let inv_q = 1.0 / det::sqrt(q2);
+            [
+                orientation[0] * inv_q,
+                orientation[1] * inv_q,
+                orientation[2] * inv_q,
+                orientation[3] * inv_q,
+            ]
+        } else {
+            orientation
+        };
+        let n_raw = quat_rotate_w2b(q_unit, ground.normal);
+        let n2 = dot(n_raw, n_raw);
+        let normal = if n2 > 0.0 && n2.is_finite() && (n2 - 1.0).abs() > 1.0e-12 {
+            scale(n_raw, 1.0 / det::sqrt(n2))
+        } else {
+            n_raw
+        };
         Some(GroundPlane {
             normal,
             // position is the world CG, whereas panel coordinates are relative
@@ -1403,7 +1432,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                 .as_ref()
                 .is_none_or(|ws| !ws.matches(self.geometry_digest))
             {
-                *workspace = Some(GroundWorkspace::new(geometry, self.wake_dir_body)?);
+                *workspace = Some(GroundWorkspace::new(Arc::clone(geometry))?);
             }
             workspace
                 .as_mut()
@@ -1976,7 +2005,13 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
             }
             gamma.push(g);
         }
-        let workspace = LiftingSurfaceWorkspace::new(self.panels.len(), n_s).ok()?;
+        let mut workspace = LiftingSurfaceWorkspace::new(self.panels.len(), n_s).ok()?;
+        if self.world_ground.is_some() {
+            workspace.ensure_dyn_ground(self.panels.len(), n_s);
+        }
+        if let Some(geometry) = &self.ground_geometry {
+            workspace.world_ground = Some(GroundWorkspace::new(Arc::clone(geometry)).ok()?);
+        }
         Some(LiftingSurfaceState {
             position_world: pos,
             orientation: ori,

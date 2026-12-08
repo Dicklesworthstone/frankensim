@@ -17,6 +17,8 @@
 //! unsteadiness, azimuthal harmonics, skew wake, swirl, reverse throughflow,
 //! moving-wake geometry or historical validation is supplied.
 
+use fs_math::det;
+
 use super::{MAX_BRAKING_INDUCTION, Refusal, RotorInput, StationProblem, refuse};
 
 const MAX_MIDPOINT_ITERS: usize = 80;
@@ -365,13 +367,26 @@ impl UniformAxialInflow {
         checkpoint()?;
         let (g_old, t_old, q_old) =
             self.midpoint_residual(input, v_old, v_rel, omega, dt_s, v_old)?;
-        let scale0 =
-            (t_old.abs() + (2.0 * self.apparent_mass_kg / dt_s) * (v_old.abs() + 1.0)).max(1.0);
+        let k_mom = 2.0 * self.density_kg_m3 * self.area_m2;
+        let inv_inertia = 2.0 * self.apparent_mass_kg / dt_s;
+        let scale0 = (t_old.abs() + inv_inertia * (v_old.abs() + 1.0)).max(1.0);
         let tol = MIDPOINT_REL_TOL * scale0;
         if !tol.is_finite() {
             return Err(invalid("unrepresentable midpoint residual tolerance").into());
         }
-        if g_old.abs() <= tol {
+        // Keep exact `tol` when local loads stay within `scale0`, while scaling with
+        // local thrust/momentum flux/inertia when a step leaves a small `t_old` toward
+        // large equilibrium loads (prevents false nonconvergence at 1-ULP resolution).
+        let tol_at = |v_mid: f64, t_mid: f64| -> f64 {
+            let flux_abs = (k_mom * v_mid * (v_rel + v_mid)).abs();
+            let inertia_abs = (inv_inertia * (v_mid - v_old)).abs();
+            MIDPOINT_REL_TOL
+                * scale0
+                    .max(t_mid.abs())
+                    .max(flux_abs)
+                    .max(inertia_abs)
+        };
+        if g_old.abs() <= tol_at(v_old, t_old) {
             return Ok((v_old, v_old, t_old, q_old));
         }
 
@@ -400,7 +415,7 @@ impl UniformAxialInflow {
             checkpoint()?;
             let (g_seed, t_seed, q_seed) =
                 self.midpoint_residual(input, v_old, v_rel, omega, dt_s, v_seed)?;
-            if g_seed.abs() <= tol {
+            if g_seed.abs() <= tol_at(v_seed, t_seed) {
                 return Ok((v_seed + (v_seed - v_old), v_seed, t_seed, q_seed));
             }
             if (g_old > 0.0) != (g_seed > 0.0) {
@@ -430,7 +445,7 @@ impl UniformAxialInflow {
                 }
                 let (gc, tc, qc) =
                     self.midpoint_residual(input, v_old, v_rel, omega, dt_s, cand)?;
-                if gc.abs() <= tol {
+                if gc.abs() <= tol_at(cand, tc) {
                     return Ok((cand + (cand - v_old), cand, tc, qc));
                 }
                 if (prev_g > 0.0) != (gc > 0.0) {
@@ -464,8 +479,8 @@ impl UniformAxialInflow {
         for _ in 0..MAX_MIDPOINT_ITERS {
             checkpoint()?;
             let span = hi - lo;
-            if span <= 8.0 * f64::EPSILON * (lo.abs().max(hi.abs()).max(1.0)) {
-                let mid = 0.5 * (lo + hi);
+            let mid = 0.5 * (lo + hi);
+            if mid == lo || mid == hi || span <= 8.0 * f64::EPSILON * lo.abs().max(hi.abs()) {
                 let (gm, tm, qm) = self.midpoint_residual(input, v_old, v_rel, omega, dt_s, mid)?;
                 if gm.abs() < best_g {
                     best_g = gm.abs();
@@ -473,7 +488,7 @@ impl UniformAxialInflow {
                     best_t = tm;
                     best_q = qm;
                 }
-                if best_g > tol {
+                if best_g > tol_at(best_v, best_t) {
                     return Err(nonconverged("midpoint bracket exhausted floating-point resolution before residual convergence").into());
                 }
                 return Ok((best_v + (best_v - v_old), best_v, best_t, best_q));
@@ -496,7 +511,7 @@ impl UniformAxialInflow {
                 best_t = tv;
                 best_q = qv;
             }
-            if gv.abs() <= tol {
+            if gv.abs() <= tol_at(v_try, tv) {
                 return Ok((v_try + (v_try - v_old), v_try, tv, qv));
             }
             if (f_lo > 0.0) != (gv > 0.0) {
@@ -570,7 +585,7 @@ impl UniformAxialInflow {
         if !discriminant.is_finite() || discriminant < 0.0 {
             return None;
         }
-        Some(2.0 * c / (b + discriminant.sqrt()))
+        Some(2.0 * c / (b + det::sqrt(discriminant)))
     }
 
     fn step_receipt(

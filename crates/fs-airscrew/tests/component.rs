@@ -9,7 +9,9 @@ use core::f64::consts::PI;
 use std::alloc::System as SysAlloc;
 use std::cell::Cell;
 
-use fs_airscrew::component::{RotorComponent, RotorComponentError, RotorInflowState};
+use fs_airscrew::component::{
+    RotorComponent, RotorComponentError, RotorInflowMode, RotorInflowState,
+};
 use fs_airscrew::{BladeStation, Rotor, RotorInput, bemt_solve};
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -950,4 +952,154 @@ fn stopped_rotor_is_the_continuous_limit_of_positive_spin_in_both_modes() {
             );
         });
     }
+}
+
+struct ExplicitHubRotor {
+    rotor: Rotor,
+    hub_ratio: f64,
+}
+
+impl RotorInput for ExplicitHubRotor {
+    fn geometry(&self) -> &Rotor {
+        &self.rotor
+    }
+
+    fn hub_radius_ratio(&self) -> Option<f64> {
+        Some(self.hub_ratio)
+    }
+
+    fn section_cl_cd(
+        &self,
+        station_index: usize,
+        alpha_rad: f64,
+        density_kg_m3: f64,
+        relative_speed_mps: f64,
+    ) -> Result<(f64, f64), fs_airfoil::Refusal> {
+        self.rotor
+            .section_cl_cd(station_index, alpha_rad, density_kg_m3, relative_speed_mps)
+    }
+}
+
+#[test]
+fn bemt_solve_honors_explicit_hub_radius_ratio_and_matches_quasi_steady_component() {
+    let base = sample_rotor();
+    let custom = ExplicitHubRotor {
+        rotor: base.clone(),
+        hub_ratio: 0.08,
+    };
+    let v_rel = 5.0;
+    let omega = 42.0;
+    let sol_default = bemt_solve(&base, RHO, v_rel, omega).expect("default bemt");
+    let sol_custom = bemt_solve(&custom, RHO, v_rel, omega).expect("explicit-hub bemt");
+    assert!(
+        (sol_custom.thrust_n - sol_default.thrust_n).abs() > 1.0e-3,
+        "explicit smaller hub cutout must widen station 0 and change thrust"
+    );
+
+    let qs = RotorComponent::quasi_steady(custom, RHO).expect("explicit-hub quasi-steady");
+    let mut next = RotorInflowState::default();
+    let mut out = [0.0; 7];
+    with_cx(|cx| {
+        qs.propose(
+            &RotorInflowState::default(),
+            0.01,
+            &[-omega, -v_rel, 0.0, T_AMB_K],
+            &mut next,
+            &mut out,
+            cx,
+        )
+        .unwrap();
+    });
+    assert_eq!(out[4].to_bits(), sol_custom.thrust_n.to_bits());
+    assert_eq!(out[5].to_bits(), sol_custom.torque_nm.to_bits());
+
+    // Invalid hub ratios must refuse cleanly.
+    for bad in [-0.01, base.stations[0].r_over_r, f64::NAN] {
+        let invalid = ExplicitHubRotor {
+            rotor: base.clone(),
+            hub_ratio: bad,
+        };
+        assert_eq!(
+            bemt_solve(&invalid, RHO, v_rel, omega).unwrap_err().code,
+            "operating-point-invalid"
+        );
+    }
+}
+
+struct ZeroAtOldDecreasingThrust {
+    rotor: Rotor,
+    v_rel: f64,
+    v_old: f64,
+    v_target: f64,
+    t_target: f64,
+}
+
+impl RotorInput for ZeroAtOldDecreasingThrust {
+    fn geometry(&self) -> &Rotor {
+        &self.rotor
+    }
+
+    fn section_cl_cd(
+        &self,
+        station_index: usize,
+        alpha_rad: f64,
+        density_kg_m3: f64,
+        relative_speed_mps: f64,
+    ) -> Result<(f64, f64), fs_airfoil::Refusal> {
+        let st = &self.rotor.stations[station_index];
+        let phi = st.beta_rad - alpha_rad;
+        let u_ax = relative_speed_mps * phi.sin();
+        let v_mid = u_ax - self.v_rel;
+        let total_t = self.t_target * (self.v_old - v_mid) / (self.v_old - self.v_target);
+        let per_station = total_t / (self.rotor.stations.len() as f64);
+        let low = if station_index == 0 {
+            self.rotor.stations[0].r_over_r * 0.8
+        } else {
+            0.5 * (self.rotor.stations[station_index - 1].r_over_r + st.r_over_r)
+        };
+        let high = if station_index + 1 == self.rotor.stations.len() {
+            1.0
+        } else {
+            0.5 * (st.r_over_r + self.rotor.stations[station_index + 1].r_over_r)
+        };
+        let dr = (high - low) * self.rotor.radius_m;
+        let q = 0.5 * density_kg_m3 * relative_speed_mps * relative_speed_mps;
+        let area = st.chord_m * dr * f64::from(self.rotor.n_blades);
+        Ok((per_station / (q * area * phi.cos()), 0.0))
+    }
+}
+
+#[test]
+fn step_rotor_scales_midpoint_tolerance_when_loads_grow_past_initial_thrust() {
+    // Start at v_old = 2000 where T(v_old) == 0 and (2*m_a/dt)*(v_old+1) << 1, so scale0 == 1.0,
+    // while the exact admitted equilibrium sits at v_mid ≈ 1500.1234567890123 (v_new ≈ 1000.25 > 0)
+    // with thrust ≈ flux ≈ 2.2e7 N (1 ULP ≈ 3.7e-9 N >> 1e-13 * scale0). Without local flux/thrust
+    // tolerance scaling, bracket exhaustion triggers a false dynamic-inflow-nonconvergence refusal.
+    let inflow = fs_airscrew::dynamic_inflow::UniformAxialInflow::new(RADIUS, RHO).unwrap();
+    let v_rel = 100.0;
+    let v_old = 2000.0;
+    let v_target = 1500.123_456_789_012_3;
+    let dt = 1.0e8;
+    let t_target = 2.0 * RHO * inflow.area_m2() * v_target * (v_rel + v_target)
+        + (2.0 * inflow.apparent_mass_kg() / dt) * (v_target - v_old);
+    let rotor = ZeroAtOldDecreasingThrust {
+        rotor: sample_rotor(),
+        v_rel,
+        v_old,
+        v_target,
+        t_target,
+    };
+    let step = inflow
+        .step_rotor(&rotor, v_old, v_rel, 1000.0, dt)
+        .expect("large-flux equilibrium from zero initial thrust must converge");
+    let v_mid = step.inflow.midpoint_induced_mps;
+    assert!((v_mid - v_target).abs() <= 1.0e-12 * v_target);
+    let flux = 2.0 * RHO * inflow.area_m2() * v_mid * (v_rel + v_mid);
+    let scale = flux.abs().max(step.thrust_n.abs()).max(1.0);
+    let res = (2.0 * inflow.apparent_mass_kg() / dt) * (v_mid - v_old) + flux - step.thrust_n;
+    assert!(
+        res.abs() <= 1.0e-12 * scale,
+        "rel residual {:.3e} exceeded 1e-12",
+        res.abs() / scale
+    );
 }

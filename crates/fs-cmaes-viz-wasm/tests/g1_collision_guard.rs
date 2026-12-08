@@ -1,14 +1,17 @@
 //! Adversarial collision tests (owner directive: the robot must NEVER pass
-//! through walls or obstacles). The guard terminates on first penetration
-//! beyond the 0.01 m skin depth; these tests pin that guarantee.
+//! through walls or obstacles). Default `G1ObstacleResponse::ContactForces`
+//! exerts unilateral normal repulsion and Coulomb friction without terminating
+//! on `BodyObstacle`; opt-in `G1ObstacleResponse::TerminateOnBreach` terminates
+//! on first penetration beyond the declared skin depth. These tests pin both
+//! guarantees.
 
 #![cfg(test)]
 
-use fs_scene::BodyRole;
-use fs_cmaes_viz_wasm::g1_walking::{G1TerminationReason, 
-    sphere_box_penetration, G1Challenge, G1Task, G1WalkingConfig, G1WalkingEvaluator,
-    ObstacleBox,
+use fs_cmaes_viz_wasm::g1_walking::{
+    G1Challenge, G1ObstacleResponse, G1Task, G1TerminationReason, G1WalkingConfig,
+    G1WalkingEvaluator, ObstacleBox, sphere_box_penetration,
 };
+use fs_scene::BodyRole;
 
 const SKIN: f64 = 0.01;
 
@@ -50,7 +53,9 @@ fn walking_into_wall_terminates_and_never_penetrates() {
         obstacles: vec![wall],
         ..G1WalkingConfig::default()
     };
-    let evaluator = G1WalkingEvaluator::new(cfg).expect("evaluator");
+    let evaluator = G1WalkingEvaluator::new(cfg)
+        .expect("evaluator")
+        .with_obstacle_response(G1ObstacleResponse::TerminateOnBreach);
     let curriculum = fs_cmaes_viz_wasm::g1_walking::g1_walking_curriculum_mean();
     let receipt = evaluator.evaluate(&curriculum).expect("rollout runs");
     println!(
@@ -104,7 +109,9 @@ fn mid_body_wall_is_guarded() {
         obstacles: vec![wall],
         ..G1WalkingConfig::default()
     };
-    let evaluator = G1WalkingEvaluator::new(cfg).expect("evaluator");
+    let evaluator = G1WalkingEvaluator::new(cfg)
+        .expect("evaluator")
+        .with_obstacle_response(G1ObstacleResponse::TerminateOnBreach);
     let curriculum = fs_cmaes_viz_wasm::g1_walking::g1_walking_curriculum_mean();
     let receipt = evaluator.evaluate(&curriculum).expect("rollout runs");
     assert!(
@@ -136,7 +143,9 @@ fn a_body_that_starts_inside_a_hand_is_caught_immediately() {
         obstacles: vec![block],
         ..G1WalkingConfig::default()
     };
-    let evaluator = G1WalkingEvaluator::new(cfg).expect("evaluator");
+    let evaluator = G1WalkingEvaluator::new(cfg)
+        .expect("evaluator")
+        .with_obstacle_response(G1ObstacleResponse::TerminateOnBreach);
     let curriculum = fs_cmaes_viz_wasm::g1_walking::g1_walking_curriculum_mean();
     let receipt = evaluator.evaluate(&curriculum).expect("rollout runs");
     assert_eq!(
@@ -173,6 +182,7 @@ fn a_support_surface_may_be_stood_on_but_not_stood_in() {
         ..G1WalkingConfig::default()
     })
     .expect("evaluator")
+    .with_obstacle_response(G1ObstacleResponse::TerminateOnBreach)
     .evaluate(&curriculum)
     .expect("rollout runs");
     assert_ne!(
@@ -190,6 +200,7 @@ fn a_support_surface_may_be_stood_on_but_not_stood_in() {
         ..G1WalkingConfig::default()
     })
     .expect("evaluator")
+    .with_obstacle_response(G1ObstacleResponse::TerminateOnBreach)
     .evaluate(&curriculum)
     .expect("rollout runs");
     assert_eq!(
@@ -214,4 +225,61 @@ fn a_support_surface_may_be_stood_on_but_not_stood_in() {
         in_floor.completed_steps,
         on_floor.completed_steps
     );
+}
+
+/// Default `G1ObstacleResponse::ContactForces`: both frontal and elevated
+/// mid-body keep-out walls exert unilateral contact wrenches instead of
+/// terminating the rollout with `BodyObstacle`.
+#[test]
+fn default_contact_forces_react_to_walls_without_body_obstacle_termination() {
+    let curriculum = fs_cmaes_viz_wasm::g1_walking::g1_walking_curriculum_mean();
+    let clear = G1WalkingEvaluator::new(G1WalkingConfig::default())
+        .expect("clear evaluator")
+        .evaluate(&curriculum)
+        .expect("clear rollout");
+    for (label, wall) in [
+        (
+            "frontal",
+            ObstacleBox {
+                center_m: [0.30, 0.0, 0.6],
+                half_extents_m: [0.05, 2.0, 1.2],
+                yaw_rad: 0.0,
+                role: BodyRole::KeepOut,
+            },
+        ),
+        (
+            "mid-body",
+            ObstacleBox {
+                center_m: [0.30, 0.0, 0.90],
+                half_extents_m: [0.03, 1.5, 0.35],
+                yaw_rad: 0.0,
+                role: BodyRole::KeepOut,
+            },
+        ),
+    ] {
+        let receipt = G1WalkingEvaluator::new(G1WalkingConfig {
+            task: G1Task::Walking,
+            challenge: G1Challenge::Flat,
+            obstacles: vec![wall],
+            ..G1WalkingConfig::default()
+        })
+        .expect("wall evaluator")
+        .evaluate(&curriculum)
+        .expect("wall rollout");
+        assert_ne!(
+            receipt.termination_reason,
+            G1TerminationReason::BodyObstacle,
+            "{label} wall must resolve via contact wrenches, not BodyObstacle termination"
+        );
+        assert!(
+            receipt.maximum_body_penetration_m > 0.0,
+            "{label} wall must register contact penetration"
+        );
+        assert!(
+            receipt.distance_m < clear.distance_m,
+            "{label} wall contact wrenches must impede forward travel ({} vs {})",
+            receipt.distance_m,
+            clear.distance_m
+        );
+    }
 }

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { NOT_MODELLED_NOTE, ORIGIN_ROWS } from "../src/menu.ts";
 import {
   ABOUT_HTML,
   CANARD_OFFSET_FULL_RAD,
@@ -281,15 +282,25 @@ test("a hard arrival is called one, with its sink rate and the limit", () => {
   assert.equal(text.includes("120, 175, 200 and 852 ft"), false, "no 17 December record on another launch");
 });
 
-test("About copy reflects lattice lateral/directional loads, ground effect, and narrow fixed-formula scope", () => {
+test("About copy reflects composed 6-DOF loads, ground effect, domain boundaries, and rendered origin table", () => {
   assert.match(ABOUT_HTML, /aeroelastic warp, linked twin-rudder/);
-  assert.match(ABOUT_HTML, /differential induced-drag yaw term/);
+  assert.match(ABOUT_HTML, /3-D Kutta–Joukowski induced drag/);
+  assert.match(ABOUT_HTML, /moist-air density and viscosity/);
   assert.match(ABOUT_HTML, /ground effect/);
-  assert.equal(
-    ABOUT_HTML.includes("side force, roll from wing warp and its damping, and every yaw term"),
-    false,
-    "stale pre-.13.3.1 claim must not remain in About",
-  );
+  assert.match(ABOUT_HTML, /Subsystem origin table/);
+  for (const row of ORIGIN_ROWS) {
+    assert.ok(ABOUT_HTML.includes(row.part.replaceAll("&", "&amp;")), `About renders origin row: ${row.part}`);
+    assert.ok(ABOUT_HTML.includes(row.origin), `About renders origin class: ${row.origin}`);
+  }
+  assert.ok(ABOUT_HTML.includes(NOT_MODELLED_NOTE), "About renders NOT_MODELLED_NOTE");
+  for (const stale of [
+    "side force, roll from wing warp and its damping, and every yaw term",
+    "−42 N·m/rad",
+    "Oswald efficiency",
+    "below advance ratio 0.090",
+  ]) {
+    assert.equal(ABOUT_HTML.includes(stale), false, `stale claim must not remain in About: ${stale}`);
+  }
 });
 
 test("smooth liftoff before launch-truck release still records railExitTimeS and air time", () => {

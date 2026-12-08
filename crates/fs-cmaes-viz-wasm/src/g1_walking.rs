@@ -290,140 +290,140 @@ const G1_STABILIZING_BIAS_MEAN: [f64; G1_POLICY_ACTUATORS] = [
     -0.860_483_620_894_292_5,
 ];
 
-// v073: source-bound walking bias for the 30-link whole-body catalog,
-// refreshed with the rest of the constraint-aware 4-stage curriculum by
-// `recalibrate_mode_11_curriculum` after the Hertz contact path and challenge
-// forcing were made cross-target deterministic, then polished jointly for
-// tracking (60 generations, sigma 0.015, seed 0x47315064). Base-stage seeds:
-// 0x47315060 / 0x47315061 / 0x47315062 / 0x47315063.
-// Stage budgets: 120 / 140 / 180 / 220 generations; sigma
-// 0.08 / 0.055 / 0.04 / 0.025. The final stage scores flat and
-// terrain-plus-push together and enforces >=0.30 m distance plus the same
-// strict sub-0.10-second anti-flight boundary as the publication test.
+// v073 -> n7kbk refresh: source-bound walking bias for the 30-link whole-body
+// catalog, originally calibrated by `recalibrate_mode_11_curriculum` (seeds
+// 0x47315060..0x47315063, 120/140/180/220 gens, sigma 0.08/0.055/0.04/0.025,
+// polished with seed 0x47315064), then warm-start re-polished jointly on
+// `[Flat, TerrainAndPush]` (2-phase full CMA-ES, pop=24, 90+90 gens,
+// sigma=0.025 -> 0.00625, seeds 0x47317413 / 0x47307413, unified dual-env
+// lexicographic violation penalty toward d>=0.32 m, flight<=0.09375 s,
+// lateral<=0.46 m*s, heading<=0.94 rad*s) after compensated arithmetic updates
+// in `fs-ga` (`dc6a8bfef6`) and `fs-mbd` (`d887acfdae`) shifted sub-1e-16
+// rounding along the 720-step explicit rollout (`frankensim-n7kbk`).
 //
-// Honesty note: these constants complete the 720-step flat-1.5s horizon and
-// produce ~0.31 m on the default flat walking task and ~0.33 m on the
-// terrain-and-push challenge. Both spend ~0.083 s in flight, keep lateral
-// error below 0.39 m*s, and keep heading error below 0.94 rad*s. The bead
-// target (>1.0 m / >0.5 m/s) remains unmet. Future refreshes should continue
-// to use recalibrate_mode_11_curriculum as the source-of-truth.
+// Honesty note: these constants complete the 720-step 1.5 s horizon on both
+// `Flat` (0.3242 m, flight 0.0896 s, single-support 0.3917 s, lateral
+// 0.0283 m*s, heading 0.9520 rad*s) and `TerrainAndPush` (0.3363 m, flight
+// 0.0792 s, single-support 0.3771 s, lateral 0.1513 m*s, heading
+// 0.7412 rad*s). The larger >1.0 m / >0.5 m/s target remains unmet and is left
+// to further CMA refinement.
 const G1_WALKING_BIAS_MEAN: [f64; G1_POLICY_ACTUATORS] = [
-    -0.17939661865787773,
-    -0.7021470951524119,
-    0.027195141043667864,
-    0.1221088658906138,
-    -0.3477824148271145,
-    1.2145161922758954,
-    -0.021257102100107735,
-    0.38313350659551476,
-    0.1067087826236763,
-    0.8745806436055324,
-    0.823926477908171,
-    -0.7932304926624436,
-    0.0373509553760759,
-    0.4994559510442314,
-    -0.7340680202254056,
+    -0.151608750827043,
+    -0.7824152672475579,
+    0.05435262571603628,
+    0.12455598504055256,
+    -0.35771996475548845,
+    1.152556799151462,
+    -0.005215993899277676,
+    0.3502819964576178,
+    0.1909885519981241,
+    0.8496205320328818,
+    0.957683537605859,
+    -0.9560552218510809,
+    0.12233975882486292,
+    0.545712038768467,
+    -0.6996703913750295,
 ];
 
-// Periodic gait phase weights from the v073 dual-environment curriculum.
+// Periodic gait phase weights from the dual-environment curriculum refresh.
 // Values are actuator-major [sin(phi), cos(phi)].
 const G1_WALKING_PHASE_MEAN: [f64; 2 * G1_POLICY_ACTUATORS] = [
-    0.685472609895328,
-    0.4885732573582091,
-    -0.06241152720664613,
-    0.7321415912060804,
-    -1.202931570461409,
-    -0.9697842494687055,
-    -0.27030679118433504,
-    -0.6145752956901466,
-    -0.2078414694678357,
-    -0.7885390367947166,
-    -0.24132732423815,
-    0.2970526583825631,
-    -0.9030854795635741,
-    0.195711436460232,
-    0.0737657866597254,
-    -0.2284929173352534,
-    0.881964471513628,
-    0.8821670015318512,
-    -1.2166670893861202,
-    -0.7285010186075013,
-    -1.1997362855933402,
-    -1.049843332629309,
-    -0.8582749464272286,
-    0.14912046241567015,
-    -0.17388656401090646,
-    0.13400423448545756,
-    -0.5888476288126433,
-    0.6502115829868718,
-    0.1174030121886003,
-    -0.2853104389264818,
+    0.6549544641745604,
+    0.47510022895339304,
+    -0.08212921655726978,
+    0.7401025621675195,
+    -1.113636112576847,
+    -1.0855401629907153,
+    -0.2921804377537552,
+    -0.6919087257092893,
+    -0.23843255121265633,
+    -0.7594972291481572,
+    -0.2846665144022199,
+    0.1874377957921282,
+    -0.8649396933807685,
+    0.18826849973751458,
+    0.02056283967747517,
+    -0.1886977238214205,
+    0.8817741202256918,
+    0.9312209439761152,
+    -1.3064591023290955,
+    -0.811065223964478,
+    -1.1362116759162328,
+    -0.984305626943711,
+    -0.9423997729041083,
+    0.1619555002177294,
+    -0.049836258515114355,
+    0.1215680934822297,
+    -0.6478491742836476,
+    0.6359893821811226,
+    0.18317321834456207,
+    -0.24605305730398988,
 ];
 
-// Balance-feedback coordinates from the v073 dual-environment curriculum.
+// Balance-feedback coordinates from the dual-environment curriculum refresh.
 // Values are actuator-major [gravity-x, gravity-y, angular-velocity-x,
 // angular-velocity-y], each on the owner's constant phase basis.
 const G1_WALKING_FEEDBACK_MEAN: [f64; 4 * G1_POLICY_ACTUATORS] = [
-    -0.7609065744386637,
-    -0.782515803016525,
-    -0.2707742535159033,
-    1.5716889019090399,
-    -1.4174096189990746,
-    -0.18841238556807596,
-    0.43801678644903813,
-    -0.9700398080542677,
-    -0.22481826217763895,
-    -1.1870852352232424,
-    0.016824328419797977,
-    -0.5274289143090809,
-    0.22750126979685417,
-    0.553846074864351,
-    1.1846873195225283,
-    -0.7760302270333641,
-    0.07175594396370559,
-    -1.037939443850961,
-    0.06344922635396652,
-    0.6698420712983238,
-    0.34705989212316873,
-    -1.4600035223055396,
-    1.7565416331767718,
-    -0.46807308524089186,
-    0.5514813305052274,
-    -0.8037080605562085,
-    1.284232817532393,
-    -0.5169241171302995,
-    -1.3399944903882004,
-    -0.042362465147870135,
-    0.7981904540937622,
-    -0.42655040230394187,
-    0.01538996229792031,
-    0.053118886192394674,
-    -0.49457936501576427,
-    1.5755123018687134,
-    1.1265652689609147,
-    -0.6585734077118166,
-    0.9445335679232446,
-    -0.7339032592420834,
-    -0.9924277339162532,
-    -1.3488484101409615,
-    0.3943356527438331,
-    0.874034745178642,
-    -0.12854290012135725,
-    0.8005534218561716,
-    -0.4046508967379945,
-    0.5078229886653647,
-    -1.053478935851686,
-    -0.6248302136576473,
-    0.8123279994540403,
-    -0.5728118416560944,
-    0.9666467679653439,
-    0.5064000162518563,
-    -0.519591989703167,
-    0.2930228745995438,
-    -0.8334811460419893,
-    -0.39620895859985783,
-    1.2794477461716243,
-    -1.3161849587618228,
+    -0.7832040940799938,
+    -0.7379702966312806,
+    -0.19809666597013834,
+    1.503829958068325,
+    -1.3409530549611564,
+    -0.10383596013788046,
+    0.44459460527335304,
+    -0.9153805624118994,
+    -0.1779122322427557,
+    -1.1990237553458596,
+    0.04827692544852763,
+    -0.4775023665465185,
+    0.23431698737436987,
+    0.6417392462597896,
+    1.1010794305189056,
+    -0.7216446628714459,
+    0.14601966036546374,
+    -1.1240601063302995,
+    0.1741339095274411,
+    0.7515708912536515,
+    0.3671539077980378,
+    -1.3883940084608803,
+    1.8058912356785475,
+    -0.4733899503623158,
+    0.5547175488384137,
+    -0.7330977708217153,
+    1.0194508580102748,
+    -0.5023541595353779,
+    -1.4252315817360786,
+    -0.19726259846454253,
+    0.7382186590100085,
+    -0.44512464781705596,
+    0.2115899752726327,
+    0.2801506391043906,
+    -0.478262536656883,
+    1.515401803410259,
+    1.096525852302853,
+    -0.688244190421321,
+    0.9338893165307038,
+    -0.615175588022358,
+    -0.9739190769501576,
+    -1.3501298306614036,
+    0.3286692004453809,
+    0.9052295448249658,
+    -0.07763722339388866,
+    0.8492845429929995,
+    -0.31830681234156105,
+    0.5514677322318807,
+    -1.0262779807936824,
+    -0.5939001275634324,
+    0.8486152457124848,
+    -0.42971341872450014,
+    0.9341877792835818,
+    0.46179464631716793,
+    -0.5113571665594762,
+    0.26329911624248165,
+    -0.8585057871714663,
+    -0.4130813281498351,
+    1.2932396009698046,
+    -1.3748730846708412,
 ];
 
 // The standing PD controller must leave enough owner-model motor authority for
@@ -551,12 +551,12 @@ impl Default for G1WalkingConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum G1ObstacleResponse {
     /// Terminate the rollout on first body-sphere penetration past the
-    /// declared skin depth (preserves legacy adversarial guard receipts).
-    #[default]
+    /// declared skin depth (opt-in legacy adversarial guard mode).
     TerminateOnBreach,
     /// Exert unilateral viscoelastic normal repulsion and regularized
     /// Coulomb friction wrenches on colliding links through articulated
     /// `free_floating_forward_dynamics` without terminating on contact.
+    #[default]
     ContactForces,
 }
 
@@ -566,7 +566,59 @@ const OBSTACLE_CONTACT_MU: f64 = 0.45;
 const OBSTACLE_CONTACT_V_REG_MPS: f64 = 0.02;
 const OBSTACLE_CONTACT_MAX_FORCE_N: f64 = 2_500.0;
 
+/// Precomputed per-obstacle constants for the `ContactForces` loop, avoiding
+/// repeated `det::sin_cos` evaluations and distant narrow-phase checks while
+/// preserving bit-identical narrow-phase contact queries.
+struct PreparedContactObstacle {
+    center_m: [f64; 3],
+    half_extents_m: [f64; 3],
+    sin_yaw: f64,
+    cos_yaw: f64,
+    bound_radius_m: f64,
+    contact_exempt: bool,
+}
+
+impl PreparedContactObstacle {
+    fn from_obstacle(obs: &ObstacleBox) -> Self {
+        let (sin_yaw, cos_yaw) = det::sin_cos(obs.yaw_rad);
+        let hx = obs.half_extents_m[0];
+        let hy = obs.half_extents_m[1];
+        let hz = obs.half_extents_m[2];
+        Self {
+            center_m: obs.center_m,
+            half_extents_m: obs.half_extents_m,
+            sin_yaw,
+            cos_yaw,
+            bound_radius_m: (hx * hx + hy * hy + hz * hz).sqrt(),
+            contact_exempt: obs.role == BodyRole::Support,
+        }
+    }
+
+    #[inline]
+    fn contact(&self, p: &[f64; 3], r: f64) -> Option<(f64, Vec3, Vec3)> {
+        let dx = p[0] - self.center_m[0];
+        let dy = p[1] - self.center_m[1];
+        let dz = p[2] - self.center_m[2];
+        let reach = r + self.bound_radius_m;
+        // Conservative reject: never discards a valid sphere-box hit or NaN.
+        if dx * dx + dy * dy + dz * dz > reach * reach * (1.0 + 8.0 * f64::EPSILON) {
+            return None;
+        }
+        sphere_box_contact_with_trig(
+            dx,
+            dy,
+            dz,
+            r,
+            &self.center_m,
+            &self.half_extents_m,
+            self.sin_yaw,
+            self.cos_yaw,
+        )
+    }
+}
+
 /// Exact sphere-vs-yawed-box contact query returning `(penetration_m, outward_normal_world, contact_point_world)`.
+#[cfg_attr(not(test), allow(dead_code))]
 fn sphere_box_contact(
     p: &[f64; 3],
     r: f64,
@@ -574,10 +626,33 @@ fn sphere_box_contact(
     half: &[f64; 3],
     yaw_rad: f64,
 ) -> Option<(f64, Vec3, Vec3)> {
-    let dx = p[0] - center_m[0];
-    let dy = p[1] - center_m[1];
-    let dz = p[2] - center_m[2];
     let (s, c) = det::sin_cos(yaw_rad);
+    sphere_box_contact_with_trig(
+        p[0] - center_m[0],
+        p[1] - center_m[1],
+        p[2] - center_m[2],
+        r,
+        center_m,
+        half,
+        s,
+        c,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sphere_box_contact_with_trig(
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    r: f64,
+    center_m: &[f64; 3],
+    half: &[f64; 3],
+    s: f64,
+    c: f64,
+) -> Option<(f64, Vec3, Vec3)> {
+    if !r.is_finite() || r < 0.0 || !half.iter().all(|h| h.is_finite() && *h >= 0.0) {
+        return None;
+    }
     // world -> box frame: rotate by -yaw about Z
     let lx = c * dx + s * dy;
     let ly = -s * dx + c * dy;
@@ -589,6 +664,9 @@ fn sphere_box_contact(
     let ddy = ly - qy;
     let ddz = lz - qz;
     let outside_sq = ddx * ddx + ddy * ddy + ddz * ddz;
+    if !outside_sq.is_finite() {
+        return None;
+    }
     let (depth, n_local, q_local) = if outside_sq > 1.0e-24 {
         let d = outside_sq.sqrt();
         let depth = r - d;
@@ -602,15 +680,18 @@ fn sphere_box_contact(
         let mz = half[2] - lz.abs();
         if mx <= my && mx <= mz {
             let sign = if lx >= 0.0 { 1.0 } else { -1.0 };
-            (r + mx, [sign, 0.0, 0.0], [sign * half[0], ly, lz])
+            (r + mx, [sign, 0.0, 0.0], [sign * half[0], qy, qz])
         } else if my <= mz {
             let sign = if ly >= 0.0 { 1.0 } else { -1.0 };
-            (r + my, [0.0, sign, 0.0], [lx, sign * half[1], lz])
+            (r + my, [0.0, sign, 0.0], [qx, sign * half[1], qz])
         } else {
             let sign = if lz >= 0.0 { 1.0 } else { -1.0 };
-            (r + mz, [0.0, 0.0, sign], [lx, ly, sign * half[2]])
+            (r + mz, [0.0, 0.0, sign], [qx, qy, sign * half[2]])
         }
     };
+    if !(depth > 0.0 && depth.is_finite()) {
+        return None;
+    }
     // box -> world frame: rotate by +yaw about Z
     let normal_world = Vec3::new(
         c * n_local[0] - s * n_local[1],
@@ -654,6 +735,9 @@ pub fn sphere_box_penetration(
     half: &[f64; 3],
     yaw_rad: f64,
 ) -> f64 {
+    if !r.is_finite() || r < 0.0 || !half.iter().all(|h| h.is_finite() && *h >= 0.0) {
+        return 0.0;
+    }
     let dx = p[0] - center_m[0];
     let dy = p[1] - center_m[1];
     let dz = p[2] - center_m[2];
@@ -673,13 +757,16 @@ pub fn sphere_box_penetration(
     let ddy = ly - qy;
     let ddz = lz - qz;
     let outside_sq = ddx * ddx + ddy * ddy + ddz * ddz;
+    if !outside_sq.is_finite() {
+        return 0.0;
+    }
     if outside_sq > 0.0 {
         // center outside: penetration iff r > distance to surface
         (r - outside_sq.sqrt()).max(0.0)
     } else {
         // center inside the solid: depth = r + distance to nearest face
         let face = (half[0] - lx.abs()).min((half[1] - ly.abs()).min(half[2] - lz.abs()));
-        r + face
+        (r + face).max(0.0)
     }
 }
 
@@ -984,7 +1071,7 @@ impl G1WalkingEvaluator {
         let step_count = rounded_step_count(&config)?;
         Ok(Self {
             config,
-            obstacle_response: G1ObstacleResponse::TerminateOnBreach,
+            obstacle_response: G1ObstacleResponse::ContactForces,
             catalog,
             interface,
             friction,
@@ -1114,15 +1201,30 @@ impl G1WalkingEvaluator {
         let mut maximum_body_penetration_m = 0.0_f64;
         let mut terminal_guard_penalty = 0.0;
 
-        // The static environment this rollout moves through. Built once from
-        // the admitted config; every per-step query is an fs-scene call.
-        let (keep_out_scene, support_scene) = self.static_scenes()?;
-        // Per-body constants (yaw trig, bounding radius) are hoisted once per
-        // rollout. Recomputing them per (body, collider) pair costs a sin/cos
-        // for every one of the ~1,400 pairs a furnished room produces, every
-        // step.
-        let mut prepared_bodies = keep_out_scene.prepare();
-        prepared_bodies.extend(support_scene.prepare());
+        // Hoist per-obstacle constants (yaw trig, bounding radius) once per
+        // rollout for the active obstacle response mode only; an empty roster
+        // does zero heap allocation.
+        let (prepared_bodies, prepared_contacts) = if self.config.obstacles.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            match self.obstacle_response {
+                G1ObstacleResponse::TerminateOnBreach => {
+                    let (keep_out_scene, support_scene) = self.static_scenes()?;
+                    let mut bodies = keep_out_scene.prepare();
+                    bodies.extend(support_scene.prepare());
+                    (bodies, Vec::new())
+                }
+                G1ObstacleResponse::ContactForces => {
+                    let contacts = self
+                        .config
+                        .obstacles
+                        .iter()
+                        .map(PreparedContactObstacle::from_obstacle)
+                        .collect();
+                    (Vec::new(), contacts)
+                }
+            }
+        };
 
         'rollout: for step in 0..self.step_count {
             let time_s = step as f64 * self.config.step_s;
@@ -1254,24 +1356,17 @@ impl G1WalkingEvaluator {
                 );
                 push_impulse_n_s += push_force_n * self.config.step_s;
             }
-            if self.obstacle_response == G1ObstacleResponse::ContactForces
-                && !self.config.obstacles.is_empty()
-            {
-                for obs in &self.config.obstacles {
-                    let contact_exempt = obs.role == BodyRole::Support;
+            if !prepared_contacts.is_empty() {
+                for obs in &prepared_contacts {
                     for &(link, radius) in &BODY_COLLIDER_SPHERES {
-                        if contact_exempt && CONTACT_COLLIDER_LINKS.contains(&link) {
+                        if obs.contact_exempt && CONTACT_COLLIDER_LINKS.contains(&link) {
                             continue;
                         }
                         let pose = kinematics.world_from_link[link];
                         let p = pose.translation();
-                        let Some((depth, normal_world, contact_world)) = sphere_box_contact(
-                            &[p.x, p.y, p.z],
-                            radius,
-                            &obs.center_m,
-                            &obs.half_extents_m,
-                            obs.yaw_rad,
-                        ) else {
+                        let Some((depth, normal_world, contact_world)) =
+                            obs.contact(&[p.x, p.y, p.z], radius)
+                        else {
                             continue;
                         };
                         if depth > maximum_body_penetration_m {
@@ -1280,8 +1375,8 @@ impl G1WalkingEvaluator {
                         let r_world = contact_world - p;
                         let rot = pose.rotation();
                         let twist = kinematics.body_twist[link];
-                        let v_world = rot.rotate(twist.linear)?
-                            + rot.rotate(twist.angular)?.cross(r_world);
+                        let v_world =
+                            rot.rotate(twist.linear)? + rot.rotate(twist.angular)?.cross(r_world);
                         let v_n = v_world.dot(normal_world);
                         let f_n = (OBSTACLE_CONTACT_STIFFNESS_N_PER_M * depth
                             - OBSTACLE_CONTACT_DAMPING_N_S_PER_M * v_n)
@@ -2625,11 +2720,11 @@ mod tests {
         let receipt = evaluator.evaluate(&mean)?;
         assert_eq!(receipt.termination_reason, G1TerminationReason::Horizon);
         assert_eq!(receipt.completed_steps, evaluator.step_count);
-        // The constraint-aware v073 retune is a robust initialization for the
-        // in-page CMA-ES, not a completed >0.5 m/s walker. It clears the same
-        // distance, anti-jump, and tracking gates in flat and challenged
-        // environments; further CMA refinement remains the path to the larger
-        // distance/speed target.
+        // The constraint-aware curriculum refresh (v073 -> n7kbk) is a robust
+        // initialization for the in-page CMA-ES, not a completed >0.5 m/s
+        // walker. It clears the same distance, anti-jump, and tracking gates in
+        // flat and challenged environments; further CMA refinement remains the
+        // path to the larger distance/speed target.
         assert!(
             receipt.distance_m >= 0.30,
             "curriculum must cover at least 0.30 m, got {} m",
@@ -2794,8 +2889,11 @@ fn walking_into_wall_with_contact_forces_blocks_without_body_obstacle_terminatio
     let contact_eval = G1WalkingEvaluator::new(G1WalkingConfig {
         obstacles: vec![wall],
         ..G1WalkingConfig::default()
-    })?
-    .with_obstacle_response(G1ObstacleResponse::ContactForces);
+    })?;
+    assert_eq!(
+        contact_eval.obstacle_response,
+        G1ObstacleResponse::ContactForces
+    );
     let first = contact_eval.evaluate(&curriculum)?;
     let second = contact_eval.evaluate(&curriculum)?;
     assert_eq!(first, second);
@@ -2815,5 +2913,51 @@ fn walking_into_wall_with_contact_forces_blocks_without_body_obstacle_terminatio
         first.distance_m,
         clear.distance_m
     );
+
+    // Explicit opt-in legacy TerminateOnBreach remains available when requested.
+    let guard_eval = contact_eval.with_obstacle_response(G1ObstacleResponse::TerminateOnBreach);
+    let guarded = guard_eval.evaluate(&curriculum)?;
+    assert_eq!(
+        guarded.termination_reason,
+        G1TerminationReason::BodyObstacle
+    );
+    assert!(guarded.maximum_body_penetration_m > 0.0);
     Ok(())
+}
+
+#[test]
+fn sphere_box_guards_nonfinite_and_negative_inputs_and_matches_prepared_contact() {
+    let center = [0.3, -0.2, 0.5];
+    let half = [0.15, 0.25, 0.4];
+    let yaw = 0.63;
+    for (p, r, h, y) in [
+        ([f64::NAN, 0.0, 0.5], 0.1, half, yaw),
+        ([0.3, f64::INFINITY, 0.5], 0.1, half, yaw),
+        ([0.3, -0.2, 0.5], f64::NAN, half, yaw),
+        ([0.3, -0.2, 0.5], -0.05, half, yaw),
+        ([0.3, -0.2, 0.5], 0.1, [f64::NAN, 0.2, 0.2], yaw),
+        ([0.3, -0.2, 0.5], 0.1, [-0.1, 0.2, 0.2], yaw),
+        ([0.3, -0.2, 0.5], 0.1, half, f64::NAN),
+    ] {
+        assert_eq!(sphere_box_penetration(&p, r, &center, &h, y), 0.0);
+        assert!(sphere_box_contact(&p, r, &center, &h, y).is_none());
+    }
+
+    let prepared = PreparedContactObstacle::from_obstacle(&ObstacleBox {
+        center_m: center,
+        half_extents_m: half,
+        yaw_rad: yaw,
+        role: BodyRole::KeepOut,
+    });
+    for p in [
+        [0.3, -0.2, 0.5],   // deep inside
+        [0.45, -0.15, 0.5], // grazing yawed face
+        [0.52, -0.05, 0.6], // overlapping outside
+        [0.3, -0.2, 0.999], // barely overlapping +z face
+        [2.5, 2.5, 2.5],    // far outside bounding sphere
+    ] {
+        let direct = sphere_box_contact(&p, 0.1, &center, &half, yaw);
+        let hoisted = prepared.contact(&p, 0.1);
+        assert_eq!(direct, hoisted, "point {p:?} must match bit-for-bit");
+    }
 }

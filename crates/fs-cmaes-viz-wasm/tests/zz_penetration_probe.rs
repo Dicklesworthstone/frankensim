@@ -4,7 +4,8 @@
 #![cfg(test)]
 
 use fs_cmaes_viz_wasm::g1_walking::{
-    G1Challenge, G1Task, G1TerminationReason, G1WalkingConfig, G1WalkingEvaluator, ObstacleBox,
+    G1Challenge, G1ObstacleResponse, G1Task, G1TerminationReason, G1WalkingConfig,
+    G1WalkingEvaluator, ObstacleBox,
 };
 use fs_scene::BodyRole;
 
@@ -22,7 +23,9 @@ fn report_mid_body_wall_penetration() {
         obstacles: vec![wall],
         ..G1WalkingConfig::default()
     };
-    let evaluator = G1WalkingEvaluator::new(cfg).expect("evaluator");
+    let evaluator = G1WalkingEvaluator::new(cfg)
+        .expect("evaluator")
+        .with_obstacle_response(G1ObstacleResponse::TerminateOnBreach);
     let curriculum = fs_cmaes_viz_wasm::g1_walking::g1_walking_curriculum_mean();
     let receipt = evaluator.evaluate(&curriculum).expect("rollout runs");
     eprintln!(

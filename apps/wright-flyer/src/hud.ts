@@ -5,6 +5,7 @@ import type { CameraMode } from "./flyerScene.ts";
 import { type CardInfo, type RunFacts } from "./kernel/engineClient.ts";
 import { type FlightSnapshot, type Launch, type ScenarioKey, parseGustSeed, SCENARIO_INFO } from "./kernel/protocol.ts";
 import { type KeyState, type PilotCommand, keysFrom, sampleGamepad, stepCommand } from "./input.ts";
+import { NOT_MODELLED_NOTE, ORIGIN_ROWS } from "./menu.ts";
 
 const MPS_TO_MPH = 2.2369362920544;
 const M_TO_FT = 3.28083989501312;
@@ -330,14 +331,24 @@ const EXPECT: Record<ScenarioKey, string> = {
   airborneTrim: "You start already flying, at the speed the design trims to. Keeping it there is the exercise.",
 };
 
+function escapeHtml(s: string): string {
+  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+const ORIGIN_TABLE_HTML = `<details><summary><b>Subsystem origin table</b></summary><table><thead><tr><th>Part</th><th>Origin</th><th>Detail</th></tr></thead><tbody>${ORIGIN_ROWS.map(
+  (r) =>
+    `<tr><td>${escapeHtml(r.part)}</td><td>${escapeHtml(r.origin)}</td><td>${escapeHtml(r.detail)}</td></tr>`,
+).join("")}</tbody></table><p>${escapeHtml(NOT_MODELLED_NOTE)}</p></details>`;
+
 export const ABOUT_HTML = `
 <p><b>How to fly.</b> <kbd>S</kbd> or <kbd>↓</kbd> pull the canard and raise the nose; <kbd>W</kbd> or <kbd>↑</kbd> push. <kbd>A</kbd> <kbd>D</kbd> or <kbd>←</kbd> <kbd>→</kbd> warp the wing, which banks and turns. The controls stay where you leave them; <kbd>Space</kbd> brings both back to the middle. The pads can be dragged with a finger or a mouse. <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> switch the camera, <kbd>P</kbd> pauses, <kbd>R</kbd> restarts, <kbd>M</kbd> mutes.</p>
-<p><b>Solved every step</b> by FrankenSim's engine in your browser: a six-degree-of-freedom rigid body (fs-mbd) sealed with the wing, canard, aeroelastic warp, linked twin-rudder and propeller loads (a vortex lattice over fs-wing, blade-element propellers over fs-airscrew and the engine drive) and the launch-rail and sand contact into one coupled system (fs-system). The Lab shows its probes and its energy ledger.</p>
-<p><b>Declared in the card, not computed:</b> air density, the inertia tensor, rail and sand stiffness and friction, the steady wind, the Oswald efficiency behind induced drag.</p>
-<p><b>Fixed formulas, not the lattice:</b> one declared differential induced-drag yaw term (−42 N·m/rad at reference dynamic pressure, where the lumped induced-drag group does not split left/right drag), plus the whole load set below about 2.4 m/s, below advance ratio 0.090, or past 31 degrees of angle of attack.</p>
-<p><b>Near the sand</b> the vortex lattice includes ground effect when enabled by the engine card. Conditions can add repeatable gusts using an estimated coastal wind model. The Lab shows the applied wind in all three directions.</p>
-<p><b>Model limits.</b> Added mass and structural impact are omitted. An arrival on the canard or a wingtip is not caught.</p>
-<p><b>The assist</b> is a pitch damper whose gains were tuned by hand for this model. It holds the nose once the machine is off the launch rail; it does not fly the launch for you, and it is not a historical pilot.</p>`;
+<p><b>Solved every step</b> by FrankenSim's engine in your browser: a six-degree-of-freedom rigid body (fs-mbd), lifting surfaces with aeroelastic warp, linked twin-rudder and 3-D Kutta–Joukowski induced drag &amp; adverse yaw (fs-wing), two dynamic-inflow propellers (fs-airscrew) with one-way slipstream wash onto the wings, thermodynamic moist-air density and viscosity (fs-material), plus launch-rail/sand contact and airframe parasite drag composed into one coupled system (fs-system). The Lab shows its probes and its energy ledger.</p>
+<p><b>Declared in the card, not computed:</b> ambient temperature, barometric pressure and humidity, the inertia tensor, rail and sand stiffness and friction, the steady wind, and the propeller-shaft inertia.</p>
+<p><b>Domain boundaries (no fitted low-speed blend):</b> stopped rotors in forward flow windmill natively via the exact axial blade-element limit, while dead-calm zero-airspeed starts (V_air = 0) and high-induction wake reversal near rest (a &gt; 0.4) return honest typed refusals instead of switching to a fitted low-speed closure.</p>
+<p><b>Near the sand</b> the vortex lattice includes dynamic world-frame ground effect when enabled by the engine card (increasing lift and reducing induced drag). Conditions can add repeatable gusts using an estimated coastal wind model (fs-atmo). The Lab shows the applied wind in all three directions.</p>
+<p><b>Model limits.</b> Added mass, altitude density lapse, two-way wing-to-disk downwash feedback, and structural impact are omitted. An arrival on the canard or a wingtip is not caught.</p>
+<p><b>The assist</b> is a pitch damper whose gains were tuned by hand for this model. It holds the nose once the machine is off the launch rail; it does not fly the launch for you, and it is not a historical pilot.</p>
+${ORIGIN_TABLE_HTML}`;
 
 export interface Hud {
   /** Mix the devices for one frame, send a changed command to the engine, and draw the controls. */
