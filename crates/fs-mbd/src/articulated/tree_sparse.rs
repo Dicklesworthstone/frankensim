@@ -255,6 +255,143 @@ impl TreeSparseMatrix {
     }
 }
 
+/// Assemble the fixed- or free-base composite rigid-body mass at `position`,
+/// skipping links belonging to sleeping trees when `tree_awake` is `Some`.
+///
+/// Because kinematic trees in a prescribed-base forest occupy disjoint diagonal
+/// blocks of [`TreeSparseMatrix`], sleeping trees preserve their previously
+/// stored entries untouched (`O(nlink_awake)` work). Under a free-floating root
+/// (`TreeBoundary::FreeFloating`) or when all trees are awake, delegates to
+/// [`crba_into`].
+pub fn crba_into_masked(
+    model: &ArticulatedModel,
+    position: &[f64],
+    tree_awake: Option<&[bool]>,
+    workspace: &mut ArticulatedWorkspace,
+    output: &mut TreeSparseMatrix,
+) -> Result<(), ArticulatedError> {
+    let Some(awake) = tree_awake else {
+        return crba_into(model, position, workspace, output);
+    };
+    require_len("crba.tree_awake", awake.len(), model.tree_count())?;
+    if output.pattern.boundary == TreeBoundary::FreeFloating || awake.iter().all(|&a| a) {
+        return crba_into(model, position, workspace, output);
+    }
+    workspace.check_model(model)?;
+    if !model
+        .topology
+        .cache(output.pattern.boundary)
+        .get()
+        .is_some_and(|pattern| Arc::ptr_eq(pattern, &output.pattern))
+    {
+        return Err(ArticulatedError::WorkspaceModelMismatch);
+    }
+    require_len("crba.position", position.len(), model.qpos_count())?;
+    let (x_up, composite) = workspace.composite_scratch();
+    for (i, link) in model.links().iter().enumerate() {
+        let is_awake = model.tree_id(i).is_some_and(|tid| awake[tid]);
+        if !is_awake {
+            continue;
+        }
+        let transform = if link.joint().dof_count() <= 1 {
+            let coordinate = model.qpos_adr(i).map_or(0.0, |adr| position[adr]);
+            validate_slice(&[coordinate], "crba.position")?;
+            link.parent_from_child_zero()
+                .compose(link.joint().motion(coordinate)?)?
+        } else {
+            let q_slice = model.link_qpos(i, position);
+            validate_slice(q_slice, "crba.position")?;
+            let (joint_motion, _) = link.joint().eval_pose_and_subspace(i, q_slice)?;
+            link.parent_from_child_zero().compose(joint_motion)?
+        };
+        x_up[i] = transform.inverse()?.adjoint();
+        composite[i] = link.inertia().matrix()?;
+    }
+    let pattern = &output.pattern;
+    for i in (0..model.link_count()).rev() {
+        let is_awake = model.tree_id(i).is_some_and(|tid| awake[tid]);
+        if !is_awake {
+            continue;
+        }
+        let link = &model.links()[i];
+        if let Some(dof) = model.dof_index(i) {
+            if link.joint().is_scalar() {
+                let subspace = link.joint().motion_subspace();
+                let mut force = mat6_apply_twist(&composite[i], subspace);
+                let row = pattern.row(dof);
+                let mut address = row.end - 1;
+                let mut diag = force.pairing(subspace);
+                let armature = link.joint().effective_armature();
+                if armature > 0.0 {
+                    diag += armature;
+                }
+                output.values[address] = diag;
+                let mut current = i;
+                while let Some(parent) = model.links()[current].parent() {
+                    force = x_up[current].transpose().apply_wrench(force);
+                    let parent_joint = model.links()[parent].joint();
+                    if parent_joint.is_scalar() {
+                        address -= 1;
+                        output.values[address] = force.pairing(parent_joint.motion_subspace());
+                    } else if parent_joint.dof_count() > 1 {
+                        let parent_sub = parent_joint
+                            .subspace_at(parent, model.link_qpos(parent, position))?;
+                        for kp in (0..parent_sub.nv).rev() {
+                            address -= 1;
+                            output.values[address] = force.pairing(parent_sub.cols[kp]);
+                        }
+                    }
+                    current = parent;
+                }
+            } else {
+                let subspace = link.joint().subspace_at(i, model.link_qpos(i, position))?;
+                let armature = link.joint().effective_armature();
+                for k in 0..subspace.nv {
+                    let row = pattern.row(dof + k);
+                    let mut force = mat6_apply_twist(&composite[i], subspace.cols[k]);
+                    let mut address = row.end;
+                    for k2 in (0..=k).rev() {
+                        address -= 1;
+                        let mut entry = force.pairing(subspace.cols[k2]);
+                        if k2 == k && armature > 0.0 {
+                            entry += armature;
+                        }
+                        output.values[address] = entry;
+                    }
+                    let mut current = i;
+                    while let Some(parent) = model.links()[current].parent() {
+                        force = x_up[current].transpose().apply_wrench(force);
+                        let parent_joint = model.links()[parent].joint();
+                        if parent_joint.is_scalar() {
+                            address -= 1;
+                            output.values[address] = force.pairing(parent_joint.motion_subspace());
+                        } else if parent_joint.dof_count() > 1 {
+                            let parent_sub = parent_joint
+                                .subspace_at(parent, model.link_qpos(parent, position))?;
+                            for kp in (0..parent_sub.nv).rev() {
+                                address -= 1;
+                                output.values[address] = force.pairing(parent_sub.cols[kp]);
+                            }
+                        }
+                        current = parent;
+                    }
+                }
+            }
+            for k in 0..link.joint().dof_count() {
+                let row = pattern.row(dof + k);
+                validate_slice(&output.values[row], "generalized.mass")?;
+            }
+        }
+        if let Some(parent) = link.parent() {
+            let transformed = x_up[i].transpose().compose(composite[i]).compose(x_up[i]);
+            validate_mat6(&transformed, "generalized.composite_inertia")?;
+            composite[parent] = mat6_add(&composite[parent], &transformed);
+            validate_mat6(&composite[parent], "generalized.composite_sum")?;
+        }
+    }
+    Ok(())
+}
+
 /// Assemble the fixed- or free-base composite rigid-body mass at `position`.
 ///
 /// The destination may be reused after failure, but its entries are only
@@ -509,6 +646,110 @@ impl TreeSparseFactor {
         validate_slice(&self.values, "tree_sparse.factor")?;
         (ops.batch_sqrt_f64)(&self.diag_inv, &mut self.diag_inv_sqrt);
         self.factored = true;
+        Ok(())
+    }
+
+    /// Factor only awake tree rows (`dof_awake[k] == true`) from the last
+    /// coordinate to the first without allocating.
+    ///
+    /// Caller must ensure `dof_awake` is constant across each connected tree in
+    /// `self.pattern` (true whenever built from per-tree sleep flags on a
+    /// prescribed-base forest). Sleeping rows leave their inverse pivots set to
+    /// `0.0` and skip all elimination and `sqrt` work (`O(nv_awake)`).
+    pub fn factor_into_masked(
+        &mut self,
+        mass: &TreeSparseMatrix,
+        dof_awake: &[bool],
+    ) -> Result<(), ArticulatedError> {
+        let nv = self.pattern.dof_count();
+        require_len("tree_sparse.dof_awake", dof_awake.len(), nv)?;
+        if dof_awake.iter().all(|&a| a) {
+            return self.factor_into(mass);
+        }
+        self.factored = false;
+        if !Arc::ptr_eq(&self.pattern, &mass.pattern) {
+            return Err(ArticulatedError::WorkspaceModelMismatch);
+        }
+        let ops = fs_simd::wide4::wide4_ops();
+        let pattern = &self.pattern;
+        for (k, &awake) in dof_awake.iter().enumerate() {
+            if awake {
+                let row = pattern.row(k);
+                self.values[row.clone()].copy_from_slice(&mass.values[row]);
+            } else {
+                self.diag_inv[k] = 0.0;
+                self.diag_inv_sqrt[k] = 0.0;
+            }
+        }
+        for k in (0..nv).rev() {
+            if !dof_awake[k] {
+                continue;
+            }
+            let row = pattern.row(k);
+            let inv = inverse_pivot(k, self.values[row.end - 1])?;
+            self.diag_inv[k] = inv;
+            self.diag_inv_sqrt[k] = fs_math::det::sqrt(inv);
+            if row.len() > 1 {
+                eliminate_row(pattern, row.clone(), &mut self.values, inv, ops);
+            }
+            validate_slice(&self.values[row], "tree_sparse.factor")?;
+        }
+        self.factored = true;
+        Ok(())
+    }
+
+    /// Solve `M x = rhs` across awake rows (`dof_awake[i] == true`), setting
+    /// sleeping entries `output[i] = 0.0` without touching sleeping CSR rows.
+    pub fn solve_into_masked(
+        &self,
+        rhs: &[f64],
+        dof_awake: &[bool],
+        output: &mut [f64],
+    ) -> Result<(), ArticulatedError> {
+        let nv = self.pattern.dof_count();
+        require_len("tree_sparse.dof_awake", dof_awake.len(), nv)?;
+        if dof_awake.iter().all(|&a| a) {
+            return self.solve_into(rhs, output);
+        }
+        self.require_factor()?;
+        require_len("tree_sparse.input", rhs.len(), nv)?;
+        require_len("tree_sparse.output", output.len(), nv)?;
+        for i in 0..nv {
+            if dof_awake[i] {
+                let v = rhs[i];
+                validate_slice(&[v], "tree_sparse.input")?;
+                output[i] = v;
+            } else {
+                output[i] = 0.0;
+            }
+        }
+        for i in (0..nv).rev() {
+            if !dof_awake[i] {
+                continue;
+            }
+            let row = self.pattern.row(i);
+            let x_i = output[i];
+            for address in row.start..row.end - 1 {
+                output[self.pattern.col_ind[address]] -= self.values[address] * x_i;
+            }
+        }
+        for i in 0..nv {
+            if dof_awake[i] {
+                output[i] *= self.diag_inv[i];
+            }
+        }
+        for i in 0..nv {
+            if !dof_awake[i] {
+                continue;
+            }
+            let row = self.pattern.row(i);
+            let mut x_i = output[i];
+            for address in row.start..row.end - 1 {
+                x_i -= self.values[address] * output[self.pattern.col_ind[address]];
+            }
+            validate_slice(&[x_i], "tree_sparse.solution")?;
+            output[i] = x_i;
+        }
         Ok(())
     }
 
