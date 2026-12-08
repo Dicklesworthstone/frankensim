@@ -1469,7 +1469,8 @@ pub(crate) fn map_drive(err: crate::driving_point::DrivingPointError) -> Acousti
         crate::driving_point::DrivingPointError::LadderUnconverged {
             max_taps, tail_energy, tail_tol, peak_shift_cents, peak_tol_cents,
         } => AcousticRealizeError::ReedLadder { max_taps, tail_energy, tail_tol, peak_shift_cents, peak_tol_cents },
-        e @ crate::driving_point::DrivingPointError::TransferLadderUnconverged { .. } => {
+        e @ (crate::driving_point::DrivingPointError::TransferLadderUnconverged { .. }
+        | crate::driving_point::DrivingPointError::NonPassiveRealization { .. }) => {
             AcousticRealizeError::Nonlinear(e.to_string())
         }
         crate::driving_point::DrivingPointError::Duct(d) => AcousticRealizeError::Duct(d),

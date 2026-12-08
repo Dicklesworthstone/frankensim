@@ -1,7 +1,8 @@
 //! Molecular gas storage and wall diffusion in the ordinary characteristic port.
 //!
 //! The prepared `fs-duct` owner supplies every positive-frequency reflection;
-//! the existing FIR ladder, passivity check and reed runtime remain unchanged.
+//! the shared FIR ladder admits both adjacent rungs at its original passivity
+//! bound, with a moment-matched fold available for near-lossless lines.
 //! Reservoir times therefore change pressure feedback, not an output filter.
 //! No second sound-speed model, extra ISO absorption or copied wall loss is
 //! added. The source gas stays at local equilibrium for the inlet pressure/flow
@@ -325,7 +326,7 @@ impl MolecularDrivingPoint {
             zc,
             vec![bulk_delay_pole_state(delay)],
             ladder,
-            super::PassivityFallback::Refuse,
+            super::PassivityFallback::MomentMatched,
             |omega| self.reflectance(omega, termination, zc),
         )
     }
