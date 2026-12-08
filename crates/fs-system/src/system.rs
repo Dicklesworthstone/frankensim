@@ -5463,6 +5463,11 @@ impl System {
             }
             if decreases {
                 watchdog_steps = 0;
+            } else if judged_below {
+                // First residual test already passed, and `assembled` was
+                // cleared (e.g. after a watchdog rollback). Assemble this
+                // iterate's slopes below to judge `carried_beyond` before
+                // retracting the trial (convergence is authoritative).
             } else {
                 // Bounded Chamberlain-Powell watchdog: allow at most two
                 // non-explosive full Newton steps so quadratic dissipation near
@@ -5898,6 +5903,21 @@ impl System {
                     }
                     return Ok(Ok(iterations));
                 };
+                if !decreases {
+                    if self.backtrack_update(
+                        unknowns,
+                        update_start,
+                        correction,
+                        &mut update_fraction,
+                        &mut iterations,
+                    ) {
+                        continue;
+                    }
+                    if let Some(error) = first_refusal {
+                        return Err(error);
+                    }
+                    return Err(self.not_converged(nodes, unknowns, residual, iterations, open));
+                }
                 if iterations >= self.config.max_iterations {
                     let l2 = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
                     let linf = residual.iter().fold(0.0_f64, |acc, &r| acc.max(r.abs()));
