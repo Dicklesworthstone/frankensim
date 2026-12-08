@@ -2325,10 +2325,24 @@ impl SystemBuilder {
         let mut input_label = vec![String::new(); inputs];
         let mut input_is_temperature = vec![false; inputs];
         let mut input_is_energy_rate = vec![false; inputs];
+        // For 3-D spatial power ports (`force`/`velocity`, `torque`/`omega`),
+        // SO(3) frame rotation mixes all three components, so each component
+        // carries `O(eps)` roundoff of the whole vector's norm rather than of
+        // that single component alone (which vanishes at zero crossings).
+        let mut input_vec_range: Vec<(usize, usize)> = (0..inputs).map(|i| (i, i + 1)).collect();
         for node in 0..count {
             for (port, spec) in self.nodes[node].ports().iter().enumerate() {
                 let reference = PortRef { node, port };
-                for (offset, index) in input_of(reference).enumerate() {
+                let range = input_of(reference);
+                let is_spatial_vec3 = range.len() == 3
+                    && matches!(
+                        spec.carrier(),
+                        Carrier::Power(
+                            fs_ports::PortKind::MechanicalForceVelocity
+                                | fs_ports::PortKind::RotationalTorqueAngularVelocity
+                        )
+                    );
+                for (offset, index) in range.clone().enumerate() {
                     if spec.carrier() == Carrier::Signal {
                         signal_inputs.push(index);
                     } else {
@@ -2342,6 +2356,9 @@ impl SystemBuilder {
                         (Carrier::Stream, PortRole::FlowIn) => offset == STREAM_ENTHALPY_RATE,
                         _ => false,
                     };
+                    if is_spatial_vec3 {
+                        input_vec_range[index] = (range.start, range.end);
+                    }
                 }
             }
         }
@@ -2645,6 +2662,7 @@ impl SystemBuilder {
             input_label,
             input_is_temperature,
             input_is_energy_rate,
+            input_vec_range,
             group_count,
             inputs: vec![0.0; inputs],
             outputs: vec![0.0; outputs],
@@ -3502,6 +3520,7 @@ pub struct System {
     /// storage: energy per second, made by other components from products
     /// of their efforts and flows.
     input_is_energy_rate: Vec<bool>,
+    input_vec_range: Vec<(usize, usize)>,
     group_count: usize,
     inputs: Vec<f64>,
     outputs: Vec<f64>,
@@ -4789,6 +4808,16 @@ impl System {
         }
     }
 
+    #[inline]
+    fn input_rounding_scale(&self, index: usize) -> f64 {
+        let (start, end) = self.input_vec_range[index];
+        let mut max_abs = self.inputs[index].abs();
+        for &v in &self.inputs[start..end] {
+            max_abs = max_abs.max(v.abs());
+        }
+        max_abs
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn carried_beyond(
         &self,
@@ -4807,7 +4836,7 @@ impl System {
         if !floor_precomputed {
             floor.fill(0.0);
             for &(row, column, through) in slopes {
-                floor[row] += (through * self.inputs[unknowns[column]]).abs();
+                floor[row] += through.abs() * self.input_rounding_scale(unknowns[column]);
             }
         }
         let mut any_above = false;
@@ -5335,7 +5364,7 @@ impl System {
                 // (when a wire moved away from zero).
                 floor.fill(0.0);
                 for &(row, column, through) in slopes.iter() {
-                    floor[row] += (through * self.inputs[unknowns[column]]).abs();
+                    floor[row] += through.abs() * self.input_rounding_scale(unknowns[column]);
                 }
                 for (r, &cur) in rounding.iter_mut().zip(floor.iter()) {
                     *r = r.max(cur);
@@ -5533,7 +5562,7 @@ impl System {
                 // does not converge and the next iteration derives them.
                 kept_used = true;
                 for &(row, column, through) in slopes.iter() {
-                    rounding[row] += (through * self.inputs[unknowns[column]]).abs();
+                    rounding[row] += through.abs() * self.input_rounding_scale(unknowns[column]);
                 }
             } else {
                 *kept_dt_s = f64::NAN;
@@ -5595,14 +5624,14 @@ impl System {
                             for &r_idx in active_ids {
                                 let (row, offset, slope) = readers[r_idx];
                                 let through = slope * self.scratch_outputs[offset];
-                                rounding[row] += (through * self.inputs[index]).abs();
+                                rounding[row] += through.abs() * self.input_rounding_scale(index);
                                 slopes.push((row, column, through));
                             }
                         } else if keep_neighbors {
                             for &r_idx in active_ids {
                                 let (row, offset, slope) = readers[r_idx];
                                 let through = slope * self.scratch_outputs[offset];
-                                rounding[row] += (through * self.inputs[index]).abs();
+                                rounding[row] += through.abs() * self.input_rounding_scale(index);
                                 slopes.push((row, column, through));
                             }
                         } else {
@@ -5612,7 +5641,7 @@ impl System {
                                 let (row, offset, slope) = readers[r_idx];
                                 let through = slope * self.scratch_outputs[offset];
                                 line_condensed.subtract(slot, through);
-                                rounding[row] += (through * self.inputs[index]).abs();
+                                rounding[row] += through.abs() * self.input_rounding_scale(index);
                                 slopes.push((row, column, through));
                             }
                         }
@@ -5641,7 +5670,7 @@ impl System {
                         condensed.set_slot(slot, base);
                     }
                     for &(row, col, through) in slopes.iter() {
-                        rounding[row] += (through * self.inputs[unknowns[col]]).abs();
+                        rounding[row] += through.abs() * self.input_rounding_scale(unknowns[col]);
                     }
                     for (d_idx, &column) in dynamic_cols.iter().enumerate() {
                         let index = unknowns[column];
@@ -5661,7 +5690,7 @@ impl System {
                             let (row, offset, slope) = readers[r_idx];
                             let through = slope * self.scratch_outputs[offset];
                             condensed.subtract(slot, through);
-                            rounding[row] += (through * self.inputs[index]).abs();
+                            rounding[row] += through.abs() * self.input_rounding_scale(index);
                             slopes.push((row, column, through));
                         }
                     }
@@ -5714,7 +5743,7 @@ impl System {
                         slopes.push((row, column, through));
                     }
                     for &(row, col, through) in slopes.iter() {
-                        rounding[row] += (through * self.inputs[unknowns[col]]).abs();
+                        rounding[row] += through.abs() * self.input_rounding_scale(unknowns[col]);
                     }
                     if !condensed.factor() {
                         if watchdog_steps > 0 {
@@ -5757,7 +5786,7 @@ impl System {
                                 let (row, offset, slope) = readers[col_active_readers[e]];
                                 let through = slope * cached[offset];
                                 condensed.subtract(slots[e], through);
-                                rounding[row] += (through * self.inputs[index]).abs();
+                                rounding[row] += through.abs() * self.input_rounding_scale(index);
                                 slopes.push((row, column, through));
                             }
                             continue;
@@ -5802,7 +5831,7 @@ impl System {
                             let (row, offset, slope) = readers[col_active_readers[e]];
                             let through = slope * self.scratch_outputs[offset];
                             condensed.subtract(slots[e], through);
-                            rounding[row] += (through * self.inputs[index]).abs();
+                            rounding[row] += through.abs() * self.input_rounding_scale(index);
                             slopes.push((row, column, through));
                         }
                     }

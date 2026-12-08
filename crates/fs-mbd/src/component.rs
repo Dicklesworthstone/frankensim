@@ -8,8 +8,11 @@
 //! Ports, both receiving effort:
 //!
 //! - `force`: world-frame force on the centre of mass [N], three components.
-//!   It returns the mean centre-of-mass velocity of the step, `(x1 - x0) / dt`
-//!   [m/s], which is the displacement the integrator pairs with a held force.
+//!   It returns the midpoint centre-of-mass velocity `(v0 + v1) / 2` [m/s]
+//!   (translation-invariant: avoids `ulp(x) / dt` quantization at large world
+//!   coordinates and matches `PortTangent`'s exact `dt / (2 m)` slope). Any
+//!   coordinate-rounding work difference `F . (dt * v_mid - (x1 - x0))` is
+//!   folded into `numerical_loss_j` alongside the integrator's residual.
 //! - `torque`: body-frame torque [N m], three components. It returns the mean
 //!   body angular velocity `(omega0 + omega1) / 2` [rad/s], which is the
 //!   angular increment the midpoint step pairs with a held torque.
@@ -368,6 +371,9 @@ impl Component for RigidBody {
 
         let start = components(old.pose().position_world());
         let end = components(after.pose().position_world());
+        let inv_mass = 1.0 / self.properties.mass();
+        let vel_before = components(old.linear_momentum_world().scale(inv_mass));
+        let vel_after = components(after.linear_momentum_world().scale(inv_mass));
         let omega_before = components(
             self.properties
                 .angular_velocity_body(old.angular_momentum_body()),
@@ -377,11 +383,18 @@ impl Component for RigidBody {
                 .angular_velocity_body(after.angular_momentum_body()),
         );
         let (mut force_sq, mut velocity_sq, mut torque_sq, mut omega_sq) = (0.0_f64, 0.0, 0.0, 0.0);
+        let mut pos_round_work_j = 0.0_f64;
+        let mut force_pos_j = 0.0_f64;
         for axis in 0..3 {
-            let velocity = (end[axis] - start[axis]) / dt_s;
+            // Translation-invariant midpoint velocity avoids `ulp(x) / dt` quantization
+            // at nonzero world positions (e.g. flight bodies at altitude) and matches
+            // `PortTangent`'s exact `dt / (2 m)` slope.
+            let velocity = 0.5 * (vel_before[axis] + vel_after[axis]);
             let omega = 0.5 * (omega_before[axis] + omega_after[axis]);
             outputs[axis] = velocity;
             outputs[3 + axis] = omega;
+            pos_round_work_j += inputs[axis] * (velocity * dt_s - (end[axis] - start[axis]));
+            force_pos_j += inputs[axis].abs() * (start[axis].abs() + end[axis].abs());
             force_sq += inputs[axis] * inputs[axis];
             velocity_sq += velocity * velocity;
             torque_sq += inputs[3 + axis] * inputs[3 + axis];
@@ -409,6 +422,7 @@ impl Component for RigidBody {
             + after_energy.rotational_kinetic_energy
             + potential_terms_j(gravity, self.properties, after);
         let scale_j = paired_j
+            + force_pos_j
             + stored_terms_j
             + work.kinetic_energy_change_j.abs()
             + work.gravitational_potential_energy_change_j.abs()
@@ -416,9 +430,9 @@ impl Component for RigidBody {
         Ok(Proposal::Step(Receipt {
             stored_change_j: work.mechanical_energy_change_j,
             dissipated_j: 0.0,
-            // The residual is `delta(K + V) - applied work`; a positive value
-            // is energy the integrator created.
-            numerical_loss_j: -work.work_energy_residual_j,
+            // `work_energy_residual_j = delta(K + V) - F.(x1 - x0) - tau_work`;
+            // adding `F.(dt*v_mid - (x1 - x0))` balances the midpoint wire work exactly.
+            numerical_loss_j: pos_round_work_j - work.work_energy_residual_j,
             entropy_generated_j_per_k: 0.0,
             energy_tolerance_j: 64.0 * f64::EPSILON * scale_j + f64::MIN_POSITIVE,
             residual: 0.0,

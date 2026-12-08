@@ -1721,29 +1721,63 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
     }
 }
 
-impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
+#[derive(Default)]
+struct JvpScratch {
+    ws: Option<LiftingSurfaceWorkspace>,
+    dv_loc_s: Vec<[f64; 3]>,
+    dv_eff: Vec<f64>,
+    dspeed_s: Vec<f64>,
+    da_eff_fixed: Vec<f64>,
+    dre: Vec<f64>,
+    rhs_ift: Vec<f64>,
+    dgamma_s: Vec<f64>,
+    dgamma_p: Vec<f64>,
+}
+
+impl JvpScratch {
+    fn ensure_size(&mut self, n_p: usize, n_s: usize) -> Result<(), LiftingSurfaceError> {
+        match &mut self.ws {
+            Some(ws) => ws.ensure_size(n_p, n_s)?,
+            slot => *slot = Some(LiftingSurfaceWorkspace::new(n_p, n_s)?),
+        }
+        if self.dv_loc_s.len() != n_s {
+            self.dv_loc_s.resize(n_s, [0.0; 3]);
+            self.dv_eff.resize(n_s, 0.0);
+            self.dspeed_s.resize(n_s, 0.0);
+            self.da_eff_fixed.resize(n_s, 0.0);
+            self.dre.resize(n_s, 0.0);
+            self.rhs_ift.resize(n_s, 0.0);
+            self.dgamma_s.resize(n_s, 0.0);
+        }
+        if self.dgamma_p.len() != n_p {
+            self.dgamma_p.resize(n_p, 0.0);
+        }
+        Ok(())
+    }
+}
+
+std::thread_local! {
+    static JVP_SCRATCH: core::cell::RefCell<JvpScratch> =
+        core::cell::RefCell::new(JvpScratch::default());
+}
+
+impl<S: SectionModel> LiftingSurfaceComponent<S> {
     #[allow(clippy::too_many_lines)]
-    fn jvp(
+    fn jvp_into(
         &self,
-        old: &Self::State,
+        old: &LiftingSurfaceState,
         dt_s: f64,
         inputs: &[f64],
         d_inputs: &[f64],
         d_outputs: &mut [f64],
+        scratch: &mut JvpScratch,
         cx: &Cx<'_>,
-    ) -> Result<(), Self::Error> {
-        if d_inputs.len() != self.expected_input_len() || d_outputs.len() != 14 {
-            return Err(LiftingSurfaceError::Invalid(
-                "unexpected tangent vector length",
-            ));
-        }
-        if !d_inputs.iter().all(|v| v.is_finite()) {
-            return Err(LiftingSurfaceError::NonFinite);
-        }
+    ) -> Result<(), LiftingSurfaceError> {
         let n_s = self.strips.len();
         let n_p = self.panels.len();
-        let mut ws = LiftingSurfaceWorkspace::new(n_p, n_s)?;
-        let summary = self.evaluate_into(old, dt_s, inputs, &mut ws, cx)?;
+        scratch.ensure_size(n_p, n_s)?;
+        let ws = scratch.ws.as_mut().expect("workspace sized above");
+        let summary = self.evaluate_into(old, dt_s, inputs, ws, cx)?;
 
         // 1. Input tangent -> (dv_rel_w, domega_b, dq_mid, dv_rel_b).
         let dv_mid_w = [-d_inputs[0], -d_inputs[1], -d_inputs[2]];
@@ -1757,12 +1791,14 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         let dv_rel_b = quat_rotate_w2b_jvp(summary.q_mid, dq_mid, summary.v_rel_w, dv_rel_w);
 
         // 2. Strip kinematics & partial residual tangent dR/dp · d_inputs at fixed Gamma.
-        let mut dv_loc_s = vec![[0.0_f64; 3]; n_s];
-        let mut dv_eff = vec![0.0_f64; n_s];
-        let mut dspeed_s = vec![0.0_f64; n_s];
-        let mut da_eff_fixed = vec![0.0_f64; n_s];
-        let mut dre = vec![0.0_f64; n_s];
-        let mut rhs_ift = vec![0.0_f64; n_s];
+        let dv_loc_s = &mut scratch.dv_loc_s[..n_s];
+        let dv_eff = &mut scratch.dv_eff[..n_s];
+        let dspeed_s = &mut scratch.dspeed_s[..n_s];
+        let da_eff_fixed = &mut scratch.da_eff_fixed[..n_s];
+        let dre = &mut scratch.dre[..n_s];
+        let rhs_ift = &mut scratch.rhs_ift[..n_s];
+        let dgamma_s = &mut scratch.dgamma_s[..n_s];
+        let dgamma_p = &mut scratch.dgamma_p[..n_p];
         let inv_mu = 1.0 / self.mu_pa_s;
 
         for s in 0..n_s {
@@ -1807,15 +1843,13 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         ws.lu_strip
             .factor(&ws.jac)
             .map_err(|_| LiftingSurfaceError::NewtonFailed("singular IFT Jacobian in jvp"))?;
-        let mut dgamma_s = vec![0.0_f64; n_s];
         ws.lu_strip
-            .solve_factored_into(&rhs_ift, &mut dgamma_s)
+            .solve_factored_into(rhs_ift, dgamma_s)
             .map_err(|_| {
                 LiftingSurfaceError::NewtonFailed("IFT back-substitution failed in jvp")
             })?;
 
         // 4. Differentiate panel circulation, Kutta–Joukowski forces, profile drag, moments.
-        let mut dgamma_p = vec![0.0_f64; n_p];
         for (i, pg) in self.panels.iter().enumerate() {
             dgamma_p[i] = dgamma_s[pg.strip] * pg.row_ratio;
         }
@@ -1936,6 +1970,36 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
             return Err(LiftingSurfaceError::NonFinite);
         }
         Ok(())
+    }
+}
+
+impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
+    fn jvp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        if d_inputs.len() != self.expected_input_len() || d_outputs.len() != 14 {
+            return Err(LiftingSurfaceError::Invalid(
+                "unexpected tangent vector length",
+            ));
+        }
+        if !d_inputs.iter().all(|v| v.is_finite()) {
+            return Err(LiftingSurfaceError::NonFinite);
+        }
+        // Pure thread-local workspace reuse keeps warm kernel Jacobian columns allocation-free.
+        JVP_SCRATCH.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                self.jvp_into(old, dt_s, inputs, d_inputs, d_outputs, &mut guard, cx)
+            } else {
+                let mut fallback = JvpScratch::default();
+                self.jvp_into(old, dt_s, inputs, d_inputs, d_outputs, &mut fallback, cx)
+            }
+        })
     }
 
     #[allow(clippy::too_many_lines)]
