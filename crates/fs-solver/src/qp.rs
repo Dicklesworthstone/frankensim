@@ -104,7 +104,7 @@ const PIVOTTOL: f64 = 1e-10; // relative squared pivot of a dependent constraint
 const MINPIVOT: f64 = 1e-14; // smallest relative squared pivot
 const DIRTOL: f64 = 1e-10; // relative component of a direction that is rounding error
 const SINGTOL: f64 = 1e-6; // relative squared pivot of a singular Hessian
-const PROX: f64 = 1e-4; // relative weight of the proximal term (reference: 1e-6)
+const PROX: f64 = 1e-6; // relative weight of the proximal term (matches MuJoCo reference: 1e-6)
 const REFINE_STEPS: usize = 3; // iterative-refinement steps per active-set pass
 const LPSHRINK: f64 = 0.1; // LP weight factor after a round with no working-set change
 const LPSHRINKMIN: f64 = 1e-6; // smallest cumulative LP weight factor
@@ -137,6 +137,73 @@ const fn is_yield(state: i8) -> bool {
 
 const fn is_held(state: i8) -> bool {
     state == HELD || state == HELD_LOWER
+}
+
+/// Tunable singularity and proximal-regularization options for [`solve_qp_configured`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QpOptions {
+    /// Relative squared pivot threshold below which `H` is treated as singular
+    /// and solved via proximal iteration (default `1e-6`).
+    pub singular_tol: f64,
+    /// Relative proximal regularization weight `prox = proximal_weight * hmax`
+    /// applied when `H` is rank-deficient or ill-conditioned (default `1e-6`,
+    /// matching MuJoCo's `mju_QP` reference).
+    pub proximal_weight: f64,
+    /// Maximum number of outer proximal re-centering rounds (default `60`).
+    pub proximal_rounds: usize,
+}
+
+impl Default for QpOptions {
+    fn default() -> Self {
+        Self::mujoco_reference()
+    }
+}
+
+impl QpOptions {
+    /// MuJoCo `mju_QP` reference tolerances (`singular_tol = 1e-6`, `proximal_weight = 1e-6`,
+    /// `proximal_rounds = 60`).
+    #[must_use]
+    pub const fn mujoco_reference() -> Self {
+        Self {
+            singular_tol: SINGTOL,
+            proximal_weight: PROX,
+            proximal_rounds: PROXITER,
+        }
+    }
+
+    /// Higher-damping proximal preset (`proximal_weight = 1e-4`) for severely
+    /// rank-deficient tasks that prefer fewer outer proximal rounds over initial
+    /// Hessian tightness.
+    #[must_use]
+    pub const fn conservative() -> Self {
+        Self {
+            singular_tol: SINGTOL,
+            proximal_weight: 1e-4,
+            proximal_rounds: PROXITER,
+        }
+    }
+
+    fn validate(self) -> Result<(), QpError> {
+        if !self.singular_tol.is_finite() || self.singular_tol <= 0.0 {
+            return Err(QpError::InvalidOptions {
+                field: "singular_tol",
+                value: self.singular_tol,
+            });
+        }
+        if !self.proximal_weight.is_finite() || self.proximal_weight <= 0.0 {
+            return Err(QpError::InvalidOptions {
+                field: "proximal_weight",
+                value: self.proximal_weight,
+            });
+        }
+        if self.proximal_rounds == 0 {
+            return Err(QpError::InvalidOptions {
+                field: "proximal_rounds",
+                value: 0.0,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Borrowed dense QP data. Build with [`QpProblem::new`] and the chained
@@ -490,6 +557,13 @@ pub enum QpError {
         /// Supplied compliance.
         compliance: f64,
     },
+    /// Solver tolerance or round limit in [`QpOptions`] is non-finite or non-positive.
+    InvalidOptions {
+        /// The offending option field.
+        field: &'static str,
+        /// Supplied value.
+        value: f64,
+    },
 }
 
 impl core::fmt::Display for QpError {
@@ -635,9 +709,25 @@ pub fn solve_qp<'w>(
     start: QpStart,
     cx: &Cx<'_>,
 ) -> Result<QpReport<'w>, QpError> {
+    solve_qp_configured(problem, workspace, start, QpOptions::default(), cx)
+}
+
+/// Solve the dense convex QP `problem` in `workspace` using explicit [`QpOptions`].
+///
+/// Behaves identically to [`solve_qp`] while allowing callers to tune
+/// `singular_tol`, `proximal_weight`, and `proximal_rounds` without manually
+/// inflating the Hessian diagonal.
+pub fn solve_qp_configured<'w>(
+    problem: &QpProblem<'_>,
+    workspace: &'w mut QpWorkspace,
+    start: QpStart,
+    options: QpOptions,
+    cx: &Cx<'_>,
+) -> Result<QpReport<'w>, QpError> {
+    options.validate()?;
     let view = validate(problem, workspace)?;
     let run = {
-        let mut engine = Engine::new(view, &mut *workspace);
+        let mut engine = Engine::new(view, &mut *workspace, options);
         let curvature = engine.factorize()?;
         engine.run(start, curvature, cx)
     };
@@ -1064,6 +1154,7 @@ struct RunOutcome {
 struct Engine<'p, 'w> {
     p: View<'p>,
     w: &'w mut QpWorkspace,
+    opts: QpOptions,
     n: usize,
     nc: usize,
     kmax: usize,
@@ -1076,11 +1167,12 @@ struct Engine<'p, 'w> {
 }
 
 impl<'p, 'w> Engine<'p, 'w> {
-    fn new(p: View<'p>, w: &'w mut QpWorkspace) -> Self {
+    fn new(p: View<'p>, w: &'w mut QpWorkspace, opts: QpOptions) -> Self {
         let nc = p.n + p.m;
         Self {
             p,
             w,
+            opts,
             n: p.n,
             nc,
             kmax: nc,
@@ -1108,7 +1200,7 @@ impl<'p, 'w> Engine<'p, 'w> {
             linear = linear && h[i * n..=i * n + i].iter().all(|&v| v == 0.0);
         }
         let mut rank = if hmax > 0.0 {
-            chol_factor(l, n, SINGTOL * hmax)
+            chol_factor(l, n, self.opts.singular_tol * hmax)
         } else {
             0
         };
@@ -1116,7 +1208,7 @@ impl<'p, 'w> Engine<'p, 'w> {
         // Singular H, or a pivot below the proximal weight: add a proximal
         // term, iterated to convergence.
         if rank < n && hmax > 0.0 {
-            self.prox = PROX * hmax;
+            self.prox = self.opts.proximal_weight * hmax;
             for i in 0..n {
                 for j in 0..=i {
                     l[i * n + j] = h[i * n + j];
@@ -1961,7 +2053,7 @@ impl<'p, 'w> Engine<'p, 'w> {
                         }
                         _ => {
                             prox_iter += 1;
-                            if prox_iter >= PROXITER {
+                            if prox_iter >= self.opts.proximal_rounds {
                                 // Round limit: accept a slowly converging sequence.
                                 if self.prox * change > PROXSLOW * scale {
                                     break;

@@ -9,7 +9,8 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode};
 
 use super::ConstraintActivity::{AtLower, AtUpper, Inactive, YieldingLower, YieldingUpper};
 use super::{
-    ConstraintActivity, QpError, QpProblem, QpResiduals, QpStart, QpStatus, QpWorkspace, solve_qp,
+    ConstraintActivity, QpError, QpOptions, QpProblem, QpResiduals, QpStart, QpStatus, QpWorkspace,
+    solve_qp, solve_qp_configured,
 };
 
 /// A malformation applied to a well-formed problem.
@@ -1239,4 +1240,63 @@ fn qp_absent_bounds_follow_the_reference_threshold() {
     assert_certified(&s, "absent");
     assert_eq!(s.active_count, 0);
     assert_near(&s.x, &[3.0, -4.0], 1e-15, "x");
+}
+
+#[test]
+fn qp_options_default_mujoco_prox_and_validation() {
+    assert_eq!(QpOptions::default(), QpOptions::mujoco_reference());
+    assert_eq!(QpOptions::default().proximal_weight, 1e-6);
+    assert_eq!(QpOptions::conservative().proximal_weight, 1e-4);
+
+    // Rank-deficient PSD Hessian: min 0.5*(x0 + x1)^2 - (x0 + x1) - 0.1*x1 s.t. 0 <= x <= 2.
+    let mut q = Owned::new(2, 0);
+    q.h = vec![1.0, 1.0, 1.0, 1.0];
+    q.g = vec![-1.0, -1.1];
+    q.lower = vec![0.0, 0.0];
+    q.upper = vec![2.0, 2.0];
+    let mut ws = QpWorkspace::new(2, 0).expect("workspace");
+    let pool = ArenaPool::new(ArenaConfig::default());
+    let gate = CancelGate::new_clock_free();
+    pool.scope(|arena| {
+        let cx = Cx::new(
+            &gate,
+            arena,
+            exec_key(),
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        );
+        let r_ref = solve_qp_configured(
+            &q.problem(),
+            &mut ws,
+            QpStart::Cold,
+            QpOptions::mujoco_reference(),
+            &cx,
+        )
+        .expect("ref solve");
+        assert!(r_ref.is_optimal());
+        assert_near(r_ref.solution, &[0.0, 1.1], 1e-10, "psd mujoco_reference");
+
+        let r_cons = solve_qp_configured(
+            &q.problem(),
+            &mut ws,
+            QpStart::Cold,
+            QpOptions::conservative(),
+            &cx,
+        )
+        .expect("conservative solve");
+        assert!(r_cons.is_optimal());
+        assert_near(r_cons.solution, &[0.0, 1.1], 1e-10, "psd conservative");
+
+        let bad = QpOptions {
+            proximal_weight: 0.0,
+            ..QpOptions::default()
+        };
+        assert!(matches!(
+            solve_qp_configured(&q.problem(), &mut ws, QpStart::Cold, bad, &cx),
+            Err(QpError::InvalidOptions {
+                field: "proximal_weight",
+                ..
+            })
+        ));
+    });
 }
