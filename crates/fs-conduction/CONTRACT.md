@@ -6631,6 +6631,21 @@ contact were added).
 
 ## The card's enthalpy body behind heat ports
 
+`EnthalpyBody::owned` retains its mesh, boundary, conductivity and original
+caloric chart for a static system node, sharing the mesh with the native
+owner through `Arc`. `EnthalpyBackwardEuler::uniform_owned` provides the same
+owned geometry/chart seam to native consumers. Both uniform constructors
+assemble reference nodal masses once through the same quadrature. Borrowed
+constructors retain their existing equations and storage. Retained backward
+Euler and SDIRK2 linearizations keep an owned mesh handle when necessary, so
+their derivatives remain valid after the original solver is dropped.
+
+Both heat bodies expose an admitted `HeatTrace` view. Its mapped contact
+uses the existing overlap quadrature and resistance law independently of
+whether either body's stored field is temperature or specific enthalpy.
+Mean and volume ports expose no trace. The original conduction-body mapped
+contact method delegates to this same geometry path.
+
 `component::EnthalpyBody` (feature `component`) puts one
 `EnthalpyBackwardEuler` owner behind the heat ports of a `ConductionBody`.
 Each named region is a `PatchPort::Mean` or `PatchPort::Trace` port, and its

@@ -355,14 +355,15 @@ impl<'a, 'm, 'c> PreparedSpatialInterference<'a, 'm, 'c> {
                 .map_err(source_error)?
                 .integral_dd();
         }
-        let source_ripple_bound_j = spatial_ripple_bound(cx, self.storage.mesh, &ripple_j_m3)?;
+        let source_ripple_bound_j = spatial_ripple_bound(cx, self.storage.mesh(), &ripple_j_m3)?;
         if source_ripple_bound_j > controls.maximum_source_ripple_j {
             return Err(SpatialInterferenceError::SourceRipple {
                 bound_j: source_ripple_bound_j,
                 tolerance_j: controls.maximum_source_ripple_j,
             });
         }
-        let (source_load_j, source_j) = integrate_p1_source(cx, self.storage.mesh, &density_j_m3)?;
+        let (source_load_j, source_j) =
+            integrate_p1_source(cx, self.storage.mesh(), &density_j_m3)?;
         let context = StepContext {
             storage: self.storage,
             cx,
@@ -651,7 +652,7 @@ fn finish_interval(
     }
     let dofs = DofMap::new_allow_fully_prescribed(context.problem.boundary, h.len())?;
     let (boundary, robin_fluxes) = energy_balance(
-        context.storage.mesh,
+        context.storage.mesh(),
         context.problem.boundary,
         context.problem.source,
         &system,
@@ -706,4 +707,3 @@ fn finish_interval(
         newton,
     })
 }
-

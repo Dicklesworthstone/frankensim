@@ -316,7 +316,7 @@ fn evaluate(
     }
     let dofs = DofMap::new_allow_fully_prescribed(context.problem.boundary, h.len())?;
     let (boundary, robin_fluxes) = energy_balance(
-        context.storage.mesh,
+        context.storage.mesh(),
         context.problem.boundary,
         context.problem.source,
         &system,

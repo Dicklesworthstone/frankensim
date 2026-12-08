@@ -91,7 +91,7 @@ pub(super) fn pointwise<'a>(
             PointwiseBoundary::Enclosure(owner)
         }
         EnthalpyRadiation::MaterialAmbient(owner) => {
-            if !std::ptr::eq(storage.mesh, problem.mesh)
+            if !std::ptr::eq(storage.mesh(), problem.mesh)
                 || !owner.matches(problem.mesh, problem.boundary)
                 || !owner.matches_curves(cx, |v| storage.curve_for_vertex(v))?
             {
@@ -102,7 +102,7 @@ pub(super) fn pointwise<'a>(
             PointwiseBoundary::MaterialAmbient(owner)
         }
         EnthalpyRadiation::MaterialEnclosure(owner) => {
-            if !std::ptr::eq(storage.mesh, problem.mesh)
+            if !std::ptr::eq(storage.mesh(), problem.mesh)
                 || !owner.matches(problem.mesh, problem.boundary)
                 || !owner.matches_curves(cx, |v| storage.curve_for_vertex(v))?
             {

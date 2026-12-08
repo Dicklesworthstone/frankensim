@@ -21,13 +21,17 @@
 // Exact float comparisons here assert bitwise agreement with the owner.
 #![allow(clippy::float_cmp)]
 
+use std::sync::Arc;
+
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_conduction::component::{EnthalpyBody, PatchPort};
 use fs_conduction::fixtures::{box_grid, on_box_face};
 use fs_conduction::material::LiquidMassFractionConductivity;
+use fs_conduction::transient::enthalpy::heterogeneous::EnthalpyRadiation;
 use fs_conduction::transient::enthalpy::material::{
     ExactMaterialEnthalpySource, MaterialEnthalpyTransport,
 };
+use fs_conduction::transient::enthalpy::sdirk::EnthalpySdirk2Input;
 use fs_conduction::transient::enthalpy::{
     EnthalpyBackwardEuler, EnthalpyBudget, EnthalpyStepConfig,
 };
@@ -191,8 +195,12 @@ struct Parts {
 }
 
 fn mesh() -> &'static ConductionMesh {
+    leak(owned_mesh())
+}
+
+fn owned_mesh() -> ConductionMesh {
     let (complex, positions) = box_grid([3, 2, 2], [LENGTH_M, 0.02, 0.02]);
-    leak(ConductionMesh::new(complex, positions).unwrap())
+    ConductionMesh::new(complex, positions).unwrap()
 }
 
 /// Two end faces, `left` (x = 0) and `right` (x = L), each with its own
@@ -532,6 +540,226 @@ fn mixed_enthalpy_volume_and_boundary_inputs_match_the_native_source_owner() {
         let floor = (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / (12.0 * f64::EPSILON.cbrt());
         check_port_tangent(&body, &case, 1.0e-6, floor, cx).unwrap();
         check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx).unwrap();
+    });
+}
+
+#[test]
+fn owned_enthalpy_body_preserves_exact_calorics_ports_and_a_static_system_node() {
+    use fs_ports::component::PortTangent;
+
+    with_cx(|cx| {
+        let parts = parts();
+        let ports = [PatchPort::Volume("bulk"), PatchPort::Mean("right")];
+        let borrowed = EnthalpyBody::new(
+            solver(cx, parts),
+            problem(parts),
+            &ports,
+            config(),
+            adjoint(),
+        )
+        .unwrap();
+        // These construction values leave scope before any proposal or kernel step.
+        let owned: EnthalpyBody<'static, 'static> = {
+            let mesh = owned_mesh();
+            let boundary = parts.boundary.clone();
+            let material = parts.transport.conductivity().clone();
+            let curve = parts.transport.caloric().curve().clone();
+            EnthalpyBody::owned(
+                cx,
+                mesh,
+                boundary,
+                material,
+                curve,
+                parts.transport.reference_density_kg_m3(),
+                &ports,
+                config(),
+                adjoint(),
+            )
+            .unwrap()
+        };
+        assert_eq!(owned.vertex_count(), parts.mesh.vertex_count());
+        assert_eq!(
+            owned.reference_nodal_masses_kg(),
+            borrowed.reference_nodal_masses_kg()
+        );
+        assert_eq!(
+            owned.phase_curve().sensible_heat_capacities_on_interval(0),
+            Some([450.0, 550.0])
+        );
+        let (mut own_identity, mut borrowed_identity) = (Vec::new(), Vec::new());
+        owned.identity_words(&mut own_identity);
+        borrowed.identity_words(&mut borrowed_identity);
+        assert!(!own_identity.is_empty());
+        assert_eq!(own_identity, borrowed_identity);
+
+        let old = initial(parts);
+        let inputs = [12.0, 3.0];
+        let dt = 0.5;
+        let evaluate = |body: &EnthalpyBody<'_, '_>| {
+            let (mut end, mut outputs) = (Vec::new(), [0.0; 2]);
+            let proposal = body
+                .propose(&old, dt, &inputs, &mut end, &mut outputs, cx)
+                .unwrap();
+            assert!(matches!(proposal, Proposal::Step(_)));
+            (proposal, end, outputs)
+        };
+        let result = evaluate(&owned);
+        assert_eq!(result, evaluate(&borrowed));
+        let (_, end, outputs) = result;
+        let heat = owned.stored_energy_j(&end).unwrap() - owned.stored_energy_j(&old).unwrap();
+        assert!((heat - dt * 15.0).abs() <= ENERGY_TOLERANCE_J);
+        let temperatures: Vec<_> = end.iter().copied().map(t_of).collect();
+        assert!((outputs[0] - volume_mean(parts, &temperatures)).abs() < 1.0e-9);
+        assert!((outputs[1] - patch_mean_k(parts, &end, LENGTH_M)).abs() < 1.0e-9);
+        let (mut own_words, mut borrowed_words) = (Vec::new(), Vec::new());
+        assert!(owned.encode_state(&end, &mut own_words));
+        assert!(borrowed.encode_state(&end, &mut borrowed_words));
+        assert_eq!(own_words, borrowed_words);
+        assert_eq!(owned.decode_state(&borrowed_words), Some(end.clone()));
+        assert_eq!(borrowed.decode_state(&own_words), Some(end.clone()));
+
+        let (mut own_tangent, mut borrowed_tangent) = ([0.0; 2], [0.0; 2]);
+        owned
+            .jvp(&old, dt, &inputs, &[0.25, -0.5], &mut own_tangent, cx)
+            .unwrap();
+        borrowed
+            .jvp(&old, dt, &inputs, &[0.25, -0.5], &mut borrowed_tangent, cx)
+            .unwrap();
+        assert_eq!(own_tangent, borrowed_tangent);
+        let stale = vec![h_of(400.0); old.len()];
+        let case = Case {
+            state: &old,
+            stale: &stale,
+            dt_s: dt,
+            inputs: &inputs,
+        };
+        let floor = (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / (12.0 * f64::EPSILON.cbrt());
+        check_port_tangent(&owned, &case, 1.0e-6, floor, cx).unwrap();
+        check_stage_residual(&owned, &case, &end, 1.0e-6, 1.0e-8, cx).unwrap();
+
+        let (mut system, node) = {
+            let mut builder = SystemBuilder::new();
+            let node = builder.add_with_tangent("owned", owned, old).unwrap();
+            let mut heat_ports = Vec::new();
+            for (name, power) in [("bulk", inputs[0]), ("right", inputs[1])] {
+                let heater = builder
+                    .add_with_tangent(
+                        name,
+                        Heater::new(Waveform::constant(power).unwrap()).unwrap(),
+                        SourceAccount::default(),
+                    )
+                    .unwrap();
+                let heat = builder.port(heater, "heat").unwrap();
+                builder
+                    .bond(builder.port(node, name).unwrap(), heat)
+                    .unwrap();
+                heat_ports.push(heat);
+            }
+            let mut system = builder.seal().unwrap();
+            for heat in heat_ports {
+                assert!(system.guess(heat, &[330.0]));
+            }
+            (system, node)
+        };
+        system.step(dt, cx).unwrap();
+        assert_eq!(system.state::<Vec<f64>>(node), Some(&end));
+        // The two heater accounts supply the heat inside this closed system.
+        assert!(system.ledger().boundary_energy_in_j().abs() < 1.0e-12);
+        assert!(system.ledger().energy_residual_j().abs() <= ENERGY_TOLERANCE_J);
+    });
+}
+
+#[test]
+fn owned_enthalpy_retained_be_and_sdirk_adjoints_outlive_and_release_their_solver_mesh() {
+    fn input(problem: ConductionProblem<'_>) -> EnthalpySdirk2Input<'_> {
+        EnthalpySdirk2Input {
+            problem,
+            interfaces: None,
+            radiation: EnthalpyRadiation::None,
+            contacts: None,
+        }
+    }
+    with_cx(|cx| {
+        let parts = parts();
+        let old = initial(parts);
+        let dt = 0.5;
+        let reference = solver(cx, parts);
+        let expected_be = reference
+            .linearize_step(cx, problem(parts), None, &old, dt, config())
+            .unwrap();
+        let expected_sdirk = reference
+            .linearize_sdirk2(cx, [input(problem(parts)); 2], &old, dt, config(), 0)
+            .unwrap();
+        let (be, sdirk, weak_mesh) = {
+            let mesh = Arc::new(owned_mesh());
+            let weak_mesh = Arc::downgrade(&mesh);
+            let curve = Arc::new(parts.transport.caloric().curve().clone());
+            let owner = EnthalpyBackwardEuler::uniform_owned(
+                cx,
+                Arc::clone(&mesh),
+                curve,
+                parts.transport.reference_density_kg_m3(),
+                EnthalpyBudget {
+                    max_vertices: 36,
+                    max_elements: 72,
+                },
+            )
+            .unwrap();
+            let local_problem = ConductionProblem {
+                mesh: &mesh,
+                ..problem(parts)
+            };
+            let be = owner
+                .linearize_step(cx, local_problem, None, &old, dt, config())
+                .unwrap();
+            let sdirk = owner
+                .linearize_sdirk2(cx, [input(local_problem); 2], &old, dt, config(), 0)
+                .unwrap();
+            (be, sdirk, weak_mesh)
+        };
+        // The owner and caller's Arc are gone; each retained derivative owns its geometry.
+        assert!(weak_mesh.upgrade().is_some());
+        assert_eq!(
+            be.primal().specific_enthalpy_j_kg,
+            expected_be.primal().specific_enthalpy_j_kg
+        );
+        assert_eq!(
+            sdirk.primal().second_stage.specific_enthalpy_j_kg,
+            expected_sdirk.primal().second_stage.specific_enthalpy_j_kg
+        );
+        let seed: Vec<_> = (0..old.len())
+            .map(|i| if i % 2 == 0 { 0.7 } else { -0.4 })
+            .collect();
+        assert_eq!(
+            be.apply_jacobian(cx, &seed).unwrap(),
+            expected_be.apply_jacobian(cx, &seed).unwrap()
+        );
+        assert_eq!(
+            be.pullback(cx, &seed, adjoint()).unwrap(),
+            expected_be.pullback(cx, &seed, adjoint()).unwrap()
+        );
+        assert_eq!(
+            sdirk.apply_jacobian_transpose(cx, [&seed, &seed]).unwrap(),
+            expected_sdirk
+                .apply_jacobian_transpose(cx, [&seed, &seed])
+                .unwrap()
+        );
+        let actual = sdirk
+            .pullback_stages(cx, [&seed, &seed], adjoint())
+            .unwrap();
+        let expected = expected_sdirk
+            .pullback_stages(cx, [&seed, &seed], adjoint())
+            .unwrap();
+        assert_eq!(
+            actual.previous_specific_enthalpy,
+            expected.previous_specific_enthalpy
+        );
+        assert_eq!(actual.source_density, expected.source_density);
+        assert_eq!(actual.stage_adjoint, expected.stage_adjoint);
+        drop(be);
+        assert!(weak_mesh.upgrade().is_some());
+        drop(sdirk);
+        assert!(weak_mesh.upgrade().is_none(), "retained mesh was leaked");
     });
 }
 

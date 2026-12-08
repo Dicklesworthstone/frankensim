@@ -120,7 +120,7 @@ struct StageTangent {
 #[derive(Debug)]
 pub struct EnthalpySdirk2Linearization<'m> {
     primal: EnthalpySdirk2Step,
-    mesh: &'m ConductionMesh,
+    mesh: MeshStore<'m>,
     masses: Vec<f64>,
     previous_storage_diagonal: Vec<f64>,
     diagonal_dt: f64,
@@ -193,7 +193,7 @@ impl<'m> EnthalpyBackwardEuler<'m, '_> {
         poll(cx, self.masses.len())?;
         Ok(EnthalpySdirk2Linearization {
             primal,
-            mesh: self.mesh,
+            mesh: self.mesh.clone(),
             masses: self.masses.clone(),
             previous_storage_diagonal,
             diagonal_dt,
@@ -377,7 +377,7 @@ impl EnthalpySdirk2Linearization<'_> {
     fn operator(&self, stage: usize) -> EnthalpyTangent<'_, '_> {
         let stage = &self.stages[stage];
         EnthalpyTangent {
-            mesh: self.mesh,
+            mesh: &self.mesh,
             tangent: &stage.tangent,
             slopes: &stage.slopes,
             masses: &self.masses,
@@ -792,4 +792,3 @@ fn radiation_entries(
         Some(PointwiseBoundary::MaterialEnclosure(owner)) => Ok(owner.adjoint_workspace_entries()?),
     }
 }
-

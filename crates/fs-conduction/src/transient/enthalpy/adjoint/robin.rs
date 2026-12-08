@@ -59,7 +59,7 @@ impl<'m> EnthalpyStepLinearization<'m> {
     ) -> Result<EnthalpyRobinResponse<'a, 'm>, EnthalpyAdjointError> {
         poll(cx, 0)?;
         admit_linear(self.masses.len(), linear)?;
-        let ports = bind_boundary_ports(cx, self.mesh, &self.convection_boundary, regions)?;
+        let ports = bind_boundary_ports(cx, &self.mesh, &self.convection_boundary, regions)?;
         let mut response = EnthalpyRobinResponse {
             step: self,
             ports,

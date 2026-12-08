@@ -28,11 +28,11 @@ use fs_material::phase::EquilibriumEnthalpyPhaseCurve;
 use fs_material::thermal::conduction::phase::PreparedPhaseConductivity;
 
 use super::adjoint::{EnthalpyAdjointError, EnthalpyStepGradient, EnthalpyStepLinearization};
-use super::material::phase::{MaterialPhaseTransport, PhaseFieldTransport};
 use super::material::melting::{MaterialMeltingTransport, MeltingFieldTransport};
+use super::material::phase::{MaterialPhaseTransport, PhaseFieldTransport};
 use super::{
-    EnthalpyBackwardEuler, EnthalpyBudget, EnthalpyError, EnthalpyStepConfig, EnthalpyStepSolution,
-    finite, poll,
+    CurveStore, EnthalpyBackwardEuler, EnthalpyBudget, EnthalpyError, EnthalpyStepConfig,
+    EnthalpyStepSolution, MeshStore, finite, poll,
 };
 use super::{EnthalpyRadiationStepGradient, EnthalpyRadiationStepLinearization};
 use crate::{
@@ -145,6 +145,8 @@ fn admit_nodal_reference_density(
 #[derive(Debug)]
 pub struct HeterogeneousEnthalpyBackwardEuler<'m, 'c> {
     inner: EnthalpyBackwardEuler<'m, 'c>,
+    // This wrapper remains borrowed, including its public mesh lifetime.
+    mesh: &'m ConductionMesh,
     element_material_ids: Arc<[usize]>,
     vertex_material_ids: Arc<[usize]>,
     material_count: usize,
@@ -368,9 +370,10 @@ impl<'m, 'c> HeterogeneousEnthalpyBackwardEuler<'m, 'c> {
         }
         poll(cx, n)?;
         Ok(Self {
+            mesh,
             inner: EnthalpyBackwardEuler {
-                mesh,
-                curve: materials[0].curve,
+                mesh: MeshStore::Borrowed(mesh),
+                curve: CurveStore::Borrowed(materials[0].curve),
                 nodal_curves: Some(nodal_curves),
                 masses,
                 surface_capacity: None,
@@ -499,11 +502,13 @@ impl<'m, 'c> HeterogeneousEnthalpyBackwardEuler<'m, 'c> {
     /// The shared unit tensor is only the source assembly's numerical basis.
     /// Extra material tensors or phase multipliers remain explicitly refused.
     pub fn melting_transport_problem<'s>(
-        &'s self, boundary: &'s crate::ThermalBoundary, source: &'s crate::ScalarField,
+        &'s self,
+        boundary: &'s crate::ThermalBoundary,
+        source: &'s crate::ScalarField,
     ) -> Result<ConductionProblem<'s>, EnthalpyError> {
         let melting = self.inner.sourced_melting.as_ref().ok_or(EnthalpyError::InvalidInput(
             "heterogeneous transport has no bound original melting sources"))?;
-        Ok(ConductionProblem { mesh: self.inner.mesh, boundary,
+        Ok(ConductionProblem { mesh: self.mesh, boundary,
             material: melting.numerical_basis(), element_materials: None, source })
     }
 
@@ -515,7 +520,7 @@ impl<'m, 'c> HeterogeneousEnthalpyBackwardEuler<'m, 'c> {
     {
         self.inner.sourced_melting.as_ref().ok_or(EnthalpyError::InvalidInput(
             "heterogeneous transport has no bound original melting sources"))?
-            .element_heat_flux(cx, self.inner.mesh, h)
+            .element_heat_flux(cx, self.mesh, h)
     }
 
     /// Bind one original isotropic phase source and fixed reference density
@@ -691,7 +696,7 @@ impl<'m, 'c> HeterogeneousEnthalpyBackwardEuler<'m, 'c> {
             "heterogeneous transport has no bound original phase sources",
         ))?;
         Ok(ConductionProblem {
-            mesh: self.inner.mesh,
+            mesh: self.mesh,
             boundary,
             material: phase.numerical_basis(),
             element_materials: None,
@@ -706,17 +711,17 @@ impl<'m, 'c> HeterogeneousEnthalpyBackwardEuler<'m, 'c> {
         &self,
         cx: &Cx<'_>,
         h: &[f64],
-    ) -> Result<Vec<[f64; 3]>, EnthalpyError> {
+    ) -> Result<Vec<[f64; 3]>, EnthalpyError>{
         let phase = self.inner.sourced_phase.as_ref().ok_or(EnthalpyError::InvalidInput(
             "heterogeneous transport has no bound original phase sources",
         ))?;
-        phase.element_heat_flux(cx, self.inner.mesh, h)
+        phase.element_heat_flux(cx, self.mesh, h)
     }
 
     /// Exact stationary reference mesh used by storage and transport assembly.
     #[must_use]
     pub const fn mesh(&self) -> &'m ConductionMesh {
-        self.inner.mesh
+        self.mesh
     }
 
     /// Original borrowed caloric chart at a retained material-table ID.
@@ -1782,7 +1787,7 @@ impl<'m> HeterogeneousEnthalpyBackwardEuler<'m, '_> {
         }
         poll(cx, old_h.len())?;
         Ok(ReferenceDensityLinearization {
-            mesh: self.inner.mesh,
+            mesh: self.mesh,
             specific_enthalpy_change,
             element_material_ids: self.element_material_ids.clone(),
             material_count: self.material_count,
@@ -2085,4 +2090,3 @@ impl ReferenceDensityLinearization<'_> {
         })
     }
 }
-

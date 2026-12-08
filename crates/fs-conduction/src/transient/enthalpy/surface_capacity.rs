@@ -68,7 +68,7 @@ impl EnthalpyBackwardEuler<'_, '_> {
             if index % ASSEMBLY_TILE == 0 {
                 poll(cx, index)?;
             }
-            let (vertices, moments) = surface.nodal_moments(self.mesh)?;
+            let (vertices, moments) = surface.nodal_moments(self.mesh())?;
             if !seen.insert(surface.boundary_face()) {
                 return Err(EnthalpyError::InvalidInput(
                     "surface capacity face is declared more than once",

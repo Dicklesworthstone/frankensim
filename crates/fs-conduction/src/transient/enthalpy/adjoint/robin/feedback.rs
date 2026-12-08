@@ -68,7 +68,7 @@ impl EnthalpyStepLinearization<'_> {
         for derivatives in reference_derivatives {
             vector(cx, derivatives, m)?;
         }
-        let ports = bind_boundary_ports(cx, self.mesh, &self.convection_boundary, regions)?;
+        let ports = bind_boundary_ports(cx, &self.mesh, &self.convection_boundary, regions)?;
         let mut mean_h = Vec::with_capacity(m);
         for port in &ports {
             let mut weights = vec![0.0; n];

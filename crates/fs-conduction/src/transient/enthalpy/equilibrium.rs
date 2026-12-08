@@ -198,7 +198,7 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
         poll(cx, 0)?;
         validate_config(config)?;
         let n = self.masses.len();
-        if !std::ptr::eq(self.mesh, problem.mesh) || old_h.len() != n {
+        if !std::ptr::eq(self.mesh(), problem.mesh) || old_h.len() != n {
             return Err(invalid(
                 "storage and initial history must retain the exact transport mesh",
             ));

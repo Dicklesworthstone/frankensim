@@ -316,7 +316,7 @@ fn finish_stage(
     }
     let stage_residual_norm_j = check_residual(&nodal_residual, tolerance_j)?;
     let dofs = DofMap::new_allow_fully_prescribed(context.problem.boundary, h.len())?;
-    let (energy, robin_fluxes) = energy_balance(context.storage.mesh, context.problem.boundary,
+    let (energy, robin_fluxes) = energy_balance(context.storage.mesh(), context.problem.boundary,
         context.problem.source, &system, &dofs, &temperature);
     let radiation_out_w = radiation.as_ref().map_or(0.0, |(_, report)| report.outward_heat_w());
     let net = Dd::from_f64(energy.source_w) + reaction - Dd::from_f64(energy.neumann_out_w)
@@ -339,4 +339,3 @@ fn finish_stage(
         pointwise_enclosure_radiation, physical_contacts: None, newton, stage_residual_norm_j,
         stage_energy_residual_j, net_nodal_input_w }, entropy))
 }
-

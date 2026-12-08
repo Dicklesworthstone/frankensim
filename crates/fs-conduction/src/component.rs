@@ -217,6 +217,87 @@ impl Patch {
     }
 }
 
+/// The admitted geometry of a field heat port, independent of its body's
+/// temperature or specific-enthalpy state.
+///
+/// Obtained from [`ConductionBody::heat_trace`] or [`EnthalpyBody::heat_trace`].
+/// Both owners expose their original mesh and P1 trace through this borrowed
+/// view, so mixed storage laws share the same contact refinement.
+#[derive(Debug, Clone, Copy)]
+pub struct HeatTrace<'a> {
+    mesh: &'a ConductionMesh,
+    trace: &'a Trace,
+    faces: &'a [([usize; 3], f64)],
+}
+
+fn heat_trace<'a>(mesh: &'a ConductionMesh, patch: &'a Patch) -> Option<HeatTrace<'a>> {
+    Some(HeatTrace {
+        mesh,
+        trace: patch.trace.as_ref()?,
+        faces: &patch.faces,
+    })
+}
+
+impl HeatTrace<'_> {
+    /// The owner's contact between this trace (side A) and `other` (side B),
+    /// using the degree-two quadrature of their common refinement.
+    ///
+    /// `offset_m` places side B in side A's frame. The original nonmatching
+    /// surface routine checks planar, opposing, complete coverage under the
+    /// explicit geometry and work budgets in `options`.
+    ///
+    /// # Errors
+    /// [`ConductionError::Interface`] for invalid geometry or exceeded budgets;
+    /// [`ConductionError::Cancelled`] when the context is cancelled.
+    pub fn mapped_contact(
+        &self,
+        cx: &Cx<'_>,
+        other: HeatTrace<'_>,
+        offset_m: [f64; 3],
+        resistance: &InterfaceResistance,
+        options: NonmatchingOptions,
+    ) -> Result<TraceContact, ConductionError> {
+        let faces_a = self.trace_faces([0.0; 3]);
+        let faces_b = other.trace_faces(offset_m);
+        let conductance_density = 1.0 / resistance.value_m2_k_per_w();
+        let points = trace_overlaps(cx, "trace contact", &faces_a, &faces_b, &options)?
+            .into_iter()
+            .map(|(a, b, weight_m2)| ContactPoint {
+                a,
+                b,
+                conductance_w_k: conductance_density * weight_m2,
+            })
+            .collect();
+        Ok(TraceContact {
+            width_a: self.trace.vertices.len(),
+            width_b: other.trace.vertices.len(),
+            points,
+            // The owner guards the paired corners of exact pairs only.
+            facing: Vec::new(),
+        })
+    }
+
+    /// Faces over the trace's own points, placed in the contact frame.
+    fn trace_faces(&self, offset_m: [f64; 3]) -> Vec<TraceFace> {
+        let positions = self.mesh.positions();
+        self.trace
+            .faces
+            .iter()
+            .zip(&self.trace.normals)
+            .zip(self.faces)
+            .map(|((&vertices, &normal), &(mesh_vertices, area))| TraceFace {
+                vertices,
+                points: mesh_vertices.map(|vertex| {
+                    let [x, y, z] = positions[vertex];
+                    [x + offset_m[0], y + offset_m[1], z + offset_m[2]]
+                }),
+                normal,
+                area,
+            })
+            .collect()
+    }
+}
+
 /// One quadrature point of a contact between two traces: where it lies on
 /// either trace, as up to three points of the trace and their P1 weights
 /// there, and its conductance, its quadrature weight over `R''`.
@@ -235,8 +316,8 @@ pub struct ContactPoint {
 /// through: the degree-two quadrature of `(T_a - T_b) (v_a - v_b) / R''` over
 /// the traces' common refinement.
 ///
-/// Built by [`ConductionBody::matching_contact`] and
-/// [`ConductionBody::mapped_contact`].
+/// Built by [`ConductionBody::matching_contact`],
+/// [`ConductionBody::mapped_contact`] and [`HeatTrace::mapped_contact`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraceContact {
     /// Points of side A's trace.
@@ -670,6 +751,13 @@ impl<'m> ConductionBody<'m> {
             .map(|trace| trace.vertices.as_slice())
     }
 
+    /// The original geometry of trace port `port`; `None` for a mean or
+    /// volume port. The view also joins traces from an [`EnthalpyBody`].
+    #[must_use]
+    pub fn heat_trace(&self, port: usize) -> Option<HeatTrace<'_>> {
+        heat_trace(self.problem().mesh, &self.patches[port])
+    }
+
     /// The owner's matching-P1 contact between trace port `port` of this
     /// body (side A) and trace port `other_port` of `other` (side B), through
     /// the contact resistance `resistance`.
@@ -816,53 +904,12 @@ impl<'m> ConductionBody<'m> {
         resistance: &InterfaceResistance,
         options: NonmatchingOptions,
     ) -> Result<TraceContact, ConductionError> {
-        let (Some(a), Some(b)) = (
-            self.patches[port].trace.as_ref(),
-            other.patches[other_port].trace.as_ref(),
-        ) else {
+        let (Some(a), Some(b)) = (self.heat_trace(port), other.heat_trace(other_port)) else {
             return Err(invalid(
                 "a mapped contact joins two trace ports; a mean port has one temperature".into(),
             ));
         };
-        let faces_a = self.trace_faces(port, a, [0.0; 3]);
-        let faces_b = other.trace_faces(other_port, b, offset_m);
-        let conductance_density = 1.0 / resistance.value_m2_k_per_w();
-        let points = trace_overlaps(cx, "trace contact", &faces_a, &faces_b, &options)?
-            .into_iter()
-            .map(|(a, b, weight_m2)| ContactPoint {
-                a,
-                b,
-                conductance_w_k: conductance_density * weight_m2,
-            })
-            .collect();
-        Ok(TraceContact {
-            width_a: a.vertices.len(),
-            width_b: b.vertices.len(),
-            points,
-            // The owner guards the paired corners of exact pairs only.
-            facing: Vec::new(),
-        })
-    }
-
-    /// The faces of trace port `port` over the trace's own points, placed
-    /// `offset_m` from where the mesh has them.
-    fn trace_faces(&self, port: usize, trace: &Trace, offset_m: [f64; 3]) -> Vec<TraceFace> {
-        let positions = self.problem().mesh.positions();
-        trace
-            .faces
-            .iter()
-            .zip(&trace.normals)
-            .zip(&self.patches[port].faces)
-            .map(|((&vertices, &normal), &(mesh_vertices, area))| TraceFace {
-                vertices,
-                points: mesh_vertices.map(|vertex| {
-                    let [x, y, z] = positions[vertex];
-                    [x + offset_m[0], y + offset_m[1], z + offset_m[2]]
-                }),
-                normal,
-                area,
-            })
-            .collect()
+        a.mapped_contact(cx, b, offset_m, resistance, options)
     }
 
     /// The owner's boundary with each port's heat applied on its patch: a

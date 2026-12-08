@@ -50,8 +50,8 @@ mod conductivity;
 
 use super::pointwise::{PointwiseBoundary, PointwiseBoundaryAssembly};
 use super::{
-    EnthalpyBackwardEuler, EnthalpyError, EnthalpyStepConfig, EnthalpyStepSolution, StepContext,
-    poll,
+    EnthalpyBackwardEuler, EnthalpyError, EnthalpyStepConfig, EnthalpyStepSolution, MeshStore,
+    StepContext, poll,
 };
 use crate::{
     ConductionError, ConductionMesh, ConductionProblem, LinearConfig, ThermalInterfaces,
@@ -194,13 +194,13 @@ pub struct EnthalpyStepGradient {
 
 /// An accepted, rechecked endpoint with an owned sparse physical tangent and
 /// optional retained radiation and declared mean-convection feedback factors.
-/// Only the immutable mesh is borrowed; step-local source/boundary fields may
-/// be dropped. A caller can retain a bounded vector of these for a small
-/// full-storage reverse sweep without retaining any Newton/Krylov iteration.
+/// The immutable mesh is borrowed or shared with an owned solver; step-local
+/// source/boundary fields may be dropped. A caller can retain a bounded vector
+/// for a small full-storage reverse sweep without retaining Newton/Krylov iterations.
 #[derive(Debug)]
 pub struct EnthalpyStepLinearization<'m> {
     primal: EnthalpyStepSolution,
-    mesh: &'m ConductionMesh,
+    mesh: MeshStore<'m>,
     tangent: Csr,
     slopes: Vec<f64>,
     masses: Vec<f64>,
@@ -332,7 +332,7 @@ impl<'m> EnthalpyBackwardEuler<'m, '_> {
     ) -> Result<EnthalpyStepLinearization<'m>, EnthalpyAdjointError> {
         poll(cx, 0)?;
         let n = self.masses.len();
-        if !std::ptr::eq(self.mesh, problem.mesh)
+        if !std::ptr::eq(self.mesh(), problem.mesh)
             || old_h.len() != n
             || accepted.specific_enthalpy_j_kg.len() != n
         {
@@ -449,7 +449,7 @@ impl<'m> EnthalpyBackwardEuler<'m, '_> {
         poll(cx, n)?;
         Ok(EnthalpyStepLinearization {
             primal,
-            mesh: self.mesh,
+            mesh: self.mesh.clone(),
             tangent: stage.tangent,
             slopes: stage.slope,
             masses: self.masses.clone(),
@@ -676,7 +676,7 @@ impl EnthalpyStepLinearization<'_> {
 
     fn operator(&self) -> EnthalpyTangent<'_, '_> {
         EnthalpyTangent {
-            mesh: self.mesh, tangent: &self.tangent, slopes: &self.slopes,
+            mesh: &self.mesh, tangent: &self.tangent, slopes: &self.slopes,
             masses: &self.masses, prescribed: &self.prescribed,
             storage_diagonal: &self.storage_diagonal,
             previous_storage_diagonal: &self.previous_storage_diagonal,
@@ -1012,7 +1012,7 @@ fn check_chart(
     h: &[f64],
 ) -> Result<(), EnthalpyAdjointError> {
     if let Some(source) = storage.sourced_phase.as_ref() {
-        source.admit_adjoint(cx, storage.mesh, h)?;
+        source.admit_adjoint(cx, storage.mesh(), h)?;
     }
     for (vertex, &value) in h.iter().enumerate() {
         if vertex % ASSEMBLY_TILE == 0 {

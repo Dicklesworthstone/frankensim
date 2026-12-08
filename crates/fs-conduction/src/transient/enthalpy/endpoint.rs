@@ -128,13 +128,18 @@ impl EnthalpyBackwardEuler<'_, '_> {
     /// No derivative, nonlinear solve, or history mutation is performed.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_endpoint_with_material_ambient_radiation(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_specific_h: &[f64],
-        candidate_specific_h: &[f64], dt_s: f64, config: EnthalpyStepConfig,
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_specific_h: &[f64],
+        candidate_specific_h: &[f64],
+        dt_s: f64,
+        config: EnthalpyStepConfig,
         radiation: &crate::MaterialPointwiseAmbientRadiation<'_>,
     ) -> Result<EnthalpyEndpointEvaluation, EnthalpyError> {
         poll(cx, 0)?;
-        if !std::ptr::eq(self.mesh, problem.mesh)
+        if !std::ptr::eq(self.mesh(), problem.mesh)
             || !radiation.matches(problem.mesh, problem.boundary)
             || !radiation.matches_curves(cx, |vertex| self.curve_for_vertex(vertex))? {
             return Err(EnthalpyError::InvalidInput(
@@ -149,13 +154,18 @@ impl EnthalpyBackwardEuler<'_, '_> {
     /// without advancing history or requesting a derivative at phase corners.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_endpoint_with_material_enclosure_radiation(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_h: &[f64], candidate_h: &[f64],
-        dt_s: f64, config: EnthalpyStepConfig,
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_h: &[f64],
+        candidate_h: &[f64],
+        dt_s: f64,
+        config: EnthalpyStepConfig,
         radiation: &crate::MaterialPointwiseEnclosureRadiation<'_>,
     ) -> Result<EnthalpyEndpointEvaluation, EnthalpyError> {
         poll(cx, 0)?;
-        if !std::ptr::eq(self.mesh, problem.mesh)
+        if !std::ptr::eq(self.mesh(), problem.mesh)
             || !radiation.matches(problem.mesh, problem.boundary)
             || !radiation.matches_curves(cx, |vertex| self.curve_for_vertex(vertex))? {
             return Err(EnthalpyError::InvalidInput(
@@ -230,7 +240,13 @@ impl EnthalpyBackwardEuler<'_, '_> {
         patches: Option<&[AmbientRadiationPatch]>,
         pointwise_radiation: Option<PointwiseBoundary<'_>>,
         with_entropy: bool,
-    ) -> Result<(EnthalpyEndpointEvaluation, Option<super::entropy::EnthalpyEntropyBalance>), EnthalpyError> {
+    ) -> Result<
+        (
+            EnthalpyEndpointEvaluation,
+            Option<super::entropy::EnthalpyEntropyBalance>,
+        ),
+        EnthalpyError,
+    > {
         if with_entropy && patches.is_some() {
             return Err(EnthalpyError::InvalidInput(
                 "entropy does not support mean-temperature radiation approximations",
@@ -284,7 +300,7 @@ impl EnthalpyBackwardEuler<'_, '_> {
         let residual_norm_j = finite(norm2(&residual))?;
         let dofs = DofMap::new_allow_fully_prescribed(problem.boundary, n)?;
         let (energy, convective_robin_fluxes) = energy_balance(
-            self.mesh,
+            self.mesh(),
             problem.boundary,
             problem.source,
             &system,
@@ -323,7 +339,7 @@ impl EnthalpyBackwardEuler<'_, '_> {
                 "radiation endpoint lost its physical boundary",
             ))?;
             let (_, traces) = energy_balance(
-                self.mesh, boundary, problem.source, &system, &dofs, &temperature,
+                self.mesh(), boundary, problem.source, &system, &dofs, &temperature,
             );
             poll(cx, n)?;
             traces

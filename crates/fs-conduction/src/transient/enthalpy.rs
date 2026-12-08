@@ -77,7 +77,9 @@ pub use surface_capacity::SurfaceHeatStorage;
 pub(super) mod reference_mass;
 use pointwise::{PointwiseBoundary, PointwiseBoundaryAssembly};
 
-use std::{cell::RefCell, fmt};
+#[cfg(feature = "component")]
+use std::sync::Arc;
+use std::{cell::RefCell, fmt, ops::Deref};
 
 use fs_exec::Cx;
 use fs_material::phase::{EquilibriumEnthalpyPhaseCurve, PhaseStateError};
@@ -331,8 +333,8 @@ pub struct EnthalpyStepSolution {
 /// Fixed reference nodal masses and one immutable equilibrium enthalpy chart.
 #[derive(Debug)]
 pub struct EnthalpyBackwardEuler<'m, 'c> {
-    mesh: &'m ConductionMesh,
-    curve: &'c EquilibriumEnthalpyPhaseCurve,
+    mesh: MeshStore<'m>,
+    curve: CurveStore<'c>,
     // Only the heterogeneous wrapper constructs this private override. The
     // public uniform API, including phase_curve(), keeps its original meaning.
     nodal_curves: Option<Vec<&'c EquilibriumEnthalpyPhaseCurve>>,
@@ -344,6 +346,46 @@ pub struct EnthalpyBackwardEuler<'m, 'c> {
     sourced_melting: Option<material::melting::MeltingFieldTransport<'c>>,
     // Original multiaxis source integrated over P1 h, with no inferred phase mix.
     sourced_phase: Option<material::phase::PhaseFieldTransport<'c>>,
+}
+
+/// Retained tangents clone this handle, preserving their original mesh lifetime
+/// when the prepared owner is dropped.
+#[derive(Debug, Clone)]
+enum MeshStore<'m> {
+    Borrowed(&'m ConductionMesh),
+    #[cfg(feature = "component")]
+    Owned(Arc<ConductionMesh>),
+}
+
+impl Deref for MeshStore<'_> {
+    type Target = ConductionMesh;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(mesh) => mesh,
+            #[cfg(feature = "component")]
+            Self::Owned(mesh) => mesh,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum CurveStore<'c> {
+    Borrowed(&'c EquilibriumEnthalpyPhaseCurve),
+    #[cfg(feature = "component")]
+    Owned(Arc<EquilibriumEnthalpyPhaseCurve>),
+}
+
+impl Deref for CurveStore<'_> {
+    type Target = EquilibriumEnthalpyPhaseCurve;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(curve) => curve,
+            #[cfg(feature = "component")]
+            Self::Owned(curve) => curve,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -423,6 +465,32 @@ fn reference_mass_node_count(
     Ok(n)
 }
 
+#[cfg(feature = "component")]
+impl EnthalpyBackwardEuler<'static, 'static> {
+    /// Own the exact mesh and caloric chart while preparing reference masses
+    /// once, using the same admission and P1 quadrature as [`Self::uniform`].
+    /// Retained step linearizations keep their own shared mesh handle.
+    ///
+    /// # Errors
+    /// The mesh/work, density, arithmetic and cancellation refusals of
+    /// [`Self::uniform`].
+    pub fn uniform_owned(
+        cx: &Cx<'_>,
+        mesh: Arc<ConductionMesh>,
+        curve: Arc<EquilibriumEnthalpyPhaseCurve>,
+        reference_density_kg_m3: f64,
+        budget: EnthalpyBudget,
+    ) -> Result<Self, EnthalpyError> {
+        Self::uniform_stores(
+            cx,
+            MeshStore::Owned(mesh),
+            CurveStore::Owned(curve),
+            reference_density_kg_m3,
+            budget,
+        )
+    }
+}
+
 impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
     /// Prepare invariant P1 nodal masses from declared reference density [kg/m3].
     /// This is mass quadrature, not a heat-capacity declaration. The curve's
@@ -434,7 +502,23 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
         reference_density_kg_m3: f64,
         budget: EnthalpyBudget,
     ) -> Result<Self, EnthalpyError> {
-        let n = reference_mass_node_count(cx, mesh, budget)?;
+        Self::uniform_stores(
+            cx,
+            MeshStore::Borrowed(mesh),
+            CurveStore::Borrowed(curve),
+            reference_density_kg_m3,
+            budget,
+        )
+    }
+
+    fn uniform_stores(
+        cx: &Cx<'_>,
+        mesh: MeshStore<'m>,
+        curve: CurveStore<'c>,
+        reference_density_kg_m3: f64,
+        budget: EnthalpyBudget,
+    ) -> Result<Self, EnthalpyError> {
+        let n = reference_mass_node_count(cx, &mesh, budget)?;
         if !reference_density_kg_m3.is_finite() || reference_density_kg_m3 <= 0.0 {
             return Err(EnthalpyError::InvalidInput(
                 "nonempty mesh and positive finite reference density required",
@@ -515,13 +599,18 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
                 masses[vertex as usize] = finite(masses[vertex as usize] + local[a])?;
             }
         }
-        Self::with_reference_masses(cx, mesh, curve, masses)
+        Self::with_reference_masses(
+            cx,
+            MeshStore::Borrowed(mesh),
+            CurveStore::Borrowed(curve),
+            masses,
+        )
     }
 
     fn with_reference_masses(
         cx: &Cx<'_>,
-        mesh: &'m ConductionMesh,
-        curve: &'c EquilibriumEnthalpyPhaseCurve,
+        mesh: MeshStore<'m>,
+        curve: CurveStore<'c>,
         masses: Vec<f64>,
     ) -> Result<Self, EnthalpyError> {
         for (vertex, &mass) in masses.iter().enumerate() {
@@ -606,14 +695,14 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
 
     /// The exact transport mesh the reference masses were prepared on.
     #[must_use]
-    pub const fn mesh(&self) -> &'m ConductionMesh {
-        self.mesh
+    pub fn mesh(&self) -> &ConductionMesh {
+        &self.mesh
     }
 
     /// Immutable constitutive chart retained by this spatial storage model.
     #[must_use]
-    pub const fn phase_curve(&self) -> &EquilibriumEnthalpyPhaseCurve {
-        self.curve
+    pub fn phase_curve(&self) -> &EquilibriumEnthalpyPhaseCurve {
+        &self.curve
     }
 
     /// Whether the mesh, the reference masses and the one chart fix this
@@ -635,7 +724,7 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
     fn curve_for_vertex(&self, vertex: usize) -> &EquilibriumEnthalpyPhaseCurve {
         self.nodal_curves
             .as_ref()
-            .map_or(self.curve, |curves| curves[vertex])
+            .map_or(self.phase_curve(), |curves| curves[vertex])
     }
 
     /// Advance from immutable specific-enthalpy history, with current endpoint
@@ -702,12 +791,17 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
     /// vanishes. Original Robin heat stays separate from radiative heat.
     #[allow(clippy::too_many_arguments)]
     pub fn advance_with_material_ambient_radiation(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_specific_h: &[f64], dt_s: f64,
-        config: EnthalpyStepConfig, radiation: &crate::MaterialPointwiseAmbientRadiation<'_>,
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_specific_h: &[f64],
+        dt_s: f64,
+        config: EnthalpyStepConfig,
+        radiation: &crate::MaterialPointwiseAmbientRadiation<'_>,
     ) -> Result<EnthalpyStepSolution, EnthalpyError> {
         poll(cx, 0)?;
-        if !std::ptr::eq(self.mesh, problem.mesh)
+        if !std::ptr::eq(self.mesh(), problem.mesh)
             || !radiation.matches(problem.mesh, problem.boundary)
             || !radiation.matches_curves(cx, |vertex| self.curve_for_vertex(vertex))? {
             return Err(EnthalpyError::InvalidInput(
@@ -722,12 +816,17 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
     /// irradiation in the same h solve, including isothermal phase response.
     #[allow(clippy::too_many_arguments)]
     pub fn advance_with_material_enclosure_radiation(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_h: &[f64], dt_s: f64,
-        config: EnthalpyStepConfig, radiation: &crate::MaterialPointwiseEnclosureRadiation<'_>,
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_h: &[f64],
+        dt_s: f64,
+        config: EnthalpyStepConfig,
+        radiation: &crate::MaterialPointwiseEnclosureRadiation<'_>,
     ) -> Result<EnthalpyStepSolution, EnthalpyError> {
         poll(cx, 0)?;
-        if !std::ptr::eq(self.mesh, problem.mesh)
+        if !std::ptr::eq(self.mesh(), problem.mesh)
             || !radiation.matches(problem.mesh, problem.boundary)
             || !radiation.matches_curves(cx, |vertex| self.curve_for_vertex(vertex))? {
             return Err(EnthalpyError::InvalidInput(
@@ -807,7 +906,7 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
         config: EnthalpyStepConfig,
     ) -> Result<(), EnthalpyError> {
         poll(cx, 0)?;
-        if !std::ptr::eq(self.mesh, problem.mesh) || old_specific_h.len() != self.masses.len() {
+        if !std::ptr::eq(self.mesh(), problem.mesh) || old_specific_h.len() != self.masses.len() {
             return Err(EnthalpyError::InvalidInput(
                 "reference mass and history must match the exact transport mesh",
             ));
@@ -1091,10 +1190,10 @@ impl StepContext<'_, '_, '_, '_> {
     fn phase_scales(&self, h: &[f64]) -> Result<Option<EnthalpyConductivity>, EnthalpyError> {
         if let Some(source) = self.storage.sourced_phase.as_ref() {
             if source.is_isotropic() {
-                return source.assemble_isotropic(self.cx, self.storage.mesh, h, false)
+                return source.assemble_isotropic(self.cx, self.storage.mesh(), h, false)
                     .map(|(values, _)| Some(EnthalpyConductivity::Scales(values)));
             }
-            return source.assemble_tensors(self.cx, self.storage.mesh, h)
+            return source.assemble_tensors(self.cx, self.storage.mesh(), h)
                 .map(|values| Some(EnthalpyConductivity::Tensors(values)));
         }
         if let Some(source) = self.storage.sourced_melting.as_ref() {
@@ -1237,7 +1336,7 @@ impl StepContext<'_, '_, '_, '_> {
     ) -> Result<AssembledSystem, EnthalpyError> {
         Ok(assemble_operator_with_material_tensors(
             self.cx,
-            self.storage.mesh,
+            self.storage.mesh(),
             self.problem.boundary,
             self.problem.material,
             self.problem.source,
@@ -1258,10 +1357,10 @@ impl StepContext<'_, '_, '_, '_> {
         let (phase_scales, phase_derivatives) = if let Some(source) = self.storage.sourced_phase.as_ref() {
             if source.is_isotropic() {
                 let (values, derivatives) =
-                    source.assemble_isotropic(self.cx, self.storage.mesh, h, true)?;
+                    source.assemble_isotropic(self.cx, self.storage.mesh(), h, true)?;
                 (Some(EnthalpyConductivity::Scales(values)), derivatives)
             } else {
-                let values = source.assemble(self.cx, self.storage.mesh, h, true)?;
+                let values = source.assemble(self.cx, self.storage.mesh(), h, true)?;
                 (Some(EnthalpyConductivity::Moments(values)), None)
             }
         } else {
@@ -1302,7 +1401,7 @@ impl StepContext<'_, '_, '_, '_> {
         }
         let tangent = assemble_enthalpy_jacobian_with_optional_interfaces(
             self.cx,
-            self.storage.mesh,
+            self.storage.mesh(),
             self.problem.boundary,
             self.problem.material,
             &temperature,
@@ -1419,7 +1518,13 @@ impl StepContext<'_, '_, '_, '_> {
         newton: NewtonReport,
         tolerance_j: f64,
         with_entropy: bool,
-    ) -> Result<(EnthalpyStepSolution, Option<entropy::EnthalpyEntropyBalance>), EnthalpyError> {
+    ) -> Result<
+        (
+            EnthalpyStepSolution,
+            Option<entropy::EnthalpyEntropyBalance>,
+        ),
+        EnthalpyError,
+    > {
         self.check_prescribed_values(&h)?;
         let temperature = self.temperatures(&h)?;
         let phase_scales = self.phase_scales(&h)?;
@@ -1446,7 +1551,7 @@ impl StepContext<'_, '_, '_, '_> {
         // pass and its contact reporting are bounded by the admitted mesh.
         let dofs = DofMap::new_allow_fully_prescribed(self.problem.boundary, h.len())?;
         let (energy, robin_fluxes) = energy_balance(
-            self.storage.mesh,
+            self.storage.mesh(),
             self.problem.boundary,
             self.problem.source,
             &system,

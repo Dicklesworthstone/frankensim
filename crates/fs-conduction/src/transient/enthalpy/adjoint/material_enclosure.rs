@@ -31,7 +31,7 @@ impl<'m> EnthalpyBackwardEuler<'m, '_> {
     ) -> Result<EnthalpyStepLinearization<'m>, EnthalpyAdjointError> {
         poll(cx, 0)?;
         if !physical_target_j.is_finite() || physical_target_j < 0.0
-            || !std::ptr::eq(self.mesh, problem.mesh)
+            || !std::ptr::eq(self.mesh(), problem.mesh)
             || !radiation.matches(problem.mesh, problem.boundary)
             || !radiation.matches_curves(cx, |vertex| self.curve_for_vertex(vertex))?
             || accepted.pointwise_radiation.is_some()

@@ -320,7 +320,7 @@ impl<'m, 'c> EnthalpyBackwardEuler<'m, 'c> {
                 .nonlinear
                 .as_mut()
                 .expect("nonlinear films prepared")
-                .rebuild(cx, self.mesh)?;
+                .rebuild(cx, &self.mesh)?;
         }
         poll(cx, surfaces.len())?;
         Ok(self)
