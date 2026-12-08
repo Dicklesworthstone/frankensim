@@ -40,8 +40,8 @@ use std::path::{Path, PathBuf};
 
 use fs_airflow::opening::MoistAirState;
 use fs_cli::kitchen_appliance::{
-    CabinetDay, CabinetSpec, EMISSIVITY_STAINLESS_POLISHED, HoldingCabinet, INCH_M, SHEET_20GA_M,
-    SHEET_22GA_M, f_to_k, k_to_f, run_cabinet,
+    CabinetCalibration, CabinetDay, CabinetSpec, EMISSIVITY_STAINLESS_POLISHED, HoldingCabinet,
+    INCH_M, SHEET_20GA_M, SHEET_22GA_M, calibrate_cabinet, f_to_k, k_to_f, run_cabinet,
 };
 use fs_scenario::kitchen::{
     JsonValue, assert_wire_oem_clean, barometric_pressure_pa, parse_canonical_json,
@@ -347,54 +347,32 @@ fn cabinet(r: &Reference, class: Class) -> HoldingCabinet {
 
 /// The cabinet class from the calibration report: the door-edge conductance its dry idle rate
 /// leaves after steady conduction through its walls, then the fittings' heat capacity that makes
-/// its preheat reach the final temperature at the measured time.
+/// its preheat reach the final temperature at the measured time; calibrated as kitchen-run
+/// calibrates a cabinet model (`calibrate_cabinet`).
 fn calibrate(r: &Reference) -> Class {
     let bare = Class {
         door_edge_w_m_k: 0.0,
         fittings_j_k_m3: 0.0,
     };
-    let probe = cabinet(r, bare);
-    let (wall_w, _) = probe
-        .steady_loss_w(r.idle_k, r.idle_room_k)
-        .expect("steady wall loss");
-    let perimeter = probe.spec().door_perimeter_m();
-    let door_edge_w_m_k = (r.idle_w - wall_w) / ((r.idle_k - r.idle_room_k) * perimeter);
-    assert!(
-        door_edge_w_m_k > 0.0,
-        "{}: the walls alone lose {wall_w:.1} W at idle, more than the measured {} W",
-        r.id,
-        r.idle_w
-    );
-    let time = |fittings: f64| {
-        preheat(
-            r,
-            Class {
-                door_edge_w_m_k,
-                fittings_j_k_m3: fittings,
-            },
-        )
-        .time_s
-    };
-    let (mut lo, mut hi) = (0.0_f64, 2.0e5_f64);
-    assert!(
-        time(lo) < r.duration_s,
-        "{}: with no fittings the cabinet already takes {:.1} s, past the measured {} s",
-        r.id,
-        time(lo),
-        r.duration_s
-    );
-    assert!(time(hi) > r.duration_s, "{}: bracket the fittings", r.id);
-    for _ in 0..50 {
-        let mid = 0.5 * (lo + hi);
-        if time(mid) < r.duration_s {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
+    let (door_edge_w_m_k, fittings_j_k_m3) = calibrate_cabinet(
+        &spec(r, bare, r.measured_w),
+        site_pa(r),
+        ROOM_RH,
+        &CabinetCalibration {
+            idle_room_k: r.idle_room_k,
+            idle_k: r.idle_k,
+            idle_w: r.idle_w,
+            preheat_room_k: r.room_k,
+            final_k: r.final_k,
+            preheat_s: r.duration_s,
+            preheat_j: r.energy_j,
+        },
+        STEP_S,
+    )
+    .unwrap_or_else(|e| panic!("{}: {e}", r.id));
     Class {
         door_edge_w_m_k,
-        fittings_j_k_m3: 0.5 * (lo + hi),
+        fittings_j_k_m3,
     }
 }
 

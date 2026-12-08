@@ -312,12 +312,13 @@ pub const GRADED: &[GradedMetric] = &[
 /// out unlisted and is listed here only once a grade measures it.
 pub const GRADED_OUTPUTS: &[(&str, &str)] = &[
     // The appliance-day models (fryer, gas hob, induction hob, convection oven, electric
-    // griddle): preheat, idle and load energy.
+    // griddle, holding cabinet): preheat, idle and load energy.
     ("appliance-day", "commercial-deep-fryers"),
     ("appliance-day", "gas-ranges-and-woks"),
     ("appliance-day", "electric-and-induction-ranges"),
     ("appliance-day", "commercial-ovens-and-steamers"),
     ("appliance-day", "griddles-charbroilers-and-salamanders"),
+    ("appliance-day", "hot-holding-cabinets-and-cambros"),
     // Idle energy and what a setback saves: the fryer's idle-energy-rate grade.
     ("idle-energy", "commercial-deep-fryers"),
     // A checkup reads the test the family's grade measured (cold-oil preheat, water heat-up).
@@ -694,6 +695,23 @@ pub fn griddle_envelope_point(spec: &GriddleSpec, setpoint_k: f64) -> EnvelopePo
         .axis("input_w", spec.zone_w * spec.zones as f64)
         .axis("surface_m2", spec.area_m2())
         .axis("setpoint_k", setpoint_k)
+}
+
+/// A holding cabinet's envelope point, as the cooling validator places a cabinet holder: its
+/// input (element and humidity element), its interior volume and whether it has humidity
+/// hardware. The F2140 envelopes also need its mean draw while holding over that input, which
+/// its day decides ([`DayAppliance::day_envelope_point`]).
+#[must_use]
+pub fn cabinet_envelope_point(spec: &CabinetSpec, rh_set: Option<f64>) -> EnvelopePoint {
+    let humidity = if rh_set.is_some() || spec.humidity_w > 0.0 {
+        "humidified"
+    } else {
+        "dry"
+    };
+    EnvelopePoint::default()
+        .axis("input_w", spec.element_w + spec.humidity_w)
+        .axis("volume_m3", spec.interior_volume_m3())
+        .category("humidity_hardware", humidity)
 }
 
 /// What the F1275 envelope's `food` category reads for a griddle day's loads: `1/4 lb 80/20 beef
@@ -2420,6 +2438,12 @@ impl HoldingCabinet {
         self.pan_kg
     }
 
+    /// Latent heat of the pan's water at the holding temperature, the vapour inside's [J/kg].
+    #[must_use]
+    pub fn latent_j_kg(&self) -> f64 {
+        self.latent_j_kg
+    }
+
     /// Heat capacity of the inside node: liner, fittings, air and pan water [J/K].
     #[must_use]
     pub fn inside_capacity_j_k(&self) -> f64 {
@@ -2833,6 +2857,104 @@ pub fn run_cabinet(spec: &CabinetSpec, day: &CabinetDay) -> ApplianceResult<Cabi
     run.energy_residual_rel =
         ((cab.stored_energy_j() - e_start) - port_j).abs() / in_j.max(f64::MIN_POSITIVE);
     Ok(run)
+}
+
+/// A published dry idle and preheat of a holding cabinet, as an ASTM F2140 report gives them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CabinetCalibration {
+    /// Room temperature during the idle test [K].
+    pub idle_room_k: f64,
+    /// Inside temperature the idle test held [K].
+    pub idle_k: f64,
+    /// Dry idle energy rate [W].
+    pub idle_w: f64,
+    /// Room temperature during the preheat [K].
+    pub preheat_room_k: f64,
+    /// Inside temperature at which the preheat ended [K].
+    pub final_k: f64,
+    /// Preheat duration [s].
+    pub preheat_s: f64,
+    /// Preheat energy [J].
+    pub preheat_j: f64,
+}
+
+/// The two numbers of `spec` that no sheet gives, from a published dry idle and preheat at site
+/// pressure `p_pa`, the room air at relative humidity `room_rh`: `(door_edge_w_m_k,
+/// fittings_j_k_m3)`. Its own values of the two are ignored.
+///
+/// - The door-edge conductance per metre of door perimeter is what the idle rate leaves after
+///   steady conduction through the walls at the idle's inside temperature.
+/// - The fittings' heat capacity per unit interior volume is what makes the model's preheat, the
+///   element driven at the preheat's mean power, reach the final temperature at the measured time
+///   (fifty bisections over [0, 2e5] J/(K m^3), preheats stepped at `step_s`).
+///
+/// # Errors
+/// The walls alone lose more than the idle rate, the cabinet with no fittings already preheats
+/// slower than measured, the bracket does not hold the measured time, or a model refusal.
+pub fn calibrate_cabinet(
+    spec: &CabinetSpec,
+    p_pa: f64,
+    room_rh: f64,
+    c: &CabinetCalibration,
+    step_s: f64,
+) -> ApplianceResult<(f64, f64)> {
+    let bare = CabinetSpec {
+        door_edge_w_m_k: 0.0,
+        fittings_j_k_m3: 0.0,
+        ..spec.clone()
+    };
+    let probe = HoldingCabinet::new(&bare, MoistAirState::new(c.idle_room_k, room_rh), p_pa)?;
+    let (wall_w, _) = probe.steady_loss_w(c.idle_k, c.idle_room_k)?;
+    let perimeter = probe.spec().door_perimeter_m();
+    let door_edge_w_m_k = (c.idle_w - wall_w) / ((c.idle_k - c.idle_room_k) * perimeter);
+    if !(door_edge_w_m_k > 0.0) {
+        return Err(format!(
+            "the walls alone lose {wall_w:.1} W at idle, more than the measured {} W",
+            c.idle_w
+        ));
+    }
+    let time = |fittings_j_k_m3: f64| -> ApplianceResult<f64> {
+        let heated = CabinetSpec {
+            element_w: c.preheat_j / c.preheat_s,
+            door_edge_w_m_k,
+            fittings_j_k_m3,
+            ..spec.clone()
+        };
+        let day = CabinetDay {
+            room: MoistAirState::new(c.preheat_room_k, room_rh),
+            p_pa,
+            horizon_s: 4.0 * c.preheat_s,
+            step_s,
+            setpoint_k: c.final_k,
+            openings: Vec::new(),
+            rh_set: None,
+        };
+        Ok(run_cabinet(&heated, &day)?.ready_s.unwrap_or(f64::INFINITY))
+    };
+    let (mut lo, mut hi) = (0.0_f64, 2.0e5_f64);
+    let bare_s = time(lo)?;
+    if !(bare_s < c.preheat_s) {
+        return Err(format!(
+            "with no fittings the cabinet already takes {bare_s:.1} s to preheat, past the \
+             measured {} s",
+            c.preheat_s
+        ));
+    }
+    if !(time(hi)? > c.preheat_s) {
+        return Err(
+            "no fittings' heat capacity up to 2e5 J/(K m^3) slows the preheat to the measured time"
+                .to_owned(),
+        );
+    }
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if time(mid)? < c.preheat_s {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok((door_edge_w_m_k, 0.5 * (lo + hi)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4583,6 +4705,9 @@ pub struct OperatingDay {
     pub settings: Vec<(f64, f64)>,
     /// Food loads (fryers, ovens, griddles).
     pub loads: Vec<FoodLoad>,
+    /// Door openings `(at_s, for_s)`, in order and apart (holding cabinets); empty for every
+    /// other appliance.
+    pub door_openings: Vec<(f64, f64)>,
 }
 
 /// A lidded pot of water.
@@ -4657,6 +4782,19 @@ pub enum DayAppliance {
         /// Relative humidity of the kitchen air over the plate.
         room_rh: f64,
     },
+    /// Electric hot-food holding cabinet: the [`HoldingCabinet`] model, its thermostat at the
+    /// day's set point, its doors opened as the day schedules.
+    Cabinet {
+        /// The calibrated cabinet.
+        spec: CabinetSpec,
+        /// Set point when the day gives none [K].
+        setpoint_k: f64,
+        /// Relative humidity the humidity pan holds while its water lasts; `None` for a dry
+        /// cabinet.
+        rh_set: Option<f64>,
+        /// Relative humidity of the kitchen air.
+        room_rh: f64,
+    },
 }
 
 impl DayAppliance {
@@ -4681,16 +4819,36 @@ impl DayAppliance {
             Self::Griddle {
                 spec, setpoint_k, ..
             } => griddle_envelope_point(spec, *setpoint_k),
+            Self::Cabinet { spec, rh_set, .. } => cabinet_envelope_point(spec, *rh_set),
         }
     }
 
-    /// [`Self::envelope_point`] on `day`: a griddle's also names the food its loads are
-    /// ([`griddle_food`]), which the F1275 envelope requires; a day with no loads names none.
+    /// [`Self::envelope_point`] on `day`, whose run is `trace` when it has run: a griddle's also
+    /// names the food its loads are ([`griddle_food`]), which the F1275 envelope requires (a day
+    /// with no loads names none); a cabinet's also gives its day's mean draw while held over its
+    /// input ([`DayTrace::held_mean_w`]), the F2140 envelopes' `holding_draw_fraction` (a day it
+    /// was never held, or not yet run, gives none).
     #[must_use]
-    pub fn day_envelope_point(&self, day: &OperatingDay) -> EnvelopePoint {
+    pub fn day_envelope_point(
+        &self,
+        day: &OperatingDay,
+        trace: Option<&DayTrace>,
+    ) -> EnvelopePoint {
         let point = self.envelope_point();
-        match (self, griddle_food(&day.loads)) {
-            (Self::Griddle { .. }, Some(food)) => point.category("food", &food),
+        match self {
+            Self::Griddle { .. } => match griddle_food(&day.loads) {
+                Some(food) => point.category("food", &food),
+                None => point,
+            },
+            Self::Cabinet { spec, .. } => {
+                let input_w = spec.element_w + spec.humidity_w;
+                match trace.and_then(DayTrace::held_mean_w) {
+                    Some(draw_w) if input_w > 0.0 => {
+                        point.axis("holding_draw_fraction", draw_w / input_w)
+                    }
+                    _ => point,
+                }
+            }
             _ => point,
         }
     }
@@ -4951,6 +5109,21 @@ impl DayTrace {
             _ => None,
         })
     }
+
+    /// Mean electric power over the steps the appliance was held ready (idle or in use) [W];
+    /// `None` when it never was.
+    #[must_use]
+    pub fn held_mean_w(&self) -> Option<f64> {
+        let (mut j, mut s, mut start) = (0.0, 0.0, 0.0);
+        for (i, &end) in self.t_s.iter().enumerate() {
+            if matches!(self.phase[i], DayPhase::Idle | DayPhase::Cooking) {
+                j += self.electric_w[i] * (end - start);
+                s += end - start;
+            }
+            start = end;
+        }
+        (s > 0.0).then(|| j / s)
+    }
 }
 
 fn piecewise(schedule: &[(f64, f64)], t_s: f64, default: f64) -> f64 {
@@ -5021,6 +5194,9 @@ pub fn run_day(
     cx: &Cx<'_>,
 ) -> ApplianceResult<DayTrace> {
     validate_day(day)?;
+    if !day.door_openings.is_empty() && !matches!(appliance, DayAppliance::Cabinet { .. }) {
+        return Err("door openings are scheduled for a holding cabinet's day only".to_owned());
+    }
     match appliance {
         DayAppliance::Fryer(spec) => run_fryer_day(spec, day, cx),
         DayAppliance::GasHob {
@@ -5067,6 +5243,12 @@ pub fn run_day(
             contact_w_m2_k,
             room_rh,
         } => run_griddle_day(spec, *setpoint_k, *contact_w_m2_k, *room_rh, day, cx),
+        DayAppliance::Cabinet {
+            spec,
+            setpoint_k,
+            rh_set,
+            room_rh,
+        } => run_cabinet_day(spec, *setpoint_k, *rh_set, *room_rh, day),
     }
 }
 
@@ -6480,6 +6662,144 @@ fn run_griddle_day(
     Ok(trace)
 }
 
+/// Step an electric hot-food holding cabinet through `day`, its thermostat at the day's set point
+/// (else `setpoint_k`), its humidity pan holding `rh_set` while switched on, and its doors open
+/// over the day's door openings (a step's open fraction is the share of it a door is open), in
+/// kitchen air at `room_rh`. Switched off, neither element runs and the cabinet cools.
+///
+/// The medium is the inside air. The cabinet is ready once the inside is in the thermostat's band
+/// (at most its differential below the set point). It is idle while ready with its doors shut and
+/// the inside in the band, and in use (the cooking phase) while a door is open and until the
+/// inside is back in the band after the door shuts. Room heat is the walls', door edges' and open
+/// door's loss plus the latent heat of the vapour the closed door seals pass. Its radiant part is
+/// the skin's grey radiation (at most the skin's film heat); the open door's exchange, sensible
+/// and latent, is booked with the plume, as the air it carries out.
+///
+/// # Errors
+/// The cabinet, its set points, the humidity settings or the door openings are refused, the day
+/// carries food loads or burner settings, or the air, door or film models refuse a state.
+#[allow(clippy::too_many_lines)]
+fn run_cabinet_day(
+    spec: &CabinetSpec,
+    setpoint_k: f64,
+    rh_set: Option<f64>,
+    room_rh: f64,
+    day: &OperatingDay,
+) -> ApplianceResult<DayTrace> {
+    if !(0.0..=1.0).contains(&room_rh) {
+        return Err(format!("cabinet room humidity {room_rh} is not a fraction"));
+    }
+    for sp in std::iter::once(setpoint_k).chain(day.setpoints.iter().map(|&(_, s)| s)) {
+        if !(sp.is_finite() && sp > day.room_k + spec.differential_k && sp < 400.0) {
+            return Err(format!(
+                "cabinet set point {sp} K must lie more than the thermostat's differential above \
+                 the room and below 400 K"
+            ));
+        }
+    }
+    if !day.settings.is_empty() {
+        return Err("a cabinet day takes no burner settings: its thermostat decides".to_owned());
+    }
+    if !day.loads.is_empty() {
+        return Err(
+            "a cabinet day takes no food loads: the cooling validator holds pans in a cabinet"
+                .to_owned(),
+        );
+    }
+    let mut last_end = 0.0_f64;
+    for &(at, open_for) in &day.door_openings {
+        if !(at.is_finite()
+            && open_for.is_finite()
+            && at >= last_end
+            && open_for > 0.0
+            && at + open_for <= day.horizon_s)
+        {
+            return Err(format!(
+                "door opening at {at} s for {open_for} s must follow the last one and end inside \
+                 the day"
+            ));
+        }
+        last_end = at + open_for;
+    }
+    let room = MoistAirState::new(day.room_k, room_rh);
+    let mut cab = HoldingCabinet::new(spec, room, day.p_pa)?;
+    let latent = cab.latent_j_kg();
+    let edge_w_k = spec.door_edge_w_m_k * spec.door_perimeter_m();
+    let skin_m2 = spec.area_at_m2(spec.wall_m);
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    let e_start = cab.stored_energy_j();
+    let (mut input_j, mut port_j) = (0.0_f64, 0.0_f64);
+    let mut was_heating = false;
+    let mut in_use = false;
+    let mut t = 0.0_f64;
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let t1 = t + dt;
+        let on = switch.update(day, t, &mut trace.events);
+        let open: f64 = day
+            .door_openings
+            .iter()
+            .map(|&(at, open_for)| (t1.min(at + open_for) - t.max(at)).max(0.0))
+            .sum();
+        let door_open = (open / dt).min(1.0);
+        let setpoint = piecewise(&day.setpoints, t, setpoint_k);
+        // Switched off, the thermostat never calls for heat and the pan is not tended.
+        let (target, humidity) = if on {
+            (setpoint, rh_set)
+        } else {
+            (f64::NEG_INFINITY, None)
+        };
+        let st = cab.step(dt, target, room, door_open, humidity)?;
+        let elec_w = st.element_w + st.humidity_w;
+        input_j += elec_w * dt;
+        port_j += (elec_w - st.envelope_w - st.door_w - st.seal_latent_w) * dt;
+        if st.element_w > 0.0 && !was_heating {
+            trace.totals.cycles += 1;
+        }
+        was_heating = st.element_w > 0.0;
+        let skin_film_w = st.envelope_w - edge_w_k * (st.inside_k - day.room_k);
+        let radiant_w = grey_radiation_w(spec.skin_emissivity, skin_m2, st.skin_k, day.room_k)
+            .min(skin_film_w)
+            .max(0.0);
+        let room_w = st.envelope_w + st.door_w + st.seal_latent_w;
+        let plume_w = st.envelope_w + st.door_w - radiant_w;
+        let vapour_kg_s = st.seal_latent_w / latent;
+        in_use |= door_open > 0.0;
+        let phase = switch.phase(in_use);
+        let totals = &mut trace.totals;
+        totals.max_step_defect_rel = totals.max_step_defect_rel.max(st.defect_rel);
+        let kwh = elec_w * dt / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.room_heat_kwh += room_w * dt / 3.6e6;
+        t = t1;
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_w);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(st.inside_k);
+        trace.room_heat_w.push(room_w);
+        trace.plume_w.push(plume_w);
+        trace.radiant_w.push(radiant_w);
+        trace.vapour_kg_s.push(vapour_kg_s);
+        trace.phase.push(phase);
+        let in_band = on && st.inside_k >= setpoint - spec.differential_k;
+        if in_band {
+            switch.mark_ready(t, &mut trace.events);
+        }
+        // In use until the door has shut and the inside is back in the band.
+        if in_use && door_open <= 0.0 && in_band {
+            in_use = false;
+        }
+    }
+    trace.totals.energy_residual_rel =
+        ((cab.stored_energy_j() - e_start) - port_j).abs() / input_j.max(1.0);
+    Ok(trace)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6513,6 +6833,7 @@ mod tests {
             setpoints: Vec::new(),
             settings: Vec::new(),
             loads: Vec::new(),
+            door_openings: Vec::new(),
         }
     }
 
@@ -7215,7 +7536,10 @@ mod tests {
         let griddles = "griddles-charbroilers-and-salamanders";
         assert!(basis(griddles).starts_with("graded (astm-f1275-heavy-load"));
         assert_eq!(
-            basis_for("appliance-day", "hot-holding-cabinets-and-cambros"),
+            basis_for(
+                "appliance-day",
+                "cold-chain-walkins-blast-chillers-and-ice-machines"
+            ),
             "ungraded"
         );
         assert_eq!(basis_for("salamander-top-browning", griddles), "ungraded");
@@ -7991,6 +8315,7 @@ mod tests {
             setpoints: Vec::new(),
             settings: Vec::new(),
             loads,
+            door_openings: Vec::new(),
         }
     }
 
@@ -8240,6 +8565,7 @@ mod tests {
             setpoints: Vec::new(),
             settings: Vec::new(),
             loads,
+            door_openings: Vec::new(),
         }
     }
 
@@ -8575,7 +8901,7 @@ mod tests {
             basis_at(
                 "appliance-day",
                 family,
-                &appliance.day_envelope_point(&griddle_day(loads)),
+                &appliance.day_envelope_point(&griddle_day(loads), None),
             )
         };
         let label = label_on(&f1275, vec![patty_load(24, 360.0), patty_load(12, 300.0)]);
@@ -8615,6 +8941,264 @@ mod tests {
             "{label}"
         );
         assert!(label.contains("input_w"), "{label}");
+    }
+
+    fn cabinet_day_appliance(rh_set: Option<f64>) -> DayAppliance {
+        DayAppliance::Cabinet {
+            spec: cabinet(),
+            setpoint_k: f_to_k(150.0),
+            rh_set,
+            room_rh: 0.4,
+        }
+    }
+
+    /// A holding day switched on from 06:00 to 20:00 with `door_openings`, in 10 s steps.
+    fn holding_day(door_openings: Vec<(f64, f64)>) -> OperatingDay {
+        OperatingDay {
+            horizon_s: 86_400.0,
+            step_s: 10.0,
+            room_k: f_to_k(75.0),
+            p_pa: 101_325.0,
+            on: vec![(6.0 * 3_600.0, 20.0 * 3_600.0)],
+            setpoints: Vec::new(),
+            settings: Vec::new(),
+            loads: Vec::new(),
+            door_openings,
+        }
+    }
+
+    /// Eight 20 s openings, one every quarter hour from 11:00.
+    fn lunch_openings() -> Vec<(f64, f64)> {
+        (0..8)
+            .map(|k| (11.0 * 3_600.0 + 900.0 * f64::from(k), 20.0))
+            .collect()
+    }
+
+    #[test]
+    fn cabinet_day_holds_at_its_steady_loss_and_books_close() {
+        let day = holding_day(Vec::new());
+        let trace =
+            with_cx(51, |cx| run_day(&cabinet_day_appliance(None), &day, cx)).expect("cabinet day");
+        let preheat_s: Vec<f64> = trace.preheats().collect();
+        assert_eq!(preheat_s.len(), 1, "one switch-on, one ready");
+        assert!(
+            preheat_s[0] > 60.0 && preheat_s[0] < 3.0 * 3_600.0,
+            "{preheat_s:?}"
+        );
+        // Off before 06:00 and after 20:00: no electricity, and the cabinet cools.
+        let at = |s: f64| trace.t_s.iter().position(|&t| t >= s).expect("in the day");
+        assert!(
+            trace.electric_w[..at(6.0 * 3_600.0)]
+                .iter()
+                .all(|&w| w <= 0.0)
+        );
+        assert!(
+            trace.electric_w[at(20.0 * 3_600.0) + 1..]
+                .iter()
+                .all(|&w| w <= 0.0)
+        );
+        let (off_k, later_k) = (
+            trace.medium_k[at(20.0 * 3_600.0)],
+            trace.medium_k[at(22.0 * 3_600.0)],
+        );
+        assert!(
+            later_k < off_k - 10.0,
+            "cools after switch-off: {off_k} -> {later_k}"
+        );
+        // Over whole thermostat cycles the electricity is the steady loss of a cabinet held a
+        // little under its set point: the inside cycles in the band below it.
+        let (a, b, cycles) = trace
+            .whole_cycles(&trace.electric_w, 10.0 * 3_600.0, 18.0 * 3_600.0)
+            .expect("cycles");
+        let held_w = trace.mean_over(&trace.electric_w, a, b);
+        let cab = HoldingCabinet::new(&cabinet(), MoistAirState::new(day.room_k, 0.4), day.p_pa)
+            .expect("cabinet");
+        let (wall_w, edge_w) = cab
+            .steady_loss_w(f_to_k(150.0), day.room_k)
+            .expect("steady loss");
+        let ratio = held_w / (wall_w + edge_w);
+        let draw = trace.held_mean_w().expect("held");
+        println!(
+            "case=cabinet-day-hold preheat_s={:.0} held_w={held_w:.1} steady_at_setpoint_w={:.1} \
+             ratio={ratio:.4} cycles={cycles} draw_fraction={:.4} residual={:.2e} kwh={:.3}",
+            preheat_s[0],
+            wall_w + edge_w,
+            draw / cabinet().element_w,
+            trace.totals.energy_residual_rel,
+            trace.totals.electric_kwh
+        );
+        assert!(cycles > 10, "{cycles} cycles");
+        assert!(ratio > 0.93 && ratio < 1.01, "{ratio}");
+        assert!(trace.totals.energy_residual_rel < 1.0e-9);
+        assert!(trace.totals.cooking_kwh.abs() <= 0.0);
+        assert!(trace.totals.preheat_kwh > 0.0 && trace.totals.idle_kwh > 0.0);
+        // A dry cabinet with its doors shut passes no vapour; room heat = plume + radiant, the
+        // radiant part the skin's.
+        for k in 0..trace.t_s.len() {
+            let loss = trace.plume_w[k] + trace.radiant_w[k];
+            assert!(trace.vapour_kg_s[k].abs() <= 0.0);
+            assert!((trace.room_heat_w[k] - loss).abs() <= 1.0e-9 * loss.abs().max(1.0));
+            assert!(trace.radiant_w[k] >= 0.0 && trace.radiant_w[k] <= loss.max(0.0) + 1.0e-9);
+        }
+    }
+
+    #[test]
+    fn cabinet_doors_put_it_in_use_raise_its_energy_and_it_recovers() {
+        let cab = cabinet_day_appliance(None);
+        let run = |openings: Vec<(f64, f64)>| {
+            with_cx(52, |cx| run_day(&cab, &holding_day(openings), cx)).expect("cabinet day")
+        };
+        let (shut, opened) = (run(Vec::new()), run(lunch_openings()));
+        let extra = opened.totals.electric_kwh - shut.totals.electric_kwh;
+        let in_use: Vec<f64> = opened
+            .t_s
+            .iter()
+            .zip(&opened.phase)
+            .filter(|&(_, p)| *p == DayPhase::Cooking)
+            .map(|(&t, _)| t)
+            .collect();
+        println!(
+            "case=cabinet-day-doors openings=8 extra_kwh={extra:.4} in_use_s={} \
+             first_in_use={:.0} last_in_use={:.0} held_w_shut={:.1} held_w_opened={:.1} \
+             residual={:.2e}",
+            in_use.len() as f64 * 10.0,
+            in_use.first().copied().unwrap_or(f64::NAN),
+            in_use.last().copied().unwrap_or(f64::NAN),
+            shut.held_mean_w().unwrap_or(f64::NAN),
+            opened.held_mean_w().unwrap_or(f64::NAN),
+            opened.totals.energy_residual_rel
+        );
+        assert!(extra > 0.0, "the openings cost energy: {extra} kWh");
+        assert!(opened.totals.cooking_kwh > 0.0);
+        assert!(opened.totals.energy_residual_rel < 1.0e-9);
+        // In use from the first opening until the cabinet is back in its band after the last,
+        // and never outside the lunch hours.
+        assert!(
+            in_use
+                .iter()
+                .all(|&t| t > 11.0 * 3_600.0 && t < 14.0 * 3_600.0),
+            "in use only around the openings"
+        );
+        assert!(opened.held_mean_w() > shut.held_mean_w());
+        // The planted refusals.
+        let refused = |appliance: &DayAppliance, day: &OperatingDay| {
+            with_cx(52, |cx| run_day(appliance, day, cx)).expect_err("refused")
+        };
+        let e = refused(&cab, &holding_day(vec![(40_000.0, 30.0), (40_010.0, 30.0)]));
+        assert!(e.contains("door opening"), "{e}");
+        let e = refused(&cab, &holding_day(vec![(86_390.0, 30.0)]));
+        assert!(e.contains("door opening"), "{e}");
+        let mut day = holding_day(Vec::new());
+        day.settings = vec![(0.0, 0.5)];
+        assert!(refused(&cab, &day).contains("thermostat decides"));
+        let mut day = holding_day(Vec::new());
+        day.setpoints = vec![(0.0, f_to_k(76.0))];
+        assert!(refused(&cab, &day).contains("set point"));
+        let mut day = holding_day(Vec::new());
+        day.loads = vec![patty_load(3, 360.0)];
+        assert!(refused(&cab, &day).contains("no food loads"));
+        let e = refused(&oven_day_appliance(), &holding_day(lunch_openings()));
+        assert!(e.contains("holding cabinet"), "{e}");
+    }
+
+    #[test]
+    fn the_cabinet_calibration_inverts_its_own_preheat_and_idle() {
+        let truth = cabinet();
+        let (room_k, p, rh) = (f_to_k(75.0), 101_325.0, 0.4);
+        let idle_k = f_to_k(150.0);
+        let probe =
+            HoldingCabinet::new(&truth, MoistAirState::new(room_k, rh), p).expect("cabinet");
+        let (wall_w, edge_w) = probe.steady_loss_w(idle_k, room_k).expect("steady loss");
+        let final_k = f_to_k(150.0);
+        let day = CabinetDay {
+            room: MoistAirState::new(room_k, rh),
+            p_pa: p,
+            horizon_s: 4.0 * 3_600.0,
+            step_s: 1.0,
+            setpoint_k: final_k,
+            openings: Vec::new(),
+            rh_set: None,
+        };
+        let preheat_s = run_cabinet(&truth, &day)
+            .expect("preheat")
+            .ready_s
+            .expect("the cabinet preheats");
+        let c = CabinetCalibration {
+            idle_room_k: room_k,
+            idle_k,
+            idle_w: wall_w + edge_w,
+            preheat_room_k: room_k,
+            final_k,
+            preheat_s,
+            preheat_j: truth.element_w * preheat_s,
+        };
+        let (edge, fittings) = calibrate_cabinet(&truth, p, rh, &c, 1.0).expect("calibrates");
+        println!(
+            "case=cabinet-calibration preheat_s={preheat_s:.1} door_edge={edge:.9} \
+             fittings={fittings:.6}"
+        );
+        assert!((edge - truth.door_edge_w_m_k).abs() < 1.0e-9 * truth.door_edge_w_m_k);
+        assert!((fittings - truth.fittings_j_k_m3).abs() < 1.0e-6 * truth.fittings_j_k_m3);
+        let low = CabinetCalibration {
+            idle_w: 0.5 * wall_w,
+            ..c
+        };
+        let e = calibrate_cabinet(&truth, p, rh, &low, 1.0).expect_err("idle below the walls'");
+        assert!(e.contains("walls alone"), "{e}");
+        let fast = CabinetCalibration {
+            preheat_s: 10.0,
+            preheat_j: truth.element_w * 10.0,
+            ..c
+        };
+        let e = calibrate_cabinet(&truth, p, rh, &fast, 1.0).expect_err("faster than bare");
+        assert!(e.contains("no fittings"), "{e}");
+    }
+
+    /// A dry 1.2 kW, 0.56 m^3 cabinet held through a day sits inside the 1650 W F2140 unit's
+    /// envelopes and carries their grades; humidified, never run, or at 4 kW it does not, and
+    /// each label says what missed.
+    #[test]
+    fn a_dry_cabinet_inside_an_f2140_envelope_carries_its_grades() {
+        let family = "hot-holding-cabinets-and-cambros";
+        let day = holding_day(Vec::new());
+        let label = |appliance: &DayAppliance| {
+            let trace = with_cx(53, |cx| run_day(appliance, &day, cx)).expect("cabinet day");
+            basis_at(
+                "appliance-day",
+                family,
+                &appliance.day_envelope_point(&day, Some(&trace)),
+            )
+        };
+        let dry = cabinet_day_appliance(None);
+        let graded = label(&dry);
+        println!("case=grade-envelope cabinet=dry-1200W basis={graded}");
+        assert!(
+            graded.starts_with("graded (") && graded.contains("astm-f2140"),
+            "{graded}"
+        );
+        let unrun = basis_at("appliance-day", family, &dry.day_envelope_point(&day, None));
+        assert!(unrun.contains("holding_draw_fraction not given"), "{unrun}");
+        let humid = label(&cabinet_day_appliance(Some(0.6)));
+        println!("case=grade-envelope cabinet=humidified basis={humid}");
+        assert!(
+            humid.contains("humidity_hardware humidified is not dry"),
+            "{humid}"
+        );
+        let big = DayAppliance::Cabinet {
+            spec: CabinetSpec {
+                element_w: 4_000.0,
+                ..cabinet()
+            },
+            setpoint_k: f_to_k(150.0),
+            rh_set: None,
+            room_rh: 0.4,
+        };
+        let big = label(&big);
+        println!("case=grade-envelope cabinet=4kW basis={big}");
+        assert!(
+            big.starts_with("ungraded (outside every graded envelope") && big.contains("input_w"),
+            "{big}"
+        );
     }
 
     #[test]

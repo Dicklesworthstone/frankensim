@@ -607,7 +607,17 @@ fn parse_load(
 }
 
 fn parse_cabinet(v: &JsonValue, p: &str) -> Result<CabinetSpec, String> {
-    let m = obj_of(v, p)?;
+    parse_cabinet_fields(obj_of(v, p)?, p, None)
+}
+
+/// A cabinet's construction at `p`. `calibrated` gives its door-edge conductance and fittings'
+/// heat capacity, which kitchen-run calibrates from a published idle and preheat; without it they
+/// are read with the rest.
+pub(crate) fn parse_cabinet_fields(
+    m: &BTreeMap<String, JsonValue>,
+    p: &str,
+    calibrated: Option<(f64, f64)>,
+) -> Result<CabinetSpec, String> {
     Ok(CabinetSpec {
         interior_m: numbers(m, "interior_m", p, 0.05, 3.0)?,
         wall_m: num_in(m, "wall_m", p, 1.0e-3, 0.3)?,
@@ -616,10 +626,16 @@ fn parse_cabinet(v: &JsonValue, p: &str) -> Result<CabinetSpec, String> {
         insulation_k_w_m_k: num_in(m, "insulation_k_w_m_k", p, 0.005, 2.0)?,
         insulation_rho_kg_m3: num_in(m, "insulation_rho_kg_m3", p, 1.0, 3_000.0)?,
         insulation_cp_j_kg_k: num_in(m, "insulation_cp_j_kg_k", p, 100.0, 5_000.0)?,
-        fittings_j_k_m3: num_in(m, "fittings_j_k_m3", p, 0.0, 1.0e7)?,
+        fittings_j_k_m3: match calibrated {
+            Some((_, fittings)) => fittings,
+            None => num_in(m, "fittings_j_k_m3", p, 0.0, 1.0e7)?,
+        },
         doors: whole_in(m, "doors", p, 1.0, 8.0)? as usize,
         door_m: numbers(m, "door_m", p, 0.05, 3.0)?,
-        door_edge_w_m_k: num_in(m, "door_edge_w_m_k", p, 0.0, 50.0)?,
+        door_edge_w_m_k: match calibrated {
+            Some((edge, _)) => edge,
+            None => num_in(m, "door_edge_w_m_k", p, 0.0, 50.0)?,
+        },
         element_w: num_in(m, "element_w", p, 0.0, 2.0e4)?,
         differential_k: num_in(m, "differential_k", p, 0.01, 20.0)?,
         skin_emissivity: num_in(m, "skin_emissivity", p, 0.0, 1.0)?,
