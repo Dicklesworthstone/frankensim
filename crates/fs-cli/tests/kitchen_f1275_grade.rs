@@ -45,8 +45,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fs_cli::kitchen_appliance::{
-    BTU_J, Griddle, GriddleCookRun, GriddleCookTest, GriddleSpec, INCH_M, LB_KG, f_to_k,
-    griddle_preheat_s, k_to_f, run_griddle_cook, with_cx,
+    BTU_J, Griddle, GriddleCalibration, GriddleCookRun, GriddleCookTest, GriddleSpec, INCH_M,
+    LB_KG, calibrate_griddle, f_to_k, griddle_preheat_s, k_to_f, run_griddle_cook, with_cx,
 };
 use fs_cli::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use fs_scenario::kitchen::{
@@ -350,53 +350,31 @@ fn preheat(r: &Reference, class: Class) -> (f64, f64) {
     (time.unwrap_or(f64::INFINITY), residual)
 }
 
-/// The class from the report's idle (chassis) and preheat (attached capacity).
+/// The class from the report's idle (chassis) and preheat (attached capacity), calibrated as
+/// kitchen-run calibrates a griddle model (`calibrate_griddle`).
 fn calibrate(r: &Reference) -> Class {
     let bare = Class {
         chassis_w_m2_k: 0.0,
         attached_j_k_m2: 0.0,
     };
-    let probe =
-        Griddle::new(&spec(r, bare, r.measured_w), r.idle_room_k, site_pa(r)).expect("griddle");
-    let (surface_w, _) = probe
-        .steady_loss_w(r.idle_k, r.idle_room_k)
-        .expect("surface loss");
-    let area = r.plate_m[0] * r.plate_m[1];
-    let chassis_w_m2_k = (r.idle_w - surface_w) / (area * (r.idle_k - r.idle_room_k));
-    assert!(
-        chassis_w_m2_k > 0.0,
-        "the cooking surface alone loses {surface_w:.1} W at idle, more than the measured {} W",
-        r.idle_w
-    );
-    let time = |attached: f64| {
-        preheat(
-            r,
-            Class {
-                chassis_w_m2_k,
-                attached_j_k_m2: attached,
-            },
-        )
-        .0
-    };
-    let (mut lo, mut hi) = (0.0_f64, 1.0e6_f64);
-    assert!(
-        time(lo) < r.preheat_s,
-        "the bare plate already takes {:.1} s to preheat, past the measured {} s",
-        time(lo),
-        r.preheat_s
-    );
-    assert!(time(hi) > r.preheat_s, "bracket the attached capacity");
-    for _ in 0..50 {
-        let mid = 0.5 * (lo + hi);
-        if time(mid) < r.preheat_s {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
+    let (chassis_w_m2_k, attached_j_k_m2) = calibrate_griddle(
+        &spec(r, bare, r.measured_w),
+        site_pa(r),
+        &GriddleCalibration {
+            idle_room_k: r.idle_room_k,
+            idle_surface_k: r.idle_k,
+            idle_w: r.idle_w,
+            preheat_room_k: r.preheat_room_k,
+            ready_k: r.ready_k,
+            preheat_s: r.preheat_s,
+            preheat_j: r.preheat_j,
+        },
+        STEP_S,
+    )
+    .expect("the report's idle and preheat calibrate the griddle");
     Class {
         chassis_w_m2_k,
-        attached_j_k_m2: 0.5 * (lo + hi),
+        attached_j_k_m2,
     }
 }
 

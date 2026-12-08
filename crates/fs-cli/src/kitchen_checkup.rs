@@ -163,7 +163,8 @@ impl Appliance {
     /// The appliance of a `kitchen-run` model.
     ///
     /// # Errors
-    /// An oven: a checkup reads a fryer's oil or a pot's water, and has no oven reading plan.
+    /// An oven or a griddle: a checkup reads a fryer's oil or a pot's water, and has no oven or
+    /// griddle reading plan.
     pub fn from_day(a: DayAppliance, elements: Option<usize>) -> Result<Self, String> {
         Ok(match a {
             DayAppliance::Fryer(spec) => Self::Fryer { spec, elements },
@@ -192,6 +193,13 @@ impl Appliance {
             DayAppliance::Oven { .. } => {
                 return Err(
                     "a checkup reads a fryer, a gas hob or an induction hob; it has no oven \
+                     reading plan"
+                        .to_owned(),
+                );
+            }
+            DayAppliance::Griddle { .. } => {
+                return Err(
+                    "a checkup reads a fryer, a gas hob or an induction hob; it has no griddle \
                      reading plan"
                         .to_owned(),
                 );

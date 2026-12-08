@@ -311,12 +311,13 @@ pub const GRADED: &[GradedMetric] = &[
 /// graded model without sharing its grade (a salamander is not the F1275 griddle), so it starts
 /// out unlisted and is listed here only once a grade measures it.
 pub const GRADED_OUTPUTS: &[(&str, &str)] = &[
-    // The appliance-day models (fryer, gas hob, induction hob, convection oven): preheat, idle
-    // and load energy.
+    // The appliance-day models (fryer, gas hob, induction hob, convection oven, electric
+    // griddle): preheat, idle and load energy.
     ("appliance-day", "commercial-deep-fryers"),
     ("appliance-day", "gas-ranges-and-woks"),
     ("appliance-day", "electric-and-induction-ranges"),
     ("appliance-day", "commercial-ovens-and-steamers"),
+    ("appliance-day", "griddles-charbroilers-and-salamanders"),
     // Idle energy and what a setback saves: the fryer's idle-energy-rate grade.
     ("idle-energy", "commercial-deep-fryers"),
     // A checkup reads the test the family's grade measured (cold-oil preheat, water heat-up).
@@ -683,6 +684,54 @@ pub fn oven_envelope_point(spec: &OvenSpec, pan_capacity: f64) -> EnvelopePoint 
         .axis("pan_capacity", pan_capacity)
         .axis("cavity_m3", spec.volume_m3())
         .category("mode", "convection")
+}
+
+/// An electric griddle's envelope point: its input (every zone's element), its cooking-surface
+/// area and the set point it holds.
+#[must_use]
+pub fn griddle_envelope_point(spec: &GriddleSpec, setpoint_k: f64) -> EnvelopePoint {
+    EnvelopePoint::default()
+        .axis("input_w", spec.zone_w * spec.zones as f64)
+        .axis("surface_m2", spec.area_m2())
+        .axis("setpoint_k", setpoint_k)
+}
+
+/// What the F1275 envelope's `food` category reads for a griddle day's loads: `1/4 lb 80/20 beef
+/// patties` when every load is the 80/20 ground-beef patty card in quarter-pound pieces (within
+/// 1 %, a piece's mass from its slab and the card's reference density), else each card and piece
+/// mass the day cooks; `None` on a day with no loads, which cooks no food a grade measured.
+#[must_use]
+pub fn griddle_food(loads: &[FoodLoad]) -> Option<String> {
+    const QUARTER_POUND_KG: f64 = 0.25 * LB_KG;
+    let foods: BTreeSet<String> = loads
+        .iter()
+        .map(|l| {
+            let piece_kg = match l.food.geometry {
+                FoodGeometry::Slab {
+                    thickness_m,
+                    area_m2,
+                    ..
+                } => l
+                    .food
+                    .card
+                    .get("proximate", "rho_ref_20c")
+                    .ok()
+                    .map(|rho| rho * thickness_m * area_m2),
+                _ => None,
+            };
+            match piece_kg {
+                Some(kg)
+                    if l.food.card.id == "beef-ground-80-20-patty"
+                        && (kg / QUARTER_POUND_KG - 1.0).abs() <= 0.01 =>
+                {
+                    "1/4 lb 80/20 beef patties".to_owned()
+                }
+                Some(kg) => format!("{} in {:.0} g pieces", l.food.card.id, kg * 1.0e3),
+                None => l.food.card.id.clone(),
+            }
+        })
+        .collect();
+    (!foods.is_empty()).then(|| foods.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 /// Fahrenheit to kelvin.
@@ -2889,6 +2938,8 @@ pub struct GriddleStep {
     pub element_j: f64,
     /// Heat to the room from the uncovered cooking surface (convection and radiation).
     pub surface_j: f64,
+    /// The part of [`surface_j`](Self::surface_j) the uncovered surface radiated.
+    pub radiant_j: f64,
     /// Heat to the room through the chassis.
     pub chassis_j: f64,
     /// Heat into the food on the plate.
@@ -3012,6 +3063,13 @@ impl Griddle {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// Whether zone `z`'s element ran over the last step (its thermostat's call at the step's
+    /// start holds for the whole step).
+    #[must_use]
+    pub fn zone_heating(&self, z: usize) -> bool {
+        self.heating[z]
+    }
+
     /// Energy stored [J]: each cell's heat capacity times its temperature.
     #[must_use]
     pub fn stored_energy_j(&self) -> f64 {
@@ -3129,6 +3187,7 @@ impl Griddle {
         let mut out = GriddleStep {
             element_j: 0.0,
             surface_j: 0.0,
+            radiant_j: 0.0,
             chassis_j: 0.0,
             food_j: 0.0,
             defect_rel: 0.0,
@@ -3164,12 +3223,13 @@ impl Griddle {
                 q[i] += element_cell_w[z] - chassis;
                 let tu = self.t[n + i];
                 let open = (1.0 - covered[z]) * self.cell_m2;
-                let surface = h * open * (tu - room_k)
-                    + grey_radiation_w(self.spec.emissivity, open, tu, room_k);
+                let radiant = grey_radiation_w(self.spec.emissivity, open, tu, room_k);
+                let surface = h * open * (tu - room_k) + radiant;
                 q[n + i] -= surface + food_cell_w[z];
                 out.element_j += element_cell_w[z] * dt;
                 out.chassis_j += chassis * dt;
                 out.surface_j += surface * dt;
+                out.radiant_j += radiant * dt;
                 out.food_j += food_cell_w[z] * dt;
             }
             for i in 0..n {
@@ -3358,6 +3418,102 @@ pub fn griddle_preheat_s(
     }
     let residual = ((g.stored_energy_j() - e0) - port).abs() / input.max(f64::MIN_POSITIVE);
     Ok((ready, residual))
+}
+
+/// A published idle and preheat of an electric griddle, as an ASTM F1275 report gives them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GriddleCalibration {
+    /// Room temperature during the idle test [K].
+    pub idle_room_k: f64,
+    /// Cooking-surface temperature the idle test held [K].
+    pub idle_surface_k: f64,
+    /// Idle energy rate [W].
+    pub idle_w: f64,
+    /// Room temperature during the preheat [K].
+    pub preheat_room_k: f64,
+    /// Surface temperature at which the preheat ended [K].
+    pub ready_k: f64,
+    /// Preheat duration [s].
+    pub preheat_s: f64,
+    /// Preheat energy [J].
+    pub preheat_j: f64,
+}
+
+/// The two numbers of `spec` that no sheet gives, from a published idle and preheat at site
+/// pressure `p_pa`: `(chassis_w_m2_k, attached_j_k_m2)`. Its own values of the two are ignored.
+///
+/// - The chassis conductance per unit plate area is what the idle rate leaves after the model's
+///   cooking-surface loss (natural convection and radiation) at the idle surface temperature.
+/// - The attached heat capacity per unit plate area is what makes the model's preheat, every
+///   element driven at the preheat's mean power, reach the ready temperature at every zone's
+///   surface centre at the measured time (fifty bisections over [0, 1e6] J/(K m^2), preheats
+///   stepped at `step_s`).
+///
+/// # Errors
+/// The cooking surface alone loses more than the idle rate, the bare plate already preheats
+/// slower than measured, the bracket does not hold the measured time, or a model refusal.
+pub fn calibrate_griddle(
+    spec: &GriddleSpec,
+    p_pa: f64,
+    c: &GriddleCalibration,
+    step_s: f64,
+) -> ApplianceResult<(f64, f64)> {
+    let bare = GriddleSpec {
+        chassis_w_m2_k: 0.0,
+        attached_j_k_m2: 0.0,
+        ..spec.clone()
+    };
+    let probe = Griddle::new(&bare, c.idle_room_k, p_pa)?;
+    let (surface_w, _) = probe.steady_loss_w(c.idle_surface_k, c.idle_room_k)?;
+    let area = spec.plate_m[0] * spec.plate_m[1];
+    let chassis_w_m2_k = (c.idle_w - surface_w) / (area * (c.idle_surface_k - c.idle_room_k));
+    if !(chassis_w_m2_k > 0.0) {
+        return Err(format!(
+            "the cooking surface alone loses {surface_w:.1} W at idle, more than the measured {} W",
+            c.idle_w
+        ));
+    }
+    let time = |attached_j_k_m2: f64| -> ApplianceResult<f64> {
+        let heated = GriddleSpec {
+            zone_w: c.preheat_j / c.preheat_s / spec.zones as f64,
+            chassis_w_m2_k,
+            attached_j_k_m2,
+            ..spec.clone()
+        };
+        let (time, _) = griddle_preheat_s(
+            &heated,
+            c.preheat_room_k,
+            p_pa,
+            c.ready_k,
+            4.0 * c.preheat_s,
+            step_s,
+        )?;
+        Ok(time.unwrap_or(f64::INFINITY))
+    };
+    let (mut lo, mut hi) = (0.0_f64, 1.0e6_f64);
+    let bare_s = time(lo)?;
+    if !(bare_s < c.preheat_s) {
+        return Err(format!(
+            "the bare plate already takes {bare_s:.1} s to preheat, past the measured {} s",
+            c.preheat_s
+        ));
+    }
+    if !(time(hi)? > c.preheat_s) {
+        return Err(
+            "no attached heat capacity up to 1e6 J/(K m^2) slows the preheat to the \
+                    measured time"
+                .to_owned(),
+        );
+    }
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if time(mid)? < c.preheat_s {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok((chassis_w_m2_k, 0.5 * (lo + hi)))
 }
 
 /// Runs `spec` through `test`: switch-on from cold, the preheat, the settling idle, then the
@@ -4425,7 +4581,7 @@ pub struct OperatingDay {
     /// Burner or hob setting schedule `(from_s, fraction of full input)`; empty = full input
     /// while on. Fryers ignore it (their thermostat decides).
     pub settings: Vec<(f64, f64)>,
-    /// Food loads (fryers).
+    /// Food loads (fryers, ovens, griddles).
     pub loads: Vec<FoodLoad>,
 }
 
@@ -4489,6 +4645,18 @@ pub enum DayAppliance {
         /// kitchen's vapour pressure.
         room_rh: f64,
     },
+    /// Electric griddle: the [`Griddle`] model, a thermostat per zone at the day's set point,
+    /// food loads of one-sided slabs spread over its zones.
+    Griddle {
+        /// The calibrated griddle.
+        spec: GriddleSpec,
+        /// Set point when the day gives none [K].
+        setpoint_k: f64,
+        /// Contact conductance between the plate and the food [W/(m^2 K)].
+        contact_w_m2_k: f64,
+        /// Relative humidity of the kitchen air over the plate.
+        room_rh: f64,
+    },
 }
 
 impl DayAppliance {
@@ -4510,6 +4678,20 @@ impl DayAppliance {
             Self::Oven {
                 spec, pan_capacity, ..
             } => oven_envelope_point(spec, *pan_capacity),
+            Self::Griddle {
+                spec, setpoint_k, ..
+            } => griddle_envelope_point(spec, *setpoint_k),
+        }
+    }
+
+    /// [`Self::envelope_point`] on `day`: a griddle's also names the food its loads are
+    /// ([`griddle_food`]), which the F1275 envelope requires; a day with no loads names none.
+    #[must_use]
+    pub fn day_envelope_point(&self, day: &OperatingDay) -> EnvelopePoint {
+        let point = self.envelope_point();
+        match (self, griddle_food(&day.loads)) {
+            (Self::Griddle { .. }, Some(food)) => point.category("food", &food),
+            _ => point,
         }
     }
 }
@@ -4671,7 +4853,8 @@ pub struct DayTrace {
     pub electric_w: Vec<f64>,
     /// Mean gas input over each step, HHV [W].
     pub gas_w: Vec<f64>,
-    /// Medium temperature at the end of each step [K] (fry-zone oil, pot water).
+    /// Medium temperature at the end of each step [K]: fry-zone oil, pot water, oven cavity air,
+    /// a griddle's coolest zone-centre surface.
     pub medium_k: Vec<f64>,
     /// Mean heat given to the kitchen over each step [W].
     pub room_heat_w: Vec<f64>,
@@ -4681,10 +4864,11 @@ pub struct DayTrace {
     /// The part of `room_heat_w` that leaves hot surfaces as radiation [W]; no hood captures it.
     pub radiant_w: Vec<f64>,
     /// Water vapour released into the kitchen air over each step [kg/s]: steam from frying food,
-    /// a pot's boil-off, and the water an oven's food gives off, which its vent carries out. On
-    /// a hob and an oven, `room_heat_w = plume_w + radiant_w + vapour_kg_s * h_fg` (the vapour's
-    /// latent heat is room heat); on a fryer `room_heat_w = plume_w + radiant_w` and the frying
-    /// steam's heat is counted in the food's.
+    /// a pot's boil-off, the water an oven's food gives off, which its vent carries out, and the
+    /// steam off a griddle's food. On a hob, an oven and a griddle,
+    /// `room_heat_w = plume_w + radiant_w + vapour_kg_s * h_fg` (the vapour's latent heat is room
+    /// heat); on a fryer `room_heat_w = plume_w + radiant_w` and the frying steam's heat is
+    /// counted in the food's.
     pub vapour_kg_s: Vec<f64>,
     /// Where the appliance was in its day over each step.
     pub phase: Vec<DayPhase>,
@@ -4877,6 +5061,12 @@ pub fn run_day(
             room_rh,
             ..
         } => run_oven_day(spec, *setpoint_k, *room_rh, day, cx),
+        DayAppliance::Griddle {
+            spec,
+            setpoint_k,
+            contact_w_m2_k,
+            room_rh,
+        } => run_griddle_day(spec, *setpoint_k, *contact_w_m2_k, *room_rh, day, cx),
     }
 }
 
@@ -5813,11 +6003,11 @@ struct OnRack {
     out_at_s: f64,
 }
 
-/// A load's pull on the cavity: the load, when it went in [s], the lowest cavity temperature
-/// since [K], and whether the load has drawn more than the elements give (the cavity fell over a
-/// step the elements ran throughout).
+/// A load's pull on an oven's cavity or a griddle's plate: the load, when it went in [s], the
+/// lowest medium temperature since [K], and whether the load has drawn more than an element gives
+/// (the medium fell over a step the element ran throughout).
 #[derive(Clone, Copy)]
-struct OvenRecovery {
+struct LoadPull {
     load: usize,
     at_s: f64,
     low_k: f64,
@@ -5874,7 +6064,7 @@ fn run_oven_day(
     order.sort_by(|&a, &b| day.loads[a].at_s.total_cmp(&day.loads[b].at_s));
     let mut next_load = 0usize;
     let mut racks: Vec<OnRack> = Vec::new();
-    let mut recovery: Option<OvenRecovery> = None;
+    let mut recovery: Option<LoadPull> = None;
     let mut trace = DayTrace::new();
     let mut switch = Switch {
         on_at: None,
@@ -5895,7 +6085,7 @@ fn run_oven_day(
                 body: FoodBody::new(&l.food, l.t0_k, l.mass_kg)?,
                 out_at_s: l.at_s + l.duration_s,
             });
-            recovery = Some(OvenRecovery {
+            recovery = Some(LoadPull {
                 load: i,
                 at_s: t,
                 low_k: oven.cavity_k(),
@@ -6003,6 +6193,290 @@ fn run_oven_day(
     }
     let e_end = oven.stored_energy_j(OvenMode::Convection)?;
     trace.totals.energy_residual_rel = ((e_end - e_start) - port_j).abs() / input_j.max(1.0);
+    Ok(trace)
+}
+
+/// A food load on a griddle: its index in the day, one body per zone (the zone's share of its
+/// pieces), one piece's face area [m^2], when it is turned and comes off [s], and whether it has
+/// been turned.
+struct OnPlate {
+    load: usize,
+    bodies: Vec<FoodBody>,
+    face_m2: f64,
+    turn_at_s: f64,
+    out_at_s: f64,
+    turned: bool,
+}
+
+/// Step an electric griddle through `day`, every zone's thermostat at the day's set point (else
+/// `setpoint_k`). A food load is one-sided slabs spread evenly over the zones, as ASTM F1275
+/// loads a griddle: each zone carries one food body for its share, its floor on the zone's mean
+/// surface temperature through the contact conductance (a [`Surface::Griddle`] face), its top in
+/// the room air (natural convection and radiation, as [`run_griddle_cook`] runs it). A load is
+/// turned at half its duration and comes off at its end; the loads on the plate together must
+/// leave part of every zone uncovered. Switched off, the elements never run and the plate cools.
+///
+/// The medium is the coolest zone-centre surface temperature, which F1275's recovery waits on.
+/// The griddle is ready once every zone's thermostat bulb is inside its band (at most the
+/// differential below the set point). A load that draws more heat than a zone's element gives
+/// (the zone's bulb falls over a step its element runs throughout) has recovered once every bulb
+/// is back in its band. Room heat is the uncovered surface's convection and radiation, the
+/// chassis loss, the food tops' exchange with the room air and the latent heat of the water the
+/// food gives off; its radiant part is the plate's grey radiation and the food tops' linearized
+/// radiation.
+///
+/// # Errors
+/// The griddle, its set points, the contact conductance or the room humidity are refused, the
+/// day carries burner settings, a load is not a one-sided slab, the loads cover a zone, or a
+/// food body or IF97 fails.
+#[allow(clippy::too_many_lines)]
+fn run_griddle_day(
+    spec: &GriddleSpec,
+    setpoint_k: f64,
+    contact_w_m2_k: f64,
+    room_rh: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    if !(0.0..=1.0).contains(&room_rh) {
+        return Err(format!("griddle room humidity {room_rh} is not a fraction"));
+    }
+    if !(contact_w_m2_k.is_finite() && contact_w_m2_k > 0.0) {
+        return Err(format!(
+            "griddle contact conductance {contact_w_m2_k} W/(m^2 K) must be positive"
+        ));
+    }
+    for sp in std::iter::once(setpoint_k).chain(day.setpoints.iter().map(|&(_, s)| s)) {
+        if !(sp.is_finite() && sp > day.room_k + spec.differential_k && sp <= 600.0) {
+            return Err(format!(
+                "griddle set point {sp} K must lie more than the thermostat's differential above \
+                 the room and at most 600 K"
+            ));
+        }
+    }
+    if !day.settings.is_empty() {
+        return Err("a griddle day takes no burner settings: its thermostats decide".to_owned());
+    }
+    for (i, l) in day.loads.iter().enumerate() {
+        if !matches!(
+            l.food.geometry,
+            FoodGeometry::Slab {
+                both_faces: false,
+                ..
+            }
+        ) {
+            return Err(format!(
+                "griddle load {i}: the food must be a one-sided slab (its floor on the plate)"
+            ));
+        }
+    }
+    let mut g = Griddle::new(spec, day.room_k, day.p_pa)?;
+    let zones = spec.zones;
+    let zone_m2 = spec.zone_area_m2();
+    let h_fg = {
+        let sat = If97SaturationPair::at_pressure(Pressure::new(day.p_pa))
+            .map_err(|e| format!("IF97 saturation: {e:?}"))?;
+        sat.vapor().specific_enthalpy().value() - sat.liquid().specific_enthalpy().value()
+    };
+    let mut order: Vec<usize> = (0..day.loads.len()).collect();
+    order.sort_by(|&a, &b| day.loads[a].at_s.total_cmp(&day.loads[b].at_s));
+    let mut next_load = 0usize;
+    let mut plate: Vec<OnPlate> = Vec::new();
+    let mut recovery: Option<LoadPull> = None;
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    let e_start = g.stored_energy_j();
+    let (mut input_j, mut port_j) = (0.0_f64, 0.0_f64);
+    let mut was_heating = false;
+    let mut bulbs = vec![0.0_f64; zones];
+    let mut t = 0.0_f64;
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let on = switch.update(day, t, &mut trace.events);
+        while next_load < order.len() && day.loads[order[next_load]].at_s <= t + 1.0e-9 {
+            let i = order[next_load];
+            let l = &day.loads[i];
+            let FoodGeometry::Slab { area_m2, .. } = l.food.geometry else {
+                return Err(format!(
+                    "griddle load {i}: the food must be a one-sided slab"
+                ));
+            };
+            let bodies = (0..zones)
+                .map(|_| FoodBody::new(&l.food, l.t0_k, l.mass_kg / zones as f64))
+                .collect::<ApplianceResult<Vec<_>>>()?;
+            plate.push(OnPlate {
+                load: i,
+                bodies,
+                face_m2: area_m2,
+                turn_at_s: l.at_s + 0.5 * l.duration_s,
+                out_at_s: l.at_s + l.duration_s,
+                turned: false,
+            });
+            recovery = Some(LoadPull {
+                load: i,
+                at_s: t,
+                low_k: g.coolest_centre_k(),
+                dipped: false,
+            });
+            trace.events.push(DayEvent::LoadIn { at_s: t, load: i });
+            next_load += 1;
+        }
+        // Each zone body's outer area is the floor its share of the pieces covers.
+        let covered = plate
+            .iter()
+            .map(|o| o.bodies[0].outer_area_m2())
+            .sum::<f64>()
+            / zone_m2;
+        if covered >= 1.0 {
+            return Err(format!(
+                "at {t:.0} s the loads on the griddle cover {covered:.2} of each zone's surface"
+            ));
+        }
+        let cover = vec![covered; zones];
+        let mut food_w = vec![0.0_f64; zones];
+        let (mut top_w, mut top_radiant_w, mut water_kg) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for o in &mut plate {
+            if !o.turned && t >= o.turn_at_s - 1.0e-9 {
+                o.turned = true;
+            }
+            for (z, body) in o.bodies.iter_mut().enumerate() {
+                let on_plate = Surface::Griddle {
+                    t_k: g.zone_surface_k(z),
+                    h_c_w_m2_k: contact_w_m2_k,
+                };
+                // The face up: the outer face until the turn, the inner after it.
+                let top_k = if o.turned {
+                    body.core_k()
+                } else {
+                    body.surface_k()
+                };
+                let h = food_top_h_w_m2_k(o.face_m2, top_k, day.room_k, day.p_pa)?;
+                let air = Surface::Air {
+                    t_k: day.room_k,
+                    rh: room_rh,
+                    h_w_m2_k: h,
+                };
+                let boundary = if o.turned {
+                    Boundary {
+                        inner: air,
+                        outer: on_plate,
+                        p_pa: day.p_pa,
+                    }
+                } else {
+                    Boundary {
+                        inner: on_plate,
+                        outer: air,
+                        p_pa: day.p_pa,
+                    }
+                };
+                let fs = body.step(dt, boundary, cx)?;
+                let (contact_j, air_j) = if o.turned {
+                    (fs.outer_heat_in_j, fs.inner_heat_in_j)
+                } else {
+                    (fs.inner_heat_in_j, fs.outer_heat_in_j)
+                };
+                food_w[z] += contact_j / dt;
+                // The top's coefficient is natural convection plus linearized radiation; the
+                // radiation's share of the top's exchange is its share of the coefficient.
+                let mean = 0.5 * (top_k + day.room_k);
+                let h_rad = 4.0 * EMISSIVITY_WATER * SIGMA_W_M2_K4 * mean.powi(3);
+                top_w -= air_j / dt;
+                top_radiant_w -= air_j / dt * (h_rad / h);
+                water_kg += fs.water_out_kg;
+            }
+        }
+        let setpoint = piecewise(&day.setpoints, t, setpoint_k);
+        // Switched off, no thermostat calls for heat.
+        let target = if on { setpoint } else { f64::NEG_INFINITY };
+        for (z, b) in bulbs.iter_mut().enumerate() {
+            *b = g.zone_centre_k(z, false);
+        }
+        let st = g.step(dt, target, day.room_k, &food_w, &cover, false)?;
+        input_j += st.element_j;
+        port_j += st.element_j - st.surface_j - st.chassis_j - st.food_j;
+        let elec_w = st.element_j / dt;
+        if elec_w > 0.0 && !was_heating {
+            trace.totals.cycles += 1;
+        }
+        was_heating = elec_w > 0.0;
+        let vapour_kg_s = water_kg / dt;
+        let radiant_w = st.radiant_j / dt + top_radiant_w;
+        let plume_w = (st.surface_j - st.radiant_j + st.chassis_j) / dt + (top_w - top_radiant_w);
+        let room_w = (st.surface_j + st.chassis_j) / dt + top_w + vapour_kg_s * h_fg;
+        let phase = switch.phase(!plate.is_empty() || recovery.is_some());
+        let totals = &mut trace.totals;
+        totals.max_step_defect_rel = totals.max_step_defect_rel.max(st.defect_rel);
+        let kwh = st.element_j / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.food_kwh += st.food_j / 3.6e6;
+        totals.room_heat_kwh += room_w * dt / 3.6e6;
+        totals.food_water_out_kg += water_kg;
+        t += dt;
+        let medium_k = g.coolest_centre_k();
+        // A zone's element ran the whole step and its bulb still fell: the load outdraws it.
+        let outdrawn =
+            (0..zones).any(|z| g.zone_heating(z) && g.zone_centre_k(z, false) < bulbs[z]);
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_w);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(medium_k);
+        trace.room_heat_w.push(room_w);
+        trace.plume_w.push(plume_w);
+        trace.radiant_w.push(radiant_w);
+        trace.vapour_kg_s.push(vapour_kg_s);
+        trace.phase.push(phase);
+        let mut k = 0;
+        while k < plate.len() {
+            if plate[k].out_at_s <= t + 1.0e-9 {
+                let o = plate.remove(k);
+                let water0: f64 = o.bodies.iter().map(FoodBody::initial_water_kg).sum();
+                let water_out: f64 = o.bodies.iter().map(FoodBody::water_out_kg).sum();
+                trace.events.push(DayEvent::LoadOut {
+                    at_s: t,
+                    load: o.load,
+                    // A slab's centre is its mid-depth; the coolest zone's share is reported.
+                    core_k: o
+                        .bodies
+                        .iter()
+                        .map(|b| b.slab_temperature_at_k(0.5))
+                        .fold(f64::INFINITY, f64::min),
+                    water_loss_fraction: water_out / water0,
+                    crust_mm: o.bodies.iter().map(FoodBody::crust_mm).sum::<f64>() / zones as f64,
+                });
+            } else {
+                k += 1;
+            }
+        }
+        let in_band =
+            on && (0..zones).all(|z| g.zone_centre_k(z, false) >= setpoint - spec.differential_k);
+        if in_band {
+            switch.mark_ready(t, &mut trace.events);
+        }
+        if let Some(r) = recovery.as_mut() {
+            r.low_k = r.low_k.min(medium_k);
+            r.dipped |= outdrawn;
+        }
+        if let Some(r) = recovery {
+            if r.dipped && in_band {
+                trace.events.push(DayEvent::Recovered {
+                    at_s: t,
+                    load: r.load,
+                    recovery_s: t - r.at_s,
+                    low_k: r.low_k,
+                });
+                recovery = None;
+            } else if !r.dipped && plate.is_empty() {
+                // The loads came off without ever drawing more than an element gave.
+                recovery = None;
+            }
+        }
+    }
+    trace.totals.energy_residual_rel =
+        ((g.stored_energy_j() - e_start) - port_j).abs() / input_j.max(1.0);
     Ok(trace)
 }
 
@@ -6740,7 +7214,10 @@ mod tests {
     fn new_outputs_and_models_default_to_ungraded() {
         let griddles = "griddles-charbroilers-and-salamanders";
         assert!(basis(griddles).starts_with("graded (astm-f1275-heavy-load"));
-        assert_eq!(basis_for("appliance-day", griddles), "ungraded");
+        assert_eq!(
+            basis_for("appliance-day", "hot-holding-cabinets-and-cambros"),
+            "ungraded"
+        );
         assert_eq!(basis_for("salamander-top-browning", griddles), "ungraded");
         assert_eq!(
             basis_for("burner-co-emission", "gas-ranges-and-woks"),
@@ -7740,6 +8217,404 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn griddle_day_appliance() -> DayAppliance {
+        DayAppliance::Griddle {
+            spec: griddle(),
+            setpoint_k: f_to_k(375.0),
+            contact_w_m2_k: 300.0,
+            room_rh: 0.5,
+        }
+    }
+
+    /// A griddle day switched on from 06:00 to 14:00 with `loads`, in 2 s steps; the plate cools
+    /// to the room by the day's end.
+    fn griddle_day(loads: Vec<FoodLoad>) -> OperatingDay {
+        OperatingDay {
+            horizon_s: 86_400.0,
+            step_s: 2.0,
+            room_k: f_to_k(77.0),
+            p_pa: 101_325.0,
+            on: vec![(6.0 * 3_600.0, 14.0 * 3_600.0)],
+            setpoints: Vec::new(),
+            settings: Vec::new(),
+            loads,
+        }
+    }
+
+    /// `pieces` frozen quarter-pound patties on at 09:00 for `duration_s`.
+    fn patty_load(pieces: usize, duration_s: f64) -> FoodLoad {
+        FoodLoad {
+            at_s: 9.0 * 3_600.0,
+            duration_s,
+            basket: 0,
+            food: patty_test(0, 1).food,
+            mass_kg: pieces as f64 * 0.1134,
+            t0_k: f_to_k(0.0),
+        }
+    }
+
+    #[test]
+    fn griddle_day_idles_near_its_steady_loss_and_books_close() {
+        let day = griddle_day(Vec::new());
+        let trace =
+            with_cx(41, |cx| run_day(&griddle_day_appliance(), &day, cx)).expect("griddle day");
+        let preheat_s: Vec<f64> = trace.preheats().collect();
+        assert_eq!(preheat_s.len(), 1, "one switch-on, one ready");
+        assert!(
+            preheat_s[0] > 60.0 && preheat_s[0] < 3_600.0,
+            "{preheat_s:?}"
+        );
+        // Off before 06:00 and after 14:00: no electricity, and the plate cools.
+        let at = |s: f64| trace.t_s.iter().position(|&t| t >= s).expect("in the day");
+        assert!(
+            trace.electric_w[..at(6.0 * 3_600.0)]
+                .iter()
+                .all(|&w| w == 0.0)
+        );
+        assert!(
+            trace.electric_w[at(14.0 * 3_600.0) + 1..]
+                .iter()
+                .all(|&w| w == 0.0)
+        );
+        let (off_k, later_k) = (
+            trace.medium_k[at(14.0 * 3_600.0)],
+            trace.medium_k[at(16.0 * 3_600.0)],
+        );
+        assert!(
+            later_k < off_k - 30.0,
+            "cools after switch-off: {off_k} -> {later_k}"
+        );
+        // Over whole thermostat cycles the electricity is the plate's loss to the room, and the
+        // loss sits just under the steady loss of a plate at the set point: the bulbs cycle in
+        // the band below it and the surface runs a little under the bulbs.
+        let (a, b, cycles) = trace
+            .whole_cycles(&trace.electric_w, 8.0 * 3_600.0, 13.0 * 3_600.0)
+            .expect("cycles");
+        let idle_w = trace.mean_over(&trace.electric_w, a, b);
+        let loss_w = trace.mean_over(&trace.room_heat_w, a, b);
+        let g = Griddle::new(&griddle(), day.room_k, day.p_pa).expect("griddle");
+        let (surface_w, chassis_w) = g
+            .steady_loss_w(f_to_k(375.0), day.room_k)
+            .expect("steady loss");
+        let ratio = idle_w / (surface_w + chassis_w);
+        println!(
+            "case=griddle-day-idle preheat_s={:.0} idle_w={idle_w:.1} loss_w={loss_w:.1} \
+             steady_at_setpoint_w={:.1} ratio={ratio:.4} cycles={cycles} residual={:.2e} \
+             kwh={:.3}",
+            preheat_s[0],
+            surface_w + chassis_w,
+            trace.totals.energy_residual_rel,
+            trace.totals.electric_kwh
+        );
+        assert!(cycles > 10, "{cycles} cycles");
+        assert!(
+            (idle_w - loss_w).abs() < 0.01 * loss_w,
+            "{idle_w} W in, {loss_w} W out"
+        );
+        assert!(ratio > 0.95 && ratio < 1.01, "{ratio}");
+        assert!(trace.totals.energy_residual_rel < 1.0e-9);
+        assert!(trace.totals.cooking_kwh.abs() <= 0.0);
+        assert!(trace.totals.preheat_kwh > 0.0 && trace.totals.idle_kwh > 0.0);
+        // With no food, the room heat is the plate's convection and radiation and its chassis
+        // loss; the radiation is the plate's own grey radiation, a part of it.
+        for k in 0..trace.t_s.len() {
+            let loss = trace.plume_w[k] + trace.radiant_w[k];
+            assert!(trace.vapour_kg_s[k].abs() <= 0.0);
+            assert!((trace.room_heat_w[k] - loss).abs() <= 1.0e-9 * loss.abs().max(1.0));
+            assert!(trace.radiant_w[k] >= 0.0 && trace.radiant_w[k] <= loss.max(0.0) + 1.0e-9);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_griddle_load_is_turned_takes_heat_and_one_that_outdraws_the_elements_recovers() {
+        // On three 3.6 kW zones neither one frozen patty a zone nor eight outdraws an element (as
+        // in the F1275 run, whose loads go on with the plate ready); eight pull the plate further
+        // down. On three 1 kW zones eight do outdraw them, and the plate recovers.
+        let empty = with_cx(42, |cx| {
+            run_day(&griddle_day_appliance(), &griddle_day(Vec::new()), cx)
+        })
+        .expect("empty day");
+        let run = |pieces: usize| {
+            with_cx(42, |cx| {
+                run_day(
+                    &griddle_day_appliance(),
+                    &griddle_day(vec![patty_load(pieces, 360.0)]),
+                    cx,
+                )
+            })
+            .expect("loaded day")
+        };
+        let (light, heavy) = (run(3), run(24));
+        for d in [&light, &heavy] {
+            assert_eq!(d.recoveries().count(), 0, "no load outdraws a 3.6 kW zone");
+        }
+        let low = |d: &DayTrace| {
+            d.t_s
+                .iter()
+                .zip(&d.medium_k)
+                .filter(|&(&t, _)| t > 9.0 * 3_600.0 && t <= 9.0 * 3_600.0 + 360.0)
+                .map(|(_, &k)| k)
+                .fold(f64::INFINITY, f64::min)
+        };
+        println!(
+            "case=griddle-day-dip light_low_c={:.2} heavy_low_c={:.2}",
+            low(&light) - 273.15,
+            low(&heavy) - 273.15
+        );
+        assert!(
+            low(&heavy) < low(&light) - 1.0,
+            "eight a zone pull it further"
+        );
+        for (pieces, d) in [(3, &light), (24, &heavy)] {
+            let out = d
+                .events
+                .iter()
+                .find_map(|e| match *e {
+                    DayEvent::LoadOut {
+                        at_s,
+                        core_k,
+                        water_loss_fraction,
+                        crust_mm,
+                        ..
+                    } => Some((at_s, core_k, water_loss_fraction, crust_mm)),
+                    _ => None,
+                })
+                .expect("the load came off");
+            let recovered = d.recoveries().next().unwrap_or((0, 0.0, f64::NAN));
+            println!(
+                "case=griddle-day-load pieces={pieces} out_s={:.0} mid_c={:.1} water_loss={:.4} \
+                 crust_mm={:.3} recovery_s={:.0} low_c={:.1} extra_kwh={:.4} food_kwh={:.4} \
+                 vapour_kg={:.4} residual={:.2e}",
+                out.0,
+                out.1 - 273.15,
+                out.2,
+                out.3,
+                recovered.1,
+                recovered.2 - 273.15,
+                d.totals.electric_kwh - empty.totals.electric_kwh,
+                d.totals.food_kwh,
+                d.totals.food_water_out_kg,
+                d.totals.energy_residual_rel
+            );
+            assert!(
+                d.events
+                    .iter()
+                    .any(|e| matches!(e, DayEvent::LoadIn { load: 0, .. }))
+            );
+            assert!(
+                (out.0 - (9.0 * 3_600.0 + 360.0)).abs() < 1.0e-6,
+                "off at 09:06"
+            );
+            assert!(
+                out.1 > f_to_k(0.0) + 40.0 && out.2 > 0.0,
+                "six minutes on the plate thaw and heat it"
+            );
+            assert!(d.totals.energy_residual_rel < 1.0e-9);
+            assert!(d.totals.cooking_kwh > 0.0 && d.totals.food_water_out_kg > 0.0);
+            // While the food is on, room heat = plume + radiant + the vapour's latent heat.
+            assert!(d.vapour_kg_s.iter().any(|&v| v > 0.0));
+            assert!(
+                d.t_s
+                    .iter()
+                    .zip(&d.phase)
+                    .all(|(&t, p)| *p != DayPhase::Cooking || t > 9.0 * 3_600.0),
+                "cooking only once the load is on"
+            );
+        }
+        assert!(
+            heavy.totals.food_kwh > 5.0 * light.totals.food_kwh,
+            "eight times the patties"
+        );
+        // The heavy load's extra electricity is its food's heat, give or take the plate's
+        // smaller loss while it recovers and where its thermostats stood at switch-off.
+        let extra = heavy.totals.electric_kwh - empty.totals.electric_kwh;
+        assert!(
+            extra > 0.8 * heavy.totals.food_kwh && extra < 1.15 * heavy.totals.food_kwh,
+            "extra {extra} kWh for {} kWh into the food",
+            heavy.totals.food_kwh
+        );
+        let weak = DayAppliance::Griddle {
+            spec: GriddleSpec {
+                zone_w: 1_000.0,
+                ..griddle()
+            },
+            setpoint_k: f_to_k(375.0),
+            contact_w_m2_k: 300.0,
+            room_rh: 0.5,
+        };
+        let outdrawn = with_cx(42, |cx| {
+            run_day(&weak, &griddle_day(vec![patty_load(24, 360.0)]), cx)
+        })
+        .expect("weak griddle day");
+        let (_, recovery_s, low_k) = outdrawn
+            .recoveries()
+            .next()
+            .expect("24 patties on 3 kW: recovered");
+        println!(
+            "case=griddle-day-recovery zone_w=1000 recovery_s={recovery_s:.0} low_c={:.2} \
+             residual={:.2e}",
+            low_k - 273.15,
+            outdrawn.totals.energy_residual_rel
+        );
+        assert!(
+            recovery_s > 360.0 && low_k < f_to_k(375.0) - 10.0,
+            "24 patties pull a 3 kW plate out of its band: {recovery_s} s, low {low_k} K"
+        );
+        assert!(outdrawn.totals.energy_residual_rel < 1.0e-9);
+    }
+
+    #[test]
+    fn a_griddle_refuses_settings_a_cold_set_point_a_two_sided_slab_and_a_covered_plate() {
+        let refused = |appliance: &DayAppliance, day: &OperatingDay| {
+            with_cx(43, |cx| run_day(appliance, day, cx)).expect_err("refused")
+        };
+        let mut day = griddle_day(Vec::new());
+        day.settings = vec![(0.0, 0.5)];
+        let e = refused(&griddle_day_appliance(), &day);
+        assert!(e.contains("thermostats decide"), "{e}");
+        let mut day = griddle_day(Vec::new());
+        day.setpoints = vec![(0.0, f_to_k(78.0))];
+        let e = refused(&griddle_day_appliance(), &day);
+        assert!(e.contains("set point"), "{e}");
+        let wet = DayAppliance::Griddle {
+            spec: griddle(),
+            setpoint_k: f_to_k(375.0),
+            contact_w_m2_k: 300.0,
+            room_rh: 1.5,
+        };
+        let e = refused(&wet, &griddle_day(Vec::new()));
+        assert!(e.contains("humidity"), "{e}");
+        let slippery = DayAppliance::Griddle {
+            spec: griddle(),
+            setpoint_k: f_to_k(375.0),
+            contact_w_m2_k: 0.0,
+            room_rh: 0.5,
+        };
+        let e = refused(&slippery, &griddle_day(Vec::new()));
+        assert!(e.contains("contact conductance"), "{e}");
+        let mut two_sided = patty_load(3, 360.0);
+        if let FoodGeometry::Slab { both_faces, .. } = &mut two_sided.food.geometry {
+            *both_faces = true;
+        }
+        let e = refused(&griddle_day_appliance(), &griddle_day(vec![two_sided]));
+        assert!(e.contains("one-sided slab"), "{e}");
+        // 48 patties: 16 a zone cover 283 of a zone's 288 in^2 with 4.75 in discs; 51 cover it.
+        let e = refused(
+            &griddle_day_appliance(),
+            &griddle_day(vec![patty_load(51, 360.0)]),
+        );
+        assert!(e.contains("cover"), "{e}");
+    }
+
+    #[test]
+    fn the_griddle_calibration_inverts_its_own_preheat_and_idle() {
+        let truth = griddle();
+        let (room_k, p) = (f_to_k(77.0), 101_325.0);
+        let g = Griddle::new(&truth, room_k, p).expect("griddle");
+        let idle_k = f_to_k(373.0);
+        let (surface_w, chassis_w) = g.steady_loss_w(idle_k, room_k).expect("steady loss");
+        let power = 10_600.0;
+        let heated = GriddleSpec {
+            zone_w: power / truth.zones as f64,
+            ..truth.clone()
+        };
+        let ready_k = f_to_k(350.0);
+        let (time, _) =
+            griddle_preheat_s(&heated, room_k, p, ready_k, 7_200.0, 1.0).expect("preheat");
+        let preheat_s = time.expect("the plate preheats");
+        let c = GriddleCalibration {
+            idle_room_k: room_k,
+            idle_surface_k: idle_k,
+            idle_w: surface_w + chassis_w,
+            preheat_room_k: room_k,
+            ready_k,
+            preheat_s,
+            preheat_j: power * preheat_s,
+        };
+        let (chassis, attached) = calibrate_griddle(&truth, p, &c, 1.0).expect("calibrates");
+        println!(
+            "case=griddle-calibration preheat_s={preheat_s:.1} chassis={chassis:.9} \
+             attached={attached:.6}"
+        );
+        assert!((chassis - truth.chassis_w_m2_k).abs() < 1.0e-9 * truth.chassis_w_m2_k);
+        assert!((attached - truth.attached_j_k_m2).abs() < 1.0e-6 * truth.attached_j_k_m2);
+        let low = GriddleCalibration {
+            idle_w: 0.5 * surface_w,
+            ..c
+        };
+        let e = calibrate_griddle(&truth, p, &low, 1.0).expect_err("idle below the surface loss");
+        assert!(e.contains("cooking surface alone"), "{e}");
+        let fast = GriddleCalibration {
+            preheat_s: 10.0,
+            preheat_j: power * 10.0,
+            ..c
+        };
+        let e = calibrate_griddle(&truth, p, &fast, 1.0).expect_err("faster than the bare plate");
+        assert!(e.contains("bare plate"), "{e}");
+    }
+
+    /// The F1275 griddle's size, input and set point carry its grade on a day of quarter-pound
+    /// patties, the food the grade measured; a day of no food or of other food does not, nor does
+    /// a 72 in, 24 kW griddle, and each label says what missed.
+    #[test]
+    fn a_griddle_inside_the_f1275_envelope_carries_its_grade_on_patties() {
+        let family = "griddles-charbroilers-and-salamanders";
+        let f1275 = DayAppliance::Griddle {
+            spec: GriddleSpec {
+                zone_w: 11_000.0 / 3.0,
+                ..griddle()
+            },
+            setpoint_k: f_to_k(375.0),
+            contact_w_m2_k: 300.0,
+            room_rh: 0.5,
+        };
+        let label_on = |appliance: &DayAppliance, loads: Vec<FoodLoad>| {
+            basis_at(
+                "appliance-day",
+                family,
+                &appliance.day_envelope_point(&griddle_day(loads)),
+            )
+        };
+        let label = label_on(&f1275, vec![patty_load(24, 360.0), patty_load(12, 300.0)]);
+        println!("case=grade-envelope griddle=11kW food=patties basis={label}");
+        assert_eq!(label, basis(family));
+        let label = label_on(&f1275, Vec::new());
+        println!("case=grade-envelope griddle=11kW food=none basis={label}");
+        assert!(label.contains("food not given"), "{label}");
+        // A half-pound patty is not the food F1275 cooked.
+        let mut half = patty_load(12, 480.0);
+        if let FoodGeometry::Slab { thickness_m, .. } = &mut half.food.geometry {
+            *thickness_m *= 2.0;
+        }
+        let food = griddle_food(std::slice::from_ref(&half)).expect("a load");
+        assert_eq!(food, "beef-ground-80-20-patty in 227 g pieces");
+        let label = label_on(&f1275, vec![patty_load(24, 360.0), half]);
+        println!("case=grade-envelope griddle=11kW food=mixed basis={label}");
+        assert!(
+            label.contains("is not 1/4 lb 80/20 beef patties"),
+            "{label}"
+        );
+        let big = DayAppliance::Griddle {
+            spec: GriddleSpec {
+                plate_m: [72.0 * INCH_M, 30.0 * INCH_M],
+                zones: 6,
+                zone_w: 4_000.0,
+                ..griddle()
+            },
+            setpoint_k: f_to_k(375.0),
+            contact_w_m2_k: 300.0,
+            room_rh: 0.5,
+        };
+        let label = label_on(&big, vec![patty_load(24, 360.0)]);
+        println!("case=grade-envelope griddle=24kW basis={label}");
+        assert!(
+            label.starts_with("ungraded (outside every graded envelope"),
+            "{label}"
+        );
+        assert!(label.contains("input_w"), "{label}");
     }
 
     #[test]

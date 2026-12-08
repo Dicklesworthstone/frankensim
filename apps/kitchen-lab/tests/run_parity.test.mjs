@@ -26,7 +26,10 @@
  * under cast-iron pans (frankensim-jm0o9.2.10): the induction family's own fixture, and a pan no
  * reference measured is ungraded too. `commissary_oven_3200` runs one of the commissary's roll-in
  * combination ovens on the convection oven's appliance-day model (frankensim-hzfis.4.5), with a
- * load of whole russets on its racks: the oven family's own fixture.
+ * load of whole russets on its racks: the oven family's own fixture. `commissary_griddle_3200`
+ * makes the commissary's 48 in gas griddle electric and runs it on the electric griddle's
+ * appliance-day model (frankensim-hzfis.4.6) with six lunch loads of frozen patties: the griddle
+ * family's own fixture.
  */
 
 import test from "node:test";
@@ -51,17 +54,20 @@ const EXEMPLARS = [
   "commissary_lpg_3200",
   "commissary_induction_3200",
   "commissary_oven_3200",
+  "commissary_griddle_3200",
 ];
 const PHYSICS_EXEMPLAR = "commissary_models_3200";
 const LPG_EXEMPLAR = "commissary_lpg_3200";
 const INDUCTION_EXEMPLAR = "commissary_induction_3200";
 const OVEN_EXEMPLAR = "commissary_oven_3200";
+const GRIDDLE_EXEMPLAR = "commissary_griddle_3200";
 const PHYSICS_EXEMPLARS = [
   PHYSICS_EXEMPLAR,
   "commissary_fried_3200",
   LPG_EXEMPLAR,
   INDUCTION_EXEMPLAR,
   OVEN_EXEMPLAR,
+  GRIDDLE_EXEMPLAR,
 ];
 // One therm [kWh], and the report's three-decimal rounding over a book of four phases and the
 // electric meter (half a Wh each) and the gas meter (half a millitherm), as natively.
@@ -227,8 +233,12 @@ for (const name of EXEMPLARS) {
     };
     const physics = physicsCoverage(JSON.parse(request), JSON.parse(run));
     if (PHYSICS_EXEMPLARS.includes(name)) {
-      const models = name === OVEN_EXEMPLAR ? 3 : 2;
-      assert.equal(physics.length, models, `a fryer and a range model (and the oven exemplar its oven's): ${physics}`);
+      const models = [OVEN_EXEMPLAR, GRIDDLE_EXEMPLAR].includes(name) ? 3 : 2;
+      assert.equal(
+        physics.length,
+        models,
+        `a fryer and a range model (and the oven and griddle exemplars their oven's and griddle's): ${physics}`,
+      );
     }
     console.log(
       `case=kitchen-wasm-parity side=wasm exemplar=${name}` +
