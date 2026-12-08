@@ -2105,10 +2105,16 @@ impl Component for ConductionBody<'_> {
     });
 
     /// Refuses, writing nothing, for a body with a part its identity cannot
-    /// bind: a boundary with sheet conduction, or a solver whose storage is
-    /// more than its capacitance matrix.
+    /// bind (a boundary with sheet conduction, or a solver whose storage is
+    /// more than its capacitance matrix), or for a field whose length is not
+    /// the mesh's or that contains a non-finite or non-positive temperature.
     fn encode_state(&self, state: &Vec<f64>, words: &mut Vec<u64>) -> bool {
-        if !self.has_codec() {
+        if !self.has_codec()
+            || state.len() != self.weights.len()
+            || !state
+                .iter()
+                .all(|kelvin| kelvin.is_finite() && *kelvin > 0.0)
+        {
             return false;
         }
         encode_field(state, words);
