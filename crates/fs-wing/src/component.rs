@@ -2142,18 +2142,7 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
             quat_right_cayley_canonical(old.orientation, rot_vec)?
         };
         self.admit_ground_pose(pos_next, ori_next)?;
-        new.position_world = pos_next;
-        new.orientation = ori_next;
-        if new.gamma_anchor.len() != self.strips.len() {
-            new.gamma_anchor.resize(self.strips.len(), 0.0);
-        }
-        new.gamma_anchor.copy_from_slice(&new.workspace.gamma_s);
 
-        // Outputs: body_force[0..3], body_torque[3..6], wind[6..9], heat[9], loads[10..14],
-        // followed by optional incident efforts[14..].
-        outputs[0..3].copy_from_slice(&summary.f_world);
-        outputs[3..6].copy_from_slice(&summary.tau_body);
-        outputs[6..9].copy_from_slice(&summary.f_world);
         let (heat_out_w, dissipated_j, numerical_loss_j, entropy_j_k) =
             if summary.p_mech_in_w >= 0.0 {
                 let d_j = summary.p_mech_in_w * dt_s;
@@ -2171,16 +2160,6 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
                 }
                 (0.0, 0.0, loss_j, 0.0)
             };
-        outputs[9] = canon_zero(heat_out_w);
-        outputs[10..14].copy_from_slice(&summary.loads);
-        if self.enable_incident_power_port {
-            for (effort, &force) in outputs[14..]
-                .chunks_exact_mut(3)
-                .zip(&new.workspace.f_strip)
-            {
-                effort.copy_from_slice(&scale(force, -1.0));
-            }
-        }
 
         // Roundoff allowance on the rotated port-power dot products.
         let mut p_scale = (norm(summary.f_world)
@@ -2199,6 +2178,29 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
 
         cx.checkpoint()
             .map_err(|_| LiftingSurfaceError::Cancelled)?;
+
+        new.position_world = pos_next;
+        new.orientation = ori_next;
+        if new.gamma_anchor.len() != self.strips.len() {
+            new.gamma_anchor.resize(self.strips.len(), 0.0);
+        }
+        new.gamma_anchor.copy_from_slice(&new.workspace.gamma_s);
+
+        // Outputs: body_force[0..3], body_torque[3..6], wind[6..9], heat[9], loads[10..14],
+        // followed by optional incident efforts[14..].
+        outputs[0..3].copy_from_slice(&summary.f_world);
+        outputs[3..6].copy_from_slice(&summary.tau_body);
+        outputs[6..9].copy_from_slice(&summary.f_world);
+        outputs[9] = canon_zero(heat_out_w);
+        outputs[10..14].copy_from_slice(&summary.loads);
+        if self.enable_incident_power_port {
+            for (effort, &force) in outputs[14..]
+                .chunks_exact_mut(3)
+                .zip(&new.workspace.f_strip)
+            {
+                effort.copy_from_slice(&scale(force, -1.0));
+            }
+        }
         Ok(Proposal::Step(Receipt {
             stored_change_j: 0.0,
             dissipated_j,
