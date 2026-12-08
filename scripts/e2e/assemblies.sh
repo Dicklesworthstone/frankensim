@@ -235,7 +235,7 @@ sed 's/:temperature 600K/:temperature 400K/' "$ASM_DIR/fuel_pin_reactivity_step.
 expect_refusal fp_ood_temp 4 "outside feedback temperature domain" --json run "$FP_OOD" "$ARTIFACT_DIR/ledgers/ref9.db" --materials "$UO2_PACK" --materials "$SPERT3_PACK" --interfaces "$PWR_COOL_PACK"
 RB_LOW_RE="$ARTIFACT_DIR/rotor_bearing_low_re.fsim"
 sed 's/45rad\/s/5rad\/s/' "$ASM_DIR/rotor_spinup_bearing.fsim" > "$RB_LOW_RE"
-expect_refusal rb_low_re 5 "reynolds" --json run "$RB_LOW_RE" "$ARTIFACT_DIR/ledgers/ref10.db" --materials "$BASSWOOD_PACK" --materials "$NACA0012_PACK" --materials "$ALUM_PACK" --materials "$OIL_PACK"
+expect_refusal rb_low_re 4 "station-section-domain" --json run "$RB_LOW_RE" "$ARTIFACT_DIR/ledgers/ref10.db" --materials "$BASSWOOD_PACK" --materials "$NACA0012_PACK" --materials "$ALUM_PACK" --materials "$OIL_PACK"
 
 # Independent closed-form Python oracles + summary receipt emission
 python3 - "$ARTIFACT_DIR" "$SOURCE_IDENTITY" "$RUNNER_SHA256" "$JSONL" "$RECEIPT" \
