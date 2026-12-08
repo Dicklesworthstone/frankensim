@@ -4141,17 +4141,32 @@ mod tests {
             "composed Flyer skids must contact Kitty Hawk sand during deceleration"
         );
         assert!(
-            cs_end.vel_world_mps[0] < 1.0,
-            "composed Flyer must brake sharply on sand before any low-speed wing refusal, got vx={:.4} err={:?}",
+            cs_end.vel_world_mps[0] < 0.25,
+            "composed Flyer must brake sharply on sand before high-induction wake refusal, got vx={:.4} err={:?}",
             cs_end.vel_world_mps[0],
             composed_stop_err
         );
+        assert!(
+            cs_end.ground_skid_heat_j > 0.85 * 0.5 * card.mass_kg * 6.0 * 6.0,
+            "composed sand skid friction must absorb dominant KE: ground_heat={:.1} J",
+            cs_end.ground_skid_heat_j
+        );
         if let Some(ref msg) = composed_stop_err {
             assert!(
-                !msg.contains("stopped rotor"),
-                "stopped rotor must no longer refuse: {msg}"
+                msg.contains("dynamic-inflow-wake-domain") && !msg.contains("stopped rotor"),
+                "expected honest a>0.4 wake-domain boundary near rest, got: {msg}"
             );
         }
+
+        // Also confirm the lower-speed sandbox cited in 3gc12.11.20.11 advances cleanly.
+        let mut low_composed =
+            FlyerFlightSystem::new(FlyerDynamicCard::skid_landing_sandbox(4.0, 0.05))
+                .expect("build 4 m/s skid sandbox");
+        low_composed
+            .step(dt)
+            .expect("composed engine must advance stopped rotor in 4 m/s axial flow");
+        assert!(low_composed.snapshot().omega_prop_rad_s > 0.0);
+        assert!(low_composed.snapshot().thrust_n < 0.0);
 
         // Full friction-braking and energy-to-heat regression stays verified on the
         // retained legacy oracle (Operating Rule 5 / MIGRATION_PROTOCOL §1).
@@ -4655,8 +4670,8 @@ mod tests {
         assert!(composed_saw_skids, "composed Flyer must reach Outcome::OnSkids");
         if let Some(ref msg) = composed_err {
             assert!(
-                !msg.contains("stopped rotor"),
-                "stopped rotor must no longer refuse: {msg}"
+                msg.contains("dynamic-inflow-wake-domain") && !msg.contains("stopped rotor"),
+                "expected honest a>0.4 wake-domain boundary near rest, got: {msg}"
             );
         }
 
