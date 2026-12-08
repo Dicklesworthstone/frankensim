@@ -1,0 +1,47 @@
+(assembly "fuel_pin_reactivity_step"
+  (version 1) (units "SI") (seed 0x2106)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 573.15K :ambient-pressure 15513000Pa)
+  (time-plan :horizon 130s :dt 0.05s :sample-rate 20Hz)
+  ; Lumped VERA 17x17 UO2 fuel-pin axial segment (r_fo = 4.096 mm, h = 0.10 m, 95% TD)
+  ; coupled through the VERA/Dittus-Boelter gap-clad-film thermal resistance card
+  ; (referenced to clad OD r_co = 4.750 mm -> A = 2*pi*r_co*h) to subcooled PWR coolant
+  ; held at 573.15 K, 15.513 MPa.
+  ; Nuclear kinetics/feedback/decay-heat come from the cited SPERT-III E-Core / Keepin
+  ; 1957 (beta = 0.0065) / ENDF/B-VIII.0 MT458 / ANSI/ANS-5.1-1979 card.
+  ; Initial critical bank trim balances Doppler feedback at the declared initial T0 = 600 K
+  ; relative to the card's reference T_ref = 533 K. No equilibrium power or temperature is stated.
+  (part "pin" :kind solid :geometry (cylinder 0.004096m 0.1m)
+    :material "uo2-solid-fink2000-iaea1496"
+    :query-at (temperature 600K theoretical_density_fraction 0.95)
+    :nuclear-data "point-reactor-spert3-ecore-u235-thermal"
+    :physics (thermal nuclear) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 600K :fission-power 300W))
+  ; Stationary boundary frame representing the constant-temperature 573.15 K coolant bath.
+  (part "coolant" :kind driven-body :geometry (box 0.01m 0.01m 0.01m)
+    :material "uo2-solid-fink2000-iaea1496"
+    :query-at (temperature 573.15K theoretical_density_fraction 0.95)
+    :physics (mechanics) :fidelity lumped)
+  (interface "pin_to_coolant" :kind thermal-contact :a "pin" :b "coolant"
+    :card "pwr-uo2-pin-to-coolant-vera-dittus-boelter-interface"
+    :family "thermal-contact-resistance"
+    :area 0.0029845130209103036m^2
+    :query-at (temperature 573.15K pressure 15513000Pa))
+  ; Critical trim at declared initial temperature T0 = 600 K: -alpha_lin * (600 - 533).
+  (source "critical_trim" :part "pin" :port "reactivity"
+    :history (constant 0.0012738461986539855))
+  ; +0.2 beta step insertion at 0.1 s (beta = 0.0065 -> +0.0013).
+  (source "reactivity_step" :part "pin" :port "reactivity"
+    :history (step :t 0.1s :before 0 :after 0.0013))
+  ; -10 beta scram insertion at 30.0 s (beta = 0.0065 -> -0.065).
+  (source "reactivity_scram" :part "pin" :port "reactivity"
+    :history (step :t 30s :before 0 :after -0.065))
+  (probe "pin_temp" :kind thermocouple :target "pin" :sample-rate 20Hz)
+  ; Keep fuel temperature within the SPERT-III E-Core Doppler card validity ceiling (1200 K).
+  (requirement "pin_temp_domain" :probe "pin_temp" :stat max :relation at-most :limit 1200K)
+)

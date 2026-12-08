@@ -506,6 +506,21 @@ fn tracked_gallery_assemblies_allocate_zero_bytes_per_warm_step() {
             measured_steps: 4,
         });
     }
+    #[cfg(feature = "nuclear-slices")]
+    {
+        const UO2: &str = "examples/assemblies/packs/uo2-solid-fink2000-iaea1496.fsmcdpk";
+        const SPERT3: &str =
+            "examples/assemblies/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk";
+        const PWR_COOL: &str =
+            "examples/assemblies/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk";
+        cases.push(GalleryCase {
+            name: "fuel_pin_reactivity_step",
+            fsim_rel: "examples/assemblies/fuel_pin_reactivity_step.fsim",
+            packs_rel: &[UO2, SPERT3, PWR_COOL],
+            warmup_steps: 2,
+            measured_steps: 20,
+        });
+    }
 
     let root = repo_root();
     let mut failures = Vec::new();

@@ -49,3 +49,7 @@ fs-mbd = { path = "../fs-mbd" }
 fs-mbd-material = { path = "../fs-mbd-material" }
 fs-query = { path = "../fs-query" }
 fs-roofline = { path = "../fs-roofline" }
+
+[[test]]
+name = "fuel_pin_reactivity_step"
+required-features = ["nuclear-slices"]
