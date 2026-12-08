@@ -566,7 +566,8 @@ impl WorldGroundPlane {
         cg_m: [f64; 3],
         panel_pts: &[([f64; 3], [f64; 3], [f64; 3])],
     ) -> Result<GroundPlane, LiftingSurfaceError> {
-        let n_raw = quat_rotate_w2b(q_mid, self.normal_world);
+        let q_unit = normalize_unit_quat_if_drifted(q_mid);
+        let n_raw = quat_rotate_w2b(q_unit, self.normal_world);
         let n_mag = norm(n_raw);
         if !(n_mag > 0.0 && n_mag.is_finite()) {
             return Err(LiftingSurfaceError::NonFinite);
@@ -604,6 +605,18 @@ impl WorldGroundPlane {
             certificate_slope: self.certificate_slope,
             certificate_rms_m: self.certificate_rms_m,
         })
+    }
+}
+
+/// Normalize an admitted drifted quaternion onto SO(3) while leaving exact unit
+/// (and zero/non-finite fail-closed) quaternions bit-identical.
+fn normalize_unit_quat_if_drifted(q: [f64; 4]) -> [f64; 4] {
+    let q2 = quat_norm2(q);
+    if q2 > 0.0 && q2.is_finite() && q2 != 1.0 {
+        let inv_q = 1.0 / det::sqrt(q2);
+        [q[0] * inv_q, q[1] * inv_q, q[2] * inv_q, q[3] * inv_q]
+    } else {
+        q
     }
 }
 
@@ -1376,18 +1389,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         // `verify_state` and `decode_state` admit quaternions within `|q|^2 - 1 <= 1e-6`,
         // while `GroundPlane::admit` requires `|n|^2 - 1 <= 1e-9`. Normalize drifted poses
         // onto SO(3) while leaving exact unit quaternions bit-identical.
-        let q2 = quat_norm2(orientation);
-        let q_unit = if q2 > 0.0 && q2.is_finite() && q2 != 1.0 {
-            let inv_q = 1.0 / det::sqrt(q2);
-            [
-                orientation[0] * inv_q,
-                orientation[1] * inv_q,
-                orientation[2] * inv_q,
-                orientation[3] * inv_q,
-            ]
-        } else {
-            orientation
-        };
+        let q_unit = normalize_unit_quat_if_drifted(orientation);
         let n_raw = quat_rotate_w2b(q_unit, ground.normal);
         let n2 = dot(n_raw, n_raw);
         let normal = if n2 > 0.0 && n2.is_finite() && (n2 - 1.0).abs() > 1.0e-12 {
