@@ -497,6 +497,15 @@ fn as_qty_d(n: &Node, d: Dims, w: &str) -> Result<QtyAny, SolveRefusal> {
     }
     Ok(q)
 }
+fn as_dimless_qty(n: &Node, w: &str) -> Result<QtyAny, SolveRefusal> {
+    match &n.kind {
+        NodeKind::Qty { .. } => as_qty_d(n, Dims::NONE, w),
+        NodeKind::Float(_) | NodeKind::Int(_) => Ok(QtyAny::dimensionless(as_f64(n, w)?)),
+        _ => Err(err(format!(
+            "expected dimensionless quantity or number for {w}"
+        ))),
+    }
+}
 fn as_bytes(n: &Node, w: &str) -> Result<u64, SolveRefusal> {
     match &n.kind {
         NodeKind::Count { value, unit } => value
@@ -741,6 +750,24 @@ fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
                 }
                 Ok(FidelityRung::LatticeBoltzmann { dx })
             }
+            "boundary-element" if v.len() == 2 => match v[1].kind {
+                NodeKind::Int(n) if n > 0 => u32::try_from(n)
+                    .map(|panels| FidelityRung::BoundaryElement { panels })
+                    .map_err(|_| {
+                        err(format!(
+                            "{scope}: :fidelity (boundary-element {n}) exceeds u32"
+                        ))
+                    }),
+                NodeKind::Int(n) => Err(err(format!(
+                    "{scope}: :fidelity (boundary-element {n}) requires positive panels"
+                ))),
+                _ => Err(err(format!(
+                    "{scope}: :fidelity (boundary-element ...) requires integer panels"
+                ))),
+            },
+            "boundary-element" => Err(err(format!(
+                "{scope}: :fidelity (boundary-element <panels>) requires exactly one panel count"
+            ))),
             _ => Err(err(format!("{scope}: unsupported :fidelity"))),
         },
         NodeKind::Symbol(s) => Err(err(format!("{scope}: unsupported :fidelity `{s}`"))),
@@ -874,16 +901,132 @@ fn parse_spiral_spring(v: &[Node]) -> Result<DraftGeometrySource, SolveRefusal> 
     }))
 }
 
-fn parse_geom(n: &Node) -> Result<DraftGeometrySource, SolveRefusal> {
+/// `(planform :span <m> :root-chord <m> :tip-chord <m> :sweep <rad|deg> :dihedral <rad|deg>
+/// :twist <rad|deg> :camber <1|%> :section "<card>")`: trapezoidal lifting surface bound to an
+/// airfoil section card pack. Draft admission checks ranges.
+fn parse_planform(
+    v: &[Node],
+    packs: &CardPackSet,
+    part_scope: &str,
+) -> Result<DraftGeometrySource, SolveRefusal> {
+    let scope = format!("{part_scope} geometry planform");
+    let keys = [
+        "span",
+        "root-chord",
+        "tip-chord",
+        "sweep",
+        "dihedral",
+        "twist",
+        "camber",
+        "section",
+    ];
+    let kw = kwargs(v, &keys, &scope)?;
+    let length = |k: &str| as_qty_d(req(&kw, k, &scope)?, LENGTH, &format!("planform.{k}"));
+    let angle = |k: &str| as_qty_d(req(&kw, k, &scope)?, Dims::NONE, &format!("planform.{k}"));
+    let section_sel = as_str(req(&kw, "section", &scope)?, "planform.section")?;
+    let card = resolve_card(packs, CardPackKind::Material, section_sel, &scope)?;
+    Ok(DraftGeometrySource::Primitive(PrimitiveShape::Planform {
+        span: length("span")?,
+        root_chord: length("root-chord")?,
+        tip_chord: length("tip-chord")?,
+        sweep: angle("sweep")?,
+        dihedral: angle("dihedral")?,
+        twist: angle("twist")?,
+        camber: as_dimless_qty(req(&kw, "camber", &scope)?, "planform.camber")?,
+        section: MaterialRef {
+            card,
+            query_point: Vec::new(),
+            frame: FrameId(0),
+            layer: None,
+            unknown: Vec::new(),
+        },
+    }))
+}
+
+/// `(rotor :radius <m> :hub-radius <m> :blades <int> :chord ((r c) ...) :twist ((r theta) ...)
+/// :section "<card>")`: multi-blade rotor bound to an airfoil section card pack. Radial station
+/// coordinates `r` are dimensionless `r/R` in `[hub_radius/radius, 1]`. Draft admission checks
+/// ordering and ranges.
+fn parse_rotor(
+    v: &[Node],
+    packs: &CardPackSet,
+    part_scope: &str,
+) -> Result<DraftGeometrySource, SolveRefusal> {
+    let scope = format!("{part_scope} geometry rotor");
+    let keys = [
+        "radius",
+        "hub-radius",
+        "blades",
+        "chord",
+        "twist",
+        "section",
+    ];
+    let kw = kwargs(v, &keys, &scope)?;
+    let radius = as_qty_d(req(&kw, "radius", &scope)?, LENGTH, "rotor.radius")?;
+    let hub_radius = as_qty_d(req(&kw, "hub-radius", &scope)?, LENGTH, "rotor.hub-radius")?;
+    let blades = match req(&kw, "blades", &scope)?.kind {
+        NodeKind::Int(i) if i > 0 => {
+            u32::try_from(i).map_err(|_| err(format!("{scope}: :blades `{i}` exceeds u32")))?
+        }
+        _ => return Err(err(format!("{scope}: :blades requires a positive integer"))),
+    };
+    let parse_station_table = |key: &str, val_dims: Dims| -> Result<Vec<(QtyAny, QtyAny)>, SolveRefusal> {
+        let rows = as_list(req(&kw, key, &scope)?, &format!("rotor.{key}"))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (idx, row) in rows.iter().enumerate() {
+            let pair = as_list(row, &format!("rotor.{key}[{idx}]"))?;
+            if pair.len() != 2 {
+                return Err(err(format!(
+                    "{scope}: :{key}[{idx}] must be a 2-element (r value) station"
+                )));
+            }
+            let r = as_dimless_qty(&pair[0], &format!("rotor.{key}[{idx}].r"))?;
+            let val = as_qty_d(&pair[1], val_dims, &format!("rotor.{key}[{idx}].value"))?;
+            out.push((r, val));
+        }
+        Ok(out)
+    };
+    let chord = parse_station_table("chord", LENGTH)?;
+    let twist = parse_station_table("twist", Dims::NONE)?;
+    let section_sel = as_str(req(&kw, "section", &scope)?, "rotor.section")?;
+    let card = resolve_card(packs, CardPackKind::Material, section_sel, &scope)?;
+    Ok(DraftGeometrySource::Primitive(PrimitiveShape::Rotor {
+        radius,
+        hub_radius,
+        blades,
+        chord,
+        twist,
+        section: MaterialRef {
+            card,
+            query_point: Vec::new(),
+            frame: FrameId(0),
+            layer: None,
+            unknown: Vec::new(),
+        },
+    }))
+}
+
+fn parse_geom(
+    n: &Node,
+    packs: &CardPackSet,
+    part_scope: &str,
+) -> Result<DraftGeometrySource, SolveRefusal> {
     let v = as_list(n, "geometry")?;
     let head = v.first().ok_or_else(|| err("empty geometry"))?;
-    if as_sym(head, "geometry")? == "gear" {
+    let head_sym = as_sym(head, "geometry")?;
+    if head_sym == "gear" {
         return parse_gear(&v[1..]);
     }
-    if as_sym(head, "geometry")? == "spiral-spring" {
+    if head_sym == "spiral-spring" {
         return parse_spiral_spring(&v[1..]);
     }
-    if as_sym(head, "geometry")? == "tensioned-disk" {
+    if head_sym == "planform" {
+        return parse_planform(&v[1..], packs, part_scope);
+    }
+    if head_sym == "rotor" {
+        return parse_rotor(&v[1..], packs, part_scope);
+    }
+    if head_sym == "tensioned-disk" {
         let scope = "geometry tensioned-disk";
         let kw = kwargs(
             &v[1..],
@@ -1358,6 +1501,8 @@ fn shape_label(geometry: &DraftGeometrySource) -> &'static str {
         DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { .. }) => "cylinder",
         DraftGeometrySource::Primitive(PrimitiveShape::Sphere { .. }) => "sphere",
         DraftGeometrySource::Primitive(PrimitiveShape::Tube { .. }) => "tube",
+        DraftGeometrySource::Primitive(PrimitiveShape::Planform { .. }) => "planform",
+        DraftGeometrySource::Primitive(PrimitiveShape::Rotor { .. }) => "rotor",
         DraftGeometrySource::TensionedDisk(_) => "tensioned-disk",
         _ => "non-primitive",
     }
@@ -1538,6 +1683,28 @@ fn audit_part_literals(
             geom("geometry.inner_radius", *inner_radius);
             geom("geometry.outer_radius", *outer_radius);
             geom("geometry.length", *length);
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Planform {
+            span,
+            root_chord,
+            tip_chord,
+            ..
+        }) => {
+            geom("geometry.span", *span);
+            geom("geometry.root_chord", *root_chord);
+            geom("geometry.tip_chord", *tip_chord);
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Rotor {
+            radius,
+            hub_radius,
+            chord,
+            ..
+        }) => {
+            geom("geometry.radius", *radius);
+            geom("geometry.hub_radius", *hub_radius);
+            for (idx, (_, c)) in chord.iter().enumerate() {
+                geom(&format!("geometry.chord[{idx}]"), *c);
+            }
         }
         DraftGeometrySource::TensionedDisk(disk) => {
             geom("geometry.radius", disk.radius);
@@ -1898,12 +2065,14 @@ pub fn admit_assembly_source_with_policy(
             }
             "environment" => {
                 let mut e = DraftEnvironment::earth_lab_air();
-                if !(items.len() == 2
-                    && matches!(&items[1].kind, NodeKind::Symbol(s) if s == "earth-lab-air"))
-                {
+                let is_earth_base = items
+                    .get(1)
+                    .is_some_and(|n| matches!(&n.kind, NodeKind::Symbol(s) if s == "earth-lab-air"));
+                if !(items.len() == 2 && is_earth_base) {
+                    let kw_start = if is_earth_base { 2 } else { 1 };
                     let kw = kwargs(
-                        &items[1..],
-                        &["ambient-temp", "ambient-pressure", "relative-humidity"],
+                        &items[kw_start..],
+                        &["ambient-temp", "ambient-pressure", "relative-humidity", "wind"],
                         "environment",
                     )?;
                     if let Some(t) = kw.get("ambient-temp") {
@@ -1914,6 +2083,17 @@ pub fn admit_assembly_source_with_policy(
                     }
                     if let Some(rh) = kw.get("relative-humidity") {
                         e.relative_humidity = as_f64(rh, "relative-humidity")?;
+                    }
+                    if let Some(w) = kw.get("wind") {
+                        let [u, v, vz] = as_qty3(w, "environment.wind")?;
+                        for (axis, q) in [("u", u), ("v", v), ("w", vz)] {
+                            if q.dims != VELOCITY {
+                                return Err(err(format!(
+                                    "environment.wind.{axis} has wrong SI dimensions"
+                                )));
+                            }
+                        }
+                        e.wind = Some([u, v, vz]);
                     }
                 }
                 env = Some(e);
@@ -2121,6 +2301,7 @@ pub fn admit_assembly_source_with_policy(
                         "acoustics" => PhysicsDomain::Acoustics,
                         "tribology" => PhysicsDomain::Tribology,
                         "nuclear" => PhysicsDomain::Nuclear,
+                        "aerodynamics" => PhysicsDomain::Aerodynamics,
                         o => return Err(err(format!("unknown domain `{o}`"))),
                     });
                 }
@@ -2181,7 +2362,7 @@ pub fn admit_assembly_source_with_policy(
                     name: pname,
                     entity,
                     kind,
-                    geometry: parse_geom(req(&kw, "geometry", &scope)?)?,
+                    geometry: parse_geom(req(&kw, "geometry", &scope)?, packs, &scope)?,
                     materials,
                     physics,
                     fidelity: FidelityPolicy {

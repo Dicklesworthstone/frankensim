@@ -1397,7 +1397,35 @@ pub(crate) fn query_thermal_conductance(
     } else {
         (None, "thermal_conductance")
     };
-    let (s, receipt) = rec.query_interface_property(scope, entry, state, prop, prop, env)?;
+    let mut query_state = state.to_vec();
+    let claims = entry.card.claims().claims_for(prop);
+    if !query_state
+        .iter()
+        .any(|(k, _)| k.name == "temperature" || k.name == "T")
+        && env.ambient_temp_k.is_finite()
+        && claims
+            .iter()
+            .any(|(_, c)| c.validity.bound("temperature").is_some())
+    {
+        query_state.push((
+            fs_scenario::assembly::ParameterKey::new("temperature", TEMPERATURE_DIMS),
+            QtyAny::new(env.ambient_temp_k, TEMPERATURE_DIMS),
+        ));
+    }
+    if !query_state
+        .iter()
+        .any(|(k, _)| k.name == "pressure" || k.name == "P")
+        && env.ambient_pressure_pa.is_finite()
+        && claims
+            .iter()
+            .any(|(_, c)| c.validity.bound("pressure").is_some())
+    {
+        query_state.push((
+            fs_scenario::assembly::ParameterKey::new("pressure", PRESSURE_DIMS),
+            QtyAny::new(env.ambient_pressure_pa, PRESSURE_DIMS),
+        ));
+    }
+    let (s, receipt) = rec.query_interface_property(scope, entry, &query_state, prop, prop, env)?;
     let Some(a) = area else {
         if s.dims != CONDUCTANCE_DIMS {
             return Err(inv("thermal_conductance must have dimensions [W/K]"));
