@@ -1717,9 +1717,8 @@ mod tests {
         sphere_ratio("constant", cells, dt, &mut body, alpha)
     }
 
-    /// Step 2's run: the yukon card as the oven runs it (12 cells, 1 s), against the series at
-    /// alpha averaged over the run's temperatures from the solver's own properties.
-    fn potato_sphere_ratio() -> f64 {
+    /// The yukon card's sphere as the oven runs it: 12 cells, at the start temperature.
+    fn yukon_sphere_body() -> FoodBody {
         let yukon = FoodSpec {
             card: FoodCard::parse(
                 "potato-yukon-gold",
@@ -1732,7 +1731,13 @@ mod tests {
             },
             n_cells: 12,
         };
-        let mut body = FoodBody::new(&yukon, SPHERE_T0_K, 0.068_5).expect("yukon body");
+        FoodBody::new(&yukon, SPHERE_T0_K, 0.068_5).expect("yukon body")
+    }
+
+    /// Step 2's run: the yukon card as the oven runs it (12 cells, 1 s), against the series at
+    /// alpha averaged over the run's temperatures from the solver's own properties.
+    fn potato_sphere_ratio() -> f64 {
+        let mut body = yukon_sphere_body();
         let temps: Vec<f64> = (0..=15)
             .map(|i| SPHERE_T0_K + (SPHERE_FACE_K - SPHERE_T0_K) * f64::from(i) / 15.0)
             .collect();
@@ -1775,14 +1780,283 @@ mod tests {
 
     /// frankensim-jm0o9.1.12.1, step 2 (a constitutive sensitivity): the yukon card's
     /// temperature-dependent properties, within 3 % of the series at the run's averaged alpha.
-    /// Open: with step 1 passing, the potato reaches the end point about 8.4 % sooner than the
-    /// series at its averaged alpha (0.9165 at 12 cells, 0.9159 at 48), a gap the grid does not
-    /// move, so it is constitutive and still to be diagnosed.
+    /// It misses: the potato reaches the end point about 8.4 % sooner than the series at its
+    /// averaged alpha (0.9165 at 12 cells, 0.9159 at 48). Diagnosed by the next test: the solver
+    /// is within about 0.2 % of a reference on its own properties, and the gap is the card's
+    /// conductivity rising with temperature, which no single averaged alpha reproduces. Kept,
+    /// ignored, as the record of what reading the potato at one alpha costs.
     #[test]
-    #[ignore = "frankensim-jm0o9.1.12.1 is open: step 2 misses by about 8 %, a constitutive gap"]
+    #[ignore = "frankensim-jm0o9.1.12.1: step 2 misses by 8 %, from the card's k(T)"]
     fn fixed_face_potato_sphere_is_within_three_percent() {
         let ratio = potato_sphere_ratio();
         assert!((ratio - 1.0).abs() < 0.03, "step 2: {ratio}");
+    }
+
+    /// A sphere's constitutive law for step 2's reference (frankensim-jm0o9.1.12.1), tabulated
+    /// every 0.05 K over 285-385 K: volumetric enthalpy e(T) [J/m^3] and conductivity k(T)
+    /// [W/(m K)]. Between rows e is linear, so the heat capacity is its slope there.
+    struct SphereLaw {
+        t_k: Vec<f64>,
+        e_j_m3: Vec<f64>,
+        k_w_m_k: Vec<f64>,
+    }
+
+    impl SphereLaw {
+        /// The solver's own law for the body's first cell at its starting composition: its
+        /// enthalpy over its volume, and its conductivity.
+        fn of_first_cell(body: &FoodBody) -> Self {
+            let (cell, solver) = (&body.state().cells[0], body.solver());
+            let t_k: Vec<f64> = (0..=2_000).map(|i| 285.0 + 0.05 * f64::from(i)).collect();
+            let e_j_m3 = t_k
+                .iter()
+                .map(|&t| solver.cell_enthalpy_j(cell, t) / cell.volume_m3)
+                .collect();
+            let k_w_m_k = t_k
+                .iter()
+                .map(|&t| solver.cell_thermal_conductivity_w_m_k(cell, t))
+                .collect();
+            Self {
+                t_k,
+                e_j_m3,
+                k_w_m_k,
+            }
+        }
+
+        /// The row below `t_k` and the fraction of the way to the next.
+        fn row(&self, t_k: f64) -> (usize, f64) {
+            let last = self.t_k.len() - 1;
+            let i = self.t_k.partition_point(|&t| t <= t_k).clamp(1, last) - 1;
+            (i, (t_k - self.t_k[i]) / (self.t_k[i + 1] - self.t_k[i]))
+        }
+
+        fn e(&self, t_k: f64) -> f64 {
+            let (i, f) = self.row(t_k);
+            self.e_j_m3[i] + f * (self.e_j_m3[i + 1] - self.e_j_m3[i])
+        }
+
+        fn c(&self, t_k: f64) -> f64 {
+            let (i, _) = self.row(t_k);
+            (self.e_j_m3[i + 1] - self.e_j_m3[i]) / (self.t_k[i + 1] - self.t_k[i])
+        }
+
+        fn k(&self, t_k: f64) -> f64 {
+            let (i, f) = self.row(t_k);
+            self.k_w_m_k[i] + f * (self.k_w_m_k[i + 1] - self.k_w_m_k[i])
+        }
+
+        /// The temperature whose enthalpy is `e_j_m3` (e rises with T).
+        fn t_of_e(&self, e_j_m3: f64) -> f64 {
+            let (mut lo, mut hi) = (self.t_k[0], self.t_k[self.t_k.len() - 1]);
+            for _ in 0..100 {
+                let mid = 0.5 * (lo + hi);
+                if self.e(mid) < e_j_m3 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        }
+
+        /// The same law with the conductivity at its mean over `lo_k`-`hi_k` (the rows' mean).
+        fn with_mean_k(&self, lo_k: f64, hi_k: f64) -> Self {
+            let rows: Vec<f64> = self
+                .t_k
+                .iter()
+                .zip(&self.k_w_m_k)
+                .filter(|&(&t, _)| (lo_k..=hi_k).contains(&t))
+                .map(|(_, &k)| k)
+                .collect();
+            let mean =
+                rows.iter().sum::<f64>() / f64::from(u32::try_from(rows.len()).expect("rows"));
+            Self {
+                t_k: self.t_k.clone(),
+                e_j_m3: self.e_j_m3.clone(),
+                k_w_m_k: vec![mean; self.t_k.len()],
+            }
+        }
+
+        /// The same law with the heat capacity at its mean over `lo_k`-`hi_k`: the enthalpy
+        /// that crosses the range over its width, so the range holds the same heat.
+        fn with_mean_c(&self, lo_k: f64, hi_k: f64) -> Self {
+            let c = (self.e(hi_k) - self.e(lo_k)) / (hi_k - lo_k);
+            let e0 = self.e(lo_k);
+            Self {
+                t_k: self.t_k.clone(),
+                e_j_m3: self.t_k.iter().map(|&t| e0 + c * (t - lo_k)).collect(),
+                k_w_m_k: self.k_w_m_k.clone(),
+            }
+        }
+    }
+
+    /// Step 2's reference, independent of fs-porous: the sphere of `SPHERE_RADIUS_M` under
+    /// `law`, uniform at `SPHERE_T0_K`, its face held through `SPHERE_H_C` to `SPHERE_FACE_K`
+    /// (with the outer half-cell's conduction in series). `cells` equal-width shells, each
+    /// carrying its enthalpy; backward Euler with `dt` s steps, each solved by Newton on the
+    /// energy residual with a tridiagonal Jacobian (conductances held within the iteration).
+    /// Returns when the mean enthalpy over the ball r < `r1_m`, as a temperature, crosses
+    /// `target_k` [s], interpolated within the step.
+    fn reference_crossing_s(law: &SphereLaw, cells: u32, dt: f64, r1_m: f64, target_k: f64) -> f64 {
+        let pi = std::f64::consts::PI;
+        let count = usize::try_from(cells).expect("cells");
+        let width = SPHERE_RADIUS_M / f64::from(cells);
+        let radius_at = |i: usize| width * f64::from(u32::try_from(i).expect("cell index"));
+        let shell = |inner: f64, outer: f64| 4.0 / 3.0 * pi * (outer.powi(3) - inner.powi(3));
+        let volume: Vec<f64> = (0..count)
+            .map(|i| shell(radius_at(i), radius_at(i + 1)))
+            .collect();
+        // Each cell's volume inside r1: the ball's mean is over these.
+        let inside: Vec<f64> = (0..count)
+            .map(|i| shell(radius_at(i), radius_at(i + 1).min(r1_m).max(radius_at(i))))
+            .collect();
+        let inside_total: f64 = inside.iter().sum();
+        let ball_k = |temps: &[f64]| {
+            let heat: f64 = temps.iter().zip(&inside).map(|(&x, &w)| w * law.e(x)).sum();
+            law.t_of_e(heat / inside_total)
+        };
+        let mut temps = vec![SPHERE_T0_K; count];
+        let (mut time, mut before) = (0.0, ball_k(&temps));
+        // conductance[i]: through face i [W/K]. Face 0 is the centre (none); face `count` is
+        // the surface, through the outer half-cell to the held face.
+        let mut conductance = vec![0.0; count + 1];
+        let (mut residual, mut lower, mut diag, mut upper) = (
+            vec![0.0; count],
+            vec![0.0; count],
+            vec![0.0; count],
+            vec![0.0; count],
+        );
+        while time < 7_200.0 {
+            let e_old: Vec<f64> = temps.iter().map(|&x| law.e(x)).collect();
+            let mut converged = false;
+            for _ in 0..60 {
+                for i in 1..count {
+                    let k_face = law.k(0.5 * (temps[i - 1] + temps[i]));
+                    conductance[i] = k_face * 4.0 * pi * radius_at(i).powi(2) / width;
+                }
+                conductance[count] = 4.0 * pi * SPHERE_RADIUS_M.powi(2)
+                    / (0.5 * width / law.k(temps[count - 1]) + 1.0 / SPHERE_H_C);
+                for i in 0..count {
+                    let inner = if i > 0 { temps[i - 1] } else { temps[i] };
+                    let outer = if i + 1 < count {
+                        temps[i + 1]
+                    } else {
+                        SPHERE_FACE_K
+                    };
+                    let flow_in = conductance[i] * (inner - temps[i])
+                        + conductance[i + 1] * (outer - temps[i]);
+                    residual[i] = volume[i] * (law.e(temps[i]) - e_old[i]) / dt - flow_in;
+                    lower[i] = -conductance[i];
+                    upper[i] = if i + 1 < count {
+                        -conductance[i + 1]
+                    } else {
+                        0.0
+                    };
+                    diag[i] =
+                        volume[i] * law.c(temps[i]) / dt + conductance[i] + conductance[i + 1];
+                }
+                // The tridiagonal solve (Thomas) of J delta = -residual.
+                let mut delta: Vec<f64> = residual.iter().map(|x| -x).collect();
+                let mut sweep = upper.clone();
+                sweep[0] /= diag[0];
+                delta[0] /= diag[0];
+                for i in 1..count {
+                    let pivot = diag[i] - lower[i] * sweep[i - 1];
+                    sweep[i] /= pivot;
+                    delta[i] = (delta[i] - lower[i] * delta[i - 1]) / pivot;
+                }
+                for i in (0..count - 1).rev() {
+                    delta[i] -= sweep[i] * delta[i + 1];
+                }
+                let worst = delta.iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));
+                for (x, step) in temps.iter_mut().zip(&delta) {
+                    *x += step;
+                }
+                if worst < 1.0e-9 {
+                    converged = true;
+                    break;
+                }
+            }
+            assert!(
+                converged,
+                "the reference's Newton did not converge at {time} s"
+            );
+            time += dt;
+            let now = ball_k(&temps);
+            if now >= target_k {
+                return time - dt * (now - target_k) / (now - before);
+            }
+            before = now;
+        }
+        panic!("the reference ball did not reach {target_k} K in two hours");
+    }
+
+    /// frankensim-jm0o9.1.12.1, step 2's diagnosis: the potato solver against a reference built
+    /// on its own constitutive law (the first cell's enthalpy and conductivity, as the solver
+    /// evaluates them, over the run's temperatures), not against a series at one averaged
+    /// diffusivity. The reference must first agree with itself within 0.2 % at 200 and 400
+    /// cells and two steps; then the solver's 12-cell first cell must cross 195 F within 3 % of
+    /// the reference's mean over the same ball. Also logged: the reference over the series at
+    /// the averaged diffusivity, the reference with only k or only the heat capacity varying,
+    /// and, as a negative control, with both at their run means (a constant-diffusivity law like
+    /// the series'), which must fall outside the 3 % band.
+    #[test]
+    fn fixed_face_potato_sphere_matches_a_reference_on_its_own_properties() {
+        let target_k = (195.0 - 32.0) / 1.8 + 273.15;
+        let (lo, hi) = (SPHERE_T0_K, SPHERE_FACE_K);
+        let mut body = yukon_sphere_body();
+        let law = SphereLaw::of_first_cell(&body);
+        let r1 = first_cell_radius_fraction(&body, SPHERE_RADIUS_M) * SPHERE_RADIUS_M;
+        // The series at the averaged diffusivity, as the ignored step-2 test reads it, from the
+        // body before it is stepped.
+        let alphas: Vec<f64> = (0..=15)
+            .map(|i| solver_alpha(&body, lo + (hi - lo) * f64::from(i) / 15.0))
+            .collect();
+        let alpha_mean = alphas.windows(2).map(|w| 0.5 * (w[0] + w[1])).sum::<f64>() / 15.0;
+        let bi = SPHERE_H_C * SPHERE_RADIUS_M / law.k(0.5 * (lo + hi));
+        let theta = (target_k - SPHERE_FACE_K) / (SPHERE_T0_K - SPHERE_FACE_K);
+        let t_series =
+            sphere_fo_at(bi, theta, r1 / SPHERE_RADIUS_M) * SPHERE_RADIUS_M.powi(2) / alpha_mean;
+        let face = Surface::Contact {
+            t_k: SPHERE_FACE_K,
+            h_c_w_m2_k: SPHERE_H_C,
+        };
+        let t_model = first_cell_crossing_s(&mut body, face, SPHERE_P_SITE_PA, 1.0, target_k);
+        let reference = |law: &SphereLaw, cells: u32, dt: f64| {
+            reference_crossing_s(law, cells, dt, r1, target_k)
+        };
+        let (coarse, fine, fine_half) = (
+            reference(&law, 200, 0.2),
+            reference(&law, 400, 0.2),
+            reference(&law, 400, 0.1),
+        );
+        let (k_only, c_only, constant) = (
+            reference(&law.with_mean_c(lo, hi), 200, 0.2),
+            reference(&law.with_mean_k(lo, hi), 200, 0.2),
+            reference(&law.with_mean_c(lo, hi).with_mean_k(lo, hi), 200, 0.2),
+        );
+        let ratio = t_model / fine_half;
+        println!(
+            "case=fixed-face-sphere stage=potato-reference first_cell_r_mm={:.3} \
+             t_model={t_model:.1} t_ref_200={coarse:.2} t_ref_400={fine:.2} \
+             t_ref_400_half_dt={fine_half:.2} t_series={t_series:.1} ref_over_series={:.5} \
+             model_over_ref={ratio:.5} t_ref_k_only={k_only:.1} t_ref_c_only={c_only:.1} \
+             t_ref_constant={constant:.1} model_over_constant={:.5}",
+            r1 * 1e3,
+            fine_half / t_series,
+            t_model / constant
+        );
+        assert!(
+            (coarse / fine_half - 1.0).abs() < 2.0e-3 && (fine / fine_half - 1.0).abs() < 2.0e-3,
+            "the reference has not converged: {coarse}, {fine}, {fine_half}"
+        );
+        assert!(
+            (ratio - 1.0).abs() < 0.03,
+            "the solver is {ratio} of a reference on its own properties"
+        );
+        assert!(
+            (t_model / constant - 1.0).abs() >= 0.03,
+            "a constant-diffusivity law also lands within 3 %: the band does not discriminate"
+        );
     }
 
     /// The volume mean is the cells' volume-weighted mean: the start temperature on a uniform
