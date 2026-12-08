@@ -68,6 +68,7 @@ UO2_PACK="$ASM_DIR/packs/uo2-solid-fink2000-iaea1496.fsmcdpk"
 SPERT3_PACK="$ASM_DIR/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk"
 PWR_COOL_PACK="$ASM_DIR/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk"
 BASSWOOD_PACK="$ASM_DIR/packs/basswood-american-fpl-gtr282.fsmcdpk"
+BALSA_PACK="$ASM_DIR/packs/balsa-fpl-gtr282.fsmcdpk"
 NACA0012_PACK="$ASM_DIR/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk"
 FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR/srm1453_slab.fsim" "$SRM_PACK"
   "$ASM_DIR/two_mass_chain.fsim" "$ASM_DIR/gas_piston.fsim" "$N2_PACK"
@@ -81,7 +82,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/pocket_watch_escapement.fsim" "$OIL_PACK" "$BOUGOFFA_PACK"
   "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim"
   "$ASM_DIR/fuel_pin_reactivity_step.fsim" "$UO2_PACK" "$SPERT3_PACK" "$PWR_COOL_PACK"
-  "$ASM_DIR/rotor_spinup_bearing.fsim" "$BASSWOOD_PACK" "$NACA0012_PACK")
+  "$ASM_DIR/rotor_spinup_bearing.fsim" "$BASSWOOD_PACK" "$NACA0012_PACK"
+  "$ASM_DIR/glider_phugoid.fsim" "$BALSA_PACK")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -187,6 +189,8 @@ run_case pires_fonseca "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim" --materials
 run_case fuel_pin "$ASM_DIR/fuel_pin_reactivity_step.fsim" --materials "$UO2_PACK" --materials "$SPERT3_PACK" --interfaces "$PWR_COOL_PACK"
 # Two-blade basswood NACA 0012 rotor on a Shell S2 hydrodynamic journal bearing (.11.20.8)
 run_case rotor_bearing "$ASM_DIR/rotor_spinup_bearing.fsim" --materials "$BASSWOOD_PACK" --materials "$NACA0012_PACK" --materials "$ALUM_PACK" --materials "$OIL_PACK"
+# Free-flight ballasted balsa NACA 0012 glider phugoid (.11.20.7)
+run_case glider "$ASM_DIR/glider_phugoid.fsim" --materials "$BALSA_PACK" --materials "$ALUM_PACK" --materials "$NACA0012_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -793,9 +797,49 @@ rb_rel_res = wres(e_rb) / max(1.0, rb_work_est)
 assert rb_rel_res <= 1.0e-9, (wres(e_rb), rb_rel_res)
 bv_rb = check_budget(e_rb, "oil_temp_domain")
 
+# 22. Free-flight ballasted balsa NACA 0012 glider phugoid (.11.20.7):
+e_gl = ld("glider.explain.json"); pgl = probes(e_gl)
+gl_vx, gl_vz = pgl["vx"], pgl["vz"]
+gl_ps = {s["parameter"]: s for c in e_gl["lowering_receipt"]["body"]["components"] if c["part_name"] == "fuselage" for s in c["parameter_sources"]}
+assert gl_ps["density"]["source"]["kind"] == "matdb_claim"
+assert abs(gl_ps["density"]["value"] - 191.61676646706587) < 1e-9
+assert "try_new_moist_air" in gl_ps["air.density"]["source"]["field"]
+assert gl_ps["composite_mass"]["value"] > 1.0
+assert len(gl_vx) == 801 and len(gl_vz) == 801 and abs(gl_vx[0] - 21.5) < 1e-12
+gl_t = [i * 0.04 for i in range(len(gl_vx))]
+gl_v = [math.hypot(x, z) for x, z in zip(gl_vx, gl_vz)]
+def gl_extrema(is_max):
+  out = []
+  for i in range(1, len(gl_v) - 1):
+    if gl_t[i] < 1.5:
+      continue
+    if (gl_v[i] > gl_v[i - 1] and gl_v[i] >= gl_v[i + 1]) if is_max else (gl_v[i] < gl_v[i - 1] and gl_v[i] <= gl_v[i + 1]):
+      ym, y0, yp = gl_v[i - 1], gl_v[i], gl_v[i + 1]
+      den = ym - 2.0 * y0 + yp
+      d = 0.5 * (ym - yp) / den if abs(den) > 1e-18 else 0.0
+      out.append((gl_t[i] + d * 0.04, y0 - 0.25 * (ym - yp) * d))
+  return out
+gl_max, gl_min = gl_extrema(True), gl_extrema(False)
+assert len(gl_max) >= 3 and len(gl_min) >= 3, (gl_max, gl_min)
+gl_periods = [gl_max[i + 1][0] - gl_max[i][0] for i in range(len(gl_max) - 1)] + [gl_min[i + 1][0] - gl_min[i][0] for i in range(len(gl_min) - 1)]
+gl_t_meas = sum(gl_periods) / len(gl_periods)
+gl_vc = [v for ti, v in zip(gl_t, gl_v) if gl_max[0][0] <= ti <= gl_max[-1][0]]
+gl_v_trim = sum(gl_vc) / len(gl_vc)
+gl_t_lanch = math.pi * math.sqrt(2.0) * gl_v_trim / 9.80665
+gl_t_rel = abs(gl_t_meas - gl_t_lanch) / gl_t_lanch
+assert gl_t_rel <= 0.05, (gl_t_meas, gl_t_lanch, gl_t_rel)
+gl_swings = [(0.5 * (gl_max[k][0] + gl_min[k][0]), abs(gl_max[k][1] - gl_min[k][1])) for k in range(min(len(gl_max), len(gl_min)))]
+assert gl_swings[-1][1] < gl_swings[0][1], gl_swings
+gl_tot = e_gl["window_ledger"]["totals"]
+gl_drop = -gl_tot["stored_change_j"]
+gl_diss_rel = abs(gl_drop - gl_tot["dissipated_j"]) / gl_drop
+gl_rel_res = wres(e_gl) / gl_drop
+assert gl_drop > 200.0 and gl_diss_rel <= 1e-9 and gl_rel_res <= 1e-9, (gl_tot, gl_diss_rel, gl_rel_res)
+bv_gl = check_budget(e_gl, "subsonic_forward_speed")
+
 # Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
 all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
-assert len(all_explains) >= 33, f"expected >= 33 gallery explains, got {len(all_explains)}"
+assert len(all_explains) >= 34, f"expected >= 34 gallery explains, got {len(all_explains)}"
 for exp_p in all_explains:
   exp_j = json.loads(exp_p.read_text())
   qb_j = exp_j.get("qoi_budget")
@@ -878,6 +922,11 @@ receipt = {
       "final_thrust_n": rb_t[-1], "final_temp_k": rb_tf, "final_inflow_m_s": rb_vi[-1],
       "errors": {"omega_ss_petroff_rel": rb_err_p, "thrust_momentum_rel": rb_terr,
                  "energy_residual_j": wres(e_rb), "energy_residual_rel": rb_rel_res}},
+    "glider_phugoid": {"run": ld("glider.run.json")["run"], "verdict": bv_gl,
+      "trim_speed_m_s": gl_v_trim, "phugoid_period_s": gl_t_meas,
+      "lanchester_period_s": gl_t_lanch, "mechanical_drop_j": gl_drop,
+      "errors": {"lanchester_period_rel": gl_t_rel, "dissipated_rel": gl_diss_rel,
+                 "energy_residual_j": wres(e_gl), "energy_residual_rel": gl_rel_res}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re", "fp_ood_temp", "rb_low_re"]},
 }
