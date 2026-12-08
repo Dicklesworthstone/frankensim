@@ -592,3 +592,34 @@ fn tracked_gallery_assemblies_allocate_zero_bytes_per_warm_step() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn articulated_tree_runtime_step_and_read_probes_allocate_zero_bytes_when_warm() {
+    let root = repo_root();
+    let steel =
+        std::fs::read(root.join("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"))
+            .expect("read steel pack");
+    let packs = [steel.as_slice()];
+    for (rel, dt, n_probes) in [
+        ("examples/assemblies/double_pendulum.fsim", 0.0005, 3usize),
+        ("examples/assemblies/articulated_arm_7dof.fsim", 0.001, 3usize),
+    ] {
+        let fsim = std::fs::read(root.join(rel)).expect("read articulated fsim");
+        let mut rt = fs_runtime::AssemblyRuntime::load(&fsim, &packs, None).expect("load");
+        let mut buf = [0.0_f64; 3];
+        for _ in 0..2 {
+            rt.step(dt).expect("warmup step");
+            assert_eq!(rt.read_probes(&mut buf).expect("warmup read"), n_probes);
+        }
+        start_counting();
+        for _ in 0..10 {
+            rt.step(dt).expect("measured step");
+            assert_eq!(rt.read_probes(&mut buf).expect("measured read"), n_probes);
+        }
+        let allocs = stop_counting();
+        assert_eq!(
+            allocs, 0,
+            "{rel}: expected 0 warm step+read_probes allocations, got {allocs}"
+        );
+    }
+}

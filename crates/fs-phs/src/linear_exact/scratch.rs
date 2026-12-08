@@ -11,6 +11,9 @@ use super::gramian::{
     accumulate_with_packed, dd_add, dd_div, dd_mul, dd_mul_plain, doubling_rounding_bound,
     two_prod as gram_two_prod,
 };
+use super::positive_heat::{
+    CompensatedQrScratch, compensated_integral_root_into, qr_doubling_rounding_bound,
+};
 use super::{
     DenseExponentialBudget, EXACT_BALANCE_RELATIVE, MAX_LINEAR_EXPONENTIAL_BLOCK_DIM, finite,
     refuse,
@@ -589,6 +592,7 @@ pub struct SourceLossEvalScratch {
     exp_tmp: Vec<f64>,
     packed: Vec<f64>,
     coordinates: Vec<f64>,
+    dd_qr: CompensatedQrScratch,
 }
 
 fn exponential_into(
@@ -880,114 +884,127 @@ pub fn eval_source_loss_into(
         doublings += 1;
     }
     let h = duration * scale;
-    scratch.a.resize(dd_len, 0.0);
-    for (dst, &x) in scratch.a.iter_mut().zip(&scratch.generator) {
-        *dst = h * x;
-    }
-    exponential_into(
-        &scratch.a,
-        d,
-        &mut scratch.transition,
-        &mut scratch.exp_scaled,
-        &mut scratch.exp_term,
-        &mut scratch.exp_tmp,
-        &mut scratch.packed,
-    )?;
-
-    const NODES: [f64; 8] = [
-        -0.9602898564975363,
-        -0.7966664774136267,
-        -0.525532409916329,
-        -0.1834346424956498,
-        0.1834346424956498,
-        0.525532409916329,
-        0.7966664774136267,
-        0.9602898564975363,
-    ];
-    const WEIGHTS: [f64; 8] = [
-        0.1012285362903763,
-        0.2223810344533745,
-        0.3137066458778873,
-        0.362683783378362,
-        0.362683783378362,
-        0.3137066458778873,
-        0.2223810344533745,
-        0.1012285362903763,
-    ];
-
-    scratch.samples.resize(8 * dd_len, 0.0);
-    scratch.at.resize(dd_len, 0.0);
-    scratch.output.resize(dd_len, 0.0);
-    for k in 0..8 {
-        poll(cancelled)?;
-        let node = 0.5 * (1.0 + NODES[k]);
-        for (dst, &x) in scratch.at.iter_mut().zip(&scratch.a) {
-            *dst = node * x;
+    if qr_doubling_rounding_bound(scale, d) > EXACT_BALANCE_RELATIVE {
+        compensated_integral_root_into(
+            &scratch.generator,
+            &scratch.factor,
+            d,
+            h,
+            doublings,
+            &mut scratch.dd_qr,
+            &mut scratch.root,
+            cancelled,
+        )?;
+    } else {
+        scratch.a.resize(dd_len, 0.0);
+        for (dst, &x) in scratch.a.iter_mut().zip(&scratch.generator) {
+            *dst = h * x;
         }
         exponential_into(
-            &scratch.at,
+            &scratch.a,
             d,
-            &mut scratch.map,
+            &mut scratch.transition,
             &mut scratch.exp_scaled,
             &mut scratch.exp_term,
             &mut scratch.exp_tmp,
             &mut scratch.packed,
         )?;
-        product_into(
-            &mut scratch.output,
-            &scratch.factor,
-            &scratch.map,
-            d,
-            &mut scratch.packed,
-        );
-        let weight = det::sqrt(h) * det::sqrt(0.5 * WEIGHTS[k]);
-        for (target, &value) in scratch.samples[k * dd_len..(k + 1) * dd_len]
-            .iter_mut()
-            .zip(&scratch.output)
-        {
-            *target = weight * value;
-        }
-    }
-    compress_into(
-        &scratch.samples,
-        8 * d,
-        d,
-        &mut scratch.qr_q,
-        &mut scratch.qr_tau,
-        &mut scratch.root,
-    )?;
 
-    scratch.advanced.resize(dd_len, 0.0);
-    scratch.stacked.resize(2 * dd_len, 0.0);
-    for _ in 0..doublings {
-        poll(cancelled)?;
-        product_into(
-            &mut scratch.advanced,
-            &scratch.root,
-            &scratch.transition,
-            d,
-            &mut scratch.packed,
-        );
-        scratch.stacked[..dd_len].copy_from_slice(&scratch.root);
-        scratch.stacked[dd_len..2 * dd_len].copy_from_slice(&scratch.advanced);
+        const NODES: [f64; 8] = [
+            -0.9602898564975363,
+            -0.7966664774136267,
+            -0.525532409916329,
+            -0.1834346424956498,
+            0.1834346424956498,
+            0.525532409916329,
+            0.7966664774136267,
+            0.9602898564975363,
+        ];
+        const WEIGHTS: [f64; 8] = [
+            0.1012285362903763,
+            0.2223810344533745,
+            0.3137066458778873,
+            0.362683783378362,
+            0.362683783378362,
+            0.3137066458778873,
+            0.2223810344533745,
+            0.1012285362903763,
+        ];
+
+        scratch.samples.resize(8 * dd_len, 0.0);
+        scratch.at.resize(dd_len, 0.0);
+        scratch.output.resize(dd_len, 0.0);
+        for k in 0..8 {
+            poll(cancelled)?;
+            let node = 0.5 * (1.0 + NODES[k]);
+            for (dst, &x) in scratch.at.iter_mut().zip(&scratch.a) {
+                *dst = node * x;
+            }
+            exponential_into(
+                &scratch.at,
+                d,
+                &mut scratch.map,
+                &mut scratch.exp_scaled,
+                &mut scratch.exp_term,
+                &mut scratch.exp_tmp,
+                &mut scratch.packed,
+            )?;
+            product_into(
+                &mut scratch.output,
+                &scratch.factor,
+                &scratch.map,
+                d,
+                &mut scratch.packed,
+            );
+            let weight = det::sqrt(h) * det::sqrt(0.5 * WEIGHTS[k]);
+            for (target, &value) in scratch.samples[k * dd_len..(k + 1) * dd_len]
+                .iter_mut()
+                .zip(&scratch.output)
+            {
+                *target = weight * value;
+            }
+        }
         compress_into(
-            &scratch.stacked,
-            2 * d,
+            &scratch.samples,
+            8 * d,
             d,
             &mut scratch.qr_q,
             &mut scratch.qr_tau,
             &mut scratch.root,
         )?;
-        product_into(
-            &mut scratch.output,
-            &scratch.transition,
-            &scratch.transition,
-            d,
-            &mut scratch.packed,
-        );
-        core::mem::swap(&mut scratch.transition, &mut scratch.output);
-        if !finite(&scratch.transition) {
-            return Err(refuse("positive heat transition overflows").into());
+
+        scratch.advanced.resize(dd_len, 0.0);
+        scratch.stacked.resize(2 * dd_len, 0.0);
+        for _ in 0..doublings {
+            poll(cancelled)?;
+            product_into(
+                &mut scratch.advanced,
+                &scratch.root,
+                &scratch.transition,
+                d,
+                &mut scratch.packed,
+            );
+            scratch.stacked[..dd_len].copy_from_slice(&scratch.root);
+            scratch.stacked[dd_len..2 * dd_len].copy_from_slice(&scratch.advanced);
+            compress_into(
+                &scratch.stacked,
+                2 * d,
+                d,
+                &mut scratch.qr_q,
+                &mut scratch.qr_tau,
+                &mut scratch.root,
+            )?;
+            product_into(
+                &mut scratch.output,
+                &scratch.transition,
+                &scratch.transition,
+                d,
+                &mut scratch.packed,
+            );
+            core::mem::swap(&mut scratch.transition, &mut scratch.output);
+            if !finite(&scratch.transition) {
+                return Err(refuse("positive heat transition overflows").into());
+            }
         }
     }
     poll(cancelled)?;

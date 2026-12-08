@@ -902,6 +902,47 @@ fn dd_finite(v: &[Dd]) -> bool {
     v.iter().all(|x| x.0.is_finite() && x.1.is_finite())
 }
 
+/// Reusable double-double scratch for compensated Gauss-Legendre + Householder QR
+/// doubling, shared by `positive_heat::compensated_integral_factors` and
+/// `scratch::eval_source_loss_into` so warm stiff calls allocate zero heap bytes.
+#[derive(Default)]
+pub(super) struct CompensatedQrScratch {
+    a: Vec<Dd>,
+    at: Vec<Dd>,
+    transition: Vec<Dd>,
+    map: Vec<Dd>,
+    out: Vec<Dd>,
+    f_dd: Vec<Dd>,
+    samples: Vec<Dd>,
+    root: Vec<Dd>,
+    advanced: Vec<Dd>,
+    exp_term: Vec<Dd>,
+    exp_tmp: Vec<Dd>,
+    v: Vec<Dd>,
+    v_bot: Vec<Dd>,
+}
+
+#[cfg(test)]
+impl CompensatedQrScratch {
+    fn capacity_snapshot(&self) -> [usize; 13] {
+        [
+            self.a.capacity(),
+            self.at.capacity(),
+            self.transition.capacity(),
+            self.map.capacity(),
+            self.out.capacity(),
+            self.f_dd.capacity(),
+            self.samples.capacity(),
+            self.root.capacity(),
+            self.advanced.capacity(),
+            self.exp_term.capacity(),
+            self.exp_tmp.capacity(),
+            self.v.capacity(),
+            self.v_bot.capacity(),
+        ]
+    }
+}
+
 #[inline]
 fn pow2_f64(exp: i32) -> f64 {
     f64::from_bits(((exp + 1023) as u64) << 52)
@@ -979,8 +1020,9 @@ fn rebalance_dd(mat: &mut [Dd], exp_acc: &mut i32) {
     }
 }
 
-fn dd_matmul(a: &[Dd], b: &[Dd], n: usize) -> Vec<Dd> {
-    let mut out = vec![DD_ZERO; n * n];
+fn dd_matmul_into(out: &mut Vec<Dd>, a: &[Dd], b: &[Dd], n: usize) {
+    out.resize(n * n, DD_ZERO);
+    out.fill(DD_ZERO);
     for i in 0..n {
         for k in 0..n {
             let left = a[i * n + k];
@@ -992,11 +1034,17 @@ fn dd_matmul(a: &[Dd], b: &[Dd], n: usize) -> Vec<Dd> {
             }
         }
     }
+}
+
+fn dd_matmul(a: &[Dd], b: &[Dd], n: usize) -> Vec<Dd> {
+    let mut out = Vec::new();
+    dd_matmul_into(&mut out, a, b, n);
     out
 }
 
-fn dd_upper_matmul(r: &[Dd], b: &[Dd], n: usize) -> Vec<Dd> {
-    let mut out = vec![DD_ZERO; n * n];
+fn dd_upper_matmul_into(out: &mut Vec<Dd>, r: &[Dd], b: &[Dd], n: usize) {
+    out.resize(n * n, DD_ZERO);
+    out.fill(DD_ZERO);
     for i in 0..n {
         for k in i..n {
             let left = r[i * n + k];
@@ -1008,37 +1056,54 @@ fn dd_upper_matmul(r: &[Dd], b: &[Dd], n: usize) -> Vec<Dd> {
             }
         }
     }
-    out
 }
 
-fn dd_exp_small(a: &[Dd], n: usize) -> Result<Vec<Dd>, PhsError> {
-    let mut sum = vec![DD_ZERO; n * n];
+fn dd_exp_small_into(
+    out: &mut Vec<Dd>,
+    a: &[Dd],
+    n: usize,
+    term: &mut Vec<Dd>,
+    tmp: &mut Vec<Dd>,
+) -> Result<(), PhsError> {
+    let nn = n * n;
+    out.resize(nn, DD_ZERO);
+    out.fill(DD_ZERO);
     for i in 0..n {
-        sum[i * n + i] = (1.0, 0.0);
+        out[i * n + i] = (1.0, 0.0);
     }
-    let mut term = sum.clone();
+    term.resize(nn, DD_ZERO);
+    term.copy_from_slice(out);
     let tol = 0.25 * f64::EPSILON * f64::EPSILON;
     for order in 1..=32_u32 {
-        term = dd_matmul(&term, a, n);
+        dd_matmul_into(tmp, term, a, n);
+        core::mem::swap(term, tmp);
         let denom = f64::from(order);
         let mut max_term = 0.0_f64;
         let mut max_sum = 0.0_f64;
-        for (s, t) in sum.iter_mut().zip(&mut term) {
+        for (s, t) in out.iter_mut().zip(term.iter_mut()) {
             *t = dd_div(*t, denom);
             *s = dd_add(*s, *t);
             max_term = max_term.max(t.0.abs());
             max_sum = max_sum.max(s.0.abs());
         }
-        if !dd_finite(&sum) || !dd_finite(&term) {
+        if !dd_finite(out) || !dd_finite(term) {
             return Err(refuse("positive heat exponential is nonfinite"));
         }
         if max_term <= tol * max_sum {
-            return Ok(sum);
+            return Ok(());
         }
     }
     Err(refuse(
         "compensated positive heat exponential did not converge in 32 terms",
     ))
+}
+
+#[inline]
+fn fold_max_finite(acc: f64, x: Dd) -> Option<f64> {
+    if !x.0.is_finite() || !x.1.is_finite() {
+        return None;
+    }
+    Some(acc.max(x.0.abs()))
 }
 
 fn apply_dense_reflector_dd(
@@ -1049,12 +1114,15 @@ fn apply_dense_reflector_dd(
     col_start: usize,
     v: &[Dd],
     beta: Dd,
-) {
+) -> Result<(), PhsError> {
     let len = height - j;
     for c in col_start..n {
         let mut c_max = 0.0_f64;
         for r in 0..len {
-            c_max = c_max.max(mat[(j + r) * n + c].0.abs());
+            let Some(next) = fold_max_finite(c_max, mat[(j + r) * n + c]) else {
+                return Err(refuse("positive heat QR factor is nonfinite"));
+            };
+            c_max = next;
         }
         if c_max == 0.0 {
             continue;
@@ -1072,25 +1140,31 @@ fn apply_dense_reflector_dd(
             mat[(j + r) * n + c] = scale_dd(dd_sub(cur, dd_mul(s, vr)), cp2);
         }
     }
+    Ok(())
 }
 
 /// Full double-double Householder QR of a `height x n` stack with per-column
 /// exact power-of-2 scaling (preserves decoupled scales across `[1e-300, 1e300]`).
-fn compress_dense_paired_dd(
+fn compress_dense_paired_dd_into(
     rows: &mut [Dd],
     mut paired: Option<&mut [Dd]>,
     height: usize,
     n: usize,
-) -> Result<(Vec<Dd>, Option<Vec<Dd>>), PhsError> {
+    v: &mut Vec<Dd>,
+    root: &mut Vec<Dd>,
+) -> Result<Option<Vec<Dd>>, PhsError> {
     if !dd_finite(rows) || paired.as_deref().is_some_and(|p| !dd_finite(p)) {
         return Err(refuse("positive heat factor is nonfinite"));
     }
-    let mut v = vec![DD_ZERO; height];
+    v.resize(height, DD_ZERO);
     for j in 0..n {
         let len = height - j;
         let mut col_max = 0.0_f64;
         for r in 0..len {
-            col_max = col_max.max(rows[(j + r) * n + j].0.abs());
+            let Some(next) = fold_max_finite(col_max, rows[(j + r) * n + j]) else {
+                return Err(refuse("positive heat QR factor is nonfinite"));
+            };
+            col_max = next;
         }
         if col_max == 0.0 {
             continue;
@@ -1123,18 +1197,19 @@ fn compress_dense_paired_dd(
             rows[(j + r) * n + j] = DD_ZERO;
         }
         let vj = &v[..len];
-        apply_dense_reflector_dd(rows, height, n, j, j + 1, vj, beta);
+        apply_dense_reflector_dd(rows, height, n, j, j + 1, vj, beta)?;
         if let Some(p) = paired.as_deref_mut() {
-            apply_dense_reflector_dd(p, height, n, j, 0, vj, beta);
+            apply_dense_reflector_dd(p, height, n, j, 0, vj, beta)?;
         }
     }
-    let mut root = vec![DD_ZERO; n * n];
+    root.resize(n * n, DD_ZERO);
+    root.fill(DD_ZERO);
     for i in 0..n {
         for j in i..n {
             root[i * n + j] = rows[i * n + j];
         }
     }
-    if !dd_finite(&root) {
+    if !dd_finite(root) {
         return Err(refuse("positive heat QR factor is nonfinite"));
     }
     let other = if let Some(p) = paired {
@@ -1146,7 +1221,7 @@ fn compress_dense_paired_dd(
     } else {
         None
     };
-    Ok((root, other))
+    Ok(other)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1159,11 +1234,16 @@ fn apply_tri_reflector_dd(
     v0: Dd,
     v_bot: &[Dd],
     beta: Dd,
-) {
+) -> Result<(), PhsError> {
     for c in col_start..n {
-        let mut c_max = top[j * n + c].0.abs();
+        let Some(mut c_max) = fold_max_finite(0.0, top[j * n + c]) else {
+            return Err(refuse("positive heat QR factor is nonfinite"));
+        };
         for r in 0..n {
-            c_max = c_max.max(bot[r * n + c].0.abs());
+            let Some(next) = fold_max_finite(c_max, bot[r * n + c]) else {
+                return Err(refuse("positive heat QR factor is nonfinite"));
+            };
+            c_max = next;
         }
         if c_max == 0.0 {
             continue;
@@ -1183,6 +1263,7 @@ fn apply_tri_reflector_dd(
             bot[r * n + c] = scale_dd(dd_sub(br, dd_mul(s, vr)), cp2);
         }
     }
+    Ok(())
 }
 
 /// Structured double-double Householder QR of `[R; B]` where `R` (`top`) is
@@ -1196,10 +1277,24 @@ fn compress_tri_stack_dd(
     n: usize,
     v_bot: &mut [Dd],
 ) -> Result<(), PhsError> {
+    if !dd_finite(top) || !dd_finite(bot) {
+        return Err(refuse("positive heat QR factor is nonfinite"));
+    }
+    if paired
+        .as_ref()
+        .is_some_and(|(pt, pb)| !dd_finite(pt) || !dd_finite(pb))
+    {
+        return Err(refuse("paired power factor is nonfinite"));
+    }
     for j in 0..n {
-        let mut col_max = top[j * n + j].0.abs();
+        let Some(mut col_max) = fold_max_finite(0.0, top[j * n + j]) else {
+            return Err(refuse("positive heat QR factor is nonfinite"));
+        };
         for r in 0..n {
-            col_max = col_max.max(bot[r * n + j].0.abs());
+            let Some(next) = fold_max_finite(col_max, bot[r * n + j]) else {
+                return Err(refuse("positive heat QR factor is nonfinite"));
+            };
+            col_max = next;
         }
         if col_max == 0.0 {
             continue;
@@ -1230,9 +1325,9 @@ fn compress_tri_stack_dd(
         for r in 0..n {
             bot[r * n + j] = DD_ZERO;
         }
-        apply_tri_reflector_dd(top, bot, n, j, j + 1, v0, v_bot, beta);
+        apply_tri_reflector_dd(top, bot, n, j, j + 1, v0, v_bot, beta)?;
         if let Some((pt, pb)) = paired.as_mut() {
-            apply_tri_reflector_dd(pt, pb, n, j, 0, v0, v_bot, beta);
+            apply_tri_reflector_dd(pt, pb, n, j, 0, v0, v_bot, beta)?;
         }
     }
     if !dd_finite(top) {
@@ -1244,26 +1339,40 @@ fn compress_tri_stack_dd(
     Ok(())
 }
 
-/// Double-double companion to `plain_integral_factors` (bead `frankensim-hmsd3`):
-/// 10-point Gauss-Legendre in 106-bit arithmetic on `||A h|| <= 1/4`, followed
-/// by structured double-double Householder QR doubling and a single round to `f64`.
-fn compensated_integral_factors(
+/// Core double-double Gauss-Legendre + structured `[R; B]` Householder QR doubling
+/// writing the rounded `f64` upper-triangular root into `root_out` with zero heap
+/// allocations on warm unpaired calls (`paired.is_none()`).
+#[allow(clippy::too_many_arguments)]
+fn compensated_integral_factors_into(
     generator: &[f64],
     factor: &[f64],
     paired: Option<&[f64]>,
     n: usize,
     h: f64,
     doublings: u32,
-) -> Result<(Vec<f64>, Option<Vec<f64>>), PhsError> {
-    let a: Vec<Dd> = generator.iter().map(|&g| two_prod_safe(h, g)).collect();
-    if !dd_finite(&a) {
-        return Err(refuse("positive heat operator is nonfinite"));
+    sc: &mut CompensatedQrScratch,
+    root_out: &mut Vec<f64>,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Option<Vec<f64>>, PreparedStepError> {
+    if cancelled() {
+        return Err(PreparedStepError::Cancelled);
     }
-    let mut transition = dd_exp_small(&a, n)?;
+    let nn = n * n;
+    sc.a.resize(nn, DD_ZERO);
+    for (dst, &g) in sc.a.iter_mut().zip(generator) {
+        *dst = two_prod_safe(h, g);
+    }
+    if !dd_finite(&sc.a) {
+        return Err(refuse("positive heat operator is nonfinite").into());
+    }
+    dd_exp_small_into(&mut sc.transition, &sc.a, n, &mut sc.exp_term, &mut sc.exp_tmp)?;
 
     let mut root_exp = 0_i32;
-    let mut f_dd: Vec<Dd> = factor.iter().map(|&x| (x, 0.0)).collect();
-    rebalance_dd(&mut f_dd, &mut root_exp);
+    sc.f_dd.resize(nn, DD_ZERO);
+    for (dst, &x) in sc.f_dd.iter_mut().zip(factor) {
+        *dst = (x, 0.0);
+    }
+    rebalance_dd(&mut sc.f_dd, &mut root_exp);
 
     let mut paired_exp = 0_i32;
     let mut p_dd: Option<Vec<Dd>> = paired.map(|p| {
@@ -1284,11 +1393,13 @@ fn compensated_integral_factors(
         paired_exp += h_even / 2;
     }
 
-    let nn = n * n;
-    let mut samples = vec![DD_ZERO; 10 * nn];
+    sc.samples.resize(10 * nn, DD_ZERO);
     let mut paired_samples = p_dd.as_ref().map(|_| vec![DD_ZERO; 10 * nn]);
-    let mut at = vec![DD_ZERO; nn];
+    sc.at.resize(nn, DD_ZERO);
     for (pair_idx, &(xk, wk)) in GL10_POS_DD.iter().enumerate() {
+        if cancelled() {
+            return Err(PreparedStepError::Cancelled);
+        }
         let half_w = (0.5 * wk.0, 0.5 * wk.1);
         let weight = dd_sqrt_scaled(dd_mul_plain(half_w, h_scaled));
         let nodes = [
@@ -1297,17 +1408,20 @@ fn compensated_integral_factors(
         ];
         for (side, node) in nodes.into_iter().enumerate() {
             let slot = 2 * pair_idx + side;
-            for (dst, &ai) in at.iter_mut().zip(&a) {
+            for (dst, &ai) in sc.at.iter_mut().zip(&sc.a) {
                 *dst = dd_mul(node, ai);
             }
-            let map = dd_exp_small(&at, n)?;
-            let out = dd_matmul(&f_dd, &map, n);
-            for (dst, val) in samples[slot * nn..(slot + 1) * nn].iter_mut().zip(out) {
+            dd_exp_small_into(&mut sc.map, &sc.at, n, &mut sc.exp_term, &mut sc.exp_tmp)?;
+            dd_matmul_into(&mut sc.out, &sc.f_dd, &sc.map, n);
+            for (dst, &val) in sc.samples[slot * nn..(slot + 1) * nn]
+                .iter_mut()
+                .zip(&sc.out)
+            {
                 *dst = dd_mul(weight, val);
             }
             if let (Some(pf), Some(ps)) = (p_dd.as_deref(), paired_samples.as_deref_mut()) {
-                let out = dd_matmul(pf, &map, n);
-                for (dst, val) in ps[slot * nn..(slot + 1) * nn].iter_mut().zip(out) {
+                dd_matmul_into(&mut sc.out, pf, &sc.map, n);
+                for (dst, &val) in ps[slot * nn..(slot + 1) * nn].iter_mut().zip(&sc.out) {
                     *dst = dd_mul(weight, val);
                 }
             }
@@ -1315,34 +1429,48 @@ fn compensated_integral_factors(
     }
     let _ = p_dd.take();
 
-    let (mut root, mut other) =
-        compress_dense_paired_dd(&mut samples, paired_samples.as_deref_mut(), 10 * n, n)?;
-    let mut v_bot = vec![DD_ZERO; n];
+    let mut other = compress_dense_paired_dd_into(
+        &mut sc.samples,
+        paired_samples.as_deref_mut(),
+        10 * n,
+        n,
+        &mut sc.v,
+        &mut sc.root,
+    )?;
+    sc.v_bot.resize(n, DD_ZERO);
     for step in 0..doublings {
-        rebalance_dd(&mut root, &mut root_exp);
-        let mut advanced = dd_upper_matmul(&root, &transition, n);
+        if cancelled() {
+            return Err(PreparedStepError::Cancelled);
+        }
+        rebalance_dd(&mut sc.root, &mut root_exp);
+        dd_upper_matmul_into(&mut sc.advanced, &sc.root, &sc.transition, n);
+        if !dd_finite(&sc.advanced) {
+            return Err(refuse("positive heat QR factor is nonfinite").into());
+        }
         let mut other_adv = other.as_deref_mut().map(|o| {
             rebalance_dd(o, &mut paired_exp);
-            dd_matmul(o, &transition, n)
+            dd_matmul(o, &sc.transition, n)
         });
-        let paired_refs = other
-            .as_deref_mut()
-            .zip(other_adv.as_deref_mut());
-        compress_tri_stack_dd(&mut root, &mut advanced, paired_refs, n, &mut v_bot)?;
+        if other_adv.as_deref().is_some_and(|b| !dd_finite(b)) {
+            return Err(refuse("paired power factor is nonfinite").into());
+        }
+        let paired_refs = other.as_deref_mut().zip(other_adv.as_deref_mut());
+        compress_tri_stack_dd(&mut sc.root, &mut sc.advanced, paired_refs, n, &mut sc.v_bot)?;
         if step + 1 < doublings {
-            transition = dd_matmul(&transition, &transition, n);
-            if !dd_finite(&transition) {
-                return Err(refuse("positive heat transition overflows"));
+            dd_matmul_into(&mut sc.out, &sc.transition, &sc.transition, n);
+            core::mem::swap(&mut sc.transition, &mut sc.out);
+            if !dd_finite(&sc.transition) {
+                return Err(refuse("positive heat transition overflows").into());
             }
         }
     }
 
-    let root_f64: Vec<f64> = root
-        .into_iter()
-        .map(|x| apply_pow2_exp(x, root_exp).0)
-        .collect();
-    if !finite(&root_f64) {
-        return Err(refuse("positive heat QR factor is nonfinite"));
+    root_out.resize(nn, 0.0);
+    for (dst, &x) in root_out.iter_mut().zip(&sc.root) {
+        *dst = apply_pow2_exp(x, root_exp).0;
+    }
+    if !finite(root_out) {
+        return Err(refuse("positive heat QR factor is nonfinite").into());
     }
     let other_f64 = if let Some(o) = other {
         let out: Vec<f64> = o
@@ -1350,13 +1478,62 @@ fn compensated_integral_factors(
             .map(|x| apply_pow2_exp(x, paired_exp).0)
             .collect();
         if !finite(&out) {
-            return Err(refuse("paired power factor is nonfinite"));
+            return Err(refuse("paired power factor is nonfinite").into());
         }
         Some(out)
     } else {
         None
     };
-    Ok((root_f64, other_f64))
+    Ok(other_f64)
+}
+
+/// Zero-allocation warm entry point used by `scratch::eval_source_loss_into`
+/// when `qr_doubling_rounding_bound(scale, n) > EXACT_BALANCE_RELATIVE`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compensated_integral_root_into(
+    generator: &[f64],
+    factor: &[f64],
+    n: usize,
+    h: f64,
+    doublings: u32,
+    sc: &mut CompensatedQrScratch,
+    root_out: &mut Vec<f64>,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), PreparedStepError> {
+    let _ = compensated_integral_factors_into(
+        generator, factor, None, n, h, doublings, sc, root_out, cancelled,
+    )?;
+    Ok(())
+}
+
+/// Double-double companion to `plain_integral_factors` (bead `frankensim-hmsd3`):
+/// 10-point Gauss-Legendre in 106-bit arithmetic on `||A h|| <= 1/4`, followed
+/// by structured double-double Householder QR doubling and a single round to `f64`.
+fn compensated_integral_factors(
+    generator: &[f64],
+    factor: &[f64],
+    paired: Option<&[f64]>,
+    n: usize,
+    h: f64,
+    doublings: u32,
+) -> Result<(Vec<f64>, Option<Vec<f64>>), PhsError> {
+    let mut sc = CompensatedQrScratch::default();
+    let mut root_out = Vec::new();
+    match compensated_integral_factors_into(
+        generator,
+        factor,
+        paired,
+        n,
+        h,
+        doublings,
+        &mut sc,
+        &mut root_out,
+        &mut || false,
+    ) {
+        Ok(other) => Ok((root_out, other)),
+        Err(PreparedStepError::Solver(err)) => Err(err),
+        Err(PreparedStepError::Cancelled) => unreachable!("infallible cancellation predicate"),
+    }
 }
 
 #[cfg(test)]
@@ -1539,5 +1716,149 @@ mod tests {
             (col1_sq - expected_col1).abs() < 1.0e-13 * expected_col1,
             "tiny decoupled scale lost: {col1_sq:.3e} vs {expected_col1:.3e}"
         );
+    }
+
+    #[test]
+    fn compress_tri_stack_dd_refuses_nan_in_bottom_block() {
+        // Previously `0.0_f64.max(f64::NAN)` evaluated to `0.0`, skipping the column and
+        // returning `Ok(())` because only `top` was checked for finiteness.
+        let mut top = vec![(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.0, 0.0)];
+        let mut bot = vec![(f64::NAN, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)];
+        let mut v_bot = vec![DD_ZERO; 2];
+        assert!(compress_tri_stack_dd(&mut top, &mut bot, None, 2, &mut v_bot).is_err());
+
+        // Non-finite `lo` limb must also refuse.
+        let mut top2 = vec![(1.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.0, 0.0)];
+        let mut bot2 = vec![(0.0, f64::NAN), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)];
+        assert!(compress_tri_stack_dd(&mut top2, &mut bot2, None, 2, &mut v_bot).is_err());
+
+        // Non-finite paired bottom block must also refuse.
+        let mut top3 = vec![(1.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.0, 0.0)];
+        let mut bot3 = vec![(0.0, 0.0); 4];
+        let mut pt = vec![(1.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.0, 0.0)];
+        let mut pb = vec![(f64::NAN, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)];
+        assert!(
+            compress_tri_stack_dd(&mut top3, &mut bot3, Some((&mut pt, &mut pb)), 2, &mut v_bot)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn eval_source_loss_into_matches_prepared_source_loss_at_stiff_doublings_and_reuses_scratch() {
+        use crate::linear_exact::{
+            DenseExponentialBudget, SourceLossEvalScratch, eval_source_loss_into,
+            source_loss::PreparedSourceLoss,
+        };
+        let alpha = 1.0e-5_f64;
+        let omega = 1.0_f64;
+        let flow = [-alpha, omega, -omega, -alpha];
+        let input = [0.0, 0.0];
+        let source_rows = [1.0, 0.0, 0.0, 1.0];
+        let feedthrough = [0.0, 0.0];
+        let initial = [1.0_f64, -0.5_f64];
+        let held = [0.0_f64];
+        let dt = 0.2_f64 * 2.0_f64.powi(18);
+        let budget = DenseExponentialBudget {
+            max_dimension: 16,
+            max_dense_bytes: 1 << 20,
+            max_multiply_terms: 1 << 20,
+        };
+
+        let prepared = PreparedSourceLoss::new_with_feedthrough_controlled(
+            2,
+            1,
+            &flow,
+            &input,
+            &source_rows,
+            &feedthrough,
+            dt,
+            budget,
+            || false,
+        )
+        .unwrap();
+        let mut coords = vec![0.0; 4];
+        let ref_loss = prepared
+            .evaluate_into_controlled(&initial, &held, &mut coords, || false)
+            .unwrap();
+
+        let mut scratch = SourceLossEvalScratch::default();
+        let fast_a = eval_source_loss_into(
+            2,
+            1,
+            &flow,
+            &input,
+            &source_rows,
+            dt,
+            budget,
+            &initial,
+            &held,
+            &mut scratch,
+            &mut || false,
+        )
+        .unwrap();
+        let exact = (initial[0] * initial[0] + initial[1] * initial[1])
+            * (-(-2.0 * alpha * dt).exp_m1() / (2.0 * alpha));
+        assert_eq!(
+            fast_a.to_bits(),
+            ref_loss.to_bits(),
+            "eval_source_loss_into diverged from PreparedSourceLoss at stiff s=18"
+        );
+        let rel_err = (fast_a - exact).abs() / exact;
+        assert!(rel_err < 1.0e-14, "stiff eval_source_loss_into rel err {rel_err:.3e}");
+
+        // Direct scratch reuse check: second call at same dimension grows zero dd buffers.
+        let mut qr_sc = CompensatedQrScratch::default();
+        let mut root_out = Vec::new();
+        let s = scaling_doublings(&flow, 2, dt).unwrap();
+        let h = dt * 0.5_f64.powi(s as i32);
+        compensated_integral_root_into(
+            &flow,
+            &source_rows,
+            2,
+            h,
+            s,
+            &mut qr_sc,
+            &mut root_out,
+            &mut || false,
+        )
+        .unwrap();
+        let cap_before = qr_sc.capacity_snapshot();
+        let root_cap_before = root_out.capacity();
+        let first_bits: Vec<u64> = root_out.iter().map(|v| v.to_bits()).collect();
+        compensated_integral_root_into(
+            &flow,
+            &source_rows,
+            2,
+            h,
+            s,
+            &mut qr_sc,
+            &mut root_out,
+            &mut || false,
+        )
+        .unwrap();
+        assert_eq!(qr_sc.capacity_snapshot(), cap_before);
+        assert_eq!(root_out.capacity(), root_cap_before);
+        assert_eq!(
+            root_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            first_bits
+        );
+
+        // Cancellation inside the doubling loop stops cleanly with Cancelled.
+        let mut ticks = 0_usize;
+        let err = compensated_integral_root_into(
+            &flow,
+            &source_rows,
+            2,
+            h,
+            s,
+            &mut qr_sc,
+            &mut root_out,
+            &mut || {
+                ticks += 1;
+                ticks >= 4
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, PreparedStepError::Cancelled));
     }
 }

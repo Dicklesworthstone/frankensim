@@ -3450,17 +3450,18 @@ pub fn build_tree_from_link_specs(
 }
 
 /// Evaluate one link's world-frame centroid linear velocity `[m/s]` and angular
-/// velocity `[rad/s]` from an accepted [`ArticulatedTreeState`].
+/// velocity `[rad/s]` into a caller-owned [`ArticulatedWorkspace`] with zero
+/// heap allocations.
 #[must_use]
-pub fn link_world_velocities(
+pub fn link_world_velocities_into(
     model: &ArticulatedModel,
     base: BaseState,
     state: &ArticulatedTreeState,
     link: usize,
+    workspace: &mut ArticulatedWorkspace,
 ) -> Option<([f64; 3], [f64; 3])> {
     let link_def = model.links().get(link)?;
-    let mut ws = ArticulatedWorkspace::new(model);
-    let kin = forward_kinematics_into(model, base, &state.qpos, &state.qvel, &mut ws).ok()?;
+    let kin = forward_kinematics_into(model, base, &state.qpos, &state.qvel, workspace).ok()?;
     let tw = kin.body_twist[link];
     let com_vel_body = tw.linear + tw.angular.cross(link_def.inertia().center_of_mass());
     let rot = kin.world_from_link[link].rotation();
@@ -3470,4 +3471,17 @@ pub fn link_world_velocities(
         [vel_w.x, vel_w.y, vel_w.z],
         [omega_w.x, omega_w.y, omega_w.z],
     ))
+}
+
+/// Evaluate one link's world-frame centroid linear velocity `[m/s]` and angular
+/// velocity `[rad/s]` from an accepted [`ArticulatedTreeState`].
+#[must_use]
+pub fn link_world_velocities(
+    model: &ArticulatedModel,
+    base: BaseState,
+    state: &ArticulatedTreeState,
+    link: usize,
+) -> Option<([f64; 3], [f64; 3])> {
+    let mut ws = ArticulatedWorkspace::new(model);
+    link_world_velocities_into(model, base, state, link, &mut ws)
 }

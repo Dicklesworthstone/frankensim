@@ -60,16 +60,17 @@
 use core::f64::consts::PI;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use fs_blake3::DomainHasher;
 use fs_matdb::{
     ClaimId, ClaimSet, InterpolationPolicy, PropertyUsageReceipt, PropertyValue, QueryPoint,
 };
 use fs_material::visco::temperature::{TemperatureShift, TemperatureShiftModel};
+use fs_mbd::articulated::ArticulatedWorkspace;
 use fs_mbd::component::articulated::{
     ArticulatedJointSpec, ArticulatedLinkSpec, ArticulatedTreeComponent, ArticulatedTreeState,
-    build_tree_from_link_specs, config_from_gravity_xyz, link_world_velocities,
+    build_tree_from_link_specs, config_from_gravity_xyz, link_world_velocities_into,
 };
 use fs_mbd::component::network::{DampingLaw, ViscousNetwork};
 use fs_mbd::component::relaxation::{DriveFrame, RelaxationNetwork, RelaxationState, ShiftLaw};
@@ -1662,13 +1663,17 @@ pub(crate) fn lower_articulated_tree(
         graph.expose_port(link_entities[0], "qvel", qvel_port);
     }
 
-    // Register `Observed::Body` probes for every link in the tree.
+    // Register zero-alloc `Observed::Body` probes for every link in the tree,
+    // sharing one pre-allocated FK workspace across the tree's observers.
+    let shared_obs_ws = Arc::new(Mutex::new(ArticulatedWorkspace::new(&model)));
     for (link_idx, &entity) in link_entities.iter().enumerate() {
         let obs_model = Arc::clone(&model);
+        let obs_ws = Arc::clone(&shared_obs_ws);
         let read = move |system: &System| {
             let st = system.state::<ArticulatedTreeState>(node)?;
+            let mut ws = obs_ws.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (velocity_m_s, angular_velocity_rad_s) =
-                link_world_velocities(&obs_model, base, st, link_idx)?;
+                link_world_velocities_into(&obs_model, base, st, link_idx, &mut ws)?;
             Some(Observed::Body {
                 velocity_m_s,
                 angular_velocity_rad_s,
