@@ -220,7 +220,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1496-heavy-load",
         reference: "f1496-electric-convection-oven-15kw-5-pan-heavy-load",
         verdict: "outside",
-        error: 1.566_239_500e1,
+        error: 1.063_776_659e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -228,7 +228,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f2861-heavy-load",
         reference: "f2861-electric-combi-22kw-12-pan-convection-heavy-load",
         verdict: "outside",
-        error: 2.199_079_697e1,
+        error: 1.590_772_499e1,
         error_unit: "kg/h",
     },
     GradedMetric {
