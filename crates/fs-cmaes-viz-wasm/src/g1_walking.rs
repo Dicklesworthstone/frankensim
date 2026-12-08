@@ -551,12 +551,12 @@ impl Default for G1WalkingConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum G1ObstacleResponse {
     /// Terminate the rollout on first body-sphere penetration past the
-    /// declared skin depth (preserves legacy adversarial guard receipts).
-    #[default]
+    /// declared skin depth (opt-in legacy adversarial guard mode).
     TerminateOnBreach,
     /// Exert unilateral viscoelastic normal repulsion and regularized
     /// Coulomb friction wrenches on colliding links through articulated
     /// `free_floating_forward_dynamics` without terminating on contact.
+    #[default]
     ContactForces,
 }
 
@@ -589,6 +589,9 @@ fn sphere_box_contact(
     let ddy = ly - qy;
     let ddz = lz - qz;
     let outside_sq = ddx * ddx + ddy * ddy + ddz * ddz;
+    if !outside_sq.is_finite() {
+        return None;
+    }
     let (depth, n_local, q_local) = if outside_sq > 1.0e-24 {
         let d = outside_sq.sqrt();
         let depth = r - d;
@@ -984,7 +987,7 @@ impl G1WalkingEvaluator {
         let step_count = rounded_step_count(&config)?;
         Ok(Self {
             config,
-            obstacle_response: G1ObstacleResponse::TerminateOnBreach,
+            obstacle_response: G1ObstacleResponse::ContactForces,
             catalog,
             interface,
             friction,
@@ -2794,8 +2797,8 @@ fn walking_into_wall_with_contact_forces_blocks_without_body_obstacle_terminatio
     let contact_eval = G1WalkingEvaluator::new(G1WalkingConfig {
         obstacles: vec![wall],
         ..G1WalkingConfig::default()
-    })?
-    .with_obstacle_response(G1ObstacleResponse::ContactForces);
+    })?;
+    assert_eq!(contact_eval.obstacle_response, G1ObstacleResponse::ContactForces);
     let first = contact_eval.evaluate(&curriculum)?;
     let second = contact_eval.evaluate(&curriculum)?;
     assert_eq!(first, second);
@@ -2815,5 +2818,11 @@ fn walking_into_wall_with_contact_forces_blocks_without_body_obstacle_terminatio
         first.distance_m,
         clear.distance_m
     );
+
+    // Explicit opt-in legacy TerminateOnBreach remains available when requested.
+    let guard_eval = contact_eval.with_obstacle_response(G1ObstacleResponse::TerminateOnBreach);
+    let guarded = guard_eval.evaluate(&curriculum)?;
+    assert_eq!(guarded.termination_reason, G1TerminationReason::BodyObstacle);
+    assert!(guarded.maximum_body_penetration_m > 0.0);
     Ok(())
 }
