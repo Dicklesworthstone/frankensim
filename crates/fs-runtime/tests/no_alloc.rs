@@ -479,6 +479,20 @@ fn tracked_gallery_assemblies_allocate_zero_bytes_per_warm_step() {
             warmup_steps: 2,
             measured_steps: 20,
         },
+        GalleryCase {
+            name: "double_pendulum",
+            fsim_rel: "examples/assemblies/double_pendulum.fsim",
+            packs_rel: &[STEEL],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "articulated_arm_7dof",
+            fsim_rel: "examples/assemblies/articulated_arm_7dof.fsim",
+            packs_rel: &[STEEL],
+            warmup_steps: 2,
+            measured_steps: 10,
+        },
     ];
     #[cfg(feature = "conduction-slices")]
     {

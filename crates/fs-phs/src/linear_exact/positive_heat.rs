@@ -5,7 +5,8 @@
 //! ||L z||^2, using initial loss effort and the actual force imbalance as
 //! coordinates. Positive Gauss weights on a norm-bounded short interval and
 //! QR doubling preserve this factor without clipping heat or resistance modes.
-use super::{LinearSplit, checked_eigh, exponential, finite, product, refuse};
+use super::gramian::{dd_add, dd_div, dd_mul, dd_mul_plain, quick_two_sum, two_prod};
+use super::{EXACT_BALANCE_RELATIVE, LinearSplit, checked_eigh, exponential, finite, product, refuse};
 use crate::interconnection::accumulation::Sum;
 use crate::{PhsError, PortHamiltonian, PreparedStepError};
 use fs_la::factor::qr;
@@ -381,11 +382,8 @@ pub(super) fn source_integral_counted(
             generator[(n + i) * d + n + j] = flow[i * n + j];
         }
     }
-    Ok((
-        rate,
-        integral_root(&generator, &factor, d, dt)?,
-        scaling_doublings(&generator, d, dt)?,
-    ))
+    let (root, plain_doublings) = integral_root_counted(&generator, &factor, d, dt)?;
+    Ok((rate, root, plain_doublings))
 }
 
 // Exact zero entries separate independent resistance components. A general
@@ -682,20 +680,49 @@ fn compress_paired(
     Ok((root, other))
 }
 
-pub(super) fn integral_root(
+pub(super) fn integral_root_counted(
     generator: &[f64],
     factor: &[f64],
     n: usize,
     dt: f64,
-) -> Result<Vec<f64>, PhsError> {
-    Ok(integral_factors(generator, factor, None, n, dt)?.0)
+) -> Result<(Vec<f64>, u32), PhsError> {
+    let (root, _, plain_doublings) = integral_factors(generator, factor, None, n, dt)?;
+    Ok((root, plain_doublings))
 }
 
-pub(super) fn integral_cross_root(
-    generator: &[f64], left: &[f64], right: &[f64], n: usize, dt: f64,
-) -> Result<(Vec<f64>, Vec<f64>), PhsError> {
-    let (left, right) = integral_factors(generator, left, Some(right), n, dt)?;
-    Ok((left, right.expect("paired integral retains its second factor")))
+pub(super) fn integral_cross_root_counted(
+    generator: &[f64],
+    left: &[f64],
+    right: &[f64],
+    n: usize,
+    dt: f64,
+) -> Result<(Vec<f64>, Vec<f64>, u32), PhsError> {
+    let (left, right, plain_doublings) = integral_factors(generator, left, Some(right), n, dt)?;
+    Ok((
+        left,
+        right.expect("paired integral retains its second factor"),
+        plain_doublings,
+    ))
+}
+
+/// A priori relative rounding bound of the plain `f64` QR doubling chain on
+/// `W = L^T L` (Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed.,
+/// §§3.1 & 19.3; companion to `gramian::doubling_rounding_bound`, bead `frankensim-hmsd3`).
+///
+/// Each doubling squares `E <- E E` (`gamma_n`), forms `L E` (`gamma_n`), and
+/// Householder-compresses the `2n x n` stack `[L; L E]` (`gamma_{2n}` column backward
+/// error). Carrying the prior perturbation through `s` doublings (`scale = 2^-s`) and
+/// squaring `||L z||^2` yields `2 (2^s - 1) (gamma_n + gamma_{2n})`.
+pub(super) fn qr_doubling_rounding_bound(scale: f64, n: usize) -> f64 {
+    let u = 0.5 * f64::EPSILON;
+    let nu = n as f64 * u;
+    let two_nu = 2.0 * nu;
+    if two_nu >= 1.0 {
+        return f64::INFINITY;
+    }
+    let gamma_n = nu / (1.0 - nu);
+    let gamma_2n = two_nu / (1.0 - two_nu);
+    2.0 * (1.0 / scale - 1.0) * (gamma_n + gamma_2n)
 }
 
 /// Doublings of the positive-heat Gramian chain for `generator` over `dt`: the scaling loop of
@@ -725,9 +752,13 @@ pub(super) fn scaling_doublings(generator: &[f64], n: usize, dt: f64) -> Result<
 }
 
 fn integral_factors(
-    generator: &[f64], factor: &[f64], paired: Option<&[f64]>, n: usize, dt: f64,
-) -> Result<(Vec<f64>, Option<Vec<f64>>), PhsError> {
-    if !finite(factor) {
+    generator: &[f64],
+    factor: &[f64],
+    paired: Option<&[f64]>,
+    n: usize,
+    dt: f64,
+) -> Result<(Vec<f64>, Option<Vec<f64>>, u32), PhsError> {
+    if !finite(factor) || paired.is_some_and(|p| p.len() != n * n || !finite(p)) {
         return Err(refuse("positive heat operator is nonfinite"));
     }
     let doublings = scaling_doublings(generator, n, dt)?;
@@ -735,7 +766,24 @@ fn integral_factors(
     for _ in 0..doublings {
         scale *= 0.5;
     }
-    let h = dt * scale;
+    if qr_doubling_rounding_bound(scale, n) > EXACT_BALANCE_RELATIVE {
+        let (root, other) =
+            compensated_integral_factors(generator, factor, paired, n, dt * scale, doublings)?;
+        return Ok((root, other, 0));
+    }
+    let (root, other) =
+        plain_integral_factors(generator, factor, paired, n, dt * scale, doublings)?;
+    Ok((root, other, doublings))
+}
+
+fn plain_integral_factors(
+    generator: &[f64],
+    factor: &[f64],
+    paired: Option<&[f64]>,
+    n: usize,
+    h: f64,
+    doublings: u32,
+) -> Result<(Vec<f64>, Option<Vec<f64>>), PhsError> {
     let a: Vec<_> = generator.iter().map(|x| h * x).collect();
     let mut transition = exponential(&a, n)?;
     // Eight-point Gauss on ||A h|| <= 1/4: the first omitted degree is 16.
@@ -801,6 +849,514 @@ fn integral_factors(
         }
     }
     Ok((root, other))
+}
+
+type Dd = (f64, f64);
+
+const DD_ZERO: Dd = (0.0, 0.0);
+
+/// Positive half of the 10-point Gauss-Legendre rule on `[-1, 1]` in normalized
+/// double-double precision (60-digit Newton-Raphson; moment error `<= 1.5e-32`
+/// through degree 19; truncation on `||A h|| <= 1/4` is `< 1e-36`).
+const GL10_POS_DD: [(Dd, Dd); 5] = [
+    (
+        (0.148_874_338_981_631_22, -4.821_077_058_513_158_5e-18),
+        (0.295_524_224_714_752_87, 1.492_674_862_019_487_3e-19),
+    ),
+    (
+        (0.433_395_394_129_247_2, -2.260_021_469_952_686_7e-17),
+        (0.269_266_719_309_996_35, 5.461_783_364_364_092e-18),
+    ),
+    (
+        (0.679_409_568_299_024_4, -2.935_488_995_380_554_4e-17),
+        (0.219_086_362_515_982_04, 2.407_787_303_499_463_5e-18),
+    ),
+    (
+        (0.865_063_366_688_984_5, -2.561_358_899_462_181e-17),
+        (0.149_451_349_150_580_6, 6.257_139_381_592_662e-18),
+    ),
+    (
+        (0.973_906_528_517_171_7, -2.335_297_173_653_550_8e-17),
+        (0.066_671_344_308_688_14, -3.981_897_278_437_097e-19),
+    ),
+];
+
+#[inline]
+fn dd_sub(a: Dd, b: Dd) -> Dd {
+    dd_add(a, (-b.0, -b.1))
+}
+
+#[inline]
+fn dd_div_dd(a: Dd, b: Dd) -> Dd {
+    let q1 = a.0 / b.0;
+    let r1 = dd_sub(a, dd_mul_plain(b, q1));
+    let q2 = r1.0 / b.0;
+    let r2 = dd_sub(r1, dd_mul_plain(b, q2));
+    let q3 = r2.0 / b.0;
+    let s = quick_two_sum(q1, q2);
+    dd_add(s, (q3, 0.0))
+}
+
+#[inline]
+fn dd_finite(v: &[Dd]) -> bool {
+    v.iter().all(|x| x.0.is_finite() && x.1.is_finite())
+}
+
+#[inline]
+fn pow2_f64(exp: i32) -> f64 {
+    f64::from_bits(((exp + 1023) as u64) << 52)
+}
+
+#[inline]
+fn pow2_exp_clamped(max_abs: f64) -> i32 {
+    let biased = ((max_abs.to_bits() >> 52) & 0x7ff) as i32;
+    (biased - 1023).clamp(-900, 900)
+}
+
+#[inline]
+fn scale_dd(x: Dd, pow2: f64) -> Dd {
+    (x.0 * pow2, x.1 * pow2)
+}
+
+fn apply_pow2_exp(mut x: Dd, mut exp: i32) -> Dd {
+    let up = pow2_f64(900);
+    let dn = pow2_f64(-900);
+    while exp > 900 {
+        x = (x.0 * up, x.1 * up);
+        exp -= 900;
+    }
+    while exp < -900 {
+        x = (x.0 * dn, x.1 * dn);
+        exp += 900;
+    }
+    scale_dd(x, pow2_f64(exp))
+}
+
+/// Exact `two_prod(h, g)` shielded against Veltkamp split overflow when
+/// `|g| > 1e153` and `|h| < 1e-153` with `|h * g| <= 0.25`.
+#[inline]
+fn two_prod_safe(h: f64, g: f64) -> Dd {
+    if h == 0.0 || g == 0.0 {
+        return DD_ZERO;
+    }
+    let e = pow2_exp_clamped(g.abs());
+    if e.abs() <= 450 {
+        return two_prod(h, g);
+    }
+    two_prod(h * pow2_f64(e), g * pow2_f64(-e))
+}
+
+fn dd_sqrt_unit(a: Dd) -> Dd {
+    if a.0 <= 0.0 {
+        return DD_ZERO;
+    }
+    let x = det::sqrt(a.0);
+    let rem = dd_sub(a, two_prod(x, x));
+    dd_add((x, 0.0), dd_div(rem, 2.0 * x))
+}
+
+fn dd_sqrt_scaled(a: Dd) -> Dd {
+    if a.0 <= 0.0 {
+        return DD_ZERO;
+    }
+    let even_exp = (pow2_exp_clamped(a.0) & !1).clamp(-900, 900);
+    let s = dd_sqrt_unit(scale_dd(a, pow2_f64(-even_exp)));
+    scale_dd(s, pow2_f64(even_exp / 2))
+}
+
+fn rebalance_dd(mat: &mut [Dd], exp_acc: &mut i32) {
+    let max_abs = mat.iter().fold(0.0_f64, |m, x| m.max(x.0.abs()));
+    if max_abs == 0.0 || !max_abs.is_finite() {
+        return;
+    }
+    let e = pow2_exp_clamped(max_abs);
+    if e.abs() >= 120 {
+        let inv = pow2_f64(-e);
+        for x in mat.iter_mut() {
+            *x = scale_dd(*x, inv);
+        }
+        *exp_acc += e;
+    }
+}
+
+fn dd_matmul(a: &[Dd], b: &[Dd], n: usize) -> Vec<Dd> {
+    let mut out = vec![DD_ZERO; n * n];
+    for i in 0..n {
+        for k in 0..n {
+            let left = a[i * n + k];
+            if left.0 == 0.0 && left.1 == 0.0 {
+                continue;
+            }
+            for j in 0..n {
+                out[i * n + j] = dd_add(out[i * n + j], dd_mul(left, b[k * n + j]));
+            }
+        }
+    }
+    out
+}
+
+fn dd_upper_matmul(r: &[Dd], b: &[Dd], n: usize) -> Vec<Dd> {
+    let mut out = vec![DD_ZERO; n * n];
+    for i in 0..n {
+        for k in i..n {
+            let left = r[i * n + k];
+            if left.0 == 0.0 && left.1 == 0.0 {
+                continue;
+            }
+            for j in 0..n {
+                out[i * n + j] = dd_add(out[i * n + j], dd_mul(left, b[k * n + j]));
+            }
+        }
+    }
+    out
+}
+
+fn dd_exp_small(a: &[Dd], n: usize) -> Result<Vec<Dd>, PhsError> {
+    let mut sum = vec![DD_ZERO; n * n];
+    for i in 0..n {
+        sum[i * n + i] = (1.0, 0.0);
+    }
+    let mut term = sum.clone();
+    let tol = 0.25 * f64::EPSILON * f64::EPSILON;
+    for order in 1..=32_u32 {
+        term = dd_matmul(&term, a, n);
+        let denom = f64::from(order);
+        let mut max_term = 0.0_f64;
+        let mut max_sum = 0.0_f64;
+        for (s, t) in sum.iter_mut().zip(&mut term) {
+            *t = dd_div(*t, denom);
+            *s = dd_add(*s, *t);
+            max_term = max_term.max(t.0.abs());
+            max_sum = max_sum.max(s.0.abs());
+        }
+        if !dd_finite(&sum) || !dd_finite(&term) {
+            return Err(refuse("positive heat exponential is nonfinite"));
+        }
+        if max_term <= tol * max_sum {
+            return Ok(sum);
+        }
+    }
+    Err(refuse(
+        "compensated positive heat exponential did not converge in 32 terms",
+    ))
+}
+
+fn apply_dense_reflector_dd(
+    mat: &mut [Dd],
+    height: usize,
+    n: usize,
+    j: usize,
+    col_start: usize,
+    v: &[Dd],
+    beta: Dd,
+) {
+    let len = height - j;
+    for c in col_start..n {
+        let mut c_max = 0.0_f64;
+        for r in 0..len {
+            c_max = c_max.max(mat[(j + r) * n + c].0.abs());
+        }
+        if c_max == 0.0 {
+            continue;
+        }
+        let ce = pow2_exp_clamped(c_max);
+        let cinv = pow2_f64(-ce);
+        let cp2 = pow2_f64(ce);
+        let mut dot = DD_ZERO;
+        for (r, &vr) in v.iter().enumerate() {
+            dot = dd_add(dot, dd_mul(vr, scale_dd(mat[(j + r) * n + c], cinv)));
+        }
+        let s = dd_mul(beta, dot);
+        for (r, &vr) in v.iter().enumerate() {
+            let cur = scale_dd(mat[(j + r) * n + c], cinv);
+            mat[(j + r) * n + c] = scale_dd(dd_sub(cur, dd_mul(s, vr)), cp2);
+        }
+    }
+}
+
+/// Full double-double Householder QR of a `height x n` stack with per-column
+/// exact power-of-2 scaling (preserves decoupled scales across `[1e-300, 1e300]`).
+fn compress_dense_paired_dd(
+    rows: &mut [Dd],
+    mut paired: Option<&mut [Dd]>,
+    height: usize,
+    n: usize,
+) -> Result<(Vec<Dd>, Option<Vec<Dd>>), PhsError> {
+    if !dd_finite(rows) || paired.as_deref().is_some_and(|p| !dd_finite(p)) {
+        return Err(refuse("positive heat factor is nonfinite"));
+    }
+    let mut v = vec![DD_ZERO; height];
+    for j in 0..n {
+        let len = height - j;
+        let mut col_max = 0.0_f64;
+        for r in 0..len {
+            col_max = col_max.max(rows[(j + r) * n + j].0.abs());
+        }
+        if col_max == 0.0 {
+            continue;
+        }
+        let e = pow2_exp_clamped(col_max);
+        let inv = pow2_f64(-e);
+        let p2 = pow2_f64(e);
+        let x0 = scale_dd(rows[j * n + j], inv);
+        let mut lower_sq = DD_ZERO;
+        for r in 1..len {
+            let xr = scale_dd(rows[(j + r) * n + j], inv);
+            v[r] = xr;
+            lower_sq = dd_add(lower_sq, dd_mul(xr, xr));
+        }
+        if lower_sq.0 == 0.0 {
+            continue;
+        }
+        let norm = dd_sqrt_unit(dd_add(dd_mul(x0, x0), lower_sq));
+        let alpha = if x0.0 >= 0.0 {
+            (-norm.0, -norm.1)
+        } else {
+            norm
+        };
+        let v0 = dd_sub(x0, alpha);
+        v[0] = v0;
+        let v_sq = dd_add(dd_mul(v0, v0), lower_sq);
+        let beta = dd_div_dd((2.0, 0.0), v_sq);
+        rows[j * n + j] = scale_dd(alpha, p2);
+        for r in 1..len {
+            rows[(j + r) * n + j] = DD_ZERO;
+        }
+        let vj = &v[..len];
+        apply_dense_reflector_dd(rows, height, n, j, j + 1, vj, beta);
+        if let Some(p) = paired.as_deref_mut() {
+            apply_dense_reflector_dd(p, height, n, j, 0, vj, beta);
+        }
+    }
+    let mut root = vec![DD_ZERO; n * n];
+    for i in 0..n {
+        for j in i..n {
+            root[i * n + j] = rows[i * n + j];
+        }
+    }
+    if !dd_finite(&root) {
+        return Err(refuse("positive heat QR factor is nonfinite"));
+    }
+    let other = if let Some(p) = paired {
+        let out = p[..n * n].to_vec();
+        if !dd_finite(&out) {
+            return Err(refuse("paired power factor is nonfinite"));
+        }
+        Some(out)
+    } else {
+        None
+    };
+    Ok((root, other))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_tri_reflector_dd(
+    top: &mut [Dd],
+    bot: &mut [Dd],
+    n: usize,
+    j: usize,
+    col_start: usize,
+    v0: Dd,
+    v_bot: &[Dd],
+    beta: Dd,
+) {
+    for c in col_start..n {
+        let mut c_max = top[j * n + c].0.abs();
+        for r in 0..n {
+            c_max = c_max.max(bot[r * n + c].0.abs());
+        }
+        if c_max == 0.0 {
+            continue;
+        }
+        let ce = pow2_exp_clamped(c_max);
+        let cinv = pow2_f64(-ce);
+        let cp2 = pow2_f64(ce);
+        let t0 = scale_dd(top[j * n + c], cinv);
+        let mut dot = dd_mul(v0, t0);
+        for (r, &vr) in v_bot.iter().enumerate() {
+            dot = dd_add(dot, dd_mul(vr, scale_dd(bot[r * n + c], cinv)));
+        }
+        let s = dd_mul(beta, dot);
+        top[j * n + c] = scale_dd(dd_sub(t0, dd_mul(s, v0)), cp2);
+        for (r, &vr) in v_bot.iter().enumerate() {
+            let br = scale_dd(bot[r * n + c], cinv);
+            bot[r * n + c] = scale_dd(dd_sub(br, dd_mul(s, vr)), cp2);
+        }
+    }
+}
+
+/// Structured double-double Householder QR of `[R; B]` where `R` (`top`) is
+/// `n x n` upper triangular and `B` (`bot`) is `n x n` dense. Reflector `j`
+/// acts only on row `j` of `top` and rows `0..n` of `bot`, preserving strict
+/// upper triangularity of `top` in half the operations of dense `2n x n` QR.
+fn compress_tri_stack_dd(
+    top: &mut [Dd],
+    bot: &mut [Dd],
+    mut paired: Option<(&mut [Dd], &mut [Dd])>,
+    n: usize,
+    v_bot: &mut [Dd],
+) -> Result<(), PhsError> {
+    for j in 0..n {
+        let mut col_max = top[j * n + j].0.abs();
+        for r in 0..n {
+            col_max = col_max.max(bot[r * n + j].0.abs());
+        }
+        if col_max == 0.0 {
+            continue;
+        }
+        let e = pow2_exp_clamped(col_max);
+        let inv = pow2_f64(-e);
+        let p2 = pow2_f64(e);
+        let x0 = scale_dd(top[j * n + j], inv);
+        let mut lower_sq = DD_ZERO;
+        for r in 0..n {
+            let xr = scale_dd(bot[r * n + j], inv);
+            v_bot[r] = xr;
+            lower_sq = dd_add(lower_sq, dd_mul(xr, xr));
+        }
+        if lower_sq.0 == 0.0 {
+            continue;
+        }
+        let norm = dd_sqrt_unit(dd_add(dd_mul(x0, x0), lower_sq));
+        let alpha = if x0.0 >= 0.0 {
+            (-norm.0, -norm.1)
+        } else {
+            norm
+        };
+        let v0 = dd_sub(x0, alpha);
+        let v_sq = dd_add(dd_mul(v0, v0), lower_sq);
+        let beta = dd_div_dd((2.0, 0.0), v_sq);
+        top[j * n + j] = scale_dd(alpha, p2);
+        for r in 0..n {
+            bot[r * n + j] = DD_ZERO;
+        }
+        apply_tri_reflector_dd(top, bot, n, j, j + 1, v0, v_bot, beta);
+        if let Some((pt, pb)) = paired.as_mut() {
+            apply_tri_reflector_dd(pt, pb, n, j, 0, v0, v_bot, beta);
+        }
+    }
+    if !dd_finite(top) {
+        return Err(refuse("positive heat QR factor is nonfinite"));
+    }
+    if paired.as_ref().is_some_and(|(pt, _)| !dd_finite(pt)) {
+        return Err(refuse("paired power factor is nonfinite"));
+    }
+    Ok(())
+}
+
+/// Double-double companion to `plain_integral_factors` (bead `frankensim-hmsd3`):
+/// 10-point Gauss-Legendre in 106-bit arithmetic on `||A h|| <= 1/4`, followed
+/// by structured double-double Householder QR doubling and a single round to `f64`.
+fn compensated_integral_factors(
+    generator: &[f64],
+    factor: &[f64],
+    paired: Option<&[f64]>,
+    n: usize,
+    h: f64,
+    doublings: u32,
+) -> Result<(Vec<f64>, Option<Vec<f64>>), PhsError> {
+    let a: Vec<Dd> = generator.iter().map(|&g| two_prod_safe(h, g)).collect();
+    if !dd_finite(&a) {
+        return Err(refuse("positive heat operator is nonfinite"));
+    }
+    let mut transition = dd_exp_small(&a, n)?;
+
+    let mut root_exp = 0_i32;
+    let mut f_dd: Vec<Dd> = factor.iter().map(|&x| (x, 0.0)).collect();
+    rebalance_dd(&mut f_dd, &mut root_exp);
+
+    let mut paired_exp = 0_i32;
+    let mut p_dd: Option<Vec<Dd>> = paired.map(|p| {
+        let mut v: Vec<Dd> = p.iter().map(|&x| (x, 0.0)).collect();
+        rebalance_dd(&mut v, &mut paired_exp);
+        v
+    });
+
+    // Pull out even power-of-2 scale of `h` so quadrature weights stay O(1).
+    let h_even = if h > 0.0 {
+        (pow2_exp_clamped(h) & !1).clamp(-900, 900)
+    } else {
+        0
+    };
+    let h_scaled = h * pow2_f64(-h_even);
+    root_exp += h_even / 2;
+    if p_dd.is_some() {
+        paired_exp += h_even / 2;
+    }
+
+    let nn = n * n;
+    let mut samples = vec![DD_ZERO; 10 * nn];
+    let mut paired_samples = p_dd.as_ref().map(|_| vec![DD_ZERO; 10 * nn]);
+    let mut at = vec![DD_ZERO; nn];
+    for (pair_idx, &(xk, wk)) in GL10_POS_DD.iter().enumerate() {
+        let half_w = (0.5 * wk.0, 0.5 * wk.1);
+        let weight = dd_sqrt_scaled(dd_mul_plain(half_w, h_scaled));
+        let nodes = [
+            scale_dd(dd_sub((1.0, 0.0), xk), 0.5),
+            scale_dd(dd_add((1.0, 0.0), xk), 0.5),
+        ];
+        for (side, node) in nodes.into_iter().enumerate() {
+            let slot = 2 * pair_idx + side;
+            for (dst, &ai) in at.iter_mut().zip(&a) {
+                *dst = dd_mul(node, ai);
+            }
+            let map = dd_exp_small(&at, n)?;
+            let out = dd_matmul(&f_dd, &map, n);
+            for (dst, val) in samples[slot * nn..(slot + 1) * nn].iter_mut().zip(out) {
+                *dst = dd_mul(weight, val);
+            }
+            if let (Some(pf), Some(ps)) = (p_dd.as_deref(), paired_samples.as_deref_mut()) {
+                let out = dd_matmul(pf, &map, n);
+                for (dst, val) in ps[slot * nn..(slot + 1) * nn].iter_mut().zip(out) {
+                    *dst = dd_mul(weight, val);
+                }
+            }
+        }
+    }
+    let _ = p_dd.take();
+
+    let (mut root, mut other) =
+        compress_dense_paired_dd(&mut samples, paired_samples.as_deref_mut(), 10 * n, n)?;
+    let mut v_bot = vec![DD_ZERO; n];
+    for step in 0..doublings {
+        rebalance_dd(&mut root, &mut root_exp);
+        let mut advanced = dd_upper_matmul(&root, &transition, n);
+        let mut other_adv = other.as_deref_mut().map(|o| {
+            rebalance_dd(o, &mut paired_exp);
+            dd_matmul(o, &transition, n)
+        });
+        let paired_refs = other
+            .as_deref_mut()
+            .zip(other_adv.as_deref_mut());
+        compress_tri_stack_dd(&mut root, &mut advanced, paired_refs, n, &mut v_bot)?;
+        if step + 1 < doublings {
+            transition = dd_matmul(&transition, &transition, n);
+            if !dd_finite(&transition) {
+                return Err(refuse("positive heat transition overflows"));
+            }
+        }
+    }
+
+    let root_f64: Vec<f64> = root
+        .into_iter()
+        .map(|x| apply_pow2_exp(x, root_exp).0)
+        .collect();
+    if !finite(&root_f64) {
+        return Err(refuse("positive heat QR factor is nonfinite"));
+    }
+    let other_f64 = if let Some(o) = other {
+        let out: Vec<f64> = o
+            .into_iter()
+            .map(|x| apply_pow2_exp(x, paired_exp).0)
+            .collect();
+        if !finite(&out) {
+            return Err(refuse("paired power factor is nonfinite"));
+        }
+        Some(out)
+    } else {
+        None
+    };
+    Ok((root_f64, other_f64))
 }
 
 #[cfg(test)]
@@ -879,5 +1435,109 @@ mod tests {
         }
         assert!(heat.evaluate_with_effort_into(&sys, &[], &[input],
             &mut derivative, &mut coordinates).is_err());
+    }
+
+    #[test]
+    fn gl10_dd_reproduces_even_polynomial_moments_to_double_double_precision() {
+        for m in 0..10_u32 {
+            let mut sum = DD_ZERO;
+            for &(xk, wk) in &GL10_POS_DD {
+                let mut xp = (1.0, 0.0);
+                for _ in 0..(2 * m) {
+                    xp = dd_mul(xp, xk);
+                }
+                sum = dd_add(sum, dd_mul(wk, xp));
+            }
+            // Symmetric positive half doubles to integrate over [-1, 1].
+            sum = scale_dd(sum, 2.0);
+            let exact = dd_div((2.0, 0.0), f64::from(2 * m + 1));
+            let err = dd_sub(sum, exact).0.abs() / exact.0;
+            assert!(err < 1.0e-31, "GL10 moment 2*{m} rel err {err:.3e}");
+        }
+    }
+
+    #[test]
+    fn compensated_qr_doubling_eliminates_stiff_f64_drift_and_keeps_small_s_bitwise() {
+        // Small doubling count stays strictly on plain f64 (bit-for-bit identical).
+        let gen_small = [-1.0, 0.0, 0.0, -2.0];
+        let fac_small = [1.0, 0.0, 0.0, 1.0];
+        let s_small = scaling_doublings(&gen_small, 2, 1.0).unwrap();
+        let scale_small = 0.5_f64.powi(s_small as i32);
+        assert!(qr_doubling_rounding_bound(scale_small, 2) <= EXACT_BALANCE_RELATIVE);
+        let (auto_small, count_small) = integral_root_counted(&gen_small, &fac_small, 2, 1.0).unwrap();
+        let (plain_small, _) =
+            plain_integral_factors(&gen_small, &fac_small, None, 2, scale_small, s_small).unwrap();
+        assert_eq!(count_small, s_small);
+        for (a, b) in auto_small.iter().zip(&plain_small) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        // Nearly lossless stiff oscillator (`lambda = -alpha +/- i * omega`) at s = 18 and s = 22
+        // doublings: plain f64 QR doubling amplifies O(u) rounding by 2^s; compensated double-double
+        // stays within ~1e-14 of the exact closed-form integral and reports 0 plain doublings.
+        let alpha = 1.0e-5_f64;
+        let omega = 1.0_f64;
+        let gen_osc = [-alpha, omega, -omega, -alpha];
+        // S = I => ||exp(A t) z||^2 = exp(-2 alpha t) ||z||^2, exact integral = (1 - e^{-2 alpha T})/(2 alpha).
+        let fac = [1.0, 0.0, 0.0, 1.0];
+        let z = [1.0_f64, -0.5_f64];
+        let z2 = z[0] * z[0] + z[1] * z[1];
+        for &target_s in &[18_u32, 22_u32] {
+            let dt = 0.2_f64 * 2.0_f64.powi(target_s as i32);
+            let s = scaling_doublings(&gen_osc, 2, dt).unwrap();
+            assert_eq!(s, target_s);
+            let h = dt * 0.5_f64.powi(s as i32);
+            let exact = z2 * (-(-2.0 * alpha * dt).exp_m1() / (2.0 * alpha));
+
+            let (plain_r, _) = plain_integral_factors(&gen_osc, &fac, None, 2, h, s).unwrap();
+            let eval_sq = |r: &[f64]| -> f64 {
+                (0..2)
+                    .map(|i| {
+                        let v = r[i * 2] * z[0] + r[i * 2 + 1] * z[1];
+                        v * v
+                    })
+                    .sum()
+            };
+            let plain_err = (eval_sq(&plain_r) - exact).abs() / exact;
+
+            let (comp_r, plain_doublings) = integral_root_counted(&gen_osc, &fac, 2, dt).unwrap();
+            assert_eq!(plain_doublings, 0, "stiff s={s} must take compensated branch");
+            let comp_err = (eval_sq(&comp_r) - exact).abs() / exact;
+            assert!(
+                plain_err > 1.0e-12 && comp_err < 1.0e-14,
+                "s={s}: expected plain_err > 1e-12 and comp_err < 1e-14, got plain={plain_err:.3e}, comp={comp_err:.3e}"
+            );
+        }
+
+        // Paired cross integral at s = 20: left = I, right = diag(2, -3) => z^T L^T R z = (2 z0^2 - 3 z1^2) * I_0.
+        // Using diagonal generator so right commutes cleanly with exp(A t).
+        let gen_d = [-1.0_f64, 0.0, 0.0, -1.0e-6];
+        let left_d = [1.0, 0.0, 0.0, 1.0];
+        let right_d = [2.0, 0.0, 0.0, -3.0];
+        let dt_d = 0.2_f64 * 2.0_f64.powi(20);
+        let (l_r, r_r, p_cnt) =
+            integral_cross_root_counted(&gen_d, &left_d, &right_d, 2, dt_d).unwrap();
+        assert_eq!(p_cnt, 0);
+        let mut cross = 0.0_f64;
+        for i in 0..2 {
+            let lv = l_r[i * 2] * z[0] + l_r[i * 2 + 1] * z[1];
+            let rv = r_r[i * 2] * z[0] + r_r[i * 2 + 1] * z[1];
+            cross += lv * rv;
+        }
+        let exact_c = 2.0 * z[0] * z[0] * (-(-2.0 * dt_d).exp_m1() / 2.0)
+            - 3.0 * z[1] * z[1] * (-(-2.0e-6 * dt_d).exp_m1() / 2.0e-6);
+        let cross_err = (cross - exact_c).abs() / exact_c.abs();
+        assert!(cross_err < 1.0e-14, "paired cross integral rel err {cross_err:.3e}");
+
+        // Extreme decoupled column scales (1.0 alongside 1e-120) must survive without underflow.
+        let fac_scale = [1.0, 0.0, 0.0, 1.0e-120];
+        let (rs, cnt_s) = integral_root_counted(&gen_d, &fac_scale, 2, dt_d).unwrap();
+        assert_eq!(cnt_s, 0);
+        let col1_sq = rs[1] * rs[1] + rs[3] * rs[3];
+        let expected_col1 = 1.0e-240 * (-(-2.0e-6 * dt_d).exp_m1() / 2.0e-6);
+        assert!(
+            (col1_sq - expected_col1).abs() < 1.0e-13 * expected_col1,
+            "tiny decoupled scale lost: {col1_sq:.3e} vs {expected_col1:.3e}"
+        );
     }
 }

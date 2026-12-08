@@ -907,3 +907,124 @@ fn rotor_hub_radius_ratio_and_tiny_flight_body_off_diagonal_inertia_are_exact() 
         l_b.z
     );
 }
+
+#[test]
+fn odd_span_tapered_wing_preserves_area_and_fixed_joint_or_rotor_initial_misuse_refuses() {
+    let scenario = scenario_stub();
+    let (cards, h0012, _h2412, hal) = load_cards();
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    register_owner_defaults(&mut reg);
+
+    // 1. Odd n_span = 1 tapered wing (root 0.24 m, tip 0.08 m, mean 0.16 m) must match an
+    //    equivalent rectangular 0.16 m n_span = 1 wing (previously etam = 1.0 used tip 0.08 m).
+    let lift_for_chords = |cr: f64, ct: f64| -> f64 {
+        let mut inp = build_single_wing_draft(
+            &scenario,
+            hal,
+            h0012,
+            0.0,
+            [20.0, 0.0, 0.0],
+            None,
+            0.06,
+            true,
+            false,
+            None,
+        )
+        .input()
+        .clone();
+        let wing = inp.parts.iter_mut().find(|p| p.name == "wing").unwrap();
+        if let DraftGeometrySource::Primitive(PrimitiveShape::Planform {
+            ref mut root_chord,
+            ref mut tip_chord,
+            ref mut sweep,
+            ref mut dihedral,
+            ..
+        }) = wing.geometry
+        {
+            *root_chord = QtyAny::new(cr, LEN);
+            *tip_chord = QtyAny::new(ct, LEN);
+            *sweep = QtyAny::dimensionless(0.0);
+            *dihedral = QtyAny::dimensionless(0.0);
+        } else {
+            panic!("expected planform");
+        }
+        wing.fidelity = policy(FidelityRung::BoundaryElement { panels: 1 });
+        let draft = DraftAssembly::admit(inp, &scenario).unwrap();
+        let mut lowered = reg.lower(&draft, &cards).unwrap();
+        let aero_id = *lowered.node_map.get("aero.fuselage").unwrap();
+        let loads_p = lowered.system.port(aero_id, "loads").unwrap();
+        with_cx(|cx| lowered.system.step(0.002, cx).unwrap());
+        lowered.system.last_output(loads_p)[2]
+    };
+    let l_rect = lift_for_chords(0.16, 0.16);
+    let l_taper = lift_for_chords(0.24, 0.08);
+    let rel = (l_taper - l_rect).abs() / l_rect.abs().max(1.0);
+    assert!(
+        l_rect > 0.0 && rel < 1.0e-3,
+        "odd n_span=1 tapered wing lift mismatch vs mean-chord rectangle: taper={l_taper:.6}, rect={l_rect:.6} (rel={rel:.3e})"
+    );
+
+    // 2. Fixed joint with declared stiffness into flight-body group must refuse (not silently weld).
+    let mut stiff_in = build_single_wing_draft(
+        &scenario,
+        hal,
+        h0012,
+        0.0,
+        [20.0, 0.0, 0.0],
+        None,
+        0.05,
+        true,
+        false,
+        None,
+    )
+    .input()
+    .clone();
+    stiff_in.joints[0].stiffness = Some(QtyAny::new(1000.0, Dims([0, 1, -2, 0, 0, 0])));
+    let stiff_draft = DraftAssembly::admit(stiff_in, &scenario).unwrap();
+    let e_stiff = must_err(
+        reg.lower(&stiff_draft, &cards),
+        "compliant fixed wing joint must refuse",
+    )
+    .to_string();
+    assert!(e_stiff.contains("rigidly welded"), "{e_stiff}");
+
+    // 3. Rotor refuses off-axis angular velocity & nonzero linear velocity, and honors axial turn.
+    let mut off_w = build_rotor_draft(&scenario, hal, h0012, true, 120.0)
+        .input()
+        .clone();
+    off_w.parts[0].initial.as_mut().unwrap().angular_velocity[0] = QtyAny::new(5.0, FREQ);
+    let off_w_draft = DraftAssembly::admit(off_w, &scenario).unwrap();
+    let e_off = must_err(
+        reg.lower(&off_w_draft, &cards),
+        "off-axis rotor spin must refuse",
+    )
+    .to_string();
+    assert!(e_off.contains("initial.angular_velocity"), "{e_off}");
+
+    let mut lin_v = build_rotor_draft(&scenario, hal, h0012, true, 120.0)
+        .input()
+        .clone();
+    lin_v.parts[0].initial.as_mut().unwrap().linear_velocity[2] = QtyAny::new(2.0, VEL);
+    let lin_v_draft = DraftAssembly::admit(lin_v, &scenario).unwrap();
+    let e_lin = must_err(
+        reg.lower(&lin_v_draft, &cards),
+        "translating rotor initial linear_velocity must refuse",
+    )
+    .to_string();
+    assert!(e_lin.contains("initial.linear_velocity"), "{e_lin}");
+
+    let mut turned = build_rotor_draft(&scenario, hal, h0012, true, 120.0)
+        .input()
+        .clone();
+    let theta0 = core::f64::consts::FRAC_PI_3;
+    turned.parts[0].initial.as_mut().unwrap().orientation =
+        [(0.5 * theta0).cos(), 0.0, 0.0, (0.5 * theta0).sin()];
+    let turned_draft = DraftAssembly::admit(turned, &scenario).unwrap();
+    let lowered_turned = reg.lower(&turned_draft, &cards).unwrap();
+    let shaft_id = *lowered_turned.node_map.get("prop").unwrap();
+    let m = lowered_turned.system.state::<Motion>(shaft_id).unwrap();
+    assert!(
+        (m.position_m - theta0).abs() < 1.0e-14 && (m.velocity_m_s - 120.0).abs() < 1.0e-14,
+        "expected initial turn {theta0} & spin 120, got {m:?}"
+    );
+}

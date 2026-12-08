@@ -48,7 +48,7 @@ fn involute_gear_pair_gallery_matches_implicit_midpoint_invariant_and_replays_bi
         .lower(&admitted.draft, &admitted.card_store)
         .expect("lower gear pair");
 
-    let param = |part: &str, name: &str| {
+    let param_src = |part: &str, name: &str| {
         lowered
             .receipt
             .components
@@ -59,10 +59,26 @@ fn involute_gear_pair_gallery_matches_implicit_midpoint_invariant_and_replays_bi
             .iter()
             .find(|p| p.parameter == name)
             .unwrap()
-            .value
     };
-    let i1 = param("pinion", "moment_of_inertia");
-    let i2 = param("wheel", "moment_of_inertia");
+    let rho1_src = param_src("pinion", "density");
+    let rho2_src = param_src("wheel", "density");
+    assert!(matches!(rho1_src.source, ParameterSource::MatDbClaim { .. }));
+    assert!(matches!(rho2_src.source, ParameterSource::MatDbClaim { .. }));
+    assert_eq!(rho1_src.value, rho2_src.value);
+    let rho = rho1_src.value;
+    let i1 = param_src("pinion", "moment_of_inertia").value;
+    let i2 = param_src("wheel", "moment_of_inertia").value;
+    let b = 0.015_f64;
+    let expected_i1 = 0.5 * rho * core::f64::consts::PI * b * (0.020_f64.powi(4) - 0.004_f64.powi(4));
+    let expected_i2 = 0.5 * rho * core::f64::consts::PI * b * (0.040_f64.powi(4) - 0.006_f64.powi(4));
+    assert!(
+        (i1 - expected_i1).abs() <= 1.0e-15 * expected_i1,
+        "pinion inertia mismatch: {i1} vs {expected_i1}"
+    );
+    assert!(
+        (i2 - expected_i2).abs() <= 1.0e-15 * expected_i2,
+        "wheel inertia mismatch: {i2} vs {expected_i2}"
+    );
     let gm = &lowered.receipt.gear_meshes[0];
     assert_eq!(gm.ratio, -0.5, "20T driving 40T receipt ratio must be -0.5");
     let kt_src = gm
@@ -72,7 +88,12 @@ fn involute_gear_pair_gallery_matches_implicit_midpoint_invariant_and_replays_bi
         .expect("mesh_stiffness receipt");
     assert!(matches!(kt_src.source, ParameterSource::MatDbClaim { .. }));
     let k_t = kt_src.value;
-    assert!((k_t - 105_962.666_587_138_69).abs() < 1e-6);
+    let r_b1 = 0.020_f64 * (20.0_f64.to_radians()).cos();
+    let expected_kt = 20.0e9_f64 * b * r_b1 * r_b1;
+    assert!(
+        (k_t - expected_kt).abs() <= 1.0e-12 * expected_kt,
+        "mesh_stiffness mismatch: {k_t} vs ISO 6336:1996 Method C {expected_kt}"
+    );
 
     // Run through AssemblyRuntime (500 steps @ dt = 2 us = 1 ms, ~10.65 mesh periods).
     let dt = 2.0e-6_f64;

@@ -431,7 +431,7 @@ fn prepare_observation(
             }
         }
     }
-    let (left, right) = if paired {
+    let (left, right, doublings) = if paired {
         let mut source = vec![0.0; d * d];
         for p in 0..m {
             for tone in 0..frequencies.len() {
@@ -439,14 +439,12 @@ fn prepare_observation(
                 source[p * d + rows + n + c] = 1.0 / source_scales[c];
             }
         }
-        let (left, right) =
-            positive_heat::integral_cross_root(&generator, &factor, &source, d, dt)?;
-        (left, Some(right))
+        let (left, right, doublings) =
+            positive_heat::integral_cross_root_counted(&generator, &factor, &source, d, dt)?;
+        (left, Some(right), doublings)
     } else {
-        (
-            positive_heat::integral_root(&generator, &factor, d, dt)?,
-            None,
-        )
+        let (left, doublings) = positive_heat::integral_root_counted(&generator, &factor, d, dt)?;
+        (left, None, doublings)
     };
     Ok(Observation {
         rows,
@@ -454,7 +452,7 @@ fn prepare_observation(
         map,
         left,
         right,
-        doublings: positive_heat::scaling_doublings(&generator, d, dt)?,
+        doublings,
     })
 }
 
