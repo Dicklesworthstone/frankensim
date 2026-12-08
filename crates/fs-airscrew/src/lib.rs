@@ -434,6 +434,18 @@ impl StationProblem<'_> {
             return Err(self.refusal("station-wake-domain", "trial induction reverses the normal far wake",
                 "supply a normal axial-throughflow state; reversed-flow wake closures are not implemented"));
         }
+        // At exact local rest dynamic pressure is zero and incidence is undefined.
+        // Do not ask a Reynolds-dependent section law to evaluate Re = 0. Stored
+        // wake still loads stationary blades whenever `u_ax` is nonzero.
+        if u_ax == 0.0 && self.tangential == 0.0 {
+            return Ok(BladeLoads {
+                alpha: 0.0,
+                sin_phi: 0.0,
+                thrust: 0.0,
+                torque: 0.0,
+                profile_drag: 0.0,
+            });
+        }
         let (phi, sin_phi, cos_phi) = if self.tangential == 0.0 && u_ax > 0.0 {
             // Exact axial-only limit (stopped rotor, Omega == 0, U_ax > 0): avoids the
             // ~6.1e-17 IEEE truncation residual in cos(FRAC_PI_2) so zero-drag blades

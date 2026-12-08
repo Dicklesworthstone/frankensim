@@ -4041,6 +4041,39 @@ mod tests {
     }
 
     #[test]
+    fn composed_engine_off_glide_starts_stopped_rotors_from_native_air_loads() {
+        let card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.15);
+        let dt = 1.0 / 120.0;
+        let mut composed = FlyerFlightSystem::new(card).expect("build unpowered glide");
+        let before = composed.snapshot();
+        assert_eq!(before.omega_prop_rad_s, 0.0);
+        assert_eq!(composed.controls().throttle, 0.0);
+        let report = composed
+            .step(dt)
+            .expect("native stopped-blade loads must admit the 6 m/s engine-off glide");
+        let after = composed.snapshot();
+        assert!(report.dt_s > 0.0 && report.dt_s <= dt);
+        assert_eq!(after.steps, 1);
+        assert_eq!(after.time_s, report.dt_s);
+        assert!(after.omega_prop_rad_s > 0.0, "the air must start windmilling");
+        assert!(after.thrust_n < 0.0, "stopped blades initially exert drag");
+        assert!(after.prop_torque_nm < 0.0, "air supplies positive spin torque");
+        assert!(after.drag_n > 0.0);
+        assert!(after.vel_world_mps[0] < before.vel_world_mps[0]);
+        assert_eq!(after.outcome, Outcome::Airborne);
+        assert!(after.used_weissinger_bemt);
+        assert!(after.airframe_energy_j.is_finite());
+        assert!(after.atmosphere_heat_j.is_finite() && after.atmosphere_heat_j > 0.0);
+        assert!(after.ledger_entropy_generated_j_per_k > 0.0);
+        assert!(
+            after.ledger_energy_residual_j.is_finite()
+                && after.ledger_energy_residual_j.abs() < 1.0e-5,
+            "engine-off first-step energy residual: {} J",
+            after.ledger_energy_residual_j
+        );
+    }
+
+    #[test]
     fn skid_landing_stops_purely_by_sand_friction_with_exact_energy_to_heat() {
         // Bead 3gc12.11.20.11: composed engine admits stopped rotor (Omega == 0) in nonzero
         // axial flow via exact axial-only blade-element drag + windmilling start-up torque.
@@ -4551,6 +4584,36 @@ mod tests {
                 got: 47
             })
         ));
+    }
+
+    #[test]
+    fn composed_engine_off_skid_start_combines_windmilling_and_sand_friction() {
+        // The same shallow initial compression is admitted by the contact-owner
+        // conformance fixture; this first step also exercises both native rotors.
+        let card = FlyerDynamicCard::skid_landing_sandbox(6.0, -0.02);
+        let mut composed = FlyerFlightSystem::new(card).expect("build unpowered skid start");
+        assert_eq!(composed.snapshot().omega_prop_rad_s, 0.0);
+        assert_eq!(composed.controls().throttle, 0.0);
+        composed
+            .step(1.0 / 120.0)
+            .expect("native stopped rotors must admit the first 6 m/s skid step");
+        let after = composed.snapshot();
+        assert_eq!(after.steps, 1);
+        assert_eq!(after.outcome, Outcome::OnSkids);
+        assert!(after.omega_prop_rad_s > 0.0);
+        assert!(after.thrust_n < 0.0 && after.prop_torque_nm < 0.0);
+        assert!(after.drag_n > 0.0 && after.vel_world_mps[0] < 6.0);
+        assert!(after.skid_normal_n > 0.0 && after.skid_friction_n > 0.0);
+        assert!(after.sliding_distance_m > 0.0);
+        assert!(after.ground_skid_heat_j.is_finite() && after.ground_skid_heat_j > 0.0);
+        assert!(after.atmosphere_heat_j.is_finite() && after.atmosphere_heat_j > 0.0);
+        assert!(after.ledger_entropy_generated_j_per_k > 0.0);
+        assert!(
+            after.ledger_energy_residual_j.is_finite()
+                && after.ledger_energy_residual_j.abs() < 1.0e-5,
+            "engine-off skid-start energy residual: {} J",
+            after.ledger_energy_residual_j
+        );
     }
 
     #[test]

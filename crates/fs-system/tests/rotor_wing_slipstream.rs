@@ -169,9 +169,8 @@ fn rig(wash_enabled: bool) -> Rig {
             .unwrap();
     }
 
-    let disks = [-0.6, 0.6].map(|y| {
-        AxialSlipstream::new([0.0, y, 0.0], [1.0, 0.0, 0.0], RADIUS, 4.0).unwrap()
-    });
+    let disks = [-0.6, 0.6]
+        .map(|y| AxialSlipstream::new([0.0, y, 0.0], [1.0, 0.0, 0.0], RADIUS, 4.0).unwrap());
     let matrix = if wash_enabled {
         incident_matrix(&disks, &samples).unwrap()
     } else {
@@ -292,9 +291,7 @@ fn real_twin_rotors_drive_strip_wash_and_independently_reproduced_wing_loads() {
             assert!(expected_wash[3 * 3] > expected_wash[3 * 2]);
             assert!(expected_wash[3 * 4] > expected_wash[3 * 5]);
 
-            let mut inputs = vec![
-                -SPEED, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, TEMPERATURE,
-            ];
+            let mut inputs = vec![-SPEED, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, TEMPERATURE];
             inputs.extend_from_slice(&expected_wash);
             let mut next = oracle_state.clone();
             let mut expected_outputs = [0.0; 14];
@@ -333,7 +330,10 @@ fn real_twin_rotors_drive_strip_wash_and_independently_reproduced_wing_loads() {
                 roll < -1.0e-6,
                 "stronger right-side wash must roll left in FRD: {roll}"
             );
-            close(&[output(&unwashed, unwashed.wing, "body_torque")[0]], &[0.0]);
+            close(
+                &[output(&unwashed, unwashed.wing, "body_torque")[0]],
+                &[0.0],
+            );
             for (left, right) in washed.rotors.iter().zip(unwashed.rotors) {
                 assert_eq!(
                     bits(&output(&washed, *left, "loads")),
