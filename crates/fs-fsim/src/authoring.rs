@@ -40,10 +40,7 @@ use fs_blake3::{ContentHash, hash_bytes, hash_domain};
 use fs_qty::Dims;
 
 use crate::ast::{Node, NodeKind};
-use crate::codec::{
-    AdmittedAssembly, CodecRefusal, LiteralAdmissionPolicy, PackCatalog,
-    admit_assembly_source_with_policy,
-};
+use crate::codec::{AdmittedAssembly, CodecRefusal, LiteralAdmissionPolicy, PackCatalog};
 use crate::{IrError, json, sexpr};
 
 /// Canonical root class name of every `(default ...)` inheritance tree.
@@ -1282,6 +1279,48 @@ pub fn compute_plan_digest(
     hash_domain(PLAN_DIGEST_DOMAIN, &payload)
 }
 
+/// Return `true` when a parsed `.fsim` `(assembly ...)` AST contains any
+/// compile-time authoring sugar clause (`default`, `frame`, `attach`,
+/// `replicate`, `site`, `keyframe`) or authoring keyword (`:class`,
+/// `:childclass`, `:mocap`).
+///
+/// Canonical v2 `.fsim` documents return `false`, allowing
+/// [`crate::admit_assembly_source`] to bypass expansion with zero overhead and
+/// byte-identical `source_hash`.
+#[must_use]
+pub fn ast_has_authoring_sugar(ast: &Node) -> bool {
+    let NodeKind::List(root_items) = &ast.kind else {
+        return false;
+    };
+    if root_items.len() < 3 {
+        return false;
+    }
+    if !matches!(&root_items[0].kind, NodeKind::Symbol(s) if s == "assembly") {
+        return false;
+    }
+    for clause in &root_items[2..] {
+        if let NodeKind::List(items) = &clause.kind
+            && let Some(NodeKind::Symbol(head)) = items.first().map(|n| &n.kind)
+        {
+            if matches!(
+                head.as_str(),
+                "default" | "frame" | "attach" | "replicate" | "site" | "keyframe"
+            ) {
+                return true;
+            }
+            if items[1..].iter().any(|n| {
+                matches!(
+                    &n.kind,
+                    NodeKind::Keyword(k) if matches!(k.as_str(), "class" | "childclass" | "mocap")
+                )
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Parse and expand authoring constructs (`default`, `frame`, `attach`, `replicate`,
 /// `keyframe`, `site`, `:mocap`) in a `.fsim` (S-expression or JSON) source document.
 ///
@@ -1378,8 +1417,8 @@ pub fn expand_and_admit_assembly_with_policy(
     literal_policy: LiteralAdmissionPolicy,
 ) -> Result<AdmittedExpandedAssembly, AuthoringError> {
     let expanded = expand_assembly_source(source, registry)?;
-    let admitted = admit_assembly_source_with_policy(
-        expanded.canonical_source.as_bytes(),
+    let admitted = crate::codec::admit_canonical_ast(
+        &expanded.canonical_ast,
         packs,
         literal_policy,
     )?;

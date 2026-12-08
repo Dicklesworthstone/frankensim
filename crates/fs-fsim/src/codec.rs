@@ -1922,11 +1922,12 @@ pub fn admit_assembly_source(
     admit_assembly_source_with_policy(source, packs, LiteralAdmissionPolicy::Warn)
 }
 
-/// Parse, admit, and resolve card packs for a `.fsim` source with an explicit
-/// dimensional-literal admission tier (`frankensim-rc-1109-root-3gc12.13.5`).
-#[allow(clippy::too_many_lines)]
-pub fn admit_assembly_source_with_policy(
+/// Parse, expand authoring sugar if present (with an explicit
+/// [`crate::authoring::SubAssemblyRegistry`]), admit, and resolve card packs for
+/// a `.fsim` s-expression or JSON source.
+pub fn admit_assembly_in_registry(
     source: &[u8],
+    registry: &crate::authoring::SubAssemblyRegistry,
     packs: &CardPackSet,
     literal_policy: LiteralAdmissionPolicy,
 ) -> Result<AdmittedAssembly, SolveRefusal> {
@@ -1937,12 +1938,44 @@ pub fn admit_assembly_source_with_policy(
         crate::sexpr::parse(text)
     }
     .map_err(|e| err(format!("assembly parse failed: {e}")))?;
-    let canonical_source = crate::sexpr::print_checked(&ast)
+    if crate::authoring::ast_has_authoring_sugar(&ast) {
+        let expanded = crate::authoring::expand_assembly_source(text, registry)
+            .map_err(|e| err(format!("authoring expansion failed: {e}")))?;
+        return admit_canonical_ast(&expanded.canonical_ast, packs, literal_policy);
+    }
+    admit_canonical_ast(&ast, packs, literal_policy)
+}
+
+/// Parse, admit, and resolve card packs for a `.fsim` source with an explicit
+/// dimensional-literal admission tier (`frankensim-rc-1109-root-3gc12.13.5`).
+///
+/// If the document uses `.fsim` authoring sugar (`default`, `frame`,
+/// `replicate`, `keyframe`, `site`, `:class`, `:childclass`, `:mocap`, or
+/// `attach`), it is automatically desugared with an empty
+/// [`crate::authoring::SubAssemblyRegistry`] before canonical admission.
+/// Call [`admit_assembly_in_registry`] to supply external sub-assemblies for
+/// `(attach ...)`.
+pub fn admit_assembly_source_with_policy(
+    source: &[u8],
+    packs: &CardPackSet,
+    literal_policy: LiteralAdmissionPolicy,
+) -> Result<AdmittedAssembly, SolveRefusal> {
+    let empty = crate::authoring::SubAssemblyRegistry::new();
+    admit_assembly_in_registry(source, &empty, packs, literal_policy)
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn admit_canonical_ast(
+    ast: &Node,
+    packs: &CardPackSet,
+    literal_policy: LiteralAdmissionPolicy,
+) -> Result<AdmittedAssembly, SolveRefusal> {
+    let canonical_source = crate::sexpr::print_checked(ast)
         .map_err(|e| err(format!("canonicalization failed: {e}")))?
         .into_bytes();
     let source_hash = hash_bytes(&canonical_source);
 
-    let root_items = as_list(&ast, "assembly")?;
+    let root_items = as_list(ast, "assembly")?;
     if as_sym(&root_items[0], "root")? != "assembly" || root_items.len() < 3 {
         return Err(err("top-level form must be (assembly \"name\" ...)"));
     }

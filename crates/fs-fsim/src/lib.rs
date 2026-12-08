@@ -21,7 +21,8 @@ pub use codec::{
     AdmittedAssembly, AssemblyAnalysisMode, AssemblyRequirement, BOX_AXES, CodecRefusal,
     DeclaredEnvelopes, GEOM_AXES, GeomEnvelope, LiteralAdmissionPolicy, MAX_PACK_BYTES, MAX_PACKS,
     PackCatalog, PackEntry, PackKind, ProbeStat, TargetEnvelope, UnsourcedLiteral,
-    UnsourcedLiteralKind, admit_assembly_source, admit_assembly_source_with_policy,
+    UnsourcedLiteralKind, admit_assembly_in_registry, admit_assembly_source,
+    admit_assembly_source_with_policy,
 };
 
 use core::fmt;
