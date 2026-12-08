@@ -519,6 +519,8 @@ impl CurveCard {
                 ));
             }
             card.divisor = rating;
+            // Verify normalized value and derivatives stay finite at the rating point.
+            let _ = card.eval_in_domain(&card.rating_point)?;
         }
         Ok(card)
     }
@@ -575,6 +577,9 @@ impl CurveCard {
     /// Evaluate the polynomial continuation and report its validity explicitly.
     pub fn eval(&self, x: &[f64]) -> Result<CurveValue, MatDbError> {
         let flag = self.classify(x)?;
+        if matches!(flag, CurveFlag::Extrapolated { distance, .. } if !distance.is_finite()) {
+            return Err(invalid("performance extrapolation distance is not finite"));
+        }
         self.evaluate(x, flag)
     }
 
