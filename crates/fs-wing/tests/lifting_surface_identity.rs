@@ -7,7 +7,8 @@ use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::Component;
 use fs_wing::component::{
-    ControlSurfaceMap, LiftingSurfaceComponent, LiftingSurfaceConfig, ThinAirfoilSection,
+    ControlSurfaceMap, GroundFrame, LiftingSurfaceComponent, LiftingSurfaceConfig,
+    ThinAirfoilSection,
 };
 use fs_wing::images::{CERT_MAX_RMS_M, CERT_MAX_SLOPE, GroundPlane};
 use fs_wing::nonlinear::StripSpec;
@@ -95,6 +96,9 @@ fn ground_image_loads_and_plane_admission_have_distinct_identities() {
     assert!((loads(&near, &[])[10] - loads(&far, &[])[10]).abs() > 1.0e-6);
     assert_ne!(identity(&free), identity(&near));
     assert_ne!(identity(&near), identity(&far));
+    let mut world_config = near_config.clone();
+    world_config.ground_frame = GroundFrame::World;
+    assert_ne!(identity(&near), identity(&wing(world_config)));
 
     for plane in [
         GroundPlane {

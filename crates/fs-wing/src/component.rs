@@ -32,6 +32,17 @@
 //! Midpoint velocity/force rotations use the smooth half-step Cayley attitude
 //! `q_mid = q_old * normalize(1, 0.25 * dt * omega_mid)`.
 //!
+//! # Ground frame and time discretization
+//!
+//! [`GroundFrame::World`] fixes the declared plane in world coordinates. Its
+//! image operator and chordwise circulation shares are reposed from the accepted
+//! **start-of-window** shadow pose, then held fixed during that window's coupled
+//! solve. This is a first-order explicit treatment of evolving ground geometry;
+//! the input JVP/VJP remain exact for that discretization. [`GroundFrame::Body`]
+//! preserves a plane fixed relative to the panel geometry. The straight wake
+//! retains its declared body-frame direction in both modes. Ground crossings at
+//! either endpoint refuse; this is not a continuous collision/contact solver.
+//!
 //! # Receipt & Passivity
 //!
 //! Stored energy is strictly `0.0`. When `P_mech_in >= 0`, all mechanical power
@@ -68,6 +79,10 @@ use crate::Refusal;
 use crate::images::GroundPlane;
 use crate::nonlinear::StripSpec;
 use crate::prepared::{GenericPanel, GenericSurface, PreparedLattice};
+
+mod ground;
+pub use ground::GroundFrame;
+use ground::{GroundGeometry, GroundWorkspace};
 
 const WING_STATE_TAG: u64 = 0x4653_574E_4743_4D31; // "FSWNGCM1"
 const DEFAULT_NEWTON_TOL: f64 = 1.0e-12;
@@ -508,8 +523,11 @@ pub struct LiftingSurfaceConfig {
     pub cg_m: [f64; 3],
     /// Unit body-frame straight trailing-wake direction (typically `[1.0, 0.0, 0.0]`).
     pub wake_dir_body: [f64; 3],
-    /// Optional certified flat ground plane in body frame.
+    /// Optional certified flat ground plane, interpreted in `ground_frame`.
     pub ground: Option<GroundPlane>,
+    /// Frame in which `ground` is fixed. World geometry is sampled at the
+    /// accepted start of each window, a first-order explicit time treatment.
+    pub ground_frame: GroundFrame,
     /// Control-surface incidence maps (if non-empty, exposes the `control` `SignalIn` port).
     pub controls: Vec<ControlSurfaceMap>,
     /// If `true`, exposes the optional `incident` `SignalIn` port (`3 * n_strips` body-frame wash [m/s]).
@@ -533,6 +551,7 @@ impl LiftingSurfaceConfig {
             cg_m: [0.0; 3],
             wake_dir_body: [1.0, 0.0, 0.0],
             ground: None,
+            ground_frame: GroundFrame::Body,
             controls: Vec::new(),
             enable_incident_port: false,
             newton_tol: DEFAULT_NEWTON_TOL,
@@ -649,6 +668,7 @@ struct LiftingSurfaceWorkspace {
     jac: Vec<f64>,
     gamma_p: Vec<f64>,
     v_ind_p: Vec<[f64; 3]>,
+    world_ground: Option<GroundWorkspace>,
 }
 
 const ZERO_SAMPLE: SectionSample = SectionSample {
@@ -691,6 +711,7 @@ impl LiftingSurfaceWorkspace {
             jac: vec![0.0; n_strips * n_strips],
             gamma_p: vec![0.0; n_panels],
             v_ind_p: vec![[0.0; 3]; n_panels],
+            world_ground: None,
         })
     }
 
@@ -775,6 +796,8 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     cg_m: [f64; 3],
     wake_dir_body: [f64; 3],
     ground: Option<GroundPlane>,
+    ground_frame: GroundFrame,
+    ground_geometry: Option<GroundGeometry>,
     newton_tol: f64,
     max_newton_iters: usize,
     negative_power_tolerance_w: f64,
@@ -839,12 +862,32 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             ));
         }
 
+        if let Some(ground) = config.ground {
+            ground.admit()?;
+        }
+        // World planes cannot be checked against body panels until a shadow
+        // pose is supplied. Keep only immutable geometry for cold reconstruction.
+        let ground_geometry =
+            if config.ground.is_some() && config.ground_frame == GroundFrame::World {
+                Some(GroundGeometry {
+                    surfaces: surfaces.clone(),
+                    panels: panels.clone(),
+                    strips: strip_specs.to_vec(),
+                })
+            } else {
+                None
+            };
+        let body_ground = if config.ground_frame == GroundFrame::Body {
+            config.ground
+        } else {
+            None
+        };
         let mut lattice = PreparedLattice::new(
             surfaces,
             panels,
             strip_specs,
             config.wake_dir_body,
-            config.ground,
+            body_ground,
         )?;
         let row_ratios_slot = lattice.unit_normal_row_ratios()?;
         let n_panels = lattice.panel_count();
@@ -1028,6 +1071,8 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             cg_m: config.cg_m,
             wake_dir_body,
             ground: config.ground,
+            ground_frame: config.ground_frame,
+            ground_geometry,
             newton_tol: config.newton_tol,
             max_newton_iters: config.max_newton_iters,
             negative_power_tolerance_w: config.negative_power_tolerance_w,
@@ -1067,6 +1112,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             return Err(LiftingSurfaceError::NonFinite);
         }
         let q = quat_normalize_canonical(orientation)?;
+        self.admit_ground_pose(position_world, q)?;
         let anchor = match gamma_anchor {
             Some(v) => {
                 if v.len() != self.strips.len() {
@@ -1131,6 +1177,59 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         }
     }
 
+    fn ground_at_pose(&self, position: [f64; 3], orientation: [f64; 4]) -> Option<GroundPlane> {
+        let ground = self.ground?;
+        if self.ground_frame != GroundFrame::World {
+            return None;
+        }
+        let normal = quat_rotate_w2b(orientation, ground.normal);
+        Some(GroundPlane {
+            normal,
+            // position is the world CG, whereas panel coordinates are relative
+            // to the geometry origin: x_world = position + R * (x_body - cg).
+            offset_m: ground.offset_m - dot(ground.normal, position) + dot(normal, self.cg_m),
+            ..ground
+        })
+    }
+
+    fn admit_ground_pose(
+        &self,
+        position: [f64; 3],
+        orientation: [f64; 4],
+    ) -> Result<(), LiftingSurfaceError> {
+        if let (Some(geometry), Some(ground)) = (
+            &self.ground_geometry,
+            self.ground_at_pose(position, orientation),
+        ) {
+            crate::prepared::admit_ground_generic(&ground, &geometry.panels)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_ground(
+        &self,
+        old: &LiftingSurfaceState,
+        workspace: &mut Option<GroundWorkspace>,
+        cx: &Cx<'_>,
+    ) -> Result<(), LiftingSurfaceError> {
+        if let (Some(geometry), Some(ground)) = (
+            &self.ground_geometry,
+            self.ground_at_pose(old.position_world, old.orientation),
+        ) {
+            if workspace
+                .as_ref()
+                .is_none_or(|ws| !ws.matches(self.geometry_digest))
+            {
+                *workspace = Some(GroundWorkspace::new(geometry, self.wake_dir_body)?);
+            }
+            workspace
+                .as_mut()
+                .expect("ground workspace initialized above")
+                .refresh(self.wake_dir_body, ground, &self.strips, cx)?;
+        }
+        Ok(())
+    }
+
     /// Evaluate the primal operating point into `ws` with zero heap allocations.
     #[allow(clippy::too_many_lines)]
     fn evaluate_into(
@@ -1160,6 +1259,15 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             return Err(LiftingSurfaceError::TemperatureOutOfDomain(t_amb));
         }
         ws.ensure_size(self.panels.len(), self.strips.len())?;
+        self.prepare_ground(old, &mut ws.world_ground, cx)?;
+        let world_ground = ws
+            .world_ground
+            .as_ref()
+            .filter(|_| self.ground_geometry.is_some());
+        let downwash =
+            world_ground.map_or(self.strip_downwash.as_slice(), |g| g.downwash.as_slice());
+        let midpoint_vel =
+            world_ground.map_or(self.midpoint_vel.as_slice(), GroundWorkspace::midpoint_vel);
 
         let v_mid_w = [-inputs[0], -inputs[1], -inputs[2]];
         let omega_b = [-inputs[3], -inputs[4], -inputs[5]];
@@ -1215,6 +1323,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // Exact damped Newton solve on R_s(Gamma) = Gamma_s + 0.5 * v_eff_s * c_s * cl(alpha_eff_s, Re_s) = 0.
         let mut res_norm2 = self.eval_residual_and_samples(
+            downwash,
             &ws.gamma_s,
             &ws.alpha_inc,
             &ws.delta_ctrl,
@@ -1235,7 +1344,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                 .map_err(|_| LiftingSurfaceError::Cancelled)?;
             for s in 0..n_s {
                 let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-                let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+                let w_row = &downwash[s * n_s..(s + 1) * n_s];
                 let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
                 for k in 0..n_s {
                     let diag = if s == k { 1.0 } else { 0.0 };
@@ -1260,6 +1369,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     ws.gamma_try[s] = ws.gamma_s[s] + alpha_ls * ws.step[s];
                 }
                 if !self.trial_in_domain(
+                    downwash,
                     &ws.gamma_try,
                     &ws.alpha_inc,
                     &ws.delta_ctrl,
@@ -1270,6 +1380,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     continue;
                 }
                 if let Ok(try_norm2) = self.eval_residual_and_samples(
+                    downwash,
                     &ws.gamma_try,
                     &ws.alpha_inc,
                     &ws.delta_ctrl,
@@ -1305,6 +1416,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // Refresh w_s, alpha_eff, samples at the accepted root.
         let _ = self.eval_residual_and_samples(
+            downwash,
             &ws.gamma_s,
             &ws.alpha_inc,
             &ws.delta_ctrl,
@@ -1318,12 +1430,13 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // Scatter strip circulation to panels and evaluate full Kutta–Joukowski forces.
         for (i, pg) in self.panels.iter().enumerate() {
-            ws.gamma_p[i] = ws.gamma_s[pg.strip] * pg.row_ratio;
+            let row_ratio = world_ground.map_or(pg.row_ratio, |g| g.panel_ratios[i]);
+            ws.gamma_p[i] = ws.gamma_s[pg.strip] * row_ratio;
         }
         let mut f_body = [0.0_f64; 3];
         let mut tau_body = [0.0_f64; 3];
         for (i, pg) in self.panels.iter().enumerate() {
-            let mid_row = &self.midpoint_vel[i * n_p..(i + 1) * n_p];
+            let mid_row = &midpoint_vel[i * n_p..(i + 1) * n_p];
             let mut v_ind = [0.0_f64; 3];
             for (j, coeff) in mid_row.iter().enumerate() {
                 let gj = ws.gamma_p[j];
@@ -1423,6 +1536,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
     #[allow(clippy::too_many_arguments)]
     fn eval_residual_and_samples(
         &self,
+        downwash: &[f64],
         gamma_s: &[f64],
         alpha_inc: &[f64],
         delta_ctrl: &[f64],
@@ -1436,7 +1550,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let n_s = self.strips.len();
         let mut norm2 = 0.0_f64;
         for s in 0..n_s {
-            let row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let row = &downwash[s * n_s..(s + 1) * n_s];
             let mut w = 0.0_f64;
             for k in 0..n_s {
                 w += row[k] * gamma_s[k];
@@ -1464,6 +1578,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
     fn trial_in_domain(
         &self,
+        downwash: &[f64],
         gamma_s: &[f64],
         alpha_inc: &[f64],
         delta_ctrl: &[f64],
@@ -1475,7 +1590,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             if !gamma_s[s].is_finite() {
                 return false;
             }
-            let row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let row = &downwash[s * n_s..(s + 1) * n_s];
             let mut w = 0.0_f64;
             for k in 0..n_s {
                 w += row[k] * gamma_s[k];
@@ -1539,6 +1654,10 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
         // image system changes the loads even with identical panels and state.
         words.push(u64::from(self.ground.is_some()));
         if let Some(ground) = self.ground {
+            words.push(match self.ground_frame {
+                GroundFrame::Body => 0,
+                GroundFrame::World => 1,
+            });
             for value in ground.normal.into_iter().chain([
                 ground.offset_m,
                 ground.certificate_slope,
@@ -1653,6 +1772,7 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
     ) -> Result<(), Self::Error> {
         self.verify_state(old)?;
         self.verify_state(new)?;
+        self.admit_ground_pose(new.position_world, new.orientation)?;
         Ok(())
     }
 
@@ -1687,6 +1807,7 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
         } else {
             quat_right_cayley_canonical(old.orientation, rot_vec)?
         };
+        self.admit_ground_pose(pos_next, ori_next)?;
         new.position_world = pos_next;
         new.orientation = ori_next;
         if new.gamma_anchor.len() != self.strips.len() {
@@ -1799,6 +1920,14 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         scratch.ensure_size(n_p, n_s)?;
         let ws = scratch.ws.as_mut().expect("workspace sized above");
         let summary = self.evaluate_into(old, dt_s, inputs, ws, cx)?;
+        let world_ground = ws
+            .world_ground
+            .as_ref()
+            .filter(|_| self.ground_geometry.is_some());
+        let downwash =
+            world_ground.map_or(self.strip_downwash.as_slice(), |g| g.downwash.as_slice());
+        let midpoint_vel =
+            world_ground.map_or(self.midpoint_vel.as_slice(), GroundWorkspace::midpoint_vel);
 
         // 1. Input tangent -> (dv_rel_w, domega_b, dq_mid, dv_rel_b).
         let dv_mid_w = [-d_inputs[0], -d_inputs[1], -d_inputs[2]];
@@ -1855,7 +1984,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         // 3. Exact IFT solve: J * dGamma = -dR/dp · d_inputs.
         for s in 0..n_s {
             let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-            let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let w_row = &downwash[s * n_s..(s + 1) * n_s];
             let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
             for k in 0..n_s {
                 j_row[k] = (if s == k { 1.0 } else { 0.0 }) + c_half_dcl * w_row[k];
@@ -1872,12 +2001,13 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // 4. Differentiate panel circulation, Kutta–Joukowski forces, profile drag, moments.
         for (i, pg) in self.panels.iter().enumerate() {
-            dgamma_p[i] = dgamma_s[pg.strip] * pg.row_ratio;
+            let row_ratio = world_ground.map_or(pg.row_ratio, |g| g.panel_ratios[i]);
+            dgamma_p[i] = dgamma_s[pg.strip] * row_ratio;
         }
         let mut df_body = [0.0_f64; 3];
         let mut dtau_body = [0.0_f64; 3];
         for (i, pg) in self.panels.iter().enumerate() {
-            let mid_row = &self.midpoint_vel[i * n_p..(i + 1) * n_p];
+            let mid_row = &midpoint_vel[i * n_p..(i + 1) * n_p];
             let mut dv_ind = [0.0_f64; 3];
             for (j, coeff) in mid_row.iter().enumerate() {
                 let dgj = dgamma_p[j];
@@ -1901,7 +2031,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         for s in 0..n_s {
             let sg = &self.strips[s];
-            let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let w_row = &downwash[s * n_s..(s + 1) * n_s];
             let mut dw = 0.0_f64;
             for k in 0..n_s {
                 dw += w_row[k] * dgamma_s[k];
@@ -2046,6 +2176,14 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         let n_p = self.panels.len();
         let mut ws = LiftingSurfaceWorkspace::new(n_p, n_s)?;
         let summary = self.evaluate_into(old, dt_s, inputs, &mut ws, cx)?;
+        let world_ground = ws
+            .world_ground
+            .as_ref()
+            .filter(|_| self.ground_geometry.is_some());
+        let downwash =
+            world_ground.map_or(self.strip_downwash.as_slice(), |g| g.downwash.as_slice());
+        let midpoint_vel =
+            world_ground.map_or(self.midpoint_vel.as_slice(), GroundWorkspace::midpoint_vel);
 
         // 5^T: adjoints of world force, heat, and wind-axis loads.
         let bar_f_world = [
@@ -2157,7 +2295,7 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
             bar_re[s] += bar_cd * samp.dcd_dre + bar_cm * samp.dcm_dre;
             bar_a_eff_fixed[s] += bar_ae;
             let bar_w = bar_ae / ve;
-            let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let w_row = &downwash[s * n_s..(s + 1) * n_s];
             for k in 0..n_s {
                 bar_gamma_s[k] += bar_w * w_row[k];
             }
@@ -2182,20 +2320,21 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
                 bar_inputs[base + 1] += bar_v_tot[1];
                 bar_inputs[base + 2] += bar_v_tot[2];
             }
-            let mid_row = &self.midpoint_vel[i * n_p..(i + 1) * n_p];
+            let mid_row = &midpoint_vel[i * n_p..(i + 1) * n_p];
             for (j, coeff) in mid_row.iter().enumerate() {
                 bar_gamma_p[j] += dot(bar_v_tot, *coeff);
             }
         }
         for (i, pg) in self.panels.iter().enumerate() {
-            bar_gamma_s[pg.strip] += bar_gamma_p[i] * pg.row_ratio;
+            let row_ratio = world_ground.map_or(pg.row_ratio, |g| g.panel_ratios[i]);
+            bar_gamma_s[pg.strip] += bar_gamma_p[i] * row_ratio;
         }
 
         // 3^T: adjoint IFT solve J^T * lambda = bar_gamma_s.
         let mut jac_t = vec![0.0_f64; n_s * n_s];
         for s in 0..n_s {
             let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-            let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let w_row = &downwash[s * n_s..(s + 1) * n_s];
             for k in 0..n_s {
                 jac_t[k * n_s + s] = (if s == k { 1.0 } else { 0.0 }) + c_half_dcl * w_row[k];
             }

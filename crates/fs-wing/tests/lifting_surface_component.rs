@@ -16,10 +16,11 @@ use fs_ports::component::conformance::{
 };
 use fs_ports::component::{Component, PortTangent, Proposal};
 use fs_wing::component::{
-    ControlSurfaceMap, LOAD_ALPHA_RAD, LOAD_BETA_RAD, LOAD_DRAG_N, LOAD_LIFT_N,
+    ControlSurfaceMap, GroundFrame, LOAD_ALPHA_RAD, LOAD_BETA_RAD, LOAD_DRAG_N, LOAD_LIFT_N,
     LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceError, LiftingSurfaceState,
     SectionModel, SectionSample, ThinAirfoilSection, quat_right_cayley_canonical, quat_right_exp,
 };
+use fs_wing::images::GroundPlane;
 use fs_wing::nonlinear::StripSpec;
 use fs_wing::prepared::{GenericPanel, GenericSurface};
 
@@ -719,4 +720,325 @@ fn shadow_pose_matches_exact_exp_and_cayley_and_refusals() {
         err_neg,
         LiftingSurfaceError::NegativeDissipation { .. }
     ));
+}
+
+fn ground_wing(
+    frame: GroundFrame,
+    ground: GroundPlane,
+    cg_m: [f64; 3],
+) -> LiftingSurfaceComponent<ThinAirfoilSection> {
+    let mut panels = Vec::new();
+    let mut strips = Vec::new();
+    // Two chordwise rows expose stale circulation ratios as well as stale downwash.
+    build_rectangular_surface(0, 0.0, 0.0, 4.0, 0.7, 6, 2, 0.03, &mut panels, &mut strips);
+    let mut config = LiftingSurfaceConfig::new(1.225, 1.789e-5);
+    config.ground = Some(ground);
+    config.ground_frame = frame;
+    config.cg_m = cg_m;
+    let section = ThinAirfoilSection {
+        cd0: 0.03,
+        ..ThinAirfoilSection::inviscid_symmetric(1.0e3, 1.0e9)
+    };
+    LiftingSurfaceComponent::new(
+        vec![GenericSurface::new(0, "ground_wing")],
+        panels,
+        &strips,
+        section,
+        config,
+    )
+    .unwrap()
+}
+
+#[test]
+fn world_ground_reposes_height_and_rotated_cg_against_body_plane() {
+    let world = ground_wing(
+        GroundFrame::World,
+        GroundPlane::horizontal(0.0, 0.0, 0.0),
+        [0.0; 3],
+    );
+    let inputs = [-16.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 288.15];
+    let mut lift = [0.0; 3];
+    with_cx(|cx| {
+        for (i, height) in [0.35, 0.8, 4.0].into_iter().enumerate() {
+            let body = ground_wing(
+                GroundFrame::Body,
+                GroundPlane::horizontal(height, 0.0, 0.0),
+                [0.0; 3],
+            );
+            let old = world
+                .initial_state([7.0, -3.0, -height], [1.0, 0.0, 0.0, 0.0], None)
+                .unwrap();
+            let mut world_out = [0.0; 14];
+            let mut body_out = [0.0; 14];
+            world
+                .propose(&old, 0.025, &inputs, &mut old.clone(), &mut world_out, cx)
+                .unwrap();
+            body.propose(&old, 0.025, &inputs, &mut old.clone(), &mut body_out, cx)
+                .unwrap();
+            for (actual, expected) in world_out.iter().zip(body_out) {
+                assert!((actual - expected).abs() <= 5.0e-11 * (1.0 + expected.abs()));
+            }
+            lift[i] = world_out[10 + LOAD_LIFT_N];
+        }
+    });
+    assert!(
+        lift[0] > lift[1] && lift[1] > lift[2],
+        "ground lift must relax with altitude: {lift:?}"
+    );
+
+    // Independent analytic roll transform: R_x(phi)^T e_z = [0, sin(phi), cos(phi)].
+    // The nonzero CG is essential: the shadow position locates the CG, not the panel origin.
+    let phi = 0.12_f64;
+    let cg = [0.25, -0.15, 0.20];
+    let position = [3.0, -2.0, -1.3];
+    let normal_body = [0.0, phi.sin(), phi.cos()];
+    let world_plane = GroundPlane::horizontal(0.2, 0.001, 0.02);
+    let body_plane = GroundPlane {
+        normal: normal_body,
+        offset_m: 0.2 - position[2] + normal_body[1] * cg[1] + normal_body[2] * cg[2],
+        ..world_plane
+    };
+    let world = ground_wing(GroundFrame::World, world_plane, cg);
+    let body = ground_wing(GroundFrame::Body, body_plane, cg);
+    let orientation = [(0.5 * phi).cos(), (0.5 * phi).sin(), 0.0, 0.0];
+    let old = world.initial_state(position, orientation, None).unwrap();
+    let velocity = fs_wing::component::quat_rotate_b2w(old.orientation, [16.0, 0.2, 1.0]);
+    let inputs = [
+        -velocity[0],
+        -velocity[1],
+        -velocity[2],
+        -0.04,
+        0.03,
+        -0.02,
+        0.0,
+        0.0,
+        0.0,
+        288.15,
+    ];
+    let mut world_out = [0.0; 14];
+    let mut body_out = [0.0; 14];
+    with_cx(|cx| {
+        world
+            .propose(&old, 0.02, &inputs, &mut old.clone(), &mut world_out, cx)
+            .unwrap();
+        body.propose(&old, 0.02, &inputs, &mut old.clone(), &mut body_out, cx)
+            .unwrap();
+    });
+    for (actual, expected) in world_out.iter().zip(body_out) {
+        assert!(
+            (actual - expected).abs() <= 5.0e-10 * (1.0 + expected.abs()),
+            "rotated CG plane: {actual} != {expected}"
+        );
+    }
+}
+
+#[test]
+fn world_ground_keeps_exact_input_tangents_and_component_conformance() {
+    let component = ground_wing(
+        GroundFrame::World,
+        GroundPlane::horizontal(0.0, 0.0, 0.0),
+        [0.1, 0.0, 0.05],
+    );
+    let old = component
+        .initial_state([0.0, 0.0, -1.5], [0.998, 0.03, 0.05, 0.0], None)
+        .unwrap();
+    let stale = component
+        .initial_state([1.0, 2.0, -0.8], [1.0, 0.0, 0.0, 0.0], Some(vec![2.0; 6]))
+        .unwrap();
+    let inputs = [-18.0, -0.3, -1.0, -0.03, 0.02, -0.01, 0.5, 0.1, 0.0, 288.15];
+    let case = Case {
+        state: &old,
+        stale: &stale,
+        dt_s: 0.02,
+        inputs: &inputs,
+    };
+    with_cx(|cx| {
+        // Includes stale-candidate independence, cancellation and the energy/entropy audit.
+        check_component(&component, &case, cx).unwrap();
+        check_port_tangent(&component, &case, 1.0e-5, 1.0e-7, cx).unwrap();
+        let direction: Vec<f64> = (0..inputs.len())
+            .map(|i| (0.73 * i as f64 + 0.1).sin())
+            .collect();
+        let cotangent: Vec<f64> = (0..14).map(|i| (1.17 * i as f64 - 0.3).cos()).collect();
+        let mut jvp = [0.0; 14];
+        let mut vjp = [0.0; 10];
+        component
+            .jvp(&old, 0.02, &inputs, &direction, &mut jvp, cx)
+            .unwrap();
+        component
+            .vjp(&old, 0.02, &inputs, &cotangent, &mut vjp, cx)
+            .unwrap();
+        let lhs: f64 = jvp.iter().zip(&cotangent).map(|(a, b)| a * b).sum();
+        let rhs: f64 = direction.iter().zip(vjp).map(|(a, b)| a * b).sum();
+        assert!(
+            (lhs - rhs).abs() <= 1.0e-13 * lhs.abs().max(rhs.abs()).max(1.0),
+            "world-ground transpose: {lhs} != {rhs}"
+        );
+    });
+}
+
+#[test]
+fn world_ground_reuses_moving_workspace_and_replays_after_refusal() {
+    let component = ground_wing(
+        GroundFrame::World,
+        GroundPlane::horizontal(0.0, 0.0, 0.0),
+        [0.0; 3],
+    );
+    let mut old = component
+        .initial_state([0.0, 0.0, -0.6], [1.0, 0.0, 0.0, 0.0], None)
+        .unwrap();
+    let mut candidate = old.clone();
+    // The aircraft climbs at 1 m/s through an upward 2 m/s wind: incidence stays positive.
+    let inputs = [-16.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 288.15];
+    let mut outputs = [0.0; 14];
+    with_cx(|cx| {
+        for _ in 0..2 {
+            component
+                .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
+                .unwrap();
+            std::mem::swap(&mut old, &mut candidate);
+        }
+        let allocations = measure_allocs(&mut || {
+            for _ in 0..12 {
+                component
+                    .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
+                    .unwrap();
+                std::mem::swap(&mut old, &mut candidate);
+            }
+        });
+        assert_eq!(
+            allocations, 0,
+            "moving ground must reuse its matrices and row-ratio buffers"
+        );
+        assert!(old.position_world[2] < -0.85);
+
+        let mut encoded = Vec::new();
+        assert!(component.encode_state(&old, &mut encoded));
+        let decoded = component.decode_state(&encoded).unwrap();
+        assert_eq!(old, decoded);
+        let mut replay_candidate = decoded.clone();
+        let mut replay_outputs = [0.0; 14];
+        component
+            .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
+            .unwrap();
+        component
+            .propose(
+                &decoded,
+                0.02,
+                &inputs,
+                &mut replay_candidate,
+                &mut replay_outputs,
+                cx,
+            )
+            .unwrap();
+        assert_eq!(outputs.map(f64::to_bits), replay_outputs.map(f64::to_bits));
+        assert_eq!(candidate, replay_candidate);
+
+        let mut below = old.clone();
+        below.position_world[2] = 0.1;
+        let below_before = below.clone();
+        let candidate_before = candidate.clone();
+        let mut refused_outputs = [12345.0; 14];
+        let refusal = component
+            .propose(
+                &below,
+                0.02,
+                &inputs,
+                &mut candidate,
+                &mut refused_outputs,
+                cx,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(refusal, LiftingSurfaceError::Wing(ref error) if error.code == "aircraft-below-ground")
+        );
+        assert_eq!(below, below_before);
+        assert_eq!(candidate, candidate_before);
+        assert_eq!(refused_outputs, [12345.0; 14]);
+        component
+            .propose(
+                &old,
+                0.02,
+                &inputs,
+                &mut candidate,
+                &mut refused_outputs,
+                cx,
+            )
+            .unwrap();
+        assert_eq!(
+            refused_outputs.map(f64::to_bits),
+            replay_outputs.map(f64::to_bits)
+        );
+        assert_eq!(candidate, replay_candidate);
+    });
+}
+
+#[test]
+fn world_ground_start_pose_sampling_has_first_order_impulse_convergence() {
+    let total_time = 0.8;
+    let initial_height = 0.4;
+    let inputs = [-16.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 288.15];
+    with_cx(|cx| {
+        // Independent fixed-plane solves integrated by composite Simpson quadrature.
+        // The prescribed climb has height h(t) = initial_height + t exactly.
+        let quadrature_intervals = 64;
+        let mut reference_impulse = 0.0;
+        for i in 0..=quadrature_intervals {
+            let t = total_time * i as f64 / quadrature_intervals as f64;
+            let body = ground_wing(
+                GroundFrame::Body,
+                GroundPlane::horizontal(initial_height + t, 0.0, 0.0),
+                [0.0; 3],
+            );
+            let state = body
+                .initial_state([0.0; 3], [1.0, 0.0, 0.0, 0.0], None)
+                .unwrap();
+            let mut outputs = [0.0; 14];
+            body.propose(&state, 0.0, &inputs, &mut state.clone(), &mut outputs, cx)
+                .unwrap();
+            let weight = if i == 0 || i == quadrature_intervals {
+                1.0
+            } else if i % 2 == 0 {
+                2.0
+            } else {
+                4.0
+            };
+            reference_impulse -= weight * outputs[2];
+        }
+        reference_impulse *= total_time / (3.0 * quadrature_intervals as f64);
+
+        let component = ground_wing(
+            GroundFrame::World,
+            GroundPlane::horizontal(0.0, 0.0, 0.0),
+            [0.0; 3],
+        );
+        let mut errors = [0.0; 3];
+        for (level, steps) in [8, 16, 32].into_iter().enumerate() {
+            let dt = total_time / steps as f64;
+            let mut old = component
+                .initial_state([0.0, 0.0, -initial_height], [1.0, 0.0, 0.0, 0.0], None)
+                .unwrap();
+            let mut candidate = old.clone();
+            let mut impulse = 0.0;
+            for _ in 0..steps {
+                let mut outputs = [0.0; 14];
+                component
+                    .propose(&old, dt, &inputs, &mut candidate, &mut outputs, cx)
+                    .unwrap();
+                impulse -= outputs[2] * dt;
+                std::mem::swap(&mut old, &mut candidate);
+            }
+            assert!((old.position_world[2] + initial_height + total_time).abs() < 1.0e-12);
+            errors[level] = (impulse - reference_impulse).abs();
+        }
+        assert!(
+            errors[0] > errors[1] && errors[1] > errors[2],
+            "ground impulse must refine: {errors:?}"
+        );
+        let order = (errors[1] / errors[2]).log2();
+        assert!(
+            (0.8..1.2).contains(&order),
+            "declared first-order moving geometry: order={order}, errors={errors:?}"
+        );
+    });
 }

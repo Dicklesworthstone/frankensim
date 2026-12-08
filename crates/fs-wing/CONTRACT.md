@@ -1,5 +1,30 @@
 # fs-wing — CONTRACT
 
+## Ground fixed in world coordinates
+
+`LiftingSurfaceConfig::ground_frame = GroundFrame::World` interprets `ground`
+as a fixed world-space plane. Each window transforms it using the accepted
+shadow pose, including the offset between the body's geometry origin and CG.
+The prepared image system, chordwise circulation shares, strip downwash and
+bound-midpoint velocities refresh together. The default `GroundFrame::Body`
+retains the prescribed body-frame plane.
+
+The plane is sampled at the **start** of the window and frozen during its
+coupled solve. Moving ground geometry therefore has a first-order explicit
+time error; the existing input JVP/VJP are exact for this discretization.
+This does not claim midpoint geometry, a changing wake direction, an unsteady
+wake model or the full Wright Flyer migration. Endpoint ground crossings
+refuse through the existing image-law admission, with no clearance floor.
+Continuous collision detection remains the contact owner's responsibility.
+
+Geometry factors and row buffers belong to transient state workspaces, never
+shared mutable component state or checkpoints. A failed or cancelled refresh
+cannot become a valid cache hit; warm proposals reuse all storage. The model
+identity distinguishes the two ground frames. `lifting_surface_component`
+checks altitude and rotated-CG equivalence against fixed-plane solves, input
+tangents and their transpose, zero warm allocations through a climb, replay
+and refusal recovery, and first-order lift-impulse refinement.
+
 Bead: frankensim-wf-root-guzez.5.3.1 (E4.2-i, Wright Flyer program).
 Spec: COMPREHENSIVE_PLAN §5.2 (ROUND 6 steady state). Conventions:
 frame-conventions-v1 (frd body axes).
