@@ -1,8 +1,9 @@
 //! Source-bound thin material shear layers on the original simultaneous owner.
 //!
 //! The constitutive owner is fs-tribo's midpoint elastic/viscoplastic simple-shear
-//! return map. This adapter supplies the actual held-force body compliance,
-//! retains the material claims and publishes history with the original network.
+//! return map. This adapter supplies the bank's endpoint or displacement
+//! compliance, retains the material claims and publishes history with the
+//! original network.
 //! An admitted static residual at these ports acts in series with the film:
 //! only the slip left after G delta_F enters its constitutive history. The
 //! original residual owner retains its own energy and numerical dissipation.
@@ -150,8 +151,8 @@ impl MaterialShearLayer {
             traction.abs(),
             config.maximum_force_n,
         )?;
-        // Re-evaluate the constitutive owner on the ACTUAL shared endpoint,
-        // with zero body compliance because the body motion is now known.
+        // Re-evaluate on the accepted slip coordinate with zero body
+        // compliance because the body motion is now known.
         let step = self.trial(slip, 0.0, normal, dt, config)?;
         let residual = finite(traction - step.traction_n[0])?;
         let tolerance = scalar::force_tolerance(config, traction, step.traction_n[0])?;

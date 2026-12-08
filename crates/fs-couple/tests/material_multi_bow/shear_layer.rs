@@ -131,8 +131,10 @@ fn layer_material_swap_changes_shared_instrument_pressure_and_keeps_physical_ene
         assert_eq!(a.source().body_surfaces().len(), 2);
         assert_eq!(a.bow_shear_layer(0).unwrap().temperature_kelvin(), 293.15);
         assert!(a.bow_shear_layer(1).is_none());
+        let dt = a.system().sample_period_s();
         let zero = vec![0.0; a.system().mode_count()];
         let (mut pressure_difference, mut traction_difference, mut heat) = (0.0, 0.0, 0.0);
+        let mut absolute_declared = 0.0;
         for _ in 0..256 {
             let drives = [drive(0.001, 0.1), drive(0.0, 0.0)];
             let fa = a.step(&zero, &drives).unwrap().clone();
@@ -145,12 +147,27 @@ fn layer_material_swap_changes_shared_instrument_pressure_and_keeps_physical_ene
                 assert_eq!(port.dissipation_j, layer.dissipated_j);
                 assert!(layer.dissipated_j >= 0.0 && layer.stored_energy_j >= 0.0);
                 assert_eq!(frame.shear_layer_energy_j, layer.stored_energy_j);
+                let line_slip = dt * port.end_slip_speed_m_s.expect("layer uses endpoint slip");
+                assert!(frame.ports[1].end_slip_speed_m_s.is_some());
                 assert!(
                     (layer.stored_change_j + layer.dissipated_j
+                        - port.traction_n * line_slip)
+                        .abs()
+                        <= frame.energy_tolerance_j
+                );
+                assert!(
+                    (port.declared_slip_work_j
+                        - port.traction_n * (port.slip_distance_m - line_slip))
+                        .abs()
+                        <= frame.energy_tolerance_j
+                );
+                assert!(
+                    (layer.stored_change_j + layer.dissipated_j + port.declared_slip_work_j
                         - port.traction_n * port.slip_distance_m)
                         .abs()
                         <= frame.energy_tolerance_j
                 );
+                absolute_declared += port.declared_slip_work_j.abs();
                 assert!(frame.ports[1].shear_layer.is_none());
             }
             heat += fa.ports[0].dissipation_j;
@@ -158,6 +175,7 @@ fn layer_material_swap_changes_shared_instrument_pressure_and_keeps_physical_ene
             traction_difference += (fa.ports[0].traction_n - fb.ports[0].traction_n).abs();
         }
         assert!(heat > 0.0 && traction_difference > 1e-10 && pressure_difference > 1e-12);
+        assert!(absolute_declared > 0.0);
         assert!(
             a.system().components()[1]
                 .states()
@@ -239,6 +257,8 @@ fn material_layer_and_series_hair_share_one_compliance_and_energy_transaction() 
                 .clone();
             assert!(f.energy_residual_j.abs() <= f.energy_tolerance_j);
             assert!(f.ports[0].shear_layer.is_some());
+            assert!(f.ports.iter().all(|p| p.end_slip_speed_m_s.is_none()));
+            assert_eq!(f.ports[0].declared_slip_work_j, 0.0);
             work += f.drive_work_j;
             losses += f.network_dissipation_j + f.friction_dissipation_j;
             assert!((system.total_energy_j().unwrap() + losses - work).abs() < 2e-10);
