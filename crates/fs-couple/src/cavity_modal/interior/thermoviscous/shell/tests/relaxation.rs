@@ -8,6 +8,9 @@ use crate::shear_shell::constant_loss::relaxation::{
 };
 use fs_material::coating::ResolvedCoating;
 
+const RELAXATION_BAND_HZ: [f64; 2] = [100.0, 10_000.0];
+const FILM_BAND_RAD_S: [f64; 2] = [500.0, 100_000.0];
+
 fn film() -> ResolvedCoating {
     // A manufactured one-arm Zener source. Its relaxation time is the exact
     // midpoint of the original one-arm lowering ladder, so this test needs no
@@ -22,7 +25,7 @@ fn film() -> ResolvedCoating {
         (
             "varnish_tau",
             Dims([0, 0, 1, 0, 0, 0]),
-            1.0 / 1e7_f64.sqrt(),
+            1.0 / (FILM_BAND_RAD_S[0] * FILM_BAND_RAD_S[1]).sqrt(),
         ),
     ] {
         properties
@@ -31,7 +34,7 @@ fn film() -> ResolvedCoating {
                 value: PropertyValue::Scalar { value, dims },
                 validity: ValidityDomain::unconstrained()
                     .with("T", 293.15, 293.15)
-                    .with("omega", 100.0, 100_000.0),
+                    .with("omega", FILM_BAND_RAD_S[0], FILM_BAND_RAD_S[1]),
                 uncertainty: UncertaintyModel::Unstated,
                 interpolation: InterpolationPolicy::ConstantWithinValidity,
                 observations: vec![],
@@ -159,7 +162,7 @@ fn source_coating_and_substrate_histories_match_native_motion_and_preload_heat()
             .is_empty()
     );
     let source = assembly(&image, &mesh, &positions)
-        .bind_gas(gas(), BAND, &gate)
+        .bind_gas(gas(), RELAXATION_BAND_HZ, &gate)
         .unwrap();
     let actual = source.interior().inner();
     assert_eq!(
@@ -276,10 +279,10 @@ fn signed_material_histories_preserve_relabelled_physical_response() {
     let relabelled = memory_image([3, 0, 4, 1, 2], true, true);
     let (mesh, positions) = fluid([0, 1, 2, 3, 4, 5]);
     let a = assembly(&original, &mesh, &positions)
-        .bind_gas(gas(), BAND, &gate)
+        .bind_gas(gas(), RELAXATION_BAND_HZ, &gate)
         .unwrap();
     let b = assembly(&relabelled, &mesh, &positions)
-        .bind_gas(gas(), BAND, &gate)
+        .bind_gas(gas(), RELAXATION_BAND_HZ, &gate)
         .unwrap();
     let (first, _) = response(&a, &gate);
     let (second, _) = response(&b, &gate);
@@ -323,19 +326,22 @@ fn source_memory_support_and_complete_resource_limits_remain_authoritative() {
             Err(ShellWallError::Budget { .. })
         ));
     }
-    // 1 Hz is admitted by substrate/interface data, but not by this film's
-    // explicit 100 rad/s lower support. A passive continuation does not widen it.
-    assert!(
-        assembly(&image, &mesh, &positions)
-            .bind_gas(gas(), [1.0, 1000.0], &gate)
-            .is_err()
-    );
+    // 60 Hz is above the substrate fit's 50 Hz floor and below the film's
+    // lower support. A passive continuation does not widen either source.
+    let below_film = [60.0, 1000.0];
+    assert!(matches!(
+        assembly(&image, &mesh, &positions).bind_gas(gas(), below_film, &gate),
+        Err(ShellWallError::Invalid("drive band exceeds original shell material, interface or memory-fit support"))
+    ));
     let slice = memory_image([0, 1, 2, 3, 4], true, false);
     assert!(build(&slice, controls()).is_err());
     let substrate_only = memory_image([0, 1, 2, 3, 4], false, false);
     let source = assembly(&substrate_only, &mesh, &positions)
-        .bind_gas(gas(), BAND, &gate)
+        .bind_gas(gas(), below_film, &gate)
         .unwrap();
+    assert!(assembly(&substrate_only, &mesh, &positions)
+        .bind_gas(gas(), [1.0, 1000.0], &gate)
+        .is_err());
     assert_eq!(
         source
             .interior()
