@@ -437,7 +437,7 @@
           "ref": "examples/assemblies/summary-receipt.json"
         }
       ],
-      "notes": "L1: not yet verified as one whole-repository program across every legacy fs-couple tree. The shared composition kernel (fs-ports/fs-system/fs-fsim/fs-runtime) and no-mock E2E assembly gallery (scripts/e2e/assemblies.sh -> examples/assemblies/summary-receipt.json, 19 gallery families covering slices A-E, L4 laminar CHT fin, pure-data file additions, replay-audit, resume, and 8 refusal drills) are green at Estimate-only authority; remaining legacy fs-couple family migrations continue under epic frankensim-rc-1109-root-3gc12."
+      "notes": "L1: not yet verified as one whole-repository program across every legacy fs-couple tree. The shared composition kernel (fs-ports/fs-system/fs-fsim/fs-runtime) and no-mock E2E assembly gallery (scripts/e2e/assemblies.sh -> examples/assemblies/summary-receipt.json, 22 assembly suites covering slices A-E, L4 laminar CHT fin, pure-data file additions, replay-audit, resume, and 10 refusal drills) are green at Estimate-only authority; remaining legacy fs-couple family migrations continue under epic frankensim-rc-1109-root-3gc12."
     },
     {
       "id": "instruments.bowed-strings",

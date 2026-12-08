@@ -893,14 +893,10 @@ fn world_ground_reuses_moving_workspace_and_replays_after_refusal() {
     let inputs = [-16.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 288.15];
     let mut outputs = [0.0; 14];
     with_cx(|cx| {
-        for _ in 0..2 {
-            component
-                .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
-                .unwrap();
-            std::mem::swap(&mut old, &mut candidate);
-        }
+        // First step writes into `old.clone()`'s workspace and second into `initial_state`'s:
+        // neither cold path may allocate on its first `propose`.
         let allocations = measure_allocs(&mut || {
-            for _ in 0..12 {
+            for _ in 0..14 {
                 component
                     .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
                     .unwrap();
@@ -909,31 +905,54 @@ fn world_ground_reuses_moving_workspace_and_replays_after_refusal() {
         });
         assert_eq!(
             allocations, 0,
-            "moving ground must reuse its matrices and row-ratio buffers"
+            "moving ground must pre-size and reuse its matrices and row-ratio buffers from step 1"
         );
         assert!(old.position_world[2] < -0.85);
 
         let mut encoded = Vec::new();
         assert!(component.encode_state(&old, &mut encoded));
-        let decoded = component.decode_state(&encoded).unwrap();
+        let mut decoded = component.decode_state(&encoded).unwrap();
         assert_eq!(old, decoded);
         let mut replay_candidate = decoded.clone();
         let mut replay_outputs = [0.0; 14];
         component
             .propose(&old, 0.02, &inputs, &mut candidate, &mut outputs, cx)
             .unwrap();
-        component
-            .propose(
-                &decoded,
-                0.02,
-                &inputs,
-                &mut replay_candidate,
-                &mut replay_outputs,
-                cx,
-            )
-            .unwrap();
+        let replay_allocs_cloned = measure_allocs(&mut || {
+            component
+                .propose(
+                    &decoded,
+                    0.02,
+                    &inputs,
+                    &mut replay_candidate,
+                    &mut replay_outputs,
+                    cx,
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            replay_allocs_cloned, 0,
+            "first propose after decode_state().clone() must not allocate"
+        );
         assert_eq!(outputs.map(f64::to_bits), replay_outputs.map(f64::to_bits));
         assert_eq!(candidate, replay_candidate);
+        let mut replay_outputs_step2 = [0.0; 14];
+        let replay_allocs_decoded = measure_allocs(&mut || {
+            component
+                .propose(
+                    &replay_candidate,
+                    0.02,
+                    &inputs,
+                    &mut decoded,
+                    &mut replay_outputs_step2,
+                    cx,
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            replay_allocs_decoded, 0,
+            "first propose into decoded state's workspace must not allocate"
+        );
 
         let mut below = old.clone();
         below.position_world[2] = 0.1;
