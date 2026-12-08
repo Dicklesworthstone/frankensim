@@ -193,6 +193,13 @@ impl<R: RotorInput> RotorComponent<R> {
     ) -> Result<Self, RotorComponentError> {
         let geom = input.geometry();
         geom.admit()?;
+        if let Some(r_hub) = input.hub_radius_ratio()
+            && !(r_hub.is_finite() && r_hub >= 0.0 && r_hub < geom.stations[0].r_over_r)
+        {
+            return Err(RotorComponentError::Invalid(
+                "hub_radius_ratio must be finite, nonnegative, and strictly below first station r/R",
+            ));
+        }
         let inflow = UniformAxialInflow::new(geom.radius_m, density_kg_m3)?;
         let ports = build_ports()?;
         Ok(Self {
@@ -237,6 +244,29 @@ impl<R: RotorInput> RotorComponent<R> {
         self.mode
     }
 
+    #[inline]
+    fn root_radius_ratio(&self) -> f64 {
+        self.input
+            .hub_radius_ratio()
+            .unwrap_or_else(|| self.input.geometry().stations[0].r_over_r * 0.8)
+    }
+
+    #[inline]
+    fn station_width_m(&self, index: usize) -> f64 {
+        let rotor = self.input.geometry();
+        if index == 0 {
+            let low = self.root_radius_ratio();
+            let high = if rotor.stations.len() == 1 {
+                1.0
+            } else {
+                (rotor.stations[0].r_over_r + rotor.stations[1].r_over_r) / 2.0
+            };
+            (high - low) * rotor.radius_m
+        } else {
+            rotor.station_width_m(index)
+        }
+    }
+
     /// Integrate blade-element `(thrust_n, torque_nm)` at a uniform induced velocity without
     /// heap allocation, calling `StationProblem::blade_loads` directly.
     fn eval_uniform_loads(
@@ -247,7 +277,7 @@ impl<R: RotorInput> RotorComponent<R> {
     ) -> Result<(f64, f64), RotorComponentError> {
         let rotor = self.input.geometry();
         let rho = self.inflow.density_kg_m3();
-        let root_radius = rotor.stations[0].r_over_r * 0.8 * rotor.radius_m;
+        let root_radius = self.root_radius_ratio() * rotor.radius_m;
         let mut thrust_n = 0.0_f64;
         let mut torque_nm = 0.0_f64;
         for (index, station) in rotor.stations.iter().enumerate() {
@@ -263,7 +293,7 @@ impl<R: RotorInput> RotorComponent<R> {
                 root_radius,
             }
             .blade_loads(v_induced)?;
-            let width = rotor.station_width_m(index);
+            let width = self.station_width_m(index);
             thrust_n += loads.thrust * width;
             torque_nm += loads.torque * width;
         }
@@ -479,7 +509,7 @@ impl<R: RotorInput> RotorComponent<R> {
         }
         let rotor = self.input.geometry();
         let rho = self.inflow.density_kg_m3();
-        let root_radius = rotor.stations[0].r_over_r * 0.8 * rotor.radius_m;
+        let root_radius = self.root_radius_ratio() * rotor.radius_m;
         let mut warm = 0.1 * v_rel.max(1.0);
         let mut thrust_n = 0.0_f64;
         let mut torque_nm = 0.0_f64;
@@ -500,7 +530,7 @@ impl<R: RotorInput> RotorComponent<R> {
             };
             let (sample, _) = problem.solve(warm)?;
             warm = sample.w;
-            let width = rotor.station_width_m(index);
+            let width = self.station_width_m(index);
             thrust_n += sample.thrust * width;
             torque_nm += sample.torque * width;
             w_weighted += sample.w * width;

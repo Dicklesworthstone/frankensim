@@ -33,6 +33,14 @@ pub trait RotorInput {
         density_kg_m3: f64,
         relative_speed_mps: f64,
     ) -> Result<(f64, f64), fs_airfoil::Refusal>;
+
+    /// Optional explicit hub-radius ratio `r_hub / R` in `[0, stations[0].r_over_r)`.
+    ///
+    /// When `None` (default), callers preserve legacy `0.8 * stations[0].r_over_r`
+    /// root placement bit-for-bit.
+    fn hub_radius_ratio(&self) -> Option<f64> {
+        None
+    }
 }
 
 impl RotorInput for Rotor {

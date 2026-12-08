@@ -176,6 +176,10 @@ impl IndependentNaca0012 {
 
     fn eval_slices(slices: &[(f64, Vec<(f64, f64)>)], alpha_abs: f64, re: f64) -> f64 {
         assert!(
+            alpha_abs.is_finite() && (0.0..=PI).contains(&alpha_abs),
+            "|alpha|={alpha_abs} outside [0, pi]"
+        );
+        assert!(
             re >= slices[0].0 && re <= slices[slices.len() - 1].0,
             "Re={re} outside table"
         );
@@ -651,11 +655,20 @@ fn rotor_spinup_bearing_emergence_steady_quadrature_riccati_heating_thrust_ledge
         mu_oil_f < mu_oil_0 * 0.95,
         "expected >5% oil viscosity drop: mu0={mu_oil_0:.6}, muf={mu_oil_f:.6}"
     );
+    // Solve exact cold-oil fixed point `cold_c * w + Q_aero_ss(w) = Q_DRIVE_NM` via bisection
+    // (including Reynolds dependence of Q_aero_ss(w) at the cold steady speed).
     let cold_c = couette_geom * mu_oil_0;
-    let (_, _, q_cold) = independent_steady_hover(&polar, rho_air, mu_air, omega_f);
-    let k_cold = q_cold / (omega_f * omega_f);
-    let omega_ss_cold =
-        (-cold_c + (cold_c * cold_c + 4.0 * k_cold * Q_DRIVE_NM).sqrt()) / (2.0 * k_cold);
+    let (mut w_lo, mut w_hi) = (45.0_f64, 300.0_f64);
+    for _ in 0..70 {
+        let w_m = 0.5 * (w_lo + w_hi);
+        let (_, _, q_m) = independent_steady_hover(&polar, rho_air, mu_air, w_m);
+        if cold_c * w_m + q_m < Q_DRIVE_NM {
+            w_lo = w_m;
+        } else {
+            w_hi = w_m;
+        }
+    }
+    let omega_ss_cold = 0.5 * (w_lo + w_hi);
     assert!(
         omega_f > omega_ss_cold,
         "oil heating must push Omega_f={omega_f:.4} strictly above cold equilibrium {omega_ss_cold:.4}"
@@ -785,7 +798,7 @@ fn rotor_spinup_bearing_bitwise_replay_and_low_reynolds_refusal() {
         assert_eq!(last1[k].to_bits(), last2[k].to_bits(), "lane {k} differed");
     }
 
-    // Starting from rest (0 rad/s) or below Re = 10^4 (5 rad/s) must refuse cleanly.
+    // Starting from rest (0 rad/s) or below Re = 10^4 (5 rad/s) must refuse on section/Re domain.
     for low_omega in ["0rad/s", "5rad/s"] {
         let low_src = source.replace("45rad/s", low_omega);
         assert_ne!(low_src, source);
@@ -793,8 +806,9 @@ fn rotor_spinup_bearing_bitwise_replay_and_low_reynolds_refusal() {
             .expect("low-omega lowers before step domain refusal");
         let err = rt.step(0.005).expect_err("expected Reynolds domain refusal");
         assert!(
-            !err.message.is_empty(),
-            "refusal for {low_omega} should carry a diagnostic message"
+            err.message.contains("station-section-domain")
+                || err.message.contains("admitted domain [10000"),
+            "refusal for {low_omega} should cite Reynolds/section domain, got: {err:?}"
         );
     }
 }
