@@ -75,9 +75,13 @@ fn load_glider(source_override: Option<&str>) -> (LoweredSystem, f64, f64, f64, 
 
     let mut reg = LoweringRegistry::with_kernel_defaults();
     register_owner_defaults(&mut reg);
-    let lowered = reg
+    let mut lowered = reg
         .lower(&admitted.draft, &admitted.card_store)
         .expect("lower glider_phugoid.fsim");
+    lowered.system.set_config(fs_system::SolveConfig {
+        max_iterations: 60,
+        ..fs_system::SolveConfig::default()
+    });
 
     let fuse_rec = lowered
         .receipt
@@ -265,10 +269,20 @@ fn run_glider(source_override: Option<&str>, horizon_override: Option<f64>) -> R
 
     with_cx(0x207, |cx| {
         for k in 1..=steps {
-            lowered
-                .system
-                .step(dt, cx)
-                .unwrap_or_else(|e| panic!("step {k} (t={:.3}s) refused: {e:?}", k as f64 * dt));
+            lowered.system.step(dt, cx).unwrap_or_else(|e| {
+                let st_p = *lowered.system.state::<RigidBodyState>(rb_id).unwrap();
+                let vp = st_p.linear_momentum_world().scale(1.0 / mass);
+                let lp = lowered.system.last_output(loads_port);
+                let fp = *lowered.part_ports.get(&(fuse_entity, "force".to_owned())).unwrap();
+                let tp = *lowered.part_ports.get(&(fuse_entity, "torque".to_owned())).unwrap();
+                let fo = lowered.system.last_output(fp);
+                let to = lowered.system.last_output(tp);
+                panic!(
+                    "step {k} (t={:.3}s) refused: {e:?} | prev v=({:.4},{:.4},{:.4}) L_b=({:.4e},{:.4e},{:.4e}) loads={lp:?} rb_force_out={fo:?} rb_torque_out={to:?}",
+                    k as f64 * dt, vp.x, vp.y, vp.z,
+                    st_p.angular_momentum_body().x, st_p.angular_momentum_body().y, st_p.angular_momentum_body().z
+                )
+            });
             let st = *lowered.system.state::<RigidBodyState>(rb_id).unwrap();
             let v = st.linear_momentum_world().scale(1.0 / mass);
             let obs = (lowered.observers[&fuse_entity])(&lowered.system)

@@ -1123,6 +1123,10 @@ fn lower_flight_body(
     let mut aero_cfg = LiftingSurfaceConfig::new(air.density, air.dynamic_viscosity);
     aero_cfg.cg_m = cg_fuse;
     aero_cfg.wake_dir_body = [1.0, 0.0, 0.0];
+    // Drive the inner strip-circulation fixed point two orders tighter than the
+    // kernel's default 1e-12 outer tolerance so `carried_beyond` never stalls on
+    // inner Newton termination jitter near zero-torque crossings.
+    aero_cfg.newton_tol = 1.0e-14;
     let section_model = MultiSectionPolar {
         polars,
         strip_polar,
