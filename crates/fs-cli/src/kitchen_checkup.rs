@@ -161,9 +161,12 @@ pub enum Appliance {
 
 impl Appliance {
     /// The appliance of a `kitchen-run` model.
-    #[must_use]
-    pub fn from_day(a: DayAppliance, elements: Option<usize>) -> Self {
-        match a {
+    ///
+    /// # Errors
+    /// An oven or a griddle: a checkup reads a fryer's oil or a pot's water, and has no oven or
+    /// griddle reading plan.
+    pub fn from_day(a: DayAppliance, elements: Option<usize>) -> Result<Self, String> {
+        Ok(match a {
             DayAppliance::Fryer(spec) => Self::Fryer { spec, elements },
             DayAppliance::GasHob {
                 input_hhv_w,
@@ -187,7 +190,21 @@ impl Appliance {
                 pot,
                 pan,
             },
-        }
+            DayAppliance::Oven { .. } => {
+                return Err(
+                    "a checkup reads a fryer, a gas hob or an induction hob; it has no oven \
+                     reading plan"
+                        .to_owned(),
+                );
+            }
+            DayAppliance::Griddle { .. } => {
+                return Err(
+                    "a checkup reads a fryer, a gas hob or an induction hob; it has no griddle \
+                     reading plan"
+                        .to_owned(),
+                );
+            }
+        })
     }
 
     /// Kitchen family id.
@@ -2035,7 +2052,8 @@ pub fn parse_checkup(
         return Err("spec.elements must be a whole number".to_owned());
     }
     let day = parse_appliance("spec.model", req(sm, "model", "spec")?)?;
-    let appliance = Appliance::from_day(day, elements.map(|e| e as usize));
+    let appliance = Appliance::from_day(day, elements.map(|e| e as usize))
+        .map_err(|e| format!("spec.model: {e}"))?;
     if elements.is_some() && !matches!(appliance, Appliance::Fryer { .. }) {
         return Err("spec.elements is for a fryer's heating elements".to_owned());
     }

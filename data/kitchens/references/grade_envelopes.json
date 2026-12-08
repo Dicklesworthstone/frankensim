@@ -568,7 +568,7 @@
           "convection"
         ]
       },
-      "note": "No kitchen output of this family is labelled from its grades today (GRADED_OUTPUTS lists none); declared so a future label starts from a written envelope."
+      "note": "kitchen-run's oven day (frankensim-hzfis.4.5) lends this grade to an oven model inside this envelope."
     },
     {
       "reference": "f2861-electric-combi-22kw-12-pan-convection-heavy-load",
@@ -636,7 +636,7 @@
           "convection"
         ]
       },
-      "note": "No kitchen output of this family is labelled from its grades today (GRADED_OUTPUTS lists none); declared so a future label starts from a written envelope."
+      "note": "kitchen-run's oven day (frankensim-hzfis.4.5) lends this grade to an oven model inside this envelope."
     },
     {
       "reference": "f2861-electric-combi-22kw-12-pan-steam-heavy-load",
@@ -704,7 +704,7 @@
           "steam"
         ]
       },
-      "note": "No kitchen output of this family is labelled from its grades today (GRADED_OUTPUTS lists none); declared so a future label starts from a written envelope."
+      "note": "kitchen-run's oven day runs convection mode only (frankensim-hzfis.4.5), so no kitchen output carries this steam-mode grade yet."
     },
     {
       "reference": "f1275-electric-griddle-11kw-36in-heavy-load",

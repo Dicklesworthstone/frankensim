@@ -50,8 +50,9 @@ use fs_kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::kitchen_appliance::{
     BurnerFuel, BurnerStyle, DayAppliance, DayEvent, DayPhase, DayTrace, FoodLoad, FryerSpec,
-    GRADED, HobBurner, OperatingDay, PanBase, PanMaterial, PotSpec, THERM_J, basis_at, basis_for,
-    k_to_f, run_day, with_cx,
+    GRADED, GriddleCalibration, GriddleSpec, HobBurner, OperatingDay, OvenSpec, PanBase,
+    PanMaterial, PotSpec, THERM_J, basis_at, basis_for, calibrate_convection_oven,
+    calibrate_griddle, k_to_f, run_day, with_cx,
 };
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, strings, text};
@@ -92,6 +93,8 @@ impl Model {
             DayAppliance::Fryer(_) => "commercial-deep-fryers",
             DayAppliance::GasHob { .. } => "gas-ranges-and-woks",
             DayAppliance::InductionHob { .. } => "electric-and-induction-ranges",
+            DayAppliance::Oven { .. } => "commercial-ovens-and-steamers",
+            DayAppliance::Griddle { .. } => "griddles-charbroilers-and-salamanders",
         }
     }
 
@@ -108,11 +111,15 @@ impl Model {
         }
     }
 
-    /// The set point the model holds when its day gives none (fryers); hobs hold the boil.
+    /// The set point the model holds when its day gives none (fryers, ovens, griddles); hobs
+    /// hold the boil.
     #[must_use]
     pub const fn own_setpoint_k(&self) -> Option<f64> {
         match &self.appliance {
             DayAppliance::Fryer(spec) => Some(spec.setpoint_k),
+            DayAppliance::Oven { setpoint_k, .. } | DayAppliance::Griddle { setpoint_k, .. } => {
+                Some(*setpoint_k)
+            }
             _ => None,
         }
     }
@@ -470,9 +477,10 @@ pub(crate) fn parse_model(
         "fryer" => matches!(fx.heating_source, HeatingSourceKind::ElectricResistance),
         "gas_hob" => matches!(fx.heating_source, HeatingSourceKind::GasBurner),
         "induction_hob" => matches!(fx.heating_source, HeatingSourceKind::InductionCoil),
+        "oven" | "griddle" => matches!(fx.heating_source, HeatingSourceKind::ElectricResistance),
         other => {
             return Err(format!(
-                "{p}.kind {other:?} is not fryer, gas_hob or induction_hob"
+                "{p}.kind {other:?} is not fryer, gas_hob, induction_hob, oven or griddle"
             ));
         }
     };
@@ -488,8 +496,8 @@ pub(crate) fn parse_model(
     })
 }
 
-/// The appliance a model at `p` describes (`kind` fryer, gas_hob or induction_hob), apart from
-/// the fixture it runs.
+/// The appliance a model at `p` describes (`kind` fryer, gas_hob, induction_hob, oven or
+/// griddle), apart from the fixture it runs.
 pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, String> {
     let m = obj_of(v, p)?;
     let appliance = match str_in(m, "kind", p)? {
@@ -541,13 +549,114 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
                 pan,
             }
         }
+        "oven" => parse_oven(m, p)?,
+        "griddle" => parse_griddle(m, p)?,
         other => {
             return Err(format!(
-                "{p}.kind {other:?} is not fryer, gas_hob or induction_hob"
+                "{p}.kind {other:?} is not fryer, gas_hob, induction_hob, oven or griddle"
             ));
         }
     };
     Ok(appliance)
+}
+
+/// An electric convection oven (`kind` oven): its cavity, measured element input, thermostat
+/// differential and set point, the apparent coefficient from its fan-stirred cavity to the food
+/// on its racks (fan-forced convection ovens measure 15 to 40 W/(m^2 K), Journal of Food
+/// Engineering, 2006), the full-size pans it holds and the kitchen's relative humidity. Its two
+/// hidden numbers, the conductance to the room and the heat capacity heated with the cavity air,
+/// come from a published convection idle rate and preheat, calibrated as cook-yield calibrates
+/// an ASTM record ([`calibrate_convection_oven`]). A kitchen-run oven heats by convection; a
+/// steam or combination mode is refused, not ignored.
+fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    if field(m, "mode").is_some() {
+        return Err(format!(
+            "{p}.mode: a kitchen-run oven heats by convection; its day does not model steam or \
+             combination modes"
+        ));
+    }
+    let (ua_w_k, cavity_j_k) = calibrate_convection_oven(
+        num_in(m, "idle_w", p, 1.0, 2.0e4)?,
+        num_in(m, "idle_cavity_k", p, 300.0, 600.0)?,
+        num_in(m, "idle_room_k", p, 250.0, 330.0)?,
+        num_in(m, "preheat_j", p, 1.0e3, 1.0e9)?,
+        num_in(m, "preheat_s", p, 1.0, 14_400.0)?,
+        num_in(m, "preheat_final_k", p, 300.0, 600.0)?,
+        num_in(m, "preheat_room_k", p, 250.0, 330.0)?,
+    )
+    .map_err(|e| format!("{p}: {e}"))?;
+    let spec = OvenSpec {
+        cavity_m: [
+            num_in(m, "cavity_width_m", p, 0.1, 3.0)?,
+            num_in(m, "cavity_depth_m", p, 0.1, 3.0)?,
+            num_in(m, "cavity_height_m", p, 0.1, 3.0)?,
+        ],
+        element_w: num_in(m, "input_w", p, 1.0e3, 1.0e5)?,
+        differential_k: num_in(m, "differential_k", p, 0.1, 20.0)?,
+        cavity_j_k,
+        ua_w_k,
+        food_h_w_m2_k: num_in(m, "food_h_w_m2_k", p, 5.0, 200.0)?,
+        steam: None,
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::Oven {
+        spec,
+        setpoint_k: num_in(m, "setpoint_k", p, 300.0, 600.0)?,
+        pan_capacity: num_in(m, "pan_capacity", p, 1.0, 40.0)?,
+        room_rh: num_in(m, "room_rh", p, 0.0, 1.0)?,
+    })
+}
+
+/// An electric griddle (`kind` griddle): its plate (width, depth, thickness, conductivity,
+/// density, specific heat and cooking-surface emissivity), its zones, measured input, thermostat
+/// differential and set point, the contact conductance between plate and food, and the kitchen's
+/// relative humidity. Its two hidden numbers, the chassis conductance and the heat capacity
+/// clamped under the plate, come from a published idle rate and preheat at the test site's
+/// pressure (`test_p_pa`), calibrated as the F1275 grade calibrates its record
+/// ([`calibrate_griddle`], preheats stepped at 1 s).
+fn parse_griddle(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    let zones = whole_in(m, "zones", p, 1.0, 12.0)?;
+    let base = GriddleSpec {
+        plate_m: [
+            num_in(m, "plate_width_m", p, 0.1, 5.0)?,
+            num_in(m, "plate_depth_m", p, 0.1, 5.0)?,
+        ],
+        thickness_m: num_in(m, "thickness_m", p, 1.0e-3, 0.1)?,
+        plate_k_w_m_k: num_in(m, "plate_k_w_m_k", p, 1.0, 500.0)?,
+        plate_rho_kg_m3: num_in(m, "plate_rho_kg_m3", p, 1_000.0, 20_000.0)?,
+        plate_cp_j_kg_k: num_in(m, "plate_cp_j_kg_k", p, 100.0, 2_000.0)?,
+        emissivity: num_in(m, "emissivity", p, 0.01, 1.0)?,
+        zones: zones as usize,
+        zone_w: num_in(m, "input_w", p, 1.0e3, 1.0e5)? / zones,
+        differential_k: num_in(m, "differential_k", p, 0.1, 20.0)?,
+        attached_j_k_m2: 0.0,
+        chassis_w_m2_k: 0.0,
+    };
+    base.validate().map_err(|e| format!("{p}: {e}"))?;
+    let calibration = GriddleCalibration {
+        idle_room_k: num_in(m, "idle_room_k", p, 250.0, 330.0)?,
+        idle_surface_k: num_in(m, "idle_surface_k", p, 300.0, 600.0)?,
+        idle_w: num_in(m, "idle_w", p, 1.0, 5.0e4)?,
+        preheat_room_k: num_in(m, "preheat_room_k", p, 250.0, 330.0)?,
+        ready_k: num_in(m, "preheat_ready_k", p, 300.0, 600.0)?,
+        preheat_s: num_in(m, "preheat_s", p, 1.0, 14_400.0)?,
+        preheat_j: num_in(m, "preheat_j", p, 1.0e3, 1.0e9)?,
+    };
+    let test_p_pa = num_in(m, "test_p_pa", p, 5.0e4, 1.2e5)?;
+    let (chassis_w_m2_k, attached_j_k_m2) =
+        calibrate_griddle(&base, test_p_pa, &calibration, 1.0).map_err(|e| format!("{p}: {e}"))?;
+    let spec = GriddleSpec {
+        attached_j_k_m2,
+        chassis_w_m2_k,
+        ..base
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::Griddle {
+        spec,
+        setpoint_k: num_in(m, "setpoint_k", p, 300.0, 600.0)?,
+        contact_w_m2_k: num_in(m, "contact_w_m2_k", p, 10.0, 1.0e4)?,
+        room_rh: num_in(m, "room_rh", p, 0.0, 1.0)?,
+    })
 }
 
 /// A gas hob's burner: `burner` (`open_top`, `sealed` or `infrared`) and `fuel` (`natural_gas`
@@ -665,13 +774,62 @@ fn parse_load(
     cards: &mut BTreeMap<String, FoodCard>,
     card_dir: &Path,
 ) -> Result<FoodLoad, String> {
+    parse_load_into(v, p, cards, card_dir, LoadPlace::Basket)
+}
+
+/// Where a model's food loads go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadPlace {
+    /// A fryer's baskets: `basket` required.
+    Basket,
+    /// An oven's racks.
+    Racks,
+    /// A griddle's plate: the food a one-sided slab, its floor on the plate.
+    Plate,
+}
+
+/// A food load at `p`: into a fryer's basket (`basket` required), onto an oven's racks or onto a
+/// griddle's plate (`basket` refused; a griddle's food a one-sided slab).
+fn parse_load_into(
+    v: &JsonValue,
+    p: &str,
+    cards: &mut BTreeMap<String, FoodCard>,
+    card_dir: &Path,
+    place: LoadPlace,
+) -> Result<FoodLoad, String> {
     let m = obj_of(v, p)?;
     refuse_fry_h(m, p)?;
+    let basket = match place {
+        LoadPlace::Basket => whole_in(m, "basket", p, 0.0, 16.0)? as usize,
+        LoadPlace::Racks | LoadPlace::Plate if field(m, "basket").is_some() => {
+            let where_ = if place == LoadPlace::Racks {
+                "an oven load goes on its racks"
+            } else {
+                "a griddle load goes on its plate"
+            };
+            return Err(format!("{p}.basket: {where_}, not in a basket"));
+        }
+        LoadPlace::Racks | LoadPlace::Plate => 0,
+    };
     let food = parse_food(req(m, "food", p)?, &format!("{p}.food"), cards, card_dir)?;
+    if place == LoadPlace::Plate
+        && !matches!(
+            food.geometry,
+            FoodGeometry::Slab {
+                both_faces: false,
+                ..
+            }
+        )
+    {
+        return Err(format!(
+            "{p}.food.geometry: a griddle load is a one-sided slab (shape slab, both_faces \
+             false), its floor on the plate"
+        ));
+    }
     Ok(FoodLoad {
         at_s: num_in(m, "at_s", p, 0.0, DAY_S)?,
         duration_s: num_in(m, "duration_s", p, 1.0, DAY_S)?,
-        basket: whole_in(m, "basket", p, 0.0, 16.0)? as usize,
+        basket,
         food,
         mass_kg: num_in(m, "mass_kg", p, 1.0e-3, 50.0)?,
         t0_k: num_in(m, "t0_k", p, 200.0, 400.0)?,
@@ -709,14 +867,24 @@ fn parse_day(
     let on = time_pairs(Some(req(m, "on", p)?), &format!("{p}.on"))?;
     let loads = match field(m, "loads") {
         None => Vec::new(),
+        Some(JsonValue::Array(items)) if items.is_empty() => Vec::new(),
         Some(JsonValue::Array(items)) => {
-            if !items.is_empty() && !matches!(model.appliance, DayAppliance::Fryer(_)) {
-                return Err(format!("{p}.loads: only a fryer takes food loads"));
-            }
+            let place = match model.appliance {
+                DayAppliance::Fryer(_) => LoadPlace::Basket,
+                DayAppliance::Oven { .. } => LoadPlace::Racks,
+                DayAppliance::Griddle { .. } => LoadPlace::Plate,
+                _ => {
+                    return Err(format!(
+                        "{p}.loads: only a fryer, an oven or a griddle takes food loads"
+                    ));
+                }
+            };
             items
                 .iter()
                 .enumerate()
-                .map(|(i, l)| parse_load(l, &format!("{p}.loads[{i}]"), cx.cards, cx.card_dir))
+                .map(|(i, l)| {
+                    parse_load_into(l, &format!("{p}.loads[{i}]"), cx.cards, cx.card_dir, place)
+                })
                 .collect::<Result<Vec<_>, _>>()?
         }
         Some(_) => return Err(format!("{p}.loads must be an array")),
@@ -1073,7 +1241,15 @@ fn run_model(model: &Model, day: &OperatingDay) -> Result<DayTrace, String> {
     with_cx(SEED, |cx| run_day(&model.appliance, day, cx))
 }
 
-fn model_series(id: &str, model: &Model, trace: DayTrace, n: usize) -> Result<FixtureDay, String> {
+/// One model's row of a day type: its series from `trace`, the run of `day`, and its basis at
+/// the point the appliance and the day's food give.
+fn model_series(
+    id: &str,
+    model: &Model,
+    day: &OperatingDay,
+    trace: DayTrace,
+    n: usize,
+) -> Result<FixtureDay, String> {
     if trace.electric_w.len() != n {
         return Err(format!(
             "{id}: the day ran {} steps, not {n}",
@@ -1085,7 +1261,7 @@ fn model_series(id: &str, model: &Model, trace: DayTrace, n: usize) -> Result<Fi
         basis: basis_at(
             "appliance-day",
             model.grade_family(),
-            &model.appliance.envelope_point(),
+            &model.appliance.day_envelope_point(day),
         ),
         electric_w: trace.electric_w.iter().map(|w| w * model.units).collect(),
         gas_w: trace.gas_w.iter().map(|w| w * model.units).collect(),
@@ -1229,9 +1405,9 @@ pub fn run_day_type(
     let n = schedule.steps();
     let mut fixtures = Vec::new();
     for (id, model) in &schedule.models {
-        let trace = run_model(model, &schedule.day(day_type, id))
-            .map_err(|e| format!("{id} on {day_type}: {e}"))?;
-        fixtures.push(model_series(id, model, trace, n)?);
+        let day = schedule.day(day_type, id);
+        let trace = run_model(model, &day).map_err(|e| format!("{id} on {day_type}: {e}"))?;
+        fixtures.push(model_series(id, model, &day, trace, n)?);
     }
     for (id, duty) in &dt.typed {
         fixtures.push(typed_series(id, duty, schedule.step_s, n));
@@ -1637,9 +1813,9 @@ pub fn startup_card(
     let all_on_days = units
         .iter()
         .map(|u| {
-            let t = run_model(u.model, &with_first_on(&u.day, arrive))
-                .map_err(|e| format!("{} all on: {e}", u.id))?;
-            model_series(&u.id, u.model, t, n)
+            let day = with_first_on(&u.day, arrive);
+            let t = run_model(u.model, &day).map_err(|e| format!("{} all on: {e}", u.id))?;
+            model_series(&u.id, u.model, &day, t, n)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let card_ids: BTreeSet<&str> = units.iter().map(|u| u.id.as_str()).collect();
@@ -1738,8 +1914,8 @@ pub fn startup_card(
     let mut card_days = Vec::new();
     let (mut all_on_idle_kwh, mut card_idle_kwh) = (0.0, 0.0);
     for ((u, &si), all_on) in units.iter().zip(&best_s).zip(&all_on_days) {
-        let t = run_model(u.model, &with_first_on(&u.day, si))
-            .map_err(|e| format!("{} card: {e}", u.id))?;
+        let card_day = with_first_on(&u.day, si);
+        let t = run_model(u.model, &card_day).map_err(|e| format!("{} card: {e}", u.id))?;
         let ready_s = first_ready(&t)
             .ok_or_else(|| format!("{}: the card's day never comes up to temperature", u.id))?;
         if ready_s > u.ready_by + 1.0e-6 {
@@ -1757,7 +1933,7 @@ pub fn startup_card(
             .and_then(first_ready)
             .unwrap_or(u.ready_by);
         all_on_idle_kwh += energy_between(all_on, all_on_ready, u.ready_by, step);
-        let f = model_series(&u.id, u.model, t, n)?;
+        let f = model_series(&u.id, u.model, &card_day, t, n)?;
         card_idle_kwh += energy_between(&f, ready_s, u.ready_by, step);
         card_days.push(f);
         rows.push(StartupRow {
@@ -2066,7 +2242,7 @@ pub fn setback_advice(
                     .map_err(|e| format!("{id} setback on {}: {e}", r.day_type))?;
                 setback_days.push(AltDay {
                     day_type: r.day_type.clone(),
-                    fixture: model_series(id, model, t, n)?,
+                    fixture: model_series(id, model, &d, t, n)?,
                     gaps: gaps.clone(),
                 });
             }
@@ -2097,7 +2273,7 @@ pub fn setback_advice(
                             .map_err(|e| format!("{id} off on {}: {e}", r.day_type))?;
                         off_days.push(AltDay {
                             day_type: r.day_type.clone(),
-                            fixture: model_series(id, model, t, n)?,
+                            fixture: model_series(id, model, &d, t, n)?,
                             gaps: long,
                         });
                     }
@@ -3419,6 +3595,289 @@ mod tests {
             err.starts_with("loads[0].h_w_m2_k: ") && err.contains("frankensim-jm0o9.2.8"),
             "{err}"
         );
+    }
+
+    /// A five-pan electric convection oven as a kitchen-run model: its idle and preheat
+    /// calibrate its two hidden numbers, it runs a metered day, carries the oven family's grades
+    /// inside their envelope, and the start-up card switches it on in time.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn an_oven_model_calibrates_runs_its_day_and_starts_up_in_time() {
+        let n = JsonValue::Number;
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let oven_json = |extra: Vec<(&str, JsonValue)>| {
+            let mut pairs = vec![
+                ("kind", JsonValue::String("oven".to_owned())),
+                ("cavity_width_m", n(0.74)),
+                ("cavity_depth_m", n(0.56)),
+                ("cavity_height_m", n(0.51)),
+                ("input_w", n(14_000.0)),
+                ("differential_k", n(2.0)),
+                ("setpoint_k", n(f_to_k(350.0))),
+                ("food_h_w_m2_k", n(27.5)),
+                ("pan_capacity", n(5.0)),
+                ("room_rh", n(0.5)),
+                ("idle_w", n(1_500.0)),
+                ("idle_cavity_k", n(f_to_k(350.0))),
+                ("idle_room_k", n(f_to_k(75.0))),
+                ("preheat_j", n(1.6 * 3.6e6)),
+                ("preheat_s", n(13.0 * 60.0)),
+                ("preheat_final_k", n(f_to_k(340.0))),
+                ("preheat_room_k", n(f_to_k(75.0))),
+            ];
+            pairs.extend(extra);
+            obj(pairs)
+        };
+        let appliance = parse_appliance("models.oven", &oven_json(Vec::new())).expect("oven");
+        let DayAppliance::Oven { spec, .. } = &appliance else {
+            panic!("an oven model: {appliance:?}");
+        };
+        let rise = f_to_k(350.0) - f_to_k(75.0);
+        assert!(
+            (spec.ua_w_k * rise - 1_500.0).abs() < 1.0e-9,
+            "the idle calibrates the walls"
+        );
+        let model = Model {
+            appliance: appliance.clone(),
+            units: 1.0,
+        };
+        assert_eq!(model.family(), "commercial-ovens-and-steamers");
+        assert_eq!(model.own_setpoint_k(), Some(f_to_k(350.0)));
+        let day = OperatingDay {
+            horizon_s: DAY_S,
+            step_s: STEP,
+            room_k: f_to_k(75.0),
+            p_pa: 101_325.0,
+            on: vec![(6.0 * 3_600.0, 21.0 * 3_600.0)],
+            setpoints: Vec::new(),
+            settings: Vec::new(),
+            loads: Vec::new(),
+        };
+        let s = schedule(vec![("oven", model, day)]);
+        let run = run_day_type(&s, "weekday", None).expect("oven day");
+        let f = &run.fixtures[0];
+        let kwh: f64 = f.electric_w.iter().sum::<f64>() * STEP / 3.6e6;
+        let trace = f.trace.as_ref().expect("a model trace");
+        println!(
+            "case=ops-oven kwh={kwh:.3} peak_kw={:.3} preheat_kwh={:.3} idle_kwh={:.3} basis={}",
+            run.peak_kw, trace.totals.preheat_kwh, trace.totals.idle_kwh, f.basis
+        );
+        assert!(
+            f.basis.starts_with("graded") && f.basis.contains("outside"),
+            "{}",
+            f.basis
+        );
+        // A 37.2 kW roll-in lies outside both graded oven envelopes: it carries no grade.
+        let roll_in = parse_appliance("models.oven", &oven_json(vec![("input_w", n(37_200.0))]))
+            .expect("roll-in");
+        let label = basis_at(
+            "appliance-day",
+            "commercial-ovens-and-steamers",
+            &roll_in.envelope_point(),
+        );
+        assert!(
+            label.starts_with("ungraded (outside every graded envelope"),
+            "{label}"
+        );
+        assert!(
+            kwh > 15.0 * 1.4 && kwh < 15.0 * 1.6 + 3.0,
+            "15 h at about 1.5 kW: {kwh}"
+        );
+        assert!(
+            run.peak_kw > 4.5,
+            "the preheat surge sets the peak: {} kW",
+            run.peak_kw
+        );
+        let req = StartupRequest {
+            day_type: "weekday".to_owned(),
+            staff_arrive_s: 5.0 * 3_600.0,
+            ready_by: BTreeMap::from([("oven".to_owned(), 6.0 * 3_600.0)]),
+        };
+        let card = startup_card(&s, &req, &run, None).expect("card");
+        let row = &card.rows[0];
+        println!(
+            "case=ops-oven-startup on={} ready={} preheat_s={:.0}",
+            clock(row.switch_on_s),
+            clock(row.ready_s),
+            row.preheat_s
+        );
+        assert!(
+            row.ready_s <= row.ready_by_s && row.preheat_s > 60.0,
+            "{row:?}"
+        );
+        // A steam mode is refused, not ignored; an oven load in a basket too.
+        let e = parse_appliance(
+            "models.oven",
+            &oven_json(vec![("mode", JsonValue::String("steam".to_owned()))]),
+        )
+        .expect_err("steam mode");
+        assert!(e.contains("convection"), "{e}");
+        let basket = obj(vec![("basket", n(0.0))]);
+        let e = parse_load_into(
+            &basket,
+            "loads[0]",
+            &mut BTreeMap::new(),
+            Path::new("."),
+            LoadPlace::Racks,
+        )
+        .expect_err("basket");
+        assert!(e.contains("racks"), "{e}");
+    }
+
+    /// The F1275 electric griddle as a kitchen-run model, from the numbers its report and sheet
+    /// print: its idle and preheat calibrate its two hidden numbers, it runs a metered day,
+    /// carries the griddle family's grade on a day of the patties that envelope names, and the
+    /// start-up card switches it on in time.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_griddle_model_calibrates_runs_its_day_and_starts_up_in_time() {
+        let n = JsonValue::Number;
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let griddle_json = |extra: Vec<(&str, JsonValue)>| {
+            let mut pairs = vec![
+                ("kind", JsonValue::String("griddle".to_owned())),
+                ("plate_width_m", n(36.0 * 0.0254)),
+                ("plate_depth_m", n(24.0 * 0.0254)),
+                ("thickness_m", n(0.75 * 0.0254)),
+                ("plate_k_w_m_k", n(51.9)),
+                ("plate_rho_kg_m3", n(7_861.0)),
+                ("plate_cp_j_kg_k", n(460.5)),
+                ("emissivity", n(0.078)),
+                ("zones", n(3.0)),
+                ("input_w", n(11_000.0)),
+                ("differential_k", n(5.0 / 1.8)),
+                ("setpoint_k", n(f_to_k(375.0))),
+                ("contact_w_m2_k", n(300.0)),
+                ("room_rh", n(0.5)),
+                ("idle_w", n(1_500.0)),
+                ("idle_surface_k", n(f_to_k(373.0))),
+                ("idle_room_k", n(f_to_k(76.9))),
+                ("preheat_j", n(2.71 * 3.6e6)),
+                ("preheat_s", n(15.28 * 60.0)),
+                ("preheat_ready_k", n(f_to_k(350.0))),
+                ("preheat_room_k", n(f_to_k(75.9))),
+                ("test_p_pa", n(101_325.0)),
+            ];
+            pairs.extend(extra);
+            obj(pairs)
+        };
+        let appliance =
+            parse_appliance("models.griddle", &griddle_json(Vec::new())).expect("griddle");
+        let DayAppliance::Griddle { spec, .. } = &appliance else {
+            panic!("a griddle model: {appliance:?}");
+        };
+        println!(
+            "case=ops-griddle-calibration chassis_w_m2_k={:.4} attached_j_k_m2={:.1}",
+            spec.chassis_w_m2_k, spec.attached_j_k_m2
+        );
+        assert!(spec.chassis_w_m2_k > 0.0 && spec.attached_j_k_m2 > 0.0);
+        let model = Model {
+            appliance: appliance.clone(),
+            units: 1.0,
+        };
+        assert_eq!(model.family(), "griddles-charbroilers-and-salamanders");
+        assert_eq!(model.own_setpoint_k(), Some(f_to_k(375.0)));
+        let day = OperatingDay {
+            horizon_s: DAY_S,
+            step_s: STEP,
+            room_k: f_to_k(75.0),
+            p_pa: 101_325.0,
+            on: vec![(6.0 * 3_600.0, 21.0 * 3_600.0)],
+            setpoints: Vec::new(),
+            settings: Vec::new(),
+            loads: Vec::new(),
+        };
+        let s = schedule(vec![("griddle", model, day)]);
+        let run = run_day_type(&s, "weekday", None).expect("griddle day");
+        let f = &run.fixtures[0];
+        let kwh: f64 = f.electric_w.iter().sum::<f64>() * STEP / 3.6e6;
+        let trace = f.trace.as_ref().expect("a model trace");
+        println!(
+            "case=ops-griddle kwh={kwh:.3} peak_kw={:.3} preheat_kwh={:.3} idle_kwh={:.3} basis={}",
+            run.peak_kw, trace.totals.preheat_kwh, trace.totals.idle_kwh, f.basis
+        );
+        // F1275 graded a heavy load of quarter-pound patties: a day with no food on the plate
+        // carries no grade, and the same griddle on a day of those patties carries it.
+        assert!(
+            f.basis.starts_with("ungraded") && f.basis.contains("food not given"),
+            "{}",
+            f.basis
+        );
+        let griddles = "griddles-charbroilers-and-salamanders";
+        let patties = |a: &DayAppliance| {
+            a.envelope_point()
+                .category("food", "1/4 lb 80/20 beef patties")
+        };
+        let label = basis_at("appliance-day", griddles, &patties(&appliance));
+        assert!(
+            label.starts_with("graded") && label.contains("outside"),
+            "{label}"
+        );
+        // A 72 in, 24 kW griddle (twice the plate, so twice the idle and preheat energy) lies
+        // outside the F1275 envelope: it carries no grade.
+        let wide = parse_appliance(
+            "models.griddle",
+            &griddle_json(vec![
+                ("plate_width_m", n(72.0 * 0.0254)),
+                ("zones", n(6.0)),
+                ("input_w", n(24_000.0)),
+                ("idle_w", n(3_000.0)),
+                ("preheat_j", n(2.0 * 2.71 * 3.6e6)),
+            ]),
+        )
+        .expect("wide griddle");
+        let label = basis_at("appliance-day", griddles, &patties(&wide));
+        assert!(
+            label.starts_with("ungraded (outside every graded envelope")
+                && label.contains("input_w"),
+            "{label}"
+        );
+        // Calibrated to a 1.5 kW idle at a 373 F surface, it idles near that at a 375 F set point.
+        assert!(
+            kwh > 15.0 * 1.35 && kwh < 15.0 * 1.65 + 3.0,
+            "15 h at about 1.5 kW: {kwh}"
+        );
+        assert!(
+            run.peak_kw > 8.0,
+            "the 11 kW preheat sets the peak: {} kW",
+            run.peak_kw
+        );
+        let req = StartupRequest {
+            day_type: "weekday".to_owned(),
+            staff_arrive_s: 5.0 * 3_600.0,
+            ready_by: BTreeMap::from([("griddle".to_owned(), 6.5 * 3_600.0)]),
+        };
+        let card = startup_card(&s, &req, &run, None).expect("card");
+        let row = &card.rows[0];
+        println!(
+            "case=ops-griddle-startup on={} ready={} preheat_s={:.0}",
+            clock(row.switch_on_s),
+            clock(row.ready_s),
+            row.preheat_s
+        );
+        assert!(
+            row.ready_s <= row.ready_by_s && row.preheat_s > 60.0,
+            "{row:?}"
+        );
+        // A griddle load goes on the plate, a one-sided slab; an idle the plate's own surface
+        // already exceeds calibrates nothing.
+        let basket = obj(vec![("basket", n(0.0))]);
+        let e = parse_load_into(
+            &basket,
+            "loads[0]",
+            &mut BTreeMap::new(),
+            Path::new("."),
+            LoadPlace::Plate,
+        )
+        .expect_err("basket");
+        assert!(e.contains("plate"), "{e}");
+        let e = parse_appliance("models.griddle", &griddle_json(vec![("idle_w", n(100.0))]))
+            .expect_err("idle below the surface loss");
+        assert!(e.contains("cooking surface alone"), "{e}");
     }
 
     /// A pan base stated at the pot's own diameter is the graded default pan (it builds the same

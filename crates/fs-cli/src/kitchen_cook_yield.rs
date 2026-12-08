@@ -44,7 +44,8 @@ use fs_scenario::kitchen::{
 use fs_thermochem::water::if97::If97SaturationPair;
 
 use crate::kitchen_appliance::{
-    INCH_M, Oven, OvenMode, OvenSpec, SteamGenerator, basis_for, f_to_k, with_cx,
+    INCH_M, Oven, OvenMode, OvenSpec, SteamGenerator, basis_for, calibrate_convection_oven, f_to_k,
+    with_cx,
 };
 use crate::kitchen_delivery::{Piece, food_rad_h};
 use crate::kitchen_food::{
@@ -456,21 +457,15 @@ fn calibrate_oven(
         },
         _ => return Err("the record's appliance.cavity_in is not an array".to_owned()),
     };
-    let idle_room_k = f_to_k(n("idle.convection.ambient_f")?);
-    let ua_w_k = n("idle.convection.energy_rate_kw")? * 1e3
-        / (f_to_k(n("idle.convection.cavity_f")?) - idle_room_k);
-    let duration_s = n("preheat.convection.duration_min")? * 60.0;
-    let power_w = n("preheat.convection.energy_kwh")? * 3.6e6 / duration_s;
-    let rise_k =
-        f_to_k(n("preheat.convection.final_f")?) - f_to_k(n("preheat.convection.ambient_f")?);
-    if !(ua_w_k > 0.0 && rise_k > 0.0 && ua_w_k * rise_k < power_w) {
-        return Err(
-            "the convection preheat's mean power cannot hold its final temperature against the \
-             idle's wall loss"
-                .to_owned(),
-        );
-    }
-    let cavity_j_k = -duration_s * ua_w_k / (1.0 - ua_w_k * rise_k / power_w).ln();
+    let (ua_w_k, cavity_j_k) = calibrate_convection_oven(
+        n("idle.convection.energy_rate_kw")? * 1e3,
+        f_to_k(n("idle.convection.cavity_f")?),
+        f_to_k(n("idle.convection.ambient_f")?),
+        n("preheat.convection.energy_kwh")? * 3.6e6,
+        n("preheat.convection.duration_min")? * 60.0,
+        f_to_k(n("preheat.convection.final_f")?),
+        f_to_k(n("preheat.convection.ambient_f")?),
+    )?;
     let element_w = n("appliance.measured_input_kw")? * 1e3;
     let mut spec = OvenSpec {
         cavity_m,

@@ -1737,3 +1737,99 @@ fn curved_cell_nodes_sit_at_volume_centroids() {
         ]
     );
 }
+
+/// `Geometry1d::Shells` (frankensim-jm0o9.2.13). Given a sphere's own surface and volume it is
+/// that sphere, to rounding, in every geometric quantity the solver reads: cell volumes, face
+/// areas, nodes, graded grids and faces rebuilt from volumes. Given another body's surface and
+/// volume it keeps them, whatever its conduction length.
+#[test]
+fn shells_with_a_spheres_surface_and_volume_are_that_sphere() {
+    let r = 0.025;
+    let sphere = Geometry1d::Sphere { radius_m: r };
+    let shells = Geometry1d::Shells {
+        radius_m: r,
+        area_m2: 4.0 * PI * r * r,
+        volume_m3: 4.0 / 3.0 * PI * r * r * r,
+    };
+    let near = |x: f64, y: f64| (x - y).abs() <= 1.0e-12 * y.abs();
+    for (a, b) in [
+        (0.0, 0.004),
+        (0.004, 0.011),
+        (0.011, 0.025),
+        (0.0249, 0.025),
+    ] {
+        assert!(
+            near(shells.cell_volume_m3(a, b), sphere.cell_volume_m3(a, b)),
+            "cell [{a}, {b}]"
+        );
+        assert!(
+            near(shells.face_area_m2(b), sphere.face_area_m2(b)),
+            "face at {b}"
+        );
+        assert_eq!(
+            shells.node_coord_m(a, b).to_bits(),
+            sphere.node_coord_m(a, b).to_bits(),
+            "node of [{a}, {b}]"
+        );
+    }
+    assert_eq!(shells.extent_m().to_bits(), sphere.extent_m().to_bits());
+    let graded = |g: Geometry1d| g.graded_volumes(12, None, Some(5.0e-4)).expect("graded");
+    let (vs, vp) = (graded(shells), graded(sphere));
+    for (x, y) in vs.iter().zip(&vp) {
+        assert!(near(*x, *y), "graded volume {x} against {y}");
+    }
+    for (x, y) in shells
+        .face_coords_from_volumes(&vs)
+        .iter()
+        .zip(sphere.face_coords_from_volumes(&vp))
+    {
+        assert!((x - y).abs() <= 1.0e-12 * r, "face {x} against {y}");
+    }
+
+    // An equal-volume prolate spheroid's surface and volume (aspect 2.2, 25 mm equal-volume
+    // radius: surface 13.7965 r^2), on a conduction length shorter than the radius.
+    let (area, volume, length) = (13.796_5 * r * r, 4.0 / 3.0 * PI * r * r * r, 0.82 * r);
+    let body = Geometry1d::Shells {
+        radius_m: length,
+        area_m2: area,
+        volume_m3: volume,
+    };
+    body.validate().expect("a valid body");
+    let vols = body.graded_volumes(12, None, Some(5.0e-4)).expect("graded");
+    let total: f64 = vols.iter().sum();
+    assert!(
+        (total / volume - 1.0).abs() < 1.0e-12,
+        "volume {total} against {volume}"
+    );
+    let faces = body.face_coords_from_volumes(&vols);
+    assert!(
+        (faces[12] / length - 1.0).abs() < 1.0e-12,
+        "outer face at {}",
+        faces[12]
+    );
+    assert!((body.face_area_m2(faces[12]) / area - 1.0).abs() < 1.0e-12);
+    let words = |g: Geometry1d| {
+        let mut w = Vec::new();
+        g.append_identity_words(&mut w);
+        w
+    };
+    assert_ne!(
+        words(shells),
+        words(sphere),
+        "a shells body is its own identity"
+    );
+    for bad in [
+        Geometry1d::Shells {
+            radius_m: length,
+            area_m2: 0.0,
+            volume_m3: volume,
+        },
+        Geometry1d::Shells {
+            radius_m: length,
+            area_m2: area,
+            volume_m3: f64::NAN,
+        },
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?} accepted");
+    }
+}
