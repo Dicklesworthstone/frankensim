@@ -64,9 +64,11 @@ fn close(a: C64, b: C64, scale: f64) {
 
 #[test]
 fn actual_shell_source_matches_original_full_boundary_memory_solve() {
+    use super::super::open_screen::tests::{SHELL_NODAL_THICKNESS_M, shell};
+
     // G3: use the existing FE-derived shell's ACTUAL generalized eigenvectors,
     // source Hessian and finite-thickness skin, not authored frequency/shape data.
-    let shell = super::super::open_screen::tests::shell();
+    let shell = shell();
     let exterior = exterior(false);
     let damping = ModalPlateViscosity::from_psd_modal_matrix(
         vec![0.8, 0.3, 0.3, 0.7],
@@ -77,7 +79,7 @@ fn actual_shell_source_matches_original_full_boundary_memory_solve() {
     .unwrap();
     let source = BemLoadedModes::from_shell(
         &shell,
-        &[0.001; 4],
+        &SHELL_NODAL_THICKNESS_M,
         RadiationSurfaceBudget {
             max_panels: 128,
             max_panel_modes: 256,

@@ -556,6 +556,14 @@ fn cavity_and_duct_assembly_keeps_the_complete_reciprocal_body_path() {
         sample_rate_hz: 48_000,
         duration_s: 64.0 / 48_000.0,
     };
+    // The coupled cavity raises the maximum modal rate above the 48 kHz
+    // admission band. Resolve the same physical interval at 96 kHz.
+    assert!(matches!(
+        realize_assembly(&assembly),
+        Err(AcousticRealizeError::TimeResolution(_))
+    ));
+    assembly.sample_rate_hz = 96_000;
+
     let actual = realize_assembly(&assembly).unwrap();
     let gas = gas_state(assembly.ambient).unwrap();
     let mut bank = plate_bank(assembly.soundboard, &assembly.body_modes, assembly.plate).unwrap();
@@ -637,7 +645,8 @@ fn unattached_cavity_is_refused_instead_of_disappearing_from_a_moving_string() {
         contact_texture: None,
         listener: Listener { distance_m: 1.0 },
         sample_rate_hz: 48_000,
-        duration_s: 1.0 / 48_000.0,
+        // Admit the time window so the missing mechanical port is tested.
+        duration_s: 2.0 / 48_000.0,
     };
     assert!(matches!(
         realize_assembly(&assembly),

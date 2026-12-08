@@ -4,6 +4,10 @@ use fs_plate::shell::reduction::ReductionBudget;
 use fs_plate::shell::{ShellMesh, ShellSupport, assemble_shell_sections};
 use fs_plate::{ModePair, PlateSection};
 
+// The two triangles average 1.0 mm and 0.7 mm, respectively.
+pub(in crate::bem_loaded_modes) const SHELL_NODAL_THICKNESS_M: [f64; 4] =
+    [0.00085, 0.0013, 0.0004, 0.00085];
+
 pub(in crate::bem_loaded_modes) fn shell() -> ShellReduction {
     let mesh = ShellMesh::new(
         vec![
@@ -15,10 +19,17 @@ pub(in crate::bem_loaded_modes) fn shell() -> ShellReduction {
         vec![[0, 1, 3], [0, 3, 2]],
     )
     .unwrap();
-    let sections = vec![
-        PlateSection::isotropic(3.0e6, 0.3, 0.001, 1100.).unwrap(),
-        PlateSection::isotropic(3.0e6, 0.3, 0.0007, 1100.).unwrap(),
-    ];
+    let sections: Vec<_> = mesh
+        .tris
+        .iter()
+        .map(|triangle| {
+            let thickness = triangle
+                .iter()
+                .map(|&node| SHELL_NODAL_THICKNESS_M[node] / 3.0)
+                .sum();
+            PlateSection::isotropic(3.0e6, 0.3, thickness, 1100.).unwrap()
+        })
+        .collect();
     let model =
         assemble_shell_sections(&mesh, &sections, &[0, 1, 2], ShellSupport::Clamped).unwrap();
     let n = model.free;
