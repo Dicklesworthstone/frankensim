@@ -172,11 +172,13 @@ impl UniformAxialInflow {
     /// Integrate the SAME blade section force law used by `bemt_solve` at a
     /// stored, spatially uniform induction. No annular equilibrium is imposed.
     /// Prepared source tables use the actual induced section speed for Reynolds
-    /// number, together with this wake's fixed density.
+    /// number, together with this wake's fixed density. A stopped blade retains
+    /// the section law's drag and signed torque under axial throughflow; only
+    /// exactly zero local relative velocity bypasses the section-law query.
     ///
     /// # Errors
     /// Native rotor/section admission, `dynamic-inflow-invalid`, or
-    /// `dynamic-inflow-wake-domain`. Positive physical blade speed is required.
+    /// `dynamic-inflow-wake-domain`. Negative physical blade speed is refused.
     pub fn evaluate(
         self,
         input: &dyn RotorInput,
@@ -187,8 +189,10 @@ impl UniformAxialInflow {
         let rotor = input.geometry();
         rotor.admit()?;
         self.admit_flow(axial_mps, induced_mps)?;
-        if rotor.radius_m != self.radius_m || !omega_rad_s.is_finite() || omega_rad_s <= 0.0 {
-            return Err(invalid("rotor radius mismatch or nonpositive blade speed"));
+        if rotor.radius_m != self.radius_m || !omega_rad_s.is_finite() || omega_rad_s < 0.0 {
+            return Err(invalid(
+                "rotor radius mismatch or negative/nonfinite blade speed",
+            ));
         }
         let root_radius = rotor.stations[0].r_over_r * 0.8 * rotor.radius_m;
         let mut thrust_n = 0.0;

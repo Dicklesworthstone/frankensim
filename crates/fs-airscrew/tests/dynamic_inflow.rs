@@ -179,6 +179,6 @@ fn invalid_or_excessive_braking_steps_refuse_instead_of_clipping() {
         "dynamic-inflow-wake-domain"
     );
     assert!(model.step_held(0.0, 0.0, -1.0, 0.001).is_err());
-    assert!(model.evaluate(&rotor(), 6.0, 1.0, 0.0).is_err());
+    assert!(model.evaluate(&rotor(), 6.0, 1.0, -1.0).is_err());
     assert!(model.step_held(1.0, 6.0, 50.0, f64::NAN).is_err());
 }

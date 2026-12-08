@@ -237,19 +237,32 @@ fn rotor_component_conformance_zero_alloc_and_state_codec() {
             dyn_comp.propose(&dyn_state, 0.01, &[-40.0, 0.0, 0.0, 0.0], &mut next, &mut out, cx),
             Err(RotorComponentError::TemperatureOutOfDomain(_))
         ));
-        // Still air (Omega=0, V_rel=0) decays stored wake energy with zero blade loads.
+        // A stopped blade in still ambient air still sees the residual wake.
+        // It extracts that wake's energy while applying drag and shaft torque;
+        // the locked body and shaft do no mechanical work.
         let decay = dyn_comp
-            .propose(&dyn_state, 0.05, &[0.0, 0.0, 0.0, T_AMB_K], &mut next, &mut out, cx)
+            .propose(
+                &dyn_state,
+                0.05,
+                &[0.0, 0.0, 0.0, T_AMB_K],
+                &mut next,
+                &mut out,
+                cx,
+            )
             .expect("still-air wake decay must succeed");
         let fs_ports::component::Proposal::Step(rcpt) = decay else {
             panic!("expected accepted decay step");
         };
         assert!(next.induced_mps >= 0.0 && next.induced_mps < dyn_state.induced_mps);
-        assert_eq!(out[0], 0.0);
-        assert_eq!(out[1], 0.0);
-        assert_eq!(out[2], 0.0);
+        assert!(
+            out[0] > 0.0,
+            "residual wake must exert windmilling shaft torque"
+        );
+        assert!(out[1] < 0.0, "stopped blades must oppose the residual wake");
+        assert_eq!(out[2], -out[1]);
         assert!(rcpt.stored_change_j < 0.0);
         assert!((rcpt.dissipated_j + rcpt.stored_change_j).abs() < 1.0e-12);
+        assert!((-out[3] * 0.05 - rcpt.dissipated_j).abs() < 1.0e-12);
     });
 }
 
@@ -788,4 +801,153 @@ fn stopped_rotor_in_axial_flow_gives_exact_drag_startup_torque_and_continuity() 
             "high-solidity dynamic stopped rotor exceeding a=0.4 must refuse"
         );
     });
+}
+
+#[test]
+fn stopped_rotor_drag_and_windmilling_torque_conform_with_closed_work_in_both_modes() {
+    let v_rel = 6.0_f64;
+    let dt = 0.02;
+    let old = RotorInflowState::default();
+    let stale = RotorInflowState::new(1.5);
+    let inputs = [0.0, -4.0, 2.0, T_AMB_K];
+
+    for mode in [RotorInflowMode::DynamicInflow, RotorInflowMode::QuasiSteady] {
+        let comp = RotorComponent::new(sample_rotor(), RHO, mode).unwrap();
+        with_cx(|cx| {
+            let case = Case {
+                state: &old,
+                stale: &stale,
+                dt_s: dt,
+                inputs: &inputs,
+            };
+            check_component(&comp, &case, cx).expect("stopped rotor must conform");
+            check_zero_alloc_propose(&comp, &case, 2, 5, |f| allocations_of(f), cx)
+                .expect("stopped rotor must keep zero warm allocations");
+
+            let mut next = stale;
+            let mut out = [f64::NAN; 7];
+            let proposal = comp
+                .propose(&old, dt, &inputs, &mut next, &mut out, cx)
+                .unwrap();
+            let fs_ports::component::Proposal::Step(receipt) = proposal else {
+                panic!("stopped rotor must accept the proposed step");
+            };
+            assert!(out.iter().all(|value| value.is_finite()));
+            assert!(
+                out[4] < 0.0,
+                "stopped blades must oppose axial flow: {out:?}"
+            );
+            assert!(
+                out[5] < 0.0,
+                "pitched blades must exert a windmilling torque: {out:?}"
+            );
+            assert_eq!(out[0], -out[5]);
+            assert_eq!(out[1], out[4]);
+            assert_eq!(out[2], -out[4]);
+            assert!(out[6] < 0.0 && out[6] >= -0.4 * v_rel);
+
+            // The locked shaft does no work, even though its aerodynamic
+            // torque is nonzero. The incident air supplies drag work, wake
+            // kinetic energy and heat through the existing physical ports.
+            let work_j = dt * (out[0] * inputs[0] + out[1] * inputs[1] + out[2] * inputs[2]);
+            let storage_j =
+                comp.stored_energy_j(&next).unwrap() - comp.stored_energy_j(&old).unwrap();
+            assert!(work_j > 0.0 && receipt.dissipated_j > 0.0);
+            assert!((receipt.stored_change_j - storage_j).abs() < 1.0e-12);
+            assert!((work_j - storage_j - receipt.dissipated_j).abs() < 1.0e-11 * work_j.max(1.0));
+            assert!((-out[3] * dt - receipt.dissipated_j).abs() < 1.0e-12);
+            assert!(
+                (receipt.entropy_generated_j_per_k - receipt.dissipated_j / T_AMB_K).abs()
+                    < 1.0e-14
+            );
+            assert_eq!(receipt.numerical_loss_j, 0.0);
+
+            match mode {
+                RotorInflowMode::DynamicInflow => {
+                    assert!(next.induced_mps < 0.0 && storage_j > 0.0);
+                    assert_eq!(out[6], next.induced_mps);
+                    let midpoint = 0.5 * (old.induced_mps + next.induced_mps);
+                    let inertia_n = comp.inflow().apparent_mass_kg()
+                        * (next.induced_mps - old.induced_mps)
+                        / dt;
+                    let flux_n = 2.0 * RHO * PI * RADIUS * RADIUS * midpoint * (v_rel + midpoint);
+                    assert!(
+                        (inertia_n + flux_n - out[4]).abs() < 1.0e-10 * out[4].abs().max(1.0),
+                        "stopped-rotor wake momentum must balance"
+                    );
+                }
+                RotorInflowMode::QuasiSteady => {
+                    assert_eq!(next.induced_mps, 0.0);
+                    assert_eq!(storage_j, 0.0);
+                }
+            }
+
+            // A negative wake state remains durable. Splitting the same
+            // relative flow between body motion and wind changes no loads.
+            let mut words = Vec::new();
+            assert!(comp.encode_state(&next, &mut words));
+            assert_eq!(comp.decode_state(&words), Some(next));
+            let mut split_state = stale;
+            let mut split_out = [0.0; 7];
+            let split = comp
+                .propose(
+                    &old,
+                    dt,
+                    &[0.0, -v_rel, 0.0, T_AMB_K],
+                    &mut split_state,
+                    &mut split_out,
+                    cx,
+                )
+                .unwrap();
+            assert_eq!(split, proposal);
+            assert_eq!(split_state, next);
+            assert_eq!(split_out.map(f64::to_bits), out.map(f64::to_bits));
+        });
+    }
+}
+
+#[test]
+fn stopped_rotor_is_the_continuous_limit_of_positive_spin_in_both_modes() {
+    let old = RotorInflowState::default();
+    for mode in [RotorInflowMode::DynamicInflow, RotorInflowMode::QuasiSteady] {
+        let comp = RotorComponent::new(sample_rotor(), RHO, mode).unwrap();
+        with_cx(|cx| {
+            let evaluate = |omega: f64| {
+                let mut next = old;
+                let mut out = [0.0; 7];
+                let proposal = comp
+                    .propose(
+                        &old,
+                        0.02,
+                        &[-omega, -6.0, 0.0, T_AMB_K],
+                        &mut next,
+                        &mut out,
+                        cx,
+                    )
+                    .unwrap();
+                assert!(matches!(proposal, fs_ports::component::Proposal::Step(_)));
+                (next, out)
+            };
+            let (stopped, stopped_out) = evaluate(0.0);
+            let mut previous_error = f64::INFINITY;
+            for omega in [1.0e-3, 1.0e-4, 1.0e-5] {
+                let (next, out) = evaluate(omega);
+                let mut error = (next.induced_mps - stopped.induced_mps).abs()
+                    / stopped.induced_mps.abs().max(1.0);
+                for (actual, reference) in out.iter().zip(stopped_out) {
+                    error = error.max((actual - reference).abs() / reference.abs().max(1.0));
+                }
+                assert!(error.is_finite());
+                assert!(
+                    error < 0.2 * previous_error,
+                    "{mode:?}: response must approach the stopped limit as omega decreases: {error:e} vs {previous_error:e}"
+                );
+                previous_error = error;
+            }
+            assert!(
+                previous_error < 2.0e-5,
+                "{mode:?}: stopped limit error={previous_error:e}"
+            );
+        });
+    }
 }

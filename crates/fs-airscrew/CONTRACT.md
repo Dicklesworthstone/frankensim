@@ -610,10 +610,18 @@ warm-step heap allocations on the success path):
   start-up torque `dQ = B q c cl r`, continuous as `Omega -> 0+`), delegating
   incidence and Reynolds admission to the section law (narrow attached-only
   polars refuse with `station-section-domain`; excessive solidity refuses at
-  `a > 0.4`), while still air (`Omega == 0, V_rel == 0`) yields zero loads and
-  decays stored wake via `step_held`. Reversed blade spin (`Omega < 0`),
+  `a > 0.4`). Exact zero local flow gives zero loads without querying an
+  undefined incidence or Reynolds number; nonzero stored wake still loads
+  stationary blades in still ambient air. Reversed blade spin (`Omega < 0`),
   reversed incident relative flow (`V_rel < 0`), excessive braking induction
   (`a > 0.4`), and non-positive ambient temperature return typed refusals.
+- **Public stationary-flow evaluation:** `UniformAxialInflow::evaluate` admits
+  `Omega == 0` through the identical section-force owner and retains the
+  signed wake momentum, storage, shaft-work, and heat balance. No spin floor
+  or fitted drag blend is introduced. The nondimensional `bemt_solve` API
+  still requires positive spin because its advance ratio and coefficients
+  divide by shaft frequency. Shaft friction, clutch behavior, and reversed
+  spin remain separate owners or unsupported regimes.
 - **Validated oracle:** Registered in `data/validation/component_oracles.json`
   (`closed_form`, hover thrust step vs analytic `tanh` coupled to a rotational
   `Mass` on `fs_system::System`, expected order 2).

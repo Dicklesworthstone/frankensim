@@ -32,6 +32,12 @@
 //! station reuses `StationProblem::solve` (scalar Picard-plus-secant) without heap
 //! allocation, so `P_diss = Q*Omega - T*V_rel >= 0`.
 //!
+//! Both modes admit a stationary shaft (`Omega = 0`) in normal axial flow. The
+//! same section law supplies blade drag and windmilling torque at `phi = pi/2`;
+//! the selected section must admit that incidence and local Reynolds number.
+//! Exact local rest gives zero loads without querying an undefined incidence.
+//! Stored wake continues to load stationary blades even in still ambient air.
+//!
 //! # `PortTangent` omission
 //!
 //! `PortTangent` is intentionally omitted on this first v1 binding because arbitrary
@@ -335,11 +341,6 @@ impl<R: RotorInput> RotorComponent<R> {
         dt_s: f64,
         cx: &Cx<'_>,
     ) -> Result<(f64, f64, f64, f64), RotorComponentError> {
-        if omega == 0.0 && v_rel == 0.0 {
-            let step = self.inflow.step_held(v_old, 0.0, 0.0, dt_s)?;
-            return Ok((step.induced_mps, step.midpoint_induced_mps, 0.0, 0.0));
-        }
-
         let (g_old, t_old, q_old) = self.midpoint_residual(v_old, v_rel, omega, dt_s, v_old)?;
         let m_a = self.inflow.apparent_mass_kg();
         let scale0 = (t_old.abs() + (2.0 * m_a / dt_s) * (v_old.abs() + 1.0)).max(1.0);
