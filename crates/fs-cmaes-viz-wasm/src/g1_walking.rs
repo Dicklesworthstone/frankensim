@@ -605,15 +605,18 @@ fn sphere_box_contact(
         let mz = half[2] - lz.abs();
         if mx <= my && mx <= mz {
             let sign = if lx >= 0.0 { 1.0 } else { -1.0 };
-            (r + mx, [sign, 0.0, 0.0], [sign * half[0], ly, lz])
+            (r + mx, [sign, 0.0, 0.0], [sign * half[0], qy, qz])
         } else if my <= mz {
             let sign = if ly >= 0.0 { 1.0 } else { -1.0 };
-            (r + my, [0.0, sign, 0.0], [lx, sign * half[1], lz])
+            (r + my, [0.0, sign, 0.0], [qx, sign * half[1], qz])
         } else {
             let sign = if lz >= 0.0 { 1.0 } else { -1.0 };
-            (r + mz, [0.0, 0.0, sign], [lx, ly, sign * half[2]])
+            (r + mz, [0.0, 0.0, sign], [qx, qy, sign * half[2]])
         }
     };
+    if !(depth > 0.0 && depth.is_finite()) {
+        return None;
+    }
     // box -> world frame: rotate by +yaw about Z
     let normal_world = Vec3::new(
         c * n_local[0] - s * n_local[1],
