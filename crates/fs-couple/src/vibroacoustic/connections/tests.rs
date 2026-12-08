@@ -139,7 +139,7 @@ fn two_compartments_keep_native_internal_ducts_and_both_joint_exterior_routes() 
             "connected-cavity-fixture",
             b"two compartments and one joint exterior",
         ),
-        12,
+        3 * 3 * frequencies.len(),
         || false,
     )
     .unwrap();
