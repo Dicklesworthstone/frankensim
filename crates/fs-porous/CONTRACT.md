@@ -46,10 +46,17 @@ with zero external runtime crates and zero dependencies on `fs-couple` or
   - Constitutional disclaimer tag `HACCP_PREOPERATIONAL_DISCLAIMER`
     (`"PreOperationalDesignScreen/NoRegulatoryCertification"`).
 - `solver1d`:
-  - `Geometry1d` (`Slab`, `Cylinder`, `Sphere`), `PorousMaterialSpec`,
+  - `Geometry1d` (`Slab`, `Cylinder`, `Sphere`, `Shells`), `PorousMaterialSpec`,
     `CapillaryClosureSpec`, `AleDeformationSpec`, `BoundaryCondition1d`,
     `StepConfig1d`, `EnthalpyGaugeContract`, `PorousCellState`, `PorousState1d`,
     `StepReceipt1d`, `PorousSolver1d`.
+  - `Geometry1d::Shells { radius_m, area_m2, volume_m3 }`: a closed body as nested
+    similar shells, holding `V (r/R)^3` within coordinate `r` with shell faces of
+    area `A (r/R)^2`. The body keeps its own outer surface `A` and volume `V`; `R`
+    is its conduction length (a shape factor the caller chooses and documents).
+    With a sphere's `A = 4 pi R^2` and `V = (4/3) pi R^3` it is that sphere in
+    every geometric quantity the solver reads. The symmetry centre must be
+    `Insulated`, as for `Cylinder` and `Sphere`.
   - `PorousCellState` stores conserved masses
     `(m_s, m_sugar, m_w, m_ice, m_v, m_a, m_o, m_co2, m_etoh_l, m_etoh_v)` [kg],
     total enthalpy `total_enthalpy_j` [J] on the single absolute

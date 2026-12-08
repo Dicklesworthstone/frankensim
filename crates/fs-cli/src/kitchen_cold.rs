@@ -60,7 +60,9 @@ use fs_ports::component::RefrigerantSpecies;
 use fs_scenario::kitchen::{JsonValue, KitchenAssembly};
 use fs_thermochem::caloric::proximate::{ChoiOkosTable, ICE_POINT_K};
 
-use crate::kitchen_food::{Boundary, FoodBody, FoodCard, FoodGeometry, FoodSpec, Surface};
+use crate::kitchen_food::{
+    Boundary, FoodBody, FoodCard, FoodGeometry, FoodSpec, Surface, prolate_surface_m2,
+};
 use crate::kitchen_ops::{OperatingMonth, Tariff, parse_food, req, str_in};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, text};
 use crate::kitchen_vent::{ClimateDay, read_climate};
@@ -762,6 +764,10 @@ fn piece(g: FoodGeometry) -> (f64, f64) {
         FoodGeometry::Sphere { radius_m } => (
             4.0 / 3.0 * PI * radius_m.powi(3),
             4.0 * PI * radius_m * radius_m,
+        ),
+        FoodGeometry::Spheroid { radius_m, aspect } => (
+            4.0 / 3.0 * PI * radius_m.powi(3),
+            prolate_surface_m2(radius_m, aspect),
         ),
     }
 }

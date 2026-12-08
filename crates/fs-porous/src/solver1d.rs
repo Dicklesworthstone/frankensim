@@ -230,6 +230,21 @@ pub enum Geometry1d {
         /// Initial outer radius `R` [m].
         radius_m: f64,
     },
+    /// A closed body as nested similar shells: out to coordinate `r` it holds
+    /// `volume_m3 * (r / R)^3` and its shell face there has area `area_m2 * (r / R)^2`, with
+    /// `R = radius_m`. Cell volumes are `V_i = volume_m3 * ((r_{i+1} / R)^3 - (r_i / R)^3)`.
+    /// The body keeps its own outer surface and volume; `R` is its conduction length, since a
+    /// face passes its area over the node spacing in `r`. A sphere is the case
+    /// `area_m2 = 4 pi R^2` and `volume_m3 = (4/3) pi R^3`; for another shape the caller
+    /// chooses `R` (a shape factor), and says how.
+    Shells {
+        /// Conduction length `R` [m]: the coordinate of the outer face.
+        radius_m: f64,
+        /// Outer surface area `A` [m^2].
+        area_m2: f64,
+        /// Volume `V` [m^3].
+        volume_m3: f64,
+    },
 }
 
 impl Geometry1d {
@@ -250,6 +265,15 @@ impl Geometry1d {
             Self::Sphere { radius_m } => {
                 check_pos("geometry.radius_m", radius_m)?;
             }
+            Self::Shells {
+                radius_m,
+                area_m2,
+                volume_m3,
+            } => {
+                check_pos("geometry.radius_m", radius_m)?;
+                check_pos("geometry.area_m2", area_m2)?;
+                check_pos("geometry.volume_m3", volume_m3)?;
+            }
         }
         Ok(())
     }
@@ -259,7 +283,9 @@ impl Geometry1d {
     pub const fn extent_m(&self) -> f64 {
         match *self {
             Self::Slab { thickness_m, .. } => thickness_m,
-            Self::Cylinder { radius_m, .. } | Self::Sphere { radius_m } => radius_m,
+            Self::Cylinder { radius_m, .. }
+            | Self::Sphere { radius_m }
+            | Self::Shells { radius_m, .. } => radius_m,
         }
     }
 
@@ -270,6 +296,12 @@ impl Geometry1d {
             Self::Slab { area_m2, .. } => area_m2,
             Self::Cylinder { length_m, .. } => 2.0 * PI * r.max(0.0) * length_m,
             Self::Sphere { .. } => 4.0 * PI * r.max(0.0) * r.max(0.0),
+            Self::Shells {
+                radius_m, area_m2, ..
+            } => {
+                let s = r.max(0.0) / radius_m;
+                area_m2 * s * s
+            }
         }
     }
 
@@ -280,6 +312,14 @@ impl Geometry1d {
             Self::Slab { area_m2, .. } => area_m2 * (r_hi - r_lo),
             Self::Cylinder { length_m, .. } => PI * (r_hi * r_hi - r_lo * r_lo) * length_m,
             Self::Sphere { .. } => (4.0 / 3.0) * PI * (r_hi * r_hi * r_hi - r_lo * r_lo * r_lo),
+            Self::Shells {
+                radius_m,
+                volume_m3,
+                ..
+            } => {
+                let (a, b) = (r_lo / radius_m, r_hi / radius_m);
+                volume_m3 * (b * b * b - a * a * a)
+            }
         }
     }
 
@@ -296,8 +336,10 @@ impl Geometry1d {
             Self::Slab { .. } => 0.5 * (a + b),
             // (2/3) (b^3 - a^3) / (b^2 - a^2)
             Self::Cylinder { .. } => (2.0 / 3.0) * (a * a + a * b + b * b) / (a + b),
-            // (3/4) (b^4 - a^4) / (b^3 - a^3)
-            Self::Sphere { .. } => 0.75 * (a + b) * (a * a + b * b) / (a * a + a * b + b * b),
+            // (3/4) (b^4 - a^4) / (b^3 - a^3): a shell's volume grows as r^3 like a sphere's.
+            Self::Sphere { .. } | Self::Shells { .. } => {
+                0.75 * (a + b) * (a * a + b * b) / (a * a + a * b + b * b)
+            }
         }
     }
 
@@ -319,6 +361,14 @@ impl Geometry1d {
             Self::Slab { area_m2, .. } => r_lo + v / area_m2,
             Self::Cylinder { length_m, .. } => sqrt(r_lo * r_lo + v / (PI * length_m)),
             Self::Sphere { .. } => pow(r_lo * r_lo * r_lo + (3.0 * v) / (4.0 * PI), 1.0 / 3.0),
+            Self::Shells {
+                radius_m,
+                volume_m3,
+                ..
+            } => {
+                let a = r_lo / radius_m;
+                radius_m * pow(a * a * a + v / volume_m3, 1.0 / 3.0)
+            }
         }
     }
 
@@ -446,6 +496,18 @@ impl Geometry1d {
             }
             Self::Sphere { radius_m } => {
                 words.extend([2_u64, radius_m.to_bits()]);
+            }
+            Self::Shells {
+                radius_m,
+                area_m2,
+                volume_m3,
+            } => {
+                words.extend([
+                    3_u64,
+                    radius_m.to_bits(),
+                    area_m2.to_bits(),
+                    volume_m3.to_bits(),
+                ]);
             }
         }
     }
@@ -4772,12 +4834,12 @@ fn validate_step_inputs(
     validate_face_bc("bc.outer", bc.outer)?;
     if matches!(
         solver.geometry,
-        Geometry1d::Cylinder { .. } | Geometry1d::Sphere { .. }
+        Geometry1d::Cylinder { .. } | Geometry1d::Sphere { .. } | Geometry1d::Shells { .. }
     ) && !matches!(bc.inner, FaceFluxMode::Insulated)
     {
         return Err(PorousError::InvalidConfig {
             parameter: "bc.inner",
-            reason: "cylinder/sphere symmetry center requires Insulated inner boundary",
+            reason: "cylinder/sphere/shells symmetry center requires Insulated inner boundary",
         });
     }
     if let Some(q) = volumetric_heat_w {

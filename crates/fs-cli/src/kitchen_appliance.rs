@@ -4037,7 +4037,7 @@ pub struct OvenCookTest {
     pub setpoint_k: f64,
     /// Idle at the setpoint between the preheat and the load [s].
     pub settle_s: f64,
-    /// One piece of food (a sphere).
+    /// One piece of food (a sphere, or a spheroid for an elongated tuber).
     pub food: FoodSpec,
     /// One piece [kg].
     pub piece_kg: f64,
@@ -4148,8 +4148,11 @@ pub fn run_oven_cook(
     test: &OvenCookTest,
     cx: &Cx<'_>,
 ) -> ApplianceResult<OvenCookRun> {
-    if !matches!(test.food.geometry, FoodGeometry::Sphere { .. }) {
-        return Err("oven food must be a sphere".to_owned());
+    if !matches!(
+        test.food.geometry,
+        FoodGeometry::Sphere { .. } | FoodGeometry::Spheroid { .. }
+    ) {
+        return Err("oven food must be a sphere or a spheroid".to_owned());
     }
     let checks = [
         ("room humidity", (0.0..=1.0).contains(&test.room_rh)),

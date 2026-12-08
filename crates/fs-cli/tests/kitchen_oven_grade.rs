@@ -47,13 +47,14 @@ use fs_cli::kitchen_appliance::{
 };
 use fs_cli::kitchen_food::{
     Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Skin, Surface,
-    find_food_card,
+    find_food_card, prolate_shape_factor, prolate_shells, prolate_surface_m2,
 };
 use fs_multiphase::condensation::{DRY_AIR_MOLAR_MASS_KG_MOL_V1, WATER_MOLAR_MASS_KG_MOL_V1};
 use fs_multiphase::{
     CondensationEvaluationV1, CondensationGeometryV1, CondensationModelV1, CondensationRegimeV1,
     MOLAR_MASS_H2O_KG_MOL, NonCondensableGasV1,
 };
+use fs_porous::Geometry1d;
 use fs_porous::solver1d::saturation_vapor_pressure_water_pa;
 use fs_qty::{Pressure, Temperature};
 use fs_scenario::kitchen::{
@@ -88,6 +89,31 @@ const ALUMINIUM_PACK: &str =
     "data/matdb/seed-v1/aluminum-5052-austral-wright-reference/properties.tsv";
 /// Food cells across a potato's radius.
 const FOOD_CELLS: usize = 12;
+/// A whole russet's long axis over its round one (frankensim-jm0o9.2.13): the long check
+/// cultivar of a published russet population, 2.16 and 2.25 in its two seasons (Frontiers in
+/// Plant Science, 2024), rounded. Its width over depth (1.18) is not represented: the tuber is
+/// a prolate spheroid, so it heats a little slower than the flatter real one. The convection
+/// loads use it; the red potatoes in steam stay spheres (frankensim-jm0o9.1.12.8: shape is not
+/// a lever there).
+const RUSSET_ASPECT: f64 = 2.2;
+
+/// A potato's equal-volume radius [m], surface [m^2] and the area it covers lying on a pan
+/// [m^2] (on its side, for a spheroid).
+fn potato_shape(g: FoodGeometry) -> (f64, f64, f64) {
+    match g {
+        FoodGeometry::Sphere { radius_m } => (
+            radius_m,
+            4.0 * PI * radius_m * radius_m,
+            PI * radius_m * radius_m,
+        ),
+        FoodGeometry::Spheroid { radius_m, aspect } => (
+            radius_m,
+            prolate_surface_m2(radius_m, aspect),
+            PI * radius_m * radius_m * aspect.cbrt(),
+        ),
+        other => panic!("an oven potato is a sphere or a spheroid, not {other:?}"),
+    }
+}
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -459,11 +485,18 @@ fn cook_test(r: &Reference, load: &Load, reps: &[Replicate]) -> OvenCookTest {
     let pieces = mean(reps.iter().map(|x| x.pieces));
     let piece_kg = load_kg / pieces;
     let radius_m = (3.0 * piece_kg / (4.0 * PI * rho)).cbrt();
+    let geometry = match load.mode {
+        OvenMode::Convection => FoodGeometry::Spheroid {
+            radius_m,
+            aspect: RUSSET_ASPECT,
+        },
+        OvenMode::Steam => FoodGeometry::Sphere { radius_m },
+    };
     let pan_in = nums(&r.raw, &format!("{hl}.pan_in"));
     let pan_count = num(&r.raw, &format!("{hl}.pan_count"));
     let pan_m2 =
         (2.0 * pan_in[0] * pan_in[1] + 4.0 * (pan_in[0] + pan_in[1]) * pan_in[2]) * INCH_M * INCH_M;
-    let pans_m2 = pan_count * pan_m2 - pieces * PI * radius_m * radius_m;
+    let pans_m2 = pan_count * pan_m2 - pieces * potato_shape(geometry).2;
     assert!(pans_m2 > 0.0, "the potatoes cover more than the pans");
     let pans_cp_j_kg_k = match text(&r.raw, &format!("{hl}.pan_metal")) {
         "aluminium" => seed_scalar(ALUMINIUM_PACK, "specific_heat_capacity", "J/kg/K"),
@@ -480,7 +513,7 @@ fn cook_test(r: &Reference, load: &Load, reps: &[Replicate]) -> OvenCookTest {
         food: FoodSpec {
             card,
             family: ClosureFamily::PlantTissue,
-            geometry: FoodGeometry::Sphere { radius_m },
+            geometry,
             n_cells: FOOD_CELLS,
         },
         piece_kg,
@@ -694,10 +727,8 @@ fn heavy_request(
     };
     let cp = specific_heat_j_kg_k(r, &hl);
     let load_kg = test.piece_kg * test.pieces as f64;
-    let FoodGeometry::Sphere { radius_m } = test.food.geometry else {
-        unreachable!("the potato is a sphere")
-    };
-    let surface_m2 = 4.0 * PI * radius_m * radius_m * test.pieces as f64;
+    let (radius_m, piece_surface_m2, _) = potato_shape(test.food.geometry);
+    let surface_m2 = piece_surface_m2 * test.pieces as f64;
     let physical_inputs = o(vec![
         ("is_heating", J::B(true)),
         ("initial_temp_k", J::N(test.food_t0_k)),
@@ -762,6 +793,10 @@ fn heavy_request(
     .into_iter()
     .map(|(k, v)| (k.to_owned(), J::N(v)))
     .collect::<Vec<_>>();
+    // A spheroid's aspect (frankensim-jm0o9.2.13); a sphere's request is as it was.
+    if let FoodGeometry::Spheroid { aspect, .. } = test.food.geometry {
+        computed.push(("piece_aspect".into(), J::N(aspect)));
+    }
     computed.push((
         "steam_out_kg".into(),
         J::A(run.water_out_kg.iter().map(|x| J::N(*x)).collect()),
@@ -781,15 +816,31 @@ fn heavy_request(
              the measured input, {:.0} W.",
             sp.element_w
         ),
-        format!(
-            "Potatoes: the {} card, whole, as spheres of the measured mean weight ({:.4} kg over \
-             {} pieces) at the card's density, without a skin; one food body stands for every \
-             piece, its whole surface in the cavity at {CAVITY_H_W_M2_K} W/(m^2 K), the middle of \
-             the 15 to 40 W/(m^2 K) apparent coefficients measured in fan-forced convection ovens \
-             (Journal of Food Engineering, 2006): the pans' shading of the potatoes and their \
-             contact are not modelled.",
-            load.card, test.piece_kg, test.pieces
-        ),
+        match test.food.geometry {
+            FoodGeometry::Spheroid { aspect, .. } => format!(
+                "Potatoes: the {} card, whole, with its skin, as prolate spheroids of the measured \
+                 mean weight ({:.4} kg over {} pieces) at the card's density, the long axis {aspect} \
+                 times the round one (a published russet population's long check cultivar, \
+                 Frontiers in Plant Science, 2024; its flatter width/depth is not represented), \
+                 run as similar shells with the spheroid's own surface and volume and a shape \
+                 factor fitted to the exact spheroid's centre time (frankensim-jm0o9.2.13); one \
+                 food body stands for every piece, its whole surface in the cavity at \
+                 {CAVITY_H_W_M2_K} W/(m^2 K), the middle of the 15 to 40 W/(m^2 K) apparent \
+                 coefficients measured in fan-forced convection ovens (Journal of Food \
+                 Engineering, 2006): the pans' shading of the potatoes and their contact are not \
+                 modelled.",
+                load.card, test.piece_kg, test.pieces
+            ),
+            _ => format!(
+                "Potatoes: the {} card, whole, as spheres of the measured mean weight ({:.4} kg \
+                 over {} pieces) at the card's density, without a skin; one food body stands for \
+                 every piece, its whole surface in the cavity at {CAVITY_H_W_M2_K} W/(m^2 K), the \
+                 middle of the 15 to 40 W/(m^2 K) apparent coefficients measured in fan-forced \
+                 convection ovens (Journal of Food Engineering, 2006): the pans' shading of the \
+                 potatoes and their contact are not modelled.",
+                load.card, test.piece_kg, test.pieces
+            ),
+        },
         format!(
             "Pans: {} {} pans, {} x {} x {} in, {:.4} kg in all (measured), {} J/(kg K), as one \
              lumped node at the same coefficient over both faces of their bottoms and walls less \
@@ -898,14 +949,17 @@ fn heavy_request(
             o(vec![
                 (
                     "component",
-                    s(
+                    s(&format!(
                         "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) \
                          with a wall conductance to the room and a thermostat, in steam mode a \
                          generator and the saturated cavity's held, condensing, leaked, vented \
                          and drained steam by IF97; the pans one lumped node; the load one F1 \
-                         food body of potato spheres at the cavity's apparent coefficient, 1 s \
-                         steps",
-                    ),
+                         food body of potato {} at the cavity's apparent coefficient, 1 s steps",
+                        match test.food.geometry {
+                            FoodGeometry::Spheroid { .. } => "spheroids",
+                            _ => "spheres",
+                        }
+                    )),
                 ),
                 (
                     "assumptions",
@@ -1314,9 +1368,8 @@ fn potato_shape_factor_against_the_equal_volume_sphere() {
         let r = load_reference(load.dir, load.reference);
         let reps = replicates(&r, load.key);
         let test = cook_test(&r, load, &reps);
-        let FoodGeometry::Sphere { radius_m } = test.food.geometry else {
-            panic!("the oven food is a sphere");
-        };
+        // The equal-volume sphere's radius, whatever shape the report runs.
+        let (radius_m, _, _) = potato_shape(test.food.geometry);
         let body = FoodBody::new(&test.food, test.food_t0_k, test.piece_kg).expect("potato body");
         let t_mean = 0.5 * (test.food_t0_k + test.done_k);
         let cell = &body.state().cells[0];
@@ -1392,6 +1445,162 @@ fn potato_shape_factor_against_the_equal_volume_sphere() {
     let (coarse, fine) = (ratio_at(N), ratio_at(48));
     println!("case=potato-shape-grid aspect=1.8 bi={bi} n32={coarse:.5} n48={fine:.5}");
     assert!((coarse - fine).abs() < 0.005, "{coarse} vs {fine}");
+}
+
+/// The centre's Fourier number for a constant-property body on `geometry` (built on the
+/// equal-volume radius 1, so `k = rho c = 1` and time is Fo): uniform at theta = 1, its face
+/// through Bi = h R / k to theta = 0, `n` equal steps in the geometry's own coordinate, nodes,
+/// volumes and face areas from fs-porous's [`Geometry1d`] methods, backward Euler for the first
+/// step and BDF2 after, each a tridiagonal solve. Returns the Fo at which the centre cell falls
+/// to `theta_end`.
+fn shells_centre_fo(geometry: Geometry1d, bi: f64, theta_end: f64, n: usize, dfo: f64) -> f64 {
+    let extent = geometry.extent_m();
+    let faces: Vec<f64> = (0..=n).map(|i| extent * i as f64 / n as f64).collect();
+    let nodes = geometry.node_coords(&faces);
+    let vol: Vec<f64> = faces
+        .windows(2)
+        .map(|f| geometry.cell_volume_m3(f[0], f[1]))
+        .collect();
+    let mut g: Vec<f64> = (0..n - 1)
+        .map(|i| geometry.face_area_m2(faces[i + 1]) / (nodes[i + 1] - nodes[i]))
+        .collect();
+    let surface = geometry.face_area_m2(extent);
+    let half = surface / (extent - nodes[n - 1]);
+    g.push(1.0 / (1.0 / half + 1.0 / (bi * surface)));
+    // Solve (K + s V / dfo) x = rhs, K tridiagonal from the conductances g (the last one to the
+    // held face).
+    let solve = |s_factor: f64, rhs: &[f64]| -> Vec<f64> {
+        let mut diag: Vec<f64> = (0..n)
+            .map(|i| s_factor * vol[i] / dfo + g[i] + if i > 0 { g[i - 1] } else { 0.0 })
+            .collect();
+        let mut x = rhs.to_vec();
+        for i in 1..n {
+            let w = -g[i - 1] / diag[i - 1];
+            diag[i] += w * g[i - 1];
+            x[i] -= w * x[i - 1];
+        }
+        x[n - 1] /= diag[n - 1];
+        for i in (0..n - 1).rev() {
+            x[i] = (x[i] + g[i] * x[i + 1]) / diag[i];
+        }
+        x
+    };
+    let (mut old, mut now) = (vec![1.0; n], vec![1.0; n]);
+    let mut fo = 0.0_f64;
+    let mut first = true;
+    loop {
+        let rhs: Vec<f64> = (0..n)
+            .map(|i| {
+                let x = if first {
+                    now[i]
+                } else {
+                    2.0 * now[i] - 0.5 * old[i]
+                };
+                vol[i] / dfo * x
+            })
+            .collect();
+        let next = solve(if first { 1.0 } else { 1.5 }, &rhs);
+        first = false;
+        fo += dfo;
+        if next[0] <= theta_end {
+            return fo - dfo * (theta_end - next[0]) / (now[0] - next[0]);
+        }
+        assert!(fo < 20.0, "the centre never fell to {theta_end}");
+        old = std::mem::replace(&mut now, next);
+    }
+}
+
+/// frankensim-jm0o9.2.13: the potato the convection ovens run (`prolate_shells`: similar shells
+/// with the spheroid's own surface and volume and a fitted shape factor) against the converged
+/// prolate-spheroidal solution of the same body (`spheroid_centre_fo`, frankensim-jm0o9.1.12.8),
+/// at constant properties on the equal-volume radius:
+/// - every row of the fitted table reproduces the exact centre time at its fitting point
+///   (Bi 2, theta 0.5) within 0.3 %, and aspect 1 is the sphere series within 0.3 %;
+/// - at the russets' aspect 2.2 the centre time is within 2 % over the declared window,
+///   Bi 1.5-2.5 and theta_end 0.3-0.55 (F1496 and F2861 convection sit at Bi 2.0, theta 0.52);
+/// - planted: outside the window (Bi 8, theta 0.7) the error passes 2 %, so the window is real;
+/// - the area-to-volume test: the food body's own outer face and volume give the spheroid's
+///   S/V within 1e-12; a sphere whose radius is shrunk to the spheroid's centre time (a radius
+///   multiplier standing in for shape) misses it by more than 1 %.
+#[test]
+fn prolate_shells_match_the_exact_spheroid() {
+    const N_EXACT: usize = 48;
+    const N_SHELLS: usize = 400;
+    let exact = |aspect: f64, bi: f64, th: f64| {
+        spheroid_centre_fo(aspect.max(1.0001), bi, th, N_EXACT, 1.0e-3)
+    };
+    let shells = |aspect: f64, bi: f64, th: f64| {
+        let geometry = prolate_shells(1.0, aspect).expect("shells");
+        shells_centre_fo(geometry, bi, th, N_SHELLS, 2.0e-4)
+    };
+    // Aspect 1 is the sphere.
+    let (sphere, series) = (shells(1.0, 2.0, 0.5), sphere_centre_fo(2.0, 0.5));
+    println!("case=potato-shells-table aspect=1 fo_shells={sphere:.5} fo_series={series:.5}");
+    assert!(
+        (sphere / series - 1.0).abs() < 3.0e-3,
+        "{sphere} vs {series}"
+    );
+    for aspect in [1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0] {
+        let (fo_shells, fo_exact) = (shells(aspect, 2.0, 0.5), exact(aspect, 2.0, 0.5));
+        let err = fo_shells / fo_exact - 1.0;
+        println!(
+            "case=potato-shells-table aspect={aspect} kappa={:.5} fo_shells={fo_shells:.5} \
+             fo_exact={fo_exact:.5} err_pct={:+.3}",
+            prolate_shape_factor(aspect).expect("in range"),
+            100.0 * err
+        );
+        assert!(err.abs() < 3.0e-3, "aspect {aspect}: {err}");
+    }
+    for (bi, th) in [
+        (1.5, 0.3),
+        (1.5, 0.55),
+        (2.0, 0.52),
+        (2.5, 0.3),
+        (2.5, 0.55),
+    ] {
+        let err = shells(RUSSET_ASPECT, bi, th) / exact(RUSSET_ASPECT, bi, th) - 1.0;
+        println!(
+            "case=potato-shells-window aspect={RUSSET_ASPECT} bi={bi} theta={th} err_pct={:+.3}",
+            100.0 * err
+        );
+        assert!(err.abs() < 0.02, "Bi {bi}, theta {th}: {err}");
+    }
+    let outside = shells(RUSSET_ASPECT, 8.0, 0.7) / exact(RUSSET_ASPECT, 8.0, 0.7) - 1.0;
+    println!(
+        "case=potato-shells-outside aspect={RUSSET_ASPECT} bi=8 theta=0.7 err_pct={:+.3}",
+        100.0 * outside
+    );
+    assert!(
+        outside.abs() > 0.02,
+        "outside the window the shells hold 2 %: {outside}"
+    );
+
+    // Area to volume, on the food body itself.
+    let r = load_reference(LOADS[0].dir, LOADS[0].reference);
+    let reps = replicates(&r, LOADS[0].key);
+    let test = cook_test(&r, &LOADS[0], &reps);
+    let FoodGeometry::Spheroid { radius_m, aspect } = test.food.geometry else {
+        panic!("the convection potato is a spheroid");
+    };
+    let body = FoodBody::new(&test.food, test.food_t0_k, test.piece_kg).expect("potato body");
+    let g = body.solver().geometry();
+    let volume: f64 = body.state().cells.iter().map(|c| c.volume_m3).sum();
+    let model = g.face_area_m2(g.extent_m()) / volume;
+    let declared = prolate_surface_m2(radius_m, aspect) / (4.0 / 3.0 * PI * radius_m.powi(3));
+    let shrunk = radius_m * (exact(aspect, 2.0, 0.52) / exact(1.0, 2.0, 0.52)).sqrt();
+    println!(
+        "case=potato-shells-area-to-volume model={model:.3} declared={declared:.3} \
+         radius_multiplier_sphere={:.3}",
+        3.0 / shrunk
+    );
+    assert!(
+        (model / declared - 1.0).abs() < 1.0e-12,
+        "{model} vs {declared}"
+    );
+    assert!(
+        ((3.0 / shrunk) / declared - 1.0).abs() > 0.01,
+        "a radius multiplier passes the area-to-volume test"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
