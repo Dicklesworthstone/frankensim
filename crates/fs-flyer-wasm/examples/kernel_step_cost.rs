@@ -250,18 +250,6 @@ fn main() {
     for dt in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0] {
         measure("rail->flight", FlyerDynamicCard::kitty_hawk_dec17_1903(), dt, 360);
     }
-    if std::env::args().any(|a| a == "--ab") {
-        for dt in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0] {
-            compare_ab("rail->flight", FlyerDynamicCard::kitty_hawk_dec17_1903(), dt, 180);
-        }
-        for dt in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0] {
-            compare_ab("level flight", FlyerDynamicCard::airborne_trim_cruise(true), dt, 180);
-        }
-        for dt in [1.0 / 60.0, 1.0 / 30.0] {
-            compare_ab("catapult", FlyerDynamicCard::huffman_1904_catapult(), dt, 120);
-        }
-        return;
-    }
     for dt in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0] {
         measure("level flight", FlyerDynamicCard::airborne_trim_cruise(true), dt, 240);
     }

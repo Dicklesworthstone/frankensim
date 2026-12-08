@@ -3258,4 +3258,3 @@ impl LegacyFlyerFlightSystem {
         Ok(())
     }
 }
-
