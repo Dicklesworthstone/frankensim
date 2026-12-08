@@ -37,7 +37,9 @@ fn sizing(what: &'static str) -> RenderError { RenderError::Sizing { what } }
 /// physical samples and their controls remain inspectable even if a later
 /// observation fails. There is no note envelope, pressure gain or implicit reset.
 pub struct LoadedDgPerformance {
-    system: LoadedApertureDg,
+    // Cold construction owns one complete system. Keep it in place while
+    // chaining source attachments, which move the renderer by value.
+    system: Box<LoadedApertureDg>,
     observation: ApertureObservation,
     receiver: Option<BaffledPressure>,
     observer_gas: Option<GasPropagationReport>,
@@ -91,7 +93,7 @@ impl LoadedDgPerformance {
             vec![0.0; system.load().terminal_ports().len()]
         } else { Vec::new() };
         Ok(Self {
-            system, observation, receiver, observer_gas: None, terminal_flows, config, schedule, controls, next: 0,
+            system: Box::new(system), observation, receiver, observer_gas: None, terminal_flows, config, schedule, controls, next: 0,
             held_pressure_pa: 0.0, plate_forces: [None, None],
             spatial_pressures: [None, None], finite_gas: None, constriction_noise: None,
             last: None, poisoned: false,

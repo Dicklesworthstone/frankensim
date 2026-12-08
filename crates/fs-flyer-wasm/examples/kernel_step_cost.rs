@@ -15,7 +15,52 @@
 use std::hint::black_box;
 use std::time::Instant;
 
+use fs_flyer_wasm::legacy::LegacyFlyerFlightSystem;
 use fs_flyer_wasm::system::{FlyerDynamicCard, FlyerFlightSystem};
+
+fn compare_ab(label: &str, card: FlyerDynamicCard, dt_s: f64, steps: usize) {
+    let mut leg = LegacyFlyerFlightSystem::new(card.clone()).expect("legacy admits");
+    let mut cmp = FlyerFlightSystem::new(card).expect("composed admits");
+    for _ in 0..8 {
+        if leg.step(dt_s).is_err() || cmp.step(dt_s).is_err() {
+            break;
+        }
+    }
+    let t_leg = Instant::now();
+    let mut n_leg = 0_usize;
+    let mut it_leg = 0_u32;
+    for _ in 0..steps {
+        match leg.step(dt_s) {
+            Ok(r) => {
+                n_leg += 1;
+                it_leg += r.iterations;
+            }
+            Err(_) => break,
+        }
+    }
+    let us_leg = t_leg.elapsed().as_secs_f64() * 1.0e6 / n_leg.max(1) as f64;
+    let t_cmp = Instant::now();
+    let mut n_cmp = 0_usize;
+    let mut it_cmp = 0_u32;
+    for _ in 0..steps {
+        match cmp.step(dt_s) {
+            Ok(r) => {
+                n_cmp += 1;
+                it_cmp += r.iterations;
+            }
+            Err(_) => break,
+        }
+    }
+    let us_cmp = t_cmp.elapsed().as_secs_f64() * 1.0e6 / n_cmp.max(1) as f64;
+    let ratio = us_cmp / us_leg.max(1.0e-9);
+    let _ = black_box((leg.snapshot(), cmp.snapshot()));
+    println!(
+        "[A/B COST] {label:<14} dt={dt_s:.4}s  legacy={us_leg:7.1} us/step (it={:.2}, n={n_leg})  \
+         composed={us_cmp:7.1} us/step (it={:.2}, n={n_cmp})  ratio={ratio:.3}x",
+        it_leg as f64 / n_leg.max(1) as f64,
+        it_cmp as f64 / n_cmp.max(1) as f64,
+    );
+}
 
 fn fmt(v: [f64; 3]) -> String {
     let shown: Vec<String> = v.iter().map(|x| format!("{x:.4}")).collect();
@@ -190,6 +235,18 @@ fn main() {
         std::env::consts::OS,
         std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
     );
+    if std::env::args().any(|a| a == "--ab") {
+        for dt in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0] {
+            compare_ab("rail->flight", FlyerDynamicCard::kitty_hawk_dec17_1903(), dt, 180);
+        }
+        for dt in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0] {
+            compare_ab("level flight", FlyerDynamicCard::airborne_trim_cruise(true), dt, 180);
+        }
+        for dt in [1.0 / 60.0, 1.0 / 30.0] {
+            compare_ab("catapult", FlyerDynamicCard::huffman_1904_catapult(), dt, 120);
+        }
+        return;
+    }
     for dt in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0] {
         measure("rail->flight", FlyerDynamicCard::kitty_hawk_dec17_1903(), dt, 360);
     }

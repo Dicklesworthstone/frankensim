@@ -5,7 +5,7 @@ use crate::bernoulli_aperture::wall::material::{
     AxialConstraint, LocalMaterialWall, WallMaterialLoss, relaxation::WallRelaxation,
 };
 use fs_duct::WallLaw;
-use fs_duct::molecular::MolecularCompliantWall;
+use fs_duct::molecular::{MolecularCompliantWall, MolecularDuctError};
 use fs_duct::network::field::{NetworkFieldBudget, NetworkFieldProbe, NetworkFieldSection};
 use fs_evidence::ValidityDomain;
 use fs_matdb::{
@@ -21,6 +21,8 @@ use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
 mod exterior;
 
+const WALL_MAX_FREQUENCY_HZ: f64 = 1800.0;
+
 struct CountedWall {
     material: LocalMaterialWall,
     calls: AtomicUsize,
@@ -35,7 +37,7 @@ impl WallLaw for CountedWall {
 // The original resolved state and native Maxwell membrane are retained.
 // These explicit synthetic claims are not measured material qualification.
 fn wall() -> Arc<CountedWall> {
-    let band = [1.0, 4500.0];
+    let band = [1.0, WALL_MAX_FREQUENCY_HZ];
     let mut claims = ClaimSet::new();
     let mut requirements = Vec::new();
     for (name, dims, value) in [
@@ -357,7 +359,8 @@ fn paired_preparation_preserves_original_domain_budgets_and_retry_after_refusal(
     let accepted = molecular.prepare_fields(&request, &gate).unwrap();
     let original_pressure = accepted.interior().fields().pressure_transfer().to_vec();
     let original_flow = accepted.interior().fields().flow_transfer().to_vec();
-    let unsupported_frequency = core::f64::consts::TAU * 4501.0;
+    // The out-of-band point must still resolve on the original exterior mesh.
+    let unsupported_frequency = core::f64::consts::TAU * (WALL_MAX_FREQUENCY_HZ + 1.0);
     let unsupported_bank = bank(unsupported_frequency);
     let unsupported = MolecularRadiatingFieldRequest {
         omega: unsupported_frequency,
@@ -368,10 +371,12 @@ fn paired_preparation_preserves_original_domain_budgets_and_retry_after_refusal(
         probes: &points,
         budget: request.budget,
     };
-    assert!(matches!(
-        molecular.prepare_fields(&unsupported, &gate),
-        Err(ExteriorNetworkError::Molecular(_))
-    ));
+    let calls_before_refusal = source.calls.load(Ordering::Relaxed);
+    let refusal = molecular.prepare_fields(&unsupported, &gate).err();
+    assert!(matches!(refusal, Some(ExteriorNetworkError::Molecular(MolecularDuctError::Duct(
+        DuctError::BadParameter { what: "material wall frequency lies outside its declared source band" }
+    )))), "{refusal:?}");
+    assert!(source.calls.load(Ordering::Relaxed) > calls_before_refusal);
     let replay = molecular.prepare_fields(&request, &gate).unwrap();
     assert_eq!(replay.interior().fields().pressure_transfer(), original_pressure);
     assert_eq!(replay.interior().fields().flow_transfer(), original_flow);

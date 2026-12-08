@@ -29,6 +29,13 @@ const PACKS = Object.freeze({
   nickel200: 'examples/system/nickel200/nickel-200-annealed.fsmcdpk',
   water: 'examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk',
   al2024: 'examples/assemblies/packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk',
+  uo2: 'examples/assemblies/packs/uo2-solid-fink2000-iaea1496.fsmcdpk',
+  spert3: 'examples/assemblies/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk',
+  pwrCool: 'examples/assemblies/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk',
+  basswood: 'examples/assemblies/packs/basswood-american-fpl-gtr282.fsmcdpk',
+  balsa: 'examples/assemblies/packs/balsa-fpl-gtr282.fsmcdpk',
+  naca0012: 'examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk',
+  gearIso: 'examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk',
 });
 
 const item = (id, title, {materials = [], interfaces = [], analyses = ['transient'], defaultAnalysis = analyses[0], summary}) =>
@@ -169,6 +176,37 @@ export const ASSEMBLY_GALLERY = Object.freeze([
   item('turek_hron_fsi', 'Turek–Hron 2-D D2Q9 channel fluid-structure interaction', {
     materials: [PACKS.water],
     summary: '2-D D2Q9 Noble-Torczynski channel flow over an off-center cylinder bidirectionally coupled to an elastic cantilever flag.',
+  }),
+  item('double_pendulum', 'Compound planar steel double pendulum', {
+    materials: [PACKS.steel],
+    summary: '2-DOF articulated steel pendulum lowered whole onto ArticulatedTreeComponent (RKMK4) under Earth gravity.',
+  }),
+  item('articulated_arm_7dof', '7-DOF articulated steel manipulator arm', {
+    materials: [PACKS.steel],
+    summary: 'Alternating Z/Y/Z/Y/Z/Y/Z revolute steel manipulator with viscous joint damping and elastic travel stops.',
+  }),
+  item('fuel_pin_reactivity_step', 'UO₂ nuclear fuel pin reactivity step and scram', {
+    materials: [PACKS.uo2, PACKS.spert3],
+    interfaces: [PACKS.pwrCool],
+    summary: 'SPERT-III 6-group point kinetics + ANS-5.1 decay heat + Doppler feedback coupled to Fink 2000 UO₂ fuel pin.',
+  }),
+  item('fuel_pin_fe_centreline', '3-D P1 FE UO₂ fuel pin radial centreline rise', {
+    materials: [PACKS.uo2, PACKS.spert3],
+    interfaces: [PACKS.pwrCool],
+    summary: 'VERA 17×17 P1 finite-element UO₂ segment with nonlinear Fink 2000 k(T) driven by volumetric fission power.',
+  }),
+  item('rotor_spinup_bearing', 'Basswood rotor spin-up in hydrodynamic journal bearing', {
+    materials: [PACKS.basswood, PACKS.naca0012, PACKS.alum, PACKS.oil],
+    summary: '2-blade NACA 0012 basswood rotor (SAND80-2114) coupled to a Shell S2 eccentric journal bearing and Al housing.',
+  }),
+  item('glider_phugoid', 'Free-flight ballasted balsa glider phugoid', {
+    materials: [PACKS.balsa, PACKS.alum, PACKS.naca0012],
+    summary: '6-DOF ballasted balsa glider with tapered NACA 0012 wing and tailplane exhibiting emergent phugoid oscillation.',
+  }),
+  item('involute_gear_pair', '20T/40T steel involute spur gear pair', {
+    materials: [PACKS.a36],
+    interfaces: [PACKS.gearIso],
+    summary: 'External A36 steel 20T/40T spur pair coupled by ISO 6336:1996 Method C mesh stiffness (k_t = 105.96 kN·m/rad).',
   }),
 ]);
 

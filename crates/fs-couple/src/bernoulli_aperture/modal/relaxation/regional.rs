@@ -2,7 +2,6 @@
 use super::*;
 use crate::bernoulli_aperture::modal::exact::{CoupledArm, ExactModes};
 use fs_phs::linear_exact::MAX_LINEAR_EXPONENTIAL_BLOCK_DIM;
-use crate::plate_viscosity::relaxation::factor;
 
 fn poll(gate: &CancelGate) -> Result<(), AcousticRealizeError> {
     if gate.is_requested() {
@@ -120,7 +119,7 @@ impl ModalAperture {
                 if law.terms.iter().all(|(e, _)| *e == 0.0) {
                     continue;
                 }
-                let rows = factor(form, n, gate)?;
+                let rows = form.factor(gate)?;
                 let positive = law.terms.iter().filter(|(e, _)| *e > 0.0).count();
                 if rows
                     .len()

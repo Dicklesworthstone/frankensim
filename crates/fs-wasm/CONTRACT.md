@@ -88,7 +88,14 @@ crates. Layer: **L6 HELM / interface surface**. The crate compiles as an
    channels retain their original N-row alignment. No local Newmark/fiber
    transcription remains. The original-spectrum fragility diagnostic has one
    level; a failed history or fallible fragility study returns the existing
-   refusal body without publishing a partial campaign.
+   refusal body without publishing a partial campaign. Both Stage 4 seismic
+   fragility (`drift_limit`) and Stage 5 CVaR mass-minimization (`limit`) use
+   the declared standard interstory drift-ratio threshold `0.005` `[m/m]`
+   (Hazus-MH 2.1 AEBM Table 6.3, low-rise RC moment frame `C1L`, High/Moderate/
+   Low Code, Slight structural damage state), never a sample statistic fitted to
+   the ensemble output; if no catalog scale satisfies `limit`, Stage 5 reports
+   honest `NaN` design scalars while retaining `limit`, `beta`, and the CVaR
+   curve.
 7. The browser isosurface is a serialization adapter, not a second polygonizer:
    each indexed `fs-viz` triangle is expanded to three positions plus three
    analytic gradient normals in the documented 18-value block.

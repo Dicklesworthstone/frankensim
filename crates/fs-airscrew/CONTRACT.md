@@ -4,6 +4,42 @@ Bead: frankensim-wf-root-guzez.5.12.1 (E4.5-i, Wright Flyer program).
 Spec: COMPREHENSIVE_PLAN §5.3 (ROUND 6 steady state). Evidence:
 prop-geometry-v1 (E1.6) under the frozen registry.
 
+## Spatial disk wash for shared component connections
+
+`slipstream::{AxialSlipstream, incident_matrix}` prepares a fixed-geometry
+map from any number of disk-induced velocities to three-dimensional
+material-relative incident velocities at receiver points. Every disk declares
+its center, unit positive-thrust axis, radius and axial half-extent in radii.
+The radial gate uses both transverse coordinates in the actual disk plane.
+The coefficient is `1-x/hypot(x,1)` for normalized axial distance `x`, inside
+`radial < 1` and `abs(x) < axial_extent_radii`, and zero at/outside the boundary.
+Positive `x` is upstream. An extent of two selects the current Flyer's
+finite-window law; that cutoff is a model truncation, not wake transport.
+The upstream expression is rationalized to preserve weak induction.
+
+The matrix has `3*n_samples` rows and `n_disks` columns, in sample/x-y-z order.
+Each column multiplies its rotor's **disk** induction `v_i`; no extra factor
+of two is applied. Different radii and canted disks are supported. Invalid
+geometry, nonunit axes, empty maps and unrepresentable coordinates refuse
+with `slipstream-invalid`. Preparation is synchronous, O(samples times disks),
+and allocates the immutable matrix; a changed relative geometry needs a new map.
+
+The shared composition uses existing `AffineSignal` and `signal_map`: select
+lane two of each `RotorComponent::loads` into one scalar affine input, then
+route the affine vector output to `LiftingSurfaceComponent::incident`. Sample
+the first bound-vortex midpoint of each strip, using the same geometry origin
+and frame as the disks. Fixed-geometry signal derivatives and identity come
+from the existing affine owner. `tests/slipstream.rs` checks the retained axial
+law, support boundaries, rotated/translated/scaled geometry, unequal-source
+superposition, vector layout, invalid input and weak upstream induction.
+
+This connection is one-way and carries no power: it supplies neither wake
+depletion nor a coupled rotor/wake/wing energy theorem. Dynamic rotor `loads[2]`
+publishes endpoint induction, so same-window midpoint wing sampling is first
+order in that signal; the full rotor owner still uses kernel-probed tangents.
+Support boundaries are discontinuous in geometry. Swirl, contraction, skewed
+wake transport, shape derivatives and full Flyer migration are not claimed.
+
 ## Purpose and layer
 
 L3 (sibling of fs-wing; NEITHER depends on the other — fs-flyer owns the
@@ -568,11 +604,40 @@ warm-step heap allocations on the success path):
 - **`PortTangent` omission:** Intentionally omitted in v1 because generic
   `RotorInput` providers (including residual spline tables and stalled local
   brackets) do not expose analytic section partials `(dcl/dalpha, dcd/dalpha,
-  dcl/dRe, dcd/dRe)`. Reversed blade spin (`Omega < 0`), stopped rotor in
-  nonzero axial flow (`Omega == 0, V_rel > 0`; still air `Omega == 0, V_rel == 0`
-  yields zero loads and decays stored wake via `step_held`), reversed incident
-  relative flow (`V_rel < 0`), excessive braking induction (`a > 0.4`), and
-  non-positive ambient temperature return typed refusals.
+  dcl/dRe, dcd/dRe)`. Stopped rotor in nonzero forward axial flow
+  (`Omega == 0, V_rel > 0`) evaluates the exact axial-only blade-element
+  momentum limit (`phi = pi/2`, `alpha = beta - pi/2`, `dT = -B q c cd <= 0`,
+  start-up torque `dQ = B q c cl r`, continuous as `Omega -> 0+`), delegating
+  incidence and Reynolds admission to the section law (narrow attached-only
+  polars refuse with `station-section-domain`; excessive solidity refuses at
+  `a > 0.4`). Exact zero local flow gives zero loads without querying an
+  undefined incidence or Reynolds number; nonzero stored wake still loads
+  stationary blades in still ambient air. Reversed blade spin (`Omega < 0`),
+  reversed incident relative flow (`V_rel < 0`), excessive braking induction
+  (`a > 0.4`), and non-positive ambient temperature return typed refusals.
+- **Public stationary-flow evaluation:** `UniformAxialInflow::evaluate` admits
+  `Omega == 0` through the identical section-force owner and retains the
+  signed wake momentum, storage, shaft-work, and heat balance. No spin floor
+  or fitted drag blend is introduced. The nondimensional `bemt_solve` API
+  still requires positive spin because its advance ratio and coefficients
+  divide by shaft frequency. Shaft friction, clutch behavior, and reversed
+  spin remain separate owners or unsupported regimes.
+- **Native coupled blade/wake step:** `UniformAxialInflow::step_rotor` advances
+  actual section loads and uniform induction together, using the same bounded
+  implicit-midpoint solve as `RotorComponent`. Axial incident velocity, shaft
+  speed, geometry, and air density are held over the step; blade thrust and
+  torque are evaluated at the solved midpoint induction. The returned
+  `CoupledRotorStep` includes those loads and an `InflowStep` with endpoint and
+  midpoint induction, momentum impulses, stored wake energy, induced work,
+  transport work, and residuals. This is a second-order step for those held
+  inputs; shaft inertia and complete system coupling remain separate owners.
+  `step_rotor_checkpointed` preserves the caller's typed cancellation error
+  and checkpoints the bounded nonlinear search. A narrow bracket alone is
+  not acceptance: its best force residual must also satisfy the solve
+  tolerance. Both native evaluation and stepping honor the `RotorInput` hub
+  radius in radial integration instead of silently substituting the default
+  hub. The component delegates to this owner and retains its mechanical-port,
+  heat, entropy, and state-codec contracts.
 - **Validated oracle:** Registered in `data/validation/component_oracles.json`
   (`closed_form`, hover thrust step vs analytic `tanh` coupled to a rotational
   `Mass` on `fs_system::System`, expected order 2).

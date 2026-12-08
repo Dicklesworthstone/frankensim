@@ -1,5 +1,44 @@
 //! Regional bending forms in the retained ORIGINAL DKT eigenbasis.
 use super::*;
+use crate::plate_viscosity::relaxation::{certify_bending_factor, factor};
+use std::collections::BTreeSet;
+
+pub(crate) struct RegionalBendingForm {
+    modal: Vec<f64>,
+    mode_count: usize,
+    physical: Option<PhysicalBendingForm>,
+}
+
+struct PhysicalBendingForm {
+    stiffness: Vec<f64>,
+    modal_trace: Vec<Vec<f64>>,
+}
+
+impl RegionalBendingForm {
+    pub(crate) fn factor(&self, gate: &CancelGate) -> Result<Vec<Vec<f64>>, AcousticRealizeError> {
+        let Some(physical) = &self.physical else {
+            return factor(&self.modal, self.mode_count, gate);
+        };
+
+        // Factor in the smaller physical support before modal projection.
+        // Rounding the modal Gram matrix can invent positive nullspace pivots.
+        let source_size = physical.modal_trace[0].len();
+        let rows = factor(&physical.stiffness, source_size, gate)?;
+        let projected: Vec<Vec<f64>> = rows
+            .iter()
+            .map(|row| {
+                physical
+                    .modal_trace
+                    .iter()
+                    .map(|trace| row.iter().zip(trace).map(|(r, x)| r * x).sum())
+                    .collect()
+            })
+            .filter(|row: &Vec<f64>| row.iter().any(|value| *value != 0.0))
+            .collect();
+        certify_bending_factor(&self.modal, &projected, self.mode_count, gate)?;
+        Ok(projected)
+    }
+}
 
 impl RetainedPlateBasis {
     /// Original DKT curvature quadrature on the same complete physical modal
@@ -56,7 +95,7 @@ impl RetainedPlateBasis {
         coordinate_scale: &[f64],
         max_projection_terms: usize,
         gate: &CancelGate,
-    ) -> Result<Vec<Vec<f64>>, AcousticRealizeError> {
+    ) -> Result<Vec<RegionalBendingForm>, AcousticRealizeError> {
         let n = self.mass_normalized_modes.len();
         let mesh = &source.chart().mesh;
         let poll = || {
@@ -97,8 +136,28 @@ impl RetainedPlateBasis {
         }
         let mut forms = Vec::with_capacity(source.regions().len());
         for region in source.regions() {
+            let elements = &region.input.region.triangle_indices;
+            let mut physical_dofs = BTreeSet::new();
+            for &element in elements {
+                if n == 1 {
+                    break;
+                }
+                poll()?;
+                for &node in &mesh.tris[element] {
+                    physical_dofs.extend(
+                        self.dof_map[3 * node..3 * node + 3].iter().flatten().copied(),
+                    );
+                }
+                if physical_dofs.len() >= n {
+                    break;
+                }
+            }
+            let physical_dofs: Vec<_> = physical_dofs.into_iter().collect();
+            let source_size = physical_dofs.len();
+            let mut physical_stiffness = (source_size > 0 && source_size < n)
+                .then(|| vec![0.0; source_size * source_size]);
             let mut form = vec![0.0; n * n];
-            for &element in &region.input.region.triangle_indices {
+            for &element in elements {
                 poll()?;
                 let tri = mesh.tris[element];
                 let (stiffness, _) = fs_plate::dkt_stiffness(
@@ -110,6 +169,23 @@ impl RetainedPlateBasis {
                 .map_err(map_plate)?;
                 let dofs: [Option<usize>; 9] =
                     core::array::from_fn(|i| self.dof_map[3 * tri[i / 3] + i % 3]);
+                if let Some(stiffness_sum) = &mut physical_stiffness {
+                    let local = dofs.map(|dof| {
+                        dof.map(|index| {
+                            physical_dofs.binary_search(&index).expect("collected regional degree of freedom")
+                        })
+                    });
+                    for (a, index_a) in local.iter().copied().enumerate() {
+                        let Some(i) = index_a else {
+                            continue;
+                        };
+                        for (b, index_b) in local.iter().copied().enumerate() {
+                            if let Some(j) = index_b {
+                                stiffness_sum[source_size * i + j] += stiffness[9 * a + b];
+                            }
+                        }
+                    }
+                }
                 let local: Vec<[f64; 9]> = self
                     .mass_normalized_modes
                     .iter()
@@ -133,7 +209,20 @@ impl RetainedPlateBasis {
             if form.iter().any(|v| !v.is_finite()) {
                 return Err(refuse("regional bending form is not representable"));
             }
-            forms.push(form);
+            let physical = physical_stiffness.map(|stiffness| PhysicalBendingForm {
+                stiffness,
+                modal_trace: self
+                    .mass_normalized_modes
+                    .iter()
+                    .zip(coordinate_scale)
+                    .map(|(mode, scale)| physical_dofs.iter().map(|&dof| mode[dof] * scale).collect())
+                    .collect(),
+            });
+            forms.push(RegionalBendingForm {
+                modal: form,
+                mode_count: n,
+                physical,
+            });
         }
         poll()?;
         Ok(forms)

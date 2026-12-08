@@ -12,6 +12,8 @@ pub mod molecular;
 /// Mouth volume flow of a duct from the wave incident on its inlet.
 pub mod outlet;
 mod baked;
+mod precursor;
+pub use precursor::{FoldPassivityAttempt, PrecursorFold};
 
 use fs_duct::compose::input_reflection_wall;
 use fs_duct::{
@@ -118,6 +120,15 @@ pub struct LineRealization {
     pub rungs_tried: Vec<LineRung>,
     /// `Some` only for a line the passivity gain admitted; its own two rungs are in `rungs_tried`.
     pub passivity_gain: Option<PassivityGain>,
+    /// Causalization of the accepted characteristic FIR.
+    pub precursor_fold: PrecursorFold,
+}
+
+impl LineRealization {
+    /// Precursor treatment shared by the accepted rungs.
+    pub const fn fold(&self) -> PrecursorFold {
+        self.precursor_fold
+    }
 }
 
 /// Typed refusal from a driving-point characteristic line.
@@ -154,6 +165,12 @@ pub enum DrivingPointError {
         tap_change: f64,
         /// Required tap change tolerance: the square root of `tail_tol`.
         tap_tol: f64,
+    },
+    /// A molecular characteristic line exceeded the 4x bound and neither
+    /// moment-matched fold passed on two adjacent rungs.
+    NonPassiveRealization {
+        /// Measured gain and source margin for the folds on the last tried pair.
+        attempts: Vec<FoldPassivityAttempt>,
     },
     /// TMM refusal.
     Duct(DuctError),
@@ -193,6 +210,13 @@ impl core::fmt::Display for DrivingPointError {
                  tail_energy={tail_energy:.3e} (tol={tail_tol:.3e}) and \
                  tap_change={tap_change:.3e} (tol={tap_tol:.3e})"
             ),
+            Self::NonPassiveRealization { attempts } => {
+                write!(f, "FS-COUPLE-DRIVE: converged characteristic line violates 4x-oversampled passivity")?;
+                for attempt in attempts {
+                    write!(f, "; {attempt}")?;
+                }
+                Ok(())
+            }
             Self::Duct(e) => write!(f, "{e}"),
             Self::Material(e) => write!(f, "{e}"),
             Self::Realize(e) => write!(f, "{e}"),
@@ -407,6 +431,16 @@ fn precursor_fold_len(n_fft: usize) -> usize {
     (n_fft / 16).min(192)
 }
 
+fn fold_precursor_in_place(ir: &mut [f64]) {
+    let n_fft = ir.len();
+    // Fold the localized precursor skirt (from tapering η on [0.50, 0.95])
+    // at the end of the circular buffer back into its causal mirror.
+    for m in 1..=precursor_fold_len(n_fft) {
+        ir[m] += ir[n_fft - m];
+        ir[n_fft - m] = 0.0;
+    }
+}
+
 /// Realize a causal reflectance impulse response from positive-frequency samples
 /// `r_pos[0..=n_fft/2]` (`e^{-iωt}` convention) using a phase-tapered minimum-phase
 /// $C^3$ Nyquist rolloff `W(θ) = exp(-α(θ) - i η(θ) H[α](θ))` above `u0 = 0.97`.
@@ -455,13 +489,7 @@ pub(crate) fn realize_reflectance_ir_with_rolloff(
     fft.inverse(&mut buf, &mut scratch);
     let mut ir: Vec<f64> = buf.iter().map(|c| c.re).collect();
     if fold_precursor {
-        // Fold the localized precursor skirt (from tapering η on [0.50, 0.95])
-        // at the end of the circular buffer back into its causal mirror.
-        let pre_k = precursor_fold_len(n_fft);
-        for m in 1..=pre_k {
-            ir[m] += ir[n_fft - m];
-            ir[n_fft - m] = 0.0;
-        }
+        fold_precursor_in_place(&mut ir);
     }
     ir
 }
@@ -474,6 +502,15 @@ pub(crate) fn analyze_reflectance_ir(
     geo_delay: f64,
 ) -> (f64, Vec<f64>) {
     let os_buf = oversampled_spectrum(ir);
+    analyze_oversampled_reflectance(ir, &os_buf, dt, geo_delay)
+}
+
+fn analyze_oversampled_reflectance(
+    ir: &[f64],
+    os_buf: &[FftC64],
+    dt: f64,
+    geo_delay: f64,
+) -> (f64, Vec<f64>) {
     let n_os = os_buf.len();
 
     let half_os = n_os / 2;
@@ -563,7 +600,10 @@ fn oversampled_spectrum(ir: &[f64]) -> Vec<FftC64> {
 
 /// `max |R|` on the 4x grid of [`analyze_reflectance_ir`] and where it sits, as a fraction of Nyquist.
 fn oversampled_peak(ir: &[f64]) -> (f64, f64) {
-    let os_buf = oversampled_spectrum(ir);
+    oversampled_peak_bin(&oversampled_spectrum(ir))
+}
+
+fn oversampled_peak_bin(os_buf: &[FftC64]) -> (f64, f64) {
     let half_os = os_buf.len() / 2;
     let (mut peak, mut at) = (0.0_f64, 0_usize);
     for (m, c) in os_buf[..=half_os].iter().enumerate() {
@@ -595,14 +635,16 @@ pub struct PassivityGain {
 }
 
 /// What [`realize_characteristic_response`] does with a converged rung that fails the 4x passivity bound after the
-/// untapered pair. Only a caller whose every receipt writer prints [`LineRealization::passivity_gain`] passes
-/// [`PassivityFallback::Gain`]; every other line keeps its refusal.
+/// untapered pair. Gain callers carry [`LineRealization::passivity_gain`] in their receipts. Molecular lines can try
+/// the moment-matched realization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PassivityFallback {
     /// The passivity refusal, as before the gain.
     Refuse,
     /// Try the passivity gain on this rung and the next.
     Gain,
+    /// Try the molecular line's moment-matched folds on two adjacent rungs.
+    MomentMatched,
 }
 
 // The depth search of the passivity gain. `first` is the ungained construction's 4x peak and where it sits (a
@@ -843,7 +885,8 @@ pub(crate) fn duct_reflectance(
 
 /// `reflectance_at(omega)` is R referenced to `zc`, never an impedance: a
 /// characteristic line must stay realizable at lossless Z poles.
-/// `fallback` is [`PassivityFallback::Refuse`] unless every receipt writer of the caller prints the gain.
+/// `fallback` selects the caller's explicit escalation after the ordinary
+/// and untapered realizations refuse.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn realize_characteristic_response<E>(
     geo_delay: f64,
@@ -916,6 +959,7 @@ where
     let mut r_pos: Vec<C64> = Vec::new();
     let mut prev_peaks_hz: Vec<f64> = Vec::new();
     let mut rungs_tried: Vec<LineRung> = Vec::new();
+    let mut fold_attempts = Vec::new();
 
     loop {
         let half = n_fft / 2;
@@ -986,6 +1030,7 @@ where
                         n_fft, tail_energy: last.tail_energy,
                         peak_shift_cents: last.peak_shift_cents,
                         pole_states, rungs_tried: raw_rungs, passivity_gain: None,
+                        precursor_fold: PrecursorFold::None,
                     };
                     let filter = DelayedFilter::from_impulse_response(dt, raw)
                         .map_err(DrivingPointError::Discrete)?;
@@ -1035,6 +1080,7 @@ where
                                     LineRung { n_fft: top, tail_energy: top_tail, peak_shift_cents: shift },
                                 ],
                                 passivity_gain: Some(gain),
+                                precursor_fold: PrecursorFold::V0,
                             };
                             let filter = DelayedFilter::from_impulse_response(dt, gained)
                                 .map_err(DrivingPointError::Discrete)?;
@@ -1042,24 +1088,48 @@ where
                         }
                     }
                 }
-                return Err(DrivingPointError::Invalid {
-                    what: "converged characteristic line violates 4x-oversampled passivity",
-                });
+                if fallback != PassivityFallback::MomentMatched {
+                    return Err(DrivingPointError::Invalid {
+                        what: "converged characteristic line violates 4x-oversampled passivity",
+                    });
+                }
+                if let Some((taps, rungs_tried, precursor_fold)) = precursor::moment_matched_pair(
+                    &r_pos, &ir, dt, geo_delay, ladder, &mut fold_attempts,
+                ) {
+                    let last = &rungs_tried[1];
+                    let realization = LineRealization {
+                        n_fft,
+                        tail_energy: last.tail_energy,
+                        peak_shift_cents: last.peak_shift_cents,
+                        pole_states,
+                        rungs_tried,
+                        passivity_gain: None,
+                        precursor_fold,
+                    };
+                    let filter = DelayedFilter::from_impulse_response(dt, taps)
+                        .map_err(DrivingPointError::Discrete)?;
+                    return Ok((filter, realization));
+                }
+            } else {
+                let filter = DelayedFilter::from_impulse_response(dt, ir)
+                    .map_err(DrivingPointError::Discrete)?;
+                let realization = LineRealization {
+                    n_fft,
+                    tail_energy,
+                    peak_shift_cents,
+                    pole_states,
+                    rungs_tried,
+                    passivity_gain: None,
+                    precursor_fold: PrecursorFold::V0,
+                };
+                return Ok((filter, realization));
             }
-            let filter =
-                DelayedFilter::from_impulse_response(dt, ir).map_err(DrivingPointError::Discrete)?;
-            let realization = LineRealization {
-                n_fft,
-                tail_energy,
-                peak_shift_cents,
-                pole_states,
-                rungs_tried,
-                passivity_gain: None,
-            };
-            return Ok((filter, realization));
         }
 
         if n_fft >= max_taps {
+            if !fold_attempts.is_empty() {
+                return Err(DrivingPointError::NonPassiveRealization { attempts: fold_attempts });
+            }
             return Err(DrivingPointError::LadderUnconverged {
                 max_taps,
                 tail_energy,
@@ -1377,6 +1447,7 @@ pub(crate) fn characteristic_line_response_with_poles_ladder(
             peak_shift_cents: 0.0,
         }],
         passivity_gain: None,
+        precursor_fold: PrecursorFold::None,
     };
     Ok((line, realization))
 }
@@ -1527,6 +1598,7 @@ pub fn realize_impedance_line(
                 peak_shift_cents: 0.0,
             }],
             passivity_gain: None,
+            precursor_fold: PrecursorFold::None,
         };
         return Ok((line, realization));
     }
@@ -1712,6 +1784,7 @@ fn realize_impedance_response(
                 .map_err(DrivingPointError::Discrete)?;
             return Ok((line, LineRealization {
                 n_fft: count, tail_energy, peak_shift_cents, pole_states, rungs_tried: rungs, passivity_gain: None,
+                precursor_fold: PrecursorFold::None,
             }));
         }
         if count == max_taps {

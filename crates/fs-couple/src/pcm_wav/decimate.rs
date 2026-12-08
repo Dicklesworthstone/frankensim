@@ -163,9 +163,20 @@ impl Stage {
 #[derive(Clone, Debug)]
 pub struct Decimator {
     stages: Vec<Stage>, buffers: Vec<Vec<f64>>, pending: bool,
-    ratio: usize, channels: usize, delay: f64,
+    ratio: usize, channels: usize, delay: f64, maximum_input_abs: f64,
 }
 impl Decimator {
+    fn maximum_input_abs(stages: &[Stage]) -> f64 {
+        if stages.is_empty() { return f64::MAX; }
+        let gain = stages.iter().map(|stage| {
+            let paired_gain: f64 = stage.pairs.iter().map(|(_, weight)| 2.0 * weight.abs()).sum();
+            (stage.center.abs() + paired_gain).max(1.0)
+        }).product::<f64>();
+        // Bound every intermediate history and every future accumulated sum.
+        // The factor of four also leaves room for paired a±b and rounding.
+        (f64::MAX / 4.0) / gain
+    }
+
     pub fn new(ratio: usize, channels: usize) -> Result<Self, &'static str> {
         if !(1..=16).contains(&ratio) || !(1..=128).contains(&channels) {
             return Err("decimator needs 1..16 mechanics frames and 1..128 channels");
@@ -210,7 +221,8 @@ impl Decimator {
             remaining /= factor;
             buffers.push(vec![0.0; remaining * channels]);
         }
-        Ok(Self { stages, buffers, pending: false, ratio, channels, delay })
+        let maximum_input_abs = Self::maximum_input_abs(&stages);
+        Ok(Self { stages, buffers, pending: false, ratio, channels, delay, maximum_input_abs })
     }
 
     /// Observe the time derivative of the supplied samples, in units/second.
@@ -242,6 +254,7 @@ impl Decimator {
         let half = if stage.ratio == 1 { 48 } else { 16 };
         stage.differentiate(half, f64::from(output_rate_hz) * stage.ratio as f64);
         result.delay += half as f64 / stage.ratio as f64;
+        result.maximum_input_abs = Self::maximum_input_abs(&result.stages);
         Ok(result)
     }
 
@@ -253,8 +266,16 @@ impl Decimator {
     }
     pub fn preview(&mut self, input: &[f64]) -> Result<&[f64], &'static str> {
         self.pending = false;
-        if input.len() != self.ratio * self.channels || input.iter().any(|v| !v.is_finite()) {
+        if input.len() != self.ratio * self.channels {
             return Err("decimator input must contain every finite mechanics frame");
+        }
+        let admitted = -self.maximum_input_abs..=self.maximum_input_abs;
+        if let Some(value) = input.iter().find(|value| !admitted.contains(*value)) {
+            return Err(if value.is_finite() {
+                "decimator input would exceed the finite history bound"
+            } else {
+                "decimator input must contain every finite mechanics frame"
+            });
         }
         self.buffers[0].copy_from_slice(input);
         for (i, stage) in self.stages.iter().enumerate() {
@@ -350,6 +371,24 @@ mod tests {
             assert_eq!(a.preview(&x).unwrap(), b.preview(&x).unwrap()); a.commit(); b.commit();
         }
         assert_eq!(pointers, a.buffers.iter().map(|v| v.as_ptr()).collect::<Vec<_>>());
+    }
+    #[test]
+    fn finite_extreme_input_cannot_poison_a_later_output() {
+        let mut bypass = Decimator::new(1, 1).unwrap();
+        assert_eq!(bypass.preview(&[f64::MAX]).unwrap(), &[f64::MAX]);
+        for ratio in [1, 3, 6] {
+            let mut filter = Decimator::new_differentiating(ratio, 1, 48_000).unwrap();
+            let mut reference = filter.clone();
+            let mut extreme = vec![0.0; ratio];
+            extreme[0] = f64::MAX;
+            assert_eq!(filter.preview(&extreme), Err("decimator input would exceed the finite history bound"));
+            let zeros = vec![0.0; ratio];
+            for _ in 0..256 {
+                assert_eq!(filter.preview(&zeros).unwrap(), reference.preview(&zeros).unwrap());
+                filter.commit();
+                reference.commit();
+            }
+        }
     }
     #[test]
     fn unity_gain_delay_and_bypass_are_explicit() {

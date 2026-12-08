@@ -1,10 +1,14 @@
 //! Cold exact mechanical propagation with full per-resistance loss integrals.
 //!
 //! z = [D q, v, memory, u] contains every original mass-normalized coordinate,
-//! energy-normalized Maxwell internal strain and held generalized force.
+//! energy-normalized Maxwell memory and held generalized force.
 //! D only balances units (sqrt(K_instantaneous_ii), or one
 //! on free coordinates); it is invertible and removes no state. The constant
 //! augmented generator is the same q'=v, v'=-Kq-Cv+u pencil as ExactBlock.
+//! If a Maxwell arm relaxes within a sample, all arms propagate in their
+//! elastic strain coordinates c.q - memory. Their heat is diagonal in those
+//! coordinates, so a nearly relaxed state can dissipate heat without
+//! subtracting the large, almost equal terms of the memory-coordinate form.
 //! Short-interval Van Loan integrals avoid exp(-A^T dt) overflow for stiff
 //! viscous memory: W(2h)=W(h)+F(h)^T W(h) F(h). The integral is linear in
 //! the resistance, so the step's total connection loss is ONE integral of the
@@ -89,6 +93,8 @@ struct LedgerData {
     memory_count: usize,
     dt: f64,
     weights: Vec<f64>,
+    /// Coupling rows for a transition that stores elastic strain in its memory slots.
+    strain_rows: Option<Arc<[Vec<f64>]>>,
     columns: Vec<Vec<f64>>,
     /// (stiffness [N/m], rest extension [m]) of every link.
     springs: Vec<(f64, f64)>,
@@ -136,7 +142,7 @@ pub(super) struct PreparedNetwork {
     transition_blocks: OnceLock<upper_rows::RowBlocks>,
     component_loss: Option<Vec<f64>>,
     /// Each row c defines the original arm storage (c.q - memory)^2 / 2.
-    material_couplings: Vec<Vec<f64>>,
+    material_couplings: Arc<[Vec<f64>]>,
     material_loss: Option<Vec<f64>>,
     /// The Gramian of the summed link resistance: z^T W z of it is the step's total connection loss. None without a
     /// dissipative link. The per-link Gramians are the port ledger's (`ledger`).
@@ -404,6 +410,7 @@ impl PreparedNetwork {
             Ok(if k > 0.0 { det::sqrt(k) } else { 1.0 })
         }).collect::<Result<_, ModalCouplingError>>()?;
         let mut generator = vec![0.0; d * d];
+        let strain_coordinates = branches.iter().any(|branch| branch.relaxation_time_s <= dt);
         for i in 0..count {
             generator[(2 * i) * d + 2 * i + 1] = weights[i];
             generator[(2 * i + 1) * d + state_count + i] = 1.0;
@@ -417,13 +424,21 @@ impl PreparedNetwork {
             poll(Some(gate))?;
             let memory = 2 * count + arm;
             let rate = 1.0 / branch.relaxation_time_s;
-            let scaled: Vec<_> = coupling.iter().zip(&weights)
-                .map(|(c, weight)| finite(c / weight)).collect::<Result<_, _>>()?;
-            // z' = (c.q-z)/tau; v' receives -c*(c.q-z). Every signed
-            // cross-modal entry remains in this original physical generator.
             generator[memory * d + memory] = -rate;
             let resistance = material_resistance.as_mut().unwrap();
             resistance[memory * d + memory] = rate;
+            if strain_coordinates {
+                // e = c.q - memory, e' = c.v - e/tau, v' receives -c*e.
+                for (i, &c) in coupling.iter().enumerate() {
+                    let velocity = 2 * i + 1;
+                    generator[velocity * d + memory] = -c;
+                    generator[memory * d + velocity] = c;
+                }
+                continue;
+            }
+            // memory' = (c.q - memory)/tau; v' receives -c*(c.q - memory).
+            let scaled: Vec<_> = coupling.iter().zip(&weights)
+                .map(|(c, weight)| finite(c / weight)).collect::<Result<_, _>>()?;
             for i in 0..count {
                 generator[(2 * i + 1) * d + memory] = coupling[i];
                 generator[memory * d + 2 * i] = finite(rate * scaled[i])?;
@@ -476,8 +491,10 @@ impl PreparedNetwork {
         let air = radiation.map(|binding| air::PreparedAir::new(binding, count, branches.len(), dt, &weights, &transition, gate))
             .transpose()?;
         let integral = connection_resistance.map(|_| LinkIntegral { generator, levels, h, budget: exp_budget });
+        let material_couplings: Arc<[Vec<f64>]> = material_couplings.into();
         let ledger = Arc::new(LedgerData {
             count, memory_count: branches.len(), dt, weights: weights.clone(), columns: columns.to_vec(),
+            strain_rows: strain_coordinates.then(|| Arc::clone(&material_couplings)),
             springs: links.iter().map(|l| (l.stiffness_n_m, l.rest_extension_m)).collect(),
             dampings: links.iter().map(|l| l.damping_n_s_m).collect(), damping_columns,
             integral, gramians: OnceLock::new(), evaluations: AtomicU64::new(0),
@@ -493,7 +510,7 @@ impl PreparedNetwork {
     }
 
     fn state_input(&self, x: &[f64], u: &[f64], dt: f64) -> Result<Vec<f64>, ModalCouplingError> {
-        state_vector(self.count, self.material_couplings.len(), &self.weights, self.dt, x, u, dt)
+        self.ledger.state_vector(x, u, dt)
     }
 
     /// Original mechanical storage plus every Maxwell arm's stored strain energy. A state whose mechanics and material-memory
@@ -595,6 +612,12 @@ impl PreparedNetwork {
             supplied = finite(supplied + u[i] * dq)?;
         }
         endpoint[2 * self.count..].copy_from_slice(&end[2 * self.count..2 * self.count + memory.len()]);
+        if let Some(rows) = &self.ledger.strain_rows {
+            for (arm, row) in rows.iter().enumerate() {
+                let index = 2 * self.count + arm;
+                endpoint[index] = finite(strain_from_memory(row, &endpoint, endpoint[index]))?;
+            }
+        }
         Ok(Propagation { x, u, z, endpoint, y, supplied, air_force })
     }
 
@@ -915,6 +938,9 @@ impl PreparedNetwork {
             poll(Some(gate))?;
             let memory = 2 * n + arm;
             storage[memory * d + memory] = 1.0;
+            if self.ledger.strain_rows.is_some() {
+                continue;
+            }
             for i in 0..n {
                 let a = finite(row[i] / self.weights[i])?;
                 storage[(2 * i) * d + memory] = -a;
@@ -960,6 +986,32 @@ impl PreparedNetwork {
 }
 
 impl LedgerData {
+    /// Complete state and held input in the transition's coordinates.
+    fn state_vector(&self, x: &[f64], u: &[f64], dt: f64) -> Result<Vec<f64>, ModalCouplingError> {
+        let count = self.count;
+        let state_count = 2 * count + self.memory_count;
+        if dt.to_bits() != self.dt.to_bits() || x.len() != state_count || u.len() != count
+            || x.iter().chain(u).any(|v| !v.is_finite()) {
+            return Err(invalid("prepared exact clock or complete finite state/input changed"));
+        }
+        let mut z = vec![0.0; state_count + count];
+        for i in 0..count {
+            z[2 * i] = finite(self.weights[i] * x[2 * i])?;
+            z[2 * i + 1] = x[2 * i + 1];
+            z[state_count + i] = u[i];
+        }
+        let memory = &x[2 * count..state_count];
+        let history = &mut z[2 * count..state_count];
+        if let Some(rows) = &self.strain_rows {
+            for ((out, row), &memory) in history.iter_mut().zip(rows.iter()).zip(memory) {
+                *out = finite(strain_from_memory(row, x, memory))?;
+            }
+        } else {
+            history.copy_from_slice(memory);
+        }
+        Ok(z)
+    }
+
     /// [`column_norm`] of the column each link's dashpot acts along, in link order.
     fn dashpot_norms(&self) -> Vec<f64> {
         let dashpots = self.columns.iter().zip(&self.damping_columns);
@@ -1002,7 +1054,7 @@ impl LedgerData {
             return Err(invalid("prepared connection observation layout"));
         }
         self.evaluations.fetch_add(1, Ordering::Relaxed);
-        let z = state_vector(self.count, self.memory_count, &self.weights, self.dt, x, u, dt)?;
+        let z = self.state_vector(x, u, dt)?;
         let gramians = self.gramians(gate)?;
         let mut transfers = Vec::with_capacity(springs.len());
         let mut total = 0.0;
@@ -1037,23 +1089,10 @@ impl DeferredTransfers for PendingLedger {
     }
 }
 
-/// z = [D q, v, memory, u] of the complete state and held input at the network's clock.
-fn state_vector(count: usize, memory: usize, weights: &[f64], expected_dt: f64, x: &[f64], u: &[f64], dt: f64)
-    -> Result<Vec<f64>, ModalCouplingError>
-{
-    let state_count = 2 * count + memory;
-    if dt.to_bits() != expected_dt.to_bits() || x.len() != state_count || u.len() != count
-        || x.iter().chain(u).any(|v| !v.is_finite()) {
-        return Err(invalid("prepared exact clock or complete finite state/input changed"));
-    }
-    let mut z = vec![0.0; state_count + count];
-    for i in 0..count {
-        z[2 * i] = finite(weights[i] * x[2 * i])?;
-        z[2 * i + 1] = x[2 * i + 1];
-        z[state_count + i] = u[i];
-    }
-    z[2 * count..state_count].copy_from_slice(&x[2 * count..state_count]);
-    Ok(z)
+/// The involution c.q - history converts memory to elastic strain and back.
+fn strain_from_memory(coupling: &[f64], state: &[f64], history: f64) -> f64 {
+    coupling.iter().zip(state.iter().step_by(2))
+        .fold(-history, |sum, (c, q)| sum + c * q)
 }
 
 /// The damping column `g(K) b` of every link anchored to a constant loss factor, None for a Kelvin-Voigt link (see the

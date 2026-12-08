@@ -523,10 +523,40 @@ struct BodyWrenchPortDesc {
     force_out: usize,
 }
 
+/// Pre-allocated per-component FK workspace behind a `Mutex` so
+/// [`Component::stored_energy_j`] performs zero heap allocations on warm steps
+/// while keeping [`ArticulatedTreeComponent`] `Send + Sync + Clone`.
+struct EnergyWorkspace {
+    model: Arc<ArticulatedModel>,
+    slot: std::sync::Mutex<ArticulatedWorkspace>,
+}
+
+impl EnergyWorkspace {
+    fn new(model: &Arc<ArticulatedModel>) -> Self {
+        Self {
+            model: Arc::clone(model),
+            slot: std::sync::Mutex::new(ArticulatedWorkspace::new(model)),
+        }
+    }
+}
+
+impl Clone for EnergyWorkspace {
+    fn clone(&self) -> Self {
+        Self::new(&self.model)
+    }
+}
+
+impl fmt::Debug for EnergyWorkspace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EnergyWorkspace").finish_non_exhaustive()
+    }
+}
+
 /// Pure, immutable, `Send + Sync` Component v1 owner for an articulated tree.
 #[derive(Debug, Clone)]
 pub struct ArticulatedTreeComponent {
     model: Arc<ArticulatedModel>,
+    energy_ws: EnergyWorkspace,
     sparsity: Option<Arc<TreeSparsityPattern>>,
     config: ArticulatedTreeConfig,
     ports: Vec<PortSpec>,
@@ -854,8 +884,10 @@ impl ArticulatedTreeComponent {
             u64::MAX
         };
 
+        let energy_ws = EnergyWorkspace::new(&model);
         Ok(Self {
             model,
+            energy_ws,
             sparsity,
             config,
             ports,
@@ -1885,7 +1917,11 @@ impl Component for ArticulatedTreeComponent {
 
     fn stored_energy_j(&self, state: &Self::State) -> Result<f64, Self::Error> {
         self.validate_state(state)?;
-        let mut ws = ArticulatedWorkspace::new(&self.model);
+        let mut ws = self
+            .energy_ws
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (total_dd, _) = self.stored_energy_dd(&state.qpos, &state.qvel, &mut ws)?;
         Ok(total_dd.to_f64())
     }
@@ -3414,17 +3450,18 @@ pub fn build_tree_from_link_specs(
 }
 
 /// Evaluate one link's world-frame centroid linear velocity `[m/s]` and angular
-/// velocity `[rad/s]` from an accepted [`ArticulatedTreeState`].
+/// velocity `[rad/s]` into a caller-owned [`ArticulatedWorkspace`] with zero
+/// heap allocations.
 #[must_use]
-pub fn link_world_velocities(
+pub fn link_world_velocities_into(
     model: &ArticulatedModel,
     base: BaseState,
     state: &ArticulatedTreeState,
     link: usize,
+    workspace: &mut ArticulatedWorkspace,
 ) -> Option<([f64; 3], [f64; 3])> {
     let link_def = model.links().get(link)?;
-    let mut ws = ArticulatedWorkspace::new(model);
-    let kin = forward_kinematics_into(model, base, &state.qpos, &state.qvel, &mut ws).ok()?;
+    let kin = forward_kinematics_into(model, base, &state.qpos, &state.qvel, workspace).ok()?;
     let tw = kin.body_twist[link];
     let com_vel_body = tw.linear + tw.angular.cross(link_def.inertia().center_of_mass());
     let rot = kin.world_from_link[link].rotation();
@@ -3434,4 +3471,17 @@ pub fn link_world_velocities(
         [vel_w.x, vel_w.y, vel_w.z],
         [omega_w.x, omega_w.y, omega_w.z],
     ))
+}
+
+/// Evaluate one link's world-frame centroid linear velocity `[m/s]` and angular
+/// velocity `[rad/s]` from an accepted [`ArticulatedTreeState`].
+#[must_use]
+pub fn link_world_velocities(
+    model: &ArticulatedModel,
+    base: BaseState,
+    state: &ArticulatedTreeState,
+    link: usize,
+) -> Option<([f64; 3], [f64; 3])> {
+    let mut ws = ArticulatedWorkspace::new(model);
+    link_world_velocities_into(model, base, state, link, &mut ws)
 }

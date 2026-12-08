@@ -27,6 +27,7 @@ pub mod drive;
 pub mod dynamic_inflow;
 pub mod oblique;
 pub mod sections;
+pub mod slipstream;
 pub mod swirl;
 
 pub use fs_airfoil::Refusal as SectionRefusal;
@@ -433,7 +434,27 @@ impl StationProblem<'_> {
             return Err(self.refusal("station-wake-domain", "trial induction reverses the normal far wake",
                 "supply a normal axial-throughflow state; reversed-flow wake closures are not implemented"));
         }
-        let phi = det::atan2(u_ax, self.tangential);
+        // At exact local rest dynamic pressure is zero and incidence is undefined.
+        // Do not ask a Reynolds-dependent section law to evaluate Re = 0. Stored
+        // wake still loads stationary blades whenever `u_ax` is nonzero.
+        if u_ax == 0.0 && self.tangential == 0.0 {
+            return Ok(BladeLoads {
+                alpha: 0.0,
+                sin_phi: 0.0,
+                thrust: 0.0,
+                torque: 0.0,
+                profile_drag: 0.0,
+            });
+        }
+        let (phi, sin_phi, cos_phi) = if self.tangential == 0.0 && u_ax > 0.0 {
+            // Exact axial-only limit (stopped rotor, Omega == 0, U_ax > 0): avoids the
+            // ~6.1e-17 IEEE truncation residual in cos(FRAC_PI_2) so zero-drag blades
+            // give exact zero axial force and symmetric zero-pitch blades exact zero torque.
+            (core::f64::consts::FRAC_PI_2, 1.0, 0.0)
+        } else {
+            let phi = det::atan2(u_ax, self.tangential);
+            (phi, det::sin(phi), det::cos(phi))
+        };
         let alpha = self.station.beta_rad - phi;
         let ua2 = u_ax * u_ax;
         let ut2 = self.tangential * self.tangential;
@@ -453,7 +474,6 @@ impl StationProblem<'_> {
             ));
         }
         let q = 0.5 * self.rho * u2;
-        let (sin_phi, cos_phi) = (det::sin(phi), det::cos(phi));
         let b = f64::from(self.rotor.geometry().n_blades);
         let lift_ax = cl * cos_phi;
         let drag_ax = cd * sin_phi;

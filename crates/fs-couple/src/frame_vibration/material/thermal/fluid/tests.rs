@@ -151,10 +151,15 @@ fn source_only_temperature_dependence_reaches_motion_in_the_same_accepted_interv
         // End displacement after 30 intervals from a one-mode fluid-loaded
         // frame port (dense NumPy, midpoint on the Stokes memory branches) whose
         // dry modal mass includes the sectional rotary inertia rho*I (the 10-31
-        // frame mass), each interval's bending viscosity set by 1+alpha(T-300)
-        // at that interval's accepted temperature. The alpha=0.05 value is the
-        // port run directly, not a difference of two ports.
-        let expected=if alpha==0.0 {0.005645193298726280} else {0.005645135973519982};
+        // frame mass). Integrate the last cell and fast tail from ka=1 to
+        // infinity and set its resistance and rate to M²/N and M/N, where
+        // M and N are the first two inverse-rate moments. Solve each step
+        // with bending viscosity 1+alpha(T-300) times its reference value.
+        let expected = if alpha == 0.0 {
+            0.005_948_843_445_724_790
+        } else {
+            0.005_948_777_449_017_923
+        };
         near(u,expected,2e-9);
     }
     assert!(outputs[0]-outputs[1]>1e-9);

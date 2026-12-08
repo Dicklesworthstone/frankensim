@@ -136,7 +136,7 @@ impl PlateBendingRelaxation {
             poll(gate)?;
             let positive = law.terms.iter().filter(|(e,_)| *e > 0.0).count();
             if positive == 0 { continue; }
-            let factors = factor(form, n, gate)?;
+            let factors = form.factor(gate)?;
             if factors.len().checked_mul(positive).and_then(|a| rows.len().checked_add(a))
                 .is_none_or(|a| a > limits.max_memory_states) {
                 return Err(invalid("complete regional bending history exceeds its explicit state budget"));
@@ -231,7 +231,17 @@ pub(crate) fn factor(form: &[f64], n: usize, gate: &CancelGate)
             form.to_vec(), n, 1.0, gate,
         )?.columns,
     };
-    for row in &rows {
+    certify_bending_factor(form, &rows, n, gate)?;
+    Ok(rows)
+}
+
+pub(crate) fn certify_bending_factor(
+    form: &[f64],
+    rows: &[Vec<f64>],
+    n: usize,
+    gate: &CancelGate,
+) -> Result<(), AcousticRealizeError> {
+    for row in rows {
         poll(gate)?;
         if row.iter().any(|v| !v.is_finite()) || row.iter().all(|v| *v == 0.0) {
             return Err(invalid("regional material strain factor is unrepresentable"));
@@ -245,7 +255,7 @@ pub(crate) fn factor(form: &[f64], n: usize, gate: &CancelGate)
             return Err(invalid("regional material channels do not reconstruct the original bending form"));
         }
     }}
-    Ok(rows)
+    Ok(())
 }
 
 #[cfg(test)]

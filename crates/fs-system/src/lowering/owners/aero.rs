@@ -1005,7 +1005,14 @@ fn lower_flight_body(
                 let ay1 = y1.abs();
                 let eta0 = ay0 / half_b;
                 let eta1 = ay1 / half_b;
-                let etam = 0.5 * (eta0 + eta1);
+                let etam = if y0 > 0.0 && y1 < 0.0 {
+                    // Exact piecewise-linear mean of `|y| / half_b` across an odd-`n_span`
+                    // center panel straddling the `y = 0` root kink (preserves exact planform
+                    // area `0.5 * span * (c_r + c_t)` and mean twist for all `n_span >= 1`).
+                    0.5 * (eta0 * eta0 + eta1 * eta1) / (eta0 + eta1)
+                } else {
+                    0.5 * (eta0 + eta1)
+                };
                 let cm = cr + (ct - cr) * etam;
                 let a_loc = [-ay0 * tan_sw, y0, ay0 * tan_di];
                 let b_loc = [-ay1 * tan_sw, y1, ay1 * tan_di];
@@ -1079,6 +1086,22 @@ fn lower_flight_body(
 
         if let Some(&jidx) = incoming_fixed.get(&pidx) {
             let joint = &input.joints[jidx];
+            if joint.stiffness.is_some()
+                || joint.damping.is_some()
+                || joint.limits.is_some()
+                || joint.spring.is_some()
+                || joint.rest.is_some()
+                || joint.pitch.is_some()
+            {
+                return Err(LoweringError::Invalid {
+                    item: format!("joint:{}", joint.name),
+                    detail: format!(
+                        "fixed joint `{}` into `{FLIGHT_BODY_GROUP}` is rigidly welded and \
+                         refuses declared stiffness, damping, limits, spring, rest, or pitch",
+                        joint.name
+                    ),
+                });
+            }
             let j_scope = format!("joint:{}", joint.name);
             let mut j_rec = ProvenanceRecorder::default();
             for (axis_i, comp) in joint.axis.iter().enumerate() {
@@ -1182,6 +1205,10 @@ fn lower_flight_body(
     let mut aero_cfg = LiftingSurfaceConfig::new(air.density, air.dynamic_viscosity);
     aero_cfg.cg_m = cg_fuse;
     aero_cfg.wake_dir_body = [1.0, 0.0, 0.0];
+    // Drive the inner strip-circulation fixed point two orders tighter than the
+    // kernel's default 1e-12 outer tolerance so `carried_beyond` never stalls on
+    // inner Newton termination jitter near zero-torque crossings.
+    aero_cfg.newton_tol = 1.0e-14;
     let section_model = MultiSectionPolar {
         polars,
         strip_polar,
@@ -1455,32 +1482,30 @@ fn lower_rotor_part(
     let rotor_comp = RotorComponent::new(rotor_input, air.density, mode)
         .map_err(|e| inv(format!("rotor component build refused: {e}")))?;
 
-    let omega_0 = match &part.initial {
-        Some(init) => {
-            for (k, q) in init.angular_velocity.iter().enumerate() {
-                rec.record_declared_field(
-                    &format!("initial.angular_velocity[{k}]"),
-                    q.value,
-                    q.dims,
-                    &scope,
-                    &format!("initial.angular_velocity[{k}]"),
-                );
-            }
-            init.angular_velocity[0].value * axis[0]
-                + init.angular_velocity[1].value * axis[1]
-                + init.angular_velocity[2].value * axis[2]
-        }
+    let init_motion = match &part.initial {
+        Some(init) => super::super::gear::revolute_initial_motion(init, &scope, axis, &mut rec)?,
         None => {
             rec.record_declared_field(
-                "initial.omega_axial",
+                "initial_turn_rad",
+                0.0,
+                Dims::NONE,
+                &scope,
+                "default 0 rad (no :initial declared)",
+            );
+            rec.record_declared_field(
+                "initial_angular_velocity_rad_s",
                 0.0,
                 FREQUENCY_DIMS,
                 &scope,
                 "default 0 rad/s (no :initial declared)",
             );
-            0.0
+            Motion {
+                position_m: 0.0,
+                velocity_m_s: 0.0,
+            }
         }
     };
+    let omega_0 = init_motion.velocity_m_s;
     if !(omega_0.is_finite() && omega_0 >= 0.0) {
         return Err(inv(format!(
             "rotor `{}` initial axial angular velocity {omega_0} rad/s must be finite and nonnegative",
@@ -1521,10 +1546,6 @@ fn lower_rotor_part(
             source,
         })?;
     let shaft_mass = control::publish_if_sensed(ctx, shaft_mass);
-    let init_motion = Motion {
-        position_m: 0.0,
-        velocity_m_s: omega_0,
-    };
     let rotor_node_name = format!("aero.rotor.{}", part.name);
     let shaft_node =
         graph.add_with_tangent_and_residual(&part.name, Some(part.entity), shaft_mass, init_motion)?;

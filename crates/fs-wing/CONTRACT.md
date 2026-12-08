@@ -1,5 +1,41 @@
 # fs-wing — CONTRACT
 
+## Ground fixed in world coordinates
+
+`LiftingSurfaceConfig::ground_frame = GroundFrame::World` interprets `ground`
+as a fixed world-space plane. Each window transforms it using the accepted
+shadow pose, including the offset between the body's geometry origin and CG.
+The prepared image system, chordwise circulation shares, strip downwash and
+bound-midpoint velocities refresh together. The default `GroundFrame::Body`
+retains the prescribed body-frame plane.
+
+The plane is sampled at the **start** of the window and frozen during its
+coupled solve. Moving ground geometry therefore has a first-order explicit
+time error; the existing input JVP/VJP are exact for this discretization.
+This does not claim midpoint geometry, a changing wake direction, an unsteady
+wake model or the full Wright Flyer migration. Endpoint ground crossings
+refuse through the existing image-law admission, with no clearance floor.
+Continuous collision detection remains the contact owner's responsibility.
+
+Geometry factors and row buffers belong to transient state workspaces, never
+shared mutable component state or checkpoints. A failed or cancelled refresh
+cannot become a valid cache hit; warm proposals reuse all storage. The model
+identity distinguishes the two ground frames.
+
+Alternatively, `LiftingSurfaceConfig::world_ground = Some(WorldGroundPlane { .. })`
+(mutually exclusive with `ground`) re-poses the world plane at the step midpoint
+`(pos_mid_w, q_mid)` with optional C¹ cubic minimum panel clearance floor/band
+(`clearance_floor_m == 0.0` refuses at/below the plane; non-finite clearance is
+always refused). It adds exact `GroundPlane::image_horseshoe_velocity` mirror
+terms atop the precomputed free-air chordwise row ratios into lazily sized
+transient workspace buffers (`0` bytes when unused, `0` warm allocations when
+active), differentiates ground-plane motion through shared axis-aligned centered
+differences so `jvp` and `vjp` remain exact algebraic transposes, and binds all
+`WorldGroundPlane` parameters into `identity_words`. `lifting_surface_component`
+checks altitude and rotated-CG equivalence against fixed-plane solves, input
+tangents and their transpose, zero warm allocations through a climb, replay
+and refusal recovery, and first-order lift-impulse refinement.
+
 Bead: frankensim-wf-root-guzez.5.3.1 (E4.2-i, Wright Flyer program).
 Spec: COMPREHENSIVE_PLAN §5.2 (ROUND 6 steady state). Conventions:
 frame-conventions-v1 (frd body axes).
@@ -480,3 +516,14 @@ Cayley rotation, local kinematics, Reynolds-dependent section polar, and
 Kutta–Joukowski + profile loads. Non-claims: fixed body-frame straight trailing
 wake (no free-wake rollup or unsteady Wagner/Theodorsen lag), and no reversed
 chordwise flow (`u_c <= 0` refuses).
+
+### Lifting-surface configuration identity
+
+Component identity binds the optional ground image (presence, plane normal,
+offset and flatness certificate), the complete strip-to-control CSR mapping,
+and Newton and negative-power acceptance settings. Equal panel geometry and
+flattened control gains do not make different ground conditions or different
+controlled strips interchangeable. Floating zero signs are canonicalized in
+these configuration words; the persistent-state codec is unchanged.
+`tests/lifting_surface_identity.rs` checks these distinctions against changed
+ground-effect loads and opposite rolling moments from the same flap channel.

@@ -477,7 +477,10 @@ fn compute_geometry_digest(
     hash_domain("org.frankensim.fs-wing.prepared-geometry.v1", &payload).0
 }
 
-fn admit_ground_generic(ground: &GroundPlane, panels: &[GenericPanel]) -> Result<(), Refusal> {
+pub(crate) fn admit_ground_generic(
+    ground: &GroundPlane,
+    panels: &[GenericPanel],
+) -> Result<(), Refusal> {
     ground.admit()?;
     for (idx, p) in panels.iter().enumerate() {
         if ground.clearance_m(p.ctrl) <= 0.0
@@ -697,11 +700,45 @@ impl PreparedLattice {
         self.assemble_and_factor(compute_condition)
     }
 
+    /// Refresh the moving image operator, polling cancellation between rows.
+    /// A refusal leaves only transient workspace partially prepared; callers
+    /// must not reuse it until a complete refresh succeeds.
+    #[cfg(feature = "component")]
+    pub(crate) fn reprepare_ground(
+        &mut self,
+        wake_direction: [f64; 3],
+        ground: GroundPlane,
+        cx: &Cx<'_>,
+    ) -> Result<(), Refusal> {
+        let (wake_dir, _) = normalize_unit(wake_direction, "freestream-invalid", "wake direction")?;
+        admit_ground_generic(&ground, &self.panels)?;
+        self.wake_dir = wake_dir;
+        self.ground = Some(ground);
+        self.assemble_and_factor_checked(false, Some(cx))
+    }
+
     fn assemble_and_factor(&mut self, compute_condition: bool) -> Result<(), Refusal> {
+        self.assemble_and_factor_checked(compute_condition, None)
+    }
+
+    fn assemble_and_factor_checked(
+        &mut self,
+        compute_condition: bool,
+        cx: Option<&Cx<'_>>,
+    ) -> Result<(), Refusal> {
+        let checkpoint = || {
+            if let Some(cx) = cx {
+                cx.checkpoint().map_err(|_| {
+                    refuse("cancelled", "lattice refresh cancelled".into(), "retry")
+                })?;
+            }
+            Ok::<(), Refusal>(())
+        };
         let n = self.panels.len();
         let stream = self.wake_dir;
         let ground = self.ground;
         for i in 0..n {
+            checkpoint()?;
             let pi = &self.panels[i];
             let mid_i = [
                 0.5 * (pi.a[0] + pi.b[0]),
@@ -725,6 +762,7 @@ impl PreparedLattice {
         }
         let n_strips = self.strip_chords_m.len();
         for s in 0..n_strips {
+            checkpoint()?;
             let front = &self.panels[self.strip_panels[self.strip_offsets[s]]];
             let mid_s = [
                 0.5 * (front.a[0] + front.b[0]),
@@ -741,6 +779,7 @@ impl PreparedLattice {
                 self.trailing_vel[s * n + j] = v_trail;
             }
         }
+        checkpoint()?;
         self.lu.factor(&self.influence).map_err(|e| {
             refuse(
                 "influence-singular",
@@ -767,6 +806,7 @@ impl PreparedLattice {
             }
             self.condition_est = cond;
         }
+        checkpoint()?;
         Ok(())
     }
 
@@ -846,7 +886,25 @@ impl PreparedLattice {
     /// return normalized per-strip chordwise load ratios summing to `1.0`.
     #[cfg(feature = "component")]
     pub(crate) fn unit_normal_row_ratios(&mut self) -> Result<Vec<f64>, Refusal> {
-        let n = self.panels.len();
+        let mut ratios = vec![0.0_f64; self.panels.len()];
+        self.unit_normal_row_ratios_into(&mut ratios)?;
+        Ok(ratios)
+    }
+
+    /// Same unit-normal solve in caller-owned storage, including after a
+    /// ground-image refresh. Slots follow the CSR strip-to-panel ordering.
+    #[cfg(feature = "component")]
+    pub(crate) fn unit_normal_row_ratios_into(
+        &mut self,
+        ratios: &mut [f64],
+    ) -> Result<(), Refusal> {
+        if ratios.len() != self.panels.len() {
+            return Err(refuse(
+                "strips-invalid",
+                "row-ratio buffer must have one entry per panel".into(),
+                "size the row-ratio buffer to panel_count()",
+            ));
+        }
         let n_strips = self.strip_chords_m.len();
         self.rhs.fill(1.0);
         self.lu
@@ -858,7 +916,6 @@ impl PreparedLattice {
                     "check lattice conditioning",
                 )
             })?;
-        let mut ratios = vec![0.0_f64; n];
         for s in 0..n_strips {
             let start = self.strip_offsets[s];
             let end = self.strip_offsets[s + 1];
@@ -878,7 +935,7 @@ impl PreparedLattice {
                 }
             }
         }
-        Ok(ratios)
+        Ok(())
     }
 
     /// Active optional ground plane.

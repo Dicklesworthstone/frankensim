@@ -32,6 +32,17 @@
 //! Midpoint velocity/force rotations use the smooth half-step Cayley attitude
 //! `q_mid = q_old * normalize(1, 0.25 * dt * omega_mid)`.
 //!
+//! # Ground frame and time discretization
+//!
+//! [`GroundFrame::World`] fixes the declared plane in world coordinates. Its
+//! image operator and chordwise circulation shares are reposed from the accepted
+//! **start-of-window** shadow pose, then held fixed during that window's coupled
+//! solve. This is a first-order explicit treatment of evolving ground geometry;
+//! the input JVP/VJP remain exact for that discretization. [`GroundFrame::Body`]
+//! preserves a plane fixed relative to the panel geometry. The straight wake
+//! retains its declared body-frame direction in both modes. Ground crossings at
+//! either endpoint refuse; this is not a continuous collision/contact solver.
+//!
 //! # Receipt & Passivity
 //!
 //! Stored energy is strictly `0.0`. When `P_mech_in >= 0`, all mechanical power
@@ -68,6 +79,10 @@ use crate::Refusal;
 use crate::images::GroundPlane;
 use crate::nonlinear::StripSpec;
 use crate::prepared::{GenericPanel, GenericSurface, PreparedLattice};
+
+mod ground;
+pub use ground::GroundFrame;
+use ground::{GroundGeometry, GroundWorkspace};
 
 const WING_STATE_TAG: u64 = 0x4653_574E_4743_4D31; // "FSWNGCM1"
 const DEFAULT_NEWTON_TOL: f64 = 1.0e-12;
@@ -494,6 +509,116 @@ pub struct ControlSurfaceMap {
     pub strip_gains: Vec<(usize, f64)>,
 }
 
+/// Certified flat ground plane fixed in the **world** frame:
+/// `dot(normal_world, x_world) = offset_world_m`, where `normal_world` is a unit
+/// vector pointing INTO the ground (e.g. `[0, 0, 1]`, `offset_world_m = 0.0` for
+/// NED `z = 0`, or `[0, 0, -1]`, `offset_world_m = 0.0` for Z-up `z = 0`).
+///
+/// At each midpoint evaluation `(pos_mid_world, q_mid)`, [`LiftingSurfaceComponent`]
+/// pulls the plane into body coordinates and adds exact [`GroundPlane::image_horseshoe_velocity`]
+/// mirror terms to the precomputed free-air operators inside its reusable workspace
+/// with zero warm heap allocations.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldGroundPlane {
+    /// Unit world-frame normal pointing INTO the ground.
+    pub normal_world: [f64; 3],
+    /// Plane offset `d` in `dot(normal_world, x_world) = d` [m].
+    pub offset_world_m: f64,
+    /// FlatnessCertificate fitted slope magnitude (admitted via [`GroundPlane::admit`]).
+    pub certificate_slope: f64,
+    /// FlatnessCertificate RMS residual [m] (admitted via [`GroundPlane::admit`]).
+    pub certificate_rms_m: f64,
+    /// Optional positive C¹ minimum panel clearance floor [m]. Set to `0.0` for
+    /// strict `aircraft-below-ground` refusal whenever any panel touches the plane.
+    pub clearance_floor_m: f64,
+    /// Half-width [m] of the C¹ cubic smoothing band around `clearance_floor_m`
+    /// (`>= 0.0`; ignored when `clearance_floor_m == 0.0`).
+    pub clearance_band_m: f64,
+}
+
+impl WorldGroundPlane {
+    fn admit(&self) -> Result<(), LiftingSurfaceError> {
+        let probe = GroundPlane {
+            normal: self.normal_world,
+            offset_m: self.offset_world_m,
+            certificate_slope: self.certificate_slope,
+            certificate_rms_m: self.certificate_rms_m,
+        };
+        probe.admit()?;
+        if !self.clearance_floor_m.is_finite()
+            || self.clearance_floor_m < 0.0
+            || !self.clearance_band_m.is_finite()
+            || self.clearance_band_m < 0.0
+        {
+            return Err(LiftingSurfaceError::Invalid(
+                "world_ground clearance_floor_m and clearance_band_m must be finite and nonnegative",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Pull the certified world ground plane into body coordinates at `(pos_mid_w, q_mid)`.
+    fn body_plane(
+        &self,
+        pos_mid_w: [f64; 3],
+        q_mid: [f64; 4],
+        cg_m: [f64; 3],
+        panel_pts: &[([f64; 3], [f64; 3], [f64; 3])],
+    ) -> Result<GroundPlane, LiftingSurfaceError> {
+        let n_raw = quat_rotate_w2b(q_mid, self.normal_world);
+        let n_mag = norm(n_raw);
+        if !(n_mag > 0.0 && n_mag.is_finite()) {
+            return Err(LiftingSurfaceError::NonFinite);
+        }
+        let n_body = scale(n_raw, 1.0 / n_mag);
+        let raw_offset =
+            self.offset_world_m - dot(self.normal_world, pos_mid_w) + dot(n_body, cg_m);
+        let mut max_proj = f64::NEG_INFINITY;
+        for &(a, b, ctrl) in panel_pts {
+            max_proj = max_proj
+                .max(dot(n_body, a))
+                .max(dot(n_body, b))
+                .max(dot(n_body, ctrl));
+        }
+        let raw_clearance = raw_offset - max_proj;
+        if !raw_clearance.is_finite() {
+            return Err(LiftingSurfaceError::NonFinite);
+        }
+        let eff_clearance = if self.clearance_floor_m > 0.0 {
+            smooth_clearance_floor(raw_clearance, self.clearance_floor_m, self.clearance_band_m)
+        } else {
+            if !(raw_clearance > 0.0) {
+                return Err(refuse(
+                    "aircraft-below-ground",
+                    format!("panel clearance {raw_clearance} m is at/below world ground plane"),
+                    "contact and crash regimes require positive clearance or an explicit clearance_floor_m",
+                )
+                .into());
+            }
+            raw_clearance
+        };
+        Ok(GroundPlane {
+            normal: n_body,
+            offset_m: max_proj + eff_clearance,
+            certificate_slope: self.certificate_slope,
+            certificate_rms_m: self.certificate_rms_m,
+        })
+    }
+}
+
+/// C¹ cubic floor smoothly clamping `x` above `floor` over `[floor - band, floor + band]`.
+fn smooth_clearance_floor(x: f64, floor: f64, band: f64) -> f64 {
+    if band <= 0.0 || x >= floor + band {
+        return x.max(floor);
+    }
+    if x <= floor - band {
+        return floor;
+    }
+    let u = (x - (floor - band)) / (2.0 * band);
+    // Integral of 3 u^2 - 2 u^3 is u^3 - 0.5 u^4, scaling transition slope smoothly 0 -> 1.
+    floor + (2.0 * band) * (u * u * u * (1.0 - 0.5 * u))
+}
+
 /// Construction parameters for [`LiftingSurfaceComponent`].
 ///
 /// Air density `rho_kg_m3` and dynamic viscosity `mu_pa_s` are **always** explicit
@@ -508,8 +633,14 @@ pub struct LiftingSurfaceConfig {
     pub cg_m: [f64; 3],
     /// Unit body-frame straight trailing-wake direction (typically `[1.0, 0.0, 0.0]`).
     pub wake_dir_body: [f64; 3],
-    /// Optional certified flat ground plane in body frame.
+    /// Optional certified flat ground plane, interpreted in `ground_frame`.
     pub ground: Option<GroundPlane>,
+    /// Frame in which `ground` is fixed. World geometry is sampled at the
+    /// accepted start of each window, a first-order explicit time treatment.
+    pub ground_frame: GroundFrame,
+    /// Optional dynamic certified flat ground plane fixed in the world frame,
+    /// re-posed at the step midpoint with optional C^1 clearance floor (mutually exclusive with `ground`).
+    pub world_ground: Option<WorldGroundPlane>,
     /// Control-surface incidence maps (if non-empty, exposes the `control` `SignalIn` port).
     pub controls: Vec<ControlSurfaceMap>,
     /// If `true`, exposes the optional `incident` `SignalIn` port (`3 * n_strips` body-frame wash [m/s]).
@@ -533,6 +664,8 @@ impl LiftingSurfaceConfig {
             cg_m: [0.0; 3],
             wake_dir_body: [1.0, 0.0, 0.0],
             ground: None,
+            ground_frame: GroundFrame::Body,
+            world_ground: None,
             controls: Vec::new(),
             enable_incident_port: false,
             newton_tol: DEFAULT_NEWTON_TOL,
@@ -649,6 +782,9 @@ struct LiftingSurfaceWorkspace {
     jac: Vec<f64>,
     gamma_p: Vec<f64>,
     v_ind_p: Vec<[f64; 3]>,
+    world_ground: Option<GroundWorkspace>,
+    dyn_downwash: Vec<f64>,
+    dyn_midpoint_vel: Vec<[f64; 3]>,
 }
 
 const ZERO_SAMPLE: SectionSample = SectionSample {
@@ -691,6 +827,9 @@ impl LiftingSurfaceWorkspace {
             jac: vec![0.0; n_strips * n_strips],
             gamma_p: vec![0.0; n_panels],
             v_ind_p: vec![[0.0; 3]; n_panels],
+            world_ground: None,
+            dyn_downwash: Vec::new(),
+            dyn_midpoint_vel: Vec::new(),
         })
     }
 
@@ -701,11 +840,27 @@ impl LiftingSurfaceWorkspace {
         *self = Self::new(n_panels, n_strips)?;
         Ok(())
     }
+
+    fn ensure_dyn_ground(&mut self, n_panels: usize, n_strips: usize) {
+        let ds = n_strips * n_strips;
+        if self.dyn_downwash.len() != ds {
+            self.dyn_downwash.resize(ds, 0.0);
+        }
+        let dp = n_panels * n_panels;
+        if self.dyn_midpoint_vel.len() != dp {
+            self.dyn_midpoint_vel.resize(dp, [0.0; 3]);
+        }
+    }
 }
 
 impl Clone for LiftingSurfaceWorkspace {
     fn clone(&self) -> Self {
-        Self::new(self.n_panels, self.n_strips).expect("workspace size already admitted")
+        let mut ws =
+            Self::new(self.n_panels, self.n_strips).expect("workspace size already admitted");
+        if !self.dyn_downwash.is_empty() || !self.dyn_midpoint_vel.is_empty() {
+            ws.ensure_dyn_ground(self.n_panels, self.n_strips);
+        }
+        ws
     }
 }
 
@@ -760,9 +915,13 @@ struct PanelGeom {
     arm_m: [f64; 3],
 }
 
+static NEXT_COMPONENT_ID: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(1);
+
 /// General multi-surface lifting-surface `Component` v1 + exact `PortTangent` owner.
 #[derive(Debug)]
 pub struct LiftingSurfaceComponent<S: SectionModel> {
+    instance_id: u64,
     ports: Vec<PortSpec>,
     n_controls: usize,
     control_input_offset: usize,
@@ -774,6 +933,9 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     mu_pa_s: f64,
     cg_m: [f64; 3],
     wake_dir_body: [f64; 3],
+    ground: Option<GroundPlane>,
+    ground_frame: GroundFrame,
+    ground_geometry: Option<GroundGeometry>,
     newton_tol: f64,
     max_newton_iters: usize,
     negative_power_tolerance_w: f64,
@@ -784,8 +946,16 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     panels: Vec<PanelGeom>,
     /// Collapsed `n_strips x n_strips` normal trailing-sheet downwash operator `W_{sk}`.
     strip_downwash: Vec<f64>,
-    /// Full `n_panels x n_panels` bound-midpoint Biot–Savart matrix (including optional ground image).
+    /// Full `n_panels x n_panels` bound-midpoint Biot–Savart matrix (including optional static ground image).
     midpoint_vel: Vec<[f64; 3]>,
+    /// Optional dynamic world-frame certified ground plane evaluated at live midpoint pose.
+    world_ground: Option<WorldGroundPlane>,
+    /// Cached panel `(a, b, ctrl)` coordinates for dynamic world-ground image evaluation (empty when unused).
+    panel_pts: Vec<([f64; 3], [f64; 3], [f64; 3])>,
+    /// Cached panel bound midpoints `0.5 * (a + b)` (empty when unused).
+    panel_mids: Vec<[f64; 3]>,
+    /// Cached strip front-row bound midpoints (empty when unused).
+    strip_front_mids: Vec<[f64; 3]>,
     section: S,
 }
 
@@ -837,13 +1007,41 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                 "LiftingSurfaceComponent requires at least one declared strip",
             ));
         }
+        if config.ground.is_some() && config.world_ground.is_some() {
+            return Err(LiftingSurfaceError::Invalid(
+                "specify at most one of `ground` (body-frame) or `world_ground` (world-frame)",
+            ));
+        }
+        if let Some(wg) = &config.world_ground {
+            wg.admit()?;
+        }
 
+        if let Some(ground) = config.ground {
+            ground.admit()?;
+        }
+        // World planes cannot be checked against body panels until a shadow
+        // pose is supplied. Keep only immutable geometry for cold reconstruction.
+        let ground_geometry =
+            if config.ground.is_some() && config.ground_frame == GroundFrame::World {
+                Some(GroundGeometry {
+                    surfaces: surfaces.clone(),
+                    panels: panels.clone(),
+                    strips: strip_specs.to_vec(),
+                })
+            } else {
+                None
+            };
+        let body_ground = if config.ground_frame == GroundFrame::Body {
+            config.ground
+        } else {
+            None
+        };
         let mut lattice = PreparedLattice::new(
             surfaces,
             panels,
             strip_specs,
             config.wake_dir_body,
-            config.ground,
+            body_ground,
         )?;
         let row_ratios_slot = lattice.unit_normal_row_ratios()?;
         let n_panels = lattice.panel_count();
@@ -1010,11 +1208,33 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         }
         ports.push(PortSpec::signal_out(sid("loads")?, four));
 
+        let (panel_pts, panel_mids, strip_front_mids) = if config.world_ground.is_some() {
+            let pts: Vec<([f64; 3], [f64; 3], [f64; 3])> =
+                lat_panels.iter().map(|p| (p.a, p.b, p.ctrl)).collect();
+            let mids: Vec<[f64; 3]> = lat_panels
+                .iter()
+                .map(|p| {
+                    [
+                        0.5 * (p.a[0] + p.b[0]),
+                        0.5 * (p.a[1] + p.b[1]),
+                        0.5 * (p.a[2] + p.b[2]),
+                    ]
+                })
+                .collect();
+            let smids: Vec<[f64; 3]> = (0..n_strips)
+                .map(|s| mids[sp[offsets[s]]])
+                .collect();
+            (pts, mids, smids)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+
         let geometry_digest = lattice.geometry_digest();
         let wake_dir_body = lattice.wake_direction();
         let midpoint_vel = lattice.midpoint_vel().to_vec();
 
         Ok(Self {
+            instance_id: NEXT_COMPONENT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             ports,
             n_controls,
             control_input_offset,
@@ -1026,6 +1246,9 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             mu_pa_s: config.mu_pa_s,
             cg_m: config.cg_m,
             wake_dir_body,
+            ground: config.ground,
+            ground_frame: config.ground_frame,
+            ground_geometry,
             newton_tol: config.newton_tol,
             max_newton_iters: config.max_newton_iters,
             negative_power_tolerance_w: config.negative_power_tolerance_w,
@@ -1035,6 +1258,10 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             panels: panel_geoms,
             strip_downwash,
             midpoint_vel,
+            world_ground: config.world_ground,
+            panel_pts,
+            panel_mids,
+            strip_front_mids,
             section,
         })
     }
@@ -1065,6 +1292,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             return Err(LiftingSurfaceError::NonFinite);
         }
         let q = quat_normalize_canonical(orientation)?;
+        self.admit_ground_pose(position_world, q)?;
         let anchor = match gamma_anchor {
             Some(v) => {
                 if v.len() != self.strips.len() {
@@ -1079,7 +1307,10 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             }
             None => vec![0.0_f64; self.strips.len()],
         };
-        let workspace = LiftingSurfaceWorkspace::new(self.panels.len(), self.strips.len())?;
+        let mut workspace = LiftingSurfaceWorkspace::new(self.panels.len(), self.strips.len())?;
+        if self.world_ground.is_some() {
+            workspace.ensure_dyn_ground(self.panels.len(), self.strips.len());
+        }
         Ok(LiftingSurfaceState {
             position_world,
             orientation: q,
@@ -1129,6 +1360,59 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         }
     }
 
+    fn ground_at_pose(&self, position: [f64; 3], orientation: [f64; 4]) -> Option<GroundPlane> {
+        let ground = self.ground?;
+        if self.ground_frame != GroundFrame::World {
+            return None;
+        }
+        let normal = quat_rotate_w2b(orientation, ground.normal);
+        Some(GroundPlane {
+            normal,
+            // position is the world CG, whereas panel coordinates are relative
+            // to the geometry origin: x_world = position + R * (x_body - cg).
+            offset_m: ground.offset_m - dot(ground.normal, position) + dot(normal, self.cg_m),
+            ..ground
+        })
+    }
+
+    fn admit_ground_pose(
+        &self,
+        position: [f64; 3],
+        orientation: [f64; 4],
+    ) -> Result<(), LiftingSurfaceError> {
+        if let (Some(geometry), Some(ground)) = (
+            &self.ground_geometry,
+            self.ground_at_pose(position, orientation),
+        ) {
+            crate::prepared::admit_ground_generic(&ground, &geometry.panels)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_ground(
+        &self,
+        old: &LiftingSurfaceState,
+        workspace: &mut Option<GroundWorkspace>,
+        cx: &Cx<'_>,
+    ) -> Result<(), LiftingSurfaceError> {
+        if let (Some(geometry), Some(ground)) = (
+            &self.ground_geometry,
+            self.ground_at_pose(old.position_world, old.orientation),
+        ) {
+            if workspace
+                .as_ref()
+                .is_none_or(|ws| !ws.matches(self.geometry_digest))
+            {
+                *workspace = Some(GroundWorkspace::new(geometry, self.wake_dir_body)?);
+            }
+            workspace
+                .as_mut()
+                .expect("ground workspace initialized above")
+                .refresh(self.wake_dir_body, ground, &self.strips, cx)?;
+        }
+        Ok(())
+    }
+
     /// Evaluate the primal operating point into `ws` with zero heap allocations.
     #[allow(clippy::too_many_lines)]
     fn evaluate_into(
@@ -1158,6 +1442,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             return Err(LiftingSurfaceError::TemperatureOutOfDomain(t_amb));
         }
         ws.ensure_size(self.panels.len(), self.strips.len())?;
+        self.prepare_ground(old, &mut ws.world_ground, cx)?;
 
         let v_mid_w = [-inputs[0], -inputs[1], -inputs[2]];
         let omega_b = [-inputs[3], -inputs[4], -inputs[5]];
@@ -1176,6 +1461,26 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         let n_s = self.strips.len();
         let n_p = self.panels.len();
+        if let Some(wg) = self.world_ground {
+            let pos_mid_w = add(old.position_world, scale(v_mid_w, 0.5 * dt_s));
+            let ground = wg.body_plane(pos_mid_w, q_mid, self.cg_m, &self.panel_pts)?;
+            ws.ensure_dyn_ground(n_p, n_s);
+            self.fill_world_ground_operators(&ground, &mut ws.dyn_downwash, &mut ws.dyn_midpoint_vel);
+        }
+        let wg_ws = ws
+            .world_ground
+            .as_ref()
+            .filter(|_| self.ground_geometry.is_some());
+        let active_downwash: &[f64] = if self.world_ground.is_some() {
+            &ws.dyn_downwash
+        } else {
+            wg_ws.map_or(self.strip_downwash.as_slice(), |g| g.downwash.as_slice())
+        };
+        let active_midpoint: &[[f64; 3]] = if self.world_ground.is_some() {
+            &ws.dyn_midpoint_vel
+        } else {
+            wg_ws.map_or(self.midpoint_vel.as_slice(), GroundWorkspace::midpoint_vel)
+        };
         let inv_mu = 1.0 / self.mu_pa_s;
         for s in 0..n_s {
             let sg = &self.strips[s];
@@ -1213,6 +1518,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // Exact damped Newton solve on R_s(Gamma) = Gamma_s + 0.5 * v_eff_s * c_s * cl(alpha_eff_s, Re_s) = 0.
         let mut res_norm2 = self.eval_residual_and_samples(
+            active_downwash,
             &ws.gamma_s,
             &ws.alpha_inc,
             &ws.delta_ctrl,
@@ -1233,7 +1539,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                 .map_err(|_| LiftingSurfaceError::Cancelled)?;
             for s in 0..n_s {
                 let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-                let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+                let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
                 let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
                 for k in 0..n_s {
                     let diag = if s == k { 1.0 } else { 0.0 };
@@ -1258,6 +1564,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     ws.gamma_try[s] = ws.gamma_s[s] + alpha_ls * ws.step[s];
                 }
                 if !self.trial_in_domain(
+                    active_downwash,
                     &ws.gamma_try,
                     &ws.alpha_inc,
                     &ws.delta_ctrl,
@@ -1268,6 +1575,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     continue;
                 }
                 if let Ok(try_norm2) = self.eval_residual_and_samples(
+                    active_downwash,
                     &ws.gamma_try,
                     &ws.alpha_inc,
                     &ws.delta_ctrl,
@@ -1303,6 +1611,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // Refresh w_s, alpha_eff, samples at the accepted root.
         let _ = self.eval_residual_and_samples(
+            active_downwash,
             &ws.gamma_s,
             &ws.alpha_inc,
             &ws.delta_ctrl,
@@ -1316,12 +1625,13 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // Scatter strip circulation to panels and evaluate full Kutta–Joukowski forces.
         for (i, pg) in self.panels.iter().enumerate() {
-            ws.gamma_p[i] = ws.gamma_s[pg.strip] * pg.row_ratio;
+            let row_ratio = wg_ws.map_or(pg.row_ratio, |g| g.panel_ratios[i]);
+            ws.gamma_p[i] = ws.gamma_s[pg.strip] * row_ratio;
         }
         let mut f_body = [0.0_f64; 3];
         let mut tau_body = [0.0_f64; 3];
         for (i, pg) in self.panels.iter().enumerate() {
-            let mid_row = &self.midpoint_vel[i * n_p..(i + 1) * n_p];
+            let mid_row = &active_midpoint[i * n_p..(i + 1) * n_p];
             let mut v_ind = [0.0_f64; 3];
             for (j, coeff) in mid_row.iter().enumerate() {
                 let gj = ws.gamma_p[j];
@@ -1418,9 +1728,43 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         })
     }
 
+    /// Populate `dyn_downwash` and `dyn_midpoint_vel` with precomputed free-air
+    /// matrices plus exact mirror-image horseshoe velocities across `ground`.
+    fn fill_world_ground_operators(
+        &self,
+        ground: &GroundPlane,
+        dyn_downwash: &mut [f64],
+        dyn_midpoint: &mut [[f64; 3]],
+    ) {
+        let n_s = self.strips.len();
+        let n_p = self.panels.len();
+        dyn_downwash.copy_from_slice(&self.strip_downwash);
+        for s in 0..n_s {
+            let mid_s = self.strip_front_mids[s];
+            let up = self.strips[s].up_dir;
+            let row = &mut dyn_downwash[s * n_s..(s + 1) * n_s];
+            for (j, pg) in self.panels.iter().enumerate() {
+                let (a, b, _) = self.panel_pts[j];
+                let img = ground.image_horseshoe_velocity(mid_s, a, b, self.wake_dir_body);
+                row[pg.strip] += dot(img, up) * pg.row_ratio;
+            }
+        }
+        for i in 0..n_p {
+            let mid_i = self.panel_mids[i];
+            let base_row = &self.midpoint_vel[i * n_p..(i + 1) * n_p];
+            let out_row = &mut dyn_midpoint[i * n_p..(i + 1) * n_p];
+            for j in 0..n_p {
+                let (a, b, _) = self.panel_pts[j];
+                let img = ground.image_horseshoe_velocity(mid_i, a, b, self.wake_dir_body);
+                out_row[j] = add(base_row[j], img);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn eval_residual_and_samples(
         &self,
+        downwash: &[f64],
         gamma_s: &[f64],
         alpha_inc: &[f64],
         delta_ctrl: &[f64],
@@ -1434,7 +1778,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let n_s = self.strips.len();
         let mut norm2 = 0.0_f64;
         for s in 0..n_s {
-            let row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let row = &downwash[s * n_s..(s + 1) * n_s];
             let mut w = 0.0_f64;
             for k in 0..n_s {
                 w += row[k] * gamma_s[k];
@@ -1462,6 +1806,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
     fn trial_in_domain(
         &self,
+        downwash: &[f64],
         gamma_s: &[f64],
         alpha_inc: &[f64],
         delta_ctrl: &[f64],
@@ -1473,7 +1818,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             if !gamma_s[s].is_finite() {
                 return false;
             }
-            let row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let row = &downwash[s * n_s..(s + 1) * n_s];
             let mut w = 0.0_f64;
             for k in 0..n_s {
                 w += row[k] * gamma_s[k];
@@ -1493,6 +1838,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct PrimalSummary {
     v_mid_w: [f64; 3],
     omega_b: [f64; 3],
@@ -1533,12 +1879,47 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
         for w in self.wake_dir_body {
             words.push(canon_zero(w).to_bits());
         }
+        // The geometry digest intentionally excludes the operating plane. Its
+        // image system changes the loads even with identical panels and state.
+        words.push(u64::from(self.ground.is_some()));
+        if let Some(ground) = self.ground {
+            words.push(match self.ground_frame {
+                GroundFrame::Body => 0,
+                GroundFrame::World => 1,
+            });
+            for value in ground.normal.into_iter().chain([
+                ground.offset_m,
+                ground.certificate_slope,
+                ground.certificate_rms_m,
+            ]) {
+                words.push(canon_zero(value).to_bits());
+            }
+        }
+        words.push(canon_zero(self.newton_tol).to_bits());
+        words.push(self.max_newton_iters as u64);
+        words.push(canon_zero(self.negative_power_tolerance_w).to_bits());
         words.push(self.n_controls as u64);
         words.push(u64::from(self.enable_incident_port));
+        // Equal flattened entries can act on different strips. Bind the CSR
+        // partition as well as each control channel and gain.
+        words.push(self.ctrl_offsets.len() as u64);
+        words.extend(self.ctrl_offsets.iter().map(|&offset| offset as u64));
         words.push(self.ctrl_entries.len() as u64);
         for &(c_idx, gain) in &self.ctrl_entries {
             words.push(c_idx as u64);
             words.push(canon_zero(gain).to_bits());
+        }
+        words.push(u64::from(self.world_ground.is_some()));
+        if let Some(wg) = self.world_ground {
+            words.push(0x5747_4E44_0001_u64); // "WGND\0\1"
+            for c in wg.normal_world {
+                words.push(canon_zero(c).to_bits());
+            }
+            words.push(canon_zero(wg.offset_world_m).to_bits());
+            words.push(canon_zero(wg.certificate_slope).to_bits());
+            words.push(canon_zero(wg.certificate_rms_m).to_bits());
+            words.push(canon_zero(wg.clearance_floor_m).to_bits());
+            words.push(canon_zero(wg.clearance_band_m).to_bits());
         }
         self.section.append_identity_words(words);
     }
@@ -1632,6 +2013,7 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
     ) -> Result<(), Self::Error> {
         self.verify_state(old)?;
         self.verify_state(new)?;
+        self.admit_ground_pose(new.position_world, new.orientation)?;
         Ok(())
     }
 
@@ -1666,6 +2048,7 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
         } else {
             quat_right_cayley_canonical(old.orientation, rot_vec)?
         };
+        self.admit_ground_pose(pos_next, ori_next)?;
         new.position_world = pos_next;
         new.orientation = ori_next;
         if new.gamma_anchor.len() != self.strips.len() {
@@ -1724,6 +2107,14 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
 #[derive(Default)]
 struct JvpScratch {
     ws: Option<LiftingSurfaceWorkspace>,
+    cached_valid: bool,
+    cached_instance_id: u64,
+    cached_pos: [u64; 3],
+    cached_quat: [u64; 4],
+    cached_dt: u64,
+    cached_gamma: Vec<u64>,
+    cached_inputs: Vec<u64>,
+    cached_summary: Option<PrimalSummary>,
     dv_loc_s: Vec<[f64; 3]>,
     dv_eff: Vec<f64>,
     dspeed_s: Vec<f64>,
@@ -1735,7 +2126,7 @@ struct JvpScratch {
 }
 
 impl JvpScratch {
-    fn ensure_size(&mut self, n_p: usize, n_s: usize) -> Result<(), LiftingSurfaceError> {
+    fn ensure_size(&mut self, n_p: usize, n_s: usize, n_in: usize) -> Result<(), LiftingSurfaceError> {
         match &mut self.ws {
             Some(ws) => ws.ensure_size(n_p, n_s)?,
             slot => *slot = Some(LiftingSurfaceWorkspace::new(n_p, n_s)?),
@@ -1748,11 +2139,90 @@ impl JvpScratch {
             self.dre.resize(n_s, 0.0);
             self.rhs_ift.resize(n_s, 0.0);
             self.dgamma_s.resize(n_s, 0.0);
+            self.cached_valid = false;
         }
         if self.dgamma_p.len() != n_p {
             self.dgamma_p.resize(n_p, 0.0);
+            self.cached_valid = false;
+        }
+        if self.cached_gamma.len() != n_s {
+            self.cached_gamma.resize(n_s, 0);
+            self.cached_valid = false;
+        }
+        if self.cached_inputs.len() != n_in {
+            self.cached_inputs.resize(n_in, 0);
+            self.cached_valid = false;
         }
         Ok(())
+    }
+
+    #[inline]
+    fn matches_key(
+        &self,
+        instance_id: u64,
+        old: &LiftingSurfaceState,
+        dt_s: f64,
+        inputs: &[f64],
+    ) -> bool {
+        if !self.cached_valid || self.cached_instance_id != instance_id || self.cached_dt != dt_s.to_bits() {
+            return false;
+        }
+        for k in 0..3 {
+            if self.cached_pos[k] != old.position_world[k].to_bits() {
+                return false;
+            }
+        }
+        for k in 0..4 {
+            if self.cached_quat[k] != old.orientation[k].to_bits() {
+                return false;
+            }
+        }
+        if old.gamma_anchor.len() != self.cached_gamma.len() || inputs.len() != self.cached_inputs.len() {
+            return false;
+        }
+        for (&a, &b) in old.gamma_anchor.iter().zip(&self.cached_gamma) {
+            if a.to_bits() != b {
+                return false;
+            }
+        }
+        for (&a, &b) in inputs.iter().zip(&self.cached_inputs) {
+            if a.to_bits() != b {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    fn store_key(
+        &mut self,
+        instance_id: u64,
+        old: &LiftingSurfaceState,
+        dt_s: f64,
+        inputs: &[f64],
+        summary: PrimalSummary,
+    ) {
+        self.cached_instance_id = instance_id;
+        self.cached_pos = [
+            old.position_world[0].to_bits(),
+            old.position_world[1].to_bits(),
+            old.position_world[2].to_bits(),
+        ];
+        self.cached_quat = [
+            old.orientation[0].to_bits(),
+            old.orientation[1].to_bits(),
+            old.orientation[2].to_bits(),
+            old.orientation[3].to_bits(),
+        ];
+        self.cached_dt = dt_s.to_bits();
+        for (dst, &src) in self.cached_gamma.iter_mut().zip(&old.gamma_anchor) {
+            *dst = src.to_bits();
+        }
+        for (dst, &src) in self.cached_inputs.iter_mut().zip(inputs) {
+            *dst = src.to_bits();
+        }
+        self.cached_summary = Some(summary);
+        self.cached_valid = true;
     }
 }
 
@@ -1762,6 +2232,55 @@ std::thread_local! {
 }
 
 impl<S: SectionModel> LiftingSurfaceComponent<S> {
+    /// Centered-difference ground-plane pair `(gp, gm)` for pose-velocity input axis `0..6`.
+    /// Returns `None` if the axis does not move the body-frame plane (e.g., horizontal
+    /// translation over flat horizontal ground), skipping image-operator loops completely.
+    fn world_ground_axis_pair(
+        &self,
+        wg: WorldGroundPlane,
+        old: &LiftingSurfaceState,
+        v_mid_w: [f64; 3],
+        omega_b: [f64; 3],
+        q_mid: [f64; 4],
+        dt_s: f64,
+        axis: usize,
+        eps: f64,
+    ) -> Result<Option<(GroundPlane, GroundPlane)>, LiftingSurfaceError> {
+        let base_pos = add(old.position_world, scale(v_mid_w, 0.5 * dt_s));
+        let (gp, gm) = if axis < 3 {
+            if wg.normal_world[axis] == 0.0 {
+                return Ok(None);
+            }
+            let mut dv = [0.0_f64; 3];
+            dv[axis] = -eps; // v_mid_w = -inputs[0..3]
+            let pos_p = add(base_pos, scale(dv, 0.5 * dt_s));
+            let pos_m = sub(base_pos, scale(dv, 0.5 * dt_s));
+            (
+                wg.body_plane(pos_p, q_mid, self.cg_m, &self.panel_pts)?,
+                wg.body_plane(pos_m, q_mid, self.cg_m, &self.panel_pts)?,
+            )
+        } else {
+            let mut dom = [0.0_f64; 3];
+            dom[axis - 3] = -eps; // omega_b = -inputs[3..6]
+            let q_p = quat_right_cayley_unflipped(
+                old.orientation,
+                scale(add(omega_b, dom), 0.5 * dt_s),
+            )?;
+            let q_m = quat_right_cayley_unflipped(
+                old.orientation,
+                scale(sub(omega_b, dom), 0.5 * dt_s),
+            )?;
+            (
+                wg.body_plane(base_pos, q_p, self.cg_m, &self.panel_pts)?,
+                wg.body_plane(base_pos, q_m, self.cg_m, &self.panel_pts)?,
+            )
+        };
+        if gp.normal == gm.normal && gp.offset_m == gm.offset_m {
+            return Ok(None);
+        }
+        Ok(Some((gp, gm)))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn jvp_into(
         &self,
@@ -1775,9 +2294,39 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
     ) -> Result<(), LiftingSurfaceError> {
         let n_s = self.strips.len();
         let n_p = self.panels.len();
-        scratch.ensure_size(n_p, n_s)?;
+        scratch.ensure_size(n_p, n_s, inputs.len())?;
+        let summary = if scratch.matches_key(self.instance_id, old, dt_s, inputs) {
+            cx.checkpoint()
+                .map_err(|_| LiftingSurfaceError::Cancelled)?;
+            scratch.cached_summary.expect("cached summary set when valid")
+        } else {
+            scratch.cached_valid = false;
+            let ws = scratch.ws.as_mut().expect("workspace sized above");
+            let summary = self.evaluate_into(old, dt_s, inputs, ws, cx)?;
+            let wg_ws = ws
+                .world_ground
+                .as_ref()
+                .filter(|_| self.ground_geometry.is_some());
+            let active_downwash: &[f64] = if self.world_ground.is_some() {
+                &ws.dyn_downwash
+            } else {
+                wg_ws.map_or(self.strip_downwash.as_slice(), |g| g.downwash.as_slice())
+            };
+            for s in 0..n_s {
+                let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
+                let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
+                let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
+                for k in 0..n_s {
+                    j_row[k] = (if s == k { 1.0 } else { 0.0 }) + c_half_dcl * w_row[k];
+                }
+            }
+            ws.lu_strip
+                .factor(&ws.jac)
+                .map_err(|_| LiftingSurfaceError::NewtonFailed("singular IFT Jacobian in jvp"))?;
+            scratch.store_key(self.instance_id, old, dt_s, inputs, summary);
+            summary
+        };
         let ws = scratch.ws.as_mut().expect("workspace sized above");
-        let summary = self.evaluate_into(old, dt_s, inputs, ws, cx)?;
 
         // 1. Input tangent -> (dv_rel_w, domega_b, dq_mid, dv_rel_b).
         let dv_mid_w = [-d_inputs[0], -d_inputs[1], -d_inputs[2]];
@@ -1801,6 +2350,47 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let dgamma_p = &mut scratch.dgamma_p[..n_p];
         let inv_mu = 1.0 / self.mu_pa_s;
 
+        let wg_ws = ws
+            .world_ground
+            .as_ref()
+            .filter(|_| self.ground_geometry.is_some());
+        let active_downwash: &[f64] = if self.world_ground.is_some() {
+            &ws.dyn_downwash
+        } else {
+            wg_ws.map_or(self.strip_downwash.as_slice(), |g| g.downwash.as_slice())
+        };
+        let active_midpoint: &[[f64; 3]] = if self.world_ground.is_some() {
+            &ws.dyn_midpoint_vel
+        } else {
+            wg_ws.map_or(self.midpoint_vel.as_slice(), GroundWorkspace::midpoint_vel)
+        };
+        const GROUND_FD_EPS: f64 = 1.0e-6;
+        let mut ground_axes: [Option<(GroundPlane, GroundPlane, f64)>; 6] = [None; 6];
+        let mut has_ground_diff = false;
+        if let Some(wg) = self.world_ground
+            && dt_s > 0.0
+        {
+            let inv_2e = 0.5 / GROUND_FD_EPS;
+            for axis in 0..6 {
+                let da = d_inputs[axis];
+                if da != 0.0
+                    && let Some((gp, gm)) = self.world_ground_axis_pair(
+                        wg,
+                        old,
+                        summary.v_mid_w,
+                        summary.omega_b,
+                        summary.q_mid,
+                        dt_s,
+                        axis,
+                        GROUND_FD_EPS,
+                    )?
+                {
+                    ground_axes[axis] = Some((gp, gm, da * inv_2e));
+                    has_ground_diff = true;
+                }
+            }
+        }
+
         for s in 0..n_s {
             let sg = &self.strips[s];
             let dinc = self.strip_incident(d_inputs, s);
@@ -1816,7 +2406,24 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             {
                 ddc += gain * d_inputs[self.control_input_offset + c_idx];
             }
-            let da_fixed = da_inc + ddc - (ws.w_s[s] / ve2) * dve;
+            let dw_g = if has_ground_diff {
+                let mid_s = self.strip_front_mids[s];
+                let mut total = 0.0_f64;
+                for (gp, gm, weight) in ground_axes.iter().flatten() {
+                    let mut acc = 0.0_f64;
+                    for j in 0..n_p {
+                        let (a, b, _) = self.panel_pts[j];
+                        let vp = gp.image_horseshoe_velocity(mid_s, a, b, self.wake_dir_body);
+                        let vm = gm.image_horseshoe_velocity(mid_s, a, b, self.wake_dir_body);
+                        acc += ws.gamma_p[j] * dot(sub(vp, vm), sg.up_dir);
+                    }
+                    total += acc * *weight;
+                }
+                total
+            } else {
+                0.0
+            };
+            let da_fixed = da_inc + ddc + (dw_g * ve - ws.w_s[s] * dve) / ve2;
             let dre_s = self.rho_kg_m3 * sg.chord_m * inv_mu * dve;
             let samp = ws.samples[s];
             let dr_fixed = 0.5
@@ -1831,18 +2438,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             rhs_ift[s] = -dr_fixed;
         }
 
-        // 3. Exact IFT solve: J * dGamma = -dR/dp · d_inputs.
-        for s in 0..n_s {
-            let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-            let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
-            let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
-            for k in 0..n_s {
-                j_row[k] = (if s == k { 1.0 } else { 0.0 }) + c_half_dcl * w_row[k];
-            }
-        }
-        ws.lu_strip
-            .factor(&ws.jac)
-            .map_err(|_| LiftingSurfaceError::NewtonFailed("singular IFT Jacobian in jvp"))?;
+        // 3. Exact IFT back-substitution using the factored base Jacobian in `ws.lu_strip`.
         ws.lu_strip
             .solve_factored_into(rhs_ift, dgamma_s)
             .map_err(|_| {
@@ -1851,18 +2447,35 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // 4. Differentiate panel circulation, Kutta–Joukowski forces, profile drag, moments.
         for (i, pg) in self.panels.iter().enumerate() {
-            dgamma_p[i] = dgamma_s[pg.strip] * pg.row_ratio;
+            let row_ratio = wg_ws.map_or(pg.row_ratio, |g| g.panel_ratios[i]);
+            dgamma_p[i] = dgamma_s[pg.strip] * row_ratio;
         }
         let mut df_body = [0.0_f64; 3];
         let mut dtau_body = [0.0_f64; 3];
         for (i, pg) in self.panels.iter().enumerate() {
-            let mid_row = &self.midpoint_vel[i * n_p..(i + 1) * n_p];
+            let mid_row = &active_midpoint[i * n_p..(i + 1) * n_p];
             let mut dv_ind = [0.0_f64; 3];
             for (j, coeff) in mid_row.iter().enumerate() {
                 let dgj = dgamma_p[j];
                 dv_ind[0] += dgj * coeff[0];
                 dv_ind[1] += dgj * coeff[1];
                 dv_ind[2] += dgj * coeff[2];
+            }
+            if has_ground_diff {
+                let mid_i = self.panel_mids[i];
+                for (gp, gm, weight) in ground_axes.iter().flatten() {
+                    let mut dg_v = [0.0_f64; 3];
+                    for j in 0..n_p {
+                        let (a, b, _) = self.panel_pts[j];
+                        let vp = gp.image_horseshoe_velocity(mid_i, a, b, self.wake_dir_body);
+                        let vm = gm.image_horseshoe_velocity(mid_i, a, b, self.wake_dir_body);
+                        let gj = ws.gamma_p[j];
+                        dg_v[0] += gj * (vp[0] - vm[0]);
+                        dg_v[1] += gj * (vp[1] - vm[1]);
+                        dg_v[2] += gj * (vp[2] - vm[2]);
+                    }
+                    dv_ind = add(dv_ind, scale(dg_v, *weight));
+                }
             }
             let inc = self.strip_incident(inputs, pg.strip);
             let dinc = self.strip_incident(d_inputs, pg.strip);
@@ -1880,7 +2493,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         for s in 0..n_s {
             let sg = &self.strips[s];
-            let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
             let mut dw = 0.0_f64;
             for k in 0..n_s {
                 dw += w_row[k] * dgamma_s[k];
@@ -2103,12 +2716,37 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
             ),
         );
 
+        let wg_ws = ws
+            .world_ground
+            .as_ref()
+            .filter(|_| self.ground_geometry.is_some());
+        let active_downwash: &[f64] = if self.world_ground.is_some() {
+            &ws.dyn_downwash
+        } else {
+            wg_ws.map_or(self.strip_downwash.as_slice(), |g| g.downwash.as_slice())
+        };
+        let active_midpoint: &[[f64; 3]] = if self.world_ground.is_some() {
+            &ws.dyn_midpoint_vel
+        } else {
+            wg_ws.map_or(self.midpoint_vel.as_slice(), GroundWorkspace::midpoint_vel)
+        };
+
         // 4^T: strip profile drag + quarter-chord moments.
         let mut bar_v_loc_s = vec![[0.0_f64; 3]; n_s];
         let mut bar_v_eff = vec![0.0_f64; n_s];
         let mut bar_a_eff_fixed = vec![0.0_f64; n_s];
         let mut bar_re = vec![0.0_f64; n_s];
         let mut bar_gamma_s = vec![0.0_f64; n_s];
+        let mut bar_dw_s = if self.world_ground.is_some() {
+            vec![0.0_f64; n_s]
+        } else {
+            Vec::new()
+        };
+        let mut bar_v_tot_p = if self.world_ground.is_some() {
+            vec![[0.0_f64; 3]; n_p]
+        } else {
+            Vec::new()
+        };
 
         for s in 0..n_s {
             let sg = &self.strips[s];
@@ -2136,7 +2774,7 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
             bar_re[s] += bar_cd * samp.dcd_dre + bar_cm * samp.dcm_dre;
             bar_a_eff_fixed[s] += bar_ae;
             let bar_w = bar_ae / ve;
-            let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
             for k in 0..n_s {
                 bar_gamma_s[k] += bar_w * w_row[k];
             }
@@ -2152,6 +2790,9 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
             bar_gamma_p[i] += self.rho_kg_m3 * dot(bar_fk, cross(v_tot, pg.seg_m));
             // bar_fk · (dv_tot x seg) = dv_tot · (seg x bar_fk)
             let bar_v_tot = scale(cross(pg.seg_m, bar_fk), self.rho_kg_m3 * ws.gamma_p[i]);
+            if !bar_v_tot_p.is_empty() {
+                bar_v_tot_p[i] = bar_v_tot;
+            }
             bar_v_rel_b = add(bar_v_rel_b, bar_v_tot);
             // bar_v_tot · (domega x arm) = domega · (arm x bar_v_tot)
             bar_omega_b = add(bar_omega_b, cross(pg.arm_m, bar_v_tot));
@@ -2161,20 +2802,21 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
                 bar_inputs[base + 1] += bar_v_tot[1];
                 bar_inputs[base + 2] += bar_v_tot[2];
             }
-            let mid_row = &self.midpoint_vel[i * n_p..(i + 1) * n_p];
+            let mid_row = &active_midpoint[i * n_p..(i + 1) * n_p];
             for (j, coeff) in mid_row.iter().enumerate() {
                 bar_gamma_p[j] += dot(bar_v_tot, *coeff);
             }
         }
         for (i, pg) in self.panels.iter().enumerate() {
-            bar_gamma_s[pg.strip] += bar_gamma_p[i] * pg.row_ratio;
+            let row_ratio = wg_ws.map_or(pg.row_ratio, |g| g.panel_ratios[i]);
+            bar_gamma_s[pg.strip] += bar_gamma_p[i] * row_ratio;
         }
 
         // 3^T: adjoint IFT solve J^T * lambda = bar_gamma_s.
         let mut jac_t = vec![0.0_f64; n_s * n_s];
         for s in 0..n_s {
             let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-            let w_row = &self.strip_downwash[s * n_s..(s + 1) * n_s];
+            let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
             for k in 0..n_s {
                 jac_t[k * n_s + s] = (if s == k { 1.0 } else { 0.0 }) + c_half_dcl * w_row[k];
             }
@@ -2197,6 +2839,9 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
             let bar_r_fixed = -lambda[s];
             let half_c = 0.5 * sg.chord_m;
             let b_ae = bar_a_eff_fixed[s] + bar_r_fixed * half_c * ve * samp.dcl_dalpha;
+            if !bar_dw_s.is_empty() {
+                bar_dw_s[s] = b_ae / ve;
+            }
             let b_re = bar_re[s] + bar_r_fixed * half_c * ve * samp.dcl_dre;
             let b_ve = bar_v_eff[s]
                 + bar_r_fixed * half_c * samp.cl
@@ -2243,6 +2888,65 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         bar_inputs[6] -= bar_v_rel_w[0];
         bar_inputs[7] -= bar_v_rel_w[1];
         bar_inputs[8] -= bar_v_rel_w[2];
+        // Pull back ground-image plane dependence on the 6 pose-velocity inputs (0..6).
+        if let Some(wg) = self.world_ground
+            && dt_s > 0.0
+        {
+            const GROUND_FD_EPS: f64 = 1.0e-6;
+            let inv_2e = 0.5 / GROUND_FD_EPS;
+            for axis in 0..6 {
+                let Some((gp, gm)) = self.world_ground_axis_pair(
+                    wg,
+                    old,
+                    summary.v_mid_w,
+                    summary.omega_b,
+                    summary.q_mid,
+                    dt_s,
+                    axis,
+                    GROUND_FD_EPS,
+                )?
+                else {
+                    continue;
+                };
+                let mut acc = 0.0_f64;
+                for s in 0..n_s {
+                    let bw = bar_dw_s[s];
+                    if bw == 0.0 {
+                        continue;
+                    }
+                    let mid_s = self.strip_front_mids[s];
+                    let up = self.strips[s].up_dir;
+                    let mut dw = 0.0_f64;
+                    for j in 0..n_p {
+                        let (a, b, _) = self.panel_pts[j];
+                        let vp = gp.image_horseshoe_velocity(mid_s, a, b, self.wake_dir_body);
+                        let vm = gm.image_horseshoe_velocity(mid_s, a, b, self.wake_dir_body);
+                        dw += ws.gamma_p[j] * dot(sub(vp, vm), up);
+                    }
+                    acc += bw * dw;
+                }
+                for i in 0..n_p {
+                    let bv = bar_v_tot_p[i];
+                    if bv == [0.0; 3] {
+                        continue;
+                    }
+                    let mid_i = self.panel_mids[i];
+                    let mut dv_i = [0.0_f64; 3];
+                    for j in 0..n_p {
+                        let (a, b, _) = self.panel_pts[j];
+                        let vp = gp.image_horseshoe_velocity(mid_i, a, b, self.wake_dir_body);
+                        let vm = gm.image_horseshoe_velocity(mid_i, a, b, self.wake_dir_body);
+                        let gj = ws.gamma_p[j];
+                        dv_i[0] += gj * (vp[0] - vm[0]);
+                        dv_i[1] += gj * (vp[1] - vm[1]);
+                        dv_i[2] += gj * (vp[2] - vm[2]);
+                    }
+                    acc += dot(bv, dv_i);
+                }
+                bar_inputs[axis] += acc * inv_2e;
+            }
+        }
+
         // bar_inputs[9] (heat T_amb) stays 0.0.
         if !bar_inputs.iter().all(|v| v.is_finite()) {
             return Err(LiftingSurfaceError::NonFinite);

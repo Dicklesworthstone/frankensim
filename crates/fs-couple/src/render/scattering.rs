@@ -199,6 +199,7 @@ mod tests {
                 crate::driving_point::LineRealization {
                     n_fft: 8, tail_energy: 0.0, peak_shift_cents: 0.0,
                     pole_states: Vec::new(), rungs_tried: Vec::new(), passivity_gain: None,
+                    precursor_fold: crate::driving_point::PrecursorFold::None,
                 },
             )),
         ).unwrap()

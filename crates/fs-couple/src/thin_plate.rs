@@ -2733,40 +2733,36 @@ mod tests {
         s
     }
 
-    /// Ring a body down from one impulse step and measure its decay rate
-    /// (least squares on the log of each cycle's peak) and frequency (from
-    /// interpolated upward zero crossings), over 60 ms.
+    /// Measure the dominant free-decay pole from the actual sampled motion.
+    /// After the source transient, fit an equally spaced two-step recurrence.
+    /// A fixed 0.5 ms stride keeps it well conditioned near the 400 Hz mode.
     fn ring_down(mut body: CompactBody, rate: u32) -> (f64, f64) {
         let dt = 1.0 / f64::from(rate);
         body.drive(1.0, dt).unwrap();
-        let v: Vec<f64> = (0..(rate as usize * 6 / 100))
+        let samples: Vec<f64> = (0..(rate as usize * 60 / 1000))
             .map(|_| {
                 body.drive(0.0, dt).unwrap();
                 body.v
             })
             .collect();
-        let mut crossings = Vec::new();
-        for i in 1..v.len() {
-            if v[i - 1] < 0.0 && v[i] >= 0.0 {
-                crossings.push((i - 1) as f64 + v[i - 1] / (v[i - 1] - v[i]));
-            }
+        let velocity = &samples[rate as usize * 15 / 1000..];
+        let stride = rate as usize / 2000;
+        let [mut xx, mut xy, mut yy, mut xz, mut yz] = [0.0; 5];
+        for i in 0..velocity.len() - 2 * stride {
+            let (x, y, z) = (velocity[i], velocity[i + stride], velocity[i + 2 * stride]);
+            xx += x * x;
+            xy += x * y;
+            yy += y * y;
+            xz += x * z;
+            yz += y * z;
         }
-        let cycles = crossings.len() - 1;
-        let omega = core::f64::consts::TAU * cycles as f64 / ((crossings[cycles] - crossings[0]) * dt);
-        let peaks: Vec<(f64, f64)> = crossings
-            .windows(2)
-            .map(|w| {
-                let (a, b) = (w[0].ceil() as usize, w[1].floor() as usize);
-                let (k, peak) = (a..=b)
-                    .map(|k| (k, v[k]))
-                    .fold((a, f64::MIN), |m, p| if p.1 > m.1 { p } else { m });
-                (k as f64 * dt, peak.ln())
-            })
-            .collect();
-        let n = peaks.len() as f64;
-        let (st, sy) = peaks.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
-        let (stt, sty) = peaks.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0 * p.0, s.1 + p.0 * p.1));
-        (-(n * sty - st * sy) / (n * stt - st * st), omega)
+        // z = older * x + newer * y, with conjugate roots r exp(±i phase).
+        let determinant = xx * yy - xy * xy;
+        let older = (xz * yy - yz * xy) / determinant;
+        let newer = (yz * xx - xz * xy) / determinant;
+        let radius = (-older).sqrt();
+        let elapsed = stride as f64 * dt;
+        (-radius.ln() / elapsed, (newer / (2.0 * radius)).acos() / elapsed)
     }
 
     /// Amount of air loading (.362, rulings 6231 and 6237). A radiation-dominated

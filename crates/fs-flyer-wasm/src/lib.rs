@@ -30,6 +30,7 @@ use fs_time::lie::{compensated::rigid_body_momentum_step, rigid_body_torque_step
 pub mod archive;
 pub mod engine;
 pub mod fieldlease;
+pub mod legacy;
 pub mod ring;
 pub mod system;
 
