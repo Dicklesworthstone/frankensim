@@ -899,6 +899,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-kitchen"
+version = "0.0.1"
+dependencies = [
+ "fs-exec",
+ "fs-math",
+ "fs-ports",
+]
+
+[[package]]
 name = "fs-kitchen-run-wasm"
 version = "0.1.0"
 dependencies = [
@@ -912,6 +921,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-gas",
+ "fs-kitchen",
  "fs-material",
  "fs-math",
  "fs-multiphase",

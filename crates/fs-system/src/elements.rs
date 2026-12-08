@@ -97,7 +97,6 @@ pub use controlled_source::ControlledSource;
 mod dirac;
 pub use dirac::{DiracError, DiracJunction};
 mod dissipation;
-pub mod kitchen;
 pub use dissipation::DissipationLaw;
 mod electrical;
 pub use electrical::{IdealDiode, IdealSwitch};
@@ -250,6 +249,7 @@ fn integrated_flow_dims(p: &PortSpec) -> Option<Dims> {
     }
 }
 
+#[inline]
 fn positive(name: &'static str, value: f64) -> Result<f64, ElementError> {
     if value.is_finite() && value > 0.0 {
         Ok(value)
@@ -258,6 +258,7 @@ fn positive(name: &'static str, value: f64) -> Result<f64, ElementError> {
     }
 }
 
+#[inline]
 fn nonnegative(name: &'static str, value: f64) -> Result<f64, ElementError> {
     if value.is_finite() && value >= 0.0 {
         Ok(value)
@@ -274,6 +275,7 @@ fn finite(name: &'static str, value: f64) -> Result<f64, ElementError> {
     }
 }
 
+#[inline]
 fn inputs_finite(inputs: &[f64]) -> Result<(), ElementError> {
     match inputs.iter().find(|value| !value.is_finite()) {
         Some(&value) => Err(ElementError::Input { value }),
@@ -281,6 +283,7 @@ fn inputs_finite(inputs: &[f64]) -> Result<(), ElementError> {
     }
 }
 
+#[inline]
 fn temperature(kelvin: f64) -> Result<f64, ElementError> {
     if kelvin.is_finite() && kelvin > 0.0 {
         Ok(kelvin)

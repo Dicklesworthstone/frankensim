@@ -42,9 +42,10 @@ pub(crate) fn admit(
     original: &[f64],
     d: usize,
     config: SpdOrthantConfig,
+    max_range_variables: usize,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Option<RangeAdmission>, FrictionalContactError> {
-    Ok(admit_spectrum(original, d, config, cancelled)?
+    Ok(admit_spectrum(original, d, config, max_range_variables, cancelled)?
         .filter(|admission| !admission.null.is_empty()))
 }
 
@@ -55,9 +56,10 @@ pub(super) fn admit_positive_definite(
     original: &[f64],
     d: usize,
     config: SpdOrthantConfig,
+    max_range_variables: usize,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Option<RangeAdmission>, FrictionalContactError> {
-    Ok(admit_spectrum(original, d, config, cancelled)?
+    Ok(admit_spectrum(original, d, config, max_range_variables, cancelled)?
         .filter(|admission| admission.null.is_empty()))
 }
 
@@ -107,7 +109,13 @@ pub(super) fn impulse_work_witness(
                 principal.push(original[i * d + j]);
             }
         }
-        if let Some(restricted) = admit_spectrum(&principal, m, config.matrix, cancelled)? {
+        if let Some(restricted) = admit_spectrum(
+            &principal,
+            m,
+            config.matrix,
+            config.maximum_range_variables,
+            cancelled,
+        )? {
             witness = restricted.work_projection(
                 &restricted_velocity,
                 coordinates,
@@ -129,10 +137,15 @@ fn admit_spectrum(
     original: &[f64],
     d: usize,
     config: SpdOrthantConfig,
+    max_range_variables: usize,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Option<RangeAdmission>, FrictionalContactError> {
     poll(cancelled)?;
-    if d == 0 || d > config.max_variables || d > 64 {
+    if d == 0
+        || d > config.max_variables
+        || d > max_range_variables
+        || d > super::MAX_RANGE_VARIABLES
+    {
         return Ok(None);
     }
     // These checks are repeated because a failed Cholesky can precede the
@@ -179,7 +192,14 @@ fn admit_spectrum(
         }
     }
     poll(cancelled)?;
-    let (eigenvalues, q) = fs_la::eigen::jacobi_eigh(&w, d);
+    // Keep exact cyclic Jacobi on small systems for bit stability; switch to
+    // deterministic Householder tridiagonalization + implicit QL on larger islands
+    // so O(d^3) admission stays fast up to MAX_RANGE_VARIABLES.
+    let (eigenvalues, q) = if d <= 64 {
+        fs_la::eigen::jacobi_eigh(&w, d)
+    } else {
+        fs_la::eigen::householder_eigh(&w, d)
+    };
     poll(cancelled)?;
     if eigenvalues.iter().chain(&q).any(|v| !v.is_finite()) {
         return Ok(None);
@@ -188,21 +208,34 @@ fn admit_spectrum(
     // An eigenvalue between numerical zero and a separated positive range is
     // rank-ambiguous. Refuse it rather than erasing a weak physical direction.
     let positive_band = (64.0 * zero_band).max(config.relative_pivot_tolerance);
+    // Transpose eigenvector columns into contiguous rows for cache-friendly inner
+    // loops while keeping the exact `k = 0..d` summation order.
+    let mut qt = vec![0.0; d * d];
+    for row in 0..d {
+        poll(cancelled)?;
+        let src = &q[row * d..(row + 1) * d];
+        for col in 0..d {
+            qt[col * d + row] = src[col];
+        }
+    }
     let mut spectral_residual = 0.0_f64;
     let mut orthogonality_residual = 0.0_f64;
     for i in 0..d {
         poll(cancelled)?;
+        let orig_row = &original[i * d..(i + 1) * d];
+        let qi = &qt[i * d..(i + 1) * d];
         for j in 0..d {
+            let qj = &qt[j * d..(j + 1) * d];
             let mut image = 0.0;
             let mut gram = 0.0;
             for k in 0..d {
                 // Check the original, unaveraged matrix, too. This does not
                 // accept a spectral witness for a different physical matrix.
-                image += (original[i * d + k] / scale) * q[k * d + j];
-                gram += q[k * d + i] * q[k * d + j];
+                image += (orig_row[k] / scale) * qj[k];
+                gram += qi[k] * qj[k];
             }
             spectral_residual =
-                spectral_residual.max((image - q[i * d + j] * eigenvalues[j]).abs());
+                spectral_residual.max((image - qj[i] * eigenvalues[j]).abs());
             orthogonality_residual =
                 orthogonality_residual.max((gram - if i == j { 1.0 } else { 0.0 }).abs());
         }

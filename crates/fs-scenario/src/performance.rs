@@ -7,7 +7,10 @@
 //! Timing uses the ceiling of the complete rational tempo integral (G0).
 //! The frozen sidecar retains its MIDI bytes and hashes of all interpretation
 //! inputs; decoding requires those same inputs, as with an assembly sidecar.
-use crate::assembly::{AssemblyDescription, DEFAULT_ASSEMBLY_BUDGET, ParameterPath};
+use crate::assembly::{
+    AssemblyBudget, AssemblyDescription, AssemblyMigrationReceipt, DEFAULT_ASSEMBLY_BUDGET,
+    ParameterPath,
+};
 use crate::gesture::{GestureEvent, GestureSchedule, GestureTarget, GestureTrack, GestureValue};
 use fs_blake3::{ContentHash, hash_bytes};
 use fs_qty::{Dims, QtyAny};
@@ -194,6 +197,36 @@ pub struct Performance {
     control_rate_hz: u32,
     observation_prior: ContentHash,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PerformanceRebindReceipt {
+    /// Content hash of the original performance bound to the v1 assembly description.
+    pub old_performance_hash: ContentHash,
+    /// Content hash of the re-bound performance bound to the migrated v2 assembly description.
+    pub new_performance_hash: ContentHash,
+    /// Content hash of the predecessor v1 assembly description.
+    pub old_description_hash: ContentHash,
+    /// Content hash of the migrated v2 assembly description.
+    pub new_description_hash: ContentHash,
+}
+
+impl PerformanceRebindReceipt {
+    /// Verify the receipt against exact pre-rebind and post-rebind performance bytes
+    /// and the assembly migration receipt that authorized the re-binding.
+    #[must_use]
+    pub fn verifies(
+        &self,
+        old_performance_bytes: &[u8],
+        new_performance_bytes: &[u8],
+        migration: &AssemblyMigrationReceipt,
+    ) -> bool {
+        self.old_performance_hash == hash_bytes(old_performance_bytes)
+            && self.new_performance_hash == hash_bytes(new_performance_bytes)
+            && self.old_description_hash == migration.old_hash()
+            && self.new_description_hash == migration.new_hash()
+            && self.old_performance_hash != self.new_performance_hash
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PerformanceProvenance {
     pub performance: ContentHash,
@@ -623,6 +656,109 @@ impl Performance {
         c.resolved = Some(result);
         c.receipt = Some(receipt);
         Ok(())
+    }
+    /// Content hash of the bound `AssemblyDescription`.
+    #[must_use]
+    pub const fn description_hash(&self) -> ContentHash {
+        self.description
+    }
+    /// Re-bind a performance authored against a predecessor v1 assembly description
+    /// onto its migrated v2 `AssemblyDescription`, recording both old and new hashes
+    /// in a [`PerformanceRebindReceipt`].
+    pub fn rebind_migrated_description(
+        &self,
+        migration: &AssemblyMigrationReceipt,
+        new_desc: &AssemblyDescription,
+        budget: AssemblyBudget,
+    ) -> Result<(Self, PerformanceRebindReceipt), PerformanceError> {
+        let new_desc_hash = new_desc
+            .content_hash(budget)
+            .map_err(|_| invalid("assembly hash"))?;
+        if new_desc_hash != migration.new_hash() {
+            return Err(PerformanceError::HashMismatch {
+                input: "description",
+            });
+        }
+        if self.description != migration.old_hash() {
+            return Err(PerformanceError::HashMismatch {
+                input: "description",
+            });
+        }
+        let old_performance_hash = self.content_hash();
+        let mut rebound = self.clone();
+        rebound.description = new_desc_hash;
+        let new_performance_hash = rebound.content_hash();
+        let receipt = PerformanceRebindReceipt {
+            old_performance_hash,
+            new_performance_hash,
+            old_description_hash: migration.old_hash(),
+            new_description_hash: new_desc_hash,
+        };
+        Ok((rebound, receipt))
+    }
+    /// Decode a persisted performance whose description hash targeted a
+    /// predecessor v1 assembly description, verify it against `migration.old_hash()`,
+    /// and re-bind it onto the migrated v2 `new_desc` with a receipt.
+    pub fn from_v1_bytes_and_rebind(
+        v1_perf_bytes: &[u8],
+        migration: &AssemblyMigrationReceipt,
+        new_desc: &AssemblyDescription,
+        policy: &ImportPolicy,
+        table: &DynamicsTable,
+        limits: SmfLimits,
+    ) -> Result<(Self, PerformanceRebindReceipt), PerformanceError> {
+        let new_desc_hash = new_desc
+            .content_hash(DEFAULT_ASSEMBLY_BUDGET)
+            .map_err(|_| invalid("assembly hash"))?;
+        if new_desc_hash != migration.new_hash() {
+            return Err(PerformanceError::HashMismatch {
+                input: "description",
+            });
+        }
+        let mut r = smf::Reader {
+            bytes: v1_perf_bytes,
+            at: 0,
+        };
+        if r.take(7)? != b"FSPERF\0" || r.u32()? != PERFORMANCE_SCHEMA_VERSION {
+            return Err(invalid("performance schema"));
+        }
+        for (name, hash) in [
+            ("description", migration.old_hash()),
+            ("policy", policy.content_hash()?),
+            ("dynamics", table.content_hash()),
+        ] {
+            if r.take(32)? != hash.as_bytes() {
+                return Err(PerformanceError::HashMismatch { input: name });
+            }
+        }
+        let len = usize::try_from(r.u64()?).map_err(|_| invalid("MIDI extent"))?;
+        cap(len, limits.max_input_bytes, "MIDI input bytes")?;
+        let mut p = import_smf(r.take(len)?, new_desc, policy, table, limits)?;
+        if r.u64()? != p.per_note.len() as u64 {
+            return Err(invalid("resolution count"));
+        }
+        for i in 0..p.per_note.len() {
+            match r.byte()? {
+                0 => {}
+                1 => {
+                    let v = f64::from_bits(r.u64()?);
+                    let h = ContentHash::from_slice(r.take(32)?)
+                        .ok_or_else(|| invalid("receipt hash"))?;
+                    p.resolve(i, QtyAny::new(v, p.per_note[i].domain.0.dims), h)?;
+                }
+                _ => return Err(invalid("resolution flag")),
+            }
+        }
+        if r.at != v1_perf_bytes.len() {
+            return Err(invalid("trailing performance bytes"));
+        }
+        let receipt = PerformanceRebindReceipt {
+            old_performance_hash: hash_bytes(v1_perf_bytes),
+            new_performance_hash: p.content_hash(),
+            old_description_hash: migration.old_hash(),
+            new_description_hash: new_desc_hash,
+        };
+        Ok((p, receipt))
     }
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = b"FSPERF\0".to_vec();

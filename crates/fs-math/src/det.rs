@@ -22,6 +22,8 @@
 //! - `tanh`: expm1(2x)/(expm1(2x)+2) (odd symmetry; saturates for |x| > 20).
 
 mod extended;
+#[cfg(target_arch = "x86_64")]
+mod fma;
 pub use extended::sin_cos_dd;
 
 /// ULP budget for [`exp`] (measured max observed: see tests).
@@ -196,6 +198,18 @@ pub fn cos(x: f64) -> f64 {
 /// unchanged.
 #[must_use]
 pub fn sin_cos(x: f64) -> (f64, f64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        fma::evaluate(x)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        sin_cos_body(x)
+    }
+}
+
+#[inline(always)]
+fn sin_cos_body(x: f64) -> (f64, f64) {
     if x.is_nan() || x.is_infinite() {
         return (f64::NAN, f64::NAN);
     }
@@ -278,6 +292,7 @@ fn expm1_core(r: f64) -> f64 {
 /// ≈ 8e-20 at π/4 (≈ 0.001 ULP). A shorter r¹³ core measured 166 ULP at the
 /// interval edge (0.785¹⁵/15! ≈ 2e-14); the core-only regression test below
 /// keeps that mistake dead.
+#[inline(always)]
 fn sin_core(r: f64) -> f64 {
     let z = r * r;
     let p = z.mul_add(
@@ -304,6 +319,7 @@ fn sin_core(r: f64) -> f64 {
 
 /// cos on |r| ≤ π/4: 1 − z/2 + z²·(1/24 + z·Q(z)), Taylor through r¹⁶ —
 /// the r¹⁸/18! tail is ≈ 1.2e-18 at π/4 (≈ 0.01 ULP).
+#[inline(always)]
 fn cos_core(r: f64) -> f64 {
     let z = r * r;
     let q = z.mul_add(
@@ -327,6 +343,7 @@ fn cos_core(r: f64) -> f64 {
 /// Cody–Waite three-part π/2 reduction: returns (r, quadrant mod 4).
 /// Accurate while |x|·ulp(π/2 error) stays below the core's tolerance —
 /// the documented |x| ≤ 2²⁰ domain.
+#[inline(always)]
 fn reduce_pio2(x: f64) -> (f64, u8) {
     if x.abs() < std::f64::consts::FRAC_PI_4 {
         // The rounded quadrant index is zero. Keep the old sum's +0.0 at zero.

@@ -8,8 +8,12 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+/// Pure compile-time `.fsim` authoring sugar (`default`, `frame`, `attach`, `replicate`, `keyframe`, `mocap`).
+pub mod authoring;
 pub mod codec;
 pub mod json;
+/// Transactional stable-ID-keyed `.fsim` recompile with atomic rollback on error.
+pub mod recompile;
 pub mod sexpr;
 
 pub use ast::{CountUnit, CountValue, Node, NodeKind, Span};

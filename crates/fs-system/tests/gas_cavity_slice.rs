@@ -126,6 +126,7 @@ fn mk_part(
         },
         uncertainty: vec![],
         initial: None,
+        nuclear_data: None,
     }
 }
 

@@ -93,8 +93,8 @@ fn split_jacobian_keeps_every_energy_and_nonlinear_dissipation_derivative() {
         let mut x1=x0.clone();if !zero_increment {for i in 0..n {x1[i]+=0.005*(i as f64-2.0);}}
         dense.x.copy_from_slice(&x1);sparse.x.copy_from_slice(&x1);
         let diss=if loss {Some(Dissipation{force:crate::prepared::dissipation::Flow::Passive(&resist),tangent:Some(&tangent)})}else{None};
-        dense.analytic_jacobian_into(&sys,&x0,0.01,&action,diss,&mut ||Ok(())).unwrap();
-        sparse.analytic_jacobian_into(&sys,&x0,0.01,&action,diss,&mut ||Ok(())).unwrap();
+        dense.analytic_jacobian_into(&sys,&x0,0.01,&action,diss,None,&mut ||Ok(())).unwrap();
+        sparse.analytic_jacobian_into(&sys,&x0,0.01,&action,diss,None,&mut ||Ok(())).unwrap();
         let c=sparse.condensation.as_ref().unwrap();let restored=full(&sparse.jacobian,&c.left,&c.right);
         for (a,b) in restored.iter().zip(&dense.jacobian) {assert!((a-b).abs()<1e-13);}
         if !zero_increment {assert!(c.right.iter().any(|x|x.abs()>1e-7));}
@@ -292,8 +292,8 @@ fn acoustic_jacobian_uses_nonzero_column_support_not_all_edges_per_state() {
     sparse.x.copy_from_slice(&dense.x);
     let action=|x:&[f64],d:&[f64],o:&mut[f64]|Potential(n).hessian(x,d,o);
     let diss=Some(Dissipation{force:crate::prepared::dissipation::Flow::Passive(&resist),tangent:Some(&tangent)});
-    dense.analytic_jacobian_into(&sys,&x0,0.003,&action,diss,&mut ||Ok(())).unwrap();
-    sparse.analytic_jacobian_into(&sys,&x0,0.003,&action,diss,&mut ||Ok(())).unwrap();
+    dense.analytic_jacobian_into(&sys,&x0,0.003,&action,diss,None,&mut ||Ok(())).unwrap();
+    sparse.analytic_jacobian_into(&sys,&x0,0.003,&action,diss,None,&mut ||Ok(())).unwrap();
     let edges=(0..n).map(|r|sparse.flow.row(r).len()).sum::<usize>();
     assert_eq!(n,132);assert_eq!(edges,326);
     assert_eq!(dense.jacobian_flow_product_count(),43032);

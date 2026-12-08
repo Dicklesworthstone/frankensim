@@ -54,6 +54,30 @@ mod gap;
 mod inflation;
 mod moments;
 mod penetration;
+/// Analytic primitive colliders: shapes, SO(3) poses, contact frames and
+/// pair kernels (bead `frankensim-mujoco-robotics-k6d9k.15`).
+pub mod primitives;
+
+/// Pure-Rust 3D convex hulls, coplanar polygon merging, `polymap` adjacency,
+/// and 4-wide SoA edge blocks (`HullEdgeBlocks4`) for hill-climbing support.
+pub mod hull;
+
+/// Shrunk-core Montanari signed-volume GJK and caller-scratch zero-allocation
+/// EPA with packed 3×10-bit vertex indices and degeneracy recovery.
+pub mod gjk_epa;
+
+/// MultiCCD contact-patch clipping (`mjc_multicontact` style) and maximum-area
+/// convex quadrilateral (`hull4`) reduction.
+pub mod multiccd;
+
+/// Analytic smooth primitive SDFs, composite SDF operators, and `octree_sdf` re-export
+/// (bead `frankensim-mujoco-robotics-k6d9k.41`).
+pub mod sdf;
+
+/// Batched shared-origin raycasting with spherical `[az, el]` bounding-angle culling,
+/// analytic/heightfield/mesh-BVH/SDF intersections, 7 optical hazard classes, and
+/// wide-FOV camera ray bundles (bead `frankensim-mujoco-robotics-k6d9k.25`).
+pub mod ray_batch;
 
 pub use axisymmetric::{
     AxisymmetricCurvature, AxisymmetricGapOracle, AxisymmetricNormal, AxisymmetricReach,

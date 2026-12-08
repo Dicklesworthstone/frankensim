@@ -1142,6 +1142,26 @@ pub fn stevens_shadle_band_power_pa2(lo_hz: f64, hi_hz: f64, u_m3_s: f64, area_m
     total
 }
 
+/// Select how [`ConstrictionNoise`] evaluates the brass lip's constriction pressure source
+/// (bead `frankensim-brass-realism-qbn7x.5`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConstrictionNoiseMode {
+    /// Default legacy behaviour: steady Oldham & Ukpoho (1990) trend evaluated at held
+    /// `blow_pa` and `sigma = 0` (`d = pi * r / 2`). Bit-identical to prior renders.
+    #[default]
+    SteadyOldham,
+    /// Opt-in Oldham & Ukpoho (1990) evaluated at the instantaneous forward lip pressure
+    /// drop `dp = (p_mouth - p_cup).max(0)`, jet speed `U_c = U / A_lip`, and open-area
+    /// ratio `sigma = A_lip / A_cup` (spectral shape quantized to 1/24-octave in `U_c / (1 - sigma)`,
+    /// amplitude scaled exactly linearly by instantaneous `dp`).
+    InstantaneousOldham,
+    /// Opt-in Stevens (Acoustic Phonetics Fig. 2.33(a)) / Shadle (1985, MIT RLE TR 506)
+    /// measured human-scale jet-obstacle third-octave spectrum (`-25.4 dB` rolloff from
+    /// 800 Hz to 10 kHz), scaled algebraically by instantaneous `U^3 * A_lip^{-2.5}` and
+    /// Shadle's duct-area factor `A_tube / A_cup`.
+    StevensShadle,
+}
+
 /// The lip's opt-in constriction-noise card: `constriction_noise <seed> <duct_radius_m>`. Two fields, no gain and no gate: the
 /// law below has no free number, so the card has nowhere to tune one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1588,6 +1608,89 @@ impl ConstrictionNoise {
             }
         }
         sum
+    }
+
+    /// Instantaneous Oldham & Ukpoho (1990) series pressure [Pa] optimized for per-sample brass lip coupling:
+    /// caches the unit-`dp` third-octave Gram solve on 1/24-octave bins of `U_c / (1 - sigma)` (`< 1.5%`
+    /// Strouhal bin error) and scales the band sum linearly by exact instantaneous `dp_pa`.
+    /// Silent (while still advancing every Philox stream by one sample) unless forward flow was recorded and
+    /// `dp_pa > 0`, `jet_speed_m_s > 0`, `0 <= open_area_ratio < 1` are all finite.
+    pub fn pressure_pa_jet_scaled(&mut self, dp_pa: f64, jet_speed_m_s: f64, open_area_ratio: f64) -> f64 {
+        let r = self.card.duct_radius_m;
+        if !(self.last_flow_m3_s > 0.0
+            && dp_pa > 0.0
+            && dp_pa.is_finite()
+            && jet_speed_m_s > 0.0
+            && jet_speed_m_s.is_finite()
+            && (0.0..1.0).contains(&open_area_ratio)
+            && r > 0.0
+            && r.is_finite())
+        {
+            self.skip_all();
+            return 0.0;
+        }
+        let v_eff = jet_speed_m_s / (1.0 - open_area_ratio);
+        if !(v_eff > 0.0 && v_eff.is_finite()) {
+            self.skip_all();
+            return 0.0;
+        }
+        const BINS_PER_OCTAVE: f64 = 24.0;
+        let step_ln = core::f64::consts::LN_2 / BINS_PER_OCTAVE;
+        let bin = (det::ln(v_eff) / step_ln).round();
+        let bin_key = bin.clamp(-1.0e6, 1.0e6) as i64 as u64;
+        let key = [3, bin_key, r.to_bits(), 0, 0];
+        if self.cached_for != Some(key) {
+            let v_q = det::exp((bin_key as i64 as f64) * step_ln);
+            if !(v_q > 0.0 && v_q.is_finite()) {
+                self.skip_all();
+                return 0.0;
+            }
+            self.cached_for = Some(key);
+            let d_base = core::f64::consts::FRAC_PI_2 * r;
+            let driven = self.bands_on_line(1.0, v_q, d_base, r);
+            self.solve_amplitudes(&driven);
+        }
+        dp_pa * self.sum_bands()
+    }
+
+    /// Instantaneous Stevens / Shadle (1985) series pressure [Pa] optimized for per-sample brass lip coupling:
+    /// solves the third-octave overlap Gram matrix once per `area_m_m2` at a fixed reference point and multiplies
+    /// the band sum by the exact log-space law `exp(3 ln(U / U_ref) - 2.5 ln(A_k / A_ref))` (avoiding `0 * Inf`
+    /// as the lip closes, where Bernoulli `U ~ A_k` sends the factor smoothly to `0` as `A_k^{0.5}`).
+    /// Silent (while still advancing every stream by one sample) unless forward flow and positive finite areas hold.
+    pub fn pressure_pa_stevens_scaled(&mut self, u_m3_s: f64, area_k_m2: f64, area_m_m2: f64) -> f64 {
+        const U_REF: f64 = 1.0e-4;
+        const A_REF: f64 = 1.0e-5;
+        if !(self.last_flow_m3_s > 0.0
+            && u_m3_s > 0.0
+            && u_m3_s.is_finite()
+            && area_k_m2 > 0.0
+            && area_k_m2.is_finite()
+            && area_m_m2 > 0.0
+            && area_m_m2.is_finite())
+        {
+            self.skip_all();
+            return 0.0;
+        }
+        let log_gain = 3.0 * det::ln(u_m3_s / U_REF) - 2.5 * det::ln(area_k_m2 / A_REF);
+        let gain = det::exp(log_gain);
+        if !gain.is_finite() {
+            self.skip_all();
+            return 0.0;
+        }
+        let key = [4, area_m_m2.to_bits(), 0, 0, 0];
+        if self.cached_for != Some(key) {
+            self.cached_for = Some(key);
+            let driven = self.driven_bands_stevens(U_REF, A_REF, area_m_m2);
+            self.solve_amplitudes(&driven);
+        }
+        gain * self.sum_bands()
+    }
+
+    /// Last recorded signed volume flow [m^3/s].
+    #[must_use]
+    pub const fn last_flow_m3_s(&self) -> f64 {
+        self.last_flow_m3_s
     }
 
     /// Remember this sample's jet flow [m^3/s] (signed: negative is reverse flow); the lip gap is not needed.
@@ -2943,5 +3046,50 @@ mod tests {
             assert_eq!(x.filter.white.index(), y.filter.white.index(), "the same streams, one white sample per call");
             assert!(z.filter.white.index() > x.filter.white.index(), "an unusable area still advances every stream");
         }
+    }
+
+    #[test]
+    fn scaled_stevens_matches_exact_gram_solve_and_scaled_jet_tracks_dp_linearly() {
+        let card = ConstrictionNoiseCard { seed: 42, duct_radius_m: 0.009_014 };
+        let dt = 1.0 / 48_000.0;
+        let a_cup = core::f64::consts::PI * card.duct_radius_m * card.duct_radius_m;
+        let u = 2.8e-4;
+        let a_lip = 6.0e-6;
+        let mut exact = ConstrictionNoise::new(card, dt).unwrap();
+        let mut fast = ConstrictionNoise::new(card, dt).unwrap();
+        exact.record(u);
+        fast.record(u);
+        for _ in 0..64 {
+            let e = exact.pressure_pa_stevens(u, a_lip, a_cup);
+            let f = fast.pressure_pa_stevens_scaled(u, a_lip, a_cup);
+            assert!((e - f).abs() <= 1.0e-11 * e.abs().max(1.0), "stevens exact={e} vs fast={f}");
+        }
+        // Stevens-Shadle spectrum rolls off ~12 dB in third-octave band RMS and ~21 dB in
+        // power spectral density (Pa^2/Hz, dividing by proportional bandwidth ~ f_c) from 1 kHz
+        // to 8 kHz (fixing the flat Oldham plateau).
+        let bands = exact.driven_bands_stevens(u, a_lip, a_cup);
+        let b_1k = bands.iter().min_by(|a, b| (a.1 - 1000.0).abs().total_cmp(&(b.1 - 1000.0).abs())).unwrap();
+        let b_8k = bands.iter().min_by(|a, b| (a.1 - 8000.0).abs().total_cmp(&(b.1 - 8000.0).abs())).unwrap();
+        let (f_1k, p_1k) = (b_1k.1, b_1k.3);
+        let (f_8k, p_8k) = (b_8k.1, b_8k.3);
+        let band_drop_db = 20.0 * det::ln(p_1k / p_8k) / core::f64::consts::LN_10;
+        let psd_drop_db = 10.0 * det::ln((p_1k * p_1k / f_1k) / (p_8k * p_8k / f_8k)) / core::f64::consts::LN_10;
+        assert!(band_drop_db > 10.0, "expected > 10 dB third-octave rolloff: {band_drop_db:.2} dB (p_1k={p_1k}, p_8k={p_8k})");
+        assert!(psd_drop_db > 20.0, "expected > 20 dB PSD rolloff: {psd_drop_db:.2} dB (f_1k={f_1k}, f_8k={f_8k})");
+
+        // Instantaneous Oldham scales exactly linearly with dp at fixed jet speed & sigma, and silences at closure.
+        let mut j1 = ConstrictionNoise::new(card, dt).unwrap();
+        let mut j2 = ConstrictionNoise::new(card, dt).unwrap();
+        j1.record(u);
+        j2.record(u);
+        let sigma = a_lip / a_cup;
+        for _ in 0..64 {
+            let s1 = j1.pressure_pa_jet_scaled(1000.0, 45.0, sigma);
+            let s2 = j2.pressure_pa_jet_scaled(4000.0, 45.0, sigma);
+            assert!((s2 - 4.0 * s1).abs() <= 1.0e-12 * s2.abs().max(1.0), "s1={s1}, s2={s2}");
+        }
+        j1.record(0.0);
+        assert_eq!(j1.pressure_pa_jet_scaled(4000.0, 45.0, sigma), 0.0);
+        assert_eq!(fast.pressure_pa_stevens_scaled(0.0, 0.0, a_cup), 0.0);
     }
 }

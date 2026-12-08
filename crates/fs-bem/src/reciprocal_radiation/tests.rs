@@ -1,4 +1,41 @@
 use super::*;
+
+#[test]
+fn regular_pair_distance_preserves_the_extreme_scale_fallback() {
+    assert_eq!(quadrature_distance([3.0, 4.0, 12.0]), 13.0);
+    for displacement in [
+        [0.0, -0.0, 0.0],
+        [1e-200, -3e-200, 4e-200],
+        [1e200, -3e200, 4e200],
+    ] {
+        assert_eq!(
+            quadrature_distance(displacement).to_bits(),
+            norm(displacement).to_bits()
+        );
+    }
+}
+
+#[test]
+fn regular_helmholtz_remainder_matches_independent_values_across_the_seam() {
+    // The 110-digit reference evaluates cos(r)-1 and its radial derivative
+    // without subtractive loss, then rounds each value to f64.
+    let samples = [
+        (1e-10, -3.978_873_577_297_384e-12, 3.978_873_577_297_383_5e8),
+        (0.000_999_999_999, -3.978_873_241_745_723_5e-5, 39.788_725_865_579_19),
+        (0.001, -3.978_873_245_724_596_4e-5, 39.788_725_825_790_44),
+        (0.001_000_000_001, -3.978_873_249_703_469_3e-5, 39.788_725_786_001_7),
+        (0.3, -1.184_736_421_916_403_7e-2, 0.129_659_851_307_569_85),
+        (PI, -5.066_059_182_116_889e-2, -5.132_991_127_342_167e-3),
+        (25.0, -2.800_231_954_475_112_7e-5, -1.689_635_191_521_065_9e-5),
+    ];
+    assert_eq!(regular_real(1.0, 0.0), (0.0, 0.0));
+    for (r, single, radial) in samples {
+        let (observed_single, observed_radial) = regular_real(1.0, r);
+        assert!((observed_single - single).abs() < 5e-15 * single.abs(), "r={r}");
+        assert!((observed_radial - radial).abs() < 5e-15 * radial.abs(), "r={r}");
+    }
+}
+
 fn budget()->Budget {Budget {maximum_unknowns:1024,maximum_cache_bytes:64*1024*1024,
     maximum_work:20_000_000_000,angular_refinement:0}}
 fn medium()->Medium {Medium {density:1.0,sound_speed:1.0}}

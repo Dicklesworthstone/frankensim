@@ -22,9 +22,10 @@ use crate::solver1d::{
     BoundaryCondition1d, CO2_GAS_FORMATION_ENTHALPY_298K_J_KG, DirectBoundaryStreamIn,
     ETOH_LIQUID_FORMATION_ENTHALPY_298K_J_KG, ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG,
     FaceFluxMode, Geometry1d, OIL_FORMATION_ENTHALPY_298K_J_KG, PorousCellState,
-    PorousMaterialSpec, PorousSolver1d, PorousState1d, StepConfig1d,
+    PorousMaterialSpec, PorousScratch1d, PorousSolver1d, PorousState1d, StepConfig1d,
 };
 use core::num::NonZeroUsize;
+use std::sync::Mutex;
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_ports::StableId;
@@ -144,7 +145,7 @@ struct PortIndices {
 
 /// 1D `[S]` ALE deformable multiphase porous food/material body implementing
 /// [`fs_ports::component::Component`].
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PorousBody1d {
     solver: PorousSolver1d,
     ports: Vec<PortSpec>,
@@ -152,6 +153,21 @@ pub struct PorousBody1d {
     indices: PortIndices,
     reaction_elemental: Option<ElementalMatrix>,
     reaction_molar_masses: Vec<(SpeciesId, MolarMass)>,
+    scratch: Mutex<Option<PorousScratch1d>>,
+}
+
+impl Clone for PorousBody1d {
+    fn clone(&self) -> Self {
+        Self {
+            solver: self.solver.clone(),
+            ports: self.ports.clone(),
+            layout: self.layout.clone(),
+            indices: self.indices,
+            reaction_elemental: self.reaction_elemental.clone(),
+            reaction_molar_masses: self.reaction_molar_masses.clone(),
+            scratch: Mutex::new(None),
+        }
+    }
 }
 
 impl PorousBody1d {
@@ -192,6 +208,7 @@ impl PorousBody1d {
             indices,
             reaction_elemental,
             reaction_molar_masses,
+            scratch: Mutex::new(None),
         })
     }
 
@@ -555,18 +572,34 @@ impl Component for PorousBody1d {
             outer: FaceFluxMode::PrescribedHeat { q_in_w: q_outer },
         };
 
-        let (next_inner, receipt) = self
-            .solver
-            .advance_step_with_streams(&old.inner, dt_s, bc, streams, q_vol, cx)?;
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        let step_res = self.solver.advance_step_with_streams_into(
+            &old.inner,
+            dt_s,
+            bc,
+            streams,
+            q_vol,
+            &mut new.inner,
+            &mut scratch,
+            false,
+            cx,
+        );
+        *self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scratch);
+        let receipt = step_res?;
 
-        *new = PorousBodyState {
-            inner: next_inner,
-            aux_gas_kg: next_aux_gas,
-            aux_liq_kg: next_aux_liq,
-            initial_total_mass_kg: old.initial_total_mass_kg,
-            cumulative_ferm_sugar_consumed_kg: old.cumulative_ferm_sugar_consumed_kg
-                + receipt.total_sugar_consumed_kg,
-        };
+        new.aux_gas_kg = next_aux_gas;
+        new.aux_liq_kg = next_aux_liq;
+        new.initial_total_mass_kg = old.initial_total_mass_kg;
+        new.cumulative_ferm_sugar_consumed_kg =
+            old.cumulative_ferm_sugar_consumed_kg + receipt.total_sugar_consumed_kg;
 
         self.write_port_outputs(
             old,

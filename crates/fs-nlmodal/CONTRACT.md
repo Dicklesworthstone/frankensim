@@ -861,6 +861,10 @@ Its composition-kernel slice is `crates/fs-system/tests/loaded_modal_slice.rs`
   proportionally to `f32::EPSILON` while recording the actual observed
   `work_j - heat_j - stored_change_j` into `Receipt::numerical_loss_j` and
   appending a distinct precision tag to `identity_words`. `PortTangent` stays
-  exact for `F64` and serves as the linear quasi-Newton Jacobian for
-  `F32`/`Mixed`; finite-differenced `PortTangent` checks at `f64` step sizes
+  `PortTangent` checks at `f64` step sizes
   are not claimed under `F32`/`Mixed`.
+- `ModalStructure` implements `Component::output_input_mask` and
+  `Component::output_nonlinear_mask` (when `ports.len() <= 64`): all outputs
+  depend only on the attachment effort ports `0..attachments` (independent of
+  the `heat` port's temperature), and attachment mean/end flows have constant
+  linear mobility derivatives at fixed `dt_s` while only `heat` is quadratic.

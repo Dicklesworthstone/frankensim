@@ -1,0 +1,36 @@
+frankensim.piano-description.v1
+key	value	unit	status	source
+description_id	grand-piano-steinway-d-rt0425-v1	-	authored	bead frankensim-rc-1109-root-3gc12.12.2; bead frankensim-rc-1109-root-3gc12.12.3
+family	concert grand piano, 88 keys (MIDI 21 A0 to MIDI 108 C8), hammered strings coupled to ribbed orthotropic soundboard	-	authored	reconstructed Steinway Model D (Chabassier & Durufle 2012 INRIA RT-0425; Boutillon, Ege & Paulello 2012 arXiv:1210.3948)
+engine	grand_piano	-	authored	crates/fs-couple/examples/grand_piano/steinway_scale.rs; crates/fs-couple/examples/grand_piano/steinway_d.rs
+preset_table	data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv	path	empirical-whole-instrument-law	piano-steinway-d-rt0425-preset-card (frankensim.instrument-preset.v1: 38 scalar rows + 84 RT-0425 wrapped_string rows MIDI 24..107)
+unknowns_table	data/instruments/descriptions/piano/unknowns.tsv	path	authored	5 declared unknowns: u-reference-specimen, u-unison-detune, u-board-damping, u-bridge-string-geometry, u-string-direction
+reference_specimen.mismatch	UIowa MIS recordings are a Steinway Model B (Piano.pp.A3, Piano.mf.A3, Piano.ff.A3, Piano.mf.C6); model is a reconstructed Model D	-	unknown	u-reference-specimen in unknowns.tsv (blocks any same-instrument claim)
+key_range.midi	21..108	-	authored	A0 (MIDI 21) through C8 (MIDI 108); 88 keys total
+key_range.published_table	24..107	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (C1..B7 rows in steinway-d-rt0425.preset.tsv)
+key_range.extrapolated_ends	21..23,108	-	hand-set	bass A0..B0 (a0_length_m=2.010 m, step=0.001 m/key, d=1.480e-3 m, T=1722.0 N) and treble C8 (0.052 m, d=0.734e-3 m) in preset_table
+tuning.a4_reference_hz	441.0	Hz	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A
+tuning.unison_detune_cents	0.8	cents	hand-set	u-unison-detune: trichord members at -0.8, 0, +0.8 cents (literal in steinway_scale.rs; no open measured grand-piano distribution)
+strings.bass_break_midi	40	-	empirical-whole-instrument-law	MIDI 24..40 (C1..E2) homogenized wrapped bass strings; MIDI 41..107 (F2..B7) plain-string bridge in preset_table
+strings.wire_young_modulus_pa	2.02e11	Pa	measured-with-source	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3
+strings.steel_density_kg_m3	7850.0	kg/m^3	measured-with-source	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (plain steel wire density)
+strings.duplex_length_divisor	3.03	1	hand-set	steinway_scale.rs estimate applied for MIDI > 40
+strings.loss_law	R_0(i)=max(0, 5.0e-3*i - 0.015) 1/s; R_1(i)=1.5274e-9 + 2.78e-11*i s (i=MIDI-20)	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.2 eq. (6)
+hammer.mass_law	m_H(i)=0.0112 - 6.2348e-5*i kg (i=MIDI-20)	kg	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (2)
+hammer.exponent_law	p_H(i)=2.337 - 0.007703*i + 2.4295e-4*i^2	1	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (3)
+hammer.stiffness_law	log10(K_H(i))=7.6425 + 5.3097e-2*i [N/m^p]	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (4)
+hammer.relaxation_law	log10(R_H(i)/K_H(i))=-2.294 - 0.04366*i [s]	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (5)
+hammer.felt_pack_reference	data/matdb/seed-v1/hammer-felt-abel-stulov2005	path	measured-with-source	legacy WoolFelt/Prony mapping parameters retained explicitly in preset_table
+material.wire_pack_reference	data/matdb/seed-v1/music-wire-nbs-c447	path	measured-with-source	steel music wire reference pack
+material.soundboard_spruce_pack	data/matdb/seed-v1/spruce-sitka-fpl-gtr282	path	measured-with-source	Sitka spruce board reference; opt-in wood-loss boards via spruce-sitka-loss-qiu2026 / spruce-sitka-loss-ono1996 (pexfp.373)
+material.soundboard_loss_opt_in_qiu2026	data/matdb/seed-v1/spruce-sitka-loss-qiu2026	path	measured-with-source	opt-in via build_with_material_loss (held pending owner ruling on pexfp.373 unit D, u-board-damping)
+material.soundboard_loss_opt_in_ono1996	data/matdb/seed-v1/spruce-sitka-loss-ono1996	path	measured-with-source	opt-in via build_with_material_loss (u-board-damping)
+soundboard.graded_modal_damping_ratio	0.015	1	hand-set	u-board-damping: uniform zeta=0.015 (~3% loss factor; Boutillon & Ege 2013 upright band 2% +- 1%)
+config.graded_notes	A3 (MIDI 57: pp, mf, ff), C6 (MIDI 84: mf)	-	authored	UIowa MIS graded reference set; note selects MIDI key row (L, d, rho, T, x_strike) from preset_table and hammer velocity from performance
+config.a3_midi57	preset_table:wrapped_string/57; L=0.773 m, d=1.027 mm, rho=7850.0 kg/m^3, T=755.0 N, x_strike=0.093 m	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (graded pp, mf, ff)
+config.c4_midi60	preset_table:wrapped_string/60; L=0.657 m, d=1.006 mm, rho=7850.0 kg/m^3, T=741.0 N, x_strike=0.079 m	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (middle C)
+config.a4_midi69	preset_table:wrapped_string/69; L=0.404 m, d=0.947 mm, rho=7850.0 kg/m^3, T=701.0 N, x_strike=0.048 m	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (concert A)
+config.c6_midi84	preset_table:wrapped_string/84; L=0.180 m, d=0.891 mm, rho=7850.0 kg/m^3, T=697.0 N, x_strike=0.022 m	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (graded mf)
+tuning_by_grade.bead	frankensim-rc-1109-root-3gc12.12.3;pexfp.373	-	authored	all empirical-whole-instrument-law and hand-set scale constants isolated in steinway-d-rt0425.preset.tsv and audited by crates/fs-couple/tests/preset_cards.rs
+unknown.bridge_downbearing_and_pin_height	unknown	-	unknown	u-bridge-string-geometry: flat plate assumes sin(downbearing)=0; arm derived from outer fibre e+h/2 (36.5 mm at A3, 28.5 mm at C6)
+unknown.string_plan_direction	unknown	-	unknown	u-string-direction: assumed perpendicular to bridge toward decreasing y; no endpoint or bearing-support table

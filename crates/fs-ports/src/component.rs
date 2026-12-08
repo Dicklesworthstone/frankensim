@@ -1,4 +1,4 @@
-//! Executable Component contract, version 0.
+//! Executable Component contract, version 1 (frozen).
 //!
 //! A Component is one physics owner seen from outside: ports, an accepted
 //! state the system owns, and a pure step from an accepted state to a
@@ -6,13 +6,18 @@
 //! code written for one pairing.
 //!
 //! The contract is tiered because most owners offer "accepted state in,
-//! candidate and receipt out" and only some offer derivatives:
+//! candidate and receipt out" and only some offer derivatives or set-valued
+//! load-line solves:
 //!
-//! - [`Component`] is mandatory: `propose` and `admit`.
-//! - [`PortTangent`] adds the derivative of the port map, for interface Newton
-//!   and for adjoints.
+//! - [`Component`] is mandatory: `propose`, `admit`, inventories, sparsity
+//!   masks, snapshot charters, and optional hybrid event guards/resets.
+//! - [`PortTangent`] adds the derivative of the port map (`jvp`/`vjp`), for
+//!   interface Newton, cached linear cores, and adjoints.
+//! - [`LoadLine`] adds set-valued complementarity solves on the neighbour load
+//!   line (`flow = released - compliance * effort`), for stick-slip friction
+//!   and unilateral contact.
 //! - [`StageResidual`] adds a residual in the component's own unknowns, for
-//!   monolithic solves.
+//!   monolithic Newton-Krylov and condensed-unknown solves.
 //!
 //! # Port values during one step
 //!
@@ -28,12 +33,12 @@
 //!
 //! Sign: flow, heat rate and a stream's rates are positive into the owner.
 //!
-//! # What v0 does not cover
+//! # Stability rule (v1)
 //!
-//! Entropy carried by streams, multistage port values, and snapshot identity
-//! are later beads
-//! (`frankensim-rc-1109-root-3gc12.5.2`, `.5.4`). The contract stays v0 until
-//! the five kernel slices pass on it.
+//! Frozen after kernel Slices A–E (`frankensim-rc-1109-root-3gc12.6.7`; see
+//! `docs/COMPONENT_CONTRACT_V1.md`). Any breaking or semantic change requires
+//! a written decision record, a migration note, a bump of
+//! [`COMPONENT_CONTRACT_VERSION`], and matching conformance-kit tests.
 
 pub mod conformance;
 mod observed;
@@ -95,8 +100,9 @@ impl AsRef<str> for RefrigerantSpecies {
     }
 }
 
-/// Version of the executable Component contract.
-pub const COMPONENT_CONTRACT_VERSION: u16 = 0;
+/// Version of the executable Component contract (frozen at v1; see
+/// `docs/COMPONENT_CONTRACT_V1.md`).
+pub const COMPONENT_CONTRACT_VERSION: u16 = 1;
 
 /// What a port carries during one step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -857,24 +863,28 @@ impl PortSpec {
     }
 
     /// What the port carries.
+    #[inline]
     #[must_use]
     pub fn carrier(&self) -> Carrier {
         self.carrier
     }
 
     /// Which side the component receives.
+    #[inline]
     #[must_use]
     pub fn role(&self) -> PortRole {
         self.role
     }
 
     /// Number of scalar coefficients on each side.
+    #[inline]
     #[must_use]
     pub fn width(&self) -> usize {
         self.width.get()
     }
 
     /// The explicit field pairing, or `None` for an ordinary port.
+    #[inline]
     #[must_use]
     pub fn field_metric(&self) -> Option<&DualityMetric> {
         self.field_metric.as_ref()
@@ -1006,6 +1016,7 @@ impl PortSpec {
     ///
     /// Signals return zero. The slices must have this port's widths; a length
     /// mismatch is a caller bug and yields NaN, which every audit refuses.
+    #[inline]
     #[must_use]
     pub fn energy_in_j(&self, dt_s: f64, input: &[f64], output: &[f64]) -> f64 {
         let width = self.width.get();
@@ -1062,6 +1073,7 @@ impl PortSpec {
     ///
     /// Only streams carry mass; every other carrier returns zero. A stream
     /// port given slices of the wrong length yields NaN.
+    #[inline]
     #[must_use]
     pub fn mass_in_kg(&self, dt_s: f64, input: &[f64], output: &[f64]) -> f64 {
         if self.carrier != Carrier::Stream {
@@ -1072,6 +1084,7 @@ impl PortSpec {
     }
 
     /// Number of transported coordinates after mass and enthalpy.
+    #[inline]
     #[must_use]
     pub fn carried_quantities(&self) -> usize {
         if self.carrier == Carrier::Stream {
@@ -1105,6 +1118,7 @@ impl PortSpec {
     /// Only heat ports carry entropy on the wire; every other carrier returns
     /// zero. A non-positive temperature yields NaN. A field heat port sums
     /// `dt Q_i / T_i` over its points.
+    #[inline]
     #[must_use]
     pub fn entropy_in_j_per_k(&self, dt_s: f64, input: &[f64], output: &[f64]) -> f64 {
         if self.carrier != Carrier::Heat {
@@ -1354,30 +1368,35 @@ impl PortLayout {
     }
 
     /// Number of ports.
+    #[inline]
     #[must_use]
     pub fn ports(&self) -> usize {
         self.input_offsets.len() - 1
     }
 
     /// Length of the input vector.
+    #[inline]
     #[must_use]
     pub fn input_len(&self) -> usize {
         self.input_offsets[self.input_offsets.len() - 1]
     }
 
     /// Length of the output vector.
+    #[inline]
     #[must_use]
     pub fn output_len(&self) -> usize {
         self.output_offsets[self.output_offsets.len() - 1]
     }
 
     /// Range of `port` inside the input vector (empty for a signal output).
+    #[inline]
     #[must_use]
     pub fn input_range(&self, port: usize) -> Range<usize> {
         self.input_offsets[port]..self.input_offsets[port + 1]
     }
 
     /// Range of `port` inside the output vector (empty for a signal input).
+    #[inline]
     #[must_use]
     pub fn output_range(&self, port: usize) -> Range<usize> {
         self.output_offsets[port]..self.output_offsets[port + 1]
@@ -3443,6 +3462,7 @@ pub struct StepAudit {
 /// The first [`ContractViolation`] found, in this order: step, vector
 /// lengths, non-finite values, residual, negative production, energy balance,
 /// endpoint energy.
+#[inline]
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn audit_step(
     ports: &[PortSpec],

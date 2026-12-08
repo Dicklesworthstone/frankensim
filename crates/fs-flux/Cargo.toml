@@ -13,9 +13,13 @@ layer = "L3"
 
 [features]
 default = ["continuum", "quarter-wave"]
-continuum = ["cavitation", "surface-surfactant", "dep:fs-exec", "dep:fs-la", "dep:fs-material", "dep:fs-math", "dep:fs-mesh", "dep:fs-qty", "dep:fs-solid", "dep:fs-solver", "dep:fs-sparse", "dep:fs-time", "dep:fs-thermochem"]
+continuum = ["dep:fs-exec", "dep:fs-la", "dep:fs-material", "dep:fs-math", "dep:fs-mesh", "dep:fs-qty", "dep:fs-solid", "dep:fs-solver", "dep:fs-sparse", "dep:fs-time", "dep:fs-thermochem"]
+# Frozen unreached capillary/meniscus module (bead frankensim-rc-1109-root-3gc12.8.4).
+capillary = ["dep:fs-math"]
+# Frozen unreached osmotic membrane transport module (bead frankensim-rc-1109-root-3gc12.8.4).
+osmosis = ["continuum"]
 # Thermodynamic interface forces without the bulk continuum dependency graph.
-surface-surfactant = ["dep:fs-math"]
+surface-surfactant = ["capillary", "dep:fs-math"]
 # Finite aqueous adsorption/desorption on the original surface inventories.
 surface-soluble = ["surface-surfactant", "dep:fs-material", "dep:fs-thermochem"]
 cavitation = ["dep:fs-material", "dep:fs-la", "dep:fs-math"]
@@ -29,6 +33,8 @@ experimental-miscibility = ["dep:fs-thermochem", "dep:fs-qty", "dep:fs-math"]
 experimental-miscibility-material = ["experimental-miscibility", "dep:fs-material"]
 # Reuse the same authored local closures as LBM and conjugate finite volumes.
 experimental-sgs = ["experimental-compressible", "dep:fs-lbm", "dep:fs-math", "dep:fs-thermochem"]
+# Umbrella feature enabling all frozen unreached modules for nightly matrix compilation (.8.4).
+frozen-unreached = ["capillary", "surface-soluble", "osmosis", "cavitation", "caloric-cavitation", "experimental-miscibility", "experimental-miscibility-material"]
 
 [dependencies]
 fs-atmo = { path = "../fs-atmo", optional = true }
@@ -93,37 +99,37 @@ required-features = ["continuum"]
 [[example]]
 name = "osmotic_columns"
 path = "examples/osmotic_columns.rs"
-required-features = ["continuum"]
+required-features = ["osmosis"]
 
 [[example]]
 name = "osmotic_filtration"
 path = "examples/osmotic_filtration.rs"
-required-features = ["continuum"]
+required-features = ["osmosis"]
 
 [[example]]
 name = "transient_osmotic_filtration"
 path = "examples/transient_osmotic_filtration.rs"
-required-features = ["continuum"]
+required-features = ["osmosis"]
 
 [[example]]
 name = "donnan_swelling"
 path = "examples/donnan_swelling.rs"
-required-features = ["continuum"]
+required-features = ["osmosis"]
 
 [[example]]
 name = "nonideal_donnan_swelling"
 path = "examples/nonideal_donnan_swelling.rs"
-required-features = ["continuum"]
+required-features = ["osmosis"]
 
 [[example]]
 name = "finite_rate_ionic_swelling"
 path = "examples/finite_rate_ionic_swelling.rs"
-required-features = ["continuum"]
+required-features = ["osmosis"]
 
 [[example]]
 name = "crystal_diffusion"
 path = "examples/crystal_diffusion.rs"
-required-features = ["continuum"]
+required-features = ["osmosis"]
 
 [[example]]
 name = "shock_box"

@@ -3004,7 +3004,7 @@ fn sc_013_measured_tolerance_source_minor_bump_decodes_prior_with_receipt() {
             assert!(
                 receipt
                     .rules()
-                    .contains(&AssemblyAttachmentRule::AttachAssemblyV1)
+                    .contains(&AssemblyAttachmentRule::AttachAssemblyV2)
             );
             assert!(receipt.verifies(source.as_bytes(), canonical.as_bytes(), &bytes));
             assert!(!receipt.verifies(
@@ -3034,4 +3034,65 @@ fn sc_013_measured_tolerance_source_minor_bump_decodes_prior_with_receipt() {
         "sc-013",
         "additive measured/reconstructed authority sidecar preserves scenario v1/v2 and retains actual source/attachment receipts; no old tolerance IR grammar is claimed",
     );
+}
+
+#[test]
+fn sc_014_rigid_body_contact_physics_and_environment_minor_bump() {
+    use fs_scenario::bc::{BcKind, BcValue, BoundaryCondition, Physics};
+    use fs_scenario::ir::{SCENARIO_IR_VERSION, parse_ir, write_ir};
+    use fs_scenario::{Environment, Scenario};
+
+    // Prior v1/v2 canonical bytes stay bit-identical when optional environment fields are None.
+    let legacy = parse_ir(LEGACY_MINIMAL_IR).unwrap();
+    let canonical = write_ir(legacy.scenario());
+    let pinned =
+        ContentHash::from_hex("f74494d0152c0587c611cdab5dcc2f96baca05bfe50fa13a18f4a64ada15bffc")
+            .unwrap();
+    assert_eq!(hash_bytes(canonical.as_bytes()), pinned);
+    assert_eq!(SCENARIO_IR_VERSION, 2);
+
+    // Minor bump adds Physics::{RigidBody, Contact} and optional Environment fields.
+    let env = Environment::earth_lab()
+        .with_relative_humidity(QtyAny::dimensionless(0.45))
+        .with_fluid_medium("dry-air");
+    let mut s = Scenario::new("rigid-contact-minor-bump", 42, env);
+    s.base_bcs.push(BoundaryCondition {
+        region: "pivot".into(),
+        physics: Physics::RigidBody,
+        kind: BcKind::Neumann,
+        value: Some(BcValue::Uniform(QtyAny::new(12.5, Dims([1, 1, -2, 0, 0, 0])))),
+        compatibility: None,
+        frame: 0,
+    });
+    s.base_bcs.push(BoundaryCondition {
+        region: "pad".into(),
+        physics: Physics::Contact,
+        kind: BcKind::Traction,
+        value: Some(BcValue::Uniform(QtyAny::new(1.0e5, Dims([-1, 1, -2, 0, 0, 0])))),
+        compatibility: None,
+        frame: 0,
+    });
+    s.base_bcs.push(BoundaryCondition {
+        region: "stop".into(),
+        physics: Physics::Contact,
+        kind: BcKind::WallNoSlip,
+        value: None,
+        compatibility: None,
+        frame: 0,
+    });
+    assert!(s.validate().is_empty(), "violations: {:?}", s.validate());
+
+    let ir = write_ir(&s);
+    assert!(ir.contains("rigid-body"));
+    assert!(ir.contains("contact"));
+    assert!(ir.contains("(relative-humidity "));
+    assert!(ir.contains("(fluid-medium \"dry-air\")"));
+    let parsed = parse_ir(&ir).expect("parse extended v2 IR");
+    assert_eq!(parsed.scenario(), &s);
+    assert_eq!(write_ir(parsed.scenario()), ir);
+
+    // Out-of-range humidity refuses validation.
+    let bad_env = Environment::earth_lab().with_relative_humidity(QtyAny::dimensionless(1.5));
+    let bad = Scenario::new("bad-rh", 1, bad_env);
+    assert!(bad.validate().iter().any(|v| v.code == "env-humidity-range"));
 }

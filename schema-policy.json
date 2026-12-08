@@ -21,7 +21,7 @@
       "version_kind": "integer-const",
       "version_constant": "FSIM_VERSION",
       "version_location": "crates/fs-project/src/lib.rs",
-      "current_version": "17",
+      "current_version": "18",
       "lockstep": [],
       "surface": [
         "the canonical .fsim envelope and its canonical-hash construction",
@@ -44,7 +44,8 @@
         "optional per-enthalpy-region `:phase-conductivity (phase-conductivity ...)` (schema v14, MR19/MR48): explicit linear-liquid-mass-fraction law with positive dimensionless solid/liquid multipliers and a separate source; scales the existing temperature-dependent base tensor without inferring volume-fraction or card authority, and pre-v14 payloads declaring the law refuse migration",
         "explicit transient `:initial-temperature from-regional-enthalpy` (schema v15, MR20): derives each region's initial temperature and phase from its authored enthalpy state; historical quantity spelling retains uniform semantics, constant capacities require a uniform quantity, all regional states remain inside their charts, and pre-v15 regional-mode payloads refuse migration",
         "optional conduction `:enclosure-radiation` and explicit radiation spatial models (schema v16): declared surface exchange preserves historical ambient reservoirs through explicit migration",
-        "optional transient `:surface-capacities (surface-capacities ...)` (schema v17): each original exterior thermal boundary may carry one sourced, nonnegative uniform areal heat capacity in J/(m² K), perfectly bonded to its original temperature and additional to constant regional capacities; omission preserves volume-only storage and pre-v17 coating payloads refuse migration"
+        "optional transient `:surface-capacities (surface-capacities ...)` (schema v17): each original exterior thermal boundary may carry one sourced, nonnegative uniform areal heat capacity in J/(m² K), perfectly bonded to its original temperature and additional to constant regional capacities; omission preserves volume-only storage and pre-v17 coating payloads refuse migration",
+        "optional `(scenario-assembly ...)` section (schema v18, bead .11.6): explicit reference state, environment, declared parameter configurations, and optional Standard MIDI File performance that lower directly to Scenario + AssemblyInput / frozen v2 AssemblyDescription + Performance; historical v17 projects migrate with MigrationRule::ScenarioAssemblyV18 without inventing assembly or performance data, and pre-v18 payloads declaring scenario-assembly refuse migration"
       ],
       "minor_bump": "may add optional fields with receipted defaults and may add new structural findings; must keep every prior document loadable and its canonical hash stable",
       "major_bump": "may remove or retype fields, or change canonical-hash construction; requires a migration path and a new deprecation horizon",
@@ -108,6 +109,10 @@
         },
         {
           "test": "g0_v16_migration_preserves_volume_storage_and_refuses_hidden_coatings",
+          "location": "crates/fs-project/tests/project.rs"
+        },
+        {
+          "test": "g0_v17_migration_preserves_thermal_projects_and_refuses_hidden_scenario_assembly",
           "location": "crates/fs-project/tests/project.rs"
         }
       ],
@@ -320,7 +325,7 @@
       ],
       "surface": [
         "the canonical scenario IR encoding and its stable entity identities",
-        "typed boundary, load, and quantity records with six-base dimensions",
+        "typed boundary, load, and quantity records with six-base dimensions, including minor-bump Physics::{RigidBody, Contact} and optional Environment::{relative_humidity, fluid_medium} (omitted when None so existing v2 digests stay bit-identical)",
         "the migration receipts emitted when a legacy document is admitted"
       ],
       "minor_bump": "may add optional typed records; every prior document must still decode and must emit a receipt naming each applied rule",
@@ -338,6 +343,10 @@
         {
           "test": "sc_013_measured_tolerance_source_minor_bump_decodes_prior_with_receipt",
           "location": "crates/fs-scenario/tests/conformance.rs"
+        },
+        {
+          "test": "sc_014_rigid_body_contact_physics_and_environment_minor_bump",
+          "location": "crates/fs-scenario/tests/conformance.rs"
         }
       ],
       "deprecation_horizon": "a legacy IR version stays decodable for one major version after the release that supersedes it"
@@ -349,18 +358,35 @@
       "version_kind": "integer-const",
       "version_constant": "ASSEMBLY_DESCRIPTION_SCHEMA_VERSION",
       "version_location": "crates/fs-scenario/src/assembly.rs",
-      "current_version": "1",
-      "lockstep": [],
+      "current_version": "2",
+      "lockstep": [
+        {
+          "constant": "LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION",
+          "location": "crates/fs-scenario/src/assembly.rs",
+          "value": "1"
+        }
+      ],
       "surface": [
-        "canonical bounded assembly bytes and their content hash bound to unchanged canonical scenario IR",
+        "canonical bounded v2 assembly bytes and their content hash bound to unchanged canonical scenario IR",
         "persistent catalog identities and replayed rename/import/retirement receipts",
         "generic physical parts, material-state citations and explicit unknown properties, interfaces, typed configuration assignments and provenance, observers and required reference state",
-        "measured and reconstructed tolerance sources, carried in the sidecar rather than a historical scenario.ir tolerance encoding"
+        "measured and reconstructed tolerance sources, carried in the sidecar rather than a historical scenario.ir tolerance encoding",
+        "sorted typed named extension sections (`draft-assembly` promoting DraftAssembly into frozen v2; optional `draft-nuclear` carrying per-part nuclear_data card refs and initial fission_power, omitted when absent); unrecognized section names refuse explicitly by name (`UnknownSection`)",
+        "explicit predecessor v1->v2 migration (`migrate_v1`) with immutable `AssemblyMigrationReceipt` and performance/gesture re-binding receipts (`PerformanceRebindReceipt`, `ScheduleRebindReceipt`)"
       ],
-      "minor_bump": "may only clarify documentation without changing canonical bytes; this strict format has no ignorable-field channel",
-      "major_bump": "any field, tag, order or identity-preimage change requires a new integer version and an explicit predecessor migration or named refusal",
-      "migration_obligation": "no-predecessor",
-      "migration_evidence": [],
+      "minor_bump": "may add new sorted typed named extension sections without altering canonical bytes of documents that omit them; unrecognized section names refuse explicitly by name",
+      "major_bump": "any change to core field order, existing section payload encoding, or identity-preimage construction requires a new integer version and an explicit predecessor migration or named refusal",
+      "migration_obligation": "auto-migration-receipt",
+      "migration_evidence": [
+        {
+          "test": "ad_012_v1_migrates_to_v2_with_receipt_and_rebinds_performance_and_gestures",
+          "location": "crates/fs-scenario/tests/assembly_description.rs"
+        },
+        {
+          "test": "ad_013_v2_draft_promotion_round_trips_and_refuses_unknown_sections",
+          "location": "crates/fs-scenario/tests/assembly_description.rs"
+        }
+      ],
       "deprecation_horizon": "a predecessor assembly version stays decodable for one major version after its successor is released"
     },
     {
@@ -1189,6 +1215,12 @@
       "location": "crates/fs-scenario/src/sensor.rs",
       "reason_class": "internal-wire",
       "reason": "sensor extension surface landed at bead f85xj.17.4 with no registered maturity claim"
+    },
+    {
+      "constant": "ROBOTICS_SENSOR_SCHEMA_VERSION",
+      "location": "crates/fs-scenario/src/sensor/robotics.rs",
+      "reason_class": "internal-wire",
+      "reason": "robotics sensor identity-digest schema landed under frankensim-mujoco-robotics-k6d9k; internal until a public wire-format promise is frozen"
     }
   ]
 }

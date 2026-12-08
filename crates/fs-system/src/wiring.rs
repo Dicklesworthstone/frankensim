@@ -456,13 +456,44 @@ pub(crate) enum Driver {
 
 impl Driver {
     /// Value of the input given all current outputs and boundary values.
+    #[inline]
     pub(crate) fn value(&self, outputs: &[f64], boundaries: &[Vec<f64>]) -> f64 {
         self.value_with(|index| outputs[index], boundaries)
+    }
+
+    /// Value and absolute-term magnitude of the input in one pass.
+    #[inline]
+    pub(crate) fn value_and_magnitude(&self, outputs: &[f64], boundaries: &[Vec<f64>]) -> (f64, f64) {
+        match self {
+            Self::Linear(terms) | Self::OnLine { terms, .. } => {
+                let mut sum = 0.0;
+                let mut mag = 0.0;
+                for &(index, coefficient) in terms {
+                    let term = coefficient * outputs[index];
+                    sum += term;
+                    mag += term.abs();
+                }
+                (sum, mag)
+            }
+            Self::Boundary {
+                boundary,
+                component,
+            } => {
+                let v = boundaries[*boundary][*component];
+                (v, v.abs())
+            }
+            Self::Fixed(value) => (*value, value.abs()),
+            _ => {
+                let v = self.value(outputs, boundaries);
+                (v, v.abs())
+            }
+        }
     }
 
     /// Value of the input reading outputs through `read_output`, so a parallel
     /// block can overlay its local outputs over immutable upstream outputs
     /// without copying the global output vector.
+    #[inline]
     pub(crate) fn value_with(
         &self,
         read_output: impl Fn(usize) -> f64,
@@ -499,11 +530,13 @@ impl Driver {
     /// Size of the terms that make up the value: the sum of the magnitudes a
     /// linear driver adds, or the magnitude of the value itself. A convergence
     /// test scaled by the value alone cannot be met when the terms cancel.
+    #[inline]
     pub(crate) fn magnitude(&self, outputs: &[f64], boundaries: &[Vec<f64>]) -> f64 {
         self.magnitude_with(|index| outputs[index], boundaries)
     }
 
     /// [`Self::magnitude`] reading outputs through `read_output`.
+    #[inline]
     pub(crate) fn magnitude_with(
         &self,
         read_output: impl Fn(usize) -> f64,

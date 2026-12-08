@@ -1,0 +1,1056 @@
+//! Built-in `AcousticAssembly` family lowering constructors (string, plate,
+//! duct, and cavity families).
+
+#![deny(unsafe_code)]
+
+use super::*;
+
+// ============================================================================
+// AcousticAssembly Family Constructors (Do 5)
+// ============================================================================
+
+fn acoustic_param(
+    member: &AcousticMemberSpec,
+    name: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<f64, LoweringError> {
+    let scope = format!("acoustic:{}", member.name);
+    let &(value, dims) = member
+        .parameters
+        .get(name)
+        .ok_or_else(|| LoweringError::Invalid {
+            item: scope.clone(),
+            detail: format!(
+                "acoustic member '{}' (family '{}') requires parameter '{name}'",
+                member.name, member.family
+            ),
+        })?;
+    recorder.record_declared_field(name, value, dims, &scope, name);
+    Ok(value)
+}
+
+fn acoustic_optional_unit_fraction(
+    member: &AcousticMemberSpec,
+    name: &str,
+    default: f64,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<f64, LoweringError> {
+    match member.parameters.get(name) {
+        Some(&(val, dims)) => {
+            if !(val.is_finite() && val > 0.0 && val < 1.0) {
+                return Err(LoweringError::Invalid {
+                    item: scope.to_owned(),
+                    detail: format!("{name} must lie strictly in (0, 1), got {val}"),
+                });
+            }
+            recorder.record_declared_field(name, val, dims, scope, name);
+            Ok(val)
+        }
+        None => Ok(default),
+    }
+}
+
+fn acoustic_optional_nonnegative(
+    member: &AcousticMemberSpec,
+    name: &str,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<Option<f64>, LoweringError> {
+    match member.parameters.get(name) {
+        Some(&(val, dims)) => {
+            if !(val.is_finite() && val >= 0.0) {
+                return Err(LoweringError::Invalid {
+                    item: scope.to_owned(),
+                    detail: format!("{name} must be non-negative finite, got {val}"),
+                });
+            }
+            recorder.record_declared_field(name, val, dims, scope, name);
+            Ok(Some(val))
+        }
+        None => Ok(None),
+    }
+}
+
+fn acoustic_optional_binary_flag(
+    member: &AcousticMemberSpec,
+    name: &str,
+    default: bool,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<bool, LoweringError> {
+    match member.parameters.get(name) {
+        Some(&(val, dims)) if val == 0.0 || val == 1.0 => {
+            recorder.record_declared_field(name, val, dims, scope, name);
+            Ok(val == 1.0)
+        }
+        Some(&(val, _)) => Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!("{name} must be 0 or 1, got {val}"),
+        }),
+        None => Ok(default),
+    }
+}
+
+fn acoustic_mode_count(
+    member: &AcousticMemberSpec,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<Option<usize>, LoweringError> {
+    let Some(&(count_f, dims)) = member.parameters.get("mode_count") else {
+        return Ok(None);
+    };
+    if !(count_f.is_finite()
+        && count_f >= 1.0
+        && count_f <= 512.0
+        && (count_f - count_f.round()).abs() <= 1.0e-12)
+    {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!("mode_count must be an integer in 1..=512, got {count_f}"),
+        });
+    }
+    recorder.record_declared_field("mode_count", count_f, dims, scope, "mode_count");
+    Ok(Some(count_f.round() as usize))
+}
+
+pub(super) fn lower_acoustic_string_family(
+    ctx: &AcousticFamilyContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredAcousticMemberOutput, LoweringError> {
+    let scope = format!("acoustic:{}", ctx.member.name);
+    let mut recorder = ProvenanceRecorder::default();
+    let length_m = acoustic_param(ctx.member, "length_m", &mut recorder)?;
+    let tension_n = acoustic_param(ctx.member, "tension_n", &mut recorder)?;
+    let linear_density = acoustic_param(ctx.member, "linear_density_kg_m", &mut recorder)?;
+    let damping = acoustic_param(ctx.member, "modal_damping_n_s_m", &mut recorder)?;
+
+    // Multi-mode SoA ModalBank fusion when `mode_count >= 2` is declared on a
+    // string member, supporting both uncoupled (1-port) and bridge-coupled
+    // (2-port) strings (bead frankensim-rc-1109-root-3gc12.15.8).
+    if let Some(mode_count) = acoustic_mode_count(ctx.member, &scope, &mut recorder)?
+        && mode_count >= 2
+    {
+        let pluck_fraction =
+            acoustic_optional_unit_fraction(ctx.member, "pluck_fraction", 0.5, &scope, &mut recorder)?;
+        let is_coupled = ctx.member.coupled_to.is_some();
+        let bridge_fraction = if is_coupled {
+            Some(acoustic_optional_unit_fraction(
+                ctx.member,
+                "bridge_fraction",
+                0.1,
+                &scope,
+                &mut recorder,
+            )?)
+        } else {
+            None
+        };
+        let bending_stiffness = acoustic_optional_nonnegative(
+            ctx.member,
+            "bending_stiffness_n_m2",
+            &scope,
+            &mut recorder,
+        )?;
+        let declared_b = acoustic_optional_nonnegative(
+            ctx.member,
+            "inharmonicity_b",
+            &scope,
+            &mut recorder,
+        )?;
+        if bending_stiffness.is_some() && declared_b.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "cannot specify both 'bending_stiffness_n_m2' and 'inharmonicity_b'"
+                    .to_owned(),
+            });
+        }
+        let stiffness_damping_s = acoustic_optional_nonnegative(
+            ctx.member,
+            "stiffness_damping_s",
+            &scope,
+            &mut recorder,
+        )?;
+        if !(length_m.is_finite() && length_m > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("length_m must be positive finite, got {length_m}"),
+            });
+        }
+        if !(tension_n.is_finite() && tension_n > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("tension_n must be positive finite, got {tension_n}"),
+            });
+        }
+        // Euler-Bernoulli pinned-pinned stiff string dispersion:
+        // f_n = n * f_1 * sqrt(1 + B * n^2), with B = pi^2 * EI / (T * L^2).
+        let inharmonicity_b = match (bending_stiffness, declared_b) {
+            (Some(ei), None) => {
+                let b = PI * PI * ei / (tension_n * length_m * length_m);
+                if !b.is_finite() {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: format!("derived inharmonicity_b is not finite: {b}"),
+                    });
+                }
+                recorder.record_declared_field(
+                    "inharmonicity_b",
+                    b,
+                    Dims([0, 0, 0, 0, 0, 0]),
+                    &scope,
+                    "pi^2 * bending_stiffness_n_m2 / (tension_n * length_m^2)",
+                );
+                Some(b)
+            }
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+            (Some(_), Some(_)) => unreachable!("rejected above"),
+        };
+        let m_mode = 0.5 * linear_density * length_m;
+        let k1 = 0.5 * PI * PI * tension_n / length_m;
+        let mut masses = Vec::with_capacity(mode_count);
+        let mut stiffnesses = Vec::with_capacity(mode_count);
+        let mut dampings = Vec::with_capacity(mode_count);
+        let mut participation = Vec::with_capacity(mode_count * if is_coupled { 2 } else { 1 });
+        for n in 1..=mode_count {
+            let nf = n as f64;
+            let n2 = nf * nf;
+            let kn = match inharmonicity_b {
+                Some(b) => n2 * k1 * (1.0 + b * n2),
+                None => n2 * k1,
+            };
+            let cn = match stiffness_damping_s {
+                Some(beta) => damping + beta * kn,
+                None => damping,
+            };
+            if !(kn.is_finite() && cn.is_finite()) {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!("string mode {n} stiffness/damping overflowed f64"),
+                });
+            }
+            masses.push(m_mode);
+            stiffnesses.push(kn);
+            dampings.push(cn);
+            participation.push((nf * PI * pluck_fraction).sin());
+        }
+        if let Some(bf) = bridge_fraction {
+            for n in 1..=mode_count {
+                let nf = n as f64;
+                participation.push((nf * PI * bf).sin());
+            }
+        }
+        let bank = crate::elements::ModalBank::new(
+            PortKind::MechanicalForceVelocity,
+            masses,
+            stiffnesses,
+            dampings,
+            participation,
+        )
+        .map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+        let state = bank.zero_state();
+        let has_heat = bank.has_heat();
+        let bank_name = format!("{}.modal_bank", ctx.member.name);
+        let bank_node = graph.add_with_tangent_and_residual(&bank_name, None, bank, state)?;
+        let bank_p0 = graph.port(bank_node, "p0")?;
+        let is_coupled_target = ctx
+            .spec
+            .members
+            .iter()
+            .any(|other| other.coupled_to.as_deref() == Some(ctx.member.name.as_str()));
+        let mut created_nodes = vec![bank_name];
+        if let Some(target_name) = &ctx.member.coupled_to {
+            let target_port =
+                ctx.member_ports
+                    .get(target_name)
+                    .copied()
+                    .ok_or_else(|| LoweringError::Invalid {
+                        item: scope.clone(),
+                        detail: format!(
+                            "coupled acoustic member '{target_name}' has not been lowered yet"
+                        ),
+                    })?;
+            let k_bridge = match ctx.member.parameters.get("bridge_stiffness_n_m") {
+                Some(&(val, dims)) => {
+                    if !(val.is_finite() && val > 0.0) {
+                        return Err(LoweringError::Invalid {
+                            item: scope,
+                            detail: format!(
+                                "bridge_stiffness_n_m must be positive finite, got {val}"
+                            ),
+                        });
+                    }
+                    recorder.record_declared_field(
+                        "bridge_stiffness_n_m",
+                        val,
+                        dims,
+                        &scope,
+                        "bridge_stiffness_n_m",
+                    );
+                    val
+                }
+                None => k1,
+            };
+            let bank_p1 = graph.port(bank_node, "p1")?;
+            let b_name = format!("{}.bridge_spring", ctx.member.name);
+            let b_node = graph.add_with_tangent_and_residual(
+                &b_name,
+                None,
+                Spring::new(k_bridge, 0.0).map_err(|source| LoweringError::Element {
+                    item: scope.clone(),
+                    source,
+                })?,
+                0.0,
+            )?;
+            let (ba, bb) = (graph.port(b_node, "a")?, graph.port(b_node, "b")?);
+            graph.attach_common_flow(bank_p1, ba, 1.0);
+            graph.attach_common_flow(target_port, bb, 1.0);
+            created_nodes.push(b_name);
+        }
+        if !is_coupled_target {
+            graph.bind_zero_boundary(bank_p0);
+        }
+        if has_heat {
+            let b_heat = graph.port(bank_node, "heat")?;
+            graph.add_heat_route(
+                b_heat,
+                Vec::new(),
+                Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+                RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+            );
+        }
+        let (property_receipts, parameter_sources) = recorder.finish();
+        return Ok(LoweredAcousticMemberOutput {
+            created_nodes,
+            exposed_port: Some(bank_p0),
+            property_receipts,
+            parameter_sources,
+        });
+    }
+
+    // Fundamental pinned-string modal mass (0.5 * mu * L) and stiffness (pi^2 * T / (2 * L)).
+    let m_eff = 0.5 * linear_density * length_m;
+    let k_eff = 0.5 * PI * PI * tension_n / length_m;
+    recorder.record_declared_field(
+        "modal_mass",
+        m_eff,
+        MASS_DIMS,
+        &scope,
+        "0.5 * linear_density_kg_m * length_m",
+    );
+    recorder.record_declared_field(
+        "modal_stiffness",
+        k_eff,
+        STIFFNESS_DIMS,
+        &scope,
+        "0.5 * pi^2 * tension_n / length_m",
+    );
+
+    let m_name = format!("{}.mass", ctx.member.name);
+    let s_name = format!("{}.spring", ctx.member.name);
+    let d_name = format!("{}.damper", ctx.member.name);
+    let m_node = graph.add_with_tangent_and_residual(
+        &m_name,
+        None,
+        Mass::new(m_eff).map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?,
+        Motion {
+            position_m: 0.0,
+            velocity_m_s: 0.0,
+        },
+    )?;
+    let s_node = graph.add_with_tangent_and_residual(
+        &s_name,
+        None,
+        Spring::new(k_eff, 0.0).map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?,
+        0.0,
+    )?;
+    let d_node = graph.add_with_tangent_and_residual(
+        &d_name,
+        None,
+        Damper::new(damping).map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?,
+        (),
+    )?;
+
+    let m_p = graph.port(m_node, "p")?;
+    let (sa, sb) = (graph.port(s_node, "a")?, graph.port(s_node, "b")?);
+    let (da, db, d_heat) = (
+        graph.port(d_node, "a")?,
+        graph.port(d_node, "b")?,
+        graph.port(d_node, "heat")?,
+    );
+    graph.attach_common_flow(m_p, sa, 1.0);
+    graph.attach_common_flow(m_p, da, 1.0);
+    if let Some(target_name) = &ctx.member.coupled_to {
+        let target_port =
+            ctx.member_ports
+                .get(target_name)
+                .copied()
+                .ok_or_else(|| LoweringError::Invalid {
+                    item: scope.clone(),
+                    detail: format!(
+                        "coupled acoustic member '{target_name}' has not been lowered yet"
+                    ),
+                })?;
+        graph.attach_common_flow(target_port, sb, 1.0);
+        graph.attach_common_flow(target_port, db, 1.0);
+    } else {
+        graph.bind_zero_boundary(sb);
+        graph.bind_zero_boundary(db);
+    }
+    graph.add_heat_route(
+        d_heat,
+        Vec::new(),
+        Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+        RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+    );
+
+    let (property_receipts, parameter_sources) = recorder.finish();
+    Ok(LoweredAcousticMemberOutput {
+        created_nodes: vec![m_name, s_name, d_name],
+        exposed_port: Some(m_p),
+        property_receipts,
+        parameter_sources,
+    })
+}
+
+pub(super) fn lower_acoustic_plate_family(
+    ctx: &AcousticFamilyContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredAcousticMemberOutput, LoweringError> {
+    let scope = format!("acoustic:{}", ctx.member.name);
+    let mut recorder = ProvenanceRecorder::default();
+    let modal_mass = acoustic_param(ctx.member, "modal_mass_kg", &mut recorder)?;
+    let modal_freq = acoustic_param(ctx.member, "modal_frequency_hz", &mut recorder)?;
+    let modal_damping = acoustic_param(ctx.member, "modal_damping_n_s_m", &mut recorder)?;
+    let omega = 2.0 * PI * modal_freq;
+    let k_modal = modal_mass * omega * omega;
+    recorder.record_declared_field(
+        "modal_stiffness",
+        k_modal,
+        STIFFNESS_DIMS,
+        &scope,
+        "modal_mass_kg * (2 * pi * modal_frequency_hz)^2",
+    );
+
+    // Multi-mode SoA ModalBank fusion for simply-supported rectangular
+    // Kirchhoff plates when `mode_count >= 2` (bead frankensim-rc-1109-root-3gc12.15.8).
+    if let Some(mode_count) = acoustic_mode_count(ctx.member, &scope, &mut recorder)?
+        && mode_count >= 2
+    {
+        let aspect = match ctx.member.parameters.get("aspect_ratio") {
+            Some(&(val, dims)) => {
+                if !(val.is_finite() && val > 0.0) {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: format!("aspect_ratio must be positive finite, got {val}"),
+                    });
+                }
+                recorder.record_declared_field("aspect_ratio", val, dims, &scope, "aspect_ratio");
+                val
+            }
+            None => 1.0,
+        };
+        let strike_x = acoustic_optional_unit_fraction(
+            ctx.member,
+            "strike_x_fraction",
+            0.5,
+            &scope,
+            &mut recorder,
+        )?;
+        let strike_y = acoustic_optional_unit_fraction(
+            ctx.member,
+            "strike_y_fraction",
+            0.5,
+            &scope,
+            &mut recorder,
+        )?;
+        let is_coupled = ctx.member.coupled_to.is_some();
+        let bridge_xy = if is_coupled {
+            let bx = acoustic_optional_unit_fraction(
+                ctx.member,
+                "bridge_x_fraction",
+                0.25,
+                &scope,
+                &mut recorder,
+            )?;
+            let by = acoustic_optional_unit_fraction(
+                ctx.member,
+                "bridge_y_fraction",
+                0.25,
+                &scope,
+                &mut recorder,
+            )?;
+            Some((bx, by))
+        } else {
+            None
+        };
+        // Enumerate candidate (p, q) pairs in ascending Kirchhoff frequency order
+        // f_{p,q} = f_1 * (p^2 + aspect^2 * q^2) / (1 + aspect^2).
+        let aspect2 = aspect * aspect;
+        let norm = 1.0 + aspect2;
+        let max_idx = ((mode_count as f64).sqrt().ceil() as usize + 4).max(8);
+        let mut pairs: Vec<(f64, usize, usize)> = Vec::with_capacity(max_idx * max_idx);
+        for p in 1..=max_idx {
+            let pf = p as f64;
+            for q in 1..=max_idx {
+                let qf = q as f64;
+                pairs.push(((pf * pf + aspect2 * qf * qf) / norm, p, q));
+            }
+        }
+        pairs.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        pairs.truncate(mode_count);
+
+        let stiffness_damping_s = acoustic_optional_nonnegative(
+            ctx.member,
+            "stiffness_damping_s",
+            &scope,
+            &mut recorder,
+        )?;
+        let mut masses = Vec::with_capacity(mode_count);
+        let mut stiffnesses = Vec::with_capacity(mode_count);
+        let mut dampings = Vec::with_capacity(mode_count);
+        let mut participation = Vec::with_capacity(mode_count * if is_coupled { 2 } else { 1 });
+        for &(ratio, p, q) in &pairs {
+            let f_pq = modal_freq * ratio;
+            let w_pq = 2.0 * PI * f_pq;
+            let k_pq = modal_mass * w_pq * w_pq;
+            let c_pq = match stiffness_damping_s {
+                Some(beta) => modal_damping + beta * k_pq,
+                None => modal_damping,
+            };
+            masses.push(modal_mass);
+            stiffnesses.push(k_pq);
+            dampings.push(c_pq);
+            participation
+                .push((p as f64 * PI * strike_x).sin() * (q as f64 * PI * strike_y).sin());
+        }
+        if let Some((bx, by)) = bridge_xy {
+            for &(_, p, q) in &pairs {
+                participation.push((p as f64 * PI * bx).sin() * (q as f64 * PI * by).sin());
+            }
+        }
+        let bank = crate::elements::ModalBank::new(
+            PortKind::MechanicalForceVelocity,
+            masses,
+            stiffnesses,
+            dampings,
+            participation,
+        )
+        .map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+        let state = bank.zero_state();
+        let has_heat = bank.has_heat();
+        let bank_name = format!("{}.modal_bank", ctx.member.name);
+        let bank_node = graph.add_with_tangent_and_residual(&bank_name, None, bank, state)?;
+        let bank_p0 = graph.port(bank_node, "p0")?;
+        let is_coupled_target = ctx
+            .spec
+            .members
+            .iter()
+            .any(|other| other.coupled_to.as_deref() == Some(ctx.member.name.as_str()));
+        let mut created_nodes = vec![bank_name];
+        if let Some(target_name) = &ctx.member.coupled_to {
+            let target_port =
+                ctx.member_ports
+                    .get(target_name)
+                    .copied()
+                    .ok_or_else(|| LoweringError::Invalid {
+                        item: scope.clone(),
+                        detail: format!(
+                            "coupled acoustic member '{target_name}' has not been lowered yet"
+                        ),
+                    })?;
+            let k_bridge = match ctx.member.parameters.get("coupling_stiffness_n_m") {
+                Some(&(val, dims)) => {
+                    if !(val.is_finite() && val > 0.0) {
+                        return Err(LoweringError::Invalid {
+                            item: scope,
+                            detail: format!(
+                                "coupling_stiffness_n_m must be positive finite, got {val}"
+                            ),
+                        });
+                    }
+                    recorder.record_declared_field(
+                        "coupling_stiffness_n_m",
+                        val,
+                        dims,
+                        &scope,
+                        "coupling_stiffness_n_m",
+                    );
+                    val
+                }
+                None => k_modal,
+            };
+            let bank_p1 = graph.port(bank_node, "p1")?;
+            let b_name = format!("{}.bridge_spring", ctx.member.name);
+            let b_node = graph.add_with_tangent_and_residual(
+                &b_name,
+                None,
+                Spring::new(k_bridge, 0.0).map_err(|source| LoweringError::Element {
+                    item: scope.clone(),
+                    source,
+                })?,
+                0.0,
+            )?;
+            let (ba, bb) = (graph.port(b_node, "a")?, graph.port(b_node, "b")?);
+            graph.attach_common_flow(bank_p1, ba, 1.0);
+            graph.attach_common_flow(target_port, bb, 1.0);
+            created_nodes.push(b_name);
+        }
+        if !is_coupled_target {
+            graph.bind_zero_boundary(bank_p0);
+        }
+        if has_heat {
+            let b_heat = graph.port(bank_node, "heat")?;
+            graph.add_heat_route(
+                b_heat,
+                Vec::new(),
+                Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+                RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+            );
+        }
+        let (property_receipts, parameter_sources) = recorder.finish();
+        return Ok(LoweredAcousticMemberOutput {
+            created_nodes,
+            exposed_port: Some(bank_p0),
+            property_receipts,
+            parameter_sources,
+        });
+    }
+
+    let m_name = format!("{}.modal_mass", ctx.member.name);
+    let s_name = format!("{}.modal_spring", ctx.member.name);
+    let d_name = format!("{}.modal_damper", ctx.member.name);
+    let m_node = graph.add_with_tangent_and_residual(
+        &m_name,
+        None,
+        Mass::new(modal_mass).map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?,
+        Motion {
+            position_m: 0.0,
+            velocity_m_s: 0.0,
+        },
+    )?;
+    let s_node = graph.add_with_tangent_and_residual(
+        &s_name,
+        None,
+        Spring::new(k_modal, 0.0).map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?,
+        0.0,
+    )?;
+    let d_node = graph.add_with_tangent_and_residual(
+        &d_name,
+        None,
+        Damper::new(modal_damping).map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?,
+        (),
+    )?;
+
+    let m_p = graph.port(m_node, "p")?;
+    let (sa, sb) = (graph.port(s_node, "a")?, graph.port(s_node, "b")?);
+    let (da, db, d_heat) = (
+        graph.port(d_node, "a")?,
+        graph.port(d_node, "b")?,
+        graph.port(d_node, "heat")?,
+    );
+    graph.attach_common_flow(m_p, sa, 1.0);
+    graph.attach_common_flow(m_p, da, 1.0);
+    graph.bind_zero_boundary(sb);
+    graph.bind_zero_boundary(db);
+    graph.add_heat_route(
+        d_heat,
+        Vec::new(),
+        Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+        RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+    );
+
+    let (property_receipts, parameter_sources) = recorder.finish();
+    Ok(LoweredAcousticMemberOutput {
+        created_nodes: vec![m_name, s_name, d_name],
+        exposed_port: Some(m_p),
+        property_receipts,
+        parameter_sources,
+    })
+}
+
+pub(super) fn lower_acoustic_duct_family(
+    ctx: &AcousticFamilyContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredAcousticMemberOutput, LoweringError> {
+    let scope = format!("acoustic:{}", ctx.member.name);
+    let mut recorder = ProvenanceRecorder::default();
+    let inertance = acoustic_param(ctx.member, "acoustic_inertance_kg_m4", &mut recorder)?;
+    let resistance = acoustic_param(ctx.member, "viscothermal_resistance", &mut recorder)?;
+
+    // Multi-mode standing-wave SoA ModalBank fusion in FluidPressureFlux domain
+    // when `mode_count >= 2` is declared on a duct member (open-open harmonic
+    // series `n * f_1` when `end_condition = 0`, closed-open quarter-wave odd
+    // harmonics `(2n - 1) * f_1` when `end_condition = 1`, and optional Pierce
+    // (1981) sec. 10-4 `sqrt(f_n / f_1)` viscothermal wall-loss scaling).
+    if let Some(mode_count) = acoustic_mode_count(ctx.member, &scope, &mut recorder)?
+        && mode_count >= 2
+    {
+        if !(inertance.is_finite() && inertance > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("acoustic_inertance_kg_m4 must be positive finite, got {inertance}"),
+            });
+        }
+        if !(resistance.is_finite() && resistance >= 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "viscothermal_resistance must be non-negative finite, got {resistance}"
+                ),
+            });
+        }
+        let fundamental_hz = acoustic_param(ctx.member, "fundamental_frequency_hz", &mut recorder)?;
+        if !(fundamental_hz.is_finite() && fundamental_hz > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "fundamental_frequency_hz must be positive finite, got {fundamental_hz}"
+                ),
+            });
+        }
+        let closed_open = acoustic_optional_binary_flag(
+            ctx.member,
+            "end_condition",
+            false,
+            &scope,
+            &mut recorder,
+        )?;
+        let sqrt_loss = acoustic_optional_binary_flag(
+            ctx.member,
+            "viscothermal_sqrt_scaling",
+            true,
+            &scope,
+            &mut recorder,
+        )?;
+        let is_coupled = ctx.member.coupled_to.is_some();
+        let omega1 = 2.0 * PI * fundamental_hz;
+        let k1 = inertance * omega1 * omega1;
+        recorder.record_declared_field(
+            "acoustic_stiffness_1",
+            k1,
+            Dims([-4, 1, -2, 0, 0, 0]),
+            &scope,
+            "acoustic_inertance_kg_m4 * (2 * pi * fundamental_frequency_hz)^2",
+        );
+
+        let mut masses = Vec::with_capacity(mode_count);
+        let mut stiffnesses = Vec::with_capacity(mode_count);
+        let mut dampings = Vec::with_capacity(mode_count);
+        let mut participation = Vec::with_capacity(mode_count * if is_coupled { 2 } else { 1 });
+        for n in 1..=mode_count {
+            let ratio = if closed_open {
+                (2 * n - 1) as f64
+            } else {
+                n as f64
+            };
+            let kn = k1 * ratio * ratio;
+            let rn = if sqrt_loss {
+                resistance * ratio.sqrt()
+            } else {
+                resistance
+            };
+            if !(kn.is_finite() && rn.is_finite()) {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!("duct mode {n} stiffness/resistance overflowed f64"),
+                });
+            }
+            masses.push(inertance);
+            stiffnesses.push(kn);
+            dampings.push(rn);
+            participation.push(1.0);
+        }
+        if is_coupled {
+            for n in 1..=mode_count {
+                let sign = if closed_open {
+                    if n % 2 == 1 { 1.0 } else { -1.0 }
+                } else if n % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                participation.push(sign);
+            }
+        }
+        let bank = crate::elements::ModalBank::new(
+            PortKind::FluidPressureFlux,
+            masses,
+            stiffnesses,
+            dampings,
+            participation,
+        )
+        .map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+        let state = bank.zero_state();
+        let has_heat = bank.has_heat();
+        let bank_name = format!("{}.modal_bank", ctx.member.name);
+        let bank_node = graph.add_with_tangent_and_residual(&bank_name, None, bank, state)?;
+        let bank_p0 = graph.port(bank_node, "p0")?;
+        let is_coupled_target = ctx
+            .spec
+            .members
+            .iter()
+            .any(|other| other.coupled_to.as_deref() == Some(ctx.member.name.as_str()));
+        if let Some(target_name) = &ctx.member.coupled_to {
+            let target_port =
+                ctx.member_ports
+                    .get(target_name)
+                    .copied()
+                    .ok_or_else(|| LoweringError::Invalid {
+                        item: scope.clone(),
+                        detail: format!(
+                            "coupled acoustic member '{target_name}' has not been lowered yet"
+                        ),
+                    })?;
+            let bank_p1 = graph.port(bank_node, "p1")?;
+            graph.attach_common_flow(bank_p1, target_port, 1.0);
+        }
+        if !is_coupled_target {
+            graph.bind_zero_boundary(bank_p0);
+        }
+        if has_heat {
+            let b_heat = graph.port(bank_node, "heat")?;
+            graph.add_heat_route(
+                b_heat,
+                Vec::new(),
+                Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+                RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+            );
+        }
+        let (property_receipts, parameter_sources) = recorder.finish();
+        return Ok(LoweredAcousticMemberOutput {
+            created_nodes: vec![bank_name],
+            exposed_port: Some(bank_p0),
+            property_receipts,
+            parameter_sources,
+        });
+    }
+
+    let l_name = format!("{}.inertance", ctx.member.name);
+    let r_name = format!("{}.resistance", ctx.member.name);
+    let l_node = graph.add_with_tangent_and_residual(
+        &l_name,
+        None,
+        Mass::in_domain(PortKind::FluidPressureFlux, inertance).map_err(|source| {
+            LoweringError::Element {
+                item: scope.clone(),
+                source,
+            }
+        })?,
+        Motion {
+            position_m: 0.0,
+            velocity_m_s: 0.0,
+        },
+    )?;
+    let r_node = graph.add_with_tangent_and_residual(
+        &r_name,
+        None,
+        Damper::in_domain(PortKind::FluidPressureFlux, resistance).map_err(|source| {
+            LoweringError::Element {
+                item: scope.clone(),
+                source,
+            }
+        })?,
+        (),
+    )?;
+    let l_p = graph.port(l_node, "p")?;
+    let (ra, rb, r_heat) = (
+        graph.port(r_node, "a")?,
+        graph.port(r_node, "b")?,
+        graph.port(r_node, "heat")?,
+    );
+    graph.attach_common_flow(l_p, ra, 1.0);
+    graph.bind_zero_boundary(rb);
+    graph.add_heat_route(
+        r_heat,
+        Vec::new(),
+        Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+        RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+    );
+    if let Some(target_name) = &ctx.member.coupled_to {
+        let target_port =
+            ctx.member_ports
+                .get(target_name)
+                .copied()
+                .ok_or_else(|| LoweringError::Invalid {
+                    item: scope,
+                    detail: format!(
+                        "coupled acoustic member '{target_name}' has not been lowered yet"
+                    ),
+                })?;
+        // Duct inertance `l_p` (EffortIn) joins series FlowIn compliance/cavity
+        // and resistance ports on one common_flow junction.
+        graph.attach_common_flow(l_p, target_port, 1.0);
+    }
+
+    let (property_receipts, parameter_sources) = recorder.finish();
+    Ok(LoweredAcousticMemberOutput {
+        created_nodes: vec![l_name, r_name],
+        exposed_port: Some(l_p),
+        property_receipts,
+        parameter_sources,
+    })
+}
+
+pub(super) fn lower_acoustic_cavity_family(
+    ctx: &AcousticFamilyContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredAcousticMemberOutput, LoweringError> {
+    let scope = format!("acoustic:{}", ctx.member.name);
+    let mut recorder = ProvenanceRecorder::default();
+    let compliance = acoustic_param(ctx.member, "acoustic_compliance_m5_n", &mut recorder)?;
+
+    // Multi-mode standing-wave ModalBank fusion in FluidPressureFlux domain
+    // when `mode_count >= 2` is declared on a cavity member.
+    if let Some(mode_count) = acoustic_mode_count(ctx.member, &scope, &mut recorder)?
+        && mode_count >= 2
+    {
+        let targeted_by_duct = ctx.spec.members.iter().any(|other| {
+            other.family == "duct" && other.coupled_to.as_deref() == Some(ctx.member.name.as_str())
+        });
+        if targeted_by_duct {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "multi-mode ModalBank cavity exposes an EffortIn port and cannot be directly targeted by a duct EffortIn common-flow junction".to_owned(),
+            });
+        }
+        let fundamental_hz = acoustic_param(ctx.member, "fundamental_frequency_hz", &mut recorder)?;
+        if !(fundamental_hz.is_finite() && fundamental_hz > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "fundamental_frequency_hz must be positive finite, got {fundamental_hz}"
+                ),
+            });
+        }
+        if !(compliance.is_finite() && compliance > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "acoustic_compliance_m5_n must be positive finite, got {compliance}"
+                ),
+            });
+        }
+        let modal_damping = match ctx.member.parameters.get("modal_damping") {
+            Some(&(val, dims)) => {
+                if !(val.is_finite() && val >= 0.0) {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: format!("modal_damping must be non-negative finite, got {val}"),
+                    });
+                }
+                recorder.record_declared_field("modal_damping", val, dims, &scope, "modal_damping");
+                val
+            }
+            None => 0.0,
+        };
+        let k1 = 1.0 / compliance;
+        let omega1 = 2.0 * PI * fundamental_hz;
+        let inertance = k1 / (omega1 * omega1);
+        let mut masses = Vec::with_capacity(mode_count);
+        let mut stiffnesses = Vec::with_capacity(mode_count);
+        let mut dampings = Vec::with_capacity(mode_count);
+        let mut participation = Vec::with_capacity(mode_count);
+        for n in 1..=mode_count {
+            let nf = n as f64;
+            masses.push(inertance);
+            stiffnesses.push(nf * nf * k1);
+            dampings.push(modal_damping);
+            participation.push(1.0);
+        }
+        let bank = crate::elements::ModalBank::new(
+            PortKind::FluidPressureFlux,
+            masses,
+            stiffnesses,
+            dampings,
+            participation,
+        )
+        .map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+        let state = bank.zero_state();
+        let has_heat = bank.has_heat();
+        let bank_name = format!("{}.modal_bank", ctx.member.name);
+        let bank_node = graph.add_with_tangent_and_residual(&bank_name, None, bank, state)?;
+        let bank_p0 = graph.port(bank_node, "p0")?;
+        let is_coupled_target = ctx
+            .spec
+            .members
+            .iter()
+            .any(|other| other.coupled_to.as_deref() == Some(ctx.member.name.as_str()));
+        if !is_coupled_target {
+            graph.bind_zero_boundary(bank_p0);
+        }
+        if has_heat {
+            let b_heat = graph.port(bank_node, "heat")?;
+            graph.add_heat_route(
+                b_heat,
+                Vec::new(),
+                Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+                RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+            );
+        }
+        let (property_receipts, parameter_sources) = recorder.finish();
+        return Ok(LoweredAcousticMemberOutput {
+            created_nodes: vec![bank_name],
+            exposed_port: Some(bank_p0),
+            property_receipts,
+            parameter_sources,
+        });
+    }
+
+    let c_name = format!("{}.compliance", ctx.member.name);
+    let c_node = graph.add_with_tangent_and_residual(
+        &c_name,
+        None,
+        Storage::in_domain(PortKind::FluidPressureFlux, compliance).map_err(|source| {
+            LoweringError::Element {
+                item: scope,
+                source,
+            }
+        })?,
+        0.0,
+    )?;
+    let c_p = graph.port(c_node, "p")?;
+
+    let (property_receipts, parameter_sources) = recorder.finish();
+    Ok(LoweredAcousticMemberOutput {
+        created_nodes: vec![c_name],
+        exposed_port: Some(c_p),
+        property_receipts,
+        parameter_sources,
+    })
+}
+

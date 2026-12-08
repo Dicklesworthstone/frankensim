@@ -310,7 +310,7 @@ fn ad_002_scenario_ir_pins_unmoved() {
         current.rules(),
         [
             AssemblyAttachmentRule::PreserveScenarioV2,
-            AssemblyAttachmentRule::AttachAssemblyV1
+            AssemblyAttachmentRule::AttachAssemblyV2
         ]
     );
     assert!(current.verifies(
@@ -491,10 +491,10 @@ fn ad_009_decode_refuses_trailing_and_unknown_version() {
         AssemblyError::TrailingBytes
     );
     let mut wrong = bytes.clone();
-    wrong[8..12].copy_from_slice(&2_u32.to_le_bytes());
+    wrong[8..12].copy_from_slice(&99_u32.to_le_bytes());
     assert_eq!(
         AssemblyDescription::from_bytes(&wrong, &s, B).unwrap_err(),
-        AssemblyError::UnknownVersion { found: 2 }
+        AssemblyError::UnknownVersion { found: 99 }
     );
     for end in [0, 7, 11, bytes.len() - 1] {
         assert!(matches!(
@@ -643,4 +643,414 @@ fn ad_011_import_and_retirement_receipts_survive_round_trip() {
     assert_eq!(back.input().catalog, a.input().catalog);
     assert_eq!(back.to_bytes(B).unwrap(), bytes);
     event("ad_011_import_and_retirement_receipts_survive_round_trip");
+}
+
+#[test]
+fn ad_012_v1_migrates_to_v2_with_receipt_and_rebinds_performance_and_gestures() {
+    use fs_scenario::assembly::{
+        ASSEMBLY_DESCRIPTION_SCHEMA_VERSION, AssemblyMigrationRule,
+        LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION,
+    };
+    use fs_scenario::gesture::{
+        GestureEvent, GestureSchedule, GestureTarget, GestureTrack, GestureValue,
+        rebind_migrated_aliases,
+    };
+    use fs_scenario::performance::{
+        CommandBinding, ControlChoice, DynamicControl, DynamicsRow, DynamicsTable, ImportPolicy,
+        NoteChart, NoteChartEntry, Performance, SmfLimits, VelocityBin, VelocityBins, import_smf,
+    };
+
+    assert_eq!(LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION, 1);
+    assert_eq!(ASSEMBLY_DESCRIPTION_SCHEMA_VERSION, 2);
+
+    let (s, input) = fixture();
+    let v2 = AssemblyDescription::new(&s, input, B).unwrap();
+    let v1_bytes = v2.to_legacy_v1_bytes(B).unwrap();
+    let v2_bytes = v2.to_bytes(B).unwrap();
+    assert_ne!(v1_bytes, v2_bytes);
+
+    // Direct v2 decoder refuses predecessor v1 bytes with UnknownVersion { found: 1 }.
+    assert_eq!(
+        AssemblyDescription::from_bytes(&v1_bytes, &s, B).unwrap_err(),
+        AssemblyError::UnknownVersion { found: 1 }
+    );
+
+    // Explicit v1 -> v2 migration succeeds with an immutable receipt and canonical v2 bytes.
+    let migrated = AssemblyDescription::migrate_v1(&v1_bytes, &s, B).unwrap();
+    assert_eq!(migrated.description, v2);
+    assert_eq!(migrated.description.to_bytes(B).unwrap(), v2_bytes);
+    assert_eq!(migrated.receipt.source_version(), 1);
+    assert_eq!(migrated.receipt.target_version(), 2);
+    assert_eq!(
+        migrated.receipt.rule(),
+        AssemblyMigrationRule::PromoteV1ToV2WithExtensionChannel
+    );
+    assert!(migrated.receipt.verifies(&v1_bytes, &v2_bytes));
+    assert!(!migrated.receipt.verifies(&v2_bytes, &v2_bytes));
+
+    // Re-binding a v1-bound Performance onto the migrated v2 description records old & new hashes.
+    let param_path = v2.input().configurations[0].assignments[0].0.clone();
+    let pa = Dims([-1, 1, -2, 0, 0, 0]);
+    let cmd_path = ParameterPath {
+        entity: v2.input().root,
+        parameter: ParameterKey::new("player_pressure", pa),
+    };
+    let source = hash_bytes(b"test-fixture:chart-v1");
+    // Minimal valid SMF format-0 with tempo + 1 note on/off on ch 0 note 60 vel 80.
+    let smf: Vec<u8> = vec![
+        b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, // header: 96 tpq
+        b'M', b'T', b'r', b'k', 0, 0, 0, 19, // track length 19
+        0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, // 500_000 us/quarter
+        0x00, 0x90, 60, 80, // note on ch0 note 60 vel 80
+        0x60, 0x80, 60, 0, // note off after 96 ticks
+        0x00, 0xFF, 0x2F, 0x00, // end of track
+    ];
+    let policy = ImportPolicy {
+        chart: NoteChart {
+            source,
+            entries: vec![NoteChartEntry {
+                channel: 0,
+                note: 60,
+                configuration: v2.input().configurations[0].name.clone(),
+            }],
+        },
+        velocities: VelocityBins {
+            source,
+            bins: vec![VelocityBin {
+                first: 1,
+                last: 127,
+                marking: "mf".into(),
+            }],
+        },
+        bindings: vec![CommandBinding {
+            path: cmd_path.clone(),
+            track_id: "blow".into(),
+            target: GestureTarget::BlowingPressure,
+            initial: GestureValue::PressurePa(0.0),
+        }],
+        controllers: vec![],
+        control_rate_hz: 100,
+        initial_tempo_us: None,
+        observation_prior: hash_bytes(b"test-fixture:prior"),
+    };
+    let table = DynamicsTable {
+        source,
+        rows: vec![DynamicsRow {
+            marking: "mf".into(),
+            controls: vec![DynamicControl {
+                target: cmd_path,
+                domain: (QtyAny::new(1000.0, pa), QtyAny::new(3000.0, pa)),
+                choice: ControlChoice::Fixed {
+                    value: QtyAny::new(2000.0, pa),
+                    source,
+                },
+            }],
+        }],
+    };
+    let limits = SmfLimits {
+        max_input_bytes: 4096,
+        max_tracks: 4,
+        max_events: 32,
+        max_control_ticks: 100_000,
+    };
+    let v2_perf = import_smf(&smf, &migrated.description, &policy, &table, limits).unwrap();
+    // Simulate a committed performance whose description slot held the v1 hash:
+    let mut v1_perf_bytes = v2_perf.to_bytes();
+    v1_perf_bytes[11..43].copy_from_slice(migrated.receipt.old_hash().as_bytes());
+    // Decoding directly against v2 refuses description hash mismatch:
+    assert!(
+        Performance::from_bytes(&v1_perf_bytes, &migrated.description, &policy, &table, limits)
+            .is_err()
+    );
+    // Re-binding through the migration receipt succeeds and binds old & new hashes:
+    let (rebound, perf_rcpt) = Performance::from_v1_bytes_and_rebind(
+        &v1_perf_bytes,
+        &migrated.receipt,
+        &migrated.description,
+        &policy,
+        &table,
+        limits,
+    )
+    .unwrap();
+    assert!(perf_rcpt.verifies(&v1_perf_bytes, &rebound.to_bytes(), &migrated.receipt));
+    assert_eq!(rebound.description_hash(), migrated.receipt.new_hash());
+    assert_eq!(rebound.to_bytes(), v2_perf.to_bytes());
+
+    // Re-binding a GestureSchedule against the migrated v2 description records both hashes.
+    let sched = GestureSchedule::try_new_v2(
+        100,
+        vec![GestureTrack {
+            id: "control".into(),
+            target: GestureTarget::Parameter(param_path.clone()),
+            initial: GestureValue::Fraction(0.5),
+            events: vec![GestureEvent {
+                time_s: 0.1,
+                value: GestureValue::Fraction(1.0),
+                transition_s: 0.0,
+            }],
+        }],
+    )
+    .unwrap();
+    let (resolved, sched_rcpt) =
+        rebind_migrated_aliases(&sched, &migrated.receipt, &migrated.description).unwrap();
+    assert_eq!(sched_rcpt.old_description_hash, migrated.receipt.old_hash());
+    assert_eq!(sched_rcpt.new_description_hash, migrated.receipt.new_hash());
+    assert_eq!(resolved.description_hash(), migrated.receipt.new_hash());
+    event("ad_012_v1_migrates_to_v2_with_receipt_and_rebinds_performance_and_gestures");
+}
+
+#[test]
+fn ad_013_v2_draft_promotion_round_trips_and_refuses_unknown_sections() {
+    use fs_scenario::assembly::draft::{
+        DraftAssemblyInput, DraftEnvironment, DraftGeometrySource, DraftPartDecl, DraftPartKind,
+        FidelityErrorBudget, FidelityPolicy, FidelityRung, PhysicsDomain, PrimitiveShape,
+        StepPolicy, TimePlan, TimeScheme,
+    };
+    use std::collections::BTreeSet;
+
+    let (s, base_input) = fixture();
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("test-fixture:v2-promoted"))
+        .unwrap();
+    let part = catalog
+        .declare(EntityDeclaration::part(root, "test-fixture:block"))
+        .unwrap();
+    let draft_input = DraftAssemblyInput {
+        name: "promoted-block".into(),
+        root,
+        catalog,
+        reference_state: Some(ReferenceState::Assembled),
+        environment: DraftEnvironment::earth_lab_air(),
+        time_plan: TimePlan {
+            horizon: QtyAny::new(1.0, Dims([0, 0, 1, 0, 0, 0])),
+            step_policy: StepPolicy::Fixed {
+                dt: QtyAny::new(1.0e-3, Dims([0, 0, 1, 0, 0, 0])),
+            },
+            default_sample_rate: QtyAny::new(1_000.0, Dims([0, 0, -1, 0, 0, 0])),
+            scheme: TimeScheme::Explicit,
+        },
+        parts: vec![DraftPartDecl {
+            name: "block".into(),
+            entity: part,
+            kind: DraftPartKind::RigidBody,
+            geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                lx: QtyAny::new(0.1, Dims([1, 0, 0, 0, 0, 0])),
+                ly: QtyAny::new(0.1, Dims([1, 0, 0, 0, 0, 0])),
+                lz: QtyAny::new(0.1, Dims([1, 0, 0, 0, 0, 0])),
+            }),
+            materials: vec![],
+            physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+            fidelity: FidelityPolicy {
+                rungs: vec![FidelityRung::Lumped],
+                error_budget: FidelityErrorBudget {
+                    relative_tol: 1.0e-4,
+                    absolute_tol: QtyAny::new(1.0e-6, Dims([1, 0, 0, 0, 0, 0])),
+                    max_work_units: Some(10_000),
+                },
+            },
+            uncertainty: vec![],
+            initial: None,
+            nuclear_data: None,
+        }],
+        joints: vec![],
+        gear_meshes: vec![],
+        interfaces: vec![],
+        sources: vec![],
+        controllers: vec![],
+        probes: vec![],
+    };
+
+    let promoted = AssemblyDescription::from_draft(&s, draft_input.clone(), B).unwrap();
+    assert_eq!(promoted.draft(), Some(&draft_input));
+    // Cannot downgrade a draft-bearing v2 artifact into legacy v1 bytes:
+    assert!(promoted.to_legacy_v1_bytes(B).is_err());
+
+    // Canonical v2 wire round-trip is byte-stable.
+    let bytes = promoted.to_bytes(B).unwrap();
+    let decoded = AssemblyDescription::from_bytes(&bytes, &s, B).unwrap();
+    assert_eq!(decoded, promoted);
+    assert_eq!(decoded.to_bytes(B).unwrap(), bytes);
+
+    // Unknown named extension section is explicitly refused by name.
+    let base = AssemblyDescription::new(&s, base_input, B).unwrap();
+    let mut with_unknown = base.to_bytes(B).unwrap();
+    // Base ends with section_count = 0u64 (8 zero bytes). Replace with section_count = 1
+    // and append a framed unknown section named "future-quantum-field".
+    let n = with_unknown.len();
+    assert_eq!(&with_unknown[n - 8..], &0u64.to_le_bytes());
+    with_unknown[n - 8..].copy_from_slice(&1u64.to_le_bytes());
+    let sec_name = b"future-quantum-field";
+    with_unknown.extend_from_slice(&(sec_name.len() as u64).to_le_bytes());
+    with_unknown.extend_from_slice(sec_name);
+    with_unknown.extend_from_slice(&4u64.to_le_bytes());
+    with_unknown.extend_from_slice(&[1, 2, 3, 4]);
+    assert_eq!(
+        AssemblyDescription::from_bytes(&with_unknown, &s, B).unwrap_err(),
+        AssemblyError::UnknownSection {
+            name: "future-quantum-field".into()
+        }
+    );
+    event("ad_013_v2_draft_promotion_round_trips_and_refuses_unknown_sections");
+}
+
+#[test]
+fn ad_014_v2_draft_nuclear_extension_round_trip_and_refusals() {
+    use fs_scenario::SECTION_DRAFT_NUCLEAR;
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, StepPolicy, TimePlan, TimeScheme,
+    };
+    use std::collections::BTreeSet;
+
+    let (s, base_input) = fixture();
+    let card_hash = base_input.parts[0].materials[0].card;
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("test-fixture:v2-nuclear"))
+        .unwrap();
+    let fuel = catalog
+        .declare(EntityDeclaration::part(root, "test-fixture:fuel"))
+        .unwrap();
+    let len = Dims([1, 0, 0, 0, 0, 0]);
+    let vel = Dims([1, 0, -1, 0, 0, 0]);
+    let freq = Dims([0, 0, -1, 0, 0, 0]);
+    let temp = Dims([0, 0, 0, 1, 0, 0]);
+    let power = Dims([2, 1, -3, 0, 0, 0]);
+
+    let make_input = |physics: BTreeSet<PhysicsDomain>,
+                      nuclear_data: Option<MaterialRef>,
+                      fission_power: Option<QtyAny>| DraftAssemblyInput {
+        name: "fuel-pin".into(),
+        root,
+        catalog: catalog.clone(),
+        reference_state: Some(ReferenceState::Unloaded),
+        environment: DraftEnvironment::earth_lab_air(),
+        time_plan: TimePlan {
+            horizon: QtyAny::new(1.0, Dims([0, 0, 1, 0, 0, 0])),
+            step_policy: StepPolicy::Fixed {
+                dt: QtyAny::new(1.0e-2, Dims([0, 0, 1, 0, 0, 0])),
+            },
+            default_sample_rate: QtyAny::new(100.0, freq),
+            scheme: TimeScheme::Explicit,
+        },
+        parts: vec![DraftPartDecl {
+            name: "fuel".into(),
+            entity: fuel,
+            kind: DraftPartKind::Solid,
+            geometry: DraftGeometrySource::Primitive(PrimitiveShape::Cylinder {
+                radius: QtyAny::new(0.004, len),
+                height: QtyAny::new(1.0, len),
+            }),
+            materials: vec![],
+            physics,
+            fidelity: FidelityPolicy {
+                rungs: vec![FidelityRung::Lumped],
+                error_budget: FidelityErrorBudget {
+                    relative_tol: 1.0e-5,
+                    absolute_tol: QtyAny::dimensionless(1.0e-12),
+                    max_work_units: Some(100_000),
+                },
+            },
+            uncertainty: vec![],
+            initial: Some(DraftInitialState {
+                position: [QtyAny::new(0.0, len); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [QtyAny::new(0.0, vel); 3],
+                angular_velocity: [QtyAny::new(0.0, freq); 3],
+                temperature: Some(QtyAny::new(900.0, temp)),
+                fission_power,
+            }),
+            nuclear_data,
+        }],
+        joints: vec![],
+        gear_meshes: vec![],
+        interfaces: vec![],
+        sources: vec![],
+        controllers: vec![],
+        probes: vec![],
+    };
+
+    let nd_ref = MaterialRef {
+        card: card_hash,
+        query_point: vec![],
+        frame: FrameId(0),
+        layer: None,
+        unknown: vec![],
+    };
+
+    // Valid nuclear draft round-trips via canonical v2 `draft-nuclear` extension section.
+    let nuclear_input = make_input(
+        BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Nuclear]),
+        Some(nd_ref.clone()),
+        Some(QtyAny::new(50_000.0, power)),
+    );
+    let promoted = AssemblyDescription::from_draft(&s, nuclear_input.clone(), B).unwrap();
+    let bytes = promoted.to_bytes(B).unwrap();
+    assert!(bytes.windows(SECTION_DRAFT_NUCLEAR.len()).any(|w| w == SECTION_DRAFT_NUCLEAR.as_bytes()));
+    let decoded = AssemblyDescription::from_bytes(&bytes, &s, B).unwrap();
+    assert_eq!(decoded, promoted);
+    assert_eq!(decoded.draft(), Some(&nuclear_input));
+
+    // Non-nuclear draft omits `draft-nuclear` and omits `None` fields from `Debug`.
+    let plain_input = make_input(BTreeSet::from([PhysicsDomain::Thermal]), None, None);
+    let plain_dbg = format!("{:?}", plain_input.parts[0]);
+    assert!(!plain_dbg.contains("nuclear_data") && !plain_dbg.contains("fission_power"));
+    let plain_bytes = AssemblyDescription::from_draft(&s, plain_input, B)
+        .unwrap()
+        .to_bytes(B)
+        .unwrap();
+    assert!(!plain_bytes.windows(SECTION_DRAFT_NUCLEAR.len()).any(|w| w == SECTION_DRAFT_NUCLEAR.as_bytes()));
+
+    // Refusals: nuclear without card, card without nuclear, wrong dims / negative fission_power.
+    let err_missing = DraftAssembly::admit(
+        make_input(BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Nuclear]), None, None),
+        &s,
+    )
+    .unwrap_err();
+    assert!(err_missing.to_string().contains("nuclear-data"), "{err_missing}");
+
+    let err_extra = DraftAssembly::admit(
+        make_input(BTreeSet::from([PhysicsDomain::Thermal]), Some(nd_ref.clone()), None),
+        &s,
+    )
+    .unwrap_err();
+    assert!(err_extra.to_string().contains("nuclear-data"), "{err_extra}");
+
+    let err_dims = DraftAssembly::admit(
+        make_input(
+            BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Nuclear]),
+            Some(nd_ref.clone()),
+            Some(QtyAny::new(50_000.0, Dims([2, 1, -2, 0, 0, 0]))),
+        ),
+        &s,
+    )
+    .unwrap_err();
+    assert!(err_dims.to_string().contains("fission_power"), "{err_dims}");
+
+    let err_neg = DraftAssembly::admit(
+        make_input(
+            BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Nuclear]),
+            Some(nd_ref),
+            Some(QtyAny::new(-1.0, power)),
+        ),
+        &s,
+    )
+    .unwrap_err();
+    assert!(err_neg.to_string().contains("fission_power"), "{err_neg}");
+
+    // Orphaned `draft-nuclear` without `draft-assembly` is refused.
+    let base = AssemblyDescription::new(&s, base_input, B).unwrap();
+    let mut orphan = base.to_bytes(B).unwrap();
+    let n = orphan.len();
+    orphan[n - 8..].copy_from_slice(&1u64.to_le_bytes());
+    let sec = SECTION_DRAFT_NUCLEAR.as_bytes();
+    orphan.extend_from_slice(&(sec.len() as u64).to_le_bytes());
+    orphan.extend_from_slice(sec);
+    orphan.extend_from_slice(&8u64.to_le_bytes());
+    orphan.extend_from_slice(&0u64.to_le_bytes());
+    assert!(AssemblyDescription::from_bytes(&orphan, &s, B).is_err());
+
+    event("ad_014_v2_draft_nuclear_extension_round_trip_and_refusals");
 }

@@ -1,3 +1,4 @@
+use super::super::{ApertureChart, bind_openings};
 use super::*;
 use fs_bem::helmholtz::aperture::ApertureRow;
 use fs_bem::reciprocal_radiation::Budget;
@@ -5,6 +6,8 @@ use fs_feec::acoustics::helmholtz::Medium as FeMedium;
 use fs_feec::fixtures::kuhn_cube;
 use fs_material::gas::GasSpec;
 use fs_vfit::passivity::CertificateClass;
+
+mod projected;
 
 #[test]
 fn original_box_bake_prepares_and_advances_its_own_full_field_and_volume_source() {

@@ -49,6 +49,10 @@ pub mod burnup;
 /// Point-neutron kinetics with independent delayed-neutron precursor history.
 pub mod kinetics;
 
+/// Component v1 point-reactor owner delivering fission and decay heat on a `Heat` port.
+#[cfg(feature = "component")]
+pub mod component;
+
 /// Conservative deposition of emitted radiation using explicit transport responses.
 pub mod radiation;
 
@@ -280,20 +284,82 @@ impl FissionState {
         Ok(channel_values(channels))
     }
 
-    /// Prepare an independent candidate for one constant-rate interval. Fuel
-    /// exhaustion stops fission at N/F inside the interval; existing and newly
-    /// produced reservoirs continue decaying for the rest of it. The report
-    /// contains integrated joules, not an endpoint-power rectangle.
-    ///
-    /// Coefficients are a prescribed source reduction. Numerical energy closure
-    /// does not bound the error of a fitted nuclear dataset or thermal splitting.
-    pub fn trial(
+    #[cfg(feature = "component")]
+    pub(crate) fn raw_accumulators(&self) -> (f64, f64, f64, f64, [(f64, f64); 3]) {
+        (
+            self.remaining_fuel.hi,
+            self.remaining_fuel.lo,
+            self.fissions.hi,
+            self.fissions.lo,
+            [
+                (self.released[0].hi, self.released[0].lo),
+                (self.released[1].hi, self.released[1].lo),
+                (self.released[2].hi, self.released[2].lo),
+            ],
+        )
+    }
+
+    #[cfg(feature = "component")]
+    pub(crate) fn from_raw_accumulators(
+        model: Arc<FissionModel>,
+        fuel_hi: f64,
+        fuel_lo: f64,
+        fiss_hi: f64,
+        fiss_lo: f64,
+        delayed_energy_j: Vec<f64>,
+        released: [(f64, f64); 3],
+    ) -> Result<Self, FissionError> {
+        let valid_pair = |hi: f64, lo: f64| hi.is_finite() && lo.is_finite() && nonnegative(hi + lo);
+        if !valid_pair(fuel_hi, fuel_lo)
+            || !valid_pair(fiss_hi, fiss_lo)
+            || delayed_energy_j.len() != model.decay_groups.len()
+            || !delayed_energy_j.iter().copied().all(nonnegative)
+            || !sum(&delayed_energy_j).is_finite()
+            || !released.into_iter().all(|(hi, lo)| valid_pair(hi, lo))
+        {
+            return Err(FissionError::InvalidInput(
+                "invalid checkpointed fission accumulators",
+            ));
+        }
+        Ok(Self {
+            model,
+            remaining_fuel: Accumulator {
+                hi: fuel_hi,
+                lo: fuel_lo,
+            },
+            fissions: Accumulator {
+                hi: fiss_hi,
+                lo: fiss_lo,
+            },
+            delayed_energy_j,
+            released: [
+                Accumulator {
+                    hi: released[0].0,
+                    lo: released[0].1,
+                },
+                Accumulator {
+                    hi: released[1].0,
+                    lo: released[1].1,
+                },
+                Accumulator {
+                    hi: released[2].0,
+                    lo: released[2].1,
+                },
+            ],
+        })
+    }
+
+    /// Prepare an independent candidate for one constant-rate interval in place,
+    /// reusing `out`'s delayed-energy buffer with zero heap allocation once its
+    /// capacity covers `self.model().decay_groups().len()`.
+    pub fn trial_into(
         &self,
         duration_s: f64,
         fissions_per_s: f64,
         budget: FissionBudget,
+        out: &mut Self,
         mut checkpoint: impl FnMut() -> Result<(), FissionError>,
-    ) -> Result<(Self, FissionStep), FissionError> {
+    ) -> Result<FissionStep, FissionError> {
         checkpoint()?;
         budget.validate()?;
         if !nonnegative(duration_s) || !nonnegative(fissions_per_s) {
@@ -302,7 +368,13 @@ impl FissionState {
         if self.model.decay_groups.len() > budget.max_decay_groups {
             return Err(FissionError::Budget("delayed groups"));
         }
-        let mut next = self.clone();
+        if !Arc::ptr_eq(&out.model, &self.model) {
+            out.model = Arc::clone(&self.model);
+        }
+        out.remaining_fuel = self.remaining_fuel;
+        out.fissions = self.fissions;
+        out.released = self.released;
+        out.delayed_energy_j.resize(self.delayed_energy_j.len(), 0.0);
         let fuel = self.remaining_fuel.value();
         let (fissions, active_s, exhausted) = if duration_s == 0.0 || fissions_per_s == 0.0 || fuel == 0.0 {
             (0.0, 0.0, false)
@@ -317,18 +389,18 @@ impl FissionState {
             return Err(FissionError::Arithmetic);
         }
         if exhausted {
-            next.remaining_fuel = Accumulator::new(0.0);
+            out.remaining_fuel = Accumulator::new(0.0);
         } else {
-            next.remaining_fuel.add(-fissions)?;
+            out.remaining_fuel.add(-fissions)?;
         }
-        if !nonnegative(next.remaining_fuel.value()) {
+        if !nonnegative(out.remaining_fuel.value()) {
             return Err(FissionError::Arithmetic);
         }
         let fuel_residual_nuclei = finite(sum(&[
-            next.remaining_fuel.hi, -self.remaining_fuel.hi,
-            next.remaining_fuel.lo, -self.remaining_fuel.lo, fissions,
+            out.remaining_fuel.hi, -self.remaining_fuel.hi,
+            out.remaining_fuel.lo, -self.remaining_fuel.lo, fissions,
         ]))?;
-        let fission_counter_error = next.fissions.add(fissions)?;
+        let fission_counter_error = out.fissions.add(fissions)?;
         if fuel_residual_nuclei.abs() + fission_counter_error.abs() > budget.fuel_tolerance_nuclei {
             return Err(FissionError::Budget("fuel accounting roundoff"));
         }
@@ -359,13 +431,13 @@ impl FissionState {
             ]))?;
             let destinations = partition(output, group.energy_per_fission)?;
             add_channels(&mut released, destinations)?;
-            next.delayed_energy_j[index] = final_energy;
+            out.delayed_energy_j[index] = final_energy;
             storage_change.add(final_energy - initial)?;
             energy_error.add(sum(&[final_energy, -initial, destinations.total_j(), -input]).abs())?;
         }
         let released = channel_values(released);
         finite(released.total_j())?;
-        for (accumulator, value) in next.released.iter_mut()
+        for (accumulator, value) in out.released.iter_mut()
             .zip([released.deposited_j, released.radiation_j, released.escaped_j])
         {
             energy_error.add(accumulator.add(value)?.abs())?;
@@ -384,11 +456,30 @@ impl FissionState {
             return Err(FissionError::Budget("energy accounting roundoff"));
         }
         checkpoint()?;
-        Ok((next, FissionStep {
+        Ok(FissionStep {
             duration_s, fissions, fission_duration_s: active_s, released,
             generated_energy_j, stored_delayed_change_j,
             energy_residual_j, energy_roundoff_j, fuel_residual_nuclei,
-        }))
+        })
+    }
+
+    /// Prepare an independent candidate for one constant-rate interval. Fuel
+    /// exhaustion stops fission at N/F inside the interval; existing and newly
+    /// produced reservoirs continue decaying for the rest of it. The report
+    /// contains integrated joules, not an endpoint-power rectangle.
+    ///
+    /// Coefficients are a prescribed source reduction. Numerical energy closure
+    /// does not bound the error of a fitted nuclear dataset or thermal splitting.
+    pub fn trial(
+        &self,
+        duration_s: f64,
+        fissions_per_s: f64,
+        budget: FissionBudget,
+        checkpoint: impl FnMut() -> Result<(), FissionError>,
+    ) -> Result<(Self, FissionStep), FissionError> {
+        let mut next = self.clone();
+        let step = self.trial_into(duration_s, fissions_per_s, budget, &mut next, checkpoint)?;
+        Ok((next, step))
     }
 
     /// Atomically accept a trial. A refusal or cancellation leaves self intact.

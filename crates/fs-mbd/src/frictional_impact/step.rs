@@ -9,6 +9,10 @@
 /// Directional coefficients and source histories through the same native step.
 pub mod elliptic;
 
+/// Tangential/spin contact surface velocities (`surfacevel[3]` and 6D per-geom)
+/// with exact first-law energy accounting.
+pub mod surfacevel;
+
 use super::islands::{IslandContactError, IslandContactResult, apply_rigid_contact_islands};
 use super::{
     ImpactResponse, RigidFrictionalContact, RigidFrictionalImpactError,

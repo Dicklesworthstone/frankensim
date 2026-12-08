@@ -1,0 +1,93 @@
+; 7-DOF anthropomorphic steel manipulator arm lowered whole by
+; `owners.mbd.articulated-tree` into a single `ArticulatedTreeComponent`.
+; Alternating Z / Y / Z / Y / Z / Y / Z revolute hinges with viscous joint
+; damping and unilateral elastic joint travel limits (`:limits`).
+; Link masses and inertias derive directly from cylinder geometry and
+; `steel-music-wire-ligo-p1400229` (7800 kg/m^3 at 293.15 K).
+(assembly "articulated_arm_7dof"
+  (version 1) (units "SI") (seed 0x1707)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 600s) (mem 256MiB))
+  (capability :cores 1cores :mem 256MiB :wall 600s :ops (assembly.*))
+  (reference-state assembled) (environment earth-lab-air)
+  (time-plan :horizon 0.5s :dt 0.001s :sample-rate 200Hz)
+  ; Joint 1: base yaw (Z), h = 0.16 m, r = 0.045 m.
+  (part "base_yaw" :kind rigid-body :geometry (cylinder 0.045m 0.16m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0.08m)
+              :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  ; Joint 2: shoulder pitch (Y), q2 = 0.4 rad, h = 0.22 m, r = 0.040 m.
+  (part "shoulder_pitch" :kind rigid-body :geometry (cylinder 0.040m 0.22m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0.0428360176539516m 0m 0.2613167093403174m)
+              :orientation (0.9800665778412416 0 0.1986693307950612 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  ; Joint 3: upper-arm roll (Z), h = 0.24 m, r = 0.036 m.
+  (part "upper_roll" :kind rigid-body :geometry (cylinder 0.036m 0.24m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0.1324022363849412m 0m 0.4731607379609809m)
+              :orientation (0.9800665778412416 0 0.1986693307950612 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  ; Joint 4: elbow pitch (Y), q4 = 0.5 rad (cumulative pitch 0.9 rad), h = 0.22 m, r = 0.032 m.
+  (part "elbow_pitch" :kind rigid-body :geometry (cylinder 0.032m 0.22m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0.2652983975210024m 0m 0.6520651537511002m)
+              :orientation (0.9004471023526769 0 0.4349655341112302 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  ; Joint 5: forearm roll (Z), h = 0.20 m, r = 0.028 m.
+  (part "forearm_roll" :kind rigid-body :geometry (cylinder 0.028m 0.20m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0.4297970485427740m 0m 0.7826032470879397m)
+              :orientation (0.9004471023526769 0 0.4349655341112302 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  ; Joint 6: wrist pitch (Y), h = 0.14 m, r = 0.024 m.
+  (part "wrist_pitch" :kind rigid-body :geometry (cylinder 0.024m 0.14m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0.5629626231794461m 0m 0.8882769416939527m)
+              :orientation (0.9004471023526769 0 0.4349655341112302 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  ; Joint 7: wrist yaw (Z), h = 0.10 m, r = 0.020 m.
+  (part "wrist_yaw" :kind rigid-body :geometry (cylinder 0.020m 0.10m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0.6569618523347442m 0m 0.9628701378864324m)
+              :orientation (0.9004471023526769 0 0.4349655341112302 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (joint "j1_base_yaw" :kind revolute :parent root :child "base_yaw" :axis (0 0 1)
+    :limits (-2.8rad 2.8rad) :damping 0.8N*m*s/rad)
+  (joint "j2_shoulder_pitch" :kind revolute :parent "base_yaw" :child "shoulder_pitch" :axis (0 1 0)
+    :limits (-1.6rad 1.6rad) :damping 1.2N*m*s/rad)
+  (joint "j3_upper_roll" :kind revolute :parent "shoulder_pitch" :child "upper_roll" :axis (0 0 1)
+    :limits (-2.8rad 2.8rad) :damping 0.6N*m*s/rad)
+  (joint "j4_elbow_pitch" :kind revolute :parent "upper_roll" :child "elbow_pitch" :axis (0 1 0)
+    :limits (-2.1rad 2.1rad) :damping 0.8N*m*s/rad)
+  (joint "j5_forearm_roll" :kind revolute :parent "elbow_pitch" :child "forearm_roll" :axis (0 0 1)
+    :limits (-2.8rad 2.8rad) :damping 0.4N*m*s/rad)
+  (joint "j6_wrist_pitch" :kind revolute :parent "forearm_roll" :child "wrist_pitch" :axis (0 1 0)
+    :limits (-1.8rad 1.8rad) :damping 0.3N*m*s/rad)
+  (joint "j7_wrist_yaw" :kind revolute :parent "wrist_pitch" :child "wrist_yaw" :axis (0 0 1)
+    :limits (-3.0rad 3.0rad) :damping 0.2N*m*s/rad)
+  (probe "shoulder_omega_y" :kind field-quantity :target "shoulder_pitch"
+    :quantity "angular-velocity-y" :dims (0 0 -1 0 0 0) :sample-rate 200Hz)
+  (probe "elbow_omega_y" :kind field-quantity :target "elbow_pitch"
+    :quantity "angular-velocity-y" :dims (0 0 -1 0 0 0) :sample-rate 200Hz)
+  (probe "wrist_vz" :kind field-quantity :target "wrist_yaw"
+    :quantity "velocity-z" :dims (1 0 -1 0 0 0) :sample-rate 200Hz)
+  (requirement "shoulder_speed_bounded" :probe "shoulder_omega_y"
+    :stat max :relation at-most :limit 30rad/s)
+  (requirement "elbow_speed_bounded" :probe "elbow_omega_y"
+    :stat max :relation at-most :limit 40rad/s))

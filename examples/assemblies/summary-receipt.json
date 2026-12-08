@@ -1,0 +1,658 @@
+{
+  "assemblies": {
+    "balance_hairspring": {
+      "amplitude_rad": 3.7687289916998163,
+      "beat_hz": 3.378432218234114,
+      "errors": {
+        "energy_residual_j": 5.161607022330893e-22,
+        "turn_rad": 1.2434497875801753e-14
+      },
+      "first_return_step": 149,
+      "run": "489434ed98dec977951c4f875d211800cb5a1764df2fb36dee257d56c3acc3ff",
+      "verdict": {
+        "id": "swing_cap",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "block_on_belt": {
+      "errors": {
+        "ambient_heat_rel": 0.0,
+        "energy_residual_j": 2.085851103092352e-16,
+        "max_period_s": 0.00021229032320679853,
+        "peak_slip_speed_m_s": 0.04192609403229521,
+        "work_per_cycle_rel": 0.00014492257630201497
+      },
+      "run": "a45e9c1c23c891579e9d8d4443e05303dc2b3f61cf744f7b93687b106857a7d9",
+      "verdict": {
+        "id": "block_pos_cap",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "drum_strike": {
+      "arrival_samples": {
+        "batter": 53,
+        "expected_tof": 52.74622644579125,
+        "resonant": 56
+      },
+      "errors": {
+        "batter_peak_pa": 446.123865056277,
+        "energy_residual_j": 2.745720933865731e-12,
+        "resonant_peak_pa": 16.68245270900274
+      },
+      "exterior_air": {
+        "density_kg_m3": 1.069523697894051,
+        "sound_speed_m_s": 343.233814329002
+      },
+      "run": "e203cabf67c6d296094bda5b814d66976d81d177f759286c4fc1f2d1f0f16311",
+      "verdict": {
+        "id": "batter_mic_peak",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "roundoff",
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "elevator": {
+      "accel_m_s2": 9.307017238296714,
+      "errors": {
+        "energy_residual_j": 1.961845131035221e-14,
+        "free_fall_rel": 1.615558553602625e-08,
+        "held_m": 9.765421286056525e-40,
+        "penetration_m": 3.376628465501762e-05
+      },
+      "plate_top_m": 0.0018067297825121197,
+      "run": "3668986de0f5939b71beb7d7e123f41aec5cdd51c7baa603218674116b8b93ff",
+      "verdict": {
+        "id": "caught",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "forced_oscillator": {
+      "errors": {
+        "energy_residual_j": 6.586016690038152e-18,
+        "harmonic_max": 8.18789480661053e-14,
+        "modal_fd_hz": 2.9176661087149114e-13,
+        "modal_wn_rad_s": 2.071232074740692e-12,
+        "modal_zeta": 2.1871393585115584e-13,
+        "stationary_x_m": 6.424999421383859e-13,
+        "transient_v_m_s": 1.445795043547582e-06,
+        "transient_x_m": 1.3416975075484366e-07
+      },
+      "mode_verdicts": {
+        "harmonic": {
+          "id": "harm_peak",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "roundoff",
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        },
+        "modal": {
+          "id": "mode1_freq",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        },
+        "stationary": {
+          "id": "eq_extension",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "roundoff",
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        }
+      },
+      "runs": {
+        "harmonic": "48ebfa1852c2bb2602dc9a6bcd18cc3ba4a7156e1de61aa060ca8e0e73fee102",
+        "modal": "c6887ef8dbdb16ad07956a2622a14455116df55f6860f3a15d9cb1b81cf04c45",
+        "stationary": "4c6339ed89831b869bce49de9745e5a9b1e2ffb7084d6ed28a3190b121b064d9",
+        "transient": "b834a433558a36636220532652265e1d3db1f78a0f7aa52609814772e00398b7"
+      },
+      "verdict": {
+        "id": "pos_limit",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "gas_piston": {
+      "errors": {
+        "adiabatic_zeta": 2.8450577188342505e-09,
+        "comp_energy_residual_j": 6.048113398993138e-14,
+        "comp_pos_m": 2.0691764900937493e-06,
+        "comp_temp_k": 0.0013370369846938956,
+        "comp_vel_m_s": 5.678651212581709e-05,
+        "equilibrium_t_k": 0.0,
+        "equilibrium_v_m_s": 0.0,
+        "ruchardt_freq_rel": 1.775858926350362e-07
+      },
+      "mode_verdicts": {
+        "comp": {
+          "id": "gas_temp_max",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "roundoff",
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        },
+        "modal": {
+          "id": "ruchardt_freq",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        },
+        "transient": {
+          "id": "gas_temp_max",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "roundoff",
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        }
+      },
+      "runs": {
+        "comp": "c98c3a205436ed05f4a9f0db47f4dcc73ca78c3bc39579f8eb87f893b0a47336",
+        "modal": "b092ab2190dd7fe5b85167e6e84d8ed8b574a780e0dbc03a6657699e0474b571",
+        "transient": "74f109d8aeda59fa7d62856d8610d6b8616e0b5587ce61b1e703c1a6b9eca83c"
+      }
+    },
+    "gas_piston_double_acting": {
+      "added_as_file_only": true,
+      "antiphase_temp_k": {
+        "left_min": 294.98318459347263,
+        "right_max": 305.32837871066505
+      },
+      "errors": {
+        "adiabatic_zeta": 8.714510015462055e-08,
+        "double_ruchardt_freq_rel": 1.6946452467815916e-08,
+        "energy_residual_j": 1.159846958059818e-14,
+        "left_temp_k": 0.0013779348259390645,
+        "pos_m": 2.430408575539167e-06,
+        "right_temp_k": 0.0015431323519123907,
+        "vel_m_s": 0.00016471297952558306,
+        "zero_load_eq_t_k": 0.0,
+        "zero_load_eq_v_m_s": 0.0
+      },
+      "mode_verdicts": {
+        "modal": {
+          "id": "double_ruchardt_freq",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        },
+        "transient": {
+          "id": "gas_right_temp_max",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "roundoff",
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        }
+      },
+      "runs": {
+        "eq": "9ec57ee40f3809d32228db2d57d7d2c1d65c0b47229000126022cdfb52525acc",
+        "modal": "a3ac3e1d9e7ed27d8c3c632eac9dc19672ed9f4303e946840dd219367f6b55e9",
+        "transient": "498712d98c1041a8bbf97ab5a9babde2aae76f9003d453260af6f7c1ec2ee52a"
+      }
+    },
+    "nonmatching_thermal_pair": {
+      "biot_number": 14.230174254412985,
+      "errors": {
+        "energy_residual_j": 4.6629367034256575e-15,
+        "enthalpy_j": 2.4073187887552194e-11,
+        "entropy_generated_j_per_k": 0.019567649474292542,
+        "fe_crossed_heat_rel": 0.008622031173299028,
+        "lumped_crossed_heat_rel": 0.4639619342366882
+      },
+      "overlap_quadrature_points": 144,
+      "run": "f170d8c3df373a7721fdbcfa1f88643875046a8a716170e16e85be08913fb6a2",
+      "trace_vertices": [
+        9,
+        16
+      ],
+      "verdict": {
+        "id": "hot_temp_window",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "roundoff",
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "pires_fonseca_laminar_fin_cht": {
+      "errors": {
+        "boundary_stored_mismatch_j": 1.2147438610554673e-10,
+        "energy_residual_j": 1.6653345369377348e-16,
+        "tail_drift_k": 6.762994303244341e-06
+      },
+      "final_peak_temp_k": 313.10616787111616,
+      "reynolds_number": 1200.0916192335226,
+      "run": "00fd2d3c5ab649dc36c3dbd4237f4bc7dd84922533c302b3d058f86f6df8ee76",
+      "stored_change_j": 24.07988494962375,
+      "verdict": {
+        "id": "fin_temp_cap",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "roundoff",
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      },
+      "voxel_count": 576
+    },
+    "pocket_watch_escapement": {
+      "beat_hz": 3.362757461118117,
+      "closed_form_amplitude_rad": 1.5739439949032779,
+      "early_amplitude_rad": 1.0265741337604894,
+      "errors": {
+        "airy_shift_rel": 0.004639654166035125,
+        "energy_residual_j": 5.35852496040867e-20,
+        "steady_amplitude_rel": 0.00367337909648297
+      },
+      "free_hz": 3.378432218234114,
+      "run": "d6e4e68c0778a30d2c748e16da218f769c29747b99f6a7ab78404add475b0eca",
+      "steady_amplitude_rad": 1.5797256878731905,
+      "verdict": {
+        "id": "amplitude_cap",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "rubber_mount_creep": {
+      "errors": {
+        "rubber_288k": {
+          "a_t": 2.1819256174375696,
+          "a_t_drift_rel": 1.376543225377554e-10,
+          "cell_heat_over_2ulp_floor": 0.17250195551225062,
+          "energy_residual_j": 3.0071666923154347e-23,
+          "ledger_rel": 4.0684788871203637e-11,
+          "smallest_plant_rel": 0.046576188660474666,
+          "vel_rel": 3.62070722864493e-11,
+          "verdict": {
+            "id": "chamber_temp_limit",
+            "outcome": "indeterminate",
+            "solver_state": "measured",
+            "unmeasured_terms": [
+              "geometry",
+              "parameters",
+              "boundary-conditions",
+              "model-form",
+              "measurement"
+            ]
+          }
+        },
+        "rubber_298k": {
+          "a_t": 0.49373277189641596,
+          "a_t_drift_rel": 1.5967209415539307e-10,
+          "cell_heat_over_2ulp_floor": 0.20228204667387242,
+          "energy_residual_j": 6.195036844999806e-23,
+          "ledger_rel": 1.6212631237522146e-10,
+          "smallest_plant_rel": 0.053982486524994946,
+          "vel_rel": 1.5914268518022363e-12,
+          "verdict": {
+            "id": "chamber_temp_limit",
+            "outcome": "indeterminate",
+            "solver_state": "measured",
+            "unmeasured_terms": [
+              "geometry",
+              "parameters",
+              "boundary-conditions",
+              "model-form",
+              "measurement"
+            ]
+          }
+        }
+      },
+      "runs": {
+        "288k": "8850c5303a399996784e954cdda0d7652a71a478a4cf8815bf5001618c380bf1",
+        "298k": "49551e1ddb05815d8e3d262adc1384a831c3e68d6045a52a2011c25e727b203c"
+      }
+    },
+    "servo_mass": {
+      "errors": {
+        "energy_residual_j": 2.4575448472901886e-17,
+        "final_offset_m": 5.485245068562877e-05,
+        "pos_m": 2.706168622523819e-16,
+        "vel_m_s": 1.942890293094024e-16
+      },
+      "run": "f34ea42e53b52be72c65f15ede14009c2d646a5ff340a6cfd53e6f0d1681c04f",
+      "verdict": {
+        "id": "setpoint_final_cap",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "roundoff",
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "shear_film_pair": {
+      "errors": {
+        "cell_heat_over_2ulp_floor": 0.24950925737397273,
+        "disc_spin_rel": 5.329070518200751e-16,
+        "energy_residual_j": 4.011092704579168e-19,
+        "free_pair_dissipated_rel": 1.1102230246251565e-16,
+        "ledger_accounts_rel": 4.818658854712165e-13
+      },
+      "run": "cd16461f223f6bcacb3b6f4780f7841abb76b4d1dda376a1b3faa561ff5d94c3",
+      "verdict": {
+        "id": "cell_temp_limit",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "srm1453_slab": {
+      "errors": {
+        "heat_rate_rel": 1.4224051415174684e-16,
+        "stationary_residual_norm": 0.0
+      },
+      "run": "0981c13aeaffb9d08baead6811b99843ba1646f3946a4f92323016af2ab55941",
+      "verdict": {
+        "fail_drill": "fail",
+        "id": "slab_heat_limit",
+        "indeterminate_drill": "indeterminate",
+        "outcome": "pass",
+        "unmeasured_terms": []
+      }
+    },
+    "thermo_mech_slider": {
+      "errors": {
+        "energy_residual_j": 3.905293400470995e-17,
+        "midpoint_thermal_energy_j": 1.6588376765963586e-10,
+        "midpoint_total_energy_j": 1.6588376505755065e-10,
+        "pos_m": 1.2025140031673466e-07,
+        "thermocouple_lag_k": 0.0,
+        "vel_m_s": 5.94601742665013e-06
+      },
+      "run": "7c2b34cc1d717060a2bfab4b5b334104ef8aa899f675cd90a737ed7c1533c7bc",
+      "verdict": {
+        "id": "temp_limit",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "thermostat_pair": {
+      "clamped_samples": 95,
+      "errors": {
+        "cold_temp_k": 5.60476109967567e-11,
+        "energy_residual_j": 1.3544395639775164e-15,
+        "final_offset_k": 0.011166452320992448,
+        "heat_j": 5.125184543430805e-08,
+        "hot_temp_k": 1.1823431123048067e-11
+      },
+      "run": "db5d0ceb12d2d15688aa4ce7e5ef808245756cf9c3e5c9291775d45324b5aaec",
+      "verdict": {
+        "id": "hot_atkins_window",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "two_body_conduction": {
+      "errors": {
+        "cold_temp_k": 1.6806572489258542e-06,
+        "energy_residual_j": 8.03003497029664e-15,
+        "enthalpy_j": 1.1050360626541078e-10,
+        "hot_temp_k": 1.1204379006812815e-06
+      },
+      "run": "eeea7f902b8f2667a26efd3fddeae7157e306bff50ee2b3a99337483cba20552",
+      "verdict": {
+        "id": "hot_limit",
+        "outcome": "indeterminate",
+        "solver_state": "measured",
+        "unmeasured_terms": [
+          "geometry",
+          "parameters",
+          "boundary-conditions",
+          "model-form",
+          "measurement"
+        ]
+      }
+    },
+    "two_mass_chain": {
+      "added_as_file_only": true,
+      "errors": {
+        "energy_residual_j": 2.0063965383944983e-15,
+        "half_step_error_ratio": [
+          3.999841957211061,
+          3.9999444656020176
+        ],
+        "half_step_x_m": 5.008907388581729e-07,
+        "modal_max": 9.9262820185686e-12,
+        "stationary_max": 6.273663974349656e-16,
+        "transient_x_m": 2.003535138767054e-06
+      },
+      "mode_verdicts": {
+        "half": {
+          "id": "outer_pos_limit",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        },
+        "modal": {
+          "id": "mode2_freq",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        },
+        "stationary": {
+          "id": "outer_eq_ext",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "roundoff",
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        },
+        "transient": {
+          "id": "outer_pos_limit",
+          "outcome": "indeterminate",
+          "solver_state": "measured",
+          "unmeasured_terms": [
+            "geometry",
+            "parameters",
+            "boundary-conditions",
+            "model-form",
+            "measurement"
+          ]
+        }
+      },
+      "runs": {
+        "half": "9d9dd5856b7c2e8003c041808309c599e43df4f3eb3034fec5a780132810cdb6",
+        "modal": "451fae3b2c4e70f5ce2d0bddfc34a58c391737c0e1f448cb6b6217829d720600",
+        "stationary": "eda66b880c85674d7a7ab6cfe36c2bde6e64643d33ee2ca3670185a93fac9e19",
+        "transient": "c0af64d598a949d2635d5129cc1ce2ade7b406c113ddb9f523e47430b31ad5bd"
+      }
+    }
+  },
+  "authority": "Estimate-only",
+  "drills": {
+    "refusals": [
+      "missing_card",
+      "bad_analysis",
+      "missing_area",
+      "srm_transient",
+      "srm_bad_dt",
+      "srm_bad_lx",
+      "bob_ood_n",
+      "pf_supercritical_re"
+    ],
+    "replay_audit_clean": true,
+    "resume_idempotent": true
+  },
+  "inputs_sha256": {
+    "crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk": "56862808b541e1b185cf7e5eeb8724884fe70eeabaa7e6e53349c3063ed8b659",
+    "crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk": "c9cbe1d75ff4cbc9f558eb4c1a3cca08678afc843a50c09e8100e1b6d4fa8cad",
+    "examples/assemblies/balance_hairspring.fsim": "5d89b2093f23c17c4b2478b17ffab242e60207a6561e826c76692066df6fe463",
+    "examples/assemblies/block_on_belt.fsim": "962f2461e2dfe7629ce836f501a7550a683f08f69324475be6200485a4ae20d8",
+    "examples/assemblies/drum_strike.fsim": "94195fb534e43e33170ba2244d103b42ad8303aa5fdc259c6fb634bb8f1d1512",
+    "examples/assemblies/elevator.fsim": "65daed665195e40f50b97d9e9407c97f5850f0baee9257650e36969655890739",
+    "examples/assemblies/forced_oscillator.fsim": "680a9eedda0427450eaeba07e785f1c35cbf9521d5006491ffcf7c5a9592bee6",
+    "examples/assemblies/gas_piston.fsim": "3f320ed29e260e77a98b35e263a94ffc6ac9a7cc3ad260e56b1ab65cf6a7991e",
+    "examples/assemblies/gas_piston_double_acting.fsim": "b79b41879149946c4af12c5ad3e9987343386790dd18669818e4af3869af4d8a",
+    "examples/assemblies/nonmatching_thermal_pair.fsim": "2dfbe6fbd8ff4fc1b00c37ca4fa6a924bacaef69f4bbb8942d3bd286ae64af2d",
+    "examples/assemblies/packs/aluminum-pure-nbs-c447-sensible-heat.fsmcdpk": "427218bce3e5eb6079d7af8fc1a44cdfffefb04764668dc5e3086fef5e7cac6e",
+    "examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk": "4b18a03d269abf39f9f0c7bd5286e85bc29b8b98bb127b42a0e376f9c9fb01fd",
+    "examples/assemblies/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk": "9b7344bfee69b8c10a95611a032943ec3bc6b2fdb26d8d8490f64c8fadff35e0",
+    "examples/assemblies/packs/dowfrost-pg50-40-60c.fsmcdpk": "ec466601512c8eb7db0579af124d0d6dada9c3252935898ef9e7ba1a445e2476",
+    "examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk": "5c9ffa40d09cb0596cbc91170f139b0c4226318df183eaa0ecc288a184707d1c",
+    "examples/assemblies/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk": "f8ff46e5a479c3b4138e922125c646f2993ee1e701ef6aa3049c487c66bd5037",
+    "examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk": "0e955fee33868e8d5adf96d994fe51ac7a606b5cde11d05ec9285331c7826e4d",
+    "examples/assemblies/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk": "8eec9a6786d166a63660c8c6ee27e56c774cdbbf7f6be10b30d7b45bcfc63841",
+    "examples/assemblies/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk": "a9ad8f15c375b71a02df040f110cf5f8ccda3ad7d32dfcf81682a493f127c130",
+    "examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk": "ccbed9767733e75a371b115b5151a59c698ee8d41e04968d8b2f5abdf53c065e",
+    "examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk": "2771a7c1c55dc0a6e4c9dcab0648c6d6b6de3332ba31bee34bea2c04cde3fbb2",
+    "examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk": "4b2d118b5bab683196a9270f171fb1e8f3cb13eed21042b328d574421bac6453",
+    "examples/assemblies/pires_fonseca_laminar_fin_cht.fsim": "21b5087b8e95e2dfe0e537591843f3a40f782f6bd646442d819ac5859dd666a0",
+    "examples/assemblies/pocket_watch_escapement.fsim": "a6df62f58906f84d43264deb4884f6402d2dfc0992e02f251baa15dedbf6ecbc",
+    "examples/assemblies/rubber_mount_creep_288k.fsim": "e376ab25702c1ffb28f3baf675b16922278bfa1249c8f6588764eff0f11f21eb",
+    "examples/assemblies/rubber_mount_creep_298k.fsim": "a802780bb583b855e5e68bd1ac7860008ff09e62303f863524a4f6fc589e5bd9",
+    "examples/assemblies/servo_mass.fsim": "7ede1fc708e9db9924fb17014d2920e343b93ecb0b82be076a4ef30062ebb84f",
+    "examples/assemblies/shear_film_pair.fsim": "a92fe952c98e3e7e21d28d843acb0284c9958102a6d98b0affccb5c1d911495a",
+    "examples/assemblies/srm1453_slab.fsim": "c83b15048206866a32e253b061023cade4367ec561d0c5c6e810624220dd4eaf",
+    "examples/assemblies/thermo_mech_slider.fsim": "c25912d453d92eee5f1fa9b5b2f1554f4fbd0faf5dc702bbca29af98bab0adb2",
+    "examples/assemblies/thermostat_pair.fsim": "f14fd30d77343684bbee22ac23a6d40514619e2246d43381ba36eb296fddb7da",
+    "examples/assemblies/two_body_conduction.fsim": "62313a4ddfb7fe91a01241842f6e392094215ecc65dcadea8d4806f4d736ac91",
+    "examples/assemblies/two_mass_chain.fsim": "b8118114ce925157eda229a4b9c2865bbaba2216c4d9f3af6759060053769ca2",
+    "examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk": "6c95137f10ee79c08c20d03faa533299930f9d688f8959fa5ee37b79e16d98d5"
+  },
+  "no_claim": "Numerical, conservation, determinism, and provenance check against closed-form analytical oracles only; no experimental or physical validation claim.",
+  "runner_sha256": "2bb1ce0c01bc2a09f0c08def6a0ec78e64ae6c4f03752d33e3ec8fd06b013b55",
+  "schema": "frankensim.e2e.assemblies-summary.v1",
+  "source_identity": "prebuilt-binary-sha256:8e5de0b81bdcc5aac5526f1d57710ec69fc3738a27e7ed614988ca5e38754eab"
+}

@@ -102,6 +102,21 @@ with zero external runtime crates and zero dependencies on `fs-couple` or
     deterministic 3D-vs-1D model-form refusal-band extractor computing signed
     `(Delta_T_core, Delta_T_corner, Delta_E_browning, Delta_yield_ppm)` across
     `L/H in [1, 10]` for `KM9.3` publication into `kitchen-claims.json`.
+- `adsorption_bed` (`frankensim-rc-1109-root-3gc12.9.7`):
+  - `AdsorbateSpecies`, `AdsorptionBed`, `AdsorptionBedState`,
+    `MAX_BED_SPECIES = 6`, reusing `PorousError`.
+  - Zero-allocation `fs_ports::Component` v1 packed-bed competitive Langmuir +
+    Van't Hoff + Linear-Driving-Force (LDF) column with `stream` (`FlowIn`,
+    `carried = N - 1` + balance species) and `heat` (`FlowIn`) ports, exact
+    gas+adsorbed total mass and per-species conservation, exothermic/endothermic
+    isosteric adsorption enthalpy accounting (`numerical_loss_j = 0.0`),
+    implicit-midpoint Newton solve (`O(dt^2)`), analytical IFT `PortTangent`
+    (`jvp`/`vjp`), literal `StateIdentityCharterV2`
+    (`owner: "fs-porous::adsorption_bed::AdsorptionBed"`,
+    `state_family: "langmuir-ldf-bed-v1"`), and `fs_math::det` transcendentals.
+  - Verified in `crates/fs-system/tests/process_owner_migration.rs`
+    (`observed_order = 2.000291`, zero warm allocs, exact Langmuir equilibrium
+    and 3-owner coupled process train).
 
 ## Invariants
 

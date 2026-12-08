@@ -14,7 +14,7 @@
   ],
   "green_cases": 9,
   "machine_fingerprint": {
-    "binary_sha256": "0c4167df30f6296598b3e7b4ed6a4dcde5598374734836b85e63440983063097",
+    "binary_sha256": "92d9a0c37e70755c24db024c68d6f806dd623fc07a9db4ded3e64290a019d1b8",
     "cpu_count": 36,
     "machine": "arm64",
     "processor": "arm",

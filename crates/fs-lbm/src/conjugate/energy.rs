@@ -25,7 +25,9 @@ use super::conductance::{ConductivityCurve, interface_conductance};
 use super::compact_storage::{CompactHeatStorage, CompactStorageControls, bindings};
 use super::domain::{FluidProperties, SolidMaterial, Voxel, VoxelDomain};
 use super::flow::{FlowField, scale_rows};
-use super::krylov::{KrylovOutcome, bicgstab_ilu0, residual_norms};
+use super::krylov::{
+    BiCgStabScratch, KrylovOutcome, bicgstab_ilu0, bicgstab_ilu0_with_factor_into, residual_norms,
+};
 use super::{ChtError, finite, finite_positive};
 use crate::d3q19::Face3;
 
@@ -1897,6 +1899,654 @@ fn solve_energy_field_kernel(
         junctions,
         report,
     })
+}
+
+/// Cached row-scaled linear operator, ILU(0) preconditioner, and reusable
+/// BiCGStab buffers for repeated constant-capacity backward-Euler steps of a
+/// [`super::component::VoxelChtDomain`] at a fixed `dt_s`.
+pub(super) struct CachedTransientEnergy {
+    dt_s: f64,
+    a_scaled: fs_sparse::Csr,
+    inv_diag: Vec<f64>,
+    ilu: fs_sparse::precond::Ilu0,
+    storage: Vec<f64>,
+    k: Vec<[f64; 3]>,
+    wall_k: Vec<[f64; 3]>,
+    sinks_buf: Vec<(f64, f64)>,
+    b: Vec<f64>,
+    x: Vec<f64>,
+    krylov: BiCgStabScratch,
+}
+
+/// Scalar accounting outputs of one cached transient energy step.
+pub(super) struct CachedTransientStepOut {
+    pub stored_energy_change_j: f64,
+    pub boundary_outflow_j: f64,
+    pub closure_j: f64,
+    pub advective_outflow_w: f64,
+    pub max_temperature_k: f64,
+    pub max_solid_temperature_k: f64,
+    pub relative_residual: f64,
+}
+
+impl CachedTransientEnergy {
+    pub(super) fn matches_dt(&self, dt_s: f64) -> bool {
+        self.dt_s.to_bits() == dt_s.to_bits()
+    }
+
+    /// Build the cached operator and ILU(0) factor for `dt_s`, returning
+    /// `Ok(None)` if the configuration requires the general `energy_step` path
+    /// (e.g. `EnthalpyMinmod`).
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(super) fn build(
+        domain: &VoxelDomain,
+        fluid: &FluidProperties,
+        solids: &[SolidMaterial],
+        flow: &FlowField,
+        base_setup: &ThermalSetup,
+        config: &EnergyConfig,
+        capacity_j_k: &[f64],
+        base_face: Face3,
+        inflow_face: Face3,
+        outflow_face: Face3,
+        dt_s: f64,
+        gate: &CancelGate,
+    ) -> Result<Option<Self>, ChtError> {
+        if config.scheme == ConvectionScheme::EnthalpyMinmod
+            || !base_setup.compact_components.is_empty()
+            || !base_setup.fixed_temperature.is_empty()
+            || !base_setup.source_face_contacts.is_empty()
+            || !base_setup.compact_heat_storage.is_empty()
+            || solids.iter().any(|s| {
+                s.volumetric_heat_capacity_table_j_m3_k.is_some()
+                    || s.has_temperature_dependent_conductivity()
+            })
+        {
+            return Ok(None);
+        }
+        fluid.validate()?;
+        for solid in solids {
+            solid.validate_heat_capacity_ownership()?;
+            finite_positive("solid.conductivity_w_m_k", solid.conductivity_w_m_k)?;
+            for k in solid.axis_conductivity() {
+                finite_positive("solid.orthotropic_w_m_k", k)?;
+            }
+        }
+        domain.check_materials(solids.len())?;
+        if flow.dims() != domain.dims() {
+            return Err(ChtError::InvalidDomain {
+                reason: format!(
+                    "flow field {:?} does not match domain {:?}",
+                    flow.dims(),
+                    domain.dims()
+                ),
+            });
+        }
+        let cells = domain.cell_count();
+        for c in 0..cells {
+            if c.is_multiple_of(256) {
+                super::poll(gate)?;
+            }
+            for f in [1usize, 3, 5] {
+                if let Some(n) = domain.neighbor(c, f)
+                    && (!domain.is_fluid(c) || !domain.is_fluid(n))
+                    && flow.outward(domain, c, f) != 0.0
+                {
+                    return Err(ChtError::InvalidInput {
+                        field: "thermal.blocked_face_flux",
+                        reason: "ordinary conjugate heat transport cannot cross an internal solid face"
+                            .into(),
+                    });
+                }
+            }
+        }
+        finite_positive("energy.tolerance", config.tolerance)?;
+        let mut faces = base_setup.faces;
+        faces[base_face as usize] = ThermalFace::Temperature(300.0);
+        faces[inflow_face as usize] = ThermalFace::Inflow { temperature: 300.0 };
+        faces[outflow_face as usize] = ThermalFace::Outflow {
+            backflow_temperature: 300.0,
+        };
+        for (face, rule) in Face3::ALL.into_iter().zip(faces) {
+            match rule {
+                ThermalFace::Adiabatic => {}
+                ThermalFace::Temperature(t) => finite_positive("thermal.face.temperature", t)?,
+                ThermalFace::HeatFlux(q) => finite("thermal.face.heat_flux", q)?,
+                ThermalFace::Convective { h, ambient } => {
+                    finite_positive("thermal.face.h", h)?;
+                    finite_positive("thermal.face.ambient", ambient)?;
+                }
+                ThermalFace::Inflow { temperature } => {
+                    finite_positive("thermal.face.inflow", temperature)?;
+                }
+                ThermalFace::Outflow {
+                    backflow_temperature,
+                } => {
+                    finite_positive("thermal.face.backflow", backflow_temperature)?;
+                }
+            }
+            if !rule.is_open() {
+                let f = face as usize;
+                let mut net = 0.0;
+                let mut crossed = false;
+                for c in 0..cells {
+                    if domain.neighbor(c, f).is_none() {
+                        let q = flow.outward(domain, c, f);
+                        crossed |= q != 0.0;
+                        net += q;
+                    }
+                }
+                if crossed {
+                    return Err(ChtError::FlowThroughClosedFace {
+                        face,
+                        net_flux_m3_s: net,
+                    });
+                }
+            }
+        }
+        if !base_setup.eddy_conductivity_w_m_k.is_empty() {
+            if base_setup.eddy_conductivity_w_m_k.len() != cells {
+                return Err(ChtError::InvalidInput {
+                    field: "thermal.eddy_conductivity_w_m_k",
+                    reason: format!(
+                        "expected {cells} entries, got {}",
+                        base_setup.eddy_conductivity_w_m_k.len()
+                    ),
+                });
+            }
+            for &k in &base_setup.eddy_conductivity_w_m_k {
+                finite("thermal.eddy_conductivity_w_m_k", k)?;
+                if k < 0.0 {
+                    return Err(ChtError::InvalidInput {
+                        field: "thermal.eddy_conductivity_w_m_k",
+                        reason: "must be non-negative".into(),
+                    });
+                }
+            }
+        }
+        let eddy = |c: usize| {
+            base_setup
+                .eddy_conductivity_w_m_k
+                .get(c)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let k: Vec<[f64; 3]> = (0..cells)
+            .map(|c| match domain.voxel_at(c) {
+                Voxel::Fluid => [fluid.conductivity_w_m_k + eddy(c); 3],
+                Voxel::Solid(m) => solids[usize::from(m)].axis_conductivity(),
+            })
+            .collect();
+        let wall_k = if base_setup.eddy_wall_treatment == EddyWallTreatment::Molecular
+            && !base_setup.eddy_conductivity_w_m_k.is_empty()
+        {
+            let mut molecular = k.clone();
+            for (cell, axes) in molecular.iter_mut().enumerate() {
+                if cell.is_multiple_of(256) {
+                    super::poll(gate)?;
+                }
+                if domain.is_fluid(cell) {
+                    *axes = [fluid.conductivity_w_m_k; 3];
+                }
+            }
+            molecular
+        } else {
+            Vec::new()
+        };
+        let mut contacts = Vec::with_capacity(base_setup.contacts.len());
+        for contact in &base_setup.contacts {
+            let (a, b) = contact.materials;
+            if a == b || usize::from(a.max(b)) >= solids.len() {
+                return Err(ChtError::InvalidInput {
+                    field: "thermal.contacts",
+                    reason: format!(
+                        "contact between materials {a} and {b} needs two distinct declared solids"
+                    ),
+                });
+            }
+            finite(
+                "thermal.contacts.resistance_m2_k_w",
+                contact.resistance_m2_k_w,
+            )?;
+            if contact.resistance_m2_k_w < 0.0 {
+                return Err(ChtError::InvalidInput {
+                    field: "thermal.contacts.resistance_m2_k_w",
+                    reason: "must be non-negative".into(),
+                });
+            }
+            contacts.push(((a.min(b), a.max(b)), contact.resistance_m2_k_w));
+        }
+        let compact_owner = compact_owners(domain, &base_setup.compact_components, gate)?;
+        let face_contacts = face_contact::prepare(domain, flow, base_setup, &compact_owner, gate)?;
+        let ctx = Context {
+            domain,
+            flow,
+            solids,
+            conductivity_temperature: None,
+            faces,
+            k,
+            wall_k,
+            contacts,
+            face_contacts,
+            rho_c: fluid.volumetric_heat_capacity(),
+            density: fluid.density_kg_m3,
+            enthalpy: None,
+            enthalpy_reference_j_kg: 0.0,
+            convection_offsets: None,
+            scheme: config.scheme,
+        };
+        for (index, &(a, b)) in ctx.face_contacts.keys().enumerate() {
+            if index.is_multiple_of(256) {
+                super::poll(gate)?;
+            }
+            let face = (0..6)
+                .find(|&f| domain.neighbor(a, f) == Some(b))
+                .expect("admitted contact face");
+            if !ctx.diffusive_conductance(a, b, face / 2).is_finite() {
+                return Err(ChtError::InvalidInput {
+                    field: "thermal.face_contacts",
+                    reason: format!("contact {index}: total face conductance is unrepresentable"),
+                });
+            }
+        }
+        let storage: Vec<f64> = capacity_j_k.iter().map(|c| c / dt_s).collect();
+        let mut sink_g = vec![0.0_f64; cells];
+        for sink in &base_setup.cell_sinks {
+            if sink.cell >= cells {
+                return Err(ChtError::InvalidInput {
+                    field: "thermal.cell_sinks",
+                    reason: format!("cell {} is outside the domain", sink.cell),
+                });
+            }
+            finite("thermal.cell_sinks.conductance_w_k", sink.conductance_w_k)?;
+            finite_positive("thermal.cell_sinks.temperature_k", sink.temperature_k)?;
+            if sink.conductance_w_k < 0.0 {
+                return Err(ChtError::InvalidInput {
+                    field: "thermal.cell_sinks.conductance_w_k",
+                    reason: "must be non-negative".into(),
+                });
+            }
+            sink_g[sink.cell] += sink.conductance_w_k;
+        }
+        let mut coo = Coo::new(cells, cells);
+        for c in 0..cells {
+            if c.is_multiple_of(4096) {
+                super::poll(gate)?;
+            }
+            let coefficient = storage[c];
+            finite_positive("thermal.storage.coefficient_w_k", coefficient)?;
+            let mut diag = coefficient + sink_g[c];
+            for f in 0..6 {
+                let term = ctx.checked_centered_term(c, f, 0.0)?;
+                diag += term.diag;
+                if let Some((n, a)) = term.off {
+                    coo.push(c, n, -a);
+                }
+            }
+            if diag <= 0.0 {
+                return Err(ChtError::InvalidInput {
+                    field: "thermal.faces",
+                    reason: format!(
+                        "cell {c} has no temperature anchor (isolated adiabatic region or inflow-only stencil)"
+                    ),
+                });
+            }
+            coo.push(c, c, diag);
+        }
+        let raw_csr = coo.assemble();
+        let mut row_ptr = Vec::with_capacity(cells + 1);
+        let mut cols = Vec::with_capacity(raw_csr.nnz());
+        let mut vals = Vec::with_capacity(raw_csr.nnz());
+        let mut inv_diag = Vec::with_capacity(cells);
+        row_ptr.push(0);
+        for r in 0..cells {
+            let (c_row, v_row) = raw_csr.row(r);
+            let d = raw_csr.get(r, r);
+            let s = if d == 0.0 { 1.0 } else { 1.0 / d };
+            inv_diag.push(s);
+            cols.extend_from_slice(c_row);
+            vals.extend(v_row.iter().map(|x| x * s));
+            row_ptr.push(cols.len());
+        }
+        let a_scaled = fs_sparse::Csr::from_parts(cells, cells, row_ptr, cols, vals);
+        let ilu = fs_sparse::precond::ilu0(&a_scaled).map_err(|e| {
+            ChtError::PreconditionerBreakdown {
+                system: "energy",
+                row: e.row,
+            }
+        })?;
+        Ok(Some(Self {
+            dt_s,
+            a_scaled,
+            inv_diag,
+            ilu,
+            storage,
+            k: ctx.k,
+            wall_k: ctx.wall_k,
+            sinks_buf: vec![(0.0, 0.0); cells],
+            b: vec![0.0; cells],
+            x: vec![0.0; cells],
+            krylov: BiCgStabScratch::with_len(cells),
+        }))
+    }
+
+    /// Execute one backward-Euler step reusing the cached operator, ILU(0)
+    /// factor, and Krylov workspace with zero heap allocations.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(super) fn solve_into(
+        &mut self,
+        domain: &VoxelDomain,
+        fluid: &FluidProperties,
+        flow: &FlowField,
+        base_setup: &ThermalSetup,
+        config: &EnergyConfig,
+        capacity_j_k: &[f64],
+        source_weights: &[f64],
+        solids_present: bool,
+        base_face: Face3,
+        inflow_face: Face3,
+        outflow_face: Face3,
+        previous: &[f64],
+        t_base_k: f64,
+        t_inlet_k: f64,
+        q_source_w: f64,
+        out_temperature: Option<&mut Vec<f64>>,
+        gate: &CancelGate,
+    ) -> Result<CachedTransientStepOut, ChtError> {
+        let cells = domain.cell_count();
+        let mut faces = base_setup.faces;
+        faces[base_face as usize] = ThermalFace::Temperature(t_base_k);
+        faces[inflow_face as usize] = ThermalFace::Inflow {
+            temperature: t_inlet_k,
+        };
+        faces[outflow_face as usize] = ThermalFace::Outflow {
+            backflow_temperature: t_inlet_k,
+        };
+        let temperature_reference = faces
+            .iter()
+            .find_map(|rule| match *rule {
+                ThermalFace::Inflow { temperature } => Some(temperature),
+                ThermalFace::Temperature(t) => Some(t),
+                ThermalFace::Convective { ambient, .. } => Some(ambient),
+                _ => None,
+            })
+            .or_else(|| {
+                base_setup
+                    .cell_sinks
+                    .iter()
+                    .find(|sink| sink.conductance_w_k > 0.0)
+                    .map(|sink| sink.temperature_k)
+            })
+            .or_else(|| previous.first().copied())
+            .or_else(|| {
+                faces.iter().find_map(|rule| match *rule {
+                    ThermalFace::Outflow {
+                        backflow_temperature,
+                    } => Some(backflow_temperature),
+                    _ => None,
+                })
+            })
+            .unwrap_or(0.0);
+        finite("thermal.temperature_reference_k", temperature_reference)?;
+
+        let has_sinks = !base_setup.cell_sinks.is_empty();
+        if has_sinks {
+            self.sinks_buf.fill((0.0, 0.0));
+            for sink in &base_setup.cell_sinks {
+                let slot = &mut self.sinks_buf[sink.cell];
+                slot.0 += sink.conductance_w_k;
+                slot.1 = sink
+                    .conductance_w_k
+                    .mul_add(sink.temperature_k - temperature_reference, slot.1);
+            }
+        }
+
+        let rho_c = fluid.volumetric_heat_capacity();
+        let has_base_power = !base_setup.power_w.is_empty();
+        if has_base_power && base_setup.power_w.len() != cells {
+            return Err(ChtError::InvalidInput {
+                field: "thermal.power_w",
+                reason: format!(
+                    "expected {cells} entries in base_setup.power_w, got {}",
+                    base_setup.power_w.len()
+                ),
+            });
+        }
+        let wall_k: &[[f64; 3]] = if self.wall_k.is_empty() {
+            &self.k
+        } else {
+            &self.wall_k
+        };
+        let scheme = config.scheme;
+
+        let boundary_term = |c: usize, f: usize, reference: f64| -> FaceTerm {
+            let axis = f / 2;
+            let area = domain.face_area(c, axis);
+            let half_c = 0.5 * domain.widths(c)[axis];
+            let flux = rho_c * flow.outward(domain, c, f);
+            let solid = !domain.is_fluid(c);
+            let kc = if faces[f].is_open() {
+                self.k[c][axis]
+            } else {
+                wall_k[c][axis]
+            };
+            let half = area * kc / half_c;
+            match faces[f] {
+                ThermalFace::Adiabatic => FaceTerm {
+                    diag: 0.0,
+                    off: None,
+                    rhs: 0.0,
+                    advective: Advective::None,
+                },
+                ThermalFace::Temperature(t) => FaceTerm {
+                    diag: half,
+                    off: None,
+                    rhs: half * (t - reference),
+                    advective: Advective::None,
+                },
+                ThermalFace::HeatFlux(q) => FaceTerm {
+                    diag: 0.0,
+                    off: None,
+                    rhs: q * area,
+                    advective: Advective::None,
+                },
+                ThermalFace::Convective { h, ambient } => {
+                    let u = area / (1.0 / h + half_c / kc);
+                    FaceTerm {
+                        diag: u,
+                        off: None,
+                        rhs: u * (ambient - reference),
+                        advective: Advective::None,
+                    }
+                }
+                ThermalFace::Inflow { .. } | ThermalFace::Outflow { .. } if solid => FaceTerm {
+                    diag: 0.0,
+                    off: None,
+                    rhs: 0.0,
+                    advective: Advective::None,
+                },
+                ThermalFace::Inflow { temperature } => {
+                    let (diagonal, a) = scheme.face_coefficients(half, flux);
+                    let advective = if flux >= 0.0 {
+                        Advective::OwnCell(flux)
+                    } else {
+                        Advective::Fixed(flux * temperature)
+                    };
+                    FaceTerm {
+                        diag: diagonal,
+                        off: None,
+                        rhs: a * (temperature - reference),
+                        advective,
+                    }
+                }
+                ThermalFace::Outflow {
+                    backflow_temperature,
+                } => {
+                    if flux >= 0.0 {
+                        FaceTerm {
+                            diag: flux,
+                            off: None,
+                            rhs: 0.0,
+                            advective: Advective::OwnCell(flux),
+                        }
+                    } else {
+                        let j = flux * backflow_temperature;
+                        FaceTerm {
+                            diag: 0.0,
+                            off: None,
+                            rhs: -flux * (backflow_temperature - reference),
+                            advective: Advective::Fixed(j),
+                        }
+                    }
+                }
+            }
+        };
+
+        for c in 0..cells {
+            if c.is_multiple_of(4096) {
+                super::poll(gate)?;
+            }
+            let src_c = if has_base_power {
+                base_setup.power_w[c] + source_weights[c] * q_source_w
+            } else if q_source_w != 0.0 {
+                source_weights[c] * q_source_w
+            } else {
+                0.0
+            };
+            finite("thermal.power_w", src_c)?;
+            let prev_c = previous[c];
+            finite("thermal.storage.previous_k", prev_c)?;
+            let mut rhs = self.storage[c].mul_add(prev_c - temperature_reference, src_c);
+            if has_sinks {
+                rhs += self.sinks_buf[c].1;
+            }
+            for f in 0..6 {
+                if domain.neighbor(c, f).is_none() {
+                    let term = boundary_term(c, f, temperature_reference);
+                    if !term.diag.is_finite() || !term.rhs.is_finite() {
+                        return Err(ChtError::InvalidInput {
+                            field: "thermal.face_coefficients",
+                            reason: "face energy coefficients or nonlinear interface are unrepresentable"
+                                .into(),
+                        });
+                    }
+                    rhs += term.rhs;
+                }
+            }
+            rhs = (-(rho_c * flow.net_outflow(domain, c))).mul_add(temperature_reference, rhs);
+            self.b[c] = rhs * self.inv_diag[c];
+            self.x[c] = prev_c - temperature_reference;
+        }
+
+        let outcome = bicgstab_ilu0_with_factor_into(
+            "energy",
+            &self.a_scaled,
+            &self.b,
+            &mut self.x,
+            config.tolerance,
+            config.max_iterations,
+            gate,
+            &self.ilu,
+            &mut self.krylov,
+        )?;
+
+        for (c, value) in self.x.iter_mut().enumerate() {
+            if c.is_multiple_of(4096) {
+                super::poll(gate)?;
+            }
+            *value += temperature_reference;
+            finite_positive("thermal.temperature_k", *value)?;
+        }
+
+        let (mut source_w, mut out_w, mut adv_w, mut sink_w) = (0.0, 0.0, 0.0, 0.0_f64);
+        let mut stored = 0.0_f64;
+        let mut max_temperature_k = f64::NEG_INFINITY;
+        let mut max_solid_temperature_k = if solids_present {
+            f64::NEG_INFINITY
+        } else {
+            f64::NAN
+        };
+        for c in 0..cells {
+            if c.is_multiple_of(4096) {
+                super::poll(gate)?;
+            }
+            let t_c = self.x[c];
+            if t_c > max_temperature_k {
+                max_temperature_k = t_c;
+            }
+            if solids_present && !domain.is_fluid(c) && t_c > max_solid_temperature_k {
+                max_solid_temperature_k = t_c;
+            }
+            stored += capacity_j_k[c] * (t_c - previous[c]);
+            if has_sinks {
+                sink_w += self.sinks_buf[c]
+                    .0
+                    .mul_add(t_c - temperature_reference, -self.sinks_buf[c].1);
+            }
+            let src_c = if has_base_power {
+                base_setup.power_w[c] + source_weights[c] * q_source_w
+            } else if q_source_w != 0.0 {
+                source_weights[c] * q_source_w
+            } else {
+                0.0
+            };
+            source_w += src_c;
+            for f in 0..6 {
+                if domain.neighbor(c, f).is_some() {
+                    continue;
+                }
+                let term = boundary_term(c, f, t_c);
+                if !term.diag.is_finite() || !term.rhs.is_finite() {
+                    return Err(ChtError::InvalidInput {
+                        field: "thermal.face_coefficients",
+                        reason: "face energy coefficients or nonlinear interface are unrepresentable"
+                            .into(),
+                    });
+                }
+                let advective = match term.advective {
+                    Advective::None => 0.0,
+                    Advective::OwnCell(q) => q * t_c,
+                    Advective::Affine {
+                        mass_flow_kg_s,
+                        enthalpy,
+                    } => mass_flow_kg_s * enthalpy.at_temperature(t_c),
+                    Advective::Fixed(j) => j,
+                };
+                let heat = (rho_c * flow.outward(domain, c, f)).mul_add(t_c, -term.rhs);
+                finite("thermal.face_heat_w", heat)?;
+                out_w += heat;
+                adv_w += advective;
+            }
+        }
+        let dt = self.dt_s;
+        let source_j = source_w * dt;
+        let boundary_outflow_j = (out_w + sink_w) * dt;
+        let closure_j = stored - (source_j - boundary_outflow_j);
+        for value in [stored, source_j, boundary_outflow_j, closure_j] {
+            finite("transient.energy_record", value)?;
+        }
+        if let Some(dst) = out_temperature {
+            if dst.len() == cells {
+                dst.copy_from_slice(&self.x);
+            } else {
+                dst.clear();
+                dst.extend_from_slice(&self.x);
+            }
+        }
+        Ok(CachedTransientStepOut {
+            stored_energy_change_j: stored,
+            boundary_outflow_j,
+            closure_j,
+            advective_outflow_w: adv_w,
+            max_temperature_k,
+            max_solid_temperature_k,
+            relative_residual: outcome.relative_residual,
+        })
+    }
+
+    pub(super) fn temperature(&self) -> &[f64] {
+        &self.x
+    }
 }
 
 /// Local physical heat closure, after allowing only the rounding of the

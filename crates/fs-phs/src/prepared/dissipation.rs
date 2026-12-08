@@ -159,7 +159,7 @@ impl StepWorkspace {
         cancelled: F,
     ) -> Result<PreparedStepRecord, PreparedStepError> {
         self.step_with_hessian(sys, x0, u, dt, x_next, y, hessian,
-            Some(Dissipation { force: Flow::Passive(dissipation), tangent }), cancelled)
+            Some(Dissipation { force: Flow::Passive(dissipation), tangent }), None, cancelled)
     }
 
     /// Advance a nonlinear externally supplied port in the ORIGINAL implicit
@@ -202,7 +202,7 @@ impl StepWorkspace {
         cancelled: F,
     ) -> Result<PreparedStepRecord, PreparedStepError> {
         self.step_with_hessian(sys, x0, u, dt, x_next, y, hessian,
-            Some(Dissipation { force: Flow::Driven(port), tangent }), cancelled)
+            Some(Dissipation { force: Flow::Driven(port), tangent }), None, cancelled)
     }
 }
 

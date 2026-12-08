@@ -264,6 +264,9 @@ const fn vec3_array(value: Vec3) -> [f64; 3] {
 pub enum RobotModelId {
     /// Unitree G1 mode-11 source with 12 leg, three waist, and 14 arm joints.
     UnitreeG1Mode11WholeBody29,
+    /// Unitree G1 mode-11 29-DoF whole-body model with all pinned fixed-attachment
+    /// links welded via the exact parallel-axis theorem (`33.34014202 kg` total).
+    UnitreeG1Mode11WholeBody29Welded,
     /// KUKA LBR iiwa 7 R800 description from the `iiwa_stack` iiwa7 Xacro.
     KukaLbrIiwa7R800,
 }
@@ -413,6 +416,163 @@ static UNITREE_METADATA: RobotModelMetadata = RobotModelMetadata {
     sources: &UNITREE_SOURCES,
     omissions: &UNITREE_OMISSIONS,
 };
+
+const UNITREE_WELDED_OMISSIONS: [&str; 3] = [
+    "All four massive fixed-joint attachments from g1_29dof_mode_11.urdf (logo_link 0.001 kg, head_link 1.036 kg, left_rubber_hand 0.170 kg, right_rubber_hand 0.170 kg; +1.377 kg total) are welded into their parent links via the exact parallel-axis theorem (33.34014202 kg total). The four zero-mass sensor frames (imu_in_torso, imu_in_pelvis, d435_link, mid360_link) are recorded in G1_WELDED_ATTACHMENTS without changing mass or inertia.",
+    "Visual/collision meshes, foot contact spheres, sensors, transmissions, and actuator/gear dynamics are not represented.",
+    "The catalog itself prescribes no base boundary: callers may use fs-mbd's prescribed-base or unconstrained free-floating solve.",
+];
+
+static UNITREE_WELDED_METADATA: RobotModelMetadata = RobotModelMetadata {
+    id: RobotModelId::UnitreeG1Mode11WholeBody29Welded,
+    label: "Unitree G1 mode-11 29-DoF whole-body model (welded fixed attachments)",
+    authority: "Unitree Robotics official unitree_ros repository",
+    source_variant: "g1_29dof_mode_11.urdf, mode_machine=11, fusestatic=true",
+    source_status: "Up-to-date in the pinned upstream README",
+    units: "URDF SI: metres, kilograms, kilogram-metres squared, radians, radians/second, newton-metres",
+    derivation: "Exact transcription of all 30 base/actuated links plus exact parallel-axis welding of all 4 massive fixed-attachment links (+1.377 kg -> 33.34014202 kg total)",
+    sources: &UNITREE_SOURCES,
+    omissions: &UNITREE_WELDED_OMISSIONS,
+};
+
+/// Exact fixed-attachment record from pinned `g1_29dof_mode_11.urdf`
+/// (`git_blob_sha1 = ed990a66e6edc15cc398fdbf5be67b1f72e1e8ee`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UnitreeG1WeldedAttachment {
+    /// Upstream fixed joint name.
+    pub joint_name: &'static str,
+    /// Upstream fixed child link name.
+    pub link_name: &'static str,
+    /// Surviving parent link name in `G1_LINKS`.
+    pub parent_link_name: &'static str,
+    /// Surviving parent link index (`0..30`).
+    pub parent_link_index: usize,
+    /// Fixed joint origin translation `[x, y, z]` `[m]` in parent frame.
+    pub joint_xyz: [f64; 3],
+    /// Fixed joint origin extrinsic `XYZ` `rpy` `[rad]` in parent frame.
+    pub joint_rpy: [f64; 3],
+    /// Child link mass `[kg]` (`0.0` for massless sensor frames).
+    pub mass_kg: f64,
+    /// Child center of mass `[x, y, z]` `[m]` in child link frame.
+    pub center_of_mass: [f64; 3],
+    /// Child centroidal inertia `[ixx, ixy, ixz, iyy, iyz, izz]` `[kg·m²]` in child link frame.
+    pub inertia_upper: [f64; 6],
+}
+
+/// All eight fixed-joint attachments declared in pinned `g1_29dof_mode_11.urdf`
+/// (4 massive attachments summing to `1.377 kg` + 4 massless sensor frames).
+#[allow(clippy::approx_constant, clippy::unreadable_literal)]
+pub const G1_WELDED_ATTACHMENTS: [UnitreeG1WeldedAttachment; 8] = [
+    UnitreeG1WeldedAttachment {
+        joint_name: "logo_joint",
+        link_name: "logo_link",
+        parent_link_name: "torso_link",
+        parent_link_index: 15,
+        joint_xyz: [0.0039635, 0.0, -0.044],
+        joint_rpy: [0.0, 0.0, 0.0],
+        mass_kg: 0.001,
+        center_of_mass: [0.0, 0.0, 0.0],
+        inertia_upper: [1.0e-7, 0.0, 0.0, 1.0e-7, 0.0, 1.0e-7],
+    },
+    UnitreeG1WeldedAttachment {
+        joint_name: "head_joint",
+        link_name: "head_link",
+        parent_link_name: "torso_link",
+        parent_link_index: 15,
+        joint_xyz: [0.0039635, 0.0, -0.044],
+        joint_rpy: [0.0, 0.0, 0.0],
+        mass_kg: 1.036,
+        center_of_mass: [0.005267, 0.000299, 0.449869],
+        inertia_upper: [
+            0.004085051,
+            -2.543e-6,
+            -6.9455e-5,
+            0.004185212,
+            -3.726e-6,
+            0.001807911,
+        ],
+    },
+    UnitreeG1WeldedAttachment {
+        joint_name: "imu_in_torso_joint",
+        link_name: "imu_in_torso",
+        parent_link_name: "torso_link",
+        parent_link_index: 15,
+        joint_xyz: [-0.03959, -0.00224, 0.14792],
+        joint_rpy: [0.0, 0.0, 0.0],
+        mass_kg: 0.0,
+        center_of_mass: [0.0, 0.0, 0.0],
+        inertia_upper: [0.0; 6],
+    },
+    UnitreeG1WeldedAttachment {
+        joint_name: "imu_in_pelvis_joint",
+        link_name: "imu_in_pelvis",
+        parent_link_name: "pelvis",
+        parent_link_index: 0,
+        joint_xyz: [0.04525, 0.0, -0.08339],
+        joint_rpy: [0.0, 0.0, 0.0],
+        mass_kg: 0.0,
+        center_of_mass: [0.0, 0.0, 0.0],
+        inertia_upper: [0.0; 6],
+    },
+    UnitreeG1WeldedAttachment {
+        joint_name: "d435_joint",
+        link_name: "d435_link",
+        parent_link_name: "torso_link",
+        parent_link_index: 15,
+        joint_xyz: [0.0576235, 0.01753, 0.42987],
+        joint_rpy: [0.0, 0.8307767239493009, 0.0],
+        mass_kg: 0.0,
+        center_of_mass: [0.0, 0.0, 0.0],
+        inertia_upper: [0.0; 6],
+    },
+    UnitreeG1WeldedAttachment {
+        joint_name: "mid360_joint",
+        link_name: "mid360_link",
+        parent_link_name: "torso_link",
+        parent_link_index: 15,
+        joint_xyz: [0.0002835, 0.00003, 0.428434],
+        joint_rpy: [core::f64::consts::PI, 0.05112069379091391, 0.0],
+        mass_kg: 0.0,
+        center_of_mass: [0.0, 0.0, 0.0],
+        inertia_upper: [0.0; 6],
+    },
+    UnitreeG1WeldedAttachment {
+        joint_name: "left_hand_palm_joint",
+        link_name: "left_rubber_hand",
+        parent_link_name: "left_wrist_yaw_link",
+        parent_link_index: 22,
+        joint_xyz: [0.0415, 0.003, 0.0],
+        joint_rpy: [0.0, 0.0, 0.0],
+        mass_kg: 0.17,
+        center_of_mass: [0.05361310808, -0.00295905240, 0.00215413091],
+        inertia_upper: [
+            0.00010099485234748,
+            0.00003618590790516,
+            -0.00000074301518642,
+            0.00028135871571621,
+            0.00000330189743286,
+            0.00021894770413514,
+        ],
+    },
+    UnitreeG1WeldedAttachment {
+        joint_name: "right_hand_palm_joint",
+        link_name: "right_rubber_hand",
+        parent_link_name: "right_wrist_yaw_link",
+        parent_link_index: 29,
+        joint_xyz: [0.0415, -0.003, 0.0],
+        joint_rpy: [0.0, 0.0, 0.0],
+        mass_kg: 0.17,
+        center_of_mass: [0.05361310808, 0.00295905240, 0.00215413091],
+        inertia_upper: [
+            0.00010099485234748,
+            -0.00003618590790516,
+            -0.00000074301518642,
+            0.00028135871571621,
+            -0.00000330189743286,
+            0.00021894770413514,
+        ],
+    },
+];
 
 const IIWA_SOURCES: [RobotModelSource; 2] = [
     RobotModelSource {
@@ -1039,6 +1199,114 @@ const IIWA_LINKS: [SourceLink; 8] = [
 /// violates model, inertia, limit, or pose invariants.
 pub fn unitree_g1_29dof() -> Result<CatalogRobotModel, ArticulatedError> {
     build_model(&G1_LINKS, &UNITREE_METADATA)
+}
+
+/// Return the static inventory of all eight fixed-joint attachments in pinned
+/// `g1_29dof_mode_11.urdf` (4 massive links totaling `1.377 kg` + 4 massless sensor frames).
+#[must_use]
+pub const fn g1_welded_attachments() -> &'static [UnitreeG1WeldedAttachment] {
+    &G1_WELDED_ATTACHMENTS
+}
+
+/// Build the Unitree G1 mode-11 29-DoF whole-body model with all pinned
+/// fixed-attachment links welded into their parent links via the exact
+/// parallel-axis theorem (`33.34014202 kg` total vs `31.96314202 kg` base,
+/// delta `+1.377 kg`).
+///
+/// Leaves [`unitree_g1_29dof`] 100% bit-identical for callers depending on the
+/// historical 30-link transcription.
+///
+/// # Errors
+/// Returns the canonical articulated/Lie refusal if any transcribed or welded
+/// record violates model, inertia, limit, or pose invariants.
+pub fn unitree_g1_29dof_welded() -> Result<CatalogRobotModel, ArticulatedError> {
+    let mut inertias: Vec<SpatialInertia> = Vec::with_capacity(G1_LINKS.len());
+    for source in &G1_LINKS {
+        inertias.push(inertia(
+            source.mass,
+            source.center_of_mass,
+            source.inertia,
+        )?);
+    }
+    for attachment in &G1_WELDED_ATTACHMENTS {
+        if attachment.mass_kg == 0.0 {
+            continue;
+        }
+        let parent_from_child = pose(attachment.joint_xyz, attachment.joint_rpy)?;
+        let child_inertia = inertia(
+            attachment.mass_kg,
+            attachment.center_of_mass,
+            attachment.inertia_upper,
+        )?;
+        let idx = attachment.parent_link_index;
+        inertias[idx] = weld_spatial_inertia_local(inertias[idx], parent_from_child, child_inertia)?;
+    }
+    let mut links = Vec::with_capacity(G1_LINKS.len());
+    let mut joints = Vec::with_capacity(G1_LINKS.len().saturating_sub(1));
+    for (source, link_inertia) in G1_LINKS.iter().zip(inertias) {
+        let joint = match source.joint {
+            SourceJoint::Fixed => JointModel::FIXED,
+            SourceJoint::Revolute { axis, metadata } => {
+                joints.push(metadata);
+                JointModel::revolute(vec3(axis), Some(metadata.limits()?))?
+            }
+        };
+        links.push(Link::new(
+            source.name,
+            source.parent,
+            pose(source.origin_xyz, source.origin_rpy)?,
+            joint,
+            link_inertia,
+        ));
+    }
+    Ok(CatalogRobotModel {
+        model: ArticulatedModel::new(links)?,
+        joints,
+        metadata: &UNITREE_WELDED_METADATA,
+    })
+}
+
+fn weld_spatial_inertia_local(
+    parent: SpatialInertia,
+    parent_from_child: Se3,
+    child: SpatialInertia,
+) -> Result<SpatialInertia, ArticulatedError> {
+    let r = parent_from_child.rotation().matrix();
+    let c2 = r.apply(child.center_of_mass()) + parent_from_child.translation();
+    let i2 = r.compose(child.inertia_com()).compose(r.transpose());
+    let m1 = parent.mass();
+    let m2 = child.mass();
+    let total_mass = m1 + m2;
+    let weight = m2 / total_mass;
+    let reduced = m1.min(m2) * (m1.max(m2) / total_mass);
+    let d = c2 - parent.center_of_mass();
+    let com = parent.center_of_mass() + d.scale(weight);
+    let d2 = d.dot(d);
+    let parallel = [
+        d2 - d.x * d.x,
+        -d.x * d.y,
+        -d.x * d.z,
+        -d.x * d.y,
+        d2 - d.y * d.y,
+        -d.y * d.z,
+        -d.x * d.z,
+        -d.y * d.z,
+        d2 - d.z * d.z,
+    ];
+    let mut m = [0.0_f64; 9];
+    for k in 0..9 {
+        m[k] = parent.inertia_com().m[k] + i2.m[k] + reduced * parallel[k];
+    }
+    let s01 = 0.5 * (m[1] + m[3]);
+    let s02 = 0.5 * (m[2] + m[6]);
+    let s12 = 0.5 * (m[5] + m[7]);
+    SpatialInertia::new(
+        total_mass,
+        com,
+        Mat3 {
+            m: [m[0], s01, s02, s01, m[4], s12, s02, s12, m[8]],
+        },
+    )
 }
 
 /// Build the seven-axis KUKA LBR iiwa 7 R800 reference model.

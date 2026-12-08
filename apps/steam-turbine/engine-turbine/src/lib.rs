@@ -306,7 +306,8 @@ impl SteamTurbineSim {
 
     pub fn set_rotor_unbalance_g_mm(&mut self, g_mm: f64) {
         if g_mm.is_finite() {
-            self.plant.controls.borrow_mut().rotor_unbalance_g_mm = g_mm.clamp(0.0, 400_000.0);
+            // Up to 1,200,000 g·mm (1.2 kg·m, e.g. single LP last-stage blade loss).
+            self.plant.controls.borrow_mut().rotor_unbalance_g_mm = g_mm.clamp(0.0, 1_200_000.0);
         }
     }
 
@@ -753,9 +754,8 @@ impl SteamTurbineSim {
         // Status code: 0 = SYNC_NOMINAL, 1 = ISLAND_OR_RUNUP, 2 = ALARM_VIB_OR_TEMP,
         //              3 = TRIP_OVERSPEED, 4 = TRIP_THERMAL, 5 = TRIP_VIBRATION, 6 = TRIP_MANUAL,
         //              7 = TRIP_POLE_SLIP (generator out of step, off the bus until the breaker is opened)
-        let max_vib = lat.front_vib_um_pp.max(lat.rear_vib_um_pp);
         let max_brg_t = th.temps_k[TH_FRONT_BEARING].max(th.temps_k[TH_REAR_BEARING]);
-        let vib_alarm = max_vib > crate::rotordynamics::ISO_7919_ALARM_UM_PP;
+        let vib_alarm = gov.vib_alarm_active;
         let brg_alarm = max_brg_t > crate::components::BEARING_ALARM_K;
         let whirl_unstable = lat.spectral_abscissa_per_s > 0.0;
         // Every alarm and trip as its own bit, so the page can say which one fired.
@@ -856,8 +856,9 @@ impl SteamTurbineSim {
         s[50] = lat.critical_speeds_rpm[1];          // 2nd critical speed [rpm]
         s[51] = (hp.alford_kxy_n_per_m + iplp.alford_kxy_n_per_m) * 1.0e-6; // Alford K_xy [MN/m]
         s[52] = lat.iso_log_e_value;                 // fs-eproc ISO 7919 log e-value
-        s[53] = lat.q[0] * 1.0e6;                    // Instantaneous rotor center x [µm]
-        s[54] = lat.q[1] * 1.0e6;                    // Instantaneous rotor center y [µm]
+        let (mid_x_m, mid_y_m) = lat.midspan_xy_m();
+        s[53] = mid_x_m * 1.0e6;                     // Instantaneous rotor center x [µm]
+        s[54] = mid_y_m * 1.0e6;                     // Instantaneous rotor center y [µm]
 
         // Bearings (fs-tribo + Shell Oil S2)
         s[55] = brg.front.min_film_thickness_m * 1.0e6; // Front min oil film h_min [µm]
@@ -982,11 +983,12 @@ mod tests {
                 165_000.0,
                 1.0,
                 293.15,
+                332.0,
                 293.15,
                 1.0,
                 0.0005,
             ];
-            let mut outputs = [0.0; 7];
+            let mut outputs = [0.0; 8];
             let mut next = st;
             let prop = with_clock_free_cx(|cx| {
                 cond.propose(&st, 0.02, &inputs, &mut next, &mut outputs, cx)
@@ -1714,11 +1716,12 @@ mod tests {
             let flags = s[80] as u32;
             *seen |= flags;
             let max_vib = s[43].max(s[44]);
+            let gov_st = sim.plant.governor_state();
             let status = s[9] as u32;
             assert_eq!(
                 flags & 1 != 0,
-                max_vib > crate::rotordynamics::ISO_7919_ALARM_UM_PP,
-                "vibration bit vs {max_vib} um"
+                gov_st.vib_alarm_active,
+                "vibration alarm bit must match debounced governor alarm (vib {max_vib} um)"
             );
             assert_eq!(
                 flags & 4 != 0,
@@ -1841,6 +1844,411 @@ mod tests {
         assert!(
             drift.abs() < 0.003,
             "plant/meanline power ratio moved {drift} with tip clearance"
+        );
+    }
+
+    /// API 670 vibration protection (bead 89y9b.16): a one-revolution excursion above 240 um
+    /// does not latch the trip, a sustained one trips right after `VIB_TRIP_DELAY_S`, and the
+    /// alarm deadband + on/off persistence prevents beat chatter across 165 um.
+    #[test]
+    fn vibration_trip_delay_and_alarm_hysteresis_suppress_chatter() {
+        use crate::components::{
+            GovernorControlComponent, VIB_ALARM_DEADBAND_UM_PP, VIB_ALARM_OFF_DELAY_S,
+            VIB_ALARM_ON_DELAY_S, VIB_TRIP_DELAY_S,
+        };
+        use crate::rotordynamics::{ISO_7919_ALARM_UM_PP, ISO_7919_TRIP_UM_PP};
+        use fs_ports::component::Component;
+
+        let gov = GovernorControlComponent::new();
+        let rated = gov.rated_omega_rad_s;
+        let dt = 0.02_f64; // 1 revolution at 3,000 rpm (50 Hz)
+        let mut st = GovernorControlComponent::initial_state(0.78, 0.40, rated);
+        let step_vib = |st: &mut crate::components::GovernorState, vib_um: f64, reset: bool| {
+            let mut next = *st;
+            let mut out = [0.0_f64; 2];
+            let inp = [
+                rated,
+                rated,
+                0.78,
+                0.40,
+                345.0,
+                330.0,
+                vib_um,
+                0.0,
+                if reset { 1.0 } else { 0.0 },
+                1.0,
+                40.0,
+                1_780.0,
+            ];
+            crate::with_clock_free_cx(|cx| gov.propose(st, dt, &inp, &mut next, &mut out, cx))
+                .expect("gov step");
+            *st = next;
+        };
+
+        // 1. One-revolution excursion above trip (265 um) followed by drop (120 um) must not trip.
+        step_vib(&mut st, ISO_7919_TRIP_UM_PP + 25.0, false);
+        assert!(!st.vibration_tripped, "single rev spike must not trip");
+        assert!(!st.vib_alarm_active, "single rev spike must not assert alarm");
+        step_vib(&mut st, 120.0, false);
+        assert!(!st.vibration_tripped);
+        assert_eq!(st.vib_trip_timer_s, 0.0, "drop below hysteresis resets trip timer");
+
+        // 2. Sustained Zone D excursion trips only once VIB_TRIP_DELAY_S elapses.
+        let n_trip = (VIB_TRIP_DELAY_S / dt).round() as usize;
+        for k in 1..n_trip {
+            step_vib(&mut st, ISO_7919_TRIP_UM_PP + 10.0, false);
+            assert!(
+                !st.vibration_tripped,
+                "tripped early at step {k} ({:.2} s < {VIB_TRIP_DELAY_S} s)",
+                k as f64 * dt
+            );
+        }
+        step_vib(&mut st, ISO_7919_TRIP_UM_PP + 10.0, false);
+        assert!(st.vibration_tripped, "must latch trip at VIB_TRIP_DELAY_S");
+
+        // Reset at low vibration clears latch.
+        step_vib(&mut st, 80.0, true);
+        assert!(!st.vibration_tripped);
+        assert_eq!(st.vib_trip_timer_s, 0.0);
+
+        // 3. Alarm deadband + off-delay suppress chatter across free-whirl / 1x beat cycles.
+        let mut st_a = GovernorControlComponent::initial_state(0.78, 0.40, rated);
+        let n_on = (VIB_ALARM_ON_DELAY_S / dt).round() as usize;
+        for _ in 0..n_on {
+            step_vib(&mut st_a, ISO_7919_ALARM_UM_PP + 15.0, false);
+        }
+        assert!(st_a.vib_alarm_active, "sustained Zone C must assert alarm");
+        let mut transitions = 0_usize;
+        let mut prev = st_a.vib_alarm_active;
+        // Alternate inside deadband and brief 0.06 s dips below alarm_off (< 0.30 s off-delay).
+        for cycle in 0..6 {
+            let dip = if cycle % 2 == 0 {
+                ISO_7919_ALARM_UM_PP - 0.5 * VIB_ALARM_DEADBAND_UM_PP
+            } else {
+                ISO_7919_ALARM_UM_PP - VIB_ALARM_DEADBAND_UM_PP - 20.0
+            };
+            for _ in 0..3 {
+                step_vib(&mut st_a, dip, false);
+                if st_a.vib_alarm_active != prev {
+                    transitions += 1;
+                    prev = st_a.vib_alarm_active;
+                }
+            }
+            for _ in 0..2 {
+                step_vib(&mut st_a, ISO_7919_ALARM_UM_PP + 20.0, false);
+                if st_a.vib_alarm_active != prev {
+                    transitions += 1;
+                    prev = st_a.vib_alarm_active;
+                }
+            }
+        }
+        assert_eq!(transitions, 0, "alarm must not chatter during beat cycles");
+
+        // Sustained drop below deadband clears alarm after VIB_ALARM_OFF_DELAY_S.
+        let n_off = (VIB_ALARM_OFF_DELAY_S / dt).round() as usize;
+        for _ in 0..n_off {
+            step_vib(&mut st_a, ISO_7919_ALARM_UM_PP - VIB_ALARM_DEADBAND_UM_PP - 10.0, false);
+        }
+        assert!(!st_a.vib_alarm_active, "sustained drop below deadband must clear alarm");
+
+        // 4. Live plant sudden 280,000 g mm unbalance does not trip on the initial 0.08 s transient.
+        let mut sim = SteamTurbineSim::new();
+        for _ in 0..10 {
+            assert!(sim.step(0.02), "{}", sim.last_error());
+        }
+        sim.set_rotor_unbalance_g_mm(280_000.0);
+        for k in 1..=10 {
+            assert!(sim.step(0.02), "{}", sim.last_error());
+            assert!(
+                !sim.plant.governor_state().vibration_tripped,
+                "must not trip on initial transient overshoot at {:.2} s",
+                k as f64 * 0.02
+            );
+        }
+    }
+
+    /// Cold-start governor speed-reference ramp (bead 89y9b.14): runs up from turning gear
+    /// at hundreds of rpm/min (minutes to 3,000 rpm, not ~3 s) with CV well below full lift.
+    #[test]
+    fn cold_start_governor_ramps_speed_in_realistic_band_below_full_lift() {
+        let mut sim = SteamTurbineSim::new();
+        sim.reset(true);
+        sim.set_load_setpoint(0.20);
+        let rpm0 = sim.snapshot()[2];
+        let mut max_cv = 0.0_f64;
+        // Advance 20 s from cold turning gear (~143 rpm).
+        for _ in 0..40 {
+            assert!(sim.step(0.5), "{}", sim.last_error());
+            max_cv = max_cv.max(sim.snapshot()[34]);
+        }
+        let rpm_20s = sim.snapshot()[2];
+        let rate_rpm_per_min = (rpm_20s - rpm0) * (60.0 / 20.0);
+        eprintln!(
+            "cold start 20 s: {rpm0:.1} -> {rpm_20s:.1} rpm ({rate_rpm_per_min:.1} rpm/min), max CV={max_cv:.3}"
+        );
+        assert!(
+            rpm_20s < 500.0,
+            "cold start must take minutes, not seconds: reached {rpm_20s:.1} rpm in 20 s"
+        );
+        assert!(
+            (80.0..=450.0).contains(&rate_rpm_per_min),
+            "run-up rate {rate_rpm_per_min:.1} rpm/min out of realistic [80, 450] band"
+        );
+        assert!(
+            max_cv < 0.70,
+            "control valve must stay well below full lift during cold run-up, got {max_cv:.3}"
+        );
+    }
+
+    /// Exact Gibbs/Maxwell `PortTangent` (`jvp` and `vjp`) conformance test for all 4 steam-path
+    /// components (bead 89y9b.12): checks every column against central finite differences and
+    /// checks the adjoint identity `<y, J x> == <J^T y, x>` across superheated and wet regimes.
+    #[test]
+    fn steam_path_port_tangents_match_finite_differences_and_adjoint() {
+        use crate::components::{
+            CondenserState, PlenumState, StageGroupState, SteamControlValveComponent,
+            SteamPlenumComponent, SurfaceCondenserComponent, TurbineStageGroupComponent,
+            ValveState,
+        };
+        use crate::steam::eval_ph;
+        use fs_ports::component::PortTangent;
+
+        fn verify_tangent<C: PortTangent>(
+            name: &str,
+            comp: &C,
+            old: &C::State,
+            dt_s: f64,
+            inputs: &[f64],
+            n_out: usize,
+            active_cols: &[usize],
+            rel_tol: f64,
+        ) where
+            C::State: Clone,
+            C::Error: std::fmt::Debug,
+        {
+            let n_in = inputs.len();
+            let mut st_tmp = old.clone();
+            let mut base_out = vec![0.0_f64; n_out];
+            crate::with_clock_free_cx(|cx| {
+                comp.propose(old, dt_s, inputs, &mut st_tmp, &mut base_out, cx)
+            })
+            .expect("base propose");
+
+            let mut j_cols = vec![vec![0.0_f64; n_out]; n_in];
+            for &col in active_cols {
+                let mut d_in = vec![0.0_f64; n_in];
+                d_in[col] = 1.0;
+                let mut d_out = vec![0.0_f64; n_out];
+                crate::with_clock_free_cx(|cx| {
+                    comp.jvp(old, dt_s, inputs, &d_in, &mut d_out, cx)
+                })
+                .expect("jvp");
+                j_cols[col] = d_out.clone();
+
+                let h = (1.0e-5 * inputs[col].abs()).max(1.0e-5);
+                let mut ip = inputs.to_vec();
+                let mut im = inputs.to_vec();
+                ip[col] += h;
+                im[col] -= h;
+                let mut op = vec![0.0_f64; n_out];
+                let mut om = vec![0.0_f64; n_out];
+                crate::with_clock_free_cx(|cx| {
+                    comp.propose(old, dt_s, &ip, &mut st_tmp, &mut op, cx)?;
+                    comp.propose(old, dt_s, &im, &mut st_tmp, &mut om, cx)
+                })
+                .expect("fd propose");
+                let max_out_mag = base_out.iter().fold(1.0_f64, |a, &v| a.max(v.abs()));
+                // Central-FD roundoff floor from subtracting O(max_out_mag) terms divided by 2*h.
+                let fd_noise = 2.0e-15 * max_out_mag / (2.0 * h);
+                for row in 0..n_out {
+                    let fd = (op[row] - om[row]) / (2.0 * h);
+                    let err = (d_out[row] - fd).abs();
+                    let scale = fd.abs().max(d_out[row].abs()).max(1.0e-6);
+                    assert!(
+                        err <= rel_tol * scale + fd_noise + 1.0e-6,
+                        "{name} J[{row}][{col}] mismatch: jvp={} fd={} rel={} noise={fd_noise:.3e}",
+                        d_out[row],
+                        fd,
+                        err / scale
+                    );
+                }
+            }
+
+            // Adjoint identity <y, J x> == <J^T y, x>.
+            let x: Vec<f64> = (0..n_in)
+                .map(|i| ((i as f64 + 1.3) * 0.71).sin() * inputs[i].abs().max(1.0))
+                .collect();
+            let y: Vec<f64> = (0..n_out)
+                .map(|i| ((i as f64 + 2.1) * 0.53).cos() / base_out[i].abs().max(1.0))
+                .collect();
+            let mut jx = vec![0.0_f64; n_out];
+            let mut jty = vec![0.0_f64; n_in];
+            crate::with_clock_free_cx(|cx| {
+                comp.jvp(old, dt_s, inputs, &x, &mut jx, cx)?;
+                comp.vjp(old, dt_s, inputs, &y, &mut jty, cx)
+            })
+            .expect("adjoint");
+            let lhs: f64 = y.iter().zip(&jx).map(|(a, b)| a * b).sum();
+            let rhs: f64 = jty.iter().zip(&x).map(|(a, b)| a * b).sum();
+            let adj_scale = lhs.abs().max(rhs.abs()).max(1.0);
+            assert!(
+                (lhs - rhs).abs() < 1.0e-11 * adj_scale,
+                "{name} adjoint mismatch: lhs={lhs} rhs={rhs}"
+            );
+        }
+
+        let dt = 0.02;
+        // 1. Control valve (superheated forward flow + reverse backflow).
+        let valve = SteamControlValveComponent::new(0.0078, 0.546);
+        verify_tangent(
+            "hp_valve_fwd",
+            &valve,
+            &ValveState::default(),
+            dt,
+            &[11.0e6, 3.43e6, 1.0, 9.2e6, 3.40e6, 1.0, 0.72],
+            6,
+            &[0, 1, 2, 3, 4, 5, 6],
+            2.0e-4,
+        );
+        verify_tangent(
+            "hp_valve_rev",
+            &valve,
+            &ValveState::default(),
+            dt,
+            &[8.0e6, 3.30e6, 1.0, 8.5e6, 3.35e6, 1.0, 0.45],
+            6,
+            &[0, 1, 2, 3, 4, 5, 6],
+            2.0e-4,
+        );
+
+        // 2. Steam plenum (superheated HP chest + two-phase wet header).
+        let plenum_hp = SteamPlenumComponent::new(0.30);
+        let st_hp = eval_ph(9.6e6, 3.43e6);
+        verify_tangent(
+            "plenum_hp",
+            &plenum_hp,
+            &PlenumState::from_steam_point(st_hp, 0.30),
+            dt,
+            &[2.5, 2.5 * 3.42e6, 2.5, -1.5e4],
+            4,
+            &[0, 1, 2, 3],
+            2.0e-4,
+        );
+        let plenum_wet = SteamPlenumComponent::new(0.95);
+        let st_wet = eval_ph(1.2e5, 2.35e6);
+        assert!(st_wet.is_two_phase);
+        verify_tangent(
+            "plenum_wet",
+            &plenum_wet,
+            &PlenumState::from_steam_point(st_wet, 0.95),
+            dt,
+            &[0.4, 0.4 * 2.34e6, 0.4, -2.0e3],
+            4,
+            &[0, 1, 2, 3],
+            2.0e-4,
+        );
+
+        // 3. Stage groups: HP (superheated) and IP/LP (two-phase wet exhaust).
+        let hp = TurbineStageGroupComponent::hp_section();
+        verify_tangent(
+            "hp_stages",
+            &hp,
+            &StageGroupState::default(),
+            dt,
+            &[9.6e6, 3.43e6, 1.0, 1.35e6, 3.01e6, 1.0, -314.159, 680.0, 0.84],
+            8,
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+            5.0e-4,
+        );
+        let iplp = TurbineStageGroupComponent::ip_lp_section();
+        verify_tangent(
+            "iplp_stages_wet",
+            &iplp,
+            &StageGroupState::default(),
+            dt,
+            &[1.35e6, 3.01e6, 1.0, 8_500.0, 2.35e6, 1.0, -314.159, 490.0, 0.87],
+            8,
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+            5.0e-4,
+        );
+
+        // 4. Surface condenser (coupled steam_in + hood_heat + controls).
+        let cond = SurfaceCondenserComponent::with_hood_area_m2(10.0);
+        let cond_old = CondenserState::at_vacuum_pressure(8_500.0, 85.0);
+        verify_tangent(
+            "condenser",
+            &cond,
+            &cond_old,
+            dt,
+            &[
+                38.0,
+                38.0 * 2.38e6,
+                38.0,
+                8_500.0,
+                1.8e5,
+                1.0,
+                293.15,
+                332.0,
+                293.15,
+                1.0,
+                0.002,
+            ],
+            8,
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+            5.0e-4,
+        );
+    }
+
+    /// Regression test for `frankensim-89y9b.13`: warm nominal plant starts at its true steady
+    /// state — holding constant nominal inputs over 60 s must drift `< 0.05 K/min` on every node
+    /// of the 8-node thermal network and on the 2D axisymmetric solid continuum, with no unphysical
+    /// rotor overshoot above live steam (525 °C) and no nominal LP-hood derating.
+    #[test]
+    fn warm_start_nominal_load_is_steady_within_0_05_k_per_min() {
+        let mut sim = SteamTurbineSim::new();
+        let s0 = sim.snapshot();
+        let t0: [f64; 8] = core::array::from_fn(|i| s0[60 + i]);
+        let cont0 = sim.plant.continuum.temp_k;
+        // Physical sanity of settled steady temperatures:
+        assert!(
+            t0[0] > 280.0 && t0[0] < 525.0,
+            "steady HP rotor temp out of physical range: {:.2} C",
+            t0[0]
+        );
+        assert!(
+            t0[4] > 30.0 && t0[4] < 95.0,
+            "steady LP exhaust hood temp must sit below 100 C derate onset: {:.2} C",
+            t0[4]
+        );
+        for step_i in 0..60 {
+            assert!(
+                sim.step(1.0),
+                "warm steady step {step_i} failed: {}",
+                sim.last_error()
+            );
+        }
+        let s1 = sim.snapshot();
+        let mut max_node_drift = 0.0_f64;
+        for (i, t_start) in t0.iter().enumerate() {
+            let drift = (s1[60 + i] - t_start).abs();
+            max_node_drift = max_node_drift.max(drift);
+        }
+        let max_cont_drift = sim
+            .plant
+            .continuum
+            .temp_k
+            .iter()
+            .zip(&cont0)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_node_drift < 0.05,
+            "8-node thermal network drifted {max_node_drift:.4} K/min (limit 0.05): start={t0:.2?} end={:.2?}",
+            &s1[60..68]
+        );
+        assert!(
+            max_cont_drift < 0.05,
+            "2D axisymmetric continuum drifted {max_cont_drift:.4} K/min (limit 0.05)"
         );
     }
 }

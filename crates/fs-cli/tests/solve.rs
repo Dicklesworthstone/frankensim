@@ -573,6 +573,7 @@ fn project_for_receipt(seed_root: u64, source_hash: u64, parser_version: &str) -
             kind: "scalar".to_string(),
             region: None,
         }]),
+        scenario_assembly: None,
     }
 }
 

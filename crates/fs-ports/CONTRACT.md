@@ -626,3 +626,27 @@ returning a `HeatImpulseReceipt` audited by `audit_heat_impulse`. `StateSignals`
 forwards all five hooks, and `conformance::check_reset` checks guard purity,
 reset purity, cancellation polling, and `audit_reset`. No claim: finite-duration
 impacts, non-scalar field heat impulses, or stream mass impulses.
+
+## Component contract v1 (frozen)
+
+`component::COMPONENT_CONTRACT_VERSION` is frozen at `1` following the
+completion of kernel Slices A–E (`frankensim-rc-1109-root-3gc12.6.1`–`.6.5`,
+decision record and migration guide in `docs/COMPONENT_CONTRACT_V1.md`, bead
+`frankensim-rc-1109-root-3gc12.6.7`). The frozen v1 contract comprises the
+four-tier trait hierarchy (`Component`, `PortTangent`, `LoadLine`,
+`StageResidual`), immutable-owner state storage with atomic two-phase
+publication, positive-into-owner step-average wire energy (`Carrier::{Power,
+Heat, Signal, Stream}`, `PortRole`, `DualityMetric`, `StreamBasis`,
+`EndOfStep`), structural sparsity masks (`output_input_mask`,
+`output_nonlinear_mask`), durable snapshot charters (`STATE_CHARTER`,
+`encode_state`, `decode_state`, `identity_words`), hybrid guards/resets,
+zero-allocation audit functions (`audit_step`, `audit_mass_step`,
+`audit_entropy_step`, `audit_carried_step*`, `audit_carried_reactions`,
+`audit_reset`, `audit_heat_impulse`), and the conformance kit in
+`component::conformance`.
+
+**Stability rule:** Any breaking or semantic change to v1 requires a written
+decision record updating or superseding `docs/COMPONENT_CONTRACT_V1.md`, a
+migration note, a bump of `COMPONENT_CONTRACT_VERSION`, and matching
+conformance-kit tests. No slice or migration may introduce pairing-specific
+branches in `fs-ports` or `fs-system`.

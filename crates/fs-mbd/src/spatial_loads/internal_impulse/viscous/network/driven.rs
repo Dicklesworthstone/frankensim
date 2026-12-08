@@ -707,3 +707,121 @@ fn prepare_geometry(
         resistance,
     })
 }
+
+#[derive(Default)]
+pub(super) struct GraphGeometryScratch {
+    pub(super) poses: Vec<Pose>,
+    pub(super) properties: Vec<MassProperties>,
+    pub(super) links: Vec<PreparedLink>,
+    pub(super) input_map: Vec<f64>,
+    pub(super) rows: Vec<f64>,
+    pub(super) resistance: Vec<Dd>,
+    cb: Vec<f64>,
+}
+
+pub(super) fn prepare_geometry_into(
+    poses: &[Pose],
+    properties: &[MassProperties],
+    links: &[ViscousNetworkLink],
+    scratch: &mut GraphGeometryScratch,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), DrivenViscousNetworkError> {
+    let (n, m) = (6 * poses.len(), 6 * links.len());
+    scratch.poses.clear();
+    if scratch.poses.capacity() < poses.len() {
+        scratch
+            .poses
+            .try_reserve(poses.len())
+            .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+    }
+    scratch.properties.clear();
+    if scratch.properties.capacity() < properties.len() {
+        scratch
+            .properties
+            .try_reserve(properties.len())
+            .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+    }
+    for (&pose, &prop) in poses.iter().zip(properties) {
+        poll(&mut *cancelled)?;
+        let zero = RigidBodyState::new(pose, Vec3::ZERO, Vec3::ZERO)?;
+        zero.kinetic_energy_change_to(prop, zero)?;
+        scratch.poses.push(pose);
+        scratch.properties.push(prop);
+    }
+    scratch.links.clear();
+    if scratch.links.capacity() < links.len() {
+        scratch
+            .links
+            .try_reserve(links.len())
+            .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+    }
+    scratch.input_map.resize(n * m, 0.0);
+    scratch.input_map.fill(0.0);
+    scratch.rows.resize(m * n, 0.0);
+    scratch.rows.fill(0.0);
+    scratch.resistance.resize(n * n, Dd::ZERO);
+    scratch.resistance.fill(Dd::ZERO);
+    scratch.cb.resize(6 * n, 0.0);
+    for (e, link) in links.iter().enumerate() {
+        poll(&mut *cancelled)?;
+        let geometry = PreparedViscousConnector::new(
+            link.bodies.map(|i| poses[i]),
+            link.bodies.map(|i| properties[i]),
+            link.arms_body_m,
+            link.damping.clone(),
+            0.0,
+            &mut *cancelled,
+        )
+        .map_err(|error| connector_error(e, error))?;
+        let columns = geometry
+            .kinetic_columns()
+            .map_err(|error| connector_error(e, error))?;
+        for c in 0..6 {
+            for side in 0..2 {
+                for axis in 0..6 {
+                    scratch.input_map[(6 * link.bodies[side] + axis) * m + 6 * e + c] =
+                        finite(columns[c][6 * side + axis].to_f64())?;
+                }
+            }
+        }
+        let factor = link
+            .damping
+            .gram_factor()
+            .map_err(|error| connector_error(e, error.into()))?;
+        let c = link.damping.native_coefficients();
+        scratch.cb.fill(0.0);
+        for k in 0..6 {
+            poll(&mut *cancelled)?;
+            for i in 0..n {
+                let mut value = Dd::ZERO;
+                let mut source = Dd::ZERO;
+                for j in 0..6 {
+                    let b_val = scratch.input_map[i * m + 6 * e + j];
+                    value = value + Dd::from_f64(c[k][j]) * Dd::from_f64(b_val);
+                    source = source + Dd::from_f64(factor[j][k]) * Dd::from_f64(b_val);
+                }
+                scratch.cb[k * n + i] = finite(value.to_f64())?;
+                scratch.rows[(6 * e + k) * n + i] = finite(source.to_f64())?;
+            }
+        }
+        for i in 0..n {
+            poll(&mut *cancelled)?;
+            for j in i..n {
+                let mut entry = Dd::ZERO;
+                for k in 0..6 {
+                    entry = entry
+                        + Dd::from_f64(scratch.input_map[i * m + 6 * e + k])
+                            * Dd::from_f64(scratch.cb[k * n + j]);
+                }
+                scratch.resistance[i * n + j] = scratch.resistance[i * n + j] + entry;
+                scratch.resistance[j * n + i] = scratch.resistance[i * n + j];
+            }
+        }
+        scratch.links.push(PreparedLink {
+            bodies: link.bodies,
+            geometry,
+            loss: None,
+        });
+    }
+    Ok(())
+}

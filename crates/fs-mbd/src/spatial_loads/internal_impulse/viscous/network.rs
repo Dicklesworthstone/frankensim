@@ -512,6 +512,288 @@ impl PreparedViscousNetwork {
 
 // Shared with the finite-motion consumer so the complete trajectory admits
 // its peak before allocating either original source preparation.
+#[derive(Default)]
+pub(in crate::spatial_loads) struct PreparedViscousNetworkScratch {
+    bound_poses: Vec<Pose>,
+    bound_properties: Vec<MassProperties>,
+    links: Vec<PreparedLink>,
+    intended: Vec<IntendedImpulse>,
+    edge_heat: Vec<Dd>,
+}
+
+fn reuse_vec<T>(vec: &mut Vec<T>, needed: usize) -> Result<(), InternalWrenchNetworkError> {
+    vec.clear();
+    if vec.capacity() < needed {
+        vec.try_reserve(needed)
+            .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+    }
+    Ok(())
+}
+
+/// Prepare and relax one passive viscous network source into caller-owned
+/// scratch buffers, performing the exact arithmetic and admission checks of
+/// `PreparedViscousNetwork::new` + `PreparedViscousNetwork::relax` without
+/// per-step heap allocations once warmed.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::spatial_loads) fn relax_source_into(
+    poses: &[Pose],
+    properties: &[MassProperties],
+    links: &[ViscousNetworkLink],
+    states: &[RigidBodyState],
+    duration_s: f64,
+    substeps: usize,
+    limits: ViscousNetworkLimits,
+    controls: ViscousConnectorControls,
+    scratch: &mut PreparedViscousNetworkScratch,
+    out_states: &mut Vec<RigidBodyState>,
+    out_dissipation: &mut Vec<f64>,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<f64, ViscousNetworkError> {
+    poll(&mut cancelled)?;
+    if poses.len() != properties.len()
+        || !duration_s.is_finite()
+        || duration_s < 0.0
+        || substeps == 0
+    {
+        return Err(ViscousNetworkError::Invalid(
+            "matching bodies/inertias, finite nonnegative duration and positive substeps required",
+        ));
+    }
+    admit_limit("bodies", poses.len() as u128, limits.maximum_bodies as u128)?;
+    admit_limit(
+        "connectors",
+        links.len() as u128,
+        limits.maximum_connectors as u128,
+    )?;
+    let mut active = 0;
+    for link in links {
+        poll(&mut cancelled)?;
+        let [a, b] = link.bodies;
+        if a == b || a >= poses.len() || b >= poses.len() {
+            return Err(ViscousNetworkError::Invalid(
+                "connector requires two distinct existing bodies",
+            ));
+        }
+        for arm in link.arms_body_m {
+            finite_vector(arm)?;
+        }
+        if duration_s > 0.0 && nonzero(&link.damping) {
+            active += 1;
+        }
+    }
+    let calls = if active == 0 {
+        0
+    } else {
+        (2 * active as u128 - 1)
+            .checked_mul(substeps as u128)
+            .ok_or(ViscousNetworkError::Invalid(
+                "pair-relaxation count overflows",
+            ))?
+    };
+    admit_limit(
+        "pair relaxations",
+        calls,
+        limits.maximum_pair_relaxations as u128,
+    )?;
+    let bytes = planned_live_bytes(poses.len(), links.len(), active);
+    admit_limit("live bytes", bytes, limits.maximum_live_bytes as u128)?;
+    let full_step = if active == 0 {
+        0.0
+    } else {
+        duration_s / substeps as f64
+    };
+    if active != 0
+        && (full_step == 0.0
+            || (active > 1 && (full_step * 0.5 == 0.0 || 2.0 * (0.5 * full_step) != full_step)))
+    {
+        return Err(ViscousNetworkError::Invalid(
+            "positive source subdivision is unrepresentable",
+        ));
+    }
+    reuse_vec(&mut scratch.bound_poses, poses.len())?;
+    reuse_vec(&mut scratch.bound_properties, properties.len())?;
+    reuse_vec(&mut scratch.links, active)?;
+    for (&pose, &prop) in poses.iter().zip(properties) {
+        poll(&mut cancelled)?;
+        let state = RigidBodyState::new(pose, Vec3::ZERO, Vec3::ZERO)?;
+        state.kinetic_energy_change_to(prop, state)?;
+        scratch.bound_poses.push(pose);
+        scratch.bound_properties.push(prop);
+    }
+    for (original_index, link) in links.iter().enumerate() {
+        poll(&mut cancelled)?;
+        if duration_s == 0.0 || !nonzero(&link.damping) {
+            continue;
+        }
+        let step = if scratch.links.len() + 1 == active {
+            full_step
+        } else {
+            full_step * 0.5
+        };
+        let source = PreparedViscousConnector::new(
+            link.bodies.map(|i| poses[i]),
+            link.bodies.map(|i| properties[i]),
+            link.arms_body_m,
+            link.damping.clone(),
+            step,
+            &mut cancelled,
+        )
+        .map_err(|error| connector_error(original_index, error))?;
+        scratch.links.push(PreparedLink {
+            original_index,
+            bodies: link.bodies,
+            arms_body_m: link.arms_body_m,
+            source,
+        });
+    }
+    poll(&mut cancelled)?;
+
+    validate_controls(controls.impulse)?;
+    if [
+        controls.linear_speed_tolerance_m_s,
+        controls.angular_speed_tolerance_rad_s,
+    ]
+    .into_iter()
+    .any(|v| !v.is_finite() || v < 0.0)
+    {
+        return Err(ViscousNetworkError::Invalid(
+            "finite nonnegative twist tolerances required",
+        ));
+    }
+    if states.len() != scratch.bound_poses.len()
+        || states
+            .iter()
+            .zip(&scratch.bound_poses)
+            .any(|(s, pose)| s.pose() != *pose)
+    {
+        return Err(ViscousNetworkError::Invalid(
+            "changed prepared body count or poses",
+        ));
+    }
+    reuse_vec(out_states, states.len())?;
+    out_states.extend_from_slice(states);
+    reuse_vec(&mut scratch.intended, states.len())?;
+    scratch.intended.resize(states.len(), IntendedImpulse::ZERO);
+    reuse_vec(&mut scratch.edge_heat, links.len())?;
+    scratch.edge_heat.resize(links.len(), Dd::ZERO);
+    let mut heat = Dd::ZERO;
+    let mut work = Dd::ZERO;
+    let bound_properties = &scratch.bound_properties;
+    let prepared_links = &scratch.links;
+    let intended = &mut scratch.intended;
+    let edge_heat = &mut scratch.edge_heat;
+    let mut exchange = |link: &PreparedLink,
+                        cancelled: &mut dyn FnMut() -> bool|
+     -> Result<(), ViscousNetworkError> {
+        let pair = link.bodies.map(|i| out_states[i]);
+        let receipt = link
+            .source
+            .relax(pair, controls, cancelled)
+            .map_err(|error| connector_error(link.original_index, error))?;
+        let geometry = prepare(
+            pair,
+            link.bodies.map(|i| bound_properties[i]),
+            InternalWrenchImpulse {
+                arms_body_m: link.arms_body_m,
+                impulse_on_second_world_ns: receipt.impulse.bodies[1].linear_impulse_world,
+                couple_on_second_world_nms: receipt.impulse.attachment_couples_world_nms[1],
+            },
+        )?;
+        let force = dd(receipt.impulse.bodies[1].linear_impulse_world);
+        for (side, &body) in link.bodies.iter().enumerate() {
+            intended[body].linear = if side == 0 {
+                subtract(intended[body].linear, force)
+            } else {
+                add(intended[body].linear, force)
+            };
+            intended[body].central_world =
+                add(intended[body].central_world, geometry.central[side]);
+            out_states[body] = receipt.impulse.bodies[side].state_after;
+        }
+        let loss = Dd::from_f64(receipt.dissipated_energy_j);
+        edge_heat[link.original_index] = edge_heat[link.original_index] + loss;
+        heat = heat + loss;
+        work = work + Dd::from_f64(receipt.impulse.connector_work_j);
+        Ok(())
+    };
+    if !prepared_links.is_empty() {
+        for _ in 0..substeps {
+            for link in prepared_links {
+                poll(&mut cancelled)?;
+                exchange(link, &mut cancelled)?;
+            }
+            for link in prepared_links[..prepared_links.len() - 1].iter().rev() {
+                poll(&mut cancelled)?;
+                exchange(link, &mut cancelled)?;
+            }
+        }
+    }
+    let mut energy = RigidKineticEnergyChange::new();
+    let mut linear = [Dd::ZERO; 3];
+    let mut angular = [Dd::ZERO; 3];
+    let mut linear_error = 0.0_f64;
+    let mut angular_error = 0.0_f64;
+    for (i, (&before, &after)) in states.iter().zip(out_states.iter()).enumerate() {
+        poll(&mut cancelled)?;
+        energy.add_body(bound_properties[i], before, after)?;
+        let dp = subtract(
+            dd(after.linear_momentum_world()),
+            dd(before.linear_momentum_world()),
+        );
+        let dh = subtract(
+            dd(after.angular_momentum_body()),
+            dd(before.angular_momentum_body()),
+        );
+        let axes = [
+            Vec3::new(1., 0., 0.),
+            Vec3::new(0., 1., 0.),
+            Vec3::new(0., 0., 1.),
+        ]
+        .map(|axis| before.pose().orientation().rotate_body_to_world(axis));
+        let spin = rotate_wide(axes, dh);
+        let arm = subtract(
+            dd(before.pose().position_world()),
+            dd(controls.impulse.angular_origin_world_m),
+        );
+        linear = add(linear, dp);
+        angular = add(angular, add(cross(arm, dp), spin));
+        linear_error = linear_error.max(norm(rounded(subtract(dp, intended[i].linear))?));
+        angular_error =
+            angular_error.max(norm(rounded(subtract(spin, intended[i].central_world))?));
+    }
+    let energy = energy.finish_retained()?;
+    let linear_momentum_change_world_ns = rounded(linear)?;
+    let angular_momentum_change_world_nms = rounded(angular)?;
+    linear_error = linear_error.max(norm(linear_momentum_change_world_ns));
+    angular_error = angular_error.max(norm(angular_momentum_change_world_nms));
+    let kinetic_heat_residual_j = finite((energy + heat).to_f64())?;
+    let connector_heat_residual_j = finite((work + heat).to_f64())?;
+    if !linear_error.is_finite()
+        || !angular_error.is_finite()
+        || linear_error > controls.impulse.linear_tolerance_ns
+        || angular_error > controls.impulse.angular_tolerance_nms
+        || kinetic_heat_residual_j.abs() > controls.impulse.work_tolerance_j
+        || connector_heat_residual_j.abs() > controls.impulse.work_tolerance_j
+    {
+        return Err(ViscousNetworkError::Unresolved {
+            linear_residual_ns: linear_error,
+            angular_residual_nms: angular_error,
+            kinetic_heat_residual_j,
+            connector_heat_residual_j,
+        });
+    }
+    reuse_vec(out_dissipation, links.len())?;
+    for &loss in edge_heat.iter() {
+        poll(&mut cancelled)?;
+        out_dissipation.push(finite(loss.to_f64())?);
+    }
+    let _ = finite(energy.to_f64())?;
+    let dissipated_energy_j = finite(heat.to_f64())?;
+    let _ = finite(work.to_f64())?;
+    poll(&mut cancelled)?;
+    Ok(dissipated_energy_j)
+}
+
 pub(in crate::spatial_loads) fn planned_live_bytes(
     bodies: usize,
     connectors: usize,

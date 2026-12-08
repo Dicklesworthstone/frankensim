@@ -45,6 +45,7 @@ pub(super) fn direction_witness(
     config: FrictionalContactConfig,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Option<PsdVelocityWitness>, FrictionalContactError> {
+    let effective = config.effective_tolerances()?;
     let n = mu.len();
     let d = range.dimension;
     let r = range.retained.len();
@@ -90,7 +91,7 @@ pub(super) fn direction_witness(
         }
         directions.push(c);
     }
-    if traction_residual > config.impulse_tolerance
+    if traction_residual > effective.impulse_tolerance
         || !traction_residual.is_finite()
         || !subgradient_velocity_residual.is_finite()
     {
@@ -115,15 +116,24 @@ pub(super) fn direction_witness(
         })
         .collect();
     let q = &range.vectors;
+    let mut ct_q = vec![0.0; r * n];
+    for (b, &k) in range.retained.iter().enumerate() {
+        poll(cancelled)?;
+        for j in 0..n {
+            ct_q[b * n + j] = normalized[j][0] * q[(3 * j + 1) * d + k]
+                + normalized[j][1] * q[(3 * j + 2) * d + k];
+        }
+    }
     let mut coupling = vec![0.0; d * r];
     for i in 0..d {
         poll(cancelled)?;
-        for (b, &k) in range.retained.iter().enumerate() {
+        for b in 0..r {
+            let ct_row = &ct_q[b * n..(b + 1) * n];
+            let mut sum = 0.0;
             for j in 0..n {
-                coupling[i * r + b] += q[3 * j * d + i]
-                    * (normalized[j][0] * q[(3 * j + 1) * d + k]
-                        + normalized[j][1] * q[(3 * j + 2) * d + k]);
+                sum += q[3 * j * d + i] * ct_row[j];
             }
+            coupling[i * r + b] = sum;
         }
     }
     // Test the null identity relative to c, before Lambda weighting. Tiny
@@ -156,7 +166,11 @@ pub(super) fn direction_witness(
         return Ok(None);
     }
     poll(cancelled)?;
-    let (values, basis) = fs_la::eigen::jacobi_eigh(&energy, r);
+    let (values, basis) = if r <= 64 {
+        fs_la::eigen::jacobi_eigh(&energy, r)
+    } else {
+        fs_la::eigen::householder_eigh(&energy, r)
+    };
     poll(cancelled)?;
     if values.iter().chain(&basis).any(|v| !v.is_finite()) {
         return Ok(None);
@@ -165,18 +179,29 @@ pub(super) fn direction_witness(
         .chunks_exact(r)
         .map(|row| row.iter().map(|v| v.abs()).sum::<f64>())
         .fold(0.0, f64::max);
+    let mut basis_t = vec![0.0; r * r];
+    for row in 0..r {
+        poll(cancelled)?;
+        let src = &basis[row * r..(row + 1) * r];
+        for col in 0..r {
+            basis_t[col * r + row] = src[col];
+        }
+    }
     let mut spectral_residual = 0.0_f64;
     let mut orthogonality_residual = 0.0_f64;
     for i in 0..r {
         poll(cancelled)?;
+        let e_row = &energy[i * r..(i + 1) * r];
+        let bi = &basis_t[i * r..(i + 1) * r];
         for j in 0..r {
+            let bj = &basis_t[j * r..(j + 1) * r];
             let mut image = 0.0;
             let mut gram = 0.0;
             for k in 0..r {
-                image += energy[i * r + k] * basis[k * r + j];
-                gram += basis[k * r + i] * basis[k * r + j];
+                image += e_row[k] * bj[k];
+                gram += bi[k] * bj[k];
             }
-            spectral_residual = spectral_residual.max((image - values[j] * basis[i * r + j]).abs());
+            spectral_residual = spectral_residual.max((image - values[j] * bj[i]).abs());
             orthogonality_residual =
                 orthogonality_residual.max((gram - if i == j { 1.0 } else { 0.0 }).abs());
         }
@@ -234,8 +259,10 @@ pub(super) fn range_representative(
     if projected.iter().any(|v| !v.is_finite()) {
         return Ok(None);
     }
+    let effective = config.effective_tolerances()?;
     let normal_scale = (0..n).fold(0.0_f64, |m, i| m.max(projected[3 * i]));
-    let zero_floor = (512.0 * f64::EPSILON * d as f64 * normal_scale).min(config.impulse_tolerance);
+    let zero_floor =
+        (512.0 * f64::EPSILON * d as f64 * normal_scale).min(effective.impulse_tolerance);
     for i in 0..n {
         let a = 3 * i;
         if projected[a] < 0.0 {
@@ -266,35 +293,53 @@ pub(super) fn coherent_representative(
 ) -> Result<Option<(Vec<f64>, Vec<[f64; 2]>)>, FrictionalContactError> {
     let d = range.dimension;
     let n = d / 3;
-    let mut total_normal = 0.0;
-    let mut total_traction = 0.0;
-    let mut directions = Vec::with_capacity(n);
-    for i in 0..n {
-        poll(cancelled)?;
-        let a = 3 * i;
-        let speed = free[a + 1].hypot(free[a + 2]);
-        let shear = point[a + 1].hypot(point[a + 2]);
-        let direction = if speed > 0.0 {
-            [free[a + 1] / speed, free[a + 2] / speed]
-        } else if shear > 0.0 {
-            [-point[a + 1] / shear, -point[a + 2] / shear]
-        } else {
-            [0.0; 2]
-        };
-        total_normal += point[a];
-        total_traction -= point[a + 1] * direction[0] + point[a + 2] * direction[1];
-        directions.push(direction);
+    // Scale coherent traction independently on each connected mobility island so
+    // a monolithic scene containing e.g. a sticking body and a sliding body does
+    // not smear both into one incompatible global traction ratio. Single-island
+    // solves execute the exact same summation order as before.
+    let islands = super::connected_contact_islands(n, original)?;
+    let mut directions = vec![[0.0; 2]; n];
+    let mut any_loaded = false;
+    for island in &islands {
+        let mut total_normal = 0.0;
+        let mut total_traction = 0.0;
+        for &i in island {
+            poll(cancelled)?;
+            let a = 3 * i;
+            let speed = free[a + 1].hypot(free[a + 2]);
+            let shear = point[a + 1].hypot(point[a + 2]);
+            let direction = if speed > 0.0 {
+                [free[a + 1] / speed, free[a + 2] / speed]
+            } else if shear > 0.0 {
+                [-point[a + 1] / shear, -point[a + 2] / shear]
+            } else {
+                [0.0; 2]
+            };
+            total_normal += point[a];
+            total_traction -= point[a + 1] * direction[0] + point[a + 2] * direction[1];
+            directions[i] = direction;
+        }
+        if !total_normal.is_finite() || !total_traction.is_finite() || total_normal < 0.0 {
+            return Ok(None);
+        }
+        if total_normal == 0.0 {
+            for &i in island {
+                directions[i] = [0.0; 2];
+            }
+            continue;
+        }
+        any_loaded = true;
+        let magnitude = total_traction / total_normal;
+        if !magnitude.is_finite() {
+            return Ok(None);
+        }
+        for &i in island {
+            directions[i][0] *= magnitude;
+            directions[i][1] *= magnitude;
+        }
     }
-    if !total_normal.is_finite() || !total_traction.is_finite() || total_normal <= 0.0 {
+    if !any_loaded {
         return Ok(None);
-    }
-    let magnitude = total_traction / total_normal;
-    if !magnitude.is_finite() {
-        return Ok(None);
-    }
-    for direction in &mut directions {
-        direction[0] *= magnitude;
-        direction[1] *= magnitude;
     }
     let mut matrix = vec![0.0; d * n];
     let mut image = vec![0.0; d];
@@ -314,33 +359,60 @@ pub(super) fn coherent_representative(
     for value in &mut matrix {
         *value /= scale;
     }
+    let effective = config.effective_tolerances()?;
     poll(cancelled)?;
-    let factor = fs_la::factor::svd_jacobi(&matrix, d, n);
-    poll(cancelled)?;
-    if factor
-        .u
-        .iter()
-        .chain(&factor.v)
-        .chain(&factor.sigma)
-        .any(|v| !v.is_finite())
-    {
-        return Ok(None);
-    }
-    let cutoff = 128.0 * f64::EPSILON * d as f64 * factor.sigma[0];
     let mut normal = vec![0.0; n];
-    for k in 0..n {
+    if d <= super::DEFAULT_RANGE_VARIABLES {
+        let factor = fs_la::factor::svd_jacobi(&matrix, d, n);
         poll(cancelled)?;
-        if factor.sigma[k] <= cutoff {
-            continue;
+        if factor
+            .u
+            .iter()
+            .chain(&factor.v)
+            .chain(&factor.sigma)
+            .any(|v| !v.is_finite())
+        {
+            return Ok(None);
         }
-        let component =
-            (0..d).map(|i| factor.u[i * n + k] * image[i]).sum::<f64>() / factor.sigma[k] / scale;
-        for j in 0..n {
-            normal[j] += factor.v[j * n + k] * component;
+        let cutoff = 128.0 * f64::EPSILON * d as f64 * factor.sigma[0];
+        for k in 0..n {
+            poll(cancelled)?;
+            if factor.sigma[k] <= cutoff {
+                continue;
+            }
+            let component = (0..d).map(|i| factor.u[i * n + k] * image[i]).sum::<f64>()
+                / factor.sigma[k]
+                / scale;
+            for j in 0..n {
+                normal[j] += factor.v[j * n + k] * component;
+            }
+        }
+    } else {
+        let factor = match super::natural::CompleteOrthogonal::factorize(matrix, d, n, || {
+            !cancelled()
+        }) {
+            Ok(factor) => factor,
+            Err(FrictionalContactError::Cancelled) => return Err(FrictionalContactError::Cancelled),
+            Err(_) => return Ok(None),
+        };
+        let mut work_y = Vec::new();
+        let mut work_w = Vec::new();
+        match factor.solve_into(
+            &image,
+            scale,
+            &mut normal,
+            &mut work_y,
+            &mut work_w,
+            || !cancelled(),
+        ) {
+            Ok(()) => {}
+            Err(FrictionalContactError::Cancelled) => return Err(FrictionalContactError::Cancelled),
+            Err(_) => return Ok(None),
         }
     }
     let normal_scale = normal.iter().copied().fold(0.0_f64, f64::max);
-    let zero_floor = (512.0 * f64::EPSILON * d as f64 * normal_scale).min(config.impulse_tolerance);
+    let zero_floor =
+        (512.0 * f64::EPSILON * d as f64 * normal_scale).min(effective.impulse_tolerance);
     for value in &mut normal {
         if !value.is_finite() {
             return Ok(None);

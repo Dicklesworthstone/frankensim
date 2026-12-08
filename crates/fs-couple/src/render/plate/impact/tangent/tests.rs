@@ -116,6 +116,31 @@ fn contact_felt_creep_and_reciprocal_volume_share_the_exact_frozen_history_tange
     check_tangent(&s,&[-0.0005,0.2,0.0,-0.1,0.0,0.0]);
     assert_eq!(*s.histories.borrow(),history);assert_eq!(s.samples(),0);
 }
+
+#[test]
+fn momentum_only_tangent_preserves_kinetic_bits_with_felt_and_compression() {
+    let system = ImpactSystem::new(
+        vec![body(BodyPotential::Linear(vec![800.0, 900.0]))],
+        vec![],
+        vec![pad(vec![1.0, -0.7], 0.0003)],
+        vec![VolumeSpring {
+            bulk_modulus_pa: 1.4e5, volume_m3: 0.01, areas: vec![-0.1, -0.08],
+        }],
+        config(),
+    ).unwrap();
+    for x in [[1e-4, 0.2, -1e-4, -0.1, -2e-5], [-0.001, 0.2, 0.0, 0.1, 0.0]] {
+        let direction = [0.0_f64, -0.0, 0.0, 2.0, 0.0];
+        let mut exact = [1.0; 5];
+        let mut kinetic = exact;
+        // A negative displacement zero selects the original elastic action.
+        let mut control = direction;
+        control[0] = -0.0;
+        assert!(system.hessian_vector(&x, &control, &mut exact));
+        assert!(system.hessian_vector(&x, &direction, &mut kinetic));
+        assert_eq!(kinetic.map(f64::to_bits), exact.map(f64::to_bits));
+        assert_eq!(kinetic.map(f64::to_bits), direction.map(f64::to_bits));
+    }
+}
 #[test]
 fn distributed_contact_action_does_not_assume_unit_mass_or_discard_inner_tail() {
     let ob=Obstacle::new(vec![2.0,-3.0],1,2,vec![0.0],vec![0.5],100.0,1.0,"linear penalty regression".into()).unwrap();

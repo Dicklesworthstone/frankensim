@@ -16,8 +16,9 @@
 //!
 //! This crate is the shared answer. It owns:
 //!
-//! - [`SceneBody`], the geometry an environment is made of (yawed boxes and
-//!   half-spaces);
+//! - [`SceneBody`], the geometry an environment is made of (yawed boxes,
+//!   half-spaces, and any of the six analytic primitives — plane, sphere,
+//!   capsule, ellipsoid, cylinder, box — at a full `SO(3)` pose);
 //! - [`BodyRole`], the distinction between a body nothing may enter
 //!   ([`BodyRole::KeepOut`]) and a surface things may rest on but not sink
 //!   through ([`BodyRole::Support`]);
@@ -48,8 +49,27 @@
 
 #![forbid(unsafe_code)]
 
+/// Spatial BVH acceleration with covariance-aligned framing for [`StaticScene`].
+pub mod bvh;
+
+pub use bvh::{
+    IndexedScene, SCENE_AAMM_EPS, SceneBvh, SceneBvhNode, SceneFrame, body_bounds_in_frame,
+};
+pub use fs_query::ray_batch::{
+    CameraProjection, CameraSpec, MAX_GEOM_GROUPS, MultiRayOptions, MultiRayOutput,
+    MultiRayWorkspace, OpticalDropoutMode, OpticalSurfaceClass, OpticalSurfaceProperties,
+    OutputAllocFingerprint, RAY_MISS_DISTANCE, RayBatchError, RayDataFieldMask, RayGeom,
+    RayGeomHit, RayGeomShape, RayOpticalFlag, RayOpticalPolicy, SensorOpticalConfig,
+    WorkspaceAllocFingerprint,
+};
+
 use fs_geom::{Point3, Vec3 as GeomVec3};
 use fs_query::ConvexOrientedBox;
+use fs_query::primitives::{
+    ColliderPose, ColliderShape, PosedPrimitive, PrimitiveError, PrimitiveSupportMap,
+    make_contact_frame,
+};
+use fs_query::ray_batch as query_ray;
 
 /// Failure to admit a scene body or a query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +86,25 @@ pub enum SceneError {
     },
     /// A half-space normal was not usable as a direction.
     DegenerateNormal,
+    /// A primitive body's shape or `SO(3)` pose was refused.
+    Primitive(PrimitiveError),
+    /// A body index exceeded the current scene length.
+    BodyIndexOutOfBounds {
+        /// Supplied zero-based body index.
+        index: usize,
+        /// Current number of admitted bodies in the scene.
+        len: usize,
+    },
+    /// A geom group index was `>= MAX_GEOM_GROUPS` (32).
+    InvalidGeomGroup {
+        /// Rejected geom group index.
+        group: u8,
+    },
+    /// Card-backed optical surface properties failed bounds or energy-conservation checks.
+    InvalidOpticalProperties {
+        /// Human-readable cause.
+        reason: &'static str,
+    },
 }
 
 impl core::fmt::Display for SceneError {
@@ -76,6 +115,18 @@ impl core::fmt::Display for SceneError {
                 write!(f, "scene field `{field}` must be strictly positive")
             }
             Self::DegenerateNormal => write!(f, "half-space normal has no direction"),
+            Self::Primitive(e) => write!(f, "scene primitive refused: {e}"),
+            Self::BodyIndexOutOfBounds { index, len } => {
+                write!(f, "scene body index {index} out of bounds for length {len}")
+            }
+            Self::InvalidGeomGroup { group } => write!(
+                f,
+                "scene geom group {group} exceeds maximum {}",
+                MAX_GEOM_GROUPS - 1
+            ),
+            Self::InvalidOpticalProperties { reason } => {
+                write!(f, "scene optical properties refused: {reason}")
+            }
         }
     }
 }
@@ -115,6 +166,15 @@ pub enum SceneBody {
         /// Signed plane offset along the normal \[m\].
         offset_m: f64,
     },
+    /// Any analytic primitive at a full `SO(3)` pose. A
+    /// [`ColliderShape::Plane`] is the solid half-space below the local
+    /// `z = 0` plane (normal = local `+z`).
+    Primitive {
+        /// The shape in its local frame (sizes in metres).
+        shape: ColliderShape,
+        /// Local-to-world rigid pose (orthonormal, `det = +1`).
+        pose: ColliderPose,
+    },
 }
 
 impl SceneBody {
@@ -127,8 +187,114 @@ impl SceneBody {
         }
     }
 
+    /// A primitive body (admitted when pushed into a scene).
+    #[must_use]
+    pub const fn primitive(shape: ColliderShape, pose: ColliderPose) -> Self {
+        Self::Primitive { shape, pose }
+    }
+
+    /// A primitive body at `center_m` rotated by an `fs-ga` quaternion
+    /// (normalized here; any nonzero finite norm is accepted).
+    ///
+    /// # Errors
+    /// [`SceneError::Primitive`] for a refused shape or pose.
+    pub fn primitive_from_quat(
+        shape: ColliderShape,
+        center_m: [f64; 3],
+        rotation: fs_ga::Quat,
+    ) -> Result<Self, SceneError> {
+        let pose = ColliderPose::from_quaternion(
+            center_m,
+            [rotation.w, rotation.x, rotation.y, rotation.z],
+        )
+        .map_err(SceneError::Primitive)?;
+        let body = Self::Primitive { shape, pose };
+        body.validate()
+    }
+
+    /// A primitive body at an `fs-ga` rigid motion (`SE(3)`).
+    ///
+    /// # Errors
+    /// [`SceneError::Primitive`] for a refused shape or pose.
+    pub fn primitive_from_se3(
+        shape: ColliderShape,
+        motion: fs_ga::Se3,
+    ) -> Result<Self, SceneError> {
+        let t = motion.translation();
+        Self::primitive_from_quat(shape, [t.x, t.y, t.z], *motion.rotation().as_quat())
+    }
+
+    /// This body as a shape at a pose, for the shared primitive narrowphase
+    /// (`fs-contact::primitives`): a yawed box becomes a box rotated about
+    /// `+z`, a half-space a plane whose local `+z` is the outward normal.
+    /// A half-space whose normal was never normalized by admission is
+    /// normalized here; a zero normal yields a plane with normal `+z`.
+    #[must_use]
+    pub fn collider(&self) -> (ColliderShape, ColliderPose) {
+        match *self {
+            Self::Box {
+                center_m,
+                half_extents_m,
+                yaw_rad,
+            } => {
+                let (s, c) = yaw_rad.sin_cos();
+                (
+                    ColliderShape::Box {
+                        half_extents: half_extents_m,
+                    },
+                    ColliderPose {
+                        position: center_m,
+                        rotation: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+                    },
+                )
+            }
+            Self::HalfSpace { normal_m, offset_m } => {
+                let frame = make_contact_frame(normal_m, None).unwrap_or([
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ]);
+                let [n, t1, t2] = frame;
+                (
+                    ColliderShape::Plane,
+                    ColliderPose {
+                        position: [n[0] * offset_m, n[1] * offset_m, n[2] * offset_m],
+                        rotation: [
+                            [t1[0], t2[0], n[0]],
+                            [t1[1], t2[1], n[1]],
+                            [t1[2], t2[2], n[2]],
+                        ],
+                    },
+                )
+            }
+            Self::Primitive { shape, pose } => (shape, pose),
+        }
+    }
+
+    /// This body as a validated [`PosedPrimitive`].
+    ///
+    /// # Errors
+    /// [`SceneError::Primitive`] when the shape or pose is refused.
+    pub fn posed_primitive(&self) -> Result<PosedPrimitive, SceneError> {
+        let (shape, pose) = self.collider();
+        PosedPrimitive::new(shape, pose).map_err(SceneError::Primitive)
+    }
+
+    /// Signed distance from a world point to this body's boundary
+    /// (positive outside the solid) \[m\].
+    #[must_use]
+    pub fn signed_distance_m(&self, point_m: &[f64; 3]) -> f64 {
+        let (shape, pose) = self.collider();
+        shape.signed_distance_local(pose.inverse_transform_point(*point_m))
+    }
+
     fn validate(&self) -> Result<Self, SceneError> {
         match *self {
+            Self::Primitive { shape, pose } => {
+                shape.validate().map_err(SceneError::Primitive)?;
+                pose.validate().map_err(SceneError::Primitive)?;
+                Ok(*self)
+            }
             Self::Box {
                 center_m,
                 half_extents_m,
@@ -206,6 +372,12 @@ impl SceneBody {
                     - offset_m;
                 (radius_m - signed).max(0.0)
             }
+            Self::Primitive { shape, pose } => {
+                // Sphere-convex overlap is radius minus the centre's signed
+                // distance: exact for every analytic primitive.
+                (radius_m - shape.signed_distance_local(pose.inverse_transform_point(*center_m)))
+                    .max(0.0)
+            }
         }
     }
 
@@ -221,6 +393,7 @@ impl SceneBody {
                     .sqrt(),
             ),
             Self::HalfSpace { .. } => None,
+            Self::Primitive { shape, .. } => shape.bounding_radius(),
         }
     }
 
@@ -229,7 +402,12 @@ impl SceneBody {
     pub const fn center_m(&self) -> Option<[f64; 3]> {
         match *self {
             Self::Box { center_m, .. } => Some(center_m),
-            Self::HalfSpace { .. } => None,
+            Self::HalfSpace { .. }
+            | Self::Primitive {
+                shape: ColliderShape::Plane,
+                ..
+            } => None,
+            Self::Primitive { pose, .. } => Some(pose.position),
         }
     }
 
@@ -257,8 +435,42 @@ impl SceneBody {
                 )
                 .ok()
             }
-            Self::HalfSpace { .. } => None,
+            Self::Primitive {
+                shape: ColliderShape::Box { half_extents },
+                pose,
+            } => {
+                let axis = |k: usize| {
+                    GeomVec3::new(
+                        pose.rotation[0][k],
+                        pose.rotation[1][k],
+                        pose.rotation[2][k],
+                    )
+                };
+                ConvexOrientedBox::new(
+                    Point3::new(pose.position[0], pose.position[1], pose.position[2]),
+                    [axis(0), axis(1), axis(2)],
+                    GeomVec3::new(half_extents[0], half_extents[1], half_extents[2]),
+                )
+                .ok()
+            }
+            Self::HalfSpace { .. } | Self::Primitive { .. } => None,
         }
+    }
+
+    /// Certified support map for ANY bounded body (yawed boxes included),
+    /// so the general convex route can consume every analytic primitive.
+    /// `None` for half-spaces, planes and refused geometry.
+    #[must_use]
+    pub fn primitive_support_map(&self) -> Option<PrimitiveSupportMap> {
+        self.posed_primitive().ok()?.support_map()
+    }
+
+    /// Default physical optical surface class assigned when admitted via
+    /// [`StaticScene::push`] ([`OpticalSurfaceClass::Diffuse`]).
+    #[inline]
+    #[must_use]
+    pub const fn default_optical_class(&self) -> OpticalSurfaceClass {
+        OpticalSurfaceClass::Diffuse
     }
 }
 
@@ -300,7 +512,8 @@ pub fn sphere_box_overlap_depth(
     }
 }
 
-/// One admitted body plus what it means and how far things may sink into it.
+/// One admitted body plus what it means, how far things may sink into it, and
+/// its physical optical hazard classification.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneEntry {
     /// The geometry.
@@ -311,6 +524,29 @@ pub struct SceneEntry {
     /// bodies normally use a small positive skin so grazing contact does not
     /// fire; support bodies use the contact model's expected indentation.
     pub skin_m: f64,
+    /// Optical surface class for `SensorPhysical` rangefinder/LiDAR queries
+    /// (defaults to [`OpticalSurfaceClass::Diffuse`]).
+    pub optical_class: OpticalSurfaceClass,
+    /// Card-backed optical reflectance / transmittance / scattering properties.
+    pub optical_properties: OpticalSurfaceProperties,
+    /// Geom group index in `0..MAX_GEOM_GROUPS` (defaults to `0`).
+    pub geom_group: u8,
+}
+
+impl SceneEntry {
+    /// Convert this static scene entry into an `fs-query` [`RayGeom`] with
+    /// `body_id = body_index` and `is_static = true`.
+    #[inline]
+    #[must_use]
+    pub fn to_ray_geom(&self, body_index: usize) -> RayGeom<'static> {
+        let (shape, pose) = self.body.collider();
+        let body_id = u32::try_from(body_index).unwrap_or(u32::MAX);
+        RayGeom::primitive(shape, pose)
+            .with_body(body_id, true)
+            .with_group(self.geom_group)
+            .with_optical_class(self.optical_class)
+            .with_optical_properties(self.optical_properties)
+    }
 }
 
 /// A violation of the environment: what was hit, and by how much.
@@ -342,6 +578,12 @@ pub struct PreparedBody {
     pub role: BodyRole,
     /// Overlap tolerated before it counts as a violation \[m\].
     pub skin_m: f64,
+    /// Optical surface class for physical LiDAR/depth-camera ray queries.
+    pub optical_class: OpticalSurfaceClass,
+    /// Card-backed optical surface properties.
+    pub optical_properties: OpticalSurfaceProperties,
+    /// Geom group index in `0..MAX_GEOM_GROUPS`.
+    pub geom_group: u8,
     cos_yaw: f64,
     sin_yaw: f64,
     center_m: [f64; 3],
@@ -350,18 +592,21 @@ pub struct PreparedBody {
 }
 
 impl PreparedBody {
-    fn new(entry: &SceneEntry) -> Self {
+    pub(crate) fn new(entry: &SceneEntry) -> Self {
         let (cos_yaw, sin_yaw) = match entry.body {
             SceneBody::Box { yaw_rad, .. } => {
                 let (s, c) = yaw_rad.sin_cos();
                 (c, s)
             }
-            SceneBody::HalfSpace { .. } => (1.0, 0.0),
+            SceneBody::HalfSpace { .. } | SceneBody::Primitive { .. } => (1.0, 0.0),
         };
         Self {
             body: entry.body,
             role: entry.role,
             skin_m: entry.skin_m,
+            optical_class: entry.optical_class,
+            optical_properties: entry.optical_properties,
+            geom_group: entry.geom_group,
             cos_yaw,
             sin_yaw,
             center_m: entry.body.center_m().unwrap_or([0.0; 3]),
@@ -403,15 +648,24 @@ impl PreparedBody {
                 self.cos_yaw,
                 self.sin_yaw,
             ),
-            SceneBody::HalfSpace { .. } => self.body.sphere_overlap_depth(center_m, radius_m),
+            SceneBody::HalfSpace { .. } | SceneBody::Primitive { .. } => {
+                self.body.sphere_overlap_depth(center_m, radius_m)
+            }
         }
     }
 }
 
-/// A validated static environment.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A validated static environment, indexed by a [`SceneBvh`] for sublinear queries.
+#[derive(Clone, Debug, Default)]
 pub struct StaticScene {
     entries: Vec<SceneEntry>,
+    bvh: SceneBvh,
+}
+
+impl PartialEq for StaticScene {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
 }
 
 impl StaticScene {
@@ -420,15 +674,57 @@ impl StaticScene {
     pub const fn new() -> Self {
         Self {
             entries: Vec::new(),
+            bvh: SceneBvh::empty(),
         }
     }
 
-    /// Admit one body. Returns its index.
+    /// Admit one body with default [`OpticalSurfaceClass::Diffuse`] and geom
+    /// group `0`, indexing it into the scene BVH. Returns its index.
     pub fn push(
         &mut self,
         body: SceneBody,
         role: BodyRole,
         skin_m: f64,
+    ) -> Result<usize, SceneError> {
+        self.push_optical_card(
+            body,
+            role,
+            skin_m,
+            OpticalSurfaceClass::Diffuse,
+            OpticalSurfaceProperties::for_class(OpticalSurfaceClass::Diffuse),
+            0,
+        )
+    }
+
+    /// Admit one body tagged with an [`OpticalSurfaceClass`] (using nominal
+    /// reference properties for that class) and geom group `0`.
+    pub fn push_optical(
+        &mut self,
+        body: SceneBody,
+        role: BodyRole,
+        skin_m: f64,
+        optical_class: OpticalSurfaceClass,
+    ) -> Result<usize, SceneError> {
+        self.push_optical_card(
+            body,
+            role,
+            skin_m,
+            optical_class,
+            OpticalSurfaceProperties::for_class(optical_class),
+            0,
+        )
+    }
+
+    /// Admit one body with explicit [`OpticalSurfaceClass`], card-backed
+    /// [`OpticalSurfaceProperties`], and `geom_group` in `0..MAX_GEOM_GROUPS`.
+    pub fn push_optical_card(
+        &mut self,
+        body: SceneBody,
+        role: BodyRole,
+        skin_m: f64,
+        optical_class: OpticalSurfaceClass,
+        optical_properties: OpticalSurfaceProperties,
+        geom_group: u8,
     ) -> Result<usize, SceneError> {
         if !skin_m.is_finite() {
             return Err(SceneError::NonFinite { field: "skin_m" });
@@ -436,9 +732,122 @@ impl StaticScene {
         if skin_m < 0.0 {
             return Err(SceneError::NonPositive { field: "skin_m" });
         }
+        if geom_group >= MAX_GEOM_GROUPS {
+            return Err(SceneError::InvalidGeomGroup { group: geom_group });
+        }
+        if let Err(RayBatchError::InvalidOpticalProperties { reason }) =
+            optical_properties.validate()
+        {
+            return Err(SceneError::InvalidOpticalProperties { reason });
+        }
         let body = body.validate()?;
-        self.entries.push(SceneEntry { body, role, skin_m });
-        Ok(self.entries.len() - 1)
+        let index = self.entries.len();
+        let entry = SceneEntry {
+            body,
+            role,
+            skin_m,
+            optical_class,
+            optical_properties,
+            geom_group,
+        };
+        self.entries.push(entry);
+        self.bvh.insert(index, &entry);
+        Ok(index)
+    }
+
+    /// Update the [`OpticalSurfaceClass`] (and reset its properties to that
+    /// class's nominal defaults) on an existing scene body.
+    pub fn set_optical_class(
+        &mut self,
+        body_index: usize,
+        optical_class: OpticalSurfaceClass,
+    ) -> Result<(), SceneError> {
+        let len = self.entries.len();
+        let entry = self
+            .entries
+            .get_mut(body_index)
+            .ok_or(SceneError::BodyIndexOutOfBounds {
+                index: body_index,
+                len,
+            })?;
+        entry.optical_class = optical_class;
+        entry.optical_properties = OpticalSurfaceProperties::for_class(optical_class);
+        Ok(())
+    }
+
+    /// Override card-backed [`OpticalSurfaceProperties`] on an existing scene body.
+    pub fn set_optical_properties(
+        &mut self,
+        body_index: usize,
+        optical_properties: OpticalSurfaceProperties,
+    ) -> Result<(), SceneError> {
+        if let Err(RayBatchError::InvalidOpticalProperties { reason }) =
+            optical_properties.validate()
+        {
+            return Err(SceneError::InvalidOpticalProperties { reason });
+        }
+        let len = self.entries.len();
+        let entry = self
+            .entries
+            .get_mut(body_index)
+            .ok_or(SceneError::BodyIndexOutOfBounds {
+                index: body_index,
+                len,
+            })?;
+        entry.optical_properties = optical_properties;
+        Ok(())
+    }
+
+    /// Update the `geom_group` (`0..MAX_GEOM_GROUPS`) of an existing scene body.
+    pub fn set_geom_group(&mut self, body_index: usize, geom_group: u8) -> Result<(), SceneError> {
+        if geom_group >= MAX_GEOM_GROUPS {
+            return Err(SceneError::InvalidGeomGroup { group: geom_group });
+        }
+        let len = self.entries.len();
+        let entry = self
+            .entries
+            .get_mut(body_index)
+            .ok_or(SceneError::BodyIndexOutOfBounds {
+                index: body_index,
+                len,
+            })?;
+        entry.geom_group = geom_group;
+        Ok(())
+    }
+
+    /// Read the [`OpticalSurfaceClass`] of body `body_index`, or `None` if out of bounds.
+    #[inline]
+    #[must_use]
+    pub fn optical_class(&self, body_index: usize) -> Option<OpticalSurfaceClass> {
+        self.entries.get(body_index).map(|e| e.optical_class)
+    }
+
+    /// Read the card-backed [`OpticalSurfaceProperties`] of body `body_index`.
+    #[inline]
+    #[must_use]
+    pub fn optical_properties(&self, body_index: usize) -> Option<OpticalSurfaceProperties> {
+        self.entries.get(body_index).map(|e| e.optical_properties)
+    }
+
+    /// Read the `geom_group` of body `body_index`.
+    #[inline]
+    #[must_use]
+    pub fn geom_group(&self, body_index: usize) -> Option<u8> {
+        self.entries.get(body_index).map(|e| e.geom_group)
+    }
+
+    /// Rebuild the internal [`SceneBvh`] using a covariance-aligned shifted frame
+    /// and top-down SAH binary splits (ideal for diagonal corridors and static
+    /// interior archetypes after bulk `push()`).
+    pub fn rebuild_index(&mut self) {
+        self.bvh = SceneBvh::build_covariance_aligned(&self.entries);
+    }
+
+    /// Borrow the scene's acceleration structure.
+    #[inline]
+    #[must_use]
+    pub const fn bvh(&self) -> &SceneBvh {
+        &self.bvh
     }
 
     /// Admitted bodies, in declaration order.
@@ -462,6 +871,10 @@ impl StaticScene {
     /// Deepest violation over every (collider, body) pair, or `None` when
     /// every collider is within every body's declared skin.
     ///
+    /// Uses the internal [`SceneBvh`] with zero heap allocations while
+    /// preserving identical depth values and declaration-order / collider-order
+    /// tie breaking relative to an exhaustive `O(N)` scan.
+    ///
     /// `colliders` are (centre, radius) spheres. This is the query a robot
     /// rollout runs per step: pass the body's collider set and refuse the step
     /// if it returns `Some`.
@@ -470,26 +883,19 @@ impl StaticScene {
         &self,
         colliders: &[([f64; 3], f64)],
     ) -> Option<ScenePenetration> {
+        if self.entries.is_empty() || colliders.is_empty() {
+            return None;
+        }
         let mut worst: Option<ScenePenetration> = None;
-        for (body_index, entry) in self.entries.iter().enumerate() {
-            // Bounded bodies get a cheap sphere reject before the exact test.
-            let bound = entry.body.center_m().zip(entry.body.bounding_radius_m());
-            for (collider_index, (center, radius)) in colliders.iter().enumerate() {
-                if let Some((body_center, body_radius)) = bound {
-                    let dx = center[0] - body_center[0];
-                    let dy = center[1] - body_center[1];
-                    let dz = center[2] - body_center[2];
-                    let reach = body_radius + radius + entry.skin_m;
-                    if dx * dx + dy * dy + dz * dz > reach * reach {
-                        continue;
-                    }
-                }
+        for (collider_index, (center, radius)) in colliders.iter().enumerate() {
+            self.bvh.visit_sphere(*center, *radius, true, |body_index| {
+                let entry = &self.entries[body_index];
                 let depth = entry.body.sphere_overlap_depth(center, *radius);
                 if depth <= entry.skin_m {
-                    continue;
+                    return;
                 }
                 let excess = depth - entry.skin_m;
-                if worst.is_none_or(|current| excess > current.excess_m) {
+                if bvh::is_better_penetration(worst, excess, body_index, collider_index) {
                     worst = Some(ScenePenetration {
                         body_index,
                         depth_m: depth,
@@ -498,9 +904,69 @@ impl StaticScene {
                         collider_index,
                     });
                 }
-            }
+            });
         }
         worst
+    }
+
+    /// Populate `out` with every violation (`depth > skin_m`) across
+    /// `(body, collider)` pairs, sorted canonically by `(body_index, collider_index)`.
+    /// Zero heap allocations once `out` has capacity.
+    pub fn all_sphere_penetrations_into(
+        &self,
+        colliders: &[([f64; 3], f64)],
+        out: &mut Vec<ScenePenetration>,
+    ) {
+        out.clear();
+        if self.entries.is_empty() || colliders.is_empty() {
+            return;
+        }
+        for (collider_index, (center, radius)) in colliders.iter().enumerate() {
+            self.bvh.visit_sphere(*center, *radius, true, |body_index| {
+                let entry = &self.entries[body_index];
+                let depth = entry.body.sphere_overlap_depth(center, *radius);
+                if depth <= entry.skin_m {
+                    return;
+                }
+                out.push(ScenePenetration {
+                    body_index,
+                    depth_m: depth,
+                    excess_m: depth - entry.skin_m,
+                    role: entry.role,
+                    collider_index,
+                });
+            });
+        }
+        out.sort_unstable_by_key(|p| (p.body_index, p.collider_index));
+    }
+
+    /// Populate `out` with declaration-order candidate body indices whose tightened
+    /// bounds overlap `(center_m, radius_m)` (including flush contacts and all
+    /// unbounded half-spaces/planes). Zero heap allocations once `out` has capacity.
+    pub fn query_sphere_candidates(
+        &self,
+        center_m: [f64; 3],
+        radius_m: f64,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        self.bvh
+            .visit_sphere(center_m, radius_m, false, |idx| out.push(idx));
+        out.sort_unstable();
+    }
+
+    /// Populate `out` with declaration-order candidate body indices whose tightened
+    /// bounds overlap the closed world AABB `[min_m, max_m]` (including all
+    /// unbounded half-spaces/planes). Zero heap allocations once `out` has capacity.
+    pub fn query_aabb_candidates(
+        &self,
+        min_m: [f64; 3],
+        max_m: [f64; 3],
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        self.bvh.visit_aabb(min_m, max_m, |idx| out.push(idx));
+        out.sort_unstable();
     }
 
     /// The scene with per-body constants hoisted, for a hot scan loop.
@@ -509,6 +975,140 @@ impl StaticScene {
         self.entries.iter().map(PreparedBody::new).collect()
     }
 
+    /// The scene with both hoisted per-body constants and a covariance-aligned
+    /// top-down SAH [`SceneBvh`], for the lowest-latency rollout queries.
+    #[must_use]
+    pub fn prepare_indexed(&self) -> IndexedScene {
+        IndexedScene::from_entries(&self.entries)
+    }
+
+    /// Populate `out` with [`RayGeom`] descriptors matching `self.entries()` in
+    /// declaration order. Zero heap allocations once `out` has capacity `>= self.len()`.
+    pub fn prepare_ray_geoms_into(&self, out: &mut Vec<RayGeom<'static>>) {
+        out.clear();
+        if out.capacity() < self.entries.len() {
+            out.reserve(self.entries.len());
+        }
+        for (idx, entry) in self.entries.iter().enumerate() {
+            out.push(entry.to_ray_geom(idx));
+        }
+    }
+
+    /// Cast a shared-origin ray batch against this scene with spherical `[az, el]`
+    /// bounding-angle culling and configured [`RayOpticalPolicy`], reusing caller
+    /// scratch buffers for **zero warm heap allocations**.
+    pub fn multi_ray_into(
+        &self,
+        origin: [f64; 3],
+        directions: &[[f64; 3]],
+        options: &MultiRayOptions,
+        workspace: &mut SceneRayWorkspace,
+        out: &mut MultiRayOutput,
+    ) -> Result<(), RayBatchError> {
+        self.prepare_ray_geoms_into(&mut workspace.geoms);
+        query_ray::multi_ray(
+            &workspace.geoms,
+            origin,
+            directions,
+            options,
+            &mut workspace.ray,
+            out,
+        )
+    }
+
+    /// Convenience allocating wrapper around [`Self::multi_ray_into`].
+    pub fn multi_ray(
+        &self,
+        origin: [f64; 3],
+        directions: &[[f64; 3]],
+        options: &MultiRayOptions,
+    ) -> Result<MultiRayOutput, RayBatchError> {
+        let mut workspace = SceneRayWorkspace::with_capacity(self.entries.len());
+        let mut out = MultiRayOutput::with_capacity(directions.len(), options.field_mask);
+        self.multi_ray_into(origin, directions, options, &mut workspace, &mut out)?;
+        Ok(out)
+    }
+
+    /// Cast per-origin rays (e.g. orthographic camera bundles) against this scene,
+    /// reusing caller scratch buffers for **zero warm heap allocations**.
+    pub fn multi_ray_per_origin_into(
+        &self,
+        origins: &[[f64; 3]],
+        directions: &[[f64; 3]],
+        options: &MultiRayOptions,
+        workspace: &mut SceneRayWorkspace,
+        out: &mut MultiRayOutput,
+    ) -> Result<(), RayBatchError> {
+        self.prepare_ray_geoms_into(&mut workspace.geoms);
+        query_ray::multi_ray_per_origin(
+            &workspace.geoms,
+            origins,
+            directions,
+            options,
+            &mut workspace.ray,
+            out,
+        )
+    }
+
+    /// Unculled declaration-order reference ray batch against this scene (for
+    /// exact bit-equality checks against [`Self::multi_ray_into`]).
+    pub fn multi_ray_brute_force_into(
+        &self,
+        origin: [f64; 3],
+        directions: &[[f64; 3]],
+        options: &MultiRayOptions,
+        workspace: &mut SceneRayWorkspace,
+        out: &mut MultiRayOutput,
+    ) -> Result<(), RayBatchError> {
+        self.prepare_ray_geoms_into(&mut workspace.geoms);
+        query_ray::multi_ray_brute_force(&workspace.geoms, origin, directions, options, out)
+    }
+}
+
+/// Diagnostic allocation fingerprint for [`SceneRayWorkspace`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneRayWorkspaceFingerprint {
+    /// `(ptr, capacity)` of the flattened `RayGeom` scratch vector.
+    pub geoms: (usize, usize),
+    /// Allocation fingerprint of the inner [`MultiRayWorkspace`].
+    pub ray: WorkspaceAllocFingerprint,
+}
+
+/// Caller-owned reusable scratch workspace for [`StaticScene::multi_ray_into`]
+/// and [`StaticScene::multi_ray_per_origin_into`].
+#[derive(Clone, Debug, Default)]
+pub struct SceneRayWorkspace {
+    geoms: Vec<RayGeom<'static>>,
+    ray: MultiRayWorkspace,
+}
+
+impl SceneRayWorkspace {
+    /// Pre-allocate scratch capacity for `max_bodies` static scene bodies.
+    #[must_use]
+    pub fn with_capacity(max_bodies: usize) -> Self {
+        Self {
+            geoms: Vec::with_capacity(max_bodies),
+            ray: MultiRayWorkspace::with_capacity(max_bodies),
+        }
+    }
+
+    /// Borrow the inner [`MultiRayWorkspace`] (e.g. to inspect `geom_bounds()`
+    /// and `active_geom_count()` after a query).
+    #[inline]
+    #[must_use]
+    pub const fn ray_workspace(&self) -> &MultiRayWorkspace {
+        &self.ray
+    }
+
+    /// Allocation pointer/capacity snapshot for zero-allocation regression checks.
+    #[inline]
+    #[must_use]
+    pub fn allocation_fingerprint(&self) -> SceneRayWorkspaceFingerprint {
+        SceneRayWorkspaceFingerprint {
+            geoms: (self.geoms.as_ptr() as usize, self.geoms.capacity()),
+            ray: self.ray.allocation_fingerprint(),
+        }
+    }
 }
 
 #[cfg(test)]

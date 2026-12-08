@@ -24,7 +24,10 @@
 use super::super::causal::{
     CausalExteriorLoad, CausalInteriorTime, CausalTimeError, CausalTimeLimits,
 };
-use super::{GasState, HelmholtzFe, RadiationBudget, RadiationError, bind_openings, poll};
+use super::{
+    GasState, HelmholtzFe, OpeningGeometry, OpeningProjection, RadiationBudget, RadiationError,
+    bind_opening_geometry, poll,
+};
 use fs_bem::helmholtz::Medium;
 use fs_bem::helmholtz::aperture::{ApertureImpedance, ApertureRoute, aperture_impedance};
 use fs_bem::panel3d::SpherePanels;
@@ -179,17 +182,92 @@ impl<'f, 'c> BoundCausalRadiation<'f, 'c> {
         load_limits: MimoLoadLimits,
         gate: &CancelGate,
     ) -> Result<Self, CausalRadiationError> {
+        Self::build(
+            fe,
+            ports,
+            exterior_ports,
+            surface,
+            gas,
+            quadrature_order,
+            spatial_budget,
+            OpeningGeometry::Planar,
+            route,
+            options,
+            duration_s,
+            load_limits,
+            gate,
+        )
+    }
+
+    /// Bind independent FE and BEM triangulations using the same physical
+    /// aperture charts as the sparse harmonic closure. The signed velocity
+    /// transfer defines the BEM load, and the original FE profiles define
+    /// the time-domain velocity and force coordinates in m/s and N.
+    ///
+    /// The charts are required in `exterior_ports` order. Source-band,
+    /// causality, validation and passivity admission follow [`Self::new`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_projected(
+        fe: &'f HelmholtzFe<'c>,
+        ports: &[BoundaryMode],
+        exterior_ports: &[usize],
+        surface: &SpherePanels,
+        gas: &GasState,
+        quadrature_order: usize,
+        spatial_budget: RadiationBudget,
+        projection: OpeningProjection<'_>,
+        route: &ApertureRoute,
+        options: RadiationRealizationOptions,
+        duration_s: f64,
+        load_limits: MimoLoadLimits,
+        gate: &CancelGate,
+    ) -> Result<Self, CausalRadiationError> {
+        Self::build(
+            fe,
+            ports,
+            exterior_ports,
+            surface,
+            gas,
+            quadrature_order,
+            spatial_budget,
+            OpeningGeometry::Projected(projection),
+            route,
+            options,
+            duration_s,
+            load_limits,
+            gate,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        fe: &'f HelmholtzFe<'c>,
+        ports: &[BoundaryMode],
+        exterior_ports: &[usize],
+        surface: &SpherePanels,
+        gas: &GasState,
+        quadrature_order: usize,
+        spatial_budget: RadiationBudget,
+        geometry: OpeningGeometry<'_>,
+        route: &ApertureRoute,
+        options: RadiationRealizationOptions,
+        duration_s: f64,
+        load_limits: MimoLoadLimits,
+        gate: &CancelGate,
+    ) -> Result<Self, CausalRadiationError> {
         poll(gate)?;
         // Reject oversized fitting/sample work before any BEM solve or bank.
         let (omega, validation_omega) =
             admit(&options, exterior_ports.len(), duration_s, load_limits)?;
-        let (_, apertures) = bind_openings(
+        let (_, apertures) = bind_opening_geometry(
             fe,
             ports,
             exterior_ports,
             surface,
             gas,
             spatial_budget,
+            super::MAX_PORT_MODES,
+            geometry,
             gate,
         )?;
         let field = HeterogeneousHelmholtzFe::new::<AcousticFeError>(

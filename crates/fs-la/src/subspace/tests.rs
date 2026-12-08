@@ -179,6 +179,29 @@ fn source_range_loss_is_refused_instead_of_erasing_work() {
 }
 
 #[test]
+fn complete_mass_basis_preserves_kinetic_energy_and_port_work() {
+    let mass = [4.0, 2.0, 2.0, 5.0];
+    let lift = LinearSubspace::mass_normalized(&mass, 2, 2, 1e-14, || false).unwrap();
+    assert_eq!(lift.basis(), &[0.5, -0.25, 0.0, 0.5]);
+    assert_eq!(
+        lift.symmetric_congruence(&mass, || false).unwrap(),
+        [1.0, 0.0, 0.0, 1.0]
+    );
+    assert_eq!(lift.maximum_orthogonality_error(), 0.0);
+    let physical_effort = [4.0, 1.0];
+    let velocity = lift.lift(&[2.0, -1.0], || false).unwrap();
+    let effort = lift.project(&physical_effort, || false).unwrap();
+    assert_eq!(2.0 * effort[0] - effort[1], 4.0 * velocity[0] + velocity[1]);
+    assert!(LinearSubspace::mass_normalized(&[1.0, 2.0, 2.0, 1.0], 2, 2, 1e-14, || false).is_err());
+    assert!(LinearSubspace::mass_normalized(&[4.0, 0.0, 2.0, 5.0], 2, 2, 1e-14, || false).is_err());
+    assert!(LinearSubspace::mass_normalized(&mass, 2, 1, 1e-14, || false).is_err());
+    assert_eq!(
+        LinearSubspace::mass_normalized(&mass, 2, 2, 1e-14, || true),
+        Err(SubspaceError::Cancelled)
+    );
+}
+
+#[test]
 fn explicit_dimension_and_cancellation_bounds_publish_no_partial_map() {
     let mut cap = controls();
     cap.maximum_dimension = 1;

@@ -338,6 +338,7 @@ fn reference_project() -> ProjectSpec {
             kind: "scalar".to_string(),
             region: None,
         }]),
+        scenario_assembly: None,
     }
 }
 
@@ -3647,4 +3648,140 @@ fn g0_v16_migration_preserves_volume_storage_and_refuses_hidden_coatings() {
     assert!(receipt.verifies(old.as_bytes(), current.as_bytes()));
     let hidden = down(&print_sexpr(&coated_transient_project()).unwrap());
     assert_eq!(parse_sexpr_migrating(&hidden).unwrap_err().code, "fsim-migration-payload");
+}
+
+fn scenario_assembly_project() -> ProjectSpec {
+    use fs_project::{
+        ProjectConfigurationState, ProjectNoteBinding, ProjectParameterAssignment,
+        ProjectPerformanceSection, ScenarioAssemblySection,
+    };
+    use fs_qty::Dims;
+    use fs_scenario::assembly::ReferenceState;
+
+    // Minimal valid SMF format-0 with tempo (500_000 us/quarter) + 1 note on/off ch 0 note 60 vel 80.
+    let smf: [u8; 41] = [
+        b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        b'M', b'T', b'r', b'k', 0, 0, 0, 19,
+        0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
+        0x00, 0x90, 60, 80,
+        0x60, 0x80, 60, 0,
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+    let midi_hex: String = smf.iter().map(|b| format!("{b:02x}")).collect();
+    let prior_hex = fs_blake3::hash_bytes(b"v18-test-prior").to_hex();
+
+    let mut spec = reference_project();
+    spec.scenario_assembly = Some(ScenarioAssemblySection {
+        reference_state: ReferenceState::Assembled,
+        gravity: [
+            QtyAny::new(0.0, fs_project::spec::ACCELERATION_DIMS),
+            QtyAny::new(0.0, fs_project::spec::ACCELERATION_DIMS),
+            QtyAny::new(-9.806_65, fs_project::spec::ACCELERATION_DIMS),
+        ],
+        ambient_temperature: QtyAny::new(293.15, fs_project::spec::dims::TEMPERATURE),
+        ambient_pressure: QtyAny::new(101_325.0, fs_project::spec::dims::PRESSURE),
+        relative_humidity: Some(QtyAny::dimensionless(0.45)),
+        fluid_medium: Some("dry-air".to_string()),
+        configurations: vec![ProjectConfigurationState {
+            name: "nominal-load".to_string(),
+            rationale: "baseline declared operating state".to_string(),
+            assignments: vec![ProjectParameterAssignment {
+                entity: "board".to_string(),
+                parameter: "open_fraction".to_string(),
+                value: QtyAny::new(0.5, Dims::NONE),
+            }],
+        }],
+        performance: Some(ProjectPerformanceSection {
+            source: "v18-test-chart".to_string(),
+            control_rate_hz: 100,
+            observation_prior: prior_hex,
+            midi_hex,
+            note_bindings: vec![ProjectNoteBinding {
+                channel: 0,
+                note: 60,
+                configuration: "nominal-load".to_string(),
+            }],
+        }),
+    });
+    spec
+}
+
+#[test]
+fn g0_v18_scenario_assembly_and_performance_round_trip_and_lower() {
+    let spec = scenario_assembly_project();
+    assert!(spec.validate().is_empty(), "violations: {:?}", spec.validate());
+
+    // Canonical s-expression and isomorphic JSON round trips share exact canonical bytes.
+    let sexpr = print_sexpr(&spec).expect("v18 sexpr");
+    assert!(sexpr.contains("(scenario-assembly :reference-state \"assembled\""));
+    let parsed_sexpr = parse_sexpr(&sexpr).expect("parse v18 sexpr");
+    assert_eq!(parsed_sexpr.spec, spec);
+    let json = print_json(&spec).expect("v18 json");
+    let parsed_json = parse_json(&json).expect("parse v18 json");
+    assert_eq!(parsed_json.spec, spec);
+    assert_eq!(parsed_json.canonical, parsed_sexpr.canonical);
+    assert_eq!(parsed_json.canonical, sexpr);
+
+    // Lowering produces valid Scenario + AssemblyInput + frozen v2 AssemblyDescription + Performance.
+    let lowered = spec
+        .lower_to_scenario_assembly()
+        .expect("lower v18 scenario-assembly");
+    assert!(lowered.scenario.validate().is_empty());
+    assert_eq!(
+        lowered.scenario.environment.fluid_medium.as_deref(),
+        Some("dry-air")
+    );
+    assert_eq!(lowered.assembly_input.configurations.len(), 1);
+    let asm_bytes = lowered
+        .assembly_description
+        .to_bytes(fs_scenario::assembly::DEFAULT_ASSEMBLY_BUDGET)
+        .expect("v2 assembly bytes");
+    let asm_roundtrip = fs_scenario::assembly::AssemblyDescription::from_bytes(
+        &asm_bytes,
+        &lowered.scenario,
+        fs_scenario::assembly::DEFAULT_ASSEMBLY_BUDGET,
+    )
+    .expect("round-trip lowered v2 assembly");
+    assert_eq!(asm_roundtrip, lowered.assembly_description);
+    let perf = lowered.performance.expect("lowered performance");
+    assert_eq!(
+        perf.description_hash(),
+        lowered
+            .assembly_description
+            .content_hash(fs_scenario::assembly::DEFAULT_ASSEMBLY_BUDGET)
+            .unwrap()
+    );
+}
+
+#[test]
+fn g0_v17_migration_preserves_thermal_projects_and_refuses_hidden_scenario_assembly() {
+    let historical = reference_project();
+    let current = print_sexpr(&historical).unwrap();
+    let down = |text: &str| {
+        text.replacen(
+            &format!("(fsim-project :version {FSIM_VERSION}"),
+            "(fsim-project :version 17",
+            1,
+        )
+        .replacen(
+            &format!("(versions :schema {FSIM_VERSION}"),
+            "(versions :schema 17",
+            1,
+        )
+    };
+    let old = down(&current);
+    let migrated = parse_sexpr_migrating(&old).unwrap();
+    assert_eq!(migrated.decoded.spec, historical);
+    let receipt = migrated.migration.unwrap();
+    assert_eq!(
+        (receipt.source_version, receipt.target_version),
+        (17, FSIM_VERSION)
+    );
+    assert_eq!(receipt.rule.label(), "scenario-assembly-v18");
+    assert!(receipt.verifies(old.as_bytes(), current.as_bytes()));
+    let hidden = down(&print_sexpr(&scenario_assembly_project()).unwrap());
+    assert_eq!(
+        parse_sexpr_migrating(&hidden).unwrap_err().code,
+        "fsim-migration-payload"
+    );
 }

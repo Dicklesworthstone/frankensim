@@ -17,6 +17,7 @@ fs-exec = { path = "../fs-exec" }
 fs-geom = { path = "../fs-geom" }
 fs-math = { path = "../fs-math" }
 fs-obs = { path = "../fs-obs" }
+fs-qty = { path = "../fs-qty" }
 fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-rep-sdf = { path = "../fs-rep-sdf" }
 

@@ -124,6 +124,9 @@ pub struct ModalBank {
     half_mass: Vec<f64>,
     /// Precomputed `participation[k] / mass[k]` for fast single-port free-mode steps.
     phi0_inv_mass: Vec<f64>,
+    /// Precomputed `sum_k participation[k]^2 / mass[k]` for O(M) single-pass
+    /// read-only residual evaluation on single-port free-mode banks.
+    free_compliance_0: f64,
     stiffness: Vec<f64>,
     damping: Vec<f64>,
     /// Row-major `P x M` participation matrix: row `p` is `&participation[p * M..(p + 1) * M]`.
@@ -228,6 +231,15 @@ impl ModalBank {
         } else {
             Vec::new()
         };
+        let free_compliance_0 = if port_count == 1 && all_free {
+            participation
+                .iter()
+                .zip(&phi0_inv_mass)
+                .map(|(&p, &pim)| p * pim)
+                .sum()
+        } else {
+            0.0
+        };
         let mut ports = Vec::with_capacity(port_count + usize::from(has_heat));
         for idx in 0..port_count {
             ports.push(port(&format!("p{idx}"), Some(kind), PortRole::EffortIn));
@@ -243,6 +255,7 @@ impl ModalBank {
             mass,
             half_mass,
             phi0_inv_mass,
+            free_compliance_0,
             stiffness,
             damping,
             participation,
@@ -464,26 +477,27 @@ impl Component for ModalBank {
         if self.all_free {
             let (mut e0, mut e1, mut e2, mut e3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
             let (mut q0, mut q1, mut q2, mut q3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-            let chunks = m / 4;
-            let main_len = chunks * 4;
-            for c in 0..chunks {
-                let i = c * 4;
+            let main_len = m & !3;
+            let mut i = 0_usize;
+            while i < main_len {
                 let (v0, v1, v2, v3) = (vel[i], vel[i + 1], vel[i + 2], vel[i + 3]);
-                e0 += half_mass[i] * v0 * v0;
-                e1 += half_mass[i + 1] * v1 * v1;
-                e2 += half_mass[i + 2] * v2 * v2;
-                e3 += half_mass[i + 3] * v3 * v3;
+                e0 += half_mass[i] * (v0 * v0);
+                e1 += half_mass[i + 1] * (v1 * v1);
+                e2 += half_mass[i + 2] * (v2 * v2);
+                e3 += half_mass[i + 3] * (v3 * v3);
                 q0 += disp[i];
                 q1 += disp[i + 1];
                 q2 += disp[i + 2];
                 q3 += disp[i + 3];
+                i += 4;
             }
             total = (e0 + e1) + (e2 + e3);
             let mut q_check = (q0 + q1) + (q2 + q3);
-            for k in main_len..m {
-                let v = vel[k];
-                total += half_mass[k] * v * v;
-                q_check += disp[k];
+            while i < m {
+                let v = vel[i];
+                total += half_mass[i] * (v * v);
+                q_check += disp[i];
+                i += 1;
             }
             if !q_check.is_finite() {
                 self.check_state(state)?;
@@ -568,71 +582,53 @@ impl Component for ModalBank {
             let phi0 = &self.participation[..m];
             let phi_im = &self.phi0_inv_mass[..m];
             let half_mass = &self.half_mass[..m];
-            let (mut u0_0, mut u0_1, mut u0_2, mut u0_3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-            let (mut ke_0, mut ke_1, mut ke_2, mut ke_3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-            let (mut q_0, mut q_1, mut q_2, mut q_3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-            let chunks = m / 4;
-            let main_len = chunks * 4;
-            for c in 0..chunks {
-                let i = c * 4;
-                let (v0_0, v0_1, v0_2, v0_3) =
-                    (old_v[i], old_v[i + 1], old_v[i + 2], old_v[i + 3]);
-                let (q0_0, q0_1, q0_2, q0_3) =
-                    (old_q[i], old_q[i + 1], old_q[i + 2], old_q[i + 3]);
-                let (pim_0, pim_1, pim_2, pim_3) =
-                    (phi_im[i], phi_im[i + 1], phi_im[i + 2], phi_im[i + 3]);
-
-                let vm_0 = v0_0 + half_dt_e0 * pim_0;
-                let vm_1 = v0_1 + half_dt_e0 * pim_1;
-                let vm_2 = v0_2 + half_dt_e0 * pim_2;
-                let vm_3 = v0_3 + half_dt_e0 * pim_3;
-
-                let v1_0 = v0_0 + dt_e0 * pim_0;
-                let v1_1 = v0_1 + dt_e0 * pim_1;
-                let v1_2 = v0_2 + dt_e0 * pim_2;
-                let v1_3 = v0_3 + dt_e0 * pim_3;
-
-                new_v[i] = v1_0;
-                new_v[i + 1] = v1_1;
-                new_v[i + 2] = v1_2;
-                new_v[i + 3] = v1_3;
-
-                new_q[i] = q0_0 + dt_s * vm_0;
-                new_q[i + 1] = q0_1 + dt_s * vm_1;
-                new_q[i + 2] = q0_2 + dt_s * vm_2;
-                new_q[i + 3] = q0_3 + dt_s * vm_3;
-
-                u0_0 += phi0[i] * vm_0;
-                u0_1 += phi0[i + 1] * vm_1;
-                u0_2 += phi0[i + 2] * vm_2;
-                u0_3 += phi0[i + 3] * vm_3;
-
-                ke_0 += half_mass[i] * (v0_0 * v0_0 + v1_0 * v1_0);
-                ke_1 += half_mass[i + 1] * (v0_1 * v0_1 + v1_1 * v1_1);
-                ke_2 += half_mass[i + 2] * (v0_2 * v0_2 + v1_2 * v1_2);
-                ke_3 += half_mass[i + 3] * (v0_3 * v0_3 + v1_3 * v1_3);
-
-                q_0 += q0_0;
-                q_1 += q0_1;
-                q_2 += q0_2;
-                q_3 += q0_3;
-            }
-            let mut u0 = (u0_0 + u0_1) + (u0_2 + u0_3);
-            let mut ke_scale = (ke_0 + ke_1) + (ke_2 + ke_3);
-            let mut q_check = (q_0 + q_1) + (q_2 + q_3);
-            for k in main_len..m {
-                let q0 = old_q[k];
+            // Pass 1: pure elementwise state advance (5 slices, zero reductions)
+            // so LLVM auto-vectorizes with contiguous NEON ldp/fmla.2d/stp and
+            // zero stack spills.
+            for k in 0..m {
                 let v0 = old_v[k];
                 let pim = phi_im[k];
-                let v_mid = v0 + half_dt_e0 * pim;
-                let v1 = v0 + dt_e0 * pim;
-                new_v[k] = v1;
-                new_q[k] = q0 + dt_s * v_mid;
-                u0 += phi0[k] * v_mid;
-                ke_scale += half_mass[k] * (v0 * v0 + v1 * v1);
-                q_check += q0;
+                let vm = v0 + half_dt_e0 * pim;
+                new_v[k] = v0 + dt_e0 * pim;
+                new_q[k] = old_q[k] + dt_s * vm;
             }
-            if !(u0.is_finite() && ke_scale.is_finite() && q_check.is_finite()) {
+            // Pass 2: 4-wide unrolled L1-resident reductions for u0, ke_old,
+            // and q finiteness. Because KE_new = KE_old + stored_change,
+            // 2 * KE_old + 2 * |stored_change| bounds KE_old + KE_new + |stored_change|
+            // without reloading `new_v` or squaring `v1`.
+            let (mut d0, mut d1, mut d2, mut d3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut ke0, mut ke1, mut ke2, mut ke3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut q0, mut q1, mut q2, mut q3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let main_len = m & !3;
+            let mut i = 0_usize;
+            while i < main_len {
+                let (v0a, v0b, v0c, v0d) = (old_v[i], old_v[i + 1], old_v[i + 2], old_v[i + 3]);
+                d0 += phi0[i] * v0a;
+                d1 += phi0[i + 1] * v0b;
+                d2 += phi0[i + 2] * v0c;
+                d3 += phi0[i + 3] * v0d;
+                ke0 += half_mass[i] * (v0a * v0a);
+                ke1 += half_mass[i + 1] * (v0b * v0b);
+                ke2 += half_mass[i + 2] * (v0c * v0c);
+                ke3 += half_mass[i + 3] * (v0d * v0d);
+                q0 += old_q[i];
+                q1 += old_q[i + 1];
+                q2 += old_q[i + 2];
+                q3 += old_q[i + 3];
+                i += 4;
+            }
+            let mut dot = (d0 + d1) + (d2 + d3);
+            let mut ke_old = (ke0 + ke1) + (ke2 + ke3);
+            let mut q_check = (q0 + q1) + (q2 + q3);
+            while i < m {
+                let v0 = old_v[i];
+                dot += phi0[i] * v0;
+                ke_old += half_mass[i] * (v0 * v0);
+                q_check += old_q[i];
+                i += 1;
+            }
+            let u0 = dot + half_dt_e0 * self.free_compliance_0;
+            if !(u0.is_finite() && ke_old.is_finite() && q_check.is_finite()) {
                 self.check_state(old)?;
                 return Err(ElementError::Parameter {
                     name: "modal_bank_step",
@@ -641,7 +637,7 @@ impl Component for ModalBank {
             }
             outputs[0] = u0;
             let stored_change = dt_e0 * u0;
-            let energy_scale = ke_scale + stored_change.abs();
+            let energy_scale = 2.0 * (ke_old + stored_change.abs());
             return Ok(Proposal::Step(Receipt {
                 stored_change_j: stored_change,
                 dissipated_j: 0.0,
@@ -952,18 +948,106 @@ impl StageResidual for ModalBank {
         cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
         cx.checkpoint()?;
-        self.check_state(old)?;
         let _kelvin = self.check_inputs(dt_s, inputs)?;
+        let m = self.mode_count;
+        let p = self.port_count;
+        if old.displacement.len() != m || old.velocity.len() != m {
+            return Err(ElementError::Parameter {
+                name: "modal_bank_state_len",
+                value: old.displacement.len() as f64,
+            });
+        }
         if outputs.len() != self.ports.len() {
             return Err(ElementError::Parameter {
                 name: "outputs_len",
                 value: outputs.len() as f64,
             });
         }
-        let m = self.mode_count;
-        let p = self.port_count;
+
+        let old_q = &old.displacement[..m];
+        let old_v = &old.velocity[..m];
+
+        // Ultra-fast read-only 4-wide SIMD dot product for single-port free modes:
+        // u0 = sum_k phi_k * v0_k + (0.5 * dt_s * e0) * sum_k(phi_k^2 / m_k).
+        // Zero state writes, zero divisions, validates all q/v finiteness in one sweep.
+        if p == 1 && self.all_free {
+            let e0 = inputs[0];
+            let phi0 = &self.participation[..m];
+            let (mut d0, mut d1, mut d2, mut d3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut q0, mut q1, mut q2, mut q3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let main_len = m & !3;
+            let mut i = 0_usize;
+            while i < main_len {
+                d0 += phi0[i] * old_v[i];
+                d1 += phi0[i + 1] * old_v[i + 1];
+                d2 += phi0[i + 2] * old_v[i + 2];
+                d3 += phi0[i + 3] * old_v[i + 3];
+                q0 += old_q[i];
+                q1 += old_q[i + 1];
+                q2 += old_q[i + 2];
+                q3 += old_q[i + 3];
+                i += 4;
+            }
+            let mut dot = (d0 + d1) + (d2 + d3);
+            let mut q_check = (q0 + q1) + (q2 + q3);
+            while i < m {
+                dot += phi0[i] * old_v[i];
+                q_check += old_q[i];
+                i += 1;
+            }
+            let u0 = dot + (0.5 * dt_s * e0) * self.free_compliance_0;
+            if !(u0.is_finite() && q_check.is_finite()) {
+                self.check_state(old)?;
+                return Err(ElementError::Parameter {
+                    name: "modal_bank_residual",
+                    value: u0,
+                });
+            }
+            outputs[0] = u0;
+            return Ok(());
+        }
+
         let two_over_dt = 2.0 / dt_s;
         let half_dt = 0.5 * dt_s;
+        let mass = &self.mass[..m];
+        let stiffness = &self.stiffness[..m];
+        let damping = &self.damping[..m];
+        let mut finite_acc = 0.0_f64;
+
+        if p == 1 {
+            let e0 = inputs[0];
+            let phi0 = &self.participation[..m];
+            let mut u0 = 0.0_f64;
+            let mut dissipated = 0.0_f64;
+            for k in 0..m {
+                let mk = mass[k];
+                let kk = stiffness[k];
+                let ck = damping[k];
+                let qk = old_q[k];
+                let vk = old_v[k];
+                let pk = phi0[k];
+                let a = two_over_dt * mk + ck + half_dt * kk;
+                let v_mid = (pk * e0 + two_over_dt * mk * vk - kk * qk) / a;
+                u0 += pk * v_mid;
+                if self.has_heat {
+                    dissipated += ck * v_mid * v_mid * dt_s;
+                }
+                finite_acc += qk + vk;
+            }
+            if !finite_acc.is_finite() || !u0.is_finite() || !dissipated.is_finite() {
+                self.check_state(old)?;
+                return Err(ElementError::Parameter {
+                    name: "modal_bank_residual",
+                    value: u0,
+                });
+            }
+            outputs[0] = u0;
+            if self.has_heat {
+                outputs[1] = -dissipated / dt_s;
+            }
+            return Ok(());
+        }
+
         outputs[..p].fill(0.0);
         let mut dissipated = 0.0_f64;
         for k in 0..m {
@@ -971,17 +1055,30 @@ impl StageResidual for ModalBank {
             for port_idx in 0..p {
                 fk += self.participation[port_idx * m + k] * inputs[port_idx];
             }
-            let mk = self.mass[k];
-            let kk = self.stiffness[k];
-            let ck = self.damping[k];
+            let mk = mass[k];
+            let kk = stiffness[k];
+            let ck = damping[k];
+            let qk = old_q[k];
+            let vk = old_v[k];
             let a = two_over_dt * mk + ck + half_dt * kk;
-            let v_mid = (fk + two_over_dt * mk * old.velocity[k] - kk * old.displacement[k]) / a;
+            let v_mid = (fk + two_over_dt * mk * vk - kk * qk) / a;
             for port_idx in 0..p {
                 outputs[port_idx] += self.participation[port_idx * m + k] * v_mid;
             }
             if self.has_heat {
                 dissipated += ck * v_mid * v_mid * dt_s;
             }
+            finite_acc += qk + vk;
+        }
+        if !finite_acc.is_finite()
+            || !dissipated.is_finite()
+            || !outputs[..p].iter().all(|v| v.is_finite())
+        {
+            self.check_state(old)?;
+            return Err(ElementError::Parameter {
+                name: "modal_bank_residual",
+                value: dissipated,
+            });
         }
         if self.has_heat {
             outputs[p] = -dissipated / dt_s;
@@ -1030,46 +1127,171 @@ impl StageResidual for ModalBank {
         cx: &Cx<'_>,
     ) -> Result<Receipt, ElementError> {
         cx.checkpoint()?;
-        self.check_state(old)?;
         let kelvin = self.check_inputs(dt_s, inputs)?;
         let m = self.mode_count;
         let p = self.port_count;
+        if old.displacement.len() != m || old.velocity.len() != m {
+            return Err(ElementError::Parameter {
+                name: "modal_bank_state_len",
+                value: old.displacement.len() as f64,
+            });
+        }
         if new.displacement.len() != m {
             new.displacement.resize(m, 0.0);
         }
         if new.velocity.len() != m {
             new.velocity.resize(m, 0.0);
         }
+
+        let old_q = &old.displacement[..m];
+        let old_v = &old.velocity[..m];
+        let new_q = &mut new.displacement[..m];
+        let new_v = &mut new.velocity[..m];
+
+        if p == 1 && self.all_free {
+            let e0 = inputs[0];
+            let dt_e0 = dt_s * e0;
+            let half_dt_e0 = 0.5 * dt_e0;
+            let phi0 = &self.participation[..m];
+            let phi_im = &self.phi0_inv_mass[..m];
+            let half_mass = &self.half_mass[..m];
+            // Pass 1: pure elementwise state advance (5 slices, zero reductions)
+            // so LLVM auto-vectorizes with contiguous NEON ldp/fmla.2d/stp and
+            // zero stack spills.
+            for k in 0..m {
+                let v0 = old_v[k];
+                let pim = phi_im[k];
+                let vm = v0 + half_dt_e0 * pim;
+                new_v[k] = v0 + dt_e0 * pim;
+                new_q[k] = old_q[k] + dt_s * vm;
+            }
+            // Pass 2: 4-wide unrolled L1-resident reductions for u0, ke_old,
+            // and q finiteness (matching `propose`).
+            let (mut d0, mut d1, mut d2, mut d3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut ke0, mut ke1, mut ke2, mut ke3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut q0, mut q1, mut q2, mut q3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            let main_len = m & !3;
+            let mut i = 0_usize;
+            while i < main_len {
+                let (v0a, v0b, v0c, v0d) = (old_v[i], old_v[i + 1], old_v[i + 2], old_v[i + 3]);
+                d0 += phi0[i] * v0a;
+                d1 += phi0[i + 1] * v0b;
+                d2 += phi0[i + 2] * v0c;
+                d3 += phi0[i + 3] * v0d;
+                ke0 += half_mass[i] * (v0a * v0a);
+                ke1 += half_mass[i + 1] * (v0b * v0b);
+                ke2 += half_mass[i + 2] * (v0c * v0c);
+                ke3 += half_mass[i + 3] * (v0d * v0d);
+                q0 += old_q[i];
+                q1 += old_q[i + 1];
+                q2 += old_q[i + 2];
+                q3 += old_q[i + 3];
+                i += 4;
+            }
+            let mut dot = (d0 + d1) + (d2 + d3);
+            let mut ke_old = (ke0 + ke1) + (ke2 + ke3);
+            let mut q_check = (q0 + q1) + (q2 + q3);
+            while i < m {
+                let v0 = old_v[i];
+                dot += phi0[i] * v0;
+                ke_old += half_mass[i] * (v0 * v0);
+                q_check += old_q[i];
+                i += 1;
+            }
+            let u0 = dot + half_dt_e0 * self.free_compliance_0;
+            if !(u0.is_finite() && ke_old.is_finite() && q_check.is_finite()) {
+                self.check_state(old)?;
+                return Err(ElementError::Parameter {
+                    name: "modal_bank_step",
+                    value: u0,
+                });
+            }
+            let stored_change = dt_e0 * u0;
+            let energy_scale = 2.0 * (ke_old + stored_change.abs());
+            return Ok(Receipt {
+                stored_change_j: stored_change,
+                dissipated_j: 0.0,
+                numerical_loss_j: 0.0,
+                entropy_generated_j_per_k: 0.0,
+                energy_tolerance_j: 64.0 * f64::EPSILON * energy_scale,
+                residual: 0.0,
+                tolerance: 0.0,
+            });
+        }
+
         let two_over_dt = 2.0 / dt_s;
         let half_dt = 0.5 * dt_s;
+        let mass = &self.mass[..m];
+        let stiffness = &self.stiffness[..m];
+        let damping = &self.damping[..m];
         let mut stored_change = 0.0_f64;
         let mut dissipated = 0.0_f64;
         let mut energy_scale = 0.0_f64;
-        for k in 0..m {
-            let mut fk = 0.0_f64;
-            for port_idx in 0..p {
-                fk += self.participation[port_idx * m + k] * inputs[port_idx];
+        let mut finite_acc = 0.0_f64;
+        if p == 1 {
+            let e0 = inputs[0];
+            let phi0 = &self.participation[..m];
+            for k in 0..m {
+                let mk = mass[k];
+                let kk = stiffness[k];
+                let ck = damping[k];
+                let q0 = old_q[k];
+                let v0 = old_v[k];
+                let fk = phi0[k] * e0;
+                let a = two_over_dt * mk + ck + half_dt * kk;
+                let v_mid = (fk + two_over_dt * mk * v0 - kk * q0) / a;
+                let v1 = 2.0 * v_mid - v0;
+                let q1 = q0 + dt_s * v_mid;
+                new_q[k] = q1;
+                new_v[k] = v1;
+                stored_change += mk * (v1 - v0) * v_mid + kk * (q1 - q0) * (0.5 * (q0 + q1));
+                let diss_k = ck * v_mid * v_mid * dt_s;
+                dissipated += diss_k;
+                energy_scale += 0.5 * mk * (v0 * v0 + v1 * v1)
+                    + 0.5 * kk * (q0 * q0 + q1 * q1)
+                    + (fk * v_mid * dt_s).abs()
+                    + diss_k;
+                finite_acc += q0 + v0;
             }
-            let mk = self.mass[k];
-            let kk = self.stiffness[k];
-            let ck = self.damping[k];
-            let q0 = old.displacement[k];
-            let v0 = old.velocity[k];
-            let a = two_over_dt * mk + ck + half_dt * kk;
-            let v_mid = (fk + two_over_dt * mk * v0 - kk * q0) / a;
-            let v1 = 2.0 * v_mid - v0;
-            let q1 = q0 + dt_s * v_mid;
-            new.displacement[k] = q1;
-            new.velocity[k] = v1;
-            stored_change += mk * (v1 - v0) * v_mid + kk * (q1 - q0) * (0.5 * (q0 + q1));
-            let diss_k = ck * v_mid * v_mid * dt_s;
-            dissipated += diss_k;
-            energy_scale += 0.5 * mk * (v0 * v0 + v1 * v1)
-                + 0.5 * kk * (q0 * q0 + q1 * q1)
-                + (fk * v_mid * dt_s).abs()
-                + diss_k;
+        } else {
+            for k in 0..m {
+                let mut fk = 0.0_f64;
+                for port_idx in 0..p {
+                    fk += self.participation[port_idx * m + k] * inputs[port_idx];
+                }
+                let mk = mass[k];
+                let kk = stiffness[k];
+                let ck = damping[k];
+                let q0 = old_q[k];
+                let v0 = old_v[k];
+                let a = two_over_dt * mk + ck + half_dt * kk;
+                let v_mid = (fk + two_over_dt * mk * v0 - kk * q0) / a;
+                let v1 = 2.0 * v_mid - v0;
+                let q1 = q0 + dt_s * v_mid;
+                new_q[k] = q1;
+                new_v[k] = v1;
+                stored_change += mk * (v1 - v0) * v_mid + kk * (q1 - q0) * (0.5 * (q0 + q1));
+                let diss_k = ck * v_mid * v_mid * dt_s;
+                dissipated += diss_k;
+                energy_scale += 0.5 * mk * (v0 * v0 + v1 * v1)
+                    + 0.5 * kk * (q0 * q0 + q1 * q1)
+                    + (fk * v_mid * dt_s).abs()
+                    + diss_k;
+                finite_acc += q0 + v0;
+            }
         }
         let entropy_generated_j_per_k = kelvin.map_or(0.0, |t_k| dissipated / t_k);
+        if !finite_acc.is_finite()
+            || !stored_change.is_finite()
+            || !dissipated.is_finite()
+            || !entropy_generated_j_per_k.is_finite()
+        {
+            self.check_state(old)?;
+            return Err(ElementError::Parameter {
+                name: "modal_bank_step",
+                value: stored_change,
+            });
+        }
         Ok(Receipt {
             stored_change_j: stored_change,
             dissipated_j: dissipated,

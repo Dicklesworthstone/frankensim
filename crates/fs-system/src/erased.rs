@@ -128,6 +128,16 @@ impl fmt::Debug for OwnerError {
     }
 }
 
+/// Allocation-free outcome of a finite-difference proposal probe where the
+/// caller only inspects whether the component took the step, asked to shorten,
+/// or refused (discarding the concrete error value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeStep {
+    Step,
+    Shorten,
+    Refused,
+}
+
 /// Object-safe view of a component.
 pub(crate) trait Node {
     fn ports(&self) -> &[PortSpec];
@@ -147,6 +157,13 @@ pub(crate) trait Node {
     fn stored_energy_j(&self, state: &dyn Any) -> Result<f64, OwnerError>;
     fn stored_mass_kg(&self, state: &dyn Any) -> Result<Option<f64>, OwnerError>;
     fn stored_entropy_j_per_k(&self, state: &dyn Any) -> Result<Option<f64>, OwnerError>;
+    /// Measure candidate stored energy and `(old, new)` stored entropy in one
+    /// erased dispatch (sharing the concrete `C::State` downcasts).
+    fn audit_measures(
+        &self,
+        old: &dyn Any,
+        new: &dyn Any,
+    ) -> Result<(f64, Option<f64>, Option<f64>), OwnerError>;
     fn stored_carried_quantity(
         &self,
         state: &dyn Any,
@@ -154,6 +171,12 @@ pub(crate) trait Node {
     ) -> Result<Option<f64>, OwnerError>;
     fn limit_dt_s(&self, state: &dyn Any, proposed_s: f64) -> Result<f64, OwnerError>;
     fn next_event_s(&self, state: &dyn Any) -> Option<f64>;
+    /// Evaluate `limit_dt_s` and `next_event_s` in one erased dispatch.
+    fn negotiate_step(
+        &self,
+        state: &dyn Any,
+        proposed_s: f64,
+    ) -> Result<(f64, Option<f64>), OwnerError>;
     fn guard_count(&self) -> usize;
     fn guard_direction(&self, index: usize) -> GuardDirection;
     fn eval_guards(&self, state: &dyn Any, out: &mut [f64]) -> Result<(), OwnerError>;
@@ -182,6 +205,17 @@ pub(crate) trait Node {
         outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<Proposal, OwnerError>;
+    /// Same as [`Node::propose`] for probe-only callers that discard refusal
+    /// payloads, avoiding heap-boxing [`OwnerError`].
+    fn propose_probe(
+        &self,
+        old: &dyn Any,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut dyn Any,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> ProbeStep;
     fn admit(&self, old: &dyn Any, new: &dyn Any, receipt: &Receipt) -> Result<(), OwnerError>;
     /// Only called when [`Node::has_tangent`] is true.
     fn jvp(
@@ -233,6 +267,21 @@ pub(crate) trait Node {
         _cx: &Cx<'_>,
     ) -> Result<Proposal, OwnerError> {
         Err(OwnerError::line_not_offered())
+    }
+    /// Same as [`Node::propose_on_line`] for probe-only callers that discard
+    /// refusal payloads, avoiding heap-boxing [`OwnerError`].
+    #[allow(clippy::too_many_arguments)]
+    fn propose_on_line_probe(
+        &self,
+        _old: &dyn Any,
+        _dt_s: f64,
+        _inputs: &[f64],
+        _compliance: &[f64],
+        _new: &mut dyn Any,
+        _outputs: &mut [f64],
+        _cx: &Cx<'_>,
+    ) -> ProbeStep {
+        ProbeStep::Refused
     }
     /// Whether this component offers the [`StageResidual`] monolithic tier.
     fn has_stage_residual(&self) -> bool {
@@ -380,6 +429,25 @@ macro_rules! mandatory_tier {
                 .map_err(OwnerError::new)
         }
 
+        fn audit_measures(
+            &self,
+            old: &dyn Any,
+            new: &dyn Any,
+        ) -> Result<(f64, Option<f64>, Option<f64>), OwnerError> {
+            let old_s = state_of::<C::State>(old)?;
+            let new_s = state_of::<C::State>(new)?;
+            let stored_new = self.0.stored_energy_j(new_s).map_err(OwnerError::new)?;
+            let ent_old = self
+                .0
+                .stored_entropy_j_per_k(old_s)
+                .map_err(OwnerError::new)?;
+            let ent_new = self
+                .0
+                .stored_entropy_j_per_k(new_s)
+                .map_err(OwnerError::new)?;
+            Ok((stored_new, ent_old, ent_new))
+        }
+
         fn stored_carried_quantity(
             &self,
             state: &dyn Any,
@@ -400,6 +468,17 @@ macro_rules! mandatory_tier {
             state
                 .downcast_ref::<C::State>()
                 .and_then(|state| self.0.next_event_s(state))
+        }
+
+        fn negotiate_step(
+            &self,
+            state: &dyn Any,
+            proposed_s: f64,
+        ) -> Result<(f64, Option<f64>), OwnerError> {
+            let s = state_of::<C::State>(state)?;
+            let limited = self.0.limit_dt_s(s, proposed_s).map_err(OwnerError::new)?;
+            let event = self.0.next_event_s(s);
+            Ok((limited, event))
         }
 
         fn guard_count(&self) -> usize {
@@ -466,6 +545,28 @@ macro_rules! mandatory_tier {
             self.0
                 .propose(old, dt_s, inputs, new, outputs, cx)
                 .map_err(OwnerError::new)
+        }
+
+        fn propose_probe(
+            &self,
+            old: &dyn Any,
+            dt_s: f64,
+            inputs: &[f64],
+            new: &mut dyn Any,
+            outputs: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> ProbeStep {
+            let Some(old) = old.downcast_ref::<C::State>() else {
+                return ProbeStep::Refused;
+            };
+            let Some(new) = new.downcast_mut::<C::State>() else {
+                return ProbeStep::Refused;
+            };
+            match self.0.propose(old, dt_s, inputs, new, outputs, cx) {
+                Ok(Proposal::Step(_)) => ProbeStep::Step,
+                Ok(Proposal::Shorten { .. }) => ProbeStep::Shorten,
+                Err(_) => ProbeStep::Refused,
+            }
         }
 
         fn admit(&self, old: &dyn Any, new: &dyn Any, receipt: &Receipt) -> Result<(), OwnerError> {
@@ -556,6 +657,32 @@ where
         self.0
             .propose_on_line(old, dt_s, inputs, compliance, new, outputs, cx)
             .map_err(OwnerError::new)
+    }
+
+    fn propose_on_line_probe(
+        &self,
+        old: &dyn Any,
+        dt_s: f64,
+        inputs: &[f64],
+        compliance: &[f64],
+        new: &mut dyn Any,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> ProbeStep {
+        let Some(old) = old.downcast_ref::<C::State>() else {
+            return ProbeStep::Refused;
+        };
+        let Some(new) = new.downcast_mut::<C::State>() else {
+            return ProbeStep::Refused;
+        };
+        match self
+            .0
+            .propose_on_line(old, dt_s, inputs, compliance, new, outputs, cx)
+        {
+            Ok(Proposal::Step(_)) => ProbeStep::Step,
+            Ok(Proposal::Shorten { .. }) => ProbeStep::Shorten,
+            Err(_) => ProbeStep::Refused,
+        }
     }
 }
 

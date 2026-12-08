@@ -34,6 +34,24 @@ pub mod capillary_bridge;
 pub mod broad_phase;
 /// Solver-independent finite-patch normal laws and their generic port embedding.
 pub mod normal_patch;
+/// Symmetric analytic primitive narrowphase (plane, sphere, capsule, ellipsoid,
+/// cylinder, box) over the shared `fs-query` primitive kernels.
+pub mod primitives;
+/// Unified `condim` 1/3/4/6 primal proximal contact solver (associated cone,
+/// 3-tier line search, Hager–Zhang CG, opt-in `primalnoslip`; bead `k6d9k.30`).
+pub mod primal_proximal;
+/// Heightfield terrain narrowphase with internal-edge normal-cone clamping and FPS cap reduction.
+pub mod heightfield;
+/// Symmetric general-convex narrowphase adapter (shrunk-core GJK/EPA + MultiCCD).
+pub mod multiccd;
+/// Strict prefix-ordered parallel narrowphase dispatcher (bit-identical across 1..=8 threads).
+pub mod parallel_narrowphase;
+/// SDF-vs-SDF/primitive (`mjc_SDF`) and mesh-vs-SDF (`mjc_MeshSDF`) narrowphase
+/// (bead `frankensim-mujoco-robotics-k6d9k.41`).
+pub mod sdf;
+/// Opt-in `Estimate`-authority rotating-link speculative rigid-body CCD
+/// (bead `frankensim-mujoco-robotics-k6d9k.21`).
+pub mod speculative;
 /// Analytic continuous contact timing for linearly moving sphere centres.
 pub mod swept_sphere;
 
@@ -42,6 +60,8 @@ pub mod impact;
 
 /// Simultaneous normal/Coulomb events with complete contact-space coupling.
 pub mod frictional_multicontact;
+/// Persistent contact manifold cache, witness migration, and parallel transport.
+pub mod manifold_cache;
 /// Simultaneous frictionless normal impacts with assembled passivity admission.
 pub mod multicontact;
 
@@ -51,6 +71,10 @@ pub mod interface_binding;
 pub mod sustained;
 /// Solver-facing tangential contact adapters.
 pub mod tangential;
+/// Opt-in `[M]` Moonshot barrier-free Augmented Lagrangian IPC for flexible
+/// shells/cloth and circular 1D DER rods (explicit no-claim boundary; bead `k6d9k.39`).
+#[cfg(feature = "ipc-al")]
+pub mod ipc_al;
 
 /// Hard bound on bodies per broad-phase call.
 pub const MAX_CONTACT_BODIES: usize = broad_phase::MAX_SWEEP_ITEMS;

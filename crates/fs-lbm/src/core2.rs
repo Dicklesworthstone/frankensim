@@ -14,6 +14,10 @@ pub mod frame;
 /// Finite-inertia disk motion with geometry rasterized on the native lattice.
 pub mod moving_disk;
 
+/// Frozen `fs-ports::Component` v1 adapter for 2-D D2Q9 incompressible channel FSI.
+#[cfg(feature = "component")]
+pub mod component;
+
 mod forcing;
 mod impulse;
 mod kinematics;
@@ -1564,12 +1568,25 @@ impl Grid {
         cells: &[PartialSaturationCell2],
         moment_origin: [f64; 2],
     ) -> PartialSaturationExchange2 {
+        let mut proposal = Vec::new();
+        self.collide_into_with_partial_saturation_using(post, &mut proposal, cells, moment_origin)
+    }
+
+    /// Scratch-reusing twin of [`Self::collide_into_with_partial_saturation`]
+    /// that writes through caller-owned `proposal` so warm component steps
+    /// allocate zero heap memory while retaining the refusal-atomic publish.
+    pub(crate) fn collide_into_with_partial_saturation_using(
+        &self,
+        post: &mut Vec<[f64; Q]>,
+        proposal: &mut Vec<[f64; Q]>,
+        cells: &[PartialSaturationCell2],
+        moment_origin: [f64; 2],
+    ) -> PartialSaturationExchange2 {
         self.validate_partial_saturation_fields(cells, moment_origin);
 
         // Build in a private proposal so a later arithmetic refusal cannot
         // leave the caller's reusable scratch buffer partially overwritten.
-        let mut proposal = Vec::new();
-        self.collide_into(&mut proposal);
+        self.collide_into(proposal);
         let mut receipt = PartialSaturationExchange2::default();
 
         for y in 0..self.ny {
@@ -1707,7 +1724,8 @@ impl Grid {
             "partial-saturation aggregate receipt overflowed"
         );
 
-        *post = proposal;
+        post.clear();
+        post.extend_from_slice(proposal);
         receipt
     }
 

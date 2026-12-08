@@ -39,15 +39,17 @@ Unsafe Rust is denied. The sampled policies use fixed-size state.
 
 ## Feature flags
 
-The optional `component` feature exposes the composition-kernel adapter
-described under "Sampled speed policy on the composition kernel"; it is off
-by default.
+The optional `component` feature exposes the composition-kernel adapters
+described under "Sampled speed policy on the composition kernel" and "Sample
+history, transport delay and multi-rate sampling"; it is off by default. The
+`history` module itself needs no feature.
 
 ## Conformance tests
 
 `tests/synchronous_current.rs`, `tests/speed.rs` and
 `tests/thermal_derating.rs` exercise the policies. `tests/synchronous_drive.rs`
 and `tests/battery_synchronous_speed.rs` compose them with the native plant.
+`tests/history.rs` and `tests/delayed_signal.rs` cover the sample history.
 
 ## No-claim boundaries
 
@@ -186,3 +188,64 @@ or completion of the broader control-runtime/E4 beads. No feature flags apply.
 Pure tests independently cover signed quadrants/common rotation, analytic PI/tracking, exact disabled capabilities, thermal bands, latch/reset/cancellation and the thermal-to-speed composition. The native battery-synchronous fixture connects the original torque allocator and FOC controller, checking load recovery, regenerative chemical recharge, independently reconstructed energy, both shaft impulses and refused/cancelled interval retry.
 
 These are sampled command limits. They do not guarantee transient current, battery power or between-sample thermal bounds. Zero torque demand is not electrical isolation, commanded braking or hardware protection. Allocator anti-windup does not certify voltage feasibility; gain synthesis, automatic MTPA/field weakening, scheduling and closed-loop stability remain separate capabilities.
+
+## Sample history, transport delay and multi-rate sampling
+
+`history::HistoryBuffer` keeps the newest `capacity` time-stamped samples of a
+`dim`-wide signal in one flat `Vec<f64>` allocated at construction. It follows
+the MuJoCo 4.1.1 history buffers (`engine_util_misc.c:1769-1989`,
+`engine_forward.c:1359-1423`, `engine_support.c:1003-1110`): a ring indexed from
+its newest slot, circular binary search, same-instant overwrite, monotonic
+append and out-of-order shift. Reads use zero-order hold (a zero-copy slice via
+`held_at`), linear interpolation, or cubic Hermite with Catmull-Rom slopes and
+zero slope at the retained ends; outside the window they return the end sample
+and report `HistoryPosition`. `HistoryChannelSpec` admits `dim >= 1`,
+`capacity >= 1`, finite `delay_s >= 0`, `interval_s >= 0` and `phase_s`, and at
+most `MAX_HISTORY_WORDS` stored words.
+
+Sampling ticks fall at `phase_s + k * interval_s`. `is_due` and `advance_tick`
+advance a double-double phase by whole intervals in continuous time, never to
+the plant clock, so a 30 Hz or 50 Hz channel under 1/480 s steps is taken at
+exactly the first step at or after each tick for 100 000 steps, with phase
+error asserted at or below 1e-13 s. One step spanning several ticks coalesces them into
+one sample. One relative time resolution (`TIME_RESOLUTION_ULPS`) decides
+same-instant overwrite, exact reads and due ticks; an interval below it at the
+query time is refused. Differences from MuJoCo are deliberate and documented in
+the module: a single authored start sample instead of synthetic zeros, refusal
+of a sample older than a full buffer (MuJoCo drops a newer one), coalesced
+ticks (MuJoCo lets the phase lag), and the compensated phase.
+
+Insert, every read, `is_due`, `advance_tick`, readout weights and
+`clone_from` between equal channels allocate nothing. A refused insert
+(non-finite time or value, wrong width, stale sample) changes nothing.
+`encode_words`/`decode_words` give an exact word image (phase, newest slot,
+retained count, then every time and value bit); decoding refuses a wrong count,
+an unnormalized phase, unordered or non-finite samples and nonzero unused
+slots. `HistoryChannelSpec::identity_words` binds every authored parameter.
+`weights_at` and `appended_weight` give each readout as exact weights on its
+samples, which are its derivatives.
+
+With `component`, `DelayedSignalComponent` places one channel on the kernel.
+It takes the start-of-step input, inserts it when a tick is due and outputs
+the readout at `start - delay_s`, held across the step. Steps are not shortened
+to land on ticks. A delayed read older than a full history is refused, never
+clamped; the caller authors the pre-history in `initial_state`. The class is
+`Smooth` (affine in the input, with slopes set by the sample times); the tangent
+is the exact readout weight of the inserted sample. The state codec carries the
+compensated clock and every in-flight sample, and warm proposals and tangents
+allocate nothing.
+
+`tests/history.rs` checks exact zero-order-hold delays of step signals,
+machine-precision affine reproduction (linear and interior cubic), quadratic
+reproduction and measured third-order cubic convergence on sinusoids, the
+100 000-step phase oracle with a `time_prev = time` control that loses 417 of
+10 417 50 Hz ticks, clamping, capacity one, overwrite, reorder, refusal,
+wraparound over ten capacities, weights, the codec and zero warm allocations.
+`tests/delayed_signal.rs` adds Component and tangent conformance, the kernel
+zero-allocation gate, a 3 ms bus delay on a real inertia against an independent
+delayed recurrence with bit-exact checkpoint replay, sampled sensor holds,
+capacity refusal and state-codec continuation.
+
+No claim: the history neither models quantization, jitter, packet loss or
+clock drift between devices, nor chooses a capacity for a delay. Interpolated
+reads assume a continuous signal; zero-order hold is the sample-and-hold law.

@@ -143,6 +143,7 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "thermal_housing".to_owned(),
@@ -158,6 +159,7 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: vec![JointDecl {
@@ -258,6 +260,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "piston".to_owned(),
@@ -272,6 +275,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "cylinder_wall".to_owned(),
@@ -287,6 +291,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: vec![JointDecl {
@@ -385,6 +390,7 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "steel_track".to_owned(),
@@ -403,6 +409,7 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: vec![JointDecl {
@@ -505,6 +512,7 @@ fn build_slice_d_modal_acoustics(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "soundboard".to_owned(),
@@ -523,6 +531,7 @@ fn build_slice_d_modal_acoustics(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: Vec::new(),
@@ -611,6 +620,7 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
                 fidelity: fem_policy.clone(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "steel_slab".to_owned(),
@@ -626,6 +636,7 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
                 fidelity: fem_policy,
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: vec![JointDecl {
@@ -720,6 +731,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "finned_heatsink".to_owned(),
@@ -741,6 +753,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "cooling_channel".to_owned(),
@@ -761,6 +774,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: Vec::new(),
@@ -903,6 +917,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "cane_reed".to_owned(),
@@ -921,6 +936,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "tone_holes".to_owned(),
@@ -935,6 +951,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: Vec::new(),
@@ -1041,6 +1058,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "barrel_wheel".to_owned(),
@@ -1059,6 +1077,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "escape_wheel".to_owned(),
@@ -1077,6 +1096,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "balance_wheel".to_owned(),
@@ -1096,6 +1116,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
             DraftPartDecl {
                 name: "hairspring".to_owned(),
@@ -1120,6 +1141,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             },
         ],
         joints: vec![
@@ -1426,6 +1448,7 @@ fn a_part_initial_state_admits_and_refuses_its_bad_fields_by_name() {
         linear_velocity: [QtyAny::new(1.0, VELOCITY); 3],
         angular_velocity: [QtyAny::new(2.0, FREQUENCY); 3],
         temperature: Some(QtyAny::new(320.0, TEMPERATURE)),
+        fission_power: None,
     });
     assert!(DraftAssembly::admit(base.clone(), &scenario).is_ok());
     let refused = |edit: fn(&mut DraftInitialState)| {

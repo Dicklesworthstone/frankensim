@@ -4,19 +4,38 @@
 use super::{StepWorkspace, PreparedStepError, dimensions, norm};
 use crate::PortHamiltonian;
 use super::dissipation::Dissipation;
+use std::ops::Range;
 
 mod constitutive;
 
 impl StepWorkspace {
-    #[allow(clippy::type_complexity)]
+    #[cfg(test)]
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     pub(super) fn analytic_jacobian_into<F>(
         &mut self, sys: &PortHamiltonian, x0: &[f64], dt: f64,
         hessian: &dyn Fn(&[f64], &[f64], &mut [f64]) -> bool,
-        dissipation: Option<Dissipation<'_>>, poll: &mut F,
+        dissipation: Option<Dissipation<'_>>, exact_remainder: Option<f64>, poll: &mut F,
     ) -> Result<(), PreparedStepError>
     where F: FnMut() -> Result<(), PreparedStepError> {
+        self.analytic_jacobian_with_fixed_diagonal(sys, x0, dt, hessian, dissipation,
+            exact_remainder, None, poll).map(|_| ())
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    pub(super) fn analytic_jacobian_with_fixed_diagonal<F>(
+        &mut self, sys: &PortHamiltonian, x0: &[f64], dt: f64,
+        hessian: &dyn Fn(&[f64], &[f64], &mut [f64]) -> bool,
+        dissipation: Option<Dissipation<'_>>, exact_remainder: Option<f64>,
+        fixed_diagonal: Option<(usize, &[f64])>, poll: &mut F,
+    ) -> Result<Option<Range<usize>>, PreparedStepError>
+    where F: FnMut() -> Result<(), PreparedStepError> {
+        // Treat scratch as dirty until the matching condensed solve has returned.
+        // A topology change, a cancelled assembly or a dense fallback can
+        // then use this workspace again without retaining any previous entry.
+        let clean_columns = self.clean_jacobian_columns.take();
         if let Some(rule) = sys.storage.discrete_gradient_rule() {
-            return self.constitutive_jacobian_into(sys, x0, dt, rule, dissipation, poll);
+            self.constitutive_jacobian_into(sys, x0, dt, rule, dissipation, poll)?;
+            return Ok(None);
         }
         let n = self.n;
         let condensed=self.condensation.is_some();
@@ -35,7 +54,9 @@ impl StepWorkspace {
         // numerator has no raw endpoint subtraction and needs no bias guard.
         let represented_increment = length2 > 0.0 && length2.is_finite();
         let remainder = if represented_increment {
-            sys.storage.midpoint_energy_remainder(x0, &self.x, &self.midpoint)
+            exact_remainder.or_else(|| {
+                sys.storage.midpoint_energy_remainder(x0, &self.x, &self.midpoint)
+            })
         } else { None };
         let corrected = represented_increment && (remainder.is_some() || length2 > floor*floor);
         let alpha = if corrected {
@@ -53,9 +74,51 @@ impl StepWorkspace {
             for i in 0..n { self.nonlinear_effort[i] = self.effort[i] + alpha*self.delta[i]; }
             norm(&self.nonlinear_effort)?;
         }
+        let fixed_diagonal = fixed_diagonal.filter(|_| condensed && dissipation.is_none());
+        let fixed_columns = fixed_diagonal.map(|(start, columns)| start..start+columns.len());
+        let zero_dot = if fixed_diagonal.is_some() && corrected {
+            self.delta.iter().map(|&delta| 0.0 * delta).sum::<f64>()
+        } else {
+            0.0
+        };
+        if let Some(columns) = &fixed_columns {
+            if clean_columns.as_ref() != Some(columns) {
+                for row in self.jacobian.chunks_exact_mut(n) {
+                    row[columns.clone()].fill(0.0);
+                }
+            }
+            for col in columns.clone() {
+                self.jacobian[col*n+col] = 1.0;
+            }
+        }
         self.trial.fill(0.0);
         for col in 0..n {
             poll()?;
+            if let Some((start, columns)) = fixed_diagonal
+                && let Some(&diagonal) = col.checked_sub(start).and_then(|i| columns.get(i))
+            {
+                let derivative = if corrected {
+                    let term = diagonal * self.delta[col];
+                    // Keep the original sum's signed-zero convention.
+                    let h_dot = if term == 0.0 { zero_dot } else { term };
+                    (self.minus[col] - self.effort[col] - 0.5*h_dot
+                        - 2.0*alpha*self.delta[col]) / length2
+                } else { 0.0 };
+                self.condensation.as_mut().expect("condensed diagonal").right[col] = derivative;
+                let effort = 0.5*diagonal + alpha;
+                norm(&[effort])?;
+                if effort != 0.0 {
+                    let rows = self.flow.column(col)?;
+                    for &row in rows {
+                        let index = row*n+col;
+                        let flow = 0.0 + (sys.j[index] - sys.r[index]) * effort;
+                        norm(&[flow])?;
+                        self.jacobian[index] = (if row == col { 1.0 } else { 0.0 }) - dt*flow;
+                    }
+                    self.jacobian_flow_products = self.jacobian_flow_products.saturating_add(rows.len());
+                }
+                continue;
+            }
             // One analytic Hessian action instead of two whole residual probes.
             self.trial[col] = 1.0;
             self.plus.fill(0.0);
@@ -128,8 +191,26 @@ impl StepWorkspace {
             }
             norm(&plan.left)?; norm(&plan.right)?;
         }
-        norm(&self.jacobian)?;
-        Ok(())
+        // In the structured case, solve admission validates every possible
+        // entry. The fallback still receives the full original matrix.
+        if fixed_columns.is_none() {
+            norm(&self.jacobian)?;
+        }
+        Ok(fixed_columns)
+    }
+
+    pub(super) fn clear_fixed_jacobian_columns(&mut self, columns: Range<usize>) {
+        for (row, values) in self.jacobian.chunks_exact_mut(self.n).enumerate() {
+            if columns.contains(&row) {
+                values[row] = 0.0;
+            }
+            for &col in self.flow.row(row) {
+                if columns.contains(&col) {
+                    values[col] = 0.0;
+                }
+            }
+        }
+        self.clean_jacobian_columns = Some(columns);
     }
 }
 

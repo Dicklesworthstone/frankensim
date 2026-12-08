@@ -46,6 +46,8 @@ pub mod diff;
 #[cfg(feature = "derived-geometry")]
 pub mod exit_path;
 pub mod fixtures;
+/// Validated 3D heightfield terrain chart with min/max pyramid and edge-cone clamping.
+pub mod heightfield;
 pub mod ident;
 /// The mechanical state a geometry describes (shared declaration).
 pub mod reference_state;

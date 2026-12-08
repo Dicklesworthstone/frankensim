@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	point-reactor-spert3-ecore-u235-thermal
+redistribution	permitted	Public US DOE/OSTI national-laboratory reports and Sandia ENDF/B-VIII.0 archive; attributed factual parameter rows only
+citation	Keepin, Wimett & Zeigler (1957), Phys. Rev. 107(4), 1044-1049 via Brady (1989) LA-11534-T Table E-I p. 254 (OSTI 6187550, sha256 999179fc95bb86c6bed352aa3e6c2ec14809dd689f2a04423f6e8c306b3d4341) and DOE-HDBK-1019/2-93 Table 1 p. 11 (OSTI 10144945, sha256 54c8e3eb84ca238c928e2970b38e6e59da607924fb840dde35aab8c4ce1af194); Olson, A. P. (2013), ANL/GTRI/TM-13/10 (OSTI 1087815, sha256 e26a86617a4f97272515aff0b92e866f1642f899afd90a4cdfd9b60e91573e56); ENDF/B-VIII.0 U-235 MAT 9228 MF1/MT458 Rev 1451 (NDS 148, 1, 2018; sandialabs/xsec aaafe23d5f80a5eefbf49421a8e7ff591676c13a); ANSI/ANS-5.1-1979 via Kalimullah, Feldman & Matos (2019) ANL/RERTR/TM-06/01 Table D.1 p. 57 (OSTI 1600698, sha256 29e4c83e099a291a5351a4ee5ed594e0efd942af62908a06cad962ae4deeba7c)
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	primary	properties.tsv	material-tsv-v1
+property	fission_feedback_reference_temperature	fission_feedback_reference_temperature	absolute-temperature
+axis	temperature	temperature	absolute-temperature
+axis	delayed_group	delayed_group	dimensional
+axis	decay_group	decay_group	dimensional

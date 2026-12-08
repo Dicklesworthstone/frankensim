@@ -17,7 +17,8 @@ use fs_qty::Dims;
 use crate::graph::GraphError;
 use crate::state_point::{
     MaterialPropertySelection, MaterialStatePointError, ResolvedScalarProperty,
-    ScalarPropertyRequirement, resolve_interface_state_point, resolve_material_state_point,
+    ScalarAdmissibility, ScalarPropertyRequirement, resolve_interface_state_point,
+    resolve_material_state_point,
 };
 
 /// One source-resolved component parameter carrying its value, units, curve
@@ -64,6 +65,80 @@ impl ResolvedParameter {
                 confidence,
             } => Some((fraction * self.value_si.abs(), confidence)),
         }
+    }
+}
+
+/// Pre-compiled zero-allocation single-axis evaluator for an unambiguous
+/// scalar or piecewise-linear curve property resolved by
+/// [`ComponentParameterBlock`].
+///
+/// Evaluates `(value_si, d_value_d_axis)` bit-identically to
+/// [`ComponentParameterBlock::refresh_material`] inside the claim's validity
+/// domain and knot span, returning `None` on any out-of-domain, non-finite, or
+/// unadmitted input so callers fall back verbatim to `refresh_material` for the
+/// exact owner refusal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveAxisCurve {
+    axis_bounds: Option<(f64, f64)>,
+    admissibility: ScalarAdmissibility,
+    kind: LiveAxisKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum LiveAxisKind {
+    Constant(f64),
+    LinearCurve(Vec<(f64, f64)>),
+}
+
+impl LiveAxisCurve {
+    /// Evaluate `(value_si, d_value_d_axis)` at `x` with zero heap allocations.
+    ///
+    /// Returns `None` whenever `x` leaves the validity bounds or knot span, or
+    /// the resulting value fails admissibility or finiteness.
+    #[must_use]
+    pub fn evaluate(&self, x: f64) -> Option<(f64, f64)> {
+        if !x.is_finite() {
+            return None;
+        }
+        if let Some((lo, hi)) = self.axis_bounds
+            && !(x >= lo && x <= hi)
+        {
+            return None;
+        }
+        let (value, slope) = match &self.kind {
+            LiveAxisKind::Constant(v) => (*v, 0.0),
+            LiveAxisKind::LinearCurve(knots) => {
+                let first = knots[0].0;
+                let last = knots[knots.len() - 1].0;
+                if x < first || x > last {
+                    return None;
+                }
+                let idx = knots.partition_point(|&(kx, _)| kx < x);
+                let value = if idx < knots.len() && knots[idx].0.to_bits() == x.to_bits() {
+                    knots[idx].1
+                } else if idx == 0 || idx >= knots.len() {
+                    return None;
+                } else {
+                    let (x0, y0) = knots[idx - 1];
+                    let (x1, y1) = knots[idx];
+                    let t = (x - x0) / (x1 - x0);
+                    y0 + t * (y1 - y0)
+                };
+                let slope = piecewise_linear_slope(knots, x).unwrap_or(0.0);
+                (value, slope)
+            }
+        };
+        let admitted = value.is_finite()
+            && slope.is_finite()
+            && match self.admissibility {
+                ScalarAdmissibility::Finite => true,
+                ScalarAdmissibility::StrictlyPositive => value > 0.0,
+                ScalarAdmissibility::NonNegative => value >= 0.0,
+                ScalarAdmissibility::OpenInterval { lower, upper } => {
+                    lower < value && value < upper
+                }
+            };
+        admitted.then_some((value, slope))
     }
 }
 
@@ -192,6 +267,75 @@ impl ComponentParameterBlock {
     #[must_use]
     pub fn parameter(&self, property: &str) -> Option<&ResolvedParameter> {
         self.parameters.get(property)
+    }
+
+    /// Compile a zero-allocation single-axis evaluator for `property` along
+    /// `axis` when `card` and `selection` guarantee the selected claim remains
+    /// unique and unambiguous across its validity domain (all other axes held
+    /// at `self.query_point`).
+    ///
+    /// Returns `None` for multi-claim unpinned properties, 2-D surfaces,
+    /// tabulated-only curves, or any condition that requires full
+    /// [`Self::refresh_material`] dispatch.
+    #[must_use]
+    pub fn prepare_live_axis(
+        &self,
+        card: &MaterialCard,
+        property: &str,
+        axis: &str,
+        selection: &MaterialPropertySelection,
+    ) -> Option<LiveAxisCurve> {
+        if card.content_hash() != self.source_card_hash {
+            return None;
+        }
+        if !self.query_point.axes().contains_key(axis) {
+            return None;
+        }
+        let param = self.parameters.get(property)?;
+        let req = self.requirements.iter().find(|r| r.name() == property)?;
+        let claim = card.claims().claim(param.claim_id)?;
+        let pinned = match selection {
+            MaterialPropertySelection::PinnedByProperty(pins) => {
+                pins.iter().any(|(n, id)| n == property && *id == param.claim_id)
+            }
+            MaterialPropertySelection::SingleClaimOnly
+            | MaterialPropertySelection::PreferObservationBacked => {
+                card.claims().claims_for(property).len() == 1
+            }
+        };
+        if !pinned {
+            return None;
+        }
+        let axis_bounds = claim.validity.bounds().get(axis).copied();
+        let kind = match (&claim.value, claim.interpolation) {
+            (
+                PropertyValue::Scalar { value, .. },
+                InterpolationPolicy::ConstantWithinValidity,
+            ) if value.is_finite() => LiveAxisKind::Constant(*value),
+            (
+                PropertyValue::Curve {
+                    abscissa, knots, ..
+                },
+                InterpolationPolicy::LinearInside,
+            ) if abscissa == axis
+                && knots.len() >= 2
+                && knots.windows(2).all(|w| {
+                    w[0].0.is_finite()
+                        && w[1].0.is_finite()
+                        && w[0].0 < w[1].0
+                        && w[0].1.is_finite()
+                        && w[1].1.is_finite()
+                }) =>
+            {
+                LiveAxisKind::LinearCurve(knots.clone())
+            }
+            _ => return None,
+        };
+        Some(LiveAxisCurve {
+            axis_bounds,
+            admissibility: req.admissibility(),
+            kind,
+        })
     }
 
     /// Return the symmetric SI `(half_width_si, confidence)` for one parameter,

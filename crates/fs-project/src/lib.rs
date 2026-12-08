@@ -64,7 +64,11 @@ pub const STUDY_FSIM_VERSION: u32 = 1;
 /// projects migrate with no enclosure, preserving every ambient reservoir.
 /// Version 17 adds optional, explicitly sourced areal heat capacities on
 /// original thermal boundaries. Older projects acquire no coating storage.
-pub const FSIM_VERSION: u32 = 17;
+/// Version 18 adds the optional `(scenario-assembly ...)` section lowering
+/// directly to `fs_scenario::Scenario`, `AssemblyInput` / frozen v2
+/// `AssemblyDescription`, and optional `Performance`. Older projects retain
+/// their thermal-only payloads without inventing assembly or performance data.
+pub const FSIM_VERSION: u32 = 18;
 
 pub use assignment::{
     ConductionInterfaceLimits, ConductionInterfaceResolution, ConductionSourceFace,
@@ -96,14 +100,17 @@ pub use spec::{
     EnclosureRadiatingSurface, EnclosureViewFactorEvidence, EntityDecl, Envelope, Fan,
     FanCurveDecl, FanCurvePoint, FanToleranceBasis, GeometryArtifact, GeometryAssignment,
     InterfaceCardBinding, InterfaceState, MaterialBinding, MaterialTolerance, Metadata,
-    OutputRequest, PerfectContactBinding, PowerDissipation, ProjectSpec, RadiatingSurface,
-    RadiationEmissivityResponse, RadiationSpatialModel, RequirementDirection, RequirementSeverity,
-    RequirementSource, RequirementSourceKind, RequirementSourceReview, SafetyFactorPolicy, Seeds,
-    SolverSettings, SurfaceOffset, ThermalBoundary, ThermalBoundaryCondition, ThermalLimit,
-    TransientBoundarySchedule, TransientBoundaryStep, TransientBoundaryTarget, TransientEnthalpy,
-    TransientEnthalpyKnot, TransientInitialTemperature, TransientPhaseConductivity,
-    TransientPowerStep, TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
-    TransientSurfaceCapacity, UnitsDoctrine, Vent, Versions, requirement_source_reviews,
+    OutputRequest, PerfectContactBinding, PowerDissipation, ProjectConfigurationState,
+    ProjectNoteBinding, ProjectParameterAssignment, ProjectPerformanceSection, ProjectSpec,
+    RadiatingSurface, RadiationEmissivityResponse, RadiationSpatialModel, RequirementDirection,
+    RequirementSeverity, RequirementSource, RequirementSourceKind, RequirementSourceReview,
+    SafetyFactorPolicy, ScenarioAssemblySection, Seeds, SolverSettings, SurfaceOffset,
+    ThermalBoundary, ThermalBoundaryCondition, ThermalLimit, TransientBoundarySchedule,
+    TransientBoundaryStep, TransientBoundaryTarget, TransientEnthalpy, TransientEnthalpyKnot,
+    TransientInitialTemperature, TransientPhaseConductivity, TransientPowerStep,
+    TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
+    TransientSurfaceCapacity, UnitsDoctrine, Vent, Versions, LoweredProjectAssembly,
+    requirement_source_reviews,
 };
 pub use study::{
     StudyBudgets, StudyConstraints, StudyDomain, StudyHole, StudyObjective, StudyOptimizer,

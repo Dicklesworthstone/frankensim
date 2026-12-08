@@ -16,6 +16,8 @@
 //! difference is machine identity (G5's cross-ISA report), never run jitter.
 
 pub mod scalar;
+/// Deterministic FMA-off 4-wide SIMD façades (`F64x4`, `F32x4`) and robotics kernels.
+pub mod wide4;
 
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 pub mod neon;

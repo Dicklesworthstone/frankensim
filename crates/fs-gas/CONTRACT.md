@@ -10541,3 +10541,37 @@ complete 53-species / 325-reaction GRI-Mech 3.0 `[F]` rich-CO auditing, and
   UL/ANSI Z83.11 burner CO emissions, NFPA 54 gas safety, soot/yellow-tipping
   luminosity, flame lift/flashback stability maps, or `C4H10` wire transport
   (which lies outside `kitchen_gas_v1`'s 9-species schema).
+
+## Process-owner Components: `ReactionVolume` and `MembraneSeparator` (`frankensim-rc-1109-root-3gc12.9.7`)
+
+Under the lightweight `process-component` feature (automatically enabled by
+`component`, with zero dependency on `fs-material` or `fs-thermal`),
+`fs_gas::process_components` provides two zero-allocation `fs_ports::Component`
+v1 elements migrated out of `fs-material`:
+
+- **`ReactionVolume`** (`ReactionVolumeState`, `ReactorSpecies`,
+  `ElementaryReaction`, `ProcessComponentError`): well-mixed multicomponent
+  reacting gas control volume (`2..=8` species, `1..=4` elementary reversible or
+  irreversible reactions) exposing `stream` (`FlowIn`, `carried = N - 1` +
+  balance species) and `heat` (`FlowIn`). Enforces exact construct-time atomic
+  element (`sum_k nu_k * atoms[k][e] == 0`) and molar-mass (`sum_k nu_k * M_k == 0`)
+  stoichiometry proofs, formation-energy exothermicity (`u_form_j_kg`), implicit
+  midpoint Newton integration (`O(dt^2)`), analytical IFT `PortTangent`
+  (`jvp`/`vjp`), literal `StateIdentityCharterV2`
+  (`owner: "fs-gas::process_components::ReactionVolume"`,
+  `state_family: "reacting-gas-volume-v1"`), and `fs_math::det` transcendentals.
+- **`MembraneSeparator`** (`MembraneSpecies`): stateless permselective
+  two-stream membrane exposing `side_a` and `side_b` (`EffortIn`,
+  `carried = N - 1`), Fick/Knudsen partial-pressure permeation
+  `J_k = P_k * (p_{a,k} - p_{b,k})`, exact mass/species/enthalpy conservation
+  (`side_b == -side_a`), non-negative isothermal permeation entropy generation,
+  exact analytical `PortTangent`, and literal `StateIdentityCharterV2`
+  (`owner: "fs-gas::process_components::MembraneSeparator"`,
+  `state_family: "membrane-separator-stateless-v1"`).
+- **Verified oracles (`crates/fs-system/tests/process_owner_migration.rs`):**
+  Both components pass `check_component`, `check_port_tangent`,
+  `check_zero_alloc_propose` (0 warm allocs), snapshot round-trips, closed-form
+  reversible isomerization `A <-> B` (`observed_order = 2.000722`), exothermic
+  `2 H2 + O2 -> 2 H2O` with exact H/O/N element balance, selective H2/N2
+  membrane enrichment (`observed_order = 1.999256`), and full 3-owner coupled
+  process-train composition with `fs_porous::adsorption_bed::AdsorptionBed`.

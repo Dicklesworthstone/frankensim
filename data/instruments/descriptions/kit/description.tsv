@@ -1,0 +1,41 @@
+frankensim.percussion-description.v1
+key	value	unit	status	source
+description_id	drum-kit-salamander-fs-vkplate-v1	-	authored	bead frankensim-rc-1109-root-3gc12.12.2; bead frankensim-rc-1109-root-3gc12.12.3
+family	acoustic drum kit (4 dual-head drums, 3 suspended cymbals, 14-inch hi-hat pair, snare wires)	-	authored	Salamander Drumkit (A. Holm, CC BY-SA 3.0); crates/fs-vkplate/src/kit.rs
+engine	fs-vkplate	-	authored	crates/fs-vkplate/src/kit.rs; crates/fs-vkplate/src/kit_card.rs
+preset_table	data/instruments/descriptions/kit/salamander-kit.preset.tsv	path	fitted-to-recording	kit-salamander-preset-card (frankensim.instrument-preset.v1, 56 data rows with per-row provenance)
+unknowns_table	data/instruments/descriptions/kit/unknowns.tsv	path	authored	7 declared shaft-crush and glancing-strike unknowns (u-shaft-crush-pressure through u-crash-glancing)
+reference_specimen	Salamander Drumkit overheads (A. Holm, CC BY-SA 3.0); card route graded against DRSKit 2.1 (DrumGizmo, CC BY 4.0)	-	authored	kit copies Salamander sizes, not materials; overhead mix disclosure in snare/status.json
+parts.drums	snare 14x6,kick 18x18,rack tom 12x7,floor tom 14x14	-	fitted-to-recording	salamander-kit.preset.tsv sections drum (preset route) and card_drum (card route)
+parts.cymbals	splash 8,crash 18,ride 20,hi-hat top 14,hi-hat bottom 14	-	hand-set	salamander-kit.preset.tsv section cymbal (card_crash, card_ride, card_hihat_top, card_hihat_bottom on card route)
+parts.snare_wires	estimated,card	-	borrowed-from-specimen	salamander-kit.preset.tsv section wires (estimated: 18 strands fitted 96ccf8f1b; card: 20 strands Canopus Vintage MB 14839 + declared estimates)
+material.head_film_pack	data/matdb/seed-v1/head-film-pet-mylar-dupont-matsuzawa1959	path	measured-with-source	causal PET film loss pack; fallback Mylar E=4.0e9 Pa, nu=0.38, rho=1390.0 kg/m^3 in preset_table
+material.stick_pack	data/matdb/seed-v1/stick-hickory-shagbark-fpl-gtr282	path	measured-with-source	fpl-gtr282-hickory-stick (fallback hickory E=12.0e9 Pa, nu=0.3 in preset_table; crush unknowns u-shaft-crush-*)
+material.cymbal_b20_bronze	E=1.05e11 Pa, nu=0.33, rho=8600.0 kg/m^3	-	measured-with-source	salamander-kit.preset.tsv bronze_* rows (handbook B20 cymbal bronze, not a specimen coupon)
+material.cymbal_cusn8_bronze	E=1.15e11 Pa, nu=0.33, rho=8800.0 kg/m^3	-	measured-with-source	salamander-kit.preset.tsv cusn8_* rows (Aurubis PNA 283 / Matthey CuSn8 v22E, MB 13551; nu borrowed from B20)
+material.skrodzka_damping	6 modes: (0,1)=0.0507,(1,1)=0.0110,(2,1)=0.0107,(0,2)=0.0116,(3,2)=0.0124,(3,1)=0.0077	1	borrowed-from-specimen	Skrodzka, Hojan & Proksza (2006) Arch. Acoust. 31(3):289-297 Table 1 (36 cm steel snare, Powerstroke 3; upper bound on other drums)
+striker.stick_tip_mass_kg	0.00724314	kg	derived-from-physics	Z5A hickory stick profile integration (crates/fs-couple/examples/percussion)
+striker.stick_loss.preset_s_m	0.05	s/m	fitted-to-recording	fs-vkplate 96ccf8f1b (graded against Salamander overheads); tuning-by-grade row tracked under rc1109-12.3
+striker.stick_loss.card_s_m	0.2	s/m	hand-set	fs-vkplate 88cccbb78 (ruling 7486)
+interface.hihat_rim_friction	0.6	1	borrowed-from-specimen	Buckley (1972) NASA TN D-6912 fig. 2, dry Cu-10Sn pin-on-disk at 2.5 N, 0.05 m/s (not a lathed B20 hi-hat rim)
+interface.hihat_rim_loss.preset_s_m	0.08	s/m	fitted-to-recording	fs-vkplate 96ccf8f1b; tuning-by-grade row (card route sets 0.0 s/m per ruling 7865 to avoid double-counting friction)
+interface.hihat_rim_waviness.preset_m	7.5e-5	m	fitted-to-recording	fs-vkplate 96ccf8f1b two-lobe half-amplitude; card route sets 0.0 m (flat rims, ruling 7486)
+interface.hihat_stick_radius.preset_m	0.004	m	fitted-to-recording	fs-vkplate 96ccf8f1b; card route sets 0.005 m declared estimate (ruling 7486)
+config.snare_14x6.preset	preset_table:drum/snare 14x6; radius=0.1703 m, depth=0.1524 m, batter_T=1450.0 N/m, reso_T=2250.0 N/m	-	fitted-to-recording	Salamander Drumkit / fs-vkplate 96ccf8f1b; paired with wires/estimated
+config.snare_14x6.card	preset_table:card_drum/snare 14x6; batter_T=1646.0 N/m (tuned to 150.4 Hz), reso_T=batter_T*2080/1330	-	fitted-to-recording	ruling 7486 rule 1 pitch tuning + 88cccbb78 strike estimate; paired with wires/card
+config.kick_18x18.preset	preset_table:drum/kick 18x18; radius=0.221 m, depth=0.4572 m, batter_T=358.0 N/m, reso_T=253.0 N/m	-	fitted-to-recording	Salamander Drumkit / fs-vkplate 96ccf8f1b & ruling 8318 (kick_hoop_rise_m=0.02 m)
+config.kick_18x18.card	preset_table:card_drum/kick 18x18; batter_T=375.5 N/m (tuned to 40.6 Hz), reso_T=batter_T*253/358	-	fitted-to-recording	ruling 7486 rule 1 pitch tuning + 88cccbb78 beater/muffle estimates
+config.rack_tom_12x7.preset	preset_table:drum/rack tom 12x7; radius=0.146 m, depth=0.1778 m, batter_T=1300.0 N/m, reso_T=975.0 N/m	-	fitted-to-recording	Salamander Drumkit / fs-vkplate 96ccf8f1b
+config.rack_tom_12x7.card	preset_table:card_drum/rack tom 12x7; batter_T=1530.0 N/m (tuned to 133.95 Hz), reso_T=batter_T*950/1270	-	fitted-to-recording	ruling 7486 rule 1 pitch tuning + 88cccbb78 strike estimate
+config.floor_tom_14x14.preset	preset_table:drum/floor tom 14x14; radius=0.1703 m, depth=0.3556 m, batter_T=410.0 N/m, reso_T=215.0 N/m	-	fitted-to-recording	Salamander Drumkit / fs-vkplate 96ccf8f1b
+config.floor_tom_14x14.card	preset_table:card_drum/floor tom 14x14; batter_T=478.0 N/m (tuned to 60.4 Hz), reso_T=batter_T*175/330	-	fitted-to-recording	ruling 7486 rule 1 pitch tuning + 88cccbb78 strike estimate
+config.splash_8.preset	preset_table:cymbal/splash 8; radius=0.1016 m, bow_t=0.68e-3 m, bell_t=1.5e-3 m, alloy=bronze	-	hand-set	fs-vkplate declared estimate; cymbal_hole_radius_m=0.0065 m
+config.crash_18.preset	preset_table:cymbal/crash 18; radius=0.2286 m, bow_t=0.95e-3 m, bell_t=1.6e-3 m, alloy=bronze	-	hand-set	fs-vkplate declared estimate
+config.crash_18.card	preset_table:cymbal/card_crash; radius=0.2286 m, bow_t=0.892e-3 m, bell_t=1.502e-3 m, alloy=cusn8	-	borrowed-from-specimen	Paiste 18 in Innovations Medium Crash 1472 g listing (MB 14574) + CuSn8 sheet (MB 13551)
+config.ride_20.preset	preset_table:cymbal/ride 20; radius=0.254 m, bow_t=1.65e-3 m, bell_t=2.25e-3 m, alloy=bronze	-	fitted-to-recording	fs-vkplate 96ccf8f1b (graded against Salamander overheads)
+config.ride_20.card	preset_table:cymbal/card_ride; radius=0.254 m, bow_t=1.213e-3 m, bell_t=1.668e-3 m, alloy=cusn8	-	borrowed-from-specimen	Paiste 20 in PST 5 Medium Ride ~2375 g review (MB 14574) + CuSn8 sheet (MB 13551)
+config.hihat_14.preset	preset_table:cymbal/hi-hat top 14 + hi-hat bottom 14; radius=0.1778 m, alloy=bronze	-	hand-set	fs-vkplate declared estimate (fitted rim/stick loss overrides noted above)
+config.hihat_14.card	preset_table:cymbal/card_hihat_top + card_hihat_bottom; 1100 g top / 1300 g bottom, alloy=bronze	-	borrowed-from-specimen	Stagg SH-HM14R retail listings (MB 14574, 14839)
+tuning_by_grade.bead	frankensim-rc-1109-root-3gc12.12.3	-	authored	all fitted-to-recording preset rows and card pitch-tuning tensions are isolated in salamander-kit.preset.tsv and audited by crates/fs-vkplate/tests/preset_cards.rs
+unknown.tangential_crash_contact	unknown	-	unknown	u-crash-glancing: normal contact only; tangential stick-edge friction not modelled (ruling 9525)
+unknown.wood_crush_indentation	unknown	-	unknown	u-shaft-crush-pressure, u-shaft-crush-rate, u-shaft-crush-law, u-shaft-crush-area, u-shaft-permanent-set, u-shaft-unloading in unknowns.tsv

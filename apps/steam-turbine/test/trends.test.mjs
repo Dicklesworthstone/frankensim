@@ -104,12 +104,30 @@ test("the event log reports the engine's trips, status and breaker changes, and 
   assert.equal(csv.length, 1 + log.events.length);
 });
 
-test("heavy unbalance logs the vibration alarm before the vibration trip, with the measured S(p-p)", () => {
+test("heavy unbalance suppresses transient false trips/chatter and logs alarm before sustained trip", () => {
+  // 1. 600,000 g mm steady S(p-p) (~218 um on the fs-tribo finite-Reynolds + flexible Timoshenko
+  //    beam rotor) sits squarely in Zone C (165..240 um): with API 670 delay + deadband
+  //    (bead 89y9b.16) it must raise the alarm cleanly once without chattering and must not trip.
+  const simC = new SteamTurbineSim();
+  const lim = simC.limits();
+  const logC = new EventLog();
+  logC.restart("boot", decodeSnapshot(simC.snapshot()));
+  simC.set_rotor_unbalance_g_mm(600000);
+  run(simC, null, logC, 150); // 3.0 s
+  const alarmRaisesC = logC.events.filter((e) => e.text.startsWith("Raised: VIBRATION (S(p-p)"));
+  const alarmClearsC = logC.events.filter((e) => e.text.startsWith("Cleared: VIBRATION"));
+  const tripsC = logC.events.filter((e) => e.text.startsWith("Raised: VIBRATION TRIP"));
+  assert.equal(alarmRaisesC.length, 1, `expected single unchattered alarm: ${JSON.stringify(logC.events)}`);
+  assert.equal(alarmClearsC.length, 0, `alarm must not chatter off: ${JSON.stringify(logC.events)}`);
+  assert.equal(tripsC.length, 0, `Zone C unbalance must not latch trip: ${JSON.stringify(logC.events)}`);
+  simC.free();
+
+  // 2. 800,000 g mm sustained Zone D (~321 um >= 240 um) logs alarm first and trips only after 0.50 s delay.
   const sim = new SteamTurbineSim();
   const log = new EventLog();
   log.restart("boot", decodeSnapshot(sim.snapshot()));
-  sim.set_rotor_unbalance_g_mm(280000);
-  const lim = sim.limits();
+  const tStart = sim.snapshot()[0];
+  sim.set_rotor_unbalance_g_mm(800000);
   for (let i = 0; i < 400 && !log.events.some((e) => e.text.startsWith("Raised: VIBRATION TRIP")); i++) {
     run(sim, null, log, 1);
   }
@@ -117,9 +135,14 @@ test("heavy unbalance logs the vibration alarm before the vibration trip, with t
   const iAlarm = log.events.findIndex((e) => e.text.startsWith("Raised: VIBRATION (S(p-p)"));
   const iTrip = log.events.findIndex((e) => e.text.startsWith("Raised: VIBRATION TRIP"));
   assert.ok(iAlarm > 0 && iTrip > iAlarm, log.events.map((e) => e.text).join(" | "));
+  assert.ok(
+    log.events[iTrip].t - tStart >= 0.50 - 1e-6,
+    `trip fired before 0.50 s delay: dt=${log.events[iTrip].t - tStart}`
+  );
   const um = Number(/S\(p-p\) (\d+) µm/.exec(log.events[iAlarm].text)?.[1]);
   assert.ok(um > lim[1], `alarm quotes ${um} µm, above the ${lim[1]} µm alarm level`);
   // The governor trips on the previous step's reading: the trip quotes that reading.
   const umTrip = Number(/S\(p-p\) (\d+) µm/.exec(log.events[iTrip].text)?.[1]);
   assert.ok(umTrip >= lim[2], `trip quotes ${umTrip} µm, at or above the ${lim[2]} µm trip level`);
+  sim.free();
 });

@@ -2151,9 +2151,13 @@ semantics, exact absence and numerical underflow.
   temperature bits, every convention field, selected region and bound bits,
   all coefficient bits, and the full source-card content identity.
 - `Composition`, `CompositionBasis`, and `SemanticError` are direct `fs-qty`
-  re-exports. `FrozenIdealGasMixtureModelV1` accepts only mass or mole fractions,
-  requires an exact canonical sum of one, refuses zero entries and duplicates,
-  converts mass fractions through the shared typed molar-mass path, and stores
+  re-exports. `FrozenIdealGasMixtureModelV1` (and `WilkeGasViscosityMixtureV1`)
+  accepts only mass or mole fractions, requires an exact canonical declared sum
+  of one (`to_bits() == 1.0_f64.to_bits()`), refuses zero entries and duplicates,
+  converts mass fractions through the shared typed molar-mass path, accepts
+  multi-component *derived* mole-fraction sums within Higham's forward rounding
+  bound (`2 * n * f64::EPSILON`, leaving derived fraction bits verbatim so every
+  previously accepted composition stays bit-identical; `khuz8`), and stores
   both declared and evaluated mole compositions.
 - `FrozenIdealGasMixturePropertiesV1` carries molar `cp`, `cv`, `h`, `u`, `s`,
   and `g`, mixture molar mass, mass-specific `cp` and `cv`, and `R/M_mix` as

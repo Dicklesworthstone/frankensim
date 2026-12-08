@@ -41,9 +41,10 @@ const SMALL_ANGLE_SQUARED: f64 = 1.0e-12;
 // theta^2, as the directional differentials in `lie_differential` do.
 const JACOBIAN_SERIES_ANGLE_SQUARED: f64 = 0.01;
 const JACOBIAN_SINGULAR_SINE: f64 = 1.0e-12;
-const SE3_SERIES_MAX_TERMS: usize = 96;
-const SE3_SERIES_TOLERANCE: f64 = 64.0 * f64::EPSILON;
-const SE3_SERIES_MAX_AD_NORM: f64 = 32.0;
+// At theta <= 1/32 the first omitted term of A is theta^6/9!, and
+// A multiplies at least one angular cross product. The absolute error of
+// the coupling block from all three Taylor tails is below roundoff here.
+const SE3_TAYLOR_ANGLE_SQUARED: f64 = 1.0 / 1024.0;
 
 /// Row-major 3×3 boundary matrix.
 ///
@@ -226,16 +227,6 @@ impl Mat6 {
         core::array::from_fn(|row| {
             compensated_dot6(core::array::from_fn(|col| self.m[row * 6 + col]), value)
         })
-    }
-
-    fn add_scaled(self, rhs: Self, scale: f64) -> Self {
-        let mut out = self.m;
-        let mut i = 0;
-        while i < 36 {
-            out[i] += scale * rhs.m[i];
-            i += 1;
-        }
-        Self { m: out }
     }
 
     fn norm_infinity(self) -> f64 {
@@ -890,14 +881,13 @@ impl Se3 {
         Ok(self.compose(reference.inverse()?)?.log())
     }
 
-    /// Left-trivialized differential of `Exp` at `twist`, returned with an
-    /// analytic tail certificate for the deterministic `ad` series.
+    /// Left-trivialized differential of `Exp` at `twist` in closed block form.
+    /// The lower-left block is linear in the translation generator.
     ///
     /// # Errors
-    /// Refuses non-finite or excessively ill-conditioned coordinates, or a
-    /// series that cannot certify its tail within the bounded term budget.
+    /// Refuses non-finite coordinates, angular magnitude, or matrix entries.
     pub fn left_jacobian(twist: Twist) -> Result<Se3Jacobian, GaError> {
-        se3_jacobian_series(twist, 1.0, "SE(3) left Jacobian")
+        se3_jacobian(twist, false, "SE(3) left Jacobian")
     }
 
     /// Right-trivialized differential of `Exp` at `twist`.
@@ -905,7 +895,25 @@ impl Se3 {
     /// # Errors
     /// Has the same structured refusal policy as [`Se3::left_jacobian`].
     pub fn right_jacobian(twist: Twist) -> Result<Se3Jacobian, GaError> {
-        se3_jacobian_series(twist, -1.0, "SE(3) right Jacobian")
+        se3_jacobian(twist.scale(-1.0), false, "SE(3) right Jacobian")
+    }
+
+    /// Inverse left-trivialized differential of `Exp` at `twist`.
+    ///
+    /// # Errors
+    /// Has the same finite-domain checks as [`Se3::left_jacobian`] and
+    /// refuses the rotational singularities near nonzero multiples of `2π`,
+    /// where `|sin(θ/2)| < 1e-12`.
+    pub fn left_jacobian_inverse(twist: Twist) -> Result<Se3Jacobian, GaError> {
+        se3_jacobian(twist, true, "SE(3) left inverse Jacobian")
+    }
+
+    /// Inverse right-trivialized differential of `Exp` at `twist`.
+    ///
+    /// # Errors
+    /// Has the same structured refusal policy as [`Se3::left_jacobian_inverse`].
+    pub fn right_jacobian_inverse(twist: Twist) -> Result<Se3Jacobian, GaError> {
+        se3_jacobian(twist.scale(-1.0), true, "SE(3) right inverse Jacobian")
     }
 }
 
@@ -917,17 +925,21 @@ impl TryFrom<Motor> for Se3 {
     }
 }
 
-/// Deterministic `SE(3)` exponential differential plus its convergence
-/// receipt.
+/// Deterministic `SE(3)` exponential differential or inverse, with its
+/// numerical evaluation receipt.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Se3Jacobian {
-    /// The 6×6 differential in `[angular, linear]` ordering.
+    /// The 6×6 differential or inverse in `[angular, linear]` ordering.
     pub matrix: Mat6,
-    /// Number of accumulated series terms, including the identity term.
+    /// Terms per small-angle coupling polynomial. Zero for the closed form
+    /// and pure translations.
     pub terms_used: usize,
-    /// Analytic infinity-norm upper bound on the unaccumulated tail.
+    /// Conservative infinity-norm error estimate for Taylor truncation and
+    /// floating-point evaluation, including amplification in the inverse.
+    /// This is a working-precision estimate, without interval certification.
     pub tail_bound: f64,
-    /// Infinity norm of the `ad` matrix used for conditioning/refusal.
+    /// Infinity norm of `ad(twist)`, for diagnostics. May be infinite when a
+    /// row sum overflows even though the matrix entries are representable.
     pub ad_norm: f64,
 }
 
@@ -1003,18 +1015,42 @@ fn so3_jacobian(phi: Vec3, handedness: f64) -> Result<Mat3, GaError> {
 }
 
 fn so3_jacobian_inverse(phi: Vec3, handedness: f64) -> Result<Mat3, GaError> {
-    validate_vec3(phi, "SO(3) inverse Jacobian")?;
+    const CONTEXT: &str = "SO(3) inverse Jacobian";
+    validate_vec3(phi, CONTEXT)?;
     let theta_squared = phi.dot(phi);
-    let coefficient = if theta_squared < SMALL_ANGLE_SQUARED {
-        let theta_fourth = theta_squared * theta_squared;
-        1.0 / 12.0 + theta_squared / 720.0 + theta_fourth / 30_240.0
+    validate_finite(&[theta_squared], CONTEXT)?;
+    let coefficient = if theta_squared < 1.75 * 1.75 {
+        // Evaluate the degree-eight Bernoulli series at theta/4, then double
+        // twice. This keeps the omitted tail below f64 roundoff at the switch.
+        let z = 0.0625 * theta_squared;
+        let mut c = (43_867.0 / 798.0) / 6_402_373_705_728_000.0;
+        for term in [
+            (3617.0 / 510.0) / 20_922_789_888_000.0,
+            (7.0 / 6.0) / 87_178_291_200.0,
+            (691.0 / 2730.0) / 479_001_600.0,
+            (5.0 / 66.0) / 3_628_800.0,
+            1.0 / 1_209_600.0,
+            1.0 / 30_240.0,
+            1.0 / 720.0,
+        ] {
+            c = term + z * c;
+        }
+        // Cotangent doubling maps c to c/4 + 1/[16(1-z*c)]. The constant
+        // 1/12 is unchanged, so carry only the small remainder through it.
+        let mut remainder = z * c;
+        for square in [z, 4.0 * z] {
+            let correction = square * (1.0 / 12.0 + remainder);
+            remainder = 0.25 * remainder + 0.0625 * correction / (1.0 - correction);
+        }
+        // Include the low part of 1/12 before the final rounding.
+        (1.0 / 12.0) + (remainder + 1.0 / 216_172_782_113_783_808.0)
     } else {
         let theta = det::sqrt(theta_squared);
         let half = 0.5 * theta;
         let sine_half = det::sin(half);
         if sine_half.abs() < JACOBIAN_SINGULAR_SINE {
             return Err(GaError::IllConditioned {
-                context: "SO(3) inverse Jacobian",
+                context: CONTEXT,
                 measure: sine_half.abs(),
                 limit: JACOBIAN_SINGULAR_SINE,
             });
@@ -1022,76 +1058,160 @@ fn so3_jacobian_inverse(phi: Vec3, handedness: f64) -> Result<Mat3, GaError> {
         (1.0 - half * det::cos(half) / sine_half) / theta_squared
     };
     let cross = hat(phi);
-    Ok(Mat3::identity()
+    let inverse = Mat3::identity()
         .add_scaled(cross, -0.5 * handedness)
-        .add_scaled(cross.compose(cross), coefficient))
+        .add_scaled(cross.compose(cross), coefficient);
+    validate_finite(&inverse.m, CONTEXT)?;
+    Ok(inverse)
 }
 
-fn se3_jacobian_series(
+fn se3_jacobian(
     twist: Twist,
-    handedness: f64,
+    inverse: bool,
     context: &'static str,
 ) -> Result<Se3Jacobian, GaError> {
     validate_twist(twist, context)?;
-    let ad = twist.ad();
-    let mut signed_ad = Mat6::zero();
-    let mut i = 0;
-    while i < 36 {
-        signed_ad.m[i] = handedness * ad.m[i];
-        i += 1;
-    }
-    let ad_norm = signed_ad.norm_infinity();
-    if ad_norm > SE3_SERIES_MAX_AD_NORM {
-        return Err(GaError::IllConditioned {
-            context,
-            measure: ad_norm,
-            limit: SE3_SERIES_MAX_AD_NORM,
-        });
-    }
-    if ad_norm == 0.0 {
+    let ad_norm = twist.ad().norm_infinity();
+    let linear = hat(twist.linear);
+    let phi = twist.angular;
+    if phi == Vec3::default() {
+        let half = if inverse { -0.5 } else { 0.5 };
+        let coupling = Mat3 {
+            m: linear.m.map(|x| half * x),
+        };
+        // At most two entries per row can round when halved into subnormals.
+        let rounded = linear
+            .m
+            .into_iter()
+            .zip(coupling.m)
+            .any(|(v, q)| v != q / half);
+        let mut matrix = Mat6::identity();
+        set_mat3_block(&mut matrix, 1, 0, coupling);
         return Ok(Se3Jacobian {
-            matrix: Mat6::identity(),
-            terms_used: 1,
-            tail_bound: 0.0,
+            matrix,
+            terms_used: 0,
+            tail_bound: if rounded { f64::from_bits(1) } else { 0.0 },
             ad_norm,
         });
     }
 
-    // dexp = Σ ad^n/(n+1)!. The scalar majorant uses the submultiplicative
-    // infinity norm. Once r = ||ad||/(n+2) < 1, the remaining tail is bounded
-    // by next_term/(1-r), giving a deterministic convergence receipt.
-    let mut sum = Mat6::identity();
-    let mut power = Mat6::identity();
-    let mut coefficient = 1.0;
-    let mut term_bound = 1.0;
-    let mut last_tail_bound = f64::INFINITY;
-    let mut n = 1;
-    while n < SE3_SERIES_MAX_TERMS {
-        power = power.compose(signed_ad);
-        coefficient /= (n + 1) as f64;
-        term_bound *= ad_norm / (n + 1) as f64;
-        sum = sum.add_scaled(power, coefficient);
-
-        let ratio = ad_norm / (n + 2) as f64;
-        if ratio < 1.0 {
-            let next_term_bound = term_bound * ratio;
-            last_tail_bound = next_term_bound / (1.0 - ratio);
-            let target = SE3_SERIES_TOLERANCE * sum.norm_infinity().max(1.0);
-            if last_tail_bound <= target {
-                return Ok(Se3Jacobian {
-                    matrix: sum,
-                    terms_used: n + 1,
-                    tail_bound: last_tail_bound,
-                    ad_norm,
+    let z = phi.dot(phi);
+    let small = z < SE3_TAYLOR_ANGLE_SQUARED;
+    let linear_max = linear.max_abs();
+    // Leave room for products and sums before restoring the length units.
+    let linear_scale = if !small && linear_max > f64::MAX / 128.0 {
+        128.0
+    } else {
+        1.0
+    };
+    let scaled_linear = Mat3 {
+        m: linear.m.map(|x| x / linear_scale),
+    };
+    let (diagonal, cross, coefficients, angle_amplification) = if small {
+        let a = 1.0 / 6.0 + z * (-1.0 / 120.0 + z / 5040.0);
+        let b = 1.0 / 24.0 + z * (-1.0 / 720.0 + z / 40_320.0);
+        let d = 1.0 / 120.0 + z * (-1.0 / 2520.0 + z / 120_960.0);
+        let diagonal = if inverse {
+            so3_jacobian_inverse(phi, 1.0)?
+        } else {
+            so3_jacobian(phi, 1.0)?
+        };
+        (diagonal, hat(phi), [a, b, a - 3.0 * b, d], 1.0)
+    } else {
+        let theta = if z.is_finite() {
+            det::sqrt(z)
+        } else {
+            let largest = hat(phi).max_abs();
+            largest * Vec3::new(phi.x / largest, phi.y / largest, phi.z / largest).norm()
+        };
+        validate_finite(&[theta], "SE(3) Jacobian angular magnitude")?;
+        let half = 0.5 * theta;
+        let sin_half = det::sin(half);
+        let cos_half = det::cos(half);
+        let sinc_half = sin_half / half;
+        let sinc = sinc_half * cos_half;
+        let axis = [phi.x / theta, phi.y / theta, phi.z / theta];
+        let cross = hat(Vec3::new(axis[0], axis[1], axis[2]));
+        let parallel = Mat3 {
+            m: core::array::from_fn(|i| axis[i / 3] * axis[i % 3]),
+        };
+        let perpendicular = Mat3::identity().add_scaled(parallel, -1.0);
+        let (diagonal, amplification) = if inverse {
+            if sin_half.abs() < JACOBIAN_SINGULAR_SINE {
+                return Err(GaError::IllConditioned {
+                    context,
+                    measure: sin_half.abs(),
+                    limit: JACOBIAN_SINGULAR_SINE,
                 });
             }
-        }
-        n += 1;
+            let inverse = parallel
+                .add_scaled(perpendicular, (half * cos_half) / sin_half)
+                .add_scaled(cross, -half);
+            (inverse, 1.0 + half / sin_half.abs())
+        } else {
+            (
+                parallel
+                    .add_scaled(perpendicular, sinc)
+                    .add_scaled(cross, sin_half * sinc_half),
+                1.0,
+            )
+        };
+
+        // Barfoot's A, B and D, scaled for the unit-axis cross matrix.
+        // Use 1-cos(theta) = 2 sin(theta/2)^2 to keep B well resolved.
+        let b = 0.5 * (1.0 - sinc_half * sinc_half);
+        let a = 1.0 - sinc;
+        let d = (1.5 * a - sin_half * sin_half) / theta;
+        (
+            diagonal,
+            cross,
+            [a / theta, b, a - 3.0 * b, d],
+            amplification,
+        )
+    };
+
+    // In [angular, linear] order only the lower-left block couples them.
+    // With W = [omega]x and V = [v]x, Barfoot's Q is
+    // V/2 + A(WV+VW) + B(W²V+VW²) + (A-3B)WVW + D(W²VW+WVW²).
+    let [a, b, c, d] = coefficients;
+    let wv = cross.compose(scaled_linear);
+    let vw = scaled_linear.compose(cross);
+    let wvw = wv.compose(cross);
+    let mut coupling = Mat3::zero()
+        .add_scaled(scaled_linear, 0.5)
+        .add_scaled(wv.add_scaled(vw, 1.0), a)
+        .add_scaled(cross.compose(wv).add_scaled(vw.compose(cross), 1.0), b)
+        .add_scaled(wvw, c)
+        .add_scaled(cross.compose(wvw).add_scaled(wvw.compose(cross), 1.0), d);
+
+    let mut inverse_scale = 1.0;
+    if inverse {
+        // The off-diagonal of a block-triangular inverse is -J^-1 Q J^-1.
+        inverse_scale = diagonal.max_abs().max(1.0);
+        let unit = Mat3 {
+            m: diagonal.m.map(|x| x / inverse_scale),
+        };
+        coupling = unit.compose(coupling).compose(unit);
+        coupling.m = coupling.m.map(|x| (-x * inverse_scale) * inverse_scale);
     }
-    Err(GaError::SeriesDidNotConverge {
-        context,
-        terms: SE3_SERIES_MAX_TERMS,
-        tail_bound: last_tail_bound,
+    coupling.m = coupling.m.map(|x| x * linear_scale);
+    let mut matrix = Mat6::zero();
+    set_mat3_block(&mut matrix, 0, 0, diagonal);
+    set_mat3_block(&mut matrix, 1, 0, coupling);
+    set_mat3_block(&mut matrix, 1, 1, diagonal);
+    validate_finite(&matrix.m, context)?;
+
+    // Allow for the trig ULP budget, cancellation at the series handoff,
+    // and the fixed-size products and row sums. The inverse compounds the
+    // two diagonal factors and the angle sensitivity of cot(theta/2).
+    let tail_bound = ((512.0 * f64::EPSILON * linear_max.max(1.0)) * inverse_scale)
+        * inverse_scale
+        * angle_amplification;
+    Ok(Se3Jacobian {
+        matrix,
+        terms_used: if small { 3 } else { 0 },
+        tail_bound,
+        ad_norm,
     })
 }
 
@@ -1520,6 +1640,174 @@ mod tests {
     }
 
     #[test]
+    fn g0_se3_jacobians_have_exact_pure_translation_blocks() {
+        for distance in [0.0, 1.0, 32.0, 100.0, 10_000.0, f64::MAX] {
+            let twist = Twist::new(Vec3::default(), Vec3::new(0.0, 0.0, distance));
+            let mut left = Mat6::identity();
+            left.m[3 * 6 + 1] = -0.5 * distance;
+            left.m[4 * 6] = 0.5 * distance;
+            let mut right = Mat6::identity();
+            right.m[3 * 6 + 1] = 0.5 * distance;
+            right.m[4 * 6] = -0.5 * distance;
+            let forward = Se3::left_jacobian(twist).unwrap();
+            let inverse = Se3::left_jacobian_inverse(twist).unwrap();
+            assert_eq!(forward.matrix, left);
+            assert_eq!(inverse.matrix, right);
+            assert_eq!(Se3::right_jacobian(twist).unwrap().matrix, right);
+            assert_eq!(Se3::right_jacobian_inverse(twist).unwrap().matrix, left);
+            assert_eq!(forward.matrix.compose(inverse.matrix), Mat6::identity());
+            assert_eq!(inverse.matrix.compose(forward.matrix), Mat6::identity());
+            assert_eq!(forward.terms_used, 0);
+            assert_eq!(forward.tail_bound, 0.0);
+            assert_eq!(forward.ad_norm, distance);
+        }
+
+        let max = f64::MAX;
+        let twist = Twist::new(Vec3::default(), Vec3::new(max, max, max));
+        let forward = Se3::left_jacobian(twist).unwrap();
+        assert_eq!(forward.ad_norm, f64::INFINITY);
+        assert_eq!(forward.matrix.m[3 * 6 + 1], -0.5 * max);
+        assert_eq!(
+            Se3::left_jacobian_inverse(twist).unwrap().matrix.m[3 * 6 + 1],
+            0.5 * max
+        );
+    }
+
+    #[test]
+    fn g1_se3_screw_jacobians_match_exp_log_differences_and_adjoint() {
+        let axis = Vec3::new(2.0, -3.0, 6.0).scale(1.0 / 7.0);
+        let translation = Vec3::new(600.0, 0.0, 800.0);
+        let h = 1.0e-5;
+        for theta in [
+            1.0e-12,
+            1.0e-6,
+            1.0e-3,
+            0.03124,
+            0.03126,
+            0.5,
+            2.5,
+            PI - 0.01,
+        ] {
+            let twist = Twist::new(axis.scale(theta), translation);
+            let base = Se3::exp(twist).unwrap();
+            let left = Se3::left_jacobian(twist).unwrap();
+            let right = Se3::right_jacobian(twist).unwrap();
+            let left_inverse = Se3::left_jacobian_inverse(twist).unwrap();
+            let right_inverse = Se3::right_jacobian_inverse(twist).unwrap();
+            assert_eq!(right, Se3::left_jacobian(twist.scale(-1.0)).unwrap());
+            assert_eq!(
+                right_inverse,
+                Se3::left_jacobian_inverse(twist.scale(-1.0)).unwrap()
+            );
+            let adjoint = left.matrix.compose(right_inverse.matrix);
+            assert!(
+                matrix6_error(&adjoint, &base.adjoint()) < 5.0e-11,
+                "theta={theta}"
+            );
+
+            for i in 0..6 {
+                let mut basis = [0.0; 6];
+                basis[i] = 1.0;
+                let direction = Twist::new(
+                    Vec3::new(basis[0], basis[1], basis[2]),
+                    Vec3::new(basis[3], basis[4], basis[5]),
+                );
+                let delta = direction.scale(h);
+                let plus = Se3::exp(twist.plus(delta)).unwrap();
+                let minus = Se3::exp(twist.minus(delta)).unwrap();
+                let space = plus
+                    .space_minus(base)
+                    .unwrap()
+                    .minus(minus.space_minus(base).unwrap());
+                let body = plus
+                    .body_minus(base)
+                    .unwrap()
+                    .minus(minus.body_minus(base).unwrap());
+                let space_log = base
+                    .space_plus(delta)
+                    .unwrap()
+                    .log()
+                    .minus(base.space_plus(delta.scale(-1.0)).unwrap().log());
+                let body_log = base
+                    .body_plus(delta)
+                    .unwrap()
+                    .log()
+                    .minus(base.body_plus(delta.scale(-1.0)).unwrap().log());
+                for (measured, jacobian) in [
+                    (space, left),
+                    (body, right),
+                    (space_log, left_inverse),
+                    (body_log, right_inverse),
+                ] {
+                    let measured = measured.scale(0.5 / h);
+                    let predicted = jacobian.apply(direction);
+                    assert!(
+                        vec_error(measured.angular, predicted.angular) < 5.0e-9,
+                        "theta={theta}, column={i}"
+                    );
+                    assert!(
+                        vec_error(measured.linear, predicted.linear) < 5.0e-7,
+                        "theta={theta}, column={i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn g0_se3_jacobians_refuse_only_the_inverse_near_rotation_singularities() {
+        for angle in [2.0 * PI, -2.0 * PI, 4.0 * PI, 2.0 * PI + 1.0e-12] {
+            let twist = Twist::new(Vec3::new(angle, 0.0, 0.0), Vec3::new(10_000.0, 0.0, 0.0));
+            assert!(Se3::left_jacobian(twist).is_ok());
+            assert!(Se3::right_jacobian(twist).is_ok());
+            assert!(matches!(
+                Se3::left_jacobian_inverse(twist),
+                Err(GaError::IllConditioned { .. })
+            ));
+            assert!(matches!(
+                Se3::right_jacobian_inverse(twist),
+                Err(GaError::IllConditioned { .. })
+            ));
+        }
+        let twist = Twist::new(Vec3::new(2.0 * PI + 1.0e-8, 0.0, 0.0), Vec3::default());
+        assert!(Se3::left_jacobian_inverse(twist).is_ok());
+        assert!(Se3::right_jacobian_inverse(twist).is_ok());
+    }
+
+    #[test]
+    fn g0_se3_jacobians_check_nonfinite_coordinates_and_overflow() {
+        let max = f64::MAX;
+        for operation in [
+            Se3::left_jacobian,
+            Se3::right_jacobian,
+            Se3::left_jacobian_inverse,
+            Se3::right_jacobian_inverse,
+        ] {
+            for twist in [
+                Twist::new(Vec3::new(f64::NAN, 0.0, 0.0), Vec3::default()),
+                Twist::new(Vec3::default(), Vec3::new(0.0, f64::INFINITY, 0.0)),
+                Twist::new(Vec3::new(max, max, max), Vec3::default()),
+            ] {
+                assert!(matches!(operation(twist), Err(GaError::NonFinite { .. })));
+            }
+        }
+        let twist = Twist::new(
+            Vec3::new(2.0 * PI + 1.0e-6, 0.0, 0.0),
+            Vec3::new(max, 0.0, 0.0),
+        );
+        assert!(Se3::left_jacobian(twist).is_ok());
+        assert!(Se3::right_jacobian(twist).is_ok());
+        assert!(matches!(
+            Se3::left_jacobian_inverse(twist),
+            Err(GaError::NonFinite { .. })
+        ));
+        assert!(matches!(
+            Se3::right_jacobian_inverse(twist),
+            Err(GaError::NonFinite { .. })
+        ));
+    }
+
+    #[test]
     fn g0_adjoint_homomorphism_and_bracket_covariance() {
         let first = Se3::exp(Twist::new(
             Vec3::new(0.2, -0.5, 0.1),
@@ -1709,13 +1997,6 @@ mod tests {
                 Vec3::new(0.0, 0.0, 0.0),
             )),
             Err(GaError::NonFinite { .. })
-        ));
-        assert!(matches!(
-            Se3::left_jacobian(Twist::new(
-                Vec3::new(0.0, 0.0, 0.0),
-                Vec3::new(100.0, 0.0, 0.0),
-            )),
-            Err(GaError::IllConditioned { .. })
         ));
         let mut wrong_grade = Motor::identity();
         wrong_grade.0.0[1] = f64::EPSILON;

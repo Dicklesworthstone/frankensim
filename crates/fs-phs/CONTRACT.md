@@ -3349,6 +3349,11 @@ Independent Hamiltonian changes, native resistance heat, port work, original
 residual ceilings and atomic acceptance remain in force. Descriptor arithmetic
 certificates use the actual local mean-effort operands. An owned rule does not
 inherit an endpoint-energy quotient rounding allowance it never evaluates.
+Prepared Newton carries an accepted line-search trial's residual and discrete
+effort into the next iteration. Its analytic Gonzalez tangent reuses the
+source-owned midpoint energy remainder already evaluated at that iterate. The
+accepted work ledger uses the same evaluated state and effort. A restored best
+iterate is reevaluated before admission.
 The seven `tests/circuit_local_work.rs` regressions independently check branch
 source work, an analytic nonlinear LC root, reciprocal inductor currents,
 large unrelated energy bias, SI-scale and adjacent-float increments, actual

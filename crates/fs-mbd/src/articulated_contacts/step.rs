@@ -6,6 +6,8 @@
 //! independent endpoint gap checks are not continuous collision detection.
 
 pub mod mixed;
+/// Persistent Moreau--Jean dynamic-witness articulated stepping bridge.
+pub mod persistent;
 /// Held-force configuration complementarity through original native motion.
 pub mod sustained;
 

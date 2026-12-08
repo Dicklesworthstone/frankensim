@@ -23,6 +23,7 @@ use fs_math::det;
 
 pub mod fit;
 pub mod indicial;
+pub mod polar;
 pub mod table;
 pub mod uncertainty;
 pub mod unsteady;

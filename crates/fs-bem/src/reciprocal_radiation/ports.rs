@@ -4,7 +4,10 @@
 //! is the resisting impedance under exp(-i*w*t); body force is -Z*v. The same
 //! returned solutions supply receivers, without substituting panel mean pressure
 //! into a P0 observer or relabeling the auxiliary density as normal velocity.
-use super::{HelmholtzError, Medium, Prepared, Solution, C64, bad, finite, poll, zeroed};
+use super::{HelmholtzError, Medium, Prepared, Solution, C64, bad, finite, frequencies, poll, zeroed};
+use crate::helmholtz::{aperture::reciprocity_defect, dense_workers};
+
+const PORT_RECIPROCITY_TARGET: f64 = 1.0e-12;
 
 mod coherent;
 pub use coherent::{CoherentPortFieldLimits, CoherentRadiationPower, CoherentVelocityPortField};
@@ -41,11 +44,27 @@ impl<'s> Prepared<'s> {
         Ok(())
     }
 
+    fn refinement_fits(&self, ports: usize) -> Result<bool, HelmholtzError> {
+        let unknowns = self.unknowns() as u128;
+        let count = ports as u128;
+        let directions = 64_u128 << (2 * self.budget.angular_refinement);
+        // Repeat the substitutions and physical audits, including one
+        // compensated residual and a second projection of every port pair.
+        let extra = 128 * count * unknowns * unknowns
+            + 32 * count * directions * unknowns
+            + 8 * count * count * self.facets.len() as u128;
+        Ok(u128::from(self.velocity_port_work(ports)?) + extra
+            <= u128::from(self.budget.maximum_work))
+    }
+
     /// Solve and project one immutable real source basis, once per frequency.
     /// `rows[j][panel]` converts generalized velocity j to outward panel velocity.
     /// Rows are physical shape coefficients, not normalized acoustic amplitudes.
     /// Work uses the same rows and actual panel areas, with NO pressure repair,
     /// Hermitian symmetrization, positive diagonal loading or discarded modes.
+    /// If the raw transpose defect reaches 1e-12 and remaining work permits,
+    /// reuse the same factor for one compensated residual correction per
+    /// source. Publish an improved raw projection with its corrected fields.
     ///
     /// An acceleration response is obtained by dividing a solution's pressure
     /// by -i*w AFTER observation; it must not be mistaken for this velocity Z.
@@ -74,11 +93,44 @@ impl<'s> Prepared<'s> {
             fields.push(field);
         }
         let refs: Vec<_> = fields.iter().map(Vec::as_slice).collect();
-        let solutions = self.solve_batch(k, medium, &refs, &mut cancelled)?;
+        let frequency = self.factor_frequency(k, medium, &refs, &mut cancelled)?;
+        let mut solutions = frequency.solve_fields(&refs, &mut cancelled)?;
+        let mut impedance = self.project_velocity_ports(rows, &solutions, &mut cancelled)?;
+        let original_defect = reciprocity_defect(&impedance, n);
+        if original_defect >= PORT_RECIPROCITY_TARGET && self.refinement_fits(n)? {
+            let workers = dense_workers().min(n).min(32);
+            let corrected = if workers > 1 {
+                frequencies::on_ordered_workers(n, workers, &mut cancelled, &|j, cancel| {
+                    frequency.solve_field(refs[j], true, cancel)
+                })?.into_iter().collect::<Result<Vec<_>, _>>()?
+            } else {
+                let mut result = Vec::with_capacity(n);
+                for &field in &refs {
+                    result.push(frequency.solve_field(field, true, &mut cancelled)?);
+                }
+                result
+            };
+            let projected = self.project_velocity_ports(rows, &corrected, &mut cancelled)?;
+            if reciprocity_defect(&projected, n) < original_defect {
+                impedance = projected;
+                solutions = corrected;
+            }
+        }
+        poll(&mut cancelled)?;
+        Ok(VelocityPortSolution { solutions, impedance })
+    }
+
+    fn project_velocity_ports(
+        &self,
+        rows: &[&[f64]],
+        solutions: &[Solution<'_, '_>],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Vec<C64>, HelmholtzError> {
+        let n = rows.len();
         let mut impedance = zeroed(n*n, C64::ZERO)?;
         for (j, solution) in solutions.iter().enumerate() {
             for (i, row) in rows.iter().enumerate() {
-                poll(&mut cancelled)?;
+                poll(cancelled)?;
                 let mut force = C64::ZERO;
                 for ((&b, &p), &area) in row.iter().zip(&solution.pressure).zip(self.surface.areas()) {
                     // Preserve the transpose of the physical velocity map, not
@@ -89,8 +141,7 @@ impl<'s> Prepared<'s> {
                 impedance[i*n+j] = force;
             }
         }
-        poll(&mut cancelled)?;
-        Ok(VelocityPortSolution { solutions, impedance })
+        Ok(impedance)
     }
 }
 

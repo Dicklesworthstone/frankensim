@@ -13,6 +13,7 @@ mod heat;
 mod motion;
 #[path = "spatial_conduction_enthalpy/response.rs"]
 mod response;
+#[cfg(feature = "frozen-scenario-adapters")]
 #[path = "spatial_conduction_enthalpy/scenario.rs"]
 mod scenario;
 use common::{config, initial, near};

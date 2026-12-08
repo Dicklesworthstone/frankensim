@@ -21,6 +21,12 @@ contact = []
 # Topological multi-piece cutting splits across epoch boundaries: plan-flagged [F];
 # off by default per the Ambition-Tag gating rule.
 cutting-split = []
+# Thermo-elasto-plastic solid bar behind the frozen fs-ports::Component v1 contract.
+component = ["dep:fs-ports"]
+# 1D Discrete Elastic Rods (Bergou et al. 2008) with time-parallel Bishop
+# frames and St. Venant torsion: plan-flagged [F]; off by default per the
+# Ambition-Tag gating rule.
+der-rods = []
 
 [dependencies]
 fs-ad = { path = "../fs-ad" }
@@ -41,6 +47,7 @@ fs-math = { path = "../fs-math" }
 fs-mesh = { path = "../fs-mesh" }
 fs-phs = { path = "../fs-phs" }
 fs-plate = { path = "../fs-plate" }
+fs-ports = { path = "../fs-ports", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query" }
 fs-scenario = { path = "../fs-scenario" }
@@ -62,6 +69,10 @@ fs-tribo = { path = "../fs-tribo" }
 name = "contact"
 path = "tests/contact.rs"
 required-features = ["contact"]
+
+[[test]]
+name = "contact_weights_der_rod"
+path = "tests/contact_weights_der_rod.rs"
 
 [[test]]
 name = "cutfem_mixed"

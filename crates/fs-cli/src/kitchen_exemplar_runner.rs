@@ -18,7 +18,7 @@
 //! - `fs-conduction::component::ThermalLethalityAndSurfaceKineticsProbe`
 //!   (USDA FSIS Appendix A `P_{T_ref}^z` pasteurization + Arrhenius–`a_w`
 //!   Maillard browning),
-//! - `fs-system::elements::kitchen::UtilityDemandMeterComponent` (exact
+//! - `fs-kitchen::UtilityDemandMeterComponent` (exact
 //!   15-minute / `900 s` rolling peak-kW demand integration),
 //! - `fs-blake3` bit-identical digest parity & `fs-scenario::kitchen` Law V-L16
 //!   OEM brand denylist verification.
@@ -73,7 +73,7 @@ use fs_session::{
     EpochSpec, EpochSystemBridge, EpochTransferReceipt, EpochTransition, MemberStateSnapshot,
     SplitPiece, StateTransferOp, verify_transfer,
 };
-use fs_system::elements::kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
+use fs_kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::{
     CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, exit, push_json_string, refusal,

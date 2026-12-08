@@ -73,7 +73,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/nonmatching_thermal_pair.fsim" "$ASM_DIR/balance_hairspring.fsim"
   "$ASM_DIR/gas_piston_double_acting.fsim"
   "$ASM_DIR/elevator.fsim" "$A36_PACK" "$ROPE_PACK"
-  "$ASM_DIR/pocket_watch_escapement.fsim" "$OIL_PACK" "$BOUGOFFA_PACK")
+  "$ASM_DIR/pocket_watch_escapement.fsim" "$OIL_PACK" "$BOUGOFFA_PACK"
+  "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -173,6 +174,8 @@ grep -q "constant 0N" "$DP_EQ" || die "equilibrium copy of gas_piston_double_act
 run_case dp_eq "$DP_EQ" --materials "$STEEL_PACK" --materials "$N2_PACK"
 # Self-sustaining card-backed pocket-watch escapement (.13.2): music wire + Shell S2 pivot oil + Bougoffa 2024 pallet friction
 run_case pocket_watch "$ASM_DIR/pocket_watch_escapement.fsim" --materials "$STEEL_PACK" --materials "$OIL_PACK" --interfaces "$BOUGOFFA_PACK"
+# Pires & Fonseca (2024) Model 2 laminar flat-strip aluminum fin CHT (.11.10 item 6 / .11.19 L4 bridge)
+run_case pires_fonseca "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim" --materials "$ALUM_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -213,6 +216,9 @@ run_case srm1453_ind "$SRM_IND" --materials "$SRM_PACK" --analysis stationary
 BOB_OOD="$ARTIFACT_DIR/block_on_belt_ood_n.fsim"
 sed 's/:normal-force 5N/:normal-force 6N/' "$ASM_DIR/block_on_belt.fsim" > "$BOB_OOD"
 expect_refusal bob_ood_n 4 "outside the validity" --json run "$BOB_OOD" "$ARTIFACT_DIR/ledgers/ref7.db" --materials "$STEEL_PACK" --interfaces "$KATS_PACK"
+PF_SUPER="$ARTIFACT_DIR/pires_fonseca_supercritical_re.fsim"
+sed 's/5.695713163720512m\/s/12.0m\/s/' "$ASM_DIR/pires_fonseca_laminar_fin_cht.fsim" > "$PF_SUPER"
+expect_refusal pf_supercritical_re 4 "exceeds laminar CHT ceiling" --json run "$PF_SUPER" "$ARTIFACT_DIR/ledgers/ref8.db" --materials "$ALUM_PACK"
 
 # Independent closed-form Python oracles + summary receipt emission
 python3 - "$ARTIFACT_DIR" "$SOURCE_IDENTITY" "$RUNNER_SHA256" "$JSONL" "$RECEIPT" \
@@ -700,9 +706,26 @@ assert pw_amp > pw_early + 0.4 and pw_amp_rel <= 0.015, (pw_early, pw_amp, pw_as
 assert pw_freq < pw_f0 and (pw_f0 - pw_freq) / pw_f0 < 0.01 and wres(e_pw) <= 1e-12, (pw_freq, pw_f0, wres(e_pw))
 bv_pw = check_budget(e_pw, "amplitude_cap", roundoff_measured=True)
 
+# 19. Pires & Fonseca (2024) Model 2 laminar flat-strip aluminum fin CHT (.11.10 item 6 / .11.19):
+# Periodic half-channel + aluminum fin lowered onto VoxelChtDomain (Re=1200, T_in=291.15 K, T_base=313.15 K).
+e_pf = ld("pires_fonseca.explain.json"); ppf = probes(e_pf)["fin_peak_temp"]
+pf_ps = {s["parameter"]: s for c in e_pf["lowering_receipt"]["body"]["components"] for s in c["parameter_sources"]}
+pf_dh = 2.0 * (2.0 * 0.00093) * 0.0113 / (2.0 * 0.00093 + 0.0113)
+pf_re = 5.695713163720512 * pf_dh / 1.516e-5
+assert pf_ps["voxel_count"]["value"] == 576.0, pf_ps.get("voxel_count")
+assert abs(pf_ps["hydraulic_diameter"]["value"] - pf_dh) <= 1e-9, (pf_ps["hydraulic_diameter"]["value"], pf_dh)
+assert abs(pf_ps["reynolds_number"]["value"] - pf_re) <= 1e-6, (pf_ps["reynolds_number"]["value"], pf_re)
+assert pf_ps["solid.density"]["source"]["kind"] == "matdb_claim"
+assert len(ppf) == 11 and ppf[0] == 291.15 and all(ppf[i + 1] >= ppf[i] for i in range(10)), ppf
+assert 312.5 <= ppf[-1] < 313.15 and (ppf[-1] - ppf[-2]) <= 1e-4, (ppf[-2], ppf[-1])
+pf_tot = e_pf["window_ledger"]["totals"]
+assert pf_tot["stored_change_j"] > 20.0 and abs(pf_tot["boundary_energy_in_j"] - pf_tot["stored_change_j"]) <= 1e-8, pf_tot
+assert pf_tot["dissipated_j"] == 0.0 and wres(e_pf) <= 1e-12, pf_tot
+bv_pf = check_budget(e_pf, "fin_temp_cap", roundoff_measured=False)
+
 # Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
 all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
-assert len(all_explains) >= 30, f"expected >= 30 gallery explains, got {len(all_explains)}"
+assert len(all_explains) >= 31, f"expected >= 31 gallery explains, got {len(all_explains)}"
 for exp_p in all_explains:
   exp_j = json.loads(exp_p.read_text())
   qb_j = exp_j.get("qoi_budget")
@@ -771,8 +794,13 @@ receipt = {
       "beat_hz": pw_freq, "free_hz": pw_f0, "early_amplitude_rad": pw_early, "steady_amplitude_rad": pw_amp,
       "closed_form_amplitude_rad": pw_astar,
       "errors": {"steady_amplitude_rel": pw_amp_rel, "airy_shift_rel": (pw_f0 - pw_freq) / pw_f0, "energy_residual_j": wres(e_pw)}},
+    "pires_fonseca_laminar_fin_cht": {"run": ld("pires_fonseca.run.json")["run"], "verdict": bv_pf,
+      "reynolds_number": pf_re, "voxel_count": 576, "final_peak_temp_k": ppf[-1],
+      "stored_change_j": pf_tot["stored_change_j"],
+      "errors": {"boundary_stored_mismatch_j": abs(pf_tot["boundary_energy_in_j"] - pf_tot["stored_change_j"]),
+                 "tail_drift_k": ppf[-1] - ppf[-2], "energy_residual_j": wres(e_pf)}},
   },
-  "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n"]},
+  "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re"]},
 }
 pathlib.Path(rcpt_p).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 with open(jsonl_p, "a") as w:

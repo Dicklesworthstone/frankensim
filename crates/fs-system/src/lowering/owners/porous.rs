@@ -82,7 +82,7 @@ fn pick_property_name<'a>(card: &MaterialCard, candidates: &[&'a str]) -> Option
         .find(|name| !card.claims().claims_for(name).is_empty())
 }
 
-fn query_porous_property(
+pub(super) fn query_porous_property(
     ctx: &PartLoweringContext<'_>,
     recorder: &mut ProvenanceRecorder,
     card: &MaterialCard,

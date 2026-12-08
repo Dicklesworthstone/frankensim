@@ -22,9 +22,12 @@
 
 use fs_math::det;
 
+#[cfg(feature = "component")]
+pub mod component;
 pub mod hinge;
 pub mod images;
 pub mod nonlinear;
+pub mod prepared;
 pub mod prescribedwake;
 pub mod rom;
 pub mod romreduce;

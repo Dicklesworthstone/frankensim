@@ -58,7 +58,7 @@ use std::sync::Arc;
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_matdb::{MaterialCard, QueryPoint};
-use fs_material::graph::ComponentParameterBlock;
+use fs_material::graph::{ComponentParameterBlock, LiveAxisCurve};
 use fs_material::state_point::{
     MaterialPropertySelection, MaterialStatePointError, ScalarAdmissibility,
     ScalarPropertyRequirement,
@@ -165,6 +165,15 @@ pub fn sommerfeld_torque_multiplier(eccentricity_ratio: f64) -> Result<f64, Trib
 }
 
 #[derive(Clone, Debug)]
+enum FastJournalViscosity {
+    Dynamic(LiveAxisCurve),
+    DensityTimesKinematic {
+        density: LiveAxisCurve,
+        kinematic: LiveAxisCurve,
+    },
+}
+
+#[derive(Clone, Debug)]
 enum ViscosityBacking {
     Constant {
         mu_pa_s: f64,
@@ -175,6 +184,7 @@ enum ViscosityBacking {
         temperature_axis: String,
         source: JournalViscositySource,
         selection: MaterialPropertySelection,
+        fast: Option<FastJournalViscosity>,
     },
 }
 
@@ -335,12 +345,28 @@ impl JournalBearing {
                         "reference query point is missing temperature axis `{axis}`"
                     )));
                 }
+                let fast = match &source {
+                    JournalViscositySource::DynamicViscosity { property } => block
+                        .prepare_live_axis(&card, property, &axis, &selection)
+                        .map(FastJournalViscosity::Dynamic),
+                    JournalViscositySource::DensityTimesKinematic {
+                        density_property,
+                        kinematic_property,
+                    } => block
+                        .prepare_live_axis(&card, density_property, &axis, &selection)
+                        .zip(block.prepare_live_axis(&card, kinematic_property, &axis, &selection))
+                        .map(|(density, kinematic)| FastJournalViscosity::DensityTimesKinematic {
+                            density,
+                            kinematic,
+                        }),
+                };
                 ViscosityBacking::LiveCard {
                     card,
                     block,
                     temperature_axis: axis,
                     source,
                     selection,
+                    fast,
                 }
             }
             None => {
@@ -434,7 +460,28 @@ impl JournalBearing {
                 temperature_axis,
                 source,
                 selection,
+                fast,
             } => {
+                if let Some(fast_eval) = fast {
+                    let evaluated = match fast_eval {
+                        FastJournalViscosity::Dynamic(curve) => curve.evaluate(kelvin),
+                        FastJournalViscosity::DensityTimesKinematic { density, kinematic } => {
+                            density
+                                .evaluate(kelvin)
+                                .zip(kinematic.evaluate(kelvin))
+                                .map(|((rho, drho), (nu, dnu))| {
+                                    (rho * nu, drho * nu + rho * dnu)
+                                })
+                        }
+                    };
+                    if let Some((mu, dmu_dt)) = evaluated
+                        && mu.is_finite()
+                        && mu > 0.0
+                        && dmu_dt.is_finite()
+                    {
+                        return Ok((mu, dmu_dt));
+                    }
+                }
                 let live_point = block
                     .query_point
                     .clone()

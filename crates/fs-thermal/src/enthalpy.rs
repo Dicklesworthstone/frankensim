@@ -1026,6 +1026,254 @@ impl<'a> DepositionSimulation<'a> {
         audit.external_heat_j = finite(audit.external_heat_j + finite(dt * external_w.value()?)?)?;
         Ok(())
     }
+
+    /// Allocation-free explicit timestep bound when no links, due events, or
+    /// exchanging boundaries are active. Returns `None` when the general
+    /// `advance_observed_limited` probe is needed.
+    pub(crate) fn explicit_adiabatic_dt_bound(
+        &self,
+        target_s: f64,
+        config: StepConfig,
+    ) -> Option<Result<f64, DepositionError>> {
+        if !self.links.is_empty()
+            || self.cells.is_empty()
+            || self
+                .schedule
+                .get(self.cursor)
+                .is_some_and(|event| event.time_s <= self.time_s)
+            || self.cells.values().any(|cell| {
+                cell.boundary.htc_w_m2_k != 0.0
+                    || cell.boundary.reservoir.is_some()
+                    || cell.boundary.source_w != 0.0
+            })
+        {
+            return None;
+        }
+        if !target_s.is_finite()
+            || target_s < self.time_s
+            || !positive(config.max_dt_s)
+            || !nonnegative(config.energy_tolerance_j)
+        {
+            return Some(Err(DepositionError::InvalidInput(
+                "invalid target, timestep or joule tolerance",
+            )));
+        }
+        if let Err(err) = finite(self.energy_j()) {
+            return Some(Err(err));
+        }
+        if target_s == self.time_s {
+            return Some(Ok(0.0));
+        }
+        if self.budget.max_substeps == 0 {
+            return Some(Err(DepositionError::Budget("thermal substeps")));
+        }
+        for (&id, cell) in &self.cells {
+            let temperature = match self.temperature_k(id) {
+                Ok(t) => t,
+                Err(err) => return Some(Err(err)),
+            };
+            let slope = self.material_temperature_slopes[&cell.material_id];
+            if !positive(temperature) || !nonnegative(slope) {
+                return Some(Err(DepositionError::MaterialDomain));
+            }
+            if !nonnegative(cell.geometry.surface_area_m2) {
+                return Some(Err(DepositionError::InvalidInput(
+                    "contacts exceed surface area",
+                )));
+            }
+            if let Err(err) = finite(0.0 * slope / cell.mass_kg) {
+                return Some(Err(err));
+            }
+        }
+        Some(Ok(config.max_dt_s))
+    }
+
+    /// Allocation-free explicit advance directly into `dst` when no links,
+    /// scheduled events in `[time_s, target_s]`, or exchanging boundaries are
+    /// present and `dst` already holds matching cell slots. Returns `None` to
+    /// fall back verbatim to `advance_observed`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn advance_explicit_adiabatic_into(
+        &self,
+        dst: &mut Self,
+        target_s: f64,
+        dt_s: f64,
+        port_cells: &[CellId],
+        inputs: &[f64],
+        remaining_j: &mut Vec<f64>,
+        config: StepConfig,
+        mut checkpoint: impl FnMut() -> Result<(), DepositionError>,
+    ) -> Option<Result<(EnergyAudit, f64, f64), DepositionError>> {
+        if !self.links.is_empty()
+            || !self.covered_areas.is_empty()
+            || self.cells.is_empty()
+            || self
+                .schedule
+                .get(self.cursor)
+                .is_some_and(|event| event.time_s <= target_s)
+            || self.cells.values().any(|cell| {
+                cell.boundary.htc_w_m2_k != 0.0
+                    || cell.boundary.reservoir.is_some()
+                    || cell.boundary.source_w != 0.0
+            })
+            || port_cells.iter().any(|id| !self.cells.contains_key(id))
+            || dst.cells.len() != self.cells.len()
+            || !dst.links.is_empty()
+            || !dst.covered_areas.is_empty()
+            || !dst.cells.keys().eq(self.cells.keys())
+        {
+            return None;
+        }
+        let result: Result<(EnergyAudit, f64, f64), DepositionError> = (|| {
+            checkpoint()?;
+            if !target_s.is_finite()
+                || target_s < self.time_s
+                || !positive(config.max_dt_s)
+                || !nonnegative(config.energy_tolerance_j)
+            {
+                return Err(DepositionError::InvalidInput(
+                    "invalid target, timestep or joule tolerance",
+                ));
+            }
+            finite(self.energy_j())?;
+            dst.time_s = self.time_s;
+            dst.cursor = self.cursor;
+            dst.schedule = Rc::clone(&self.schedule);
+            dst.materials = Rc::clone(&self.materials);
+            dst.material_temperature_slopes = Rc::clone(&self.material_temperature_slopes);
+            dst.budget = self.budget;
+            for ((_, target_cell), (_, source_cell)) in dst.cells.iter_mut().zip(self.cells.iter()) {
+                *target_cell = source_cell.clone();
+            }
+            remaining_j.clear();
+            for &rate_w in inputs {
+                remaining_j.push(dt_s * rate_w);
+            }
+            let mut unrepresented_heat_j = 0.0_f64;
+            let mut external_heat = observe::EnergySum::default();
+            let mut took_j = 0.0_f64;
+            let mut took_terms_j = 0.0_f64;
+            let mut audit = EnergyAudit {
+                incoming_mass_kg: 0.0,
+                incoming_energy_j: 0.0,
+                external_heat_j: 0.0,
+                stored_energy_change_j: 0.0,
+                residual_j: 0.0,
+                substeps: 0,
+                events: 0,
+            };
+            while dst.time_s != target_s {
+                checkpoint()?;
+                if audit.substeps >= dst.budget.max_substeps {
+                    return Err(DepositionError::Budget("thermal substeps"));
+                }
+                let start_s = dst.time_s;
+                for (index, (&id, cell)) in dst.cells.iter().enumerate() {
+                    if index % 256 == 0 {
+                        checkpoint()?;
+                    }
+                    let temperature = dst.temperature_k(id)?;
+                    let slope = dst.material_temperature_slopes[&cell.material_id];
+                    if !positive(temperature) || !nonnegative(slope) {
+                        return Err(DepositionError::MaterialDomain);
+                    }
+                    if !nonnegative(cell.geometry.surface_area_m2) {
+                        return Err(DepositionError::InvalidInput(
+                            "contacts exceed surface area",
+                        ));
+                    }
+                    finite(0.0 * slope / cell.mass_kg)?;
+                }
+                let sub_dt = config.max_dt_s.min(target_s - start_s);
+                if !positive(sub_dt) {
+                    return Err(DepositionError::Arithmetic);
+                }
+                let time = finite(start_s + sub_dt)?;
+                if time <= start_s {
+                    return Err(DepositionError::Arithmetic);
+                }
+                let end_s = if sub_dt == target_s - start_s {
+                    target_s
+                } else {
+                    time
+                };
+                let last = end_s.to_bits() == target_s.to_bits();
+                let fraction = sub_dt / (target_s - start_s);
+                let mut external_w = observe::EnergySum::default();
+                let materials = &dst.materials;
+                for (index, (&id, cell)) in dst.cells.iter_mut().enumerate() {
+                    if index % 256 == 0 {
+                        checkpoint()?;
+                    }
+                    let mut cell_rate = observe::EnergySum::default();
+                    if let Some(port_idx) = port_cells.iter().position(|&cell_id| cell_id == id) {
+                        let share_j = if last {
+                            remaining_j[port_idx]
+                        } else {
+                            remaining_j[port_idx] * fraction
+                        };
+                        let watts = finite(share_j / sub_dt)?;
+                        cell_rate.add(watts)?;
+                        external_w.add(watts)?;
+                        remaining_j[port_idx] -= share_j;
+                        took_j += share_j;
+                        took_terms_j += share_j.abs();
+                    }
+                    let power_roundoff = cell_rate.roundoff()?;
+                    if power_roundoff != 0.0 {
+                        let lost = finite((sub_dt * power_roundoff.abs()).next_up())?;
+                        unrepresented_heat_j = finite((unrepresented_heat_j + lost).next_up())?;
+                    }
+                    let old_h = cell.specific_h_j_kg;
+                    let power_w = cell_rate.value()?;
+                    let next_h = finite(old_h + finite(sub_dt * power_w / cell.mass_kg)?)?;
+                    if power_w != 0.0 && next_h == old_h {
+                        let lost = finite(sub_dt * power_w)?.abs();
+                        unrepresented_heat_j = finite((unrepresented_heat_j + lost).next_up())?;
+                    }
+                    cell.specific_h_j_kg = next_h;
+                    let temp = materials[&cell.material_id].temperature_k(cell.specific_h_j_kg)?;
+                    if !positive(temp) {
+                        return Err(DepositionError::MaterialDomain);
+                    }
+                }
+                external_heat.add_scaled(&external_w, sub_dt)?;
+                audit.external_heat_j = external_heat.value()?;
+                if unrepresented_heat_j > config.energy_tolerance_j {
+                    return Err(DepositionError::Arithmetic);
+                }
+                dst.time_s = end_s;
+                audit.substeps += 1;
+                checkpoint()?;
+            }
+            let mut thermal_change = observe::EnergySum::default();
+            let mut stored_change = observe::EnergySum::default();
+            for (index, ((_, old_cell), (_, new_cell))) in
+                self.cells.iter().zip(dst.cells.iter()).enumerate()
+            {
+                if index % 256 == 0 {
+                    checkpoint()?;
+                }
+                let change = finite(
+                    new_cell.mass_kg * finite(new_cell.specific_h_j_kg - old_cell.specific_h_j_kg)?,
+                )?;
+                thermal_change.add(change)?;
+                stored_change.add(change)?;
+            }
+            finite(dst.energy_j())?;
+            audit.stored_energy_change_j = stored_change.value()?;
+            finite(dst.mass_kg())?;
+            audit.external_heat_j = external_heat.value()?;
+            thermal_change.add_scaled(&external_heat, -1.0)?;
+            audit.residual_j = thermal_change.value()?;
+            if audit.residual_j.abs() > config.energy_tolerance_j {
+                return Err(DepositionError::EnergyBalance(audit.residual_j));
+            }
+            checkpoint()?;
+            Ok((audit, took_j, took_terms_j))
+        })();
+        Some(result)
+    }
 }
 
 /// Words one cell, one link, and one link with the pair of areas it covers

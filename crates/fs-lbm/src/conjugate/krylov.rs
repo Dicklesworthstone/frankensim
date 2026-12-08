@@ -99,6 +99,174 @@ pub(crate) fn bicgstab_ilu0(
     })
 }
 
+/// Reusable BiCGStab working vectors so repeated solves on a cached matrix and
+/// ILU(0) factor perform zero heap allocations.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BiCgStabScratch {
+    r: Vec<f64>,
+    r_tilde: Vec<f64>,
+    p: Vec<f64>,
+    v: Vec<f64>,
+    p_hat: Vec<f64>,
+    s_hat: Vec<f64>,
+    t: Vec<f64>,
+}
+
+impl BiCgStabScratch {
+    pub(crate) fn with_len(n: usize) -> Self {
+        Self {
+            r: vec![0.0; n],
+            r_tilde: vec![0.0; n],
+            p: vec![0.0; n],
+            v: vec![0.0; n],
+            p_hat: vec![0.0; n],
+            s_hat: vec![0.0; n],
+            t: vec![0.0; n],
+        }
+    }
+
+    fn ensure_len(&mut self, n: usize) {
+        for v in [
+            &mut self.r,
+            &mut self.r_tilde,
+            &mut self.p,
+            &mut self.v,
+            &mut self.p_hat,
+            &mut self.s_hat,
+            &mut self.t,
+        ] {
+            if v.len() != n {
+                v.resize(n, 0.0);
+            }
+        }
+    }
+}
+
+/// Bit-identical BiCGStab iteration reusing a caller-owned `BiCgStabScratch`
+/// and precomputed `Ilu0` factor (zero allocations per solve).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn bicgstab_ilu0_with_factor_into(
+    system: &'static str,
+    a: &Csr,
+    b: &[f64],
+    x: &mut [f64],
+    tolerance: f64,
+    max_iterations: usize,
+    gate: &CancelGate,
+    m: &Ilu0,
+    scratch: &mut BiCgStabScratch,
+) -> Result<KrylovOutcome, ChtError> {
+    let n = b.len();
+    debug_assert_eq!(a.nrows(), n);
+    let b_norm = norm(b);
+    if b_norm == 0.0 {
+        x.fill(0.0);
+        return Ok(KrylovOutcome {
+            iterations: 0,
+            relative_residual: 0.0,
+        });
+    }
+    scratch.ensure_len(n);
+    let BiCgStabScratch {
+        r,
+        r_tilde,
+        p,
+        v,
+        p_hat,
+        s_hat,
+        t,
+    } = scratch;
+    residual(a, b, x, r);
+    let mut rel = norm(r) / b_norm;
+    let mut iterations = 0usize;
+    'restart: while rel > tolerance && iterations < max_iterations {
+        r_tilde.copy_from_slice(r);
+        let (mut rho, mut alpha, mut omega) = (1.0f64, 1.0f64, 1.0f64);
+        p.fill(0.0);
+        v.fill(0.0);
+        while iterations < max_iterations {
+            poll(gate)?;
+            iterations += 1;
+            let rho_next = dot(r_tilde, r);
+            if rho_next == 0.0 || !rho_next.is_finite() {
+                residual(a, b, x, r);
+                rel = norm(r) / b_norm;
+                continue 'restart;
+            }
+            let beta = (rho_next / rho) * (alpha / omega);
+            rho = rho_next;
+            for i in 0..n {
+                p[i] = beta.mul_add(omega.mul_add(-v[i], p[i]), r[i]);
+            }
+            m.apply(p, p_hat);
+            a.spmv(p_hat, v);
+            let denom = dot(r_tilde, v);
+            if denom == 0.0 || !denom.is_finite() {
+                residual(a, b, x, r);
+                rel = norm(r) / b_norm;
+                continue 'restart;
+            }
+            alpha = rho / denom;
+            for i in 0..n {
+                r[i] = (-alpha).mul_add(v[i], r[i]);
+            }
+            if norm(r) / b_norm <= tolerance {
+                for i in 0..n {
+                    x[i] = alpha.mul_add(p_hat[i], x[i]);
+                }
+                residual(a, b, x, r);
+                rel = norm(r) / b_norm;
+                continue 'restart;
+            }
+            m.apply(r, s_hat);
+            a.spmv(s_hat, t);
+            let tt = dot(t, t);
+            if tt == 0.0 || !tt.is_finite() {
+                for i in 0..n {
+                    x[i] = alpha.mul_add(p_hat[i], x[i]);
+                }
+                residual(a, b, x, r);
+                rel = norm(r) / b_norm;
+                continue 'restart;
+            }
+            omega = dot(t, r) / tt;
+            for i in 0..n {
+                x[i] = omega.mul_add(s_hat[i], alpha.mul_add(p_hat[i], x[i]));
+                r[i] = (-omega).mul_add(t[i], r[i]);
+            }
+            let estimate = norm(r) / b_norm;
+            if !estimate.is_finite() {
+                return Err(ChtError::SolverNotConverged {
+                    system,
+                    iterations,
+                    relative_residual: estimate,
+                    tolerance,
+                });
+            }
+            if estimate <= tolerance || omega == 0.0 {
+                residual(a, b, x, r);
+                rel = norm(r) / b_norm;
+                continue 'restart;
+            }
+        }
+        residual(a, b, x, r);
+        rel = norm(r) / b_norm;
+    }
+    if rel <= tolerance || within_floor(a, b, x, rel, b_norm) {
+        Ok(KrylovOutcome {
+            iterations,
+            relative_residual: rel,
+        })
+    } else {
+        Err(ChtError::SolverNotConverged {
+            system,
+            iterations,
+            relative_residual: rel,
+            tolerance,
+        })
+    }
+}
+
 /// The same native iteration with an owned or borrowed original ILU(0) factor.
 /// The constructor is called only after the original zero-RHS early return.
 /// A borrowed factor must belong to this exact, unchanged matrix.
@@ -124,103 +292,18 @@ pub(crate) fn bicgstab_ilu0_prepared<P: std::borrow::Borrow<Ilu0>>(
         });
     }
     let factor = factor()?;
-    let m = factor.borrow();
-    let mut r = vec![0.0f64; n];
-    residual(a, b, x, &mut r);
-    let mut rel = norm(&r) / b_norm;
-    let mut iterations = 0usize;
-    let mut p = vec![0.0f64; n];
-    let mut v = vec![0.0f64; n];
-    let mut p_hat = vec![0.0f64; n];
-    let mut s_hat = vec![0.0f64; n];
-    let mut t = vec![0.0f64; n];
-    'restart: while rel > tolerance && iterations < max_iterations {
-        let r_tilde = r.clone();
-        let (mut rho, mut alpha, mut omega) = (1.0f64, 1.0f64, 1.0f64);
-        p.fill(0.0);
-        v.fill(0.0);
-        while iterations < max_iterations {
-            poll(gate)?;
-            iterations += 1;
-            let rho_next = dot(&r_tilde, &r);
-            if rho_next == 0.0 || !rho_next.is_finite() {
-                residual(a, b, x, &mut r);
-                rel = norm(&r) / b_norm;
-                continue 'restart;
-            }
-            let beta = (rho_next / rho) * (alpha / omega);
-            rho = rho_next;
-            for i in 0..n {
-                p[i] = beta.mul_add(omega.mul_add(-v[i], p[i]), r[i]);
-            }
-            m.apply(&p, &mut p_hat);
-            a.spmv(&p_hat, &mut v);
-            let denom = dot(&r_tilde, &v);
-            if denom == 0.0 || !denom.is_finite() {
-                residual(a, b, x, &mut r);
-                rel = norm(&r) / b_norm;
-                continue 'restart;
-            }
-            alpha = rho / denom;
-            // s overwrites r.
-            for i in 0..n {
-                r[i] = (-alpha).mul_add(v[i], r[i]);
-            }
-            if norm(&r) / b_norm <= tolerance {
-                for i in 0..n {
-                    x[i] = alpha.mul_add(p_hat[i], x[i]);
-                }
-                residual(a, b, x, &mut r);
-                rel = norm(&r) / b_norm;
-                continue 'restart;
-            }
-            m.apply(&r, &mut s_hat);
-            a.spmv(&s_hat, &mut t);
-            let tt = dot(&t, &t);
-            if tt == 0.0 || !tt.is_finite() {
-                for i in 0..n {
-                    x[i] = alpha.mul_add(p_hat[i], x[i]);
-                }
-                residual(a, b, x, &mut r);
-                rel = norm(&r) / b_norm;
-                continue 'restart;
-            }
-            omega = dot(&t, &r) / tt;
-            for i in 0..n {
-                x[i] = omega.mul_add(s_hat[i], alpha.mul_add(p_hat[i], x[i]));
-                r[i] = (-omega).mul_add(t[i], r[i]);
-            }
-            let estimate = norm(&r) / b_norm;
-            if !estimate.is_finite() {
-                return Err(ChtError::SolverNotConverged {
-                    system,
-                    iterations,
-                    relative_residual: estimate,
-                    tolerance,
-                });
-            }
-            if estimate <= tolerance || omega == 0.0 {
-                residual(a, b, x, &mut r);
-                rel = norm(&r) / b_norm;
-                continue 'restart;
-            }
-        }
-        residual(a, b, x, &mut r);
-        rel = norm(&r) / b_norm;
-    }
-    if rel <= tolerance || within_floor(a, b, x, rel, b_norm) {
-        Ok(KrylovOutcome {
-            iterations,
-            relative_residual: rel,
-        })
-    } else {
-        Err(ChtError::SolverNotConverged {
-            system,
-            iterations,
-            relative_residual: rel,
-            tolerance,
-        })
-    }
+    let mut scratch = BiCgStabScratch::with_len(n);
+    bicgstab_ilu0_with_factor_into(
+        system,
+        a,
+        b,
+        x,
+        tolerance,
+        max_iterations,
+        gate,
+        factor.borrow(),
+        &mut scratch,
+    )
 }
 
 #[cfg(test)]

@@ -1,0 +1,37 @@
+;; Zener (1937) / Lifshitz-Roukes (2000) / Norris-Photiadis (2005) thermoelastic
+;; bending ring-down of an Aluminum 2024-T3 rectangular cantilever beam.
+;;
+;; Lowers `(Solid, {Mechanics, Thermal}, Modal { modes: 6 })` onto
+;; `fs_material::visco::slab_ted::component::ZenerThermoelasticBeam` coupled to
+;; fundamental cantilever modal `Mass` (`m_eff = rho * b * h * L / 4`) and
+;; beam `HeatCapacity` (`C_th = rho * c_p * b * h * L`), reading all six
+;; thermoelastic properties `(E, nu, alpha, rho, c_p, k)` from the measured
+;; NASA TN D-6448 (Shieh 1971) 300 K pack with full provenance.
+;; At `L = 98 mm, b = 10 mm, h = 1.0 mm`, the fundamental cantilever bending
+;; mode (`f_1 ~ 87.0 Hz`) sits directly atop the Zener through-thickness
+;; thermal-diffusion relaxation peak (`f_0 = 1 / (2*pi*tau_0) ~ 87.1 Hz`),
+;; converting mechanical ring-down energy irreversibly into beam heating with
+;; exact midpoint first-law and second-law closure.
+(assembly "zener_thermoelastic_beam"
+  (version 1) (units "SI") (seed 0x2E4E)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 300K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.1s :dt 0.0005s :sample-rate 2000Hz :scheme sdirk2)
+
+  (part "beam" :kind solid
+    :geometry (box 0.098m 0.010m 0.001m)
+    :material "aluminum-2024-t3"
+    :query-temp 300K
+    :physics (mechanics thermal)
+    :fidelity (modal 6)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 1.0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+      :temperature 300K))
+
+  (probe "beam_tip_pos" :kind field-quantity :target "beam"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 2000Hz)
+  (probe "beam_temp" :kind thermocouple :target "beam" :sample-rate 2000Hz)
+  (requirement "beam_temp_cap" :probe "beam_temp" :stat max :relation at-most :limit 305K))

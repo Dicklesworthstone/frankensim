@@ -26,6 +26,9 @@ const PACKS = Object.freeze({
   kats: 'examples/assemblies/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk',
   rubber: 'examples/assemblies/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk',
   bougoffa: 'examples/assemblies/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk',
+  nickel200: 'examples/system/nickel200/nickel-200-annealed.fsmcdpk',
+  water: 'examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk',
+  al2024: 'examples/assemblies/packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk',
 });
 
 const item = (id, title, {materials = [], interfaces = [], analyses = ['transient'], defaultAnalysis = analyses[0], summary}) =>
@@ -134,6 +137,38 @@ export const ASSEMBLY_GALLERY = Object.freeze([
     materials: [PACKS.steel, PACKS.sens],
     interfaces: [PACKS.rubber],
     summary: '12-branch Prony/Maxwell rubber mount (Rouleau 2015) with faster WLF relaxation at 298.0 K.',
+  }),
+  item('joule_heated_wire', 'Joule-heated Nickel 200 wire with live R(T)', {
+    materials: [PACKS.nickel200],
+    summary: 'Electro-thermal OhmicResistor with live Nickel 200 ρ(T) refresh reducing power as the wire heats.',
+  }),
+  item('sommerfeld_journal_bearing', 'Sommerfeld thermo-hydrodynamic journal bearing', {
+    materials: [PACKS.alum, PACKS.oil],
+    summary: 'Exact Sommerfeld (1904) cylindrical journal bearing with live Shell S2 μ(T) viscous thinning into an Al housing.',
+  }),
+  item('eddy_current_brake', '2-D FEEC motional eddy-current brake rail', {
+    materials: [PACKS.nickel200],
+    summary: 'PlanarConduction FEEC return-path eddy-current brake with live Nickel 200 σ(T) thermal fade.',
+  }),
+  item('luikov_conjugate_plate', '1-D Luikov heat-and-moisture porous slab', {
+    materials: [PACKS.steel316],
+    summary: 'Crank-Nicolson PorousBody1d slab with Soret thermodiffusion moisture migration and enthalpy/mass closure.',
+  }),
+  item('neumann_stefan_melting_front', '1-D Neumann–Stefan freezing front', {
+    materials: [PACKS.water],
+    summary: '64-cell IAPWS SR6-08 liquid-water latent-fusion freezing front with conservative convective baths.',
+  }),
+  item('zener_thermoelastic_beam', 'Zener thermoelastic bending cantilever', {
+    materials: [PACKS.al2024],
+    summary: 'Lifshitz-Roukes Debye-peak Al 2024-T3 cantilever converting bending energy strictly into beam heating.',
+  }),
+  item('pires_fonseca_laminar_fin_cht', 'L4 laminar flat-strip fin conjugate heat transfer', {
+    materials: [PACKS.alum],
+    summary: 'Pires-Fonseca (2024) Model 2 aluminum fin channel (Re=1200) lowered onto VoxelChtDomain (SIMPLEC + energy).',
+  }),
+  item('turek_hron_fsi', 'Turek–Hron 2-D D2Q9 channel fluid-structure interaction', {
+    materials: [PACKS.water],
+    summary: '2-D D2Q9 Noble-Torczynski channel flow over an off-center cylinder bidirectionally coupled to an elastic cantilever flag.',
   }),
 ]);
 

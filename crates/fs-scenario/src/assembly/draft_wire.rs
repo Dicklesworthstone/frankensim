@@ -1,0 +1,1283 @@
+//! Canonical bounded binary codec for the promoted `"draft-assembly"` typed
+//! section inside `scenario.assembly` v2 (bead `frankensim-rc-1109-root-3gc12.11.6`).
+//!
+//! Uses the exact same length-framed UTF-8, little-endian integer, shortest
+//! round-trip finite float/quantity, and six-base SI exponent conventions as
+//! `wire.rs`, with strict fixed-point canonical round-trip validation.
+
+#![deny(unsafe_code)]
+
+use std::collections::BTreeSet;
+
+use crate::assembly::draft::{
+    ControllerDecl, ControllerLaw, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+    DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
+    FidelityErrorBudget, FidelityPolicy, FidelityRung, GasComponent, GearGenerator, GearMeshDecl,
+    JointDecl, JointKind, JointLimits, MicrophonePattern, PhysicsDomain, PrimitiveShape,
+    ProbeDecl, ProbeKind, SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy,
+    TensionedDiskGenerator, ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme, TimingEdge,
+};
+use crate::assembly::wire::{
+    Reader, Writer, decode_geometry_source, decode_material_ref, encode_geometry_source,
+    encode_material_ref, u32_value,
+};
+use crate::assembly::{AssemblyBudget, AssemblyError, ParameterPath, ReferenceState};
+use crate::entity::{read_assembly_catalog, write_assembly_catalog};
+use crate::{Environment, FrameId};
+
+pub(super) fn encode_draft(
+    input: &DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<Vec<u8>, AssemblyError> {
+    let mut w = Writer::new(b);
+    w.text(&input.name);
+    w.entity(input.root);
+    write_assembly_catalog(&input.catalog, &mut w, b);
+    w.tag(
+        match input
+            .reference_state
+            .ok_or(AssemblyError::MissingReferenceState)?
+        {
+            ReferenceState::Unloaded => 0,
+            ReferenceState::Strung => 1,
+            ReferenceState::Assembled => 2,
+            ReferenceState::Played => 3,
+        },
+    );
+    write_environment(&mut w, &input.environment);
+    write_time_plan(&mut w, &input.time_plan);
+
+    w.count(input.parts.len(), b.max_parts, "draft parts");
+    for p in &input.parts {
+        write_part(&mut w, p);
+    }
+    w.count(input.joints.len(), b.max_interfaces, "joints");
+    for j in &input.joints {
+        write_joint(&mut w, j);
+    }
+    w.count(input.gear_meshes.len(), b.max_interfaces, "gear meshes");
+    for g in &input.gear_meshes {
+        write_gear_mesh(&mut w, g);
+    }
+    w.count(input.interfaces.len(), b.max_interfaces, "draft interfaces");
+    for i in &input.interfaces {
+        write_interface(&mut w, i);
+    }
+    w.count(input.sources.len(), b.max_nested_items, "sources");
+    for s in &input.sources {
+        write_source(&mut w, s);
+    }
+    w.count(input.controllers.len(), b.max_nested_items, "controllers");
+    for c in &input.controllers {
+        write_controller(&mut w, c);
+    }
+    w.count(input.probes.len(), b.max_nested_items, "probes");
+    for p in &input.probes {
+        write_probe(&mut w, p);
+    }
+    w.finish()
+}
+
+pub(super) fn decode_draft(
+    bytes: &[u8],
+    b: AssemblyBudget,
+) -> Result<DraftAssemblyInput, AssemblyError> {
+    let mut r = Reader::new(bytes, b)?;
+    let name = r.text()?;
+    let root = r.entity()?;
+    let catalog = read_assembly_catalog(&mut r)?;
+    let reference_state = Some(match r.tag()? {
+        0 => ReferenceState::Unloaded,
+        1 => ReferenceState::Strung,
+        2 => ReferenceState::Assembled,
+        3 => ReferenceState::Played,
+        _ => return Err(r.fail("draft reference state")),
+    });
+    let environment = read_environment(&mut r)?;
+    let time_plan = read_time_plan(&mut r)?;
+
+    let n_parts = r.count(b.max_parts, "draft parts")?;
+    let mut parts = Vec::with_capacity(n_parts);
+    for _ in 0..n_parts {
+        parts.push(read_part(&mut r)?);
+    }
+    let n_joints = r.count(b.max_interfaces, "joints")?;
+    let mut joints = Vec::with_capacity(n_joints);
+    for _ in 0..n_joints {
+        joints.push(read_joint(&mut r)?);
+    }
+    let n_gears = r.count(b.max_interfaces, "gear meshes")?;
+    let mut gear_meshes = Vec::with_capacity(n_gears);
+    for _ in 0..n_gears {
+        gear_meshes.push(read_gear_mesh(&mut r)?);
+    }
+    let n_ifaces = r.count(b.max_interfaces, "draft interfaces")?;
+    let mut interfaces = Vec::with_capacity(n_ifaces);
+    for _ in 0..n_ifaces {
+        interfaces.push(read_interface(&mut r)?);
+    }
+    let n_sources = r.count(b.max_nested_items, "sources")?;
+    let mut sources = Vec::with_capacity(n_sources);
+    for _ in 0..n_sources {
+        sources.push(read_source(&mut r)?);
+    }
+    let n_ctrls = r.count(b.max_nested_items, "controllers")?;
+    let mut controllers = Vec::with_capacity(n_ctrls);
+    for _ in 0..n_ctrls {
+        controllers.push(read_controller(&mut r)?);
+    }
+    let n_probes = r.count(b.max_nested_items, "probes")?;
+    let mut probes = Vec::with_capacity(n_probes);
+    for _ in 0..n_probes {
+        probes.push(read_probe(&mut r)?);
+    }
+    if !r.is_eof() {
+        return Err(AssemblyError::TrailingBytes);
+    }
+    Ok(DraftAssemblyInput {
+        name,
+        root,
+        catalog,
+        reference_state,
+        environment,
+        time_plan,
+        parts,
+        joints,
+        gear_meshes,
+        interfaces,
+        sources,
+        controllers,
+        probes,
+    })
+}
+
+pub(super) fn has_draft_nuclear(input: &DraftAssemblyInput) -> bool {
+    input.parts.iter().any(|part| {
+        part.nuclear_data.is_some()
+            || part
+                .initial
+                .as_ref()
+                .is_some_and(|init| init.fission_power.is_some())
+    })
+}
+
+pub(super) fn encode_draft_nuclear(
+    input: &DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<Vec<u8>, AssemblyError> {
+    let mut w = Writer::new(b);
+    let rows: Vec<(usize, &DraftPartDecl)> = input
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| {
+            part.nuclear_data.is_some()
+                || part
+                    .initial
+                    .as_ref()
+                    .is_some_and(|init| init.fission_power.is_some())
+        })
+        .collect();
+    w.count(rows.len(), b.max_parts, "draft nuclear entries");
+    for (idx, part) in rows {
+        w.integer(idx as u64);
+        w.tag(u8::from(part.nuclear_data.is_some()));
+        if let Some(nuclear_data) = &part.nuclear_data {
+            encode_material_ref(&mut w, nuclear_data);
+        }
+        let fission_power = part.initial.as_ref().and_then(|init| init.fission_power);
+        w.tag(u8::from(fission_power.is_some()));
+        if let Some(power) = fission_power {
+            w.qty(power);
+        }
+    }
+    w.finish()
+}
+
+pub(super) fn apply_draft_nuclear(
+    bytes: &[u8],
+    draft: &mut DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<(), AssemblyError> {
+    let mut r = Reader::new(bytes, b)?;
+    let n_rows = r.count(b.max_parts, "draft nuclear entries")?;
+    if n_rows == 0 {
+        return Err(r.fail("empty draft-nuclear extension section"));
+    }
+    let mut prev_idx: Option<usize> = None;
+    for _ in 0..n_rows {
+        let idx = usize::try_from(r.integer()?).map_err(|_| r.fail("draft nuclear part index"))?;
+        if idx >= draft.parts.len() {
+            return Err(r.fail("draft nuclear part index out of bounds"));
+        }
+        if let Some(prev) = prev_idx
+            && idx <= prev
+        {
+            return Err(r.fail("draft nuclear entries must be strictly sorted and unique"));
+        }
+        prev_idx = Some(idx);
+        let has_card = r.boolean()?;
+        let nuclear_data = if has_card {
+            Some(decode_material_ref(&mut r)?)
+        } else {
+            None
+        };
+        let has_power = r.boolean()?;
+        let fission_power = if has_power { Some(r.qty()?) } else { None };
+        if !has_card && !has_power {
+            return Err(r.fail("draft nuclear entry must carry nuclear_data or fission_power"));
+        }
+        let part = &mut draft.parts[idx];
+        part.nuclear_data = nuclear_data;
+        if let Some(power) = fission_power {
+            let Some(init) = part.initial.as_mut() else {
+                return Err(r.fail("draft nuclear fission_power requires part initial state"));
+            };
+            init.fission_power = Some(power);
+        }
+    }
+    if !r.is_eof() {
+        return Err(AssemblyError::TrailingBytes);
+    }
+    Ok(())
+}
+
+fn write_environment(w: &mut Writer, env: &DraftEnvironment) {
+    for g in env.base.gravity {
+        w.qty(g);
+    }
+    w.qty(env.base.ambient_temperature);
+    w.qty(env.base.ambient_pressure);
+    w.tag(u8::from(env.base.relative_humidity.is_some()));
+    if let Some(rh) = env.base.relative_humidity {
+        w.qty(rh);
+    }
+    w.maybe_text(env.base.fluid_medium.as_deref());
+    for b in env.magnetic_field {
+        w.qty(b);
+    }
+    w.float(env.relative_humidity);
+    w.count(
+        env.gas_composition.len(),
+        w.budget.max_nested_items,
+        "gas composition",
+    );
+    for c in &env.gas_composition {
+        w.text(&c.species);
+        w.float(c.mole_fraction);
+    }
+}
+
+fn read_environment(r: &mut Reader<'_>) -> Result<DraftEnvironment, AssemblyError> {
+    let gravity = [r.qty()?, r.qty()?, r.qty()?];
+    let ambient_temperature = r.qty()?;
+    let ambient_pressure = r.qty()?;
+    let base_rh = if r.boolean()? { Some(r.qty()?) } else { None };
+    let fluid_medium = r.maybe_text()?;
+    let magnetic_field = [r.qty()?, r.qty()?, r.qty()?];
+    let relative_humidity = r.float()?;
+    let n_gas = r.count(r.budget.max_nested_items, "gas composition")?;
+    let mut gas_composition = Vec::with_capacity(n_gas);
+    for _ in 0..n_gas {
+        gas_composition.push(GasComponent {
+            species: r.text()?,
+            mole_fraction: r.float()?,
+        });
+    }
+    Ok(DraftEnvironment {
+        base: Environment {
+            gravity,
+            ambient_temperature,
+            ambient_pressure,
+            relative_humidity: base_rh,
+            fluid_medium,
+        },
+        magnetic_field,
+        relative_humidity,
+        gas_composition,
+    })
+}
+
+fn write_time_plan(w: &mut Writer, tp: &TimePlan) {
+    w.qty(tp.horizon);
+    match &tp.step_policy {
+        StepPolicy::Fixed { dt } => {
+            w.tag(0);
+            w.qty(*dt);
+        }
+        StepPolicy::Adaptive {
+            dt_initial,
+            dt_min,
+            dt_max,
+            relative_tol,
+            order,
+        } => {
+            w.tag(1);
+            w.qty(*dt_initial);
+            w.qty(*dt_min);
+            w.qty(*dt_max);
+            w.float(*relative_tol);
+            w.tag(*order);
+        }
+    }
+    w.qty(tp.default_sample_rate);
+    w.tag(match tp.scheme {
+        TimeScheme::Explicit => 0,
+        TimeScheme::BackwardEuler => 1,
+        TimeScheme::Sdirk2 => 2,
+    });
+}
+
+fn read_time_plan(r: &mut Reader<'_>) -> Result<TimePlan, AssemblyError> {
+    let horizon = r.qty()?;
+    let step_policy = match r.tag()? {
+        0 => StepPolicy::Fixed { dt: r.qty()? },
+        1 => StepPolicy::Adaptive {
+            dt_initial: r.qty()?,
+            dt_min: r.qty()?,
+            dt_max: r.qty()?,
+            relative_tol: r.float()?,
+            order: r.tag()?,
+        },
+        _ => return Err(r.fail("step policy tag")),
+    };
+    let default_sample_rate = r.qty()?;
+    let scheme = match r.tag()? {
+        0 => TimeScheme::Explicit,
+        1 => TimeScheme::BackwardEuler,
+        2 => TimeScheme::Sdirk2,
+        _ => return Err(r.fail("time scheme tag")),
+    };
+    Ok(TimePlan {
+        horizon,
+        step_policy,
+        default_sample_rate,
+        scheme,
+    })
+}
+
+fn write_part(w: &mut Writer, p: &DraftPartDecl) {
+    w.text(&p.name);
+    w.entity(p.entity);
+    w.tag(match p.kind {
+        DraftPartKind::String => 0,
+        DraftPartKind::Shell => 1,
+        DraftPartKind::Solid => 2,
+        DraftPartKind::Duct => 3,
+        DraftPartKind::Cavity => 4,
+        DraftPartKind::ValvePattern => 5,
+        DraftPartKind::DrivenBody => 6,
+        DraftPartKind::RigidBody => 7,
+        DraftPartKind::FlexibleBody => 8,
+        DraftPartKind::SpringBeam => 9,
+    });
+    match &p.geometry {
+        DraftGeometrySource::Standard(gs) => {
+            w.tag(0);
+            encode_geometry_source(w, gs);
+        }
+        DraftGeometrySource::Gear(g) => {
+            w.tag(1);
+            w.integer(u64::from(g.teeth));
+            w.qty(g.module);
+            w.qty(g.face_width);
+            w.qty(g.pressure_angle);
+            w.float(g.profile_shift);
+            w.qty(g.bore_radius);
+        }
+        DraftGeometrySource::SpiralSpring(s) => {
+            w.tag(2);
+            w.qty(s.inner_radius);
+            w.qty(s.outer_radius);
+            w.float(s.turns);
+            w.qty(s.blade_thickness);
+            w.qty(s.blade_height);
+        }
+        DraftGeometrySource::TensionedDisk(d) => {
+            w.tag(3);
+            w.qty(d.radius);
+            w.qty(d.thickness);
+            w.qty(d.tension);
+            w.integer(u64::from(d.radial_intervals));
+            w.integer(u64::from(d.azimuths));
+        }
+        DraftGeometrySource::Primitive(prim) => {
+            w.tag(4);
+            match prim {
+                PrimitiveShape::Box { lx, ly, lz } => {
+                    w.tag(0);
+                    w.qty(*lx);
+                    w.qty(*ly);
+                    w.qty(*lz);
+                }
+                PrimitiveShape::Cylinder { radius, height } => {
+                    w.tag(1);
+                    w.qty(*radius);
+                    w.qty(*height);
+                }
+                PrimitiveShape::Sphere { radius } => {
+                    w.tag(2);
+                    w.qty(*radius);
+                }
+                PrimitiveShape::Tube {
+                    inner_radius,
+                    outer_radius,
+                    length,
+                } => {
+                    w.tag(3);
+                    w.qty(*inner_radius);
+                    w.qty(*outer_radius);
+                    w.qty(*length);
+                }
+            }
+        }
+    }
+    w.count(p.materials.len(), w.budget.max_nested_items, "materials");
+    for m in &p.materials {
+        encode_material_ref(w, m);
+    }
+    w.count(p.physics.len(), w.budget.max_nested_items, "physics domains");
+    for dom in &p.physics {
+        w.tag(match dom {
+            PhysicsDomain::Mechanics => 0,
+            PhysicsDomain::Acoustics => 1,
+            PhysicsDomain::Thermal => 2,
+            PhysicsDomain::Fluid => 3,
+            PhysicsDomain::Electromagnetics => 4,
+            PhysicsDomain::Tribology => 5,
+            PhysicsDomain::Chemistry => 6,
+            PhysicsDomain::Nuclear => 7,
+        });
+    }
+    write_fidelity(w, &p.fidelity);
+    w.count(
+        p.uncertainty.len(),
+        w.budget.max_nested_items,
+        "uncertainty bounds",
+    );
+    for b in &p.uncertainty {
+        w.bound(b);
+    }
+    w.tag(u8::from(p.initial.is_some()));
+    if let Some(init) = &p.initial {
+        for q in init.position {
+            w.qty(q);
+        }
+        for q in init.orientation {
+            w.float(q);
+        }
+        for q in init.linear_velocity {
+            w.qty(q);
+        }
+        for q in init.angular_velocity {
+            w.qty(q);
+        }
+        w.tag(u8::from(init.temperature.is_some()));
+        if let Some(t) = init.temperature {
+            w.qty(t);
+        }
+    }
+}
+
+fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
+    let name = r.text()?;
+    let entity = r.entity()?;
+    let kind = match r.tag()? {
+        0 => DraftPartKind::String,
+        1 => DraftPartKind::Shell,
+        2 => DraftPartKind::Solid,
+        3 => DraftPartKind::Duct,
+        4 => DraftPartKind::Cavity,
+        5 => DraftPartKind::ValvePattern,
+        6 => DraftPartKind::DrivenBody,
+        7 => DraftPartKind::RigidBody,
+        8 => DraftPartKind::FlexibleBody,
+        9 => DraftPartKind::SpringBeam,
+        _ => return Err(r.fail("draft part kind")),
+    };
+    let geometry = match r.tag()? {
+        0 => DraftGeometrySource::Standard(decode_geometry_source(r)?),
+        1 => DraftGeometrySource::Gear(GearGenerator {
+            teeth: u32_value(r)?,
+            module: r.qty()?,
+            face_width: r.qty()?,
+            pressure_angle: r.qty()?,
+            profile_shift: r.float()?,
+            bore_radius: r.qty()?,
+        }),
+        2 => DraftGeometrySource::SpiralSpring(SpiralSpringGenerator {
+            inner_radius: r.qty()?,
+            outer_radius: r.qty()?,
+            turns: r.float()?,
+            blade_thickness: r.qty()?,
+            blade_height: r.qty()?,
+        }),
+        3 => DraftGeometrySource::TensionedDisk(TensionedDiskGenerator {
+            radius: r.qty()?,
+            thickness: r.qty()?,
+            tension: r.qty()?,
+            radial_intervals: u32_value(r)?,
+            azimuths: u32_value(r)?,
+        }),
+        4 => DraftGeometrySource::Primitive(match r.tag()? {
+            0 => PrimitiveShape::Box {
+                lx: r.qty()?,
+                ly: r.qty()?,
+                lz: r.qty()?,
+            },
+            1 => PrimitiveShape::Cylinder {
+                radius: r.qty()?,
+                height: r.qty()?,
+            },
+            2 => PrimitiveShape::Sphere { radius: r.qty()? },
+            3 => PrimitiveShape::Tube {
+                inner_radius: r.qty()?,
+                outer_radius: r.qty()?,
+                length: r.qty()?,
+            },
+            _ => return Err(r.fail("primitive shape tag")),
+        }),
+        _ => return Err(r.fail("draft geometry source tag")),
+    };
+    let n_mat = r.count(r.budget.max_nested_items, "materials")?;
+    let mut materials = Vec::with_capacity(n_mat);
+    for _ in 0..n_mat {
+        materials.push(decode_material_ref(r)?);
+    }
+    let n_phys = r.count(r.budget.max_nested_items, "physics domains")?;
+    let mut physics = BTreeSet::new();
+    for _ in 0..n_phys {
+        let dom = match r.tag()? {
+            0 => PhysicsDomain::Mechanics,
+            1 => PhysicsDomain::Acoustics,
+            2 => PhysicsDomain::Thermal,
+            3 => PhysicsDomain::Fluid,
+            4 => PhysicsDomain::Electromagnetics,
+            5 => PhysicsDomain::Tribology,
+            6 => PhysicsDomain::Chemistry,
+            7 => PhysicsDomain::Nuclear,
+            _ => return Err(r.fail("physics domain tag")),
+        };
+        if !physics.insert(dom) {
+            return Err(r.fail("duplicate physics domain"));
+        }
+    }
+    let fidelity = read_fidelity(r)?;
+    let n_unc = r.count(r.budget.max_nested_items, "uncertainty bounds")?;
+    let mut uncertainty = Vec::with_capacity(n_unc);
+    for _ in 0..n_unc {
+        uncertainty.push(r.bound()?);
+    }
+    let initial = if r.boolean()? {
+        let position = [r.qty()?, r.qty()?, r.qty()?];
+        let orientation = [r.float()?, r.float()?, r.float()?, r.float()?];
+        let linear_velocity = [r.qty()?, r.qty()?, r.qty()?];
+        let angular_velocity = [r.qty()?, r.qty()?, r.qty()?];
+        let temperature = if r.boolean()? { Some(r.qty()?) } else { None };
+        Some(DraftInitialState {
+            position,
+            orientation,
+            linear_velocity,
+            angular_velocity,
+            temperature,
+            fission_power: None,
+        })
+    } else {
+        None
+    };
+    Ok(DraftPartDecl {
+        name,
+        entity,
+        kind,
+        geometry,
+        materials,
+        physics,
+        fidelity,
+        uncertainty,
+        initial,
+        nuclear_data: None,
+    })
+}
+
+fn write_fidelity(w: &mut Writer, f: &FidelityPolicy) {
+    w.count(f.rungs.len(), w.budget.max_nested_items, "fidelity rungs");
+    for rung in &f.rungs {
+        match rung {
+            FidelityRung::Lumped => w.tag(0),
+            FidelityRung::Modal { mode_count } => {
+                w.tag(1);
+                w.integer(u64::from(*mode_count));
+            }
+            FidelityRung::ReducedOrder { basis_dim } => {
+                w.tag(2);
+                w.integer(u64::from(*basis_dim));
+            }
+            FidelityRung::OneDField { cells } => {
+                w.tag(3);
+                w.integer(u64::from(*cells));
+            }
+            FidelityRung::FiniteElement { order, h_target } => {
+                w.tag(4);
+                w.tag(*order);
+                w.qty(*h_target);
+            }
+            FidelityRung::LatticeBoltzmann { dx } => {
+                w.tag(5);
+                w.qty(*dx);
+            }
+            FidelityRung::BoundaryElement { panels } => {
+                w.tag(6);
+                w.integer(u64::from(*panels));
+            }
+        }
+    }
+    w.float(f.error_budget.relative_tol);
+    w.qty(f.error_budget.absolute_tol);
+    w.tag(u8::from(f.error_budget.max_work_units.is_some()));
+    if let Some(cap) = f.error_budget.max_work_units {
+        w.integer(cap);
+    }
+}
+
+fn read_fidelity(r: &mut Reader<'_>) -> Result<FidelityPolicy, AssemblyError> {
+    let n_rungs = r.count(r.budget.max_nested_items, "fidelity rungs")?;
+    let mut rungs = Vec::with_capacity(n_rungs);
+    for _ in 0..n_rungs {
+        let rung = match r.tag()? {
+            0 => FidelityRung::Lumped,
+            1 => FidelityRung::Modal {
+                mode_count: u32_value(r)?,
+            },
+            2 => FidelityRung::ReducedOrder {
+                basis_dim: u32_value(r)?,
+            },
+            3 => FidelityRung::OneDField {
+                cells: u32_value(r)?,
+            },
+            4 => FidelityRung::FiniteElement {
+                order: r.tag()?,
+                h_target: r.qty()?,
+            },
+            5 => FidelityRung::LatticeBoltzmann { dx: r.qty()? },
+            6 => FidelityRung::BoundaryElement {
+                panels: u32_value(r)?,
+            },
+            _ => return Err(r.fail("fidelity rung tag")),
+        };
+        rungs.push(rung);
+    }
+    let relative_tol = r.float()?;
+    let absolute_tol = r.qty()?;
+    let max_work_units = if r.boolean()? {
+        Some(r.integer()?)
+    } else {
+        None
+    };
+    Ok(FidelityPolicy {
+        rungs,
+        error_budget: FidelityErrorBudget {
+            relative_tol,
+            absolute_tol,
+            max_work_units,
+        },
+    })
+}
+
+fn write_joint(w: &mut Writer, j: &JointDecl) {
+    w.text(&j.name);
+    w.entity(j.parent);
+    w.entity(j.child);
+    w.integer(u64::from(j.frame.0));
+    w.tag(match j.kind {
+        JointKind::Fixed => 0,
+        JointKind::Revolute => 1,
+        JointKind::Prismatic => 2,
+        JointKind::Helical => 3,
+    });
+    for a in j.axis {
+        w.float(a);
+    }
+    w.tag(u8::from(j.pitch.is_some()));
+    if let Some(p) = j.pitch {
+        w.qty(p);
+    }
+    w.tag(u8::from(j.limits.is_some()));
+    if let Some(lim) = &j.limits {
+        w.qty(lim.lower);
+        w.qty(lim.upper);
+    }
+    w.tag(u8::from(j.damping.is_some()));
+    if let Some(d) = j.damping {
+        w.qty(d);
+    }
+    w.tag(u8::from(j.stiffness.is_some()));
+    if let Some(s) = j.stiffness {
+        w.qty(s);
+    }
+    w.maybe_entity(j.spring);
+    w.tag(u8::from(j.rest.is_some()));
+    if let Some(rest) = j.rest {
+        w.qty(rest);
+    }
+}
+
+fn read_joint(r: &mut Reader<'_>) -> Result<JointDecl, AssemblyError> {
+    let name = r.text()?;
+    let parent = r.entity()?;
+    let child = r.entity()?;
+    let frame = FrameId(u32_value(r)?);
+    let kind = match r.tag()? {
+        0 => JointKind::Fixed,
+        1 => JointKind::Revolute,
+        2 => JointKind::Prismatic,
+        3 => JointKind::Helical,
+        _ => return Err(r.fail("joint kind tag")),
+    };
+    let axis = [r.float()?, r.float()?, r.float()?];
+    let pitch = if r.boolean()? { Some(r.qty()?) } else { None };
+    let limits = if r.boolean()? {
+        Some(JointLimits {
+            lower: r.qty()?,
+            upper: r.qty()?,
+        })
+    } else {
+        None
+    };
+    let damping = if r.boolean()? { Some(r.qty()?) } else { None };
+    let stiffness = if r.boolean()? { Some(r.qty()?) } else { None };
+    let spring = r.maybe_entity()?;
+    let rest = if r.boolean()? { Some(r.qty()?) } else { None };
+    Ok(JointDecl {
+        name,
+        parent,
+        child,
+        frame,
+        kind,
+        axis,
+        pitch,
+        limits,
+        damping,
+        stiffness,
+        spring,
+        rest,
+    })
+}
+
+fn write_gear_mesh(w: &mut Writer, g: &GearMeshDecl) {
+    w.text(&g.name);
+    w.entity(g.driver);
+    w.entity(g.driven);
+    w.integer(u64::from(g.teeth_driver));
+    w.integer(u64::from(g.teeth_driven));
+    w.qty(g.pressure_angle);
+    w.qty(g.center_distance);
+    w.tag(u8::from(g.backlash.is_some()));
+    if let Some(bl) = g.backlash {
+        w.qty(bl);
+    }
+    w.hash(g.mesh_card);
+}
+
+fn read_gear_mesh(r: &mut Reader<'_>) -> Result<GearMeshDecl, AssemblyError> {
+    Ok(GearMeshDecl {
+        name: r.text()?,
+        driver: r.entity()?,
+        driven: r.entity()?,
+        teeth_driver: u32_value(r)?,
+        teeth_driven: u32_value(r)?,
+        pressure_angle: r.qty()?,
+        center_distance: r.qty()?,
+        backlash: if r.boolean()? { Some(r.qty()?) } else { None },
+        mesh_card: r.hash()?,
+    })
+}
+
+fn write_third_body(w: &mut Writer, tb: &ThirdBodyDecl) {
+    w.hash(tb.material_card);
+    w.qty(tb.film_thickness);
+    w.parameters(&tb.query_point);
+}
+
+fn read_third_body(r: &mut Reader<'_>) -> Result<ThirdBodyDecl, AssemblyError> {
+    Ok(ThirdBodyDecl {
+        material_card: r.hash()?,
+        film_thickness: r.qty()?,
+        query_point: r.parameters()?,
+    })
+}
+
+fn write_opt_third_body(w: &mut Writer, tb: &Option<ThirdBodyDecl>) {
+    w.tag(u8::from(tb.is_some()));
+    if let Some(t) = tb {
+        write_third_body(w, t);
+    }
+}
+
+fn read_opt_third_body(r: &mut Reader<'_>) -> Result<Option<ThirdBodyDecl>, AssemblyError> {
+    if r.boolean()? {
+        Ok(Some(read_third_body(r)?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn write_interface(w: &mut Writer, i: &DraftInterfaceDecl) {
+    w.text(&i.name);
+    w.entity(i.entity);
+    w.entity(i.feature_a);
+    w.entity(i.feature_b);
+    match &i.kind {
+        DraftInterfaceKind::PowerPort { schema } => {
+            w.tag(0);
+            w.hash(*schema);
+        }
+        DraftInterfaceKind::MechanicalContact {
+            law_card,
+            third_body,
+            state,
+        } => {
+            w.tag(1);
+            w.hash(*law_card);
+            write_opt_third_body(w, third_body);
+            w.parameters(state);
+        }
+        DraftInterfaceKind::Glue { law_card } => {
+            w.tag(2);
+            w.hash(*law_card);
+        }
+        DraftInterfaceKind::ThermalContact {
+            law_card,
+            third_body,
+            state,
+        } => {
+            w.tag(3);
+            w.hash(*law_card);
+            write_opt_third_body(w, third_body);
+            w.parameters(state);
+        }
+        DraftInterfaceKind::ElectricalContact {
+            law_card,
+            third_body,
+            state,
+        } => {
+            w.tag(4);
+            w.hash(*law_card);
+            write_opt_third_body(w, third_body);
+            w.parameters(state);
+        }
+        DraftInterfaceKind::HeatRoute { state } => {
+            w.tag(5);
+            w.parameters(state);
+        }
+        DraftInterfaceKind::ShearFilm { third_body, state } => {
+            w.tag(6);
+            write_third_body(w, third_body);
+            w.parameters(state);
+        }
+        DraftInterfaceKind::TemperatureSource => w.tag(7),
+        DraftInterfaceKind::PistonFace { state } => {
+            w.tag(8);
+            w.parameters(state);
+        }
+        DraftInterfaceKind::HertzContact { state } => {
+            w.tag(9);
+            w.parameters(state);
+        }
+        DraftInterfaceKind::Rope { rope, state } => {
+            w.tag(10);
+            encode_material_ref(w, rope);
+            w.parameters(state);
+        }
+        DraftInterfaceKind::Latch => w.tag(11),
+        DraftInterfaceKind::NormalLoad => w.tag(12),
+    }
+}
+
+fn read_interface(r: &mut Reader<'_>) -> Result<DraftInterfaceDecl, AssemblyError> {
+    let name = r.text()?;
+    let entity = r.entity()?;
+    let feature_a = r.entity()?;
+    let feature_b = r.entity()?;
+    let kind = match r.tag()? {
+        0 => DraftInterfaceKind::PowerPort { schema: r.hash()? },
+        1 => DraftInterfaceKind::MechanicalContact {
+            law_card: r.hash()?,
+            third_body: read_opt_third_body(r)?,
+            state: r.parameters()?,
+        },
+        2 => DraftInterfaceKind::Glue {
+            law_card: r.hash()?,
+        },
+        3 => DraftInterfaceKind::ThermalContact {
+            law_card: r.hash()?,
+            third_body: read_opt_third_body(r)?,
+            state: r.parameters()?,
+        },
+        4 => DraftInterfaceKind::ElectricalContact {
+            law_card: r.hash()?,
+            third_body: read_opt_third_body(r)?,
+            state: r.parameters()?,
+        },
+        5 => DraftInterfaceKind::HeatRoute {
+            state: r.parameters()?,
+        },
+        6 => DraftInterfaceKind::ShearFilm {
+            third_body: read_third_body(r)?,
+            state: r.parameters()?,
+        },
+        7 => DraftInterfaceKind::TemperatureSource,
+        8 => DraftInterfaceKind::PistonFace {
+            state: r.parameters()?,
+        },
+        9 => DraftInterfaceKind::HertzContact {
+            state: r.parameters()?,
+        },
+        10 => DraftInterfaceKind::Rope {
+            rope: decode_material_ref(r)?,
+            state: r.parameters()?,
+        },
+        11 => DraftInterfaceKind::Latch,
+        12 => DraftInterfaceKind::NormalLoad,
+        _ => return Err(r.fail("draft interface kind tag")),
+    };
+    Ok(DraftInterfaceDecl {
+        name,
+        entity,
+        feature_a,
+        feature_b,
+        kind,
+    })
+}
+
+fn write_source(w: &mut Writer, s: &SourceDecl) {
+    w.text(&s.name);
+    match &s.target {
+        SourceTarget::Port { entity, port } => {
+            w.tag(0);
+            w.entity(*entity);
+            w.text(port);
+        }
+        SourceTarget::Parameter(path) => {
+            w.tag(1);
+            w.entity(path.entity);
+            w.key(&path.parameter);
+        }
+    }
+    match &s.history {
+        TimeHistory::Constant(q) => {
+            w.tag(0);
+            w.qty(*q);
+        }
+        TimeHistory::Harmonic {
+            amplitude,
+            frequency,
+            phase,
+            offset,
+        } => {
+            w.tag(1);
+            w.qty(*amplitude);
+            w.qty(*frequency);
+            w.qty(*phase);
+            w.qty(*offset);
+        }
+        TimeHistory::PiecewiseLinear { knots } => {
+            w.tag(2);
+            w.count(knots.len(), w.budget.max_nested_items, "time history knots");
+            for (t, v) in knots {
+                w.qty(*t);
+                w.qty(*v);
+            }
+        }
+        TimeHistory::Step {
+            t_switch,
+            before,
+            after,
+        } => {
+            w.tag(3);
+            w.qty(*t_switch);
+            w.qty(*before);
+            w.qty(*after);
+        }
+    }
+}
+
+fn read_source(r: &mut Reader<'_>) -> Result<SourceDecl, AssemblyError> {
+    let name = r.text()?;
+    let target = match r.tag()? {
+        0 => SourceTarget::Port {
+            entity: r.entity()?,
+            port: r.text()?,
+        },
+        1 => SourceTarget::Parameter(ParameterPath {
+            entity: r.entity()?,
+            parameter: r.key()?,
+        }),
+        _ => return Err(r.fail("source target tag")),
+    };
+    let history = match r.tag()? {
+        0 => TimeHistory::Constant(r.qty()?),
+        1 => TimeHistory::Harmonic {
+            amplitude: r.qty()?,
+            frequency: r.qty()?,
+            phase: r.qty()?,
+            offset: r.qty()?,
+        },
+        2 => {
+            let n = r.count(r.budget.max_nested_items, "time history knots")?;
+            let mut knots = Vec::with_capacity(n);
+            for _ in 0..n {
+                knots.push((r.qty()?, r.qty()?));
+            }
+            TimeHistory::PiecewiseLinear { knots }
+        }
+        3 => TimeHistory::Step {
+            t_switch: r.qty()?,
+            before: r.qty()?,
+            after: r.qty()?,
+        },
+        _ => return Err(r.fail("time history tag")),
+    };
+    Ok(SourceDecl {
+        name,
+        target,
+        history,
+    })
+}
+
+fn write_controller(w: &mut Writer, c: &ControllerDecl) {
+    w.text(&c.name);
+    w.count(
+        c.sensor_ports.len(),
+        w.budget.max_nested_items,
+        "controller sensors",
+    );
+    for (ent, port) in &c.sensor_ports {
+        w.entity(*ent);
+        w.text(port);
+    }
+    w.entity(c.actuator_port.0);
+    w.text(&c.actuator_port.1);
+    w.qty(c.sample_rate);
+    match &c.law {
+        ControllerLaw::Pid {
+            kp,
+            ki,
+            kd,
+            setpoint,
+        } => {
+            w.tag(0);
+            w.qty(*kp);
+            w.qty(*ki);
+            w.qty(*kd);
+            w.qty(*setpoint);
+        }
+        ControllerLaw::LookupTable { breakpoints } => {
+            w.tag(1);
+            w.count(
+                breakpoints.len(),
+                w.budget.max_nested_items,
+                "controller breakpoints",
+            );
+            for (x, y) in breakpoints {
+                w.qty(*x);
+                w.qty(*y);
+            }
+        }
+        ControllerLaw::CardBacked { law_card, params } => {
+            w.tag(2);
+            w.hash(*law_card);
+            w.parameters(params);
+        }
+    }
+}
+
+fn read_controller(r: &mut Reader<'_>) -> Result<ControllerDecl, AssemblyError> {
+    let name = r.text()?;
+    let n_sens = r.count(r.budget.max_nested_items, "controller sensors")?;
+    let mut sensor_ports = Vec::with_capacity(n_sens);
+    for _ in 0..n_sens {
+        sensor_ports.push((r.entity()?, r.text()?));
+    }
+    let actuator_port = (r.entity()?, r.text()?);
+    let sample_rate = r.qty()?;
+    let law = match r.tag()? {
+        0 => ControllerLaw::Pid {
+            kp: r.qty()?,
+            ki: r.qty()?,
+            kd: r.qty()?,
+            setpoint: r.qty()?,
+        },
+        1 => {
+            let n = r.count(r.budget.max_nested_items, "controller breakpoints")?;
+            let mut breakpoints = Vec::with_capacity(n);
+            for _ in 0..n {
+                breakpoints.push((r.qty()?, r.qty()?));
+            }
+            ControllerLaw::LookupTable { breakpoints }
+        }
+        2 => ControllerLaw::CardBacked {
+            law_card: r.hash()?,
+            params: r.parameters()?,
+        },
+        _ => return Err(r.fail("controller law tag")),
+    };
+    Ok(ControllerDecl {
+        name,
+        sensor_ports,
+        actuator_port,
+        sample_rate,
+        law,
+    })
+}
+
+fn write_probe(w: &mut Writer, p: &ProbeDecl) {
+    w.text(&p.name);
+    w.integer(u64::from(p.frame.0));
+    w.qty(p.sample_rate);
+    match &p.kind {
+        ProbeKind::Microphone {
+            target,
+            position,
+            aim_direction,
+            pattern,
+        } => {
+            w.tag(0);
+            w.entity(*target);
+            for q in *position {
+                w.qty(q);
+            }
+            for a in *aim_direction {
+                w.float(a);
+            }
+            w.tag(match pattern {
+                MicrophonePattern::Omnidirectional => 0,
+                MicrophonePattern::Cardioid => 1,
+                MicrophonePattern::FigureEight => 2,
+                MicrophonePattern::Supercardioid => 3,
+            });
+        }
+        ProbeKind::Thermocouple {
+            location,
+            position,
+            time_constant,
+        } => {
+            w.tag(1);
+            w.entity(*location);
+            for q in *position {
+                w.qty(q);
+            }
+            w.tag(u8::from(time_constant.is_some()));
+            if let Some(tau) = time_constant {
+                w.qty(*tau);
+            }
+        }
+        ProbeKind::Timing {
+            target,
+            threshold,
+            edge,
+        } => {
+            w.tag(2);
+            w.entity(*target);
+            w.qty(*threshold);
+            w.tag(match edge {
+                TimingEdge::Rising => 0,
+                TimingEdge::Falling => 1,
+                TimingEdge::Both => 2,
+            });
+        }
+        ProbeKind::StrainGauge {
+            target,
+            position,
+            gauge_direction,
+        } => {
+            w.tag(3);
+            w.entity(*target);
+            for q in *position {
+                w.qty(q);
+            }
+            for d in *gauge_direction {
+                w.float(d);
+            }
+        }
+        ProbeKind::FieldQuantity {
+            target,
+            position,
+            quantity,
+        } => {
+            w.tag(4);
+            w.entity(*target);
+            for q in *position {
+                w.qty(q);
+            }
+            w.key(quantity);
+        }
+    }
+}
+
+fn read_probe(r: &mut Reader<'_>) -> Result<ProbeDecl, AssemblyError> {
+    let name = r.text()?;
+    let frame = FrameId(u32_value(r)?);
+    let sample_rate = r.qty()?;
+    let kind = match r.tag()? {
+        0 => {
+            let target = r.entity()?;
+            let position = [r.qty()?, r.qty()?, r.qty()?];
+            let aim_direction = [r.float()?, r.float()?, r.float()?];
+            let pattern = match r.tag()? {
+                0 => MicrophonePattern::Omnidirectional,
+                1 => MicrophonePattern::Cardioid,
+                2 => MicrophonePattern::FigureEight,
+                3 => MicrophonePattern::Supercardioid,
+                _ => return Err(r.fail("microphone pattern tag")),
+            };
+            ProbeKind::Microphone {
+                target,
+                position,
+                aim_direction,
+                pattern,
+            }
+        }
+        1 => {
+            let location = r.entity()?;
+            let position = [r.qty()?, r.qty()?, r.qty()?];
+            let time_constant = if r.boolean()? { Some(r.qty()?) } else { None };
+            ProbeKind::Thermocouple {
+                location,
+                position,
+                time_constant,
+            }
+        }
+        2 => {
+            let target = r.entity()?;
+            let threshold = r.qty()?;
+            let edge = match r.tag()? {
+                0 => TimingEdge::Rising,
+                1 => TimingEdge::Falling,
+                2 => TimingEdge::Both,
+                _ => return Err(r.fail("timing edge tag")),
+            };
+            ProbeKind::Timing {
+                target,
+                threshold,
+                edge,
+            }
+        }
+        3 => ProbeKind::StrainGauge {
+            target: r.entity()?,
+            position: [r.qty()?, r.qty()?, r.qty()?],
+            gauge_direction: [r.float()?, r.float()?, r.float()?],
+        },
+        4 => ProbeKind::FieldQuantity {
+            target: r.entity()?,
+            position: [r.qty()?, r.qty()?, r.qty()?],
+            quantity: r.key()?,
+        },
+        _ => return Err(r.fail("probe kind tag")),
+    };
+    Ok(ProbeDecl {
+        name,
+        frame,
+        sample_rate,
+        kind,
+    })
+}

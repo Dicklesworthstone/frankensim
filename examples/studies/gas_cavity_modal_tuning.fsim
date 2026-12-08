@@ -1,0 +1,20 @@
+(assembly-study "gas_cavity_modal_tuning"
+  (units si)
+  (seed 0x111206)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 20))
+  (capability (allow "fs-system") (allow "fs-dfo"))
+  (model
+    :assembly "../assemblies/gas_piston.fsim"
+    :materials (
+      "../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+      "../assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk")
+    :interfaces ()
+    :analysis modal)
+  (kind design)
+  (variables
+    (var "cavity_height" :target (geometry "gas" "height")
+      :initial 0.20m :bounds (0.12m 0.30m)))
+  (objective :probe "modal.frequency_hz" :stat max :sense target :target 13.5Hz)
+  (optimizer :method auto :gradient-tol 1e-4 :kkt-tol 1e-5 :max-iters 16)
+)

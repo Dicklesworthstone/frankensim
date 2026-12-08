@@ -185,6 +185,16 @@ When this directory is a git repository, the default branch is `main`.
 `main` is the one and only branch. There is no "temporary" branch, no per-agent
 branch, no per-task branch, and no scratch worktree.
 
+> **Owner reinforcement (2026-12-07):** All legacy linked worktrees were
+> audited, verified to contain zero unmerged novel code, and removed so only
+> the single canonical `/Users/jemanuel/projects/frankensim` checkout on `main`
+> remains. **Do not create or use git worktrees under any circumstances or for
+> any reason whatsoever** (not for builds, verification, experiments, parallel
+> agents, refactors, or automated tooling). Work directly in this single
+> checkout on `main`; when mirroring `master` is explicitly requested by the
+> owner, fast-forward/reset `master` and `origin/master` to match `main` so
+> `main` remains the single canonical source of truth.
+
 ### FORBIDDEN
 
 - `git branch <anything-other-than-main>`
@@ -234,6 +244,16 @@ goal or stale; say which when you report.
   (bridge plan, new domains, instruments, building blocks, Wright Flyer).
 - `README.md` and each crate's `CONTRACT.md` state what is claimed and what is
   refused. Read the crate's contract before a nontrivial edit to that crate.
+- Authoring guides for the declarative assembly and Component v1 path:
+  - [`docs/ASSEMBLY_REFERENCE.md`](docs/ASSEMBLY_REFERENCE.md) — `.fsim` clauses,
+    units, minimal examples, and `LoweringRegistry`-generated tables (checked by
+    `xtask check-docs`).
+  - [`docs/WRITING_A_COMPONENT.md`](docs/WRITING_A_COMPONENT.md) — Component v1
+    tiers, purity/zero-alloc rules, receipts, conformance kit, oracle table, and
+    the five worked slices.
+  - [`docs/EMERGENCE_CHECKLIST.md`](docs/EMERGENCE_CHECKLIST.md) — cards &
+    geometry discipline, non-input emergence tests, energy ledger & verdict
+    tables, and filing physics gaps rather than scripting.
 - `.beads/` is the work tracker. The current convergence program is the epic
   `frankensim-rc-1109-root-3gc12` (label `reality-check-2026-11-09`). Its
   operating rules are the next section; pick work from it with
@@ -328,10 +348,14 @@ identified. So:
 
 ### 5. Deletion during migration
 
-RULE NUMBER 1 stands without exception. A migration bead that replaces a
-pairing by a composition posts its deletion list (paths and line counts) with
-the equivalence evidence. The files are removed only after the owner approves
-that list in writing.
+RULE NUMBER 1 stands without exception. Per the owner ruling on 2026-11-11
+(`.6.1` / `.9.1`), migrated legacy pairings are retained as kernel regression
+references by default; follow `docs/MIGRATION_PROTOCOL.md`, record moved
+symbols in `docs/MIGRATION_MOVED_SYMBOLS.tsv`, and append a row to
+`data/validation/migration_ledger.jsonl`. Where a migration bead does request
+file removal, it posts its deletion list (paths and line counts) with
+equivalence evidence, and files are removed only after the owner approves that
+list in writing.
 
 ### 6. Byte controls for instrument renders
 
@@ -486,17 +510,27 @@ If you need to violate this, stop and redesign the API.
 
 ## Workspace Map
 
-As of 2026-11-09:
+As of 2026-12-06:
 
-- `crates/` holds 193 flat `fs-*` crates. Each declares its layer in
+- `crates/` holds 201 flat `fs-*` crates (179 in the native workspace, 22
+  standalone workspaces). Each declares its layer in
   `[package.metadata.frankensim] layer` in its `Cargo.toml` (L0 to L6, plus
   `UTIL` and `TOOL`); `cargo run -p xtask -- check-layers` enforces the
   dependency direction. Appendix A of the plan lists the crates the plan
   foresaw; the manifests are the list of what exists.
 - `xtask/` holds the repository checks (`check-all`, `check-layers`,
-  `check-deps`, `check-contracts`, `check-docs` and the rest).
-- `apps/` holds the browser applications: `instrument-lab`,
-  `instrument-explorer`, `observatory`, `pocket-watch`, `wright-flyer`.
+  `check-deps`, `check-contracts`, `check-docs`, `check-maturity`,
+  `check-apps` and the rest).
+- `apps/` holds the 10 browser applications (all registered in
+  `capability-maturity.json` with explicit origin disclosures):
+  `instrument-explorer`, `instrument-lab`, `kitchen-explorer`, `kitchen-lab`,
+  `kitchen-studio`, `kitchen-web` (in-app TypeScript models, no runtime WASM),
+  `observatory`, `pocket-watch`, `steam-turbine`, and `wright-flyer`.
+- `crates/fs-cli` also exposes 12 commercial-kitchen pre-operational design
+  verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`,
+  `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`,
+  `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`,
+  `kitchen-whatif`) backed by the extracted L3 domain crate `crates/fs-kitchen`.
 - `data/` holds material database packs (`data/matdb`), instrument
   measurements (`data/instruments`), and reference and V&V corpora.
 - `docs/` holds design and decision records.

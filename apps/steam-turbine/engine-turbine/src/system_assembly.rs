@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use fs_exec::Cx;
+use fs_ports::component::Component;
 use fs_system::{NodeId, RouteTemperature, SolveConfig, System, SystemBuilder, heat_sink};
 
 use crate::components::{
@@ -18,12 +19,13 @@ use crate::components::{
     SteamControlValveComponent, SteamPlenumComponent, SurfaceCondenserComponent,
     SynchronousGeneratorComponent, TH_FRONT_BEARING, TH_LP_HOOD, TH_REAR_BEARING,
     ThermalNetworkState, TurbineCasingThermalComponent, TurbineStageGroupComponent, ValveState,
+    stage_flow_scale,
 };
 use crate::continuum_2d::AxisymmetricContinuum2D;
 use crate::geometry::TurbineGeometryCatalog;
 use crate::rotordynamics::LateralRotorDynamics;
 use crate::stage_meanline::{StageMeanlineReport, TurbineDesignParams, solve_17_stage_meanline};
-use crate::steam::{eval_ph, eval_pt};
+use crate::steam::{eval_ph, eval_pt, sat_pair_at_p};
 
 /// Polar inertia of the generator field rotor and exciter [kg m^2] (H ~ 2.2 s with the turbine).
 pub const GENERATOR_ROTOR_INERTIA_KG_M2: f64 = 2_100.0;
@@ -75,10 +77,18 @@ pub struct OperatorControls {
     pub sampled_max_vib_um_pp: f64,
     pub sampled_rub_torque_nm: f64,
     pub sampled_axial_thrust_n: f64,
+    /// Peak interior rotor forging thermal-gradient stress [MPa] from the 2-D continuum field.
+    pub sampled_rotor_thermal_stress_mpa: f64,
+    /// First forward synchronous critical speed [rpm] from the 4-DOF lateral model.
+    pub sampled_critical_speed_1_rpm: f64,
     /// Isentropic efficiencies of the HP and IP/LP stage sections, sampled each sub-step from
     /// the 17-stage meanline at the plant's operating point (set when the plant is built).
     pub sampled_eta_hp: f64,
     pub sampled_eta_iplp: f64,
+    /// Turbulent convection flow-rate multipliers `stage_flow_scale(m_dot, m_nom)` driving the
+    /// star-delta cross-annulus steam-bath conductances in `TurbineCasingThermalComponent`.
+    pub sampled_hp_flow_scale: f64,
+    pub sampled_iplp_flow_scale: f64,
 }
 
 impl Default for OperatorControls {
@@ -109,10 +119,14 @@ impl Default for OperatorControls {
             sampled_max_vib_um_pp: 15.0,
             sampled_rub_torque_nm: 0.0,
             sampled_axial_thrust_n: 38_000.0,
+            sampled_rotor_thermal_stress_mpa: 0.0,
+            sampled_critical_speed_1_rpm: 1_780.0,
             // Not a value: every plant build replaces these with the meanline's own, and a stage
             // section refuses an efficiency outside (0, 1).
             sampled_eta_hp: 0.0,
             sampled_eta_iplp: 0.0,
+            sampled_hp_flow_scale: 1.0,
+            sampled_iplp_flow_scale: 1.0,
         }
     }
 }
@@ -177,26 +191,25 @@ impl AssembledTurbinePlant {
         }
         let controls = Rc::new(RefCell::new(ctrl));
         let lateral = LateralRotorDynamics::new(geom.rotor_props);
+        controls.borrow_mut().sampled_critical_speed_1_rpm = lateral.critical_speeds_rpm[0];
         let (f_front, f_rear) = lateral.static_bearing_loads_n();
 
-        // Initial IF97 states for steam plenums
+        // Initial IF97 states for steam plenums (refined to exact steady state below when warm)
         let live_st = eval_pt(ctrl.live_steam_p_pa, ctrl.live_steam_t_k);
-        let chest_st = if cold_start {
+        let mut chest_st = if cold_start {
             eval_ph(0.6e6, live_st.h_j_kg - 250_000.0)
         } else {
             eval_ph(9.6e6, live_st.h_j_kg)
         };
-        let ext_st = if cold_start {
+        let mut ext_st = if cold_start {
             eval_ph(0.15e6, chest_st.h_j_kg - 100_000.0)
         } else {
             eval_ph(1.35e6, 3_010_000.0)
         };
-        let p_cond_init = if cold_start { 12_000.0 } else { 7_500.0 };
+        let mut p_cond_init = if cold_start { 12_000.0 } else { 7_500.0 };
 
-        // Row-by-row meanline at the starting point: it also supplies the two stage sections'
-        // efficiencies until the first sub-step samples them at the plant's own state.
-        let (m_hp_init, m_lp_init) = if cold_start { (4.0, 4.0) } else { (52.0, 44.0) };
-        let meanline = solve_17_stage_meanline(
+        let (mut m_hp_init, m_lp_init) = if cold_start { (4.0, 4.0) } else { (52.0, 44.0) };
+        let mut meanline = solve_17_stage_meanline(
             &geom.blade_rows,
             &design,
             chest_st.p_pa,
@@ -209,15 +222,12 @@ impl AssembledTurbinePlant {
         );
         let eff0 =
             meanline.section_efficiencies(chest_st.p_pa, chest_st.h_j_kg, m_hp_init, m_lp_init);
-        {
-            let mut c = controls.borrow_mut();
-            c.sampled_eta_hp = eff0
-                .hp
-                .expect("meanline HP section efficiency at the starting point");
-            c.sampled_eta_iplp = eff0
-                .iplp
-                .expect("meanline IP/LP section efficiency at the starting point");
-        }
+        let mut eta_hp_init = eff0
+            .hp
+            .expect("meanline HP section efficiency at the starting point");
+        let mut eta_iplp_init = eff0
+            .iplp
+            .expect("meanline IP/LP section efficiency at the starting point");
 
         let omega_init = ctrl.sampled_omega_rad_s;
         // Total shaft polar inertia = exact forged rotor + 17 NURBS blade rows (~515 kg·m²)
@@ -230,69 +240,127 @@ impl AssembledTurbinePlant {
         let ext_header_c = SteamPlenumComponent::new(0.95);
         let ext_valve_c = SteamControlValveComponent::new(0.024, 0.546);
         let ip_lp_stages_c = TurbineStageGroupComponent::ip_lp_section_with_design(&design);
-        let condenser_c = SurfaceCondenserComponent::new();
+        // Inner wetted exhaust diffuser hood area is half of the closed two-sided shell surface area.
+        let condenser_c =
+            SurfaceCondenserComponent::with_hood_area_m2(0.5 * geom.exhaust_diffuser.surface_area_m2);
         let rotor_shaft_c = RotorShaftComponent::new(j_total);
         let bearings_c = JournalBearingComponent::with_design(f_front, f_rear, &design);
         let generator_c = SynchronousGeneratorComponent::new();
         let casing_mass_scale = (design.casing_wall_mm / 95.0).clamp(0.65, 1.65);
-        let thermal_c = TurbineCasingThermalComponent::new(
+        let mut thermal_c = TurbineCasingThermalComponent::new(
             geom.rotor_props.total_mass_kg,
             (geom.outer_hp_ip_casing.mass_props.mass + geom.inner_carrier.mass_props.mass)
                 * casing_mass_scale,
             geom.exhaust_diffuser.mass_props.mass,
             &geom.blade_rows,
         );
+        thermal_c.hp_ua_wall_w_k = hp_stages_c.ua_wall_w_k;
+        thermal_c.iplp_ua_wall_w_k = ip_lp_stages_c.ua_wall_w_k;
         let governor_c = GovernorControlComponent::new();
 
-        let brg_init = bearings_c.initial_state(omega_init);
-        let gen_init = generator_c.initial_state(
-            omega_init,
-            if cold_start { 0.0 } else { 48.0e6 },
-            ctrl.excitation_pu,
-        );
-        let th_init = if cold_start {
+        let mut hp_valve_init = ValveState::default();
+        let mut ext_valve_init = ValveState::default();
+        let mut hp_stages_init = StageGroupState::default();
+        let mut iplp_stages_init = StageGroupState::default();
+        let mut cond_init = CondenserState::at_vacuum_pressure(p_cond_init, 85.0);
+        let mut brg_init = bearings_c.initial_state(omega_init);
+        let mut th_init = if cold_start {
             TurbineCasingThermalComponent::cold_start_state()
         } else {
             TurbineCasingThermalComponent::warm_nominal_state()
         };
+        let mut gen_power_init = if cold_start { 0.0 } else { 48.0e6 };
+        let mut hp_fs_init = stage_flow_scale(m_hp_init, hp_stages_c.m_dot_nom_kg_s);
+        let mut iplp_fs_init = stage_flow_scale(m_lp_init, ip_lp_stages_c.m_dot_nom_kg_s);
+        let mut thrust_init = ctrl.sampled_axial_thrust_n;
+
+        if !cold_start {
+            let eq = solve_warm_steady_state(
+                geom,
+                &design,
+                &ctrl,
+                live_st,
+                &hp_valve_c,
+                &hp_stages_c,
+                &ext_valve_c,
+                &ip_lp_stages_c,
+                &condenser_c,
+                &bearings_c,
+                &thermal_c,
+                th_init.temps_k,
+                eta_hp_init,
+                eta_iplp_init,
+            );
+            chest_st = eq.chest_st;
+            ext_st = eq.ext_st;
+            p_cond_init = eq.cond_st.p_cond_pa;
+            m_hp_init = eq.hp_st.m_dot_kg_s;
+            meanline = eq.meanline;
+            eta_hp_init = eq.eta_hp;
+            eta_iplp_init = eq.eta_iplp;
+            hp_valve_init = eq.hp_valve_st;
+            ext_valve_init = eq.ext_valve_st;
+            hp_stages_init = eq.hp_st;
+            iplp_stages_init = eq.iplp_st;
+            cond_init = eq.cond_st;
+            brg_init = eq.brg_st;
+            th_init = eq.th_st;
+            gen_power_init = (eq.hp_st.shaft_power_w + eq.iplp_st.shaft_power_w
+                - eq.brg_st.total_heat_w)
+                .max(0.0);
+            hp_fs_init = eq.hp_flow_scale;
+            iplp_fs_init = eq.iplp_flow_scale;
+            thrust_init = eq.hp_st.axial_thrust_n + eq.iplp_st.axial_thrust_n;
+        }
+
+        {
+            let mut c = controls.borrow_mut();
+            c.sampled_eta_hp = eta_hp_init;
+            c.sampled_eta_iplp = eta_iplp_init;
+            c.sampled_hp_flow_scale = hp_fs_init;
+            c.sampled_iplp_flow_scale = iplp_fs_init;
+            c.sampled_bearing_max_t_k =
+                th_init.temps_k[TH_FRONT_BEARING].max(th_init.temps_k[TH_REAR_BEARING]);
+            c.sampled_lp_hood_t_k = th_init.temps_k[TH_LP_HOOD];
+            c.sampled_axial_thrust_n = thrust_init;
+        }
+
+        let gen_init = generator_c.initial_state(omega_init, gen_power_init, ctrl.excitation_pu);
         let gov_init = GovernorControlComponent::initial_state(
             ctrl.sampled_hp_valve_lift,
             ctrl.sampled_ext_valve_lift,
+            omega_init,
         );
 
         let mut b = SystemBuilder::new();
         let hp_valve = b
-            .add("hp_valve", hp_valve_c, ValveState::default())
+            .add_with_tangent("hp_valve", hp_valve_c, hp_valve_init)
             .expect("add hp_valve");
         let hp_chest = b
-            .add(
+            .add_with_tangent(
                 "hp_chest",
                 hp_chest_c,
                 PlenumState::from_steam_point(chest_st, 0.30),
             )
             .expect("add hp_chest");
         let hp_stages = b
-            .add("hp_stages", hp_stages_c, StageGroupState::default())
+            .add_with_tangent("hp_stages", hp_stages_c, hp_stages_init)
             .expect("add hp_stages");
         let ext_header = b
-            .add(
+            .add_with_tangent(
                 "ext_header",
                 ext_header_c,
                 PlenumState::from_steam_point(ext_st, 0.95),
             )
             .expect("add ext_header");
         let ext_valve = b
-            .add("ext_valve", ext_valve_c, ValveState::default())
+            .add_with_tangent("ext_valve", ext_valve_c, ext_valve_init)
             .expect("add ext_valve");
         let ip_lp_stages = b
-            .add("ip_lp_stages", ip_lp_stages_c, StageGroupState::default())
+            .add_with_tangent("ip_lp_stages", ip_lp_stages_c, iplp_stages_init)
             .expect("add ip_lp_stages");
         let condenser = b
-            .add(
-                "condenser",
-                condenser_c,
-                CondenserState::at_vacuum_pressure(p_cond_init, 85.0),
-            )
+            .add_with_tangent("condenser", condenser_c, cond_init)
             .expect("add condenser");
         let rotor_shaft = b
             .add_with_tangent(
@@ -311,6 +379,8 @@ impl AssembledTurbinePlant {
         let generator = b
             .add("generator", generator_c, gen_init)
             .expect("add generator");
+        let th_hp_eff_guess = thermal_c.hp_effective_wall_k(&th_init.temps_k);
+        let th_ip_eff_guess = thermal_c.ip_effective_wall_k(&th_init.temps_k);
         let thermal = b
             .add_with_tangent("thermal", thermal_c, th_init)
             .expect("add thermal");
@@ -343,6 +413,7 @@ impl AssembledTurbinePlant {
         let cond_in = p(&b, condenser, "steam_in");
         let cond_dr = p(&b, condenser, "condensate_out");
         let cond_q = p(&b, condenser, "cooling_heat");
+        let cond_hood_q = p(&b, condenser, "hood_heat");
         let cond_ctrl = p(&b, condenser, "controls");
         let shaft_p = p(&b, rotor_shaft, "shaft");
         let brg_sh = p(&b, bearings, "shaft");
@@ -356,6 +427,7 @@ impl AssembledTurbinePlant {
         let th_iplp_q = p(&b, thermal, "iplp_heat");
         let th_brg_q = p(&b, thermal, "bearing_heat");
         let th_amb_q = p(&b, thermal, "ambient_out");
+        let th_lp_hood_q = p(&b, thermal, "lp_hood_heat");
         let th_ctrl = p(&b, thermal, "controls");
         let gov_sense = p(&b, governor, "sense");
 
@@ -374,6 +446,8 @@ impl AssembledTurbinePlant {
         b.bond(th_hp_q, hp_st_q).expect("bond hp casing heat");
         b.bond(th_iplp_q, iplp_q).expect("bond ip/lp casing heat");
         b.bond(th_brg_q, brg_q).expect("bond bearing oil heat");
+        b.bond(th_lp_hood_q, cond_hood_q)
+            .expect("bond LP exhaust hood heat");
         b.heat_route(
             th_amb_q,
             &[],
@@ -528,6 +602,8 @@ impl AssembledTurbinePlant {
                     let st_c = c.borrow();
                     vals[0] = st_c.lube_oil_pressure_frac;
                     vals[1] = st_c.cw_inlet_temp_k;
+                    vals[2] = st_c.sampled_hp_flow_scale;
+                    vals[3] = st_c.sampled_iplp_flow_scale;
                 }),
             )
             .expect("thermal controls boundary");
@@ -547,6 +623,9 @@ impl AssembledTurbinePlant {
                     vals[6] = st_c.sampled_max_vib_um_pp;
                     vals[7] = if st_c.manual_trip { 1.0 } else { 0.0 };
                     vals[8] = if st_c.reset_trip_pulse { 1.0 } else { 0.0 };
+                    vals[9] = if st_c.grid_breaker_closed { 1.0 } else { 0.0 };
+                    vals[10] = st_c.sampled_rotor_thermal_stress_mpa;
+                    vals[11] = st_c.sampled_critical_speed_1_rpm;
                 }),
             )
             .expect("governor sensor boundary");
@@ -568,9 +647,10 @@ impl AssembledTurbinePlant {
         let _ = system.guess(ext_v_in, &[ext_st.p_pa, ext_st.h_j_kg, 1.0]);
         let _ = system.guess(iplp_in, &[ext_st.p_pa, ext_st.h_j_kg, 1.0]);
         let _ = system.guess(iplp_out, &[p_cond_init, 2_570_000.0, 1.0]);
-        let _ = system.guess(hp_st_q, &[th_init.temps_k[1]]);
-        let _ = system.guess(iplp_q, &[th_init.temps_k[3]]);
+        let _ = system.guess(hp_st_q, &[th_hp_eff_guess]);
+        let _ = system.guess(iplp_q, &[th_ip_eff_guess]);
         let _ = system.guess(brg_q, &[0.5 * (th_init.temps_k[5] + th_init.temps_k[6])]);
+        let _ = system.guess(cond_hood_q, &[th_init.temps_k[TH_LP_HOOD]]);
         let _ = system.guess(hp_st_sh, &[-omega_init]);
         let _ = system.guess(iplp_sh, &[-omega_init]);
         let _ = system.guess(brg_sh, &[-omega_init]);
@@ -592,17 +672,31 @@ impl AssembledTurbinePlant {
         };
 
         let mut continuum = AxisymmetricContinuum2D::new(cold_start, &design);
-        continuum.step(
-            0.02,
-            &meanline,
-            &design,
-            omega_init,
-            chest_st.p_pa * 1.0e-5,
-            th_init.temps_k[TH_FRONT_BEARING],
-            th_init.temps_k[TH_REAR_BEARING],
-            0.0,
-            if cold_start { 4.0 } else { 52.0 },
-        );
+        if cold_start {
+            continuum.step(
+                0.02,
+                &meanline,
+                &design,
+                omega_init,
+                chest_st.p_pa * 1.0e-5,
+                th_init.temps_k[TH_FRONT_BEARING],
+                th_init.temps_k[TH_REAR_BEARING],
+                0.0,
+                m_hp_init,
+            );
+        } else {
+            continuum.settle_steady(
+                &meanline,
+                &design,
+                omega_init,
+                chest_st.p_pa * 1.0e-5,
+                th_init.temps_k[TH_FRONT_BEARING],
+                th_init.temps_k[TH_REAR_BEARING],
+                0.0,
+                m_hp_init,
+            );
+        }
+        controls.borrow_mut().sampled_rotor_thermal_stress_mpa = continuum.rotor_thermal_stress_mpa;
 
         Self {
             system,
@@ -727,6 +821,8 @@ impl AssembledTurbinePlant {
             if let Some(eta) = eff.iplp {
                 c.sampled_eta_iplp = eta;
             }
+            c.sampled_hp_flow_scale = stage_flow_scale(hp.m_dot_kg_s, 52.0);
+            c.sampled_iplp_flow_scale = stage_flow_scale(iplp.m_dot_kg_s, 44.0);
             c.sampled_omega_rad_s = shaft.omega_rad_s;
             c.sampled_hp_valve_lift = gov.cv_lift * gov.esv_open;
             c.sampled_ext_valve_lift = gov.ext_lift;
@@ -735,6 +831,7 @@ impl AssembledTurbinePlant {
             c.sampled_max_vib_um_pp = self.lateral.front_vib_um_pp.max(self.lateral.rear_vib_um_pp);
             c.sampled_rub_torque_nm = self.lateral.rub_torque_nm;
             c.sampled_axial_thrust_n = hp.axial_thrust_n + iplp.axial_thrust_n;
+            c.sampled_critical_speed_1_rpm = self.lateral.critical_speeds_rpm[0];
             c.reset_trip_pulse = false;
         }
 
@@ -756,6 +853,8 @@ impl AssembledTurbinePlant {
             rub_power_w,
             hp_v.m_dot_kg_s.max(0.0),
         );
+        self.controls.borrow_mut().sampled_rotor_thermal_stress_mpa =
+            self.continuum.rotor_thermal_stress_mpa;
 
         Ok(())
     }
@@ -809,4 +908,512 @@ impl AssembledTurbinePlant {
     pub fn governor_state(&self) -> GovernorState {
         *self.system.state::<GovernorState>(self.nodes.governor).expect("governor")
     }
+}
+
+struct WarmSteadySolution {
+    chest_st: crate::steam::SteamPoint,
+    ext_st: crate::steam::SteamPoint,
+    hp_valve_st: ValveState,
+    ext_valve_st: ValveState,
+    hp_st: StageGroupState,
+    iplp_st: StageGroupState,
+    cond_st: CondenserState,
+    brg_st: BearingSystemState,
+    th_st: ThermalNetworkState,
+    meanline: StageMeanlineReport,
+    eta_hp: f64,
+    eta_iplp: f64,
+    hp_flow_scale: f64,
+    iplp_flow_scale: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_warm_steady_state(
+    geom: &TurbineGeometryCatalog,
+    design: &TurbineDesignParams,
+    ctrl: &OperatorControls,
+    live_st: crate::steam::SteamPoint,
+    hp_valve_c: &SteamControlValveComponent,
+    hp_stages_c: &TurbineStageGroupComponent,
+    ext_valve_c: &SteamControlValveComponent,
+    ip_lp_stages_c: &TurbineStageGroupComponent,
+    condenser_c: &SurfaceCondenserComponent,
+    bearings_c: &JournalBearingComponent,
+    thermal_c: &TurbineCasingThermalComponent,
+    t_seed: [f64; 8],
+    eta_hp_seed: f64,
+    eta_iplp_seed: f64,
+) -> WarmSteadySolution {
+    const DT_PROBE: f64 = 0.02;
+    const T_AMB: f64 = 298.15;
+    let omega = ctrl.sampled_omega_rad_s;
+    let cv_lift = ctrl.sampled_hp_valve_lift;
+    let ext_lift = ctrl.sampled_ext_valve_lift;
+    let p_ext_hdr = ctrl.extraction_header_p_pa.clamp(1.0e5, 6.0e6);
+
+    let eval_valve = |vc: &SteamControlValveComponent,
+                      p_in: f64,
+                      h_in: f64,
+                      p_out: f64,
+                      h_out: f64,
+                      lift: f64|
+     -> ValveState {
+        let mut st = ValveState::default();
+        let mut out = [0.0_f64; 6];
+        let inp = [p_in, h_in, 1.0, p_out, h_out, 1.0, lift];
+        let _ = crate::with_clock_free_cx(|cx| {
+            vc.propose(&ValveState::default(), DT_PROBE, &inp, &mut st, &mut out, cx)
+        });
+        st
+    };
+
+    let eval_stage = |sc: &TurbineStageGroupComponent,
+                      p_in: f64,
+                      h_in: f64,
+                      p_out: f64,
+                      h_out_dn: f64,
+                      t_wall: f64,
+                      eta: f64|
+     -> StageGroupState {
+        let mut st = StageGroupState::default();
+        let mut out = [0.0_f64; 8];
+        let inp = [p_in, h_in, 1.0, p_out, h_out_dn, 1.0, -omega, t_wall, eta];
+        let _ = crate::with_clock_free_cx(|cx| {
+            sc.propose(&StageGroupState::default(), DT_PROBE, &inp, &mut st, &mut out, cx)
+        });
+        st
+    };
+
+    let eval_brg = |t_brg_mid: f64, thrust_n: f64| -> BearingSystemState {
+        let mut st = bearings_c.initial_state(omega);
+        let old = st;
+        let mut out = [0.0_f64; 2];
+        let inp = [
+            -omega,
+            t_brg_mid,
+            ctrl.lube_oil_pressure_frac,
+            ctrl.oil_whip_destabilize,
+            0.0,
+            thrust_n,
+        ];
+        let _ = crate::with_clock_free_cx(|cx| {
+            bearings_c.propose(&old, DT_PROBE, &inp, &mut st, &mut out, cx)
+        });
+        st
+    };
+
+    // Illinois-modified regula falsi on 1D strictly decreasing monotone f(x) in [lo, hi].
+    let solve_monotone_1d = |mut lo: f64, mut hi: f64, f: &dyn Fn(f64) -> f64| -> f64 {
+        let mut f_lo = f(lo);
+        let mut f_hi = f(hi);
+        if !f_lo.is_finite() || !f_hi.is_finite() {
+            return 0.5 * (lo + hi);
+        }
+        if f_lo <= 0.0 {
+            return lo;
+        }
+        if f_hi >= 0.0 {
+            return hi;
+        }
+        let f_tol = 1.0e-12 * f_lo.abs().max(f_hi.abs()).max(1.0);
+        let mut last_side = 0i8;
+        for _ in 0..32 {
+            if (hi - lo) <= 1.0e-10 * hi.max(1.0) {
+                break;
+            }
+            let denom = f_hi - f_lo;
+            let cand = if denom.is_finite() && denom.abs() > 0.0 {
+                lo - f_lo * (hi - lo) / denom
+            } else {
+                0.5 * (lo + hi)
+            };
+            let x = if cand > lo && cand < hi {
+                cand
+            } else {
+                0.5 * (lo + hi)
+            };
+            let fx = f(x);
+            if !fx.is_finite() {
+                return 0.5 * (lo + hi);
+            }
+            if fx.abs() <= f_tol {
+                return x;
+            }
+            if fx > 0.0 {
+                lo = x;
+                f_lo = fx;
+                if last_side == 1 {
+                    f_hi *= 0.5;
+                }
+                last_side = 1;
+            } else {
+                hi = x;
+                f_hi = fx;
+                if last_side == -1 {
+                    f_lo *= 0.5;
+                }
+                last_side = -1;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+
+    let solve_p_chest = |p_ext: f64| -> f64 {
+        let lo = (p_ext * 1.0001).min(live_st.p_pa * 0.9999);
+        let hi = live_st.p_pa * 0.999999;
+        solve_monotone_1d(lo, hi, &|pch| {
+            let mv = eval_valve(hp_valve_c, live_st.p_pa, live_st.h_j_kg, pch, live_st.h_j_kg, cv_lift)
+                .m_dot_kg_s;
+            let st_ch = eval_ph(pch, live_st.h_j_kg);
+            let ms = crate::steam::stodola_mass_flow(
+                hp_stages_c.k_stodola_m2,
+                pch,
+                st_ch.v_m3_kg,
+                p_ext,
+                hp_stages_c.r_crit,
+            );
+            mv - ms
+        })
+    };
+
+    let solve_p_ext =
+        |p_cond: f64, t_hp_eff: f64, eta_hp: f64| -> (f64, f64) {
+            let lo = (p_cond * 2.0).max(5.0e4);
+            let hi = live_st.p_pa * 0.85;
+            let pex = solve_monotone_1d(lo, hi, &|pex| {
+                let pch = solve_p_chest(pex);
+                let hp_s =
+                    eval_stage(hp_stages_c, pch, live_st.h_j_kg, pex, 3.0e6, t_hp_eff, eta_hp);
+                let m_ext =
+                    eval_valve(ext_valve_c, pex, hp_s.h_out_j_kg, p_ext_hdr, 2.95e6, ext_lift)
+                        .m_dot_kg_s;
+                let st_ex = eval_ph(pex, hp_s.h_out_j_kg);
+                let m_lp = crate::steam::stodola_mass_flow(
+                    ip_lp_stages_c.k_stodola_m2,
+                    pex,
+                    st_ex.v_m3_kg,
+                    p_cond,
+                    ip_lp_stages_c.r_crit,
+                );
+                hp_s.m_dot_kg_s - m_ext - m_lp
+            });
+            (solve_p_chest(pex), pex)
+        };
+
+    let mut temps = t_seed;
+    let mut eta_hp = eta_hp_seed;
+    let mut eta_iplp = eta_iplp_seed;
+    let mut p_cond = 7_500.0_f64;
+    let mut p_chest = 9.6e6_f64;
+    let mut p_ext = 1.35e6_f64;
+
+    for _outer in 0..8 {
+        let prev_pc = p_cond;
+        let t_hp_eff = thermal_c.hp_effective_wall_k(&temps);
+        let t_ip_eff = thermal_c.ip_effective_wall_k(&temps);
+        let t_lph = temps[TH_LP_HOOD];
+
+        // 1a. Solve steady chest & extraction pressures at current condenser vacuum.
+        let (pch, pex) = solve_p_ext(p_cond, t_hp_eff, eta_hp);
+        p_chest = pch;
+        p_ext = pex;
+        let hp_s =
+            eval_stage(hp_stages_c, p_chest, live_st.h_j_kg, p_ext, 3.0e6, t_hp_eff, eta_hp);
+
+        // 1b. Solve condenser vacuum pressure matching steady enthalpy rejection.
+        let ln_pc = solve_monotone_1d(2_000.0_f64.ln(), 1.2e5_f64.ln(), &|mid_c| {
+            let pc = mid_c.exp();
+            let lp_s = eval_stage(
+                ip_lp_stages_c,
+                p_ext,
+                hp_s.h_out_j_kg,
+                pc,
+                2.57e6,
+                t_ip_eff,
+                eta_iplp,
+            );
+            let pair = sat_pair_at_p(pc);
+            let h_f = pair.liquid().specific_enthalpy().value();
+            let t_sat = pair.vapor().temperature().value();
+            let q_cond = condenser_c
+                .steady_heat_transfer(
+                    pc,
+                    t_sat,
+                    ctrl.cw_inlet_temp_k,
+                    ctrl.cw_flow_frac,
+                    ctrl.condenser_air_fraction,
+                )
+                .0;
+            let (q_hood, _, _) =
+                condenser_c.hood_convection_partials(lp_s.m_dot_kg_s, t_sat, t_lph);
+            lp_s.m_dot_kg_s * (lp_s.h_out_j_kg - h_f) - q_cond - q_hood
+        });
+        p_cond = ln_pc.exp();
+        let lp_s = eval_stage(
+            ip_lp_stages_c,
+            p_ext,
+            hp_s.h_out_j_kg,
+            p_cond,
+            2.57e6,
+            t_ip_eff,
+            eta_iplp,
+        );
+        let ml = solve_17_stage_meanline(
+            &geom.blade_rows,
+            design,
+            p_chest,
+            live_st.h_j_kg,
+            p_ext,
+            p_cond,
+            hp_s.m_dot_kg_s,
+            lp_s.m_dot_kg_s,
+            omega,
+        );
+        let eff = ml.section_efficiencies(
+            p_chest,
+            live_st.h_j_kg,
+            hp_s.m_dot_kg_s,
+            lp_s.m_dot_kg_s,
+        );
+        if let Some(e) = eff.hp {
+            eta_hp = e;
+        }
+        if let Some(e) = eff.iplp {
+            eta_iplp = e;
+        }
+        let hp_fs = stage_flow_scale(hp_s.m_dot_kg_s, hp_stages_c.m_dot_nom_kg_s);
+        let iplp_fs = stage_flow_scale(lp_s.m_dot_kg_s, ip_lp_stages_c.m_dot_nom_kg_s);
+        let thrust = hp_s.axial_thrust_n + lp_s.axial_thrust_n;
+        let t_sat = sat_pair_at_p(p_cond).vapor().temperature().value();
+
+        // 2. Exact 8×8 damped Newton solve for q_node(T) = 0 coupled to stage/condenser/bearing heat fluxes.
+        let residual = |t: [f64; 8]| -> [f64; 8] {
+            let thp = thermal_c.hp_effective_wall_k(&t);
+            let tip = thermal_c.ip_effective_wall_k(&t);
+            let tbrg = 0.5 * (t[TH_FRONT_BEARING] + t[TH_REAR_BEARING]);
+            let hs = eval_stage(hp_stages_c, p_chest, live_st.h_j_kg, p_ext, 3.0e6, thp, eta_hp);
+            let ls = eval_stage(
+                ip_lp_stages_c,
+                p_ext,
+                hs.h_out_j_kg,
+                p_cond,
+                2.57e6,
+                tip,
+                eta_iplp,
+            );
+            let bs = eval_brg(tbrg, thrust);
+            let (q_hood, _, _) =
+                condenser_c.hood_convection_partials(ls.m_dot_kg_s, t_sat, t[TH_LP_HOOD]);
+            thermal_c
+                .evaluate_node_balances(
+                    t,
+                    hs.q_to_metal_w,
+                    ls.q_to_metal_w,
+                    bs.total_heat_w,
+                    q_hood,
+                    T_AMB,
+                    ctrl.lube_oil_pressure_frac,
+                    ctrl.cw_inlet_temp_k,
+                    hp_fs,
+                    iplp_fs,
+                )
+                .0
+        };
+
+        let mut max_step = 0.0_f64;
+        for _it in 0..12 {
+            let f0 = residual(temps);
+            let f_inf = f0.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+            if f_inf < 1.0e-7 {
+                break;
+            }
+            let mut jac = [[0.0_f64; 8]; 8];
+            let eps = 1.0e-3_f64;
+            for col in 0..8 {
+                let mut tp = temps;
+                tp[col] += eps;
+                let fp = residual(tp);
+                for row in 0..8 {
+                    jac[row][col] = (fp[row] - f0[row]) / eps;
+                }
+            }
+            let rhs = core::array::from_fn(|i| -f0[i]);
+            let Some(dx) = solve_dense_8x8(jac, rhs) else {
+                break;
+            };
+            let mut alpha = 1.0_f64;
+            let mut accepted = temps;
+            for _ls in 0..8 {
+                let mut cand = temps;
+                for i in 0..8 {
+                    cand[i] = (temps[i] + alpha * dx[i]).clamp(280.0, 1_100.0);
+                }
+                let fc = residual(cand).iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+                if fc < f_inf || alpha <= 1.0 / 64.0 {
+                    accepted = cand;
+                    break;
+                }
+                alpha *= 0.5;
+            }
+            let step_inf = temps
+                .iter()
+                .zip(&accepted)
+                .map(|(a, b)| (b - a).abs())
+                .fold(0.0_f64, f64::max);
+            max_step = max_step.max(step_inf);
+            temps = accepted;
+            if step_inf < 1.0e-9 {
+                break;
+            }
+        }
+        if max_step < 1.0e-6 && (p_cond - prev_pc).abs() < 1.0e-5 * p_cond && _outer >= 2 {
+            break;
+        }
+    }
+
+    let t_hp_eff = thermal_c.hp_effective_wall_k(&temps);
+    let t_ip_eff = thermal_c.ip_effective_wall_k(&temps);
+    let t_brg_mid = 0.5 * (temps[TH_FRONT_BEARING] + temps[TH_REAR_BEARING]);
+    let hp_valve_st = eval_valve(
+        hp_valve_c,
+        live_st.p_pa,
+        live_st.h_j_kg,
+        p_chest,
+        live_st.h_j_kg,
+        cv_lift,
+    );
+    let hp_st = eval_stage(
+        hp_stages_c,
+        p_chest,
+        live_st.h_j_kg,
+        p_ext,
+        3.0e6,
+        t_hp_eff,
+        eta_hp,
+    );
+    let ext_valve_st = eval_valve(
+        ext_valve_c,
+        p_ext,
+        hp_st.h_out_j_kg,
+        p_ext_hdr,
+        2.95e6,
+        ext_lift,
+    );
+    let iplp_st = eval_stage(
+        ip_lp_stages_c,
+        p_ext,
+        hp_st.h_out_j_kg,
+        p_cond,
+        2.57e6,
+        t_ip_eff,
+        eta_iplp,
+    );
+    let brg_st = eval_brg(t_brg_mid, hp_st.axial_thrust_n + iplp_st.axial_thrust_n);
+    let pair = sat_pair_at_p(p_cond);
+    let t_sat = pair.vapor().temperature().value();
+    let (q_cond, t_wall, t_cw_out, h_cond, h_cw, u_overall) = condenser_c.steady_heat_transfer(
+        p_cond,
+        t_sat,
+        ctrl.cw_inlet_temp_k,
+        ctrl.cw_flow_frac,
+        ctrl.condenser_air_fraction,
+    );
+    let (q_hood, _, _) =
+        condenser_c.hood_convection_partials(iplp_st.m_dot_kg_s, t_sat, temps[TH_LP_HOOD]);
+    let mut cond_st = CondenserState::at_vacuum_pressure(p_cond, condenser_c.vapor_volume_m3);
+    cond_st.t_wall_k = t_wall;
+    cond_st.t_cw_out_k = t_cw_out;
+    cond_st.q_cond_w = q_cond;
+    cond_st.h_cond_w_m2_k = h_cond;
+    cond_st.h_cw_w_m2_k = h_cw;
+    cond_st.u_overall_w_m2_k = u_overall;
+    cond_st.m_condensate_kg_s = iplp_st.m_dot_kg_s;
+    cond_st.air_mass_fraction = ctrl.condenser_air_fraction;
+
+    let hp_flow_scale = stage_flow_scale(hp_st.m_dot_kg_s, hp_stages_c.m_dot_nom_kg_s);
+    let iplp_flow_scale = stage_flow_scale(iplp_st.m_dot_kg_s, ip_lp_stages_c.m_dot_nom_kg_s);
+    let (_, q_total_out, _) = thermal_c.evaluate_node_balances(
+        temps,
+        hp_st.q_to_metal_w,
+        iplp_st.q_to_metal_w,
+        brg_st.total_heat_w,
+        q_hood,
+        T_AMB,
+        ctrl.lube_oil_pressure_frac,
+        ctrl.cw_inlet_temp_k,
+        hp_flow_scale,
+        iplp_flow_scale,
+    );
+    let th_st = TurbineCasingThermalComponent::state_from_temps(temps, q_total_out);
+    let meanline = solve_17_stage_meanline(
+        &geom.blade_rows,
+        design,
+        p_chest,
+        live_st.h_j_kg,
+        p_ext,
+        p_cond,
+        hp_st.m_dot_kg_s,
+        iplp_st.m_dot_kg_s,
+        omega,
+    );
+    WarmSteadySolution {
+        chest_st: eval_ph(p_chest, live_st.h_j_kg),
+        ext_st: eval_ph(p_ext, hp_st.h_out_j_kg),
+        hp_valve_st,
+        ext_valve_st,
+        hp_st,
+        iplp_st,
+        cond_st,
+        brg_st,
+        th_st,
+        meanline,
+        eta_hp,
+        eta_iplp,
+        hp_flow_scale,
+        iplp_flow_scale,
+    }
+}
+
+fn solve_dense_8x8(mut a: [[f64; 8]; 8], mut b: [f64; 8]) -> Option<[f64; 8]> {
+    for k in 0..8 {
+        let mut piv = k;
+        let mut max_v = a[k][k].abs();
+        for r in (k + 1)..8 {
+            let v = a[r][k].abs();
+            if v > max_v {
+                max_v = v;
+                piv = r;
+            }
+        }
+        if !(max_v.is_finite() && max_v > 1.0e-18) {
+            return None;
+        }
+        if piv != k {
+            a.swap(k, piv);
+            b.swap(k, piv);
+        }
+        let akk = a[k][k];
+        for r in (k + 1)..8 {
+            let f = a[r][k] / akk;
+            if f != 0.0 {
+                for c in (k + 1)..8 {
+                    a[r][c] -= f * a[k][c];
+                }
+                b[r] -= f * b[k];
+            }
+        }
+    }
+    let mut x = [0.0_f64; 8];
+    for i in (0..8).rev() {
+        let mut s = b[i];
+        for c in (i + 1)..8 {
+            s -= a[i][c] * x[c];
+        }
+        let xi = s / a[i][i];
+        if !xi.is_finite() {
+            return None;
+        }
+        x[i] = xi;
+    }
+    Some(x)
 }

@@ -43,6 +43,9 @@ pub mod op;
 pub mod orthant;
 #[cfg(feature = "feec")]
 pub mod pmg;
+/// Zero-extra-memory sparse preconditioners.
+pub mod precond;
+pub mod qp;
 #[cfg(feature = "feec")]
 pub mod stokes;
 

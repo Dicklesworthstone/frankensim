@@ -250,7 +250,7 @@ fn mixed_history_reaches_the_original_causal_molecular_complete_field() {
     let history = record
         .prepare_clamped_cubic(&[ce], &[se], 100.0, || false)
         .unwrap();
-    let mut lossless = None;
+    let mut lossless: Option<Vec<f64>> = None;
     for active in [false, true] {
         let observer = history
             .prepare_molecular_observer(

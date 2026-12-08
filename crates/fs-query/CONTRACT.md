@@ -701,3 +701,51 @@ The sweep module's native fixtures cover hidden pass-through, exact receding
 touch versus one-ULP penetration, endpoint-positive intermediate tet collapse,
 and work/cancellation refusal.
 
+
+## Analytic primitive shapes and pair kernels
+
+`primitives` (bead `frankensim-mujoco-robotics-k6d9k.15`) adds
+`ColliderShape::{Plane, Sphere, Capsule, Ellipsoid, Cylinder, Box}` in MuJoCo's
+local conventions: capsules and cylinders lie along local `z` with a half
+length, and a plane is the solid below its local `z = 0`. `ColliderPose` holds
+a position and a row-major rotation whose columns are the local axes. It
+admits only finite, orthonormal rotations (`|R^T R - I| <= 1e-9`, `det > 0`);
+the quaternion and axis-angle constructors normalize their input.
+`PosedPrimitive` pairs a validated shape and pose. Support points (ellipsoid:
+scale, normalize, scale), closest boundary points and signed distances are
+closed form. The ellipsoid is the exception: Eberly's robust bisection, capped
+at 1,100 halvings, handles points both inside and outside.
+
+Each pair kernel writes `ContactPoint`s into a caller buffer and returns the
+count. A contact holds the midway position, the normal from the first shape to
+the second, the signed distance (negative when penetrating) and a tangent
+frame. The kernels and their maximum contact counts:
+
+- plane against sphere 1, capsule 2, ellipsoid 1, cylinder 4 and box 4;
+- sphere against sphere, capsule, ellipsoid, cylinder and box: 1 each;
+- capsule-capsule 2, using Lagrange-stabilized segment closest points; both
+  closest pairs are kept when `sin^2` of the axis angle is below `1e-8`;
+- capsule-box 2, a MuJoCo port that includes the 4.1.0 single depth-shift
+  recursion for a centreline inside the box;
+- box-box 8, from a 15-axis separating-axis test and Sutherland-Hodgman
+  clipping. Contacts are never culled to 4.
+
+`make_contact_frame` normalizes the normal without overflow or underflow at
+any scale. It takes the tangent hint when one is given and the default axis
+otherwise, and switches to a fallback cross product when the hint is parallel
+to the normal. The first tangent depends only on the line of the normal, so a
+flipped contact keeps it. The kernels never allocate. A buffer that is too
+short is refused with `ContactBufferTooSmall` before anything is written.
+`PrimitiveSupportMap` gives `convex_separation` any bounded posed primitive,
+with a declared support slack.
+
+No claims: contacts are nominal `f64` values, neither outward-rounded nor
+certified. Box-box and capsule-box keep MuJoCo's empirical face-preference,
+edge-bias and parallel cutoffs, which are absolute constants. There are no
+analytic kernels for capsule-ellipsoid, capsule-cylinder, ellipsoid-ellipsoid,
+ellipsoid-cylinder, ellipsoid-box, cylinder-cylinder or cylinder-box; those
+pairs belong to a general convex route. `tests/primitives.rs` covers the frame
+law (10,000 normals and hints, extreme scales, parallel hints, tilted planes),
+roller hints, support maximality, exact closest points, ellipsoid Lagrange
+conditions, near-parallel segments, the certified support-map bridge and
+refusals.

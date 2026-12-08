@@ -2853,9 +2853,13 @@ a dynamic, contact, grasp-stability, or force-closure result.
   receipts plus algebraic impulse balance, floating-point linear-momentum
   change, and paired kinetic/work accounting. It does not infer that the two
   declared points coincide or constitute a physical contact.
-- `Wrench` carries a constant world-frame force and declared-body-frame torque
-  for one step. `Gravity` is a validated uniform world-frame acceleration with
-  a private field and `acceleration_world()` getter.
+- `Wrench` holds a world-frame force and a body-frame torque about the center of
+  mass for one step. `from_world_force_body_torque` accepts these frames
+  directly. `from_world_wrench` and `from_body_wrench` convert same-frame
+  inputs at a supplied body-to-world orientation without shifting the torque
+  reference point. `fs_ga::Wrench` expresses both components in the same frame.
+  `Gravity` is a validated uniform world-frame acceleration with a private field
+  and `acceleration_world()` getter.
 - `RigidBodyIntegrator::step` returns a `StepReceipt` with the before/after
   states and diagnostics. Translation uses the midpoint linear momentum under
   the constant total force. Body angular momentum solves implicit midpoint for
@@ -10872,3 +10876,33 @@ byte-free `fldt.catering.sim_replay.v2` canonical wire codec:
   and zero external runtime dependencies. Focused tests live in
   `crates/fs-mbd/tests/kitchen_human_motion.rs` and
   `tools/blender_kitchen/tests/test_staff_rig.py`.
+
+## Rotational mechanism Components: `CompliantGearMesh`, `BacklashMesh`, and `DryClutch` (`frankensim-rc-1109-root-3gc12.10.3`)
+
+`fs_mbd::component::mechanisms` (`src/component/mechanisms.rs`) moves rotational
+gear compliance, finite-gap backlash, and finite-capacity dry shaft clutch
+elements out of `fs-time::lie::gyrostat::rotors` into Layer `L3` `fs-mbd` as
+zero-allocation `fs_ports::Component` v1 elements:
+
+- **`CompliantGearMesh`** (`GearMeshState`, ports `shaft_a`, `shaft_b` `FlowIn`
+  `RotationalTorqueAngularVelocity` + `heat` `EffortIn`): reciprocal signed-ratio
+  elastic/viscous gear mesh (`Class::ExactLinear` when undamped, `Class::Smooth`
+  with linear-core `output_nonlinear_mask` on torque ports when damped), exact
+  stored strain energy and heat-port dissipation closure (`numerical_loss_j = 0.0`),
+  analytical `PortTangent` (`jvp`/`vjp`), literal `StateIdentityCharterV2`,
+  `observed_order = 1.999490`.
+- **`BacklashMesh`** (`BacklashMeshState`, `BacklashFlankSpec`): reciprocal
+  finite-gap asymmetric tooth compliance (`[-half_gap, +half_gap]` deadband)
+  with compression-only flank dashpots (elastic unloading, zero tooth attraction),
+  exact discrete-gradient energy closure even across deadband-to-flank impact
+  crossings, exact analytical `PortTangent`, literal `StateIdentityCharterV2`,
+  `observed_order = 2.002223`.
+- **`DryClutch`** (stateless `()`, ports `shaft_a`, `shaft_b` `FlowIn` +
+  `clamp_torque` `SignalIn` + `heat` `EffortIn`): reciprocal finite-capacity dry
+  shaft friction clutch using `fs_math::det::tanh(slip / slip_scale_rad_s)`,
+  exact angular-momentum conservation and universal slip-heat routing to `heat`,
+  exact analytical `PortTangent`, literal `StateIdentityCharterV2`,
+  `observed_order = 2.000357`.
+- Verified in `crates/fs-system/tests/mechanism_components.rs` (3/3 pass, 0 warm
+  allocs across all three components, registered in
+  `data/validation/component_oracles.json`).

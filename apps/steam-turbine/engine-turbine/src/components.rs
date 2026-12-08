@@ -51,7 +51,10 @@ use fs_thermochem::water::if97::If97SaturationPair;
 
 use crate::materials::{STEFAN_BOLTZMANN, T_REF_K, library};
 use crate::rotordynamics::{BearingDynamicState, evaluate_journal_bearing};
-use crate::steam::{SteamPoint, eval_ph, eval_ps, eval_uv, stodola_mass_flow, water_if97_v1};
+use crate::steam::{
+    SteamPoint, eval_ph, eval_ph_partials, eval_ps, eval_ps_partials, eval_uv, eval_uv_partials,
+    stodola_mass_flow, stodola_mass_flow_partials, water_if97_v1,
+};
 
 /// Typed error returned by turbine `Component`s.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +94,11 @@ pub struct SteamControlValveComponent {
     pub k_max_m2: f64,
     /// Critical sonic pressure ratio `p_out / p_in` (~0.546 for superheated steam).
     pub r_crit: f64,
+    /// Exact bit-keyed memoization of `(p_in, h_in) -> st_in` from the immediately preceding
+    /// `propose` call so `PortTangent::{jvp, vjp}` skips redundant IF97 flashes.
+    inlet_cache: Cell<([u64; 2], Option<SteamPoint>)>,
+    /// Exact bit-keyed memoization of valve first partials `[m_dot, dm/dp_in, dm/dh_in, dm/dp_out, dm/dlift, h_donor]`.
+    jac_cache: Cell<([u64; 5], bool, [f64; 6])>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -115,7 +123,61 @@ impl SteamControlValveComponent {
             ],
             k_max_m2,
             r_crit,
+            inlet_cache: Cell::new(([0; 2], None)),
+            jac_cache: Cell::new(([0; 5], false, [0.0; 6])),
         }
+    }
+
+    fn cached_st_in(&self, p_in: f64, h_in: f64) -> SteamPoint {
+        let key = [p_in.to_bits(), h_in.to_bits()];
+        let (k, cached) = self.inlet_cache.get();
+        if let Some(st) = cached
+            && k == key
+        {
+            return st;
+        }
+        let st = eval_ph(p_in, h_in);
+        self.inlet_cache.set((key, Some(st)));
+        st
+    }
+
+    /// Cached first partials `(m_dot, dm/dp_in, dm/dh_in, dm/dp_out, dm/dlift, h_donor)` at `inputs`.
+    fn tangent_partials(&self, inputs: &[f64]) -> [f64; 6] {
+        let p_in = inputs[STREAM_PRESSURE];
+        let h_in = inputs[STREAM_SPECIFIC_ENTHALPY];
+        let p_out = inputs[3 + STREAM_PRESSURE];
+        let h_out = inputs[3 + STREAM_SPECIFIC_ENTHALPY];
+        let lift_raw = inputs[6];
+        let key = [
+            p_in.to_bits(),
+            h_in.to_bits(),
+            p_out.to_bits(),
+            h_out.to_bits(),
+            lift_raw.to_bits(),
+        ];
+        let (k, valid, vals) = self.jac_cache.get();
+        if valid && k == key {
+            return vals;
+        }
+        let lift = lift_raw.clamp(0.0, 1.0);
+        let cv_frac = 1.0e-4 + (1.0 - 1.0e-4) * (0.25 * lift + 0.75 * lift * lift);
+        let dcv_dlift = if lift_raw > 0.0 && lift_raw < 1.0 {
+            (1.0 - 1.0e-4) * (0.25 + 1.5 * lift)
+        } else {
+            0.0
+        };
+        let k_eff = self.k_max_m2 * cv_frac;
+        let st_in = self.cached_st_in(p_in, h_in);
+        let (dv_dp, dv_dh, _, _) = eval_ph_partials(p_in, h_in, st_in);
+        let (m_dot, dm_dk, dm_dpin_v, dm_dvin, dm_dpout) =
+            stodola_mass_flow_partials(k_eff, p_in, st_in.v_m3_kg, p_out, self.r_crit);
+        let dm_dpin = dm_dpin_v + dm_dvin * dv_dp;
+        let dm_dhin = dm_dvin * dv_dh;
+        let dm_dlift = dm_dk * self.k_max_m2 * dcv_dlift;
+        let h_donor = if m_dot >= 0.0 { h_in } else { h_out };
+        let res = [m_dot, dm_dpin, dm_dhin, dm_dpout, dm_dlift, h_donor];
+        self.jac_cache.set((key, true, res));
+        res
     }
 }
 
@@ -169,7 +231,7 @@ impl Component for SteamControlValveComponent {
         let cv_frac = 1.0e-4 + (1.0 - 1.0e-4) * (0.25 * lift + 0.75 * lift * lift);
         let k_eff = self.k_max_m2 * cv_frac;
 
-        let st_in = eval_ph(p_in, h_in);
+        let st_in = self.cached_st_in(p_in, h_in);
         let m_dot = stodola_mass_flow(k_eff, p_in, st_in.v_m3_kg, p_out, self.r_crit);
         let h_donor = if m_dot >= 0.0 { h_in } else { h_out };
 
@@ -210,6 +272,68 @@ impl Component for SteamControlValveComponent {
     }
 }
 
+impl PortTangent for SteamControlValveComponent {
+    fn jvp(
+        &self,
+        _old: &Self::State,
+        _dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_cx(cx)?;
+        let [m_dot, dm_dpin, dm_dhin, dm_dpout, dm_dlift, h_donor] = self.tangent_partials(inputs);
+        let dm = dm_dpin * d_inputs[STREAM_PRESSURE]
+            + dm_dhin * d_inputs[STREAM_SPECIFIC_ENTHALPY]
+            + dm_dpout * d_inputs[3 + STREAM_PRESSURE]
+            + dm_dlift * d_inputs[6];
+        let dh_donor = if m_dot >= 0.0 {
+            d_inputs[STREAM_SPECIFIC_ENTHALPY]
+        } else {
+            d_inputs[3 + STREAM_SPECIFIC_ENTHALPY]
+        };
+        let dh_rate = dm * h_donor + m_dot * dh_donor;
+        d_outputs[STREAM_MASS_RATE] = dm;
+        d_outputs[STREAM_ENTHALPY_RATE] = dh_rate;
+        d_outputs[STREAM_CARRIED] = dm;
+        d_outputs[3 + STREAM_MASS_RATE] = -dm;
+        d_outputs[3 + STREAM_ENTHALPY_RATE] = -dh_rate;
+        d_outputs[3 + STREAM_CARRIED] = -dm;
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        _old: &Self::State,
+        _dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_cx(cx)?;
+        bar_inputs.fill(0.0);
+        let [m_dot, dm_dpin, dm_dhin, dm_dpout, dm_dlift, h_donor] = self.tangent_partials(inputs);
+        let bar_h_rate =
+            bar_outputs[STREAM_ENTHALPY_RATE] - bar_outputs[3 + STREAM_ENTHALPY_RATE];
+        let bar_m = (bar_outputs[STREAM_MASS_RATE] - bar_outputs[3 + STREAM_MASS_RATE])
+            + (bar_outputs[STREAM_CARRIED] - bar_outputs[3 + STREAM_CARRIED])
+            + h_donor * bar_h_rate;
+        bar_inputs[STREAM_PRESSURE] = bar_m * dm_dpin;
+        bar_inputs[STREAM_SPECIFIC_ENTHALPY] =
+            bar_m * dm_dhin + if m_dot >= 0.0 { m_dot * bar_h_rate } else { 0.0 };
+        bar_inputs[3 + STREAM_PRESSURE] = bar_m * dm_dpout;
+        bar_inputs[3 + STREAM_SPECIFIC_ENTHALPY] = if m_dot >= 0.0 {
+            0.0
+        } else {
+            m_dot * bar_h_rate
+        };
+        bar_inputs[6] = bar_m * dm_dlift;
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 2. SteamPlenumComponent (HP Steam Chest & 12-Bar Controlled Extraction Header)
 // ---------------------------------------------------------------------------
@@ -219,6 +343,10 @@ impl Component for SteamControlValveComponent {
 pub struct SteamPlenumComponent {
     ports: [PortSpec; 2],
     pub volume_m3: f64,
+    /// Exact bit-keyed memoization of `(u_spec, v_spec, p_guess) -> st_new` from `propose`.
+    state_cache: Cell<([u64; 3], Option<SteamPoint>)>,
+    /// Exact bit-keyed memoization of `([dp/du, dp/dv], [dh/du, dh/dv], [dT/du, dT/dv])`.
+    jac_cache: Cell<([u64; 3], bool, ([f64; 2], [f64; 2], [f64; 2]))>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -258,7 +386,39 @@ impl SteamPlenumComponent {
                 PortSpec::heat(sid("wall_heat"), PortRole::FlowIn).expect("plenum heat port"),
             ],
             volume_m3,
+            state_cache: Cell::new(([0; 3], None)),
+            jac_cache: Cell::new(([0; 3], false, ([0.0; 2], [0.0; 2], [0.0; 2]))),
         }
+    }
+
+    fn cached_eval_uv(&self, u_spec: f64, v_spec: f64, p_guess: f64) -> SteamPoint {
+        let key = [u_spec.to_bits(), v_spec.to_bits(), p_guess.to_bits()];
+        let (k, cached) = self.state_cache.get();
+        if let Some(st) = cached
+            && k == key
+        {
+            return st;
+        }
+        let st = eval_uv(u_spec, v_spec, p_guess);
+        self.state_cache.set((key, Some(st)));
+        st
+    }
+
+    fn cached_uv_partials(
+        &self,
+        u_spec: f64,
+        v_spec: f64,
+        p_guess: f64,
+    ) -> ([f64; 2], [f64; 2], [f64; 2]) {
+        let key = [u_spec.to_bits(), v_spec.to_bits(), p_guess.to_bits()];
+        let (k, valid, partials) = self.jac_cache.get();
+        if valid && k == key {
+            return partials;
+        }
+        let st = self.cached_eval_uv(u_spec, v_spec, p_guess);
+        let p = eval_uv_partials(u_spec, v_spec, st);
+        self.jac_cache.set((key, true, p));
+        p
     }
 }
 
@@ -319,7 +479,7 @@ impl Component for SteamPlenumComponent {
 
         let u_spec = u_new_total / m_new;
         let v_spec = self.volume_m3 / m_new;
-        let st_new = eval_uv(u_spec, v_spec, old.p_pa);
+        let st_new = self.cached_eval_uv(u_spec, v_spec, old.p_pa);
 
         *new = PlenumState {
             mass_kg: m_new,
@@ -354,6 +514,81 @@ impl Component for SteamPlenumComponent {
     }
 }
 
+impl PortTangent for SteamPlenumComponent {
+    fn jvp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_cx(cx)?;
+        let dm = dt_s * d_inputs[STREAM_MASS_RATE];
+        let du_tot = dt_s * (d_inputs[STREAM_ENTHALPY_RATE] + d_inputs[3]);
+        if dm == 0.0 && du_tot == 0.0 {
+            d_outputs.fill(0.0);
+            return Ok(());
+        }
+        let m_new = old.mass_kg + dt_s * inputs[STREAM_MASS_RATE];
+        let u_new_total = old.total_u_j + dt_s * (inputs[STREAM_ENTHALPY_RATE] + inputs[3]);
+        let m_min = (self.volume_m3 / 2_000.0).min(1.0e-4);
+        if !(m_new > m_min && u_new_total > 50.0 && m_new.is_finite() && u_new_total.is_finite()) {
+            return Err(TurbineComponentError::InvalidState(
+                "plenum tangent evaluated outside positive mass/energy domain",
+            ));
+        }
+        let u_spec = u_new_total / m_new;
+        let v_spec = self.volume_m3 / m_new;
+        let (dp, dh, dt) = self.cached_uv_partials(u_spec, v_spec, old.p_pa);
+        let du = (du_tot - u_spec * dm) / m_new;
+        let dv = -v_spec * dm / m_new;
+        d_outputs[STREAM_PRESSURE] = 0.5 * (dp[0] * du + dp[1] * dv);
+        d_outputs[STREAM_SPECIFIC_ENTHALPY] = 0.5 * (dh[0] * du + dh[1] * dv);
+        d_outputs[STREAM_CARRIED] = 0.0;
+        d_outputs[3] = 0.5 * (dt[0] * du + dt[1] * dv);
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_cx(cx)?;
+        bar_inputs.fill(0.0);
+        let bp = 0.5 * bar_outputs[STREAM_PRESSURE];
+        let bh = 0.5 * bar_outputs[STREAM_SPECIFIC_ENTHALPY];
+        let bt = 0.5 * bar_outputs[3];
+        if bp == 0.0 && bh == 0.0 && bt == 0.0 {
+            return Ok(());
+        }
+        let m_new = old.mass_kg + dt_s * inputs[STREAM_MASS_RATE];
+        let u_new_total = old.total_u_j + dt_s * (inputs[STREAM_ENTHALPY_RATE] + inputs[3]);
+        let m_min = (self.volume_m3 / 2_000.0).min(1.0e-4);
+        if !(m_new > m_min && u_new_total > 50.0 && m_new.is_finite() && u_new_total.is_finite()) {
+            return Err(TurbineComponentError::InvalidState(
+                "plenum tangent evaluated outside positive mass/energy domain",
+            ));
+        }
+        let u_spec = u_new_total / m_new;
+        let v_spec = self.volume_m3 / m_new;
+        let (dp, dh, dt) = self.cached_uv_partials(u_spec, v_spec, old.p_pa);
+        let bar_u = bp * dp[0] + bh * dh[0] + bt * dt[0];
+        let bar_v = bp * dp[1] + bh * dh[1] + bt * dt[1];
+        let inv_m = dt_s / m_new;
+        bar_inputs[STREAM_MASS_RATE] = (-u_spec * bar_u - v_spec * bar_v) * inv_m;
+        bar_inputs[STREAM_ENTHALPY_RATE] = bar_u * inv_m;
+        bar_inputs[3] = bar_u * inv_m;
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 3. TurbineStageGroupComponent (HP Curtis+5 Stages & IP/LP 8+3 Stages)
 // ---------------------------------------------------------------------------
@@ -381,6 +616,10 @@ pub struct TurbineStageGroupComponent {
     pub eff_thrust_area_m2: f64,
     pub balance_piston_area_m2: f64,
     pub alford_beta: f64,
+    /// Exact bit-keyed memoization of `(p_in, h_in, p_out) -> (st_in, st_is)` from `propose`.
+    thermo_cache: Cell<([u64; 3], Option<(SteamPoint, SteamPoint)>)>,
+    /// Exact bit-keyed memoization of full 8×9 output-by-input Jacobian for `PortTangent`.
+    jac_cache: Cell<([u64; 7], bool, [[f64; 9]; 8])>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -442,6 +681,8 @@ impl TurbineStageGroupComponent {
             // Twin balance pistons (r=0.304 m vs r=0.156 m gland -> annular area ~0.214 m²)
             balance_piston_area_m2: PI * (0.304_f64.powi(2) - 0.156_f64.powi(2)),
             alford_beta: 2.2,
+            thermo_cache: Cell::new(([0; 3], None)),
+            jac_cache: Cell::new(([0; 7], false, [[0.0; 9]; 8])),
         }
     }
 
@@ -477,7 +718,219 @@ impl TurbineStageGroupComponent {
             eff_thrust_area_m2: 0.360,
             balance_piston_area_m2: 0.195,
             alford_beta: 1.6,
+            thermo_cache: Cell::new(([0; 3], None)),
+            jac_cache: Cell::new(([0; 7], false, [[0.0; 9]; 8])),
         }
+    }
+
+    fn cached_thermo(&self, p_in: f64, h_in: f64, p_out: f64) -> (SteamPoint, SteamPoint) {
+        let key = [p_in.to_bits(), h_in.to_bits(), p_out.to_bits()];
+        let (k, cached) = self.thermo_cache.get();
+        if let Some(pair) = cached
+            && k == key
+        {
+            return pair;
+        }
+        let st_in = eval_ph(p_in, h_in);
+        let st_is = eval_ps(p_out, st_in.s_j_kg_k);
+        self.thermo_cache.set((key, Some((st_in, st_is))));
+        (st_in, st_is)
+    }
+
+    /// Cached exact 8×9 port Jacobian `J[out][inp]` derived via Gibbs' identity `dh = T ds + v dp`.
+    fn cached_jacobian(&self, inputs: &[f64]) -> Result<[[f64; 9]; 8], TurbineComponentError> {
+        let p_in = inputs[STREAM_PRESSURE];
+        let h_in = inputs[STREAM_SPECIFIC_ENTHALPY];
+        let p_out = inputs[3 + STREAM_PRESSURE];
+        let h_out_down = inputs[3 + STREAM_SPECIFIC_ENTHALPY];
+        let omega_in = inputs[6];
+        let t_wall_raw = inputs[7];
+        let eta_is = inputs[8];
+        if !(eta_is > 0.0 && eta_is < 1.0) {
+            return Err(TurbineComponentError::InvalidState(
+                "stage section efficiency from the meanline must lie in (0, 1)",
+            ));
+        }
+        let key = [
+            p_in.to_bits(),
+            h_in.to_bits(),
+            p_out.to_bits(),
+            h_out_down.to_bits(),
+            omega_in.to_bits(),
+            t_wall_raw.to_bits(),
+            eta_is.to_bits(),
+        ];
+        let (k, valid, jac) = self.jac_cache.get();
+        if valid && k == key {
+            return Ok(jac);
+        }
+
+        let (st_in, st_is) = self.cached_thermo(p_in, h_in, p_out);
+        let (dv_in_dp, dv_in_dh, dt_in_dp, dt_in_dh) = eval_ph_partials(p_in, h_in, st_in);
+        let p_in_act = p_in > crate::steam::MIN_STEAM_P_PA && p_in < crate::steam::MAX_STEAM_P_PA;
+        let h_in_act = h_in > 10_000.0 && h_in < 4_150_000.0;
+        // Exact Gibbs identity: T ds = dh - v dp.
+        let ds_in_dp = if p_in_act {
+            -st_in.v_m3_kg / st_in.t_k
+        } else {
+            0.0
+        };
+        let ds_in_dh = if h_in_act { 1.0 / st_in.t_k } else { 0.0 };
+        let (dhs_dp, dhs_ds, dts_dp, dts_ds, drhos_dp, drhos_ds) =
+            eval_ps_partials(p_out, st_in.s_j_kg_k, st_is);
+
+        let (m_dot, _, dm_dpin_v, dm_dvin, dm_dpout) =
+            stodola_mass_flow_partials(self.k_stodola_m2, p_in, st_in.v_m3_kg, p_out, self.r_crit);
+        let dm_dpin = dm_dpin_v + dm_dvin * dv_in_dp;
+        let dm_dhin = dm_dvin * dv_in_dh;
+
+        let omega_shaft = -omega_in;
+        let t_wall = t_wall_raw.clamp(280.0, 1_100.0);
+        let t_wall_act = t_wall_raw > 280.0 && t_wall_raw < 1_100.0;
+        let dh_is_raw = h_in - st_is.h_j_kg;
+        let dh_is = dh_is_raw.max(0.0);
+        let c0_raw = (2.0 * dh_is / f64::from(self.n_stages)).sqrt();
+        let c0 = c0_raw.max(10.0);
+
+        let m_pos = m_dot.max(0.0);
+        let work_frac = 1.0 - self.leakage_fraction;
+        let m_work = m_pos * work_frac;
+        let p_gross = m_work * eta_is * dh_is;
+
+        let m5 = m_pos / 5.0;
+        let flow_shield = 1.0 / (1.0 + m5 * m5);
+        let dshield_dm = if m_dot > 0.0 {
+            -2.0 * m5 / 5.0 * flow_shield * flow_shield
+        } else {
+            0.0
+        };
+        let om_abs = omega_shaft.abs();
+        let p_windage = self.k_windage * st_is.rho_kg_m3 * om_abs * om_abs * om_abs * flow_shield;
+        let om_sgn = if omega_shaft >= 0.0 { 1.0 } else { -1.0 };
+        let denom = om_abs.max(2.0).copysign(om_sgn);
+        let tau_wind = -p_windage / denom;
+        let stall_raw = m_work * self.r_mean_m * c0 * 0.35;
+        let tau_drive = if om_abs > 2.0 {
+            p_gross / omega_shaft
+        } else {
+            stall_raw.min(2.2e5)
+        };
+        let tau_exact = tau_drive + tau_wind;
+        let p_gross_eff = tau_drive * omega_shaft;
+        let p_wind_eff = -tau_wind * omega_shaft;
+
+        let t_steam_avg = 0.5 * (st_in.t_k + st_is.t_k);
+        let f_ratio_raw = m_pos / self.m_dot_nom_kg_s;
+        let f_ratio = f_ratio_raw.clamp(0.0, 2.0);
+        let flow_scale = 0.18 + 0.82 * f_ratio.powf(0.8);
+        let dflow_dm = if m_dot > 0.0 && f_ratio_raw > 0.0 && f_ratio_raw < 2.0 {
+            0.82 * 0.8 * f_ratio.powf(-0.2) / self.m_dot_nom_kg_s
+        } else {
+            0.0
+        };
+        let q_to_metal = self.ua_wall_w_k * flow_scale * (t_steam_avg - t_wall);
+
+        let m_scale = 0.5_f64;
+        let m2s2 = m_pos * m_pos + m_scale * m_scale;
+        let inv_m_smooth = m_pos / m2s2;
+        let dinv_m_dm = if m_dot > 0.0 {
+            (m_scale * m_scale - m_pos * m_pos) / (m2s2 * m2s2)
+        } else {
+            0.0
+        };
+        let (h_raw, h_clamped) = if m_dot > 0.0 {
+            let hr = h_in - p_gross_eff / m_dot - inv_m_smooth * (q_to_metal - p_wind_eff);
+            (hr, hr.clamp(120_000.0, 4_050_000.0))
+        } else {
+            (h_out_down, h_out_down)
+        };
+
+        // 9-input gradient columns: [p_in, h_in, x_in, p_out, h_out_down, x_out, omega_in, t_wall, eta_is].
+        let mut jac = [[0.0_f64; 9]; 8];
+        let cols = [0usize, 1, 3, 4, 6, 7, 8];
+        for &c in &cols {
+            let dp_in = if c == 0 { 1.0 } else { 0.0 };
+            let dh_in = if c == 1 { 1.0 } else { 0.0 };
+            let dp_out = if c == 3 { 1.0 } else { 0.0 };
+            let dh_out_dn = if c == 4 { 1.0 } else { 0.0 };
+            let domega_s = if c == 6 { -1.0 } else { 0.0 };
+            let dt_w = if c == 7 && t_wall_act { 1.0 } else { 0.0 };
+            let deta = if c == 8 { 1.0 } else { 0.0 };
+
+            let dm = dm_dpin * dp_in + dm_dhin * dh_in + dm_dpout * dp_out;
+            let dm_pos = if m_dot > 0.0 { dm } else { 0.0 };
+            let ds_in = ds_in_dp * dp_in + ds_in_dh * dh_in;
+            let dt_in = dt_in_dp * dp_in + dt_in_dh * dh_in;
+            let dh_s = dhs_dp * dp_out + dhs_ds * ds_in;
+            let dt_s = dts_dp * dp_out + dts_ds * ds_in;
+            let drho_s = drhos_dp * dp_out + drhos_ds * ds_in;
+
+            let ddh_is = if dh_is_raw > 0.0 { dh_in - dh_s } else { 0.0 };
+            let dc0 = if c0_raw > 10.0 && dh_is > 0.0 {
+                ddh_is / (f64::from(self.n_stages) * c0_raw)
+            } else {
+                0.0
+            };
+            let dm_work = dm_pos * work_frac;
+            let dp_gross =
+                dm_work * eta_is * dh_is + m_work * deta * dh_is + m_work * eta_is * ddh_is;
+
+            let dom_abs = om_sgn * domega_s;
+            let dp_wind = self.k_windage
+                * (drho_s * om_abs * om_abs * om_abs * flow_shield
+                    + st_is.rho_kg_m3 * 3.0 * om_abs * om_abs * dom_abs * flow_shield
+                    + st_is.rho_kg_m3 * om_abs * om_abs * om_abs * dshield_dm * dm);
+            let ddenom = if om_abs > 2.0 { domega_s } else { 0.0 };
+            let dtau_wind = -(dp_wind * denom - p_windage * ddenom) / (denom * denom);
+            let dtau_drive = if om_abs > 2.0 {
+                (dp_gross * omega_shaft - p_gross * domega_s) / (omega_shaft * omega_shaft)
+            } else if stall_raw < 2.2e5 {
+                (dm_work * c0 + m_work * dc0) * self.r_mean_m * 0.35
+            } else {
+                0.0
+            };
+            let dtau_exact = dtau_drive + dtau_wind;
+            let dp_gross_eff = dtau_drive * omega_shaft + tau_drive * domega_s;
+            let dp_wind_eff = -(dtau_wind * omega_shaft + tau_wind * domega_s);
+            let dp_shaft_exact = dtau_exact * omega_shaft + tau_exact * domega_s;
+
+            let dt_avg = 0.5 * (dt_in + dt_s);
+            let dq_metal = self.ua_wall_w_k
+                * (dflow_dm * dm * (t_steam_avg - t_wall) + flow_scale * (dt_avg - dt_w));
+
+            let (h_in_p, dh_in_p, h_out_p, dh_out_p, dq_exact) = if m_dot > 0.0 {
+                let ddh_drive = (dp_gross_eff * m_dot - p_gross_eff * dm) / (m_dot * m_dot);
+                let dh_r = dh_in
+                    - ddh_drive
+                    - dinv_m_dm * dm * (q_to_metal - p_wind_eff)
+                    - inv_m_smooth * (dq_metal - dp_wind_eff);
+                let (dh_c, dq) = if h_raw > 120_000.0 && h_raw < 4_050_000.0 {
+                    // Cancellation-free equivalent of d[m*(h_in - h_raw) - p_shaft_exact] = d[w*q_to_metal + (1-w)*p_wind_eff].
+                    let w = m_pos * inv_m_smooth;
+                    let dw = dm * inv_m_smooth + m_pos * dinv_m_dm * dm;
+                    let dq_exact =
+                        w * dq_metal + (1.0 - w) * dp_wind_eff + dw * (q_to_metal - p_wind_eff);
+                    (dh_r, dq_exact)
+                } else {
+                    let dq_exact = dm * (h_in - h_clamped) + m_dot * dh_in - dp_shaft_exact;
+                    (0.0, dq_exact)
+                };
+                (h_in, dh_in, h_clamped, dh_c, dq)
+            } else {
+                (h_out_down, dh_out_dn, h_out_down, dh_out_dn, dp_wind_eff)
+            };
+
+            jac[STREAM_MASS_RATE][c] = dm;
+            jac[STREAM_ENTHALPY_RATE][c] = dm * h_in_p + m_dot * dh_in_p;
+            jac[STREAM_CARRIED][c] = dm;
+            jac[3 + STREAM_MASS_RATE][c] = -dm;
+            jac[3 + STREAM_ENTHALPY_RATE][c] = -(dm * h_out_p + m_dot * dh_out_p);
+            jac[3 + STREAM_CARRIED][c] = -dm;
+            jac[6][c] = dtau_exact;
+            jac[7][c] = -dq_exact;
+        }
+        self.jac_cache.set((key, true, jac));
+        Ok(jac)
     }
 
     /// HP section parameterized by live engineer-editable [`crate::stage_meanline::TurbineDesignParams`].
@@ -555,9 +1008,8 @@ impl Component for TurbineStageGroupComponent {
             ));
         }
 
-        let st_in = eval_ph(p_in, h_in);
+        let (st_in, st_is) = self.cached_thermo(p_in, h_in, p_out);
         let m_dot = stodola_mass_flow(self.k_stodola_m2, p_in, st_in.v_m3_kg, p_out, self.r_crit);
-        let st_is = eval_ps(p_out, st_in.s_j_kg_k);
         let dh_is = (h_in - st_is.h_j_kg).max(0.0);
 
         let c0 = (2.0 * dh_is / f64::from(self.n_stages)).sqrt().max(10.0);
@@ -676,27 +1128,95 @@ impl Component for TurbineStageGroupComponent {
     }
 }
 
+impl PortTangent for TurbineStageGroupComponent {
+    fn jvp(
+        &self,
+        _old: &Self::State,
+        _dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_cx(cx)?;
+        let jac = self.cached_jacobian(inputs)?;
+        for (row, out) in d_outputs.iter_mut().enumerate().take(8) {
+            let jr = &jac[row];
+            *out = jr[0] * d_inputs[0]
+                + jr[1] * d_inputs[1]
+                + jr[3] * d_inputs[3]
+                + jr[4] * d_inputs[4]
+                + jr[6] * d_inputs[6]
+                + jr[7] * d_inputs[7]
+                + jr[8] * d_inputs[8];
+        }
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        _old: &Self::State,
+        _dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_cx(cx)?;
+        let jac = self.cached_jacobian(inputs)?;
+        bar_inputs.fill(0.0);
+        for (row, &bo) in bar_outputs.iter().enumerate().take(8) {
+            if bo == 0.0 {
+                continue;
+            }
+            let jr = &jac[row];
+            for &c in &[0usize, 1, 3, 4, 6, 7, 8] {
+                bar_inputs[c] += bo * jr[c];
+            }
+        }
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 4. SurfaceCondenserComponent (fs-multiphase CondensationModelV1 + fs-convection)
 // ---------------------------------------------------------------------------
+
+/// Shared turbulent flow-rate scaling for steam-path wall convection (`Re^0.8` Dittus-Boelter).
+#[inline]
+#[must_use]
+pub fn stage_flow_scale(m_dot_kg_s: f64, m_dot_nom_kg_s: f64) -> f64 {
+    0.18 + 0.82 * (m_dot_kg_s.max(0.0) / m_dot_nom_kg_s).clamp(0.0, 2.0).powf(0.8)
+}
+
+/// LP exhaust diffuser hood nominal steam-side heat transfer coefficient [W/(m²·K)],
+/// matching the LP exhaust wall coefficient in `continuum_2d`.
+pub const EXHAUST_HOOD_HTC_W_M2_K: f64 = 420.0;
 
 /// Surface condenser vacuum shell combining:
 /// - `fs_multiphase::condensation::CondensationModelV1::steam_air` on horizontal tubes
 ///   (Nusselt filmwise condensation + Colburn-Hougen non-condensable air blanketing!)
 /// - `fs_convection::evaluate(CorrelationId::Gnielinski)` for turbulent cooling-water flow
 ///   inside 3,200 condenser tubes (`D_i = 0.023 m`, `D_o = 0.0254 m`, `A_total = 1,550 m²`).
+/// - Optional conservative heat exchange `hood_heat` between the exhaust steam space at
+///   `T_sat(p_cond)` and the LP exhaust diffuser hood metal node.
 pub struct SurfaceCondenserComponent {
-    ports: [PortSpec; 4],
+    ports: [PortSpec; 5],
     pub vapor_volume_m3: f64,
     pub tube_outer_diam_m: f64,
     pub tube_inner_diam_m: f64,
     pub tube_area_m2: f64,
     pub tube_count: f64,
     pub cw_nom_flow_kg_s: f64,
+    /// LP exhaust hood steam-side `UA = h_lp * A_inner` [W/K] (`0.0` for standalone shell tests).
+    pub ua_hood_w_k: f64,
     /// Exact memoization of `evaluate_heat_transfer` keyed by `(p_cond, t_cw_in, cw_flow, w_air)`
     /// so repeated Newton finite-difference calls within the same step skip redundant 26-step
     /// shell-side `CondensationModelV1` solves (bit-exact identical result, ~40x speedup).
     ht_cache: Cell<((f64, f64, f64, f64), (f64, f64, f64, f64, f64, f64))>,
+    /// Exact bit-keyed memoization of solved `(p_old, h_f, g_target) -> (p_new, dp_dg, dm_dp, dhg_dp)`
+    /// for `PortTangent` implicit-function derivatives.
+    shell_cache: Cell<([u64; 3], bool, [f64; 4])>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -832,6 +1352,7 @@ impl SurfaceCondenserComponent {
                     .expect("condenser condensate_out"),
                 PortSpec::heat(sid("cooling_heat"), PortRole::EffortIn)
                     .expect("condenser cooling_heat"),
+                PortSpec::heat(sid("hood_heat"), PortRole::EffortIn).expect("condenser hood_heat"),
                 PortSpec::signal_in(sid("controls"), nz(3)),
             ],
             // Effective condenser + exhaust hood vapor space [m³] (gives smooth ~2-5 s vacuum dynamics)
@@ -841,11 +1362,116 @@ impl SurfaceCondenserComponent {
             tube_area_m2: 1_950.0,
             tube_count: 3_600.0,
             cw_nom_flow_kg_s: 2_600.0,
+            ua_hood_w_k: 0.0,
             ht_cache: Cell::new((
                 (f64::NAN, f64::NAN, f64::NAN, f64::NAN),
                 (0.0, 300.0, 300.0, 0.0, 0.0, 0.0),
             )),
+            shell_cache: Cell::new(([0; 3], false, [0.0; 4])),
         }
+    }
+
+    /// Construct the condenser coupled to an exhaust diffuser hood of inner wetted area `inner_area_m2`.
+    #[must_use]
+    pub fn with_hood_area_m2(inner_area_m2: f64) -> Self {
+        let mut s = Self::new();
+        s.ua_hood_w_k = EXHAUST_HOOD_HTC_W_M2_K * inner_area_m2.max(0.0);
+        s
+    }
+
+    /// Exhaust-vapor-to-LP-hood heat rate `q_hood` [W] (positive from steam into hood metal)
+    /// and its exact partial derivatives `(dq/dm_in, dq/dT_hood)`.
+    #[inline]
+    pub fn hood_convection_partials(
+        &self,
+        m_in: f64,
+        t_sat_k: f64,
+        t_hood_raw: f64,
+    ) -> (f64, f64, f64) {
+        if self.ua_hood_w_k <= 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        const M_NOM_LP: f64 = 44.0;
+        let m_pos = m_in.max(0.0);
+        let ratio = (m_pos / M_NOM_LP).clamp(0.0, 2.0);
+        let flow_scale = 0.18 + 0.82 * ratio.powf(0.8);
+        let dflow_dm = if m_in > 1.0e-12 && m_in < 2.0 * M_NOM_LP {
+            0.82 * 0.8 * ratio.powf(-0.2) / M_NOM_LP
+        } else {
+            0.0
+        };
+        let t_hood = t_hood_raw.clamp(280.0, 1_100.0);
+        let dt_hood_act = t_hood_raw > 280.0 && t_hood_raw < 1_100.0;
+        let q_hood = self.ua_hood_w_k * flow_scale * (t_sat_k - t_hood);
+        let dq_dm = self.ua_hood_w_k * dflow_dm * (t_sat_k - t_hood);
+        let dq_dthood = if dt_hood_act {
+            -self.ua_hood_w_k * flow_scale
+        } else {
+            0.0
+        };
+        (q_hood, dq_dm, dq_dthood)
+    }
+
+    /// Public steady-state helper returning `(q_cond_w, t_wall_k, t_cw_out_k, h_cond, h_cw, u_overall)`.
+    #[must_use]
+    pub fn steady_heat_transfer(
+        &self,
+        p_cond_pa: f64,
+        t_sat_k: f64,
+        t_cw_in_k: f64,
+        cw_flow_frac: f64,
+        air_mass_fraction: f64,
+    ) -> (f64, f64, f64, f64, f64, f64) {
+        self.evaluate_heat_transfer(p_cond_pa, t_sat_k, t_cw_in_k, cw_flow_frac, air_mass_fraction)
+    }
+
+    fn shell_tangent_partials(
+        &self,
+        p_old: f64,
+        h_f: f64,
+        g_target: f64,
+        p_new_hint: Option<f64>,
+    ) -> Result<[f64; 4], TurbineComponentError> {
+        let key = [p_old.to_bits(), h_f.to_bits(), g_target.to_bits()];
+        let (k, valid, vals) = self.shell_cache.get();
+        if valid && k == key && vals[1] != 0.0 {
+            return Ok(vals);
+        }
+        let p_new = if valid && k == key {
+            vals[0]
+        } else if let Some(pn) = p_new_hint {
+            pn
+        } else {
+            let Some((pn, _)) =
+                solve_condenser_pressure(self.vapor_volume_m3, h_f, g_target, p_old)
+            else {
+                return Err(TurbineComponentError::InvalidState(
+                    "condenser tangent evaluated outside saturation pressure range",
+                ));
+            };
+            pn
+        };
+        let dp = (1.0e-5 * p_new).max(0.05);
+        let p_lo = (p_new - dp).max(COND_P_MIN_PA);
+        let p_hi = (p_new + dp).min(COND_P_MAX_PA);
+        let span = (p_hi - p_lo).max(1.0e-6);
+        let (g_lo, pr_lo) = condenser_energy_function(self.vapor_volume_m3, h_f, p_lo);
+        let (g_hi, pr_hi) = condenser_energy_function(self.vapor_volume_m3, h_f, p_hi);
+        let dg_dp = (g_hi - g_lo) / span;
+        let dp_dg = if dg_dp.abs() > 1.0e-18 && dg_dp.is_finite() {
+            1.0 / dg_dp
+        } else {
+            0.0
+        };
+        let m_lo = self.vapor_volume_m3 / pr_lo.vapor().specific_volume().value();
+        let m_hi = self.vapor_volume_m3 / pr_hi.vapor().specific_volume().value();
+        let dm_dp = (m_hi - m_lo) / span;
+        let dhg_dp = (pr_hi.vapor().specific_enthalpy().value()
+            - pr_lo.vapor().specific_enthalpy().value())
+            / span;
+        let res = [p_new, dp_dg, dm_dp, dhg_dp];
+        self.shell_cache.set((key, true, res));
+        Ok(res)
     }
 
     /// Evaluate shell-side film condensation (`fs_multiphase`) + tube-side Gnielinski (`fs_convection`)
@@ -1000,20 +1626,23 @@ impl Component for SurfaceCondenserComponent {
     ) -> Result<Proposal, Self::Error> {
         check_cx(cx)?;
         // Inputs: steam_in (0..3), condensate_out [P_hotwell, h_hotwell, 1] (3..6),
-        // cooling_heat [T_sink] (6), controls [t_cw_in_k, cw_flow_frac, air_mass_frac] (7..10)
+        // cooling_heat [T_sink] (6), hood_heat [T_lp_hood] (7),
+        // controls [t_cw_in_k, cw_flow_frac, air_mass_frac] (8..11)
         let m_in = inputs[STREAM_MASS_RATE];
         let h_dot_in = inputs[STREAM_ENTHALPY_RATE];
-        let t_cw_in = inputs[7].clamp(278.0, 325.0);
-        let cw_flow_frac = inputs[8].clamp(0.15, 1.5);
-        let w_air = inputs[9].clamp(0.0, 0.45);
+        let t_hood_raw = inputs[7];
+        let t_hood = t_hood_raw.clamp(280.0, 1_100.0);
+        let t_cw_in = inputs[8].clamp(278.0, 325.0);
+        let cw_flow_frac = inputs[9].clamp(0.15, 1.5);
+        let w_air = inputs[10].clamp(0.0, 0.45);
 
         // The shell is a saturated control volume: vapour of mass M = V rho_g(p) over its own
         // condensate. Mass:   dM/dt = m_in - m_out
-        //             Energy: dU/dt = H_in - m_out h_f - q,   U = M u_g(p).
+        //             Energy: dU/dt = H_in - m_out h_f - q_cond - q_hood,   U = M u_g(p).
         // Eliminating the condensate flow m_out gives one equation for p,
-        //   d/dt [V rho_g (u_g - h_f)] = H_in - m_in h_f - q,
+        //   d/dt [V rho_g (u_g - h_f)] = H_in - m_in h_f - q_cond - q_hood,
         // so wet exhaust (h_in < h_g) needs no separate rule: its liquid simply leaves as
-        // condensate, and the duty settles at m_in (h_in - h_f).
+        // condensate, and the duty settles at m_in (h_in - h_f) - q_hood.
         let pair_old = If97SaturationPair::at_pressure(Pressure::new(
             old.p_cond_pa.clamp(COND_P_MIN_PA, COND_P_MAX_PA),
         ))
@@ -1025,14 +1654,20 @@ impl Component for SurfaceCondenserComponent {
 
         let (q_cond, t_wall, t_cw_out, h_cond, h_cw, u_overall) =
             self.evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow_frac, w_air);
+        let (q_hood, _, _) = self.hood_convection_partials(m_in, t_sat_old, t_hood_raw);
 
         let g_old = old.total_u_j - h_f * old.vapor_mass_kg;
-        let g_target = g_old + dt_s * (h_dot_in - m_in * h_f - q_cond);
+        let g_target = g_old + dt_s * (h_dot_in - m_in * h_f - q_cond - q_hood);
         let Some((p_new, pair_new)) =
             solve_condenser_pressure(self.vapor_volume_m3, h_f, g_target, old.p_cond_pa)
         else {
             return Ok(Proposal::Shorten { dt_s: 0.5 * dt_s });
         };
+        self.shell_cache.set((
+            [old.p_cond_pa.to_bits(), h_f.to_bits(), g_target.to_bits()],
+            true,
+            [p_new, 0.0, 0.0, 0.0],
+        ));
         let vap_new = pair_new.vapor();
         let m_new = self.vapor_volume_m3 / vap_new.specific_volume().value();
         let u_new = m_new * vap_new.specific_internal_energy().value();
@@ -1042,8 +1677,8 @@ impl Component for SurfaceCondenserComponent {
         let m_out = m_in - (m_new - old.vapor_mass_kg) / dt_s;
 
         // Entropy produced in the shell, from its exact balance
-        //   S_gen = dS - dt (m_in s_in - m_out s_f - q / T_cw),   S = M s_g(p),
-        // with the heat leaving at the cooling water's mean temperature.
+        //   S_gen = dS - dt (m_in s_in - m_out s_f - q_cond / T_cw - q_hood / T_hood),
+        // with the cooling heat leaving at the cooling water's mean temperature.
         let p_mid = 0.5 * (old.p_cond_pa + p_new);
         let s_in = if m_in.abs() > 1.0e-12 {
             eval_ph(p_mid, h_dot_in / m_in).s_j_kg_k
@@ -1053,7 +1688,10 @@ impl Component for SurfaceCondenserComponent {
         let s_old = old.vapor_mass_kg * pair_old.vapor().specific_entropy().value();
         let s_new = m_new * vap_new.specific_entropy().value();
         let t_cw_mean = 0.5 * (t_cw_in + t_cw_out);
-        let s_gen_w_k = (s_new - s_old) / dt_s - m_in * s_in + m_out * s_f + q_cond / t_cw_mean;
+        let s_gen_w_k = (s_new - s_old) / dt_s - m_in * s_in
+            + m_out * s_f
+            + q_cond / t_cw_mean
+            + q_hood / t_hood;
         // (The heat route still delivers q to the cooling-water sink at its fixed route
         // temperature, input 6; production between the water and that sink is the route's.)
 
@@ -1086,9 +1724,12 @@ impl Component for SurfaceCondenserComponent {
 
         // 6 cooling_heat (EffortIn -> returns -q_cond leaving condenser into cooling-water sink!)
         outputs[6] = -q_cond;
+        // 7 hood_heat (EffortIn -> returns -q_hood leaving exhaust vapor into LP hood metal!)
+        outputs[7] = -q_hood;
 
         let du = u_new - old.total_u_j;
-        let e_tol = 1.0e-7 * (u_new.abs() + old.total_u_j.abs() + dt_s * q_cond.abs() + 1.0);
+        let e_tol = 1.0e-7
+            * (u_new.abs() + old.total_u_j.abs() + dt_s * (q_cond.abs() + q_hood.abs()) + 1.0);
         Ok(Proposal::Step(Receipt {
             stored_change_j: du,
             dissipated_j: 0.0,
@@ -1098,6 +1739,192 @@ impl Component for SurfaceCondenserComponent {
             residual: 0.0,
             tolerance: 0.0,
         }))
+    }
+
+    fn output_input_mask(&self, output_port: usize) -> u64 {
+        match output_port {
+            // steam_in (0) & condensate_out (1) depend on steam_in (0), hood_heat (3), controls (4).
+            0 | 1 => 0b11001,
+            // cooling_heat (2) depends only on controls (4).
+            2 => 0b10000,
+            // hood_heat (3) depends on steam_in (0) and hood_heat (3).
+            3 => 0b01001,
+            _ => 0,
+        }
+    }
+}
+
+impl PortTangent for SurfaceCondenserComponent {
+    fn jvp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_cx(cx)?;
+        let dm_in = d_inputs[STREAM_MASS_RATE];
+        let dh_in = d_inputs[STREAM_ENTHALPY_RATE];
+        let dt_hood = d_inputs[7];
+        let ctrl_nz = d_inputs[8] != 0.0 || d_inputs[9] != 0.0 || d_inputs[10] != 0.0;
+        if dm_in == 0.0 && dh_in == 0.0 && dt_hood == 0.0 && !ctrl_nz {
+            d_outputs.fill(0.0);
+            return Ok(());
+        }
+        let pair_old = If97SaturationPair::at_pressure(Pressure::new(
+            old.p_cond_pa.clamp(COND_P_MIN_PA, COND_P_MAX_PA),
+        ))
+        .expect("condenser old sat pair");
+        let h_f = pair_old.liquid().specific_enthalpy().value();
+        let t_sat_old = pair_old.vapor().temperature().value();
+        let t_cw_in = inputs[8].clamp(278.0, 325.0);
+        let cw_flow = inputs[9].clamp(0.15, 1.5);
+        let w_air = inputs[10].clamp(0.0, 0.45);
+        let (q_cond, _, _, _, _, _) =
+            self.evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow, w_air);
+        let (q_hood, dqh_dm, dqh_dt) =
+            self.hood_convection_partials(inputs[STREAM_MASS_RATE], t_sat_old, inputs[7]);
+        let g_old = old.total_u_j - h_f * old.vapor_mass_kg;
+        let g_target = g_old
+            + dt_s * (inputs[STREAM_ENTHALPY_RATE] - inputs[STREAM_MASS_RATE] * h_f - q_cond - q_hood);
+        let [_, dp_dg, dm_dp, dhg_dp] =
+            self.shell_tangent_partials(old.p_cond_pa, h_f, g_target, None)?;
+
+        let mut dq_cond = 0.0;
+        if ctrl_nz {
+            if d_inputs[8] != 0.0 && inputs[8] > 278.0 && inputs[8] < 325.0 {
+                let eps = 1.0e-3;
+                let qp = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in + eps, cw_flow, w_air)
+                    .0;
+                let qm = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in - eps, cw_flow, w_air)
+                    .0;
+                dq_cond += 0.5 * (qp - qm) / eps * d_inputs[8];
+            }
+            if d_inputs[9] != 0.0 && inputs[9] > 0.15 && inputs[9] < 1.5 {
+                let eps = 1.0e-4;
+                let qp = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow + eps, w_air)
+                    .0;
+                let qm = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow - eps, w_air)
+                    .0;
+                dq_cond += 0.5 * (qp - qm) / eps * d_inputs[9];
+            }
+            if d_inputs[10] != 0.0 && inputs[10] > 0.0 && inputs[10] < 0.45 {
+                let eps = (1.0e-5 * w_air).max(1.0e-7);
+                let lo = (w_air - eps).max(0.0);
+                let hi = (w_air + eps).min(0.45);
+                let qp = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow, hi)
+                    .0;
+                let qm = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow, lo)
+                    .0;
+                dq_cond += (qp - qm) / (hi - lo) * d_inputs[10];
+            }
+            // Restore nominal ht_cache entry after finite-difference control probe.
+            let _ = self.evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow, w_air);
+        }
+
+        let dq_hood = dqh_dm * dm_in + dqh_dt * dt_hood;
+        let dg = dt_s * (dh_in - dm_in * h_f - dq_cond - dq_hood);
+        let dp_new = dp_dg * dg;
+        let dm_new = dm_dp * dp_new;
+        let dm_out = dm_in - dm_new / dt_s;
+        d_outputs[STREAM_PRESSURE] = 0.5 * dp_new;
+        d_outputs[STREAM_SPECIFIC_ENTHALPY] = 0.5 * dhg_dp * dp_new;
+        d_outputs[STREAM_CARRIED] = 0.0;
+        d_outputs[3 + STREAM_MASS_RATE] = -dm_out;
+        d_outputs[3 + STREAM_ENTHALPY_RATE] = -dm_out * h_f;
+        d_outputs[3 + STREAM_CARRIED] = -dm_out;
+        d_outputs[6] = -dq_cond;
+        d_outputs[7] = -dq_hood;
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_cx(cx)?;
+        bar_inputs.fill(0.0);
+        let pair_old = If97SaturationPair::at_pressure(Pressure::new(
+            old.p_cond_pa.clamp(COND_P_MIN_PA, COND_P_MAX_PA),
+        ))
+        .expect("condenser old sat pair");
+        let h_f = pair_old.liquid().specific_enthalpy().value();
+        let t_sat_old = pair_old.vapor().temperature().value();
+        let t_cw_in = inputs[8].clamp(278.0, 325.0);
+        let cw_flow = inputs[9].clamp(0.15, 1.5);
+        let w_air = inputs[10].clamp(0.0, 0.45);
+        let (q_cond, _, _, _, _, _) =
+            self.evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow, w_air);
+        let (q_hood, dqh_dm, dqh_dt) =
+            self.hood_convection_partials(inputs[STREAM_MASS_RATE], t_sat_old, inputs[7]);
+        let g_old = old.total_u_j - h_f * old.vapor_mass_kg;
+        let g_target = g_old
+            + dt_s * (inputs[STREAM_ENTHALPY_RATE] - inputs[STREAM_MASS_RATE] * h_f - q_cond - q_hood);
+        let [_, dp_dg, dm_dp, dhg_dp] =
+            self.shell_tangent_partials(old.p_cond_pa, h_f, g_target, None)?;
+
+        let bar_m_out = -(bar_outputs[3 + STREAM_MASS_RATE]
+            + h_f * bar_outputs[3 + STREAM_ENTHALPY_RATE]
+            + bar_outputs[3 + STREAM_CARRIED]);
+        let bar_p_new = 0.5 * bar_outputs[STREAM_PRESSURE]
+            + 0.5 * dhg_dp * bar_outputs[STREAM_SPECIFIC_ENTHALPY]
+            - (dm_dp / dt_s) * bar_m_out;
+        let bar_g = dp_dg * bar_p_new;
+        let bar_qh = -bar_outputs[7] - dt_s * bar_g;
+        bar_inputs[STREAM_MASS_RATE] = bar_m_out - dt_s * h_f * bar_g + bar_qh * dqh_dm;
+        bar_inputs[STREAM_ENTHALPY_RATE] = dt_s * bar_g;
+        bar_inputs[7] = bar_qh * dqh_dt;
+
+        let bar_q = -bar_outputs[6] - dt_s * bar_g;
+        if bar_q != 0.0 {
+            if inputs[8] > 278.0 && inputs[8] < 325.0 {
+                let eps = 1.0e-3;
+                let qp = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in + eps, cw_flow, w_air)
+                    .0;
+                let qm = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in - eps, cw_flow, w_air)
+                    .0;
+                bar_inputs[8] = bar_q * 0.5 * (qp - qm) / eps;
+            }
+            if inputs[9] > 0.15 && inputs[9] < 1.5 {
+                let eps = 1.0e-4;
+                let qp = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow + eps, w_air)
+                    .0;
+                let qm = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow - eps, w_air)
+                    .0;
+                bar_inputs[9] = bar_q * 0.5 * (qp - qm) / eps;
+            }
+            if inputs[10] > 0.0 && inputs[10] < 0.45 {
+                let eps = (1.0e-5 * w_air).max(1.0e-7);
+                let lo = (w_air - eps).max(0.0);
+                let hi = (w_air + eps).min(0.45);
+                let qp = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow, hi)
+                    .0;
+                let qm = self
+                    .evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow, lo)
+                    .0;
+                bar_inputs[10] = bar_q * (qp - qm) / (hi - lo);
+            }
+            let _ = self.evaluate_heat_transfer(old.p_cond_pa, t_sat_old, t_cw_in, cw_flow, w_air);
+        }
+        Ok(())
     }
 }
 
@@ -1819,7 +2646,7 @@ pub const TH_LUBE_OIL: usize = 7;
 /// rotor-vs-casing differential axial expansion `ΔL_diff`, casing thermal hoop stress, and
 /// live high-temperature CrMoV creep rate via `fs_material::creep::NortonCreep`.
 pub struct TurbineCasingThermalComponent {
-    ports: [PortSpec; 5],
+    ports: [PortSpec; 6],
     /// Thermal heat capacities `C_i = m_i * cp_i` [J/K] for the 8 nodes.
     pub caps_j_k: [f64; 8],
     /// External casing area for ambient convection + radiation [m²].
@@ -1829,9 +2656,14 @@ pub struct TurbineCasingThermalComponent {
     /// Share of the HP steam-path heat that enters the HP rotor; the rest enters the HP
     /// casing. From the wetted areas of the flow path (`r_hub L` against `r_tip L`).
     pub hp_rotor_share: f64,
-    /// Shares of the IP/LP steam-path heat entering the IP/LP rotor, the IP casing and the
-    /// LP hood, from the same wetted areas.
-    pub iplp_shares: [f64; 3],
+    /// Share of the IP/LP steam-path heat entering the IP/LP rotor; the rest enters the
+    /// IP casing (the LP exhaust hood exchanges separately via `lp_hood_heat` with `T_sat(p_cond)`).
+    pub ip_rotor_share: f64,
+    /// Nominal HP steam-path wall conductance `UA_hp` [W/K] (star-delta cross-annulus coupling
+    /// `G_cross = s * (1 - s) * UA * flow_scale` reproduces exact per-wall convection `G_i (T_s - T_i)`).
+    pub hp_ua_wall_w_k: f64,
+    /// Nominal IP/LP steam-path wall conductance `UA_iplp` [W/K].
+    pub iplp_ua_wall_w_k: f64,
 }
 
 /// Flow-path section of the blade rows: axial length and mean hub/tip radii [m].
@@ -1923,12 +2755,11 @@ impl TurbineCasingThermalComponent {
         ];
 
         // Steam-side heat splits by wetted area of each section.
+        // The LP exhaust hood exchanges heat directly with condenser exhaust steam (`lp_hood_heat`).
         let hp_rotor_share = hp.r_hub_m / (hp.r_hub_m + hp.r_tip_m);
         let a_rotor = ip.r_hub_m * ip.length_m + lp.r_hub_m * lp.length_m;
         let a_ip_cas = ip.r_tip_m * ip.length_m;
-        let a_lp_hood = lp.r_tip_m * lp.length_m;
-        let a_tot = a_rotor + a_ip_cas + a_lp_hood;
-        let iplp_shares = [a_rotor / a_tot, a_ip_cas / a_tot, a_lp_hood / a_tot];
+        let ip_rotor_share = a_rotor / (a_rotor + a_ip_cas);
 
         Self {
             ports: [
@@ -1938,13 +2769,186 @@ impl TurbineCasingThermalComponent {
                     .expect("thermal bearing_heat"),
                 PortSpec::heat(sid("ambient_out"), PortRole::EffortIn)
                     .expect("thermal ambient_out"),
-                PortSpec::signal_in(sid("controls"), nz(2)), // [oil_cooler_frac, ambient_temp_k]
+                PortSpec::heat(sid("lp_hood_heat"), PortRole::FlowIn)
+                    .expect("thermal lp_hood_heat"),
+                // [oil_cooler_frac, oil_supply_t_k, hp_flow_scale, iplp_flow_scale]
+                PortSpec::signal_in(sid("controls"), nz(4)),
             ],
             caps_j_k,
             casing_ext_area_m2: 24.0,
             oil_cooler_ua_w_k: 9_500.0,
             hp_rotor_share,
-            iplp_shares,
+            ip_rotor_share,
+            hp_ua_wall_w_k: 4_800.0,
+            iplp_ua_wall_w_k: 5_200.0,
+        }
+    }
+
+    /// Area-weighted effective wall temperature seen by the HP steam path [K].
+    #[inline]
+    #[must_use]
+    pub fn hp_effective_wall_k(&self, temps_k: &[f64; 8]) -> f64 {
+        self.hp_rotor_share * temps_k[TH_HP_ROTOR]
+            + (1.0 - self.hp_rotor_share) * temps_k[TH_HP_CASING]
+    }
+
+    /// Area-weighted effective wall temperature seen by the IP/LP steam path [K].
+    #[inline]
+    #[must_use]
+    pub fn ip_effective_wall_k(&self, temps_k: &[f64; 8]) -> f64 {
+        self.ip_rotor_share * temps_k[TH_IP_ROTOR]
+            + (1.0 - self.ip_rotor_share) * temps_k[TH_IP_CASING]
+    }
+
+    /// Conservative net heat rate `q_node[i]` [W] into each of the 8 thermal nodes, total heat
+    /// rejected to ambient + oil cooler [W], and internal entropy generation rate [W/K].
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn evaluate_node_balances(
+        &self,
+        t: [f64; 8],
+        q_hp: f64,
+        q_iplp: f64,
+        q_brg: f64,
+        q_lp_hood: f64,
+        t_amb: f64,
+        oil_cooler_frac: f64,
+        t_oil_cw: f64,
+        hp_flow_scale: f64,
+        iplp_flow_scale: f64,
+    ) -> ([f64; 8], f64, f64) {
+        let lib = library();
+
+        // External horizontal-cylinder natural convection via fs_convection::ChurchillChuHorizontalCylinder!
+        let t_surf = 0.5 * (t[TH_HP_CASING] + t[TH_IP_CASING]);
+        let t_film = 0.5 * (t_surf + t_amb);
+        let mu_air = lib.ambient_air.dynamic_viscosity(t_film);
+        let rho_air = lib.ambient_air.density(t_film, 101_325.0);
+        let nu_air = mu_air / rho_air;
+        let alpha_air = nu_air / 0.71;
+        let d_cyl: f64 = 1.45;
+        let ra = (9.80665 * (1.0 / t_film) * (t_surf - t_amb).abs().max(0.5) * d_cyl.powi(3)
+            / (nu_air * alpha_air))
+            .clamp(1.0e4, 1.0e11);
+        let h_amb_conv = fs_convection::evaluate(
+            CorrelationId::ChurchillChuHorizontalCylinder,
+            CorrelationInputs::natural(ra, 0.71),
+        )
+        .and_then(|nu| {
+            nu.heat_transfer_coefficient(
+                fs_convection::ThermalConductivity::new(0.032),
+                Length::new(d_cyl),
+            )
+        })
+        .map(|ev| ev.value.value())
+        .unwrap_or(8.0);
+
+        // Radiative + convective ambient loss from HP/IP casing & LP hood
+        let q_amb_hp = 0.45
+            * self.casing_ext_area_m2
+            * (h_amb_conv * (t[TH_HP_CASING] - t_amb)
+                + lib.hp_casing_steel.emissivity
+                    * STEFAN_BOLTZMANN
+                    * (t[TH_HP_CASING].powi(4) - t_amb.powi(4)));
+        let q_amb_ip = 0.30
+            * self.casing_ext_area_m2
+            * (h_amb_conv * (t[TH_IP_CASING] - t_amb)
+                + lib.hp_casing_steel.emissivity
+                    * STEFAN_BOLTZMANN
+                    * (t[TH_IP_CASING].powi(4) - t_amb.powi(4)));
+        let q_amb_lp = 0.25
+            * self.casing_ext_area_m2
+            * (h_amb_conv * (t[TH_LP_HOOD] - t_amb)
+                + lib.lp_exhaust_steel.emissivity
+                    * STEFAN_BOLTZMANN
+                    * (t[TH_LP_HOOD].powi(4) - t_amb.powi(4)));
+        // Lube-oil cooler heat rejection to oil cooling water
+        let q_oil_cooler = self.oil_cooler_ua_w_k * oil_cooler_frac * (t[TH_LUBE_OIL] - t_oil_cw);
+        let q_total_out = q_amb_hp + q_amb_ip + q_amb_lp + q_oil_cooler;
+
+        // Exact star-delta (Y-Δ) cross-annulus steam-bath exchange between rotor and casing sharing
+        // the same flowing steam temperature: with `T_eff = s*T_r + (1-s)*T_c` and
+        // `G_cross = s*(1-s)*UA*flow_scale`, we recover exact independent wall fluxes
+        // `Q_r = s*UA*flow_scale*(T_s - T_r)` and `Q_c = (1-s)*UA*flow_scale*(T_s - T_c)` while
+        // keeping `Q_r + Q_c == Q_tot` identically and preventing unphysical overshoot `T_r > T_s`.
+        let g_hpr_hpc = self.hp_rotor_share
+            * (1.0 - self.hp_rotor_share)
+            * self.hp_ua_wall_w_k
+            * hp_flow_scale.clamp(0.18, 2.0);
+        let g_ipr_ipc = self.ip_rotor_share
+            * (1.0 - self.ip_rotor_share)
+            * self.iplp_ua_wall_w_k
+            * iplp_flow_scale.clamp(0.18, 2.0);
+        let q_hpr_hpc = g_hpr_hpc * (t[TH_HP_ROTOR] - t[TH_HP_CASING]);
+        let q_ipr_ipc = g_ipr_ipc * (t[TH_IP_ROTOR] - t[TH_IP_CASING]);
+
+        // Internal conductive couplings between adjacent metal nodes (strictly conservative pairwise fluxes!)
+        let q_hpr_ipr = 420.0 * (t[TH_HP_ROTOR] - t[TH_IP_ROTOR]);
+        let q_hpc_ipc = 850.0 * (t[TH_HP_CASING] - t[TH_IP_CASING]);
+        let q_ipc_lph = 600.0 * (t[TH_IP_CASING] - t[TH_LP_HOOD]);
+        let q_hpr_fb = 110.0 * (t[TH_HP_ROTOR] - t[TH_FRONT_BEARING]);
+        let q_ipr_rb = 95.0 * (t[TH_IP_ROTOR] - t[TH_REAR_BEARING]);
+        let q_fb_oil =
+            4_200.0 * oil_cooler_frac.powf(0.85) * (t[TH_FRONT_BEARING] - t[TH_LUBE_OIL]);
+        let q_rb_oil = 4_200.0 * oil_cooler_frac.powf(0.85) * (t[TH_REAR_BEARING] - t[TH_LUBE_OIL]);
+
+        // Net heat rate into each of the 8 nodes
+        // (sum over all 8 == q_hp + q_iplp + q_brg + q_lp_hood - q_total_out IDENTICALLY!)
+        let q_node = [
+            self.hp_rotor_share * q_hp - q_hpr_hpc - q_hpr_ipr - q_hpr_fb, // 0: HP rotor
+            (1.0 - self.hp_rotor_share) * q_hp + q_hpr_hpc - q_hpc_ipc - q_amb_hp, // 1: HP casing
+            self.ip_rotor_share * q_iplp - q_ipr_ipc + q_hpr_ipr - q_ipr_rb, // 2: IP/LP rotor
+            (1.0 - self.ip_rotor_share) * q_iplp + q_ipr_ipc + q_hpc_ipc - q_ipc_lph - q_amb_ip, // 3: IP casing
+            q_lp_hood + q_ipc_lph - q_amb_lp, // 4: LP exhaust hood
+            0.48 * q_brg + q_hpr_fb - q_fb_oil, // 5: Front bearing
+            0.52 * q_brg + q_ipr_rb - q_rb_oil, // 6: Rear bearing
+            q_fb_oil + q_rb_oil - q_oil_cooler, // 7: Lube oil sump
+        ];
+
+        // Second-Law internal conductive & cross-annulus entropy production >= 0
+        let mut s_gen_w_k = 0.0_f64;
+        for (q, ta, tb) in [
+            (q_hpr_hpc, t[TH_HP_ROTOR], t[TH_HP_CASING]),
+            (q_ipr_ipc, t[TH_IP_ROTOR], t[TH_IP_CASING]),
+            (q_hpr_ipr, t[TH_HP_ROTOR], t[TH_IP_ROTOR]),
+            (q_hpc_ipc, t[TH_HP_CASING], t[TH_IP_CASING]),
+            (q_ipc_lph, t[TH_IP_CASING], t[TH_LP_HOOD]),
+            (q_hpr_fb, t[TH_HP_ROTOR], t[TH_FRONT_BEARING]),
+            (q_ipr_rb, t[TH_IP_ROTOR], t[TH_REAR_BEARING]),
+            (q_fb_oil, t[TH_FRONT_BEARING], t[TH_LUBE_OIL]),
+            (q_rb_oil, t[TH_REAR_BEARING], t[TH_LUBE_OIL]),
+        ] {
+            s_gen_w_k += q * (1.0 / tb - 1.0 / ta);
+        }
+        (q_node, q_total_out, s_gen_w_k)
+    }
+
+    /// Construct a consistent [`ThermalNetworkState`] (differential expansion, thermal hoop
+    /// stress, Norton creep rate) from a settled 8-node temperature vector.
+    #[must_use]
+    pub fn state_from_temps(temps_k: [f64; 8], heat_rejected_w: f64) -> ThermalNetworkState {
+        let lib = library();
+        let dl_hp = 1.60
+            * (lib.rotor_steel.thermal_strain(temps_k[TH_HP_ROTOR])
+                - lib.hp_casing_steel.thermal_strain(temps_k[TH_HP_CASING]));
+        let dl_ip = 2.00
+            * (lib.rotor_steel.thermal_strain(temps_k[TH_IP_ROTOR])
+                - lib.hp_casing_steel.thermal_strain(temps_k[TH_IP_CASING]));
+        let diff_expansion_mm = (dl_hp + dl_ip) * 1.0e3;
+        let e_hp = lib.hp_casing_steel.young_modulus_at(temps_k[TH_HP_CASING]);
+        let a_hp = lib.hp_casing_steel.mean_alpha_at(temps_k[TH_HP_CASING]);
+        let nu_hp = lib.hp_casing_steel.poisson_ratio;
+        let dt_grad = (temps_k[TH_HP_ROTOR] - temps_k[TH_HP_CASING]).abs();
+        let sigma_th_pa = e_hp * a_hp * dt_grad / (2.0 * (1.0 - nu_hp));
+        let sigma_eq_pa = (140.0e6_f64).hypot(sigma_th_pa);
+        let creep_rate = lib.rotor_creep_rate_per_s(sigma_eq_pa, temps_k[TH_HP_ROTOR]);
+        ThermalNetworkState {
+            temps_k,
+            diff_expansion_mm,
+            hp_thermal_stress_mpa: sigma_th_pa * 1.0e-6,
+            hp_creep_rate_per_s: creep_rate,
+            cumulative_creep_pct: 0.0,
+            heat_rejected_w,
         }
     }
 
@@ -2013,85 +3017,31 @@ impl Component for TurbineCasingThermalComponent {
     ) -> Result<Proposal, Self::Error> {
         check_cx(cx)?;
         // Inputs: hp_heat Q_hp (0), iplp_heat Q_iplp (1), bearing_heat Q_brg (2),
-        // ambient_out T_amb_sink (3), controls [oil_cooler_frac, oil_supply_t_k] (4..6)
+        // ambient_out T_amb_sink (3), lp_hood_heat Q_lp_hood (4),
+        // controls [oil_cooler_frac, oil_supply_t_k, hp_flow_scale, iplp_flow_scale] (5..9)
         let q_hp = inputs[0];
         let q_iplp = inputs[1];
         let q_brg = inputs[2];
         let t_amb = inputs[3].clamp(273.15, 340.0);
-        let oil_cooler_frac = inputs[4].clamp(0.05, 1.5);
-        let t_oil_cw = inputs[5].clamp(283.15, 330.0);
+        let q_lp_hood = inputs[4];
+        let oil_cooler_frac = inputs[5].clamp(0.05, 1.5);
+        let t_oil_cw = inputs[6].clamp(283.15, 330.0);
+        let hp_flow_scale = inputs[7].clamp(0.18, 2.0);
+        let iplp_flow_scale = inputs[8].clamp(0.18, 2.0);
 
-        let lib = library();
         let t = old.temps_k;
-
-        // External horizontal-cylinder natural convection via fs_convection::ChurchillChuHorizontalCylinder!
-        let t_surf = 0.5 * (t[TH_HP_CASING] + t[TH_IP_CASING]);
-        let t_film = 0.5 * (t_surf + t_amb);
-        let mu_air = lib.ambient_air.dynamic_viscosity(t_film);
-        let rho_air = lib.ambient_air.density(t_film, 101_325.0);
-        let nu_air = mu_air / rho_air;
-        let alpha_air = nu_air / 0.71;
-        let d_cyl: f64 = 1.45;
-        let ra = (9.80665 * (1.0 / t_film) * (t_surf - t_amb).abs().max(0.5) * d_cyl.powi(3)
-            / (nu_air * alpha_air))
-            .clamp(1.0e4, 1.0e11);
-        let h_amb_conv = fs_convection::evaluate(
-            CorrelationId::ChurchillChuHorizontalCylinder,
-            CorrelationInputs::natural(ra, 0.71),
-        )
-        .and_then(|nu| {
-            nu.heat_transfer_coefficient(
-                fs_convection::ThermalConductivity::new(0.032),
-                Length::new(d_cyl),
-            )
-        })
-        .map(|ev| ev.value.value())
-        .unwrap_or(8.0);
-
-        // Radiative + convective ambient loss from HP/IP casing & LP hood
-        let q_amb_hp = 0.45
-            * self.casing_ext_area_m2
-            * (h_amb_conv * (t[TH_HP_CASING] - t_amb)
-                + lib.hp_casing_steel.emissivity
-                    * STEFAN_BOLTZMANN
-                    * (t[TH_HP_CASING].powi(4) - t_amb.powi(4)));
-        let q_amb_ip = 0.30
-            * self.casing_ext_area_m2
-            * (h_amb_conv * (t[TH_IP_CASING] - t_amb)
-                + lib.hp_casing_steel.emissivity
-                    * STEFAN_BOLTZMANN
-                    * (t[TH_IP_CASING].powi(4) - t_amb.powi(4)));
-        let q_amb_lp = 0.25
-            * self.casing_ext_area_m2
-            * (h_amb_conv * (t[TH_LP_HOOD] - t_amb)
-                + lib.lp_exhaust_steel.emissivity
-                    * STEFAN_BOLTZMANN
-                    * (t[TH_LP_HOOD].powi(4) - t_amb.powi(4)));
-        // Lube-oil cooler heat rejection to oil cooling water
-        let q_oil_cooler = self.oil_cooler_ua_w_k * oil_cooler_frac * (t[TH_LUBE_OIL] - t_oil_cw);
-
-        let q_total_out = q_amb_hp + q_amb_ip + q_amb_lp + q_oil_cooler;
-
-        // Internal conductive couplings between adjacent metal nodes (strictly conservative pairwise fluxes!)
-        let q_hpr_ipr = 420.0 * (t[TH_HP_ROTOR] - t[TH_IP_ROTOR]);
-        let q_hpc_ipc = 850.0 * (t[TH_HP_CASING] - t[TH_IP_CASING]);
-        let q_ipc_lph = 600.0 * (t[TH_IP_CASING] - t[TH_LP_HOOD]);
-        let q_hpr_fb = 110.0 * (t[TH_HP_ROTOR] - t[TH_FRONT_BEARING]);
-        let q_ipr_rb = 95.0 * (t[TH_IP_ROTOR] - t[TH_REAR_BEARING]);
-        let q_fb_oil = 4_200.0 * oil_cooler_frac.powf(0.85) * (t[TH_FRONT_BEARING] - t[TH_LUBE_OIL]);
-        let q_rb_oil = 4_200.0 * oil_cooler_frac.powf(0.85) * (t[TH_REAR_BEARING] - t[TH_LUBE_OIL]);
-
-        // Net heat rate into each of the 8 nodes (sum over all 8 == q_hp + q_iplp + q_brg - q_total_out IDENTICALLY!)
-        let q_node = [
-            self.hp_rotor_share * q_hp - q_hpr_ipr - q_hpr_fb,               // 0: HP rotor
-            (1.0 - self.hp_rotor_share) * q_hp - q_hpc_ipc - q_amb_hp,       // 1: HP casing
-            self.iplp_shares[0] * q_iplp + q_hpr_ipr - q_ipr_rb,             // 2: IP/LP rotor
-            self.iplp_shares[1] * q_iplp + q_hpc_ipc - q_ipc_lph - q_amb_ip, // 3: IP casing
-            self.iplp_shares[2] * q_iplp + q_ipc_lph - q_amb_lp,             // 4: LP hood
-            0.48 * q_brg + q_hpr_fb - q_fb_oil,                              // 5: Front bearing
-            0.52 * q_brg + q_ipr_rb - q_rb_oil,                              // 6: Rear bearing
-            q_fb_oil + q_rb_oil - q_oil_cooler,                              // 7: Lube oil sump
-        ];
+        let (q_node, q_total_out, s_gen_w_k) = self.evaluate_node_balances(
+            t,
+            q_hp,
+            q_iplp,
+            q_brg,
+            q_lp_hood,
+            t_amb,
+            oil_cooler_frac,
+            t_oil_cw,
+            hp_flow_scale,
+            iplp_flow_scale,
+        );
 
         let mut t_new = [0.0_f64; 8];
         for i in 0..8 {
@@ -2101,58 +3051,22 @@ impl Component for TurbineCasingThermalComponent {
             }
         }
 
-        // Exact differential axial expansion ΔL = L_hp*(ε_rotor - ε_casing) + L_ip*(ε_ipr - ε_ipc) [mm]
-        let dl_hp = 1.60
-            * (lib.rotor_steel.thermal_strain(t_new[TH_HP_ROTOR])
-                - lib.hp_casing_steel.thermal_strain(t_new[TH_HP_CASING]));
-        let dl_ip = 2.00
-            * (lib.rotor_steel.thermal_strain(t_new[TH_IP_ROTOR])
-                - lib.hp_casing_steel.thermal_strain(t_new[TH_IP_CASING]));
-        let diff_expansion_mm = (dl_hp + dl_ip) * 1.0e3;
+        let mut next_state = Self::state_from_temps(t_new, q_total_out);
+        next_state.cumulative_creep_pct =
+            old.cumulative_creep_pct + next_state.hp_creep_rate_per_s * dt_s * 100.0;
+        *new = next_state;
 
-        // Thermal hoop stress on thick HP casing from rotor-to-casing ΔT gradient [MPa]
-        let e_hp = lib.hp_casing_steel.young_modulus_at(t_new[TH_HP_CASING]);
-        let a_hp = lib.hp_casing_steel.mean_alpha_at(t_new[TH_HP_CASING]);
-        let nu_hp = lib.hp_casing_steel.poisson_ratio;
-        let dt_grad = (t_new[TH_HP_ROTOR] - t_new[TH_HP_CASING]).abs();
-        let sigma_th_pa = e_hp * a_hp * dt_grad / (2.0 * (1.0 - nu_hp));
-        // Add nominal centrifugal + pressure base von Mises stress (~140 MPa) for Norton creep evaluation
-        let sigma_eq_pa = (140.0e6_f64).hypot(sigma_th_pa);
-        let creep_rate = lib.rotor_creep_rate_per_s(sigma_eq_pa, t_new[TH_HP_ROTOR]);
-
-        *new = ThermalNetworkState {
-            temps_k: t_new,
-            diff_expansion_mm,
-            hp_thermal_stress_mpa: sigma_th_pa * 1.0e-6,
-            hp_creep_rate_per_s: creep_rate,
-            cumulative_creep_pct: old.cumulative_creep_pct + creep_rate * dt_s * 100.0,
-            heat_rejected_w: q_total_out,
-        };
-
-        // Outputs: midpoint temperatures on FlowIn heat ports; -q_total_out on ambient_out EffortIn port!
+        // Outputs: midpoint effective temperatures on FlowIn heat ports; -q_total_out on ambient_out!
         let t_brg_old = 0.5 * (t[TH_FRONT_BEARING] + t[TH_REAR_BEARING]);
         let t_brg_new = 0.5 * (t_new[TH_FRONT_BEARING] + t_new[TH_REAR_BEARING]);
-        outputs[0] = 0.5 * (t[TH_HP_CASING] + t_new[TH_HP_CASING]);
-        outputs[1] = 0.5 * (t[TH_IP_CASING] + t_new[TH_IP_CASING]);
+        outputs[0] = 0.5 * (self.hp_effective_wall_k(&t) + self.hp_effective_wall_k(&t_new));
+        outputs[1] = 0.5 * (self.ip_effective_wall_k(&t) + self.ip_effective_wall_k(&t_new));
         outputs[2] = 0.5 * (t_brg_old + t_brg_new);
         outputs[3] = -q_total_out;
+        outputs[4] = 0.5 * (t[TH_LP_HOOD] + t_new[TH_LP_HOOD]);
 
         // Exact First-Law stored energy change
-        let de = dt_s * (q_hp + q_iplp + q_brg - q_total_out);
-        // Second-Law internal conductive & ambient entropy production >= 0
-        let mut s_gen_w_k = 0.0_f64;
-        for (q, ta, tb) in [
-            (q_hpr_ipr, t[TH_HP_ROTOR], t[TH_IP_ROTOR]),
-            (q_hpc_ipc, t[TH_HP_CASING], t[TH_IP_CASING]),
-            (q_ipc_lph, t[TH_IP_CASING], t[TH_LP_HOOD]),
-            (q_hpr_fb, t[TH_HP_ROTOR], t[TH_FRONT_BEARING]),
-            (q_ipr_rb, t[TH_IP_ROTOR], t[TH_REAR_BEARING]),
-            (q_fb_oil, t[TH_FRONT_BEARING], t[TH_LUBE_OIL]),
-            (q_rb_oil, t[TH_REAR_BEARING], t[TH_LUBE_OIL]),
-        ] {
-            // q has the sign of (ta - tb), so each term is >= 0 without clamping.
-            s_gen_w_k += q * (1.0 / tb - 1.0 / ta);
-        }
+        let de = dt_s * (q_hp + q_iplp + q_brg + q_lp_hood - q_total_out);
         let e_total = self.stored_energy_j(new)?;
         Ok(Proposal::Step(Receipt {
             stored_change_j: de,
@@ -2177,15 +3091,28 @@ impl PortTangent for TurbineCasingThermalComponent {
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
         check_cx(cx)?;
-        // Exact analytical linearization wrt the 3 coupled FlowIn heat ports!
+        // Exact analytical linearization wrt the 4 coupled FlowIn heat ports!
         // (ambient_out T_amb and controls are fixed boundaries, not loop unknowns.)
-        let k0 = 0.5 * dt_s * (1.0 - self.hp_rotor_share) / self.caps_j_k[TH_HP_CASING];
-        let k1 = 0.5 * dt_s * self.iplp_shares[1] / self.caps_j_k[TH_IP_CASING];
-        let k2 = 0.5 * dt_s * 0.5 * (0.48 / self.caps_j_k[TH_FRONT_BEARING] + 0.52 / self.caps_j_k[TH_REAR_BEARING]);
+        let sh = self.hp_rotor_share;
+        let si = self.ip_rotor_share;
+        let k0 = 0.5
+            * dt_s
+            * (sh * sh / self.caps_j_k[TH_HP_ROTOR]
+                + (1.0 - sh) * (1.0 - sh) / self.caps_j_k[TH_HP_CASING]);
+        let k1 = 0.5
+            * dt_s
+            * (si * si / self.caps_j_k[TH_IP_ROTOR]
+                + (1.0 - si) * (1.0 - si) / self.caps_j_k[TH_IP_CASING]);
+        let k2 = 0.5
+            * dt_s
+            * 0.5
+            * (0.48 / self.caps_j_k[TH_FRONT_BEARING] + 0.52 / self.caps_j_k[TH_REAR_BEARING]);
+        let k4 = 0.5 * dt_s / self.caps_j_k[TH_LP_HOOD];
         d_outputs[0] = k0 * d_inputs[0];
         d_outputs[1] = k1 * d_inputs[1];
         d_outputs[2] = k2 * d_inputs[2];
         d_outputs[3] = 0.0;
+        d_outputs[4] = k4 * d_inputs[4];
         Ok(())
     }
 
@@ -2199,13 +3126,26 @@ impl PortTangent for TurbineCasingThermalComponent {
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
         check_cx(cx)?;
-        let k0 = 0.5 * dt_s * (1.0 - self.hp_rotor_share) / self.caps_j_k[TH_HP_CASING];
-        let k1 = 0.5 * dt_s * self.iplp_shares[1] / self.caps_j_k[TH_IP_CASING];
-        let k2 = 0.5 * dt_s * 0.5 * (0.48 / self.caps_j_k[TH_FRONT_BEARING] + 0.52 / self.caps_j_k[TH_REAR_BEARING]);
+        let sh = self.hp_rotor_share;
+        let si = self.ip_rotor_share;
+        let k0 = 0.5
+            * dt_s
+            * (sh * sh / self.caps_j_k[TH_HP_ROTOR]
+                + (1.0 - sh) * (1.0 - sh) / self.caps_j_k[TH_HP_CASING]);
+        let k1 = 0.5
+            * dt_s
+            * (si * si / self.caps_j_k[TH_IP_ROTOR]
+                + (1.0 - si) * (1.0 - si) / self.caps_j_k[TH_IP_CASING]);
+        let k2 = 0.5
+            * dt_s
+            * 0.5
+            * (0.48 / self.caps_j_k[TH_FRONT_BEARING] + 0.52 / self.caps_j_k[TH_REAR_BEARING]);
+        let k4 = 0.5 * dt_s / self.caps_j_k[TH_LP_HOOD];
         bar_inputs.fill(0.0);
         bar_inputs[0] = k0 * bar_outputs[0];
         bar_inputs[1] = k1 * bar_outputs[1];
         bar_inputs[2] = k2 * bar_outputs[2];
+        bar_inputs[4] = k4 * bar_outputs[4];
         Ok(())
     }
 }
@@ -2240,6 +3180,36 @@ pub struct GovernorControlComponent {
     pub overspeed_trip_rad_s: f64,
 }
 
+/// API 670 / ISO 7919-2 vibration trip persistence time delay [s] (25 revs at 3,000 rpm).
+/// Protection input setting: rejects single-revolution transient spikes while tripping promptly
+/// on sustained Zone D shaft vibration (`>= ISO_7919_TRIP_UM_PP`).
+pub const VIB_TRIP_DELAY_S: f64 = 0.50;
+/// Hysteresis below `ISO_7919_TRIP_UM_PP` [µm p-p] that resets the vibration trip delay timer.
+pub const VIB_TRIP_RESET_HYSTERESIS_UM_PP: f64 = 15.0;
+/// Hysteresis deadband below `ISO_7919_ALARM_UM_PP` [µm p-p] for clearing the vibration alarm.
+pub const VIB_ALARM_DEADBAND_UM_PP: f64 = 15.0;
+/// Continuous persistence above `ISO_7919_ALARM_UM_PP` [s] required to raise the vibration alarm.
+pub const VIB_ALARM_ON_DELAY_S: f64 = 0.10;
+/// Continuous persistence below `ISO_7919_ALARM_UM_PP - VIB_ALARM_DEADBAND_UM_PP` [s] required
+/// to clear the vibration alarm (suppresses free-whirl / 1× beat chatter).
+pub const VIB_ALARM_OFF_DELAY_S: f64 = 0.30;
+
+/// Nominal unloaded cold/warm run-up speed-reference ramp rate [rpm/min] (~9.5 min 143->3000 rpm).
+pub const RUNUP_BASE_RATE_RPM_PER_MIN: f64 = 300.0;
+/// Minimum stress-throttled run-up speed-reference ramp rate [rpm/min] below the heat-soak hold.
+pub const RUNUP_MIN_RATE_RPM_PER_MIN: f64 = 100.0;
+/// Brisk acceleration rate [rpm/min] used to transit the live first critical speed band.
+pub const RUNUP_CRITICAL_RATE_RPM_PER_MIN: f64 = 480.0;
+/// Half-width of the critical-speed transit band as a fraction of the 1st critical speed.
+pub const RUNUP_CRITICAL_HALF_BAND_FRAC: f64 = 0.12;
+/// Rotor forging thermal-gradient stress [MPa] where run-up rate begins tapering down.
+pub const RUNUP_STRESS_TAPER_START_MPA: f64 = 100.0;
+/// Rotor forging thermal-gradient stress [MPa] triggering a zero-ramp heat-soak hold outside
+/// critical speed bands.
+pub const RUNUP_STRESS_HOLD_MPA: f64 = 240.0;
+/// Maximum downward speed-reference ramp rate [rpm/min] when unloaded.
+pub const RUNUP_DOWN_RATE_RPM_PER_MIN: f64 = 600.0;
+
 #[derive(Debug, Clone, Copy)]
 pub struct GovernorState {
     pub cv_lift: f64,
@@ -2248,6 +3218,14 @@ pub struct GovernorState {
     pub overspeed_tripped: bool,
     pub vibration_tripped: bool,
     pub manual_tripped: bool,
+    /// Accumulated persistence time [s] at or above `ISO_7919_TRIP_UM_PP`.
+    pub vib_trip_timer_s: f64,
+    /// Debounced ISO 7919 Zone C vibration alarm state (with on/off delay and deadband).
+    pub vib_alarm_active: bool,
+    /// Pending on-delay (when inactive) or off-delay (when active) timer [s].
+    pub vib_alarm_timer_s: f64,
+    /// Stress-limited ramped speed reference [rad/s] tracked during unloaded run-up.
+    pub ramped_omega_ref_rad_s: f64,
     pub thermal_state: ThermalDeratingState,
     pub pi_state: SpeedControllerState,
     pub derating_fraction: f64,
@@ -2280,8 +3258,9 @@ impl GovernorControlComponent {
         Self {
             ports: [
                 // Inputs: [omega_rad_s, speed_ref_rad_s, load_setpoint_frac, ext_demand_frac,
-                //          bearing_max_t_k, lp_hood_t_k, max_vib_um_pp, manual_trip, reset_trip]
-                PortSpec::signal_in(sid("sense"), nz(9)),
+                //          bearing_max_t_k, lp_hood_t_k, max_vib_um_pp, manual_trip, reset_trip,
+                //          breaker_closed, rotor_thermal_stress_mpa, critical_speed_1_rpm]
+                PortSpec::signal_in(sid("sense"), nz(12)),
                 // Outputs: [effective_hp_valve_lift, ext_valve_lift]
                 PortSpec::signal_out(sid("valves"), nz(2)),
             ],
@@ -2293,7 +3272,11 @@ impl GovernorControlComponent {
     }
 
     #[must_use]
-    pub fn initial_state(cv_lift: f64, ext_lift: f64) -> GovernorState {
+    pub fn initial_state(
+        cv_lift: f64,
+        ext_lift: f64,
+        omega_ref_init_rad_s: f64,
+    ) -> GovernorState {
         GovernorState {
             cv_lift,
             esv_open: 1.0,
@@ -2301,6 +3284,10 @@ impl GovernorControlComponent {
             overspeed_tripped: false,
             vibration_tripped: false,
             manual_tripped: false,
+            vib_trip_timer_s: 0.0,
+            vib_alarm_active: false,
+            vib_alarm_timer_s: 0.0,
+            ramped_omega_ref_rad_s: omega_ref_init_rad_s.clamp(0.0, 130.0 * PI),
             thermal_state: ThermalDeratingState { tripped: false },
             pi_state: SpeedControllerState::default(),
             derating_fraction: 1.0,
@@ -2349,6 +3336,9 @@ impl Component for GovernorControlComponent {
         let max_vib = inputs[6].max(0.0);
         let manual_trip = inputs[7] >= 0.5;
         let reset_req = inputs[8] >= 0.5;
+        let breaker_closed = inputs[9] >= 0.5;
+        let rotor_thermal_stress_mpa = inputs[10].max(0.0);
+        let crit1_rpm = inputs[11].max(0.0);
 
         // 1. Evaluate fs_control::thermal::ThermalDeratingPolicy
         let policy = ThermalDeratingPolicy::new(&self.thermal_bands)
@@ -2369,31 +3359,95 @@ impl Component for GovernorControlComponent {
             )
             .expect("valid thermal derating proposal");
 
-        // 2. Overspeed (110% = 3,300 rpm) & ISO 7919 Zone D (> 240 µm) trip latches
+        // 2. Overspeed (110% = 3,300 rpm) & ISO 7919 Zone D (>= 240 µm) trip latch with time
+        //    delay + Zone C (> 165 µm) alarm with deadband and on/off persistence timers.
         let overspeed_tripped = if reset_req && omega < 0.96 * self.rated_omega_rad_s {
             false
         } else {
             old.overspeed_tripped || omega >= self.overspeed_trip_rad_s
         };
-        let vibration_tripped = if reset_req && max_vib < 120.0 {
-            false
+        let trip_clear_um =
+            crate::rotordynamics::ISO_7919_TRIP_UM_PP - VIB_TRIP_RESET_HYSTERESIS_UM_PP;
+        let (vib_trip_timer_s, vibration_tripped) = if reset_req && max_vib < 120.0 {
+            (0.0, false)
+        } else if old.vibration_tripped {
+            (VIB_TRIP_DELAY_S, true)
+        } else if max_vib >= crate::rotordynamics::ISO_7919_TRIP_UM_PP {
+            let next_t = (old.vib_trip_timer_s + dt_s).min(VIB_TRIP_DELAY_S);
+            (next_t, next_t >= VIB_TRIP_DELAY_S - 1.0e-12)
+        } else if max_vib < trip_clear_um {
+            (0.0, false)
         } else {
-            old.vibration_tripped || max_vib >= crate::rotordynamics::ISO_7919_TRIP_UM_PP
+            (old.vib_trip_timer_s, false)
+        };
+        let alarm_on_um = crate::rotordynamics::ISO_7919_ALARM_UM_PP;
+        let alarm_off_um = alarm_on_um - VIB_ALARM_DEADBAND_UM_PP;
+        let (vib_alarm_active, vib_alarm_timer_s) = if old.vib_alarm_active {
+            if max_vib < alarm_off_um {
+                let next_t = old.vib_alarm_timer_s + dt_s;
+                if next_t >= VIB_ALARM_OFF_DELAY_S - 1.0e-12 {
+                    (false, 0.0)
+                } else {
+                    (true, next_t)
+                }
+            } else {
+                (true, 0.0)
+            }
+        } else if max_vib > alarm_on_um {
+            let next_t = old.vib_alarm_timer_s + dt_s;
+            if next_t >= VIB_ALARM_ON_DELAY_S - 1.0e-12 {
+                (true, 0.0)
+            } else {
+                (false, next_t)
+            }
+        } else {
+            (false, 0.0)
         };
         let any_trip =
             overspeed_tripped || vibration_tripped || manual_trip || th_prop.next_state.tripped;
 
-        // 3. 4% ISO droop + fs_control::speed::SpeedController PI trim
+        // 3. Stress-supervised speed-reference ramp during unloaded run-up + 4% ISO droop + PI trim.
+        let rpm_per_min_to_rad_s2 = PI / 1_800.0;
+        let omega_rpm = omega.max(0.0) * 30.0 / PI;
+        let in_critical_band = crit1_rpm > 100.0
+            && (omega_rpm - crit1_rpm).abs() <= RUNUP_CRITICAL_HALF_BAND_FRAC * crit1_rpm;
+        let ramped_omega_ref_rad_s = if any_trip {
+            old.ramped_omega_ref_rad_s.min(omega.max(0.0))
+        } else if breaker_closed {
+            omega_ref
+        } else if omega_ref >= old.ramped_omega_ref_rad_s {
+            let up_rate_rpm_min = if in_critical_band {
+                RUNUP_CRITICAL_RATE_RPM_PER_MIN
+            } else if rotor_thermal_stress_mpa >= RUNUP_STRESS_HOLD_MPA {
+                0.0
+            } else if rotor_thermal_stress_mpa > RUNUP_STRESS_TAPER_START_MPA {
+                let frac = (rotor_thermal_stress_mpa - RUNUP_STRESS_TAPER_START_MPA)
+                    / (RUNUP_STRESS_HOLD_MPA - RUNUP_STRESS_TAPER_START_MPA);
+                RUNUP_BASE_RATE_RPM_PER_MIN
+                    + frac * (RUNUP_MIN_RATE_RPM_PER_MIN - RUNUP_BASE_RATE_RPM_PER_MIN)
+            } else {
+                RUNUP_BASE_RATE_RPM_PER_MIN
+            };
+            let max_up = up_rate_rpm_min * rpm_per_min_to_rad_s2 * dt_s;
+            let stepped = (old.ramped_omega_ref_rad_s + max_up).min(omega_ref);
+            // Keep reference from winding far ahead of a steam-starved shaft.
+            let max_lead = omega.max(0.0) + 0.05 * self.rated_omega_rad_s;
+            stepped.min(max_lead).max(old.ramped_omega_ref_rad_s)
+        } else {
+            let max_dn = RUNUP_DOWN_RATE_RPM_PER_MIN * rpm_per_min_to_rad_s2 * dt_s;
+            (old.ramped_omega_ref_rad_s - max_dn).max(omega_ref)
+        };
+        let eff_load_sp = if breaker_closed { load_sp } else { 0.0 };
         let droop_frac = 0.04;
-        let speed_err_pu = (omega_ref - omega) / self.rated_omega_rad_s;
-        let droop_cmd = load_sp + speed_err_pu / droop_frac;
+        let speed_err_pu = (ramped_omega_ref_rad_s - omega) / self.rated_omega_rad_s;
+        let droop_cmd = eff_load_sp + speed_err_pu / droop_frac;
 
         let demand = self.speed_ctrl.demand_controlled(
             &old.pi_state,
             [omega, 0.0],
             SpeedCommand {
-                relative_speed_rad_s: omega_ref,
-                feedforward_torque_nm: load_sp * 1.6e5,
+                relative_speed_rad_s: ramped_omega_ref_rad_s,
+                feedforward_torque_nm: eff_load_sp * 1.6e5,
             },
             th_prop.limits,
             || false,
@@ -2401,7 +3455,7 @@ impl Component for GovernorControlComponent {
         let (pi_next, pi_trim) = if let Ok(d) = demand {
             let prop = d.finish_controlled(d.requested_torque_nm, || false);
             let next_st = prop.map(|p| p.next_state).unwrap_or(old.pi_state);
-            let trim = ((d.requested_torque_nm - load_sp * 1.6e5) / 2.5e5).clamp(-0.35, 0.35);
+            let trim = ((d.requested_torque_nm - eff_load_sp * 1.6e5) / 2.5e5).clamp(-0.35, 0.35);
             (next_st, trim)
         } else {
             (old.pi_state, 0.0)
@@ -2433,6 +3487,10 @@ impl Component for GovernorControlComponent {
             overspeed_tripped,
             vibration_tripped,
             manual_tripped: manual_trip,
+            vib_trip_timer_s,
+            vib_alarm_active,
+            vib_alarm_timer_s,
+            ramped_omega_ref_rad_s,
             thermal_state: th_prop.next_state,
             pi_state: pi_next,
             derating_fraction: th_prop.output_fraction,

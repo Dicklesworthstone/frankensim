@@ -16,4 +16,5 @@
       :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
       :temperature 290K))
   (source "heater" :part "bar" :port "x_min" :history (constant 20W))
-  (probe "mean_temperature" :kind thermocouple :target "bar" :sample-rate 5Hz))
+  (probe "mean_temperature" :kind thermocouple :target "bar" :sample-rate 5Hz)
+  (requirement "bar_temp_cap" :probe "mean_temperature" :stat final :relation at-most :limit 295K))

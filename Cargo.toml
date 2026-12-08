@@ -122,6 +122,8 @@ members = [
     "crates/fs-spectral",
     "crates/fs-symmetry",
     "crates/fs-system",
+    "crates/fs-kitchen",
+    "crates/fs-instruments",
     "crates/fs-runtime",
     "crates/fs-conform",
     "crates/fs-detaudit",

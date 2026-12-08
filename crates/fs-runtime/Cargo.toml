@@ -13,14 +13,22 @@ layer = "L6"
 [features]
 # Opt in to spatial FE thermal bodies and nonmatching contact in assembly files.
 conduction-slices = ["fs-system/conduction-slices"]
+# Opt in to voxel CHT and 2-D LBM FSI components in assembly files.
+cht-slices = ["fs-system/cht-slices"]
+# Opt in to [F] frontier octree-SDF vertex tactile & spherical touch-grid sensors (bead k6d9k.37).
+tactile-sensors = ["dep:fs-math", "dep:fs-rep-sdf"]
 
 [dependencies]
 fs-alloc = { path = "../fs-alloc" }
+# Probe history channels (delayed, held and multi-rate readouts).
+fs-control = { path = "../fs-control" }
 fs-exec = { path = "../fs-exec" }
 fs-fsim = { path = "../fs-fsim" }
 fs-matdb = { path = "../fs-matdb" }
+fs-math = { path = "../fs-math", optional = true }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }
+fs-rep-sdf = { path = "../fs-rep-sdf", optional = true }
 fs-scenario = { path = "../fs-scenario" }
 fs-system = { path = "../fs-system", features = ["plate-slices"] }
 
@@ -28,4 +36,14 @@ fs-system = { path = "../fs-system", features = ["plate-slices"] }
 workspace = true
 
 [dev-dependencies]
+fs-blake3 = { path = "../fs-blake3" }
+fs-contact = { path = "../fs-contact" }
 fs-dcontact = { path = "../fs-dcontact", features = ["component"] }
+fs-ga = { path = "../fs-ga" }
+fs-geom = { path = "../fs-geom" }
+fs-io = { path = "../fs-io" }
+fs-math = { path = "../fs-math" }
+fs-mbd = { path = "../fs-mbd" }
+fs-mbd-material = { path = "../fs-mbd-material" }
+fs-query = { path = "../fs-query" }
+fs-roofline = { path = "../fs-roofline" }

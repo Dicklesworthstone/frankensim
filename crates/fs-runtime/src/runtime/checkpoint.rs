@@ -2,7 +2,8 @@
 
 use core::fmt;
 
-use super::{AssemblyRuntime, EventSetConfig, RuntimeRefusal, err};
+use super::{AssemblyRuntime, EventSetConfig, ProbeHistory, RuntimeRefusal, err};
+use fs_control::history::HistoryBuffer;
 use fs_system::Checkpoint;
 use fs_system::acoustic::AcousticMicrophone;
 use std::sync::atomic::Ordering;
@@ -11,7 +12,7 @@ use std::sync::atomic::Ordering;
 ///
 /// Captures the accepted kernel state, clock, ledger and solver history, both
 /// pending and latched interactive inputs, thermocouple and microphone history,
-/// event limits, and halt/refusal state. Restore it into the same runtime with
+/// probe history channels, event limits, and halt/refusal state. Restore it into the same runtime with
 /// [`AssemblyRuntime::restore`]; an otherwise identical runtime is still a
 /// different instance and refuses the checkpoint without changing anything.
 ///
@@ -23,6 +24,7 @@ pub struct RuntimeCheckpoint {
     kernel: Checkpoint,
     inputs: Vec<(u64, u64)>,
     thermocouples: Vec<Option<f64>>,
+    histories: Vec<Option<HistoryBuffer>>,
     microphones: Vec<AcousticMicrophone>,
     event_config: Option<EventSetConfig>,
     halted: bool,
@@ -94,6 +96,11 @@ impl AssemblyRuntime {
                 .iter()
                 .map(|probe| probe.lag.as_ref().map(|lag| lag.temperature_k))
                 .collect(),
+            histories: self
+                .probes
+                .iter()
+                .map(|probe| probe.history.as_ref().map(|h| h.buffer.clone()))
+                .collect(),
             microphones: self.microphones.clone(),
             event_config: self.event_config,
             halted: self.halted,
@@ -102,6 +109,9 @@ impl AssemblyRuntime {
     }
 
     /// Rewind physics, inputs, sensors and refusal state to a saved checkpoint.
+    ///
+    /// Probe history channels return to the captured ones, samples included;
+    /// a channel attached after the capture is detached.
     ///
     /// The checkpoint is reusable. Restoring a healthy checkpoint recovers a
     /// halted runtime; restoring a halted checkpoint also restores its pending
@@ -115,6 +125,11 @@ impl AssemblyRuntime {
         // Prepare the runtime-owned allocations before the kernel publishes
         // anything. Its identity check and state cloning are themselves atomic.
         let microphones = checkpoint.microphones.clone();
+        let histories: Vec<Option<ProbeHistory>> = checkpoint
+            .histories
+            .iter()
+            .map(|saved| saved.clone().map(ProbeHistory::new))
+            .collect();
         let refusal = checkpoint.refusal.clone();
         self.system
             .restore(&checkpoint.kernel)
@@ -127,6 +142,9 @@ impl AssemblyRuntime {
             if let (Some(lag), Some(temperature)) = (&mut probe.lag, temperature) {
                 lag.temperature_k = *temperature;
             }
+        }
+        for (probe, history) in self.probes.iter_mut().zip(histories) {
+            probe.history = history;
         }
         self.microphones = microphones;
         self.event_config = checkpoint.event_config;

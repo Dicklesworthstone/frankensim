@@ -4,7 +4,7 @@
 //! same as the reference path. Only scratch ownership and linear factorization
 //! traversal change. No polynomial truncation, fast-math authority or linearized
 //! replacement of nonlinear storage is introduced here.
-use crate::{NEWTON_MAX, PhsError, PortHamiltonian, discrete_gradient_into_unchecked};
+use crate::{NEWTON_MAX, PhsError, PortHamiltonian, discrete_gradient_into_prefix_unchecked};
 use crate::{
     NewtonSite, SolveBudget, SolveCertificate, admit_default_newton_iterate, admit_newton_iterate,
 };
@@ -115,11 +115,13 @@ pub struct StepWorkspace {
     forcing: Vec<f64>,
     delta: Vec<f64>,
     jacobian: Vec<f64>,
+    clean_jacobian_columns: Option<std::ops::Range<usize>>,
     output: Vec<f64>,
     lu: LuWorkspace,
     flow: FlowPattern,
     condensation: Option<condensed::Condensation>,
     linear_solves: (usize, usize),
+    port_schur_solves: usize,
     jacobian_flow_products: usize,
 }
 
@@ -141,14 +143,21 @@ fn zeroed(len: usize) -> Result<Vec<f64>, PhsError> {
     Ok(values)
 }
 
+struct ResidualEvaluation {
+    norm: f64,
+    exact_remainder: Option<f64>,
+}
+
 #[allow(clippy::too_many_arguments)]// one residual with explicitly borrowed scratch
 fn residual_into(sys: &PortHamiltonian, x0: &[f64], x: &[f64], gu: &[f64],
     dt: f64, pattern: &FlowPattern, midpoint: &mut [f64], effort: &mut [f64], out: &mut [f64],
     dissipation: Option<Dissipation<'_>>, nonlinear_loss: &mut [f64], nonlinear_power: &mut NonlinearPortPower)
-    -> Result<f64, PhsError>
+    -> Result<ResidualEvaluation, PhsError>
 {
     norm(x)?;
-    discrete_gradient_into_unchecked(sys.storage.as_ref(), x0, x, midpoint, effort);
+    let exact_remainder = discrete_gradient_into_prefix_unchecked(
+        sys.storage.as_ref(), x0, x, midpoint, effort, x0.len(),
+    );
     norm(effort)?;
     *nonlinear_power = if let Some(port) = dissipation {
         port.evaluate(midpoint, effort, nonlinear_loss)?
@@ -161,7 +170,10 @@ fn residual_into(sys: &PortHamiltonian, x0: &[f64], x: &[f64], gu: &[f64],
         if dissipation.is_some() { flow -= nonlinear_loss[row]; }
         *value = x[row] - x0[row] - dt * (flow + gu[row]);
     }
-    norm(out)
+    Ok(ResidualEvaluation {
+        norm: norm(out)?,
+        exact_remainder,
+    })
 }
 
 impl StepWorkspace {
@@ -185,10 +197,11 @@ impl StepWorkspace {
             midpoint: zeroed(n)?, effort: zeroed(n)?, effort_valid: false, residual: zeroed(n)?,
             nonlinear_loss: zeroed(n)?, nonlinear_power: NonlinearPortPower::default(), nonlinear_effort: zeroed(n)?,
             plus: zeroed(n)?, minus: zeroed(n)?, forcing: zeroed(n)?,
-            delta: zeroed(n)?, jacobian: zeroed(square)?, output: zeroed(m)?,
+            delta: zeroed(n)?, jacobian: zeroed(square)?, clean_jacobian_columns: None,
+            output: zeroed(m)?,
             lu: LuWorkspace::new(n).map_err(|_| dimensions("prepared LU capacity"))?,
             flow: FlowPattern::new(n)?,
-            condensation: None, linear_solves: (0, 0), jacobian_flow_products: 0,
+            condensation: None, linear_solves: (0, 0), port_schur_solves: 0, jacobian_flow_products: 0,
         })
     }
 
@@ -224,6 +237,11 @@ impl StepWorkspace {
     /// Full solves include safe fallbacks from an unsuitable elimination plan.
     #[must_use]
     pub fn linear_solve_counts(&self) -> (usize, usize) { self.linear_solves }
+
+    /// Condensed Newton solves accepted by the matrix-free port action in the
+    /// most recent step call. This is a subset of the first linear-solve count.
+    #[must_use]
+    pub fn port_schur_solve_count(&self) -> usize { self.port_schur_solves }
 
     /// Scalar J-R products used in analytic Jacobian assembly during the most
     /// recent solver call, including rejected Newton attempts. Excludes Hessian
@@ -331,7 +349,7 @@ impl StepWorkspace {
                 admit_default_newton_iterate(c)?;
             }
         }
-        let floor = crate::newton::residual_rounding_floor(
+        let floor = crate::newton::residual_rounding_floor_with_support(
             sys.storage.as_ref(),
             x0,
             &self.x,
@@ -342,6 +360,7 @@ impl StepWorkspace {
             dt,
             self.n,
             if nonlinear_dissipation { &self.nonlinear_loss } else { &[] },
+            self.flow.magnitude_support(),
         );
         let c = self.solve_budget.unwrap_or_default().certificate(
             NewtonSite::Prepared,
@@ -397,7 +416,7 @@ impl StepWorkspace {
         &mut self, sys: &PortHamiltonian, x0: &[f64], u: &[f64], dt: f64,
         x_next: &mut [f64], y: &mut [f64], cancelled: F,
     ) -> Result<PreparedStepRecord, PreparedStepError> {
-        self.step_with_hessian(sys, x0, u, dt, x_next, y, None, None, cancelled)
+        self.step_with_hessian(sys, x0, u, dt, x_next, y, None, None, None, cancelled)
     }
 
     /// Solve the same Gonzalez equation using the caller's exact storage Hessian
@@ -437,7 +456,28 @@ impl StepWorkspace {
         x_next: &mut [f64], y: &mut [f64],
         hessian: &dyn Fn(&[f64], &[f64], &mut [f64]) -> bool, cancelled: F,
     ) -> Result<PreparedStepRecord, PreparedStepError> {
-        self.step_with_hessian(sys, x0, u, dt, x_next, y, Some(hessian), None, cancelled)
+        self.step_with_hessian(sys, x0, u, dt, x_next, y, Some(hessian), None, None, cancelled)
+    }
+
+    /// Analytic Newton with a storage-owned block of fixed diagonal columns.
+    /// Each supplied value is the column's nonnegative diagonal entry, in
+    /// original coordinate order. All other entries in that column must be
+    /// positive zero for every admitted trial. The storage owns that guarantee.
+    /// The condensed Gonzalez assembly can use the block directly. Other
+    /// analytic routes use the complete Hessian callback.
+    ///
+    /// # Errors
+    /// Analytic step refusals or invalid fixed column addresses or values.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn step_into_analytic_with_fixed_diagonal_controlled<F: FnMut() -> bool>(
+        &mut self, sys: &PortHamiltonian, x0: &[f64], u: &[f64], dt: f64,
+        x_next: &mut [f64], y: &mut [f64],
+        hessian: &dyn Fn(&[f64], &[f64], &mut [f64]) -> bool,
+        fixed_diagonal: Option<(usize, &[f64])>,
+        cancelled: F,
+    ) -> Result<PreparedStepRecord, PreparedStepError> {
+        self.step_with_hessian(sys, x0, u, dt, x_next, y,
+            Some(hessian), None, fixed_diagonal, cancelled)
     }
 
     #[allow(
@@ -455,10 +495,12 @@ impl StepWorkspace {
         y: &mut [f64],
         hessian: Option<&dyn Fn(&[f64], &[f64], &mut [f64]) -> bool>,
         dissipation: Option<Dissipation<'_>>,
+        fixed_diagonal: Option<(usize, &[f64])>,
         mut cancelled: F,
     ) -> Result<PreparedStepRecord, PreparedStepError> {
         self.effort_valid = false;
         self.linear_solves=(0, 0);
+        self.port_schur_solves = 0;
         self.backtracking_work=(0, 0);
         self.jacobian_flow_products=0;
         let mut poll = || {
@@ -469,6 +511,15 @@ impl StepWorkspace {
             return Err(dimensions("analytic nonlinear dissipation requires its exact tangent").into());
         }
         let n = self.n;
+        if let Some((start, columns)) = fixed_diagonal {
+            if columns.is_empty() || start.checked_add(columns.len()).is_none_or(|end| end > n) {
+                return Err(dimensions("fixed Hessian column extent").into());
+            }
+            norm(columns)?;
+            if columns.iter().any(|value| value.is_sign_negative()) {
+                return Err(dimensions("fixed Hessian column has a negative diagonal").into());
+            }
+        }
         if sys.n != n || sys.m != self.m || x0.len() != n || x_next.len() != n
             || u.len() != self.m || y.len() != self.m
             || sys.j.len() != self.jacobian.len() || sys.r.len() != self.jacobian.len()
@@ -477,9 +528,9 @@ impl StepWorkspace {
         if !dt.is_finite() || dt < 0.0 { return Err(dimensions("dt must be finite and non-negative").into()); }
         let mut scale = norm(x0)?.max(1.0e-30);
         norm(u)?;
-        norm(&sys.j)?; norm(&sys.r)?; norm(&sys.g)?;
-        // Inspect structure once per step, not once per Newton residual probe.
-        // Refresh even on workspace reuse with another same-dimension system.
+        norm(&sys.g)?;
+        // Refresh the traversal on coefficient changes, including reuse with
+        // another same-dimension system.
         let owned_rule = sys.storage.discrete_gradient_rule();
         let automatic_analytic =
             owned_rule.is_some() && dissipation.is_none_or(|port| port.tangent.is_some());
@@ -506,11 +557,18 @@ impl StepWorkspace {
         let mut stagnant = 0;
         let mut iterations = 0;
         let target = self.solve_budget.unwrap_or_default().threshold(scale);
-        loop {
+        let mut accepted_trial = None;
+        let solver_residual = loop {
             poll()?;
-            let rnorm = residual_into(sys, x0, &self.x, &self.forcing, dt, &self.flow,
-                &mut self.midpoint, &mut self.effort, &mut self.residual,
-                dissipation, &mut self.nonlinear_loss, &mut self.nonlinear_power)?;
+            let evaluation = match accepted_trial.take() {
+                Some(evaluation) => evaluation,
+                None => residual_into(
+                    sys, x0, &self.x, &self.forcing, dt, &self.flow,
+                    &mut self.midpoint, &mut self.effort, &mut self.residual,
+                    dissipation, &mut self.nonlinear_loss, &mut self.nonlinear_power,
+                )?,
+            };
+            let rnorm = evaluation.norm;
             let rows =
                 self.constitutive_rows(sys, x0, dt, iterations, stagnant, dissipation.is_some())?;
             let quality = rows.as_ref().map_or(rnorm, |rows| {
@@ -525,7 +583,7 @@ impl StepWorkspace {
                 best_quality = quality;
             }
             if rnorm <= target && rows.as_ref().is_none_or(|rows| rows.strict_score <= 1.0) {
-                break;
+                break rnorm;
             }
             // Contact onset may first increase the residual. Falling residuals
             // after that are progress even before they beat the entry iterate.
@@ -540,11 +598,10 @@ impl StepWorkspace {
             previous_quality = quality;
             if stagnant >= 3 || iterations >= self.max_iterations {
                 self.x.copy_from_slice(&self.best);
-                let residual = residual_into(sys, x0, &self.x, &self.forcing, dt, &self.flow,
+                let evaluation = residual_into(sys, x0, &self.x, &self.forcing, dt, &self.flow,
                     &mut self.midpoint, &mut self.effort, &mut self.residual,
                     dissipation, &mut self.nonlinear_loss, &mut self.nonlinear_power)?;
-                self.certify(sys, x0, dt, residual, scale, iterations, stagnant, dissipation.is_some())?;
-                break;
+                break evaluation.norm;
             }
             // An ordinary prepared call can use the exact derivative of its
             // owned rule without requiring an unrelated Hamiltonian Hessian.
@@ -564,11 +621,13 @@ impl StepWorkspace {
                 false
             };
             let analytic = hessian.is_some() || native_action;
-            if analytic {
+            let fixed_columns = if analytic {
                 let unavailable_hessian = |_: &[f64], _: &[f64], _: &mut [f64]| false;
                 let action = hessian.unwrap_or(&unavailable_hessian);
-                self.analytic_jacobian_into(sys, x0, dt, action, dissipation, &mut poll)?;
+                self.analytic_jacobian_with_fixed_diagonal(sys, x0, dt, action, dissipation,
+                    evaluation.exact_remainder, fixed_diagonal, &mut poll)?
             } else {
+                self.clean_jacobian_columns = None;
                 for col in 0..n {
                     poll()?;
                     // Only an owned rule opts into source-coordinate probes.
@@ -592,12 +651,19 @@ impl StepWorkspace {
                         self.jacobian[row * n + col] = (self.plus[row] - self.minus[row]) / (2.0 * h);
                     }
                 }
-            }
+                None
+            };
             poll()?;
             let condensed=if analytic {
                 if let Some(plan)=&mut self.condensation {
-                    let solved=plan.solve(&self.jacobian,&self.residual,&mut self.delta,&mut poll)?;
-                    if solved { self.linear_solves.0+=1; }
+                    let solved = plan.solve_with_fixed_columns(
+                        &self.jacobian, &self.residual, &mut self.delta,
+                        fixed_columns.as_ref().map(|columns| (columns, &self.flow)), &mut poll,
+                    )?;
+                    if solved {
+                        self.linear_solves.0 += 1;
+                        self.port_schur_solves += usize::from(plan.port_schur_used);
+                    }
                     else {
                         // Restore the FULL analytic Jacobian before dense fallback.
                         for row in 0..n { for col in 0..n {
@@ -607,7 +673,11 @@ impl StepWorkspace {
                     solved
                 } else { false }
             } else { false };
-            if !condensed {
+            if condensed {
+                if let Some(columns) = fixed_columns {
+                    self.clear_fixed_jacobian_columns(columns);
+                }
+            } else {
                 self.linear_solves.1+=1;
                 self.lu.solve_into(&self.jacobian, &self.residual, &mut self.delta)
                     .map_err(|_| PhsError::NewtonStalled { residual: rnorm })?;
@@ -615,20 +685,19 @@ impl StepWorkspace {
             poll()?;
             if self.backtracking_halvings == 0 {
                 for row in 0..n { self.x[row] -= self.delta[row]; }
-            } else if !self.backtracked_update(sys, x0, dt, rnorm, target,
-                dissipation, &mut poll)? {
-                // Leave the iterate intact, then use the SAME best-iterate / FD
-                // floor admission as any other stalled Newton update. This is
-                // not permission to accept the last rejected line-search trial.
-                stagnant = 3;
+            } else {
+                accepted_trial = self.backtracked_update(sys, x0, dt, rnorm, target,
+                    dissipation, &mut poll)?;
+                if accepted_trial.is_none() {
+                    // A rejected line search leaves the iterate intact. The next
+                    // iteration evaluates it before the original stall admission.
+                    stagnant = 3;
+                }
             }
             iterations += 1;
-        }
-        // Re-evaluate at the accepted candidate: FD probes and best-iterate
-        // restoration must never leave a stale effort in the energy ledger.
-        let solver_residual = residual_into(sys, x0, &self.x, &self.forcing, dt, &self.flow,
-            &mut self.midpoint, &mut self.effort, &mut self.residual,
-                dissipation, &mut self.nonlinear_loss, &mut self.nonlinear_power)?;
+        };
+        // Each exit has the residual, effort, and power of the current candidate.
+        // A restored best iterate was evaluated again after replacing the state.
         let solver_certificate = self.certify(
             sys,
             x0,
@@ -643,7 +712,7 @@ impl StepWorkspace {
             self.nonlinear_power.dissipated_power_w
         } else { 0.0 };
         let dissipated = crate::resistance_work_from_effort(
-            n, &sys.r, &self.effort, dt, other_loss)?;
+            n, &sys.r, &self.effort, dt, other_loss, self.flow.magnitude_support())?;
         sys.output_from_effort_into(&self.effort, &mut self.output)?;
         let supplied = crate::port_work_from_effort(n, self.m, &sys.g, &self.effort, u, dt,
             self.nonlinear_power.supplied_power_w)?;

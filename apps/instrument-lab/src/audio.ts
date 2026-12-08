@@ -1,5 +1,12 @@
 // One AudioContext for the whole page (48 kHz, the rate of every offline render
 // and of both live engines), created inside the first user gesture.
+import {
+  DEFAULT_LOOP_FADE_SAMPLES,
+  buildCrossfadedLoopSlice,
+  clampLoopRange,
+  preservePlayheadOnSwap,
+  type LoopRange,
+} from "./loop_control.ts";
 
 let context: AudioContext | null = null;
 
@@ -59,9 +66,12 @@ export class GroupPlayer {
   private raf = 0;
   state: PlayerState = "idle";
   loop = false;
+  loopRange: LoopRange | null = null;
   extraGainDb = 0;
   current: string;
   duration = 0;
+  private activeLoopOffset = 0;
+  private activeLoopSpan = 0;
   onState: (state: PlayerState) => void = () => {};
   onTime: (seconds: number, duration: number) => void = () => {};
 
@@ -74,7 +84,13 @@ export class GroupPlayer {
 
   get time(): number {
     if (this.state !== "playing") return this.offset;
-    const t = this.offset + (getContext().currentTime - this.startedAt);
+    const elapsed = getContext().currentTime - this.startedAt;
+    if (this.loop && this.activeLoopSpan > 0) {
+      const rel = (this.offset - this.activeLoopOffset) + elapsed;
+      const wrapped = ((rel % this.activeLoopSpan) + this.activeLoopSpan) % this.activeLoopSpan;
+      return this.activeLoopOffset + wrapped;
+    }
+    const t = this.offset + elapsed;
     return this.loop && this.duration > 0 ? t % this.duration : Math.min(t, this.duration);
   }
 
@@ -98,22 +114,56 @@ export class GroupPlayer {
     claimPlayback(this.stopHandle);
     this.teardown();
     this.duration = buffer.duration;
-    let start = from ?? this.offset;
-    if (start >= buffer.duration - 0.02) start = 0;
+    const rawStart = from ?? this.offset;
+    const safeStart = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
+    const mapped = preservePlayheadOnSwap(safeStart, buffer.duration, {
+      enabled: this.loop,
+      range: this.loopRange,
+    });
+    this.loopRange = mapped.loop.range;
+    let start = mapped.offsetSec;
+    const sub = mapped.loop.enabled ? mapped.loop.range : null;
     const source = ctx.createBufferSource();
     const gain = ctx.createGain();
     gain.gain.value = 10 ** (this.extraGainDb / 20);
-    source.buffer = buffer;
-    source.loop = this.loop;
-    source.connect(gain).connect(ctx.destination);
-    source.onended = () => {
-      if (this.source !== source) return;
-      this.teardown();
-      this.offset = 0;
-      this.setState("idle");
-      this.onTime(0, this.duration);
-    };
-    source.start(0, start);
+    if (sub && buffer.length >= 2 && sub.endSec - sub.startSec < buffer.duration - 1e-3) {
+      const s0 = Math.max(0, Math.min(Math.round(sub.startSec * buffer.sampleRate), buffer.length - 2));
+      const s1 = Math.max(s0 + 1, Math.min(Math.round(sub.endSec * buffer.sampleRate), buffer.length));
+      const sliceBuf = ctx.createBuffer(buffer.numberOfChannels, s1 - s0, buffer.sampleRate);
+      for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+        const faded = buildCrossfadedLoopSlice(
+          buffer.getChannelData(ch),
+          s0,
+          s1,
+          DEFAULT_LOOP_FADE_SAMPLES,
+        );
+        sliceBuf.copyToChannel(faded, ch);
+      }
+      source.buffer = sliceBuf;
+      source.loop = true;
+      this.activeLoopOffset = s0 / buffer.sampleRate;
+      this.activeLoopSpan = (s1 - s0) / buffer.sampleRate;
+      if (start < this.activeLoopOffset || start >= this.activeLoopOffset + this.activeLoopSpan) {
+        start = this.activeLoopOffset;
+      }
+      source.connect(gain).connect(ctx.destination);
+      source.start(0, start - this.activeLoopOffset);
+    } else {
+      this.activeLoopOffset = 0;
+      this.activeLoopSpan = 0;
+      if (start >= buffer.duration - 0.02) start = 0;
+      source.buffer = buffer;
+      source.loop = this.loop;
+      source.connect(gain).connect(ctx.destination);
+      source.onended = () => {
+        if (this.source !== source) return;
+        this.teardown();
+        this.offset = 0;
+        this.setState("idle");
+        this.onTime(0, this.duration);
+      };
+      source.start(0, start);
+    }
     this.source = source;
     this.gain = gain;
     this.offset = start;
@@ -175,7 +225,13 @@ export class GroupPlayer {
     else void loadBuffer(this.urls[id]!).then((b) => {
       if (this.current === id) {
         this.duration = b.duration;
-        this.onTime(Math.min(this.offset, b.duration), b.duration);
+        const mapped = preservePlayheadOnSwap(this.offset, b.duration, {
+          enabled: this.loop,
+          range: this.loopRange,
+        });
+        this.offset = mapped.offsetSec;
+        this.loopRange = mapped.loop.range;
+        this.onTime(this.offset, b.duration);
       }
     }).catch(() => undefined);
   }
@@ -187,6 +243,20 @@ export class GroupPlayer {
 
   setLoop(loop: boolean): void {
     this.loop = loop;
-    if (this.source) this.source.loop = loop;
+    if (this.state === "playing" && this.loopRange) {
+      void this.play(this.time).catch(() => undefined);
+    } else if (this.source) {
+      this.source.loop = loop;
+    }
+  }
+
+  /** Set (or clear with `null`) a click-free crossfaded sub-range loop `[startSec, endSec]`. */
+  setLoopRange(range: LoopRange | null): void {
+    this.loopRange = range && this.duration > 0
+      ? clampLoopRange(range.startSec, range.endSec, this.duration)
+      : range;
+    if (this.state === "playing" && this.loop) {
+      void this.play(this.time).catch(() => undefined);
+    }
   }
 }

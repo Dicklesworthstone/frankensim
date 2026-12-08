@@ -11,6 +11,8 @@ pub mod canonical_check;
 pub mod canonical_qr;
 pub mod canonical_tree;
 pub mod canonical_tree_gauge;
+/// Incremental dense forward `L * L^T +/- x * x^T` rank-1 Cholesky updates.
+pub mod chol_update;
 /// Positive acyclic population evolution and integrated transformation counts.
 pub mod decay;
 pub mod eigen;

@@ -25,7 +25,9 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { SMAAPass } from "three/examples/jsm/postprocessing/SMAAPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import type { SteamTurbineSim } from "./wasm-pkg/fs_steam_turbine";
+import type { BootGeometryBundle, MeshPayload } from "./turbineWorkerCore";
+
+export type ContinuumProbeFn = (zM: number, rM: number) => Promise<Float64Array | null>;
 import {
   CONTINUUM_STRIDE,
   decodeBladeRows,
@@ -91,12 +93,8 @@ const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; targ
 const CONTINUUM_NZ = 64;
 const CONTINUUM_NR = 24;
 
-function makeWasmGeometry(sim: SteamTurbineSim, meshId: number): THREE.BufferGeometry {
-  const pos = sim.mesh_positions(meshId);
-  const norm = sim.mesh_normals(meshId);
-  const uvs = sim.mesh_uvs(meshId);
-  const idx = sim.mesh_indices(meshId);
-  const capStart = sim.mesh_cap_start(meshId);
+function makeWasmGeometry(mesh: MeshPayload): THREE.BufferGeometry {
+  const { positions: pos, normals: norm, uvs, indices: idx, capStart } = mesh;
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
@@ -168,7 +166,10 @@ function classifyPartAtZR(z: number, r: number): string {
 
 export class TurbineScene {
   private readonly container: HTMLElement;
-  private readonly sim: SteamTurbineSim;
+  private readonly probeContinuum: ContinuumProbeFn;
+  private probeSeq = 0;
+  private probeInFlight = false;
+  private pendingProbe: { zM: number; rM: number; seq: number } | null = null;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
@@ -316,9 +317,9 @@ export class TurbineScene {
   private readonly tmpColor = new THREE.Color();
   private readonly upVec = new THREE.Vector3(0, 1, 0);
 
-  constructor(container: HTMLElement, sim: SteamTurbineSim) {
+  constructor(container: HTMLElement, geom: BootGeometryBundle, probeContinuum: ContinuumProbeFn) {
     this.container = container;
-    this.sim = sim;
+    this.probeContinuum = probeContinuum;
 
     const w = container.clientWidth || 1280;
     const h = container.clientHeight || 760;
@@ -492,7 +493,7 @@ export class TurbineScene {
     this.fieldBTex.magFilter = THREE.NearestFilter;
     this.fieldBTex.needsUpdate = true;
 
-    const dims = sim.continuum_grid_dims();
+    const dims = geom.continuumGridDims;
     this.gridZMin = dims[2] ?? -0.15;
     const gridZMax = dims[3] ?? 5.55;
     this.gridZSpan = Math.max(1e-3, gridZMax - this.gridZMin);
@@ -703,7 +704,7 @@ export class TurbineScene {
     );
 
     // 1. Load all 24 FrankenSim WASM meshes (with UVs & split machined section caps!) + 34 NURBS blade rows
-    this.buildFromWasmGeometry(sim);
+    this.buildFromWasmGeometry(geom);
 
     // 2. Build precision mechanical CAD sub-assemblies
     this.buildTiltingPadBearingsAndSeals();
@@ -773,7 +774,7 @@ export class TurbineScene {
     this.resizeObserver.observe(container);
   }
 
-  private buildFromWasmGeometry(sim: SteamTurbineSim): void {
+  private buildFromWasmGeometry(geom: BootGeometryBundle): void {
     const addMesh = (
       meshId: number,
       mat: THREE.Material | THREE.Material[],
@@ -781,7 +782,11 @@ export class TurbineScene {
       castShadow = true,
       probeable = true,
     ): THREE.Mesh => {
-      const geo = makeWasmGeometry(sim, meshId);
+      const payload = geom.meshes[meshId];
+      if (!payload) {
+        throw new Error(`Missing exported WASM mesh #${meshId} (received ${geom.meshes.length})`);
+      }
+      const geo = makeWasmGeometry(payload);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = castShadow;
       mesh.receiveShadow = true;
@@ -823,10 +828,14 @@ export class TurbineScene {
 
     // 17..23: Cache all 7 NURBS 3D twisted airfoil geometries from fs-rep-nurbs
     for (let id = 17; id <= 23; id++) {
-      this.airfoilGeos.push(makeWasmGeometry(sim, id));
+      const payload = geom.meshes[id];
+      if (!payload) {
+        throw new Error(`Missing exported NURBS airfoil mesh #${id} (received ${geom.meshes.length})`);
+      }
+      this.airfoilGeos.push(makeWasmGeometry(payload));
     }
 
-    this.rebuildBladeRows(sim);
+    this.rebuildBladeRows(geom.bladeRows);
   }
 
   /**
@@ -834,7 +843,7 @@ export class TurbineScene {
    * and LP Stage 16 stainless mid-span damping wire (called on boot AND whenever the engineer
    * changes LP blade height or applies an fs-dfo optimized design!).
    */
-  public rebuildBladeRows(sim: SteamTurbineSim): void {
+  public rebuildBladeRows(bladeRowsFlat: Float64Array): void {
     const clearGroup = (grp: THREE.Group) => {
       while (grp.children.length > 0) {
         const ch = grp.children[0]!;
@@ -850,7 +859,7 @@ export class TurbineScene {
     clearGroup(this.statorVanesUpperFront);
     this.bladeProbeTargets = [];
 
-    const rows: BladeRowSpec[] = decodeBladeRows(sim.blade_rows_flat());
+    const rows: BladeRowSpec[] = decodeBladeRows(bladeRowsFlat);
     const dummy = new THREE.Object3D();
     const buckets = new Map<
       string,
@@ -1914,7 +1923,41 @@ export class TurbineScene {
     el.addEventListener("dblclick", (ev: MouseEvent) => {
       this.focusAtClientPoint(ev.clientX, ev.clientY);
     });
+    const dispatchProbe = (zM: number, rM: number, seq: number) => {
+      this.probeInFlight = true;
+      void this.probeContinuum(zM, rM)
+        .then((raw) => {
+          this.probeInFlight = false;
+          if (raw && seq === this.probeSeq && this.onProbeCallback) {
+            this.onProbeCallback({
+              partName: classifyPartAtZR(zM, rM),
+              zM,
+              rM,
+              tempC: raw[0] ?? 25,
+              vmMpa: raw[1] ?? 0,
+              pBar: raw[2] ?? 0,
+              mach: raw[3] ?? 0,
+              qMagKwM2: raw[4] ?? 0,
+              wetnessPct: raw[5] ?? 0,
+              creepLog10: raw[6] ?? -16,
+            });
+          }
+          const next = this.pendingProbe;
+          if (next) {
+            this.pendingProbe = null;
+            if (next.seq === this.probeSeq) {
+              dispatchProbe(next.zM, next.rM, next.seq);
+            }
+          }
+        })
+        .catch(() => {
+          this.probeInFlight = false;
+          this.pendingProbe = null;
+        });
+    };
     el.addEventListener("pointerleave", () => {
+      this.probeSeq++;
+      this.pendingProbe = null;
       this.probeMarker.visible = false;
       this.onProbeCallback?.(null);
     });
@@ -1933,6 +1976,8 @@ export class TurbineScene {
       const hits = this.raycaster.intersectObjects(this.allProbeTargets(), false);
       const hit = hits.find((h) => this.isHierarchyVisible(h.object));
       if (!hit) {
+        this.probeSeq++;
+        this.pendingProbe = null;
         this.probeMarker.visible = false;
         this.onProbeCallback(null);
         return;
@@ -1949,28 +1994,12 @@ export class TurbineScene {
       const localP = hit.point.clone().applyMatrix4(this.continuumUniforms.uTurbineInvMat.value);
       const zM = localP.z;
       const rM = Math.hypot(localP.x, localP.y);
-      // probe_continuum returns [temp_c, sigma_vm_mpa, p_bar, mach, q_mag_kw_m2, wetness_pct, creep_log, region_id]
-      const raw = this.sim.probe_continuum(zM, rM);
-      const tempC = raw[0] ?? 25;
-      const vmMpa = raw[1] ?? 0;
-      const pBar = raw[2] ?? 0;
-      const mach = raw[3] ?? 0;
-      const qMagKwM2 = raw[4] ?? 0;
-      const wetnessPct = raw[5] ?? 0;
-      const creepLog10 = raw[6] ?? -16;
-
-      this.onProbeCallback({
-        partName: classifyPartAtZR(zM, rM),
-        zM,
-        rM,
-        tempC,
-        vmMpa,
-        pBar,
-        mach,
-        qMagKwM2,
-        wetnessPct,
-        creepLog10,
-      });
+      const seq = ++this.probeSeq;
+      if (this.probeInFlight) {
+        this.pendingProbe = { zM, rM, seq };
+      } else {
+        dispatchProbe(zM, rM, seq);
+      }
     });
   }
 

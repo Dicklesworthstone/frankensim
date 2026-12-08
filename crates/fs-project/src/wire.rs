@@ -23,6 +23,8 @@ use crate::FSIM_VERSION;
 
 #[path = "wire/enclosure.rs"]
 mod enclosure;
+#[path = "wire/scenario_assembly.rs"]
+mod scenario_assembly;
 use crate::spec::{
     AirflowLeakage, Budgets, ConductionRadiation, ConductionRegion, ConductionSetup,
     ConductionTransient, ConsequenceClass, Cooling, DecisionGate, DefaultReceipt, EntityDecl,
@@ -501,6 +503,9 @@ fn lower_structure(spec: &ProjectSpec, sections: &mut Vec<Node>) -> Result<(), P
             ]));
         }
         sections.push(list(items));
+    }
+    if let Some(section) = &spec.scenario_assembly {
+        sections.push(scenario_assembly::lower(section)?);
     }
     Ok(())
 }
@@ -1081,6 +1086,9 @@ fn lower_operations(spec: &ProjectSpec, sections: &mut Vec<Node>) -> Result<(), 
         }
         sections.push(list(items));
     }
+    if let Some(section) = &spec.scenario_assembly {
+        sections.push(scenario_assembly::lower(section)?);
+    }
     Ok(())
 }
 
@@ -1655,6 +1663,9 @@ pub fn recognize(node: &Node) -> Result<DecodedProject, ProjectError> {
             "requirements" => spec.requirements = Some(read_requirements(body, &mut recognition)),
             "solver" => spec.solver = Some(read_solver(body, &mut recognition)),
             "outputs" => spec.outputs = Some(read_outputs(body, &mut recognition)),
+            "scenario-assembly" => {
+                spec.scenario_assembly = Some(scenario_assembly::read(body, &mut recognition));
+            }
             other => unknown_field(&mut recognition, "fsim-project", other),
         }
     }

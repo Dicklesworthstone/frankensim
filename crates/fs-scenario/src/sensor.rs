@@ -23,8 +23,16 @@ use crate::entity::{
 use crate::ir::write_ir;
 use crate::scenario::Scenario;
 
+/// Pure-data 3-stage robotics sensor metadata and outer deterministic Philox noise helper.
+pub mod robotics;
 /// Retained sensor dynamics on an accepted simulation clock.
 pub mod transient;
+
+pub use robotics::{
+    ContactFieldMask, ContactMatchTarget, ContactReduction, ContactSensorSpec, PhiloxStream,
+    RoboticsSensorError, RoboticsSensorKind, RoboticsSensorSpec, SensorNoiseModel,
+    SensorNoiseSpec, SensorSamplingSpec, SensorStage, apply_robotics_cutoff, apply_sensor_noise,
+};
 
 /// Schema version bound into every scenario-sensor identity.
 pub const SENSOR_SCHEMA_VERSION: u32 = 1;

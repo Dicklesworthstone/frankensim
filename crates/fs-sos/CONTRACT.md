@@ -12,20 +12,25 @@ engine is in-house (no BLAS/LAPACK). `fs-obs` is test-only evidence plumbing.
 
 ## Public types and semantics
 
-- `Poly` is a univariate polynomial with ascending coefficients. It provides
-  construction, Horner evaluation, arithmetic, degree/coefficients, and a
-  coefficient infinity norm; `square(q)` returns `q * q`.
+- `Poly` is a univariate polynomial with ascending coefficients. `Poly::new`
+  strips only exact `0.0` (`+0.0`/`-0.0`) trailing coefficients and never trims
+  tiny nonzero terms (matching `MPoly`). It provides construction, Horner
+  evaluation, arithmetic, degree/coefficients, and a coefficient infinity norm;
+  `square(q)` returns `q * q`.
 - `SosCertificate { squares, lower_bound }` represents the proposed
   decomposition `p - lower_bound = sum(squares_i^2)`.
   - `residual(p)` is the floating coefficient infinity norm of the mismatch.
   - `verify(p, tol)` is only a coefficient-residual diagnostic. A positive
     coefficient tolerance is not a global value theorem.
   - `certified_bound_global(p)` returns a global bound only when every
-    non-constant residual expansion is exactly zero. It absorbs the enclosed
-    constant residual into the returned bound.
-  - `certified_bound_on(p, radius)` encloses every residual term and returns a
-    sound bound for `|x| <= radius`; a mismatch degrades the bound instead of
-    repeating an unsupported claim.
+    non-constant residual expansion is exactly zero. It sums expansion limb
+    magnitudes and subtracts from `lower_bound` via outward-rounded
+    `fs_ivl::Interval` arithmetic (preserving exact `lower_bound` when every
+    residual expansion is identically empty).
+  - `certified_bound_on(p, radius)` encloses every residual term via
+    outward-rounded `fs_ivl::Interval` limb summation and subtraction and
+    returns a sound bound for `|x| <= radius`; a mismatch degrades the bound
+    instead of repeating an unsupported claim.
 - `certify_quadratic(a, b, c)` constructs the usual completed-square
   certificate for finite `a > 0` when all derived values remain finite.
 - `is_psd(matrix, tol)` checks the symmetric part of a square matrix against
@@ -90,9 +95,12 @@ engine is in-house (no BLAS/LAPACK). `fs-obs` is test-only evidence plumbing.
 
 - `certify_quadratic` returns `None` for non-finite input, `a <= 0`, or
   non-finite derived certificate values.
-- `certified_bound_on` returns `None` unless `radius` is finite and positive;
-  `certified_bound_global` returns `None` for any nonzero non-constant exact
-  residual.
+- `certified_bound_on` and `certified_bound_global` return `None` for non-finite
+  `lower_bound` or polynomial/square coefficients, EFT overflow or subnormal
+  `two_prod` (`0 < |fl(q_i * q_j)| < 2^-968`), degree-radius overflow, or
+  non-finite resulting bounds. `certified_bound_on` also requires finite
+  positive `radius`, and `certified_bound_global` returns `None` for any nonzero
+  non-constant exact residual.
 - `is_psd` expects a square, consistently sized matrix. Ragged input is outside
   this v0 API's admitted domain and may panic; shape-typed admission is staged.
 - Polynomial arithmetic follows ordinary `f64` behavior for non-finite values.

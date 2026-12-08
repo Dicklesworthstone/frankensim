@@ -117,6 +117,124 @@ pub struct NonlinearReport {
 /// fs-wing records them into the branch identity).
 pub type SectionClosure<'a> = &'a dyn Fn(usize, f64) -> (f64, StripRegime);
 
+/// Map an [`fs_airfoil::polar::PolarRegime`] onto [`StripRegime`].
+#[must_use]
+pub const fn strip_regime_from_polar(regime: fs_airfoil::polar::PolarRegime) -> StripRegime {
+    match regime {
+        fs_airfoil::polar::PolarRegime::Attached => StripRegime::Attached,
+        fs_airfoil::polar::PolarRegime::Transitional => StripRegime::Blended,
+        fs_airfoil::polar::PolarRegime::Separated => StripRegime::Separated,
+    }
+}
+
+/// Adapter letting `fs-wing` nonlinear solvers read a shared
+/// [`fs_airfoil::polar::SectionPolar`] with per-strip Reynolds numbers
+/// (bead `frankensim-rc-1109-root-3gc12.11.20.1`).
+///
+/// Because [`SectionClosure`] itself is infallible, any out-of-domain
+/// `(alpha_eff, Re)` query encountered during fixed-point iteration records
+/// the first typed [`fs_airfoil::Refusal`] in an interior cell and yields
+/// `(f64::NAN, StripRegime::Separated)` so the caller can inspect
+/// [`Self::take_refusal`] (and the nonlinear solver never accepts a silent
+/// extrapolation).
+#[derive(Debug)]
+pub struct PolarStripAdapter<'a> {
+    polar: &'a fs_airfoil::polar::SectionPolar,
+    strip_reynolds: &'a [f64],
+    first_refusal: core::cell::RefCell<Option<fs_airfoil::Refusal>>,
+}
+
+impl<'a> PolarStripAdapter<'a> {
+    /// Construct a strip adapter, eagerly checking that every strip's Reynolds
+    /// number lies inside `polar.reynolds_domain()`.
+    ///
+    /// # Errors
+    /// Returns the polar's typed `reynolds-outside-domain` / `non-finite-input`
+    /// refusal (or `strip-reynolds-empty` if `strip_reynolds` is empty).
+    pub fn new(
+        polar: &'a fs_airfoil::polar::SectionPolar,
+        strip_reynolds: &'a [f64],
+    ) -> Result<Self, fs_airfoil::Refusal> {
+        if strip_reynolds.is_empty() {
+            return Err(fs_airfoil::Refusal {
+                code: "strip-reynolds-empty",
+                message: "at least one spanwise strip Reynolds number is required".to_owned(),
+                ranked_repairs: vec!["provide Re = rho * V * chord / mu for each strip".into()],
+            });
+        }
+        for &re in strip_reynolds {
+            let _ = polar.stall_angles_rad(re)?;
+        }
+        Ok(Self {
+            polar,
+            strip_reynolds,
+            first_refusal: core::cell::RefCell::new(None),
+        })
+    }
+
+    /// Directly evaluate one strip's `(cl, StripRegime)` with typed refusal.
+    ///
+    /// # Errors
+    /// Propagates [`fs_airfoil::polar::SectionPolar::eval_with_regime`] refusals
+    /// or `strip-index-outside-domain` if `strip_index >= strip_reynolds.len()`.
+    pub fn eval_strip(
+        &self,
+        strip_index: usize,
+        alpha_eff_rad: f64,
+    ) -> Result<(f64, StripRegime), fs_airfoil::Refusal> {
+        let Some(&re) = self.strip_reynolds.get(strip_index) else {
+            return Err(fs_airfoil::Refusal {
+                code: "strip-index-outside-domain",
+                message: format!(
+                    "strip index {strip_index} outside 0..{}",
+                    self.strip_reynolds.len()
+                ),
+                ranked_repairs: vec!["pass one Reynolds number per StripSpec".into()],
+            });
+        };
+        let (coeff, regime) = self.polar.eval_with_regime(alpha_eff_rad, re)?;
+        Ok((coeff.cl, strip_regime_from_polar(regime)))
+    }
+
+    /// Evaluate via the infallible [`SectionClosure`] signature, latching the
+    /// first refusal into [`Self::take_refusal`] and returning `NaN` on error so
+    /// the enclosing solver refuses immediately instead of extrapolating.
+    pub fn call(&self, strip_index: usize, alpha_eff_rad: f64) -> (f64, StripRegime) {
+        match self.eval_strip(strip_index, alpha_eff_rad) {
+            Ok(pair) => pair,
+            Err(refusal) => {
+                let mut slot = self.first_refusal.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(refusal);
+                }
+                (f64::NAN, StripRegime::Separated)
+            }
+        }
+    }
+
+    /// Take the first [`fs_airfoil::Refusal`] latched during [`Self::call`], if any.
+    pub fn take_refusal(&self) -> Option<fs_airfoil::Refusal> {
+        self.first_refusal.borrow_mut().take()
+    }
+
+    /// Combine a nonlinear solver result with any latched polar refusal,
+    /// preferring the root-cause polar refusal when one occurred.
+    ///
+    /// # Errors
+    /// Returns the latched polar refusal converted to [`Refusal`], or the
+    /// solver's own [`Refusal`].
+    pub fn finish(&self, solve: Result<NonlinearReport, Refusal>) -> Result<NonlinearReport, Refusal> {
+        if let Some(polar_err) = self.take_refusal() {
+            return Err(Refusal {
+                code: polar_err.code,
+                message: polar_err.message,
+                ranked_repairs: polar_err.ranked_repairs,
+            });
+        }
+        solve
+    }
+}
+
 /// A reusable influence operator: geometry-hashed so stale reuse refuses.
 #[derive(Clone, Debug)]
 pub struct InfluenceOperator {

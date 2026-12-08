@@ -22,8 +22,9 @@ use super::{
 };
 use crate::articulated::motion::MAX_FREE_FLOATING_STEP_LINKS;
 
-/// Maximum independently reacting scalar bilateral rows in one impact.
-pub const MAX_IMPACT_BILATERAL_ROWS: usize = 32;
+/// Maximum independently reacting scalar bilateral rows in one impact
+/// (`Vec`-backed; no row-sized stack arrays).
+pub const MAX_IMPACT_BILATERAL_ROWS: usize = 256;
 
 /// Coincidence of two material points while relative rotation remains free.
 #[derive(Debug, Clone, Copy, PartialEq)]

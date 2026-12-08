@@ -30,7 +30,7 @@ fs-exec = { path = "../crates/fs-exec" }
 fs-la = { path = "../crates/fs-la" }
 fs-lbm = { path = "../crates/fs-lbm" }
 fs-matdb-store = { path = "../crates/fs-matdb-store" }
-fs-material = { path = "../crates/fs-material" }
+fs-material = { path = "../crates/fs-material", features = ["frozen-unreached"] }
 fs-math = { path = "../crates/fs-math" }
 fs-modal = { path = "../crates/fs-modal" }
 fs-phs = { path = "../crates/fs-phs" }

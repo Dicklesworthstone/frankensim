@@ -165,3 +165,10 @@ target-sweep-ckpt/
 # Crate-local cargo target is often a symlink into off-disk scratch, so
 # `target/` (directory-only) does not match it.
 /crates/fs-cmaes-viz-wasm/target
+
+# === ephemeral bytecode, pack-verify markers & symlinked node_modules (2026-12-07) ===
+__pycache__/
+*.py[cod]
+.frankensim-matdb-*.verified
+# Match both node_modules directories and symlinks (e.g. apps/pocket-watch/node_modules).
+node_modules

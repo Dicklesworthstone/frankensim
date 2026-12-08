@@ -68,7 +68,7 @@ use fs_material::conductor::{
     ELECTRICAL_CONDUCTIVITY_DIMS, ELECTRICAL_CONDUCTIVITY_PROPERTY, ElectricalPropertyBasis,
     resolve_conductor_state_with_basis,
 };
-use fs_material::graph::ComponentParameterBlock;
+use fs_material::graph::{ComponentParameterBlock, LiveAxisCurve};
 use fs_material::state_point::{
     MaterialPropertySelection, MaterialStatePointError, ScalarAdmissibility,
     ScalarPropertyRequirement,
@@ -181,6 +181,7 @@ enum ConductivityBacking {
         property: String,
         basis: ElectricalPropertyBasis,
         selection: MaterialPropertySelection,
+        fast: Option<LiveAxisCurve>,
     },
 }
 
@@ -553,6 +554,7 @@ impl EddyCurrentBrake {
                         "reference query point is missing temperature axis `{axis}`"
                     )));
                 }
+                let fast = block.prepare_live_axis(&card, &property, &axis, &selection);
                 ConductivityBacking::LiveCard {
                     card,
                     block,
@@ -560,6 +562,7 @@ impl EddyCurrentBrake {
                     property,
                     basis,
                     selection,
+                    fast,
                 }
             }
             None => {
@@ -651,7 +654,22 @@ impl EddyCurrentBrake {
                 property,
                 basis,
                 selection,
+                fast,
             } => {
+                if let Some(curve) = fast
+                    && let Some((raw, draw_dt)) = curve.evaluate(kelvin)
+                {
+                    let (sigma, dsigma_dt) = match basis {
+                        ElectricalPropertyBasis::Conductivity => (raw, draw_dt),
+                        ElectricalPropertyBasis::Resistivity => {
+                            let inv = raw.recip();
+                            (inv, -draw_dt * inv * inv)
+                        }
+                    };
+                    if sigma.is_finite() && sigma > 0.0 && dsigma_dt.is_finite() {
+                        return Ok((sigma, dsigma_dt));
+                    }
+                }
                 let live_point = block
                     .query_point
                     .clone()

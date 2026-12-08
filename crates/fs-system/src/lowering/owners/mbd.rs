@@ -58,13 +58,19 @@
 //! history's interval mean, ending at every step change and table knot.
 
 use core::f64::consts::PI;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use fs_blake3::DomainHasher;
 use fs_matdb::{
     ClaimId, ClaimSet, InterpolationPolicy, PropertyUsageReceipt, PropertyValue, QueryPoint,
 };
 use fs_material::visco::temperature::{TemperatureShift, TemperatureShiftModel};
+use fs_mbd::component::articulated::{
+    ArticulatedJointSpec, ArticulatedLinkSpec, ArticulatedTreeComponent, ArticulatedTreeState,
+    build_tree_from_link_specs, config_from_gravity_xyz, link_world_velocities,
+};
 use fs_mbd::component::network::{DampingLaw, ViscousNetwork};
 use fs_mbd::component::relaxation::{DriveFrame, RelaxationNetwork, RelaxationState, ShiftLaw};
 use fs_mbd::spatial_loads::internal_impulse::InternalWrenchImpulseControls;
@@ -87,7 +93,7 @@ use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::ParameterKey;
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftGeometrySource, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
-    DraftPartKind, PrimitiveShape, SourceTarget, ThirdBodyDecl,
+    DraftPartKind, JointKind, PhysicsDomain, PrimitiveShape, SourceTarget, ThirdBodyDecl,
 };
 use fs_scenario::entity::EntityId;
 
@@ -99,16 +105,23 @@ use crate::elements::Waveform;
 use crate::lowering::{
     AREA_DIMS, CardStore, ConstantSourceBinding, DAMPING_DIMS, GroupLoweringContext,
     GroupSelection, INERTIA_DIMS, InterfaceCardEntry, LENGTH_DIMS, LoweredGroupOutput,
-    LoweringError, LoweringGraph, MASS_DIMS, Observed, STIFFNESS_DIMS, SourceLoweringReceipt,
-    TEMPERATURE_DIMS, TIME_DIMS, TORSIONAL_DAMPING_DIMS, TORSIONAL_STIFFNESS_DIMS, VOLUME_DIMS,
-    geometry_volume_m3, record_time_history_provenance, time_history_to_waveform,
+    LoweredJointOutput, LoweringError, LoweringGraph, MASS_DIMS, Observed, STIFFNESS_DIMS,
+    SourceLoweringReceipt, TEMPERATURE_DIMS, TIME_DIMS, TORSIONAL_DAMPING_DIMS,
+    TORSIONAL_STIFFNESS_DIMS, VOLUME_DIMS, geometry_volume_m3, record_time_history_provenance,
+    time_history_to_waveform,
 };
 use crate::{NodeId, RouteTemperature, System};
 
 /// Group name of the bushing network.
 pub const GROUP: &str = "owners.mbd.viscous-network";
+/// Group name of the articulated rigid-body tree owner.
+pub const ARTICULATED_TREE_GROUP: &str = "owners.mbd.articulated-tree";
 const NETWORK: &str = "viscous-network";
 const RELAXATION: &str = "relaxation-network";
+const ARTICULATED_TREE: &str = "articulated-tree";
+/// Default elastic unilateral stop compliance `[rad/(N m)]` or `[m/N]` applied
+/// when a joint in an articulated tree declares travel `:limits (lo hi)`.
+const DEFAULT_LIMIT_COMPLIANCE: f64 = 1.0e-4;
 /// A connector's branches, their memory amplitudes [sqrt(J)] and its card's
 /// temperature shift, if it states one.
 type Bank = (
@@ -1131,6 +1144,539 @@ fn initial_state(
         .angular_momentum_body_checked(omega_body)
         .and_then(|angular| RigidBodyState::new(pose, velocity.scale(mass.mass()), angular));
     state.map_err(|err| it.invalid(format!("initial state: {err:?}")))
+}
+
+/// Port names accepted by [`lower_articulated_tree`] on a link entity for
+/// driving its scalar joint effort port.
+const JOINT_EFFORT_PORTS: [&str; 3] = ["effort", "torque", "force"];
+
+/// Select every connected multi-link rotational articulated rigid-body tree in
+/// `draft`.
+///
+/// Legacy single-body assemblies, pure prismatic chains (`two_mass_chain`),
+/// gear meshes (`pocket_watch_escapement`), mounted `SpringBeam` joints, and
+/// bodies participating in external contact/bushing interfaces (`elevator`,
+/// `block_on_belt`, `rubber_mount_creep_288k`) are deliberately excluded so
+/// existing gallery assemblies keep their legacy owners unchanged.
+pub(crate) fn select_articulated_tree(
+    draft: &DraftAssembly,
+    _cards: &CardStore,
+) -> Result<Vec<GroupSelection>, LoweringError> {
+    let input = draft.input();
+    if input.parts.len() < 2 || input.joints.len() < 2 {
+        return Ok(Vec::new());
+    }
+
+    let mut entity_to_part: BTreeMap<EntityId, usize> = BTreeMap::new();
+    for (idx, part) in input.parts.iter().enumerate() {
+        entity_to_part.insert(part.entity, idx);
+    }
+
+    // Any part referenced by an interface or gear mesh stays with its existing owner.
+    let mut blocked: BTreeSet<usize> = BTreeSet::new();
+    for iface in &input.interfaces {
+        if let Some(p) = owning_part(input, iface.feature_a) {
+            blocked.insert(p);
+        }
+        if let Some(p) = owning_part(input, iface.feature_b) {
+            blocked.insert(p);
+        }
+    }
+    for mesh in &input.gear_meshes {
+        if let Some(p) = owning_part(input, mesh.driver) {
+            blocked.insert(p);
+        }
+        if let Some(p) = owning_part(input, mesh.driven) {
+            blocked.insert(p);
+        }
+    }
+
+    let eligible_part = |idx: usize| -> bool {
+        let part = &input.parts[idx];
+        part.kind == DraftPartKind::RigidBody
+            && part.physics.len() == 1
+            && part.physics.contains(&PhysicsDomain::Mechanics)
+            && part.initial.is_some()
+            && !part.materials.is_empty()
+            && geometry_volume_m3(&part.geometry).is_some()
+            && principal_inertia_per_mass(&part.geometry).is_some()
+            && !blocked.contains(&idx)
+    };
+
+    // Build undirected adjacency across joints touching any part.
+    let mut adj: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for joint in &input.joints {
+        let child = entity_to_part.get(&joint.child).copied();
+        let parent = entity_to_part.get(&joint.parent).copied();
+        if let Some(c) = child {
+            adj.entry(c).or_default();
+            if let Some(p) = parent {
+                adj.entry(p).or_default().insert(c);
+                adj.entry(c).or_default().insert(p);
+            }
+        }
+    }
+
+    let mut visited: BTreeSet<usize> = BTreeSet::new();
+    let mut selections = Vec::new();
+    for start in 0..input.parts.len() {
+        if visited.contains(&start) || !adj.contains_key(&start) {
+            continue;
+        }
+        let mut stack = vec![start];
+        let mut comp: BTreeSet<usize> = BTreeSet::new();
+        while let Some(u) = stack.pop() {
+            if !visited.insert(u) {
+                continue;
+            }
+            comp.insert(u);
+            if let Some(neighbors) = adj.get(&u) {
+                for &v in neighbors {
+                    if !visited.contains(&v) {
+                        stack.push(v);
+                    }
+                }
+            }
+        }
+        if comp.len() < 2 || !comp.iter().all(|&idx| eligible_part(idx)) {
+            continue;
+        }
+
+        // Gather every joint touching any part in `comp` and verify rooted tree topology.
+        let mut child_joint: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut valid_tree = true;
+        let mut rotational_count = 0usize;
+        for (jidx, joint) in input.joints.iter().enumerate() {
+            let c_in = entity_to_part
+                .get(&joint.child)
+                .copied()
+                .filter(|idx| comp.contains(idx));
+            let p_part = entity_to_part.get(&joint.parent).copied();
+            let p_in = p_part.filter(|idx| comp.contains(idx));
+            if c_in.is_none() && p_in.is_none() {
+                continue;
+            }
+            let Some(child_idx) = c_in else {
+                valid_tree = false;
+                break;
+            };
+            if joint.parent != input.root && p_in.is_none() {
+                valid_tree = false;
+                break;
+            }
+            if joint.spring.is_some() || child_joint.insert(child_idx, jidx).is_some() {
+                valid_tree = false;
+                break;
+            }
+            if matches!(joint.kind, JointKind::Revolute | JointKind::Helical) {
+                rotational_count += 1;
+            }
+        }
+        if !valid_tree || child_joint.len() != comp.len() || rotational_count < 2 {
+            continue;
+        }
+
+        // Verify reachability from `input.root` (rejects directed cycles).
+        if topological_tree_order(input, &comp, &entity_to_part, &child_joint).is_none() {
+            continue;
+        }
+
+        let parts: Vec<usize> = comp.into_iter().collect();
+        let sources: Vec<usize> = input
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, src)| match &src.target {
+                SourceTarget::Port { entity, port } => {
+                    JOINT_EFFORT_PORTS.contains(&port.as_str())
+                        && slot(input, &parts, *entity).is_some()
+                }
+                SourceTarget::Parameter(_) => false,
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        selections.push(GroupSelection {
+            parts,
+            interfaces: Vec::new(),
+            sources,
+        });
+    }
+    Ok(selections)
+}
+
+fn topological_tree_order(
+    input: &fs_scenario::assembly::draft::DraftAssemblyInput,
+    comp: &BTreeSet<usize>,
+    entity_to_part: &BTreeMap<EntityId, usize>,
+    child_joint: &BTreeMap<usize, usize>,
+) -> Option<Vec<(usize, Option<usize>, usize)>> {
+    let mut children_of: BTreeMap<Option<usize>, Vec<(usize, usize)>> = BTreeMap::new();
+    for &part_idx in comp {
+        let jidx = *child_joint.get(&part_idx)?;
+        let joint = &input.joints[jidx];
+        let parent_part = if joint.parent == input.root {
+            None
+        } else {
+            let p = *entity_to_part.get(&joint.parent)?;
+            if !comp.contains(&p) {
+                return None;
+            }
+            Some(p)
+        };
+        children_of
+            .entry(parent_part)
+            .or_default()
+            .push((part_idx, jidx));
+    }
+    let mut order: Vec<(usize, Option<usize>, usize)> = Vec::with_capacity(comp.len());
+    let mut part_to_link: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut queue: std::collections::VecDeque<(usize, Option<usize>, usize)> =
+        std::collections::VecDeque::new();
+    for &(root_part, jidx) in children_of.get(&None)? {
+        queue.push_back((root_part, None, jidx));
+    }
+    while let Some((part_idx, parent_link, jidx)) = queue.pop_front() {
+        let link_idx = order.len();
+        if part_to_link.insert(part_idx, link_idx).is_some() {
+            return None;
+        }
+        order.push((part_idx, parent_link, jidx));
+        if let Some(kids) = children_of.get(&Some(part_idx)) {
+            for &(kid_part, kid_jidx) in kids {
+                queue.push_back((kid_part, Some(link_idx), kid_jidx));
+            }
+        }
+    }
+    (order.len() == comp.len()).then_some(order)
+}
+
+/// Lower one selected articulated multi-body tree into a single
+/// [`ArticulatedTreeComponent`] node registered with [`PortTangent`].
+#[allow(clippy::too_many_lines)]
+pub(crate) fn lower_articulated_tree(
+    ctx: &GroupLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredGroupOutput, LoweringError> {
+    let input = ctx.draft.input();
+    let parts = &ctx.selection.parts;
+    if parts.is_empty() {
+        return Err(Scoped::new("group", ARTICULATED_TREE_GROUP).invalid("empty selection"));
+    }
+
+    let mut entity_to_part: BTreeMap<EntityId, usize> = BTreeMap::new();
+    for (idx, part) in input.parts.iter().enumerate() {
+        entity_to_part.insert(part.entity, idx);
+    }
+    let comp: BTreeSet<usize> = parts.iter().copied().collect();
+    let mut child_joint: BTreeMap<usize, usize> = BTreeMap::new();
+    for (jidx, joint) in input.joints.iter().enumerate() {
+        if let Some(&child_idx) = entity_to_part.get(&joint.child)
+            && comp.contains(&child_idx)
+        {
+            if child_joint.insert(child_idx, jidx).is_some() {
+                return Err(Scoped::new("joint", &joint.name)
+                    .invalid("part already has an incoming articulated joint"));
+            }
+        }
+    }
+    let topo =
+        topological_tree_order(input, &comp, &entity_to_part, &child_joint).ok_or_else(|| {
+            Scoped::new("group", ARTICULATED_TREE_GROUP).invalid("selection is not a rooted tree")
+        })?;
+
+    let root_part_name = &input.parts[topo[0].0].name;
+    let node_name = format!("{ARTICULATED_TREE}.{root_part_name}");
+
+    let mut part_outputs: BTreeMap<usize, crate::lowering::LoweredPartOutput> = BTreeMap::new();
+    let mut link_specs = Vec::with_capacity(topo.len());
+    let mut link_entities = Vec::with_capacity(topo.len());
+    let mut link_joint_kinds = Vec::with_capacity(topo.len());
+    let mut entity_to_link: BTreeMap<EntityId, usize> = BTreeMap::new();
+
+    for (link_idx, &(part_idx, parent_link, jidx)) in topo.iter().enumerate() {
+        let part = &input.parts[part_idx];
+        let joint = &input.joints[jidx];
+        let mut p_scope = Scoped::new("part", &part.name);
+        for (axis, g) in input.environment.base.gravity.iter().enumerate() {
+            p_scope.declare_on("environment", &format!("base.gravity[{axis}]"), *g);
+        }
+        let props = mass_properties(ctx, &mut p_scope, part)?;
+        let initial = part
+            .initial
+            .as_ref()
+            .ok_or_else(|| p_scope.invalid("an articulated link declares its initial state"))?;
+        for (axis, value) in initial.position.iter().enumerate() {
+            p_scope.declare(&format!("initial.position[{axis}]"), *value);
+        }
+        for (axis, value) in initial.orientation.into_iter().enumerate() {
+            p_scope.declare(
+                &format!("initial.orientation[{axis}]"),
+                QtyAny::dimensionless(value),
+            );
+        }
+        for (axis, value) in initial.linear_velocity.iter().enumerate() {
+            p_scope.declare(&format!("initial.linear_velocity[{axis}]"), *value);
+        }
+        for (axis, value) in initial.angular_velocity.iter().enumerate() {
+            p_scope.declare(&format!("initial.angular_velocity[{axis}]"), *value);
+        }
+        let ip = props.principal_inertia_body();
+
+        let mut j_scope = Scoped::new("joint", &joint.name);
+        for (axis, value) in joint.axis.into_iter().enumerate() {
+            j_scope.declare(&format!("axis[{axis}]"), QtyAny::dimensionless(value));
+        }
+        let (joint_spec, coord_dims, damp_dims, stiff_dims) = match joint.kind {
+            JointKind::Fixed => (
+                ArticulatedJointSpec::Fixed,
+                Dims::NONE,
+                TORSIONAL_DAMPING_DIMS,
+                TORSIONAL_STIFFNESS_DIMS,
+            ),
+            JointKind::Revolute => (
+                ArticulatedJointSpec::Revolute { axis: joint.axis },
+                Dims::NONE,
+                TORSIONAL_DAMPING_DIMS,
+                TORSIONAL_STIFFNESS_DIMS,
+            ),
+            JointKind::Prismatic => (
+                ArticulatedJointSpec::Prismatic { axis: joint.axis },
+                LENGTH_DIMS,
+                DAMPING_DIMS,
+                STIFFNESS_DIMS,
+            ),
+            JointKind::Helical => {
+                let pitch_qty = joint
+                    .pitch
+                    .ok_or_else(|| j_scope.invalid("helical joint requires `:pitch`"))?;
+                if pitch_qty.dims != LENGTH_DIMS {
+                    return Err(j_scope.invalid("helical joint pitch must have length dimensions"));
+                }
+                j_scope.declare("pitch", pitch_qty);
+                (
+                    ArticulatedJointSpec::Helical {
+                        axis: joint.axis,
+                        pitch: pitch_qty.value,
+                    },
+                    Dims::NONE,
+                    TORSIONAL_DAMPING_DIMS,
+                    TORSIONAL_STIFFNESS_DIMS,
+                )
+            }
+        };
+
+        let damping = if let Some(q) = joint.damping {
+            if q.dims != damp_dims {
+                return Err(j_scope.invalid("joint damping has mismatched SI dimensions"));
+            }
+            j_scope.declare("damping", q);
+            q.value
+        } else {
+            0.0
+        };
+        let stiffness = if let Some(q) = joint.stiffness {
+            if q.dims != stiff_dims {
+                return Err(j_scope.invalid("joint stiffness has mismatched SI dimensions"));
+            }
+            j_scope.declare("stiffness", q);
+            q.value
+        } else {
+            0.0
+        };
+        let spring_ref = if let Some(q) = joint.rest {
+            if q.dims != coord_dims {
+                return Err(j_scope.invalid("joint rest coordinate has mismatched SI dimensions"));
+            }
+            j_scope.declare("rest", q);
+            q.value
+        } else {
+            0.0
+        };
+        let (position_limits, limit_compliance) = if let Some(lim) = &joint.limits {
+            if joint.kind == JointKind::Fixed {
+                return Err(j_scope.invalid("fixed joint cannot declare travel limits"));
+            }
+            if lim.lower.dims != coord_dims || lim.upper.dims != coord_dims {
+                return Err(j_scope.invalid("joint limits have mismatched SI dimensions"));
+            }
+            if !lim.lower.value.is_finite()
+                || !lim.upper.value.is_finite()
+                || lim.lower.value > lim.upper.value
+            {
+                return Err(j_scope.invalid("joint limits must satisfy finite lower <= upper"));
+            }
+            j_scope.declare("limits.lower", lim.lower);
+            j_scope.declare("limits.upper", lim.upper);
+            (
+                Some((lim.lower.value, lim.upper.value)),
+                Some(DEFAULT_LIMIT_COMPLIANCE),
+            )
+        } else {
+            (None, None)
+        };
+
+        let (_, joint_params) = j_scope.r.finish();
+        graph.consume_joint(
+            jidx,
+            &joint.name,
+            ARTICULATED_TREE_GROUP,
+            LoweredJointOutput {
+                created_nodes: vec![node_name.clone()],
+                parameter_sources: joint_params,
+            },
+        )?;
+
+        part_outputs.insert(part_idx, p_scope.part(&node_name));
+        link_specs.push(ArticulatedLinkSpec {
+            name: part.name.clone(),
+            parent: parent_link,
+            joint: joint_spec,
+            mass_kg: props.mass(),
+            principal_inertia_com: [ip.x, ip.y, ip.z],
+            initial_position_world: initial.position.map(|q| q.value),
+            initial_orientation_wxyz: initial.orientation,
+            initial_linear_velocity_world: initial.linear_velocity.map(|q| q.value),
+            initial_angular_velocity_world: initial.angular_velocity.map(|q| q.value),
+            position_limits,
+            limit_compliance,
+            damping,
+            stiffness,
+            spring_ref,
+            armature: 0.0,
+        });
+        link_entities.push(part.entity);
+        link_joint_kinds.push(joint.kind);
+        entity_to_link.insert(part.entity, link_idx);
+    }
+
+    let (model, qpos, qvel) = build_tree_from_link_specs(&link_specs).map_err(|err| {
+        Scoped::new("group", ARTICULATED_TREE_GROUP).invalid(format!("model build: {err}"))
+    })?;
+    let gravity_xyz = input.environment.base.gravity.map(|g| g.value);
+    let config = config_from_gravity_xyz(gravity_xyz);
+    let base = config.base;
+    let component = ArticulatedTreeComponent::new(Arc::clone(&model), config).map_err(|err| {
+        Scoped::new("group", ARTICULATED_TREE_GROUP).invalid(format!("component build: {err}"))
+    })?;
+    let state = component.state_from(qpos, qvel).map_err(|err| {
+        Scoped::new("group", ARTICULATED_TREE_GROUP).invalid(format!("initial state: {err}"))
+    })?;
+
+    let node = graph.add_with_tangent(&node_name, Some(link_entities[0]), component, state)?;
+    for &entity in &link_entities[1..] {
+        graph.entity_nodes.entry(entity).or_default().push(node);
+    }
+
+    // Collect effort sources targeting any link in this tree.
+    let mut joint_programs: Vec<Vec<LoadProgram>> = (0..topo.len()).map(|_| Vec::new()).collect();
+    let mut out = LoweredGroupOutput::default();
+    for &pidx in parts {
+        if let Some(po) = part_outputs.remove(&pidx) {
+            out.parts.push(po);
+        }
+    }
+    for &sidx in &ctx.selection.sources {
+        let source = &input.sources[sidx];
+        let mut s_scope = Scoped::new("source", &source.name);
+        let SourceTarget::Port { entity, port } = &source.target else {
+            return Err(s_scope.invalid("articulated joint source must target a link port"));
+        };
+        let Some(&link_idx) = entity_to_link.get(entity) else {
+            return Err(s_scope.invalid("source targets entity outside articulated tree"));
+        };
+        let expected_kind = match link_joint_kinds[link_idx] {
+            JointKind::Fixed => {
+                return Err(s_scope.invalid("cannot apply effort source to a fixed joint"));
+            }
+            JointKind::Revolute | JointKind::Helical => {
+                if port == "force" {
+                    return Err(s_scope.invalid("rotational joint accepts `effort` or `torque`"));
+                }
+                PortKind::RotationalTorqueAngularVelocity
+            }
+            JointKind::Prismatic => {
+                if port == "torque" {
+                    return Err(s_scope.invalid("prismatic joint accepts `effort` or `force`"));
+                }
+                PortKind::MechanicalForceVelocity
+            }
+        };
+        let dims = record_time_history_provenance(&s_scope.item, &source.history, &mut s_scope.r);
+        if dims != expected_kind.canonical_effort_dimensions() {
+            return Err(s_scope.invalid("joint effort source has mismatched SI dimensions"));
+        }
+        let waveform = time_history_to_waveform(&s_scope.item, &source.history)?;
+        let program = graph
+            .take_constant_source_binding(&source.name)
+            .map_or_else(|| LoadProgram::Authored(waveform), LoadProgram::Bound);
+        joint_programs[link_idx].push(program);
+        out.sources.push(SourceLoweringReceipt {
+            source_name: source.name.clone(),
+            target_description: format!("{}.{port}", entity.token()),
+            created_nodes: vec![node_name.clone()],
+            parameter_sources: s_scope.r.finish().1,
+        });
+    }
+
+    // Bind joint effort ports and expose each link's effort port.
+    for (link_idx, programs) in joint_programs.into_iter().enumerate() {
+        if link_joint_kinds[link_idx] == JointKind::Fixed {
+            continue;
+        }
+        let port = graph.port(node, &format!("joint_{link_idx}"))?;
+        graph.expose_port(link_entities[link_idx], "effort", port);
+        if programs.is_empty() {
+            graph.bind_zero_boundary(port);
+        } else {
+            let mut events: Vec<f64> = programs
+                .iter()
+                .flat_map(LoadProgram::event_times_s)
+                .collect();
+            events.sort_by(f64::total_cmp);
+            events.dedup();
+            let hold = move |t_s: f64, dt_s: f64, buf: &mut [f64]| {
+                buf[0] = programs.iter().map(|p| p.mean(t_s, dt_s)).sum();
+            };
+            graph
+                .builder_mut()
+                .scheduled_boundary(port, Box::new(hold), events)?;
+        }
+    }
+
+    // Route passive joint dissipation heat to the ambient sink and expose ports.
+    let ambient_k = input.environment.base.ambient_temperature.value;
+    let heat_port = graph.port(node, "heat")?;
+    graph.expose_port(link_entities[0], "heat", heat_port);
+    let sink = Some(unallocated(ambient_k)?);
+    graph.add_heat_route(
+        heat_port,
+        Vec::new(),
+        sink,
+        RouteTemperature::SinkEquivalent,
+    );
+    if let Ok(qpos_port) = graph.port(node, "qpos") {
+        graph.expose_port(link_entities[0], "qpos", qpos_port);
+    }
+    if let Ok(qvel_port) = graph.port(node, "qvel") {
+        graph.expose_port(link_entities[0], "qvel", qvel_port);
+    }
+
+    // Register `Observed::Body` probes for every link in the tree.
+    for (link_idx, &entity) in link_entities.iter().enumerate() {
+        let obs_model = Arc::clone(&model);
+        let read = move |system: &System| {
+            let st = system.state::<ArticulatedTreeState>(node)?;
+            let (velocity_m_s, angular_velocity_rad_s) =
+                link_world_velocities(&obs_model, base, st, link_idx)?;
+            Some(Observed::Body {
+                velocity_m_s,
+                angular_velocity_rad_s,
+            })
+        };
+        graph.observers.insert(entity, Box::new(read));
+    }
+
+    Ok(out)
 }
 
 #[cfg(test)]

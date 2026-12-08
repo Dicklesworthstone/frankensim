@@ -3,13 +3,18 @@
 
 use std::alloc::{GlobalAlloc, Layout, System as SystemAllocator};
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_fsim::{PackCatalog, admit_assembly_source};
 use fs_ports::PortKind;
 use fs_runtime::{AssemblyRuntime, InputBinding, InputDescriptor, ProbeBinding, ProbeDescriptor};
+use fs_scenario::assembly::draft::StepPolicy;
 use fs_system::elements::{ControlledSource, Mass, Motion, SourceAccount};
-use fs_system::{NodeId, System, SystemBuilder};
+use fs_system::{LoweringRegistry, NodeId, System, SystemBuilder};
 
 struct Counting;
 // `const`-initialized thread-local cells compile to native TLS without lazy
@@ -209,4 +214,317 @@ fn thermocouple_lag_hot_path_zero_alloc() {
     assert_eq!(stop_counting(), 0);
     assert_eq!(frames, rendered.len());
     assert!(rendered[7] > rendered[0]);
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+struct GalleryCase {
+    name: &'static str,
+    fsim_rel: &'static str,
+    packs_rel: &'static [&'static str],
+    warmup_steps: usize,
+    measured_steps: usize,
+}
+
+fn measure_gallery_case(root: &Path, case: &GalleryCase) -> (usize, usize) {
+    let fsim_bytes = std::fs::read(root.join(case.fsim_rel))
+        .unwrap_or_else(|e| panic!("read {}: {e}", case.fsim_rel));
+    let pack_bufs: Vec<Vec<u8>> = case
+        .packs_rel
+        .iter()
+        .map(|rel| std::fs::read(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}")))
+        .collect();
+    let pack_slices: Vec<&[u8]> = pack_bufs.iter().map(Vec::as_slice).collect();
+    let catalog = PackCatalog::from_raw_bytes(&pack_slices)
+        .unwrap_or_else(|e| panic!("{}: pack catalog: {}", case.name, e.what));
+    let admitted = admit_assembly_source(&fsim_bytes, &catalog)
+        .unwrap_or_else(|e| panic!("{}: admit: {}: {}", case.name, e.code, e.what));
+    let mut reg = LoweringRegistry::with_kernel_defaults().with_precision(admitted.precision);
+    fs_system::lowering::owners::register_owner_defaults(&mut reg);
+    let mut lowered = reg
+        .lower(&admitted.draft, &admitted.card_store)
+        .unwrap_or_else(|e| panic!("{}: lower: {e}", case.name));
+    let StepPolicy::Fixed { dt } = admitted.draft.input().time_plan.step_policy else {
+        panic!("{}: expected fixed step policy", case.name);
+    };
+    let dt_s = dt.value;
+    let pool = ArenaPool::new(ArenaConfig::default());
+    let gate = CancelGate::new_clock_free();
+    let mut warm_allocs = 0usize;
+    pool.scope(|arena| {
+        let cx = Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: admitted.seed,
+                kernel_id: 151,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        );
+        for s in 0..case.warmup_steps {
+            lowered
+                .system
+                .step(dt_s, &cx)
+                .unwrap_or_else(|e| panic!("{}: warmup step {s}: {e}", case.name));
+        }
+        start_counting();
+        for s in 0..case.measured_steps {
+            lowered
+                .system
+                .step(dt_s, &cx)
+                .unwrap_or_else(|e| panic!("{}: measured step {s}: {e}", case.name));
+        }
+        warm_allocs = stop_counting();
+    });
+    (warm_allocs, case.measured_steps)
+}
+
+#[test]
+fn tracked_gallery_assemblies_allocate_zero_bytes_per_warm_step() {
+    const STEEL: &str = "examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk";
+    const ALUM: &str = "examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk";
+    const SENS: &str = "examples/assemblies/packs/aluminum-pure-nbs-c447-sensible-heat.fsmcdpk";
+    const PG50: &str = "examples/assemblies/packs/dowfrost-pg50-40-60c.fsmcdpk";
+    const ATKINS: &str = "examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk";
+    const N2: &str = "examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk";
+    const KATS: &str = "examples/assemblies/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk";
+    const RUBBER: &str = "examples/assemblies/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk";
+    const MYLAR: &str = "crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk";
+    const HICKORY: &str = "crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk";
+    const A36: &str = "examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk";
+    const ROPE: &str = "examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk";
+    const OIL: &str = "examples/assemblies/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk";
+    const BOUGOFFA: &str = "examples/assemblies/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk";
+    const NICKEL: &str = "examples/system/nickel200/nickel-200-annealed.fsmcdpk";
+    const STEEL316: &str = "examples/system/steel316/stainless-316-nasa.fsmcdpk";
+    const WATER: &str = "examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk";
+    const AL2024: &str = "examples/assemblies/packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk";
+
+    let mut cases = vec![
+        GalleryCase {
+            name: "forced_oscillator",
+            fsim_rel: "examples/assemblies/forced_oscillator.fsim",
+            packs_rel: &[STEEL],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "two_body_conduction",
+            fsim_rel: "examples/assemblies/two_body_conduction.fsim",
+            packs_rel: &[ALUM, ATKINS],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "thermo_mech_slider",
+            fsim_rel: "examples/assemblies/thermo_mech_slider.fsim",
+            packs_rel: &[STEEL],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "shear_film_pair",
+            fsim_rel: "examples/assemblies/shear_film_pair.fsim",
+            packs_rel: &[SENS, PG50],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "two_mass_chain",
+            fsim_rel: "examples/assemblies/two_mass_chain.fsim",
+            packs_rel: &[STEEL],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "gas_piston",
+            fsim_rel: "examples/assemblies/gas_piston.fsim",
+            packs_rel: &[STEEL, N2],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "gas_piston_double_acting",
+            fsim_rel: "examples/assemblies/gas_piston_double_acting.fsim",
+            packs_rel: &[STEEL, N2],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "gas_pressure_regulator",
+            fsim_rel: "examples/assemblies/gas_pressure_regulator.fsim",
+            packs_rel: &[N2],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "block_on_belt",
+            fsim_rel: "examples/assemblies/block_on_belt.fsim",
+            packs_rel: &[STEEL, KATS],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "rubber_mount_creep_288k",
+            fsim_rel: "examples/assemblies/rubber_mount_creep_288k.fsim",
+            packs_rel: &[STEEL, SENS, RUBBER],
+            warmup_steps: 1,
+            measured_steps: 1,
+        },
+        GalleryCase {
+            name: "rubber_mount_creep_298k",
+            fsim_rel: "examples/assemblies/rubber_mount_creep_298k.fsim",
+            packs_rel: &[STEEL, SENS, RUBBER],
+            warmup_steps: 1,
+            measured_steps: 1,
+        },
+        GalleryCase {
+            name: "servo_mass",
+            fsim_rel: "examples/assemblies/servo_mass.fsim",
+            packs_rel: &[STEEL],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "thermostat_pair",
+            fsim_rel: "examples/assemblies/thermostat_pair.fsim",
+            packs_rel: &[ALUM, ATKINS],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "drum_strike",
+            fsim_rel: "examples/assemblies/drum_strike.fsim",
+            packs_rel: &[MYLAR, HICKORY, N2],
+            warmup_steps: 10,
+            measured_steps: 30,
+        },
+        GalleryCase {
+            name: "balance_hairspring",
+            fsim_rel: "examples/assemblies/balance_hairspring.fsim",
+            packs_rel: &[STEEL],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "elevator",
+            fsim_rel: "examples/assemblies/elevator.fsim",
+            packs_rel: &[A36, ROPE, KATS],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "pocket_watch_escapement",
+            fsim_rel: "examples/assemblies/pocket_watch_escapement.fsim",
+            packs_rel: &[STEEL, OIL, BOUGOFFA],
+            warmup_steps: 2,
+            measured_steps: 20,
+        },
+        GalleryCase {
+            name: "joule_heated_wire",
+            fsim_rel: "examples/assemblies/joule_heated_wire.fsim",
+            packs_rel: &[NICKEL],
+            warmup_steps: 2,
+            measured_steps: 10,
+        },
+        GalleryCase {
+            name: "sommerfeld_journal_bearing",
+            fsim_rel: "examples/assemblies/sommerfeld_journal_bearing.fsim",
+            packs_rel: &[ALUM, OIL],
+            warmup_steps: 2,
+            measured_steps: 10,
+        },
+        GalleryCase {
+            name: "eddy_current_brake",
+            fsim_rel: "examples/assemblies/eddy_current_brake.fsim",
+            packs_rel: &[NICKEL],
+            warmup_steps: 2,
+            measured_steps: 10,
+        },
+        GalleryCase {
+            name: "luikov_conjugate_plate",
+            fsim_rel: "examples/assemblies/luikov_conjugate_plate.fsim",
+            packs_rel: &[STEEL316],
+            warmup_steps: 2,
+            measured_steps: 10,
+        },
+        GalleryCase {
+            name: "neumann_stefan_melting_front",
+            fsim_rel: "examples/assemblies/neumann_stefan_melting_front.fsim",
+            packs_rel: &[WATER],
+            warmup_steps: 2,
+            measured_steps: 10,
+        },
+        GalleryCase {
+            name: "zener_thermoelastic_beam",
+            fsim_rel: "examples/assemblies/zener_thermoelastic_beam.fsim",
+            packs_rel: &[AL2024],
+            warmup_steps: 2,
+            measured_steps: 10,
+        },
+    ];
+    #[cfg(feature = "conduction-slices")]
+    {
+        cases.push(GalleryCase {
+            name: "nonmatching_thermal_pair",
+            fsim_rel: "examples/assemblies/nonmatching_thermal_pair.fsim",
+            packs_rel: &[ALUM, ATKINS],
+            warmup_steps: 2,
+            measured_steps: 10,
+        });
+        cases.push(GalleryCase {
+            name: "steel316_heated_bar",
+            fsim_rel: "examples/assemblies/steel316_heated_bar.fsim",
+            packs_rel: &[STEEL316],
+            warmup_steps: 1,
+            measured_steps: 4,
+        });
+    }
+    #[cfg(feature = "cht-slices")]
+    {
+        cases.push(GalleryCase {
+            name: "pires_fonseca_laminar_fin_cht",
+            fsim_rel: "examples/assemblies/pires_fonseca_laminar_fin_cht.fsim",
+            packs_rel: &[ALUM],
+            warmup_steps: 2,
+            measured_steps: 4,
+        });
+        cases.push(GalleryCase {
+            name: "turek_hron_fsi",
+            fsim_rel: "examples/assemblies/turek_hron_fsi.fsim",
+            packs_rel: &[WATER],
+            warmup_steps: 2,
+            measured_steps: 4,
+        });
+    }
+
+    let root = repo_root();
+    let mut failures = Vec::new();
+    for case in &cases {
+        let (allocs, steps) = measure_gallery_case(&root, case);
+        eprintln!(
+            "GALLERY_ALLOC {:<32} warm_allocs={:<6} steps={:<3} per_step={:.3}",
+            case.name,
+            allocs,
+            steps,
+            allocs as f64 / steps as f64
+        );
+        if allocs != 0 {
+            failures.push(format!("{}: {allocs} allocs over {steps} warm steps", case.name));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "gallery assemblies allocated on warm accepted steps:\n{}",
+        failures.join("\n")
+    );
 }

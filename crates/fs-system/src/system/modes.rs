@@ -22,12 +22,49 @@ use crate::diagnostics::{
     MonolithicConfig,
 };
 
+/// Minimum per-node `StageResidual` unknown count at which monolithic Newton--Krylov enables
+/// the alternating-sign Jacobian scale probe, matrix-free block-Jacobi right preconditioning,
+/// and field-scale roundoff tolerance (`frankensim-d0zx5`). Lumped / scalar stages (`<= 32`)
+/// keep their exact identity path and zero extra evaluations.
+const FIELD_PRECOND_MIN_UNKNOWNS: usize = 32;
+
+#[inline]
+fn dot_slice(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Overflow- and underflow-safe Euclidean norm for deterministic scale-invariant Krylov guards.
+#[inline]
+fn norm2_slice(a: &[f64]) -> f64 {
+    let mut max_abs = 0.0_f64;
+    for &x in a {
+        let ax = x.abs();
+        if !ax.is_finite() {
+            return f64::NAN;
+        }
+        if ax > max_abs {
+            max_abs = ax;
+        }
+    }
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+    let inv = 1.0 / max_abs;
+    let sum_sq: f64 = if inv.is_finite() {
+        a.iter().map(|&x| (x * inv) * (x * inv)).sum()
+    } else {
+        a.iter().map(|&x| (x / max_abs) * (x / max_abs)).sum()
+    };
+    max_abs * sum_sq.sqrt()
+}
+
 /// Per-block buffers retained across accepted steps and refused trials.
 #[derive(Default)]
 pub(super) struct MonolithicWork {
     z_offsets: Vec<usize>,
     x0: Vec<f64>,
     row_scale: Vec<f64>,
+    inv_diag: Vec<f64>,
     ref_x0: Vec<f64>,
     ref_scale: Vec<f64>,
     one_slope: Vec<Option<f64>>,
@@ -54,6 +91,18 @@ struct MonolithicScratch {
     plus_o: Vec<f64>,
     minus_o: Vec<f64>,
     grad: Vec<(usize, f64)>,
+    // Reusable buffers for matrix-free block-Jacobi PCG / BiCGSTAB right preconditioning.
+    pc_rhs: Vec<f64>,
+    pc_x: Vec<f64>,
+    pc_r: Vec<f64>,
+    pc_z: Vec<f64>,
+    pc_p: Vec<f64>,
+    pc_ap: Vec<f64>,
+    pc_rh: Vec<f64>,
+    pc_v: Vec<f64>,
+    pc_s: Vec<f64>,
+    pc_t: Vec<f64>,
+    pc_best: Vec<f64>,
     evals: u64,
     work_units: u64,
     last_linf: f64,
@@ -178,6 +227,7 @@ impl System {
             BlockSolveMode::FixedPointAitken => aitken_cfg.initial_relaxation,
             _ => iqn_cfg.fallback.initial_relaxation,
         };
+        self.controller_dirty = true;
         self.candidate_controller.blocks[block].begin_step(keep_history, init_omega);
 
         let eval_start = self.step_tracker.evaluations;
@@ -380,6 +430,7 @@ impl System {
             z_offsets,
             x0,
             row_scale,
+            inv_diag,
             ref_x0,
             ref_scale,
             one_slope: one_probe,
@@ -439,6 +490,13 @@ impl System {
         // Reserve even work not exercised by an initially converged stage, so
         // a later nonzero correction, scalar polish, or refinement pass needs
         // no new storage.
+        let max_nz = nodes
+            .iter()
+            .map(|&n| self.nodes[n].stage_unknowns())
+            .max()
+            .unwrap_or(0);
+        let has_field_node = max_nz > FIELD_PRECOND_MIN_UNKNOWNS;
+        let pc_cap = if has_field_node { max_nz } else { 0 };
         for (buffer, capacity) in [
             (&mut *ref_x0, total_dim),
             (&mut *ref_scale, total_dim),
@@ -449,6 +507,17 @@ impl System {
             (&mut scratch.minus_r, n_z),
             (&mut scratch.plus_o, max_out),
             (&mut scratch.minus_o, max_out),
+            (&mut scratch.pc_rhs, pc_cap),
+            (&mut scratch.pc_x, pc_cap),
+            (&mut scratch.pc_r, pc_cap),
+            (&mut scratch.pc_z, pc_cap),
+            (&mut scratch.pc_p, pc_cap),
+            (&mut scratch.pc_ap, pc_cap),
+            (&mut scratch.pc_rh, pc_cap),
+            (&mut scratch.pc_v, pc_cap),
+            (&mut scratch.pc_s, pc_cap),
+            (&mut scratch.pc_t, pc_cap),
+            (&mut scratch.pc_best, pc_cap),
         ] {
             buffer.clear();
             buffer.reserve(capacity);
@@ -465,11 +534,14 @@ impl System {
         }
         row_scale.resize(total_dim, 1.0);
         row_scale.fill(1.0);
+        inv_diag.resize(n_z, 1.0);
+        inv_diag.fill(1.0);
         one_probe.clear();
         one_outputs.resize(self.outputs.len(), 0.0);
         one_outputs.fill(0.0);
         r_tmp.clear();
         let mut base_ok = true;
+        let mut has_micro_field = false;
         for (pos, &node) in nodes.iter().enumerate() {
             let zr = z_offsets[pos]..z_offsets[pos + 1];
             let nz_node = zr.len();
@@ -495,6 +567,7 @@ impl System {
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
             let mut one_slope = None;
             ones.resize(nz_node, 1.0);
+            ones.fill(1.0);
             dr_probe.resize(nz_node, 0.0);
             dr_probe.fill(0.0);
             let do_probe = &mut one_outputs[out_r.clone()];
@@ -510,11 +583,17 @@ impl System {
             ) {
                 Ok(()) => {
                     for k in 0..nz_node {
-                        let slope = dr_probe[k].abs();
-                        let slope = if nz_node == 1 && slope > 0.0 {
-                            slope
+                        let raw_slope = dr_probe[k].abs();
+                        let slope = if nz_node == 1 && raw_slope > 0.0 {
+                            raw_slope
                         } else {
-                            slope.max(1.0)
+                            raw_slope.max(1.0)
+                        };
+                        inv_diag[zr.start + k] = if raw_slope.is_finite() && raw_slope > 0.0 {
+                            let inv = 1.0 / raw_slope;
+                            if inv.is_finite() { inv } else { 1.0 }
+                        } else {
+                            1.0
                         };
                         let s = slope * x0[zr.start + k].abs().max(1.0);
                         if s.is_finite() && s > 0.0 {
@@ -523,6 +602,89 @@ impl System {
                                 one_slope = Some(slope);
                             }
                         }
+                    }
+                    // For field-sized nodes (e.g. conduction bodies where K * 1 = 0 hides dt * K
+                    // inside `(C + dt K) * 1 = C * 1`), probe with dyadic Walsh-Hadamard bit-sign
+                    // vectors `w_b[k] = (-1)^((k >> b) & 1)` for `b in 0..ceil(log2(nz))` (capped
+                    // at 16 probes). For any stride `s >= 1` with `b = s.trailing_zeros() < 16`,
+                    // `w_b[k ± s] == -w_b[k]` for EVERY vertex `k` deterministically, and for any
+                    // unstructured graph up to 65536 DOFs every edge `(k, j)` flips on at least one
+                    // bit `b` — zero missed vertices on even-stride anisotropic thin slabs (zero
+                    // extra probes for nz <= 4096).
+                    if nz_node > FIELD_PRECOND_MIN_UNKNOWNS {
+                        let num_bits = (usize::BITS - (nz_node - 1).leading_zeros()).min(16);
+                        for v in &mut *dr_probe {
+                            *v = v.abs();
+                        }
+                        r_tmp.resize(nz_node, 0.0);
+                        d_out.resize(out_r.len(), 0.0);
+                        for bit in 0..num_bits {
+                            cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+                            let mask = 1_usize << bit;
+                            for (k, v) in ones.iter_mut().enumerate() {
+                                *v = if (k & mask) == 0 { 1.0 } else { -1.0 };
+                            }
+                            r_tmp.fill(0.0);
+                            d_out.fill(0.0);
+                            match self.nodes[node].stage_jvp_z(
+                                self.accepted[node].as_ref(),
+                                dt_s,
+                                &self.inputs[inp_r.clone()],
+                                &x0[zr.clone()],
+                                ones,
+                                r_tmp,
+                                d_out,
+                                cx,
+                            ) {
+                                Ok(()) => {
+                                    for k in 0..nz_node {
+                                        let probe_abs = r_tmp[k].abs();
+                                        // On the axis-flipping bit `b`, `(C + dt K) * w_b ≈ C + 2 dt K_kk`,
+                                        // so `0.5 * |J * w_b|` tracks the true diagonal entry closely.
+                                        let diag_est = dr_probe[k].max(0.5 * probe_abs);
+                                        if diag_est.is_finite() {
+                                            dr_probe[k] = diag_est;
+                                        }
+                                    }
+                                }
+                                Err(_) if cx.checkpoint().is_err() => {
+                                    return Err(SystemError::Cancelled);
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let max_diag = dr_probe
+                            .iter()
+                            .copied()
+                            .filter(|v| v.is_finite())
+                            .fold(0.0_f64, f64::max);
+                        // Preserve the unit floor for O(1)+ operators, while allowing uniformly
+                        // micro-scale operators (`max_diag < 1.0`, e.g. MEMS / 1e-36 scaling)
+                        // to scale their residuals to O(1) instead of exiting at iteration 0.
+                        let slope_floor = if max_diag > 0.0 && max_diag < 1.0 {
+                            has_micro_field = true;
+                            (max_diag * 1.0e-6).max(f64::MIN_POSITIVE)
+                        } else {
+                            1.0
+                        };
+                        for (k, &diag_est) in dr_probe.iter().enumerate() {
+                            if diag_est.is_finite() && diag_est > 0.0 {
+                                let inv = 1.0 / diag_est;
+                                if inv.is_finite() {
+                                    inv_diag[zr.start + k] = inv;
+                                }
+                            }
+                            let row_slope = (2.0 * diag_est).max(slope_floor);
+                            let s = row_slope * x0[zr.start + k].abs().max(1.0);
+                            if s.is_finite() && s > 0.0 {
+                                if max_diag > 0.0 && max_diag < 1.0 {
+                                    row_scale[zr.start + k] = s;
+                                } else if s > row_scale[zr.start + k] {
+                                    row_scale[zr.start + k] = s;
+                                }
+                            }
+                        }
+                        ones.fill(1.0);
                     }
                 }
                 Err(_) if cx.checkpoint().is_err() => return Err(SystemError::Cancelled),
@@ -549,15 +711,22 @@ impl System {
             0.0
         };
         for (row, &index) in unknowns.iter().enumerate() {
-            let mut s = x0[n_z + row].abs().max(1.0);
+            let mut s_raw = x0[n_z + row].abs();
             if base_ok {
-                s = s
+                s_raw = s_raw
                     .max(work.group_scale[self.input_group[index]])
                     .max(u_rounding[row]);
                 if self.input_is_energy_rate[index] {
-                    s = s.max(power_scale);
+                    s_raw = s_raw.max(power_scale);
                 }
             }
+            // Match uniformly micro-scale field blocks (`max_diag < 1`) so energy-rate / flux
+            // interface wires are not masked beneath the default `1.0` floor.
+            let s = if has_micro_field && s_raw > 0.0 && s_raw < 1.0 {
+                s_raw.max(f64::MIN_POSITIVE)
+            } else {
+                s_raw.max(1.0)
+            };
             if s.is_finite() && s > 0.0 {
                 row_scale[n_z + row] = s;
             }
@@ -599,6 +768,7 @@ impl System {
             unknowns: &'a [usize],
             z_offsets: &'a [usize],
             row_scale: &'a [f64],
+            inv_diag: &'a [f64],
             n_z: usize,
             dt_s: f64,
             base_evals: u64,
@@ -751,15 +921,20 @@ impl System {
                     }
 
                     // 2. Exact central directional derivative along du_local (when nonzero).
-                    let mut du_norm2 = 0.0_f64;
+                    // Use max-scaled Euclidean norm so |du| > 1e154 never overflows eps to 0
+                    // and |du| < 1e-154 never underflows du_norm2 to 0.
+                    let mut du_max = 0.0_f64;
                     let mut u_scale = 1.0_f64;
                     for (row, &index) in self.unknowns.iter().enumerate() {
                         if inp_r.contains(&index) {
-                            du_norm2 += du[row] * du[row];
+                            let ad = du[row].abs();
+                            if ad > du_max || !ad.is_finite() {
+                                du_max = ad;
+                            }
                             u_scale = u_scale.max(u[row].abs());
                         }
                     }
-                    if du_norm2 > 0.0 {
+                    if du_max.is_finite() && du_max > 0.0 {
                         if nz_node == 0 && self.system.nodes[node].has_tangent() {
                             // Exact algebraic PortTangent::jvp (avoids FD cancellation).
                             self.charge(inp_r.len().max(1) as u64)?;
@@ -789,8 +964,24 @@ impl System {
                             }
                             continue;
                         }
-                        let du_norm = du_norm2.sqrt();
-                        let mut eps = 1.0e-6 * u_scale / du_norm;
+                        let inv_du = 1.0 / du_max;
+                        let mut du_scaled_sq = 0.0_f64;
+                        for (row, &index) in self.unknowns.iter().enumerate() {
+                            if inp_r.contains(&index) {
+                                let s = if inv_du.is_finite() {
+                                    du[row] * inv_du
+                                } else {
+                                    du[row] / du_max
+                                };
+                                du_scaled_sq += s * s;
+                            }
+                        }
+                        let du_norm = du_max * du_scaled_sq.sqrt();
+                        let mut eps = if du_norm.is_finite() && du_norm > 0.0 {
+                            1.0e-6 * (u_scale / du_norm)
+                        } else {
+                            0.0
+                        };
                         // Keep temperature perturbations strictly positive.
                         for (row, &index) in self.unknowns.iter().enumerate() {
                             if inp_r.contains(&index) && self.system.input_is_temperature[index] {
@@ -899,25 +1090,541 @@ impl System {
                 }
                 Ok(())
             }
+
+            fn preconditioner_apply(
+                &self,
+                x: &[f64],
+                _outer_iteration: usize,
+                _inner_iteration: usize,
+                residual: &[f64],
+                output: &mut [f64],
+                cx: &Cx<'_>,
+            ) -> Result<(), SystemError> {
+                output.copy_from_slice(residual);
+                let has_field = self
+                    .z_offsets
+                    .windows(2)
+                    .any(|w| w[1] - w[0] > FIELD_PRECOND_MIN_UNKNOWNS);
+                if !has_field {
+                    return Ok(());
+                }
+                let u = &x[self.n_z..];
+                {
+                    let mut sc = self.scratch.borrow_mut();
+                    for (row, &index) in self.unknowns.iter().enumerate() {
+                        sc.inputs[index] = u[row];
+                    }
+                }
+                for (pos, &node) in self.nodes.iter().enumerate() {
+                    let zr = self.z_offsets[pos]..self.z_offsets[pos + 1];
+                    let nz = zr.len();
+                    if nz <= FIELD_PRECOND_MIN_UNKNOWNS {
+                        continue;
+                    }
+                    let inp_r = self.system.node_inputs(node);
+                    let out_len = self.system.node_outputs(node).len();
+                    let inv_d = &self.inv_diag[zr.clone()];
+                    let z_base = &x[zr.clone()];
+                    let old = self.system.accepted[node].as_ref();
+
+                    // Unscale right-hand side so the node block `A = dr/dz` retains its natural
+                    // symmetry (e.g. SPD `C + dt K` even across sharp temperature jumps in `row_scale`),
+                    // then normalize by `rhs_max` so inner dot products never overflow (> 1e154) or
+                    // underflow (< 1e-154) across extreme physical scales.
+                    let rhs_max = {
+                        let mut sc = self.scratch.borrow_mut();
+                        sc.pc_rhs.resize(nz, 0.0);
+                        let mut max_v = 0.0_f64;
+                        for k in 0..nz {
+                            let v = self.row_scale[zr.start + k] * residual[zr.start + k];
+                            if !v.is_finite() {
+                                max_v = f64::NAN;
+                                break;
+                            }
+                            sc.pc_rhs[k] = v;
+                            max_v = max_v.max(v.abs());
+                        }
+                        if max_v.is_finite() && max_v > 0.0 {
+                            let inv = 1.0 / max_v;
+                            if inv.is_finite() {
+                                for v in &mut sc.pc_rhs {
+                                    *v *= inv;
+                                }
+                            } else {
+                                for v in &mut sc.pc_rhs {
+                                    *v /= max_v;
+                                }
+                            }
+                        }
+                        max_v
+                    };
+                    if !rhs_max.is_finite() {
+                        continue;
+                    }
+                    if rhs_max == 0.0 {
+                        output[zr].fill(0.0);
+                        continue;
+                    }
+                    let rhs_norm2 = {
+                        let sc = self.scratch.borrow();
+                        dot_slice(&sc.pc_rhs, &sc.pc_rhs)
+                    };
+                    let rhs_norm = rhs_norm2.sqrt();
+                    let target_tol = 1.0e-6 * rhs_norm;
+
+                    // 1. Matrix-free diagonally preconditioned Conjugate Gradient (SPD path).
+                    let max_cg = (2 * nz).min(512);
+                    let mut cg_ok = true;
+                    let mut best_norm = rhs_norm;
+                    let mut have_best = false;
+                    {
+                        let mut sc = self.scratch.borrow_mut();
+                        sc.pc_x.resize(nz, 0.0);
+                        sc.pc_x.fill(0.0);
+                        sc.pc_r.resize(nz, 0.0);
+                        sc.pc_z.resize(nz, 0.0);
+                        sc.pc_p.resize(nz, 0.0);
+                        sc.pc_ap.resize(nz, 0.0);
+                        sc.pc_rh.resize(nz, 0.0);
+                        sc.pc_v.resize(nz, 0.0);
+                        sc.pc_best.resize(nz, 0.0);
+                        sc.plus_o.resize(out_len, 0.0);
+                        let MonolithicScratch {
+                            pc_rhs,
+                            pc_r,
+                            pc_z,
+                            pc_p,
+                            ..
+                        } = &mut **sc;
+                        pc_r.copy_from_slice(pc_rhs);
+                        for k in 0..nz {
+                            let zk = inv_d[k] * pc_r[k];
+                            pc_z[k] = zk;
+                            pc_p[k] = zk;
+                        }
+                    }
+                    let mut rz = {
+                        let sc = self.scratch.borrow();
+                        dot_slice(&sc.pc_r, &sc.pc_z)
+                    };
+                    if !(rz.is_finite() && rz > 0.0) {
+                        cg_ok = false;
+                    }
+                    for it in 0..max_cg {
+                        if !cg_ok {
+                            break;
+                        }
+                        cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+                        self.charge(nz as u64)?;
+                        let apply_res = {
+                            let mut sc = self.scratch.borrow_mut();
+                            let MonolithicScratch {
+                                inputs,
+                                pc_p,
+                                pc_ap,
+                                plus_o,
+                                ..
+                            } = &mut **sc;
+                            self.system.nodes[node].stage_jvp_z(
+                                old,
+                                self.dt_s,
+                                &inputs[inp_r.clone()],
+                                z_base,
+                                pc_p,
+                                pc_ap,
+                                &mut plus_o[..out_len],
+                                cx,
+                            )
+                        };
+                        if apply_res.is_err() {
+                            if cx.checkpoint().is_err() {
+                                return Err(SystemError::Cancelled);
+                            }
+                            cg_ok = false;
+                            break;
+                        }
+                        let mut sc = self.scratch.borrow_mut();
+                        let p_norm = norm2_slice(&sc.pc_p);
+                        let ap_norm = norm2_slice(&sc.pc_ap);
+                        // Zero-extra-matvec scale-invariant symmetry check comparing iter 0 & iter 1.
+                        if it == 0 {
+                            let MonolithicScratch {
+                                pc_p,
+                                pc_ap,
+                                pc_rh,
+                                pc_v,
+                                ..
+                            } = &mut **sc;
+                            pc_rh.copy_from_slice(pc_p);
+                            pc_v.copy_from_slice(pc_ap);
+                        } else if it == 1 {
+                            let lhs = dot_slice(&sc.pc_p, &sc.pc_v);
+                            let rhs_d = dot_slice(&sc.pc_rh, &sc.pc_ap);
+                            let p0_norm = norm2_slice(&sc.pc_rh);
+                            let ap0_norm = norm2_slice(&sc.pc_v);
+                            let sym_scale = (p_norm * ap0_norm).max(p0_norm * ap_norm);
+                            if !lhs.is_finite()
+                                || !rhs_d.is_finite()
+                                || (sym_scale.is_finite()
+                                    && sym_scale > 0.0
+                                    && (lhs - rhs_d).abs() > 1.0e-5 * sym_scale)
+                            {
+                                cg_ok = false;
+                                break;
+                            }
+                        }
+                        let pap = dot_slice(&sc.pc_p, &sc.pc_ap);
+                        if !(pap.is_finite()
+                            && p_norm.is_finite()
+                            && ap_norm.is_finite()
+                            && p_norm > 0.0
+                            && ap_norm > 0.0
+                            && pap > 1.0e-15 * p_norm * ap_norm)
+                        {
+                            cg_ok = false;
+                            break;
+                        }
+                        let alpha = rz / pap;
+                        if !alpha.is_finite() {
+                            cg_ok = false;
+                            break;
+                        }
+                        let MonolithicScratch {
+                            pc_x,
+                            pc_r,
+                            pc_z,
+                            pc_p,
+                            pc_ap,
+                            pc_best,
+                            ..
+                        } = &mut **sc;
+                        let mut r_n2 = 0.0_f64;
+                        let mut rz_new = 0.0_f64;
+                        for k in 0..nz {
+                            pc_x[k] += alpha * pc_p[k];
+                            let rk = pc_r[k] - alpha * pc_ap[k];
+                            pc_r[k] = rk;
+                            r_n2 += rk * rk;
+                            let zk = inv_d[k] * rk;
+                            pc_z[k] = zk;
+                            rz_new += rk * zk;
+                        }
+                        let r_norm = r_n2.sqrt();
+                        if !r_norm.is_finite() || r_norm > 1.0e6 * rhs_norm {
+                            cg_ok = false;
+                            break;
+                        }
+                        if r_norm < best_norm {
+                            best_norm = r_norm;
+                            pc_best.copy_from_slice(pc_x);
+                            have_best = true;
+                        }
+                        if r_norm <= target_tol {
+                            break;
+                        }
+                        if !(rz_new.is_finite() && rz_new > 0.0) {
+                            cg_ok = false;
+                            break;
+                        }
+                        let beta = rz_new / rz;
+                        if !beta.is_finite() {
+                            cg_ok = false;
+                            break;
+                        }
+                        for k in 0..nz {
+                            pc_p[k] = pc_z[k] + beta * pc_p[k];
+                        }
+                        rz = rz_new;
+                    }
+
+                    // 2. Right-Jacobi BiCGSTAB fallback for nonsymmetric or indefinite field blocks.
+                    if !cg_ok && best_norm > target_tol {
+                        let max_bicg = (nz / 2).clamp(64, 256);
+                        {
+                            let mut sc = self.scratch.borrow_mut();
+                            sc.pc_x.fill(0.0);
+                            sc.pc_s.resize(nz, 0.0);
+                            sc.pc_t.resize(nz, 0.0);
+                            let MonolithicScratch {
+                                pc_rhs,
+                                pc_r,
+                                pc_rh,
+                                pc_p,
+                                pc_v,
+                                ..
+                            } = &mut **sc;
+                            pc_r.copy_from_slice(pc_rhs);
+                            pc_rh.copy_from_slice(pc_rhs);
+                            pc_p.fill(0.0);
+                            pc_v.fill(0.0);
+                        }
+                        let mut rho_prev = 1.0_f64;
+                        let mut alpha = 1.0_f64;
+                        let mut omega = 1.0_f64;
+                        for _it in 0..max_bicg {
+                            cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+                            let rho = {
+                                let sc = self.scratch.borrow();
+                                dot_slice(&sc.pc_rh, &sc.pc_r)
+                            };
+                            if !(rho.is_finite() && rho.abs() > 1.0e-30 * rhs_norm2) {
+                                break;
+                            }
+                            let beta = (rho / rho_prev) * (alpha / omega);
+                            if !beta.is_finite() {
+                                break;
+                            }
+                            {
+                                let mut sc = self.scratch.borrow_mut();
+                                let MonolithicScratch {
+                                    pc_r,
+                                    pc_p,
+                                    pc_v,
+                                    pc_z,
+                                    ..
+                                } = &mut **sc;
+                                for k in 0..nz {
+                                    let pk = pc_r[k] + beta * (pc_p[k] - omega * pc_v[k]);
+                                    pc_p[k] = pk;
+                                    pc_z[k] = inv_d[k] * pk;
+                                }
+                            }
+                            self.charge(nz as u64)?;
+                            let ok1 = {
+                                let mut sc = self.scratch.borrow_mut();
+                                let MonolithicScratch {
+                                    inputs,
+                                    pc_z,
+                                    pc_v,
+                                    plus_o,
+                                    ..
+                                } = &mut **sc;
+                                self.system.nodes[node]
+                                    .stage_jvp_z(
+                                        old,
+                                        self.dt_s,
+                                        &inputs[inp_r.clone()],
+                                        z_base,
+                                        pc_z,
+                                        pc_v,
+                                        &mut plus_o[..out_len],
+                                        cx,
+                                    )
+                                    .is_ok()
+                            };
+                            if !ok1 {
+                                if cx.checkpoint().is_err() {
+                                    return Err(SystemError::Cancelled);
+                                }
+                                break;
+                            }
+                            let (rh_v, v_norm) = {
+                                let sc = self.scratch.borrow();
+                                (dot_slice(&sc.pc_rh, &sc.pc_v), norm2_slice(&sc.pc_v))
+                            };
+                            if !(rh_v.is_finite()
+                                && v_norm.is_finite()
+                                && v_norm > 0.0
+                                && rh_v.abs() > 1.0e-15 * rhs_norm * v_norm)
+                            {
+                                break;
+                            }
+                            alpha = rho / rh_v;
+                            if !alpha.is_finite() {
+                                break;
+                            }
+                            let s_norm = {
+                                let mut sc = self.scratch.borrow_mut();
+                                let MonolithicScratch {
+                                    pc_r,
+                                    pc_v,
+                                    pc_s,
+                                    pc_z,
+                                    pc_x,
+                                    pc_best,
+                                    ..
+                                } = &mut **sc;
+                                let mut sn2 = 0.0_f64;
+                                for k in 0..nz {
+                                    let sk = pc_r[k] - alpha * pc_v[k];
+                                    pc_s[k] = sk;
+                                    sn2 += sk * sk;
+                                }
+                                let sn = sn2.sqrt();
+                                if sn.is_finite() && sn < best_norm {
+                                    best_norm = sn;
+                                    for k in 0..nz {
+                                        pc_best[k] = pc_x[k] + alpha * pc_z[k];
+                                    }
+                                    have_best = true;
+                                }
+                                sn
+                            };
+                            if !s_norm.is_finite() || s_norm <= target_tol {
+                                break;
+                            }
+                            {
+                                let mut sc = self.scratch.borrow_mut();
+                                let MonolithicScratch { pc_s, pc_ap, .. } = &mut **sc;
+                                for k in 0..nz {
+                                    pc_ap[k] = inv_d[k] * pc_s[k];
+                                }
+                            }
+                            self.charge(nz as u64)?;
+                            let ok2 = {
+                                let mut sc = self.scratch.borrow_mut();
+                                let MonolithicScratch {
+                                    inputs,
+                                    pc_ap,
+                                    pc_t,
+                                    plus_o,
+                                    ..
+                                } = &mut **sc;
+                                self.system.nodes[node]
+                                    .stage_jvp_z(
+                                        old,
+                                        self.dt_s,
+                                        &inputs[inp_r.clone()],
+                                        z_base,
+                                        pc_ap,
+                                        pc_t,
+                                        &mut plus_o[..out_len],
+                                        cx,
+                                    )
+                                    .is_ok()
+                            };
+                            if !ok2 {
+                                if cx.checkpoint().is_err() {
+                                    return Err(SystemError::Cancelled);
+                                }
+                                break;
+                            }
+                            let (ts, tt, t_norm) = {
+                                let sc = self.scratch.borrow();
+                                (
+                                    dot_slice(&sc.pc_t, &sc.pc_s),
+                                    dot_slice(&sc.pc_t, &sc.pc_t),
+                                    norm2_slice(&sc.pc_t),
+                                )
+                            };
+                            if !(t_norm.is_finite() && t_norm > 0.0) {
+                                break;
+                            }
+                            omega = if tt.is_finite() && tt > 0.0 && ts.is_finite() {
+                                ts / tt
+                            } else {
+                                // Overflow- and subnormal-safe fallback when `dot(t, t)` or
+                                // `dot(t, s)` overflows (> 1e154) or underflows to 0 (< 1e-154).
+                                let sc = self.scratch.borrow();
+                                let inv_t = 1.0 / t_norm;
+                                let scaled_ts: f64 = if inv_t.is_finite() {
+                                    sc.pc_t
+                                        .iter()
+                                        .zip(&sc.pc_s)
+                                        .map(|(&ti, &si)| (ti * inv_t) * si)
+                                        .sum()
+                                } else {
+                                    sc.pc_t
+                                        .iter()
+                                        .zip(&sc.pc_s)
+                                        .map(|(&ti, &si)| (ti / t_norm) * si)
+                                        .sum()
+                                };
+                                scaled_ts / t_norm
+                            };
+                            if !(omega.is_finite()
+                                && omega != 0.0
+                                && (omega * t_norm).abs() > 1.0e-15 * s_norm)
+                            {
+                                break;
+                            }
+                            let r_norm = {
+                                let mut sc = self.scratch.borrow_mut();
+                                let MonolithicScratch {
+                                    pc_x,
+                                    pc_z,
+                                    pc_ap,
+                                    pc_s,
+                                    pc_t,
+                                    pc_r,
+                                    pc_best,
+                                    ..
+                                } = &mut **sc;
+                                let mut rn2 = 0.0_f64;
+                                for k in 0..nz {
+                                    pc_x[k] += alpha * pc_z[k] + omega * pc_ap[k];
+                                    let rk = pc_s[k] - omega * pc_t[k];
+                                    pc_r[k] = rk;
+                                    rn2 += rk * rk;
+                                }
+                                let rn = rn2.sqrt();
+                                if rn.is_finite() && rn < best_norm {
+                                    best_norm = rn;
+                                    pc_best.copy_from_slice(pc_x);
+                                    have_best = true;
+                                }
+                                rn
+                            };
+                            if !r_norm.is_finite() || r_norm <= target_tol {
+                                break;
+                            }
+                            rho_prev = rho;
+                        }
+                    }
+
+                    if have_best && best_norm < rhs_norm {
+                        let sc = self.scratch.borrow();
+                        if sc.pc_best.iter().all(|&v| (v * rhs_max).is_finite()) {
+                            for k in 0..nz {
+                                output[zr.start + k] = sc.pc_best[k] * rhs_max;
+                            }
+                        }
+                    }
+                }
+                // Match the field block's `A^{-1} D_r` right-preconditioning on interface rows:
+                // each row is `(u - target) / row_scale = 0`, whose diagonal is `1 / row_scale`.
+                // Scaling `output[n_z + row]` by `row_scale` restores unit diagonal and keeps
+                // FGMRES well-conditioned on high-power (MW/GW/1e80) coupled thermal blocks.
+                for row in 0..self.unknowns.len() {
+                    let idx = self.n_z + row;
+                    let scaled = residual[idx] * self.row_scale[idx];
+                    if scaled.is_finite() {
+                        output[idx] = scaled;
+                    }
+                }
+                Ok(())
+            }
         }
 
         let prec = self.block_precisions[block];
         let eps = prec.epsilon();
         let rel_tol = self.config.relative_tolerance.max(ROUNDING_UNITS * eps);
         let mono_cfg = self.monolithic_config();
+        let field_floor = if has_field_node {
+            ROUNDING_UNITS * eps * (total_dim as f64).sqrt()
+        } else {
+            0.0
+        };
         let mono_abs_tol = if prec == BlockPrecision::F64 {
             mono_cfg
                 .absolute_tolerance
                 .max(self.config.absolute_tolerance)
+                .max(field_floor)
         } else {
             mono_cfg
                 .absolute_tolerance
                 .max(self.config.absolute_tolerance)
                 .max(ROUNDING_UNITS * eps)
+                .max(field_floor)
+        };
+        let mono_rel_tol = if has_field_node && mono_cfg.relative_tolerance == 0.0 {
+            1.0e-13
+        } else {
+            mono_cfg.relative_tolerance
         };
         let nk_cfg = NewtonKrylovConfig {
             absolute_tolerance: mono_abs_tol,
-            relative_tolerance: mono_cfg.relative_tolerance,
+            relative_tolerance: mono_rel_tol,
             linear_restart: mono_cfg.linear_restart.max(total_dim).min(64),
             max_linear_cycles: mono_cfg.max_linear_cycles,
             forcing_minimum: 1.0e-13,
@@ -942,6 +1649,7 @@ impl System {
             unknowns,
             z_offsets,
             row_scale,
+            inv_diag,
             n_z,
             dt_s,
             base_evals,
@@ -1105,7 +1813,19 @@ impl System {
                 .copied()
                 .fold(0.0_f64, f64::max)
                 .max(1.0);
-            let min_ref_scale = max_iface_scale * 1.0e-9;
+            // Keep mixed-scale conditioning bounded at 1e-9 of the largest active wire,
+            // while allowing blocks whose wires are ALL uniformly near zero (e.g. stationary
+            // equilibrium at ~1e-27) to tighten proportionally without overflowing FGMRES norms.
+            let max_wire_scale = unknowns
+                .iter()
+                .map(|&index| work.group_scale[self.input_group[index]])
+                .fold(0.0_f64, f64::max);
+            let ref_ceiling = if max_wire_scale > 0.0 && max_wire_scale < max_iface_scale {
+                max_wire_scale
+            } else {
+                max_iface_scale
+            };
+            let min_ref_scale = (ref_ceiling * 1.0e-9).max(1.0e-120);
             ref_x0.clone_from(x0);
             ref_scale.clone_from(row_scale);
             let mut snapped_zero = false;
@@ -1182,6 +1902,7 @@ impl System {
                 unknowns,
                 z_offsets,
                 row_scale: ref_scale,
+                inv_diag,
                 n_z,
                 dt_s,
                 base_evals: self.step_tracker.evaluations,
@@ -1259,6 +1980,17 @@ impl System {
             }
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
             let (inp_r, out_r) = (self.node_inputs(node), self.node_outputs(node));
+            let mut any_consumer = false;
+            for &row_index in unknowns {
+                self.drivers[row_index].gradient(&self.outputs, grad);
+                if grad.iter().any(|&(src, slope)| out_r.contains(&src) && slope != 0.0) {
+                    any_consumer = true;
+                    break;
+                }
+            }
+            if !any_consumer {
+                continue;
+            }
             d_in.clear();
             d_in.resize(inp_r.len(), 0.0);
             d_in[col_index - inp_r.start] = 1.0;

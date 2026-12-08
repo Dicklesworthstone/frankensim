@@ -5,6 +5,18 @@ family	horn, modern F/Bb double French horn with 3D cupped right hand-in-bell an
 specimen_dir	data/instruments/geometry/horn-modern-double-f-bb-authored-v1	path	authored-estimate	Modern F/Bb double horn (Kemp et al. 2008 Bb Schmid + Alexander 103 / Kruspe bell + Paxman 3A mouthpiece + 3D horn-double-f-bb.obj + 3D hand-in-bell-cupped.obj + valve loops)
 head_bb_hand_open	data/instruments/descriptions/horn/horn-bb-hand-open.head	path	authored-estimate	Bb side open with cupped hand-in-bell (r_exit = 55 mm; Dell et al. ISMA 2010 hand-in-bell pitch shifts & +3 dB upper-partial impedance boost)
 head_bb_hand_v2_db5	data/instruments/descriptions/horn/horn-bb-hand-v2-db5.head	path	authored-estimate	Bb side 2nd-valve (+145 mm) with cupped hand-in-bell (r_exit = 55 mm); speaks high register cleanly (p10 = 537.9 Hz, p11 = 587.3 Hz D5 at RMS 0.109, 0 clips)
+head_bb_open	data/instruments/descriptions/horn/horn-bb-open.head	path	published-model	Open Bb Schmid + Kruspe bell without cupped hand-in-bell (used by render.sh discovery/final/gesture stages)
 lip.model	Authored horn player lip for 16.6 mm Paxman 3A cup (fL1=220 Hz, QL1=10.5, 1/mu=0.16 m2/kg, b=8.0 mm, H0=0.25 mm)	-	authored-estimate	Informed by Yoshikawa (1995) and Newton, Campbell & Gilbert (2008); replaces borrowed trombone-rig latex lip
 hand_in_bell.model	3D cupped right hand mesh (hand-in-bell-cupped.obj) + equivalent-area bell profile (depth 150 mm, palm area 55 cm2, exit radius 55 mm)	-	authored-estimate	Produces Dell et al. (ISMA 2010) / Watts (2009) lowering of upper resonances and +3-4 dB boost in partials 8-11 enabling high-register Db5/D5/Eb5 speech
+audio.rate_hz	24000	Hz	authored	STAGE=hand 24 kHz mechanics & output clock (resolves up to 4800 Hz on 55 mm cupped exit; matches horn/render.sh)
+audio.duration_s	3	s	authored	STAGE=hand render duration (3 s; matches horn/render.sh)
+gesture.control_rate_hz	700	Hz	authored	Lip/blowing gesture control clock
+gesture.sustain_ramp_s	1.5e-1	s	authored	Attack-to-sustain relaxation ramp (0.15 s; matches horn/render.sh STAGE=hand)
 output.prefix	Horn	-	authored	UIowa MIS name prefix
+output.file_pattern	{note}.performance	-	authored	Matches horn/render.sh STAGE=hand hand-<note>.performance naming
+note.hand-F3	head_bb_hand_open 6.3e-1 3.5e3 2.32e3 1.600 4e-2 1.8e-1	-	authored-estimate	horn/render.sh STAGE=hand F3 (Stevenson 2009 pressure, Bromage 2010 q=1.600)
+note.hand-Bb3	head_bb_hand_open 8.8e-1 3.5e3 2.32e3 1.725 4e-2 1.8e-1	-	authored-estimate	horn/render.sh STAGE=hand Bb3 (Stevenson 2009 pressure, Bromage 2010 q=1.725)
+note.hand-D4	head_bb_hand_open 1.24e0 3.5e3 2e3 1.825 4e-2 1.8e-1	-	authored-estimate	horn/render.sh STAGE=hand D4 (2.0 kPa sustain, Bromage 2010 q=1.825)
+note.hand-F4	head_bb_hand_open 1.5e0 4.5e3 2.6e3 1.900 4e-2 1.8e-1	-	authored-estimate	horn/render.sh STAGE=hand F4 (2.6 kPa sustain, Bromage 2010 q=1.900)
+note.hand-Db5	head_bb_hand_open 2.3e0 2e4 1.5e4 - 4e-2 1.8e-1	-	authored-estimate	horn/render.sh STAGE=hand Db5 (open p10 lowered by cupped hand-in-bell)
+note.hand-v2-D5	head_bb_hand_v2_db5 2.35e0 2.2e4 1.6e4 - 4e-2 1.8e-1	-	authored-estimate	horn/render.sh STAGE=hand D5 (2nd-valve +145 mm p11 with cupped hand-in-bell)

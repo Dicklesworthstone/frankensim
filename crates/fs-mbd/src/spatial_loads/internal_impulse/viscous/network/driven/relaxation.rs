@@ -20,15 +20,17 @@
 
 use super::super::super::PassiveBushingMatrix;
 use super::{
-    DrivenViscousNetworkError, DrivenViscousNetworkLimits, GraphGeometry, PreparedLink,
-    ViscousConnectorControls, ViscousNetworkLink, checked_vector_divide, connector_error, finite,
-    poll, port_rate, prepare_geometry, rotate_wide, rounded, validate_controls,
+    DrivenViscousNetworkError, DrivenViscousNetworkLimits, GraphGeometry, GraphGeometryScratch,
+    PreparedLink, ViscousConnectorControls, ViscousNetworkLink, checked_vector_divide,
+    connector_error, finite, poll, port_rate, prepare_geometry, prepare_geometry_into,
+    rotate_wide, rounded, validate_controls,
 };
 use crate::spatial_loads::internal_impulse::{
     InternalWrenchImpulse, InternalWrenchImpulseError,
     network::{
-        InternalWrenchLink, InternalWrenchNetworkControls, InternalWrenchNetworkError, admit_limit,
-        apply_internal_wrench_network, reserve,
+        InternalWrenchLink, InternalWrenchNetworkControls, InternalWrenchNetworkError,
+        InternalWrenchNetworkScratch, admit_limit, apply_internal_wrench_network,
+        apply_internal_wrench_network_into, reserve,
     },
 };
 use crate::{DynamicsError, MassProperties, Pose, RigidBodyState, Vec3};
@@ -40,8 +42,10 @@ use fs_math::{
 use fs_phs::{
     PhsError, PortHamiltonian, PreparedStepError, QuadraticStorage, ResistanceWitness,
     linear_exact::{
-        DenseExponentialBudget, LinearSplitBudget, MAX_LINEAR_EXPONENTIAL_BLOCK_DIM,
-        PreparedSourceLoss, prepared::PreparedQuadraticFlow, split_quadratic,
+        DenseExponentialBudget, IdentityAffineFlowScratch, LinearSplitBudget,
+        MAX_LINEAR_EXPONENTIAL_BLOCK_DIM, PreparedSourceLoss, SourceLossEvalScratch,
+        eval_identity_affine_flow_into, eval_source_loss_into, prepared::PreparedQuadraticFlow,
+        split_quadratic,
     },
 };
 
@@ -1035,7 +1039,7 @@ impl PreparedRelaxationNetwork {
         Ok(result)
     }
 
-    fn rate_errors(
+    pub(super) fn rate_errors(
         &self,
         states: &[RigidBodyState],
         coordinates: &[f64],
@@ -1043,25 +1047,542 @@ impl PreparedRelaxationNetwork {
         angular: &mut f64,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), RelaxationNetworkError> {
-        let m = 6 * self.links.len();
-        for (e, link) in self.links.iter().enumerate() {
-            poll(&mut *cancelled)?;
-            let native = link
-                .geometry
-                .relative_twist(link.bodies.map(|i| states[i]))
-                .map_err(|error| connector_error(e, error))?;
-            for c in 0..6 {
-                let expected = port_rate(&self.input_map, m, 6 * e + c, coordinates);
-                let error = finite((native[c] - expected).to_f64())?.abs();
-                if c < 3 {
-                    *linear = linear.max(error);
-                } else {
-                    *angular = angular.max(error);
-                }
+        rate_errors_raw(&self.links, &self.input_map, states, coordinates, linear, angular, cancelled)
+    }
+}
+
+fn rate_errors_raw(
+    links: &[PreparedLink],
+    input_map: &[f64],
+    states: &[RigidBodyState],
+    coordinates: &[f64],
+    linear: &mut f64,
+    angular: &mut f64,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), RelaxationNetworkError> {
+    let m = 6 * links.len();
+    for (e, link) in links.iter().enumerate() {
+        poll(&mut *cancelled)?;
+        let native = link
+            .geometry
+            .relative_twist(link.bodies.map(|i| states[i]))
+            .map_err(|error| connector_error(e, error))?;
+        for c in 0..6 {
+            let expected = port_rate(input_map, m, 6 * e + c, coordinates);
+            let error = finite((native[c] - expected).to_f64())?.abs();
+            if c < 3 {
+                *linear = linear.max(error);
+            } else {
+                *angular = angular.max(error);
             }
         }
-        Ok(())
     }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct RelaxationHalfOut {
+    pub(crate) states_after: Vec<RigidBodyState>,
+    pub(crate) memory_after: Vec<Vec<[f64; 6]>>,
+    pub(crate) connector_actuator_work_j: Vec<f64>,
+    pub(crate) connector_dissipation_j: Vec<f64>,
+    pub(crate) average_relative_twist: Vec<[f64; 6]>,
+    pub(crate) actuator_work_j: f64,
+    pub(crate) dissipated_energy_j: f64,
+}
+
+#[derive(Default)]
+pub(in crate::spatial_loads) struct PreparedRelaxationStepScratch {
+    viscous: Vec<ViscousNetworkLink>,
+    branch_counts: Vec<usize>,
+    memories: Vec<PreparedMemory>,
+    geom: GraphGeometryScratch,
+    input_map: Vec<f64>,
+    j: Vec<f64>,
+    r: Vec<f64>,
+    rows: Vec<f64>,
+    observations: Vec<f64>,
+    generator: Vec<f64>,
+    source_rows: Vec<f64>,
+    initial: Vec<f64>,
+    endpoint: Vec<f64>,
+    input: Vec<f64>,
+    integrals: Vec<f64>,
+    null_initial: Vec<f64>,
+    null_heat: Vec<Dd>,
+    commands: Vec<InternalWrenchLink>,
+    wrench_scratch: InternalWrenchNetworkScratch,
+    affine_scratch: IdentityAffineFlowScratch,
+    loss_scratch: SourceLossEvalScratch,
+}
+
+fn reuse_vec<T>(vec: &mut Vec<T>, needed: usize) -> Result<(), InternalWrenchNetworkError> {
+    vec.clear();
+    if vec.capacity() < needed {
+        vec.try_reserve(needed)
+            .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+    }
+    Ok(())
+}
+
+/// Allocation-free warm-step twin of `PreparedRelaxationNetwork::prepare` + `advance`,
+/// writing all outputs into caller-owned `out` with exact arithmetic parity.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::spatial_loads) fn prepare_and_advance_relaxation_into(
+    poses: &[Pose],
+    properties: &[MassProperties],
+    links: &[RelaxationNetworkLink],
+    kinetics: Option<HeldRelaxationKinetics<'_>>,
+    duration_s: f64,
+    limits: RelaxationNetworkLimits,
+    states: &[RigidBodyState],
+    memory: &[Vec<[f64; 6]>],
+    efforts: &[[f64; 6]],
+    controls: ViscousConnectorControls,
+    scratch: &mut PreparedRelaxationStepScratch,
+    out: &mut RelaxationHalfOut,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<(), RelaxationNetworkError> {
+    poll(&mut cancelled)?;
+    if poses.len() != properties.len() || !duration_s.is_finite() || duration_s < 0.0 {
+        return Err(RelaxationNetworkError::Invalid(
+            "matching original poses/inertias and finite nonnegative duration required",
+        ));
+    }
+    let (branches, stated) = (branch_count(links)?, stated_coordinates(links));
+    admit_limit(
+        "bodies",
+        poses.len() as u128,
+        limits.source.maximum_bodies as u128,
+    )?;
+    admit_limit(
+        "connectors",
+        links.len() as u128,
+        limits.source.maximum_connectors as u128,
+    )?;
+    admit_limit(
+        "branches",
+        branches as u128,
+        limits.maximum_branches as u128,
+    )?;
+    let (bytes, terms) = planned_costs(poses.len(), links.len(), branches, stated, duration_s)?;
+    admit_limit(
+        "live bytes",
+        bytes,
+        limits.source.maximum_live_bytes as u128,
+    )?;
+    admit_limit(
+        "preparation terms",
+        terms,
+        limits.source.maximum_preparation_terms as u128,
+    )?;
+    for link in links {
+        poll(&mut cancelled)?;
+        let [a, b] = link.viscous.bodies;
+        if a == b || a >= poses.len() || b >= poses.len() {
+            return Err(RelaxationNetworkError::Invalid(
+                "every connector requires two distinct existing original bodies",
+            ));
+        }
+    }
+    if let Some(kinetics) = kinetics {
+        kinetics.validate_layout(links)?;
+    }
+
+    reuse_vec(&mut scratch.viscous, links.len())?;
+    reuse_vec(&mut scratch.branch_counts, links.len())?;
+    reuse_vec(&mut scratch.memories, branches)?;
+    for (e, link) in links.iter().enumerate() {
+        poll(&mut cancelled)?;
+        let mut effective = link.viscous.clone();
+        if let Some(kinetics) = kinetics {
+            effective.damping = kinetics.damping(e, &link.viscous.damping)?;
+        }
+        scratch.viscous.push(effective);
+        scratch.branch_counts.push(link.branches.len());
+        for (b, branch) in link.branches.iter().enumerate() {
+            poll(&mut cancelled)?;
+            let evolution = match kinetics {
+                Some(kinetics) => kinetics.evolution(e, b, branch.evolution)?,
+                None => branch.evolution,
+            };
+            let distance = duration_s * evolution.relaxation_rate_per_s();
+            let separable = duration_s > 0.0
+                && distance.is_finite()
+                && (distance > 0.0 || evolution == SpatialMemoryEvolution::Equilibrium);
+            let (decay, heat_fraction) = if duration_s > 0.0 {
+                (det::exp(-distance), -det::expm1(-2.0 * distance))
+            } else {
+                (1.0, 0.0)
+            };
+            scratch.memories.push(PreparedMemory {
+                rows: branch.gram_rows,
+                stated: branch.gram_rows.map(|row| stated_row(&row)),
+                evolution,
+                decay,
+                heat_fraction,
+                separable,
+            });
+        }
+    }
+    prepare_geometry_into(
+        poses,
+        properties,
+        &scratch.viscous,
+        &mut scratch.geom,
+        &mut cancelled,
+    )?;
+
+    let (body_n, n, m) = (6 * poses.len(), 6 * poses.len() + stated, 6 * links.len());
+    scratch.input_map.resize(n * m, 0.0);
+    scratch.input_map.fill(0.0);
+    scratch.input_map[..body_n * m].copy_from_slice(&scratch.geom.input_map);
+
+    validate_controls(controls.impulse)?;
+    if states.len() != scratch.geom.poses.len()
+        || states
+            .iter()
+            .zip(&scratch.geom.poses)
+            .any(|(s, p)| s.pose() != *p)
+        || efforts.len() != scratch.geom.links.len()
+        || efforts.iter().flatten().any(|x| !x.is_finite())
+        || memory.len() != scratch.branch_counts.len()
+        || memory
+            .iter()
+            .zip(&scratch.branch_counts)
+            .any(|(a, b)| a.len() != *b)
+        || memory.iter().flatten().flatten().any(|x| !x.is_finite())
+        || [
+            controls.linear_speed_tolerance_m_s,
+            controls.angular_speed_tolerance_rad_s,
+        ]
+        .iter()
+        .any(|x| !x.is_finite() || *x < 0.0)
+    {
+        return Err(RelaxationNetworkError::Invalid(
+            "original poses, complete finite memory/efforts and nonnegative rate tolerances required",
+        ));
+    }
+
+    scratch.initial.resize(n, 0.0);
+    scratch.endpoint.resize(n, 0.0);
+    scratch.input.resize(m, 0.0);
+    scratch.integrals.resize(2 * m, 0.0);
+    scratch.null_initial.resize(6 * branches, 0.0);
+    scratch.null_initial.fill(0.0);
+    scratch.null_heat.resize(links.len(), Dd::ZERO);
+    scratch.null_heat.fill(Dd::ZERO);
+
+    for (i, state) in states.iter().enumerate() {
+        poll(&mut cancelled)?;
+        let p = checked_vector_divide(
+            state.linear_momentum_world(),
+            det::sqrt(scratch.geom.properties[i].mass()),
+        )
+        .map_err(|_| {
+            RelaxationNetworkError::Invalid("original body kinetic coordinate overflow")
+        })?;
+        let h = scratch.geom.properties[i].angular_mobility_factor(state.angular_momentum_body());
+        let values = [p.x, p.y, p.z, h.x, h.y, h.z];
+        if values.iter().any(|x| !x.is_finite()) {
+            return Err(RelaxationNetworkError::Invalid(
+                "finite original kinetic coordinates required",
+            ));
+        }
+        scratch.initial[6 * i..6 * (i + 1)].copy_from_slice(&values);
+    }
+    let mut offset = body_n;
+    let mut branch_index = 0;
+    for (e, link) in memory.iter().enumerate() {
+        poll(&mut cancelled)?;
+        for branch in link {
+            let prepared = &scratch.memories[branch_index];
+            let null = prepared.exactly_null(branch);
+            for (a, &value) in branch.iter().enumerate() {
+                if null || !prepared.stated[a] {
+                    scratch.null_initial[6 * branch_index + a] = value;
+                    if prepared.heat_fraction != 0.0 {
+                        scratch.null_heat[e] = scratch.null_heat[e]
+                            + Dd::from_f64(value)
+                                * Dd::from_f64(value)
+                                * Dd::from_f64(0.5 * prepared.heat_fraction);
+                    }
+                }
+                if prepared.stated[a] {
+                    scratch.initial[offset] = if null { 0.0 } else { value };
+                    offset += 1;
+                }
+            }
+            finite(scratch.null_heat[e].to_f64())?;
+            branch_index += 1;
+        }
+    }
+    for (e, effort) in efforts.iter().enumerate() {
+        scratch.input[6 * e..6 * (e + 1)].copy_from_slice(effort);
+    }
+    let (mut linear_error, mut angular_error) = (0.0_f64, 0.0_f64);
+    rate_errors_raw(
+        &scratch.geom.links,
+        &scratch.input_map,
+        states,
+        &scratch.initial,
+        &mut linear_error,
+        &mut angular_error,
+        &mut cancelled,
+    )?;
+    admit(controls, linear_error, angular_error, [0.0; 3])?;
+
+    let active_flow = duration_s > 0.0 && !links.is_empty();
+    let budget = DenseExponentialBudget {
+        max_dimension: MAX_LINEAR_EXPONENTIAL_BLOCK_DIM,
+        max_dense_bytes: bytes as usize,
+        max_multiply_terms: terms as u64,
+    };
+    if active_flow {
+        scratch.j.resize(n * n, 0.0);
+        scratch.j.fill(0.0);
+        scratch.r.resize(n * n, 0.0);
+        scratch.r.fill(0.0);
+        scratch.rows.resize((m + stated) * n, 0.0);
+        scratch.rows.fill(0.0);
+        scratch.observations.resize(2 * m * n, 0.0);
+        scratch.observations.fill(0.0);
+        for i in 0..body_n {
+            poll(&mut cancelled)?;
+            for k in 0..body_n {
+                scratch.r[i * n + k] = finite(scratch.geom.resistance[i * body_n + k].to_f64())?;
+            }
+            for p in 0..m {
+                scratch.observations[p * n + i] = scratch.geom.input_map[i * m + p];
+            }
+        }
+        for p in 0..m {
+            scratch.rows[p * n..p * n + body_n]
+                .copy_from_slice(&scratch.geom.rows[p * body_n..(p + 1) * body_n]);
+        }
+        let mut mem_idx = body_n;
+        let mut row_offset = m;
+        let mut b_idx = 0;
+        for (e, link) in links.iter().enumerate() {
+            poll(&mut cancelled)?;
+            let c = scratch.viscous[e].damping.native_coefficients();
+            for component in 0..6 {
+                for i in 0..body_n {
+                    let mut value = Dd::ZERO;
+                    for k in 0..6 {
+                        value = value
+                            + Dd::from_f64(c[component][k])
+                                * Dd::from_f64(scratch.geom.input_map[i * m + 6 * e + k]);
+                    }
+                    scratch.observations[(m + 6 * e + component) * n + i] =
+                        finite(value.to_f64())?;
+                }
+            }
+            for branch in &link.branches {
+                poll(&mut cancelled)?;
+                let prepared = &scratch.memories[b_idx];
+                let rate = prepared.evolution.relaxation_rate_per_s();
+                let root = det::sqrt(rate);
+                for a in (0..6).filter(|&a| prepared.stated[a]) {
+                    let index = mem_idx;
+                    scratch.r[index * n + index] = rate;
+                    scratch.rows[row_offset * n + index] = root;
+                    for i in 0..body_n {
+                        let mut coupling = Dd::ZERO;
+                        for c in 0..6 {
+                            coupling = coupling
+                                + Dd::from_f64(scratch.geom.input_map[i * m + 6 * e + c])
+                                    * Dd::from_f64(branch.gram_rows[a][c]);
+                        }
+                        let value = finite(coupling.to_f64())?;
+                        scratch.j[i * n + index] = -value;
+                        scratch.j[index * n + i] = value;
+                    }
+                    for c in 0..6 {
+                        scratch.observations[(m + 6 * e + c) * n + index] = branch.gram_rows[a][c];
+                    }
+                    mem_idx += 1;
+                    row_offset += 1;
+                }
+                b_idx += 1;
+            }
+        }
+        scratch.generator.resize(n * n, 0.0);
+        for ((dst, &jv), &rv) in scratch
+            .generator
+            .iter_mut()
+            .zip(&scratch.j)
+            .zip(&scratch.r)
+        {
+            *dst = jv - rv;
+        }
+        eval_identity_affine_flow_into(
+            n,
+            m,
+            &scratch.generator,
+            &scratch.input_map,
+            &scratch.observations,
+            2 * m,
+            duration_s,
+            budget,
+            &scratch.initial,
+            &scratch.input,
+            &mut scratch.affine_scratch,
+            &mut scratch.endpoint,
+            &mut scratch.integrals,
+            &mut cancelled,
+        )?;
+    } else {
+        scratch.endpoint.copy_from_slice(&scratch.initial);
+        scratch.integrals.fill(0.0);
+    }
+
+    poll(&mut cancelled)?;
+    reuse_vec(&mut scratch.commands, scratch.geom.links.len())?;
+    reuse_vec(&mut out.connector_dissipation_j, scratch.geom.links.len())?;
+    reuse_vec(&mut out.connector_actuator_work_j, scratch.geom.links.len())?;
+    reuse_vec(&mut out.average_relative_twist, scratch.geom.links.len())?;
+    let (mut heat, mut work) = (Dd::ZERO, Dd::ZERO);
+    let mut loss_row_offset = m;
+    for (e, link) in scratch.geom.links.iter().enumerate() {
+        poll(&mut cancelled)?;
+        let impulse: [Dd; 6] = if duration_s == 0.0 {
+            [Dd::ZERO; 6]
+        } else {
+            core::array::from_fn(|c| {
+                Dd::from_f64(efforts[e][c]) * Dd::from_f64(duration_s)
+                    - Dd::from_f64(scratch.integrals[m + 6 * e + c])
+            })
+        };
+        let mut average = [0.0; 6];
+        for (c, value) in average.iter_mut().enumerate() {
+            *value = if duration_s == 0.0 {
+                finite(port_rate(&scratch.input_map, m, 6 * e + c, &scratch.initial).to_f64())?
+            } else {
+                finite(scratch.integrals[6 * e + c] / duration_s)?
+            };
+        }
+        let loss = if active_flow {
+            let count = stated_coordinates(&links[e..=e]);
+            let s_len = (6 + count) * n;
+            scratch.source_rows.resize(s_len, 0.0);
+            scratch.source_rows[..6 * n]
+                .copy_from_slice(&scratch.rows[6 * e * n..6 * (e + 1) * n]);
+            scratch.source_rows[6 * n..s_len]
+                .copy_from_slice(&scratch.rows[loss_row_offset * n..(loss_row_offset + count) * n]);
+            loss_row_offset += count;
+            eval_source_loss_into(
+                n,
+                m,
+                &scratch.generator,
+                &scratch.input_map,
+                &scratch.source_rows[..s_len],
+                duration_s,
+                budget,
+                &scratch.initial,
+                &scratch.input,
+                &mut scratch.loss_scratch,
+                &mut cancelled,
+            )?
+        } else {
+            0.0
+        };
+        let loss = finite((Dd::from_f64(loss) + scratch.null_heat[e]).to_f64())?;
+        let mut supplied = Dd::ZERO;
+        if duration_s != 0.0 {
+            for c in 0..6 {
+                supplied =
+                    supplied + Dd::from_f64(efforts[e][c]) * Dd::from_f64(scratch.integrals[6 * e + c]);
+            }
+        }
+        heat = heat + Dd::from_f64(loss);
+        work = work + supplied;
+        out.connector_dissipation_j.push(loss);
+        out.connector_actuator_work_j.push(finite(supplied.to_f64())?);
+        out.average_relative_twist.push(average);
+        scratch.commands.push(InternalWrenchLink {
+            bodies: link.bodies,
+            impulse: InternalWrenchImpulse {
+                arms_body_m: link.geometry.arms_body_m,
+                impulse_on_second_world_ns: rounded(rotate_wide(
+                    link.geometry.axes_world,
+                    [impulse[0], impulse[1], impulse[2]],
+                ))?,
+                couple_on_second_world_nms: rounded(rotate_wide(
+                    link.geometry.axes_world,
+                    [impulse[3], impulse[4], impulse[5]],
+                ))?,
+            },
+        });
+    }
+    let native = apply_internal_wrench_network_into(
+        states,
+        &scratch.geom.properties,
+        &scratch.commands,
+        InternalWrenchNetworkControls {
+            balance: controls.impulse,
+            maximum_bodies: states.len(),
+            maximum_connectors: scratch.geom.links.len(),
+            maximum_live_bytes: bytes as usize,
+        },
+        &mut scratch.wrench_scratch,
+        &mut out.states_after,
+        &mut cancelled,
+    )?;
+    rate_errors_raw(
+        &scratch.geom.links,
+        &scratch.input_map,
+        &out.states_after,
+        &scratch.endpoint,
+        &mut linear_error,
+        &mut angular_error,
+        &mut cancelled,
+    )?;
+    if out.memory_after.len() != memory.len() {
+        out.memory_after.resize_with(memory.len(), Vec::new);
+    }
+    let (mut ep_iter, mut b_idx) = (scratch.endpoint[body_n..].iter(), 0);
+    for (dst_link, src_link) in out.memory_after.iter_mut().zip(memory) {
+        poll(&mut cancelled)?;
+        dst_link.clear();
+        if dst_link.capacity() < src_link.len() {
+            dst_link
+                .try_reserve(src_link.len())
+                .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+        }
+        for _ in src_link {
+            let (mut branch, prepared) = ([0.0; 6], &scratch.memories[b_idx]);
+            for (c, value) in branch.iter_mut().enumerate() {
+                let dense = prepared.stated[c].then(|| ep_iter.next()).flatten();
+                *value = finite(
+                    (Dd::from_f64(dense.copied().unwrap_or(0.0))
+                        + Dd::from_f64(scratch.null_initial[6 * b_idx + c])
+                            * Dd::from_f64(prepared.decay))
+                    .to_f64(),
+                )?;
+            }
+            dst_link.push(branch);
+            b_idx += 1;
+        }
+    }
+    let memory_change = memory_energy_change_retained(memory, &out.memory_after)?;
+    let source_change = coordinate_energy_change(
+        &scratch.initial[..body_n],
+        &scratch.endpoint[..body_n],
+    )? + memory_change;
+    let balances = [
+        finite(
+            (Dd::from_f64(native.kinetic_energy_change_j) + memory_change + heat - work).to_f64(),
+        )?,
+        finite((Dd::from_f64(native.connector_work_j) + memory_change + heat - work).to_f64())?,
+        finite((source_change + heat - work).to_f64())?,
+    ];
+    admit(controls, linear_error, angular_error, balances)?;
+    out.actuator_work_j = finite(work.to_f64())?;
+    out.dissipated_energy_j = finite(heat.to_f64())?;
+    let _ = finite(memory_change.to_f64())?;
+    poll(&mut cancelled)?;
+    Ok(())
 }
 
 /// Original-to-final stored-energy change, retaining differences before

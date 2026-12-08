@@ -322,16 +322,24 @@ impl Geometry1d {
         }
     }
 
-    /// Reconstruct all `N + 1` face coordinates from exact cell volumes (GCL exact).
-    #[must_use]
-    pub fn face_coords_from_volumes(&self, volumes: &[f64]) -> Vec<f64> {
-        let mut faces = Vec::with_capacity(volumes.len() + 1);
+    /// Reconstruct all `N + 1` face coordinates from exact cell volumes into
+    /// `faces` without reallocating once `faces` has capacity `volumes.len() + 1`.
+    pub(crate) fn face_coords_from_volumes_into(&self, volumes: &[f64], faces: &mut Vec<f64>) {
+        faces.clear();
+        faces.reserve(volumes.len() + 1);
         faces.push(0.0);
         let mut r = 0.0;
         for &v in volumes {
             r = self.next_face_coord_m(r, v);
             faces.push(r);
         }
+    }
+
+    /// Reconstruct all `N + 1` face coordinates from exact cell volumes (GCL exact).
+    #[must_use]
+    pub fn face_coords_from_volumes(&self, volumes: &[f64]) -> Vec<f64> {
+        let mut faces = Vec::with_capacity(volumes.len() + 1);
+        self.face_coords_from_volumes_into(volumes, &mut faces);
         faces
     }
 
@@ -2136,70 +2144,117 @@ impl PorousSolver1d {
         volumetric_heat_w: Option<&[f64]>,
         cx: &Cx<'_>,
     ) -> Result<(PorousState1d, StepReceipt1d), PorousError> {
+        let mut scratch = PorousScratch1d::default();
+        let mut next = PorousState1d {
+            time_s: old.time_s,
+            initial_mass_kg: old.initial_mass_kg,
+            initial_volume_m3: old.initial_volume_m3,
+            cells: Vec::with_capacity(old.cells.len()),
+        };
+        let receipt = self.advance_step_with_streams_into(
+            old,
+            dt_s,
+            bc,
+            direct_streams,
+            volumetric_heat_w,
+            &mut next,
+            &mut scratch,
+            true,
+            cx,
+        )?;
+        Ok((next, receipt))
+    }
+
+    /// Zero-allocation-when-warm counterpart of [`Self::advance_step_with_streams`],
+    /// writing the next state in-place into `dst` and reusing all temporary buffers
+    /// inside `scratch`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn advance_step_with_streams_into(
+        &self,
+        old: &PorousState1d,
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+        direct_streams: DirectBoundaryStreamIn,
+        volumetric_heat_w: Option<&[f64]>,
+        dst: &mut PorousState1d,
+        scratch: &mut PorousScratch1d,
+        emit_face_velocities: bool,
+        cx: &Cx<'_>,
+    ) -> Result<StepReceipt1d, PorousError> {
         cx.checkpoint()?;
         validate_step_inputs(self, old, dt_s, bc, volumetric_heat_w)?;
 
         let old_mass = old.total_mass_kg();
         let old_enthalpy = old.total_enthalpy_j();
-        let old_faces = self
-            .geometry
-            .face_coords_from_volumes(&old.cells.iter().map(|c| c.volume_m3).collect::<Vec<_>>());
         let rho_s = self.material.solid_density_kg_m3;
-        let old_p_g: Vec<f64> = old
-            .cells
-            .iter()
-            .map(|c| c.gas_pressures_pa(rho_s).0)
-            .collect();
-        let old_v_gas: Vec<f64> = old
-            .cells
-            .iter()
-            .map(|c| c.porosity(rho_s) * c.saturations(rho_s).3 * c.volume_m3)
-            .collect();
-        let old_vols: Vec<f64> = old.cells.iter().map(|c| c.volume_m3).collect();
-        let old_temps: Vec<f64> = old.cells.iter().map(|c| c.temperature_k).collect();
+        scratch.old_vols.clear();
+        scratch.old_p_g.clear();
+        scratch.old_v_gas.clear();
+        scratch.old_temps.clear();
+        for c in &old.cells {
+            scratch.old_vols.push(c.volume_m3);
+            scratch.old_p_g.push(c.gas_pressures_pa(rho_s).0);
+            scratch
+                .old_v_gas
+                .push(c.porosity(rho_s) * c.saturations(rho_s).3 * c.volume_m3);
+            scratch.old_temps.push(c.temperature_k);
+        }
+        if emit_face_velocities {
+            self.geometry
+                .face_coords_from_volumes_into(&scratch.old_vols, &mut scratch.old_faces);
+        }
 
         // Step A: Card-driven stiff kinetics subcycling (single-accounting: H_i unchanged!).
-        let mut cells = old.cells.clone();
-        let (tot_sugar_used, tot_etoh_prod, tot_co2_prod, shrink_strains) =
-            self.step_kinetics_all_cells(&mut cells, dt_s, cx)?;
+        dst.time_s = old.time_s + dt_s;
+        dst.initial_mass_kg = old.initial_mass_kg;
+        dst.initial_volume_m3 = old.initial_volume_m3;
+        dst.cells.clear();
+        dst.cells.extend_from_slice(&old.cells);
+        let (tot_sugar_used, tot_etoh_prod, tot_co2_prod) =
+            self.step_kinetics_all_cells(&mut dst.cells, dt_s, &mut scratch.shrink_strains, cx)?;
 
         // Step B: Conservative multiphase mass transport + boundary streams + phase evaporation
         // (Strang-split first half-step for Luikov moisture diffusion so coupled T-X_w is O(dt^2)).
         let (mut bdry_mass_in_kg, mut bdry_stream_h_in_j, films) =
-            self.step_mass_and_phase_change(&mut cells, dt_s, bc, direct_streams, cx)?;
+            self.step_mass_and_phase_change(&mut dst.cells, dt_s, bc, direct_streams, scratch, cx)?;
 
         // Step C: ALE deformation (poroelastic denaturation shrinkage tracking expelled water +
         // viscoelastic dough oven-spring).
-        self.step_ale_deformation(&mut cells, &shrink_strains, dt_s);
+        self.step_ale_deformation(&mut dst.cells, &scratch.shrink_strains, dt_s);
 
         // Step D: Implicit second-order conservative conduction + enthalpy-temperature inversion,
         // with any condensate film running off a face in that face's heat transfer.
-        let q_vol: Vec<f64> = match volumetric_heat_w {
-            Some(slice) => slice.to_vec(),
-            None => vec![0.0; self.n_cells],
-        };
+        scratch.q_vol.clear();
+        match volumetric_heat_w {
+            Some(slice) => scratch.q_vol.extend_from_slice(slice),
+            None => scratch.q_vol.resize(self.n_cells, 0.0),
+        }
         let heat_bc = BoundaryCondition1d {
             inner: with_runoff_film(bc.inner, films[0]),
             outer: with_runoff_film(bc.outer, films[1]),
         };
-        let thermal_out =
-            self.step_implicit_conduction(&mut cells, &old_temps, dt_s, heat_bc, &q_vol, cx)?;
+        let thermal_out = self.step_implicit_conduction(&mut dst.cells, dt_s, heat_bc, scratch, cx)?;
 
         // Step D2: Strang-split second half-step for Luikov coupled moisture diffusion.
         if self.material.luikov.enabled {
-            let vols_mid: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
-            let faces_mid = self.geometry.face_coords_from_volumes(&vols_mid);
-            let centers_mid = self.geometry.node_coords(&faces_mid);
-            let (lm2, lh2) = self.step_luikov_moisture_diffusion(
-                &mut cells,
-                &faces_mid,
-                &centers_mid,
-                0.5 * dt_s,
-                bc,
-            )?;
+            scratch.vols.clear();
+            for c in &dst.cells {
+                scratch.vols.push(c.volume_m3);
+            }
+            self.geometry
+                .face_coords_from_volumes_into(&scratch.vols, &mut scratch.faces);
+            scratch.centers.clear();
+            for i in 0..self.n_cells {
+                scratch.centers.push(
+                    self.geometry
+                        .node_coord_m(scratch.faces[i], scratch.faces[i + 1]),
+                );
+            }
+            let (lm2, lh2) =
+                self.step_luikov_moisture_diffusion(&mut dst.cells, 0.5 * dt_s, bc, scratch)?;
             bdry_mass_in_kg += lm2;
             bdry_stream_h_in_j += lh2;
-            for cell in &mut cells {
+            for cell in &mut dst.cells {
                 let (t_new, m_w_new, m_ice_new) = self.invert_enthalpy_to_temperature(
                     cell,
                     cell.total_enthalpy_j,
@@ -2212,51 +2267,53 @@ impl PorousSolver1d {
         }
 
         // Step E: Freezing volumetric expansion strain (+9% Ice Ih) & GCL mesh face velocities.
-        self.apply_freezing_ale_expansion(&mut cells, &old.cells);
-        let new_vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
-        let new_faces = self.geometry.face_coords_from_volumes(&new_vols);
-        let mesh_face_velocities_m_s: Vec<f64> = old_faces
-            .iter()
-            .zip(&new_faces)
-            .map(|(&r0, &r1)| (r1 - r0) / dt_s)
-            .collect();
-
-        let next = PorousState1d {
-            time_s: old.time_s + dt_s,
-            initial_mass_kg: old.initial_mass_kg,
-            initial_volume_m3: old.initial_volume_m3,
-            cells,
+        self.apply_freezing_ale_expansion(&mut dst.cells, &old.cells);
+        let mesh_face_velocities_m_s = if emit_face_velocities {
+            scratch.vols.clear();
+            for c in &dst.cells {
+                scratch.vols.push(c.volume_m3);
+            }
+            self.geometry
+                .face_coords_from_volumes_into(&scratch.vols, &mut scratch.faces);
+            scratch
+                .old_faces
+                .iter()
+                .zip(&scratch.faces)
+                .map(|(&r0, &r1)| (r1 - r0) / dt_s)
+                .collect()
+        } else {
+            Vec::new()
         };
 
-        let receipt = self.build_step_receipt(
-            &next,
+        self.build_step_receipt(
+            dst,
             old_mass,
             old_enthalpy,
-            &old_vols,
-            &old_v_gas,
-            &old_p_g,
+            &scratch.old_vols,
+            &scratch.old_v_gas,
+            &scratch.old_p_g,
             bdry_mass_in_kg,
             bdry_stream_h_in_j,
-            &q_vol,
+            &scratch.q_vol,
             dt_s,
             thermal_out,
             (tot_sugar_used, tot_etoh_prod, tot_co2_prod),
             mesh_face_velocities_m_s,
-        )?;
-
-        Ok((next, receipt))
+        )
     }
 
     fn step_kinetics_all_cells(
         &self,
         cells: &mut [PorousCellState],
         dt_s: f64,
+        shrink_strains: &mut Vec<f64>,
         cx: &Cx<'_>,
-    ) -> Result<(f64, f64, f64, Vec<f64>), PorousError> {
+    ) -> Result<(f64, f64, f64), PorousError> {
         let mut tot_sugar = 0.0;
         let mut tot_etoh = 0.0;
         let mut tot_co2 = 0.0;
-        let mut shrink_strains = Vec::with_capacity(cells.len());
+        shrink_strains.clear();
+        shrink_strains.reserve(cells.len());
         for cell in cells.iter_mut() {
             let aw = self.cell_water_activity(cell);
             let x_w = cell.dry_basis_water();
@@ -2292,7 +2349,7 @@ impl PorousSolver1d {
             cell.m_ice = m_ice_new;
             shrink_strains.push(out.d_shrink_strain);
         }
-        Ok((tot_sugar, tot_etoh, tot_co2, shrink_strains))
+        Ok((tot_sugar, tot_etoh, tot_co2))
     }
 
     fn cell_denaturation_target_volume_m3(&self, idx: usize, cell: &PorousCellState) -> f64 {
@@ -2436,13 +2493,24 @@ impl PorousSolver1d {
         dt_s: f64,
         bc: BoundaryCondition1d,
         direct_streams: DirectBoundaryStreamIn,
+        scratch: &mut PorousScratch1d,
         cx: &Cx<'_>,
     ) -> Result<(f64, f64, [Option<(f64, f64)>; 2]), PorousError> {
         cx.checkpoint()?;
         let n = cells.len();
-        let vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
-        let faces = self.geometry.face_coords_from_volumes(&vols);
-        let centers = self.geometry.node_coords(&faces);
+        scratch.vols.clear();
+        for c in cells.iter() {
+            scratch.vols.push(c.volume_m3);
+        }
+        self.geometry
+            .face_coords_from_volumes_into(&scratch.vols, &mut scratch.faces);
+        scratch.centers.clear();
+        for i in 0..n {
+            scratch.centers.push(
+                self.geometry
+                    .node_coord_m(scratch.faces[i], scratch.faces[i + 1]),
+            );
+        }
 
         let mut bdry_mass_in = 0.0;
         let mut bdry_enthalpy_in = 0.0;
@@ -2450,7 +2518,7 @@ impl PorousSolver1d {
         // 1. Optional Strang-split first half-step Crank-Nicolson Luikov moisture diffusion.
         if self.material.luikov.enabled {
             let (luik_m, luik_h) =
-                self.step_luikov_moisture_diffusion(cells, &faces, &centers, 0.5 * dt_s, bc)?;
+                self.step_luikov_moisture_diffusion(cells, 0.5 * dt_s, bc, scratch)?;
             bdry_mass_in += luik_m;
             bdry_enthalpy_in += luik_h;
         }
@@ -2463,12 +2531,12 @@ impl PorousSolver1d {
         if self.material.capillary.intrinsic_permeability_m2 > 0.0
             || self.material.capillary.bound_water_diffusivity_m2_s > 0.0
         {
-            self.step_interior_multiphase_fluxes(cells, &faces, &centers, dt_s, !boiling)?;
+            self.step_interior_multiphase_fluxes(cells, dt_s, !boiling, scratch)?;
         }
 
         // 3. Convective boundary mass transfer (vapor/gas venting + post-fry oil imbibition).
         let (conv_m, conv_h, films) =
-            self.step_convective_mass_boundaries(cells, &faces, dt_s, bc, !boiling);
+            self.step_convective_mass_boundaries(cells, &scratch.faces, dt_s, bc, !boiling);
         bdry_mass_in += conv_m;
         bdry_enthalpy_in += conv_h;
 
@@ -2497,7 +2565,7 @@ impl PorousSolver1d {
         //    carries to lower pressure and out of the open faces.
         if boiling {
             let (boil_m, boil_h) =
-                self.step_implicit_gas_and_boiling(cells, &faces, &centers, dt_s, bc)?;
+                self.step_implicit_gas_and_boiling(cells, dt_s, bc, scratch)?;
             bdry_mass_in += boil_m;
             bdry_enthalpy_in += boil_h;
         }
@@ -2508,10 +2576,9 @@ impl PorousSolver1d {
     fn step_luikov_moisture_diffusion(
         &self,
         cells: &mut [PorousCellState],
-        faces: &[f64],
-        centers: &[f64],
         dt_s: f64,
         bc: BoundaryCondition1d,
+        scratch: &mut PorousScratch1d,
     ) -> Result<(f64, f64), PorousError> {
         let n = cells.len();
         let d_m = self.material.luikov.moisture_diffusivity_m2_s;
@@ -2520,87 +2587,108 @@ impl PorousSolver1d {
         }
         let delta_t = self.material.luikov.thermogradient_coeff_1_per_k;
         let theta = self.step_config.theta;
-        let x_old: Vec<f64> = cells.iter().map(PorousCellState::dry_basis_water).collect();
-        let t_now: Vec<f64> = cells.iter().map(|c| c.temperature_k).collect();
-        let m_dry: Vec<f64> = cells
-            .iter()
-            .map(|c| c.total_dry_solid_kg().max(1.0e-15))
-            .collect();
-        let rho_s_bulk: Vec<f64> = (0..n).map(|i| m_dry[i] / cells[i].volume_m3).collect();
+        let faces = &scratch.faces;
+        let centers = &scratch.centers;
+        scratch.x_old.clear();
+        scratch.t_now.clear();
+        scratch.m_dry.clear();
+        scratch.rho_s_bulk.clear();
+        for c in cells.iter() {
+            scratch.x_old.push(c.dry_basis_water());
+            scratch.t_now.push(c.temperature_k);
+            let m = c.total_dry_solid_kg().max(1.0e-15);
+            scratch.m_dry.push(m);
+            scratch.rho_s_bulk.push(m / c.volume_m3);
+        }
 
         // Face moisture conductances g_{i+1/2} = A_{i+1/2} * rho_{s,bulk} * D_m / d_{i+1/2} [kg/s].
-        let mut g_int = vec![0.0; n.saturating_sub(1)];
+        scratch.g_int.resize(n.saturating_sub(1), 0.0);
         for i in 0..n - 1 {
             let area = self.geometry.face_area_m2(faces[i + 1]);
             let dist = (centers[i + 1] - centers[i]).max(1.0e-12);
-            let rho_f = 2.0 * rho_s_bulk[i] * rho_s_bulk[i + 1]
-                / (rho_s_bulk[i] + rho_s_bulk[i + 1]).max(1.0e-15);
-            g_int[i] = area * rho_f * d_m / dist;
+            let rho_f = 2.0 * scratch.rho_s_bulk[i] * scratch.rho_s_bulk[i + 1]
+                / (scratch.rho_s_bulk[i] + scratch.rho_s_bulk[i + 1]).max(1.0e-15);
+            scratch.g_int[i] = area * rho_f * d_m / dist;
         }
 
         let (g_lo, x_lo_inf, t_lo_soret) = luikov_face_bc(
             bc.inner,
             self.geometry.face_area_m2(faces[0]),
             (centers[0] - faces[0]).max(1.0e-12),
-            rho_s_bulk[0],
+            scratch.rho_s_bulk[0],
             d_m,
         );
         let (g_hi, x_hi_inf, t_hi_soret) = luikov_face_bc(
             bc.outer,
             self.geometry.face_area_m2(faces[n]),
             (faces[n] - centers[n - 1]).max(1.0e-12),
-            rho_s_bulk[n - 1],
+            scratch.rho_s_bulk[n - 1],
             d_m,
         );
 
-        let mut a = vec![0.0; n];
-        let mut b = vec![0.0; n];
-        let mut c = vec![0.0; n];
-        let mut rhs = vec![0.0; n];
+        scratch.a.resize(n, 0.0);
+        scratch.a.fill(0.0);
+        scratch.b.resize(n, 0.0);
+        scratch.b.fill(0.0);
+        scratch.c.resize(n, 0.0);
+        scratch.c.fill(0.0);
+        scratch.rhs.resize(n, 0.0);
+        scratch.rhs.fill(0.0);
 
         for i in 0..n {
-            let mut diag = m_dry[i] / dt_s;
-            let mut r_val = (m_dry[i] / dt_s) * x_old[i];
+            let mut diag = scratch.m_dry[i] / dt_s;
+            let mut r_val = (scratch.m_dry[i] / dt_s) * scratch.x_old[i];
             if i > 0 {
-                let g = g_int[i - 1];
-                let soret = g * delta_t * (t_now[i - 1] - t_now[i]);
-                a[i] = -theta * g;
+                let g = scratch.g_int[i - 1];
+                let soret = g * delta_t * (scratch.t_now[i - 1] - scratch.t_now[i]);
+                scratch.a[i] = -theta * g;
                 diag += theta * g;
-                r_val += (1.0 - theta) * g * (x_old[i - 1] - x_old[i]) + soret;
+                r_val += (1.0 - theta) * g * (scratch.x_old[i - 1] - scratch.x_old[i]) + soret;
             } else if g_lo > 0.0 {
-                let soret_lo = t_lo_soret.map_or(0.0, |ts| g_lo * delta_t * (ts - t_now[0]));
+                let soret_lo = t_lo_soret.map_or(0.0, |ts| g_lo * delta_t * (ts - scratch.t_now[0]));
                 diag += theta * g_lo;
                 r_val += theta * g_lo * x_lo_inf
-                    + (1.0 - theta) * g_lo * (x_lo_inf - x_old[0])
+                    + (1.0 - theta) * g_lo * (x_lo_inf - scratch.x_old[0])
                     + soret_lo;
             }
             if i + 1 < n {
-                let g = g_int[i];
-                let soret = g * delta_t * (t_now[i + 1] - t_now[i]);
-                c[i] = -theta * g;
+                let g = scratch.g_int[i];
+                let soret = g * delta_t * (scratch.t_now[i + 1] - scratch.t_now[i]);
+                scratch.c[i] = -theta * g;
                 diag += theta * g;
-                r_val += (1.0 - theta) * g * (x_old[i + 1] - x_old[i]) + soret;
+                r_val += (1.0 - theta) * g * (scratch.x_old[i + 1] - scratch.x_old[i]) + soret;
             } else if g_hi > 0.0 {
-                let soret_hi = t_hi_soret.map_or(0.0, |ts| g_hi * delta_t * (ts - t_now[n - 1]));
+                let soret_hi =
+                    t_hi_soret.map_or(0.0, |ts| g_hi * delta_t * (ts - scratch.t_now[n - 1]));
                 diag += theta * g_hi;
                 r_val += theta * g_hi * x_hi_inf
-                    + (1.0 - theta) * g_hi * (x_hi_inf - x_old[n - 1])
+                    + (1.0 - theta) * g_hi * (x_hi_inf - scratch.x_old[n - 1])
                     + soret_hi;
             }
-            b[i] = diag;
-            rhs[i] = r_val;
+            scratch.b[i] = diag;
+            scratch.rhs[i] = r_val;
         }
 
-        let x_new = solve_tridiagonal(&a, &b, &c, &rhs)?;
+        solve_tridiagonal_into(
+            &scratch.a,
+            &scratch.b,
+            &scratch.c,
+            &scratch.rhs,
+            &mut scratch.tri_c,
+            &mut scratch.tri_d,
+            &mut scratch.tri_x,
+        )?;
         Ok(self.apply_luikov_face_transfers(
             cells,
-            &x_old,
-            &x_new,
-            &t_now,
-            &g_int,
+            &scratch.x_old,
+            &scratch.tri_x,
+            &scratch.t_now,
+            &scratch.g_int,
             (g_lo, x_lo_inf, t_lo_soret),
             (g_hi, x_hi_inf, t_hi_soret),
             dt_s,
+            &mut scratch.dm_total,
+            &mut scratch.dh_total,
         ))
     }
 
@@ -2615,14 +2703,18 @@ impl PorousSolver1d {
         lo_bc: (f64, f64, Option<f64>),
         hi_bc: (f64, f64, Option<f64>),
         dt_s: f64,
+        dm_total: &mut Vec<f64>,
+        dh_total: &mut Vec<f64>,
     ) -> (f64, f64) {
         let n = cells.len();
         let theta = self.step_config.theta;
         let delta_t = self.material.luikov.thermogradient_coeff_1_per_k;
         let eps_lv = self.material.luikov.phase_change_criterion
             * self.material.luikov.latent_vaporization_j_kg;
-        let mut dm_total = vec![0.0; n];
-        let mut dh_total = vec![0.0; n];
+        dm_total.resize(n, 0.0);
+        dm_total.fill(0.0);
+        dh_total.resize(n, 0.0);
+        dh_total.fill(0.0);
         for i in 0..n - 1 {
             let dx_eff =
                 theta * (x_new[i + 1] - x_new[i]) + (1.0 - theta) * (x_old[i + 1] - x_old[i]);
@@ -2658,31 +2750,46 @@ impl PorousSolver1d {
     }
 
     /// Interior transport: liquid by capillary suction, expulsion and bound-water diffusion
-    /// (explicit) and by gas pressure (implicit, [`Self::gas_driven_liquid_kg`]); gas species by
+    /// (explicit) and by gas pressure (implicit, [`Self::gas_driven_liquid_kg_into`]); gas species by
     /// binary diffusion and, when `darcy_gas`, by Darcy flow (in the boiling regime the gas
     /// field is solved implicitly instead).
     fn step_interior_multiphase_fluxes(
         &self,
         cells: &mut [PorousCellState],
-        faces: &[f64],
-        centers: &[f64],
         dt_s: f64,
         darcy_gas: bool,
+        scratch: &mut PorousScratch1d,
     ) -> Result<(), PorousError> {
         let n = cells.len();
         if n < 2 {
             return Ok(());
         }
-        let snaps = self.sample_cell_transport(cells);
+        self.sample_cell_transport_into(cells, &mut scratch.snaps);
         let cap = &self.material.capillary;
         let nf = n - 1;
-        let dm_w_pg_faces = self.gas_driven_liquid_kg(cells, &snaps, faces, centers, dt_s)?;
-        let mut dm_w = vec![0.0; nf];
-        let mut dm_v = vec![0.0; nf];
-        let mut dm_a = vec![0.0; nf];
-        let mut dm_co2 = vec![0.0; nf];
-        let mut dm_etoh_v = vec![0.0; nf];
-        let mut dm_o = vec![0.0; nf];
+        self.gas_driven_liquid_kg_into(cells, dt_s, scratch)?;
+        scratch.dm_w.resize(nf, 0.0);
+        scratch.dm_w.fill(0.0);
+        scratch.dm_v.resize(nf, 0.0);
+        scratch.dm_v.fill(0.0);
+        scratch.dm_a.resize(nf, 0.0);
+        scratch.dm_a.fill(0.0);
+        scratch.dm_co2.resize(nf, 0.0);
+        scratch.dm_co2.fill(0.0);
+        scratch.dm_etoh_v.resize(nf, 0.0);
+        scratch.dm_etoh_v.fill(0.0);
+        scratch.dm_o.resize(nf, 0.0);
+        scratch.dm_o.fill(0.0);
+        let faces = &scratch.faces;
+        let centers = &scratch.centers;
+        let snaps = &scratch.snaps;
+        let dm_w_pg_faces = &scratch.dm_w_pg;
+        let dm_w = &mut scratch.dm_w;
+        let dm_v = &mut scratch.dm_v;
+        let dm_a = &mut scratch.dm_a;
+        let dm_co2 = &mut scratch.dm_co2;
+        let dm_etoh_v = &mut scratch.dm_etoh_v;
+        let dm_o = &mut scratch.dm_o;
 
         for i in 0..nf {
             let area = self.geometry.face_area_m2(faces[i + 1]);
@@ -2774,45 +2881,80 @@ impl PorousSolver1d {
             dm_o[i] = dt_s * q_o;
         }
 
-        limit_face_transfers(&mut dm_w, &cells.iter().map(|c| c.m_w).collect::<Vec<_>>());
-        limit_face_transfers(&mut dm_v, &cells.iter().map(|c| c.m_v).collect::<Vec<_>>());
-        limit_face_transfers(&mut dm_a, &cells.iter().map(|c| c.m_a).collect::<Vec<_>>());
-        limit_face_transfers(
-            &mut dm_co2,
-            &cells.iter().map(|c| c.m_co2).collect::<Vec<_>>(),
+        let limit = |dm: &mut [f64],
+                     masses: &mut Vec<f64>,
+                     out_total: &mut Vec<f64>,
+                     scale: &mut Vec<f64>,
+                     f: fn(&PorousCellState) -> f64| {
+            masses.clear();
+            for c in cells.iter() {
+                masses.push(f(c));
+            }
+            limit_face_transfers_into(dm, masses, out_total, scale);
+        };
+        limit(
+            &mut scratch.dm_w,
+            &mut scratch.limit_masses,
+            &mut scratch.limit_out,
+            &mut scratch.limit_scale,
+            |c| c.m_w,
         );
-        limit_face_transfers(
-            &mut dm_etoh_v,
-            &cells.iter().map(|c| c.m_etoh_v).collect::<Vec<_>>(),
+        limit(
+            &mut scratch.dm_v,
+            &mut scratch.limit_masses,
+            &mut scratch.limit_out,
+            &mut scratch.limit_scale,
+            |c| c.m_v,
         );
-        limit_face_transfers(&mut dm_o, &cells.iter().map(|c| c.m_o).collect::<Vec<_>>());
+        limit(
+            &mut scratch.dm_a,
+            &mut scratch.limit_masses,
+            &mut scratch.limit_out,
+            &mut scratch.limit_scale,
+            |c| c.m_a,
+        );
+        limit(
+            &mut scratch.dm_co2,
+            &mut scratch.limit_masses,
+            &mut scratch.limit_out,
+            &mut scratch.limit_scale,
+            |c| c.m_co2,
+        );
+        limit(
+            &mut scratch.dm_etoh_v,
+            &mut scratch.limit_masses,
+            &mut scratch.limit_out,
+            &mut scratch.limit_scale,
+            |c| c.m_etoh_v,
+        );
+        limit(
+            &mut scratch.dm_o,
+            &mut scratch.limit_masses,
+            &mut scratch.limit_out,
+            &mut scratch.limit_scale,
+            |c| c.m_o,
+        );
 
         self.apply_interior_species_divergence(
-            cells, &dm_w, &dm_v, &dm_a, &dm_co2, &dm_etoh_v, &dm_o,
+            cells,
+            &scratch.dm_w,
+            &scratch.dm_v,
+            &scratch.dm_a,
+            &scratch.dm_co2,
+            &scratch.dm_etoh_v,
+            &scratch.dm_o,
         );
         Ok(())
     }
 
-    /// Liquid water pushed between neighbours by their gas pressures [kg per face, positive
-    /// outward], solved implicitly. Liquid leaving a cell gives its pore gas room and lowers its
-    /// pressure, so over the step `c_i (p0_i - p_i) = sum_j lam_ij (p_i - p_j) dt`, with
-    /// `c_i = (V_gas,i - V_floor,i) / p0_i` the volume the gas yields per pascal [m^3/Pa] above
-    /// the floor the deformation step keeps (a cell at its floor passes liquid on but cannot
-    /// swell with it) and `lam = A k k_w,factor k_rw / (mu_w d)` the liquid conductance
-    /// [m^3/(s Pa)]. In wet tissue that relaxation takes hundredths of a second (half a percent
-    /// of gas in a 0.4 mm meat cell), hundreds of times shorter than a step: explicitly it
-    /// overshot, and its limiter left pressure and moisture sawtoothing cell to cell.
-    fn gas_driven_liquid_kg(
+    fn gas_driven_liquid_kg_into(
         &self,
         cells: &[PorousCellState],
-        snaps: &[CellTransportSnapshot],
-        faces: &[f64],
-        centers: &[f64],
         dt_s: f64,
-    ) -> Result<Vec<f64>, PorousError> {
-        let n = snaps.len();
+        scratch: &mut PorousScratch1d,
+    ) -> Result<(), PorousError> {
+        let n = scratch.snaps.len();
         let cap = &self.material.capillary;
-        // The gas fraction [`Self::step_ale_deformation`] keeps a cell from shrinking below.
         let min_gas_frac = if self.material.ale.shrinkage_enabled {
             self.material
                 .initial_gas_volume_fraction
@@ -2821,89 +2963,110 @@ impl PorousSolver1d {
             GAS_SATURATION_FLOOR
         };
         let rho_s = self.material.solid_density_kg_m3;
-        let v_floor: Vec<f64> = cells
-            .iter()
-            .map(|cell| {
-                let v_cond = cell.total_dry_solid_kg() / rho_s
-                    + cell.m_w / RHO_WATER_KG_M3
-                    + cell.m_etoh_l / RHO_ETOH_LIQ_KG_M3
-                    + cell.m_ice / RHO_ICE_KG_M3
-                    + cell.m_o / RHO_OIL_KG_M3;
-                v_cond * min_gas_frac / (1.0 - min_gas_frac)
-            })
-            .collect();
+        scratch.v_floor.clear();
+        for cell in cells {
+            let v_cond = cell.total_dry_solid_kg() / rho_s
+                + cell.m_w / RHO_WATER_KG_M3
+                + cell.m_etoh_l / RHO_ETOH_LIQ_KG_M3
+                + cell.m_ice / RHO_ICE_KG_M3
+                + cell.m_o / RHO_OIL_KG_M3;
+            scratch
+                .v_floor
+                .push(v_cond * min_gas_frac / (1.0 - min_gas_frac));
+        }
         let k_w = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
-        let lam: Vec<f64> = (0..n - 1)
-            .map(|i| {
-                let dist = (centers[i + 1] - centers[i]).max(1.0e-12);
-                self.geometry.face_area_m2(faces[i + 1])
+        scratch.lam.clear();
+        for i in 0..n - 1 {
+            let dist = (scratch.centers[i + 1] - scratch.centers[i]).max(1.0e-12);
+            scratch.lam.push(
+                self.geometry.face_area_m2(scratch.faces[i + 1])
                     * 0.5
-                    * (snaps[i].k_rw + snaps[i + 1].k_rw)
+                    * (scratch.snaps[i].k_rw + scratch.snaps[i + 1].k_rw)
                     * k_w
                     / MU_WATER_REF_PA_S
-                    / dist
-            })
-            .collect();
-        if k_w <= 0.0 || lam.iter().all(|&l| l <= 0.0) {
-            return Ok(vec![0.0; n - 1]);
+                    / dist,
+            );
         }
-        // Rows scaled by their diagonal: unit diagonal, off-diagonals in [-1, 0].
-        let b = vec![1.0; n];
-        let (mut a, mut c, mut r) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        scratch.dm_w_pg.resize(n - 1, 0.0);
+        if k_w <= 0.0 || scratch.lam.iter().all(|&l| l <= 0.0) {
+            scratch.dm_w_pg.fill(0.0);
+            return Ok(());
+        }
+        scratch.b.resize(n, 1.0);
+        scratch.b.fill(1.0);
+        scratch.a.resize(n, 0.0);
+        scratch.a.fill(0.0);
+        scratch.c.resize(n, 0.0);
+        scratch.c.fill(0.0);
+        scratch.rhs.resize(n, 0.0);
+        scratch.rhs.fill(0.0);
         for i in 0..n {
-            let p0 = snaps[i].p_g.max(1.0);
-            // A millionth of the gas volume keeps a run of floored cells well posed.
-            let cap_i = (snaps[i].v_gas - v_floor[i]).max(1.0e-6 * snaps[i].v_gas) / p0 / dt_s;
-            let lo = if i > 0 { lam[i - 1] } else { 0.0 };
-            let hi = if i + 1 < n { lam[i] } else { 0.0 };
+            let p0 = scratch.snaps[i].p_g.max(1.0);
+            let cap_i = (scratch.snaps[i].v_gas - scratch.v_floor[i])
+                .max(1.0e-6 * scratch.snaps[i].v_gas)
+                / p0
+                / dt_s;
+            let lo = if i > 0 { scratch.lam[i - 1] } else { 0.0 };
+            let hi = if i + 1 < n { scratch.lam[i] } else { 0.0 };
             let diag = cap_i + lo + hi;
             if diag > 0.0 {
-                a[i] = -lo / diag;
-                c[i] = -hi / diag;
-                r[i] = cap_i * p0 / diag;
+                scratch.a[i] = -lo / diag;
+                scratch.c[i] = -hi / diag;
+                scratch.rhs[i] = cap_i * p0 / diag;
             } else {
-                r[i] = p0;
+                scratch.rhs[i] = p0;
             }
         }
-        let p = solve_tridiagonal(&a, &b, &c, &r)?;
-        Ok((0..n - 1)
-            .map(|i| RHO_WATER_KG_M3 * lam[i] * (p[i] - p[i + 1]) * dt_s)
-            .collect())
+        solve_tridiagonal_into(
+            &scratch.a,
+            &scratch.b,
+            &scratch.c,
+            &scratch.rhs,
+            &mut scratch.tri_c,
+            &mut scratch.tri_d,
+            &mut scratch.tri_x,
+        )?;
+        for i in 0..n - 1 {
+            scratch.dm_w_pg[i] =
+                RHO_WATER_KG_M3 * scratch.lam[i] * (scratch.tri_x[i] - scratch.tri_x[i + 1]) * dt_s;
+        }
+        Ok(())
     }
 
-    fn sample_cell_transport(&self, cells: &[PorousCellState]) -> Vec<CellTransportSnapshot> {
+    fn sample_cell_transport_into(
+        &self,
+        cells: &[PorousCellState],
+        snaps: &mut Vec<CellTransportSnapshot>,
+    ) {
         let rho_s = self.material.solid_density_kg_m3;
         let cap = &self.material.capillary;
-        cells
-            .iter()
-            .enumerate()
-            .map(|(idx, c)| {
-                let phi = c.porosity(rho_s);
-                let (s_w, s_ice, s_o, s_g) = c.saturations(rho_s);
-                let (_, p_c, k_rw, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
-                let (p_g, _, _, _) = c.gas_pressures_pa(rho_s);
-                let p_exp = self.cell_expulsion_pressure_pa(idx, c);
-                let m_gas = (c.m_v + c.m_a + c.m_co2 + c.m_etoh_v).max(1.0e-18);
-                let v_gas = (phi * s_g * c.volume_m3).max(1.0e-18);
-                CellTransportSnapshot {
-                    p_g,
-                    p_c,
-                    p_exp,
-                    k_rw,
-                    k_rg,
-                    s_o,
-                    phi_sg: phi * s_g,
-                    v_gas,
-                    m_gas,
-                    rho_g: m_gas / v_gas,
-                    y_v: c.m_v / m_gas,
-                    y_co2: c.m_co2 / m_gas,
-                    y_etoh: c.m_etoh_v / m_gas,
-                    x_w: c.dry_basis_water(),
-                    rho_s_bulk: c.total_dry_solid_kg() / c.volume_m3,
-                }
-            })
-            .collect()
+        snaps.clear();
+        for (idx, c) in cells.iter().enumerate() {
+            let phi = c.porosity(rho_s);
+            let (s_w, s_ice, s_o, s_g) = c.saturations(rho_s);
+            let (_, p_c, k_rw, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
+            let (p_g, _, _, _) = c.gas_pressures_pa(rho_s);
+            let p_exp = self.cell_expulsion_pressure_pa(idx, c);
+            let m_gas = (c.m_v + c.m_a + c.m_co2 + c.m_etoh_v).max(1.0e-18);
+            let v_gas = (phi * s_g * c.volume_m3).max(1.0e-18);
+            snaps.push(CellTransportSnapshot {
+                p_g,
+                p_c,
+                p_exp,
+                k_rw,
+                k_rg,
+                s_o,
+                phi_sg: phi * s_g,
+                v_gas,
+                m_gas,
+                rho_g: m_gas / v_gas,
+                y_v: c.m_v / m_gas,
+                y_co2: c.m_co2 / m_gas,
+                y_etoh: c.m_etoh_v / m_gas,
+                x_w: c.dry_basis_water(),
+                rho_s_bulk: c.total_dry_solid_kg() / c.volume_m3,
+            });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3462,38 +3625,88 @@ impl PorousSolver1d {
     fn step_implicit_gas_and_boiling(
         &self,
         cells: &mut [PorousCellState],
-        faces: &[f64],
-        centers: &[f64],
         dt_s: f64,
         bc: BoundaryCondition1d,
+        scratch: &mut PorousScratch1d,
     ) -> Result<(f64, f64), PorousError> {
         let n = cells.len();
         let k_perm = self.material.capillary.intrinsic_permeability_m2;
         if n == 0 || k_perm <= 0.0 {
             return Ok((0.0, 0.0));
         }
-        let snaps = self.sample_cell_transport(cells);
-        // Per cell: heat capacity over latent heat [kg/K], water activity, temperature, and the
-        // most water one step may boil [kg].
-        let boil: Vec<(f64, f64, f64, f64)> = cells
-            .iter()
-            .zip(&snaps)
-            .map(|(cell, s)| {
-                let a_w = self.cell_water_activity(cell);
-                let t_k = cell.temperature_k;
-                let (t_b, _) = boiling_point_k(s.p_g, a_w);
-                let h_fg = (self.vapor_enthalpy_janaf_j_kg(t_b)
-                    - self.water_enthalpy_janaf_j_kg(t_b))
-                .max(1.0e6);
-                (
-                    self.cell_heat_capacity_j_k(cell, t_k) / h_fg,
-                    a_w,
-                    t_k,
-                    0.85 * cell.m_w,
-                )
-            })
-            .collect();
-        // Boiling rate [kg/s] of cell `i` at gas pressure `p` and its slope in `p`.
+        self.sample_cell_transport_into(cells, &mut scratch.snaps);
+        scratch.boil.clear();
+        for (cell, s) in cells.iter().zip(&scratch.snaps) {
+            let a_w = self.cell_water_activity(cell);
+            let t_k = cell.temperature_k;
+            let (t_b, _) = boiling_point_k(s.p_g, a_w);
+            let h_fg = (self.vapor_enthalpy_janaf_j_kg(t_b)
+                - self.water_enthalpy_janaf_j_kg(t_b))
+            .max(1.0e6);
+            scratch.boil.push((
+                self.cell_heat_capacity_j_k(cell, t_k) / h_fg,
+                a_w,
+                t_k,
+                0.85 * cell.m_w,
+            ));
+        }
+        scratch.tau.clear();
+        for i in 0..n - 1 {
+            let (sl, sr) = (scratch.snaps[i], scratch.snaps[i + 1]);
+            let dist = (scratch.centers[i + 1] - scratch.centers[i]).max(1.0e-12);
+            scratch.tau.push(
+                self.geometry.face_area_m2(scratch.faces[i + 1])
+                    * 0.5
+                    * (sl.rho_g + sr.rho_g)
+                    * (0.5 * (sl.k_rg + sr.k_rg) * k_perm / MU_GAS_REF_PA_S)
+                    / dist,
+            );
+        }
+        scratch.tau_face.resize(n, 0.0);
+        scratch.tau_face.fill(0.0);
+        scratch.p_out.resize(n, f64::INFINITY);
+        scratch.p_out.fill(f64::INFINITY);
+        for (idx, mode, face_r) in [
+            (0, bc.inner, scratch.faces[0]),
+            (n - 1, bc.outer, scratch.faces[n]),
+        ] {
+            let area = self.geometry.face_area_m2(face_r);
+            if let FaceFluxMode::Convective { p_ambient_pa, .. } = mode
+                && face_open_to_gas(mode)
+                && area > 0.0
+            {
+                scratch.tau_face[idx] +=
+                    scratch.snaps[idx].rho_g * self.face_gas_conductance_m3_pa_s(&cells[idx], area);
+                scratch.p_out[idx] = scratch.p_out[idx].min(p_ambient_pa);
+            }
+        }
+        scratch.p0.clear();
+        scratch.c_gas.clear();
+        for s in &scratch.snaps {
+            let p0_i = s.p_g.max(1.0);
+            scratch.p0.push(p0_i);
+            scratch.c_gas.push(s.m_gas / p0_i);
+        }
+        scratch.p_boil.clear();
+        scratch.p_boil.extend_from_slice(&scratch.p0);
+        scratch.f_boil.resize(n, 0.0);
+        scratch.b.resize(n, 1.0);
+        scratch.b.fill(1.0);
+        scratch.a.resize(n, 0.0);
+        scratch.a.fill(0.0);
+        scratch.c.resize(n, 0.0);
+        scratch.c.fill(0.0);
+        scratch.rhs.resize(n, 0.0);
+        scratch.rhs.fill(0.0);
+        scratch.trial_boil.resize(n, 0.0);
+        scratch.f_trial_boil.resize(n, 0.0);
+
+        let boil = &scratch.boil;
+        let tau = &scratch.tau;
+        let tau_face = &scratch.tau_face;
+        let p_out = &scratch.p_out;
+        let p0 = &scratch.p0;
+        let c_gas = &scratch.c_gas;
         let rate = |i: usize, p: f64| -> (f64, f64) {
             let (c_over_l, a_w, t_k, most) = boil[i];
             let (t_b, dtb_dp) = boiling_point_k(p, a_w);
@@ -3506,34 +3719,6 @@ impl PorousSolver1d {
                 (boiled / dt_s, -c_over_l * dtb_dp / dt_s)
             }
         };
-        let tau: Vec<f64> = (0..n - 1)
-            .map(|i| {
-                let (sl, sr) = (snaps[i], snaps[i + 1]);
-                let dist = (centers[i + 1] - centers[i]).max(1.0e-12);
-                self.geometry.face_area_m2(faces[i + 1])
-                    * 0.5
-                    * (sl.rho_g + sr.rho_g)
-                    * (0.5 * (sl.k_rg + sr.k_rg) * k_perm / MU_GAS_REF_PA_S)
-                    / dist
-            })
-            .collect();
-        // Open faces: Darcy conductance out [kg/(s Pa)] and the pressure outside [Pa]. Gas only
-        // leaves through them; below the outside pressure a face takes in oil or nothing.
-        let mut tau_face = vec![0.0; n];
-        let mut p_out = vec![f64::INFINITY; n];
-        for (idx, mode, face_r) in [(0, bc.inner, faces[0]), (n - 1, bc.outer, faces[n])] {
-            let area = self.geometry.face_area_m2(face_r);
-            if let FaceFluxMode::Convective { p_ambient_pa, .. } = mode
-                && face_open_to_gas(mode)
-                && area > 0.0
-            {
-                tau_face[idx] +=
-                    snaps[idx].rho_g * self.face_gas_conductance_m3_pa_s(&cells[idx], area);
-                p_out[idx] = p_out[idx].min(p_ambient_pa);
-            }
-        }
-        let p0: Vec<f64> = snaps.iter().map(|s| s.p_g.max(1.0)).collect();
-        let c_gas: Vec<f64> = snaps.iter().zip(&p0).map(|(s, p)| s.m_gas / p).collect();
         let vent = |i: usize, p: f64| tau_face[i] * (p - p_out[i]).max(0.0);
         let residual = |p: &[f64], f: &mut [f64]| {
             for i in 0..n {
@@ -3549,69 +3734,89 @@ impl PorousSolver1d {
             f.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
         };
 
-        let mut p = p0.clone();
-        let mut f = vec![0.0; n];
-        let mut norm = residual(&p, &mut f);
-        // Rows scaled by their diagonal: unit diagonal, off-diagonals in [-1, 0].
-        let b = vec![1.0; n];
-        let (mut a, mut c, mut r) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
-        let (mut trial, mut f_trial) = (vec![0.0; n], vec![0.0; n]);
+        let mut norm = residual(&scratch.p_boil, &mut scratch.f_boil);
         for _ in 0..60 {
             for i in 0..n {
-                let mut diag = c_gas[i] / dt_s - rate(i, p[i]).1;
-                if p[i] > p_out[i] {
+                let mut diag = c_gas[i] / dt_s - rate(i, scratch.p_boil[i]).1;
+                if scratch.p_boil[i] > p_out[i] {
                     diag += tau_face[i];
                 }
                 let lo = if i > 0 { tau[i - 1] } else { 0.0 };
                 let hi = if i + 1 < n { tau[i] } else { 0.0 };
                 let diag = (diag + lo + hi).max(f64::MIN_POSITIVE);
-                a[i] = -lo / diag;
-                c[i] = -hi / diag;
-                r[i] = -f[i] / diag;
+                scratch.a[i] = -lo / diag;
+                scratch.c[i] = -hi / diag;
+                scratch.rhs[i] = -scratch.f_boil[i] / diag;
             }
-            let step = solve_tridiagonal(&a, &b, &c, &r)?;
-            // Damped: halve the step until the residual does not grow.
+            solve_tridiagonal_into(
+                &scratch.a,
+                &scratch.b,
+                &scratch.c,
+                &scratch.rhs,
+                &mut scratch.tri_c,
+                &mut scratch.tri_d,
+                &mut scratch.tri_x,
+            )?;
             let mut lambda = 1.0;
             let trial_norm = loop {
-                for ((t, pi), s) in trial.iter_mut().zip(&p).zip(&step) {
+                for ((t, pi), s) in scratch
+                    .trial_boil
+                    .iter_mut()
+                    .zip(&scratch.p_boil)
+                    .zip(&scratch.tri_x)
+                {
                     *t = (pi + lambda * s).max(0.0);
                 }
-                let tn = residual(&trial, &mut f_trial);
+                let tn = residual(&scratch.trial_boil, &mut scratch.f_trial_boil);
                 if tn <= norm || lambda < 1.0e-3 {
                     break tn;
                 }
                 lambda *= 0.5;
             };
-            let moved = p
+            let moved = scratch
+                .p_boil
                 .iter()
-                .zip(&trial)
+                .zip(&scratch.trial_boil)
                 .fold(0.0_f64, |m, (x, y)| m.max((y - x).abs() / (x + y + 1.0)));
-            p.copy_from_slice(&trial);
-            f.copy_from_slice(&f_trial);
+            scratch.p_boil.copy_from_slice(&scratch.trial_boil);
+            scratch.f_boil.copy_from_slice(&scratch.f_trial_boil);
             norm = trial_norm;
             if moved <= 1.0e-12 || norm <= 0.0 {
                 break;
             }
         }
 
-        // Boil, then pass the gas down the pressure field: each cell sends on, in proportion,
-        // what it holds after its own boiling and what has flowed in from cells above it.
         for i in 0..n {
             let cell = &mut cells[i];
-            let boiled = (rate(i, p[i]).0 * dt_s).min(cell.m_w);
+            let boiled = (rate(i, scratch.p_boil[i]).0 * dt_s).min(cell.m_w);
             cell.m_w -= boiled;
             cell.m_v += boiled;
         }
-        let flow: Vec<f64> = (0..n - 1)
-            .map(|i| tau[i] * (p[i] - p[i + 1]) * dt_s)
-            .collect();
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&x, &y| p[y].total_cmp(&p[x]).then(x.cmp(&y)));
+        scratch.flow_boil.clear();
+        for i in 0..n - 1 {
+            scratch
+                .flow_boil
+                .push(tau[i] * (scratch.p_boil[i] - scratch.p_boil[i + 1]) * dt_s);
+        }
+        scratch.order_boil.clear();
+        scratch.order_boil.extend(0..n);
+        let p_ref = &scratch.p_boil;
+        scratch
+            .order_boil
+            .sort_by(|&x, &y| p_ref[y].total_cmp(&p_ref[x]).then(x.cmp(&y)));
         let (mut out_m, mut out_h) = (0.0, 0.0);
-        for &i in &order {
-            let to_lo = if i > 0 { (-flow[i - 1]).max(0.0) } else { 0.0 };
-            let to_hi = if i + 1 < n { flow[i].max(0.0) } else { 0.0 };
-            let to_face = vent(i, p[i]) * dt_s;
+        for &i in &scratch.order_boil {
+            let to_lo = if i > 0 {
+                (-scratch.flow_boil[i - 1]).max(0.0)
+            } else {
+                0.0
+            };
+            let to_hi = if i + 1 < n {
+                scratch.flow_boil[i].max(0.0)
+            } else {
+                0.0
+            };
+            let to_face = vent(i, scratch.p_boil[i]) * dt_s;
             let total = to_lo + to_hi + to_face;
             let src = cells[i];
             let held = src.m_v + src.m_a + src.m_co2 + src.m_etoh_v;
@@ -3670,68 +3875,84 @@ impl PorousSolver1d {
     fn step_implicit_conduction(
         &self,
         cells: &mut [PorousCellState],
-        old_temps: &[f64],
         dt_s: f64,
         bc: BoundaryCondition1d,
-        q_vol: &[f64],
+        scratch: &mut PorousScratch1d,
         cx: &Cx<'_>,
     ) -> Result<ThermalSolveOut, PorousError> {
         let n = cells.len();
-        let vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
-        let faces = self.geometry.face_coords_from_volumes(&vols);
-        let centers = self.geometry.node_coords(&faces);
-        let h_base: Vec<f64> = cells.iter().map(|c| c.total_enthalpy_j).collect();
+        scratch.vols.clear();
+        scratch.h_base.clear();
+        scratch.k_old.clear();
+        scratch.t_cur.clear();
+        for (i, c) in cells.iter().enumerate() {
+            scratch.vols.push(c.volume_m3);
+            scratch.h_base.push(c.total_enthalpy_j);
+            scratch
+                .k_old
+                .push(self.cell_thermal_conductivity_w_m_k(c, scratch.old_temps[i]));
+            scratch.t_cur.push(c.temperature_k);
+        }
+        self.geometry
+            .face_coords_from_volumes_into(&scratch.vols, &mut scratch.faces);
+        scratch.centers.clear();
+        for i in 0..n {
+            scratch.centers.push(
+                self.geometry
+                    .node_coord_m(scratch.faces[i], scratch.faces[i + 1]),
+            );
+        }
 
-        // Explicit (1 - theta) conduction fluxes evaluated at step start temperatures.
-        let k_old: Vec<f64> = (0..n)
-            .map(|i| self.cell_thermal_conductivity_w_m_k(&cells[i], old_temps[i]))
-            .collect();
-        let g_int_old = self.interior_conductances(&faces, &centers, &k_old);
+        self.interior_conductances_into(
+            &scratch.faces,
+            &scratch.centers,
+            &scratch.k_old,
+            &mut scratch.g_int_old,
+        );
         let b_lo_old = thermal_face_bc(
             bc.inner,
-            self.geometry.face_area_m2(faces[0]),
-            (centers[0] - faces[0]).max(1.0e-12),
-            k_old[0],
+            self.geometry.face_area_m2(scratch.faces[0]),
+            (scratch.centers[0] - scratch.faces[0]).max(1.0e-12),
+            scratch.k_old[0],
         );
         let b_hi_old = thermal_face_bc(
             bc.outer,
-            self.geometry.face_area_m2(faces[n]),
-            (faces[n] - centers[n - 1]).max(1.0e-12),
-            k_old[n - 1],
+            self.geometry.face_area_m2(scratch.faces[n]),
+            (scratch.faces[n] - scratch.centers[n - 1]).max(1.0e-12),
+            scratch.k_old[n - 1],
         );
-        let q_explicit = assemble_conduction_power(old_temps, &g_int_old, b_lo_old, b_hi_old);
+        assemble_conduction_power_into(
+            &scratch.old_temps,
+            &scratch.g_int_old,
+            b_lo_old,
+            b_hi_old,
+            &mut scratch.q_explicit,
+        );
 
-        let mut t = cells.iter().map(|c| c.temperature_k).collect::<Vec<_>>();
         let mut residual_norm = f64::INFINITY;
         let mut iters = 0_usize;
-        let h_scale = h_base
+        let h_scale = scratch
+            .h_base
             .iter()
             .map(|v| v.abs())
             .fold(1.0_f64, f64::max)
             .max(1.0);
         let tol = self.step_config.thermal_rel_tol * h_scale;
 
-        let mut a = vec![0.0; n];
-        let mut b = vec![0.0; n];
-        let mut c = vec![0.0; n];
-        let mut rhs = vec![0.0; n];
+        scratch.a.resize(n, 0.0);
+        scratch.a.fill(0.0);
+        scratch.b.resize(n, 0.0);
+        scratch.b.fill(0.0);
+        scratch.c.resize(n, 0.0);
+        scratch.c.fill(0.0);
+        scratch.rhs.resize(n, 0.0);
+        scratch.rhs.fill(0.0);
 
         for iter in 0..self.step_config.max_newton_iters {
             cx.checkpoint()?;
             iters = iter + 1;
-            let (res_norm, max_delta) = self.conduction_newton_iteration(
-                cells,
-                &mut t,
-                &h_base,
-                &q_explicit,
-                q_vol,
-                &faces,
-                &centers,
-                bc,
-                dt_s,
-                tol,
-                (&mut a, &mut b, &mut c, &mut rhs),
-            )?;
+            let (res_norm, max_delta) =
+                self.conduction_newton_iteration(cells, bc, dt_s, tol, scratch)?;
             residual_norm = res_norm;
             if residual_norm <= tol || max_delta <= 1.0e-12 {
                 break;
@@ -3742,98 +3963,110 @@ impl PorousSolver1d {
         // telescope identically to < 1e-13!
         self.project_conduction_solution(
             cells,
-            old_temps,
-            &t,
-            &h_base,
-            &q_explicit,
-            q_vol,
-            &faces,
-            &centers,
-            &k_old,
             b_lo_old,
             b_hi_old,
             bc,
             dt_s,
             residual_norm,
             iters,
+            scratch,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn conduction_newton_iteration(
         &self,
         cells: &[PorousCellState],
-        t: &mut [f64],
-        h_base: &[f64],
-        q_explicit: &[f64],
-        q_vol: &[f64],
-        faces: &[f64],
-        centers: &[f64],
         bc: BoundaryCondition1d,
         dt_s: f64,
         tol: f64,
-        work: (&mut [f64], &mut [f64], &mut [f64], &mut [f64]),
+        scratch: &mut PorousScratch1d,
     ) -> Result<(f64, f64), PorousError> {
-        let (a, b, c, rhs) = work;
         let n = cells.len();
         let theta = self.step_config.theta;
-        let k_cur: Vec<f64> = (0..n)
-            .map(|i| self.cell_thermal_conductivity_w_m_k(&cells[i], t[i]))
-            .collect();
-        let g_int = self.interior_conductances(faces, centers, &k_cur);
+        scratch.k_cur.clear();
+        for i in 0..n {
+            scratch
+                .k_cur
+                .push(self.cell_thermal_conductivity_w_m_k(&cells[i], scratch.t_cur[i]));
+        }
+        self.interior_conductances_into(
+            &scratch.faces,
+            &scratch.centers,
+            &scratch.k_cur,
+            &mut scratch.g_int_cur,
+        );
         let b_lo = thermal_face_bc(
             bc.inner,
-            self.geometry.face_area_m2(faces[0]),
-            (centers[0] - faces[0]).max(1.0e-12),
-            k_cur[0],
+            self.geometry.face_area_m2(scratch.faces[0]),
+            (scratch.centers[0] - scratch.faces[0]).max(1.0e-12),
+            scratch.k_cur[0],
         );
         let b_hi = thermal_face_bc(
             bc.outer,
-            self.geometry.face_area_m2(faces[n]),
-            (faces[n] - centers[n - 1]).max(1.0e-12),
-            k_cur[n - 1],
+            self.geometry.face_area_m2(scratch.faces[n]),
+            (scratch.faces[n] - scratch.centers[n - 1]).max(1.0e-12),
+            scratch.k_cur[n - 1],
         );
-        let q_cur = assemble_conduction_power(t, &g_int, b_lo, b_hi);
+        assemble_conduction_power_into(
+            &scratch.t_cur,
+            &scratch.g_int_cur,
+            b_lo,
+            b_hi,
+            &mut scratch.q_cur,
+        );
 
         let mut residual_norm = 0.0_f64;
         for i in 0..n {
-            let h_i = self.cell_enthalpy_j(&cells[i], t[i]);
-            let net_power = theta * q_cur[i] + (1.0 - theta) * q_explicit[i] + q_vol[i];
-            let res_i = h_i - h_base[i] - dt_s * net_power;
+            let h_i = self.cell_enthalpy_j(&cells[i], scratch.t_cur[i]);
+            let net_power =
+                theta * scratch.q_cur[i] + (1.0 - theta) * scratch.q_explicit[i] + scratch.q_vol[i];
+            let res_i = h_i - scratch.h_base[i] - dt_s * net_power;
             residual_norm = residual_norm.max(res_i.abs());
 
-            let cap_i = self.cell_heat_capacity_j_k(&cells[i], t[i]);
+            let cap_i = self.cell_heat_capacity_j_k(&cells[i], scratch.t_cur[i]);
             let mut diag = cap_i;
             if i > 0 {
-                a[i] = -dt_s * theta * g_int[i - 1];
-                diag += dt_s * theta * g_int[i - 1];
+                scratch.a[i] = -dt_s * theta * scratch.g_int_cur[i - 1];
+                diag += dt_s * theta * scratch.g_int_cur[i - 1];
             } else {
-                a[i] = 0.0;
+                scratch.a[i] = 0.0;
                 diag += dt_s * theta * b_lo.conductance_w_k;
             }
             if i + 1 < n {
-                c[i] = -dt_s * theta * g_int[i];
-                diag += dt_s * theta * g_int[i];
+                scratch.c[i] = -dt_s * theta * scratch.g_int_cur[i];
+                diag += dt_s * theta * scratch.g_int_cur[i];
             } else {
-                c[i] = 0.0;
+                scratch.c[i] = 0.0;
                 diag += dt_s * theta * b_hi.conductance_w_k;
             }
-            b[i] = diag;
-            rhs[i] = -res_i;
+            scratch.b[i] = diag;
+            scratch.rhs[i] = -res_i;
         }
         if residual_norm <= tol {
             return Ok((residual_norm, 0.0));
         }
 
-        let dt_step = solve_tridiagonal(a, b, c, rhs)?;
-        let max_delta = dt_step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        solve_tridiagonal_into(
+            &scratch.a,
+            &scratch.b,
+            &scratch.c,
+            &scratch.rhs,
+            &mut scratch.tri_c,
+            &mut scratch.tri_d,
+            &mut scratch.tri_x,
+        )?;
+        let max_delta = scratch
+            .tri_x
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f64, f64::max);
         let alpha = if max_delta > 80.0 {
             80.0 / max_delta
         } else {
             1.0
         };
         for i in 0..n {
-            t[i] = (t[i] + alpha * dt_step[i]).clamp(120.0, 2_000.0);
+            scratch.t_cur[i] = (scratch.t_cur[i] + alpha * scratch.tri_x[i]).clamp(120.0, 2_000.0);
         }
         Ok((residual_norm, max_delta))
     }
@@ -3842,68 +4075,96 @@ impl PorousSolver1d {
     fn project_conduction_solution(
         &self,
         cells: &mut [PorousCellState],
-        old_temps: &[f64],
-        t: &[f64],
-        h_base: &[f64],
-        q_explicit: &[f64],
-        q_vol: &[f64],
-        faces: &[f64],
-        centers: &[f64],
-        k_old: &[f64],
         b_lo_old: LinearThermalFaceBc,
         b_hi_old: LinearThermalFaceBc,
         bc: BoundaryCondition1d,
         dt_s: f64,
         residual: f64,
         iterations: usize,
+        scratch: &mut PorousScratch1d,
     ) -> Result<ThermalSolveOut, PorousError> {
         let n = cells.len();
         let theta = self.step_config.theta;
-        let k_fin: Vec<f64> = (0..n)
-            .map(|i| self.cell_thermal_conductivity_w_m_k(&cells[i], t[i]))
-            .collect();
-        let g_int_fin = self.interior_conductances(faces, centers, &k_fin);
+        scratch.k_cur.clear();
+        for i in 0..n {
+            scratch
+                .k_cur
+                .push(self.cell_thermal_conductivity_w_m_k(&cells[i], scratch.t_cur[i]));
+        }
+        self.interior_conductances_into(
+            &scratch.faces,
+            &scratch.centers,
+            &scratch.k_cur,
+            &mut scratch.g_int_cur,
+        );
         let b_lo_fin = thermal_face_bc(
             bc.inner,
-            self.geometry.face_area_m2(faces[0]),
-            (centers[0] - faces[0]).max(1.0e-12),
-            k_fin[0],
+            self.geometry.face_area_m2(scratch.faces[0]),
+            (scratch.centers[0] - scratch.faces[0]).max(1.0e-12),
+            scratch.k_cur[0],
         );
         let b_hi_fin = thermal_face_bc(
             bc.outer,
-            self.geometry.face_area_m2(faces[n]),
-            (faces[n] - centers[n - 1]).max(1.0e-12),
-            k_fin[n - 1],
+            self.geometry.face_area_m2(scratch.faces[n]),
+            (scratch.faces[n] - scratch.centers[n - 1]).max(1.0e-12),
+            scratch.k_cur[n - 1],
         );
-        let q_fin = assemble_conduction_power(t, &g_int_fin, b_lo_fin, b_hi_fin);
+        assemble_conduction_power_into(
+            &scratch.t_cur,
+            &scratch.g_int_cur,
+            b_lo_fin,
+            b_hi_fin,
+            &mut scratch.q_cur,
+        );
 
         for i in 0..n {
-            let net_p = theta * q_fin[i] + (1.0 - theta) * q_explicit[i] + q_vol[i];
-            let h_exact = h_base[i] + dt_s * net_p;
+            let net_p =
+                theta * scratch.q_cur[i] + (1.0 - theta) * scratch.q_explicit[i] + scratch.q_vol[i];
+            let h_exact = scratch.h_base[i] + dt_s * net_p;
             cells[i].total_enthalpy_j = h_exact;
             let (t_pol, m_w_pol, m_ice_pol) =
-                self.invert_enthalpy_to_temperature(&cells[i], h_exact, t[i])?;
+                self.invert_enthalpy_to_temperature(&cells[i], h_exact, scratch.t_cur[i])?;
             cells[i].temperature_k = t_pol;
             cells[i].m_w = m_w_pol;
             cells[i].m_ice = m_ice_pol;
         }
 
         let inner_heat_in_j = dt_s
-            * (theta * b_lo_fin.power_in(t[0]) + (1.0 - theta) * b_lo_old.power_in(old_temps[0]));
+            * (theta * b_lo_fin.power_in(scratch.t_cur[0])
+                + (1.0 - theta) * b_lo_old.power_in(scratch.old_temps[0]));
         let outer_heat_in_j = dt_s
-            * (theta * b_hi_fin.power_in(t[n - 1])
-                + (1.0 - theta) * b_hi_old.power_in(old_temps[n - 1]));
-        let area_lo = self.geometry.face_area_m2(faces[0]);
-        let area_hi = self.geometry.face_area_m2(faces[n]);
-        let dx_lo = centers[0] - faces[0];
-        let dx_hi = faces[n] - centers[n - 1];
-        let t_surf_in = theta * reconstruct_face_temp(bc.inner, t[0], area_lo, dx_lo, k_fin[0])
+            * (theta * b_hi_fin.power_in(scratch.t_cur[n - 1])
+                + (1.0 - theta) * b_hi_old.power_in(scratch.old_temps[n - 1]));
+        let area_lo = self.geometry.face_area_m2(scratch.faces[0]);
+        let area_hi = self.geometry.face_area_m2(scratch.faces[n]);
+        let dx_lo = scratch.centers[0] - scratch.faces[0];
+        let dx_hi = scratch.faces[n] - scratch.centers[n - 1];
+        let t_surf_in = theta
+            * reconstruct_face_temp(bc.inner, scratch.t_cur[0], area_lo, dx_lo, scratch.k_cur[0])
             + (1.0 - theta)
-                * reconstruct_face_temp(bc.inner, old_temps[0], area_lo, dx_lo, k_old[0]);
+                * reconstruct_face_temp(
+                    bc.inner,
+                    scratch.old_temps[0],
+                    area_lo,
+                    dx_lo,
+                    scratch.k_old[0],
+                );
         let t_surf_out = theta
-            * reconstruct_face_temp(bc.outer, t[n - 1], area_hi, dx_hi, k_fin[n - 1])
+            * reconstruct_face_temp(
+                bc.outer,
+                scratch.t_cur[n - 1],
+                area_hi,
+                dx_hi,
+                scratch.k_cur[n - 1],
+            )
             + (1.0 - theta)
-                * reconstruct_face_temp(bc.outer, old_temps[n - 1], area_hi, dx_hi, k_old[n - 1]);
+                * reconstruct_face_temp(
+                    bc.outer,
+                    scratch.old_temps[n - 1],
+                    area_hi,
+                    dx_hi,
+                    scratch.k_old[n - 1],
+                );
 
         Ok(ThermalSolveOut {
             inner_heat_in_j,
@@ -3915,9 +4176,16 @@ impl PorousSolver1d {
         })
     }
 
-    fn interior_conductances(&self, faces: &[f64], centers: &[f64], k_cells: &[f64]) -> Vec<f64> {
+    fn interior_conductances_into(
+        &self,
+        faces: &[f64],
+        centers: &[f64],
+        k_cells: &[f64],
+        g: &mut Vec<f64>,
+    ) {
         let n = k_cells.len();
-        let mut g = Vec::with_capacity(n.saturating_sub(1));
+        g.clear();
+        g.reserve(n.saturating_sub(1));
         for i in 0..n.saturating_sub(1) {
             let area = self.geometry.face_area_m2(faces[i + 1]);
             let d_l = (faces[i + 1] - centers[i]).max(1.0e-12);
@@ -3926,7 +4194,6 @@ impl PorousSolver1d {
             let r_th = d_l / k_cells[i] + d_r / k_cells[i + 1];
             g.push(area / r_th.max(1.0e-18));
         }
-        g
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4015,20 +4282,30 @@ impl PorousSolver1d {
     /// whose temperature exceeded `373.15 K`.
     #[must_use]
     pub fn crust_thickness_mm(&self, state: &PorousState1d) -> f64 {
-        let vols: Vec<f64> = state.cells.iter().map(|c| c.volume_m3).collect();
-        let faces = self.geometry.face_coords_from_volumes(&vols);
-        let mut thickness_m = 0.0;
-        for i in (0..state.cells.len()).rev() {
-            let c = &state.cells[i];
+        let n = state.cells.len();
+        let mut crust_start = n;
+        while crust_start > 0 {
+            let c = &state.cells[crust_start - 1];
             if c.dry_basis_water() <= self.material.crust_moisture_threshold
                 || c.temperature_k >= 373.15
             {
-                thickness_m += faces[i + 1] - faces[i];
+                crust_start -= 1;
             } else {
                 break;
             }
         }
-        1_000.0 * thickness_m
+        if crust_start == n {
+            return 0.0;
+        }
+        let mut r = 0.0;
+        let mut r_start = 0.0;
+        for (i, c) in state.cells.iter().enumerate() {
+            if i == crust_start {
+                r_start = r;
+            }
+            r = self.geometry.next_face_coord_m(r, c.volume_m3);
+        }
+        1_000.0 * (r - r_start)
     }
 
     /// Evaluate the outer crust Gordon-Taylor crispness margin `T_g(w_w) - T_crust` [K].
@@ -4050,7 +4327,68 @@ impl PorousSolver1d {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Default)]
+pub(crate) struct PorousScratch1d {
+    old_vols: Vec<f64>,
+    old_faces: Vec<f64>,
+    old_p_g: Vec<f64>,
+    old_v_gas: Vec<f64>,
+    old_temps: Vec<f64>,
+    q_vol: Vec<f64>,
+    shrink_strains: Vec<f64>,
+    vols: Vec<f64>,
+    faces: Vec<f64>,
+    centers: Vec<f64>,
+    x_old: Vec<f64>,
+    t_now: Vec<f64>,
+    m_dry: Vec<f64>,
+    rho_s_bulk: Vec<f64>,
+    g_int: Vec<f64>,
+    a: Vec<f64>,
+    b: Vec<f64>,
+    c: Vec<f64>,
+    rhs: Vec<f64>,
+    tri_c: Vec<f64>,
+    tri_d: Vec<f64>,
+    tri_x: Vec<f64>,
+    dm_total: Vec<f64>,
+    dh_total: Vec<f64>,
+    snaps: Vec<CellTransportSnapshot>,
+    dm_w: Vec<f64>,
+    dm_v: Vec<f64>,
+    dm_a: Vec<f64>,
+    dm_co2: Vec<f64>,
+    dm_etoh_v: Vec<f64>,
+    dm_o: Vec<f64>,
+    dm_w_pg: Vec<f64>,
+    v_floor: Vec<f64>,
+    lam: Vec<f64>,
+    limit_masses: Vec<f64>,
+    limit_out: Vec<f64>,
+    limit_scale: Vec<f64>,
+    h_base: Vec<f64>,
+    k_old: Vec<f64>,
+    g_int_old: Vec<f64>,
+    q_explicit: Vec<f64>,
+    t_cur: Vec<f64>,
+    k_cur: Vec<f64>,
+    g_int_cur: Vec<f64>,
+    q_cur: Vec<f64>,
+    boil: Vec<(f64, f64, f64, f64)>,
+    tau: Vec<f64>,
+    tau_face: Vec<f64>,
+    p_out: Vec<f64>,
+    p0: Vec<f64>,
+    c_gas: Vec<f64>,
+    p_boil: Vec<f64>,
+    f_boil: Vec<f64>,
+    trial_boil: Vec<f64>,
+    f_trial_boil: Vec<f64>,
+    flow_boil: Vec<f64>,
+    order_boil: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct CellTransportSnapshot {
     p_g: f64,
     p_c: f64,
@@ -4197,14 +4535,16 @@ fn reconstruct_face_temp(
     }
 }
 
-fn assemble_conduction_power(
+fn assemble_conduction_power_into(
     temps: &[f64],
     g_int: &[f64],
     b_lo: LinearThermalFaceBc,
     b_hi: LinearThermalFaceBc,
-) -> Vec<f64> {
+    power: &mut Vec<f64>,
+) {
     let n = temps.len();
-    let mut power = vec![0.0; n];
+    power.resize(n, 0.0);
+    power.fill(0.0);
     power[0] += b_lo.power_in(temps[0]);
     power[n - 1] += b_hi.power_in(temps[n - 1]);
     for i in 0..n - 1 {
@@ -4212,7 +4552,6 @@ fn assemble_conduction_power(
         power[i] += q_right_to_left;
         power[i + 1] -= q_right_to_left;
     }
-    power
 }
 
 fn luikov_face_bc(
@@ -4308,9 +4647,15 @@ fn face_open_to_gas(mode: FaceFluxMode) -> bool {
 }
 
 /// Positivity-preserving flux limiter keeping exact skew-symmetry `F_{i->i+1} = -F_{i+1->i}`.
-fn limit_face_transfers(dm_faces: &mut [f64], cell_masses: &[f64]) {
+fn limit_face_transfers_into(
+    dm_faces: &mut [f64],
+    cell_masses: &[f64],
+    out_total: &mut Vec<f64>,
+    scale: &mut Vec<f64>,
+) {
     let n = cell_masses.len();
-    let mut out_total = vec![0.0; n];
+    out_total.resize(n, 0.0);
+    out_total.fill(0.0);
     for (i, &dm) in dm_faces.iter().enumerate() {
         if dm > 0.0 {
             out_total[i] += dm;
@@ -4318,7 +4663,8 @@ fn limit_face_transfers(dm_faces: &mut [f64], cell_masses: &[f64]) {
             out_total[i + 1] += -dm;
         }
     }
-    let mut scale = vec![1.0; n];
+    scale.resize(n, 1.0);
+    scale.fill(1.0);
     for i in 0..n {
         let avail = 0.85 * cell_masses[i].max(0.0);
         if out_total[i] > avail && out_total[i] > 0.0 {
@@ -4350,12 +4696,15 @@ fn smooth_step_down(t_k: f64, t_m: f64, delta_t: f64) -> f64 {
 }
 
 /// Deterministic `O(N)` Thomas algorithm for diagonally dominant tridiagonal systems.
-fn solve_tridiagonal(
+fn solve_tridiagonal_into(
     a: &[f64],
     b: &[f64],
     c: &[f64],
     rhs: &[f64],
-) -> Result<Vec<f64>, PorousError> {
+    c_prime: &mut Vec<f64>,
+    d_prime: &mut Vec<f64>,
+    x: &mut Vec<f64>,
+) -> Result<(), PorousError> {
     let n = b.len();
     if n == 0 || a.len() != n || c.len() != n || rhs.len() != n {
         return Err(PorousError::InvalidConfig {
@@ -4363,8 +4712,8 @@ fn solve_tridiagonal(
             reason: "mismatched or empty tridiagonal buffers",
         });
     }
-    let mut c_prime = vec![0.0; n];
-    let mut d_prime = vec![0.0; n];
+    c_prime.resize(n, 0.0);
+    d_prime.resize(n, 0.0);
     if !b[0].is_finite() || b[0].abs() <= 1.0e-30 {
         return Err(PorousError::SolverConvergence {
             stage: "tridiagonal",
@@ -4386,7 +4735,7 @@ fn solve_tridiagonal(
         c_prime[i] = if i + 1 < n { c[i] / denom } else { 0.0 };
         d_prime[i] = (rhs[i] - a[i] * d_prime[i - 1]) / denom;
     }
-    let mut x = vec![0.0; n];
+    x.resize(n, 0.0);
     x[n - 1] = d_prime[n - 1];
     for i in (0..n - 1).rev() {
         x[i] = d_prime[i] - c_prime[i] * x[i + 1];
@@ -4398,7 +4747,7 @@ fn solve_tridiagonal(
             tolerance: 1.0e-12,
         });
     }
-    Ok(x)
+    Ok(())
 }
 
 fn validate_step_inputs(

@@ -1,0 +1,19 @@
+{
+  "run": {
+    "binary_sha256": "cbbef1d537788b158ca707191e6b62a895f4347f0d2dd54f988fbf432410998f",
+    "head_sha": "b39034c0405e38a1903c92339c15306bcf8d56e1",
+    "host": "Darwin-arm64",
+    "recorded_utc": "2026-12-03T20:38:11Z",
+    "script": "scripts/e2e/level_c_validation.sh"
+  },
+  "schema": "frankensim-spine-e2e-receipt-v1",
+  "stages": [
+    {
+      "capability": "cli.cooling-cht",
+      "dataset_id": "pires-fonseca-2024-flat-strip-fins",
+      "plan_or_run_hash": "2e5cef9819ca267c83c21270b0337acd99eb600f4b6530661b47f9c38e218b19",
+      "stage": "cooling-cht-level-c",
+      "status": "executed"
+    }
+  ]
+}

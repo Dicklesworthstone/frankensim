@@ -1,0 +1,1091 @@
+//! Shared section polar built from cited `fs-matdb` airfoil cards
+//! (bead `frankensim-rc-1109-root-3gc12.11.20.1`).
+//!
+//! Combines:
+//! - **attached lift & quarter-chord moment** computed from exact Glauert
+//!   thin-airfoil theory on the declared mean line (symmetric, parabolic, or
+//!   NACA four-digit with arbitrary `p = x_f/c in (0, 1)`);
+//! - **profile drag & stall angles** read verbatim from the cited card without
+//!   extrapolation;
+//! - **separated flow** from either the card's post-stall table, the analytic
+//!   [`crate::flat_plate_separated`] model, or strict [`CoefficientTable::eval_strict`]
+//!   residual tables;
+//! - **fail-closed named refusals** outside the card's Reynolds-number and
+//!   angle-of-attack domains.
+
+#![deny(unsafe_code)]
+
+use core::f64::consts::{LN_10, PI};
+
+use fs_blake3::ContentHash;
+use fs_matdb::airfoil::validate_airfoil_property_key;
+use fs_matdb::{NormalizedMaterialCardPack, PropertyValue};
+use fs_math::det;
+
+use crate::table::CoefficientTable;
+use crate::{
+    MAX_ABS_ALPHA_RAD, MAX_CAMBER_RATIO, Refusal, SectionCoefficients, admit_query, body_to_wind,
+    flat_plate_separated, thin_airfoil,
+};
+
+/// Declared camber mean line used to compute attached-flow lift and
+/// quarter-chord pitching moment via Glauert thin-airfoil theory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeanLine {
+    /// Zero-camber symmetrical section (`alpha_0 = 0`, `cm_c/4 = 0`).
+    Symmetric,
+    /// Parabolic camber line peaking at mid-chord (`x_f/c = 0.5`).
+    Parabolic {
+        /// Maximum camber ratio `f/c` in `[0, MAX_CAMBER_RATIO]`.
+        camber_ratio: f64,
+    },
+    /// NACA four-digit piecewise-parabolic camber line (`m` at `p = x_f/c`).
+    ///
+    /// Reduces bit-identically to [`Self::Parabolic`] when `max_camber_pos == 0.5`
+    /// and to [`Self::Symmetric`] when `max_camber == 0.0`.
+    NacaFourDigit {
+        /// Maximum camber ratio `m = f/c` in `[0, MAX_CAMBER_RATIO]`.
+        max_camber: f64,
+        /// Chordwise location `p = x_f/c` of maximum camber (strictly inside `(0, 1)` when `m > 0`).
+        max_camber_pos: f64,
+    },
+}
+
+/// Aerodynamic flow regime reported alongside [`SectionCoefficients`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolarRegime {
+    /// Inside `[alpha_stall_neg(Re), alpha_stall_pos(Re)]`: lift and moment are
+    /// computed from thin-airfoil theory on the declared mean line; drag is read
+    /// from the cited card.
+    Attached,
+    /// Between stall onset and full separation (`(alpha_stall, alpha_sep)`).
+    Transitional,
+    /// At or beyond full separation (`alpha >= alpha_sep_pos` or `alpha <= alpha_sep_neg`).
+    Separated,
+}
+
+/// Selection of how [`SectionPolar`] evaluates angles beyond the card's
+/// attached stall envelope `[alpha_stall_neg(Re), alpha_stall_pos(Re)]`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SeparatedModel {
+    /// Interpolate the card's own tabulated `section_lift_coefficient` and
+    /// `section_profile_drag_coefficient` (and `section_moment_coefficient_quarter_chord`
+    /// when present, else [`crate::flat_plate_separated`] moment) strictly within
+    /// the card's angle-of-attack domain. Reproduces every post-stall knot exactly.
+    CardTable,
+    /// Blend with a C¹ cubic Hermite over `[alpha_stall, alpha_sep]` into
+    /// [`crate::flat_plate_separated`] rotated to wind axes.
+    ///
+    /// When `allow_alpha_beyond_card` is `false`, queries outside the card's
+    /// declared drag/lift alpha span are refused; when `true`, separated queries
+    /// are permitted across `[-pi, pi]` while still strictly enforcing the card's
+    /// Reynolds-number domain `[re_min, re_max]`.
+    FlatPlate {
+        /// Whether angles outside the card's tabulated `alpha` span (still within `[-pi, pi]`)
+        /// are admitted on the flat-plate branch.
+        allow_alpha_beyond_card: bool,
+    },
+    /// Add strict [`CoefficientTable::eval_strict`] residuals to the
+    /// [`crate::flat_plate_separated`] wind-axis baseline outside the attached range.
+    ResidualTables {
+        /// Residual lift table (`cl` increment over flat-plate baseline).
+        lift_residual: Box<CoefficientTable>,
+        /// Residual drag table (`cd` increment over flat-plate baseline).
+        drag_residual: Box<CoefficientTable>,
+        /// Optional residual quarter-chord moment table.
+        moment_residual: Option<Box<CoefficientTable>>,
+    },
+}
+
+/// One constant-Reynolds-number angle-of-attack curve `(alpha_rad, value)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReAlphaSlice {
+    /// Reynolds number `Re > 0`.
+    pub reynolds: f64,
+    /// Precomputed `log10(Re)` for zero-allocation queries.
+    log10_re: f64,
+    /// Strictly increasing `(alpha_rad, value)` knots.
+    pub knots: Vec<(f64, f64)>,
+}
+
+impl ReAlphaSlice {
+    /// Construct and validate a constant-Reynolds-number slice.
+    ///
+    /// # Errors
+    /// Returns `polar-card-invalid` on non-finite, non-positive `Re`, empty
+    /// knot lists, or non-strictly-increasing abscissae.
+    pub fn new(reynolds: f64, knots: Vec<(f64, f64)>) -> Result<Self, Refusal> {
+        if !reynolds.is_finite() || reynolds <= 0.0 {
+            return Err(polar_invalid("slice Reynolds number must be finite and positive"));
+        }
+        if knots.is_empty() {
+            return Err(polar_invalid("slice knot table must not be empty"));
+        }
+        for (idx, &(a, v)) in knots.iter().enumerate() {
+            if !a.is_finite() || !v.is_finite() {
+                return Err(polar_invalid("slice knots must all be finite"));
+            }
+            if idx > 0 && a <= knots[idx - 1].0 {
+                return Err(polar_invalid("slice alpha knots must be strictly increasing"));
+            }
+        }
+        Ok(Self {
+            reynolds,
+            log10_re: log10_det(reynolds),
+            knots,
+        })
+    }
+
+    fn eval_alpha(&self, alpha_rad: f64, channel: &str) -> Result<f64, Refusal> {
+        let lo = self.knots[0].0;
+        let hi = self.knots[self.knots.len() - 1].0;
+        if alpha_rad < lo || alpha_rad > hi {
+            return Err(alpha_refusal(alpha_rad, lo, hi, channel));
+        }
+        if alpha_rad == lo {
+            return Ok(self.knots[0].1);
+        }
+        if alpha_rad == hi {
+            return Ok(self.knots[self.knots.len() - 1].1);
+        }
+        let pos = self.knots.partition_point(|&(a, _)| a < alpha_rad);
+        if self.knots[pos].0 == alpha_rad {
+            return Ok(self.knots[pos].1);
+        }
+        let (a0, y0) = self.knots[pos - 1];
+        let (a1, y1) = self.knots[pos];
+        let t = (alpha_rad - a0) / (a1 - a0);
+        Ok(y0 + t * (y1 - y0))
+    }
+}
+
+/// Pure, provenance-bound airfoil section polar shared by `fs-wing` and `fs-airscrew`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionPolar {
+    pack_id: String,
+    pack_hash: Option<ContentHash>,
+    mean_line: MeanLine,
+    thickness_ratio: f64,
+    symmetric: bool,
+    re_min: f64,
+    re_max: f64,
+    stall_pos_rad: Vec<(f64, f64)>,
+    stall_neg_rad: Vec<(f64, f64)>,
+    sep_pos_rad: Vec<(f64, f64)>,
+    sep_neg_rad: Vec<(f64, f64)>,
+    drag_slices: Vec<ReAlphaSlice>,
+    lift_slices: Vec<ReAlphaSlice>,
+    moment_slices: Vec<ReAlphaSlice>,
+    aerodynamic_center_x: Vec<(f64, f64)>,
+    separated: SeparatedModel,
+}
+
+/// Evaluate Glauert thin-airfoil theory on an explicit [`MeanLine`].
+///
+/// For `MeanLine::Symmetric` (`m = 0`), `cl = 2π α`, `cm_c/4 = 0`.
+/// For `MeanLine::Parabolic { camber_ratio }` (and `NacaFourDigit` with
+/// `max_camber_pos == 0.5`), this delegates identically to [`crate::thin_airfoil`].
+/// For `MeanLine::NacaFourDigit { max_camber: m, max_camber_pos: p }`, it computes
+/// the exact closed-form Fourier integrals `A_0, A_1, A_2` over `[0, theta_p]` and
+/// `[theta_p, pi]` where `cos(theta_p) = 1 - 2p`:
+/// - `cl = 2π (A_0 + A_1 / 2)`
+/// - `cm_c/4 = (π / 4) (A_2 - A_1)`
+/// - `cd = 0` (inviscid attached baseline).
+///
+/// # Errors
+/// Returns query refusals from [`admit_query`] and `camber-outside-domain` for
+/// invalid `m` or `p`.
+pub fn thin_airfoil_mean_line(
+    alpha_rad: f64,
+    mean_line: MeanLine,
+    log10_re: f64,
+) -> Result<SectionCoefficients, Refusal> {
+    admit_query(alpha_rad, log10_re)?;
+    let (m, p) = match mean_line {
+        MeanLine::Symmetric => return thin_airfoil(alpha_rad, 0.0, log10_re),
+        MeanLine::Parabolic { camber_ratio } => {
+            return thin_airfoil(alpha_rad, camber_ratio, log10_re);
+        }
+        MeanLine::NacaFourDigit {
+            max_camber,
+            max_camber_pos,
+        } => (max_camber, max_camber_pos),
+    };
+    if !m.is_finite() || !p.is_finite() {
+        return Err(Refusal {
+            code: "non-finite-input",
+            message: format!("mean line (m={m:?}, p={p:?}) must be finite"),
+            ranked_repairs: vec!["supply finite camber ratio and camber position".into()],
+        });
+    }
+    if !(0.0..=MAX_CAMBER_RATIO).contains(&m) {
+        return Err(Refusal {
+            code: "camber-outside-domain",
+            message: format!("camber ratio {m} outside admitted [0, {MAX_CAMBER_RATIO}]"),
+            ranked_repairs: vec!["camber is a fraction of chord (e.g. 0.02 for NACA 2412)".into()],
+        });
+    }
+    if m == 0.0 {
+        if !(0.0..=1.0).contains(&p) {
+            return Err(Refusal {
+                code: "camber-outside-domain",
+                message: format!("camber position {p} outside admitted [0, 1]"),
+                ranked_repairs: vec!["use 0.0 for symmetric sections".into()],
+            });
+        }
+        return thin_airfoil(alpha_rad, 0.0, log10_re);
+    }
+    if p <= 0.0 || p >= 1.0 {
+        return Err(Refusal {
+            code: "camber-outside-domain",
+            message: format!(
+                "cambered NACA 4-digit max-camber position {p} must be strictly inside (0, 1)"
+            ),
+            ranked_repairs: vec!["use a chord fraction in (0, 1), e.g. 0.4 for NACA 2412".into()],
+        });
+    }
+    if p == 0.5 {
+        return thin_airfoil(alpha_rad, m, log10_re);
+    }
+
+    let cos_tp = 1.0 - 2.0 * p;
+    let sin_tp = 2.0 * det::sqrt(p * (1.0 - p));
+    let tp = det::atan2(sin_tp, cos_tp);
+    let sin_2tp = 2.0 * sin_tp * cos_tp;
+
+    let c1 = m / (p * p);
+    let one_m_p = 1.0 - p;
+    let c2 = m / (one_m_p * one_m_p);
+
+    let i0_1 = sin_tp - tp * cos_tp;
+    let i0_2 = -PI * cos_tp - i0_1;
+    let a0 = alpha_rad - (c1 * i0_1 + c2 * i0_2) / PI;
+
+    let i1_1 = 0.5 * tp - 0.25 * sin_2tp;
+    let i1_2 = 0.5 * PI - i1_1;
+    let a1 = (2.0 / PI) * (c1 * i1_1 + c2 * i1_2);
+
+    let i2_1 = (sin_tp * sin_tp * sin_tp) / 3.0;
+    let a2 = (2.0 / PI) * (c1 - c2) * i2_1;
+
+    Ok(SectionCoefficients {
+        cl: 2.0 * PI * (a0 + 0.5 * a1),
+        cd: 0.0,
+        cm_quarter: 0.25 * PI * (a2 - a1),
+    })
+}
+
+/// Exact zero-lift angle of attack `alpha_0` [rad] for a [`MeanLine`] under
+/// thin-airfoil theory (`cl(alpha_0) = 0`).
+///
+/// # Errors
+/// Propagates mean-line validation errors from [`thin_airfoil_mean_line`].
+pub fn zero_lift_angle_rad(mean_line: MeanLine) -> Result<f64, Refusal> {
+    let at_zero = thin_airfoil_mean_line(0.0, mean_line, 6.0)?;
+    Ok(-at_zero.cl / (2.0 * PI))
+}
+
+impl SectionPolar {
+    /// Decode a canonical `.fsmcdpk` material card pack from bytes and build a
+    /// [`SectionPolar`].
+    ///
+    /// # Errors
+    /// Returns `polar-card-invalid` if pack decoding or airfoil schema checks fail.
+    pub fn from_pack_bytes(bytes: &[u8], separated: SeparatedModel) -> Result<Self, Refusal> {
+        let pack = NormalizedMaterialCardPack::from_bytes(bytes)
+            .map_err(|e| polar_invalid(&format!("failed to decode airfoil material pack: {e}")))?;
+        Self::from_material_pack(&pack, separated)
+    }
+
+    /// Decode a canonical `.fsmcdpk` material card pack after verifying its
+    /// pinned [`ContentHash`], then build a [`SectionPolar`].
+    ///
+    /// # Errors
+    /// Returns `polar-card-invalid` on hash mismatch, decode failure, or schema refusal.
+    pub fn from_pack_bytes_verified(
+        expected: ContentHash,
+        bytes: &[u8],
+        separated: SeparatedModel,
+    ) -> Result<Self, Refusal> {
+        let pack = NormalizedMaterialCardPack::from_bytes_verified(expected, bytes)
+            .map_err(|e| polar_invalid(&format!("failed to verify airfoil material pack: {e}")))?;
+        Self::from_material_pack(&pack, separated)
+    }
+
+    /// Build a [`SectionPolar`] directly from a verified `fs-matdb` material card pack.
+    ///
+    /// Every claim key in the pack is checked against [`validate_airfoil_property_key`].
+    ///
+    /// # Errors
+    /// Returns `polar-card-invalid` if required geometry, stall, or drag claims are
+    /// missing, fail dimension validation, or carry malformed validity domains;
+    /// validates any [`SeparatedModel::ResidualTables`] strictly.
+    pub fn from_material_pack(
+        pack: &NormalizedMaterialCardPack,
+        separated: SeparatedModel,
+    ) -> Result<Self, Refusal> {
+        let claims = pack.claims_pack().claims();
+        for (_, claim) in claims.claims_ordered() {
+            validate_airfoil_property_key(&claim.key).map_err(|msg| {
+                polar_invalid(&format!(
+                    "claim {:?} failed airfoil schema check: {msg}",
+                    claim.key.name()
+                ))
+            })?;
+        }
+
+        let max_camber = read_single_scalar(claims, "airfoil_max_camber_ratio")?;
+        let max_camber_pos = read_single_scalar(claims, "airfoil_max_camber_position")?;
+        let thickness_ratio = read_single_scalar(claims, "airfoil_thickness_ratio")?;
+        let sym_flag = read_single_scalar(claims, "airfoil_is_symmetric")?;
+        let symmetric = if sym_flag == 1.0 {
+            if max_camber != 0.0 {
+                return Err(polar_invalid(
+                    "airfoil_is_symmetric=1 requires airfoil_max_camber_ratio=0",
+                ));
+            }
+            true
+        } else if sym_flag == 0.0 {
+            false
+        } else {
+            return Err(polar_invalid("airfoil_is_symmetric must be exactly 0 or 1"));
+        };
+
+        let mean_line = if max_camber == 0.0 {
+            MeanLine::Symmetric
+        } else if max_camber_pos == 0.5 {
+            MeanLine::Parabolic {
+                camber_ratio: max_camber,
+            }
+        } else {
+            MeanLine::NacaFourDigit {
+                max_camber,
+                max_camber_pos,
+            }
+        };
+
+        let stall_pos_rad = read_re_curve(claims, "section_stall_angle_positive")?;
+        let stall_neg_rad = read_re_curve(claims, "section_stall_angle_negative")?;
+        let sep_pos_rad = read_re_curve(claims, "section_separated_angle_positive")?;
+        let sep_neg_rad = read_re_curve(claims, "section_separated_angle_negative")?;
+        let drag_slices = read_re_alpha_slices(claims, "section_profile_drag_coefficient")?;
+        let lift_slices = read_re_alpha_slices(claims, "section_lift_coefficient")?;
+        let moment_slices =
+            read_optional_re_alpha_slices(claims, "section_moment_coefficient_quarter_chord")?;
+        let aerodynamic_center_x =
+            read_optional_re_curve(claims, "section_aerodynamic_center_x_over_c")?;
+
+        Self::from_parts(
+            pack.pack_id().to_owned(),
+            Some(pack.content_hash()),
+            mean_line,
+            thickness_ratio,
+            symmetric,
+            stall_pos_rad,
+            stall_neg_rad,
+            sep_pos_rad,
+            sep_neg_rad,
+            drag_slices,
+            lift_slices,
+            moment_slices,
+            aerodynamic_center_x,
+            separated,
+        )
+    }
+
+    /// Construct a [`SectionPolar`] from explicit validated curves (useful for
+    /// analytic baselines and unit tests without synthesizing an on-disk pack).
+    ///
+    /// # Errors
+    /// Returns `polar-card-invalid` or mean-line/table validation refusals.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts(
+        pack_id: String,
+        pack_hash: Option<ContentHash>,
+        mean_line: MeanLine,
+        thickness_ratio: f64,
+        symmetric: bool,
+        stall_pos_rad: Vec<(f64, f64)>,
+        stall_neg_rad: Vec<(f64, f64)>,
+        sep_pos_rad: Vec<(f64, f64)>,
+        sep_neg_rad: Vec<(f64, f64)>,
+        mut drag_slices: Vec<ReAlphaSlice>,
+        mut lift_slices: Vec<ReAlphaSlice>,
+        mut moment_slices: Vec<ReAlphaSlice>,
+        aerodynamic_center_x: Vec<(f64, f64)>,
+        separated: SeparatedModel,
+    ) -> Result<Self, Refusal> {
+        if pack_id.trim().is_empty() {
+            return Err(polar_invalid("polar pack_id must not be empty"));
+        }
+        if !thickness_ratio.is_finite() || !(0.0..=0.5).contains(&thickness_ratio) {
+            return Err(polar_invalid("thickness_ratio must be finite and in [0, 0.5]"));
+        }
+        thin_airfoil_mean_line(0.0, mean_line, 6.0)?;
+        if symmetric && !matches!(mean_line, MeanLine::Symmetric) {
+            return Err(polar_invalid("symmetric polar requires MeanLine::Symmetric"));
+        }
+        if drag_slices.is_empty() {
+            return Err(polar_invalid("drag_slices must contain at least one Re slice"));
+        }
+        sort_and_verify_slices(&mut drag_slices, true)?;
+        if !lift_slices.is_empty() {
+            sort_and_verify_slices(&mut lift_slices, false)?;
+        }
+        if !moment_slices.is_empty() {
+            sort_and_verify_slices(&mut moment_slices, false)?;
+        }
+        if matches!(separated, SeparatedModel::CardTable) && lift_slices.is_empty() {
+            return Err(polar_invalid(
+                "SeparatedModel::CardTable requires section_lift_coefficient slices",
+            ));
+        }
+        if let SeparatedModel::ResidualTables {
+            lift_residual,
+            drag_residual,
+            moment_residual,
+        } = &separated
+        {
+            lift_residual.validate(1.0e-10)?;
+            drag_residual.validate(1.0e-10)?;
+            if let Some(cm_res) = moment_residual {
+                cm_res.validate(1.0e-10)?;
+            }
+        }
+        verify_re_curve(&stall_pos_rad, "section_stall_angle_positive")?;
+        verify_re_curve(&stall_neg_rad, "section_stall_angle_negative")?;
+        verify_re_curve(&sep_pos_rad, "section_separated_angle_positive")?;
+        verify_re_curve(&sep_neg_rad, "section_separated_angle_negative")?;
+        if !aerodynamic_center_x.is_empty() {
+            verify_re_curve(&aerodynamic_center_x, "section_aerodynamic_center_x_over_c")?;
+        }
+
+        let mut re_min = drag_slices[0].reynolds;
+        let mut re_max = drag_slices[drag_slices.len() - 1].reynolds;
+        for curve in [&stall_pos_rad, &stall_neg_rad, &sep_pos_rad, &sep_neg_rad] {
+            re_min = re_min.max(curve[0].0);
+            re_max = re_max.min(curve[curve.len() - 1].0);
+        }
+        if matches!(separated, SeparatedModel::CardTable) {
+            re_min = re_min.max(lift_slices[0].reynolds);
+            re_max = re_max.min(lift_slices[lift_slices.len() - 1].reynolds);
+        }
+        if re_min > re_max {
+            return Err(polar_invalid(
+                "drag, lift, and stall curves have an empty common Reynolds-number domain",
+            ));
+        }
+        // Validate stall/separation ordering at every declared drag Re node.
+        for slice in &drag_slices {
+            if slice.reynolds < re_min || slice.reynolds > re_max {
+                continue;
+            }
+            let s_pos = eval_re_curve(&stall_pos_rad, slice.reynolds)?;
+            let s_neg = eval_re_curve(&stall_neg_rad, slice.reynolds)?;
+            let sep_pos = eval_re_curve(&sep_pos_rad, slice.reynolds)?;
+            let sep_neg = eval_re_curve(&sep_neg_rad, slice.reynolds)?;
+            if !(sep_neg <= s_neg && s_neg < s_pos && s_pos <= sep_pos) {
+                return Err(polar_invalid(
+                    "must satisfy sep_neg <= stall_neg < stall_pos <= sep_pos at every Re",
+                ));
+            }
+        }
+
+        Ok(Self {
+            pack_id,
+            pack_hash,
+            mean_line,
+            thickness_ratio,
+            symmetric,
+            re_min,
+            re_max,
+            stall_pos_rad,
+            stall_neg_rad,
+            sep_pos_rad,
+            sep_neg_rad,
+            drag_slices,
+            lift_slices,
+            moment_slices,
+            aerodynamic_center_x,
+            separated,
+        })
+    }
+
+    /// Source pack identifier.
+    #[must_use]
+    pub fn pack_id(&self) -> &str {
+        &self.pack_id
+    }
+
+    /// Content hash of the source `fs-matdb` pack, if loaded from a compiled pack.
+    #[must_use]
+    pub const fn pack_hash(&self) -> Option<ContentHash> {
+        self.pack_hash
+    }
+
+    /// Declared camber mean line used for computed attached lift and moment.
+    #[must_use]
+    pub const fn mean_line(&self) -> MeanLine {
+        self.mean_line
+    }
+
+    /// Declared maximum thickness-to-chord ratio `t/c`.
+    #[must_use]
+    pub const fn thickness_ratio(&self) -> f64 {
+        self.thickness_ratio
+    }
+
+    /// Whether exact symmetrical-section reflection is enabled for `alpha < 0`.
+    #[must_use]
+    pub const fn is_symmetric(&self) -> bool {
+        self.symmetric
+    }
+
+    /// Admitted inclusive Reynolds-number domain `[re_min, re_max]`.
+    #[must_use]
+    pub const fn reynolds_domain(&self) -> (f64, f64) {
+        (self.re_min, self.re_max)
+    }
+
+    /// Admitted inclusive `(alpha_stall_neg, alpha_stall_pos)` [rad] at `re`.
+    ///
+    /// # Errors
+    /// Refuses outside `[re_min, re_max]` or on non-finite/non-positive `re`.
+    pub fn stall_angles_rad(&self, re: f64) -> Result<(f64, f64), Refusal> {
+        self.admit_re(re)?;
+        Ok((
+            eval_re_curve(&self.stall_neg_rad, re)?,
+            eval_re_curve(&self.stall_pos_rad, re)?,
+        ))
+    }
+
+    /// Admitted `(alpha_sep_neg, alpha_sep_pos)` [rad] at `re`.
+    ///
+    /// # Errors
+    /// Refuses outside `[re_min, re_max]` or on non-finite/non-positive `re`.
+    pub fn separated_angles_rad(&self, re: f64) -> Result<(f64, f64), Refusal> {
+        self.admit_re(re)?;
+        Ok((
+            eval_re_curve(&self.sep_neg_rad, re)?,
+            eval_re_curve(&self.sep_pos_rad, re)?,
+        ))
+    }
+
+    /// Optional experimental aerodynamic-center `x_ac / c` from the card at `re`.
+    ///
+    /// # Errors
+    /// Refuses outside `[re_min, re_max]` or if the card carries no `a.c.` curve.
+    pub fn card_aerodynamic_center_x(&self, re: f64) -> Result<f64, Refusal> {
+        self.admit_re(re)?;
+        if self.aerodynamic_center_x.is_empty() {
+            return Err(polar_invalid("card carries no aerodynamic-center curve"));
+        }
+        eval_re_curve(&self.aerodynamic_center_x, re)
+    }
+
+    /// Direct lookup of the card's tabulated `section_lift_coefficient(alpha, Re)`
+    /// (for separated flow and attached-range comparison against computed thin-airfoil lift).
+    ///
+    /// # Errors
+    /// Refuses on non-finite input, outside `[re_min, re_max]`, outside the card's
+    /// lift `alpha` span, or when the card has no lift table.
+    pub fn card_lift(&self, alpha_rad: f64, re: f64) -> Result<f64, Refusal> {
+        let log10_re = self.admit_alpha_re_global(alpha_rad, re)?;
+        if self.lift_slices.is_empty() {
+            return Err(polar_invalid("card carries no lift table"));
+        }
+        let (a_query, sign) = self.fold_alpha(alpha_rad);
+        let raw = eval_slices(&self.lift_slices, a_query, re, log10_re, "section_lift_coefficient")?;
+        Ok(if sign < 0.0 { -raw } else { raw })
+    }
+
+    /// Direct lookup of the card's tabulated `section_profile_drag_coefficient(alpha, Re)`.
+    ///
+    /// # Errors
+    /// Refuses on non-finite input, outside `[re_min, re_max]`, or outside the card's
+    /// drag `alpha` span.
+    pub fn card_drag(&self, alpha_rad: f64, re: f64) -> Result<f64, Refusal> {
+        let log10_re = self.admit_alpha_re_global(alpha_rad, re)?;
+        let (a_query, _) = self.fold_alpha(alpha_rad);
+        eval_slices(
+            &self.drag_slices,
+            a_query,
+            re,
+            log10_re,
+            "section_profile_drag_coefficient",
+        )
+    }
+
+    /// Direct lookup of the card's tabulated `section_moment_coefficient_quarter_chord(alpha, Re)`.
+    ///
+    /// # Errors
+    /// Refuses outside domain or if the card omits a moment table.
+    pub fn card_moment_quarter(&self, alpha_rad: f64, re: f64) -> Result<f64, Refusal> {
+        let log10_re = self.admit_alpha_re_global(alpha_rad, re)?;
+        if self.moment_slices.is_empty() {
+            return Err(polar_invalid("card carries no pitching-moment table"));
+        }
+        let (a_query, sign) = self.fold_alpha(alpha_rad);
+        let raw = eval_slices(
+            &self.moment_slices,
+            a_query,
+            re,
+            log10_re,
+            "section_moment_coefficient_quarter_chord",
+        )?;
+        Ok(if sign < 0.0 { -raw } else { raw })
+    }
+
+    /// Evaluate wind-axis `(cl, cd, cm_quarter)` at `(alpha_rad, re)`.
+    ///
+    /// # Errors
+    /// `non-finite-input`, `reynolds-outside-domain`, `alpha-outside-domain`,
+    /// or strict residual-table refusals.
+    pub fn eval(&self, alpha_rad: f64, re: f64) -> Result<SectionCoefficients, Refusal> {
+        self.eval_with_regime(alpha_rad, re).map(|(c, _)| c)
+    }
+
+    /// Evaluate wind-axis `(cl, cd, cm_quarter)` together with the active [`PolarRegime`].
+    ///
+    /// # Errors
+    /// `non-finite-input`, `reynolds-outside-domain`, `alpha-outside-domain`,
+    /// or strict residual-table refusals.
+    pub fn eval_with_regime(
+        &self,
+        alpha_rad: f64,
+        re: f64,
+    ) -> Result<(SectionCoefficients, PolarRegime), Refusal> {
+        let log10_re = self.admit_alpha_re_global(alpha_rad, re)?;
+        let (stall_neg, stall_pos) = self.stall_angles_rad(re)?;
+        let (sep_neg, sep_pos) = self.separated_angles_rad(re)?;
+
+        if alpha_rad >= stall_neg && alpha_rad <= stall_pos {
+            let inviscid = thin_airfoil_mean_line(alpha_rad, self.mean_line, log10_re)?;
+            let (a_query, _) = self.fold_alpha(alpha_rad);
+            let cd = eval_slices(
+                &self.drag_slices,
+                a_query,
+                re,
+                log10_re,
+                "section_profile_drag_coefficient",
+            )?;
+            return Ok((
+                SectionCoefficients {
+                    cl: inviscid.cl,
+                    cd,
+                    cm_quarter: inviscid.cm_quarter,
+                },
+                PolarRegime::Attached,
+            ));
+        }
+
+        let regime = if alpha_rad >= sep_pos || alpha_rad <= sep_neg {
+            PolarRegime::Separated
+        } else {
+            PolarRegime::Transitional
+        };
+
+        match &self.separated {
+            SeparatedModel::CardTable => {
+                let cl = self.card_lift(alpha_rad, re)?;
+                let cd = self.card_drag(alpha_rad, re)?;
+                let cm_quarter = if !self.moment_slices.is_empty() {
+                    self.card_moment_quarter(alpha_rad, re)?
+                } else {
+                    flat_plate_separated(alpha_rad, log10_re)?.cm_ref
+                };
+                Ok((
+                    SectionCoefficients { cl, cd, cm_quarter },
+                    regime,
+                ))
+            }
+            SeparatedModel::FlatPlate {
+                allow_alpha_beyond_card,
+            } => {
+                if !allow_alpha_beyond_card {
+                    let (a_query, _) = self.fold_alpha(alpha_rad);
+                    let ref_slices = if !self.lift_slices.is_empty() {
+                        &self.lift_slices
+                    } else {
+                        &self.drag_slices
+                    };
+                    let _ = eval_slices(ref_slices, a_query, re, log10_re, "card alpha domain")?;
+                }
+                let fp = flat_plate_wind(alpha_rad, log10_re)?;
+                if regime == PolarRegime::Separated {
+                    return Ok((fp, PolarRegime::Separated));
+                }
+                let is_pos = alpha_rad > stall_pos;
+                let (a_stall, a_sep) = if is_pos {
+                    (stall_pos, sep_pos)
+                } else {
+                    (stall_neg, sep_neg)
+                };
+                let att_inviscid = thin_airfoil_mean_line(a_stall, self.mean_line, log10_re)?;
+                let att_cd = self.eval_drag_at_stall(is_pos, a_stall, re, log10_re)?;
+                let t = (alpha_rad - a_stall) / (a_sep - a_stall);
+                let w = t * t * (3.0 - 2.0 * t);
+                Ok((
+                    SectionCoefficients {
+                        cl: att_inviscid.cl + w * (fp.cl - att_inviscid.cl),
+                        cd: att_cd + w * (fp.cd - att_cd),
+                        cm_quarter: att_inviscid.cm_quarter + w * (fp.cm_quarter - att_inviscid.cm_quarter),
+                    },
+                    PolarRegime::Transitional,
+                ))
+            }
+            SeparatedModel::ResidualTables {
+                lift_residual,
+                drag_residual,
+                moment_residual,
+            } => {
+                let fp = flat_plate_wind(alpha_rad, log10_re)?;
+                let q = [alpha_rad, log10_re, 0.0];
+                let cl = fp.cl + lift_residual.eval_strict(q)?;
+                let cd = fp.cd + drag_residual.eval_strict(q)?;
+                let cm_quarter = match moment_residual {
+                    Some(tbl) => fp.cm_quarter + tbl.eval_strict(q)?,
+                    None => fp.cm_quarter,
+                };
+                if !cl.is_finite() || !cd.is_finite() || !cm_quarter.is_finite() || cd < 0.0 {
+                    return Err(polar_invalid(
+                        "separated residual table produced non-finite coefficient or negative drag",
+                    ));
+                }
+                Ok((
+                    SectionCoefficients { cl, cd, cm_quarter },
+                    regime,
+                ))
+            }
+        }
+    }
+
+    fn admit_re(&self, re: f64) -> Result<f64, Refusal> {
+        if !re.is_finite() {
+            return Err(Refusal {
+                code: "non-finite-input",
+                message: format!("re = {re:?} must be finite"),
+                ranked_repairs: vec!["check upstream density/speed/chord/viscosity for NaN/inf".into()],
+            });
+        }
+        if re < self.re_min || re > self.re_max {
+            return Err(Refusal {
+                code: "reynolds-outside-domain",
+                message: format!(
+                    "Re = {re} outside card {:?} admitted domain [{}, {}]",
+                    self.pack_id, self.re_min, self.re_max
+                ),
+                ranked_repairs: vec![
+                    "select an airfoil card measured/cited at this Reynolds number; SectionPolar does not extrapolate".into(),
+                ],
+            });
+        }
+        Ok(log10_det(re))
+    }
+
+    fn admit_alpha_re_global(&self, alpha_rad: f64, re: f64) -> Result<f64, Refusal> {
+        if !alpha_rad.is_finite() {
+            return Err(Refusal {
+                code: "non-finite-input",
+                message: format!("alpha_rad = {alpha_rad:?} must be finite"),
+                ranked_repairs: vec!["check upstream flow incidence for NaN/inf".into()],
+            });
+        }
+        let log10_re = self.admit_re(re)?;
+        if !(1.0e4..=1.0e8).contains(&re) {
+            return Err(Refusal {
+                code: "reynolds-outside-domain",
+                message: format!("Re = {re} outside global airfoil domain [1e4, 1e8]"),
+                ranked_repairs: vec![
+                    "the section database does not extrapolate beyond [1e4, 1e8]".into(),
+                ],
+            });
+        }
+        // `det::ln(1e4) / LN_10` can fall 1-2 ULPs below `4.0` (e.g. `3.999999999999999`);
+        // linear range `[1e4, 1e8]` was already strictly enforced above without clamping.
+        let log10_re = log10_re.clamp(crate::MIN_LOG10_RE, crate::MAX_LOG10_RE);
+        if alpha_rad.abs() > MAX_ABS_ALPHA_RAD {
+            return Err(alpha_refusal(
+                alpha_rad,
+                -MAX_ABS_ALPHA_RAD,
+                MAX_ABS_ALPHA_RAD,
+                "angle_of_attack",
+            ));
+        }
+        admit_query(alpha_rad, log10_re)?;
+        Ok(log10_re)
+    }
+
+    fn eval_drag_at_stall(
+        &self,
+        positive: bool,
+        a_stall: f64,
+        re: f64,
+        log10_re: f64,
+    ) -> Result<f64, Refusal> {
+        let curve = if positive {
+            &self.stall_pos_rad
+        } else {
+            &self.stall_neg_rad
+        };
+        let pos = self.drag_slices.partition_point(|s| s.reynolds < re);
+        if pos == 0 || pos < self.drag_slices.len() && self.drag_slices[pos].reynolds == re {
+            let (aq, _) = self.fold_alpha(a_stall);
+            return self.drag_slices[pos].eval_alpha(aq, "section_profile_drag_coefficient");
+        }
+        let s0 = &self.drag_slices[pos - 1];
+        let s1 = &self.drag_slices[pos];
+        // Evaluate each bracketing Re slice at its own stall angle when covered, avoiding
+        // spurious out-of-domain errors when upper drag bounds vary slightly with Re
+        // (e.g. NACA TR-824: 13.7 deg at 3.1e6 vs 14.0 deg at 5.7e6).
+        let a0 = eval_re_curve(curve, s0.reynolds).unwrap_or(a_stall);
+        let a1 = eval_re_curve(curve, s1.reynolds).unwrap_or(a_stall);
+        let (a0_q, _) = self.fold_alpha(a0);
+        let (a1_q, _) = self.fold_alpha(a1);
+        let y0 = s0.eval_alpha(a0_q, "section_profile_drag_coefficient")?;
+        let y1 = s1.eval_alpha(a1_q, "section_profile_drag_coefficient")?;
+        let t = (log10_re - s0.log10_re) / (s1.log10_re - s0.log10_re);
+        Ok(y0 + t * (y1 - y0))
+    }
+
+    fn fold_alpha(&self, alpha_rad: f64) -> (f64, f64) {
+        if self.symmetric && alpha_rad < 0.0 && self.drag_slices[0].knots[0].0 >= 0.0 {
+            (-alpha_rad, -1.0)
+        } else {
+            (alpha_rad, 1.0)
+        }
+    }
+}
+
+fn flat_plate_wind(alpha_rad: f64, log10_re: f64) -> Result<SectionCoefficients, Refusal> {
+    let body = flat_plate_separated(alpha_rad, log10_re)?;
+    let (cl, cd) = body_to_wind(body.cn, body.ca, alpha_rad);
+    Ok(SectionCoefficients {
+        cl,
+        cd,
+        cm_quarter: body.cm_ref,
+    })
+}
+
+fn log10_det(x: f64) -> f64 {
+    det::ln(x) / LN_10
+}
+
+fn polar_invalid(message: &str) -> Refusal {
+    Refusal {
+        code: "polar-card-invalid",
+        message: message.to_owned(),
+        ranked_repairs: vec![
+            "compile the airfoil card with xtask matdb-pack against fs_matdb::airfoil schema".into(),
+        ],
+    }
+}
+
+fn alpha_refusal(alpha_rad: f64, lo: f64, hi: f64, channel: &str) -> Refusal {
+    Refusal {
+        code: "alpha-outside-domain",
+        message: format!(
+            "alpha = {alpha_rad} rad outside admitted {channel} domain [{lo}, {hi}] rad"
+        ),
+        ranked_repairs: vec![
+            "keep incidence inside the cited card table or supply a full-circle card / flat-plate separated model".into(),
+        ],
+    }
+}
+
+fn sort_and_verify_slices(slices: &mut [ReAlphaSlice], require_nonneg: bool) -> Result<(), Refusal> {
+    slices.sort_by(|a, b| a.reynolds.total_cmp(&b.reynolds));
+    for (idx, s) in slices.iter().enumerate() {
+        if idx > 0 && s.reynolds <= slices[idx - 1].reynolds {
+            return Err(polar_invalid("duplicate Reynolds-number slice in airfoil card"));
+        }
+        if require_nonneg && s.knots.iter().any(|&(_, cd)| cd < 0.0) {
+            return Err(polar_invalid("negative profile drag coefficient in airfoil card"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_re_curve(knots: &[(f64, f64)], name: &str) -> Result<(), Refusal> {
+    if knots.is_empty() {
+        return Err(polar_invalid(&format!("{name} curve must not be empty")));
+    }
+    for (idx, &(re, val)) in knots.iter().enumerate() {
+        if !re.is_finite() || re <= 0.0 || !val.is_finite() {
+            return Err(polar_invalid(&format!(
+                "{name} knots must have finite positive Re and finite values"
+            )));
+        }
+        if idx > 0 && re <= knots[idx - 1].0 {
+            return Err(polar_invalid(&format!(
+                "{name} Re abscissae must be strictly increasing"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn eval_re_curve(knots: &[(f64, f64)], re: f64) -> Result<f64, Refusal> {
+    let lo = knots[0].0;
+    let hi = knots[knots.len() - 1].0;
+    if re < lo || re > hi {
+        return Err(Refusal {
+            code: "reynolds-outside-domain",
+            message: format!("Re = {re} outside curve domain [{lo}, {hi}]"),
+            ranked_repairs: vec!["query within the card's cited Reynolds-number span".into()],
+        });
+    }
+    if re == lo {
+        return Ok(knots[0].1);
+    }
+    if re == hi {
+        return Ok(knots[knots.len() - 1].1);
+    }
+    let pos = knots.partition_point(|&(r, _)| r < re);
+    if knots[pos].0 == re {
+        return Ok(knots[pos].1);
+    }
+    let (r0, y0) = knots[pos - 1];
+    let (r1, y1) = knots[pos];
+    let t = (log10_det(re) - log10_det(r0)) / (log10_det(r1) - log10_det(r0));
+    Ok(y0 + t * (y1 - y0))
+}
+
+fn eval_slices(
+    slices: &[ReAlphaSlice],
+    alpha_rad: f64,
+    re: f64,
+    log10_re: f64,
+    channel: &str,
+) -> Result<f64, Refusal> {
+    let lo = slices[0].reynolds;
+    let hi = slices[slices.len() - 1].reynolds;
+    if re < lo || re > hi {
+        return Err(Refusal {
+            code: "reynolds-outside-domain",
+            message: format!("Re = {re} outside {channel} domain [{lo}, {hi}]"),
+            ranked_repairs: vec!["query within the card's cited Reynolds-number span".into()],
+        });
+    }
+    if re == lo {
+        return slices[0].eval_alpha(alpha_rad, channel);
+    }
+    if re == hi {
+        return slices[slices.len() - 1].eval_alpha(alpha_rad, channel);
+    }
+    let pos = slices.partition_point(|s| s.reynolds < re);
+    if slices[pos].reynolds == re {
+        return slices[pos].eval_alpha(alpha_rad, channel);
+    }
+    let s0 = &slices[pos - 1];
+    let s1 = &slices[pos];
+    let y0 = s0.eval_alpha(alpha_rad, channel)?;
+    let y1 = s1.eval_alpha(alpha_rad, channel)?;
+    let t = (log10_re - s0.log10_re) / (s1.log10_re - s0.log10_re);
+    Ok(y0 + t * (y1 - y0))
+}
+
+fn read_single_scalar(claims: &fs_matdb::ClaimSet, name: &str) -> Result<f64, Refusal> {
+    let list = claims.claims_for(name);
+    if list.len() != 1 {
+        return Err(polar_invalid(&format!(
+            "expected exactly 1 scalar claim for {name:?}, found {}",
+            list.len()
+        )));
+    }
+    match list[0].1.value {
+        PropertyValue::Scalar { value, .. } if value.is_finite() => Ok(value),
+        _ => Err(polar_invalid(&format!("claim {name:?} must be a finite scalar"))),
+    }
+}
+
+fn read_optional_re_curve(
+    claims: &fs_matdb::ClaimSet,
+    name: &str,
+) -> Result<Vec<(f64, f64)>, Refusal> {
+    let list = claims.claims_for(name);
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    if list.len() != 1 {
+        return Err(polar_invalid(&format!(
+            "expected at most 1 claim for {name:?}, found {}",
+            list.len()
+        )));
+    }
+    match &list[0].1.value {
+        PropertyValue::Curve {
+            abscissa, knots, ..
+        } if abscissa == "reynolds_number" => Ok(knots.clone()),
+        PropertyValue::Scalar { value, .. } if value.is_finite() => {
+            let &(lo, hi) = list[0]
+                .1
+                .validity
+                .bounds()
+                .get("reynolds_number")
+                .ok_or_else(|| polar_invalid(&format!("{name:?} missing reynolds_number bounds")))?;
+            if lo == hi {
+                Ok(vec![(lo, *value)])
+            } else {
+                Ok(vec![(lo, *value), (hi, *value)])
+            }
+        }
+        _ => Err(polar_invalid(&format!(
+            "claim {name:?} must be a reynolds_number curve or bounded scalar"
+        ))),
+    }
+}
+
+fn read_re_curve(claims: &fs_matdb::ClaimSet, name: &str) -> Result<Vec<(f64, f64)>, Refusal> {
+    let curve = read_optional_re_curve(claims, name)?;
+    if curve.is_empty() {
+        return Err(polar_invalid(&format!("missing required airfoil claim {name:?}")));
+    }
+    Ok(curve)
+}
+
+fn read_optional_re_alpha_slices(
+    claims: &fs_matdb::ClaimSet,
+    name: &str,
+) -> Result<Vec<ReAlphaSlice>, Refusal> {
+    let list = claims.claims_for(name);
+    let mut slices = Vec::with_capacity(list.len());
+    for (_, claim) in list {
+        let &(re_lo, re_hi) = claim
+            .validity
+            .bounds()
+            .get("reynolds_number")
+            .ok_or_else(|| {
+                polar_invalid(&format!("{name:?} slice missing reynolds_number validity bound"))
+            })?;
+        if re_lo != re_hi {
+            return Err(polar_invalid(&format!(
+                "{name:?} slice must pin a single Reynolds number, got [{re_lo}, {re_hi}]"
+            )));
+        }
+        let PropertyValue::Curve {
+            abscissa, knots, ..
+        } = &claim.value
+        else {
+            return Err(polar_invalid(&format!("{name:?} claim must be an angle_of_attack curve")));
+        };
+        if abscissa != "angle_of_attack" {
+            return Err(polar_invalid(&format!(
+                "{name:?} curve abscissa must be \"angle_of_attack\", got {abscissa:?}"
+            )));
+        }
+        slices.push(ReAlphaSlice::new(re_lo, knots.clone())?);
+    }
+    Ok(slices)
+}
+
+fn read_re_alpha_slices(
+    claims: &fs_matdb::ClaimSet,
+    name: &str,
+) -> Result<Vec<ReAlphaSlice>, Refusal> {
+    let slices = read_optional_re_alpha_slices(claims, name)?;
+    if slices.is_empty() {
+        return Err(polar_invalid(&format!("missing required airfoil curves {name:?}")));
+    }
+    Ok(slices)
+}

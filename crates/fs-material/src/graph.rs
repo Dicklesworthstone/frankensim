@@ -32,7 +32,7 @@ pub use component::CardViscousDamper;
 mod linearized;
 pub use linearized::{GraphAdjoint, GraphLinearization};
 pub mod parameter_block;
-pub use parameter_block::{ComponentParameterBlock, ResolvedParameter};
+pub use parameter_block::{ComponentParameterBlock, LiveAxisCurve, ResolvedParameter};
 pub mod standard_laws;
 pub use standard_laws::{STANDARD_LAW_IDS, register_standard_laws, standard_law_registry};
 

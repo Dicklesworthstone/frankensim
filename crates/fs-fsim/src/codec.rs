@@ -12,8 +12,8 @@ use fs_scenario::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
     DraftGeometrySource, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
     DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, GearGenerator, GearMeshDecl,
-    JointDecl, JointKind, MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl, ProbeKind,
-    SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy, TensionedDiskGenerator,
+    JointDecl, JointKind, JointLimits, MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl,
+    ProbeKind, SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy, TensionedDiskGenerator,
     ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme, TimingEdge,
 };
 use fs_scenario::assembly::{DimensionBound, MaterialRef, ParameterKey, ReferenceState};
@@ -289,6 +289,7 @@ const FREQUENCY: Dims = Dims([0, 0, -1, 0, 0, 0]);
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const AREA: Dims = Dims([2, 0, 0, 0, 0, 0]);
 const FORCE: Dims = Dims([1, 1, -2, 0, 0, 0]);
+const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
 const VELOCITY: Dims = Dims([1, 0, -1, 0, 0, 0]);
 const SURFACE_TENSION: Dims = Dims([0, 1, -2, 0, 0, 0]);
 
@@ -541,6 +542,7 @@ fn parse_initial(n: &Node, part_scope: &str) -> Result<DraftInitialState, SolveR
             "linear-velocity",
             "angular-velocity",
             "temperature",
+            "fission-power",
         ],
         &scope,
     )?;
@@ -558,6 +560,10 @@ fn parse_initial(n: &Node, part_scope: &str) -> Result<DraftInitialState, SolveR
         temperature: kw
             .get("temperature")
             .map(|t| as_qty(t, "initial.temperature"))
+            .transpose()?,
+        fission_power: kw
+            .get("fission-power")
+            .map(|p| as_qty_d(p, POWER, "initial.fission-power"))
             .transpose()?,
     })
 }
@@ -724,6 +730,16 @@ fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
                     "finite-element.h-target",
                 )?;
                 Ok(FidelityRung::FiniteElement { order, h_target })
+            }
+            "lattice-boltzmann" => {
+                let kw = kwargs(&v[1..], &["dx"], scope)?;
+                let dx = as_qty_d(req(&kw, "dx", scope)?, LENGTH, "lattice-boltzmann.dx")?;
+                if !dx.value.is_finite() || dx.value <= 0.0 {
+                    return Err(err(format!(
+                        "{scope}: :fidelity (lattice-boltzmann ...) requires finite positive :dx"
+                    )));
+                }
+                Ok(FidelityRung::LatticeBoltzmann { dx })
             }
             _ => Err(err(format!("{scope}: unsupported :fidelity"))),
         },
@@ -1979,6 +1995,7 @@ pub fn admit_assembly_source_with_policy(
                         "expansion-material",
                         "expansion-query-temp",
                         "expansion-query-at",
+                        "nuclear-data",
                         "physics",
                         "fidelity",
                         "relative-tol",
@@ -2103,9 +2120,39 @@ pub fn admit_assembly_source_with_policy(
                         "fluid" => PhysicsDomain::Fluid,
                         "acoustics" => PhysicsDomain::Acoustics,
                         "tribology" => PhysicsDomain::Tribology,
+                        "nuclear" => PhysicsDomain::Nuclear,
                         o => return Err(err(format!("unknown domain `{o}`"))),
                     });
                 }
+                let has_nuclear = physics.contains(&PhysicsDomain::Nuclear);
+                let nuclear_data = match (has_nuclear, kw.get("nuclear-data")) {
+                    (true, None) => {
+                        return Err(err(format!(
+                            "{scope}: `nuclear` physics requires :nuclear-data"
+                        )));
+                    }
+                    (false, Some(_)) => {
+                        return Err(err(format!(
+                            "{scope}: :nuclear-data requires `nuclear` in :physics"
+                        )));
+                    }
+                    (false, None) => None,
+                    (true, Some(nd)) => {
+                        let card = resolve_card(
+                            packs,
+                            CardPackKind::Material,
+                            as_str(nd, "nuclear-data")?,
+                            &scope,
+                        )?;
+                        Some(MaterialRef {
+                            card,
+                            query_point: Vec::new(),
+                            frame: FrameId(0),
+                            layer: None,
+                            unknown: Vec::new(),
+                        })
+                    }
+                };
                 let fidelity_rungs = parse_fidelity_rungs(req(&kw, "fidelity", &scope)?, &scope)?;
                 let relative_tol = match kw.get("relative-tol") {
                     None => 1.0e-5,
@@ -2147,6 +2194,7 @@ pub fn admit_assembly_source_with_policy(
                     },
                     uncertainty: Vec::new(),
                     initial,
+                    nuclear_data,
                 });
             }
             "joint" => {
@@ -2163,6 +2211,7 @@ pub fn admit_assembly_source_with_policy(
                         "parent",
                         "child",
                         "axis",
+                        "limits",
                         "damping",
                         "stiffness",
                         "spring",
@@ -2197,7 +2246,21 @@ pub fn admit_assembly_source_with_policy(
                     kind,
                     axis: as_vec3(req(&kw, "axis", &scope)?, "axis")?,
                     pitch: None,
-                    limits: None,
+                    limits: kw
+                        .get("limits")
+                        .map(|n| {
+                            let pair = as_list(n, "limits")?;
+                            if pair.len() != 2 {
+                                return Err(err(format!(
+                                    "{scope} limits must be a 2-element list (lower upper)"
+                                )));
+                            }
+                            Ok(JointLimits {
+                                lower: as_qty(&pair[0], "limits.lower")?,
+                                upper: as_qty(&pair[1], "limits.upper")?,
+                            })
+                        })
+                        .transpose()?,
                     damping: kw
                         .get("damping")
                         .map(|n| as_qty(n, "damping"))
@@ -2896,6 +2959,7 @@ mod tests {
             linear_velocity: [q(1.5, VELOCITY), q(0.0, VELOCITY), q(-0.5, VELOCITY)],
             angular_velocity: [q(0.0, FREQUENCY), q(-2.5, FREQUENCY), q(120.0, FREQUENCY)],
             temperature: Some(q(320.0, TEMPERATURE)),
+            fission_power: None,
         };
         let packs = PackCatalog::default();
         let a1 = admit(full).expect("full :initial admits");
@@ -3652,6 +3716,24 @@ mod tests {
                 order: 1,
                 h_target: QtyAny::new(0.012, LENGTH),
             }]
+        );
+        let lbm = slab(
+            ":query-at (mean-temperature 297.15K bulk-density 41kg/m^3 source-lot-srm1453 1)",
+            "(lattice-boltzmann :dx 0.005m)",
+        )
+        .unwrap();
+        assert_eq!(
+            lbm.draft.input().parts[1].fidelity.rungs,
+            [FidelityRung::LatticeBoltzmann {
+                dx: QtyAny::new(0.005, LENGTH),
+            }]
+        );
+        assert!(
+            slab(
+                ":query-at (mean-temperature 297.15K bulk-density 41kg/m^3 source-lot-srm1453 1)",
+                "(lattice-boltzmann :dx 0m)",
+            )
+            .is_err()
         );
         let reqs = admit(
             ") (requirement \"m\" :analysis modal :probe \"modal.frequency_hz\" :stat min :relation at-least :limit 1Hz) \
@@ -4573,5 +4655,159 @@ mod tests {
             };
             assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
         }
+    }
+
+    #[test]
+    fn admit_articulated_gallery_assemblies_and_joint_limits() {
+        let steel: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        );
+        let packs = PackCatalog::from_raw_bytes(&[steel]).unwrap();
+
+        let dp_src: &[u8] = include_bytes!("../../../examples/assemblies/double_pendulum.fsim");
+        let dp = admit_assembly_source(dp_src, &packs).expect("double_pendulum.fsim admits");
+        assert_eq!(dp.draft.input().parts.len(), 2);
+        assert_eq!(dp.draft.input().joints.len(), 2);
+        assert!(dp.draft.input().joints[0].limits.is_none());
+
+        let arm_src: &[u8] =
+            include_bytes!("../../../examples/assemblies/articulated_arm_7dof.fsim");
+        let arm = admit_assembly_source(arm_src, &packs).expect("articulated_arm_7dof.fsim admits");
+        assert_eq!(arm.draft.input().parts.len(), 7);
+        assert_eq!(arm.draft.input().joints.len(), 7);
+        let j2_lim = arm.draft.input().joints[1]
+            .limits
+            .as_ref()
+            .expect("j2_shoulder_pitch declares :limits");
+        assert!((j2_lim.lower.value - (-1.6)).abs() <= 1.0e-15);
+        assert!((j2_lim.upper.value - 1.6).abs() <= 1.0e-15);
+
+        // Canonical S-expr round-trip preserves parsed joint `:limits`.
+        let rt = admit_assembly_source(&arm.canonical_source, &packs)
+            .expect("canonical round-trip admits");
+        assert_eq!(
+            rt.draft.input().joints[1].limits,
+            arm.draft.input().joints[1].limits
+        );
+
+        // Malformed 3-element `:limits` list is refused cleanly.
+        let bad = String::from_utf8_lossy(arm_src)
+            .replace(":limits (-1.6rad 1.6rad)", ":limits (-1.6rad 0rad 1.6rad)");
+        assert!(admit_assembly_source(bad.as_bytes(), &packs).is_err());
+    }
+
+    #[test]
+    fn nuclear_domain_card_and_fission_power_round_trip_and_refuse_by_name() {
+        let pack_bytes: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        );
+        let packs = PackCatalog::from_raw_bytes(&[pack_bytes]).unwrap();
+        let card_name = "steel-music-wire-ligo-p1400229";
+        let make = |physics: &str, extra: &str| {
+            format!(
+                "(assembly \"pin\" (version 1) (units \"SI\") (seed 0x1) \
+                 (versions (constellation \"2026-07\") (workspace \"nuc1\")) \
+                 (budget (wall 60s) (mem 64MiB)) \
+                 (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+                 (reference-state unloaded) (environment earth-lab-air) \
+                 (time-plan :horizon 1.0s :dt 0.01s :sample-rate 100Hz) \
+                 (part \"fuel\" :kind solid :geometry (cylinder 0.004m 1.0m) \
+                 :material \"{card_name}\" :query-temp 600K \
+                 :physics ({physics}) :fidelity lumped {extra}))\n"
+            )
+        };
+
+        let ok_src = make(
+            "thermal nuclear",
+            &format!(
+                ":nuclear-data \"{card_name}\" \
+                 :initial (:position (0m 0m 0m) :orientation (1 0 0 0) \
+                 :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s) \
+                 :temperature 900K :fission-power 50000W)"
+            ),
+        );
+        let admitted = admit_assembly_source(ok_src.as_bytes(), &packs).expect("nuclear admits");
+        let part = &admitted.draft.input().parts[0];
+        assert!(part.physics.contains(&PhysicsDomain::Nuclear));
+        assert!(part.nuclear_data.is_some());
+        assert_eq!(
+            part.initial.as_ref().and_then(|i| i.fission_power),
+            Some(QtyAny::new(50_000.0, POWER))
+        );
+
+        // S-expression canonical round-trip.
+        let rt_sexpr = admit_assembly_source(&admitted.canonical_source, &packs)
+            .expect("nuclear s-expr round-trip");
+        assert_eq!(rt_sexpr.draft.input().parts[0], *part);
+        assert_eq!(rt_sexpr.source_hash, admitted.source_hash);
+
+        // Isomorphic JSON round-trip.
+        let ast = crate::sexpr::parse(std::str::from_utf8(&admitted.canonical_source).unwrap())
+            .expect("parse canonical s-expr");
+        let json = crate::json::print_checked(&ast).expect("print json");
+        let rt_json =
+            admit_assembly_source(json.as_bytes(), &packs).expect("nuclear json round-trip");
+        assert_eq!(rt_json.draft.input().parts[0], *part);
+        assert_eq!(rt_json.source_hash, admitted.source_hash);
+
+        // Zero initial fission power (subcritical / shutdown) is also admitted.
+        let zero_src = ok_src.replace("50000W", "0W");
+        let zero_admitted =
+            admit_assembly_source(zero_src.as_bytes(), &packs).expect("0W fission power admits");
+        assert_eq!(
+            zero_admitted.draft.input().parts[0]
+                .initial
+                .as_ref()
+                .and_then(|i| i.fission_power),
+            Some(QtyAny::new(0.0, POWER))
+        );
+
+        // Refusals by name:
+        let must_err = |src: &str, msg: &str| match admit_assembly_source(src.as_bytes(), &packs) {
+            Err(err) => err,
+            Ok(_) => panic!("{msg}"),
+        };
+
+        // 1. nuclear physics without :nuclear-data
+        let err_missing = must_err(
+            &make("thermal nuclear", ""),
+            "nuclear without :nuclear-data must refuse",
+        );
+        assert!(
+            err_missing.what.contains(":nuclear-data"),
+            "{}",
+            err_missing.what
+        );
+
+        // 2. :nuclear-data on a part without nuclear physics (even with unknown card name)
+        let err_extra = must_err(
+            &make("thermal", ":nuclear-data \"unloaded-card\""),
+            ":nuclear-data without nuclear physics must refuse",
+        );
+        assert!(
+            err_extra.what.contains(":nuclear-data") && err_extra.what.contains("nuclear"),
+            "{}",
+            err_extra.what
+        );
+
+        // 3. :fission-power with wrong dimensions
+        for wrong_qty in ["50000J", "900K", "5m"] {
+            let bad_dim = ok_src.replace("50000W", wrong_qty);
+            let err_dim = must_err(&bad_dim, "wrong :fission-power dims must refuse");
+            assert!(
+                err_dim.what.contains("fission-power") && err_dim.what.contains("dimensions"),
+                "{wrong_qty}: {}",
+                err_dim.what
+            );
+        }
+
+        // 4. Negative :fission-power refuses
+        let neg_src = ok_src.replace("50000W", "-10W");
+        let err_neg = must_err(&neg_src, "negative :fission-power must refuse");
+        assert!(
+            err_neg.what.contains("fission_power") || err_neg.what.contains("nonnegative"),
+            "{}",
+            err_neg.what
+        );
     }
 }

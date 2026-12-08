@@ -33,6 +33,10 @@ use super::{
 };
 use crate::{HeatSink, PortRef, RouteTemperature, heat_sink};
 
+#[cfg(feature = "cht-slices")]
+pub mod cht;
+#[cfg(feature = "cht-slices")]
+pub mod fsi;
 #[cfg(feature = "conduction-slices")]
 pub mod conduction;
 pub mod contact;
@@ -103,6 +107,7 @@ pub fn try_register_owners(
     // Pre-check every owner Component before mutating `registry` so a refusal
     // leaves the registry completely unchanged.
     for required in [
+        "fs_mbd::component::articulated::ArticulatedTreeComponent",
         "fs_mbd::component::network::ViscousNetwork",
         "fs_mbd::component::relaxation::RelaxationNetwork",
         "fs_thermal::component::ThermalTimeline",
@@ -116,6 +121,13 @@ pub fn try_register_owners(
         "fs_system::elements::pose_gap::PoseGap",
         "fs_system::elements::electrical::IdealSwitch",
         "fs_system::elements::escapement::Escapement",
+    ] {
+        registry.oracle_table().require_validated(required)?;
+    }
+    #[cfg(feature = "cht-slices")]
+    for required in [
+        "fs_lbm::conjugate::component::VoxelChtDomain",
+        "fs_lbm::core2::component::ChannelFsi2d",
     ] {
         registry.oracle_table().require_validated(required)?;
     }
@@ -140,9 +152,19 @@ pub fn try_register_owners(
         mbd::select,
         mbd::lower,
     )?;
+    registry.register_group_verified(
+        mbd::ARTICULATED_TREE_GROUP,
+        &["fs_mbd::component::articulated::ArticulatedTreeComponent"],
+        mbd::select_articulated_tree,
+        mbd::lower_articulated_tree,
+    )?;
     thermal::register(registry, caloric)?;
     #[cfg(feature = "conduction-slices")]
     conduction::register(registry)?;
+    #[cfg(feature = "cht-slices")]
+    cht::register(registry)?;
+    #[cfg(feature = "cht-slices")]
+    fsi::register(registry)?;
     gas::register(registry)?;
     ohmic::register(registry)?;
     eddy_brake::register(registry)?;

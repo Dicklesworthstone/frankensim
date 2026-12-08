@@ -1,0 +1,33 @@
+[package]
+name = "fs-kitchen"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Commercial kitchen domain Components (T1/T2 dynamic interfaces, hysteretic safety interlocks, electrical/gas utility networks) and external LoweringRegistry plugin"
+
+[package.metadata.frankensim]
+layer = "L3"
+
+[features]
+default = []
+# External plugin registration into fs-system::lowering::LoweringRegistry.
+lowering = ["dep:fs-system", "dep:fs-scenario"]
+
+[dependencies]
+fs-exec = { path = "../fs-exec" }
+fs-math = { path = "../fs-math" }
+fs-ports = { path = "../fs-ports" }
+fs-scenario = { path = "../fs-scenario", optional = true }
+fs-system = { path = "../fs-system", optional = true }
+
+[dev-dependencies]
+fs-alloc = { path = "../fs-alloc" }
+fs-matdb = { path = "../fs-matdb" }
+fs-qty = { path = "../fs-qty" }
+fs-scenario = { path = "../fs-scenario" }
+fs-system = { path = "../fs-system" }
+
+[lints]
+workspace = true

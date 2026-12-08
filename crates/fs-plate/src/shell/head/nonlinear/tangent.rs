@@ -94,7 +94,7 @@ mod tests {
         }).collect();
         let mut linear=vec![0.0;n*n];
         for i in 0..n {linear[i*n+i]=1.0+i as f64;}
-        MembraneReduction {omegas:vec![1.0;n],linear,pairs,facets,solve_residual:0.0}
+        MembraneReduction {omegas:vec![1.0;n],linear,pairs,facets,solve_residual:0.0,work_gram:None}
     }
 
     #[test]

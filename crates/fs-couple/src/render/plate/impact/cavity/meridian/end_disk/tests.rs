@@ -1,5 +1,6 @@
 use super::*;
-use crate::render::plate::impact::cavity::{CavityCoupling, meridian::{Budget, Station}};
+use super::super::{Budget, Station};
+use crate::render::plate::impact::cavity::CavityCoupling;
 use crate::vibroacoustic::AcousticMedium;
 use fs_plate::shell::{head::TensionedDiskSpec, profile::ProfileBudget};
 
@@ -80,4 +81,87 @@ fn mismatched_geometry_addresses_budgets_and_cancelled_assembly_refuse() {
     assert!(air.end_disk_interface(&film,&modes,p,budget(),&gate).is_err());film.spec.radius_m=1.0;
     gate.request();
     assert!(matches!(air.end_disk_interface(&film,&modes,p,budget(),&gate),Err(ImpactError::Cancelled)));
+}
+
+#[test]
+fn neumann_residual_mass_matches_the_complete_omitted_modal_sum() {
+    let (film, modes) = film();
+    let port = port(modes.len());
+    let gate = CancelGate::new_clock_free();
+    let profile = vec![Station { z_m: 0.0, radius_m: 0.0 }, Station { z_m: 1.5, radius_m: 1.0 }];
+    let medium = AcousticMedium { rho0: 1.2, c0: 1.0 };
+    let limits = Budget {
+        radial_intervals: 2, maximum_azimuthal_order: 2, maximum_frequency_hz: 1e6,
+        maximum_modes: 16, maximum_nodes: 16, maximum_matrix_entries: 1_000,
+        relative_tolerance: 1e-7,
+    };
+    let full = MeridianCavity::new(profile.clone(), medium, limits, &gate).unwrap();
+    let (complete, numerical_zero) = full.end_disk_with_residual_mass(
+        &film, &modes, port, budget(), &gate,
+    ).unwrap();
+    let frequencies = &complete.cavity.omegas;
+    assert_eq!(frequencies.len(), 12);
+    let first = frequencies[1];
+    let second = *frequencies.iter().find(|&&omega| omega > 1.00001 * first).unwrap();
+    let tau = core::f64::consts::TAU;
+    for cutoff in [0.5 * first / tau, f64::midpoint(first, second) / tau] {
+        let truncated = MeridianCavity::new(profile.clone(), medium, Budget {
+            maximum_frequency_hz: cutoff, ..limits
+        }, &gate).unwrap();
+        let (with_tail, tail) = truncated.end_disk_with_residual_mass(
+            &film, &modes, port, budget(), &gate,
+        ).unwrap();
+        let original = truncated.end_disk_interface(&film, &modes, port, budget(), &gate).unwrap();
+        assert_eq!(with_tail.cavity.omegas, original.cavity.omegas);
+        assert_eq!(with_tail.overlaps, original.overlaps);
+
+        let n = port.structural_modes;
+        let count = frequencies.len();
+        let kept = with_tail.cavity.omegas.len();
+        assert_eq!(with_tail.cavity.omegas, frequencies[..kept]);
+        let mut expected = vec![0.0; n * n];
+        for (j, &omega) in frequencies.iter().enumerate().skip(kept) {
+            let scale = medium.rho0 * medium.c0.powi(2) / complete.cavity.lambdas[j] / omega.powi(2);
+            for a in 0..n {
+                for b in 0..n {
+                    expected[a*n+b] += scale * complete.overlaps[a*count+j] * complete.overlaps[b*count+j];
+                    assert_eq!(tail[a*n+b], tail[b*n+a]);
+                }
+            }
+        }
+        let peak = expected.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        assert!(peak > 0.0);
+        for ((value, reference), zero) in tail.iter().zip(expected).zip(&numerical_zero) {
+            assert!((value - reference).abs() <= peak * 1e-10);
+            assert!(zero.abs() <= peak * 1e-24);
+        }
+        for i in [0, 1, n-1] {
+            assert!(tail[i*n..(i+1)*n].iter().all(|&value| value == 0.0));
+        }
+        let mut kinetic_metric = tail;
+        for i in 0..n { kinetic_metric[i*n+i] += 1.0; }
+        let lift = LinearSubspace::mass_normalized(&kinetic_metric, n, n, 1e-12,
+            || gate.is_requested()).unwrap();
+        let projected = with_tail.project_structural(&lift, &gate).unwrap();
+        assert_eq!(projected.cavity.interface, original.cavity.interface);
+        let v: Vec<_> = (0..n).map(|i| (i as f64 + 1.0) * 0.125).collect();
+        let original_velocity = lift.lift(&v, || false).unwrap();
+        for p in 0..kept {
+            let before = (0..n).map(|i| original.overlaps[i*kept+p] * original_velocity[i]).sum::<f64>();
+            let after = (0..n).map(|i| projected.overlaps[i*kept+p] * v[i]).sum::<f64>();
+            assert!((before - after).abs() < 1e-13);
+        }
+    }
+    let low = MeridianCavity::new(profile, medium, Budget {
+        maximum_frequency_hz: 0.5 * first / tau, ..limits
+    }, &gate).unwrap();
+    let overlap_budget = InterfaceBudget {
+        maximum_terms: 3 * film.mesh.tris.len() * (port.structural_modes + 1),
+        ..budget()
+    };
+    assert!(low.end_disk_interface(&film, &modes, port, overlap_budget, &gate).is_ok());
+    assert!(low.end_disk_with_residual_mass(&film, &modes, port, overlap_budget, &gate).is_err());
+    gate.request();
+    assert!(matches!(low.end_disk_with_residual_mass(&film, &modes, port, budget(), &gate),
+        Err(ImpactError::Cancelled)));
 }

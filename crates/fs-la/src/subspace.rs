@@ -7,6 +7,7 @@
 //! replace an existing QR owner. Completeness of a nullspace remains with the
 //! owner that admits independent rows and selects n-rank(A) columns.
 
+use crate::factor::{FactorRunError, cholesky_cancellable};
 use fs_math::dd::Dd;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,6 +57,80 @@ pub struct LinearSubspace {
 }
 
 impl LinearSubspace {
+    /// Construct the complete physical lift T = L^-T for M = L L^T.
+    /// The represented lift must satisfy T^T M T = I within the supplied
+    /// entrywise tolerance. The lift retains the complete Cholesky basis.
+    pub fn mass_normalized(
+        mass: &[f64],
+        dimension: usize,
+        maximum_dimension: usize,
+        maximum_orthogonality_error: f64,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, SubspaceError> {
+        poll(&mut cancelled)?;
+        if !(1..=1024).contains(&maximum_dimension)
+            || dimension == 0
+            || dimension > maximum_dimension
+            || !maximum_orthogonality_error.is_finite()
+            || maximum_orthogonality_error <= 0.0
+            || dimension as f64 * maximum_orthogonality_error >= 1.0
+        {
+            return Err(SubspaceError::Invalid(
+                "bounded mass basis and tolerance required",
+            ));
+        }
+        let n = dimension;
+        admit_vector(mass, n * n)?;
+        if (0..n).any(|i| (0..i).any(|j| mass[i * n + j] != mass[j * n + i])) {
+            return Err(SubspaceError::Invalid(
+                "mass normalization requires exact symmetry",
+            ));
+        }
+        let factor =
+            cholesky_cancellable(mass, n, &mut cancelled).map_err(|error| match error {
+                FactorRunError::Cancelled => SubspaceError::Cancelled,
+                FactorRunError::Factor(_) => {
+                    SubspaceError::Invalid("mass must be positive definite")
+                }
+            })?;
+        let mut basis = vec![0.0; n * n];
+        for column in 0..n {
+            poll(&mut cancelled)?;
+            for row in (0..=column).rev() {
+                let mut entry = if row == column { 1.0 } else { 0.0 };
+                for next in row + 1..=column {
+                    entry = (-factor.l(next, row)).mul_add(basis[next * n + column], entry);
+                }
+                basis[row * n + column] = entry / factor.l(row, row);
+            }
+        }
+        admit_vector(&basis, n * n)?;
+        let mut lift = Self {
+            physical: n,
+            reduced: n,
+            basis,
+            maximum_constraint_residual: 0.0,
+            maximum_orthogonality_error: 0.0,
+        };
+        let metric = lift.symmetric_congruence(mass, &mut cancelled)?;
+        let error = metric
+            .iter()
+            .enumerate()
+            .map(|(i, &value)| {
+                let expected = if i / n == i % n { 1.0 } else { 0.0 };
+                (value - expected).abs()
+            })
+            .fold(0.0, f64::max);
+        if error > maximum_orthogonality_error {
+            return Err(SubspaceError::Orthogonality {
+                error,
+                maximum: maximum_orthogonality_error,
+            });
+        }
+        lift.maximum_orthogonality_error = error;
+        Ok(lift)
+    }
+
     /// Admit an already constructed physical basis against original finite
     /// homogeneous rows A and positive coordinate scales S. Empty reduced
     /// spaces, no rows and the completely empty physical space are supported.

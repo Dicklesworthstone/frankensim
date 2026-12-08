@@ -1,0 +1,41 @@
+; Compound planar steel double pendulum lowered whole by `owners.mbd.articulated-tree`
+; into a single `ArticulatedTreeComponent` (RKMK4 on R^2, gravity along -Z in earth-lab-air,
+; revolute hinges about +Y in the X-Z plane).
+; Link masses and inertias derive directly from box dimensions and the tracked LIGO
+; music-wire steel density card (`steel-music-wire-ligo-p1400229`, 7800 kg/m^3 at 293.15 K).
+(assembly "double_pendulum"
+  (version 1) (units "SI") (seed 0x1701)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 600s) (mem 256MiB))
+  (capability :cores 1cores :mem 256MiB :wall 600s :ops (assembly.*))
+  (reference-state assembled) (environment earth-lab-air)
+  (time-plan :horizon 2.0s :dt 0.0005s :sample-rate 200Hz)
+  ; Upper rod: 0.02 m x 0.02 m x 0.50 m, initial angle q1 = 0.6 rad about +Y from -Z.
+  (part "link_1" :kind rigid-body :geometry (box 0.02m 0.02m 0.50m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (-0.1411606183487588m 0m -0.2063339037274196m)
+              :orientation (0.9553364891256060 0 0.2955202066613395 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  ; Lower rod: 0.02 m x 0.02 m x 0.40 m, initial relative angle q2 = -0.4 rad (q1 + q2 = 0.2 rad).
+  (part "link_2" :kind rigid-body :geometry (box 0.02m 0.02m 0.40m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (-0.3220551028565299m 0m -0.6086811230230875m)
+              :orientation (0.9950041652780258 0 0.0998334166468281 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (joint "shoulder" :kind revolute :parent root :child "link_1" :axis (0 1 0))
+  (joint "elbow" :kind revolute :parent "link_1" :child "link_2" :axis (0 1 0))
+  (probe "link_1_omega_y" :kind field-quantity :target "link_1"
+    :quantity "angular-velocity-y" :dims (0 0 -1 0 0 0) :sample-rate 200Hz)
+  (probe "link_2_omega_y" :kind field-quantity :target "link_2"
+    :quantity "angular-velocity-y" :dims (0 0 -1 0 0 0) :sample-rate 200Hz)
+  (probe "link_2_vx" :kind field-quantity :target "link_2"
+    :quantity "velocity-x" :dims (1 0 -1 0 0 0) :sample-rate 200Hz)
+  ; Conservative gravitational energy ceiling bounds peak swing angular speed.
+  (requirement "link_1_speed_bounded" :probe "link_1_omega_y"
+    :stat max :relation at-most :limit 25rad/s)
+  (requirement "link_2_speed_bounded" :probe "link_2_omega_y"
+    :stat max :relation at-most :limit 25rad/s))

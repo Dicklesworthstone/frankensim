@@ -403,6 +403,197 @@ fn an_enthalpy_body_of_a_card_conforms_and_its_tangent_is_the_derivative_of_its_
     });
 }
 
+/// Geometric P1 integration, independent of the chart and reference masses.
+fn volume_mean(parts: Parts, field: &[f64]) -> f64 {
+    parts
+        .mesh
+        .complex()
+        .tets
+        .iter()
+        .enumerate()
+        .map(|(element, vertices)| {
+            parts.mesh.element_volume(element)
+                * vertices.iter().map(|&v| field[v as usize]).sum::<f64>()
+                / 4.0
+        })
+        .sum::<f64>()
+        / parts.mesh.total_volume()
+}
+
+/// Uniform watts per volume give a uniform specific-enthalpy increment;
+/// temperature follows the original Cp(T) inverse, including signed cooling.
+#[test]
+fn a_volume_port_advances_uniform_enthalpy_and_returns_the_nonlinear_temperature() {
+    with_cx(|cx| {
+        let parts = parts();
+        let body = EnthalpyBody::new(
+            solver(cx, parts),
+            problem(parts),
+            &[PatchPort::Volume("bulk")],
+            config(),
+            adjoint(),
+        )
+        .unwrap();
+        assert_eq!(body.patch_area_m2(0), 0.0);
+        assert!(body.trace_vertices(0).is_none());
+        let old = vec![h_of(300.0); parts.mesh.vertex_count()];
+        let stale = vec![h_of(400.0); old.len()];
+        let mass_kg = 8000.0 * parts.mesh.total_volume();
+        for (dt_s, power_w) in [(1.0, 40.0), (2.0, -20.0)] {
+            let inputs = [power_w];
+            let case = Case {
+                state: &old,
+                stale: &stale,
+                dt_s,
+                inputs: &inputs,
+            };
+            let Observed::Stepped { receipt, audit, .. } =
+                check_component(&body, &case, cx).unwrap()
+            else {
+                panic!("uniform enthalpy heating requested a shorter step");
+            };
+            let heat_j = dt_s * power_w;
+            assert!((receipt.stored_change_j - heat_j).abs() <= ENERGY_TOLERANCE_J);
+            assert!((audit.port_energy_in_j - heat_j).abs() < 1.0e-12);
+            let expected_h = h_of(300.0) + heat_j / mass_kg;
+            let expected_t = t_of(expected_h);
+            let mut end = Vec::new();
+            let mut outputs = [0.0];
+            body.propose(&old, dt_s, &inputs, &mut end, &mut outputs, cx)
+                .unwrap();
+            assert!(end.iter().all(|h| (h - expected_h).abs() < 1.0e-6));
+            assert!((outputs[0] - expected_t).abs() < 1.0e-8);
+            let frozen_cp_temperature = 300.0 + heat_j / (mass_kg * 475.0);
+            assert!((outputs[0] - frozen_cp_temperature).abs() > 1.0e-5);
+            let floor =
+                (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / (power_w.abs() * f64::EPSILON.cbrt());
+            check_port_tangent(&body, &case, 1.0e-6, floor, cx).unwrap();
+            check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx).unwrap();
+        }
+    });
+}
+
+/// Nonuniform enthalpy is converted pointwise before volume averaging. Both
+/// heat accounts and the whole evolved field must match the original owner.
+#[test]
+fn mixed_enthalpy_volume_and_boundary_inputs_match_the_native_source_owner() {
+    with_cx(|cx| {
+        let parts = parts();
+        let body = EnthalpyBody::new(
+            solver(cx, parts),
+            problem(parts),
+            &[PatchPort::Volume("bulk"), PatchPort::Mean("right")],
+            config(),
+            adjoint(),
+        )
+        .unwrap();
+        let inputs = [12.0, -3.0];
+        let dt_s = 2.0;
+        let old = initial(parts);
+        let heated = Parts {
+            source: leak(ScalarField::Uniform(inputs[0] / parts.mesh.total_volume())),
+            boundary: boundary(
+                parts.mesh,
+                ThermalBc::adiabatic(),
+                ThermalBc::neumann(-inputs[1] / body.patch_area_m2(1)).unwrap(),
+            ),
+            ..parts
+        };
+        let native = solver(cx, parts)
+            .advance(cx, problem(heated), None, &old, dt_s, config())
+            .unwrap();
+        let mut end = Vec::new();
+        let mut outputs = [0.0; 2];
+        body.propose(&old, dt_s, &inputs, &mut end, &mut outputs, cx)
+            .unwrap();
+        assert_eq!(end, native.specific_enthalpy_j_kg);
+        assert!((native.source_w - inputs[0]).abs() < 1.0e-12);
+        assert!((native.neumann_out_w + inputs[1]).abs() < 1.0e-12);
+        let heat_j = dt_s * inputs.iter().sum::<f64>();
+        assert!((native.stored_energy_change_j - heat_j).abs() <= ENERGY_TOLERANCE_J);
+        let temperature: Vec<_> = end.iter().copied().map(t_of).collect();
+        assert!((outputs[0] - volume_mean(parts, &temperature)).abs() < 1.0e-9);
+        assert!((outputs[1] - patch_mean_k(parts, &end, LENGTH_M)).abs() < 1.0e-9);
+        assert!((outputs[0] - t_of(volume_mean(parts, &end))).abs() > 1.0e-3);
+
+        let stale = vec![h_of(400.0); old.len()];
+        let case = Case {
+            state: &old,
+            stale: &stale,
+            dt_s,
+            inputs: &inputs,
+        };
+        let Observed::Stepped { receipt, audit, .. } = check_component(&body, &case, cx).unwrap()
+        else {
+            panic!("mixed enthalpy heating requested a shorter step");
+        };
+        assert!((receipt.stored_change_j - heat_j).abs() <= ENERGY_TOLERANCE_J);
+        assert!((audit.port_energy_in_j - heat_j).abs() < 1.0e-12);
+        let floor = (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / (12.0 * f64::EPSILON.cbrt());
+        check_port_tangent(&body, &case, 1.0e-6, floor, cx).unwrap();
+        check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx).unwrap();
+    });
+}
+
+/// Volume support is bound into identity, and refused heat cannot replace a
+/// candidate or change the next valid proposal from restored history.
+#[test]
+fn enthalpy_volume_ports_bind_identity_and_preserve_history_after_refusal() {
+    with_cx(|cx| {
+        let parts = parts();
+        let build = |port| {
+            EnthalpyBody::new(
+                solver(cx, parts),
+                problem(parts),
+                &[port],
+                config(),
+                adjoint(),
+            )
+            .unwrap()
+        };
+        let identity = |body: &EnthalpyBody<'_, '_>| {
+            let mut words = Vec::new();
+            body.identity_words(&mut words);
+            words
+        };
+        let body = build(PatchPort::Volume("left"));
+        assert_eq!(identity(&body), identity(&build(PatchPort::Volume("left"))));
+        assert_ne!(identity(&body), identity(&build(PatchPort::Mean("left"))));
+        assert_ne!(identity(&body), identity(&build(PatchPort::Volume("bulk"))));
+        let old = initial(parts);
+        let mut words = Vec::new();
+        assert!(body.encode_state(&old, &mut words));
+        let restored = body.decode_state(&words).unwrap();
+        assert_eq!(restored, old);
+        let mut expected = Vec::new();
+        let mut expected_outputs = [0.0];
+        body.propose(&old, 0.5, &[10.0], &mut expected, &mut expected_outputs, cx)
+            .unwrap();
+        for rejected_power in [f64::NAN, 1.0e5, -1.0e5] {
+            let mut candidate = vec![h_of(400.0); old.len()];
+            let untouched = candidate.clone();
+            let mut outputs = [888.0];
+            assert!(
+                body.propose(
+                    &restored,
+                    1.0,
+                    &[rejected_power],
+                    &mut candidate,
+                    &mut outputs,
+                    cx,
+                )
+                .is_err()
+            );
+            assert_eq!(candidate, untouched);
+            assert_eq!(outputs, [888.0]);
+            body.propose(&restored, 0.5, &[10.0], &mut candidate, &mut outputs, cx)
+                .unwrap();
+            assert_eq!(candidate, expected);
+            assert_eq!(outputs, expected_outputs);
+        }
+    });
+}
+
 /// Claims, declared before the first run: given the consistent loads of a
 /// uniform flux, `A_f / 3` of each face's share on each of its vertices, a
 /// trace port steps the body as the mean port does, the two end fields'

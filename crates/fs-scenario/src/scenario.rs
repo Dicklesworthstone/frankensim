@@ -286,7 +286,7 @@ pub struct Violation {
 }
 
 /// Explicit environmental fields — required, never silently defaulted.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Environment {
     /// Gravity vector (m/s², world frame).
     pub gravity: [QtyAny; 3],
@@ -294,6 +294,30 @@ pub struct Environment {
     pub ambient_temperature: QtyAny,
     /// Ambient pressure (Pa).
     pub ambient_pressure: QtyAny,
+    /// Optional ambient relative humidity (dimensionless in `[0, 1]`).
+    /// Omitted in canonical IR and Debug text when `None` so pre-addition
+    /// digests stay bit-identical.
+    pub relative_humidity: Option<QtyAny>,
+    /// Optional named ambient fluid medium (e.g. `"air"`, `"water"`).
+    /// Omitted in canonical IR and Debug text when `None` so pre-addition
+    /// digests stay bit-identical.
+    pub fluid_medium: Option<String>,
+}
+
+impl fmt::Debug for Environment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("Environment");
+        d.field("gravity", &self.gravity)
+            .field("ambient_temperature", &self.ambient_temperature)
+            .field("ambient_pressure", &self.ambient_pressure);
+        if let Some(rh) = &self.relative_humidity {
+            d.field("relative_humidity", rh);
+        }
+        if let Some(medium) = &self.fluid_medium {
+            d.field("fluid_medium", medium);
+        }
+        d.finish()
+    }
 }
 
 impl Environment {
@@ -309,7 +333,23 @@ impl Environment {
             ],
             ambient_temperature: QtyAny::new(293.15, TEMP_DIMS),
             ambient_pressure: QtyAny::new(101_325.0, PRESSURE_DIMS),
+            relative_humidity: None,
+            fluid_medium: None,
         }
+    }
+
+    /// Attach an explicit dimensionless relative humidity in `[0, 1]`.
+    #[must_use]
+    pub fn with_relative_humidity(mut self, relative_humidity: QtyAny) -> Self {
+        self.relative_humidity = Some(relative_humidity);
+        self
+    }
+
+    /// Attach an explicit ambient fluid medium name.
+    #[must_use]
+    pub fn with_fluid_medium(mut self, medium: impl Into<String>) -> Self {
+        self.fluid_medium = Some(medium.into());
+        self
     }
 
     fn check(&self, out: &mut Vec<Violation>) {
@@ -368,6 +408,31 @@ impl Environment {
                 ),
                 fix: "use a finite, nonnegative absolute pressure".to_string(),
             });
+        }
+        if let Some(rh) = self.relative_humidity {
+            if rh.dims != Dims::NONE {
+                out.push(Violation {
+                    code: "env-humidity-dims",
+                    what: format!("relative humidity has dimensions {:?}", rh.dims.0),
+                    fix: "express relative humidity as a dimensionless fraction in [0, 1]".to_string(),
+                });
+            }
+            if !(rh.value.is_finite() && (0.0..=1.0).contains(&rh.value)) {
+                out.push(Violation {
+                    code: "env-humidity-range",
+                    what: format!("relative humidity {} is outside [0, 1]", rh.value),
+                    fix: "supply a finite relative humidity fraction in [0, 1]".to_string(),
+                });
+            }
+        }
+        if let Some(medium) = &self.fluid_medium {
+            if medium.trim().is_empty() {
+                out.push(Violation {
+                    code: "env-fluid-medium-empty",
+                    what: "ambient fluid medium name is empty".to_string(),
+                    fix: "name a nonempty ambient medium or omit fluid_medium".to_string(),
+                });
+            }
         }
     }
 }

@@ -461,11 +461,18 @@ impl ThermochemicalGasModel {
             ).map_err(|error| failure("species viscosity", error))?);
             resolved.push(material);
         }
+        let mole_comp = self.inner.thermodynamics.mole_composition();
+        let mole_sum: f64 = mole_comp.fractions().iter().sum();
+        let wilke_comp = if mole_sum.to_bits() == 1.0_f64.to_bits() {
+            mole_comp.clone()
+        } else {
+            self.inner.thermodynamics.declared_composition().clone()
+        };
         let viscosity = WilkeGasViscosityMixtureV1::new(
-            gas.temperature, viscosities, self.inner.thermodynamics.mole_composition().clone(),
+            gas.temperature, viscosities, wilke_comp,
         ).map_err(|error| failure("viscosity mixture", error))?
             .evaluate().map_err(|error| failure("Wilke evaluation", error))?;
-        let fractions = self.inner.thermodynamics.mole_composition().fractions();
+        let fractions = mole_comp.fractions();
         let conductivity = wms_conductivity(
             resolved.iter().map(|material| material.property(THERMAL_CONDUCTIVITY_PROPERTY)
                 .map(|property| property.value_si())

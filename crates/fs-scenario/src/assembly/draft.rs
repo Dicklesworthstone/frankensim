@@ -42,6 +42,7 @@ const ACCEL: Dims = Dims([1, 0, -2, 0, 0, 0]);
 const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
 const PRESSURE: Dims = Dims([-1, 1, -2, 0, 0, 0]);
 const FORCE: Dims = Dims([1, 1, -2, 0, 0, 0]);
+const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
 const SURFACE_TENSION: Dims = Dims([0, 1, -2, 0, 0, 0]);
 const MAGNETIC_FIELD_TESLA: Dims = Dims([0, 1, -2, 0, -1, 0]);
 
@@ -107,6 +108,8 @@ pub enum PhysicsDomain {
     Tribology,
     /// Species transport / thermochemistry.
     Chemistry,
+    /// Point or continuum nuclear kinetics and energy release.
+    Nuclear,
 }
 
 impl PhysicsDomain {
@@ -121,6 +124,7 @@ impl PhysicsDomain {
             Self::Electromagnetics => "electromagnetics",
             Self::Tribology => "tribology",
             Self::Chemistry => "chemistry",
+            Self::Nuclear => "nuclear",
         }
     }
 }
@@ -409,7 +413,7 @@ pub enum DraftGeometrySource {
 }
 
 /// One part in the unfrozen canonical assembly draft.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DraftPartDecl {
     /// Human-readable unique part name within the draft.
     pub name: String,
@@ -430,11 +434,34 @@ pub struct DraftPartDecl {
     /// Declared initial state. A constructor that needs one refuses a part
     /// without it; none is assumed.
     pub initial: Option<DraftInitialState>,
+    /// Optional nuclear-data card reference (`:nuclear-data "<card>"`). Required
+    /// when `physics` contains [`PhysicsDomain::Nuclear`], refused otherwise.
+    /// Omitted from `Debug` when `None` so non-nuclear draft hashes remain bit-identical.
+    pub nuclear_data: Option<MaterialRef>,
+}
+
+impl fmt::Debug for DraftPartDecl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("DraftPartDecl");
+        d.field("name", &self.name)
+            .field("entity", &self.entity)
+            .field("kind", &self.kind)
+            .field("geometry", &self.geometry)
+            .field("materials", &self.materials)
+            .field("physics", &self.physics)
+            .field("fidelity", &self.fidelity)
+            .field("uncertainty", &self.uncertainty)
+            .field("initial", &self.initial);
+        if let Some(nuclear_data) = &self.nuclear_data {
+            d.field("nuclear_data", nuclear_data);
+        }
+        d.finish()
+    }
 }
 
 /// Where a part starts, how it moves and how warm it is at the start of the
 /// time plan, in the assembly frame.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DraftInitialState {
     /// Position of the part's body origin [m].
     pub position: [QtyAny; 3],
@@ -447,6 +474,24 @@ pub struct DraftInitialState {
     /// Uniform initial temperature [K]; `None` means the environment's ambient
     /// temperature.
     pub temperature: Option<QtyAny>,
+    /// Optional initial fission power [W] (`:fission-power <W>`).
+    /// Omitted from `Debug` when `None` so non-nuclear draft hashes remain bit-identical.
+    pub fission_power: Option<QtyAny>,
+}
+
+impl fmt::Debug for DraftInitialState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("DraftInitialState");
+        d.field("position", &self.position)
+            .field("orientation", &self.orientation)
+            .field("linear_velocity", &self.linear_velocity)
+            .field("angular_velocity", &self.angular_velocity)
+            .field("temperature", &self.temperature);
+        if let Some(fission_power) = &self.fission_power {
+            d.field("fission_power", fission_power);
+        }
+        d.finish()
+    }
 }
 
 /// Kinematic joint classes matching `fs-mbd::articulated::JointKind`.
@@ -1056,6 +1101,10 @@ fn check_initial_state(initial: &DraftInitialState, scope: &str) -> Result<(), D
         let item = format!("{scope}.temperature");
         check_qty(temperature, TEMPERATURE, &item, true, false)?;
     }
+    if let Some(fission_power) = initial.fission_power {
+        let item = format!("{scope}.fission_power");
+        check_qty(fission_power, POWER, &item, false, true)?;
+    }
     Ok(())
 }
 
@@ -1168,6 +1217,64 @@ fn check_frame(scenario: &Scenario, frame: FrameId, item: &str) -> Result<(), Dr
             item,
             format!("frame {} is not declared in scenario", frame.0),
         ));
+    }
+    Ok(())
+}
+
+fn check_material_ref(
+    mat: &MaterialRef,
+    scenario: &Scenario,
+    m_scope: &str,
+) -> Result<(), DraftAssemblyError> {
+    check_hash(mat.card, m_scope)?;
+    check_frame(scenario, mat.frame, m_scope)?;
+    check_params(&mat.query_point, m_scope)?;
+    let mut unknown_names = BTreeSet::new();
+    for UnknownProperty::Unknown { property, bound } in &mat.unknown {
+        check_name(&property.name, m_scope)?;
+        if !unknown_names.insert(&property.name) {
+            return Err(DraftAssemblyError::new(
+                m_scope,
+                format!("duplicate unknown property '{}'", property.name),
+            ));
+        }
+        if mat.query_point.iter().any(|(k, _)| k.name == property.name) {
+            return Err(DraftAssemblyError::new(
+                m_scope,
+                format!(
+                    "unknown property '{}' cannot also carry a query value",
+                    property.name
+                ),
+            ));
+        }
+        if let Some(b) = bound {
+            if b.property != *property {
+                return Err(DraftAssemblyError::new(
+                    m_scope,
+                    format!("unknown property bound does not match '{}'", property.name),
+                ));
+            }
+            check_qty(
+                b.lower,
+                b.property.dims,
+                &format!("{m_scope}.bound.lower"),
+                false,
+                false,
+            )?;
+            check_qty(
+                b.upper,
+                b.property.dims,
+                &format!("{m_scope}.bound.upper"),
+                false,
+                false,
+            )?;
+            if b.lower.value > b.upper.value {
+                return Err(DraftAssemblyError::new(
+                    m_scope,
+                    "unknown property bound lower must be <= upper",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1848,58 +1955,25 @@ impl DraftAssembly {
             }
             for (m_idx, mat) in part.materials.iter().enumerate() {
                 let m_scope = format!("{scope}.materials[{m_idx}]");
-                check_hash(mat.card, &m_scope)?;
-                check_frame(scenario, mat.frame, &m_scope)?;
-                check_params(&mat.query_point, &m_scope)?;
-                let mut unknown_names = BTreeSet::new();
-                for UnknownProperty::Unknown { property, bound } in &mat.unknown {
-                    check_name(&property.name, &m_scope)?;
-                    if !unknown_names.insert(&property.name) {
-                        return Err(DraftAssemblyError::new(
-                            &m_scope,
-                            format!("duplicate unknown property '{}'", property.name),
-                        ));
-                    }
-                    if mat.query_point.iter().any(|(k, _)| k.name == property.name) {
-                        return Err(DraftAssemblyError::new(
-                            &m_scope,
-                            format!(
-                                "unknown property '{}' cannot also carry a query value",
-                                property.name
-                            ),
-                        ));
-                    }
-                    if let Some(b) = bound {
-                        if b.property != *property {
-                            return Err(DraftAssemblyError::new(
-                                &m_scope,
-                                format!(
-                                    "unknown property bound does not match '{}'",
-                                    property.name
-                                ),
-                            ));
-                        }
-                        check_qty(
-                            b.lower,
-                            b.property.dims,
-                            &format!("{m_scope}.bound.lower"),
-                            false,
-                            false,
-                        )?;
-                        check_qty(
-                            b.upper,
-                            b.property.dims,
-                            &format!("{m_scope}.bound.upper"),
-                            false,
-                            false,
-                        )?;
-                        if b.lower.value > b.upper.value {
-                            return Err(DraftAssemblyError::new(
-                                &m_scope,
-                                "unknown property bound lower must be <= upper",
-                            ));
-                        }
-                    }
+                check_material_ref(mat, scenario, &m_scope)?;
+            }
+            let has_nuclear = part.physics.contains(&PhysicsDomain::Nuclear);
+            match (has_nuclear, &part.nuclear_data) {
+                (true, None) => {
+                    return Err(DraftAssemblyError::new(
+                        format!("{scope}.nuclear_data"),
+                        "nuclear physics requires a :nuclear-data card",
+                    ));
+                }
+                (false, Some(_)) => {
+                    return Err(DraftAssemblyError::new(
+                        format!("{scope}.nuclear_data"),
+                        ":nuclear-data requires `nuclear` in part physics",
+                    ));
+                }
+                (false, None) => {}
+                (true, Some(nuclear_data)) => {
+                    check_material_ref(nuclear_data, scenario, &format!("{scope}.nuclear_data"))?;
                 }
             }
         }

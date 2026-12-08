@@ -9,6 +9,7 @@ mod conservative_density_momentum;
 mod density_momentum;
 #[path = "../density_transport.rs"]
 mod density_transport;
+#[cfg(feature = "capillary")]
 #[path = "../material_capillary.rs"]
 mod material_capillary;
 #[path = "../material_flow.rs"]

@@ -309,8 +309,8 @@ impl PreparedQuadraticFlow {
         if !split.quadratic.exact
             || sys.n != base_n
             || sys.m != ports
-            || sys.j != split.j
-            || sys.r != split.r
+            || sys.j.as_slice() != split.j
+            || sys.r.as_slice() != split.r
             || sys.g != split.g
             || sys.storage.quadratic_part().as_ref() != Some(&split.quadratic)
             || !dt.is_finite()

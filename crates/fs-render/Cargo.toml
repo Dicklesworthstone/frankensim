@@ -6,6 +6,7 @@ license-file.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Unbiased spectral path-tracing core (fs-render): the verifiable Monte-Carlo foundations — deterministic low-discrepancy sampling, cosine-weighted hemisphere sampling with a Lambertian FURNACE test (energy conservation to exactness), MIS balance/power heuristics with weight-sum audits (no energy loss/gain at strategy boundaries), and hero-wavelength spectral integration. CPU-native, deterministic, replayable."
+autotests = false
 
 [package.metadata.frankensim]
 layer = "L5"
@@ -79,33 +80,45 @@ material-geometry = ["chart-backends", "dep:fs-mbd-material", "dep:fs-solid"]
 # Original detached-liquid fill snapshots through the shared isosurface owner.
 free-surface = ["tracer", "dep:fs-lbm", "dep:fs-viz"]
 
+# Consolidated area integration-test binaries (bead frankensim-rc-1109-root-3gc12.10.2).
+[[test]]
+name = "render_core"
+path = "tests/render_core/main.rs"
+
+[[test]]
+name = "render_charts"
+path = "tests/render_charts/main.rs"
+required-features = ["chart-backends"]
+
+[[test]]
+name = "render_tracer"
+path = "tests/render_tracer/main.rs"
+required-features = ["tracer"]
+
+[[test]]
+name = "render_sequential_optics"
+path = "tests/render_sequential_optics/main.rs"
+required-features = ["tracer"]
+
+[[test]]
+name = "render_photometry"
+path = "tests/render_photometry/main.rs"
+required-features = ["photometry"]
+
+[[test]]
+name = "render_tracer_volumes"
+path = "tests/render_tracer_volumes/main.rs"
+required-features = ["tracer", "volumes"]
+
 [[test]]
 name = "free_surface"
+path = "tests/free_surface.rs"
 required-features = ["free-surface"]
 
 [[test]]
 name = "material_geometry"
+path = "tests/material_geometry.rs"
 required-features = ["material-geometry", "material-state"]
-
-[[test]]
-name = "photometry_battery"
-required-features = ["photometry"]
-
-[[test]]
-name = "photometric_image"
-required-features = ["photometry"]
-
-[[test]]
-name = "photometric_media"
-required-features = ["photometry"]
-
-[[test]]
-name = "photometric_path"
-required-features = ["photometry"]
-
-[[test]]
-name = "photometric_fixtures"
-required-features = ["photometry"]
 
 [[example]]
 name = "photometric_stage"
@@ -121,22 +134,12 @@ required-features = ["photometry"]
 
 [[test]]
 name = "volumes_battery"
+path = "tests/volumes_battery.rs"
 required-features = ["volumes"]
 
 [[test]]
-name = "tracer_battery"
-required-features = ["tracer"]
-
-[[test]]
-name = "thermal_surface"
-required-features = ["tracer"]
-
-[[test]]
-name = "absorbing_transport"
-required-features = ["tracer", "volumes"]
-
-[[test]]
 name = "optical_heating"
+path = "tests/optical_heating.rs"
 required-features = ["optical-heating"]
 
 [[example]]
@@ -172,53 +175,12 @@ name = "phase_surface_optical_heating"
 required-features = ["optical-heating", "material-state"]
 
 [[test]]
-name = "dielectric_battery"
-required-features = ["tracer"]
-
-[[test]]
-name = "lighting_battery"
-required-features = ["tracer"]
-
-[[test]]
-name = "tile_parallel_battery"
-required-features = ["tracer"]
-
-[[test]]
-name = "adaptive_battery"
-required-features = ["tracer"]
-
-[[test]]
-name = "checkpoint_battery"
-required-features = ["tracer"]
-
-[[test]]
-name = "aov_battery"
-required-features = ["tracer"]
-
-[[test]]
-name = "aov_checkpoint_battery"
-required-features = ["tracer"]
-
-[[test]]
 name = "diff_battery"
+path = "tests/diff_battery.rs"
 required-features = ["differentiable"]
 
 [lints]
 workspace = true
-
-# Feature-gated integration target (huq.18): skipped-with-reason when the
-# feature is off, never a zero-test pass.
-[[test]]
-name = "charts"
-required-features = ["chart-backends"]
-
-[[test]]
-name = "instances"
-required-features = ["chart-backends"]
-
-[[test]]
-name = "coherent_diffraction"
-required-features = ["chart-backends"]
 
 [[example]]
 name = "coherent_pupil"

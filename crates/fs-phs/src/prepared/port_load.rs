@@ -63,7 +63,7 @@ impl PortHamiltonian {
             g[i*m+self.m..(i+1)*m]
                 .copy_from_slice(&columns[i*additional_ports..(i+1)*additional_ports]);
         }
-        let mut system = Self::new(self.n, m, self.j, self.r, g, self.storage)?;
+        let mut system = Self::new(self.n, m, self.j.into_entries(), self.r.into_entries(), g, self.storage)?;
         system.resistance_witness = self.resistance_witness;
         Ok(system)
     }
@@ -80,8 +80,8 @@ impl PortHamiltonian {
     /// state synchronization and a single accepted clock; this shares no x.
     #[must_use]
     pub fn share_storage(&mut self) -> Self {
-        let j = self.j.clone();
-        let r = self.r.clone();
+        let j = self.j.to_vec().into();
+        let r = self.r.to_vec().into();
         let g = self.g.clone();
         if let Some(storage)=self.storage.shared_clone() {
             return Self { n:self.n, m:self.m, j, r, g, storage,
@@ -200,7 +200,7 @@ impl PortHamiltonian {
         }
         // Extra columns expose physical ports, not new states or storage.
         // Consuming them leaves every original external drive untouched.
-        let mut host = Self::new(self.n, expanded, self.j, self.r, g, self.storage)?;
+        let mut host = Self::new(self.n, expanded, self.j.into_entries(), self.r.into_entries(), g, self.storage)?;
         host.resistance_witness = self.resistance_witness;
         let pairs: Vec<_> = (0..load.m).map(|j| (external+j,j)).collect();
         interconnect(host, load, &pairs)
@@ -236,13 +236,13 @@ impl PortHamiltonian {
         // container is never stepped or exposed as an ODE: the descriptor
         // partition is restored before returning the composed physical owner.
         let structure = Self {
-            n: load.n, m: load.m, j: load.j, r: load.r, g: load.g,
+            n: load.n, m: load.m, j: load.j.into(), r: load.r.into(), g: load.g,
             storage: load.storage, resistance_witness: load.resistance_witness,
         };
         let joint = self.with_parallel_load_columns(structure, load_columns)?;
         Ok(DescriptorPortHamiltonian {
             n: joint.n, n_diff, m: joint.m,
-            j: joint.j, r: joint.r, g: joint.g, storage: joint.storage,
+            j: joint.j.into_entries(), r: joint.r.into_entries(), g: joint.g, storage: joint.storage,
             resistance_witness: joint.resistance_witness,
         })
     }

@@ -6,8 +6,8 @@
 //! Rim constraints act on in-plane displacement, not on every interior node.
 //! Static condensation is exact for the supplied P1 in-plane space: one cold
 //! elastic factorization and one RHS per symmetric pair of transverse modes.
-//! Runtime retains positive facet strain energies instead of a dense quartic
-//! tensor. It allocates nothing and introduces no new time integrator.
+//! Runtime retains positive facet strain energies and can prepare a bounded
+//! projection of their work. The time step allocates nothing.
 //!
 //! Scope: moderate slopes, linear plane-stress material, quasi-static in-plane
 //! relaxation. In-plane inertia, wrinkling and slackening are not inferred.
@@ -50,6 +50,7 @@ pub struct MembraneReduction {
     pairs: Vec<(usize, usize)>,
     facets: Vec<Facet>,
     solve_residual: f64,
+    work_gram: Option<std::sync::Arc<energy::PreparedGram>>,
 }
 
 fn bad(what: &'static str) -> PlateError { PlateError::BadSection { what } }
@@ -231,7 +232,7 @@ impl MembraneReduction {
             }
         }
         Ok(Self { omegas: modes.iter().map(|m|m.lambda.sqrt()).collect(),
-            linear, pairs, facets, solve_residual })
+            linear, pairs, facets, solve_residual, work_gram: None })
     }
 
     /// Supplied small-signal angular frequencies [rad/s].

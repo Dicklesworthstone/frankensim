@@ -11,12 +11,14 @@
 //! export is fs-img's job (L5); ledger `imports` rows are written HELM-side
 //! from the receipts this crate emits (L2 must not call L6).
 
+pub mod asset_cache;
 pub mod association;
 pub mod cae_matrix;
 pub mod catalog;
 pub mod export;
 pub mod gmsh;
 pub mod inp_bdf;
+pub mod mjcf;
 pub mod obj;
 pub mod ply;
 pub mod power_table;
@@ -30,7 +32,15 @@ pub mod step_import;
 pub mod stl;
 pub mod supplier_corpus;
 pub mod tabular_export;
+pub mod urdf;
+pub mod xml;
 
+pub use asset_cache::{
+    AssetCache, AssetCacheError, AssetPathError, DEFAULT_MAX_ZIP_ENTRIES,
+    DEFAULT_MAX_ZIP_TOTAL_BYTES, ResolvedAssetPath, ZipReadError, ZipReadLimits, crc32_ieee,
+    package_roots_from_path_list, resolve_asset_uri, strip_asset_path_validated, unpack_stored_zip,
+    validate_asset_subdir, validate_relative_asset_path,
+};
 pub use association::{
     AddedRegion, AssociationDecision, AssociationDrift, AssociationPolicy, AssociationReceipt,
     AssociationRefusal, AssociationReport, AssociationVerdict, MESH_ASSOCIATION_POLL_STRIDE,
@@ -109,6 +119,31 @@ pub use supplier_corpus::{
 pub use tabular_export::{
     TabularColumn, TabularData, TabularDataset, TabularReceipt, export_arrow_ipc_stream,
     export_tabular_csv,
+};
+pub use mjcf::{
+    MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfAngleUnit, MjcfAssets, MjcfAttach,
+    MjcfBody, MjcfCamera, MjcfCompiler, MjcfContactExclude, MjcfContactPair, MjcfDefaultClass,
+    MjcfDocument, MjcfEquality, MjcfEqualityKind, MjcfError, MjcfFixedTendonJoint, MjcfGeom,
+    MjcfGeomType, MjcfHfieldAsset, MjcfInertial, MjcfJoint, MjcfJointType, MjcfKeyframe,
+    MjcfLimited, MjcfMaterialAsset, MjcfMeshAsset, MjcfMeshInertia, MjcfOption, MjcfParseOptions,
+    MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSolRef, MjcfSpatialTendonNode, MjcfTendon,
+    MjcfTendonKind, MjcfTextureAsset, TransmissionKind, lookup_mjcf_attribute_dims,
+    parse_mjcf_bytes, parse_mjcf_str, parse_mjcf_str_with_options, sensor_output_dims,
+};
+pub use urdf::{
+    AttributeDimensionRecord, ImportAuthority, ImportFormat, InertiaFromGeom,
+    InferredInertiaRecord, ParseMode, RepairedInertiaRecord, ResolvedAssetRecord,
+    RobotImportReceipt, UnsupportedElement, UrdfCalibration, UrdfCompiler, UrdfDocument, UrdfError,
+    UrdfGeom, UrdfGeomRole, UrdfGeometry, UrdfInertial, UrdfJoint, UrdfJointDynamics,
+    UrdfJointLimit, UrdfJointType, UrdfLink, UrdfMaterial, UrdfMeshAsset, UrdfMimic, UrdfOrigin,
+    UrdfParseOptions, UrdfSafetyController, WeldedLinkRecord, parse_urdf_bytes, parse_urdf_str,
+    parse_urdf_str_with_options, rpy_to_matrix_extrinsic_xyz, rpy_to_quat_extrinsic_xyz,
+};
+pub use xml::{
+    DEFAULT_MAX_XML_ATTRIBUTES, DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_DEPTH,
+    DEFAULT_MAX_XML_NODES, DEFAULT_MAX_XML_TEXT_BYTES, XmlAttribute, XmlDocument, XmlElement,
+    XmlError, XmlLimits, XmlSpan, parse_xml_bytes, parse_xml_bytes_with_limits, parse_xml_str,
+    parse_xml_str_with_limits,
 };
 
 use core::fmt;

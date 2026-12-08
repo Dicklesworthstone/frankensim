@@ -2,9 +2,9 @@
 
 ## Purpose and layer
 
-Layer L3. Static robot environments share yawed boxes and solid half-spaces,
-so a floor or table participates in geometric checks instead of existing only
-in a renderer. Dependencies are `fs-ga`, `fs-geom`, and `fs-query`.
+Layer L3. Static robot environments share yawed boxes, solid half-spaces and
+analytic primitives at full `SO(3)` poses, so a floor or table participates in
+geometric checks instead of existing only in a renderer. Dependencies are `fs-ga`, `fs-geom`, and `fs-query`.
 
 ## Public types and semantics
 
@@ -14,6 +14,17 @@ in a renderer. Dependencies are `fs-ga`, `fs-geom`, and `fs-query`.
   points into free space. Admission normalizes its direction; the offset is
   already a distance and is **not** divided by the original normal length.
   `ground_plane(h)` is solid below world height `h`.
+- `SceneBody::Primitive { shape, pose }` holds any `fs-query`
+  `ColliderShape` at a `ColliderPose` with a full rotation; a `Plane` is the
+  solid below its local `z = 0`. `primitive_from_quat` (normalizes an `fs-ga`
+  quaternion) and `primitive_from_se3` construct and validate one. Its sphere
+  overlap is the radius minus the centre's signed distance. `collider()` gives
+  any body as shape plus pose for the shared narrowphase: a yawed box becomes a
+  box rotated about `+z`, and a half-space becomes a plane whose local `+z` is
+  the normal. `posed_primitive`, `signed_distance_m` and
+  `primitive_support_map` reuse that lowering. A primitive box keeps
+  `convex_support_map`; a plane primitive is unbounded (`center_m` and
+  `bounding_radius_m` are `None`).
 - `BodyRole::{KeepOut, Support}` labels a body's purpose. Both use the same
   caller-declared nonnegative `skin_m`; role does not change the overlap law.
 - `StaticScene::push` validates one body before appending it and returns its
@@ -53,7 +64,9 @@ private values would no longer describe that geometry.
 ## Error model
 
 `SceneError::NonFinite` and `NonPositive` name the rejected field;
-`DegenerateNormal` rejects an unusable normal. Zero skin is allowed despite
+`DegenerateNormal` rejects an unusable normal; `Primitive` carries the
+`fs-query` refusal for a primitive's shape or pose (non-orthonormal or
+reflected rotation, non-positive or non-finite size). Zero skin is allowed despite
 the shared NonPositive diagnostic wording. Query methods return nominal
 numbers or `Option`, not typed arithmetic-error or certificate objects.
 
@@ -91,7 +104,12 @@ None. These primitive scene operations are available in the default build.
 Existing tests in `src/lib.rs` cover clear/touching/interior box queries,
 yaw, ground planes, support indentation, deepest-hit identity, refused body
 admission, normal direction normalization and the convex support bridge.
-Sampled tests compare broad-phase and exhaustive scans, prepared and direct
+`tests/so3_primitives.rs` checks rotated primitive overlaps against closed
+forms written in the test. It also checks that legacy boxes and half-spaces
+lower to the same depths, that `fs-ga` quaternion and `SE(3)` construction is
+consistent, that the scene scan, prepared scan and reject agree for rotated
+primitives, and that malformed primitives are refused. Sampled tests compare
+broad-phase and exhaustive scans, prepared and direct
 depths, and the unbounded-body reject. They are nominal finite-fixture
 regressions, not exhaustive interval or adversarial-magnitude proofs.
 

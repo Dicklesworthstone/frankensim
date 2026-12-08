@@ -10,12 +10,23 @@ description = "Coupled multisurface lifting-surface aerodynamics for the Wright 
 [package.metadata.frankensim]
 layer = "L3"
 
+[features]
+default = []
+# Expose `LiftingSurfaceComponent` behind frozen `fs-ports::Component` v1 (bead 3gc12.11.20.3).
+component = ["dep:fs-ports"]
+
 [dependencies]
 fs-airfoil = { path = "../fs-airfoil" }
 fs-blake3 = { path = "../fs-blake3" }
+fs-exec = { path = "../fs-exec" }
 fs-ga = { path = "../fs-ga" }
+fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
+fs-ports = { path = "../fs-ports", optional = true }
 fs-solver = { path = "../fs-solver" }
+
+[dev-dependencies]
+fs-alloc = { path = "../fs-alloc" }
 
 [lints]
 workspace = true

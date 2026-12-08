@@ -304,7 +304,7 @@ pub(crate) fn energy_step_with_conductivity(
 /// Preserve the accepted endpoint for consumers of junctions, contacts and
 /// balance diagnostics; all marches share this same solve and storage ledger.
 #[allow(clippy::too_many_arguments)]
-fn energy_step(
+pub(super) fn energy_step(
     domain: &VoxelDomain,
     fluid: &FluidProperties,
     solids: &[SolidMaterial],

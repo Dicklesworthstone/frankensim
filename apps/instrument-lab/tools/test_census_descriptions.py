@@ -53,14 +53,49 @@ class CensusDescriptionsTests(unittest.TestCase):
             self.assertIn("| `oboe` | yes | 0 | 0 |", md)
 
     def test_repo_descriptions_census_runs_and_is_json_serializable(self):
-        repo_desc = pathlib.Path(__file__).resolve().parents[3] / "data/instruments/descriptions"
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        repo_desc = repo_root / "data/instruments/descriptions"
         census = cd.scan_descriptions(repo_desc)
         raw = json.dumps(census)
-        self.assertGreaterEqual(census["summary"]["instrument_families"], 20)
-        self.assertIn("clarinet", census["families"])
-        self.assertIn("guitar", census["families"])
-        self.assertIn("marimba", census["families"])
+        s = census["summary"]
+        self.assertEqual(s["instrument_families"], 28)
+        self.assertEqual(s["unified_description_families"], 28)
+        self.assertEqual(s["remaining_without_description"], 0)
+        self.assertEqual(s["shell_note_dispatch_scripts"], 0)
+        for fam in ("clarinet", "guitar", "marimba", "kit", "piano", "saxophone", "snare"):
+            self.assertIn(fam, census["families"])
+            self.assertTrue(census["families"][fam]["has_unified_description"], fam)
         self.assertGreater(len(raw), 100)
+
+    def test_kit_piano_sax_snare_descriptions_schema_paths_and_ledger(self):
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        ledger_text = (repo_root / "data/instruments/ledger.tsv").read_text(encoding="utf-8")
+        expected_schemas = {
+            "kit": "frankensim.percussion-description.v1",
+            "snare": "frankensim.percussion-description.v1",
+            "piano": "frankensim.piano-description.v1",
+            "saxophone": "frankensim.wind-description.v1",
+        }
+        for fam, expected_schema in expected_schemas.items():
+            rel = f"data/instruments/descriptions/{fam}/description.tsv"
+            self.assertIn(f"table:{rel}", ledger_text, f"missing ledger registration for {rel}")
+            lines = (repo_root / rel).read_text(encoding="utf-8").splitlines()
+            self.assertGreater(len(lines), 10, rel)
+            self.assertEqual(lines[0], expected_schema, rel)
+            self.assertEqual(lines[1], "key\tvalue\tunit\tstatus\tsource", rel)
+            seen_keys = set()
+            for lineno, line in enumerate(lines[2:], start=3):
+                cols = line.split("\t")
+                self.assertEqual(len(cols), 5, f"{rel}:{lineno}: expected 5 TSV columns")
+                key, value, unit, status, source = cols
+                self.assertTrue(key and value and unit and status and source, f"{rel}:{lineno}: blank field")
+                self.assertNotIn(key, seen_keys, f"{rel}:{lineno}: duplicate key {key}")
+                seen_keys.add(key)
+                if unit == "path":
+                    self.assertTrue(
+                        (repo_root / value).exists(),
+                        f"{rel}:{lineno}: referenced path does not exist: {value}",
+                    )
 
 
 if __name__ == "__main__":

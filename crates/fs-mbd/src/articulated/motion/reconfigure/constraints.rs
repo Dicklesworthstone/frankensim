@@ -25,8 +25,26 @@ use core::fmt;
 use fs_ga::{Twist, Wrench};
 use fs_la::{LuWorkspace, LuWorkspaceError};
 
-/// Maximum independently reacting constant joint rows in one operation.
-pub const MAX_JOINT_CONSTRAINTS: usize = 32;
+/// Default maximum independently reacting constant joint rows in one operation
+/// (all working buffers are `Vec`-backed with no row-sized stack arrays).
+pub const MAX_JOINT_CONSTRAINTS: usize = 256;
+
+/// Check a caller-supplied joint-constraint row budget (`rows.len() <= max_rows`).
+///
+/// # Errors
+/// Returns [`ConstraintError::TooManyRows`] when `rows.len() > max_rows`.
+pub fn check_joint_constraint_budget(
+    rows: &[JointConstraint],
+    max_rows: usize,
+) -> Result<(), ConstraintError> {
+    if rows.len() > max_rows {
+        return Err(ConstraintError::TooManyRows {
+            got: rows.len(),
+            maximum: max_rows,
+        });
+    }
+    Ok(())
+}
 
 /// Physical coordinate represented by a complete constraint row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,7 +227,7 @@ impl From<LuWorkspaceError> for ConstraintError {
 /// Both signed work channels have independent absolute caps. No rejected
 /// intermediate velocity is published, clipped or charged as impact heat.
 ///
-/// At most 32 independent rows and 4096 links are admitted. With fixed row count,
+/// At most [`MAX_JOINT_CONSTRAINTS`] (256) independent rows and 4096 links are admitted. With fixed row count,
 /// native mass actions and stored velocity columns scale linearly in tree size;
 /// only the bounded row-space matrix is factored. Diagonal normalization removes
 /// row-unit scaling, and retained-factor unit-RHS solves measure its numerical
@@ -422,12 +440,7 @@ fn validate_rows(
     joints: usize,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), ConstraintError> {
-    if rows.len() > MAX_JOINT_CONSTRAINTS {
-        return Err(ConstraintError::TooManyRows {
-            got: rows.len(),
-            maximum: MAX_JOINT_CONSTRAINTS,
-        });
-    }
+    check_joint_constraint_budget(rows, MAX_JOINT_CONSTRAINTS)?;
     for row in rows {
         poll(cancelled)?;
         if row.coefficients.len() != joints

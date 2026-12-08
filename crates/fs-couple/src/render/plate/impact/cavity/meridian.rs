@@ -68,6 +68,23 @@ pub struct MeridianCavity {
     medium: AcousticMedium,
     scale: f64,
     volume_m3: f64,
+    maximum_azimuthal_order: usize,
+}
+struct PressurePoint {
+    triangle: [usize; 3],
+    barycentric: [f64; 3],
+    cosine: f64,
+    sine: f64,
+}
+impl PressurePoint {
+    fn angular_weights(&self, order: usize) -> (f64, f64) {
+        let (mut cosine, mut sine) = (1.0, 0.0);
+        for _ in 0..order {
+            (cosine, sine) = (cosine * self.cosine - sine * self.sine,
+                sine * self.cosine + cosine * self.sine);
+        }
+        (cosine, sine)
+    }
 }
 const X: [f64;4] = [0.06943184420297371,0.33000947820757187,0.6699905217924281,0.9305681557970262];
 const W: [f64;4] = [0.17392742256872692,0.32607257743127307,0.32607257743127307,0.17392742256872692];
@@ -129,7 +146,8 @@ impl MeridianCavity {
                 else {triangles.extend([[a[i],a[i+1],b[i+1]],[a[i],b[i+1],b[i]]]);}
             }
         }
-        let mut result=Self {profile,nodes,triangles,modes:Vec::new(),medium,scale,volume_m3:volume};
+        let mut result=Self {profile,nodes,triangles,modes:Vec::new(),medium,scale,volume_m3:volume,
+            maximum_azimuthal_order:budget.maximum_azimuthal_order};
         for order in 0..=budget.maximum_azimuthal_order {
             cancelled(gate)?;
             let (k,m,indices)=result.pencil(order,gate)?;let n=indices.len();
@@ -207,10 +225,7 @@ impl MeridianCavity {
     pub fn profile(&self)->&[Station] {&self.profile}
     pub fn modes(&self)->&[Mode] {&self.modes}
     pub fn volume_m3(&self)->f64 {self.volume_m3}
-    /// Interpolate the P1 field in its actual meridian cell, with exact angular
-    /// factors. Outside points refuse, including points in the enclosing box
-    /// but outside the bowl. This is cold receiver/overlap preparation.
-    pub fn values_at(&self,point:[f64;3])->Result<Vec<f64>,ImpactError> {
+    fn point_weights(&self,point:[f64;3])->Result<PressurePoint,ImpactError> {
         if point.iter().any(|v|!v.is_finite()) {return Err(invalid("nonfinite meridian receiver"));}
         let r=point[0].hypot(point[1]);let p=[r/self.scale,(point[2]-self.profile[0].z_m)/self.scale];
         if !r.is_finite() || p.iter().any(|v|!v.is_finite()) {return Err(invalid("meridian receiver scaling overflow"));}
@@ -220,14 +235,20 @@ impl MeridianCavity {
             let d=cross(a,b);let u=cross(x,b)/d;let w=cross(a,x)/d;let bary=[1.0-u-w,u,w];
             if bary.iter().all(|b|*b>=-64.0*f64::EPSILON && *b<=1.0+64.0*f64::EPSILON) {found=Some((tri,bary));break;}
         }
-        let (tri,bary)=found.ok_or_else(||invalid("point is outside the actual meridian cavity"))?;
+        let (triangle,barycentric)=found.ok_or_else(||invalid("point is outside the actual meridian cavity"))?;
         let (cosine,sine)=if r==0.0 {(1.0,0.0)}else{(point[0]/r,point[1]/r)};
+        Ok(PressurePoint { triangle, barycentric, cosine, sine })
+    }
+    /// Interpolate the P1 field in its actual meridian cell, with exact angular
+    /// factors. Outside points refuse, including points in the enclosing box
+    /// but outside the bowl. This is cold receiver/overlap preparation.
+    pub fn values_at(&self,point:[f64;3])->Result<Vec<f64>,ImpactError> {
+        let weights=self.point_weights(point)?;
         let mut out=Vec::with_capacity(self.modes.len());
         for mode in &self.modes {
             if mode.omega_rad_s==0.0 {out.push(1.0);continue;}
-            let amplitude=(0..3).map(|i|bary[i]*mode.coefficients[tri[i]]).sum::<f64>();
-            let (mut c,mut s)=(1.0,0.0);
-            for _ in 0..mode.azimuthal_order {(c,s)=(c*cosine-s*sine,s*cosine+c*sine);}
+            let amplitude=(0..3).map(|i|weights.barycentric[i]*mode.coefficients[weights.triangle[i]]).sum::<f64>();
+            let (c,s)=weights.angular_weights(mode.azimuthal_order);
             let value=amplitude*if mode.sine {s}else{c};
             if !value.is_finite() {return Err(invalid("meridian pressure shape overflow"));}out.push(value);
         }

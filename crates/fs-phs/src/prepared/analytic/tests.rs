@@ -35,7 +35,7 @@ fn analytic_jacobian_differentiates_the_gonzalez_correction_not_just_midpoint() 
     let sys = system(Box::new(Quartic));
     let a = [0.25,0.4,-0.13,0.1]; let b = [0.29,0.31,-0.07,0.22]; let dt = 0.03;
     let mut work = StepWorkspace::new(&sys).unwrap();work.flow.refresh(&sys).unwrap();
-    work.x.copy_from_slice(&b);work.analytic_jacobian_into(&sys,&a,dt,&|x,d,o|Quartic.hessian_vector(x,d,o),None,&mut ||Ok(())).unwrap();
+    work.x.copy_from_slice(&b);work.analytic_jacobian_into(&sys,&a,dt,&|x,d,o|Quartic.hessian_vector(x,d,o),None,None,&mut ||Ok(())).unwrap();
     let mut differs_from_midpoint = false;
     for col in 0..4 {
         let mut hi=b;let mut lo=b;let h=1e-6;hi[col]+=h;lo[col]-=h;
@@ -55,7 +55,7 @@ fn analytic_jacobian_differentiates_the_gonzalez_correction_not_just_midpoint() 
     }
     assert!(differs_from_midpoint);
     // At exactly zero increment the owner's roundoff guard uses half H''.
-    work.x.copy_from_slice(&a);work.analytic_jacobian_into(&sys,&a,dt,&|x,d,o|Quartic.hessian_vector(x,d,o),None,&mut ||Ok(())).unwrap();
+    work.x.copy_from_slice(&a);work.analytic_jacobian_into(&sys,&a,dt,&|x,d,o|Quartic.hessian_vector(x,d,o),None,None,&mut ||Ok(())).unwrap();
     for col in 0..4 {
         let mut e=[0.0;4];e[col]=1.0;let mut hv=[0.0;4];Quartic.hessian_vector(&a,&e,&mut hv);
         for row in 0..4 {
@@ -82,6 +82,144 @@ fn analytic_steps_preserve_nonlinear_exchange_dissipation_and_drive_work() {
         net+=record.supplied-record.dissipated;a=next;b=ref_next;
     }
     assert!((sys.hamiltonian(&a)-initial-net).abs()<1e-8);
+}
+
+#[test]
+fn fixed_diagonal_columns_keep_the_complete_gonzalez_jacobian_and_strike_bits() {
+    let bank = crate::modal_bank(&[23.0, 47.0], &[0.02, 0.04], &[0.3, -0.2]).unwrap();
+    let sys = system(Box::new(Quartic)).with_parallel_load(bank, &[0]).unwrap();
+    let diagonal = [529.0, 1.0, 2209.0, 1.0];
+    let hessian = |x: &[f64], d: &[f64], out: &mut [f64]| {
+        if d[..4].iter().all(|v| v.to_bits() == 0) {
+            out[..4].fill(0.0);
+        } else {
+            Quartic.hessian_vector(&x[..4], &d[..4], &mut out[..4]);
+        }
+        for i in 0..4 { out[i+4] = diagonal[i]*d[i+4]; }
+        true
+    };
+    let mut reference = StepWorkspace::new(&sys).unwrap();
+    let mut fixed = StepWorkspace::new(&sys).unwrap();
+    for work in [&mut reference, &mut fixed] {
+        work.set_condensed_pivots(&[[0,1], [2,3]], &[[4,5], [6,7]]).unwrap();
+        work.flow.refresh(&sys).unwrap();
+    }
+    let a = [0.25,0.4,-0.13,0.1,0.0,-0.0,0.004,0.0];
+    let b = [0.24,0.34,-0.15,0.04,-0.003,-0.1,0.003,-0.0];
+    let dt = 0.002;
+    let same = |a: &[f64], b: &[f64]| {
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(b).all(|(x,y)| x.to_bits() == y.to_bits()));
+    };
+    for endpoint in [a,b] {
+        reference.x.copy_from_slice(&endpoint);
+        fixed.x.copy_from_slice(&endpoint);
+        reference.analytic_jacobian_into(&sys,&a,dt,&hessian,None,None,&mut || Ok(())).unwrap();
+        fixed.analytic_jacobian_with_fixed_diagonal(&sys,&a,dt,&hessian,None,None,
+            Some((4,&diagonal)),&mut || Ok(())).unwrap();
+        same(&reference.jacobian,&fixed.jacobian);
+        let reference_plan = reference.condensation.as_ref().unwrap();
+        let fixed_plan = fixed.condensation.as_ref().unwrap();
+        same(&reference_plan.left,&fixed_plan.left);
+        same(&reference_plan.right,&fixed_plan.right);
+        assert_eq!(reference.jacobian_flow_products,fixed.jacobian_flow_products);
+    }
+
+    let mut prior = a;
+    for _ in 0..64 {
+        let (mut expected, mut candidate) = ([0.0;8],[0.0;8]);
+        let (mut expected_y, mut candidate_y) = ([0.0],[0.0]);
+        let exact = reference.step_into_analytic_controlled(
+            &sys,&prior,&[0.1],dt,&mut expected,&mut expected_y,&hessian,|| false,
+        ).unwrap();
+        let actual = fixed.step_into_analytic_with_fixed_diagonal_controlled(
+            &sys,&prior,&[0.1],dt,&mut candidate,&mut candidate_y,&hessian,
+            Some((4,&diagonal)),|| false,
+        ).unwrap();
+        same(&expected, &candidate);
+        same(&expected_y, &candidate_y);
+        same(&[exact.supplied, exact.dissipated, exact.balance_residual()],
+            &[actual.supplied, actual.dissipated, actual.balance_residual()]);
+        assert_eq!(reference.linear_solves,fixed.linear_solves);
+        prior = candidate;
+    }
+}
+
+#[test]
+fn fixed_column_index_survives_reuse_cancellation_and_dense_fallback() {
+    let frequencies = [23.0; 64];
+    let coupling: Vec<_> = (0..frequencies.len())
+        .map(|pole| if pole % 6 == 0 { 0.3 } else { 0.0 })
+        .collect();
+    let load = crate::modal_bank(&frequencies, &[0.02; 64], &coupling).unwrap();
+    let mut sys = system(Box::new(Quartic)).with_parallel_load(load, &[0]).unwrap();
+    let n = sys.state_dim();
+    let diagonal: Vec<_> = frequencies.iter().flat_map(|&omega| [omega * omega, 1.0]).collect();
+    let hessian = |x: &[f64], d: &[f64], out: &mut [f64]| {
+        Quartic.hessian_vector(&x[..4], &d[..4], &mut out[..4]);
+        for (i, &value) in diagonal.iter().enumerate() {
+            out[i + 4] = value * d[i + 4];
+        }
+        true
+    };
+    let pairs: Vec<_> = (4..n).step_by(2).map(|i| [i, i + 1]).collect();
+    let mut reference = StepWorkspace::new(&sys).unwrap();
+    let mut fixed = StepWorkspace::new(&sys).unwrap();
+    for workspace in [&mut reference, &mut fixed] {
+        workspace.set_condensed_pivots(&[[0, 1], [2, 3]], &pairs).unwrap();
+    }
+    let mut state = vec![0.0; n];
+    state[..4].copy_from_slice(&[0.25, 0.4, -0.13, 0.1]);
+    let mut expected = vec![0.0; n];
+    let mut candidate = vec![0.0; n];
+    let (mut expected_y, mut candidate_y) = ([0.0], [0.0]);
+    let dt = 0.002;
+    let same = |a: &[f64], b: &[f64]| {
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()));
+    };
+    for (trial, start) in [4, 4, 6, 4, 4, 4].into_iter().enumerate() {
+        // A changed upper leaf entry forces the original full solve. Removing
+        // it on the next call exercises the same workspace with changed support.
+        let cross = if trial == 4 { 0.03125 } else { 0.0 };
+        sys.j[4 * n + 6] = cross;
+        sys.j[6 * n + 4] = -cross;
+        let block = Some((start, &diagonal[start - 4..]));
+        if trial == 3 {
+            let called = Cell::new(false);
+            let interrupt = |x: &[f64], d: &[f64], out: &mut [f64]| {
+                called.set(true);
+                hessian(x, d, out)
+            };
+            let refusal = fixed.step_into_analytic_with_fixed_diagonal_controlled(
+                &sys, &state, &[0.2], dt, &mut candidate, &mut candidate_y, &interrupt,
+                block, || called.get(),
+            ).unwrap_err();
+            assert_eq!(refusal, PreparedStepError::Cancelled);
+            assert!(called.get() && fixed.clean_jacobian_columns.is_none());
+            same(&expected, &candidate);
+            same(&expected_y, &candidate_y);
+        }
+        let exact = reference.step_into_analytic_controlled(
+            &sys, &state, &[0.2], dt, &mut expected, &mut expected_y, &hessian, || false,
+        ).unwrap();
+        let structured = fixed.step_into_analytic_with_fixed_diagonal_controlled(
+            &sys, &state, &[0.2], dt, &mut candidate, &mut candidate_y, &hessian,
+            block, || false,
+        ).unwrap();
+        same(&expected, &candidate);
+        same(&expected_y, &candidate_y);
+        same(&[exact.supplied, exact.dissipated, exact.balance_residual()],
+            &[structured.supplied, structured.dissipated, structured.balance_residual()]);
+        assert_eq!(reference.linear_solves, fixed.linear_solves);
+        if trial == 4 {
+            assert!(fixed.linear_solves.1 > 0);
+            assert!(fixed.clean_jacobian_columns.is_none());
+        } else {
+            assert!(fixed.linear_solves.0 > 0);
+            assert_eq!(fixed.clean_jacobian_columns, Some(start..n));
+        }
+    }
 }
 
 #[test]

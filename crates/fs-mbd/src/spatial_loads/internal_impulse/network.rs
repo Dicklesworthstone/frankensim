@@ -265,6 +265,158 @@ pub fn apply_internal_wrench_network(
     Ok(result)
 }
 
+#[derive(Default)]
+pub(in crate::spatial_loads) struct InternalWrenchNetworkScratch {
+    bank: Vec<BodyVectors>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::spatial_loads) struct InternalWrenchNetworkSummary {
+    pub(in crate::spatial_loads) kinetic_energy_change_j: f64,
+    pub(in crate::spatial_loads) connector_work_j: f64,
+}
+
+/// Allocation-free warm-step twin of [`apply_internal_wrench_network`],
+/// writing updated body states directly into `out_states`.
+pub(in crate::spatial_loads) fn apply_internal_wrench_network_into(
+    states: &[RigidBodyState],
+    properties: &[MassProperties],
+    links: &[InternalWrenchLink],
+    controls: InternalWrenchNetworkControls,
+    scratch: &mut InternalWrenchNetworkScratch,
+    out_states: &mut Vec<RigidBodyState>,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<InternalWrenchNetworkSummary, InternalWrenchNetworkError> {
+    poll(&mut cancelled)?;
+    validate_controls(controls.balance)?;
+    if states.len() != properties.len() {
+        return Err(InternalWrenchNetworkError::Invalid(
+            "body/property counts differ",
+        ));
+    }
+    admit_limit(
+        "bodies",
+        states.len() as u128,
+        controls.maximum_bodies as u128,
+    )?;
+    admit_limit(
+        "connectors",
+        links.len() as u128,
+        controls.maximum_connectors as u128,
+    )?;
+    let bytes = planned_live_bytes(states.len(), links.len());
+    admit_limit("live bytes", bytes, controls.maximum_live_bytes as u128)?;
+    scratch.bank.clear();
+    if scratch.bank.capacity() < states.len() {
+        scratch
+            .bank
+            .try_reserve(states.len())
+            .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+    }
+    scratch.bank.resize(states.len(), BodyVectors::ZERO);
+    out_states.clear();
+    if out_states.capacity() < states.len() {
+        out_states
+            .try_reserve(states.len())
+            .map_err(|_| InternalWrenchNetworkError::Allocation)?;
+    }
+    for link in links {
+        poll(&mut cancelled)?;
+        let [a, b] = link.bodies;
+        if a == b || a >= states.len() || b >= states.len() {
+            return Err(InternalWrenchNetworkError::Invalid(
+                "connector requires two distinct existing bodies",
+            ));
+        }
+        let prepared = prepare(
+            [states[a], states[b]],
+            [properties[a], properties[b]],
+            link.impulse,
+        )?;
+        let force = dd(link.impulse.impulse_on_second_world_ns);
+        scratch.bank[a].linear = subtract(scratch.bank[a].linear, force);
+        scratch.bank[b].linear = add(scratch.bank[b].linear, force);
+        for (i, central) in link.bodies.into_iter().zip(prepared.central) {
+            scratch.bank[i].angular = add(scratch.bank[i].angular, central);
+        }
+    }
+    let mut linear = [Dd::ZERO; 3];
+    let mut angular = [Dd::ZERO; 3];
+    let mut energy = Dd::ZERO;
+    let (mut linear_error, mut angular_error) = (0.0_f64, 0.0_f64);
+    for i in 0..states.len() {
+        poll(&mut cancelled)?;
+        let expected = scratch.bank[i];
+        let event = states[i].apply_momentum_impulse(
+            properties[i],
+            rounded(expected.linear)?,
+            states[i]
+                .pose()
+                .orientation()
+                .rotate_world_to_body(rounded(expected.angular)?),
+        )?;
+        let audit = inspect_body(
+            properties[i],
+            event,
+            expected.linear,
+            expected.angular,
+            controls.balance.angular_origin_world_m,
+        )?;
+        linear = add(linear, audit.linear);
+        angular = add(angular, audit.angular);
+        energy = energy + audit.energy[0] + audit.energy[1];
+        linear_error = linear_error.max(audit.linear_error);
+        angular_error = angular_error.max(audit.angular_error);
+        scratch.bank[i] = BodyVectors {
+            linear: audit.velocity_mid,
+            angular: audit.omega_world_mid,
+        };
+        out_states.push(event.state_after);
+    }
+    let mut work = Dd::ZERO;
+    for link in links {
+        poll(&mut cancelled)?;
+        let [a, b] = link.bodies;
+        let prepared = prepare(
+            [states[a], states[b]],
+            [properties[a], properties[b]],
+            link.impulse,
+        )?;
+        let connector = dot(
+            subtract(scratch.bank[b].linear, scratch.bank[a].linear),
+            dd(link.impulse.impulse_on_second_world_ns),
+        ) + dot(scratch.bank[a].angular, prepared.central[0])
+            + dot(scratch.bank[b].angular, prepared.central[1]);
+        let _ = rounded(prepared.separation)?;
+        let _ = finite(connector.to_f64())?;
+        work = work + connector;
+    }
+    let linear_momentum_change_world_ns = rounded(linear)?;
+    let angular_momentum_change_world_nms = rounded(angular)?;
+    linear_error = linear_error.max(norm(linear_momentum_change_world_ns));
+    angular_error = angular_error.max(norm(angular_momentum_change_world_nms));
+    let work_energy_residual_j = finite((energy - work).to_f64())?;
+    if !linear_error.is_finite()
+        || !angular_error.is_finite()
+        || linear_error > controls.balance.linear_tolerance_ns
+        || angular_error > controls.balance.angular_tolerance_nms
+        || work_energy_residual_j.abs() > controls.balance.work_tolerance_j
+    {
+        return Err(InternalWrenchImpulseError::Unresolved {
+            linear_residual_ns: linear_error,
+            angular_residual_nms: angular_error,
+            work_residual_j: work_energy_residual_j,
+        }
+        .into());
+    }
+    let summary = InternalWrenchNetworkSummary {
+        kinetic_energy_change_j: finite(energy.to_f64())?,
+        connector_work_j: finite(work.to_f64())?,
+    };
+    poll(&mut cancelled)?;
+    Ok(summary)
+}
+
 pub(in crate::spatial_loads) fn planned_live_bytes(bodies: usize, links: usize) -> u128 {
     bodies as u128
         * (core::mem::size_of::<MomentumImpulseReceipt>() + core::mem::size_of::<BodyVectors>())

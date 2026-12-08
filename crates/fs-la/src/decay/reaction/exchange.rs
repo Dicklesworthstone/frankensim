@@ -9,13 +9,15 @@ use super::{
     DecayError, DecayLimits, ReactionPlan, Sum, charge, det, poll, positive_or_zero, source,
 };
 
-pub(super) fn prepare(
-    mut plan: ReactionPlan,
+pub(super) fn prepare_into(
+    plan: &mut ReactionPlan,
+    mut maps: Option<&mut source::SourceMaps>,
+    bal_res: &mut Vec<f64>,
     limits: DecayLimits,
-    with_source: bool,
     with_residence: bool,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<(ReactionPlan, Option<source::SourceMaps>), DecayError> {
+) -> Result<(), DecayError> {
+    let with_source = maps.is_some();
     // Fixed scalar work, matrix writes and both independent column audits.
     // This charge is independent of the number of exchange lifetimes.
     charge(
@@ -48,7 +50,13 @@ pub(super) fn prepare(
             "positive two-state exchange transfer",
         ));
     }
-    plan.transition = vec![survival + backward, backward, forward, survival + forward];
+    plan.transition.clear();
+    plan.transition.extend_from_slice(&[
+        survival + backward,
+        backward,
+        forward,
+        survival + forward,
+    ]);
     plan.reachable.fill(true);
 
     // k=a*b/(a+b), integrated without an overflowing product or underflowing
@@ -57,48 +65,59 @@ pub(super) fn prepare(
     // retains the initial relaxation event even after millions of revisits.
     let (cycle_rate, cycle_weight) = if a <= b { (a, wb) } else { (b, wa) };
     let repeated = integrated_cycle(cycle_rate, time, cycle_weight, mean_loss)?;
-    plan.integrated = vec![repeated + forward, repeated, repeated, repeated + backward];
+    plan.integrated.clear();
+    plan.integrated.extend_from_slice(&[
+        repeated + forward,
+        repeated,
+        repeated,
+        repeated + backward,
+    ]);
     poll(cancelled)?;
-    let maps = if with_source {
+    if let Some(maps) = maps.as_deref_mut() {
         let source_forward = wa * mean_loss;
         let source_backward = wb * mean_loss;
         let source_repeated = integrated_cycle(cycle_rate, time, cycle_weight, second_loss)?;
-        let mut maps = source::SourceMaps::identity(2, with_residence);
-        maps.population = vec![
+        maps.reset_identity(2, with_residence);
+        maps.population.clear();
+        maps.population.extend_from_slice(&[
             phi1 + source_backward,
             source_backward,
             source_forward,
             phi1 + source_forward,
-        ];
-        maps.removals = vec![
+        ]);
+        maps.removals.clear();
+        maps.removals.extend_from_slice(&[
             source_repeated + source_forward,
             source_repeated,
             source_repeated,
             source_repeated + source_backward,
-        ];
-        if let Some(residence) = &mut maps.residence {
+        ]);
+        if maps.has_residence {
             let forward = wa * second_loss;
             let backward = wb * second_loss;
-            residence.population = vec![phi2 + backward, backward, forward, phi2 + forward];
+            maps.residence_population.clear();
+            maps.residence_population.extend_from_slice(&[
+                phi2 + backward,
+                backward,
+                forward,
+                phi2 + forward,
+            ]);
         }
-        Some(maps)
-    } else {
-        None
-    };
+    }
     for column in 0..2 {
         poll(cancelled)?;
         let initial = if column == 0 { [1.0, 0.0] } else { [0.0, 1.0] };
         let endpoint = [plan.transition[column], plan.transition[2 + column]];
         let removals = [plan.integrated[column], plan.integrated[2 + column]];
-        plan.check_balance(&initial, None, &endpoint, &removals, column)?;
-        if let Some(maps) = &maps {
+        plan.check_balance_into(&initial, None, &endpoint, &removals, column, bal_res)?;
+        if let Some(maps) = maps.as_deref() {
             let endpoint = [maps.population[column], maps.population[2 + column]];
             let removals = [maps.removals[column], maps.removals[2 + column]];
-            plan.check_balance(&initial, None, &endpoint, &removals, column)?;
+            plan.check_balance_into(&initial, None, &endpoint, &removals, column, bal_res)?;
         }
     }
     poll(cancelled)?;
-    Ok((plan, maps))
+    Ok(())
 }
 
 /// Positive, independently integrated maps for a passive pair with separated
@@ -215,39 +234,44 @@ pub(super) fn damped_pair(
 }
 
 impl DampedPair {
-    pub(super) fn finish(
+    pub(super) fn finish_into(
         self,
-        mut plan: ReactionPlan,
-        with_source: bool,
+        plan: &mut ReactionPlan,
+        mut maps: Option<&mut source::SourceMaps>,
+        bal_res: &mut Vec<f64>,
         with_residence: bool,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<(ReactionPlan, Option<source::SourceMaps>), DecayError> {
-        plan.transition = self.transition.to_vec();
-        plan.integrated = self.integrated.to_vec();
+    ) -> Result<(), DecayError> {
+        plan.transition.clear();
+        plan.transition.extend_from_slice(&self.transition);
+        plan.integrated.clear();
+        plan.integrated.extend_from_slice(&self.integrated);
         plan.reachable.fill(true);
-        let maps = with_source.then(|| {
-            let mut maps = source::SourceMaps::identity(2, with_residence);
-            maps.population = self.population.to_vec();
-            maps.removals = self.removals.to_vec();
-            if let Some(residence) = &mut maps.residence {
-                residence.population = self.residence.to_vec();
+        if let Some(maps) = maps.as_deref_mut() {
+            maps.reset_identity(2, with_residence);
+            maps.population.clear();
+            maps.population.extend_from_slice(&self.population);
+            maps.removals.clear();
+            maps.removals.extend_from_slice(&self.removals);
+            if maps.has_residence {
+                maps.residence_population.clear();
+                maps.residence_population.extend_from_slice(&self.residence);
             }
-            maps
-        });
+        }
         for column in 0..2 {
             poll(cancelled)?;
             let initial = if column == 0 { [1.0, 0.0] } else { [0.0, 1.0] };
             let endpoint = [plan.transition[column], plan.transition[2 + column]];
             let removals = [plan.integrated[column], plan.integrated[2 + column]];
-            plan.check_balance(&initial, None, &endpoint, &removals, column)?;
-            if let Some(maps) = &maps {
+            plan.check_balance_into(&initial, None, &endpoint, &removals, column, bal_res)?;
+            if let Some(maps) = maps.as_deref() {
                 let endpoint = [maps.population[column], maps.population[2 + column]];
                 let removals = [maps.removals[column], maps.removals[2 + column]];
-                plan.check_balance(&initial, None, &endpoint, &removals, column)?;
+                plan.check_balance_into(&initial, None, &endpoint, &removals, column, bal_res)?;
             }
         }
         poll(cancelled)?;
-        Ok((plan, maps))
+        Ok(())
     }
 }
 

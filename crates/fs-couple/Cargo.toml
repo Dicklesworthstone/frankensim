@@ -67,6 +67,8 @@ fs-flux = { path = "../fs-flux", optional = true, default-features = false }
 fs-ga = { path = "../fs-ga" }
 fs-gas = { path = "../fs-gas", optional = true, features = ["experimental-euler"] }
 fs-geom = { path = "../fs-geom" }
+fs-govern = { path = "../fs-govern" }
+fs-ivl = { path = "../fs-ivl" }
 fs-iface = { path = "../fs-iface" }
 fs-la = { path = "../fs-la" }
 fs-lbm = { path = "../fs-lbm", features = ["enthalpy-coupling"] }
@@ -101,7 +103,7 @@ fs-tribo = { path = "../fs-tribo" }
 fs-vfit = { path = "../fs-vfit" }
 
 [dev-dependencies]
-fs-ivl = { path = "../fs-ivl" }
+fs-instruments = { path = "../fs-instruments" }
 fs-modalid = { path = "../fs-modalid" }
 fs-ladder = { path = "../fs-ladder" }
 fs-io = { path = "../fs-io" }
@@ -193,6 +195,7 @@ path = "tests/structural_frames_solids/main.rs"
 [[test]]
 name = "legacy_regression"
 path = "tests/legacy_regression/main.rs"
+required-features = ["frozen-unreached"]
 
 [[test]]
 name = "legacy_cavitation"
@@ -256,9 +259,27 @@ layered-wave-heating = ["resolved-spatial", "fs-em/plane-wave"]
 # Original magnetized carrier absorption on finite electron/heavy gas storage.
 ionized-wave-heating = ["resolved-spatial", "fs-em/plane-wave", "dep:fs-gas"]
 # Bounded single-bubble dynamics coupled to native compact acoustic observation.
-cavitation = ["resolved-spatial", "dep:fs-flux", "fs-flux/cavitation"]
+cavitation = ["resolved-spatial", "frozen-cavitation", "dep:fs-flux", "fs-flux/cavitation"]
 # Finite source-backed gas heating inside nonlinear radial bubble dynamics.
 caloric-cavitation = ["resolved-spatial", "cavitation", "fs-flux/caloric-cavitation"]
+# Frozen unreached U-class coupling modules (bead frankensim-rc-1109-root-3gc12.8.4).
+# No new entry points; changes limited to compile repairs and migration to Components.
+frozen-orbit = []
+frozen-moisture-porous = ["resolved-spatial"]
+frozen-rocket-fluids = ["resolved-spatial"]
+frozen-cavitation = ["resolved-spatial"]
+frozen-thermo-solids = ["resolved-spatial"]
+frozen-scenario-adapters = ["resolved-spatial"]
+frozen-audio-unreached = ["resolved-spatial"]
+frozen-unreached = [
+    "frozen-orbit",
+    "frozen-moisture-porous",
+    "frozen-rocket-fluids",
+    "frozen-cavitation",
+    "frozen-thermo-solids",
+    "frozen-scenario-adapters",
+    "frozen-audio-unreached",
+]
 # Frontier rod-motion composition; native conformance remains explicitly gated.
 rod-dynamics = ["resolved-spatial"]
 # Spatial shock loads are explicit opt-in compositions of the original gas owners.
@@ -330,23 +351,49 @@ required-features = ["superfluid"]
 [[example]]
 name = "atmospheric_rocket"
 path = "examples/legacy/atmospheric_rocket.rs"
+required-features = ["frozen-rocket-fluids"]
 
 [[example]]
 name = "coherent_porous_heating"
 path = "examples/legacy/coherent_porous_heating.rs"
+required-features = ["frozen-moisture-porous"]
 
 [[example]]
 name = "effusion_feed"
 path = "examples/legacy/effusion_feed.rs"
+required-features = ["frozen-rocket-fluids"]
 
 [[example]]
 name = "effusion_recoil"
 path = "examples/legacy/effusion_recoil.rs"
+required-features = ["frozen-rocket-fluids"]
 
 [[example]]
 name = "molecular_exchange"
 path = "examples/legacy/molecular_exchange.rs"
+required-features = ["frozen-rocket-fluids"]
 
 [[example]]
 name = "rocket_flight"
 path = "examples/legacy/rocket_flight.rs"
+required-features = ["frozen-rocket-fluids"]
+
+[[example]]
+name = "driven_gas_cycle"
+path = "examples/driven_gas_cycle.rs"
+required-features = ["frozen-rocket-fluids"]
+
+[[example]]
+name = "midi_reed"
+path = "examples/midi_reed.rs"
+required-features = ["frozen-audio-unreached"]
+
+[[example]]
+name = "self_heating_vibration"
+path = "examples/self_heating_vibration.rs"
+required-features = ["frozen-thermo-solids"]
+
+[[example]]
+name = "textile_sheet"
+path = "examples/textile_sheet.rs"
+required-features = ["frozen-thermo-solids"]

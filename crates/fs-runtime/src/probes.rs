@@ -82,6 +82,7 @@ pub(crate) fn from_lowered(
             len: desc.len,
             target,
             lag,
+            history: None,
         });
         descs.push(desc);
     }
@@ -351,6 +352,474 @@ impl ProbeCtx<'_> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Pure-data rangefinder / LiDAR / depth-camera sensor readout adapter
+// (bead `frankensim-mujoco-robotics-k6d9k.25`; zero extra crate deps).
+// Field bit positions match `fs_query::ray_batch::RayDataFieldMask`.
+// ---------------------------------------------------------------------------
+
+/// Packed scalar bit for ray distance \[m\] (`1` scalar; `-1.0` on miss).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_DIST: u32 = 1 << 0;
+/// Packed scalar bit for unit ray direction (`3` scalars; `[0; 3]` on miss).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_DIR: u32 = 1 << 1;
+/// Packed scalar bit for ray origin \[m\] (`3` scalars).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_ORIGIN: u32 = 1 << 2;
+/// Packed scalar bit for intersection / virtual-image point \[m\] (`3` scalars).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_POINT: u32 = 1 << 3;
+/// Packed scalar bit for outward unit surface normal (`3` scalars).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_NORMAL: u32 = 1 << 4;
+/// Packed scalar bit for camera-plane depth \[m\] (`1` scalar; `-1.0` on miss).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_DEPTH: u32 = 1 << 5;
+/// Packed scalar bit for hit geom index (`1` scalar; `-1.0` on miss).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_GEOM_ID: u32 = 1 << 6;
+/// Packed scalar bit for `OpticalSurfaceClass` numeric code (`1` scalar; `-1.0` on miss).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_OPTICAL_CLASS: u32 = 1 << 7;
+/// Bitwise union of all valid rangefinder field bits (`16` scalars/ray).
+#[allow(dead_code)]
+pub const RANGEFINDER_FIELD_ALL: u32 = (1 << 8) - 1;
+
+/// Number of packed `f64` scalars per ray for a validated `field_mask`.
+#[allow(dead_code)]
+#[inline]
+#[must_use]
+pub const fn rangefinder_field_stride(field_mask: u32) -> usize {
+    let mut s = 0_usize;
+    if (field_mask & RANGEFINDER_FIELD_DIST) != 0 {
+        s += 1;
+    }
+    if (field_mask & RANGEFINDER_FIELD_DIR) != 0 {
+        s += 3;
+    }
+    if (field_mask & RANGEFINDER_FIELD_ORIGIN) != 0 {
+        s += 3;
+    }
+    if (field_mask & RANGEFINDER_FIELD_POINT) != 0 {
+        s += 3;
+    }
+    if (field_mask & RANGEFINDER_FIELD_NORMAL) != 0 {
+        s += 3;
+    }
+    if (field_mask & RANGEFINDER_FIELD_DEPTH) != 0 {
+        s += 1;
+    }
+    if (field_mask & RANGEFINDER_FIELD_GEOM_ID) != 0 {
+        s += 1;
+    }
+    if (field_mask & RANGEFINDER_FIELD_OPTICAL_CLASS) != 0 {
+        s += 1;
+    }
+    s
+}
+
+/// Scalar offset of a single canonical field bit inside one ray's packed slice.
+#[allow(dead_code)]
+#[inline]
+#[must_use]
+pub const fn rangefinder_field_offset(field_mask: u32, single_field_bit: u32) -> Option<usize> {
+    if single_field_bit.count_ones() != 1 || (field_mask & single_field_bit) == 0 {
+        return None;
+    }
+    Some(rangefinder_field_stride(
+        field_mask & (single_field_bit - 1),
+    ))
+}
+
+#[allow(dead_code)]
+fn validate_rangefinder_mask(field_mask: u32) -> Result<usize, RuntimeRefusal> {
+    if field_mask == 0 || (field_mask & !RANGEFINDER_FIELD_ALL) != 0 {
+        return Err(load_err(
+            "rangefinder-invalid-mask",
+            format!(
+                "rangefinder field_mask {field_mask:#010x} must be non-zero within {RANGEFINDER_FIELD_ALL:#010x}"
+            ),
+        ));
+    }
+    Ok(rangefinder_field_stride(field_mask))
+}
+
+/// Geometry of a rangefinder, LiDAR sweep, or depth-camera sensor probe.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangefinderLayout {
+    /// Single site-attached ray.
+    SiteSingleRay,
+    /// One-dimensional / height-scan ray bundle (e.g. 187-ray 50 Hz scan).
+    LidarScan {
+        /// Number of rays in the sweep (`>= 1`).
+        ray_count: usize,
+    },
+    /// Two-dimensional row-major depth/normal camera image (`height x width`).
+    DepthCamera {
+        /// Image width in pixels (`>= 1`).
+        width: usize,
+        /// Image height in pixels (`>= 1`).
+        height: usize,
+    },
+}
+
+#[allow(dead_code)]
+impl RangefinderLayout {
+    /// Checked total ray count, returning `None` if zero or overflowing `usize`.
+    #[must_use]
+    pub const fn checked_ray_count(self) -> Option<usize> {
+        match self {
+            Self::SiteSingleRay => Some(1),
+            Self::LidarScan { ray_count } => {
+                if ray_count == 0 {
+                    None
+                } else {
+                    Some(ray_count)
+                }
+            }
+            Self::DepthCamera { width, height } => {
+                if width == 0 || height == 0 {
+                    None
+                } else {
+                    width.checked_mul(height)
+                }
+            }
+        }
+    }
+
+    /// Logical tensor dimensions for [`ProbeDescriptor::shape`].
+    #[must_use]
+    pub fn descriptor_shape(self, stride: usize) -> Vec<usize> {
+        match self {
+            Self::SiteSingleRay => {
+                if stride == 1 {
+                    Vec::new()
+                } else {
+                    vec![stride]
+                }
+            }
+            Self::LidarScan { ray_count } => {
+                if stride == 1 {
+                    vec![ray_count]
+                } else {
+                    vec![ray_count, stride]
+                }
+            }
+            Self::DepthCamera { width, height } => {
+                if stride == 1 {
+                    vec![height, width]
+                } else {
+                    vec![height, width, stride]
+                }
+            }
+        }
+    }
+}
+
+/// Pure-data descriptor specification for wiring a rangefinder or depth camera
+/// into runtime probe snapshots (compatible with `fs_query::ray_batch::MultiRayOutput`).
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangefinderSpec {
+    /// Probe channel name.
+    pub name: String,
+    /// Target site or camera identifier.
+    pub target: String,
+    /// Single-ray, LiDAR sweep, or 2D depth-camera layout.
+    pub layout: RangefinderLayout,
+    /// Bitmask of `RANGEFINDER_FIELD_*` packed scalars per ray.
+    pub field_mask: u32,
+    /// Maximum sensor range \[m\] (`>= 0.0`; `f64::INFINITY` permitted).
+    pub cutoff_m: f64,
+}
+
+#[allow(dead_code)]
+impl RangefinderSpec {
+    /// Validate layout counts, field mask bits, total scalar length, and cutoff.
+    pub fn validate(&self) -> Result<(usize, usize), RuntimeRefusal> {
+        if self.cutoff_m.is_nan() || self.cutoff_m < 0.0 {
+            return Err(load_err(
+                "rangefinder-invalid-cutoff",
+                format!("`{}` cutoff_m must be non-negative and not NaN", self.name),
+            ));
+        }
+        let stride = validate_rangefinder_mask(self.field_mask)?;
+        let rays = self.layout.checked_ray_count().ok_or_else(|| {
+            load_err(
+                "rangefinder-invalid-layout",
+                format!("`{}` ray count must be >= 1 without overflow", self.name),
+            )
+        })?;
+        let total = rays.checked_mul(stride).ok_or_else(|| {
+            load_err(
+                "rangefinder-size-overflow",
+                format!("`{}` ray_count * stride overflows usize", self.name),
+            )
+        })?;
+        Ok((stride, total))
+    }
+
+    /// Lower into a [`ProbeDescriptor`] for snapshot registration.
+    pub fn to_probe_descriptor(
+        &self,
+        index: usize,
+        offset: usize,
+    ) -> Result<ProbeDescriptor, RuntimeRefusal> {
+        let (stride, len) = self.validate()?;
+        let scalar_length_only =
+            self.field_mask == RANGEFINDER_FIELD_DIST || self.field_mask == RANGEFINDER_FIELD_DEPTH;
+        let (quantity, unit, dims) = match (self.layout, scalar_length_only) {
+            (RangefinderLayout::DepthCamera { .. }, true)
+                if self.field_mask == RANGEFINDER_FIELD_DEPTH =>
+            {
+                ("depth-image", "m", LEN_D)
+            }
+            (RangefinderLayout::DepthCamera { .. }, _) => ("depth-camera-rays", "mixed", NONE_D),
+            (_, true) if self.field_mask == RANGEFINDER_FIELD_DEPTH => ("depth", "m", LEN_D),
+            (_, true) => ("distance", "m", LEN_D),
+            (_, false) => ("ray-fields", "mixed", NONE_D),
+        };
+        Ok(ProbeDescriptor {
+            index,
+            name: self.name.clone(),
+            kind: "rangefinder".to_owned(),
+            target: self.target.clone(),
+            quantity: quantity.to_owned(),
+            unit: unit.to_owned(),
+            dims,
+            offset,
+            len,
+            shape: self.layout.descriptor_shape(stride),
+        })
+    }
+}
+
+/// Pre-allocated zero-allocation rangefinder / depth-camera readout buffer.
+///
+/// Accepts packed `f64` slices straight from `fs_query::ray_batch::MultiRayOutput::packed()`
+/// and writes them into flat runtime probe slots without heap allocation.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangefinderReadout {
+    layout: RangefinderLayout,
+    field_mask: u32,
+    stride: usize,
+    ray_count: usize,
+    data: Vec<f64>,
+}
+
+#[allow(dead_code)]
+impl RangefinderReadout {
+    /// Allocate a readout buffer sized for `layout` and `field_mask`, initialized
+    /// to miss sentinels (`-1.0` for `DIST`/`DEPTH`/`GEOM_ID`/`OPTICAL_CLASS`,
+    /// `0.0` for vector fields).
+    pub fn new(layout: RangefinderLayout, field_mask: u32) -> Result<Self, RuntimeRefusal> {
+        let stride = validate_rangefinder_mask(field_mask)?;
+        let ray_count = layout.checked_ray_count().ok_or_else(|| {
+            load_err(
+                "rangefinder-invalid-layout",
+                "rangefinder ray count must be >= 1 without overflow",
+            )
+        })?;
+        let total = ray_count.checked_mul(stride).ok_or_else(|| {
+            load_err(
+                "rangefinder-size-overflow",
+                "rangefinder ray_count * stride overflows usize",
+            )
+        })?;
+        let mut readout = Self {
+            layout,
+            field_mask,
+            stride,
+            ray_count,
+            data: vec![0.0; total],
+        };
+        readout.clear_to_miss();
+        Ok(readout)
+    }
+
+    /// Reset all rays to canonical miss values without reallocating.
+    pub fn clear_to_miss(&mut self) {
+        self.data.fill(0.0);
+        let dist_off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_DIST);
+        let depth_off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_DEPTH);
+        let geom_off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_GEOM_ID);
+        let opt_off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_OPTICAL_CLASS);
+        for chunk in self.data.chunks_exact_mut(self.stride) {
+            if let Some(o) = dist_off {
+                chunk[o] = -1.0;
+            }
+            if let Some(o) = depth_off {
+                chunk[o] = -1.0;
+            }
+            if let Some(o) = geom_off {
+                chunk[o] = -1.0;
+            }
+            if let Some(o) = opt_off {
+                chunk[o] = -1.0;
+            }
+        }
+    }
+
+    /// Copy a packed ray output slice (e.g. `MultiRayOutput::packed()`) into
+    /// this buffer with zero heap allocations.
+    pub fn write_from_packed(&mut self, packed: &[f64]) -> Result<(), RuntimeRefusal> {
+        if packed.len() != self.data.len() {
+            return Err(load_err(
+                "rangefinder-length-mismatch",
+                format!(
+                    "expected {} packed scalars, got {}",
+                    self.data.len(),
+                    packed.len()
+                ),
+            ));
+        }
+        self.data.copy_from_slice(packed);
+        Ok(())
+    }
+
+    /// Copy this readout into a runtime probe destination slice with zero heap allocations.
+    pub fn write_to_probe_slice(&self, dst: &mut [f64]) -> Result<(), RuntimeRefusal> {
+        if dst.len() != self.data.len() {
+            return Err(load_err(
+                "rangefinder-length-mismatch",
+                format!(
+                    "expected destination slice of {} scalars, got {}",
+                    self.data.len(),
+                    dst.len()
+                ),
+            ));
+        }
+        dst.copy_from_slice(&self.data);
+        Ok(())
+    }
+
+    /// Sensor layout.
+    #[inline]
+    #[must_use]
+    pub const fn layout(&self) -> RangefinderLayout {
+        self.layout
+    }
+
+    /// Active field bitmask.
+    #[inline]
+    #[must_use]
+    pub const fn field_mask(&self) -> u32 {
+        self.field_mask
+    }
+
+    /// Packed scalar stride per ray.
+    #[inline]
+    #[must_use]
+    pub const fn stride(&self) -> usize {
+        self.stride
+    }
+
+    /// Total number of rays stored.
+    #[inline]
+    #[must_use]
+    pub const fn ray_count(&self) -> usize {
+        self.ray_count
+    }
+
+    /// Flat packed scalar buffer (`ray_count * stride`).
+    #[inline]
+    #[must_use]
+    pub fn as_slice(&self) -> &[f64] {
+        &self.data
+    }
+
+    /// Packed slice for `ray_index`, or `None` if out of bounds.
+    #[inline]
+    #[must_use]
+    pub fn ray_slice(&self, ray_index: usize) -> Option<&[f64]> {
+        if ray_index >= self.ray_count {
+            return None;
+        }
+        let start = ray_index * self.stride;
+        self.data.get(start..start + self.stride)
+    }
+
+    /// Packed slice for 2D depth-camera pixel `(row, col)`, or `None` if not a
+    /// `DepthCamera` or out of bounds.
+    #[inline]
+    #[must_use]
+    pub fn pixel_slice(&self, row: usize, col: usize) -> Option<&[f64]> {
+        let RangefinderLayout::DepthCamera { width, height } = self.layout else {
+            return None;
+        };
+        if row >= height || col >= width {
+            return None;
+        }
+        self.ray_slice(row * width + col)
+    }
+
+    /// Read `DIST` scalar for `ray_index` when [`RANGEFINDER_FIELD_DIST`] is enabled.
+    #[inline]
+    #[must_use]
+    pub fn ray_distance(&self, ray_index: usize) -> Option<f64> {
+        let off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_DIST)?;
+        self.ray_slice(ray_index).map(|s| s[off])
+    }
+
+    /// Read `DEPTH` scalar for `ray_index` when [`RANGEFINDER_FIELD_DEPTH`] is enabled.
+    #[inline]
+    #[must_use]
+    pub fn ray_depth(&self, ray_index: usize) -> Option<f64> {
+        let off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_DEPTH)?;
+        self.ray_slice(ray_index).map(|s| s[off])
+    }
+
+    /// Read `POINT` vector for `ray_index` when [`RANGEFINDER_FIELD_POINT`] is enabled.
+    #[inline]
+    #[must_use]
+    pub fn ray_point(&self, ray_index: usize) -> Option<[f64; 3]> {
+        let off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_POINT)?;
+        self.ray_slice(ray_index)
+            .map(|s| [s[off], s[off + 1], s[off + 2]])
+    }
+
+    /// Read `NORMAL` vector for `ray_index` when [`RANGEFINDER_FIELD_NORMAL`] is enabled.
+    #[inline]
+    #[must_use]
+    pub fn ray_normal(&self, ray_index: usize) -> Option<[f64; 3]> {
+        let off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_NORMAL)?;
+        self.ray_slice(ray_index)
+            .map(|s| [s[off], s[off + 1], s[off + 2]])
+    }
+
+    /// Read `GEOM_ID` as `i32` (`-1` on miss) when [`RANGEFINDER_FIELD_GEOM_ID`] is enabled.
+    #[inline]
+    #[must_use]
+    pub fn ray_geom_id(&self, ray_index: usize) -> Option<i32> {
+        let off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_GEOM_ID)?;
+        self.ray_slice(ray_index).map(|s| s[off] as i32)
+    }
+
+    /// Read `OPTICAL_CLASS` code (`0..=6`, or `None` on miss/absent) when
+    /// [`RANGEFINDER_FIELD_OPTICAL_CLASS`] is enabled.
+    #[inline]
+    #[must_use]
+    pub fn ray_optical_class_code(&self, ray_index: usize) -> Option<u8> {
+        let off = rangefinder_field_offset(self.field_mask, RANGEFINDER_FIELD_OPTICAL_CLASS)?;
+        let raw = self.ray_slice(ray_index)?[off];
+        if raw.is_finite() && (0.0..=6.0).contains(&raw) {
+            Some(raw as u8)
+        } else {
+            None
+        }
+    }
+
+    /// `(ptr, capacity)` snapshot confirming zero warm heap reallocation.
+    #[inline]
+    #[must_use]
+    pub fn allocation_fingerprint(&self) -> (usize, usize) {
+        (self.data.as_ptr() as usize, self.data.capacity())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -474,6 +943,170 @@ mod tests {
                 .resolve_field(eid, "p", "position", LEN_D)
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn rangefinder_descriptor_and_zero_alloc_readout() {
+        assert_eq!(rangefinder_field_stride(RANGEFINDER_FIELD_ALL), 16);
+        let mask = RANGEFINDER_FIELD_DIST
+            | RANGEFINDER_FIELD_NORMAL
+            | RANGEFINDER_FIELD_DEPTH
+            | RANGEFINDER_FIELD_GEOM_ID
+            | RANGEFINDER_FIELD_OPTICAL_CLASS;
+        assert_eq!(rangefinder_field_stride(mask), 7);
+        assert_eq!(
+            rangefinder_field_offset(mask, RANGEFINDER_FIELD_DIST),
+            Some(0)
+        );
+        assert_eq!(
+            rangefinder_field_offset(mask, RANGEFINDER_FIELD_NORMAL),
+            Some(1)
+        );
+        assert_eq!(
+            rangefinder_field_offset(mask, RANGEFINDER_FIELD_DEPTH),
+            Some(4)
+        );
+        assert_eq!(
+            rangefinder_field_offset(mask, RANGEFINDER_FIELD_GEOM_ID),
+            Some(5)
+        );
+        assert_eq!(
+            rangefinder_field_offset(mask, RANGEFINDER_FIELD_OPTICAL_CLASS),
+            Some(6)
+        );
+        assert_eq!(
+            rangefinder_field_offset(mask, RANGEFINDER_FIELD_POINT),
+            None
+        );
+
+        let lidar = RangefinderSpec {
+            name: "height_scan".to_owned(),
+            target: "pelvis_lidar".to_owned(),
+            layout: RangefinderLayout::LidarScan { ray_count: 187 },
+            field_mask: RANGEFINDER_FIELD_DIST,
+            cutoff_m: 10.0,
+        };
+        let ldesc = lidar.to_probe_descriptor(2, 12).expect("lidar descriptor");
+        assert_eq!(ldesc.kind, "rangefinder");
+        assert_eq!(ldesc.unit, "m");
+        assert_eq!(ldesc.dims, LEN_D);
+        assert_eq!(ldesc.len, 187);
+        assert_eq!(ldesc.shape, vec![187]);
+
+        let cam_layout = RangefinderLayout::DepthCamera {
+            width: 3,
+            height: 2,
+        };
+        let cam_spec = RangefinderSpec {
+            name: "head_depth".to_owned(),
+            target: "head_cam".to_owned(),
+            layout: cam_layout,
+            field_mask: mask,
+            cutoff_m: 8.0,
+        };
+        let cdesc = cam_spec
+            .to_probe_descriptor(3, 199)
+            .expect("cam descriptor");
+        assert_eq!(cdesc.len, 42);
+        assert_eq!(cdesc.shape, vec![2, 3, 7]);
+
+        let mut readout = RangefinderReadout::new(cam_layout, mask).expect("alloc");
+        assert_eq!(readout.ray_distance(0), Some(-1.0));
+        assert_eq!(readout.ray_geom_id(5), Some(-1));
+        assert_eq!(readout.ray_optical_class_code(5), None);
+        let fp = readout.allocation_fingerprint();
+
+        let mut packed = vec![0.0_f64; 42];
+        // Pixel (row=1, col=2) -> ray index 5.
+        let base = 5 * 7;
+        packed[base] = 2.5;
+        packed[base + 1] = 0.0;
+        packed[base + 2] = 0.0;
+        packed[base + 3] = 1.0;
+        packed[base + 4] = 2.25;
+        packed[base + 5] = 4.0;
+        packed[base + 6] = 5.0; // MirrorSpecular code
+        let mut slot = vec![0.0_f64; 42];
+
+        for _ in 0..8 {
+            readout.write_from_packed(&packed).expect("copy in");
+            readout.write_to_probe_slice(&mut slot).expect("copy out");
+            assert_eq!(readout.allocation_fingerprint(), fp);
+        }
+        assert_eq!(
+            readout.ray_distance(5).unwrap().to_bits(),
+            2.5_f64.to_bits()
+        );
+        assert_eq!(readout.ray_normal(5), Some([0.0, 0.0, 1.0]));
+        assert_eq!(readout.ray_depth(5).unwrap().to_bits(), 2.25_f64.to_bits());
+        assert_eq!(readout.ray_geom_id(5), Some(4));
+        assert_eq!(readout.ray_optical_class_code(5), Some(5));
+        assert_eq!(readout.pixel_slice(1, 2), readout.ray_slice(5));
+        assert!(readout.pixel_slice(2, 0).is_none());
+        assert_eq!(slot[base].to_bits(), 2.5_f64.to_bits());
+    }
+
+    #[test]
+    fn rangefinder_refuses_invalid_inputs() {
+        assert_eq!(
+            RangefinderReadout::new(RangefinderLayout::SiteSingleRay, 0)
+                .unwrap_err()
+                .code,
+            "rangefinder-invalid-mask"
+        );
+        assert_eq!(
+            RangefinderReadout::new(RangefinderLayout::SiteSingleRay, 1 << 9)
+                .unwrap_err()
+                .code,
+            "rangefinder-invalid-mask"
+        );
+        assert_eq!(
+            RangefinderReadout::new(
+                RangefinderLayout::DepthCamera {
+                    width: 0,
+                    height: 4,
+                },
+                RANGEFINDER_FIELD_DIST,
+            )
+            .unwrap_err()
+            .code,
+            "rangefinder-invalid-layout"
+        );
+        assert_eq!(
+            RangefinderReadout::new(
+                RangefinderLayout::DepthCamera {
+                    width: usize::MAX,
+                    height: 2,
+                },
+                RANGEFINDER_FIELD_DIST,
+            )
+            .unwrap_err()
+            .code,
+            "rangefinder-invalid-layout"
+        );
+        let bad_cutoff = RangefinderSpec {
+            name: "bad".to_owned(),
+            target: "s".to_owned(),
+            layout: RangefinderLayout::SiteSingleRay,
+            field_mask: RANGEFINDER_FIELD_DIST,
+            cutoff_m: -0.5,
+        };
+        assert_eq!(
+            bad_cutoff.validate().unwrap_err().code,
+            "rangefinder-invalid-cutoff"
+        );
+        let mut r =
+            RangefinderReadout::new(RangefinderLayout::SiteSingleRay, RANGEFINDER_FIELD_DIST)
+                .expect("ok");
+        assert_eq!(
+            r.write_from_packed(&[1.0, 2.0]).unwrap_err().code,
+            "rangefinder-length-mismatch"
+        );
+        let mut short = [];
+        assert_eq!(
+            r.write_to_probe_slice(&mut short).unwrap_err().code,
+            "rangefinder-length-mismatch"
         );
     }
 }

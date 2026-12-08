@@ -7,6 +7,12 @@
 use super::{PreparedStepError, dimensions, norm, zeroed};
 use crate::PhsError;
 use fs_la::LuWorkspace;
+use super::structure::FlowPattern;
+use std::ops::Range;
+
+mod backward_error;
+mod port_schur;
+mod sparse;
 
 const MAX_REFINEMENTS: usize = 2;
 
@@ -31,6 +37,8 @@ pub(super) struct Condensation {
     retained_rows: Vec<usize>,
     triangular: bool,
     owner: Vec<usize>,
+    sparse: Option<sparse::SparseRows>,
+    ordered_leaf_columns: bool,
     pub(super) left: Vec<f64>,
     pub(super) right: Vec<f64>,
     pub(super) flow: Vec<f64>,
@@ -41,6 +49,7 @@ pub(super) struct Condensation {
     solution: Vec<f64>,
     responses: Vec<f64>,
     predecessors: Vec<(usize, usize, f64)>,
+    response_support: Vec<(usize, f64)>,
     candidate: Vec<f64>,
     correction: Vec<f64>,
     error: Vec<f64>,
@@ -49,6 +58,8 @@ pub(super) struct Condensation {
     leaf_lu: Vec<LuWorkspace>,
     border_lu: LuWorkspace,
     refinements: usize,
+    port_layout: Option<port_schur::PortLayout>,
+    pub(super) port_schur_used: bool,
 }
 
 // Exact binary scaling, including values whose exponent is subnormal. The
@@ -133,15 +144,25 @@ impl Condensation {
             let capacity=removed.checked_mul(2).ok_or_else(||dimensions("condensed predecessor extent"))?;
             predecessors.try_reserve_exact(capacity).map_err(|_|dimensions("condensed predecessor capacity"))?;
         }
+        let sparse = if !pivots.is_empty() && (128..=4096).contains(&n) {
+            Some(sparse::SparseRows::new(n)?)
+        } else { None };
+        let mut response_support = Vec::new();
+        if !pivots.is_empty() {
+            response_support.try_reserve_exact(k)
+                .map_err(|_| dimensions("condensed response support capacity"))?;
+        }
+        let ordered_leaf_columns = leaves.iter().flat_map(Leaf::coordinates).is_sorted();
         Ok(Self {
-            n, leaves, retained, retained_rows, owner, triangular: !pivots.is_empty(), predecessors,
+            n, leaves, retained, retained_rows, owner, sparse, ordered_leaf_columns,
+            triangular: !pivots.is_empty(), predecessors, response_support,
             left: zeroed(n)?, right: zeroed(n)?, flow: zeroed(n)?, scaled_left: zeroed(n)?, scaled_right: zeroed(n)?,
             matrix: zeroed(entries)?,
             rhs: zeroed(k)?, solution: zeroed(k)?, responses: zeroed(response_size)?,
             candidate: zeroed(n)?, correction: zeroed(n)?, error: zeroed(n)?,
             row_scale: zeroed(k)?, col_scale: zeroed(k)?, leaf_lu,
             border_lu: LuWorkspace::new(k).map_err(|_| dimensions("condensed border LU capacity"))?,
-            refinements: 0,
+            refinements: 0, port_layout: None, port_schur_used: false,
         })
     }
     pub(super) fn dimension(&self) -> usize { self.retained.len()+1 }
@@ -173,21 +194,63 @@ impl Condensation {
     /// on unsuitable structure, failed elimination or failed ORIGINAL backward
     /// error after bounded refinement. The caller then factors the same full
     /// equation. No finite coupling is dropped and no output is partly updated.
+    #[cfg(test)]
     pub(super) fn solve<F>(&mut self, base: &[f64], rhs: &[f64], out: &mut [f64],
         poll: &mut F) -> Result<bool, PreparedStepError>
     where F: FnMut() -> Result<(), PreparedStepError> {
+        self.solve_with_fixed_columns(base, rhs, out, None, poll)
+    }
+
+    pub(super) fn solve_with_fixed_columns<F>(
+        &mut self, base: &[f64], rhs: &[f64], out: &mut [f64],
+        fixed_columns: Option<(&Range<usize>, &FlowPattern)>, poll: &mut F,
+    ) -> Result<bool, PreparedStepError>
+    where F: FnMut() -> Result<(), PreparedStepError> {
         self.refinements=0;
+        self.port_schur_used = false;
         let n=self.n;
         if base.len()!=n*n || rhs.len()!=n || out.len()!=n {
             return Err(dimensions("condensed Newton solve dimensions").into());
         }
-        norm(base)?; norm(rhs)?; norm(&self.left)?; norm(&self.right)?;
+        let indexed = if let Some(rows) = &mut self.sparse {
+            if let Some((columns, flow)) = fixed_columns {
+                rows.prepare_from_fixed_columns(base, n, columns, flow)?
+            } else {
+                rows.prepare(base, n)?
+            }
+        } else {
+            false
+        };
+        if !indexed { norm(base)?; }
+        norm(rhs)?; norm(&self.left)?; norm(&self.right)?;
+        if indexed && let Some((columns, _)) = fixed_columns
+            && let Some(first_pair) = self.port_pole_start(columns)
+            && let Some(mut layout) = self.port_layout.take()
+        {
+            layout.exchange(self);
+            let attempt = self.try_port_schur(first_pair, base, rhs, poll);
+            layout.exchange(self);
+            self.port_layout = Some(layout);
+            if attempt? {
+                poll()?;
+                out.copy_from_slice(&self.candidate);
+                self.port_schur_used = true;
+                return Ok(true);
+            }
+        }
         if !self.factor(base,poll)? { return Ok(false); }
         self.error.copy_from_slice(rhs);
         if !self.solve_rhs(base,poll)? { return Ok(false); }
         self.candidate.copy_from_slice(&self.correction);
         loop {
-            match self.check(base,rhs,poll)? {
+            let check = if let Some(rows) = &self.sparse
+                && rows.accepts(base, rhs, &self.candidate, &self.left, &self.right, poll)?
+            {
+                Some(true)
+            } else {
+                self.check(base, rhs, poll)?
+            };
+            match check {
                 None => return Ok(false),
                 Some(true) => {
                     poll()?;
@@ -205,20 +268,46 @@ impl Condensation {
 
     fn factor<F>(&mut self, base: &[f64], poll: &mut F) -> Result<bool, PreparedStepError>
     where F: FnMut() -> Result<(), PreparedStepError> {
-        let n=self.n; let k=self.dimension(); let last=k-1;
+        if !self.valid_leaf_order(base, poll)? { return Ok(false); }
+        self.balance();
+        self.factor_border(base, self.leaves.len(), poll)
+    }
+
+    fn valid_leaf_order<F>(&self, base: &[f64], poll: &mut F) -> Result<bool, PreparedStepError>
+    where F: FnMut() -> Result<(), PreparedStepError> {
+        let n = self.n;
         // Exact sparsity. Independent plans keep their original contract.
         // A pivot plan additionally admits LOWER inter-leaf blocks; every one
         // of their coefficients participates in forward substitution below.
         // Even a subnormal UPPER coefficient needs the original full LU.
+        let sparse = self.sparse.as_ref().filter(|rows| rows.ready());
         for (p,leaf) in self.leaves.iter().enumerate() {
             poll()?;
-            for &row in leaf.equations() { for col in 0..n {
-                let other=self.owner[col];
-                if other!=usize::MAX && (if self.triangular {other>p} else {other!=p})
-                    && base[row*n+col]!=0.0 { return Ok(false); }
-            }}
+            for &row in leaf.equations() {
+                let forbidden = |col: usize| {
+                    let other = self.owner[col];
+                    other != usize::MAX && if self.triangular { other > p } else { other != p }
+                };
+                let out_of_order = if let Some(rows) = sparse {
+                    rows.row(row).iter().copied().any(forbidden)
+                } else {
+                    base[row*n..(row+1)*n].iter().enumerate()
+                        .any(|(col, &value)| value != 0.0 && forbidden(col))
+                };
+                if out_of_order { return Ok(false); }
+            }
         }
-        self.balance(); self.matrix.fill(0.0);
+        Ok(true)
+    }
+
+    // Factor every eliminated block. The direct solve assembles every leaf
+    // response, while the port solve uses the mechanical prefix as a preconditioner.
+    fn factor_border<F>(&mut self, base: &[f64], assembled: usize, poll: &mut F)
+        -> Result<bool, PreparedStepError>
+    where F: FnMut() -> Result<(), PreparedStepError> {
+        let n=self.n; let k=self.dimension(); let last=k-1;
+        self.matrix.fill(0.0);
+        let ordered_sparse = self.sparse.as_ref().filter(|rows| rows.ready() && self.ordered_leaf_columns);
         for (i,&row) in self.retained_rows.iter().enumerate() {
             for (j,&col) in self.retained.iter().enumerate() { self.matrix[i*k+j]=base[row*n+col]; }
             self.matrix[i*k+last]=self.scaled_left[row];
@@ -234,15 +323,26 @@ impl Condensation {
                 for (j,&col) in leaf.coordinates().iter().enumerate() {d[i*leaf.width+j]=base[row*n+col];}
             }
             if self.leaf_lu[p].factor(&d[..leaf.width*leaf.width]).is_err() { return Ok(false); }
+            if p >= assembled { continue; }
             self.predecessors.clear();
             if self.triangular {
                 // Rebuild exact dependencies ONCE per leaf, not for every
                 // border column. Capacity covers both rows of the largest leaf.
                 for (side,&row) in leaf.equations().iter().enumerate() {
-                    for prior in &self.leaves[..p] {for (a,&col) in prior.coordinates().iter().enumerate() {
-                        let coefficient=base[row*n+col];
-                        if coefficient!=0.0 {self.predecessors.push((side,prior.start+a,coefficient));}
-                    }}
+                    if let Some(rows) = ordered_sparse {
+                        for &col in rows.row(row) {
+                            let index = self.owner[col];
+                            if index >= p { continue; }
+                            let prior = &self.leaves[index];
+                            let response_row = prior.start + usize::from(col != prior.indices[0]);
+                            self.predecessors.push((side, response_row, base[row*n+col]));
+                        }
+                    } else {
+                        for prior in &self.leaves[..p] {for (a,&col) in prior.coordinates().iter().enumerate() {
+                            let coefficient=base[row*n+col];
+                            if coefficient!=0.0 {self.predecessors.push((side,prior.start+a,coefficient));}
+                        }}
+                    }
                 }
             }
             for j in 0..k {
@@ -263,14 +363,38 @@ impl Condensation {
                 // displacement and the energy-correction column. Scatter their
                 // EXACT nonzeros instead of doing k^2 products per momentum.
                 // No threshold, contact diagonalization or low-rank truncation.
-                for (side,&col) in leaf.coordinates().iter().enumerate() {for j in 0..k {
-                    let response=self.responses[(leaf.start+side)*(k+1)+j];
-                    if response==0.0 {continue;}
-                    for i in 0..k {
-                        let e=if i==last {-self.scaled_right[col]} else {base[self.retained_rows[i]*n+col]};
-                        if e!=0.0 {self.matrix[i*k+j]=(-e).mul_add(response,self.matrix[i*k+j]);}
+                for (side, &col) in leaf.coordinates().iter().enumerate() {
+                    let start = (leaf.start + side) * (k + 1);
+                    let responses = &self.responses[start..start + k];
+                    let support = &mut self.response_support;
+                    support.clear();
+                    if k >= 32 {
+                        support.extend(responses.iter().copied().enumerate()
+                            .filter(|&(_, response)| response != 0.0));
                     }
-                }}
+                    let use_support = k >= 32 && support.len() < k / 2;
+                    for (i, row) in self.matrix.chunks_exact_mut(k).enumerate() {
+                        let e = if i == last {
+                            -self.scaled_right[col]
+                        } else {
+                            base[self.retained_rows[i] * n + col]
+                        };
+                        if e == 0.0 {
+                            continue;
+                        }
+                        if use_support {
+                            for &(column, response) in support.iter() {
+                                row[column] = (-e).mul_add(response, row[column]);
+                            }
+                        } else {
+                            for (entry, &response) in row.iter_mut().zip(responses) {
+                                if response != 0.0 {
+                                    *entry = (-e).mul_add(response, *entry);
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 for i in 0..k {
                     let mut e=[0.0;2];
@@ -317,6 +441,7 @@ impl Condensation {
     fn solve_rhs<F>(&mut self, base: &[f64], poll: &mut F) -> Result<bool, PreparedStepError>
     where F: FnMut() -> Result<(), PreparedStepError> {
         let n=self.n; let k=self.dimension(); let last=k-1;
+        let ordered_sparse = self.sparse.as_ref().filter(|rows| rows.ready() && self.ordered_leaf_columns);
         self.rhs.fill(0.0);
         for (i,&row) in self.retained_rows.iter().enumerate() { self.rhs[i]=self.error[row]; }
         for (p,leaf) in self.leaves.iter().enumerate() {
@@ -325,12 +450,23 @@ impl Condensation {
             for (side,&row) in leaf.equations().iter().enumerate() {
                 input[side]=self.error[row];
                 if self.triangular {
-                    for prior in &self.leaves[..p] {for (a,&col) in prior.coordinates().iter().enumerate() {
-                        let coefficient=base[row*n+col];
-                        if coefficient!=0.0 {
-                            input[side]=(-coefficient).mul_add(self.responses[(prior.start+a)*(k+1)+k],input[side]);
+                    if let Some(rows) = ordered_sparse {
+                        for &col in rows.row(row) {
+                            let index = self.owner[col];
+                            if index >= p { continue; }
+                            let prior = &self.leaves[index];
+                            let response_row = prior.start + usize::from(col != prior.indices[0]);
+                            input[side] = (-base[row*n+col])
+                                .mul_add(self.responses[response_row*(k+1)+k], input[side]);
                         }
-                    }}
+                    } else {
+                        for prior in &self.leaves[..p] {for (a,&col) in prior.coordinates().iter().enumerate() {
+                            let coefficient=base[row*n+col];
+                            if coefficient!=0.0 {
+                                input[side]=(-coefficient).mul_add(self.responses[(prior.start+a)*(k+1)+k],input[side]);
+                            }
+                        }}
+                    }
                 }
             }
             let mut response=[0.0;2];
@@ -374,13 +510,9 @@ impl Condensation {
         let mut accepted=true;
         for row in 0..n {
             poll()?;
-            let mut residual=rhs[row]; let mut magnitude=rhs[row].abs();
-            for col in 0..n {
-                let a=base[row*n+col]; let x=self.candidate[col];
-                let outer=self.left[row]*self.right[col];
-                residual=(-(a+outer)).mul_add(x,residual);
-                magnitude+=(a*x).abs()+(outer*x).abs();
-            }
+            let (residual, magnitude) = backward_error::row(
+                &base[row*n..(row+1)*n], &self.candidate, &self.right, self.left[row], rhs[row],
+            );
             let tolerance=128.0*f64::EPSILON*(n+1) as f64*magnitude;
             if !residual.is_finite() || !tolerance.is_finite() { return Ok(None); }
             self.error[row]=residual;
@@ -413,10 +545,36 @@ impl super::StepWorkspace {
     /// or unallocatable replacements leave the old plan intact. Different pivot
     /// traversal can change roundoff. No deadline or speedup is certified.
     pub fn set_condensed_pivots(&mut self, pivots: &[[usize; 2]], pairs: &[[usize; 2]]) -> Result<(), PhsError> {
-        let next=if pivots.is_empty() && pairs.is_empty() {None}
-            else {Some(Condensation::with_pivots(self.n,pivots,pairs)?)};
+        self.set_pivots(pivots, pairs, false)
+    }
+
+    /// Use a matrix-free Schur solve for the fixed-diagonal oscillator pairs.
+    /// The supplied pivots and pairs have the same contract as
+    /// [`Self::set_condensed_pivots`]. The port solve keeps both terms of the
+    /// Gonzalez correction and verifies the recovered full-state direction.
+    /// It pivots on the kinematic equation coordinates to retain the momenta.
+    /// The supplied pivot columns select the direct fallback.
+    ///
+    /// # Errors
+    /// The same layout and capacity refusals as direct condensation.
+    pub fn set_condensed_port_pivots(
+        &mut self, pivots: &[[usize; 2]], pairs: &[[usize; 2]],
+    ) -> Result<(), PhsError> {
+        self.set_pivots(pivots, pairs, true)
+    }
+
+    fn set_pivots(&mut self, pivots: &[[usize; 2]], pairs: &[[usize; 2]], port_schur: bool) -> Result<(), PhsError> {
+        let next = if pivots.is_empty() && pairs.is_empty() {
+            None
+        } else {
+            let mut plan = Condensation::with_pivots(self.n, pivots, pairs)?;
+            if port_schur && !pivots.is_empty() && !pairs.is_empty() {
+                plan.port_layout = Some(port_schur::PortLayout::new(&plan, pivots.len())?);
+            }
+            Some(plan)
+        };
         self.flow.set_column_traversal(next.is_some())?;
-        self.condensation=next;
+        self.condensation = next;
         Ok(())
     }
 

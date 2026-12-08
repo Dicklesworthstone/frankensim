@@ -1,0 +1,24 @@
+frankensim.matdb-source.v1
+surface_a	UO2	solid	sintered-pwr-fuel-pellet-outer-radius-4.096mm	1	vera-17x17-pellet-od
+surface_b	H2O	liquid	subcooled-pressurized-pwr-coolant-15.513MPa	1	vera-17x17-subchannel-bulk
+context	helium-gap-zircaloy4-clad-subcooled-water-film	Zircaloy-4 cladding (r_ci=4.180mm, r_co=4.750mm) and helium gas gap	PWR nominal 15.513 MPa (2250 psia) single-phase forced convection, assembly mass flow 85.968 kg/s	fresh-bol-unirradiated-open-gap-constant-hgap-baseline
+observation	vera-17x17-gap-clad-film	Westinghouse 17x17 PWR fuel pin (r_fo=4.096 mm, r_ci=4.180 mm, r_co=4.750 mm, pitch=12.60 mm) to subcooled water coolant at 15.5 MPa	Composite cylindrical thermal network combining verbatim ORNL/SPR-2023/3091 constant h_gap=5678.3 W/(m^2*K) (1000 Btu/(hr*ft^2*F)), IAEA-TECDOC-1496 p. 253 Zircaloy-4 k(T), and FITTED Dittus-Boelter (1930) single-phase forced-convection film correlation Nu=0.023*Re^0.8*Pr^0.4	FITTED EMPIRICAL MODEL PARAMETERS: gap h_gap=5678.3 W/(m^2*K) is the VERAIn 4.4 default constant-gap-conductance model parameter (at pellet outer surface r_fo=4.096 mm; 4896.5 W/(m^2*K) projected to clad OD r_co=4.750 mm). Cladding conduction h_clad=k_zr/(r_co*ln(r_co/r_ci)) uses Zircaloy k=[14.74, 15.67, 16.79] W/(m*K) at [500, 600, 700] K. Film h_film evaluated from Dittus-Boelter (heating exponent 0.4) at VERA Problem 6 rated flow 0.6823 Mlbs/hr = 85.96835 kg/s (assembly flow area 246.647 cm^2, G=3485.49 kg/(m^2*s), interior cell D_h=1.1778 cm) with IAPWS-IF97/R12-08/R15-11 water at 15.5 MPa, 573.15 K (cp=5458.338822 J/(kg*K), mu=8.85293979e-05 Pa*s, k=0.56399284 W/(m*K), Re=463705.1, Pr=0.8568, Nu=737.69 -> h_film=35324.74 W/(m^2*K)). Overall series resistance referenced to clad outer surface r_co: R = (r_co/r_fo)/h_gap + 1/h_clad(600K) + 1/h_film = 2.71286541e-04 m^2*K/W, U=1/R = 3686.14 W/(m^2*K). Restricted strictly to single-phase subcooled forced convection (565..600 K, 15.0..16.0 MPa); excludes nucleate/film boiling, gap closure, CRUD fouling, and burnup fission-gas release.
+scalar	pwr-gap-conductance	vera-17x17-gap-clad-film	fuel_clad_gap_conductance	5678.3	W/m^2/K	constant
+uncertainty	pwr-gap-conductance	unstated	-	-	-	-
+validity	pwr-gap-conductance	temperature	565	600	K
+validity	pwr-gap-conductance	pressure	15000000	16000000	Pa
+curve	pwr-clad-wall-conductance	vera-17x17-gap-clad-film	cladding_wall_conductance	temperature	K	W/m^2/K	500:24275.02191,600:25806.62099,700:27651.1274	linear
+uncertainty	pwr-clad-wall-conductance	unstated	-	-	-	-
+validity	pwr-clad-wall-conductance	temperature	500	700	K
+scalar	pwr-coolant-film-conductance	vera-17x17-gap-clad-film	coolant_film_conductance	35324.73659	W/m^2/K	constant
+uncertainty	pwr-coolant-film-conductance	unstated	-	-	-	-
+validity	pwr-coolant-film-conductance	temperature	565	600	K
+validity	pwr-coolant-film-conductance	pressure	15000000	16000000	Pa
+scalar	pwr-overall-conductance	vera-17x17-gap-clad-film	pin_to_coolant_overall_conductance	3686.139378	W/m^2/K	constant
+uncertainty	pwr-overall-conductance	unstated	-	-	-	-
+validity	pwr-overall-conductance	temperature	565	600	K
+validity	pwr-overall-conductance	pressure	15000000	16000000	Pa
+scalar	pwr-overall-resistance	vera-17x17-gap-clad-film	area-specific-thermal-contact-resistance	0.0002712865406	m^2*K/W	constant
+uncertainty	pwr-overall-resistance	unstated	-	-	-	-
+validity	pwr-overall-resistance	temperature	565	600	K
+validity	pwr-overall-resistance	pressure	15000000	16000000	Pa

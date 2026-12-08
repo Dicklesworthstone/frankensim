@@ -43,6 +43,7 @@ fs-qty = { path = "../../../crates/fs-qty" }
 fs-robust = { path = "../../../crates/fs-robust" }
 fs-scenario = { path = "../../../crates/fs-scenario" }
 fs-system = { path = "../../../crates/fs-system", features = ["conduction-slices", "constitutive", "phs", "plate-slices"] }
+fs-kitchen = { path = "../../../crates/fs-kitchen" }
 fs-thermochem = { path = "../../../crates/fs-thermochem" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

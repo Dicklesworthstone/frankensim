@@ -529,6 +529,16 @@ constructors:
   and insulated by default. A contact face remains a field trace and refuses
   a scalar source. Source histories retain the generic source path's units,
   event boundaries, and provenance.
+  A source or controller actuator targeting the part's `heat_source` port
+  declares a scalar whole-body heat input in watts. The owner appends a
+  `PatchPort::Volume` after its boundary ports and applies the total power
+  uniformly through the body's volume. Multiple sources on that port sum
+  through the existing thermal junction; volume and face heating add without
+  changing contact traces. The port returns the geometric volume-mean END
+  temperature, while the part observer retains its capacitance-weighted mean.
+  Source histories use the same event, unit and provenance checks as face
+  sources. A body without an authored volume input keeps its existing
+  boundary-only cached paths.
   A directly owned `Surface` whose declared name is one of those free faces
   also exposes that same port as `thermal`. Existing `thermal-conductance`
   and `thermal-radiation` interfaces can therefore join it to an ambient
@@ -579,10 +589,11 @@ constructors:
   its scalar conductivity isotropically and holds density and specific heat
   at 300 K. The source specifies neither anisotropy nor measurement uncertainty.
   Temperature-dependent surfaces are unsupported. Order
-  `!= 1`, non-box or rotated geometry, non-abutting faces, third bodies, and
-  volumetric heat sources on FE conduction bodies are refused. Regression
+  `!= 1`, non-box or rotated geometry, non-abutting faces and third bodies
+  are refused. Volume heating currently distributes total power uniformly;
+  spatially varying authored source fields are outside this lowering. Regression
   cases in `tests/conduction_lowering.rs` and `tests/lowering_registry.rs`
-  cover surface heating, ambient cooling, FE-to-lumped exchange, diffusion,
+  cover surface and volume heating, ambient cooling, FE-to-lumped exchange, diffusion,
   pulse events, nonmatching contact, live contact resistance, validity
   refusals, and solver parity.
 - Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
@@ -6171,8 +6182,9 @@ zero warm allocations, 4-wide unrolled SIMD-friendly sweeps, analytic
 `Class::ExactLinear` (full affine LU caching); damped banks declare
 `output_input_mask` / `output_nonlinear_mask` so power flows stay linear-cached
 (`linear_core_cached = true`) and independent of thermal port temperature.
-Acoustic string lowering fuses into `ModalBank` when `mode_count >= 2` is
-declared on a string member (uncoupled or coupled via a bridge spring).
+Acoustic string, rectangular Kirchhoff plate, and standing-wave cavity lowering
+fuse into `ModalBank` when `mode_count >= 2` is declared (`1..=512`, non-integer
+or invalid parameters refused), including 2-port bridge-coupled strings/plates.
 
 `elements::LumpedChainBank` integrates an `N >= 1` mass-spring-damper chain
 `(m_i, k_i, c_i)` in contiguous SoA arrays (`grounded` with `"a"` + optional
@@ -6182,13 +6194,17 @@ declared on a string member (uncoupled or coupled via a bridge spring).
 zero-unknown `StageResidual`, `STATE_CHARTER = "fs-system::elements::LumpedChainBank"`,
 and `output_input_mask`/`output_nonlinear_mask` for `linear_core_cached`).
 
-`System::step` also precomputes immutable `audit_group_members` and
-`audit_group_has_heat_remainder` at `seal()` and caches `accepted_energy_j`
-keyed by `accepted_generation` (invalidated automatically on any `restore`,
-`snapshot`, `multirate`, `events`, or `analysis` state mutation) to eliminate
-redundant per-step `stored_energy_j` and topology-deduplication work without
-changing a single audit bit. No claim: geometric nonlinearity, mode-shape
-drift, or temperature-dependent modal/chain damping.
+`System::step` also boxes `BlockWork` and `StepScratch` (single-pointer borrow
+per step instead of multi-kilobyte workspace moves), precomputes flat
+`AuditMember` records, `can_backtrack`/`can_picard_recover`, and
+`audit_group_has_streams`/`has_energy_rate_unknown` at `seal()`, fuses per-node
+`negotiate_step` and `audit_measures` erased dispatches, skips `stage_residual`
++ `stage_accept` double work on converged warm affine steps, caches
+`accepted_energy_j` keyed by `accepted_generation` (invalidated automatically
+on any `restore`, `snapshot`, `multirate`, `events`, or `analysis` state
+mutation), and gates `StepTracker` diagnostic collection to `step_diagnosed`
+without changing a single audit or conservation bit. No claim: geometric
+nonlinearity, mode-shape drift, or temperature-dependent modal/chain damping.
 
 ## Sommerfeld journal bearing lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
 
@@ -6238,6 +6254,70 @@ the tracked oracle row for `fs_porous::component::PorousBody1d`. A `Box`,
 coupling (`theta = 0.5`). Exposes `"thermal"` (`"x_max"` on `Slab`) and
 `"x_min"` / `"inner-thermal"` (on `Slab`), falls back to zero-flux insulated /
 impermeable boundaries when unconnected, and registers an outer-surface
-`Observed::Cell` temperature observer. No claim: 2-D/3-D porous moisture
-gradients, capillary wicking when Luikov mode is selected, or structural
-shrinkage.
+`Observed::Cell` temperature observer. When `:port "latent-fusion"` `[J/kg] > 0`
+and `"melting-temp"` `[K]` are declared (with optional `"mushy-delta-t"`,
+`"liquid-specific-heat"`, `"solid-specific-heat"`, `"liquid-conductivity"`,
+`"solid-conductivity"`), `owners::porous` lowers onto `PorousBody1d` in Stefan
+melting/freezing mode (`PorousMaterialSpec::stefan_water_slab`), supporting
+semantic `temperature`/`pressure` material card axes (e.g. IAPWS SR6-08 liquid
+water) and optional convective/Dirichlet face baths via paired
+`("x_min-temp", "x_min-htc")` / `("x_max-temp", "x_max-htc")` wired through
+conservative `Conductance` + fixed-temperature boundaries. No claim: 2-D/3-D
+porous moisture gradients, capillary wicking when Luikov mode is selected, or
+structural shrinkage.
+
+## Zener thermoelastic damping beam lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+`lowering::owners::thermoelastic` registers `(DraftPartKind::Solid,
+{Mechanics, Thermal}, FidelityRungKind::Modal)` against the tracked oracle rows
+for `fs_material::visco::slab_ted::component::ZenerThermoelasticBeam`, `Mass`,
+and `HeatCapacity`. A `Box { lx, ly, lz }` slender cantilever beam (`lx > lz`)
+with a material card providing `density`, `young_modulus`, `poisson_ratio`,
+`specific_heat_capacity`, `thermal_conductivity`, and
+`thermal_expansion_coefficient` lowers to fundamental tip-normalized modal mass
+`m_eff = 0.25 * rho * b * h * L`, isothermal tip stiffness
+`k_iso = (lambda_1^4 / 48) * E * b * h^3 / L^3` (`lambda_1 = 1.8751040687119613`),
+bulk `HeatCapacity` `C_th = rho * c_p * b * h * L`, and `ZenerThermoelasticBeam`
+(exact Lifshitz-Roukes / Zener slab Prony spectrum via `SlabThermoelasticBending`),
+connected through `common_flow` (mechanical) and `common_effort` (thermal) with
+`linear_core_cached = true`. No claim: higher bending modes, nonlinear large
+deflections, 2-D/3-D axial heat conduction along the beam span, or
+temperature-dependent modulus/expansion updates.
+
+## Laminar voxel conjugate heat transfer lowering (bead `frankensim-rc-1109-root-3gc12.11.19`)
+
+Under feature `cht-slices`, `lowering::owners::cht` registers
+`(DraftPartKind::Solid, {Thermal, Fluid}, FidelityRungKind::LatticeBoltzmann)`
+against the tracked oracle row for `fs_lbm::conjugate::component::VoxelChtDomain`.
+A `Box { lx, ly, lz }` periodic half-channel + fin solid with a material card
+providing `density`, `specific_heat_capacity`, and `thermal_conductivity`, plus
+required `:port "channel-half-width"` `[m]` and `"inlet-velocity"` `[m/s]`
+sources (and optional fluid/solid property and grid-resolution overrides
+`fluid-density`, `fluid-specific-heat`, `fluid-conductivity`,
+`fluid-kinematic-viscosity`, `solid-conductivity`, `base-temp`, `inlet-temp`,
+`nx`, `ny-fluid`, `ny-solid`, `nz`) lowers directly onto
+`VoxelChtDomain::from_laminar_flow`, enforcing the L4 laminar ceiling
+`Re <= 2000` during lowering, registering a cell-mean temperature observer, and
+exposing `base_heat`, `convection_sink`, and `source_heat` thermal ports.
+Verified in `owner_component_oracles::voxel_cht_l4_pires_fonseca_equiv_and_order1`
+(`<= 1e-10` bit-identical to standalone `cooling-cht` across `Re = 820..2000`,
+Rung-2 `Re = 1200` within `<= 9.82%` of Pires-Fonseca 2024, backward-Euler
+`observed_order = 1.034352`). No claim: turbulent transition (`Re > 2000`),
+variable-property flow recomputation, micro-pin-fin arrays, or two-phase flow.
+
+## 2-D D2Q9 channel fluid-structure interaction lowering (bead `frankensim-rc-1109-root-3gc12.11.18`)
+
+Under feature `cht-slices`, `lowering::owners::fsi` registers
+`(DraftPartKind::Cavity, {Fluid, Mechanics}, FidelityRungKind::LatticeBoltzmann)`
+against the tracked oracle rows for `fs_lbm::core2::component::ChannelFsi2d`,
+`Mass`, `Spring`, and `Damper`. A `Box { lx, ly, lz }` channel with a fluid
+material card providing `density` (and viscosity or explicit
+`fluid-kinematic-viscosity`), required `:port "inlet-velocity"` `[m/s]`,
+optional rigid cylinder (`cylinder-x/y/radius`), and optional trailing
+cantilever flag (`flag-root-x/center-y/length/thickness/density/young-modulus`
+and optional `flag-damping-ratio`) lowers onto `ChannelFsi2d` bidirectionally
+coupled on a `common_flow` mechanical hub (`ratio = -1.0`) to the fundamental
+Euler-Bernoulli cantilever mode (`m_eff = 0.25*rho_s*W*h*L`,
+`k_eff = (beta_1 L)^4*E*W*h^3/(48*L^3)`), eagerly refusing supercritical low-Mach
+inlet speeds (`u_max_lu >= 0.15`). No claim: multi-mode / large-rotation shell
+remeshing, turbulent FSI, or compressible acoustic coupling.

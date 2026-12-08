@@ -227,10 +227,10 @@
               </div>
 
               <div class="control-group">
-                <div class="group-title">Bearings &amp; 4-DOF Rotordynamics Faults</div>
+                <div class="group-title">Bearings &amp; 8-DOF Rotordynamics Faults</div>
                 <label class="slider-row">
                   <span>Rotor Mass Unbalance <em id="val-unbal">14,000 g·mm</em></span>
-                  <input id="sl-unbal" type="range" min="1000" max="350000" step="1000" value="14000" />
+                  <input id="sl-unbal" type="range" min="1000" max="1000000" step="1000" value="14000" />
                 </label>
                 <label class="slider-row">
                   <span>Oil-Whip Pad Destabilization <em id="val-whip">0.00</em></span>
@@ -265,11 +265,11 @@
                   <span>LP Stage 16 Blade Height <em id="val-des-lpbl">0.527 m</em></span>
                   <input id="sl-des-lpbl" type="range" min="0.40" max="0.66" step="0.001" value="0.527" />
                 </label>
-                <label class="slider-row">
+                <label class="slider-row" title="Radial bearing clearance c. Solved from fs-tribo finite-length Elrod-Adams Reynolds tables (CavitatingFilm): tighter clearance raises Sommerfeld S = (μN/P)(R/c)², centering the journal and reducing modal damping margin.">
                   <span>Journal Bearing Clearance <em id="val-des-brgc">220 µm</em></span>
                   <input id="sl-des-brgc" type="range" min="150" max="300" step="1" value="220" />
                 </label>
-                <label class="slider-row">
+                <label class="slider-row" title="Tilting-pad preload m. Lower preload increases plain-sleeve cross-coupled fluid stiffness k_xy in the fs-tribo finite-Reynolds bearing model.">
                   <span>Tilting-Pad Preload Factor <em id="val-des-prel">0.32</em></span>
                   <input id="sl-des-prel" type="range" min="0.00" max="0.60" step="0.01" value="0.32" />
                 </label>
@@ -281,6 +281,7 @@
                   <button id="btn-des-apply" class="action-btn state-on">Apply Geometry</button>
                   <button id="btn-des-reset" class="action-btn">Baseline Design</button>
                 </div>
+                <div id="design-stability-note" class="hint-text" style="margin-top:6px; font-family:var(--font-mono); font-size:9.5px;"></div>
               </div>
 
               <div class="control-group">

@@ -27,4 +27,5 @@
   ; Total internal energy retains the material card's caloric datum.
   (probe "gas_energy" :kind field-quantity :target "gas"
     :quantity "internal-energy" :dims (2 1 -2 0 0 0) :sample-rate 4096Hz)
+  (requirement "regulator_pressure_cap" :probe "gas_pressure" :stat max :relation at-most :limit 95000Pa)
 )

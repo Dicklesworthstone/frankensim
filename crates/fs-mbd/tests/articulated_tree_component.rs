@@ -1,0 +1,705 @@
+//! Conformance, tangent, zero-allocation, energy-closure, convergence-order,
+//! and state-charter integration tests for [`ArticulatedTreeComponent`].
+//!
+//! Uses a test-only thread-local `GlobalAlloc` forwarding wrapper (matching
+//! `articulated_workspace_ldlt.rs` and `fs-system/tests/mechanism_components.rs`)
+//! so [`check_zero_alloc_propose`] measures real heap allocations (`0` warm).
+//! The production module `fs_mbd::component::articulated` enforces
+//! `#![forbid(unsafe_code)]`.
+
+#![deny(unsafe_code)]
+
+use core::cell::Cell;
+use std::alloc::{GlobalAlloc, Layout, System as SysAlloc};
+use std::sync::Arc;
+
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_ga::{Mat3, Se3, So3, Twist, Vec3};
+use fs_math::det;
+use fs_mbd::articulated::joint_dynamics::JointLimitPolicy;
+use fs_mbd::articulated::{
+    ArticulatedModel, BaseState, JointLimits, JointModel, Link, SpatialInertia,
+};
+use fs_mbd::component::articulated::{
+    ArticulatedTreeComponent, ArticulatedTreeConfig, ArticulatedTreeError, ArticulatedTreeState,
+};
+use fs_ports::component::conformance::{
+    Case, check_component, check_port_tangent, check_zero_alloc_propose,
+};
+use fs_ports::component::{Component, Proposal};
+
+struct CountingAlloc;
+
+thread_local! {
+    static COUNT_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+fn record_alloc() {
+    let _ = COUNT_ACTIVE.try_with(|active| {
+        if active.get() {
+            let _ = ALLOC_COUNT.try_with(|count| count.set(count.get() + 1));
+        }
+    });
+}
+
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+// SAFETY: forwards every allocator call unchanged to `std::alloc::System`
+// while incrementing a thread-local counter that does not allocate.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        record_alloc();
+        unsafe { SysAlloc.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        record_alloc();
+        unsafe { SysAlloc.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        record_alloc();
+        unsafe { SysAlloc.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { SysAlloc.dealloc(ptr, layout) }
+    }
+}
+
+fn allocations_of(f: &mut dyn FnMut()) -> usize {
+    ALLOC_COUNT.with(|c| c.set(0));
+    COUNT_ACTIVE.with(|a| a.set(true));
+    f();
+    COUNT_ACTIVE.with(|a| a.set(false));
+    ALLOC_COUNT.with(Cell::get)
+}
+
+fn with_cx<T>(seed: u64, f: impl FnOnce(&Cx<'_>) -> T) -> T {
+    let pool = ArenaPool::new(ArenaConfig::default());
+    let gate = CancelGate::new();
+    let key = StreamKey {
+        seed,
+        kernel_id: 17,
+        tile: 0,
+        iteration: 0,
+    };
+    pool.scope(|arena| {
+        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        f(&cx)
+    })
+}
+
+fn diag_mat3(ix: f64, iy: f64, iz: f64) -> Mat3 {
+    Mat3 {
+        m: [ix, 0.0, 0.0, 0.0, iy, 0.0, 0.0, 0.0, iz],
+    }
+}
+
+/// Build a 2-link planar compound double pendulum hanging along `-Y` with
+/// revolute axes along `+Z` (matching the analytic Euler-Lagrange oracle).
+#[allow(clippy::too_many_arguments)]
+fn build_double_pendulum_model(
+    d1: f64,
+    d2: f64,
+    k1: f64,
+    k2: f64,
+    r1: f64,
+    r2: f64,
+    arm1: f64,
+    arm2: f64,
+) -> Arc<ArticulatedModel> {
+    let (m1, l1) = (1.2, 0.5);
+    let i1 = m1 * l1 * l1 / 12.0;
+    let (m2, l2) = (0.8, 0.4);
+    let i2 = m2 * l2 * l2 / 12.0;
+    let z_axis = Vec3::new(0.0, 0.0, 1.0);
+
+    let mut j1 = JointModel::revolute(z_axis, None).expect("j1");
+    let mut j2 = JointModel::revolute(z_axis, None).expect("j2");
+    if d1 > 0.0 {
+        j1 = j1.with_damping(d1).expect("d1");
+    }
+    if d2 > 0.0 {
+        j2 = j2.with_damping(d2).expect("d2");
+    }
+    if k1 > 0.0 {
+        j1 = j1
+            .with_stiffness(k1)
+            .expect("k1")
+            .with_spring_ref(r1)
+            .expect("r1");
+    }
+    if k2 > 0.0 {
+        j2 = j2
+            .with_stiffness(k2)
+            .expect("k2")
+            .with_spring_ref(r2)
+            .expect("r2");
+    }
+    if arm1 > 0.0 {
+        j1 = j1.with_armature(arm1).expect("arm1");
+    }
+    if arm2 > 0.0 {
+        j2 = j2.with_armature(arm2).expect("arm2");
+    }
+
+    // Physically realizable thin-rod principal inertia (i_x = i_z = i_rod, i_y = small).
+    let link1 = Link::new(
+        "link_1",
+        None,
+        Se3::identity(),
+        j1,
+        SpatialInertia::new(m1, Vec3::new(0.0, -0.5 * l1, 0.0), diag_mat3(i1, 0.002, i1))
+            .expect("inertia1"),
+    );
+    let offset12 = Se3::from_parts(So3::identity(), Vec3::new(0.0, -l1, 0.0)).expect("se3");
+    let link2 = Link::new(
+        "link_2",
+        Some(0),
+        offset12,
+        j2,
+        SpatialInertia::new(m2, Vec3::new(0.0, -0.5 * l2, 0.0), diag_mat3(i2, 0.001, i2))
+            .expect("inertia2"),
+    );
+    Arc::new(ArticulatedModel::new(vec![link1, link2]).expect("model"))
+}
+
+/// Independent textbook Euler-Lagrange RK4 step for the conservative compound
+/// double pendulum (`m1=1.2, l1=0.5, m2=0.8, l2=0.4, g=9.80665`).
+fn analytic_double_pendulum_accel(q: [f64; 2], v: [f64; 2]) -> [f64; 2] {
+    let (m1, l1, lc1) = (1.2, 0.5, 0.25);
+    let i1 = m1 * l1 * l1 / 12.0;
+    let (m2, l2, lc2) = (0.8, 0.4, 0.20);
+    let i2 = m2 * l2 * l2 / 12.0;
+    let g = 9.80665;
+
+    let (q1, q2) = (q[0], q[1]);
+    let (v1, v2) = (v[0], v[1]);
+    let c2 = det::cos(q2);
+    let s2 = det::sin(q2);
+    let s1 = det::sin(q1);
+    let s12 = det::sin(q1 + q2);
+
+    let m11 = i1 + m1 * lc1 * lc1 + i2 + m2 * (l1 * l1 + lc2 * lc2 + 2.0 * l1 * lc2 * c2);
+    let m12 = i2 + m2 * (lc2 * lc2 + l1 * lc2 * c2);
+    let m22 = i2 + m2 * lc2 * lc2;
+
+    let h = -m2 * l1 * lc2 * s2;
+    let c_1 = h * v2 * (2.0 * v1 + v2);
+    let c_2 = -h * v1 * v1;
+    let g_1 = (m1 * lc1 + m2 * l1) * g * s1 + m2 * lc2 * g * s12;
+    let g_2 = m2 * lc2 * g * s12;
+
+    let rhs1 = -(c_1 + g_1);
+    let rhs2 = -(c_2 + g_2);
+    let det_m = m11 * m22 - m12 * m12;
+    [
+        (m22 * rhs1 - m12 * rhs2) / det_m,
+        (-m12 * rhs1 + m11 * rhs2) / det_m,
+    ]
+}
+
+fn analytic_double_pendulum_rk4(q: [f64; 2], v: [f64; 2], dt: f64) -> ([f64; 2], [f64; 2]) {
+    let a1 = analytic_double_pendulum_accel(q, v);
+    let q2 = [q[0] + 0.5 * dt * v[0], q[1] + 0.5 * dt * v[1]];
+    let v2 = [v[0] + 0.5 * dt * a1[0], v[1] + 0.5 * dt * a1[1]];
+    let a2 = analytic_double_pendulum_accel(q2, v2);
+    let q3 = [q[0] + 0.5 * dt * v2[0], q[1] + 0.5 * dt * v2[1]];
+    let v3 = [v[0] + 0.5 * dt * a2[0], v[1] + 0.5 * dt * a2[1]];
+    let a3 = analytic_double_pendulum_accel(q3, v3);
+    let q4 = [q[0] + dt * v3[0], q[1] + dt * v3[1]];
+    let v4 = [v[0] + dt * a3[0], v[1] + dt * a3[1]];
+    let a4 = analytic_double_pendulum_accel(q4, v4);
+    let qn = [
+        q[0] + (dt / 6.0) * (v[0] + 2.0 * v2[0] + 2.0 * v3[0] + v4[0]),
+        q[1] + (dt / 6.0) * (v[1] + 2.0 * v2[1] + 2.0 * v3[1] + v4[1]),
+    ];
+    let vn = [
+        v[0] + (dt / 6.0) * (a1[0] + 2.0 * a2[0] + 2.0 * a3[0] + a4[0]),
+        v[1] + (dt / 6.0) * (a1[1] + 2.0 * a2[1] + 2.0 * a3[1] + a4[1]),
+    ];
+    (qn, vn)
+}
+
+#[test]
+fn articulated_tree_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ArticulatedTreeComponent>();
+    assert_send_sync::<ArticulatedTreeState>();
+    assert_send_sync::<ArticulatedTreeConfig>();
+    assert_send_sync::<ArticulatedTreeError>();
+}
+
+#[test]
+fn component_conformance_and_partial_eq_ignores_scratch() {
+    let model = build_double_pendulum_model(0.35, 0.22, 4.0, 2.5, 0.1, -0.05, 0.04, 0.02);
+    let config = ArticulatedTreeConfig::default()
+        .with_gravity(Vec3::new(0.0, -9.80665, 0.0))
+        .with_aux_counts(2, 3);
+    let comp = ArticulatedTreeComponent::new(model, config).expect("component");
+
+    let mut state = ArticulatedTreeState::with_aux(
+        vec![0.45, -0.7],
+        vec![1.3, -2.1],
+        vec![true, false],
+        vec![0.25, -0.5, 1.0],
+    );
+    let unprepared_clone = state.clone();
+    state.prepare_for(&comp);
+    assert!(state.has_prepared_scratch());
+    assert!(!unprepared_clone.has_prepared_scratch());
+    assert_eq!(state, unprepared_clone, "PartialEq must ignore scratch");
+
+    let stale = ArticulatedTreeState::with_aux(
+        vec![-1.2, 0.9],
+        vec![-3.0, 4.2],
+        vec![false, true],
+        vec![9.0, 8.0, 7.0],
+    );
+    // Inputs: [joint_0_torque, joint_1_torque, heat_T_K]
+    let inputs = [1.5, -0.9, 300.0];
+    let case = Case {
+        state: &state,
+        stale: &stale,
+        dt_s: 0.005,
+        inputs: &inputs,
+    };
+
+    with_cx(101, |cx| {
+        check_component(&comp, &case, cx).expect("check_component passed");
+    });
+}
+
+#[test]
+fn port_tangent_matches_fd_and_exact_adjoint_including_wrenches_and_ball() {
+    // 1. Damped, sprung, armature-loaded double pendulum (dt = 0.01 s).
+    let model = build_double_pendulum_model(0.35, 0.22, 4.0, 2.5, 0.1, -0.05, 0.04, 0.02);
+    let config = ArticulatedTreeConfig::default().with_gravity(Vec3::new(0.0, -9.80665, 0.0));
+    let comp = ArticulatedTreeComponent::new(Arc::clone(&model), config).expect("comp");
+    let state = comp
+        .state_from(vec![0.45, -0.7], vec![1.3, -2.1])
+        .expect("state");
+    let stale = comp
+        .state_from(vec![-0.3, 0.2], vec![0.1, -0.4])
+        .expect("stale");
+    let inputs = [1.5, -0.9, 295.0];
+    let case = Case {
+        state: &state,
+        stale: &stale,
+        dt_s: 0.01,
+        inputs: &inputs,
+    };
+
+    with_cx(202, |cx| {
+        check_port_tangent(&comp, &case, 1.0e-7, 1.0e-9, cx)
+            .expect("double pendulum PortTangent conforms");
+    });
+
+    // 2. With external body-wrench power ports and 2 substeps.
+    let w_config = ArticulatedTreeConfig::default()
+        .with_gravity(Vec3::new(0.0, -9.80665, 0.0))
+        .with_body_wrench_ports(true)
+        .with_substeps(2);
+    let w_comp = ArticulatedTreeComponent::new(model, w_config).expect("w_comp");
+    // 2 joint + 2 * (3 torque + 3 force) + 1 heat = 15 inputs.
+    assert_eq!(w_comp.input_len(), 15);
+    let w_inputs = [
+        0.8, -0.6, // joint 0, joint 1
+        0.2, -0.1, 0.4, 1.1, -0.7, 0.3, // link 0 torque + force
+        -0.3, 0.2, -0.25, -0.5, 0.9, -0.4,  // link 1 torque + force
+        300.0, // heat sink temperature [K]
+    ];
+    let w_case = Case {
+        state: &state,
+        stale: &stale,
+        dt_s: 0.008,
+        inputs: &w_inputs,
+    };
+    with_cx(203, |cx| {
+        check_component(&w_comp, &w_case, cx).expect("body-wrench check_component passed");
+        check_port_tangent(&w_comp, &w_case, 1.0e-7, 1.0e-9, cx)
+            .expect("body-wrench PortTangent conforms");
+    });
+
+    // 3. Spherical 3-DoF Ball joint exercising RKMK4 SO(3) dexpinv tangent/adjoint.
+    let ball_joint = JointModel::ball()
+        .with_damping(0.15)
+        .expect("damping")
+        .with_stiffness(3.0)
+        .expect("stiffness")
+        .with_armature(0.02)
+        .expect("armature");
+    let ball_link = Link::new(
+        "pendulum_ball",
+        None,
+        Se3::identity(),
+        ball_joint,
+        SpatialInertia::new(1.5, Vec3::new(0.0, 0.0, -0.3), diag_mat3(0.08, 0.11, 0.05))
+            .expect("ball inertia"),
+    );
+    let ball_model = Arc::new(ArticulatedModel::new(vec![ball_link]).expect("ball model"));
+    let ball_comp = ArticulatedTreeComponent::new(
+        ball_model,
+        ArticulatedTreeConfig::default().with_gravity(Vec3::new(0.0, 0.0, -9.80665)),
+    )
+    .expect("ball comp");
+    let q0 = So3::exp(fs_ga::So3Tangent::new(Vec3::new(0.25, -0.35, 0.15))).expect("exp");
+    let q0_q = *q0.as_quat();
+    let b_state = ball_comp
+        .state_from(vec![q0_q.w, q0_q.x, q0_q.y, q0_q.z], vec![0.9, -1.2, 0.6])
+        .expect("b_state");
+    let b_stale = ball_comp.initial_state();
+    let b_inputs = [0.4, -0.5, 0.2, 293.15];
+    let b_case = Case {
+        state: &b_state,
+        stale: &b_stale,
+        dt_s: 0.01,
+        inputs: &b_inputs,
+    };
+    with_cx(204, |cx| {
+        check_component(&ball_comp, &b_case, cx).expect("ball check_component passed");
+        check_port_tangent(&ball_comp, &b_case, 1.0e-7, 1.0e-9, cx)
+            .expect("ball PortTangent conforms");
+    });
+}
+
+#[test]
+fn zero_alloc_warm_propose_with_damping_limits_and_wrenches() {
+    let lim = JointLimits::new(-1.0, 1.0, 100.0, 500.0).expect("limits");
+    let pol = JointLimitPolicy::unilateral(0.05, 0.0, 1.0e-3).expect("policy");
+    let z_axis = Vec3::new(0.0, 0.0, 1.0);
+    let j1 = JointModel::revolute(z_axis, Some(lim))
+        .expect("j1")
+        .with_limit_policy(pol)
+        .expect("pol")
+        .with_damping(0.3)
+        .expect("d")
+        .with_frictionloss(0.05)
+        .expect("fl")
+        .with_armature(0.03)
+        .expect("arm");
+    let j2 = JointModel::revolute(z_axis, Some(lim))
+        .expect("j2")
+        .with_limit_policy(pol)
+        .expect("pol")
+        .with_damping(0.2)
+        .expect("d")
+        .with_stiffness(2.0)
+        .expect("k");
+    let l1 = Link::new(
+        "upper",
+        None,
+        Se3::identity(),
+        j1,
+        SpatialInertia::new(1.0, Vec3::new(0.0, -0.25, 0.0), diag_mat3(0.02, 0.01, 0.02))
+            .expect("i1"),
+    );
+    let l2 = Link::new(
+        "lower",
+        Some(0),
+        Se3::from_parts(So3::identity(), Vec3::new(0.0, -0.5, 0.0)).expect("se3"),
+        j2,
+        SpatialInertia::new(0.7, Vec3::new(0.0, -0.2, 0.0), diag_mat3(0.01, 0.005, 0.01))
+            .expect("i2"),
+    );
+    let model = Arc::new(ArticulatedModel::new(vec![l1, l2]).expect("model"));
+    let comp = ArticulatedTreeComponent::new(
+        model,
+        ArticulatedTreeConfig::default()
+            .with_gravity(Vec3::new(0.0, -9.80665, 0.0))
+            .with_body_wrench_ports(true)
+            .with_substeps(2),
+    )
+    .expect("comp");
+
+    // Start inside unilateral stop cushion (`q1 = 0.98 > 1.0 - 0.05`).
+    let state = comp
+        .state_from(vec![0.98, -0.4], vec![0.5, -0.8])
+        .expect("state");
+    let stale = ArticulatedTreeState::new(vec![-0.1, 0.2], vec![0.0, 0.0]);
+    let inputs = [
+        0.5, -0.3, 0.1, 0.0, 0.2, 0.0, -0.4, 0.1, -0.1, 0.2, 0.0, 0.3, 0.1, -0.2, 300.0,
+    ];
+    let case = Case {
+        state: &state,
+        stale: &stale,
+        dt_s: 0.002,
+        inputs: &inputs,
+    };
+
+    with_cx(303, |cx| {
+        check_zero_alloc_propose(&comp, &case, 2, 50, allocations_of, cx)
+            .expect("warm propose performs strictly zero heap allocations");
+    });
+}
+
+#[test]
+fn compound_double_pendulum_matches_reference_rkmk4_and_conserves_energy_5s() {
+    let model = build_double_pendulum_model(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    // 5.0 s at dt = 0.001 s with 4 RKMK4 substeps (effective h = 2.5e-4 s).
+    let comp = ArticulatedTreeComponent::new(
+        model,
+        ArticulatedTreeConfig::default()
+            .with_gravity(Vec3::new(0.0, -9.80665, 0.0))
+            .with_substeps(4),
+    )
+    .expect("comp");
+
+    let mut cur = comp
+        .state_from(vec![0.6, -0.4], vec![0.0, 0.0])
+        .expect("init");
+    let mut next = comp.initial_state();
+    let mut outputs = vec![0.0; comp.output_len()];
+    let inputs = [0.0, 0.0, 293.15];
+
+    let e0 = comp.stored_energy_j(&cur).expect("e0");
+    let mut ref_q = [0.6, -0.4];
+    let mut ref_v = [0.0, 0.0];
+    let mut max_energy_drift = 0.0_f64;
+    let mut max_pos_diff = 0.0_f64;
+    let mut sum_numerical_loss = 0.0_f64;
+
+    let dt = 0.001;
+    let h = dt / 4.0;
+    let steps = 5_000;
+
+    with_cx(404, |cx| {
+        for _ in 0..steps {
+            let Proposal::Step(receipt) = comp
+                .propose(&cur, dt, &inputs, &mut next, &mut outputs, cx)
+                .expect("step")
+            else {
+                panic!("unexpected Shorten");
+            };
+            assert_eq!(receipt.dissipated_j, 0.0);
+            assert_eq!(receipt.entropy_generated_j_per_k, 0.0);
+            sum_numerical_loss += receipt.numerical_loss_j;
+            core::mem::swap(&mut cur, &mut next);
+
+            for _ in 0..4 {
+                (ref_q, ref_v) = analytic_double_pendulum_rk4(ref_q, ref_v, h);
+            }
+            let e = comp.stored_energy_j(&cur).expect("energy");
+            max_energy_drift = max_energy_drift.max((e - e0).abs());
+            max_pos_diff = max_pos_diff
+                .max((cur.qpos[0] - ref_q[0]).abs())
+                .max((cur.qpos[1] - ref_q[1]).abs());
+        }
+    });
+
+    assert!(
+        max_energy_drift <= 1.0e-12,
+        "5 s energy residual {max_energy_drift:.3e} J exceeded 1e-12 J"
+    );
+    assert!(
+        sum_numerical_loss.abs() <= 1.0e-12,
+        "cumulative numerical_loss_j {sum_numerical_loss:.3e} J exceeded 1e-12 J"
+    );
+    assert!(
+        max_pos_diff <= 1.0e-12,
+        "5 s trajectory diverged from reference Euler-Lagrange RK4 by {max_pos_diff:.3e} rad"
+    );
+    // Independent IEEE-754 Python oracle cross-check at t = 5.0 s:
+    assert!((cur.qpos[0] - 0.056_428_111_264_060).abs() <= 1.0e-11);
+    assert!((cur.qpos[1] - 0.662_163_084_842_425).abs() <= 1.0e-11);
+}
+
+/// Closed-form convergence-order oracle backing the row in
+/// `data/validation/component_oracles.json` (`expected_order = 4.0`,
+/// `observed_order = 3.995222`, `tolerance = 0.2`).
+#[test]
+fn harmonic_torsional_pendulum_rkmk4_temporal_order_oracle() {
+    let i_body = 0.25;
+    let armature = 0.05;
+    let i_eff = i_body + armature;
+    let stiffness = 12.0;
+    let omega = det::sqrt(stiffness / i_eff);
+    let horizon = 1.0;
+    let q_init = 0.7;
+    let v_init = -0.3;
+    let q_exact = q_init * det::cos(omega * horizon) + (v_init / omega) * det::sin(omega * horizon);
+    let v_exact = -q_init * omega * det::sin(omega * horizon) + v_init * det::cos(omega * horizon);
+
+    let joint = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+        .expect("joint")
+        .with_stiffness(stiffness)
+        .expect("stiffness")
+        .with_armature(armature)
+        .expect("armature");
+    let link = Link::new(
+        "rotor",
+        None,
+        Se3::identity(),
+        joint,
+        SpatialInertia::new(1.0, Vec3::new(0.0, 0.0, 0.0), diag_mat3(0.2, 0.2, i_body))
+            .expect("inertia"),
+    );
+    let model = Arc::new(ArticulatedModel::new(vec![link]).expect("model"));
+    let comp =
+        ArticulatedTreeComponent::new(model, ArticulatedTreeConfig::default()).expect("comp");
+
+    let ns = [20usize, 40, 80, 160];
+    let mut errors = [0.0_f64; 4];
+    with_cx(505, |cx| {
+        for (slot, &n) in ns.iter().enumerate() {
+            let dt = horizon / (n as f64);
+            let mut cur = comp.state_from(vec![q_init], vec![v_init]).expect("init");
+            let mut next = comp.initial_state();
+            let mut outputs = vec![0.0; comp.output_len()];
+            let inputs = [0.0, 300.0];
+            for _ in 0..n {
+                let _ = comp
+                    .propose(&cur, dt, &inputs, &mut next, &mut outputs, cx)
+                    .expect("step");
+                core::mem::swap(&mut cur, &mut next);
+            }
+            let dq = cur.qpos[0] - q_exact;
+            let dv = cur.qvel[0] - v_exact;
+            errors[slot] = det::sqrt(dq * dq + dv * dv);
+        }
+    });
+
+    let mut sum_order = 0.0;
+    for i in 0..3 {
+        let p = (errors[i] / errors[i + 1]).log2();
+        assert!(
+            (p - 4.0).abs() <= 0.05,
+            "step pair {i} order {p:.6} outside [3.95, 4.05]"
+        );
+        sum_order += p;
+    }
+    let observed = sum_order / 3.0;
+    assert!(
+        (observed - 4.0).abs() <= 0.2,
+        "observed order {observed:.6} outside tolerance 0.2 of 4.0"
+    );
+}
+
+#[test]
+fn state_charter_roundtrip_corruption_refusal_and_identity_sensitivity() {
+    let base_model = build_double_pendulum_model(0.2, 0.1, 1.5, 0.0, 0.0, 0.0, 0.05, 0.01);
+    let base_cfg = ArticulatedTreeConfig::default()
+        .with_gravity(Vec3::new(0.0, -9.80665, 0.0))
+        .with_aux_counts(2, 2);
+    let comp = ArticulatedTreeComponent::new(Arc::clone(&base_model), base_cfg).expect("comp");
+
+    let charter = ArticulatedTreeComponent::STATE_CHARTER.expect("STATE_CHARTER declared");
+    assert_eq!(charter.codec_version, 1);
+
+    let orig = ArticulatedTreeState::with_aux(
+        vec![0.33, -0.77],
+        vec![-1.15, 2.45],
+        vec![true, false],
+        vec![0.125, -0.875],
+    );
+    let mut words = Vec::new();
+    assert!(comp.encode_state(&orig, &mut words));
+    let decoded = comp.decode_state(&words).expect("decode succeeds");
+    assert_eq!(decoded, orig);
+    // Exact IEEE-754 bitwise continuation after decode.
+    with_cx(606, |cx| {
+        let inputs = [0.6, -0.4, 300.0];
+        let (mut a, mut b) = (comp.initial_state(), comp.initial_state());
+        let (mut out_a, mut out_b) = (vec![0.0; comp.output_len()], vec![0.0; comp.output_len()]);
+        let _ = comp
+            .propose(&orig, 0.002, &inputs, &mut a, &mut out_a, cx)
+            .unwrap();
+        let _ = comp
+            .propose(&decoded, 0.002, &inputs, &mut b, &mut out_b, cx)
+            .unwrap();
+        assert_eq!(a.qpos[0].to_bits(), b.qpos[0].to_bits());
+        assert_eq!(a.qpos[1].to_bits(), b.qpos[1].to_bits());
+        assert_eq!(a.qvel[0].to_bits(), b.qvel[0].to_bits());
+        assert_eq!(a.qvel[1].to_bits(), b.qvel[1].to_bits());
+    });
+
+    // Corruption refusals: truncated, trailing word, invalid bool word, NaN.
+    assert!(comp.decode_state(&words[..words.len() - 1]).is_none());
+    let mut trailing = words.clone();
+    trailing.push(0);
+    assert!(comp.decode_state(&trailing).is_none());
+    let mut bad_bool = words.clone();
+    bad_bool[4 + 2 + 2] = 2;
+    assert!(comp.decode_state(&bad_bool).is_none());
+    let mut bad_nan = words.clone();
+    bad_nan[4] = f64::NAN.to_bits();
+    assert!(comp.decode_state(&bad_nan).is_none());
+
+    // Identity words must change on armature, damping, gravity, or base mutations.
+    let mut id_base = Vec::new();
+    comp.identity_words(&mut id_base);
+
+    let arm_model = build_double_pendulum_model(0.2, 0.1, 1.5, 0.0, 0.0, 0.0, 0.06, 0.01);
+    let comp_arm = ArticulatedTreeComponent::new(arm_model, base_cfg).expect("comp_arm");
+    let mut id_arm = Vec::new();
+    comp_arm.identity_words(&mut id_arm);
+    assert_ne!(
+        id_base, id_arm,
+        "armature mutation must alter identity_words"
+    );
+
+    let comp_grav = ArticulatedTreeComponent::new(
+        Arc::clone(&base_model),
+        base_cfg.with_gravity(Vec3::new(0.0, -3.721, 0.0)),
+    )
+    .expect("comp_grav");
+    let mut id_grav = Vec::new();
+    comp_grav.identity_words(&mut id_grav);
+    assert_ne!(
+        id_base, id_grav,
+        "gravity mutation must alter identity_words"
+    );
+
+    let shifted_base = BaseState {
+        world_from_base: Se3::identity(),
+        twist_body: Twist::new(Vec3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.0, 0.0)),
+        acceleration_body: Twist::zero(),
+    };
+    let comp_moved = ArticulatedTreeComponent::new(base_model, base_cfg.with_base(shifted_base))
+        .expect("comp_moved");
+    let mut id_moved = Vec::new();
+    comp_moved.identity_words(&mut id_moved);
+    assert_ne!(
+        id_base, id_moved,
+        "base twist mutation must alter identity_words"
+    );
+}
+
+#[test]
+fn damped_and_friction_tree_emits_heat_and_positive_entropy() {
+    let model = build_double_pendulum_model(0.4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let comp = ArticulatedTreeComponent::new(
+        model,
+        ArticulatedTreeConfig::default().with_gravity(Vec3::new(0.0, -9.80665, 0.0)),
+    )
+    .expect("comp");
+    let state = comp
+        .state_from(vec![0.5, -0.3], vec![2.0, -1.5])
+        .expect("state");
+    let mut next = comp.initial_state();
+    let mut outputs = vec![0.0; comp.output_len()];
+    let t_k = 300.0;
+    let dt = 0.002;
+    let inputs = [0.0, 0.0, t_k];
+
+    with_cx(707, |cx| {
+        let Proposal::Step(receipt) = comp
+            .propose(&state, dt, &inputs, &mut next, &mut outputs, cx)
+            .expect("step")
+        else {
+            panic!("unexpected Shorten");
+        };
+        assert!(receipt.dissipated_j > 0.0, "dissipation must be positive");
+        assert_eq!(comp.heat_port_index(), 2);
+        let heat_q_dot = outputs[2];
+        assert!(heat_q_dot < 0.0, "heat must leave through the heat port");
+        assert!((heat_q_dot * dt + receipt.dissipated_j).abs() <= 1.0e-15);
+        assert!((receipt.entropy_generated_j_per_k - receipt.dissipated_j / t_k).abs() <= 1.0e-15);
+        assert!(receipt.stored_change_j < 0.0, "mechanical energy decreases");
+    });
+}

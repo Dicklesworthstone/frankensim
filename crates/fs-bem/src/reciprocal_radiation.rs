@@ -26,7 +26,7 @@
 //! a passive discrete load is not an acoustic-accuracy or real-time certificate.
 use crate::helmholtz::{HelmholtzError,Medium,MIN_PANELS_PER_WAVELENGTH,MAX_RADIATION_FIELDS_PER_BATCH};
 use crate::panel3d::SpherePanels;
-use fs_la::eigen_complex::{LuComplexError, lu_complex_with_cancel};
+use fs_la::eigen_complex::{LuComplex, LuComplexError, lu_complex_with_cancel};
 use fs_math::{c64::C64,det};
 use core::f64::consts::{PI,TAU};
 mod geometry;
@@ -44,6 +44,8 @@ mod frequencies;
 pub(crate) use frequencies::{on_frequency_workers, reciprocal_frequency_workers};
 mod gram;
 mod receivers;
+mod refinement;
+mod static_pairs;
 pub use receivers::{ReceiverGeometry,PreparedReceivers};
 
 /// Largest admitted P1 vertex plus P0 panel count. It also bounds each
@@ -62,7 +64,7 @@ pub const MAX_ANGULAR_REFINEMENT:u32=3;
 pub struct Budget {
     /// P1 vertices plus P0 panels, at most [`MAX_RECIPROCAL_UNKNOWNS`].
     pub maximum_unknowns:usize,
-    /// Retained geometry/static moments, not allocator overhead or per-solve LU.
+    /// Retained geometry and static moments, excluding bounded worker rows and LU.
     pub maximum_cache_bytes:usize,
     /// Conservative scalar-work units for ONE frequency including its batch.
     /// Not measured flops, wall time, or a cumulative sweep budget.
@@ -82,6 +84,18 @@ pub struct Prepared<'s> {
 /// Admitted reciprocal geometry and workspace, before static pair integration.
 /// The inner boundary becomes available to solvers only through `build`.
 pub(crate) struct ReciprocalPreparation<'s>(Prepared<'s>);
+
+/// One assembled operator and factor, shared by all original and corrected
+/// right-hand sides at the same frequency.
+struct FactoredFrequency<'p, 's> {
+    owner: &'p Prepared<'s>,
+    k: f64,
+    medium: Medium,
+    omega_rho: f64,
+    matrix: Vec<C64>,
+    waves: Vec<Wave>,
+    lu: LuComplex,
+}
 
 fn bad(what:&'static str)->HelmholtzError {HelmholtzError::BadParameter{what}}
 fn finite(v:C64)->bool {v.re.is_finite() && v.im.is_finite()}
@@ -104,13 +118,22 @@ fn add_upper_real(h: &mut [C64], n: usize, i: usize, j: usize, value: f64) {
 
 type RegularPair = (Pair, [f64; 3], [f64; 3]);
 
+fn quadrature_distance(displacement: Point) -> f64 {
+    let squared = dot(displacement, displacement);
+    if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        norm(displacement)
+    }
+}
+
 fn integrate_regular_pair(a: &Facet, b: &Facet, k: f64, same: bool, mut pair: Pair) -> RegularPair {
     let mut kij = [0.0; 3];
     let mut kji = [0.0; 3];
     for x in &a.samples {
         for y in &b.samples {
             let d = sub(x.point, y.point);
-            let r = norm(d);
+            let r = quadrature_distance(d);
             let weight = x.weight * y.weight;
             let (g, derivative) = regular_real(k, r);
             pair.single += weight * g;
@@ -198,28 +221,9 @@ impl<'s> ReciprocalPreparation<'s> {
 
     pub(crate) fn build(self, mut cancelled: impl FnMut() -> bool) -> Result<Prepared<'s>, HelmholtzError> {
         let mut out = self.0;
-        let nf = out.facets.len();
-        let vertices = out.vertices;
-        let pair_count = nf * (nf + 1) / 2;
-        let mut pairs=Vec::new();pairs.try_reserve_exact(pair_count).map_err(|_|
-            HelmholtzError::AllocationFailed{what:"reciprocal static triangle pairs"})?;
-        let mut k0=zeroed(nf*vertices,0.0)?;
-        for i in 0..nf {
-            for a in out.facets[i].ids {k0[i*vertices+a]-=out.facets[i].area/6.0;}
-            for j in i..nf {
-                poll(&mut cancelled)?;
-                let (pair,forward,back)=pair(&out.facets[i],&out.facets[j],i==j);
-                if !pair.single.is_finite() || pair.shape.iter().flatten().chain(&forward).chain(&back).any(|v|!v.is_finite()) {
-                    return Err(bad("nonfinite reciprocal static triangle moments"));
-                }
-                for a in 0..3 {
-                    k0[i*vertices+out.facets[j].ids[a]]+=forward[a];
-                    if i!=j {k0[j*vertices+out.facets[i].ids[a]]+=back[a];}
-                }
-                pairs.push(pair);
-            }
-        }
-        out.pairs=pairs;out.k0=k0;poll(&mut cancelled)?;Ok(out)
+        (out.pairs, out.k0) = static_pairs::assemble(&out.facets, out.vertices, &mut cancelled)?;
+        poll(&mut cancelled)?;
+        Ok(out)
     }
 }
 
@@ -386,7 +390,16 @@ impl<'s> Prepared<'s> {
     /// or failed backward-residual/physical outgoing-flux balance checks.
     pub fn solve_batch<'p>(&'p self,k:f64,medium:Medium,fields:&[&[C64]],
         mut cancelled:impl FnMut()->bool)->Result<Vec<Solution<'p,'s>>,HelmholtzError> {
-        poll(&mut cancelled)?;self.admit_work(fields.len())?;
+        let frequency = self.factor_frequency(k, medium, fields, &mut cancelled)?;
+        frequency.solve_fields(fields, &mut cancelled)
+    }
+
+    fn factor_frequency(
+        &self, k: f64, medium: Medium, fields: &[&[C64]],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<FactoredFrequency<'_, 's>, HelmholtzError> {
+        poll(&mut cancelled)?;
+        self.admit_work(fields.len())?;
         if !k.is_finite() || k<=0.0 || k>self.highest_k
             || !medium.density.is_finite() || medium.density<=0.0
             || !medium.sound_speed.is_finite() || medium.sound_speed<=0.0
@@ -408,67 +421,148 @@ impl<'s> Prepared<'s> {
         }
         let lu=lu_complex_with_cancel(&h,n,&mut cancelled).map_err(lu_error)?;
         poll(&mut cancelled)?;
-        let mut output=Vec::with_capacity(fields.len());
-        for &velocity in fields {
-            poll(&mut cancelled)?;
-            let mut rhs=zeroed(n,C64::ZERO)?;
-            for (f,&v) in self.facets.iter().zip(velocity) {
-                for a in f.ids {rhs[a]=rhs[a]+v*C64::new(0.0,omega_rho*f.area/3.0);}
-            }
-            let mut x=rhs.clone();
-            lu.solve_with_cancel(&mut x,&mut cancelled).map_err(lu_error)?;
-            if x.iter().any(|v|!finite(*v)) {return Err(bad("nonfinite reciprocal LU solution"));}
-            let mut residual=0.0_f64;let mut denominator=0.0_f64;
-            for i in 0..n {
-                poll(&mut cancelled)?;
-                let mut value=C64::ZERO;let mut scale=rhs[i].abs();
-                for j in 0..n {value=value+h[i*n+j]*x[j];scale+=h[i*n+j].abs()*x[j].abs();}
-                residual=residual.max((value-rhs[i]).abs());denominator=denominator.max(scale);
-            }
-            let backward_residual=residual/denominator.max(f64::MIN_POSITIVE);
-            if !backward_residual.is_finite() || backward_residual>1e-10 {return Err(bad("reciprocal LU backward residual"));}
-            for value in &mut x[nv..] {*value=value.scale(1.0/self.length);}
-            let pressure:Vec<_>=self.facets.iter().map(|f|
-                (x[f.ids[0]]+x[f.ids[1]]+x[f.ids[2]]).scale(1.0/3.0)).collect();
-            let mut surface_power=C64::ZERO;let mut apparent=0.0;
-            for ((p,v),f) in pressure.iter().zip(velocity).zip(&self.facets) {
-                surface_power=surface_power+*p*v.conj().scale(0.5*f.area);
-                apparent+=0.5*f.area*p.abs()*v.abs();
-            }
-            let mut outgoing=0.0;
-            for wave in &waves {
-                poll(&mut cancelled)?;
-                let mut forward=C64::ZERO;let mut opposite=C64::ZERO;
-                for (a,c) in wave.coefficients.iter().zip(&x) {
-                    forward=forward+*a * *c;opposite=opposite+a.conj() * *c;
-                }
-                outgoing+=wave.weight*(forward.abs().powi(2)+opposite.abs().powi(2))
-                    /(32.0*PI*PI*medium.density*medium.sound_speed);
-            }
-            let flux_balance=(surface_power.re-outgoing).abs()/apparent.max(outgoing).max(f64::MIN_POSITIVE);
-            if !finite(surface_power) || !outgoing.is_finite() || !flux_balance.is_finite() || flux_balance>1e-8 {
-                return Err(bad("reciprocal surface work and outgoing flux disagree"));
-            }
-            output.push(Solution {owner:self,k,medium,pressure,velocity:velocity.to_vec(),coefficients:x,
-                surface_power,outgoing_power_w:outgoing,flux_balance,backward_residual,
-                panels_per_wavelength:self.ppw_at_highest*self.highest_k/k});
-        }
-        poll(&mut cancelled)?;Ok(output)
+        Ok(FactoredFrequency { owner: self, k, medium, omega_rho, matrix: h, waves, lu })
     }
 }
 
-// Real Helmholtz remainders after analytic Laplace subtraction. The limits at
-// a coincident quadrature node are finite; coplanar double layers are zero.
-fn regular_real(k:f64,r:f64)->(f64,f64) {
-    if r==0.0 {return (0.0,0.0);}
-    let z=k*r;let sine=det::sin(0.5*z);
-    let numerator=if z.abs()<1e-3 {
-        let z2=z*z;z2*(0.5+z2*(-0.125+z2/144.0))
+impl<'p, 's> FactoredFrequency<'p, 's> {
+    fn solve_fields(
+        &self,
+        fields: &[&[C64]],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Vec<Solution<'p, 's>>, HelmholtzError> {
+        let mut output = Vec::with_capacity(fields.len());
+        for &velocity in fields {
+            output.push(self.solve_field(velocity, false, &mut *cancelled)?);
+        }
+        poll(cancelled)?;
+        Ok(output)
+    }
+
+    fn solve_field(
+        &self,
+        velocity: &[C64],
+        refine: bool,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Solution<'p, 's>, HelmholtzError> {
+        poll(&mut cancelled)?;
+        let owner = self.owner;
+        let n = owner.unknowns();
+        let medium = self.medium;
+        let mut rhs = zeroed(n, C64::ZERO)?;
+        for (f, &v) in owner.facets.iter().zip(velocity) {
+            for a in f.ids {
+                rhs[a] = rhs[a] + v * C64::new(0.0, self.omega_rho * f.area / 3.0);
+            }
+        }
+        let mut x = rhs.clone();
+        self.lu.solve_with_cancel(&mut x, &mut cancelled).map_err(lu_error)?;
+        if x.iter().any(|&value| !finite(value)) {
+            return Err(bad("nonfinite reciprocal LU solution"));
+        }
+        if refine {
+            let mut correction = zeroed(n, C64::ZERO)?;
+            for ((out, &b), row) in correction.iter_mut().zip(&rhs).zip(self.matrix.chunks_exact(n)) {
+                poll(&mut cancelled)?;
+                *out = refinement::residual_row(b, row, &x);
+                if !finite(*out) {
+                    return Err(bad("nonfinite reciprocal refinement residual"));
+                }
+            }
+            self.lu.solve_with_cancel(&mut correction, &mut cancelled).map_err(lu_error)?;
+            for (value, step) in x.iter_mut().zip(correction) {
+                *value = *value + step;
+                if !finite(*value) {
+                    return Err(bad("nonfinite reciprocal refined solution"));
+                }
+            }
+        }
+        // The solved coefficients are fixed throughout the row audit.
+        let mut solution_magnitudes = zeroed(n, 0.0)?;
+        for (magnitude, &coefficient) in solution_magnitudes.iter_mut().zip(&x) {
+            *magnitude = coefficient.abs();
+        }
+        let mut residual = 0.0_f64;
+        let mut denominator = 0.0_f64;
+        for (&b, row) in rhs.iter().zip(self.matrix.chunks_exact(n)) {
+            poll(&mut cancelled)?;
+            let mut value = C64::ZERO;
+            let mut scale = b.abs();
+            for ((&a, &x), &magnitude) in row.iter().zip(&x).zip(&solution_magnitudes) {
+                value = value + a * x;
+                scale += a.abs() * magnitude;
+            }
+            residual = residual.max((value - b).abs());
+            denominator = denominator.max(scale);
+        }
+        let backward_residual = residual / denominator.max(f64::MIN_POSITIVE);
+        if !backward_residual.is_finite() || backward_residual > 1e-10 {
+            return Err(bad("reciprocal LU backward residual"));
+        }
+        for value in &mut x[owner.vertices..] {
+            *value = value.scale(1.0 / owner.length);
+        }
+        let pressure: Vec<_> = owner.facets.iter().map(|f| {
+            (x[f.ids[0]] + x[f.ids[1]] + x[f.ids[2]]).scale(1.0 / 3.0)
+        }).collect();
+        let mut surface_power = C64::ZERO;
+        let mut apparent = 0.0;
+        for ((p, v), f) in pressure.iter().zip(velocity).zip(&owner.facets) {
+            surface_power = surface_power + *p * v.conj().scale(0.5 * f.area);
+            apparent += 0.5 * f.area * p.abs() * v.abs();
+        }
+        let mut outgoing = 0.0;
+        for wave in &self.waves {
+            poll(&mut cancelled)?;
+            let mut forward = C64::ZERO;
+            let mut opposite = C64::ZERO;
+            for (a, c) in wave.coefficients.iter().zip(&x) {
+                forward = forward + *a * *c;
+                opposite = opposite + a.conj() * *c;
+            }
+            outgoing += wave.weight * (forward.abs().powi(2) + opposite.abs().powi(2))
+                / (32.0 * PI * PI * medium.density * medium.sound_speed);
+        }
+        let flux_balance = (surface_power.re - outgoing).abs()
+            / apparent.max(outgoing).max(f64::MIN_POSITIVE);
+        if !finite(surface_power) || !outgoing.is_finite() || !flux_balance.is_finite() || flux_balance > 1e-8 {
+            return Err(bad("reciprocal surface work and outgoing flux disagree"));
+        }
+        Ok(Solution {
+            owner,
+            k: self.k,
+            medium,
+            pressure,
+            velocity: velocity.to_vec(),
+            coefficients: x,
+            surface_power,
+            outgoing_power_w: outgoing,
+            flux_balance,
+            backward_residual,
+            panels_per_wavelength: owner.ppw_at_highest * owner.highest_k / self.k,
+        })
+    }
+}
+
+// Real Helmholtz remainders after analytic Laplace subtraction. Coincident
+// quadrature nodes use the zero single-layer limit and coplanar double layer.
+fn regular_real(k: f64, r: f64) -> (f64, f64) {
+    if r == 0.0 {
+        return (0.0, 0.0);
+    }
+    let z = k * r;
+    let (sine, cosine) = det::sin_cos(0.5 * z);
+    let numerator = if z.abs() < 1e-3 {
+        let z2 = z * z;
+        z2 * (0.5 + z2 * (-0.125 + z2 / 144.0))
     } else {
-        let (sin_z, cos_z) = det::sin_cos(z);
-        cos_z + z * sin_z - 1.0
+        // cos(z) + z*sin(z) - 1 without subtracting nearly equal cosines.
+        2.0 * sine * (z * cosine - sine)
     };
-    (-2.0*sine*sine/(4.0*PI*r),numerator/(4.0*PI*r*r*r))
+    (
+        -2.0 * sine * sine / (4.0 * PI * r),
+        numerator / (4.0 * PI * r * r * r),
+    )
 }
 struct Wave {weight:f64,coefficients:Vec<C64>}
 impl Prepared<'_> {
@@ -509,13 +603,40 @@ const GRAM_TILE:usize=64;
 /// The lower triangle is mirrored once at the end. Polls once per tile.
 fn add_gram(h:&mut [C64],n:usize,k:f64,waves:&[Wave],cancelled:&mut impl FnMut()->bool)->Result<(),HelmholtzError> {
     let scales:Vec<f64>=waves.iter().map(|wave|k*wave.weight/(8.0*PI*PI)).collect(); // antipodal pairs
-    for i0 in (0..n).step_by(GRAM_TILE) {
-        let i1=(i0+GRAM_TILE).min(n);
-        for j0 in (i0..n).step_by(GRAM_TILE) {
-            poll(cancelled)?;
-            let j1=(j0+GRAM_TILE).min(n);
-            let rows = &mut h[i0 * n..i1 * n];
-            gram::accumulate_tile(rows, n, i0, j0..j1, waves, &scales);
+    let accumulate_band = |rows: &mut [C64], first_row, cancelled: &mut dyn FnMut() -> bool| {
+        for j0 in (first_row..n).step_by(GRAM_TILE) {
+            if cancelled() {
+                return Err(HelmholtzError::Cancelled);
+            }
+            let j1 = (j0 + GRAM_TILE).min(n);
+            gram::accumulate_tile(rows, n, first_row, j0..j1, waves, &scales);
+        }
+        Ok(())
+    };
+    let bands = n.div_ceil(GRAM_TILE);
+    let workers = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        crate::helmholtz::dense_workers().min(bands).min(32)
+    };
+    if workers <= 1 {
+        for i0 in (0..n).step_by(GRAM_TILE) {
+            let i1 = (i0 + GRAM_TILE).min(n);
+            accumulate_band(&mut h[i0 * n..i1 * n], i0, cancelled)?;
+        }
+    } else {
+        // A worker gets a disjoint band directly in the matrix. The early
+        // bands have more upper entries, so let workers take the next band
+        // as they finish. Each band takes its lock only once.
+        let rows: Vec<_> = h.chunks_mut(n * GRAM_TILE).map(std::sync::Mutex::new).collect();
+        let accumulate = |band: usize, cancelled: &mut dyn FnMut() -> bool| {
+            let mut entries = rows[band]
+                .lock()
+                .map_err(|_| bad("poisoned reciprocal Gram row band"))?;
+            accumulate_band(&mut entries, band * GRAM_TILE, cancelled)
+        };
+        for result in frequencies::on_ordered_workers(bands, workers, cancelled, &accumulate)? {
+            result?;
         }
     }
     for i in 0..n {

@@ -102,6 +102,13 @@ pub struct EllipticFrictionalContactResult {
 pub enum EllipticFrictionalContactError {
     Configuration(FrictionalContactError),
     Invalid(&'static str),
+    /// Supplied contact count exceeds the caller's `maximum_contacts` budget.
+    ContactBudgetExceeded {
+        /// Supplied contact count.
+        demand: usize,
+        /// Caller-declared `maximum_contacts` ceiling.
+        budget: usize,
+    },
     /// The ORIGINAL physical mobility failed admission before a singular map.
     OriginalMobility(FrictionalContactError),
     /// Candidate impulses or determinacy diagnostics inside error use q/v';
@@ -262,9 +269,13 @@ pub fn solve_elliptic_frictional_contacts(
     use EllipticFrictionalContactError as E;
     poll(&mut cancelled)?;
     super::validate_config(config).map_err(E::Configuration)?;
+    let effective = config.effective_tolerances().map_err(E::Configuration)?;
     let n = contacts.len();
     if n > config.maximum_contacts {
-        return Err(E::Invalid("bounded contact count required"));
+        return Err(E::ContactBudgetExceeded {
+            demand: n,
+            budget: config.maximum_contacts,
+        });
     }
     let d = 3 * n;
     if delassus.len() != d * d || delassus.iter().any(|v| !v.is_finite()) {
@@ -428,19 +439,20 @@ pub fn solve_elliptic_frictional_contacts(
         checked((work - Dd::from_f64(transformed.relative_work)).to_f64())?;
     let work = checked(work.to_f64())?;
     let work_scale = checked(work_scale.to_f64())?;
-    let work_allowance = checked(config.energy_tolerance + 128.0 * f64::EPSILON * work_scale)?;
-    if residuals.normal_impulse_violation > config.impulse_tolerance
+    let work_allowance =
+        checked(effective.energy_tolerance + 128.0 * f64::EPSILON * work_scale)?;
+    if residuals.normal_impulse_violation > effective.impulse_tolerance
         || residuals.normal_velocity_violation > config.velocity_tolerance
-        || residuals.normal_complementarity > config.complementarity_tolerance
-        || residuals.ellipse_impulse_violation > config.impulse_tolerance
-        || residuals.sliding_impulse_residual > config.impulse_tolerance
-        || residuals.tangential_duality_gap > config.complementarity_tolerance
+        || residuals.normal_complementarity > effective.complementarity_tolerance
+        || residuals.ellipse_impulse_violation > effective.impulse_tolerance
+        || residuals.sliding_impulse_residual > effective.impulse_tolerance
+        || residuals.tangential_duality_gap > effective.complementarity_tolerance
         || residuals.maximum_velocity_residual_m_s > config.velocity_tolerance
         || residuals.coordinate_work_residual_j.abs() > work_allowance
     {
         return Err(E::ResidualNotSatisfied(residuals));
     }
-    let allowed = checked(config.energy_tolerance + 64.0 * f64::EPSILON * work_scale)?;
+    let allowed = checked(effective.energy_tolerance + 64.0 * f64::EPSILON * work_scale)?;
     if work > allowed {
         return Err(E::EnergyIncrease { work, allowed });
     }
@@ -496,8 +508,14 @@ fn admit_original_mobility(
         Err(
             error @ (SpdOrthantError::NotPositiveDefinite { .. }
             | SpdOrthantError::Degenerate { .. }),
-        ) if d <= MAX_RANGE_VARIABLES => {
-            match super::range::admit(&matrix, d, config.matrix, cancelled) {
+        ) if d <= config.maximum_range_variables => {
+            match super::range::admit(
+                &matrix,
+                d,
+                config.matrix,
+                config.maximum_range_variables,
+                cancelled,
+            ) {
                 Ok(Some(_)) => Ok(()),
                 Ok(None) => Err(E::OriginalMobility(
                     FrictionalContactError::MobilityNotAdmitted(error),
@@ -643,4 +661,334 @@ fn poll(cancel: &mut impl FnMut() -> bool) -> Result<(), EllipticFrictionalConta
     } else {
         Ok(())
     }
+}
+
+// ============================================================================
+// Deterministic FMA-off 4-wide SIMD batch elliptic friction cone evaluation
+// for condim = 3, 4, 6 (bead frankensim-mujoco-robotics-k6d9k.33).
+// ============================================================================
+
+/// Contact friction cone dimension (`condim` in `{3, 4, 6}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EllipticConeDim {
+    /// Normal + 2 sliding tangents (`[n, t1, t2]`).
+    Dim3 = 3,
+    /// Normal + 2 sliding tangents + torsional spin (`[n, t1, t2, spin]`).
+    Dim4 = 4,
+    /// Normal + 2 sliding + torsional spin + 2 rolling (`[n, t1, t2, spin, r1, r2]`).
+    Dim6 = 6,
+}
+
+impl EllipticConeDim {
+    /// Number of tangential friction components (`dim - 1`).
+    #[inline]
+    #[must_use]
+    pub const fn tangent_count(self) -> usize {
+        (self as usize) - 1
+    }
+}
+
+/// Primal-dual second-order friction cone zone for one contact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EllipticConeZone {
+    /// Strictly inside or on the primal cone (`r <= f_n`, `f_n >= 0`).
+    BottomPrimal,
+    /// On the lateral quadratic cone boundary (`-r < f_n < r`).
+    Quadratic,
+    /// Inside or on the polar (detached) cone (`f_n <= -r`).
+    TopDual,
+}
+
+/// Refusal returned by [`evaluate_elliptic_cones_batch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EllipticConeBatchError {
+    /// `forces.len() != mu.len()`.
+    LengthMismatch {
+        /// Supplied force count.
+        forces: usize,
+        /// Supplied friction coefficient row count.
+        mu: usize,
+    },
+    /// A force or friction coefficient was `NaN` or infinite.
+    NonFinite {
+        /// First offending contact index.
+        index: usize,
+    },
+    /// A friction coefficient was strictly negative.
+    NegativeFriction {
+        /// First offending contact index.
+        index: usize,
+        /// Tangential axis index (`0..dim - 1`).
+        axis: usize,
+    },
+}
+
+impl core::fmt::Display for EllipticConeBatchError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::LengthMismatch { forces, mu } => {
+                write!(
+                    f,
+                    "elliptic cone batch length mismatch: forces={forces}, mu={mu}"
+                )
+            }
+            Self::NonFinite { index } => {
+                write!(
+                    f,
+                    "non-finite value in elliptic cone batch at contact {index}"
+                )
+            }
+            Self::NegativeFriction { index, axis } => write!(
+                f,
+                "negative friction coefficient in elliptic cone batch at contact {index} axis {axis}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EllipticConeBatchError {}
+
+/// Reusable output buffers for [`evaluate_elliptic_cones_batch`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EllipticConeBatchResult {
+    /// Classified cone zone per contact.
+    pub zones: Vec<EllipticConeZone>,
+    /// Scaled tangential norm `r = sqrt(sum_k (f_{k+1} / mu_k)^2)` (`0` on `mu_k == 0`).
+    pub scaled_tangent_norm: Vec<f64>,
+    /// Nonnegative primal gauge excess `max(0, r - max(0, f_n))`.
+    pub excess: Vec<f64>,
+    /// Exact orthogonal projection onto the `mu`-scaled elliptic second-order cone
+    /// (unused trailing components beyond `dim` are set to `0.0`).
+    pub projected: Vec<[f64; 6]>,
+    /// Quadratic distance penalty `0.5 * ||u - u_proj||^2` in normalized cone coordinates.
+    pub cost: Vec<f64>,
+}
+
+impl EllipticConeBatchResult {
+    /// Allocate empty reusable batch output buffers.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clear contents while preserving allocated heap capacity.
+    pub fn clear(&mut self) {
+        self.zones.clear();
+        self.scaled_tangent_norm.clear();
+        self.excess.clear();
+        self.projected.clear();
+        self.cost.clear();
+    }
+
+    fn resize_for(&mut self, n: usize) {
+        self.zones.clear();
+        self.zones.resize(n, EllipticConeZone::TopDual);
+        self.scaled_tangent_norm.clear();
+        self.scaled_tangent_norm.resize(n, 0.0);
+        self.excess.clear();
+        self.excess.resize(n, 0.0);
+        self.projected.clear();
+        self.projected.resize(n, [0.0; 6]);
+        self.cost.clear();
+        self.cost.resize(n, 0.0);
+    }
+}
+
+/// Evaluate and project a batch of elliptic friction cones (`dim = 3, 4, 6`)
+/// using the active process-wide FMA-off 4-wide SIMD table.
+///
+/// # Errors
+/// Returns [`EllipticConeBatchError`] on mismatched slice lengths, non-finite
+/// entries, or negative friction coefficients.
+pub fn evaluate_elliptic_cones_batch(
+    dim: EllipticConeDim,
+    forces: &[[f64; 6]],
+    mu: &[[f64; 5]],
+    out: &mut EllipticConeBatchResult,
+) -> Result<(), EllipticConeBatchError> {
+    evaluate_elliptic_cones_batch_with_ops(dim, forces, mu, fs_simd::wide4::wide4_ops(), out)
+}
+
+/// Evaluate and project a batch of elliptic friction cones (`dim = 3, 4, 6`)
+/// using an explicit [`fs_simd::wide4::Wide4Ops`] dispatch table (FMA off).
+///
+/// Passing [`fs_simd::wide4::scalar_wide4_ops`] produces bit-for-bit identical
+/// outputs to [`fs_simd::wide4::wide4_ops`] on every architecture.
+///
+/// # Errors
+/// Returns [`EllipticConeBatchError`] on mismatched slice lengths, non-finite
+/// entries, or negative friction coefficients.
+#[allow(clippy::too_many_lines)]
+pub fn evaluate_elliptic_cones_batch_with_ops(
+    dim: EllipticConeDim,
+    forces: &[[f64; 6]],
+    mu: &[[f64; 5]],
+    ops: &fs_simd::wide4::Wide4Ops,
+    out: &mut EllipticConeBatchResult,
+) -> Result<(), EllipticConeBatchError> {
+    let n = forces.len();
+    if mu.len() != n {
+        return Err(EllipticConeBatchError::LengthMismatch {
+            forces: n,
+            mu: mu.len(),
+        });
+    }
+    let tdim = dim.tangent_count();
+    for i in 0..n {
+        if !forces[i][0].is_finite() {
+            return Err(EllipticConeBatchError::NonFinite { index: i });
+        }
+        for k in 0..tdim {
+            let fk = forces[i][k + 1];
+            let mk = mu[i][k];
+            if !fk.is_finite() || !mk.is_finite() {
+                return Err(EllipticConeBatchError::NonFinite { index: i });
+            }
+            if mk < 0.0 {
+                return Err(EllipticConeBatchError::NegativeFriction { index: i, axis: k });
+            }
+        }
+    }
+
+    out.resize_for(n);
+    let add4 = ops.add_f64;
+    let sub4 = ops.sub_f64;
+    let mul4 = ops.mul_f64;
+    let div4 = ops.div_f64;
+    let sqrt4 = ops.sqrt_f64;
+    let max4 = ops.max_f64;
+    let neg4 = ops.neg_f64;
+    let le4 = ops.bitmask_le_f64;
+    let zeros = [0.0_f64; 4];
+    let half = [0.5_f64; 4];
+
+    let full = (n / 4) * 4;
+    let mut base = 0usize;
+    while base < full {
+        let fn4 = [
+            forces[base][0],
+            forces[base + 1][0],
+            forces[base + 2][0],
+            forces[base + 3][0],
+        ];
+        let mut u = [[0.0_f64; 4]; 5];
+        let mut r2 = zeros;
+        for k in 0..tdim {
+            let mut fk = [0.0_f64; 4];
+            let mut safe_mk = [1.0_f64; 4];
+            let mut active = [false; 4];
+            for lane in 0..4 {
+                let mk = mu[base + lane][k];
+                if mk > 0.0 {
+                    fk[lane] = forces[base + lane][k + 1];
+                    safe_mk[lane] = mk;
+                    active[lane] = true;
+                }
+            }
+            let uk = div4(fk, safe_mk);
+            for lane in 0..4 {
+                u[k][lane] = if active[lane] { uk[lane] } else { 0.0 };
+            }
+            r2 = add4(r2, mul4(u[k], u[k]));
+        }
+        let r = sqrt4(r2);
+        let pos_fn = max4(fn4, zeros);
+        let exc = max4(sub4(r, pos_fn), zeros);
+        let primal_mask = le4(r, fn4);
+        let dual_mask = le4(r, neg4(fn4));
+        let alpha = mul4(half, add4(fn4, r));
+        let safe_r = [
+            if r[0] > 0.0 { r[0] } else { 1.0 },
+            if r[1] > 0.0 { r[1] } else { 1.0 },
+            if r[2] > 0.0 { r[2] } else { 1.0 },
+            if r[3] > 0.0 { r[3] } else { 1.0 },
+        ];
+        let scale = div4(alpha, safe_r);
+        let diff_q = sub4(r, fn4);
+        let quad_cost = mul4([0.25; 4], mul4(diff_q, diff_q));
+        let dual_cost = mul4(half, add4(mul4(fn4, fn4), r2));
+
+        for lane in 0..4 {
+            let idx = base + lane;
+            let bit = 1u8 << lane;
+            out.scaled_tangent_norm[idx] = r[lane];
+            out.excess[idx] = exc[lane];
+            let mut proj = [0.0_f64; 6];
+            if (primal_mask & bit) != 0 {
+                out.zones[idx] = EllipticConeZone::BottomPrimal;
+                proj[0] = fn4[lane];
+                for k in 0..tdim {
+                    proj[k + 1] = if mu[idx][k] > 0.0 {
+                        forces[idx][k + 1]
+                    } else {
+                        0.0
+                    };
+                }
+                out.cost[idx] = 0.0;
+            } else if (dual_mask & bit) != 0 {
+                out.zones[idx] = EllipticConeZone::TopDual;
+                out.cost[idx] = dual_cost[lane];
+            } else {
+                out.zones[idx] = EllipticConeZone::Quadratic;
+                proj[0] = alpha[lane];
+                let s = scale[lane];
+                for k in 0..tdim {
+                    let mk = mu[idx][k];
+                    proj[k + 1] = if mk > 0.0 { mk * (s * u[k][lane]) } else { 0.0 };
+                }
+                out.cost[idx] = quad_cost[lane];
+            }
+            out.projected[idx] = proj;
+        }
+        base += 4;
+    }
+
+    // Remainder (< 4 contacts) uses identical FMA-off IEEE-754 operation order.
+    for idx in full..n {
+        let fn_i = forces[idx][0];
+        let mut u = [0.0_f64; 5];
+        let mut r2 = 0.0_f64;
+        for k in 0..tdim {
+            let mk = mu[idx][k];
+            if mk > 0.0 {
+                let uk = forces[idx][k + 1] / mk;
+                u[k] = uk;
+                r2 += uk * uk;
+            }
+        }
+        let r = r2.sqrt();
+        let pos_fn = if fn_i > 0.0 { fn_i } else { 0.0 };
+        let exc = r - pos_fn;
+        out.scaled_tangent_norm[idx] = r;
+        out.excess[idx] = if exc > 0.0 { exc } else { 0.0 };
+        let mut proj = [0.0_f64; 6];
+        if r <= fn_i {
+            out.zones[idx] = EllipticConeZone::BottomPrimal;
+            proj[0] = fn_i;
+            for k in 0..tdim {
+                proj[k + 1] = if mu[idx][k] > 0.0 {
+                    forces[idx][k + 1]
+                } else {
+                    0.0
+                };
+            }
+            out.cost[idx] = 0.0;
+        } else if r <= -fn_i {
+            out.zones[idx] = EllipticConeZone::TopDual;
+            out.cost[idx] = 0.5 * (fn_i * fn_i + r2);
+        } else {
+            out.zones[idx] = EllipticConeZone::Quadratic;
+            let alpha = 0.5 * (fn_i + r);
+            let s = alpha / r;
+            proj[0] = alpha;
+            for k in 0..tdim {
+                let mk = mu[idx][k];
+                proj[k + 1] = if mk > 0.0 { mk * (s * u[k]) } else { 0.0 };
+            }
+            let d = r - fn_i;
+            out.cost[idx] = 0.25 * (d * d);
+        }
+        out.projected[idx] = proj;
+    }
+    Ok(())
 }

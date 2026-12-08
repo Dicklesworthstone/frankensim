@@ -22,6 +22,8 @@ implicit-enthalpy-coupling = ["enthalpy-coupling", "dep:fs-solver"]
 thin-film-evolution = ["dep:fs-solver", "dep:fs-conduction"]
 # Frontier [F] 3D Boussinesq buoyant hood-capture benchmark (KM4.4).
 hood-lbm = []
+# Executable fs-ports::Component adapter over conjugate::simple_flow + transient::energy_step.
+component = ["dep:fs-ports"]
 
 [dependencies]
 # `fs-conduction` here is an alias for fs-thermal, the shared enthalpy timeline owner:
@@ -40,6 +42,7 @@ fs-matdb = { path = "../fs-matdb" }
 fs-material = { path = "../fs-material" }
 fs-math = { path = "../fs-math" }
 fs-mesh = { path = "../fs-mesh" }
+fs-ports = { path = "../fs-ports", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-sparse = { path = "../fs-sparse" }
 fs-solver = { path = "../fs-solver", optional = true }

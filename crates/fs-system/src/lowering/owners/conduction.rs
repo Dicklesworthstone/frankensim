@@ -8,6 +8,8 @@
 //! Unmatched box faces expose scalar heat ports named `x_min` through `z_max`.
 //! Sources prescribe total heat rate [W], distributed uniformly over that face;
 //! unused faces remain insulated.
+//! A source targeting the part's `heat_source` port supplies total power [W]
+//! uniformly through its volume, using the same native thermal owner.
 //! A directly owned surface with the same declared name as a free face exposes
 //! that face as `thermal` to scalar conductance and gray-radiation interfaces.
 //! These use the face's area-mean temperature and return uniform heat flux;
@@ -24,7 +26,7 @@
 //! Scalar laws and the owner's admitted linear curves retain live validity
 //! checks; a temperature surface or unsupported interpolation is refused.
 //! These checks cover the contact quadrature, not every point of the traces.
-//! Volumetric sources, non-box geometry, rotated boxes, and polynomial orders
+//! Non-box geometry, rotated boxes, and polynomial orders
 //! other than 1 are refused.
 
 use std::collections::BTreeSet;
@@ -38,8 +40,8 @@ use fs_conduction::interface::temperature::TemperatureContactCoordinates;
 use fs_conduction::transient::VolumetricHeatCapacity;
 use fs_conduction::transient::backward_euler::{NonlinearStepConfig, StepConfig};
 use fs_conduction::{
-    AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, ConductionMesh, ConductivityModel, ConductivityTable, LinearConfig,
-    ThermalBc, ThermalBoundaryBuilder,
+    AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, ConductionMesh, ConductivityModel,
+    ConductivityTable, LinearConfig, ThermalBc, ThermalBoundaryBuilder,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_matdb::{InterpolationPolicy, PropertyValue};
@@ -48,7 +50,7 @@ use fs_qty::{Dims, QtyAny, QuantitySpec};
 use fs_scenario::assembly::MaterialRef;
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftGeometrySource, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
-    FidelityRung, PhysicsDomain, PrimitiveShape,
+    FidelityRung, PhysicsDomain, PrimitiveShape, SourceTarget,
 };
 use fs_scenario::entity::{EntityId, EntityKind};
 
@@ -56,13 +58,15 @@ use super::{Scoped, family_entry, of_family, owning_part, query_env, slot};
 use crate::elements::{ConductanceLaw, ConductanceMatrix, InterfacePoint};
 use crate::lowering::{
     AREA_DIMS, CONDUCTANCE_DIMS, CardStore, GroupLoweringContext, GroupSelection,
-    LoweredGroupOutput, LoweringError, LoweringGraph, LoweringRegistry, Observed, ProvenanceRecorder, TEMPERATURE_DIMS,
-    build_query_point,
+    LoweredGroupOutput, LoweringError, LoweringGraph, LoweringRegistry, Observed,
+    ProvenanceRecorder, TEMPERATURE_DIMS, build_query_point,
 };
 use crate::{NodeId, System};
 
 /// Group name of the finite-element thermal conduction owner.
 pub const GROUP: &str = "owners.conduction.bodies";
+/// Total power [W] distributed uniformly through a declared FE body's volume.
+pub const HEAT_SOURCE_PORT: &str = "heat_source";
 
 const CONTACT_FAMILY: &str = "thermal-contact-resistance";
 const DENSITY_DIMS: Dims = Dims([-3, 1, 0, 0, 0, 0]);
@@ -135,6 +139,7 @@ struct BoxSpec {
     conductivity: ConductivityModel,
     rho_c: f64,
     faces: Vec<FaceTag>,
+    volume_heat: bool,
 }
 
 struct ContactSpec {
@@ -212,11 +217,14 @@ fn material_key(
             });
         }
     }
-    let card = ctx.cards.material(&material.card).ok_or(LoweringError::MissingCard {
-        item: it.item.clone(),
-        card_kind: "material",
-        card_hash: material.card,
-    })?;
+    let card = ctx
+        .cards
+        .material(&material.card)
+        .ok_or(LoweringError::MissingCard {
+            item: it.item.clone(),
+            card_kind: "material",
+            card_hash: material.card,
+        })?;
     let has = |name| !card.claims().claims_for(name).is_empty();
     match (has(legacy), has(normalized)) {
         (true, true) => Err(it.invalid(format!(
@@ -233,7 +241,10 @@ fn box_conductivity(
     it: &mut Scoped,
 ) -> Result<ConductivityModel, LoweringError> {
     let property = material_key(
-        ctx, material, it, ["thermal_conductivity", "thermal-conductivity"],
+        ctx,
+        material,
+        it,
+        ["thermal_conductivity", "thermal-conductivity"],
     )?;
     if material.query_point.iter().any(|(key, value)| {
         matches!(key.name.as_str(), "T" | "temperature")
@@ -284,18 +295,23 @@ fn box_conductivity(
             if *abscissa_dims != TEMPERATURE_DIMS
                 || claim.interpolation != InterpolationPolicy::LinearInside
             {
-                return Err(it.invalid(
-                    "thermal_conductivity(T) requires a LinearInside curve over kelvin",
-                ));
+                return Err(
+                    it.invalid("thermal_conductivity(T) requires a LinearInside curve over kelvin")
+                );
             }
             let (lo, hi) = validity.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
             Some((lo.max(knots[0].0), hi.min(knots[knots.len() - 1].0)))
         }
         PropertyValue::Curve { abscissa, .. } if abscissa == "temperature" => {
-            return Err(it.invalid("the named temperature coordinate must declare absolute temperature"));
+            return Err(
+                it.invalid("the named temperature coordinate must declare absolute temperature")
+            );
         }
         PropertyValue::Surface2D { axes, .. }
-            if axes.iter().any(|axis| matches!(axis.as_str(), "T" | "temperature")) => {
+            if axes
+                .iter()
+                .any(|axis| matches!(axis.as_str(), "T" | "temperature")) =>
+        {
             return Err(it.invalid(
                 "temperature-dependent thermal_conductivity requires a one-dimensional curve over T",
             ));
@@ -316,8 +332,7 @@ fn box_conductivity(
     } else {
         "thermal_conductivity.held"
     };
-    it.r
-        .record_matdb_claim(source, sample, material.card, &answer.receipt);
+    it.r.record_matdb_claim(source, sample, material.card, &answer.receipt);
     let invalid =
         |err: fs_conduction::ConductionError| it.invalid(format!("thermal_conductivity: {err}"));
     let Some((low, high)) = span else {
@@ -352,7 +367,10 @@ fn query_box_material(
     let env = query_env(ctx);
     let rho = it.material(ctx, material, "density", DENSITY_DIMS)?;
     let cp = material_key(
-        ctx, material, it, ["specific_heat_capacity", "specific-heat-capacity"],
+        ctx,
+        material,
+        it,
+        ["specific_heat_capacity", "specific-heat-capacity"],
     )?;
     let (cp_q, _) = it.r.query_material_property(
         &it.item,
@@ -363,7 +381,9 @@ fn query_box_material(
         env,
     )?;
     if !(rho > 0.0 && cp_q.dims == SPECIFIC_HEAT_DIMS && cp_q.value > 0.0) {
-        return Err(it.invalid("material card requires positive density and specific_heat_capacity"));
+        return Err(
+            it.invalid("material card requires positive density and specific_heat_capacity")
+        );
     }
     let conductivity = box_conductivity(ctx, material, it)?;
     let rho_c = rho * cp_q.value;
@@ -458,11 +478,26 @@ fn parse_box_part(
         );
     }
     let (conductivity, rho_c) = query_box_material(ctx, part, &mut it)?;
-    conductivity.temperature_span().check(temp.value).map_err(|err| {
-        it.invalid(format!(
-            "initial temperature outside thermal_conductivity support: {err}"
-        ))
-    })?;
+    conductivity
+        .temperature_span()
+        .check(temp.value)
+        .map_err(|err| {
+            it.invalid(format!(
+                "initial temperature outside thermal_conductivity support: {err}"
+            ))
+        })?;
+    // Allocate a volume port only when the description uses it. Face-only
+    // bodies retain the native cached pure-Neumann solve and port layout.
+    let input = ctx.draft.input();
+    let is_this_part = |entity| {
+        owning_part(input, entity).is_some_and(|index| input.parts[index].entity == part.entity)
+    };
+    let volume_heat = input.sources.iter().any(|source| {
+        matches!(&source.target, SourceTarget::Port { entity, port }
+            if is_this_part(*entity) && port == HEAT_SOURCE_PORT)
+    }) || input.controllers.iter().any(|controller| {
+        is_this_part(controller.actuator_port.0) && controller.actuator_port.1 == HEAT_SOURCE_PORT
+    });
     Ok((
         BoxSpec {
             entity: part.entity,
@@ -475,6 +510,7 @@ fn parse_box_part(
             conductivity,
             rho_c,
             faces: Vec::new(),
+            volume_heat,
         },
         it,
     ))
@@ -672,6 +708,10 @@ fn build_body(
         .iter()
         .map(|&(n, _, _)| PatchPort::Trace(n))
         .chain(mean_faces(spec).map(|(n, _, _)| PatchPort::Mean(n)))
+        .chain(
+            spec.volume_heat
+                .then_some(PatchPort::Volume(HEAT_SOURCE_PORT)),
+        )
         .collect();
     ConductionBody::owned_with_policy(
         cx,
@@ -811,6 +851,11 @@ fn lower(
             graph.add_with_tangent_and_residual(&node_name, Some(spec.entity), body, start)?;
         for (name, _, _) in spec.faces.iter().copied().chain(mean_faces(spec)) {
             graph.expose_port(spec.entity, name, graph.port(node, name)?);
+        }
+        if spec.volume_heat {
+            let port = graph.port(node, HEAT_SOURCE_PORT)?;
+            graph.expose_port(spec.entity, HEAT_SOURCE_PORT, port);
+            graph.bind_zero_boundary_if_unconnected(port);
         }
         for (name, _, _) in mean_faces(spec) {
             let port = graph.port(node, name)?;

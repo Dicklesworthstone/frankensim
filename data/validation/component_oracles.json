@@ -2,6 +2,15 @@
   "schema": "frankensim.component_oracles.v1",
   "rows": [
     {
+      "component": "fs_airscrew::component::RotorComponent",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000785,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/rotor_component.rs::rotor_component_hover_tanh_order2_on_kernel_with_rotational_mass"
+    },
+    {
       "component": "fs_bem::helmholtz::ExteriorAcousticLoad",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
@@ -47,6 +56,42 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::gas_cavity_isentropic_and_isothermal_limits_order"
     },
     {
+      "component": "fs_gas::process_components::MembraneSeparator",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999256,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/process_owner_migration.rs::membrane_separator_conformance_zero_alloc_and_selective_h2_n2_enrichment_oracle"
+    },
+    {
+      "component": "fs_gas::process_components::ReactionVolume",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000722,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/process_owner_migration.rs::reaction_volume_conformance_zero_alloc_closed_form_isomerization_and_exothermic_h2_o2"
+    },
+    {
+      "component": "fs_lbm::conjugate::component::VoxelChtDomain",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 1.0,
+      "observed_order": 1.034352,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::voxel_cht_l4_pires_fonseca_equiv_and_order1"
+    },
+    {
+      "component": "fs_lbm::core2::component::ChannelFsi2d",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.145968,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::turek_hron_fsi_poiseuille_and_two_way_coupling_oracle"
+    },
+    {
       "component": "fs_material::conductor::component::OhmicResistor",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
@@ -54,6 +99,15 @@
       "observed_order": 2.000024,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::ohmic_resistor_joule_heating_and_runaway_order"
+    },
+    {
+      "component": "fs_material::piezoelectric::component::PiezoTransducer",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.998982,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/electrical_family_migration.rs::piezo_transducer_conformance_and_ieee176_resonance_antiresonance"
     },
     {
       "component": "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
@@ -72,6 +126,42 @@
       "observed_order": 1.998940,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::rigid_body_torque_free_precession_temporal_order"
+    },
+    {
+      "component": "fs_mbd::component::articulated::ArticulatedTreeComponent",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 4.0,
+      "observed_order": 3.995222,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-mbd/tests/articulated_tree_component.rs::harmonic_torsional_pendulum_rkmk4_temporal_order_oracle"
+    },
+    {
+      "component": "fs_mbd::component::mechanisms::BacklashMesh",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.002223,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/mechanism_components.rs::backlash_mesh_conformance_zero_alloc_deadband_crossing_and_order_oracle"
+    },
+    {
+      "component": "fs_mbd::component::mechanisms::CompliantGearMesh",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999490,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/mechanism_components.rs::compliant_gear_mesh_conformance_zero_alloc_and_damped_geared_flywheel_oracle"
+    },
+    {
+      "component": "fs_mbd::component::mechanisms::DryClutch",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000357,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/mechanism_components.rs::dry_clutch_conformance_zero_alloc_and_flywheel_spinup_equal_momentum_oracle"
     },
     {
       "component": "fs_mbd::component::network::ViscousNetwork",
@@ -99,6 +189,24 @@
       "observed_order": 1.999909,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::modal_structure_damped_harmonic_temporal_order"
+    },
+    {
+      "component": "fs_nuclear::component::PointReactor",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 1.999625,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/point_reactor.rs::point_reactor_linear_feedback_invariant_order_and_legacy_parity"
+    },
+    {
+      "component": "fs_porous::adsorption_bed::AdsorptionBed",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000291,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/process_owner_migration.rs::adsorption_bed_conformance_zero_alloc_langmuir_oracle_and_full_process_train"
     },
     {
       "component": "fs_porous::component::PorousBody1d",
@@ -387,6 +495,15 @@
       "observed_order": 2.000417,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::sommerfeld_journal_bearing_conformance_order_live_card_and_lowering"
+    },
+    {
+      "component": "fs_wing::component::LiftingSurfaceComponent",
+      "oracle_kind": "self_consistency",
+      "counts_as_validation": false,
+      "expected_order": 1.0,
+      "observed_order": 1.028391,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-wing/tests/lifting_surface_component.rs::elliptic_wing_ar16_span_efficiency_and_self_convergence_oracle"
     }
   ]
 }

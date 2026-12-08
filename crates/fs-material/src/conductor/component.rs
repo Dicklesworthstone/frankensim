@@ -138,18 +138,18 @@ impl OhmicResistor {
 
     fn response(&self, inputs: &[f64]) -> Result<Response, ConductorError> {
         let [a, b, kelvin] = values(inputs)?;
-        let (conductor, slope_ohm_k) = self.node.resolve_and_slope(kelvin)?;
-        let resistance_ohm = conductor.resistance_ohm();
+        let (resistance_ohm, slope_ohm_k) = self.node.resistance_and_slope_at_temperature_k(kelvin)?;
         let difference = a - b;
         let (current_a, output) = match self.terminals {
             // The node's own voltage, `I R`.
             Terminals::Current => (difference, difference * resistance_ohm),
             Terminals::Voltage => {
-                let current = conductor.current_a_for_drive(OhmicDrive::Voltage(difference))?;
+                let current =
+                    super::current_a_for_drive(resistance_ohm, OhmicDrive::Voltage(difference))?;
                 (current, current)
             }
         };
-        let power_w = conductor.joule_power_w(current_a)?;
+        let power_w = super::joule_power_w(resistance_ohm, current_a)?;
         if !output.is_finite() {
             return Err(refused("Ohmic resistor terminal value is unrepresentable"));
         }

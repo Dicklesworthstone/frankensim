@@ -12,7 +12,11 @@ layer = "L2"
 
 [dependencies]
 fs-blake3 = { path = "../fs-blake3" }
+fs-matdb = { path = "../fs-matdb" }
 fs-math = { path = "../fs-math" }
+
+[dev-dependencies]
+fs-qty = { path = "../fs-qty" }
 
 [lints]
 workspace = true

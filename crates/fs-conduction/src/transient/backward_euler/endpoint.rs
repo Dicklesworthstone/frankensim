@@ -467,7 +467,7 @@ impl BackwardEuler<'_> {
     /// stage call (`ConductionBody`), matching `admit_stage` without allocating
     /// a `DofMap`.
     #[cfg(feature = "component")]
-    fn admit_pure_neumann_stage(
+    pub(super) fn admit_pure_neumann_stage(
         &self,
         cx: &Cx<'_>,
         problem: ConductionProblem<'_>,

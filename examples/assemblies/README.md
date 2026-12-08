@@ -32,6 +32,10 @@ in the `.fsim` file or queried from a measured card with provenance.
 | `sommerfeld_journal_bearing.fsim` | `packs/aluminum-pure-thermal-nbs-c447.fsmcdpk` (`rho = 2700 kg/m^3`, `c_p = 945.584 J/(kg*K)`) + `packs/shell-heat-transfer-oil-s2-2011.fsmcdpk` (Shell Heat Transfer Oil S2, May 2011 TDS, live `mu(T) = rho(T)*nu(T)` over `[293.15, 473.15] K`) | `transient` | Hydrodynamic cylindrical journal bearing (`R = 25 mm`, `L = 40 mm`, `c = 50 um`, `epsilon = 0.6`) lowered via `owners::journal` onto `fs_tribo::journal::component::JournalBearing` using `JournalGeometry::resistance_factor_m3` and the exact Sommerfeld (1904) full-film multiplier `M(epsilon) = 2(1 + 2*epsilon^2)/((2 + epsilon^2)*sqrt(1 - epsilon^2))`. Live thermo-hydrodynamic `mu(T)` thinning slows deceleration as viscous heat warms the aluminum housing (`heat-route`), refusing above `473.15 K`. Oracle: `owner_component_oracles::sommerfeld_journal_bearing_conformance_order_live_card_and_lowering` (`observed_order = 2.000417`). |
 | `eddy_current_brake.fsim` | `../system/nickel200/nickel-200-annealed.fsmcdpk` (Special Metals Nickel 200 UNS N02200 annealed: `rho = 8890 kg/m^3`, `c_p = 456 J/(kg*K)`, live `rho_e(T)` over `[293.15, 1273.15] K`) | `transient` | 2-D FEEC motional eddy-current brake rail (`0.16 x 0.10 x 0.004 m`, `v_0 = 30 m/s`, `B_z = 0.6 T` over `0.06 x 0.05 m` pole) lowered via `owners::eddy_brake` onto `fs_em::conduction::eddy_brake_component::EddyCurrentBrake`. Solves `PlanarConduction::solve_with_motion` once at lowering time on an odd-`y`-symmetric half-plate mesh for exact FEEC `G_em` and emergent Smythe/Cadwell return-path factor `alpha_feec` (zero fitted constants), then refreshes `sigma(T) = 1/rho_e(T)` live as Joule heating warms the plate (thermal fade). Oracle: `owner_component_oracles::eddy_current_brake_feec_order_live_card_and_lowering` (`observed_order = 2.000510`). |
 | `luikov_conjugate_plate.fsim` | `../system/steel316/stainless-316-nasa.fsmcdpk` (NASA/TP-2010-216435 Type 316: `rho = 7960.74 kg/m^3`, `c_p = 467.69 J/(kg*K)`, `k = 13.4 W/(m*K)` at `300 K`) | `transient` | 1-D Luikov coupled heat-and-moisture slab (`0.04 x 0.10 x 0.10 m`, `:fidelity (one-d-field 16)`, `D_m = 4e-6 m^2/s`, Soret `delta_T = 0.005 K^-1`, `X_0 = 0.20`, `400 W` outer-face heater, insulated inner face, impermeable gas boundary) lowered via `owners::porous` onto `fs_porous::component::PorousBody1d`. Heating the outer face drives a thermal gradient and Soret moisture migration toward the cooler interior while conserving total moisture mass and closing the energy ledger. Oracle: `owner_component_oracles::luikov_porous_body_order2_and_lowering` (`observed_order = 1.992309`). |
+| `neumann_stefan_melting_front.fsim` | `packs/water-liquid-iapws-sr6-08.fsmcdpk` (IAPWS SR6-08(2011) liquid water at `283.15 K`, `0.1 MPa`: `rho = 999.70 kg/m^3`, `c_p = 4195.14 J/(kg*K)`, `k = 0.5788 W/(m*K)`) | `transient` | 1-D Neumann (1860) Stefan freezing front (`0.06 x 0.10 x 0.10 m`, `:fidelity (one-d-field 64)`, `L_f = 333.6 kJ/kg`, `T_m = 273.15 K`, `0.25 K` C^2 mushy width, ice Ih `c_p = 2100 J/(kg*K)`, `k = 2.20 W/(m*K)`, high-Biot convective walls `h = 50 kW/(m^2*K)` at `253.15 K` and `283.15 K` over `180 s`) lowered via `owners::porous` onto `PorousBody1d` + conservative `Conductance` baths. Oracle: `owner_component_oracles::neumann_stefan_melting_front_order2_and_lowering` (`s_num = 5.92 mm` vs exact Neumann `6.24 mm`, `observed_order = 2.008407`, mass & enthalpy closure `<= 1e-11`, latent-heat ablation `> 30%`). |
+| `zener_thermoelastic_beam.fsim` | `packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk` (NASA TN D-6448 Shieh 1971 Al 2024-T3 at `300 K`: `E = 72.4 GPa`, `nu = 0.33`, `alpha = 23e-6 /K`, `rho = 2705 kg/m^3`, `c_p = 840 J/(kg*K)`, `k = 126 W/(m*K)`) | `transient` | Zener (1937) / Lifshitz-Roukes (2000) thermoelastic bending ring-down on a `98 x 10 x 1 mm` Al 2024-T3 cantilever tuned to the Zener Debye peak (`f_1 ~ 87.0 Hz ~ f_0 = 87.1 Hz`, `Q_peak = 2.531e-3`) lowered via `owners::thermoelastic` onto `ZenerThermoelasticBeam` + `Mass` + `HeatCapacity` (`linear_core_cached = true`). Mechanical bending energy dissipates strictly into beam heating (`> 5%` over `0.1 s`), closing energy `<= 1e-12 J` with strictly positive entropy. Oracle: `owner_component_oracles::zener_thermoelastic_beam_loss_peak_order2_and_lowering` (`observed_order = 1.999183`). |
+| `pires_fonseca_laminar_fin_cht.fsim` | `packs/aluminum-pure-thermal-nbs-c447.fsmcdpk` (NBS C447 pure Al bulk `rho = 2700 kg/m^3`, `c_p = 945.584 J/(kg*K)`, with Pires-Fonseca 2024 Table 1 fin alloy `k = 200 W/(m*K)` and ambient air `18 C`) | `transient` | L4-validated conjugate heat transfer periodic half-channel + flat-strip aluminum fin (`90 x 1.36 x 11.3 mm`, `b = 1.86 mm`, `t = 0.86 mm`, `:fidelity (lattice-boltzmann :dx 0.0075m)`, `12x(4+2)x8`, `Re = 1200`, `T_base = 40 C`, `T_in = 18 C`) lowered via `owners::cht` onto `fs_lbm::conjugate::component::VoxelChtDomain` reusing the exact SIMPLEC + conservative energy kernel. Matches standalone `frankensim cooling-cht` bit-identically (`<= 1e-10`) across all 4 laminar `Re = 820..2000` points while preserving the L4 experimental envelope (`<= 9.81%` on Rung 2 `27x(9+3)x15`, refuses `Re > 2000`). Oracle: `owner_component_oracles::voxel_cht_l4_pires_fonseca_equiv_and_order1` (`observed_order = 1.034352`). |
+| `turek_hron_fsi.fsim` | `packs/water-liquid-iapws-sr6-08.fsmcdpk` (IAPWS SR6-08 liquid water `rho = 999.7 kg/m^3` at `283.15 K, 0.1 MPa`, with declared Turek-Hron FSI-1 benchmark `nu = 1e-3 m^2/s`, `Re = 20`) | `transient` | 2-D D2Q9 laminar channel fluid-structure interaction (`1.23 x 0.41 x 1.0 m`, `:fidelity (lattice-boltzmann :dx 0.0205m)`, `tau = 0.53`, off-center rigid cylinder `(0.20, 0.20) m`, `r = 0.05 m`, trailing elastic cantilever flag `0.35 x 0.02 m`, `E = 1.4 MPa`, `rho_s = 1000 kg/m^3`) lowered via `owners::fsi` onto `fs_lbm::core2::component::ChannelFsi2d` bidirectionally coupled on `common_flow` to the fundamental Euler-Bernoulli cantilever mode (`Mass` + `Spring` + `Damper`). Off-center hydrodynamic asymmetry drives emergent flag tip deflection (`6.942e-5 m` vs centered symmetry ablation `1.655e-17 m`), closes energy to `-4.61e-17 J`, and generates strictly positive viscous entropy. Oracle: `owner_component_oracles::turek_hron_fsi_poiseuille_and_two_way_coupling_oracle` (Poiseuille `observed_order = 2.145968`, viscous dissipation within `0.18%` of `12 mu U^2 L / H`). |
 
 ### Material Card Disclosure (`two_body_conduction.fsim`)
 
@@ -177,6 +181,45 @@ cargo run -p xtask -- matdb-pack \
 cargo run -p xtask -- matdb-pack \
   --manifest data/matdb/seed-v1/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil-interface/manifest.tsv \
   --out examples/assemblies/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/water-liquid-iapws-sr6-08/manifest.tsv \
+  --material-state "water-liquid-iapws-sr6-08" "liquid" "IAPWS SR6-08(2011) liquid water at 0.1 MPa" 0 \
+  --out examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/aluminum-2024-t3-nasa-tn-d6448/manifest.tsv \
+  --material-state "aluminum-2024-t3-nasa-tn-d6448" "solid" "Al 2024-T3, NASA TN D-6448 Shieh (1971)" 0 \
+  --out examples/assemblies/packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/air-dry-ussa1976/manifest.tsv \
+  --material-state "air-dry-ussa1976" "gas" "Dry air, U.S. Standard Atmosphere 1976" 0 \
+  --out examples/assemblies/packs/air-dry-ussa1976.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/uo2-solid-fink2000-iaea1496/manifest.tsv \
+  --material-state "uo2-solid-fink2000-iaea1496" "solid" "Unirradiated stoichiometric solid UO2, Fink (2000) / IAEA-TECDOC-1496" 0 \
+  --out examples/assemblies/packs/uo2-solid-fink2000-iaea1496.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/point-reactor-spert3-ecore-u235-thermal/manifest.tsv \
+  --material-state "point-reactor-spert3-ecore-u235-thermal" "solid" "SPERT-III E-Core 4.80 wt% U-235 thermal point-reactor parameters, Keepin 1957, ENDF/B-VIII.0 MT458, ANS-5.1-1979" 0 \
+  --out examples/assemblies/packs/point-reactor-spert3-ecore-u235-thermal.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/pwr-uo2-pin-to-coolant-vera-dittus-boelter-interface/manifest.tsv \
+  --out examples/assemblies/packs/pwr-uo2-pin-to-coolant-vera-dittus-boelter.fsintpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/airfoil-naca0012-sheldahl-klimas-1981/manifest.tsv \
+  --material-state "airfoil-naca0012-sheldahl-klimas-1981" "solid" "NACA 0012 symmetrical airfoil section, Sheldahl & Klimas (1981) SAND80-2114 Table 2, 0..180 deg, Re 1e4..1e7" 0 \
+  --out examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/airfoil-naca2412-naca-tr824/manifest.tsv \
+  --material-state "airfoil-naca2412-naca-tr824" "solid" "NACA 2412 cambered airfoil section (24-in smooth chord), Abbott, von Doenhoff & Stivers (1945) NACA TR-824 p. 136, Re 3.1e6..8.9e6" 0 \
+  --out examples/assemblies/packs/airfoil-naca2412-naca-tr824.fsmcdpk
 ```
 
 The third pack has the second one's claims plus the `sensible-heat` model, so

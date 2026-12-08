@@ -119,11 +119,26 @@ pub struct NonlinearInductor {
     ports: [PortSpec; 1],
 }
 
+const NONLINEAR_CAPACITOR_CHARTER: StateIdentityCharterV2 = StateIdentityCharterV2 {
+    owner: "fs-system::constitutive::NonlinearCapacitor",
+    state_family: "capacitor-charge",
+    schema_grammar: "charge_c f64 in the original voltage/charge curve's closed source support",
+    codec_grammar: "one u64 word: the f64 conserved coordinate bits",
+    codec_version: 1,
+};
+
+const NONLINEAR_INDUCTOR_CHARTER: StateIdentityCharterV2 = StateIdentityCharterV2 {
+    owner: "fs-system::constitutive::NonlinearInductor",
+    state_family: "inductor-flux-linkage",
+    schema_grammar: "flux_wb f64 in the original current/flux curve's closed source support",
+    codec_grammar: "one u64 word: the f64 conserved coordinate bits",
+    codec_version: 1,
+};
+
 // Charge and flux have the same conservative update. The source-owner
 // methods supplied here keep their different units and conjugate outputs.
 macro_rules! storage_adapter {
-    ($name:ident, $curve:ty, $role:ident, $mean:ident, $derivative:ident,
-        $family:literal, $schema:literal) => {
+    ($name:ident, $curve:ty, $role:ident, $mean:ident, $derivative:ident, $charter:ident) => {
         impl $name {
             /// Wrap an already admitted original curve without resampling it.
             #[must_use]
@@ -180,13 +195,7 @@ macro_rules! storage_adapter {
                 Ok(self.curve.stored_energy_j(*state)?)
             }
 
-            const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
-                owner: concat!("fs-system::constitutive::", stringify!($name)),
-                state_family: $family,
-                schema_grammar: $schema,
-                codec_grammar: "one u64 word: the f64 conserved coordinate bits",
-                codec_version: 1,
-            });
+            const STATE_CHARTER: Option<StateIdentityCharterV2> = Some($charter);
 
             fn encode_state(&self, state: &f64, words: &mut Vec<u64>) -> bool {
                 if self.curve.stored_energy_j(*state).is_err() {
@@ -278,8 +287,7 @@ storage_adapter!(
     FlowIn,
     discrete_voltage_v,
     discrete_voltage_end_derivative,
-    "capacitor-charge",
-    "charge_c f64 in the original voltage/charge curve's closed source support"
+    NONLINEAR_CAPACITOR_CHARTER
 );
 storage_adapter!(
     NonlinearInductor,
@@ -287,6 +295,5 @@ storage_adapter!(
     EffortIn,
     discrete_current_a,
     discrete_current_end_derivative,
-    "inductor-flux-linkage",
-    "flux_wb f64 in the original current/flux curve's closed source support"
+    NONLINEAR_INDUCTOR_CHARTER
 );

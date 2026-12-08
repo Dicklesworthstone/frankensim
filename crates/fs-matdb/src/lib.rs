@@ -30,6 +30,7 @@ use fs_blake3::{ContentHash, hash_domain};
 use fs_evidence::ValidityDomain;
 use fs_qty::{Dims, QuantitySpec};
 
+pub mod airfoil;
 mod cards;
 mod contact_pack;
 mod hardness;
@@ -37,6 +38,7 @@ mod interface;
 mod interface_pack;
 mod material_pack;
 mod model_pack;
+pub mod nuclear;
 mod pack;
 mod pcb;
 pub mod performance;

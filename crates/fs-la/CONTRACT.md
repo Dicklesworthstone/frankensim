@@ -1190,6 +1190,30 @@ large and subunit inventories, net self-return, interval composition, continuing
 production, cancellation and unchanged refusal of unrepresented non-scalar tails.
 
 
+## In-place reaction plan re-preparation and application
+
+`decay::reaction::ReactionScratch` owns the temporary dense buffers used during
+positive uniformization, semigroup squaring, acyclic tail propagation, and
+column balance checks (flat CSR-style incoming edge storage; no nested
+`Vec<Vec<_>>`). Additive methods `ReactionPlan::{empty, reprepare_into,
+reprepare_with_population_integrals_into, apply_into,
+integrate_populations_into}` and `ReactionSourcePlan::{empty, reprepare_into,
+reprepare_with_population_integrals_into, apply_into,
+integrate_populations_into}` reuse the capacities of `self`, `scratch`, and the
+caller's output buffers (`ReactionAdvance` derives `Default`) across repeated
+steps with unchanged or smaller node count, performing zero warm heap
+allocations across all branches (zero duration/rate, exact two-state exchange,
+damped pair, double-double three-state cycle, and general `n`-state series).
+
+Arithmetic, work accounting, tail tests, balance admission, and refusal errors
+are identical to the allocating `prepare*`, `apply*`, and
+`integrate_populations*` entry points (which delegate directly to the same
+in-place implementation). Invalid parameter pre-checks leave the existing plan
+unchanged; a mid-preparation failure clears the plan's logical `node_count` to
+zero (retaining allocated buffer capacity) so a half-built plan cannot be
+applied.
+
+
 ## Work-conjugate constrained subspaces
 
 `subspace::LinearSubspace` admits the original physical lift N using the original

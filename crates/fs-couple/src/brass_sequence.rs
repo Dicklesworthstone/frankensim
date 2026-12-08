@@ -86,6 +86,7 @@ fn validate_control(control: BrassControl, lip: &LipIsland, combos: usize)
             }
             Ok(2)
         }
+        BrassControl::SetLip2Tension(t2) if t2.is_finite() && t2 > 0.0 => Ok(8),
         BrassControl::SetValve { combo, .. } if combo < combos => Ok(4),
         _ => Err(invalid("invalid scheduled pressure, tension or valve identity")),
     }

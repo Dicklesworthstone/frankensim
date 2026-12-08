@@ -17,6 +17,11 @@ impl Sum {
         }
         let mut sum = Self::default();
         for (&a, &b) in left.iter().zip(right) {
+            // Either sign of exact zero leaves both retained words unchanged.
+            // Send nonfinite operands through the original refusal path.
+            if (a == 0.0 && b.is_finite()) || (b == 0.0 && a.is_finite()) {
+                continue;
+            }
             sum.product(a, b)?;
         }
         Some(sum)
@@ -134,6 +139,23 @@ impl Sum {
 #[cfg(test)]
 mod tests {
     use super::Sum;
+
+    #[test]
+    fn exact_zero_dot_terms_preserve_both_words_and_nonfinite_refusal() {
+        let tail = 0.5 * f64::EPSILON;
+        let pair = |sum: Sum| {
+            let (high, low) = sum.components().unwrap();
+            (high.to_bits(), low.to_bits())
+        };
+        let expected = pair(Sum::dot(&[1.0, tail], &[1.0, 1.0]).unwrap());
+        assert_eq!(expected, (1.0_f64.to_bits(), tail.to_bits()));
+        let padded = Sum::dot(&[-0.0, 1.0, 3.0, tail, 0.0], &[2.0, 1.0, -0.0, 1.0, -7.0]).unwrap();
+        assert_eq!(pair(padded), expected);
+        for nonfinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(Sum::dot(&[-0.0], &[nonfinite]).is_none());
+            assert!(Sum::dot(&[nonfinite], &[0.0]).is_none());
+        }
+    }
 
     #[test]
     fn unit_coupling_survives_large_first_stage_values_and_either_order() {

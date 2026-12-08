@@ -8,25 +8,26 @@
 
 [![Status](https://img.shields.io/badge/status-active%20Rust%20workspace-2ea44f)](#implemented-workspace)
 [![Rust](https://img.shields.io/badge/rust-nightly%202024-b7410e)](rust-toolchain.toml)
-[![Crates](https://img.shields.io/badge/workspace-177%20native%20fs--%2A%20crates-0969da)](#implemented-workspace)
-[![Contracts](https://img.shields.io/badge/contracts-199%20of%20199%20tracked%20crates-8250df)](#contracts-and-verification)
-[![Tests](https://img.shields.io/badge/tests-6694%20tracked%20integration%20test%20files-1f883d)](#contracts-and-verification)
+[![Crates](https://img.shields.io/badge/workspace-179%20native%20fs--%2A%20crates-0969da)](#implemented-workspace)
+[![Contracts](https://img.shields.io/badge/contracts-201%20of%20201%20tracked%20crates-8250df)](#contracts-and-verification)
+[![Tests](https://img.shields.io/badge/tests-6701%20tracked%20integration%20test%20files-1f883d)](#contracts-and-verification)
 [![License](https://img.shields.io/badge/license-MIT%20%2B%20AI%20rider-yellow)](LICENSE)
 
 </div>
 
 FrankenSim is an active Rust source workspace for deterministic geometry, certified numerics, meshing, execution, evidence, and design-ledger infrastructure for simulation and design optimization.
 
-The tree contains 199 `fs-*` crate directories: 177 in the native Cargo workspace
+The tree contains 201 `fs-*` crate directories: 179 in the native Cargo workspace
 and 22 standalone workspaces listed below. They include numerical kernels,
 geometry representations, meshing, physics, solvers, adjoints, optimization,
 imaging, evidence, packaging and ledger implementations, together with their
-contracts and tests. Four of the standalone workspaces depend on no FrankenSim
+contracts and tests. Three of the standalone workspaces depend on no FrankenSim
 crate: `fs-demo-physics-wasm`, `fs-heatmap-wasm` and `fs-lenia-wasm` are
 browser surfaces for the CMA-ES explainer site (their only dependency is
-`wasm-bindgen`), and `fs-g1-train`, the transformer, Muon and PPO core that
-`fs-cmaes-viz-wasm` pulls in under its `g1-learned` feature, depends only on
-`libm`. The rest build on in-tree `fs-*` crates.
+`wasm-bindgen`). The rest build on in-tree `fs-*` crates (including
+`fs-g1-train`, the transformer, Muon and PPO core that `fs-cmaes-viz-wasm` pulls
+in under its `g1-learned` feature, which routes portable `f32` transcendentals
+through in-tree L0 `fs-math::det`).
 
 The inventory numbers in this README are derived from the root workspace
 manifest, each crate's declared layer metadata, and the portable tracked-input
@@ -42,17 +43,35 @@ edge is valid.
 <!-- BEGIN GENERATED FRANKENSIM DOC FACTS -->
 | Derived repository fact | Value |
 |-------------------------|-------|
-| Native workspace `fs-*` crates | 177 |
+| Native workspace `fs-*` crates | 179 |
 | Standalone `fs-*` workspaces | 22 (`fs-cmaes-viz-wasm`, `fs-crump-wasm`, `fs-daimler-wasm`, `fs-davinci-wasm`, `fs-demo-physics-wasm`, `fs-edison-wasm`, `fs-flyer-wasm`, `fs-g1-train`, `fs-goddard-wasm`, `fs-heatmap-wasm`, `fs-howe-wasm`, `fs-kamen-wasm`, `fs-lenia-wasm`, `fs-otis-wasm`, `fs-otto-wasm`, `fs-roomba-wasm`, `fs-runtime-wasm`, `fs-salisbury-wasm`, `fs-tesla-wasm`, `fs-versatran-wasm`, `fs-vkplate`, `fs-wasm`) |
-| Tracked `fs-*` crate directories | 199 |
-| Tracked `CONTRACT.md` files | 199 of 199 |
-| Tracked crate integration-test files | 6694 |
-| `fs-*` layer inventory | `UTIL=15`, `L0=7`, `L1=14`, `L2=22`, `L3=53`, `L4=34`, `L5=4`, `L6=49`, `TOOL=1` |
+| Tracked `fs-*` crate directories | 201 |
+| Tracked `CONTRACT.md` files | 201 of 201 |
+| Tracked crate integration-test files | 6701 |
+| `fs-*` layer inventory | `UTIL=15`, `L0=7`, `L1=14`, `L2=22`, `L3=55`, `L4=34`, `L5=4`, `L6=49`, `TOOL=1` |
 <!-- END GENERATED FRANKENSIM DOC FACTS -->
 
 The CLI integrates bounded thermal/airflow solves and a normalized thermal
 radius study with ledger, report and package outputs. It is still a source
 workspace: no general CAD/CAE application or crates.io release is claimed.
+
+### Authoring Guides (Declarative Assemblies & Components)
+
+- **[Assembly Reference](docs/ASSEMBLY_REFERENCE.md)** — every `.fsim` / JSON clause, unit, SI dimension vector, minimal example, and registry-generated `LoweringRegistry` table (checked by `xtask check-docs`).
+- **[Writing a Component](docs/WRITING_A_COMPONENT.md)** — `COMPONENT_CONTRACT_VERSION = 1` tiers, purity/zero-alloc rules, receipts, conformance kit, oracle registration, and the five reference slices.
+- **[Emergence Checklist](docs/EMERGENCE_CHECKLIST.md)** — cards and geometry over hard-coded parameters, non-input emergence tests, energy ledger & verdict tables, and filing physics gaps.
+
+## What this repository is today
+
+**Thesis:** Describe the artifact, its materials, and its environment as data; conservation laws and sourced interface laws acting on composable `Component`s produce the behavior; every number carries its provenance and evidence receipt. FrankenSim is actively converging onto that architecture under epic `frankensim-rc-1109-root-3gc12` (`reality-check-2026-11-09`): the shared composition kernel (`fs-ports`, `fs-system`, `fs-fsim`, `fs-runtime`, `fs-runtime-wasm`) is frozen at `COMPONENT_CONTRACT_VERSION = 1` / `FSIM_VERSION = 18` / `scenario.assembly = 2`, while full end-to-end replacement of legacy bespoke instrument engines (`.12.5`) and several browser/demo migrations (`.13.*`) remain in flight.
+
+Three programs live in this workspace:
+
+1. **Core simulation & design-ledger CLI (`fs-cli` / `frankensim`)** — runs the seven-stage project pipeline (`solve`/`run`), six-stage durable declarative assembly pipeline over `(assembly ...)` `.fsim` files (`28` tracked examples under `examples/assemblies/`), `explain`, `study`, `lineage`, `replay-audit`, `package`, `cooling-cht`, and experimental `kitchen-*` (`L1`, via `fs-kitchen`). Direct CLI reach does not yet span every leaf physics crate (e.g., `fs-nuclear` and unreached `fs-couple`/`fs-material`/`fs-flux` modules remain library/test-only, with ~380k lines of unreached legacy modules gated behind `frozen-unreached` and `frozen-process-plants`).
+2. **Physical musical instruments (`data/instruments/`, `fs-instruments`, `music_render`, `fs-vkplate`)** — all `28` instrument families under `data/instruments/descriptions/` carry a unified `description.tsv` (`0` shell `case "$note"` dispatch scripts; `286` legacy per-note cards retained pending owner deletion approval under `AGENTS.md` RULE 1), committed grade history (`data/instruments/grade-ledger.jsonl`), and held-out note splits (`data/instruments/held-out-notes.json`). Legacy per-family engines are being extracted into `crates/fs-instruments` (`kettle` and `bar_strike` relocated with thin CLI wrappers under `crates/fs-couple/examples/`) while multi-mode kernel composition (`ModalBank`, `.12.5`) is migrating.
+3. **Browser demos (`apps/`, 10 apps + standalone `*-wasm` crates)** — all registered in `capability-maturity.json` with explicit UI origin disclosures (`apps/pocket-watch`, `apps/instrument-lab`, `apps/instrument-explorer`, `apps/wright-flyer`, `apps/observatory`, `apps/steam-turbine`, `apps/kitchen-explorer`, `apps/kitchen-lab`, `apps/kitchen-studio`, `apps/kitchen-web`). `fs-runtime-wasm` provides the generic `WasmRuntime` binding already exercised by `drum_strike`, `elevator`, and `pocket_watch_escapement` integration tests.
+
+**Verification posture:** Local policy checks (`check-layers`, `check-deps`, `check-contracts`, `check-unsafe`, `check-docs`, `check-maturity`, `check-apps`, `check-schemas`, `check-state-charters`) pass with `0` violations across `201` crates; `check-enumeration` still tracks pre-existing `fs-couple` `with_fns`/`traits` overages above `enumeration-ratchet.json`, and an automated daily retained whole-workspace suite receipt (`3gc12.1.2`) is not yet live (`perf-baselines/coupled-workloads/` holds the five retained coupled benchmark receipts).
 
 ## TL;DR
 
@@ -64,8 +83,8 @@ workspace: no general CAD/CAE application or crates.io release is claimed.
 
 | Area | Current implementation |
 |------|------------------------|
-| Workspace | Rust 2024 nightly Cargo workspace with 177 native `fs-*` workspace crates plus `xtask`; 22 nested workspaces are listed above |
-| Contracts | The committed inventory contains 199 contracts for 199 crates; contract presence does not establish implementation completeness or passing conformance |
+| Workspace | Rust 2024 nightly Cargo workspace with 179 native `fs-*` workspace crates plus `xtask`; 22 nested workspaces are listed above |
+| Contracts | The committed inventory contains 201 contracts for 201 crates; contract presence does not establish implementation completeness or passing conformance |
 | Runtime substrate | Capability probing, SIMD facades, aligned arenas, two-lane execution, cancellation contexts, tile pools, tuner and race scaffolding |
 | Numerics | Deterministic elementary math, dense/sparse linear algebra, FFT/DCT, interval/affine/Taylor arithmetic, Chebyshev collocation, random/QMC streams, AD/adjoint infrastructure, e-process inference |
 | Geometry | Region/chart abstraction, SDF, mesh and F-rep charts, representation conversion hooks, transformations, tet meshing, remeshing, quality audits |
@@ -73,7 +92,7 @@ workspace: no general CAD/CAE application or crates.io release is claimed.
 | Evidence and ledger | L2 evidence-colour and evidence-packaging capabilities; `fs-vvreg` now has a fail-closed validation-corpus schema with 20 Level-A thermal definitions/targets (including the forced-air heatsink NTU anchor at the retained operating point), five thermal Level-B cross-code cases, and four retained Level-C published-experiment records (Martin–Moyce plus three further digitized curves), while the FrankenSQLite-backed design ledger remains registered at L1 with known suite failures open |
 | Euler-disc flagship contract and bounded campaign | `fs-euler-disc-e2e` freezes an exact Context of Use, nine claim kinds, a 15-role owner/schema-routing matrix, evidence minima, binding no-claims, permutation-invariant prerequisite assessment, and a literal-digest structural self-consistency checker. Its deterministic JSONL campaign now adds twelve profile-native reduced closed trajectories, 2/4/8/16/32 s censor-aware continuation, bounded interior contact-event scanning plus bracketed terminal events, five-rung timestep/ranking diagnostics, and a typed physical-calibration NO-DATA record. The ranking refinement compares matched 1 mm outer fillets and derives the ring's equal-mass density from resolved chart volume. Separately, Estimate-only finite-patch normal, partial-slip, rolling, exterior-air, thin-gap gas-film, and reduced-base adapters compose atomically for restartable smooth-contact prefixes. The campaign is still a reduced numerical model, not experimental or video validation, calibrated physics, or a spin-time prediction |
 | Policy tooling | `xtask` checks for layer direction, Franken-only runtime dependencies, contracts, unsafe capsules, and constellation lock verification |
-| Tests | 6694 Rust files under crate `tests/` directories in the committed inventory, in addition to inline unit tests; this count does not imply that every test is green |
+| Tests | 6701 Rust files under crate `tests/` directories in the committed inventory, in addition to inline unit tests; this count does not imply that every test is green |
 
 ### Bounded Euler-disc campaign
 
@@ -126,11 +145,11 @@ Crate presence is not evidence that a user-facing capability is integrated or
 validated. The authoritative snapshot is
 [`capability-maturity.json`](capability-maturity.json), whose level definitions
 are enforced from [`docs/MATURITY_LEVELS.md`](docs/MATURITY_LEVELS.md). As of
-2026-12-03 it registers 28 product-meaningful capabilities:
+2026-12-06 it registers 34 product-meaningful capabilities:
 
 | Level | Meaning | Registered capabilities | Current boundary |
 |-------|---------|-------------------------|------------------|
-| L1 | Experimental component | 10 | Mesh and strict faceted STEP admission; the design ledger (known GC cascade failures); browser flagships (two red campaign tests); coupled multiphysics (unbuilt as a whole, migrating onto the composition kernel); ungraded instrument families (flute/flue, brass, plucked/piano, percussion, voice — no committed grade ledger yet); and all five browser demos (each registered with its explicit origin class) |
+| L1 | Experimental component | 16 | Mesh and strict faceted STEP admission; the design ledger (known GC cascade failures); browser flagships (two red campaign tests); coupled multiphysics (unbuilt as a whole, migrating onto the composition kernel); ungraded instrument families (flute/flue, brass, plucked/piano, percussion, voice — no committed grade ledger yet); the 12-verb commercial kitchen CLI suite (`cli.kitchen-suite`); and all ten browser apps (`instrument-explorer`, `instrument-lab`, `kitchen-explorer`, `kitchen-lab`, `kitchen-studio`, `kitchen-web`, `observatory`, `pocket-watch`, `steam-turbine`, `wright-flyer` — each registered with its explicit origin class) |
 | L2 | Numerically verified | 17 | Evidence colour/packaging, chart conversion, topology certificates, sparse assembly, certified arithmetic, Krylov solves, adjoint verification, the point-vortex quality-diversity campaign, claim-integrity and capability-maturity governance, `electrothermal` CLI verb, the linear AC phasor network solve (`electrical.acnet-linear-phasor`, `acnet` verb), three graded instrument families (`instruments.bowed-strings`, `instruments.clarinet-reed`, `instruments.struck-bars` from `data/instruments/grades/`), and `thermal.conduction-solve` (demoted from L3 because its 2026-09-24 receipt `spine-e2e-summary.json` predates the cited lane's latest commit) |
 | L3 | Integrated workflow | 0 | No capability currently sits at L3; `thermal.conduction-solve` was demoted to L2 with its historical `spine-e2e-summary.json` receipt (`b98d4c1ff`) flagged stale pending a fresh end-to-end lane run |
 | L4 | Experimentally validated | 1 | `cli.cooling-cht` holds the first L4 receipt, mechanically gated by `xtask check-maturity` against `data/vv-corpus/level-c/receipts-v1.jsonl` and `data/vv-corpus/level-c/cooling-cht-e2e-receipt.json` (`scripts/e2e/level_c_validation.sh`): 3-rung mesh ladder on Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fins (`Re in [820, 2000]`, zero fitted parameters, observed max error `9.81% <= 10.2%-14.5%` combined envelope, grid drift `0.025%`). Two additional executed Level-C receipts (`atkins-1964-al6061t6-vacuum-contact`, `olson-hazell-1977-stiffened-panel`) and nine tracked known-red / diagnostic entries (`data/vv-corpus/level-c/known-red-comparisons.json`) are retained; micro-pin-fin arrays, two-phase boiling, and turbulent transition remain explicitly out of domain |
@@ -142,11 +161,17 @@ are enforced from [`docs/MATURITY_LEVELS.md`](docs/MATURITY_LEVELS.md). As of
 | `campaign.quality-diversity` — Certify-or-escalate quality-diversity campaign (point-vortex thruster) | L2 | `fs-thrust-e2e` | Deliberately NOT L3 despite being an e2e crate: impulse conservation is a screen, every drift is Estimated, and no interval certificate exists for the QoI. A validated drift bound needs validated integration in fs-vpm. |
 | `cli.cooling-cht` — Conjugate heat transfer CLI verb (frankensim cooling-cht) | L4 | `fs-cli`, `fs-lbm`, `fs-conduction`, `fs-matdb` | Validated via `frankensim --json cooling-cht` on a 3-rung mesh ladder (12x(4+2)x8 to 27x(9+3)x15, grid drift 0.025%, energy residual <= 8.2e-13) against Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fins (Re in [820, 2000], zero fitted parameters): observed max relative error 9.81% sits inside the 10.2%-14.5% combined Table 4 and digitization envelope. Quantified model-form bias is +6.5% to +9.8% from modeling one periodic fin channel with an isothermal base and omitting the two outer adiabatic Plexiglas bypass walls. Does NOT cover turbulent transition (Re > 2000), micro-pin-fin wake arrays (markal-kul-2026), two-phase flow boiling (nunes-2023), or channel pressure-drop friction factor. Open integration-suite items outside this validated laminar CHT path remain tracked in bead frankensim-w6rji (BiCGStab 1e-12 rounding-floor reds and the born-red convection_exponential dual-inlet test). |
 | `cli.electrothermal` — Coupled electrothermal CLI verb (frankensim electrothermal) | L2 | `fs-cli`, `fs-lbm`, `fs-em`, `fs-matdb` | L2: frankensim electrothermal verb solving coupled current, Joule heating, and temperature with pinned card-backed resistivity/conductivity support tests. Not L3 or L4: no current retained L3 e2e receipt or external experimental validation corpus. |
-| `coupled.multiphysics` — Coupled multiphysics composition kernel and legacy pairings | L1 | `fs-couple`, `fs-system`, `fs-ports`, `fs-material`, `fs-thermal` | L1: not built or verified as one whole-repository program. Legacy fs-couple pairings carry bespoke self-consistency tests; convergence onto the shared composition kernel (fs-ports/fs-system) and canonical ScalarDiffusionOperator (fs-thermal::diffusion) is in progress under epic frankensim-rc-1109-root-3gc12. |
+| `cli.kitchen-suite` — Commercial kitchen CLI suite (12 frankensim kitchen-* verbs) | L1 | `fs-cli`, `fs-kitchen`, `fs-system`, `fs-ports` | L1: exposes 12 commercial kitchen CLI verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`, `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`, `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`, `kitchen-whatif`) backed by extracted `fs-kitchen` Components and leaf physics crates. Pre-operational engineering design screens only (no HACCP/NSF/UL regulatory certification); kitchen-claims.json currently tracks 19 appliance families with 0 L4-gated live defaults. |
+| `coupled.multiphysics` — Coupled multiphysics composition kernel and legacy pairings | L1 | `fs-couple`, `fs-system`, `fs-ports`, `fs-material`, `fs-thermal` | L1: not yet verified as one whole-repository program across every legacy fs-couple tree. The shared composition kernel (fs-ports/fs-system/fs-fsim/fs-runtime) and no-mock E2E assembly gallery (scripts/e2e/assemblies.sh -> examples/assemblies/summary-receipt.json, 19 gallery families covering slices A-E, L4 laminar CHT fin, pure-data file additions, replay-audit, resume, and 8 refusal drills) are green at Estimate-only authority; remaining legacy fs-couple family migrations continue under epic frankensim-rc-1109-root-3gc12. |
 | `demos.instrument-explorer` — Instrument Explorer browser demo (apps/instrument-explorer) | L1 | `fs-modal`, `fs-render` | L1 (origin class: browser WebAudio and geometry playback of pre-rendered offline music_render instrument outputs, explicitly disclosed in its README and About origin table). Performs no live physics integration in the browser. |
 | `demos.instrument-lab` — Instrument Lab browser demo (apps/instrument-lab) | L1 | `fs-modal`, `fs-plate` | L1 (origin class: compiled WASM drum engine alongside fitted kit presets, an in-app reduced piano model, and scripted MIDI/gain controls explicitly disclosed in its README and UI origin table). Not L2/L3 verified. |
+| `demos.kitchen-explorer` — Kitchen Explorer static verification dashboard (apps/kitchen-explorer) | L1 | `fs-cli`, `fs-kitchen` | L1 (origin class: zero-dependency static HTML/JS dashboard publishing pre-computed verification artifacts for 19 commercial kitchen families and shift benchmarks, explicitly disclosed in apps/kitchen-explorer/README.md). Performs no live physics integration in the browser; pre-operational design screen only, not regulatory HACCP certification. |
+| `demos.kitchen-lab` — Kitchen Lab browser workbench (apps/kitchen-lab) | L1 | `fs-kitchen`, `fs-system`, `fs-ports` | L1 (origin class: compiled clock-free Rust/WASM 21-crate kernel `fs-kitchen-engine` plus `fs-kitchen-run` browser bundle compiling fs-cli kitchen modules, alongside disclosed in-app parity engines tracked in app-lint-allowlist.json under frankensim-2scha). Pre-operational design screen only, not regulatory HACCP/NSF/UL certification. |
+| `demos.kitchen-studio` — Kitchen Studio 3D commercial kitchen twin (apps/kitchen-studio) | L1 | `fs-kitchen`, `fs-system`, `fs-ports` | L1 (origin class: Three.js 3D digital twin across five canonical kitchen archetypes backed by the shared clock-free 21-crate WASM kernel `StudioKitchenKernel`, explicitly disclosed in apps/kitchen-studio/README.md). Pre-operational design screen only, not regulatory HACCP/NSF/UL certification. |
+| `demos.kitchen-web` — Kitchen Web interactive explainer (apps/kitchen-web) | L1 | `fs-kitchen` | L1 (origin class: in-app model — deterministic TypeScript models in `src/sim/*.ts` running in browser and Web Workers; loads NO Rust/WASM physics crate at runtime, parity-checked against apps/kitchen-lab standalone Rust engines with fitted Gordon-Taylor/fat constants explicitly marked fitted in apps/kitchen-web/README.md). Pre-operational design screen only, not regulatory HACCP certification. |
 | `demos.observatory` — Observatory browser demo (apps/observatory) | L1 | `fs-wasm` | L1 (origin class: mixed browser/WASM showcase pairing reduced fs-wasm flagship kernels with client-side visualisers, disclosed in its per-module origin table). Not a certified continuum solve or L2/L3 verified workflow. |
 | `demos.pocket-watch` — Chronometer browser demo (apps/pocket-watch) | L1 | `fs-mbd`, `fs-plate`, `fs-system` | L1 (origin class: compiled Rust/WASM engine-watch using 21 `fs-*` crates on the fs-system convergence kernel and fs-plate FEM shell modes, with disclosed analytical escapement and audio synthesis boundaries in its UI origin table). Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.2. |
+| `demos.steam-turbine` — Industrial Steam Turbine browser demo (apps/steam-turbine) | L1 | `fs-system`, `fs-ports`, `fs-thermochem`, `fs-mbd` | L1 (origin class: core solve — compiled Rust/WASM 26-crate 50 MW extraction-condensing steam turbine on fs-system/fs-ports/fs-thermochem/fs-mbd/fs-tribo/fs-phs/fs-dfo, with fitted meanline base efficiencies 0.835/0.905/0.920, 15 pu generator amortisseur, and 1.8%/1.4% labyrinth bypass explicitly disclosed in apps/steam-turbine/README.md; assembly-file lowering tracked in app-lint-allowlist.json under frankensim-rc-1109-root-3gc12.13). |
 | `demos.wright-flyer` — Wright Flyer browser demo (apps/wright-flyer) | L1 | `fs-mbd`, `fs-system` | L1 (origin class: compiled Rust/WASM `FlyerFlightSystem` in fs-flyer-wasm, three `fs-ports` Components in one `fs-system::System`: the fs-mbd 6-DOF body, the fs-wing Weissinger lattice and fs-airscrew blade-element propellers, and rail and skid contact that exerts force; the lateral, low-speed and assist terms are disclosed scripted closures in the app README's origin table). No attract mode: nothing moves before the first step. The sourced 17 December launch ends at the rail 160 N short of flight; ground effect and gusts are not modelled. Live at frankensim.org/wright-flyer. Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.3. |
 | `electrical.acnet-linear-phasor` — Linear AC phasor network solve with exact ideal-connection merging (fs-acnet, FS-K1) | L2 | `fs-acnet`, `fs-qty` | L2: closed-form oracles independent of the nodal solve (divider, radial path sum, mutual coupling, split-phase, Millman lost neutral, unbalanced wye, Thevenin) plus O0 laws (symmetry, passivity, KCL and power closure, permutation invariance). Oracles are author-written and not yet independently reviewed. Not L3: no e2e lane yet; the `frankensim acnet` verb exists but no retained workflow receipt. Linear single-frequency only; fault, transformer, nonlinear and islanded studies are refused. |
 | `evidence.colour-algebra` — Evidence colours and conservative composition | L2 | `fs-evidence` | G0 algebraic laws green: composition cannot outrank its weakest operand. Not L3 -- no e2e lane exercises colour composition across a full study. |
@@ -1266,13 +1291,20 @@ under [`perf-baselines/coupled-workloads/`](perf-baselines/coupled-workloads/)
 (see [`perf-baselines/README.md`](perf-baselines/README.md) for the lapsed
 2026-07-11 host-axis rows and quiet-host `--release` refresh commands).
 
-Initial diagnostic receipts were recorded on **Apple M5 Ultra**
-(`fingerprint=3f3123ce97d8ac30`, 36 logical CPUs, `macos`/`aarch64`,
-`Darwin-27.0.0`), **`build_profile=debug`**, **`threads=1`**, under shared-host
-contention (`host_load_1m=152.63`, `axes.plausible=false`; not a quiet-host
-release peak):
+The 2026-12-05 counting-allocator run recorded **0.000 heap allocations per
+warm step across all 27 tracked transient gallery assemblies** with
+`conduction-slices,cht-slices`. The test counts accepted steps after
+assembly loading and warmup. [Gallery allocation test](crates/fs-runtime/tests/no_alloc.rs#L292),
+[commit `f51280bf50`](https://github.com/Dicklesworthstone/frankensim/commit/f51280bf50bad9e87cbd86bf35692bca46624ba9).
 
-| Workload | Source / Runner | Denominator | Median Wall | Throughput | Heap Allocs / Unit | Peak RSS | Plan Hash | Receipt |
+The 2026-11-29 UTC pre-optimization diagnostic receipts below were recorded on
+**Apple M5 Ultra**
+(`fingerprint=3f3123ce97d8ac30`, 36 logical CPUs, `macos`/`aarch64`,
+`Darwin-27.0.0`) in a single-threaded debug build under shared-host contention
+(`host_load_1m=152.63`, `axes.plausible=false`).
+[Baseline commit `c885ee33f5`](https://github.com/Dicklesworthstone/frankensim/commit/c885ee33f572c7d6579cd8c909ffb82d5764aff2).
+
+| Workload | Source / Runner | Denominator | Median Wall | Throughput | Heap Allocs / Unit | Peak RSS | Plan Hash Prefix | Receipt |
 |---|---|---|---:|---:|---:|---:|---|---|
 | `gas_piston_lumped` | `examples/assemblies/gas_piston.fsim` | 40 steps @ 0.5 ms | 0.731 s | 18.27 ms/step | 14,298.7 | 26.0 MiB | `7fbcb935ee4d` | [`gas_piston_lumped.jsonl`](perf-baselines/coupled-workloads/gas_piston_lumped.jsonl) |
 | `fe_thermal_contact_field` | `examples/assemblies/nonmatching_thermal_pair.fsim` | 54 steps @ 50 ms | 3.74 s | 69.3 ms/step | 21,984.7 | 30.3 MiB | `31756a5f86b5` | [`fe_thermal_contact_field.jsonl`](perf-baselines/coupled-workloads/fe_thermal_contact_field.jsonl) |
@@ -1280,11 +1312,14 @@ release peak):
 | `instrument_note_reed` | `music_render reed --seconds 0.25` | 12,000 samples (0.25 s) | 1.769 s | 7.1 wall s/audio s | `null` (subprocess) | 17.2 MiB | `d7e5665e4491` | [`instrument_note_reed.jsonl`](perf-baselines/coupled-workloads/instrument_note_reed.jsonl) |
 | `cooling_cht_voxel` | `examples/cooling-cht/heatsink-duct.json` | 16,800 cells (60×20×14) | 21.40 s | 1.27 ms/cell | 3.76 | 141.5 MiB | `34b0fead2611` | [`cooling_cht_voxel.jsonl`](perf-baselines/coupled-workloads/cooling_cht_voxel.jsonl) |
 
-Per-step allocation counts (`2,787–21,985` heap allocations per coupled step)
-are the direct pre-optimization baseline for removing per-step allocations in
-the coupled driver; `regression-bands.json` enforces slowdown, peak RSS,
-allocation-per-step and repeatability limits (with `plan_hash` drift between
-repeats), and refuses a run from any other machine fingerprint or build profile.
+The December 5 debug reruns averaged **1.575** heap allocations per step for
+`gas_piston_lumped`, **0.058** for `drum_strike_audio`, and **27.852** for
+`fe_thermal_contact_field`, including cold step 0.
+[Rerun results in `f51280bf50`](https://github.com/Dicklesworthstone/frankensim/commit/f51280bf50bad9e87cbd86bf35692bca46624ba9).
+The [retained regression bands](perf-baselines/coupled-workloads/regression-bands.json)
+apply to the historical machine fingerprint and build profile. They check
+slowdown, peak RSS, allocations per unit, and repeatability across runs,
+including `plan_hash` drift.
 
 Accelerator work is currently policy-first. The end-to-end profiling bead must
 show that the top three kernels dominate workflow wall time and, where credible
@@ -1500,7 +1535,7 @@ Different readers should start in different places.
 
 ## Contracts and Verification
 
-The committed inventory contains 199 `CONTRACT.md` files for 199 `fs-*` crate
+The committed inventory contains 201 `CONTRACT.md` files for 201 `fs-*` crate
 directories, including the scene query contract.
 The contract count is meant to be checkable, not aspirational.
 
@@ -1543,7 +1578,7 @@ The current DSR setup is preferred over GitHub Actions for this repository. If a
 |-- Cargo.toml                         # Workspace manifest
 |-- Cargo.lock                         # Committed lockfile
 |-- rust-toolchain.toml                # Nightly toolchain and components
-|-- crates/                            # 199 fs-* crates; selected entries shown below
+|-- crates/                            # 201 fs-* crates; selected entries shown below
 |   |-- fs-qty/                        # Dimensional quantities
 |   |-- fs-obs/                        # Structured observability
 |   |-- fs-evidence/                   # Evidence and certification wrappers
@@ -1675,7 +1710,7 @@ FrankenSim has substantial working code, but it is still early infrastructure.
 | End-user CLI/application | A source-built CLI, not a packaged application. `solve`/`run` execute seven stages (import-verify through report) on declared `.fsim` projects, and `run` executes FrankenScript `cooling.*` programs through the same stages; the QoI verdict is Estimated and remains indeterminate while any of its eight budget terms is NO-DATA. `run` on an `(assembly …)` file executes the six-stage durable assembly pipeline (admit through report, Estimated probes, and requirement verdicts from the same eight-term budget with declared `(envelope …)` half-widths) and `explain` shows its receipts. `lineage`, `replay-audit`, `package --coverage`, `mesh export` and `table export` read retained ledgers without re-running physics. `study` runs the scalar thermal and 2-D elasticity studies. `cooling-network*` are experimental JSON workflows on hand-authored tet solids without geometry import or a ledger; `cooling-cht` is an experimental JSON workflow for voxel conjugate heat transfer on uniform or graded Cartesian grids (finite-volume SIMPLEC airflow, steady or unsteady (BDF2), forced or Boussinesq natural convection with openings, optional LVEL algebraic turbulence, boundary and internal fans with curves, grilles and porous blocks, JEDEC two-resistor compact components, gray surface-to-surface and surroundings radiation, and one conservative energy equation over fluid and solids, plus parametric plate-fin heatsinks, grid-search design studies over any scene value, and three-grid convergence studies with Richardson extrapolation and GCI bands; see `examples/cooling-cht/`) |
 | crates.io distribution | Not published |
 | GitHub Actions | Not authoritative for this repo; use DSR |
-| Full multiphysics solver suite | Not complete in the current workspace. The only production-grade 3-D solver is steady conduction; the nonlinear solid and fluid solvers are 2-D on fixture meshes. Retired from v1 by owner decision on 2026-09-01 (bead frankensim-rc-root-q61wp.25), each retained as an `[M]` deferred epic: IGA Kirchhoff–Love shells (.40), turbulence on a mesh (.41), compressible flow (.42), FMM-accelerated VPM (.43). No field-level FSI or transient multiphysics exists; the conduction ↔ 1-D air-path exchange is steady. Separately, `fs-lbm::conjugate` carries an experimental 3-D voxel conjugate-heat-transfer path (finite-volume SIMPLEC airflow with LVEL algebraic turbulence, Boussinesq buoyancy, fans and resistances, and a conservative energy equation; measured fixture bands in `crates/fs-lbm/CONTRACT.md`) that no `.fsim` stage consumes and that holds no registered maturity claim |
+| Full multiphysics solver suite | Not complete in the current workspace. The only production-grade 3-D solver is steady conduction; the nonlinear solid and fluid solvers are 2-D on fixture meshes. Retired from v1 by owner decision on 2026-09-01 (bead frankensim-rc-root-q61wp.25), each retained as an `[M]` deferred epic: IGA Kirchhoff–Love shells (.40), turbulence on a mesh (.41), compressible flow (.42), FMM-accelerated VPM (.43). Transient coupled assemblies execute on the `fs-system` composition kernel (`28` declarative `.fsim` files in `examples/assemblies/`, including 2-D/reduced fixtures such as `turek_hron_fsi.fsim`, `luikov_conjugate_plate.fsim`, `pires_fonseca_laminar_fin_cht.fsim`, and `neumann_stefan_melting_front.fsim`), while the steady conduction ↔ 1-D air-path exchange remains the only registered thermal workflow (`L1`/`L2`) and general 3-D nonlinear FSI/CFD is absent. Separately, `fs-lbm::conjugate` carries an experimental 3-D voxel conjugate-heat-transfer path (`cooling-cht`, finite-volume SIMPLEC airflow with LVEL algebraic turbulence, Boussinesq buoyancy, fans and resistances, and a conservative energy equation; measured fixture bands in `crates/fs-lbm/CONTRACT.md`) that holds no registered maturity claim |
 | Surface radiation | `fs-conduction` now admits card-backed hemispherical-total emissivity, builds a validity-bounded `4 ε σ T_mean³` surface-to-ambient Robin row while reporting its pointwise discrepancy from the full `T⁴` law, validates closed-enclosure view-factor row sums and area-weighted reciprocity, solves deterministic gray-diffuse radiosity, and couples one uniform frozen flux per named P1 trace through a declared outer fixed point. The crate does not generate view factors or QMC rays, validate an external generator, model participating media or spectral/specular/semitransparent surfaces, support spatially varying emissivity/trace flux, add radiation atop an occupied boundary row, propagate a nonlinear uncertainty certificate, expose a radiation adjoint, or carry retained-corpus/L4 authority |
 | Convection correlations | `fs-convection` implements 12 sourced analytic or empirical relations with machine-readable domains and structured refusal, plus a tested Robin seam into `fs-conduction`. One card manually encodes a narrow Shah-London developing-rectangular Table 52 slice and labels its lower-`Gz` limit bridge as an engineering interpolation. Its empirical discrepancy bands are declared engineering allowances rather than source-published confidence intervals; a broader source-table corpus, automatic model selection/blending, interrupted-fin and array-interference cards, conjugate CFD, experimental validation, and a registered maturity claim remain absent |
 | Enclosure airflow | `fs-airflow` validates monotone typed fan curves, bounds fan-law speed scaling, composes quadratic series/parallel losses with a mandatory explicit leakage branch, certifies the unique nominal-model operating root with `fs-ivl`, and hands evidence-bearing branch velocities/Reynolds inputs to `fs-convection`. Its retained tests use synthetic fixtures: no manufacturer curve/tolerance corpus, unequal parallel-fan model, installation-effects model, CFD comparison, experimental validation, or registered maturity claim exists |

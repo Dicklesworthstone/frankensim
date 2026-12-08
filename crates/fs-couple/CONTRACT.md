@@ -17,6 +17,94 @@
 
 ## New sections (newest first)
 
+### Governance moved to `fs-govern` and misplaced mechanisms moved to `fs-mbd` (`frankensim-rc-1109-root-3gc12.10.3`)
+
+- **Governance relocated out of `fs-couple`:** `selector` (1,130 lines) and `bakeoff`
+  (697 lines) — pure `fs-blake3`-only claim/menu/bake-off receipt governance containing zero
+  physics — now live in Layer `UTIL` `crates/fs-govern/src/{selector,bakeoff}.rs` and are
+  re-exported at `fs_couple::{selector,bakeoff}` under `frozen-audio-unreached` for backwards
+  compatibility. The old files in `crates/fs-couple/src/{selector,bakeoff}.rs` are retained as
+  3-line uncompiled archival stubs pending owner written deletion approval under `AGENTS.md`
+  RULE 1 (net `-1,821` lines and `-2` `*Error` types in `fs-couple/src`).
+- **Mechanism elements relocated out of `fs-time` to `fs-mbd` as Components:**
+  `fs_mbd::component::mechanisms::{CompliantGearMesh, BacklashMesh, DryClutch}` implement
+  zero-allocation `fs_ports::Component` v1 rotational gear compliance, finite-gap asymmetric
+  backlash (with compression-only flank dashpots and exact discrete-gradient energy closure),
+  and finite-capacity dry shaft friction clutches (`crates/fs-system/tests/mechanism_components.rs`).
+- **Pack-split architecture decision record (`.10.3` Do 1–2):**
+  1. The universal composition kernel is already split out into Layer `L3` `crates/fs-system/`
+     (established at `4763fba7cb`), with domain-specific commercial kitchen Components already
+     split out into standalone `crates/fs-kitchen/` (`.10.6`).
+  2. Per Owner Ruling 2026-11-11 (`.6.1`/`.9.1`) and 2026-11-13 (`.10.5`), the retained
+     legacy pairing corpus in `fs-couple` is segregated intact to `legacy/fs-couple` rather than
+     shattered into legacy pairing packs, while live acoustic/instrument Components land under
+     `.12.5` in their L3 physics owners (`fs-nlmodal`, `fs-plate`, `fs-duct`, `fs-bem`, `fs-gas`).
+
+### Field-fluid and exotic coupling dispositions (`frankensim-rc-1109-root-3gc12.9.6`)
+
+Every module in the `.9.6` field-fluid and exotic coupling scope has a recorded disposition
+(cross-referenced in `docs/MIGRATION_MOVED_SYMBOLS.tsv` and
+`data/validation/migration_ledger.jsonl`):
+
+| Module | Lines | Triage class | Disposition | Replacement / Rationale |
+| --- | ---: | --- | --- | --- |
+| `piezoelectric` | 10,757 | `I` | **Migrated** (`retained_as_oracle`) | `fs_material::piezoelectric::component::PiezoTransducer` (`Class::ExactLinear`, `PortTangent`, 0 warm allocs, IEEE Std 176 `f_s`/`f_p`/`k_33^2`, order `1.998982`, shunt harvesting) in `crates/fs-system/tests/electrical_family_migration.rs`. |
+| `speaker` | 4,172 | `U` | **Migrated** (`retained_as_oracle`) | Pure 3-domain `fs-system` graph (`Gyrator` + `Mass` + `Spring` + `Damper` + `Force` + `HeatCapacity` + `common_flow_ratios`), verified against sealed-box `f_c` and vented Helmholtz bass-reflex twin-peak/notch Thiele-Small `|Z(jw)|` oracles in `crates/fs-system/tests/electrical_family_migration.rs`. |
+| `cavitation` | 15,527 | `U` | **Frozen** (`.8.4` `frozen-cavitation`) | Zero live assemblies, benchmarks, or production consumers; frozen under non-default feature until an assembly needs it. |
+| `rocket_blowdown` | 15,369 | `U` | **Frozen** (`.8.4` `frozen-rocket-fluids`) | Zero live assemblies or production consumers; frozen under non-default feature. |
+| `shock_loading` | 3,971 | `U` | **Frozen** (`.8.4` `experimental-shock-loading`) | Zero live assemblies or production consumers; frozen under non-default feature. |
+| `superfluid` | 2,724 | `U` | **Frozen** (`.8.4` `superfluid`) | Zero live assemblies or production consumers; frozen under non-default feature. |
+| `phs_orbit` | 29,944 | `U` | **Frozen** (`.8.4` `frozen-orbit`) | Zero live assemblies or production consumers; periodic-orbit analysis belongs to `fs-orbit` once adopted by a live assembly. |
+| `nsf_dg` | 17,964 | `I` | **Retained pending `.12.5`** | General field-fluid coupling is served by `fs_lbm::conjugate::component::VoxelChtDomain` and `fs_lbm::core2::component::ChannelFsi2d`; `nsf_dg` remains solely for in-crate wind-instrument acoustic coupling until `.12.5` ports acoustic engines onto kernel Components. |
+| `dg_port` | 17,316 | `I` | **Retained pending `.12.5`** | Port adapter for `nsf_dg` wind-instrument coupling; retained without extension until `.12.5`. |
+| `mm_line` | 6,706 | `I` | **Retained pending `.12.5`** | Multi-mode duct line coupled to `nsf_dg`/`acoustic_realize`; retained without extension until `.12.5`. |
+
+No frozen or pending-`.12.5` module may be extended with new coupling or `*_with_*` entry points.
+No files are deleted per Owner Ruling 2026-11-11.
+
+### Frozen unreached coupling modules (`frankensim-rc-1109-root-3gc12.8.4`)
+
+All 64 `U`-class modules from `docs/coupling-triage/triage.tsv` (229,670 lines with zero external
+production consumers outside their own tests/examples) are gated behind non-default opt-in features
+and **frozen**:
+
+- **Freeze rule:** No new public or `*_with_*` entry points may be added to any frozen module.
+  Changes are limited to compile repairs and migration onto `fs-ports::Component` v1 owners. A
+  module leaves this freeze only when an assembly or live entry point uses its migrated `Component`
+  replacement. No files are deleted by this freeze.
+- **Feature map** (all newly gated groups also enabled together by `--features frozen-unreached`
+  for the nightly feature matrix):
+  - `frozen-orbit`: `phs_orbit`, `phs_power_resonance`.
+  - `frozen-moisture-porous`: `moisture`, `porous_heating`, `porous_momentum`.
+  - `frozen-rocket-fluids`: `rocket_blowdown`, `molecular_exchange`, `liquid_gas`,
+    `material_immersed`, `liquid_momentum`, `free_surface_wall`, `nsf_thermal`,
+    `bulk_viscous_heating`, `liquid_transfer`, `prescribed_gas`, `molecular_heating`, `solid_gas`,
+    `molecular_shear`.
+  - `frozen-cavitation` (also implied by `cavitation`): `cavitation`.
+  - `frozen-thermo-solids`: `tribothermal`, `laminate_thermal`, `plate_impact`,
+    `rigid_damping_heat`, `assembly_harmonic`, `strip_enthalpy`, `elastic_reflection`,
+    `shell_plastic_enthalpy`, `frame_enthalpy`, `membrane_thermal`, `cut_thermoelastic`,
+    `electrostatic`, `incandescent`, `plate_sustained`, `solid_rational`,
+    `compact_wall_radiation`, `planar_induction`, `body_assembly`, `thermovisco_dynamics`,
+    `spatial_induction_vibration`, `bem_pole_response`, `sheet_plate`.
+  - `frozen-scenario-adapters`: `scenario_pressure`, `scenario_magnetic`,
+    `scenario_open_boundary`, `scenario_velocity`, `scenario_sensor`, `scenario_wall_velocity`,
+    `scenario_electric`.
+  - `frozen-audio-unreached`: `speaker`, `pickup`, `selector`, `description`, `cinematic_stem`,
+    `bakeoff`, `traveling_wave_line`.
+  - Already gated behind dedicated non-default features (retained unchanged and frozen):
+    `nuclear-thermal` (`fission`, `radioactive`), `rod-dynamics` (`rod_motion`),
+    `laminar-enthalpy` (`laminar_enthalpy`, `stokes_motion`), `experimental-stokes-motion`
+    (`stokes_motion`), `layered-wave-heating` (`layered_wave_heating`), `ionized-wave-heating`
+    (`ionized_wave_heating`), `experimental-shock-loading` (`shock_loading`), and `superfluid`
+    (`superfluid`).
+- **Measured default build & check reduction (`--jobs 4`, warm deps):**
+  - Default `fs-couple` lib warnings dropped from `15,991` to `11,829` (`-26.0%`); single-crate
+    `lcheck --lib` dropped `65.86 s` (`--features frozen-unreached`) to `64.70 s` (default);
+    `legacy_regression` (90+ legacy test modules) and 15 unreached test submodules no longer compile
+    on default `cargo lcheck -p fs-couple --tests` (`55.77 s` combined across `fs-material` +
+    `fs-flux` + `fs-couple` default `--tests` vs `268.45 s` for `fs-couple --features frozen-unreached --tests`).
+
 ### Sparse pressure on shared curved radiation facets
 
 `cavity_modal::interior::exterior::SparseRadiatingInterior` binds original FE
@@ -27,6 +115,58 @@ exterior load to work-conjugate pressure and volume flow. The sparse Robin
 factor and the existing modal closure are retained per frequency. The
 response recovers every original pressure coordinate and audits driven flow,
 exterior pressure, radiation work, and separate isothermal wall work.
+
+`PreparedExteriorRadiation` shares the immutable native matrix and aperture
+bank across sparse pressure models on the same exterior surface. Reuse
+checks the exterior gas density and sound speed and the ordered aperture
+shapes, reference points and normals. Pressure coordinates, wall models
+and wave references are prepared for each interior.
+
+`prepare_exterior_sweep` accepts a positive, increasing frequency list in Hz
+and shares the Galerkin preparation for the entire list. Each returned handle
+selects one frequency through `source_row()`. The handles and pressure
+closures share the original `source()` artifact, including its band
+declaration. Every requested row must pass exterior passivity admission.
+
+`bind_galerkin_exterior` reuses rows of an existing Galerkin artifact on the
+same geometry, ordered traces, gas and angular refinement. It accepts an
+increasing list of exact frequencies and rechecks reciprocity and passivity
+on each selected matrix. It retains the original band and its diagnostics for
+the ordinary sparse pressure and work solve.
+
+`prepare_exterior_with_multipoles` accepts a qualified compact aperture
+provider for a single harmonic frequency. It shares the same retained
+artifact, signed geometric-area conversion, sparse Robin closure, and
+power audit. An unqualified frequency or mismatched exterior uses the
+supplied Galerkin budget and the same exterior passivity admission.
+Compact qualification measures the full impedance matrix. Relative
+radiated-power accuracy for weakly radiating modes requires its own check.
+
+`SparseRadiatingInterior::new_projected` binds independently triangulated
+openings through a declared outward orthographic chart for each mode. It
+integrates signed P1 traces over their overlap with the original exterior
+panels. The transfer uses physical FE area for flux and physical BEM area
+for the resulting panel mean. The existing geometric-area normalization
+and the transpose of that velocity map give conjugate pressure work.
+Each chart requires two facing sheets with complete interior coverage.
+The caller supplies the maximum surface gap and triangle-pair work.
+Sparse pressure bindings admit up to 256 interior ports, subject to the
+declared projection and sparse factor budgets.
+
+`SparseRadiatingInterior::new_projected_transverse` appends two affine
+modes per selected mean opening and preserves the original feed and mean
+coordinates. A positive per-facet constant trace defines the projected
+flux measure. Centered, orthogonal chart directions have unit RMS in
+that measure and integrate to zero net flow. The expanded bank goes
+through the same signed transfer, native load, full sparse pressure solve,
+and work audit. Projection and pressure budgets cover all modes.
+
+`cavity_modal::interior::exterior::causal::BoundCausalRadiation::new_projected`
+uses those same charts for the training and interleaved validation matrices.
+It retains the original FE velocity profiles and native BEM force coordinates
+through the exact time step, including signed modes with zero net flow.
+The declared clock, native causality and fit checks, and original passivity
+reports govern preparation for each independently meshed surface.
 
 ### Contact-loss heat on the kernel impact graph (`rc-1109 .6.4`)
 

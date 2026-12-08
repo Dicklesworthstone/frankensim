@@ -84,6 +84,7 @@ mod tests {
             linear: vec![4.0, 0.0, 0.0, 9.0],
             pairs,
             solve_residual: 0.0,
+            work_gram: None,
             facets: vec![
                 Facet {
                     a: [4.0, 1.0, 0.2, 1.0, 3.0, -0.1, 0.2, -0.1, 2.0],

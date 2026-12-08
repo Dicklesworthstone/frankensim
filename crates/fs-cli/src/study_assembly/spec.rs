@@ -259,8 +259,23 @@ pub(super) struct AdmittedStudy {
 
 /// Quick head-form check used by `study.rs` routing before full admission.
 pub(super) fn looks_like_source(source: &str) -> bool {
-    let trimmed = source.trim_start();
-    trimmed.starts_with("(assembly-study")
+    let mut rest = source;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after_semi) = rest.strip_prefix(';') {
+            rest = match after_semi.find('\n') {
+                Some(idx) => &after_semi[idx + 1..],
+                None => "",
+            };
+        } else {
+            break;
+        }
+    }
+    rest.starts_with("(assembly-study")
+        && rest[15..]
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == '(' || c == ')' || c == ';')
 }
 
 pub(super) fn looks_like_path(path: &Path) -> bool {

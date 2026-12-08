@@ -1439,7 +1439,9 @@ fn star_bank(n: usize) -> (System, NodeId) {
     let contact = builder
         .add_with_tangent("contact", Spring::new(STIFFNESS_N_M, 0.0).unwrap(), 0.0)
         .unwrap();
-    let bank_node = builder.add_with_tangent("modes", bank, state).unwrap();
+    let bank_node = builder
+        .add_with_tangent_and_stage_residual("modes", bank, state)
+        .unwrap();
     builder
         .bond(
             builder.port(contact, "a").unwrap(),

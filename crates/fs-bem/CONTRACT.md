@@ -1,5 +1,14 @@
 # fs-bem CONTRACT
 
+## Reciprocal regular-pair integration
+
+The reciprocal Galerkin regular-pair integral uses a square root when the
+squared quadrature distance is normal and scaled `hypot` otherwise. The real
+Helmholtz remainder evaluates one deterministic half-angle sine/cosine pair
+and retains the small-argument derivative series and coincident-node value.
+The quadrature, pair accumulation order, and power and reciprocity checks
+follow the same native operator.
+
 ## Unified exterior-observer service (`exterior_observer`)
 
 - `exterior_observer::ExteriorObserverService::{prepare, prepare_cached}` provides
@@ -999,6 +1008,13 @@ There are two routes, and neither is symmetrized, clipped or loaded:
 - `Galerkin` uses the reciprocal P1/P0 velocity ports, within their restricted
   band.
 
+When the Galerkin velocity-port projection reaches a relative transpose
+defect of `1e-12`, remaining frequency work can fund one refinement pass
+using its existing factor. The solver computes a compensated residual of the
+original scaled system, corrects each source field, and repeats the original
+backward and outgoing-flux checks. It projects the corrected fields in
+source order and uses the result when it improves the measured reciprocity.
+
 Each row reports two measured quantities:
 - `reciprocity_defect = ||Z - Z^T||_F / ||Z||_F`;
 - `passivity_margin`, the smallest eigenvalue of `(Z + Z^H)/2` over
@@ -1009,6 +1025,42 @@ velocity to volume flow. `acoustic(row)` returns the acoustic matrix
 `Z[a][b] / (q_a q_b)` [Pa s/m³] and refuses a zero gain. For indicator shapes
 it maps volume flows to aperture-mean pressures. This is the coupled load that
 fs-duct `CoupledTermination` takes.
+
+`aperture::multipole` offers an opt-in compact bake on retained triangles.
+It integrates the signed P0 traces through degree three and recovers a static
+body-reaction matrix from two separated, low-frequency Galerkin rows. Modes
+with the same reference point and normal share an aperture chart. The diagonal
+and all cross terms within that chart use distributed quadrature for the regular
+Green term at every degree. Distinct charts require disjoint support balls.
+A quadrature-pair budget bounds the preparation. The resistance is a positively
+weighted angular Gram. The geometry screen requires kD ≤ 1 and kb ≤ 0.1, where
+D bounds the separation of all points in the declared supports and b is the
+largest support radius about its declared center.
+
+`combine_galerkin_references` composes separately solved frequency banks on
+the same surface, ordered aperture traces, medium and angular refinement. It
+rejects duplicate frequencies and mismatched references. The combined bank
+sorts the original matrix and diagnostic words by frequency and binds the new
+band declaration, so adding an anchor or hold-out requires solving only the
+new frequency.
+
+`PreparedApertureMultipoles::qualify` requires the same reference artifact and
+strict full complex Frobenius error below the supplied ceiling (at most 1e-2)
+at each held-out frequency. `QualifiedApertureMultipoles::bake_or_galerkin`
+returns an ordinary `ApertureImpedance`. It uses the compact model for requests
+consisting entirely of qualified exact frequency words on the same ordered
+geometry and gas. Every other request goes through the original Galerkin
+route. The sample check establishes pointwise error and passivity.
+Continuous-band accuracy and time-domain realization require separate checks.
+
+`PreparedApertureMultipoles::qualify_with_resistance` also compares a
+caller-selected principal resistance block with every held-out row. It scales
+the real matrix by a positive diagonal congruence determined from the upper
+anchor. A mode is scaled when both anchor diagonals exceed `1e-12` times
+the Galerkin anchor impedance norm. The artifact reports the selected block
+and its maximum relative Frobenius error. Its distinct declaration binds the
+block, tolerance and scales. The comparison bounds the block norm. Individual
+drive directions, especially weak modes, need separate power checks.
 
 `baffled_piston_array_impedance` covers coplanar baffled circular pistons.
 - Self terms are the closed-form face impedance times the piston area.

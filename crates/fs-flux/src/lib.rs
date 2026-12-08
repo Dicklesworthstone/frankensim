@@ -19,6 +19,8 @@ pub mod ale;
 pub mod bdm;
 /// Newtonian circular-tube flow and gravity-aware capillary meniscus motion,
 /// with explicit quasisteady and optional mean-flow inertial applicability.
+/// Frozen unreached module (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "capillary")]
 pub mod capillary;
 /// Material-driven spherical bubble dynamics with bounded adaptive stepping.
 #[cfg(feature = "cavitation")]
@@ -39,7 +41,8 @@ pub mod miscibility;
 #[cfg(feature = "continuum")]
 pub mod ns;
 /// Conservative isothermal solution transport through selective membranes.
-#[cfg(feature = "continuum")]
+/// Frozen unreached module (bead `frankensim-rc-1109-root-3gc12.8.4`).
+#[cfg(feature = "osmosis")]
 pub mod osmosis;
 #[cfg(feature = "continuum")]
 pub mod reduced_aero;
@@ -49,10 +52,12 @@ pub mod resistive_film;
 #[cfg(feature = "continuum")]
 pub mod trimesh;
 
+#[cfg(feature = "capillary")]
 pub use capillary::inertia::{
     InertialCapillaryEnd, InertialCapillaryError, InertialCapillaryInput, InertialCapillarySolve,
     InertialCapillaryStep, InertialContactLine, step_inertial_circular_meniscus,
 };
+#[cfg(feature = "capillary")]
 pub use capillary::{
     CircularCapillaryError, CircularCapillaryInput, CircularCapillaryStep, CircularMeniscusEnd,
     CircularMeniscusInput, CircularMeniscusStep, ContactLineCircularMeniscusInput,

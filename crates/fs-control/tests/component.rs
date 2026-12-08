@@ -146,18 +146,19 @@ fn plant_substeps_hold_one_sample_and_checkpoint_codec_retains_the_phase() {
         let mut words = Vec::new();
         assert!(controller.encode_state(&held, &mut words));
         assert_eq!(controller.decode_state(&words), Some(held));
+        let hold_inputs = [-100.0, 1.0, 90.0, -20.0];
         let case = Case {
             state: &held,
             stale: &initial,
             dt_s: 0.03125,
-            inputs: &[-100.0, 1.0, 90.0, -20.0],
+            inputs: &hold_inputs,
         };
         check_component(&controller, &case, cx).unwrap();
         check_port_tangent(&controller, &case, 1e-7, 1e-9, cx).unwrap();
         for _ in 0..3 {
             let old = held;
             controller
-                .propose(&old, 0.03125, case.inputs, &mut held, &mut output, cx)
+                .propose(&old, 0.03125, &hold_inputs, &mut held, &mut output, cx)
                 .unwrap();
             assert_eq!(output, [2.5]);
             assert_eq!(held.samples(), 1);

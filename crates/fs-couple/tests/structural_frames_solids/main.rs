@@ -54,6 +54,7 @@ mod solid_enthalpy;
 mod solid_fidelity;
 #[path = "../solid_gravity.rs"]
 mod solid_gravity;
+#[cfg(feature = "frozen-thermo-solids")]
 #[path = "../solid_plastic_material_transport.rs"]
 mod solid_plastic_material_transport;
 #[path = "../solid_reactive_gas.rs"]

@@ -41,6 +41,10 @@ pub mod kitchen_flow;
 pub mod kitchen_human;
 /// Exact held linear drag, spherical spin decay and integrated source work.
 pub mod linear_drag;
+/// Shared `Arc<ArticulatedModel>` and per-world mutable `ArticulatedData`.
+pub mod model_data;
+/// Persistent Moreau--Jean Signorini--Coulomb contact stepper with witness migration.
+pub mod moreau_jean;
 pub mod otis;
 pub mod otto;
 pub mod planar_drive;
@@ -52,12 +56,16 @@ pub mod roomba;
 /// Full-mass rotor-bearing spectra, forced response and momentum-aware trajectories.
 pub mod rotordynamics;
 pub mod salisbury;
+/// Three-stage robotics sensors, lazy `rne_post_constraint`, and `ContactSensor`.
+pub mod sensors;
 /// World-held torques and forces at rotating material points.
 pub mod spatial_loads;
 /// Complete finite-mass sphere-pair flight, frictional impact, and recoil.
 pub mod sphere_pair;
 /// Ballistic sphere/plane impacts, sustained support, sliding, and rolling.
 pub mod sphere_plane;
+/// Canonical 15-bit `StateMask` (including `SLEEP`) and packed `extract_state`.
+pub mod state_mask;
 /// Coupled finite-patch friction on native rigid-body momenta.
 pub mod tangential_friction;
 pub mod tri_wheel_cluster;
@@ -1696,7 +1704,12 @@ pub fn apply_equal_and_opposite_impulse_at_body_points(
     })
 }
 
-/// Constant external wrench over one step, in declared world/body frames.
+/// External wrench held over one rigid-body step, with mixed-frame storage.
+///
+/// `force_world` is expressed in world axes and `torque_body` is the moment
+/// about the center of mass expressed in body axes. Both components of
+/// [`fs_ga::Wrench`] share a frame, so convert them explicitly when creating
+/// this type. The held body-frame torque co-rotates with the body.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Wrench {
     /// Applied force in newtons, expressed in the world frame.
@@ -1707,10 +1720,48 @@ pub struct Wrench {
 
 impl Wrench {
     /// The zero wrench.
-    pub const ZERO: Self = Self {
-        force_world: Vec3::ZERO,
-        torque_body: Vec3::ZERO,
-    };
+    pub const ZERO: Self = Self::from_world_force_body_torque(Vec3::ZERO, Vec3::ZERO);
+
+    /// Constructs a wrench already expressed in the stored world/body frames.
+    #[must_use]
+    pub const fn from_world_force_body_torque(force_world: Vec3, torque_body: Vec3) -> Self {
+        Self {
+            force_world,
+            torque_body,
+        }
+    }
+
+    /// Converts a force and COM torque expressed in world axes at `orientation`.
+    ///
+    /// The orientation maps body axes to world axes. The conversion rotates
+    /// only the torque and preserves its reference point.
+    #[must_use]
+    pub fn from_world_wrench(
+        force_world: Vec3,
+        torque_world: Vec3,
+        orientation: UnitQuaternion,
+    ) -> Self {
+        Self::from_world_force_body_torque(
+            force_world,
+            orientation.rotate_world_to_body(torque_world),
+        )
+    }
+
+    /// Converts a force and COM torque expressed in body axes at `orientation`.
+    ///
+    /// The orientation maps body axes to world axes. The conversion rotates
+    /// only the force and preserves the torque's reference point.
+    #[must_use]
+    pub fn from_body_wrench(
+        force_body: Vec3,
+        torque_body: Vec3,
+        orientation: UnitQuaternion,
+    ) -> Self {
+        Self::from_world_force_body_torque(
+            orientation.rotate_body_to_world(force_body),
+            torque_body,
+        )
+    }
 
     fn validate(self) -> Result<(), DynamicsError> {
         if !self.force_world.is_finite() {
@@ -2628,6 +2679,34 @@ mod tests {
         let rotated = positive.rotate_body_to_world(Vec3::new(1.0, 0.0, 0.0));
         assert_close(rotated.x, -1.0, EPSILON);
         assert_close(rotated.y, 0.0, EPSILON);
+    }
+
+    #[test]
+    fn wrench_constructors_preserve_mixed_frames_and_round_trip() {
+        let orientation =
+            UnitQuaternion::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), core::f64::consts::FRAC_PI_2)
+                .unwrap();
+        // G0: use a known 90-degree rotation to check each conversion's
+        // direction independently of the round trip.
+        let force_body = Vec3::new(2.0, 3.0, 4.0);
+        let force_world = Vec3::new(-3.0, 2.0, 4.0);
+        let torque_body = Vec3::new(-5.0, 6.0, -7.0);
+        let torque_world = Vec3::new(-6.0, -5.0, -7.0);
+        let mixed = Wrench::from_world_force_body_torque(force_world, torque_body);
+        assert_eq!(mixed.force_world, force_world);
+        assert_eq!(mixed.torque_body, torque_body);
+
+        let from_world = Wrench::from_world_wrench(force_world, torque_world, orientation);
+        let from_body = Wrench::from_body_wrench(force_body, torque_body, orientation);
+        assert_eq!(from_world.force_world, mixed.force_world);
+        assert_eq!(from_body.torque_body, mixed.torque_body);
+        assert!(from_world.torque_body.sub(mixed.torque_body).norm_squared() <= 1.0e-26);
+        assert!(from_body.force_world.sub(mixed.force_world).norm_squared() <= 1.0e-26);
+
+        let recovered_world = orientation.rotate_body_to_world(from_world.torque_body);
+        let recovered_body = orientation.rotate_world_to_body(from_body.force_world);
+        assert!(recovered_world.sub(torque_world).norm_squared() <= 1.0e-26);
+        assert!(recovered_body.sub(force_body).norm_squared() <= 1.0e-26);
     }
 
     #[test]

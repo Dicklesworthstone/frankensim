@@ -294,6 +294,25 @@ pub(crate) fn residual_rounding_floor(
     n_diff: usize,
     additional_flow: &[f64],
 ) -> f64 {
+    residual_rounding_floor_with_support(
+        storage, x0, x, effort, j, r, gu, dt, n_diff, additional_flow, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn residual_rounding_floor_with_support(
+    storage: &dyn Storage,
+    x0: &[f64],
+    x: &[f64],
+    effort: &[f64],
+    j: &[f64],
+    r: &[f64],
+    gu: &[f64],
+    dt: f64,
+    n_diff: usize,
+    additional_flow: &[f64],
+    support: Option<(&[usize], &[usize])>,
+) -> f64 {
     let n = x.len();
     // A source-owned effort does not subtract total endpoint energies or
     // divide their rounding envelope by a global increment. Importing that
@@ -318,6 +337,14 @@ pub(crate) fn residual_rounding_floor(
     let energy_floor = if gonzalez {
         arithmetic_rounding_floor(n.saturating_mul(4).saturating_add(8), energy_magnitude)
     } else { 0.0 };
+    let propagate = gonzalez && length2 > guard * guard;
+    // Sparse rows cover the union of nonzero J and R entries. Skip a zero
+    // operator only when its products are finite zeros in the original sums.
+    let support = support.filter(|_| {
+        effort.iter().all(|value| value.is_finite())
+            && (!propagate || energy_floor.is_finite() && x[..n_diff].iter().zip(&x0[..n_diff])
+                .all(|(b, a)| ((b - a).abs() / length2).is_finite()))
+    });
     // Only declared exact quadratics establish the midpoint Jacobian here.
     // A quadratic *part* of a nonlinear law cannot justify this bound.
     let quadratic_slope = storage
@@ -338,12 +365,21 @@ pub(crate) fn residual_rounding_floor(
             gu[row].abs() + additional_flow.get(row).copied().unwrap_or(0.0).abs();
         let mut propagated = 0.0;
         let mut flow_norm = 0.0;
-        for col in 0..n {
+        let mut accumulate = |col: usize| {
             let operator = j[row * n + col].abs() + r[row * n + col].abs();
             flow_norm += operator;
             flow_magnitude += operator * effort[col].abs();
-            if gonzalez && length2 > guard * guard && col < n_diff {
+            if propagate && col < n_diff {
                 propagated += operator * energy_floor * ((x[col] - x0[col]).abs() / length2);
+            }
+        };
+        if let Some((starts, columns)) = support {
+            for &col in &columns[starts[row]..starts[row + 1]] {
+                accumulate(col);
+            }
+        } else {
+            for col in 0..n {
+                accumulate(col);
             }
         }
         let factor = if row < n_diff { dt.abs() } else { 1.0 };

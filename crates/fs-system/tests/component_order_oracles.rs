@@ -1654,6 +1654,7 @@ fn minimal_rigid_body_draft() -> (DraftAssembly, CardStore) {
                 },
                 uncertainty: Vec::new(),
                 initial: None,
+                nuclear_data: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),

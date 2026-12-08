@@ -23,6 +23,7 @@ pub struct Sum {
 
 impl Sum {
     /// Add one term.
+    #[inline]
     pub fn add(&mut self, term: f64) {
         let total = self.sum + term;
         if self.sum.abs() >= term.abs() {
@@ -34,6 +35,7 @@ impl Sum {
     }
 
     /// The compensated total.
+    #[inline]
     #[must_use]
     pub fn value(&self) -> f64 {
         self.sum + self.compensation
@@ -94,11 +96,13 @@ pub struct Account(Dd);
 
 impl Account {
     /// Add one term (double-double addition, relative error at most 2^-104).
+    #[inline]
     pub fn add(&mut self, term: f64) {
         self.0 = self.0 + Dd::from_f64(term);
     }
 
     /// The total, rounded once to the nearest `f64`.
+    #[inline]
     #[must_use]
     pub fn value(&self) -> f64 {
         self.0.to_f64()

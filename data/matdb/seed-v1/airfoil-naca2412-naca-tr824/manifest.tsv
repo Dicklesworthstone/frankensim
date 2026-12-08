@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	airfoil-naca2412-naca-tr824
+redistribution	permitted	Public US Government NACA Report No. 824 (1945) attributed factual table/chart-digitized points only; no figures or prose reproduced
+citation	Abbott, I. H., von Doenhoff, A. E., & Stivers, L. S. Jr. (1945), Summary of Airfoil Data, NACA Report No. 824 (TR-824), p. 136 (PDF p. 138), smooth 24-inch chord; NASA NTRS 19930090976, https://ntrs.nasa.gov/api/citations/19930090976/downloads/19930090976.pdf (PDF sha256 9f27283b704821192fc9dba4ed625f62002903b5127bc869cd04ac0a5cc54efd)
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	primary	properties.tsv	material-tsv-v1
+axis	angle_of_attack	angle_of_attack	dimensional
+axis	reynolds_number	reynolds_number	dimensional

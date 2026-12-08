@@ -551,7 +551,7 @@ fn validate_geometry(length_m: f64, area_m2: f64) -> Result<(), ConductorError> 
     Ok(())
 }
 
-fn uniform_resistance_ohm(
+pub(super) fn uniform_resistance_ohm(
     resistivity_ohm_m: f64,
     length_m: f64,
     area_m2: f64,
@@ -570,7 +570,7 @@ fn uniform_resistance_ohm(
     Ok(resistance_ohm)
 }
 
-fn joule_power_w(resistance_ohm: f64, current_a: f64) -> Result<f64, ConductorError> {
+pub(super) fn joule_power_w(resistance_ohm: f64, current_a: f64) -> Result<f64, ConductorError> {
     if !current_a.is_finite() {
         return Err(ConductorError::InvalidInput {
             quantity: "current_a",
@@ -590,7 +590,7 @@ fn joule_power_w(resistance_ohm: f64, current_a: f64) -> Result<f64, ConductorEr
     Ok(power_w)
 }
 
-fn current_a_for_drive(resistance_ohm: f64, drive: OhmicDrive) -> Result<f64, ConductorError> {
+pub(super) fn current_a_for_drive(resistance_ohm: f64, drive: OhmicDrive) -> Result<f64, ConductorError> {
     let (value, quantity) = match drive {
         OhmicDrive::Current(value) => (value, "current_a"),
         OhmicDrive::Voltage(value) => (value, "voltage_v"),

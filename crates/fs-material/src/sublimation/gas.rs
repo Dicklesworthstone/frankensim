@@ -34,6 +34,7 @@ pub mod momentum;
 /// Joint exchange of heterogeneous surfaces against one evolving gas snapshot.
 pub mod chamber;
 /// Coupled original heat histories and one evolving thermochemical gas.
+#[cfg(feature = "frozen-process-plants")]
 #[path = "gas/timeline.rs"]
 pub mod timeline;
 

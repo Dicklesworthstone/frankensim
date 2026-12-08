@@ -515,3 +515,131 @@ fn srm1453_slab_uq_propagates_card_uncertainty_with_anytime_lhs_qmc_and_tangent(
         );
     }
 }
+
+#[test]
+fn heatsink_fin_spacing_cht_study_optimizes_channel_width_with_verdict_table() {
+    let root = repo_root();
+    let study = root.join("examples/studies/heatsink_fin_spacing_study.fsim");
+    let dir = scratch_dir("cht-fin");
+    let ledger = dir.join("study.db");
+
+    let out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        study.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.exit_code,
+        exit::SUCCESS,
+        "CHT fin-spacing study failed: {}",
+        out.stderr
+    );
+    assert!(
+        out.stdout.contains("\"study_status\":\"completed\""),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("\"optimum_verdicts\":\"fin_temp_cap:"),
+        "expected optimum 8-term verdict table for fin_temp_cap: {}",
+        out.stdout
+    );
+    let run_id = extract_str(&out.stdout, "run");
+    let rep = run_cli(&[
+        "frankensim",
+        "--json",
+        "report",
+        &run_id,
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(rep.exit_code, exit::SUCCESS, "report failed: {}", rep.stderr);
+    let rep_json = std::fs::read_to_string(extract_str(&rep.stdout, "report_json")).unwrap();
+    assert!(rep_json.contains("\"optimum_qoi_budget\":{"));
+    assert!(rep_json.contains("\"fin_temp_cap\""));
+}
+
+#[test]
+fn gas_cavity_modal_tuning_study_hits_target_frequency_with_verdict_table() {
+    let root = repo_root();
+    let study = root.join("examples/studies/gas_cavity_modal_tuning.fsim");
+    let dir = scratch_dir("gas-modal");
+    let ledger = dir.join("study.db");
+
+    let out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        study.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.exit_code,
+        exit::SUCCESS,
+        "gas cavity modal tuning study failed: {}",
+        out.stderr
+    );
+    assert!(
+        out.stdout.contains("\"study_status\":\"completed\""),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("\"optimum_verdicts\":\"ruchardt_freq:"),
+        "expected optimum 8-term verdict table for ruchardt_freq: {}",
+        out.stdout
+    );
+    let run_id = extract_str(&out.stdout, "run");
+    let rep = run_cli(&[
+        "frankensim",
+        "--json",
+        "report",
+        &run_id,
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(rep.exit_code, exit::SUCCESS, "report failed: {}", rep.stderr);
+    let rep_json = std::fs::read_to_string(extract_str(&rep.stdout, "report_json")).unwrap();
+    assert!(rep_json.contains("\"optimum_qoi_budget\":{"));
+    assert!(rep_json.contains("\"ruchardt_freq\""));
+}
+
+#[test]
+fn assembly_study_accepts_leading_semicolon_comments_and_blank_lines() {
+    let root = repo_root();
+    let original =
+        std::fs::read_to_string(root.join("examples/studies/gas_cavity_modal_tuning.fsim"))
+            .unwrap();
+    let abs_assemblies = root.join("examples/assemblies");
+    let rewritten = original.replace(
+        "\"../assemblies/",
+        &format!("\"{}/", abs_assemblies.display()),
+    );
+    assert_ne!(rewritten, original, "expected relative ../assemblies/ paths in fixture");
+    let commented = format!(
+        "\n;; Leading banner comment\n  ; Indented comment before root form\n\n{rewritten}"
+    );
+    let dir = scratch_dir("leading-comments");
+    let study = dir.join("commented_study.fsim");
+    std::fs::write(&study, commented).unwrap();
+    let ledger = dir.join("study.db");
+
+    let out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        study.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.exit_code,
+        exit::SUCCESS,
+        "commented assembly-study should not fall through to study-wrong-root: {}",
+        out.stderr
+    );
+    assert!(
+        out.stdout.contains("\"study_status\":\"completed\""),
+        "{}",
+        out.stdout
+    );
+}

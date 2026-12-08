@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	pwr-uo2-pin-to-coolant-vera-dittus-boelter-interface
+redistribution	permitted	Public US DOE/OSTI ORNL reports and IAEA-TECDOC-1496 attributed factual parameters; no figures or verbatim prose reproduced
+citation	Gap conductance hgap=5678.3 W/(m^2*K): Graham et al. (2023), VERAIn User's Manual v4.4, ORNL/SPR-2023/3091, p. 153 (OSTI 2305811, sha256 8444f090a12c6dc45d63cee061b26ecd6216a6071df5160a53fb7face4bb5d66); 17x17 geometry & flow: Godfrey (2013) CASL-U-2013-0281-000 pp. 3-4 (OSTI 3015560, sha256 21e938beb3f084c531a6e4f8f2b1cd4fb907800fdedb447e3a10f34cfe55217c) & CASL-U-2017-4148-000 Table P6-1 (OSTI 3002109, sha256 8f4fcbdc3f4480f6dc26073919a5042023bf56fc0d551ac74e178dd27284730c); Zircaloy-4 k(T): IAEA-TECDOC-1496 p. 253 (sha256 d9e32be4fb89659e5befa29d1410a1cba27aa94c9323ad53e4171da26a999349); Water properties at 15.5 MPa, 573.15 K: IAPWS-IF97 / IAPWS R12-08 (2008) / IAPWS R15-11 (2011) via fs-thermochem; Film correlation: Dittus & Boelter (1930) / Winterton (1998) Nu=0.023*Re^0.8*Pr^0.4
+license	Work-of-the-US-Government-Public-Use-Permitted-and-IAEA-attributed-data
+source	primary	interface.tsv	interface-tsv-v1
+axis	temperature	temperature	absolute-temperature
+axis	pressure	pressure	pressure

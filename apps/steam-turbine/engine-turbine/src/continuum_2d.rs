@@ -65,6 +65,9 @@ pub struct AxisymmetricContinuum2D {
     pub casing_hoop_stress_mpa: f64,
     /// Peak Fourier heat flux magnitude `|q|` [kW/m²].
     pub peak_heat_flux_kw_m2: f64,
+    /// Peak interior solid-metal rotor forging thermal-gradient stress [MPa] (computed strictly
+    /// across `RotorForging` neighbor cells so the solid-to-steam jump is excluded).
+    pub rotor_thermal_stress_mpa: f64,
     /// Scratch buffer for explicit/semi-implicit FVM sub-stepping (zero heap allocs per step).
     scratch_t: [f64; GRID_CELLS],
     /// Packed `f32` export buffer (`64 × 24 × 8`).
@@ -105,6 +108,7 @@ impl AxisymmetricContinuum2D {
             peak_metal_stress_mpa: 140.0,
             casing_hoop_stress_mpa: 110.0,
             peak_heat_flux_kw_m2: 10.0,
+            rotor_thermal_stress_mpa: 0.0,
             scratch_t: temp_k,
             export_buf: vec![0.0_f32; GRID_CELLS * GRID_STRIDE],
         };
@@ -124,6 +128,190 @@ impl AxisymmetricContinuum2D {
                 self.region[ir * GRID_NZ + iz] = classify_section_cell(z, r, wall_m);
             }
         }
+    }
+
+    /// Solve the discrete steady-state cylindrical conduction field (`lap_k + q_vol = 0` at every
+    /// solid cell, exact flowpath/ambient temperature at every fluid cell) using damped
+    /// Gauss-Seidel SOR matching `step()`'s exact finite-volume stencil, then populate all derived
+    /// fields (flux, stress, pressure, Mach, wetness, creep).
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_steady(
+        &mut self,
+        meanline: &StageMeanlineReport,
+        design: &TurbineDesignParams,
+        omega_rad_s: f64,
+        p_chest_bar: f64,
+        t_front_brg_k: f64,
+        t_rear_brg_k: f64,
+        rub_power_w: f64,
+        m_dot_live_kg_s: f64,
+    ) {
+        let lib = library();
+        let dz = (GRID_Z_MAX_M - GRID_Z_MIN_M) / GRID_NZ as f64;
+        let dr = GRID_R_MAX_M / GRID_NR as f64;
+        let inv_dz2 = 1.0 / (dz * dz);
+        let inv_dr2 = 1.0 / (dr * dr);
+        let t_amb = 298.15_f64;
+        let flow_h_scale =
+            0.20 + 0.80 * (m_dot_live_kg_s.max(0.0) / 50.0).clamp(0.0, 2.0).powf(0.8);
+
+        let mut z_t_k = [300.0_f64; GRID_NZ];
+        for (iz, slot) in z_t_k.iter_mut().enumerate() {
+            let z = GRID_Z_MIN_M + (iz as f64 + 0.5) * dz;
+            *slot = meanline.sample_flowpath_at_z(z).1;
+        }
+        // Pin all fluid/air cells to their exact steady boundary temperature.
+        for ir in 0..GRID_NR {
+            let r = (ir as f64 + 0.5) * dr;
+            for iz in 0..GRID_NZ {
+                let idx = ir * GRID_NZ + iz;
+                if self.region[idx] == CellRegion::SteamOrAir {
+                    let z = GRID_Z_MIN_M + (iz as f64 + 0.5) * dz;
+                    self.temp_k[idx] = if (1.05..=5.45).contains(&z) && r < steam_outer_radius(z) {
+                        z_t_k[iz]
+                    } else {
+                        t_amb
+                    };
+                }
+            }
+        }
+
+        let omega_sor = 1.35_f64;
+        for _ in 0..600 {
+            let mut max_dt = 0.0_f64;
+            for ir in 0..GRID_NR {
+                let r = (ir as f64 + 0.5) * dr;
+                let r_p = (ir as f64 + 1.0) * dr;
+                let r_m = (ir as f64) * dr;
+                for iz in 0..GRID_NZ {
+                    let idx = ir * GRID_NZ + iz;
+                    let reg = self.region[idx];
+                    if reg == CellRegion::SteamOrAir {
+                        continue;
+                    }
+                    let t_c = self.temp_k[idx];
+                    let z = GRID_Z_MIN_M + (iz as f64 + 0.5) * dz;
+                    let k_c = match reg {
+                        CellRegion::RotorForging | CellRegion::BladesAnnulus => {
+                            lib.rotor_steel.conductivity_at(t_c)
+                        }
+                        CellRegion::InnerCarrier | CellRegion::OuterCasing => {
+                            lib.hp_casing_steel.conductivity_at(t_c)
+                        }
+                        CellRegion::ExhaustHood => lib.lp_exhaust_steel.conductivity_at(t_c),
+                        CellRegion::BearingPedestal => lib.bearing_bronze.conductivity_at(t_c),
+                        CellRegion::SteamOrAir => unreachable!(),
+                    };
+
+                    let mut diag = 0.0_f64;
+                    let mut rhs = 0.0_f64;
+
+                    // +r face
+                    if ir + 1 < GRID_NR {
+                        let n_idx = (ir + 1) * GRID_NZ + iz;
+                        if self.region[n_idx] != CellRegion::SteamOrAir {
+                            let c = (r_p / r) * k_c * inv_dr2;
+                            diag += c;
+                            rhs += c * self.temp_k[n_idx];
+                        } else if r > 0.60 {
+                            let h_rad = 0.78
+                                * STEFAN_BOLTZMANN
+                                * (t_c * t_c + t_amb * t_amb)
+                                * (t_c + t_amb);
+                            let c = (r_p / r) * (14.0 + h_rad) / dr;
+                            diag += c;
+                            rhs += c * t_amb;
+                        } else {
+                            let c = (r_p / r) * (1_400.0 * flow_h_scale) / dr;
+                            diag += c;
+                            rhs += c * z_t_k[iz];
+                        }
+                    } else {
+                        let c = 14.0 / dr;
+                        diag += c;
+                        rhs += c * t_amb;
+                    }
+
+                    // -r face
+                    if ir > 0 {
+                        let n_idx = (ir - 1) * GRID_NZ + iz;
+                        if self.region[n_idx] != CellRegion::SteamOrAir {
+                            let c = (r_m / r) * k_c * inv_dr2;
+                            diag += c;
+                            rhs += c * self.temp_k[n_idx];
+                        } else {
+                            let h_conv = if z < 2.2 {
+                                1_850.0
+                            } else if z < 3.6 {
+                                950.0
+                            } else {
+                                420.0
+                            } * flow_h_scale;
+                            let c = (r_m / r) * h_conv / dr;
+                            diag += c;
+                            rhs += c * z_t_k[iz];
+                        }
+                    }
+
+                    // +z and -z faces
+                    if iz + 1 < GRID_NZ {
+                        let n_idx = ir * GRID_NZ + (iz + 1);
+                        if self.region[n_idx] != CellRegion::SteamOrAir {
+                            let c = k_c * inv_dz2;
+                            diag += c;
+                            rhs += c * self.temp_k[n_idx];
+                        }
+                    }
+                    if iz > 0 {
+                        let n_idx = ir * GRID_NZ + (iz - 1);
+                        if self.region[n_idx] != CellRegion::SteamOrAir {
+                            let c = k_c * inv_dz2;
+                            diag += c;
+                            rhs += c * self.temp_k[n_idx];
+                        }
+                    }
+
+                    if reg == CellRegion::BladesAnnulus {
+                        let c = 22_000.0 * flow_h_scale;
+                        diag += c;
+                        rhs += c * z_t_k[iz];
+                    } else if reg == CellRegion::BearingPedestal {
+                        let t_brg = if z < 2.0 { t_front_brg_k } else { t_rear_brg_k };
+                        diag += 38_000.0;
+                        rhs += 38_000.0 * t_brg;
+                    }
+                    if rub_power_w > 10.0
+                        && (z - 0.92).abs() < 0.22
+                        && (0.18..=0.40).contains(&r)
+                    {
+                        rhs += rub_power_w / 0.045;
+                    }
+
+                    if diag > 0.0 {
+                        let t_gs = (rhs / diag).clamp(280.0, 1_150.0);
+                        let t_new = (t_c + omega_sor * (t_gs - t_c)).clamp(280.0, 1_150.0);
+                        max_dt = max_dt.max((t_new - t_c).abs());
+                        self.temp_k[idx] = t_new;
+                    }
+                }
+            }
+            if max_dt < 1.0e-6 {
+                break;
+            }
+        }
+
+        // Refresh derived heat-flux, stress, pressure, Mach, wetness, and creep arrays.
+        self.step(
+            1.0e-4,
+            meanline,
+            design,
+            omega_rad_s,
+            p_chest_bar,
+            t_front_brg_k,
+            t_rear_brg_k,
+            rub_power_w,
+            m_dot_live_kg_s,
+        );
     }
 
     /// Advance the 2D cylindrical thermal conduction PDE + compute coupled thermo-elastic/centrifugal
@@ -292,6 +480,7 @@ impl AxisymmetricContinuum2D {
         let mut peak_vm = 0.0_f64;
         let mut peak_casing_hoop = 0.0_f64;
         let mut peak_q = 0.0_f64;
+        let mut peak_rotor_th = 0.0_f64;
         let wall_m = design.clamped().casing_wall_mm * 1.0e-3;
         let omega = omega_rad_s.abs();
 
@@ -357,6 +546,37 @@ impl AxisymmetricContinuum2D {
                         let e_r = lib.rotor_steel.young_modulus_at(t_c);
                         let a_r = lib.rotor_steel.mean_alpha_at(t_c);
                         let th_pa = e_r * a_r * (grad_t * 0.14) / (2.0 * (1.0 - nu));
+                        // Solid-only rotor forging gradient for TSE run-up stress supervision.
+                        let solid_dr = match (
+                            ir.checked_sub(1)
+                                .map(|j| j * GRID_NZ + iz)
+                                .filter(|&k| self.region[k] == CellRegion::RotorForging),
+                            (ir + 1 < GRID_NR)
+                                .then(|| (ir + 1) * GRID_NZ + iz)
+                                .filter(|&k| self.region[k] == CellRegion::RotorForging),
+                        ) {
+                            (Some(lo), Some(hi)) => (self.temp_k[hi] - self.temp_k[lo]) / (2.0 * dr),
+                            (None, Some(hi)) => (self.temp_k[hi] - t_c) / dr,
+                            (Some(lo), None) => (t_c - self.temp_k[lo]) / dr,
+                            (None, None) => 0.0,
+                        };
+                        let solid_dz = match (
+                            iz.checked_sub(1)
+                                .map(|j| ir * GRID_NZ + j)
+                                .filter(|&k| self.region[k] == CellRegion::RotorForging),
+                            (iz + 1 < GRID_NZ)
+                                .then(|| ir * GRID_NZ + (iz + 1))
+                                .filter(|&k| self.region[k] == CellRegion::RotorForging),
+                        ) {
+                            (Some(lo), Some(hi)) => (self.temp_k[hi] - self.temp_k[lo]) / (2.0 * dz),
+                            (None, Some(hi)) => (self.temp_k[hi] - t_c) / dz,
+                            (Some(lo), None) => (t_c - self.temp_k[lo]) / dz,
+                            (None, None) => 0.0,
+                        };
+                        let solid_th_mpa =
+                            e_r * a_r * (solid_dr.hypot(solid_dz) * 0.14) / (2.0 * (1.0 - nu))
+                                * 1.0e-6;
+                        peak_rotor_th = peak_rotor_th.max(solid_th_mpa);
                         (cf_pa * 1.0e-6).hypot(th_pa * 1.0e-6)
                     }
                     CellRegion::BladesAnnulus => {
@@ -430,6 +650,7 @@ impl AxisymmetricContinuum2D {
         self.peak_metal_stress_mpa = peak_vm;
         self.casing_hoop_stress_mpa = peak_casing_hoop;
         self.peak_heat_flux_kw_m2 = peak_q;
+        self.rotor_thermal_stress_mpa = peak_rotor_th;
         self.pack_export();
     }
 

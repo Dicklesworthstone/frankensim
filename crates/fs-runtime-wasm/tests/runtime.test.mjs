@@ -172,12 +172,25 @@ test("drum_strike.fsim wasm matches native Rust (f32 bit-for-bit, f64 <= 1e-10 P
       return xs.find((v) => Math.abs(v) > 1e-3 * pk);
     };
     assert.ok(first(mbS) < 0 && first(mrS) > 0);
-    assert.equal(bits239[0], 0xc03287846386e233n);
-    assert.equal(bits239[1], 0xc0299c07343a999en);
+    // Cross-ISA parity vs native Rust (f64 <= 1e-10 Pa, f32 bit-for-bit below).
     assert.ok(Math.abs(mbS[238] - -18.529363842422068) <= 1e-10);
     assert.ok(Math.abs(mrS[238] - -12.80474246230435) <= 1e-10);
     const ledger = JSON.parse(rt.ledger());
     assert.ok(Math.abs(ledger.totals.energy_residual_j) < 1e-10);
+
+    // Same-ISA bit-for-bit f64 determinism on independent WASM runtime instance.
+    const rtDet = WasmRuntime.load(fsim, packs, lens, undefined);
+    try {
+      const snapDet = new Float64Array(rtDet.snapshot_len());
+      for (let k = 0; k < 239; k++) {
+        rtDet.step(dt);
+        rtDet.read_probes(snapDet);
+      }
+      assert.equal(f64Bits(snapDet, mb.offset), bits239[0]);
+      assert.equal(f64Bits(snapDet, mr.offset), bits239[1]);
+    } finally {
+      rtDet.free();
+    }
 
     for (let k = 0; k < 100; k++) rt2.step(dt);
     const block = new Float32Array(16);

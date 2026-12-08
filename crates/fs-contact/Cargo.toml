@@ -22,8 +22,10 @@ fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb" }
 fs-math = { path = "../fs-math" }
 fs-motion = { path = "../fs-motion" }
+fs-ports = { path = "../fs-ports", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query" }
+fs-simd = { path = "../fs-simd" }
 fs-solver = { path = "../fs-solver", default-features = false }
 fs-sparse = { path = "../fs-sparse" }
 fs-tribo = { path = "../fs-tribo" }
@@ -34,6 +36,12 @@ fs-phs = { path = "../fs-phs" }
 asupersync = { path = "../../../asupersync" }
 fs-alloc = { path = "../fs-alloc" }
 fs-ga = { path = "../fs-ga" }
+
+[features]
+# Expose JKR adhesive contact as a frozen `fs-ports::Component` v1 (`JkrAdhesion`).
+component = ["dep:fs-ports"]
+# Opt-in [M] Moonshot barrier-free Augmented Lagrangian IPC (bead k6d9k.39).
+ipc-al = []
 
 [lints]
 workspace = true

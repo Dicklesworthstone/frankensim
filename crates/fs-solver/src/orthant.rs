@@ -10,10 +10,14 @@
 /// Positive-definite active-set candidate with explicit curvature admission.
 pub mod active_set;
 
+/// Hard row ceiling for bounded dense Gram coordinate sweeps, matching
+/// [`active_set::MAX_SPD_VARIABLES`].
+pub const MAX_GRAM_VARIABLES: usize = active_set::MAX_SPD_VARIABLES;
+
 /// Explicit allocation/work and gradient-residual limits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GramOrthantConfig {
-    /// Maximum rows/unknowns, in 1..=64.
+    /// Maximum rows/unknowns, in `1..=MAX_GRAM_VARIABLES`.
     pub max_variables: usize,
     /// Maximum columns of the factor, in 1..=4096.
     pub max_columns: usize,
@@ -74,7 +78,7 @@ pub fn solve_gram_orthant(
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<GramOrthantSolution, GramOrthantError> {
     poll(&mut cancelled)?;
-    if !(1..=64).contains(&config.max_variables)
+    if !(1..=MAX_GRAM_VARIABLES).contains(&config.max_variables)
         || !(1..=4096).contains(&config.max_columns)
         || !(1..=4096).contains(&config.max_sweeps)
         || !config.gradient_tolerance.is_finite() || config.gradient_tolerance <= 0.0 {

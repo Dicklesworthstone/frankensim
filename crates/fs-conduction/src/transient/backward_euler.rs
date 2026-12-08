@@ -19,6 +19,8 @@ mod surface_capacity;
 pub use surface_capacity::{ArealHeatCapacity, SurfaceHeatCapacity};
 
 mod nonlinear;
+#[cfg(feature = "component")]
+pub(crate) use nonlinear::{FastNonlinearStepSummary, NonlinearPattern, NonlinearScratch};
 pub use nonlinear::{NonlinearStepConfig, NonlinearStepSolution};
 mod adjoint;
 pub use adjoint::StepLinearization;

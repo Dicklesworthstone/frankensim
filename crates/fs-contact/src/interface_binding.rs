@@ -13,6 +13,8 @@ pub mod temperature;
 pub mod adhesive_shear;
 /// Material-derived Cattaneo--Mindlin compliance on the original Hertz patch.
 pub mod mindlin;
+/// Card precedence and estimated single-surface contact-pair mixing.
+pub mod pair_mixing;
 /// Source-pinned Coulomb coefficients refreshed at the solved contact temperature.
 pub mod thermal_friction;
 /// Source-pinned two-surface Archard wear on accepted physical sliding paths.

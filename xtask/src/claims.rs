@@ -801,6 +801,9 @@ pub fn check_docs(root: &Path) -> DocsReport {
     match DocFacts::derive(root) {
         Ok((facts, git_index_verified)) => {
             let mut report = check_docs_with_facts(&readme, &facts);
+            let (guide_violations, guide_decisions) = check_authoring_guides(root, &readme);
+            report.violations.extend(guide_violations);
+            report.decisions.extend(guide_decisions);
             report.decisions.insert(
                 0,
                 doc_note(
@@ -1680,4 +1683,391 @@ members = [
         assert!(v.iter().any(|x| x.detail.contains("ghost_golden_hash")));
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn authoring_guides_detect_registry_drift_and_pass_on_repo() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask sits directly under repo root");
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        let (violations, decisions) = check_authoring_guides(root, &readme);
+        assert!(
+            violations.is_empty(),
+            "repo authoring guides must pass check_authoring_guides: {violations:?}"
+        );
+        assert!(
+            decisions.iter().any(|d| d.crate_name == "docs/ASSEMBLY_REFERENCE.md"),
+            "expected verified decision for docs/ASSEMBLY_REFERENCE.md"
+        );
+
+        // Mutating the generated block (removing a registered row) must fail check_authoring_guides.
+        let base = std::env::temp_dir().join(format!(
+            "fs-xtask-authoring-guides-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let copy_rel = |rel: &str| {
+            let dst = base.join(rel);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).unwrap();
+            }
+            std::fs::copy(root.join(rel), &dst).unwrap();
+        };
+        for rel in [
+            "README.md",
+            "AGENTS.md",
+            "docs/ASSEMBLY_REFERENCE.md",
+            "docs/WRITING_A_COMPONENT.md",
+            "docs/EMERGENCE_CHECKLIST.md",
+            "scripts/e2e/assemblies.sh",
+            "crates/fs-system/src/lowering.rs",
+            "crates/fs-system/src/lowering/owners.rs",
+        ] {
+            copy_rel(rel);
+        }
+        for entry in std::fs::read_dir(root.join("crates/fs-system/src/lowering/owners")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_some_and(|e| e == "rs") {
+                let rel = format!(
+                    "crates/fs-system/src/lowering/owners/{}",
+                    entry.file_name().to_string_lossy()
+                );
+                copy_rel(&rel);
+            }
+        }
+        for entry in std::fs::read_dir(root.join("examples/assemblies")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_some_and(|e| e == "fsim") {
+                let rel = format!(
+                    "examples/assemblies/{}",
+                    entry.file_name().to_string_lossy()
+                );
+                copy_rel(&rel);
+            }
+        }
+        let ref_path = base.join("docs/ASSEMBLY_REFERENCE.md");
+        let original = std::fs::read_to_string(&ref_path).unwrap();
+        let drifted = original.replace(
+            "| `gear_mesh:involute-gear-mesh` | `involute-gear-mesh` | `fs_system::elements::Spring` |\n",
+            "",
+        );
+        assert_ne!(original, drifted);
+        std::fs::write(&ref_path, drifted).unwrap();
+        let (drifted_violations, _) = check_authoring_guides(&base, &readme);
+        assert!(
+            drifted_violations
+                .iter()
+                .any(|v| v.crate_name == "docs/ASSEMBLY_REFERENCE.md" && v.detail.contains("gear_mesh")),
+            "removing a registry table row must fail check_authoring_guides: {drifted_violations:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// Bead `frankensim-rc-1109-root-3gc12.11.13`: verify that the three authoring
+/// guides exist, are linked from both `README.md` and `AGENTS.md`, cite valid
+/// gallery examples, and that the generated `LoweringRegistry` tables in
+/// `docs/ASSEMBLY_REFERENCE.md` stay in lockstep with `crates/fs-system/src/lowering*`.
+fn check_authoring_guides(root: &Path, readme: &str) -> (Vec<Violation>, Vec<PolicyNote>) {
+    const GUIDES: [&str; 3] = [
+        "docs/ASSEMBLY_REFERENCE.md",
+        "docs/WRITING_A_COMPONENT.md",
+        "docs/EMERGENCE_CHECKLIST.md",
+    ];
+    const BEGIN: &str = "<!-- BEGIN GENERATED: lowering-registry -->";
+    const END: &str = "<!-- END GENERATED: lowering-registry -->";
+    const REGEN_HINT: &str = "regenerate with `FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices assembly_reference_generated_tables_match_live_registry`";
+
+    let mut violations = Vec::new();
+    let mut decisions = Vec::new();
+
+    for guide in GUIDES {
+        let path = root.join(guide);
+        match std::fs::read_to_string(&path) {
+            Ok(text) if !text.trim().is_empty() => {}
+            Ok(_) => violations.push(Violation {
+                check: DOC_FACTS_CHECK,
+                crate_name: guide.to_string(),
+                detail: format!("{guide} is empty"),
+            }),
+            Err(err) => violations.push(Violation {
+                check: DOC_FACTS_CHECK,
+                crate_name: guide.to_string(),
+                detail: format!("missing required authoring guide {guide}: {err}"),
+            }),
+        }
+        if !readme.contains(guide) {
+            violations.push(Violation {
+                check: DOC_FACTS_CHECK,
+                crate_name: "README.md".to_string(),
+                detail: format!("README.md must link to {guide}"),
+            });
+        }
+    }
+
+    match std::fs::read_to_string(root.join("AGENTS.md")) {
+        Ok(agents) => {
+            for guide in GUIDES {
+                if !agents.contains(guide) {
+                    violations.push(Violation {
+                        check: DOC_FACTS_CHECK,
+                        crate_name: "AGENTS.md".to_string(),
+                        detail: format!("AGENTS.md must link to {guide}"),
+                    });
+                }
+            }
+        }
+        Err(err) => violations.push(Violation {
+            check: DOC_FACTS_CHECK,
+            crate_name: "AGENTS.md".to_string(),
+            detail: format!("cannot read AGENTS.md: {err}"),
+        }),
+    }
+
+    let ref_rel = "docs/ASSEMBLY_REFERENCE.md";
+    let Ok(ref_doc) = std::fs::read_to_string(root.join(ref_rel)) else {
+        return (violations, decisions);
+    };
+    let Some(begin_idx) = ref_doc.find(BEGIN) else {
+        violations.push(Violation {
+            check: DOC_FACTS_CHECK,
+            crate_name: ref_rel.to_string(),
+            detail: format!("missing `{BEGIN}` marker in {ref_rel}; {REGEN_HINT}"),
+        });
+        return (violations, decisions);
+    };
+    let after_begin = begin_idx + BEGIN.len();
+    let Some(end_rel) = ref_doc[after_begin..].find(END) else {
+        violations.push(Violation {
+            check: DOC_FACTS_CHECK,
+            crate_name: ref_rel.to_string(),
+            detail: format!("missing `{END}` marker in {ref_rel}; {REGEN_HINT}"),
+        });
+        return (violations, decisions);
+    };
+    let generated_block = &ref_doc[after_begin..after_begin + end_rel];
+
+    // Parse slot counts and Component paths from the generated tables.
+    let mut doc_counts: BTreeMap<&'static str, usize> = BTreeMap::from([
+        ("part", 0),
+        ("interface", 0),
+        ("joint", 0),
+        ("gear_mesh", 0),
+        ("group", 0),
+        ("acoustic_family", 0),
+        ("builtins", 0),
+    ]);
+    let mut doc_components: BTreeSet<String> = BTreeSet::new();
+    for line in generated_block.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("| `") {
+            continue;
+        }
+        for (prefix, bucket) in [
+            ("| `part:", "part"),
+            ("| `interface:", "interface"),
+            ("| `joint:", "joint"),
+            ("| `gear_mesh:", "gear_mesh"),
+            ("| `group:", "group"),
+            ("| `acoustic_family:", "acoustic_family"),
+            ("| `builtins:kernel`", "builtins"),
+        ] {
+            if trimmed.starts_with(prefix) {
+                *doc_counts.entry(bucket).or_insert(0) += 1;
+                break;
+            }
+        }
+        // Extract every backticked `fs_*::...` Component type path on this row.
+        let mut rest = trimmed;
+        while let Some(open) = rest.find('`') {
+            rest = &rest[open + 1..];
+            let Some(close) = rest.find('`') else { break };
+            let token = &rest[..close];
+            if token.starts_with("fs_") && token.contains("::") {
+                doc_components.insert(token.to_string());
+            }
+            rest = &rest[close + 1..];
+        }
+    }
+
+    // Scan live LoweringRegistry registrations in crates/fs-system/src/lowering.rs and owners/*.rs.
+    let mut src_counts: BTreeMap<&'static str, usize> = BTreeMap::from([
+        ("part", 0),
+        ("interface", 0),
+        ("joint", 0),
+        ("gear_mesh", 0),
+        ("group", 0),
+        ("acoustic_family", 0),
+        ("builtins", 1),
+    ]);
+    let mut src_components: BTreeSet<String> = BTreeSet::new();
+    let mut registry_files = vec![
+        root.join("crates/fs-system/src/lowering/builtins.rs"),
+        root.join("crates/fs-system/src/lowering/owners.rs"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(root.join("crates/fs-system/src/lowering/owners")) {
+        let mut owner_files: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+            .collect();
+        owner_files.sort();
+        registry_files.extend(owner_files);
+    }
+
+    for path in &registry_files {
+        let Ok(src) = std::fs::read_to_string(path) else {
+            violations.push(Violation {
+                check: DOC_FACTS_CHECK,
+                crate_name: ref_rel.to_string(),
+                detail: format!("cannot read registry source {}", path.display()),
+            });
+            continue;
+        };
+        let is_builtins_rs = path.ends_with("lowering/builtins.rs");
+        // For lowering/builtins.rs restrict scanning to `try_register_kernel_defaults` so helper
+        // methods and unit tests do not pollute the registration inventory.
+        let slice = if is_builtins_rs {
+            let Some(start) = src.find("pub fn try_register_kernel_defaults") else {
+                violations.push(Violation {
+                    check: DOC_FACTS_CHECK,
+                    crate_name: ref_rel.to_string(),
+                    detail: "cannot locate `try_register_kernel_defaults` in lowering/builtins.rs".to_string(),
+                });
+                continue;
+            };
+            let after = &src[start..];
+            let end = after
+                .find("pub fn register_kernel_defaults")
+                .unwrap_or(after.len());
+            &after[..end]
+        } else {
+            src.as_str()
+        };
+
+        for (needle, bucket) in [
+            ("registry.register_part_verified(", "part"),
+            ("registry.register_interface_verified(", "interface"),
+            ("registry.register_joint_verified(", "joint"),
+            ("registry.register_gear_mesh_verified(", "gear_mesh"),
+            ("registry.register_group_verified(", "group"),
+            ("registry.register_acoustic_family_verified(", "acoustic_family"),
+        ] {
+            let matches = slice.matches(needle).count();
+            *src_counts.entry(bucket).or_insert(0) += matches;
+        }
+        // `owners/gas.rs` registers two part keys (`{Fluid}` and `{Fluid, Thermal}`) inside one
+        // two-element `for` loop calling `registry.register_part_verified(`.
+        if path.ends_with("owners/gas.rs")
+            && slice.contains("[(vec![f], true), (vec![f, PhysicsDomain::Thermal], false)]")
+        {
+            *src_counts.entry("part").or_insert(0) += 1;
+        }
+
+        // Collect every quoted `"fs_...::..."` Component type path in registration code.
+        let mut cursor = slice;
+        while let Some(pos) = cursor.find("\"fs_") {
+            let after_quote = &cursor[pos + 1..];
+            let Some(end_q) = after_quote.find('"') else {
+                break;
+            };
+            let candidate = &after_quote[..end_q];
+            if candidate.contains("::")
+                && candidate
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+            {
+                src_components.insert(candidate.to_string());
+            }
+            cursor = &after_quote[end_q + 1..];
+        }
+    }
+
+    for (bucket, expected) in &src_counts {
+        let actual = doc_counts.get(bucket).copied().unwrap_or(0);
+        if actual != *expected {
+            violations.push(Violation {
+                check: DOC_FACTS_CHECK,
+                crate_name: ref_rel.to_string(),
+                detail: format!(
+                    "generated `{bucket}` registry table has {actual} row(s) but LoweringRegistry registers {expected}; {REGEN_HINT}"
+                ),
+            });
+        }
+    }
+    for comp in &src_components {
+        if !doc_components.contains(comp) {
+            violations.push(Violation {
+                check: DOC_FACTS_CHECK,
+                crate_name: ref_rel.to_string(),
+                detail: format!(
+                    "registered Component `{comp}` is missing from {ref_rel}; {REGEN_HINT}"
+                ),
+            });
+        }
+    }
+    for comp in &doc_components {
+        if !src_components.contains(comp) {
+            violations.push(Violation {
+                check: DOC_FACTS_CHECK,
+                crate_name: ref_rel.to_string(),
+                detail: format!(
+                    "stale Component `{comp}` in {ref_rel} is no longer registered in LoweringRegistry; {REGEN_HINT}"
+                ),
+            });
+        }
+    }
+
+    // Verify every `examples/assemblies/*.fsim` example linked in docs/ASSEMBLY_REFERENCE.md
+    // exists on disk and is exercised by scripts/e2e/assemblies.sh.
+    let gallery_script = std::fs::read_to_string(root.join("scripts/e2e/assemblies.sh"))
+        .unwrap_or_default();
+    let mut scan = ref_doc.as_str();
+    let mut checked_examples = BTreeSet::new();
+    while let Some(pos) = scan.find("examples/assemblies/") {
+        let tail = &scan[pos..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.')))
+            .unwrap_or(tail.len());
+        let rel = &tail[..end];
+        if rel.ends_with(".fsim") && checked_examples.insert(rel.to_string()) {
+            if !root.join(rel).is_file() {
+                violations.push(Violation {
+                    check: DOC_FACTS_CHECK,
+                    crate_name: ref_rel.to_string(),
+                    detail: format!("referenced gallery example `{rel}` does not exist"),
+                });
+            }
+            let file_name = rel.rsplit('/').next().unwrap_or(rel);
+            if !gallery_script.contains(file_name) {
+                violations.push(Violation {
+                    check: DOC_FACTS_CHECK,
+                    crate_name: ref_rel.to_string(),
+                    detail: format!(
+                        "referenced gallery example `{rel}` is not exercised by scripts/e2e/assemblies.sh"
+                    ),
+                });
+            }
+        }
+        scan = &tail[end..];
+    }
+
+    if violations.is_empty() {
+        decisions.push(doc_note(
+            ref_rel,
+            format!(
+                "generated LoweringRegistry tables match live sources (parts={}, interfaces={}, joints={}, gear_meshes={}, groups={}, acoustic_families={}, components={}, gallery_examples={})",
+                doc_counts["part"],
+                doc_counts["interface"],
+                doc_counts["joint"],
+                doc_counts["gear_mesh"],
+                doc_counts["group"],
+                doc_counts["acoustic_family"],
+                doc_components.len(),
+                checked_examples.len(),
+            ),
+        ));
+    }
+
+    (violations, decisions)
 }

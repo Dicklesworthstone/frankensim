@@ -5,7 +5,9 @@
 //! conductivity, behind the heat ports of a
 //! [`ConductionBody`](super::ConductionBody): each named boundary patch is a
 //! mean port or a trace port ([`PatchPort`]), and its heat reaches the owner
-//! through the same Neumann rows. Prepared by
+//! through the same Neumann rows. A volume port supplies a uniform volumetric
+//! source from its total heat rate and returns the volume-mean end temperature.
+//! Prepared by
 //! `MaterialEnthalpyTransport::prepare_uniform`, the chart integrates the
 //! card's Cp(T), the masses hold the card's reference density, and the
 //! conductivity is the card's k(T): every coefficient of the body comes from
@@ -27,7 +29,7 @@
 //! a conduction body, over the owner's endpoint operator with its phase
 //! conductivity. The owner's refusals stand: a step whose endpoint leaves the
 //! chart, or whose Newton solve misses its policy, refuses the step. Robin,
-//! Dirichlet and contact rows, volumetric sources and temperature-dependent
+//! Dirichlet and contact rows, unported volumetric sources and temperature-dependent
 //! sheet conduction are refused, as for a conduction body. Latent storage
 //! in the chart is the owner's, and is not tested through ports. No contact
 //! between the traces of two enthalpy bodies is built here.
@@ -51,20 +53,21 @@ use fs_ports::component::{
 use super::{
     Patch, PatchPort, admit_boundary, admit_ports, bind_policy, bind_problem, bind_values,
     boundary_for, check_width, decode_field, encode_field, heat_in_j, identity_of, input_bars,
-    port_readings, reading_weights, unsheeted,
+    port_readings, reading_weights, source_for, unsheeted,
 };
 use crate::transient::enthalpy::adjoint::EnthalpyAdjointError;
 use crate::transient::enthalpy::{EnthalpyBackwardEuler, EnthalpyStepConfig, EnthalpyStepSolution};
 use crate::{ConductionError, ConductionProblem, LinearConfig};
 
-/// The enthalpy owner behind heat ports on named boundary patches.
+/// The enthalpy owner behind named boundary and whole-body volume heat ports.
 ///
 /// Port `i` has the id of region `ports[i]`, as for a
 /// [`ConductionBody`](super::ConductionBody): a mean port's input is the heat
 /// rate into the body [W] and its output the patch's area-mean end
 /// temperature [K]; a trace port's inputs are the heat loads into the body at
-/// the patch's vertices [W] and its outputs their end temperatures [K]. The
-/// state is the nodal specific enthalpy [J/kg] in vertex order.
+/// the patch's vertices [W] and its outputs their end temperatures [K]. A
+/// volume port takes total heat rate [W] and returns volume-mean end temperature.
+/// The state is the nodal specific enthalpy [J/kg] in vertex order.
 #[derive(Debug)]
 pub struct EnthalpyBody<'m, 'c> {
     solver: EnthalpyBackwardEuler<'m, 'c>,
@@ -120,14 +123,14 @@ impl<'m, 'c> EnthalpyBody<'m, 'c> {
         })
     }
 
-    /// Area [m²] of port `port`'s patch.
+    /// Area [m²] of port `port`'s patch, or zero for a volume port.
     #[must_use]
     pub fn patch_area_m2(&self, port: usize) -> f64 {
         self.patches[port].area_m2
     }
 
     /// The mesh vertices of trace port `port`, in the order of its inputs and
-    /// outputs; `None` for a mean port.
+    /// outputs; `None` for a mean or volume port.
     #[must_use]
     pub fn trace_vertices(&self, port: usize) -> Option<&[usize]> {
         self.patches[port]
@@ -148,8 +151,10 @@ impl<'m, 'c> EnthalpyBody<'m, 'c> {
     ) -> Result<Vec<f64>, EnthalpyAdjointError> {
         self.check_width("inputs", inputs.len())?;
         let boundary = boundary_for(&self.patches, &self.problem, inputs)?;
+        let source = source_for(&self.patches, inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
+            source: &source,
             ..self.problem
         };
         let step = self
@@ -276,8 +281,10 @@ impl Component for EnthalpyBody<'_, '_> {
         self.check_width("inputs", inputs.len())?;
         self.check_width("outputs", outputs.len())?;
         let boundary = boundary_for(&self.patches, &self.problem, inputs)?;
+        let source = source_for(&self.patches, inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
+            source: &source,
             ..self.problem
         };
         let step = self
@@ -374,8 +381,10 @@ impl StageResidual for EnthalpyBody<'_, '_> {
         self.check_width("inputs", inputs.len())?;
         self.check_width("outputs", outputs.len())?;
         let boundary = boundary_for(&self.patches, &self.problem, inputs)?;
+        let source = source_for(&self.patches, inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
+            source: &source,
             ..self.problem
         };
         let endpoint =
@@ -443,8 +452,10 @@ impl StageResidual for EnthalpyBody<'_, '_> {
     ) -> Result<Receipt, EnthalpyAdjointError> {
         self.check_width("inputs", inputs.len())?;
         let boundary = boundary_for(&self.patches, &self.problem, inputs)?;
+        let source = source_for(&self.patches, inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
+            source: &source,
             ..self.problem
         };
         let step = self

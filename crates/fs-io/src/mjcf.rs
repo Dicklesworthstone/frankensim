@@ -1,0 +1,6226 @@
+#![forbid(unsafe_code)]
+//! Quarantined pure-Rust MJCF subset importer targeting MuJoCo Menagerie robot
+//! and scene descriptions.
+//!
+//! Layer: L2 (`MORPH`). Emits neutral pure-data AST structs ([`MjcfDocument`])
+//! plus an auditable [`RobotImportReceipt`] with explicit `fs-qty` SI dimension
+//! bindings (matching `/tmp/mujoco/src/xml/mjcf.schema`'s `Q`/`F` transmission-
+//! conjugate duality and sign-dependent `solref`).
+//!
+//! Zero external crates, zero `HashMap`/`HashSet`, zero `.mul_add` / FMA, and
+//! zero hidden filesystem traversal (`<include>` resolves only against
+//! caller-provided `virtual_files`).
+
+use crate::asset_cache::{
+    AssetPathError, resolve_asset_uri, strip_asset_path_validated, validate_asset_subdir,
+    validate_relative_asset_path,
+};
+use crate::urdf::{
+    AttributeDimensionRecord, ImportFormat, InertiaFromGeom, ParseMode, ResolvedAssetRecord,
+    RobotImportReceipt, canonical_quat_wxyz,
+};
+use crate::xml::{XmlElement, XmlError, XmlLimits, XmlSpan, parse_xml_bytes_with_limits};
+use core::fmt;
+use fs_math::det;
+use fs_qty::{
+    Acceleration, Density, Dimensionless, Dims, Energy, Force, Length, Mass, Time, Velocity,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+/// Default upper bound on `<replicate count="..."/>` expansion.
+pub const DEFAULT_MAX_REPLICATE_COUNT: usize = 4096;
+/// Default upper bound on `<include>` nesting depth.
+pub const DEFAULT_MAX_INCLUDE_DEPTH: usize = 16;
+
+const DEG_TO_RAD: f64 = core::f64::consts::PI / 180.0;
+
+// ---------------------------------------------------------------------------
+// fs-qty SI dimension mapping (Q/F transmission-conjugate duality)
+// ---------------------------------------------------------------------------
+
+/// Generalized-coordinate family distinguishing angular (`Q = 1 [rad]`) from
+/// translational (`Q = L [m]`) joints and transmissions (`mjcf.schema:86-88`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransmissionKind {
+    /// Angular coordinate (`Q = 1 [rad]`, conjugate `F = M L² T⁻² [N·m]`).
+    Rotational,
+    /// Linear coordinate (`Q = L [m]`, conjugate `F = M L T⁻² [N]`).
+    Translational,
+}
+
+impl TransmissionKind {
+    /// Stable lowercase descriptor for receipts.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rotational => "rotational",
+            Self::Translational => "translational",
+        }
+    }
+
+    /// Coordinate dimension `Q` (`1` for rotational, `L` for translational).
+    #[must_use]
+    pub const fn q_dims(self) -> Dims {
+        match self {
+            Self::Rotational => Dimensionless::DIMS,
+            Self::Translational => Length::DIMS,
+        }
+    }
+
+    /// Conjugate generalized force dimension `F = M L² T⁻² Q⁻¹` (`N·m` vs `N`).
+    #[must_use]
+    pub const fn f_dims(self) -> Dims {
+        match self {
+            Self::Rotational => Energy::DIMS,
+            Self::Translational => Force::DIMS,
+        }
+    }
+
+    /// Generalized velocity dimension `Q T⁻¹` (`rad/s` vs `m/s`).
+    #[must_use]
+    pub const fn vel_dims(self) -> Dims {
+        match self.q_dims().checked_minus(Time::DIMS) {
+            Some(d) => d,
+            None => Dims::NONE,
+        }
+    }
+
+    /// Stiffness dimension `F Q⁻¹` (`N·m/rad` vs `N/m`).
+    #[must_use]
+    pub const fn stiffness_dims(self) -> Dims {
+        match self.f_dims().checked_minus(self.q_dims()) {
+            Some(d) => d,
+            None => Dims::NONE,
+        }
+    }
+
+    /// Linear viscous damping dimension `F Q⁻¹ T` (`N·m·s/rad` vs `N·s/m`).
+    #[must_use]
+    pub const fn damping_dims(self) -> Dims {
+        match self.stiffness_dims().checked_plus(Time::DIMS) {
+            Some(d) => d,
+            None => Dims::NONE,
+        }
+    }
+
+    /// Reflected inertia / armature dimension `F Q⁻¹ T²` (`kg·m²` vs `kg`).
+    #[must_use]
+    pub const fn armature_dims(self) -> Dims {
+        match self.damping_dims().checked_plus(Time::DIMS) {
+            Some(d) => d,
+            None => Dims::NONE,
+        }
+    }
+}
+
+/// Rotational inertia SI dimension `M L²` `[kg·m²]`.
+pub const INERTIA_DIMS: Dims = Dims([2, 1, 0, 0, 0, 0]);
+/// Linear stiffness SI dimension `M T⁻²` `[N/m]`.
+pub const LINEAR_STIFFNESS_DIMS: Dims = Dims([0, 1, -2, 0, 0, 0]);
+/// Linear damping SI dimension `M T⁻¹` `[N·s/m]`.
+pub const LINEAR_DAMPING_DIMS: Dims = Dims([0, 1, -1, 0, 0, 0]);
+/// Angular acceleration SI dimension `T⁻²` `[rad/s²]`.
+pub const ANGULAR_ACCEL_DIMS: Dims = Dims([0, 0, -2, 0, 0, 0]);
+/// Angular velocity SI dimension `T⁻¹` `[rad/s]`.
+pub const ANGULAR_VEL_DIMS: Dims = Dims([0, 0, -1, 0, 0, 0]);
+/// Angular momentum SI dimension `M L² T⁻¹` `[kg·m²/s]`.
+pub const ANGULAR_MOMENTUM_DIMS: Dims = Dims([2, 1, -1, 0, 0, 0]);
+/// Dynamic viscosity SI dimension `M L⁻¹ T⁻¹` `[Pa·s]`.
+pub const VISCOSITY_DIMS: Dims = Dims([-1, 1, -1, 0, 0, 0]);
+/// Magnetic flux density SI dimension `M T⁻² A⁻¹` `[T]`.
+pub const MAGNETIC_DIMS: Dims = Dims([0, 1, -2, 0, -1, 0]);
+
+/// Sign-dependent MuJoCo `solref` constraint reference parameter (`mjcf.schema:97`).
+///
+/// - Positive pair `(timeconst, dampratio)` -> standard damping-ratio parameterization `(T, 1)`.
+/// - Non-positive pair `(-stiffness, -damping)` (not both zero) -> direct spring-damper form.
+/// - Mixed signs `(+, -)` / `(-, +)` and `(0, 0)` are refused fail-closed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MjcfSolRef {
+    /// Positive standard convention: `solref = [timeconst, dampratio]`.
+    TimeConstDampRatio {
+        /// Time constant `[s]` (`> 0`).
+        timeconst_s: f64,
+        /// Damping ratio `[1]` (`>= 0`).
+        dampratio: f64,
+    },
+    /// Direct negative convention: XML `solref = [-stiffness, -damping]`.
+    DirectStiffnessDamping {
+        /// Non-negative stiffness magnitude (`-solref[0]`).
+        stiffness: f64,
+        /// Non-negative damping magnitude (`-solref[1]`).
+        damping: f64,
+    },
+}
+
+impl Default for MjcfSolRef {
+    fn default() -> Self {
+        Self::TimeConstDampRatio {
+            timeconst_s: 0.02,
+            dampratio: 1.0,
+        }
+    }
+}
+
+impl MjcfSolRef {
+    /// Parse and validate a two-component MuJoCo `solref` pair.
+    ///
+    /// Returns `None` on non-finite values, `(0, 0)`, or mixed signs.
+    #[must_use]
+    pub fn from_raw(raw: [f64; 2]) -> Option<Self> {
+        let [a, b] = raw;
+        if !(a.is_finite() && b.is_finite()) {
+            return None;
+        }
+        if a > 0.0 && b >= 0.0 {
+            Some(Self::TimeConstDampRatio {
+                timeconst_s: a,
+                dampratio: b,
+            })
+        } else if a <= 0.0 && b <= 0.0 && (a < 0.0 || b < 0.0) {
+            Some(Self::DirectStiffnessDamping {
+                stiffness: if a == 0.0 { 0.0 } else { -a },
+                damping: if b == 0.0 { 0.0 } else { -b },
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Raw MJCF `[solref0, solref1]` pair preserving sign convention.
+    #[must_use]
+    pub const fn to_raw(self) -> [f64; 2] {
+        match self {
+            Self::TimeConstDampRatio {
+                timeconst_s,
+                dampratio,
+            } => [timeconst_s, dampratio],
+            Self::DirectStiffnessDamping { stiffness, damping } => [-stiffness, -damping],
+        }
+    }
+
+    /// Per-component `mjcf.schema` SI dimensions: `(T, 1)` for standard mode,
+    /// `(T⁻², T⁻¹)` (mass-normalized) for direct negative mode.
+    #[must_use]
+    pub const fn schema_dims(self) -> [Dims; 2] {
+        match self {
+            Self::TimeConstDampRatio { .. } => [Time::DIMS, Dimensionless::DIMS],
+            Self::DirectStiffnessDamping { .. } => [ANGULAR_ACCEL_DIMS, ANGULAR_VEL_DIMS],
+        }
+    }
+
+    /// Per-component physical contact SI dimensions (`(T, 1)` or `(N/m, N·s/m)`).
+    #[must_use]
+    pub const fn contact_dims(self) -> [Dims; 2] {
+        match self {
+            Self::TimeConstDampRatio { .. } => [Time::DIMS, Dimensionless::DIMS],
+            Self::DirectStiffnessDamping { .. } => [LINEAR_STIFFNESS_DIMS, LINEAR_DAMPING_DIMS],
+        }
+    }
+}
+
+/// Look up exact `fs-qty` SI dimensions for a numeric MJCF attribute using
+/// `mjcf.schema`'s `Q`/`F` transmission-conjugate duality.
+#[must_use]
+pub fn lookup_mjcf_attribute_dims(
+    element: &str,
+    attribute: &str,
+    transmission: TransmissionKind,
+) -> Option<Vec<Dims>> {
+    let d = match (element, attribute) {
+        ("option", "timestep") => vec![Time::DIMS],
+        ("option", "gravity") => vec![Acceleration::DIMS; 3],
+        ("option", "wind") => vec![Velocity::DIMS; 3],
+        ("option", "density") => vec![Density::DIMS],
+        ("option", "viscosity") => vec![VISCOSITY_DIMS],
+        ("option", "magnetic") => vec![MAGNETIC_DIMS; 3],
+        ("option", "impratio" | "tolerance" | "noslip_tolerance") => vec![Dimensionless::DIMS],
+        ("option", "o_margin") => vec![Length::DIMS],
+        ("body" | "geom" | "site" | "camera" | "frame" | "inertial", "pos") => {
+            vec![Length::DIMS; 3]
+        }
+        ("body", "gravcomp") => vec![Dimensionless::DIMS],
+        ("inertial", "mass") | ("geom", "mass") => vec![Mass::DIMS],
+        ("inertial", "diaginertia") => vec![INERTIA_DIMS; 3],
+        ("inertial", "fullinertia") => vec![INERTIA_DIMS; 6],
+        ("joint", "pos") => vec![Length::DIMS; 3],
+        ("joint", "axis") => vec![Dimensionless::DIMS; 3],
+        ("joint", "range") => vec![transmission.q_dims(); 2],
+        ("joint", "ref" | "springref" | "margin") => vec![transmission.q_dims()],
+        ("joint", "stiffness") => vec![transmission.stiffness_dims()],
+        ("joint", "damping") => vec![transmission.damping_dims()],
+        ("joint", "armature") => vec![transmission.armature_dims()],
+        ("joint", "frictionloss") => vec![transmission.f_dims()],
+        ("joint", "actuatorfrcrange") => vec![transmission.f_dims(); 2],
+        ("geom", "density") => vec![Density::DIMS],
+        ("geom", "margin" | "gap") | ("pair", "margin" | "gap") => vec![Length::DIMS],
+        ("geom", "friction") => vec![Dimensionless::DIMS, Length::DIMS, Length::DIMS],
+        ("pair", "friction") => vec![
+            Dimensionless::DIMS,
+            Dimensionless::DIMS,
+            Length::DIMS,
+            Length::DIMS,
+            Length::DIMS,
+        ],
+        ("geom", "fromto") | ("site", "fromto") => vec![Length::DIMS; 6],
+        ("mesh", "scale") => vec![Length::DIMS; 3],
+        ("camera", "fovy") => vec![Dimensionless::DIMS],
+        ("camera", "ipd") => vec![Length::DIMS],
+        ("actuator", "forcerange") => vec![transmission.f_dims(); 2],
+        ("actuator", "lengthrange") => vec![transmission.q_dims(); 2],
+        ("actuator", "armature") => vec![transmission.armature_dims()],
+        ("actuator", "kp") => vec![transmission.stiffness_dims()],
+        ("actuator", "kv") => vec![transmission.damping_dims()],
+        ("actuator", "dampratio") => vec![Dimensionless::DIMS],
+        ("actuator", "timeconst") => vec![Time::DIMS],
+        ("tendon", "range" | "margin") => vec![transmission.q_dims()],
+        ("tendon", "stiffness") => vec![transmission.stiffness_dims()],
+        ("tendon", "damping") => vec![transmission.damping_dims()],
+        ("tendon", "frictionloss") => vec![transmission.f_dims()],
+        ("tendon", "armature") => vec![transmission.armature_dims()],
+        ("equality", "distance") => vec![Length::DIMS],
+        ("equality", "anchor") => vec![Length::DIMS; 3],
+        ("equality", "torquescale") => vec![Length::DIMS],
+        _ => return None,
+    };
+    Some(d)
+}
+
+/// Exact `fs-qty` SI output dimension for every MJCF robotics sensor type.
+#[must_use]
+pub fn sensor_output_dims(kind: MjcfSensorKind, transmission: TransmissionKind) -> Option<Dims> {
+    Some(match kind {
+        MjcfSensorKind::Touch | MjcfSensorKind::Force => Force::DIMS,
+        MjcfSensorKind::Torque => Energy::DIMS,
+        MjcfSensorKind::Accelerometer | MjcfSensorKind::FrameLinAcc => Acceleration::DIMS,
+        MjcfSensorKind::Velocimeter
+        | MjcfSensorKind::FrameLinVel
+        | MjcfSensorKind::SubtreeLinVel => Velocity::DIMS,
+        MjcfSensorKind::Gyro | MjcfSensorKind::BallAngVel | MjcfSensorKind::FrameAngVel => {
+            ANGULAR_VEL_DIMS
+        }
+        MjcfSensorKind::FrameAngAcc => ANGULAR_ACCEL_DIMS,
+        MjcfSensorKind::Magnetometer => MAGNETIC_DIMS,
+        MjcfSensorKind::Rangefinder
+        | MjcfSensorKind::FramePos
+        | MjcfSensorKind::SubtreeCom
+        | MjcfSensorKind::Distance
+        | MjcfSensorKind::FromTo => Length::DIMS,
+        MjcfSensorKind::CamProjection
+        | MjcfSensorKind::BallQuat
+        | MjcfSensorKind::FrameQuat
+        | MjcfSensorKind::FrameXAxis
+        | MjcfSensorKind::FrameYAxis
+        | MjcfSensorKind::FrameZAxis
+        | MjcfSensorKind::InsideSite
+        | MjcfSensorKind::Normal => Dimensionless::DIMS,
+        MjcfSensorKind::JointPos
+        | MjcfSensorKind::TendonPos
+        | MjcfSensorKind::ActuatorPos
+        | MjcfSensorKind::JointLimitPos
+        | MjcfSensorKind::TendonLimitPos => transmission.q_dims(),
+        MjcfSensorKind::JointVel
+        | MjcfSensorKind::TendonVel
+        | MjcfSensorKind::ActuatorVel
+        | MjcfSensorKind::JointLimitVel
+        | MjcfSensorKind::TendonLimitVel => transmission.vel_dims(),
+        MjcfSensorKind::ActuatorFrc
+        | MjcfSensorKind::JointActuatorFrc
+        | MjcfSensorKind::TendonActuatorFrc
+        | MjcfSensorKind::JointLimitFrc
+        | MjcfSensorKind::TendonLimitFrc => transmission.f_dims(),
+        MjcfSensorKind::SubtreeAngMom => ANGULAR_MOMENTUM_DIMS,
+        MjcfSensorKind::EPotential | MjcfSensorKind::EKinetic => Energy::DIMS,
+        MjcfSensorKind::Clock => Time::DIMS,
+        MjcfSensorKind::Contact | MjcfSensorKind::Tactile | MjcfSensorKind::User => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Options & Errors
+// ---------------------------------------------------------------------------
+
+/// Quarantine and parsing configuration for MJCF files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfParseOptions {
+    /// Hardened XML parser resource limits.
+    pub xml_limits: XmlLimits,
+    /// Strict (default) vs lenient preview handling of unrecognized tags/attributes.
+    pub parse_mode: ParseMode,
+    /// Optional base directory prepended to relative asset paths.
+    pub base_dir: Option<PathBuf>,
+    /// Caller-supplied ROS `package://<pkg>/...` roots (no hidden global env walk).
+    pub package_roots: BTreeMap<String, PathBuf>,
+    /// Allow missing ROS packages without failing (path traversal is STILL refused!).
+    pub allow_unresolved_packages: bool,
+    /// Optional virtual file map used to resolve `<include file="..."/>` deterministically.
+    pub virtual_files: BTreeMap<String, String>,
+    /// Maximum allowed `<replicate count="..."/>`.
+    pub max_replicate_count: usize,
+    /// Maximum `<include>` nesting depth.
+    pub max_include_depth: usize,
+}
+
+impl Default for MjcfParseOptions {
+    fn default() -> Self {
+        Self {
+            xml_limits: XmlLimits::default(),
+            parse_mode: ParseMode::Strict,
+            base_dir: None,
+            package_roots: BTreeMap::new(),
+            allow_unresolved_packages: false,
+            virtual_files: BTreeMap::new(),
+            max_replicate_count: DEFAULT_MAX_REPLICATE_COUNT,
+            max_include_depth: DEFAULT_MAX_INCLUDE_DEPTH,
+        }
+    }
+}
+
+/// Structured refusal from quarantined MJCF parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MjcfError {
+    /// Underlying XML parsing or XXE/limit refusal.
+    Xml(XmlError),
+    /// Root element was not `<mujoco>`.
+    InvalidRoot {
+        /// Found root tag.
+        found: String,
+        /// Source span.
+        at: XmlSpan,
+    },
+    /// Required attribute missing.
+    MissingAttribute {
+        /// Element tag.
+        element: String,
+        /// Missing attribute name.
+        attribute: &'static str,
+        /// Source span.
+        at: XmlSpan,
+    },
+    /// Unrecognized element under [`ParseMode::Strict`].
+    UnknownElement {
+        /// Parent tag.
+        parent: String,
+        /// Offending child tag.
+        element: String,
+        /// Source span.
+        at: XmlSpan,
+    },
+    /// Unrecognized attribute under [`ParseMode::Strict`].
+    UnknownAttribute {
+        /// Element tag.
+        element: String,
+        /// Offending attribute name.
+        attribute: String,
+        /// Source span.
+        at: XmlSpan,
+    },
+    /// Invalid scalar, vector, enum, orientation, or mutually exclusive attributes.
+    InvalidValue {
+        /// Element tag.
+        element: String,
+        /// Attribute name.
+        attribute: String,
+        /// Diagnosis.
+        detail: String,
+        /// Source span.
+        at: XmlSpan,
+    },
+    /// Mixed-sign, zero, or non-finite `solref`.
+    InvalidSolRef {
+        /// Element tag.
+        element: String,
+        /// Attribute name (`solref`, `solreflimit`, etc.).
+        attribute: String,
+        /// Raw attribute string.
+        raw: String,
+        /// Source span.
+        at: XmlSpan,
+    },
+    /// Referenced `<default class="...">` does not exist or duplicate class declared.
+    DefaultClass {
+        /// Diagnosis.
+        detail: String,
+        /// Source span.
+        at: XmlSpan,
+    },
+    /// Asset path or `package://` URI failed quarantine checks.
+    AssetPath {
+        /// Element tag.
+        element: String,
+        /// Source span.
+        at: XmlSpan,
+        /// Underlying path refusal.
+        source: AssetPathError,
+    },
+    /// Resource cap exceeded (e.g. `<replicate count>` or `<include>` depth).
+    ResourceBound {
+        /// Bound name.
+        what: &'static str,
+        /// Configured ceiling.
+        limit: usize,
+        /// Source span.
+        at: XmlSpan,
+    },
+}
+
+impl From<XmlError> for MjcfError {
+    fn from(err: XmlError) -> Self {
+        Self::Xml(err)
+    }
+}
+
+impl fmt::Display for MjcfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Xml(e) => write!(f, "MJCF XML error: {e}"),
+            Self::InvalidRoot { found, at } => {
+                write!(f, "MJCF root must be <mujoco>, found <{found}> at {at}")
+            }
+            Self::MissingAttribute {
+                element,
+                attribute,
+                at,
+            } => write!(
+                f,
+                "MJCF <{element}> missing required attribute {attribute:?} at {at}"
+            ),
+            Self::UnknownElement {
+                parent,
+                element,
+                at,
+            } => write!(
+                f,
+                "MJCF unknown element <{element}> inside <{parent}> at {at}"
+            ),
+            Self::UnknownAttribute {
+                element,
+                attribute,
+                at,
+            } => write!(
+                f,
+                "MJCF unknown attribute {attribute:?} on <{element}> at {at}"
+            ),
+            Self::InvalidValue {
+                element,
+                attribute,
+                detail,
+                at,
+            } => write!(
+                f,
+                "MJCF invalid {attribute:?} on <{element}> at {at}: {detail}"
+            ),
+            Self::InvalidSolRef {
+                element,
+                attribute,
+                raw,
+                at,
+            } => write!(
+                f,
+                "MJCF invalid sign-dependent {attribute}={raw:?} on <{element}> at {at} (must be both >0 or both <=0 and not (0,0))"
+            ),
+            Self::DefaultClass { detail, at } => {
+                write!(f, "MJCF default class error at {at}: {detail}")
+            }
+            Self::AssetPath {
+                element,
+                at,
+                source,
+            } => write!(f, "MJCF unsafe asset path on <{element}> at {at}: {source}"),
+            Self::ResourceBound { what, limit, at } => {
+                write!(f, "MJCF resource bound exceeded ({what} > {limit}) at {at}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MjcfError {}
+
+// ---------------------------------------------------------------------------
+// MJCF neutral pure-data AST
+// ---------------------------------------------------------------------------
+
+/// Angle unit declared by `<compiler angle="..."/>` (MuJoCo default = `Degree`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfAngleUnit {
+    /// Degrees (MuJoCo default!).
+    #[default]
+    Degree,
+    /// Radians.
+    Radian,
+}
+
+impl MjcfAngleUnit {
+    /// Convert an angle from compiler units into radians.
+    #[must_use]
+    pub fn to_radians(self, v: f64) -> f64 {
+        match self {
+            Self::Degree => v * DEG_TO_RAD,
+            Self::Radian => v,
+        }
+    }
+}
+
+/// Tri-state `false | true | auto` flag (`mjcf.schema` `FalseTrueAuto`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfLimited {
+    /// Infer from `compiler.autolimits` and presence of `range`.
+    #[default]
+    Auto,
+    /// Explicitly enabled.
+    True,
+    /// Explicitly disabled.
+    False,
+}
+
+impl MjcfLimited {
+    /// Resolve effective limited flag given `compiler.autolimits` and whether `range` was supplied.
+    #[must_use]
+    pub const fn resolve(self, auto_limits: bool, has_range: bool) -> bool {
+        match self {
+            Self::True => true,
+            Self::False => false,
+            Self::Auto => auto_limits && has_range,
+        }
+    }
+}
+
+/// Mesh inertia computation mode declared on `<asset><mesh inertia="..."/>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfMeshInertia {
+    /// Convex hull (`C = 20`).
+    Convex,
+    /// Closed exact triangle mesh (`C = 20`).
+    #[default]
+    Exact,
+    /// Thin surface shell (`C = 12`).
+    Shell,
+    /// Legacy unsigned tetrahedra (recorded explicitly; not defaulted).
+    Legacy,
+}
+
+/// `<compiler>` settings with MuJoCo defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfCompiler {
+    /// Angle unit (`Degree` by default in MuJoCo!).
+    pub angle: MjcfAngleUnit,
+    /// Coordinate convention (`"local"` or `"global"`).
+    pub coordinate: String,
+    /// Three-letter Euler sequence (default `"xyz"`).
+    pub euler_seq: String,
+    /// Validated `meshdir` relative subdirectory.
+    pub mesh_dir: Option<String>,
+    /// Validated `texturedir` relative subdirectory.
+    pub texture_dir: Option<String>,
+    /// Validated `assetdir` fallback relative subdirectory.
+    pub asset_dir: Option<String>,
+    /// Strip path prefix from mesh/texture files (`false` default in MJCF).
+    pub strip_path: bool,
+    /// Auto-enable limits whenever `range` is declared (`true` default in MuJoCo 3+/4+).
+    pub auto_limits: bool,
+    /// Geometric inertia inference policy (`Auto` default).
+    pub inertia_from_geom: InertiaFromGeom,
+    /// Optional inclusive geom group range `[lo, hi]` used for `inertiafromgeom`.
+    pub inertia_group_range: Option<[i32; 2]>,
+    /// Hint flag from XML (lowering STILL enforces fail-closed caller `InertiaRepairPolicy`!).
+    pub balance_inertia: bool,
+    /// Lower mass bound hint `[kg]`.
+    pub bound_mass: f64,
+    /// Lower inertia bound hint `[kg·m²]`.
+    pub bound_inertia: f64,
+    /// Fixed-body welding toggle (`true` default matching bead contract).
+    pub fuse_static: bool,
+    /// Discard non-colliding visual geoms (`false` default).
+    pub discard_visual: bool,
+    /// Optional `settotalmass` scale target `[kg]`.
+    pub set_total_mass: Option<f64>,
+    /// Optional `exactmeshinertia` legacy alias.
+    pub exact_mesh_inertia: Option<bool>,
+}
+
+impl Default for MjcfCompiler {
+    fn default() -> Self {
+        Self {
+            angle: MjcfAngleUnit::Degree,
+            coordinate: "local".to_string(),
+            euler_seq: "xyz".to_string(),
+            mesh_dir: None,
+            texture_dir: None,
+            asset_dir: None,
+            strip_path: false,
+            auto_limits: true,
+            inertia_from_geom: InertiaFromGeom::Auto,
+            inertia_group_range: None,
+            balance_inertia: false,
+            bound_mass: 0.0,
+            bound_inertia: 0.0,
+            fuse_static: true,
+            discard_visual: false,
+            set_total_mass: None,
+            exact_mesh_inertia: None,
+        }
+    }
+}
+
+/// `<option>` simulation parameters in coherent SI units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfOption {
+    /// Time step `[s]` (default `0.002`).
+    pub timestep_s: f64,
+    /// Gravity vector `[m/s²]` (default `[0, 0, -9.81]`).
+    pub gravity_m_s2: [f64; 3],
+    /// Wind velocity `[m/s]`.
+    pub wind_m_s: [f64; 3],
+    /// Magnetic field `[T]`.
+    pub magnetic_t: [f64; 3],
+    /// Medium density `[kg/m³]`.
+    pub density_kg_m3: f64,
+    /// Medium dynamic viscosity `[Pa·s]`.
+    pub viscosity_pa_s: f64,
+    /// Integrator keyword (`"Euler"`, `"RK4"`, `"implicit"`, `"implicitfast"`).
+    pub integrator: String,
+    /// Friction cone (`"pyramidal"` or `"elliptic"`).
+    pub cone: String,
+    /// Constraint solver (`"PGS"`, `"CG"`, `"Newton"`).
+    pub solver: String,
+    /// Solver iterations (default `100`).
+    pub iterations: usize,
+    /// Line-search iterations (default `50`).
+    pub ls_iterations: usize,
+    /// Relative solver tolerance (default `1e-8`).
+    pub tolerance: f64,
+    /// Normal-to-friction impedance ratio (default `1.0`).
+    pub impratio: f64,
+    /// Optional override contact margin `[m]`.
+    pub o_margin: Option<f64>,
+    /// Optional override `solref`.
+    pub o_solref: Option<MjcfSolRef>,
+    /// Optional override `solimp`.
+    pub o_solimp: Option<[f64; 5]>,
+    /// Optional `<flag .../>` boolean switches.
+    pub flags: BTreeMap<String, String>,
+}
+
+impl Default for MjcfOption {
+    fn default() -> Self {
+        Self {
+            timestep_s: 0.002,
+            gravity_m_s2: [0.0, 0.0, -9.81],
+            wind_m_s: [0.0, 0.0, 0.0],
+            magnetic_t: [0.0, -0.5, 0.0],
+            density_kg_m3: 0.0,
+            viscosity_pa_s: 0.0,
+            integrator: "Euler".to_string(),
+            cone: "pyramidal".to_string(),
+            solver: "Newton".to_string(),
+            iterations: 100,
+            ls_iterations: 50,
+            tolerance: 1.0e-8,
+            impratio: 1.0,
+            o_margin: None,
+            o_solref: None,
+            o_solimp: None,
+            flags: BTreeMap::new(),
+        }
+    }
+}
+
+/// One parsed `<default>` class node in the inheritance hierarchy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MjcfDefaultClass {
+    /// Class identifier (`"main"` for the unnamed root `<default>`).
+    pub name: String,
+    /// Parent class name (`None` for `"main"`).
+    pub parent: Option<String>,
+    /// Raw attribute defaults grouped by element tag (`tag -> (attr -> value)`).
+    pub defaults: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// `<asset><mesh .../></asset>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfMeshAsset {
+    /// Asset name (explicit or derived from file stem).
+    pub name: String,
+    /// Optional raw `file` attribute.
+    pub file: Option<String>,
+    /// Optional validated resolved path.
+    pub resolved_path: Option<PathBuf>,
+    /// Mesh scaling `[sx, sy, sz]` (default `[1, 1, 1]`).
+    pub scale: [f64; 3],
+    /// Reference origin offset before scaling.
+    pub refpos: [f64; 3],
+    /// Reference quaternion `[w, x, y, z]`.
+    pub refquat: [f64; 4],
+    /// Mesh inertia mode (`exact`, `shell`, `convex`, `legacy`).
+    pub inertia: MjcfMeshInertia,
+    /// Inline vertex coordinates `[x, y, z]` (if declared via `vertex="..."`).
+    pub vertices: Vec<[f64; 3]>,
+    /// Inline triangle indices `[i0, i1, i2]` (if declared via `face="..."`).
+    pub faces: Vec<[u32; 3]>,
+    /// Optional `maxhullvert`.
+    pub max_hull_vert: Option<usize>,
+}
+
+/// `<asset><hfield .../></asset>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfHfieldAsset {
+    /// Asset name.
+    pub name: String,
+    /// Optional raw `file` attribute.
+    pub file: Option<String>,
+    /// Optional validated resolved path.
+    pub resolved_path: Option<PathBuf>,
+    /// Grid row count.
+    pub nrow: Option<usize>,
+    /// Grid column count.
+    pub ncol: Option<usize>,
+    /// `[radius_x, radius_y, elevation_z, base_z]` `[m]`.
+    pub size: [f64; 4],
+    /// Optional inline elevation samples.
+    pub elevation: Vec<f64>,
+}
+
+/// `<asset><material .../></asset>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfMaterialAsset {
+    /// Material name.
+    pub name: String,
+    /// RGBA color (default `[1, 1, 1, 1]`).
+    pub rgba: [f64; 4],
+    /// Optional texture asset reference.
+    pub texture: Option<String>,
+    /// Specular reflectance.
+    pub specular: Option<f64>,
+    /// Shininess.
+    pub shininess: Option<f64>,
+    /// Reflectance.
+    pub reflectance: Option<f64>,
+    /// Emission.
+    pub emission: Option<f64>,
+    /// Metallic factor.
+    pub metallic: Option<f64>,
+    /// Roughness factor.
+    pub roughness: Option<f64>,
+}
+
+/// `<asset><texture .../></asset>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfTextureAsset {
+    /// Texture name.
+    pub name: String,
+    /// Texture type (`"2d"`, `"cube"`, `"skybox"`).
+    pub tex_type: String,
+    /// Optional raw file path.
+    pub file: Option<String>,
+    /// Optional validated resolved path.
+    pub resolved_path: Option<PathBuf>,
+    /// Optional procedural builtin (`"checker"`, `"gradient"`, `"flat"`).
+    pub builtin: Option<String>,
+    /// Optional `rgb1`.
+    pub rgb1: Option<[f64; 3]>,
+    /// Optional `rgb2`.
+    pub rgb2: Option<[f64; 3]>,
+    /// Optional dimensions.
+    pub width: Option<usize>,
+    /// Optional height.
+    pub height: Option<usize>,
+}
+
+/// Collected `<asset>` library.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MjcfAssets {
+    /// Mesh assets in declaration order.
+    pub meshes: Vec<MjcfMeshAsset>,
+    /// Heightfield assets.
+    pub hfields: Vec<MjcfHfieldAsset>,
+    /// Material assets.
+    pub materials: Vec<MjcfMaterialAsset>,
+    /// Texture assets.
+    pub textures: Vec<MjcfTextureAsset>,
+}
+
+/// Rigid pose `(pos [m], unit quat [w, x, y, z])`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MjcfPose {
+    /// Position `[x, y, z]` `[m]`.
+    pub pos: [f64; 3],
+    /// Canonical unit quaternion `[w, x, y, z]` (`w >= 0`).
+    pub quat: [f64; 4],
+}
+
+impl Default for MjcfPose {
+    fn default() -> Self {
+        Self {
+            pos: [0.0, 0.0, 0.0],
+            quat: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
+impl MjcfPose {
+    /// Compose `self * rhs` (applying `rhs` first).
+    #[must_use]
+    pub fn compose(self, rhs: Self) -> Self {
+        let rotated = quat_rotate_vec3(self.quat, rhs.pos);
+        Self {
+            pos: [
+                self.pos[0] + rotated[0],
+                self.pos[1] + rotated[1],
+                self.pos[2] + rotated[2],
+            ],
+            quat: canonical_quat_wxyz(quat_mul(self.quat, rhs.quat)),
+        }
+    }
+}
+
+/// Parsed `<inertial>` inside an MJCF `<body>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MjcfInertial {
+    /// Inertial frame pose relative to owning body (`pos` `[m]`, unit `quat`).
+    pub pose: MjcfPose,
+    /// Mass `[kg]` (`>= 0`).
+    pub mass_kg: f64,
+    /// Optional diagonal inertia in inertial frame `[Ixx, Iyy, Izz]` `[kg·m²]`.
+    pub diag_inertia: Option<[f64; 3]>,
+    /// Optional full inertia in canonical upper-triangle order `[ixx, ixy, ixz, iyy, iyz, izz]`
+    /// (converted from MuJoCo's XML `[ixx, iyy, izz, ixy, ixz, iyz]` order!).
+    pub full_inertia_upper: Option<[f64; 6]>,
+}
+
+/// MJCF `<joint type="..."/>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfJointType {
+    /// 1-DoF rotational hinge (MuJoCo default!).
+    #[default]
+    Hinge,
+    /// 1-DoF translational slide.
+    Slide,
+    /// 3-DoF spherical ball joint.
+    Ball,
+    /// 6-DoF root floating joint.
+    Free,
+}
+
+impl MjcfJointType {
+    /// Associated transmission-conjugate family (`Slide` -> `Translational`, else `Rotational`).
+    #[must_use]
+    pub const fn transmission_kind(self) -> TransmissionKind {
+        match self {
+            Self::Slide => TransmissionKind::Translational,
+            Self::Hinge | Self::Ball | Self::Free => TransmissionKind::Rotational,
+        }
+    }
+}
+
+/// Parsed `<joint>` or `<freejoint>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfJoint {
+    /// Optional joint name.
+    pub name: Option<String>,
+    /// Joint kind (`Hinge` default).
+    pub joint_type: MjcfJointType,
+    /// Active default class name if any.
+    pub class_name: Option<String>,
+    /// Joint anchor in body frame `[m]`.
+    pub pos: [f64; 3],
+    /// Joint axis in body frame (default `[0, 0, 1]`).
+    pub axis: [f64; 3],
+    /// Effective boolean limit enable after resolving `limited` and `compiler.autolimits`.
+    pub limited: bool,
+    /// Raw tri-state `limited`.
+    pub limited_raw: MjcfLimited,
+    /// Optional range converted to SI (`[rad]` for `Hinge`/`Ball`, `[m]` for `Slide`).
+    pub range: Option<[f64; 2]>,
+    /// Reference position `qpos0` in SI (`[rad]` or `[m]`).
+    pub reference: f64,
+    /// Spring rest position in SI (`[rad]` or `[m]`).
+    pub spring_ref: f64,
+    /// Passive stiffness `F Q⁻¹`.
+    pub stiffness: f64,
+    /// Linear viscous damping `F Q⁻¹ T`.
+    pub damping: f64,
+    /// Reflected rotor inertia `F Q⁻¹ T²`.
+    pub armature: f64,
+    /// Dry Coulomb friction loss `F`.
+    pub frictionloss: f64,
+    /// Unilateral limit activation margin `Q`.
+    pub margin: f64,
+    /// Optional sign-dependent limit `solref`.
+    pub solref_limit: Option<MjcfSolRef>,
+    /// Optional limit `solimp`.
+    pub solimp_limit: Option<[f64; 5]>,
+    /// Optional sign-dependent friction `solref`.
+    pub solref_friction: Option<MjcfSolRef>,
+    /// Optional friction `solimp`.
+    pub solimp_friction: Option<[f64; 5]>,
+    /// Optional joint actuator force clamping range `F`.
+    pub actuator_frc_range: Option<[f64; 2]>,
+    /// Whether `actuatorfrclimited` is effectively active.
+    pub actuator_frc_limited: bool,
+    /// Route gravity compensation through actuator forces (`actuatorgravcomp`).
+    pub actuator_gravcomp: bool,
+    /// Group ID.
+    pub group: i32,
+    /// Explicit SI coordinate dimension `Q`.
+    pub q_dims: Dims,
+    /// Explicit SI conjugate force dimension `F`.
+    pub f_dims: Dims,
+}
+
+/// MJCF `<geom type="..."/>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfGeomType {
+    /// Infinite plane.
+    Plane,
+    /// Heightfield terrain.
+    Hfield,
+    /// Sphere (MuJoCo default!).
+    #[default]
+    Sphere,
+    /// Capsule along local `z`.
+    Capsule,
+    /// Ellipsoid.
+    Ellipsoid,
+    /// Cylinder along local `z`.
+    Cylinder,
+    /// Axis-aligned box (half-extents!).
+    Box,
+    /// Triangle mesh asset.
+    Mesh,
+    /// Signed distance field plugin/asset.
+    Sdf,
+}
+
+/// Parsed `<geom>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfGeom {
+    /// Optional geom name.
+    pub name: Option<String>,
+    /// Geometry type.
+    pub geom_type: MjcfGeomType,
+    /// Active default class name if any.
+    pub class_name: Option<String>,
+    /// Pose relative to owning body (already incorporates `fromto` and `<frame>` if used).
+    pub pose: MjcfPose,
+    /// Half-size parameters `[s0, s1, s2]` `[m]` (meaning follows MuJoCo per `geom_type`).
+    pub size: [f64; 3],
+    /// Number of size parameters supplied.
+    pub size_len: usize,
+    /// Original `fromto` endpoints if authored.
+    pub fromto: Option<[f64; 6]>,
+    /// Collision bitmask (default `1`).
+    pub contype: u32,
+    /// Collision affinity bitmask (default `1`).
+    pub conaffinity: u32,
+    /// Contact dimension `1 | 3 | 4 | 6` (default `3`).
+    pub condim: u8,
+    /// Display/collision group (default `0`).
+    pub group: i32,
+    /// Contact priority (default `0`).
+    pub priority: i32,
+    /// Friction `[slide, spin, roll]` (`[1, m, m]`, default `[1.0, 0.005, 0.0001]`).
+    pub friction: [f64; 3],
+    /// Contact mixing weight.
+    pub solmix: f64,
+    /// Sign-dependent `solref`.
+    pub solref: MjcfSolRef,
+    /// Contact impedance `[d0, dwidth, width, midpoint, power]`.
+    pub solimp: [f64; 5],
+    /// Activation margin `[m]`.
+    pub margin: f64,
+    /// Detection gap `[m]`.
+    pub gap: f64,
+    /// Explicit mass override `[kg]` (takes precedence over `density` when `Some`).
+    pub mass: Option<f64>,
+    /// Density `[kg/m³]` (default `1000.0`).
+    pub density: f64,
+    /// Thin-shell inertia flag (`shellinertia="true"`).
+    pub shell_inertia: bool,
+    /// Optional material reference name.
+    pub material: Option<String>,
+    /// Optional RGBA override.
+    pub rgba: Option<[f64; 4]>,
+    /// Optional mesh asset name (for `MjcfGeomType::Mesh`).
+    pub mesh: Option<String>,
+    /// Optional heightfield asset name (for `MjcfGeomType::Hfield`).
+    pub hfield: Option<String>,
+}
+
+/// Parsed `<site>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfSite {
+    /// Optional site name.
+    pub name: Option<String>,
+    /// Shape type (default `Sphere`).
+    pub site_type: MjcfGeomType,
+    /// Pose relative to owning body.
+    pub pose: MjcfPose,
+    /// Half-sizes `[m]`.
+    pub size: [f64; 3],
+    /// Optional `fromto`.
+    pub fromto: Option<[f64; 6]>,
+    /// Group ID.
+    pub group: i32,
+    /// Optional material reference.
+    pub material: Option<String>,
+    /// Optional RGBA.
+    pub rgba: Option<[f64; 4]>,
+}
+
+/// Parsed `<camera>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfCamera {
+    /// Optional camera name.
+    pub name: Option<String>,
+    /// Tracking mode (`"fixed"`, `"track"`, `"trackcom"`, `"targetbody"`, `"targetbodycom"`).
+    pub mode: String,
+    /// Pose relative to owning body.
+    pub pose: MjcfPose,
+    /// Vertical field of view `[rad]` (converted using `compiler.angle` when specified; default `45°`).
+    pub fovy_rad: f64,
+    /// Inter-pupilary distance `[m]`.
+    pub ipd_m: f64,
+    /// Optional target body name.
+    pub target: Option<String>,
+    /// Optional resolution `[width, height]`.
+    pub resolution: Option<[u32; 2]>,
+    /// Orthographic camera toggle.
+    pub orthographic: bool,
+}
+
+/// Pure-data `<attach>` descriptor for modular MJCF composition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfAttach {
+    /// Referenced attached model name.
+    pub model: String,
+    /// Optional referenced body name inside `model`.
+    pub body: Option<String>,
+    /// Optional name prefix.
+    pub prefix: Option<String>,
+    /// Optional name suffix.
+    pub suffix: Option<String>,
+    /// Composed pose from enclosing `<frame>`/`<replicate>`.
+    pub pose: MjcfPose,
+}
+
+/// One recursive `<body>` node in the MJCF kinematic tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfBody {
+    /// Body name (explicit or deterministic synthetic name if unnamed).
+    pub name: String,
+    /// Pose relative to parent body (or world).
+    pub pose: MjcfPose,
+    /// Optional `childclass`.
+    pub childclass: Option<String>,
+    /// Mocap body flag.
+    pub mocap: bool,
+    /// Per-body gravity compensation fraction.
+    pub gravcomp: f64,
+    /// Optional explicit `<inertial>`.
+    pub inertial: Option<MjcfInertial>,
+    /// Joints declared directly on this body (`0` = fixed, `1` = standard, `>=2` = composite).
+    pub joints: Vec<MjcfJoint>,
+    /// Geoms attached to this body.
+    pub geoms: Vec<MjcfGeom>,
+    /// Sites attached to this body.
+    pub sites: Vec<MjcfSite>,
+    /// Cameras attached to this body.
+    pub cameras: Vec<MjcfCamera>,
+    /// Pure-data `<attach>` references inside this body.
+    pub attaches: Vec<MjcfAttach>,
+    /// Direct child bodies (already expanded from `<frame>` and `<replicate>`).
+    pub children: Vec<MjcfBody>,
+}
+
+/// `<contact><pair .../></contact>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfContactPair {
+    /// Optional pair name.
+    pub name: Option<String>,
+    /// First geom name.
+    pub geom1: String,
+    /// Second geom name.
+    pub geom2: String,
+    /// Contact dimension (`1 | 3 | 4 | 6`, default `3`).
+    pub condim: u8,
+    /// Five-component friction `[slide1, slide2, spin, roll1, roll2]`.
+    pub friction: [f64; 5],
+    /// Sign-dependent normal `solref`.
+    pub solref: MjcfSolRef,
+    /// Optional tangential friction `solref`.
+    pub solref_friction: Option<MjcfSolRef>,
+    /// Contact impedance `[d0, dwidth, width, midpoint, power]`.
+    pub solimp: [f64; 5],
+    /// Activation margin `[m]`.
+    pub margin: f64,
+    /// Detection gap `[m]`.
+    pub gap: f64,
+}
+
+/// `<contact><exclude .../></contact>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MjcfContactExclude {
+    /// Optional exclude rule name.
+    pub name: Option<String>,
+    /// First body name.
+    pub body1: String,
+    /// Second body name.
+    pub body2: String,
+}
+
+/// `<equality>` constraint variants.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MjcfEqualityKind {
+    /// Spherical point coincidence (`<connect>`).
+    Connect {
+        /// First body name (optional if `site1` given).
+        body1: Option<String>,
+        /// Second body name (`None` = world).
+        body2: Option<String>,
+        /// Optional first site name.
+        site1: Option<String>,
+        /// Optional second site name.
+        site2: Option<String>,
+        /// Anchor point `[m]`.
+        anchor: Option<[f64; 3]>,
+    },
+    /// Six-row rigid frame weld (`<weld>`).
+    Weld {
+        /// First body name.
+        body1: Option<String>,
+        /// Second body name (`None` = world).
+        body2: Option<String>,
+        /// Optional first site name.
+        site1: Option<String>,
+        /// Optional second site name.
+        site2: Option<String>,
+        /// Anchor point `[m]`.
+        anchor: Option<[f64; 3]>,
+        /// Optional relative pose `[px, py, pz, qw, qx, qy, qz]`.
+        relpose: Option<[f64; 7]>,
+        /// Rotational weight `torquescale` (default `1.0`).
+        torquescale: f64,
+    },
+    /// Euclidean distance constraint (`<distance>`).
+    Distance {
+        /// First geom or body name.
+        geom1: Option<String>,
+        /// Second geom or body name.
+        geom2: Option<String>,
+        /// Optional target distance `[m]`.
+        distance: Option<f64>,
+    },
+    /// Quartic scalar-joint polynomial coupling (`<joint>`).
+    Joint {
+        /// Dependent joint name.
+        joint1: String,
+        /// Optional independent joint name (`None` locks `joint1`).
+        joint2: Option<String>,
+        /// Polynomial coefficients `[c0, c1, c2, c3, c4]` (default `[0, 1, 0, 0, 0]`).
+        polycoef: [f64; 5],
+    },
+    /// Quartic tendon polynomial coupling (`<tendon>`).
+    Tendon {
+        /// Dependent tendon name.
+        tendon1: String,
+        /// Optional independent tendon name.
+        tendon2: Option<String>,
+        /// Polynomial coefficients `[c0, c1, c2, c3, c4]`.
+        polycoef: [f64; 5],
+    },
+}
+
+/// One parsed `<equality>` constraint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfEquality {
+    /// Optional constraint name.
+    pub name: Option<String>,
+    /// Initial activation flag (default `true`).
+    pub active: bool,
+    /// Sign-dependent `solref`.
+    pub solref: MjcfSolRef,
+    /// Impedance parameters.
+    pub solimp: [f64; 5],
+    /// Constraint family and targets.
+    pub kind: MjcfEqualityKind,
+}
+
+/// One term inside `<tendon><fixed>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfFixedTendonJoint {
+    /// Referenced joint name.
+    pub joint: String,
+    /// Linear coupling coefficient.
+    pub coef: f64,
+}
+
+/// One routing entry inside `<tendon><spatial>`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MjcfSpatialTendonNode {
+    /// Via-point `<site site="..."/>`.
+    Site {
+        /// Site name.
+        site: String,
+    },
+    /// Wrapping `<geom geom="..." sidesite="..."/>`.
+    Geom {
+        /// Geom name.
+        geom: String,
+        /// Optional side site disambiguator.
+        sidesite: Option<String>,
+    },
+    /// Branch `<pulley divisor="..."/>`.
+    Pulley {
+        /// Positive divisor.
+        divisor: f64,
+    },
+}
+
+/// Fixed vs spatial tendon path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MjcfTendonKind {
+    /// Linear joint combination `<fixed>`.
+    Fixed {
+        /// Joint terms.
+        joints: Vec<MjcfFixedTendonJoint>,
+    },
+    /// Routed 3D path `<spatial>`.
+    Spatial {
+        /// Visual rope radius `[m]`.
+        width: f64,
+        /// Ordered routing nodes.
+        nodes: Vec<MjcfSpatialTendonNode>,
+    },
+}
+
+/// Parsed `<tendon>` entry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfTendon {
+    /// Optional tendon name.
+    pub name: Option<String>,
+    /// Whether length limit is active.
+    pub limited: bool,
+    /// Optional `[lo, hi]` length range.
+    pub range: Option<[f64; 2]>,
+    /// Passive stiffness.
+    pub stiffness: f64,
+    /// Passive linear damping.
+    pub damping: f64,
+    /// Dry friction loss.
+    pub frictionloss: f64,
+    /// Reflected inertia.
+    pub armature: f64,
+    /// Optional spring rest length `[lo, hi]` (`[-1, -1]` in MuJoCo means auto).
+    pub springlength: Option<[f64; 2]>,
+    /// Limit margin.
+    pub margin: f64,
+    /// Optional limit `solref`.
+    pub solref_limit: Option<MjcfSolRef>,
+    /// Optional limit `solimp`.
+    pub solimp_limit: Option<[f64; 5]>,
+    /// Group ID.
+    pub group: i32,
+    /// Tendon topology.
+    pub kind: MjcfTendonKind,
+}
+
+/// All D1 actuator presets plus `dcmotor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MjcfActuatorKind {
+    /// `<general>`
+    General,
+    /// `<motor>`
+    Motor,
+    /// `<position>`
+    Position,
+    /// `<velocity>`
+    Velocity,
+    /// `<intvelocity>`
+    IntVelocity,
+    /// `<damper>`
+    Damper,
+    /// `<cylinder>`
+    Cylinder,
+    /// `<muscle>`
+    Muscle,
+    /// `<adhesion>`
+    Adhesion,
+    /// `<dcmotor>`
+    DcMotor,
+}
+
+/// Transmission target of an actuator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MjcfActuatorTarget {
+    /// `<... joint="name"/>`
+    Joint(String),
+    /// `<... jointinparent="name"/>`
+    JointInParent(String),
+    /// `<... tendon="name"/>`
+    Tendon(String),
+    /// `<... site="name"/>` (with optional `refsite`)
+    Site {
+        /// Actuated site.
+        site: String,
+        /// Optional reference frame site.
+        refsite: Option<String>,
+    },
+    /// `<... body="name"/>` (e.g. adhesion)
+    Body(String),
+    /// `<... cranksite="name" slidersite="name"/>`
+    SliderCrank {
+        /// Crank site name.
+        cranksite: String,
+        /// Slider site name.
+        slidersite: String,
+    },
+}
+
+/// Parsed `<actuator>` entry retaining full raw/typed parameters for downstream adapters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfActuator {
+    /// Preset tag kind.
+    pub kind: MjcfActuatorKind,
+    /// Optional actuator name.
+    pub name: Option<String>,
+    /// Active default class name if any.
+    pub class_name: Option<String>,
+    /// Transmission target.
+    pub target: MjcfActuatorTarget,
+    /// Gear vector (up to 6 entries, default `[1, 0, 0, 0, 0, 0]`).
+    pub gear: [f64; 6],
+    /// Effective `ctrllimited`.
+    pub ctrl_limited: bool,
+    /// Optional control clamp `[lo, hi]`.
+    pub ctrl_range: Option<[f64; 2]>,
+    /// Effective `forcelimited`.
+    pub force_limited: bool,
+    /// Optional force clamp `[lo, hi]`.
+    pub force_range: Option<[f64; 2]>,
+    /// Effective `actlimited`.
+    pub act_limited: bool,
+    /// Optional activation clamp `[lo, hi]`.
+    pub act_range: Option<[f64; 2]>,
+    /// Optional actuator-side armature (reflected via `armature * gear[0]^2`).
+    pub armature: f64,
+    /// Dynamics type (`"none"`, `"integrator"`, `"filter"`, `"filterexact"`, `"muscle"`, `"dcmotor"`, `"user"`).
+    pub dyn_type: Option<String>,
+    /// Gain type (`"fixed"`, `"affine"`, `"muscle"`, `"user"`).
+    pub gain_type: Option<String>,
+    /// Bias type (`"none"`, `"affine"`, `"muscle"`, `"user"`).
+    pub bias_type: Option<String>,
+    /// Raw `dynprm`.
+    pub dyn_prm: Vec<f64>,
+    /// Raw `gainprm`.
+    pub gain_prm: Vec<f64>,
+    /// Raw `biasprm`.
+    pub bias_prm: Vec<f64>,
+    /// Shortcut `kp` (`position` / `intvelocity`).
+    pub kp: Option<f64>,
+    /// Shortcut `kv` (`position` / `velocity` / `damper`).
+    pub kv: Option<f64>,
+    /// Shortcut `dampratio`.
+    pub dampratio: Option<f64>,
+    /// Shortcut `timeconst`.
+    pub timeconst: Option<f64>,
+    /// Optional `inheritrange`.
+    pub inherit_range: Option<f64>,
+    /// Optional `cranklength` `[m]`.
+    pub crank_length: Option<f64>,
+    /// Optional `dcmotor` motor constant `K_t` `[N·m/A]` / `[V·s/rad]`.
+    pub motor_const: Option<f64>,
+    /// Optional `dcmotor` armature resistance `[Ω]`.
+    pub resistance: Option<f64>,
+    /// Optional `dcmotor` armature inductance `[H]`.
+    pub inductance: Option<f64>,
+    /// Remaining validated preset numeric attributes (e.g. muscle/cylinder/dcmotor thermal).
+    pub extra_params: BTreeMap<String, Vec<f64>>,
+    /// Inferred transmission kind (`Rotational` or `Translational`) for `fs-qty` dims.
+    pub transmission_kind: TransmissionKind,
+    /// Conjugate force dimension `F`.
+    pub force_dims: Dims,
+    /// Group ID.
+    pub group: i32,
+}
+
+/// All F1 robotics sensor types matching `mjcf.schema:1713-1760`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MjcfSensorKind {
+    /// `<touch>`
+    Touch,
+    /// `<accelerometer>`
+    Accelerometer,
+    /// `<velocimeter>`
+    Velocimeter,
+    /// `<gyro>`
+    Gyro,
+    /// `<force>`
+    Force,
+    /// `<torque>`
+    Torque,
+    /// `<magnetometer>`
+    Magnetometer,
+    /// `<camprojection>`
+    CamProjection,
+    /// `<rangefinder>`
+    Rangefinder,
+    /// `<jointpos>`
+    JointPos,
+    /// `<jointvel>`
+    JointVel,
+    /// `<tendonpos>`
+    TendonPos,
+    /// `<tendonvel>`
+    TendonVel,
+    /// `<actuatorpos>`
+    ActuatorPos,
+    /// `<actuatorvel>`
+    ActuatorVel,
+    /// `<actuatorfrc>`
+    ActuatorFrc,
+    /// `<jointactuatorfrc>`
+    JointActuatorFrc,
+    /// `<tendonactuatorfrc>`
+    TendonActuatorFrc,
+    /// `<ballquat>`
+    BallQuat,
+    /// `<ballangvel>`
+    BallAngVel,
+    /// `<jointlimitpos>`
+    JointLimitPos,
+    /// `<jointlimitvel>`
+    JointLimitVel,
+    /// `<jointlimitfrc>`
+    JointLimitFrc,
+    /// `<tendonlimitpos>`
+    TendonLimitPos,
+    /// `<tendonlimitvel>`
+    TendonLimitVel,
+    /// `<tendonlimitfrc>`
+    TendonLimitFrc,
+    /// `<framepos>`
+    FramePos,
+    /// `<framequat>`
+    FrameQuat,
+    /// `<framexaxis>`
+    FrameXAxis,
+    /// `<frameyaxis>`
+    FrameYAxis,
+    /// `<framezaxis>`
+    FrameZAxis,
+    /// `<framelinvel>`
+    FrameLinVel,
+    /// `<frameangvel>`
+    FrameAngVel,
+    /// `<framelinacc>`
+    FrameLinAcc,
+    /// `<frameangacc>`
+    FrameAngAcc,
+    /// `<subtreecom>`
+    SubtreeCom,
+    /// `<subtreelinvel>`
+    SubtreeLinVel,
+    /// `<subtreeangmom>`
+    SubtreeAngMom,
+    /// `<insidesite>`
+    InsideSite,
+    /// `<distance>`
+    Distance,
+    /// `<normal>`
+    Normal,
+    /// `<fromto>`
+    FromTo,
+    /// `<contact>`
+    Contact,
+    /// `<e_potential>`
+    EPotential,
+    /// `<e_kinetic>`
+    EKinetic,
+    /// `<clock>`
+    Clock,
+    /// `<tactile>`
+    Tactile,
+    /// `<user>`
+    User,
+}
+
+/// Parsed `<sensor>` entry with explicit `fs-qty` SI output dimension.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfSensor {
+    /// Sensor category.
+    pub kind: MjcfSensorKind,
+    /// Optional sensor name.
+    pub name: Option<String>,
+    /// Target object attribute (`site`, `joint`, `tendon`, `actuator`, `objname`, `body`, `geom1`, `camera`).
+    pub target: Option<String>,
+    /// Optional primary object type (`objtype`).
+    pub objtype: Option<String>,
+    /// Optional reference frame type (`reftype`).
+    pub reftype: Option<String>,
+    /// Optional reference frame name (`refname`, `camera`, `geom2`, `body2`, `subtree2`).
+    pub refname: Option<String>,
+    /// Optional output clamp `cutoff` (`>= 0`).
+    pub cutoff: Option<f64>,
+    /// Optional stochastic noise std metadata (kept outside physics stepping!).
+    pub noise: Option<f64>,
+    /// Optional contact/user sensor extra attributes in deterministic order.
+    pub extra_attrs: BTreeMap<String, String>,
+    /// Explicit `fs-qty` SI output dimension (`None` for custom/opaque sensors).
+    pub output_dims: Option<Dims>,
+}
+
+/// Parsed `<keyframe><key .../></keyframe>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfKeyframe {
+    /// Optional keyframe name.
+    pub name: Option<String>,
+    /// Simulation time `[s]` (default `0.0`).
+    pub time_s: f64,
+    /// Generalized position vector `qpos`.
+    pub qpos: Vec<f64>,
+    /// Generalized velocity vector `qvel`.
+    pub qvel: Vec<f64>,
+    /// Actuator activation vector `act`.
+    pub act: Vec<f64>,
+    /// Control vector `ctrl`.
+    pub ctrl: Vec<f64>,
+    /// Mocap body positions.
+    pub mpos: Vec<f64>,
+    /// Mocap body quaternions.
+    pub mquat: Vec<f64>,
+}
+
+/// Neutral pure-data MJCF AST emitted by `fs-io` with its provenance receipt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfDocument {
+    /// Model name from `<mujoco model="...">`.
+    pub model_name: String,
+    /// Compiler configuration.
+    pub compiler: MjcfCompiler,
+    /// Simulation option block.
+    pub option: MjcfOption,
+    /// Parsed `<default>` class hierarchy (`class_name -> MjcfDefaultClass`).
+    pub defaults: BTreeMap<String, MjcfDefaultClass>,
+    /// Assets library.
+    pub assets: MjcfAssets,
+    /// Static geoms declared directly inside `<worldbody>`.
+    pub world_geoms: Vec<MjcfGeom>,
+    /// Sites declared directly inside `<worldbody>`.
+    pub world_sites: Vec<MjcfSite>,
+    /// Cameras declared directly inside `<worldbody>`.
+    pub world_cameras: Vec<MjcfCamera>,
+    /// Top-level `<attach>` directives in `<worldbody>`.
+    pub world_attaches: Vec<MjcfAttach>,
+    /// Top-level kinematic bodies inside `<worldbody>`.
+    pub bodies: Vec<MjcfBody>,
+    /// Explicit `<contact><pair/>` overrides.
+    pub contact_pairs: Vec<MjcfContactPair>,
+    /// `<contact><exclude/>` pairs.
+    pub contact_excludes: Vec<MjcfContactExclude>,
+    /// `<equality>` constraints.
+    pub equalities: Vec<MjcfEquality>,
+    /// `<tendon>` specifications.
+    pub tendons: Vec<MjcfTendon>,
+    /// `<actuator>` specifications.
+    pub actuators: Vec<MjcfActuator>,
+    /// `<sensor>` specifications.
+    pub sensors: Vec<MjcfSensor>,
+    /// `<keyframe>` entries.
+    pub keyframes: Vec<MjcfKeyframe>,
+    /// Quarantine & provenance receipt including `fs-qty` dimension records.
+    pub receipt: RobotImportReceipt,
+}
+
+/// Parse an MJCF XML string with [`MjcfParseOptions::default`].
+pub fn parse_mjcf_str(xml: &str) -> Result<MjcfDocument, MjcfError> {
+    parse_mjcf_bytes(xml.as_bytes(), &MjcfParseOptions::default())
+}
+
+/// Parse an MJCF XML string with explicit [`MjcfParseOptions`].
+pub fn parse_mjcf_str_with_options(
+    xml: &str,
+    options: &MjcfParseOptions,
+) -> Result<MjcfDocument, MjcfError> {
+    parse_mjcf_bytes(xml.as_bytes(), options)
+}
+
+/// Parse raw MJCF XML bytes under quarantine with explicit [`MjcfParseOptions`].
+#[allow(clippy::too_many_lines)]
+pub fn parse_mjcf_bytes(
+    bytes: &[u8],
+    options: &MjcfParseOptions,
+) -> Result<MjcfDocument, MjcfError> {
+    let xml_doc = parse_xml_bytes_with_limits(bytes, options.xml_limits)?;
+    let root = &xml_doc.root;
+    if root.name != "mujoco" {
+        return Err(MjcfError::InvalidRoot {
+            found: root.name.clone(),
+            at: root.span,
+        });
+    }
+    let model_name = root.attr("model").unwrap_or("unnamed").to_string();
+    let mut receipt = RobotImportReceipt::new(
+        ImportFormat::Mjcf,
+        bytes,
+        model_name.clone(),
+        options.parse_mode,
+    );
+    check_allowed_attrs_raw(root, &["model"], options.parse_mode, &mut receipt)?;
+
+    // Expand any top-level <include file="..."/> strictly through caller virtual_files.
+    let top_children = expand_includes(&root.children, options, 0)?;
+
+    // Pass 1: <compiler> and <option> and <default>.
+    let mut compiler = MjcfCompiler::default();
+    let mut option = MjcfOption::default();
+    let mut defaults: BTreeMap<String, MjcfDefaultClass> = BTreeMap::new();
+    defaults.insert(
+        "main".to_string(),
+        MjcfDefaultClass {
+            name: "main".to_string(),
+            parent: None,
+            defaults: BTreeMap::new(),
+        },
+    );
+    let mut recorded_dims: BTreeSet<(String, String, String)> = BTreeSet::new();
+
+    for child in &top_children {
+        match child.name.as_str() {
+            "compiler" => {
+                parse_compiler(child, &mut compiler, options.parse_mode, &mut receipt)?;
+            }
+            "option" => {
+                parse_option(
+                    child,
+                    &mut option,
+                    options.parse_mode,
+                    &mut receipt,
+                    &mut recorded_dims,
+                )?;
+            }
+            "default" => {
+                parse_default_block(child, None, &mut defaults, options.parse_mode, &mut receipt)?;
+            }
+            _ => {}
+        }
+    }
+
+    // Pass 2: <asset>.
+    let mut assets = MjcfAssets::default();
+    for child in &top_children {
+        if child.name == "asset" {
+            parse_asset_section(
+                child,
+                &compiler,
+                &defaults,
+                options,
+                &mut assets,
+                &mut receipt,
+                &mut recorded_dims,
+            )?;
+        }
+    }
+
+    // Pass 3: <worldbody>.
+    let mut world_geoms = Vec::new();
+    let mut world_sites = Vec::new();
+    let mut world_cameras = Vec::new();
+    let mut world_attaches = Vec::new();
+    let mut bodies = Vec::new();
+    let mut unnamed_body_counter = 0usize;
+    let mut joint_tx_map: BTreeMap<String, TransmissionKind> = BTreeMap::new();
+    let mut total_bodies = 0usize;
+    let mut total_joints = 0usize;
+    let mut total_geoms = 0usize;
+
+    for child in &top_children {
+        if child.name == "worldbody" {
+            check_allowed_attrs_raw(child, &["childclass"], options.parse_mode, &mut receipt)?;
+            let inherited = child.attr("childclass");
+            if let Some(c) = inherited
+                && !defaults.contains_key(c)
+            {
+                return Err(MjcfError::DefaultClass {
+                    detail: format!("unknown childclass {c:?} on <worldbody>"),
+                    at: child.span,
+                });
+            }
+            let mut ctx = BodyParseCtx {
+                compiler: &compiler,
+                defaults: &defaults,
+                options,
+                receipt: &mut receipt,
+                recorded_dims: &mut recorded_dims,
+                unnamed_body_counter: &mut unnamed_body_counter,
+                joint_tx_map: &mut joint_tx_map,
+                total_bodies: &mut total_bodies,
+                total_joints: &mut total_joints,
+                total_geoms: &mut total_geoms,
+            };
+            parse_body_children(
+                &child.children,
+                MjcfPose::default(),
+                inherited,
+                "",
+                &mut bodies,
+                &mut world_geoms,
+                &mut world_sites,
+                &mut world_cameras,
+                &mut world_attaches,
+                None,
+                None,
+                &mut ctx,
+            )?;
+        }
+    }
+
+    // Pass 4: <contact>, <equality>, <tendon>, <actuator>, <sensor>, <keyframe>.
+    let mut contact_pairs = Vec::new();
+    let mut contact_excludes = Vec::new();
+    let mut equalities = Vec::new();
+    let mut tendons = Vec::new();
+    let mut tendon_tx_map: BTreeMap<String, TransmissionKind> = BTreeMap::new();
+    let mut actuators = Vec::new();
+    let mut actuator_tx_map: BTreeMap<String, TransmissionKind> = BTreeMap::new();
+    let mut sensors = Vec::new();
+    let mut keyframes = Vec::new();
+
+    // Parse tendons before actuators/sensors so transmission kind propagates accurately.
+    for child in &top_children {
+        if child.name == "tendon" {
+            parse_tendon_section(
+                child,
+                &compiler,
+                &defaults,
+                &joint_tx_map,
+                options.parse_mode,
+                &mut tendons,
+                &mut tendon_tx_map,
+                &mut receipt,
+                &mut recorded_dims,
+            )?;
+        }
+    }
+
+    for child in &top_children {
+        if child.name == "actuator" {
+            parse_actuator_section(
+                child,
+                &compiler,
+                &defaults,
+                &joint_tx_map,
+                &tendon_tx_map,
+                options.parse_mode,
+                &mut actuators,
+                &mut actuator_tx_map,
+                &mut receipt,
+                &mut recorded_dims,
+            )?;
+        }
+    }
+
+    for child in &top_children {
+        match child.name.as_str() {
+            "compiler" | "option" | "default" | "asset" | "worldbody" | "tendon" | "actuator" => {}
+            "size" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &[
+                        "memory",
+                        "njmax",
+                        "nconmax",
+                        "nstack",
+                        "nuserdata",
+                        "nkey",
+                        "nuser_body",
+                        "nuser_jnt",
+                        "nuser_geom",
+                        "nuser_site",
+                        "nuser_cam",
+                        "nuser_tendon",
+                        "nuser_actuator",
+                        "nuser_sensor",
+                    ],
+                    options.parse_mode,
+                    &mut receipt,
+                )?;
+            }
+            "statistic" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &[
+                        "meaninertia",
+                        "meanmass",
+                        "meansize",
+                        "extent",
+                        "center",
+                    ],
+                    options.parse_mode,
+                    &mut receipt,
+                )?;
+            }
+            "visual" => {
+                // Visual styling hints (Menagerie scenes frequently include <visual>).
+                check_allowed_attrs_raw(child, &[], options.parse_mode, &mut receipt)?;
+                for sub in &child.children {
+                    if !matches!(
+                        sub.name.as_str(),
+                        "global" | "quality" | "headlight" | "map" | "scale" | "rgba"
+                    ) {
+                        handle_unknown_element(
+                            "visual",
+                            sub,
+                            options.parse_mode,
+                            &mut receipt,
+                            "unsupported child inside <visual>",
+                        )?;
+                    }
+                }
+            }
+            "contact" => {
+                parse_contact_section(
+                    child,
+                    &defaults,
+                    options.parse_mode,
+                    &mut contact_pairs,
+                    &mut contact_excludes,
+                    &mut receipt,
+                    &mut recorded_dims,
+                )?;
+            }
+            "equality" => {
+                parse_equality_section(
+                    child,
+                    &defaults,
+                    options.parse_mode,
+                    &mut equalities,
+                    &mut receipt,
+                    &mut recorded_dims,
+                )?;
+            }
+            "sensor" => {
+                parse_sensor_section(
+                    child,
+                    &joint_tx_map,
+                    &tendon_tx_map,
+                    &actuator_tx_map,
+                    options.parse_mode,
+                    &mut sensors,
+                    &mut receipt,
+                    &mut recorded_dims,
+                )?;
+            }
+            "keyframe" => {
+                parse_keyframe_section(child, options.parse_mode, &mut keyframes, &mut receipt)?;
+            }
+            _ => handle_unknown_element(
+                "mujoco",
+                child,
+                options.parse_mode,
+                &mut receipt,
+                "unsupported top-level MJCF element",
+            )?,
+        }
+    }
+
+    receipt.link_count = total_bodies;
+    receipt.joint_count = total_joints;
+    receipt.geom_count = total_geoms;
+    receipt.mesh_asset_count = assets.meshes.len();
+
+    Ok(MjcfDocument {
+        model_name,
+        compiler,
+        option,
+        defaults,
+        assets,
+        world_geoms,
+        world_sites,
+        world_cameras,
+        world_attaches,
+        bodies,
+        contact_pairs,
+        contact_excludes,
+        equalities,
+        tendons,
+        actuators,
+        sensors,
+        keyframes,
+        receipt,
+    })
+}
+
+fn expand_includes(
+    elements: &[XmlElement],
+    options: &MjcfParseOptions,
+    depth: usize,
+) -> Result<Vec<XmlElement>, MjcfError> {
+    if depth > options.max_include_depth {
+        return Err(MjcfError::ResourceBound {
+            what: "max_include_depth",
+            limit: options.max_include_depth,
+            at: elements.first().map_or(XmlSpan::START, |e| e.span),
+        });
+    }
+    let mut out = Vec::with_capacity(elements.len());
+    for el in elements {
+        if el.name == "include" {
+            let raw = el.attr("file").ok_or(MjcfError::MissingAttribute {
+                element: "include".to_string(),
+                attribute: "file",
+                at: el.span,
+            })?;
+            let normalized = validate_relative_asset_path(raw).map_err(|source| {
+                MjcfError::AssetPath {
+                    element: "include".to_string(),
+                    at: el.attr_span("file").unwrap_or(el.span),
+                    source,
+                }
+            })?;
+            let content = options
+                .virtual_files
+                .get(&normalized)
+                .or_else(|| options.virtual_files.get(raw))
+                .ok_or_else(|| MjcfError::InvalidValue {
+                    element: "include".to_string(),
+                    attribute: "file".to_string(),
+                    detail: format!(
+                        "included file {normalized:?} not present in caller virtual_files (implicit filesystem reads refused)"
+                    ),
+                    at: el.attr_span("file").unwrap_or(el.span),
+                })?;
+            let sub_doc = parse_xml_bytes_with_limits(content.as_bytes(), options.xml_limits)?;
+            if sub_doc.root.name != "mujocoinclude" && sub_doc.root.name != "mujoco" {
+                return Err(MjcfError::InvalidRoot {
+                    found: sub_doc.root.name,
+                    at: sub_doc.root.span,
+                });
+            }
+            let expanded = expand_includes(&sub_doc.root.children, options, depth + 1)?;
+            out.extend(expanded);
+        } else {
+            out.push(el.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn record_dim(
+    receipt: &mut RobotImportReceipt,
+    seen: &mut BTreeSet<(String, String, String)>,
+    element: &str,
+    attribute: &str,
+    context: &str,
+    dims: Vec<Dims>,
+) {
+    let key = (
+        element.to_string(),
+        attribute.to_string(),
+        context.to_string(),
+    );
+    if seen.insert(key) {
+        let unit_strings = dims.iter().map(|d| d.unit_string()).collect();
+        receipt.fs_qty_dimensions.push(AttributeDimensionRecord {
+            element: element.to_string(),
+            attribute: attribute.to_string(),
+            context: context.to_string(),
+            dims,
+            unit_strings,
+        });
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_compiler(
+    el: &XmlElement,
+    compiler: &mut MjcfCompiler,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+) -> Result<(), MjcfError> {
+    const ALLOWED: &[&str] = &[
+        "angle",
+        "coordinate",
+        "eulerseq",
+        "meshdir",
+        "texturedir",
+        "assetdir",
+        "strippath",
+        "autolimits",
+        "inertiafromgeom",
+        "inertiagrouprange",
+        "balanceinertia",
+        "boundmass",
+        "boundinertia",
+        "fusestatic",
+        "discardvisual",
+        "settotalmass",
+        "usethread",
+        "exactmeshinertia",
+        "convexhull",
+        "fitaabb",
+        "alignfree",
+        "saveinertial",
+    ];
+    check_allowed_attrs_raw(el, ALLOWED, mode, receipt)?;
+    if let Some(v) = el.attr("angle") {
+        compiler.angle = match v.trim() {
+            "degree" => MjcfAngleUnit::Degree,
+            "radian" => MjcfAngleUnit::Radian,
+            other => {
+                return Err(MjcfError::InvalidValue {
+                    element: "compiler".to_string(),
+                    attribute: "angle".to_string(),
+                    detail: format!("expected degree|radian, got {other:?}"),
+                    at: el.attr_span("angle").unwrap_or(el.span),
+                });
+            }
+        };
+    }
+    if let Some(v) = el.attr("coordinate") {
+        let t = v.trim();
+        if t != "local" && t != "global" {
+            return Err(MjcfError::InvalidValue {
+                element: "compiler".to_string(),
+                attribute: "coordinate".to_string(),
+                detail: format!("expected local|global, got {t:?}"),
+                at: el.attr_span("coordinate").unwrap_or(el.span),
+            });
+        }
+        compiler.coordinate = t.to_string();
+    }
+    if let Some(v) = el.attr("eulerseq") {
+        let seq = v.trim();
+        if !is_valid_eulerseq(seq) {
+            return Err(MjcfError::InvalidValue {
+                element: "compiler".to_string(),
+                attribute: "eulerseq".to_string(),
+                detail: format!("invalid Euler sequence {seq:?} (must be 3 chars from xyz or XYZ)"),
+                at: el.attr_span("eulerseq").unwrap_or(el.span),
+            });
+        }
+        compiler.euler_seq = seq.to_string();
+    }
+    if let Some(v) = el.attr("meshdir") {
+        compiler.mesh_dir = validate_asset_subdir(v).map_err(|source| MjcfError::AssetPath {
+            element: "compiler".to_string(),
+            at: el.attr_span("meshdir").unwrap_or(el.span),
+            source,
+        })?;
+    }
+    if let Some(v) = el.attr("texturedir") {
+        compiler.texture_dir =
+            validate_asset_subdir(v).map_err(|source| MjcfError::AssetPath {
+                element: "compiler".to_string(),
+                at: el.attr_span("texturedir").unwrap_or(el.span),
+                source,
+            })?;
+    }
+    if let Some(v) = el.attr("assetdir") {
+        compiler.asset_dir = validate_asset_subdir(v).map_err(|source| MjcfError::AssetPath {
+            element: "compiler".to_string(),
+            at: el.attr_span("assetdir").unwrap_or(el.span),
+            source,
+        })?;
+    }
+    if let Some(v) = el.attr("strippath") {
+        compiler.strip_path = parse_bool("compiler", "strippath", v, el.span)?;
+    }
+    if let Some(v) = el.attr("autolimits") {
+        compiler.auto_limits = parse_bool("compiler", "autolimits", v, el.span)?;
+    }
+    if let Some(v) = el.attr("inertiafromgeom") {
+        compiler.inertia_from_geom = match v.trim() {
+            "auto" => InertiaFromGeom::Auto,
+            "true" => InertiaFromGeom::True,
+            "false" => InertiaFromGeom::False,
+            other => {
+                return Err(MjcfError::InvalidValue {
+                    element: "compiler".to_string(),
+                    attribute: "inertiafromgeom".to_string(),
+                    detail: format!("expected auto|true|false, got {other:?}"),
+                    at: el.attr_span("inertiafromgeom").unwrap_or(el.span),
+                });
+            }
+        };
+    }
+    if let Some(v) = el.attr("inertiagrouprange") {
+        let vals = parse_i32_exact::<2>("compiler", "inertiagrouprange", v, el.span)?;
+        compiler.inertia_group_range = Some(vals);
+    }
+    if let Some(v) = el.attr("balanceinertia") {
+        compiler.balance_inertia = parse_bool("compiler", "balanceinertia", v, el.span)?;
+    }
+    if let Some(v) = el.attr("boundmass") {
+        compiler.bound_mass = parse_nonneg_f64("compiler", "boundmass", v, el.span)?;
+    }
+    if let Some(v) = el.attr("boundinertia") {
+        compiler.bound_inertia = parse_nonneg_f64("compiler", "boundinertia", v, el.span)?;
+    }
+    if let Some(v) = el.attr("fusestatic") {
+        compiler.fuse_static = parse_bool("compiler", "fusestatic", v, el.span)?;
+    }
+    if let Some(v) = el.attr("discardvisual") {
+        compiler.discard_visual = parse_bool("compiler", "discardvisual", v, el.span)?;
+    }
+    if let Some(v) = el.attr("settotalmass") {
+        let m = parse_f64_scalar("compiler", "settotalmass", v, el.span)?;
+        if m <= 0.0 {
+            return Err(MjcfError::InvalidValue {
+                element: "compiler".to_string(),
+                attribute: "settotalmass".to_string(),
+                detail: "settotalmass must be strictly positive".to_string(),
+                at: el.span,
+            });
+        }
+        compiler.set_total_mass = Some(m);
+    }
+    if let Some(v) = el.attr("exactmeshinertia") {
+        compiler.exact_mesh_inertia = Some(parse_bool("compiler", "exactmeshinertia", v, el.span)?);
+    }
+    Ok(())
+}
+
+fn parse_option(
+    el: &XmlElement,
+    option: &mut MjcfOption,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<(), MjcfError> {
+    const ALLOWED: &[&str] = &[
+        "timestep",
+        "gravity",
+        "wind",
+        "magnetic",
+        "density",
+        "viscosity",
+        "integrator",
+        "cone",
+        "solver",
+        "iterations",
+        "ls_iterations",
+        "tolerance",
+        "ls_tolerance",
+        "impratio",
+        "noslip_iterations",
+        "noslip_tolerance",
+        "ccd_iterations",
+        "ccd_tolerance",
+        "sdf_iterations",
+        "sdf_initpoints",
+        "jacobian",
+        "o_margin",
+        "o_solref",
+        "o_solimp",
+        "o_friction",
+        "apirate",
+    ];
+    check_allowed_attrs_raw(el, ALLOWED, mode, receipt)?;
+    if let Some(v) = el.attr("timestep") {
+        let dt = parse_f64_scalar("option", "timestep", v, el.span)?;
+        if dt <= 0.0 {
+            return Err(MjcfError::InvalidValue {
+                element: "option".to_string(),
+                attribute: "timestep".to_string(),
+                detail: "timestep must be > 0".to_string(),
+                at: el.span,
+            });
+        }
+        option.timestep_s = dt;
+        record_dim(receipt, recorded_dims, "option", "timestep", "global", vec![Time::DIMS]);
+    }
+    if let Some(v) = el.attr("gravity") {
+        option.gravity_m_s2 = parse_f64_exact::<3>("option", "gravity", v, el.span)?;
+        record_dim(
+            receipt,
+            recorded_dims,
+            "option",
+            "gravity",
+            "global",
+            vec![Acceleration::DIMS; 3],
+        );
+    }
+    if let Some(v) = el.attr("wind") {
+        option.wind_m_s = parse_f64_exact::<3>("option", "wind", v, el.span)?;
+        record_dim(
+            receipt,
+            recorded_dims,
+            "option",
+            "wind",
+            "global",
+            vec![Velocity::DIMS; 3],
+        );
+    }
+    if let Some(v) = el.attr("magnetic") {
+        option.magnetic_t = parse_f64_exact::<3>("option", "magnetic", v, el.span)?;
+    }
+    if let Some(v) = el.attr("density") {
+        option.density_kg_m3 = parse_nonneg_f64("option", "density", v, el.span)?;
+        record_dim(receipt, recorded_dims, "option", "density", "global", vec![Density::DIMS]);
+    }
+    if let Some(v) = el.attr("viscosity") {
+        option.viscosity_pa_s = parse_nonneg_f64("option", "viscosity", v, el.span)?;
+        record_dim(
+            receipt,
+            recorded_dims,
+            "option",
+            "viscosity",
+            "global",
+            vec![VISCOSITY_DIMS],
+        );
+    }
+    if let Some(v) = el.attr("integrator") {
+        let t = v.trim();
+        if !matches!(t, "Euler" | "RK4" | "implicit" | "implicitfast") {
+            return Err(MjcfError::InvalidValue {
+                element: "option".to_string(),
+                attribute: "integrator".to_string(),
+                detail: format!("unknown integrator {t:?}"),
+                at: el.span,
+            });
+        }
+        option.integrator = t.to_string();
+    }
+    if let Some(v) = el.attr("cone") {
+        let t = v.trim();
+        if !matches!(t, "pyramidal" | "elliptic") {
+            return Err(MjcfError::InvalidValue {
+                element: "option".to_string(),
+                attribute: "cone".to_string(),
+                detail: format!("expected pyramidal|elliptic, got {t:?}"),
+                at: el.span,
+            });
+        }
+        option.cone = t.to_string();
+    }
+    if let Some(v) = el.attr("solver") {
+        let t = v.trim();
+        if !matches!(t, "PGS" | "CG" | "Newton") {
+            return Err(MjcfError::InvalidValue {
+                element: "option".to_string(),
+                attribute: "solver".to_string(),
+                detail: format!("expected PGS|CG|Newton, got {t:?}"),
+                at: el.span,
+            });
+        }
+        option.solver = t.to_string();
+    }
+    if let Some(v) = el.attr("iterations") {
+        option.iterations = parse_usize_scalar("option", "iterations", v, el.span)?;
+    }
+    if let Some(v) = el.attr("ls_iterations") {
+        option.ls_iterations = parse_usize_scalar("option", "ls_iterations", v, el.span)?;
+    }
+    if let Some(v) = el.attr("tolerance") {
+        option.tolerance = parse_nonneg_f64("option", "tolerance", v, el.span)?;
+    }
+    if let Some(v) = el.attr("impratio") {
+        let r = parse_f64_scalar("option", "impratio", v, el.span)?;
+        if r <= 0.0 {
+            return Err(MjcfError::InvalidValue {
+                element: "option".to_string(),
+                attribute: "impratio".to_string(),
+                detail: "impratio must be > 0".to_string(),
+                at: el.span,
+            });
+        }
+        option.impratio = r;
+    }
+    if let Some(v) = el.attr("o_margin") {
+        option.o_margin = Some(parse_f64_scalar("option", "o_margin", v, el.span)?);
+    }
+    if let Some(v) = el.attr("o_solref") {
+        let sr = parse_solref("option", "o_solref", v, el.span)?;
+        record_dim(
+            receipt,
+            recorded_dims,
+            "option",
+            "o_solref",
+            "global",
+            sr.schema_dims().to_vec(),
+        );
+        option.o_solref = Some(sr);
+    }
+    if let Some(v) = el.attr("o_solimp") {
+        option.o_solimp = Some(parse_solimp("option", "o_solimp", v, el.span)?);
+    }
+    for sub in &el.children {
+        if sub.name == "flag" {
+            for attr in &sub.attributes {
+                let val = attr.value.trim();
+                if val != "enable" && val != "disable" {
+                    return Err(MjcfError::InvalidValue {
+                        element: "flag".to_string(),
+                        attribute: attr.name.clone(),
+                        detail: format!("expected enable|disable, got {val:?}"),
+                        at: attr.span,
+                    });
+                }
+                option.flags.insert(attr.name.clone(), val.to_string());
+            }
+        } else {
+            handle_unknown_element(
+                "option",
+                sub,
+                mode,
+                receipt,
+                "unsupported child inside <option>",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn parse_default_block(
+    el: &XmlElement,
+    parent_class: Option<&str>,
+    defaults: &mut BTreeMap<String, MjcfDefaultClass>,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+) -> Result<(), MjcfError> {
+    check_allowed_attrs_raw(el, &["class"], mode, receipt)?;
+    let class_name = match (el.attr("class"), parent_class) {
+        (Some(name), _) => {
+            if name.trim().is_empty() {
+                return Err(MjcfError::DefaultClass {
+                    detail: "default class name must not be empty".to_string(),
+                    at: el.span,
+                });
+            }
+            name.to_string()
+        }
+        (None, None) => "main".to_string(),
+        (None, Some(parent)) => {
+            return Err(MjcfError::DefaultClass {
+                detail: format!("nested <default> inside {parent:?} requires a class attribute"),
+                at: el.span,
+            });
+        }
+    };
+
+    if class_name != "main" && defaults.contains_key(&class_name) {
+        return Err(MjcfError::DefaultClass {
+            detail: format!("duplicate <default class={class_name:?}>"),
+            at: el.span,
+        });
+    }
+    let parent_link = if class_name == "main" {
+        None
+    } else {
+        Some(parent_class.unwrap_or("main").to_string())
+    };
+    let entry = defaults
+        .entry(class_name.clone())
+        .or_insert_with(|| MjcfDefaultClass {
+            name: class_name.clone(),
+            parent: parent_link,
+            defaults: BTreeMap::new(),
+        });
+
+    let mut nested = Vec::new();
+    for child in &el.children {
+        if child.name == "default" {
+            nested.push(child);
+            continue;
+        }
+        if !matches!(
+            child.name.as_str(),
+            "joint"
+                | "geom"
+                | "site"
+                | "camera"
+                | "light"
+                | "mesh"
+                | "material"
+                | "texture"
+                | "pair"
+                | "equality"
+                | "tendon"
+                | "general"
+                | "motor"
+                | "position"
+                | "velocity"
+                | "intvelocity"
+                | "damper"
+                | "cylinder"
+                | "muscle"
+                | "adhesion"
+                | "dcmotor"
+        ) {
+            handle_unknown_element(
+                "default",
+                child,
+                mode,
+                receipt,
+                "unsupported child inside <default>",
+            )?;
+            continue;
+        }
+        let tag_map = entry.defaults.entry(child.name.clone()).or_default();
+        for attr in &child.attributes {
+            tag_map.insert(attr.name.clone(), attr.value.clone());
+        }
+    }
+
+    for sub in nested {
+        parse_default_block(sub, Some(&class_name), defaults, mode, receipt)?;
+    }
+    Ok(())
+}
+
+/// Resolve effective attributes for an element by cascading:
+/// `main -> ancestors -> active_class -> explicit element attrs`.
+fn resolve_default_attrs(
+    el: &XmlElement,
+    default_tags: &[&str],
+    inherited_class: Option<&str>,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+) -> Result<(Option<String>, BTreeMap<String, String>), MjcfError> {
+    let active_class = el.attr("class").or(inherited_class);
+    if let Some(cls) = active_class
+        && !defaults.contains_key(cls)
+    {
+        return Err(MjcfError::DefaultClass {
+            detail: format!("unknown default class {cls:?} referenced by <{}>", el.name),
+            at: el.span,
+        });
+    }
+    // Build ancestor chain from root ("main") to active_class.
+    let mut chain: Vec<&str> = Vec::new();
+    if let Some(mut cur) = active_class {
+        let mut hops = 0usize;
+        loop {
+            chain.push(cur);
+            hops += 1;
+            if hops > 128 {
+                return Err(MjcfError::DefaultClass {
+                    detail: "default class inheritance cycle detected".to_string(),
+                    at: el.span,
+                });
+            }
+            match defaults.get(cur).and_then(|c| c.parent.as_deref()) {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        if !chain.contains(&"main") {
+            chain.push("main");
+        }
+        chain.reverse();
+    } else {
+        chain.push("main");
+    }
+
+    let mut merged: BTreeMap<String, String> = BTreeMap::new();
+    for cls in chain {
+        if let Some(def) = defaults.get(cls) {
+            for &tag in default_tags {
+                if let Some(attrs) = def.defaults.get(tag) {
+                    for (k, v) in attrs {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+    }
+    for attr in &el.attributes {
+        if attr.name != "class" {
+            merged.insert(attr.name.clone(), attr.value.clone());
+        }
+    }
+    Ok((active_class.map(str::to_string), merged))
+}
+
+fn check_allowed_merged(
+    element: &str,
+    span: XmlSpan,
+    merged: &BTreeMap<String, String>,
+    allowed: &[&str],
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+) -> Result<(), MjcfError> {
+    for key in merged.keys() {
+        if !allowed.contains(&key.as_str()) {
+            match mode {
+                ParseMode::Strict => {
+                    return Err(MjcfError::UnknownAttribute {
+                        element: element.to_string(),
+                        attribute: key.clone(),
+                        at: span,
+                    });
+                }
+                ParseMode::LenientPreview => {
+                    receipt.record_unsupported(
+                        element,
+                        Some(key.clone()),
+                        span,
+                        "unrecognized MJCF attribute",
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_allowed_attrs_raw(
+    el: &XmlElement,
+    allowed: &[&str],
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+) -> Result<(), MjcfError> {
+    for attr in &el.attributes {
+        if !allowed.contains(&attr.name.as_str()) {
+            match mode {
+                ParseMode::Strict => {
+                    return Err(MjcfError::UnknownAttribute {
+                        element: el.name.clone(),
+                        attribute: attr.name.clone(),
+                        at: attr.span,
+                    });
+                }
+                ParseMode::LenientPreview => {
+                    receipt.record_unsupported(
+                        el.name.clone(),
+                        Some(attr.name.clone()),
+                        attr.span,
+                        "unrecognized MJCF attribute",
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_unknown_element(
+    parent: &str,
+    el: &XmlElement,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+    reason: &str,
+) -> Result<(), MjcfError> {
+    match mode {
+        ParseMode::Strict => Err(MjcfError::UnknownElement {
+            parent: parent.to_string(),
+            element: el.name.clone(),
+            at: el.span,
+        }),
+        ParseMode::LenientPreview => {
+            receipt.record_unsupported(el.name.clone(), None, el.span, reason);
+            Ok(())
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_asset_section(
+    el: &XmlElement,
+    compiler: &MjcfCompiler,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    options: &MjcfParseOptions,
+    assets: &mut MjcfAssets,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<(), MjcfError> {
+    let mesh_sub = compiler
+        .mesh_dir
+        .as_deref()
+        .or(compiler.asset_dir.as_deref());
+    let tex_sub = compiler
+        .texture_dir
+        .as_deref()
+        .or(compiler.asset_dir.as_deref());
+
+    for child in &el.children {
+        match child.name.as_str() {
+            "mesh" => {
+                let (_, merged) = resolve_default_attrs(child, &["mesh"], None, defaults)?;
+                check_allowed_merged(
+                    "mesh",
+                    child.span,
+                    &merged,
+                    &[
+                        "name",
+                        "file",
+                        "scale",
+                        "refpos",
+                        "refquat",
+                        "inertia",
+                        "vertex",
+                        "face",
+                        "normal",
+                        "texcoord",
+                        "content_type",
+                        "smoothnormal",
+                        "maxhullvert",
+                        "builtin",
+                        "params",
+                    ],
+                    options.parse_mode,
+                    receipt,
+                )?;
+                let raw_file = merged.get("file").cloned();
+                let mut resolved_path = None;
+                let mut derived_name = None;
+                if let Some(ref rf) = raw_file {
+                    let eff = if compiler.strip_path {
+                        strip_asset_path_validated(rf).map_err(|source| MjcfError::AssetPath {
+                            element: "mesh".to_string(),
+                            at: child.span,
+                            source,
+                        })?
+                    } else {
+                        rf.clone()
+                    };
+                    let res = resolve_asset_uri(
+                        &eff,
+                        options.base_dir.as_deref(),
+                        mesh_sub,
+                        &options.package_roots,
+                        options.allow_unresolved_packages,
+                    )
+                    .map_err(|source| MjcfError::AssetPath {
+                        element: "mesh".to_string(),
+                        at: child.span,
+                        source,
+                    })?;
+                    derived_name = Some(file_stem(&res.normalized_relative));
+                    receipt.resolved_assets.push(ResolvedAssetRecord {
+                        raw_uri: rf.clone(),
+                        normalized_relative: res.normalized_relative,
+                        package: res.package,
+                        resolved_path: res.resolved.clone(),
+                        unresolved_package: res.unresolved_package,
+                    });
+                    resolved_path = Some(res.resolved);
+                }
+                let name = merged
+                    .get("name")
+                    .cloned()
+                    .or(derived_name)
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "mesh".to_string(),
+                        attribute: "name",
+                        at: child.span,
+                    })?;
+                let scale = match merged.get("scale") {
+                    Some(s) => {
+                        let sc = parse_f64_exact::<3>("mesh", "scale", s, child.span)?;
+                        if sc.iter().any(|&v| v == 0.0) {
+                            return Err(MjcfError::InvalidValue {
+                                element: "mesh".to_string(),
+                                attribute: "scale".to_string(),
+                                detail: "mesh scale must be nonzero".to_string(),
+                                at: child.span,
+                            });
+                        }
+                        record_dim(
+                            receipt,
+                            recorded_dims,
+                            "mesh",
+                            "scale",
+                            &name,
+                            vec![Length::DIMS; 3],
+                        );
+                        sc
+                    }
+                    None => [1.0, 1.0, 1.0],
+                };
+                let refpos = match merged.get("refpos") {
+                    Some(s) => parse_f64_exact::<3>("mesh", "refpos", s, child.span)?,
+                    None => [0.0, 0.0, 0.0],
+                };
+                let refquat = match merged.get("refquat") {
+                    Some(s) => parse_unit_quat_attr("mesh", "refquat", s, child.span)?,
+                    None => [1.0, 0.0, 0.0, 0.0],
+                };
+                let inertia = match merged.get("inertia").map(String::as_str) {
+                    None => {
+                        if compiler.exact_mesh_inertia == Some(true) {
+                            MjcfMeshInertia::Exact
+                        } else {
+                            MjcfMeshInertia::Convex
+                        }
+                    }
+                    Some("exact") => MjcfMeshInertia::Exact,
+                    Some("shell") => MjcfMeshInertia::Shell,
+                    Some("convex") => MjcfMeshInertia::Convex,
+                    Some("legacy") => MjcfMeshInertia::Legacy,
+                    Some(other) => {
+                        return Err(MjcfError::InvalidValue {
+                            element: "mesh".to_string(),
+                            attribute: "inertia".to_string(),
+                            detail: format!("expected exact|shell|convex|legacy, got {other:?}"),
+                            at: child.span,
+                        });
+                    }
+                };
+                let vertices = match merged.get("vertex") {
+                    Some(raw) => {
+                        let flat = parse_f64_vec("mesh", "vertex", raw, child.span)?;
+                        if flat.len() % 3 != 0 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "mesh".to_string(),
+                                attribute: "vertex".to_string(),
+                                detail: "vertex count must be a multiple of 3".to_string(),
+                                at: child.span,
+                            });
+                        }
+                        flat.chunks_exact(3)
+                            .map(|c| [c[0], c[1], c[2]])
+                            .collect::<Vec<_>>()
+                    }
+                    None => Vec::new(),
+                };
+                let faces = match merged.get("face") {
+                    Some(raw) => {
+                        let flat = parse_u32_vec("mesh", "face", raw, child.span)?;
+                        if flat.len() % 3 != 0 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "mesh".to_string(),
+                                attribute: "face".to_string(),
+                                detail: "face index count must be a multiple of 3".to_string(),
+                                at: child.span,
+                            });
+                        }
+                        flat.chunks_exact(3)
+                            .map(|c| [c[0], c[1], c[2]])
+                            .collect::<Vec<_>>()
+                    }
+                    None => Vec::new(),
+                };
+                let max_hull_vert = merged
+                    .get("maxhullvert")
+                    .map(|s| parse_usize_scalar("mesh", "maxhullvert", s, child.span))
+                    .transpose()?;
+                assets.meshes.push(MjcfMeshAsset {
+                    name,
+                    file: raw_file,
+                    resolved_path,
+                    scale,
+                    refpos,
+                    refquat,
+                    inertia,
+                    vertices,
+                    faces,
+                    max_hull_vert,
+                });
+            }
+            "hfield" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &[
+                        "name",
+                        "file",
+                        "content_type",
+                        "nrow",
+                        "ncol",
+                        "size",
+                        "elevation",
+                    ],
+                    options.parse_mode,
+                    receipt,
+                )?;
+                let raw_file = child.attr("file").map(str::to_string);
+                let mut resolved_path = None;
+                let mut derived = None;
+                if let Some(ref rf) = raw_file {
+                    let res = resolve_asset_uri(
+                        rf,
+                        options.base_dir.as_deref(),
+                        mesh_sub,
+                        &options.package_roots,
+                        options.allow_unresolved_packages,
+                    )
+                    .map_err(|source| MjcfError::AssetPath {
+                        element: "hfield".to_string(),
+                        at: child.span,
+                        source,
+                    })?;
+                    derived = Some(file_stem(&res.normalized_relative));
+                    receipt.resolved_assets.push(ResolvedAssetRecord {
+                        raw_uri: rf.clone(),
+                        normalized_relative: res.normalized_relative,
+                        package: res.package,
+                        resolved_path: res.resolved.clone(),
+                        unresolved_package: res.unresolved_package,
+                    });
+                    resolved_path = Some(res.resolved);
+                }
+                let name = child
+                    .attr("name")
+                    .map(str::to_string)
+                    .or(derived)
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "hfield".to_string(),
+                        attribute: "name",
+                        at: child.span,
+                    })?;
+                let size_raw = child.attr("size").ok_or(MjcfError::MissingAttribute {
+                    element: "hfield".to_string(),
+                    attribute: "size",
+                    at: child.span,
+                })?;
+                let size = parse_f64_exact::<4>("hfield", "size", size_raw, child.span)?;
+                if !size.iter().all(|&s| s > 0.0) {
+                    return Err(MjcfError::InvalidValue {
+                        element: "hfield".to_string(),
+                        attribute: "size".to_string(),
+                        detail: "hfield size entries must be strictly positive".to_string(),
+                        at: child.span,
+                    });
+                }
+                let nrow = child
+                    .attr("nrow")
+                    .map(|s| parse_usize_scalar("hfield", "nrow", s, child.span))
+                    .transpose()?;
+                let ncol = child
+                    .attr("ncol")
+                    .map(|s| parse_usize_scalar("hfield", "ncol", s, child.span))
+                    .transpose()?;
+                let elevation = match child.attr("elevation") {
+                    Some(raw) => parse_f64_vec("hfield", "elevation", raw, child.span)?,
+                    None => Vec::new(),
+                };
+                assets.hfields.push(MjcfHfieldAsset {
+                    name,
+                    file: raw_file,
+                    resolved_path,
+                    nrow,
+                    ncol,
+                    size,
+                    elevation,
+                });
+            }
+            "material" => {
+                let (_, merged) = resolve_default_attrs(child, &["material"], None, defaults)?;
+                check_allowed_merged(
+                    "material",
+                    child.span,
+                    &merged,
+                    &[
+                        "name",
+                        "rgba",
+                        "texture",
+                        "texrepeat",
+                        "texuniform",
+                        "reflectance",
+                        "shininess",
+                        "specular",
+                        "emission",
+                        "metallic",
+                        "roughness",
+                    ],
+                    options.parse_mode,
+                    receipt,
+                )?;
+                let name = merged
+                    .get("name")
+                    .cloned()
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "material".to_string(),
+                        attribute: "name",
+                        at: child.span,
+                    })?;
+                let rgba = match merged.get("rgba") {
+                    Some(s) => parse_f64_exact::<4>("material", "rgba", s, child.span)?,
+                    None => [1.0, 1.0, 1.0, 1.0],
+                };
+                assets.materials.push(MjcfMaterialAsset {
+                    name,
+                    rgba,
+                    texture: merged.get("texture").cloned(),
+                    specular: merged
+                        .get("specular")
+                        .map(|s| parse_f64_scalar("material", "specular", s, child.span))
+                        .transpose()?,
+                    shininess: merged
+                        .get("shininess")
+                        .map(|s| parse_f64_scalar("material", "shininess", s, child.span))
+                        .transpose()?,
+                    reflectance: merged
+                        .get("reflectance")
+                        .map(|s| parse_f64_scalar("material", "reflectance", s, child.span))
+                        .transpose()?,
+                    emission: merged
+                        .get("emission")
+                        .map(|s| parse_f64_scalar("material", "emission", s, child.span))
+                        .transpose()?,
+                    metallic: merged
+                        .get("metallic")
+                        .map(|s| parse_f64_scalar("material", "metallic", s, child.span))
+                        .transpose()?,
+                    roughness: merged
+                        .get("roughness")
+                        .map(|s| parse_f64_scalar("material", "roughness", s, child.span))
+                        .transpose()?,
+                });
+            }
+            "texture" => {
+                let (_, merged) = resolve_default_attrs(child, &["texture"], None, defaults)?;
+                check_allowed_merged(
+                    "texture",
+                    child.span,
+                    &merged,
+                    &[
+                        "name",
+                        "type",
+                        "file",
+                        "builtin",
+                        "rgb1",
+                        "rgb2",
+                        "mark",
+                        "markrgb",
+                        "width",
+                        "height",
+                        "gridsize",
+                        "gridlayout",
+                        "content_type",
+                        "random",
+                        "nchannel",
+                        "colorspace",
+                        "hflip",
+                        "vflip",
+                    ],
+                    options.parse_mode,
+                    receipt,
+                )?;
+                let raw_file = merged.get("file").cloned();
+                let mut resolved_path = None;
+                let mut derived = None;
+                if let Some(ref rf) = raw_file {
+                    let eff = if compiler.strip_path {
+                        strip_asset_path_validated(rf).map_err(|source| MjcfError::AssetPath {
+                            element: "texture".to_string(),
+                            at: child.span,
+                            source,
+                        })?
+                    } else {
+                        rf.clone()
+                    };
+                    let res = resolve_asset_uri(
+                        &eff,
+                        options.base_dir.as_deref(),
+                        tex_sub,
+                        &options.package_roots,
+                        options.allow_unresolved_packages,
+                    )
+                    .map_err(|source| MjcfError::AssetPath {
+                        element: "texture".to_string(),
+                        at: child.span,
+                        source,
+                    })?;
+                    derived = Some(file_stem(&res.normalized_relative));
+                    receipt.resolved_assets.push(ResolvedAssetRecord {
+                        raw_uri: rf.clone(),
+                        normalized_relative: res.normalized_relative,
+                        package: res.package,
+                        resolved_path: res.resolved.clone(),
+                        unresolved_package: res.unresolved_package,
+                    });
+                    resolved_path = Some(res.resolved);
+                }
+                let name = merged
+                    .get("name")
+                    .cloned()
+                    .or(derived)
+                    .unwrap_or_else(|| format!("texture_{}", assets.textures.len()));
+                let tex_type = merged
+                    .get("type")
+                    .cloned()
+                    .unwrap_or_else(|| "cube".to_string());
+                assets.textures.push(MjcfTextureAsset {
+                    name,
+                    tex_type,
+                    file: raw_file,
+                    resolved_path,
+                    builtin: merged.get("builtin").cloned(),
+                    rgb1: merged
+                        .get("rgb1")
+                        .map(|s| parse_f64_exact::<3>("texture", "rgb1", s, child.span))
+                        .transpose()?,
+                    rgb2: merged
+                        .get("rgb2")
+                        .map(|s| parse_f64_exact::<3>("texture", "rgb2", s, child.span))
+                        .transpose()?,
+                    width: merged
+                        .get("width")
+                        .map(|s| parse_usize_scalar("texture", "width", s, child.span))
+                        .transpose()?,
+                    height: merged
+                        .get("height")
+                        .map(|s| parse_usize_scalar("texture", "height", s, child.span))
+                        .transpose()?,
+                });
+            }
+            _ => handle_unknown_element(
+                "asset",
+                child,
+                options.parse_mode,
+                receipt,
+                "unsupported child inside <asset>",
+            )?,
+        }
+    }
+    Ok(())
+}
+
+struct BodyParseCtx<'a> {
+    compiler: &'a MjcfCompiler,
+    defaults: &'a BTreeMap<String, MjcfDefaultClass>,
+    options: &'a MjcfParseOptions,
+    receipt: &'a mut RobotImportReceipt,
+    recorded_dims: &'a mut BTreeSet<(String, String, String)>,
+    unnamed_body_counter: &'a mut usize,
+    joint_tx_map: &'a mut BTreeMap<String, TransmissionKind>,
+    total_bodies: &'a mut usize,
+    total_joints: &'a mut usize,
+    total_geoms: &'a mut usize,
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn parse_body_children(
+    children: &[XmlElement],
+    frame_pose: MjcfPose,
+    inherited_class: Option<&str>,
+    name_suffix: &str,
+    out_bodies: &mut Vec<MjcfBody>,
+    out_geoms: &mut Vec<MjcfGeom>,
+    out_sites: &mut Vec<MjcfSite>,
+    out_cameras: &mut Vec<MjcfCamera>,
+    out_attaches: &mut Vec<MjcfAttach>,
+    mut out_joints: Option<&mut Vec<MjcfJoint>>,
+    mut out_inertial: Option<&mut Option<MjcfInertial>>,
+    ctx: &mut BodyParseCtx<'_>,
+) -> Result<(), MjcfError> {
+    for child in children {
+        match child.name.as_str() {
+            "body" => {
+                let body = parse_body(child, frame_pose, inherited_class, name_suffix, ctx)?;
+                out_bodies.push(body);
+            }
+            "frame" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &[
+                        "name",
+                        "childclass",
+                        "pos",
+                        "quat",
+                        "axisangle",
+                        "euler",
+                        "xyaxes",
+                        "zaxis",
+                    ],
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                )?;
+                let mut map = BTreeMap::new();
+                for attr in &child.attributes {
+                    map.insert(attr.name.clone(), attr.value.clone());
+                }
+                let local = parse_pose_from_map("frame", child.span, &map, ctx.compiler)?;
+                let composed = frame_pose.compose(local);
+                let next_class = child.attr("childclass").or(inherited_class);
+                if let Some(cls) = next_class
+                    && !ctx.defaults.contains_key(cls)
+                {
+                    return Err(MjcfError::DefaultClass {
+                        detail: format!("unknown childclass {cls:?} on <frame>"),
+                        at: child.span,
+                    });
+                }
+                parse_body_children(
+                    &child.children,
+                    composed,
+                    next_class,
+                    name_suffix,
+                    out_bodies,
+                    out_geoms,
+                    out_sites,
+                    out_cameras,
+                    out_attaches,
+                    out_joints.as_deref_mut(),
+                    out_inertial.as_deref_mut(),
+                    ctx,
+                )?;
+            }
+            "replicate" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &["count", "sep", "offset", "euler"],
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                )?;
+                let count_raw = child.attr("count").ok_or(MjcfError::MissingAttribute {
+                    element: "replicate".to_string(),
+                    attribute: "count",
+                    at: child.span,
+                })?;
+                let count = parse_usize_scalar("replicate", "count", count_raw, child.span)?;
+                if count > ctx.options.max_replicate_count {
+                    return Err(MjcfError::ResourceBound {
+                        what: "max_replicate_count",
+                        limit: ctx.options.max_replicate_count,
+                        at: child.span,
+                    });
+                }
+                let sep = child.attr("sep").unwrap_or("");
+                let offset = match child.attr("offset") {
+                    Some(s) => parse_f64_exact::<3>("replicate", "offset", s, child.span)?,
+                    None => [0.0, 0.0, 0.0],
+                };
+                let step_quat = match child.attr("euler") {
+                    Some(s) => {
+                        let e = parse_f64_exact::<3>("replicate", "euler", s, child.span)?;
+                        euler_to_quat(e, ctx.compiler.angle, &ctx.compiler.euler_seq)
+                    }
+                    None => [1.0, 0.0, 0.0, 0.0],
+                };
+                let step = MjcfPose {
+                    pos: offset,
+                    quat: step_quat,
+                };
+                let width = if count <= 10 {
+                    1
+                } else {
+                    (count - 1).to_string().len()
+                };
+                let mut running = MjcfPose::default();
+                for i in 0..count {
+                    let composed = frame_pose.compose(running);
+                    let suffix = format!("{name_suffix}{sep}{i:0width$}");
+                    parse_body_children(
+                        &child.children,
+                        composed,
+                        inherited_class,
+                        &suffix,
+                        out_bodies,
+                        out_geoms,
+                        out_sites,
+                        out_cameras,
+                        out_attaches,
+                        out_joints.as_deref_mut(),
+                        out_inertial.as_deref_mut(),
+                        ctx,
+                    )?;
+                    running = running.compose(step);
+                }
+            }
+            "attach" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &["model", "body", "prefix", "suffix"],
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                )?;
+                let model = child
+                    .attr("model")
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "attach".to_string(),
+                        attribute: "model",
+                        at: child.span,
+                    })?
+                    .to_string();
+                out_attaches.push(MjcfAttach {
+                    model,
+                    body: child.attr("body").map(str::to_string),
+                    prefix: child.attr("prefix").map(str::to_string),
+                    suffix: child.attr("suffix").map(str::to_string),
+                    pose: frame_pose,
+                });
+            }
+            "geom" => {
+                let mut geom = parse_mjcf_geom(
+                    child,
+                    inherited_class,
+                    ctx.compiler,
+                    ctx.defaults,
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                    ctx.recorded_dims,
+                )?;
+                geom.pose = frame_pose.compose(geom.pose);
+                if !name_suffix.is_empty()
+                    && let Some(ref mut n) = geom.name
+                {
+                    n.push_str(name_suffix);
+                }
+                if ctx.compiler.discard_visual && geom.contype == 0 && geom.conaffinity == 0 {
+                    ctx.receipt.discarded_visual_geoms += 1;
+                } else {
+                    *ctx.total_geoms += 1;
+                    out_geoms.push(geom);
+                }
+            }
+            "site" => {
+                let mut site = parse_mjcf_site(
+                    child,
+                    inherited_class,
+                    ctx.compiler,
+                    ctx.defaults,
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                )?;
+                site.pose = frame_pose.compose(site.pose);
+                if !name_suffix.is_empty()
+                    && let Some(ref mut n) = site.name
+                {
+                    n.push_str(name_suffix);
+                }
+                out_sites.push(site);
+            }
+            "camera" => {
+                let mut cam = parse_mjcf_camera(
+                    child,
+                    inherited_class,
+                    ctx.compiler,
+                    ctx.defaults,
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                )?;
+                cam.pose = frame_pose.compose(cam.pose);
+                if !name_suffix.is_empty()
+                    && let Some(ref mut n) = cam.name
+                {
+                    n.push_str(name_suffix);
+                }
+                out_cameras.push(cam);
+            }
+            "light" => {
+                // Scene lighting is non-physical; allow known Menagerie attributes cleanly.
+                check_allowed_attrs_raw(
+                    child,
+                    &[
+                        "name",
+                        "class",
+                        "mode",
+                        "pos",
+                        "dir",
+                        "directional",
+                        "castshadow",
+                        "active",
+                        "diffuse",
+                        "ambient",
+                        "specular",
+                        "attenuation",
+                        "cutoff",
+                        "exponent",
+                        "target",
+                        "bulbradius",
+                        "type",
+                        "intensity",
+                        "range",
+                    ],
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                )?;
+            }
+            "inertial" => {
+                let Some(ref mut slot) = out_inertial else {
+                    return Err(MjcfError::UnknownElement {
+                        parent: "worldbody".to_string(),
+                        element: "inertial".to_string(),
+                        at: child.span,
+                    });
+                };
+                if slot.is_some() {
+                    return Err(MjcfError::InvalidValue {
+                        element: "inertial".to_string(),
+                        attribute: "body".to_string(),
+                        detail: "body declares multiple <inertial> elements".to_string(),
+                        at: child.span,
+                    });
+                }
+                let mut ine = parse_mjcf_inertial(
+                    child,
+                    ctx.compiler,
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                    ctx.recorded_dims,
+                )?;
+                ine.pose = frame_pose.compose(ine.pose);
+                **slot = Some(ine);
+            }
+            "joint" => {
+                let Some(ref mut jvec) = out_joints else {
+                    return Err(MjcfError::UnknownElement {
+                        parent: "worldbody".to_string(),
+                        element: "joint".to_string(),
+                        at: child.span,
+                    });
+                };
+                let mut jnt = parse_mjcf_joint(
+                    child,
+                    inherited_class,
+                    ctx.compiler,
+                    ctx.defaults,
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                    ctx.recorded_dims,
+                )?;
+                // Transform joint anchor & axis through any enclosing <frame>.
+                let anchor_offset = quat_rotate_vec3(frame_pose.quat, jnt.pos);
+                jnt.pos = [
+                    frame_pose.pos[0] + anchor_offset[0],
+                    frame_pose.pos[1] + anchor_offset[1],
+                    frame_pose.pos[2] + anchor_offset[2],
+                ];
+                jnt.axis = quat_rotate_vec3(frame_pose.quat, jnt.axis);
+                if !name_suffix.is_empty()
+                    && let Some(ref mut n) = jnt.name
+                {
+                    n.push_str(name_suffix);
+                }
+                if let Some(ref jname) = jnt.name {
+                    ctx.joint_tx_map
+                        .insert(jname.clone(), jnt.joint_type.transmission_kind());
+                }
+                *ctx.total_joints += 1;
+                jvec.push(jnt);
+            }
+            "freejoint" => {
+                let Some(ref mut jvec) = out_joints else {
+                    return Err(MjcfError::UnknownElement {
+                        parent: "worldbody".to_string(),
+                        element: "freejoint".to_string(),
+                        at: child.span,
+                    });
+                };
+                check_allowed_attrs_raw(
+                    child,
+                    &["name", "group", "align"],
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                )?;
+                let mut name = child.attr("name").map(str::to_string);
+                if !name_suffix.is_empty()
+                    && let Some(ref mut n) = name
+                {
+                    n.push_str(name_suffix);
+                }
+                let group = match child.attr("group") {
+                    Some(s) => parse_i32_scalar("freejoint", "group", s, child.span)?,
+                    None => 0,
+                };
+                if let Some(ref jname) = name {
+                    ctx.joint_tx_map
+                        .insert(jname.clone(), TransmissionKind::Rotational);
+                }
+                *ctx.total_joints += 1;
+                jvec.push(MjcfJoint {
+                    name,
+                    joint_type: MjcfJointType::Free,
+                    class_name: None,
+                    pos: [0.0, 0.0, 0.0],
+                    axis: [0.0, 0.0, 1.0],
+                    limited: false,
+                    limited_raw: MjcfLimited::False,
+                    range: None,
+                    reference: 0.0,
+                    spring_ref: 0.0,
+                    stiffness: 0.0,
+                    damping: 0.0,
+                    armature: 0.0,
+                    frictionloss: 0.0,
+                    margin: 0.0,
+                    solref_limit: None,
+                    solimp_limit: None,
+                    solref_friction: None,
+                    solimp_friction: None,
+                    actuator_frc_range: None,
+                    actuator_frc_limited: false,
+                    actuator_gravcomp: false,
+                    group,
+                    q_dims: Dimensionless::DIMS,
+                    f_dims: Energy::DIMS,
+                });
+            }
+            _ => {
+                let parent_name = if out_joints.is_some() {
+                    "body"
+                } else {
+                    "worldbody"
+                };
+                handle_unknown_element(
+                    parent_name,
+                    child,
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                    "unsupported child inside MJCF body/worldbody",
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_body(
+    el: &XmlElement,
+    frame_pose: MjcfPose,
+    inherited_class: Option<&str>,
+    name_suffix: &str,
+    ctx: &mut BodyParseCtx<'_>,
+) -> Result<MjcfBody, MjcfError> {
+    check_allowed_attrs_raw(
+        el,
+        &[
+            "name",
+            "childclass",
+            "pos",
+            "quat",
+            "axisangle",
+            "euler",
+            "xyaxes",
+            "zaxis",
+            "mocap",
+            "gravcomp",
+            "sleep",
+            "simple",
+            "fuse",
+            "user",
+        ],
+        ctx.options.parse_mode,
+        ctx.receipt,
+    )?;
+    let mut map = BTreeMap::new();
+    for attr in &el.attributes {
+        map.insert(attr.name.clone(), attr.value.clone());
+    }
+    let local_pose = parse_pose_from_map("body", el.span, &map, ctx.compiler)?;
+    let pose = frame_pose.compose(local_pose);
+    let name = match el.attr("name") {
+        Some(n) => format!("{n}{name_suffix}"),
+        None => {
+            let idx = *ctx.unnamed_body_counter;
+            *ctx.unnamed_body_counter += 1;
+            format!("__body_{idx}{name_suffix}")
+        }
+    };
+    let next_class = el.attr("childclass").or(inherited_class);
+    if let Some(cls) = next_class
+        && !ctx.defaults.contains_key(cls)
+    {
+        return Err(MjcfError::DefaultClass {
+            detail: format!("unknown childclass {cls:?} on <body name={name:?}>"),
+            at: el.span,
+        });
+    }
+    let mocap = match el.attr("mocap") {
+        Some(s) => parse_bool("body", "mocap", s, el.span)?,
+        None => false,
+    };
+    let gravcomp = match el.attr("gravcomp") {
+        Some(s) => parse_f64_scalar("body", "gravcomp", s, el.span)?,
+        None => 0.0,
+    };
+    *ctx.total_bodies += 1;
+    let mut inertial = None;
+    let mut joints = Vec::new();
+    let mut geoms = Vec::new();
+    let mut sites = Vec::new();
+    let mut cameras = Vec::new();
+    let mut attaches = Vec::new();
+    let mut children = Vec::new();
+
+    parse_body_children(
+        &el.children,
+        MjcfPose::default(),
+        next_class,
+        name_suffix,
+        &mut children,
+        &mut geoms,
+        &mut sites,
+        &mut cameras,
+        &mut attaches,
+        Some(&mut joints),
+        Some(&mut inertial),
+        ctx,
+    )?;
+
+    Ok(MjcfBody {
+        name,
+        pose,
+        childclass: el.attr("childclass").map(str::to_string),
+        mocap,
+        gravcomp,
+        inertial,
+        joints,
+        geoms,
+        sites,
+        cameras,
+        attaches,
+        children,
+    })
+}
+
+fn parse_mjcf_inertial(
+    el: &XmlElement,
+    compiler: &MjcfCompiler,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<MjcfInertial, MjcfError> {
+    check_allowed_attrs_raw(
+        el,
+        &[
+            "pos",
+            "quat",
+            "axisangle",
+            "euler",
+            "xyaxes",
+            "zaxis",
+            "mass",
+            "diaginertia",
+            "fullinertia",
+        ],
+        mode,
+        receipt,
+    )?;
+    let mut map = BTreeMap::new();
+    for attr in &el.attributes {
+        map.insert(attr.name.clone(), attr.value.clone());
+    }
+    if !map.contains_key("pos") {
+        return Err(MjcfError::MissingAttribute {
+            element: "inertial".to_string(),
+            attribute: "pos",
+            at: el.span,
+        });
+    }
+    let mass_raw = map.get("mass").ok_or(MjcfError::MissingAttribute {
+        element: "inertial".to_string(),
+        attribute: "mass",
+        at: el.span,
+    })?;
+    let mass_kg = parse_nonneg_f64("inertial", "mass", mass_raw, el.span)?;
+    let has_full = map.contains_key("fullinertia");
+    let has_diag = map.contains_key("diaginertia");
+    if has_full && has_diag {
+        return Err(MjcfError::InvalidValue {
+            element: "inertial".to_string(),
+            attribute: "fullinertia".to_string(),
+            detail: "fullinertia and diaginertia are mutually exclusive".to_string(),
+            at: el.span,
+        });
+    }
+    if has_full
+        && ["quat", "axisangle", "euler", "xyaxes", "zaxis"]
+            .iter()
+            .any(|k| map.contains_key(*k))
+    {
+        return Err(MjcfError::InvalidValue {
+            element: "inertial".to_string(),
+            attribute: "fullinertia".to_string(),
+            detail: "fullinertia is mutually exclusive with orientation attributes".to_string(),
+            at: el.span,
+        });
+    }
+    let pose = parse_pose_from_map("inertial", el.span, &map, compiler)?;
+    let diag_inertia = map
+        .get("diaginertia")
+        .map(|s| parse_f64_exact::<3>("inertial", "diaginertia", s, el.span))
+        .transpose()?;
+    // MuJoCo XML fullinertia order is [Ixx, Iyy, Izz, Ixy, Ixz, Iyz].
+    // Convert to canonical upper-triangle order [Ixx, Ixy, Ixz, Iyy, Iyz, Izz].
+    let full_inertia_upper = match map.get("fullinertia") {
+        Some(s) => {
+            let [ixx, iyy, izz, ixy, ixz, iyz] =
+                parse_f64_exact::<6>("inertial", "fullinertia", s, el.span)?;
+            record_dim(
+                receipt,
+                recorded_dims,
+                "inertial",
+                "fullinertia",
+                "body",
+                vec![INERTIA_DIMS; 6],
+            );
+            Some([ixx, ixy, ixz, iyy, iyz, izz])
+        }
+        None => None,
+    };
+    record_dim(
+        receipt,
+        recorded_dims,
+        "inertial",
+        "mass",
+        "body",
+        vec![Mass::DIMS],
+    );
+    if diag_inertia.is_some() {
+        record_dim(
+            receipt,
+            recorded_dims,
+            "inertial",
+            "diaginertia",
+            "body",
+            vec![INERTIA_DIMS; 3],
+        );
+    }
+    Ok(MjcfInertial {
+        pose,
+        mass_kg,
+        diag_inertia,
+        full_inertia_upper,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_mjcf_joint(
+    el: &XmlElement,
+    inherited_class: Option<&str>,
+    compiler: &MjcfCompiler,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<MjcfJoint, MjcfError> {
+    let (class_name, merged) = resolve_default_attrs(el, &["joint"], inherited_class, defaults)?;
+    check_allowed_merged(
+        "joint",
+        el.span,
+        &merged,
+        &[
+            "name",
+            "type",
+            "group",
+            "pos",
+            "axis",
+            "springdamper",
+            "limited",
+            "actuatorfrclimited",
+            "range",
+            "actuatorfrcrange",
+            "actuatorgravcomp",
+            "solreflimit",
+            "solimplimit",
+            "solreffriction",
+            "solimpfriction",
+            "stiffness",
+            "ref",
+            "springref",
+            "armature",
+            "damping",
+            "frictionloss",
+            "margin",
+            "align",
+            "user",
+        ],
+        mode,
+        receipt,
+    )?;
+    let name = merged.get("name").cloned();
+    let joint_type = match merged.get("type").map(|s| s.trim()) {
+        None | Some("hinge") => MjcfJointType::Hinge,
+        Some("slide") => MjcfJointType::Slide,
+        Some("ball") => MjcfJointType::Ball,
+        Some("free") => MjcfJointType::Free,
+        Some(other) => {
+            return Err(MjcfError::InvalidValue {
+                element: "joint".to_string(),
+                attribute: "type".to_string(),
+                detail: format!("expected hinge|slide|ball|free, got {other:?}"),
+                at: el.span,
+            });
+        }
+    };
+    let tx = joint_type.transmission_kind();
+    let is_angular = matches!(joint_type, MjcfJointType::Hinge | MjcfJointType::Ball);
+    let conv_q = |v: f64| -> f64 {
+        if is_angular {
+            compiler.angle.to_radians(v)
+        } else {
+            v
+        }
+    };
+    let pos = match merged.get("pos") {
+        Some(s) => parse_f64_exact::<3>("joint", "pos", s, el.span)?,
+        None => [0.0, 0.0, 0.0],
+    };
+    let axis = match merged.get("axis") {
+        Some(s) => {
+            let a = parse_f64_exact::<3>("joint", "axis", s, el.span)?;
+            let n2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+            if !n2.is_finite() || n2 <= 0.0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "joint".to_string(),
+                    attribute: "axis".to_string(),
+                    detail: "joint axis must be nonzero".to_string(),
+                    at: el.span,
+                });
+            }
+            a
+        }
+        None => [0.0, 0.0, 1.0],
+    };
+    let limited_raw = match merged.get("limited") {
+        Some(s) => parse_limited("joint", "limited", s, el.span)?,
+        None => MjcfLimited::Auto,
+    };
+    let range = match merged.get("range") {
+        Some(s) => {
+            let r = parse_f64_exact::<2>("joint", "range", s, el.span)?;
+            let r_si = [conv_q(r[0]), conv_q(r[1])];
+            if r_si[0] > r_si[1] {
+                return Err(MjcfError::InvalidValue {
+                    element: "joint".to_string(),
+                    attribute: "range".to_string(),
+                    detail: format!("lower ({}) exceeds upper ({})", r_si[0], r_si[1]),
+                    at: el.span,
+                });
+            }
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "range",
+                tx.as_str(),
+                vec![tx.q_dims(); 2],
+            );
+            Some(r_si)
+        }
+        None => None,
+    };
+    let limited = limited_raw.resolve(compiler.auto_limits, range.is_some());
+    let reference = match merged.get("ref") {
+        Some(s) => conv_q(parse_f64_scalar("joint", "ref", s, el.span)?),
+        None => 0.0,
+    };
+    let spring_ref = match merged.get("springref") {
+        Some(s) => conv_q(parse_f64_scalar("joint", "springref", s, el.span)?),
+        None => 0.0,
+    };
+    let stiffness = match merged.get("stiffness") {
+        Some(s) => {
+            let v = parse_nonneg_f64("joint", "stiffness", s, el.span)?;
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "stiffness",
+                tx.as_str(),
+                vec![tx.stiffness_dims()],
+            );
+            v
+        }
+        None => 0.0,
+    };
+    let damping = match merged.get("damping") {
+        Some(s) => {
+            let v = parse_nonneg_f64("joint", "damping", s, el.span)?;
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "damping",
+                tx.as_str(),
+                vec![tx.damping_dims()],
+            );
+            v
+        }
+        None => 0.0,
+    };
+    let armature = match merged.get("armature") {
+        Some(s) => {
+            let v = parse_nonneg_f64("joint", "armature", s, el.span)?;
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "armature",
+                tx.as_str(),
+                vec![tx.armature_dims()],
+            );
+            v
+        }
+        None => 0.0,
+    };
+    let frictionloss = match merged.get("frictionloss") {
+        Some(s) => {
+            let v = parse_nonneg_f64("joint", "frictionloss", s, el.span)?;
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "frictionloss",
+                tx.as_str(),
+                vec![tx.f_dims()],
+            );
+            v
+        }
+        None => 0.0,
+    };
+    let margin = match merged.get("margin") {
+        Some(s) => conv_q(parse_nonneg_f64("joint", "margin", s, el.span)?),
+        None => 0.0,
+    };
+    let solref_limit = match merged.get("solreflimit") {
+        Some(s) => {
+            let sr = parse_solref("joint", "solreflimit", s, el.span)?;
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "solreflimit",
+                tx.as_str(),
+                sr.schema_dims().to_vec(),
+            );
+            Some(sr)
+        }
+        None => None,
+    };
+    let solimp_limit = merged
+        .get("solimplimit")
+        .map(|s| parse_solimp("joint", "solimplimit", s, el.span))
+        .transpose()?;
+    let solref_friction = merged
+        .get("solreffriction")
+        .map(|s| parse_solref("joint", "solreffriction", s, el.span))
+        .transpose()?;
+    let solimp_friction = merged
+        .get("solimpfriction")
+        .map(|s| parse_solimp("joint", "solimpfriction", s, el.span))
+        .transpose()?;
+    let actuator_frc_range = match merged.get("actuatorfrcrange") {
+        Some(s) => {
+            let r = parse_f64_exact::<2>("joint", "actuatorfrcrange", s, el.span)?;
+            if r[0] > r[1] {
+                return Err(MjcfError::InvalidValue {
+                    element: "joint".to_string(),
+                    attribute: "actuatorfrcrange".to_string(),
+                    detail: "lower exceeds upper".to_string(),
+                    at: el.span,
+                });
+            }
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "actuatorfrcrange",
+                tx.as_str(),
+                vec![tx.f_dims(); 2],
+            );
+            Some(r)
+        }
+        None => None,
+    };
+    let actuator_frc_limited = match merged.get("actuatorfrclimited") {
+        Some(s) => parse_limited("joint", "actuatorfrclimited", s, el.span)?,
+        None => MjcfLimited::Auto,
+    }
+    .resolve(compiler.auto_limits, actuator_frc_range.is_some());
+    let actuator_gravcomp = match merged.get("actuatorgravcomp") {
+        Some(s) => parse_bool("joint", "actuatorgravcomp", s, el.span)?,
+        None => false,
+    };
+    let group = match merged.get("group") {
+        Some(s) => parse_i32_scalar("joint", "group", s, el.span)?,
+        None => 0,
+    };
+    Ok(MjcfJoint {
+        name,
+        joint_type,
+        class_name,
+        pos,
+        axis,
+        limited,
+        limited_raw,
+        range,
+        reference,
+        spring_ref,
+        stiffness,
+        damping,
+        armature,
+        frictionloss,
+        margin,
+        solref_limit,
+        solimp_limit,
+        solref_friction,
+        solimp_friction,
+        actuator_frc_range,
+        actuator_frc_limited,
+        actuator_gravcomp,
+        group,
+        q_dims: tx.q_dims(),
+        f_dims: tx.f_dims(),
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_mjcf_geom(
+    el: &XmlElement,
+    inherited_class: Option<&str>,
+    compiler: &MjcfCompiler,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<MjcfGeom, MjcfError> {
+    let (class_name, merged) = resolve_default_attrs(el, &["geom"], inherited_class, defaults)?;
+    check_allowed_merged(
+        "geom",
+        el.span,
+        &merged,
+        &[
+            "name",
+            "type",
+            "contype",
+            "conaffinity",
+            "condim",
+            "group",
+            "priority",
+            "size",
+            "material",
+            "rgba",
+            "friction",
+            "mass",
+            "density",
+            "shellinertia",
+            "solmix",
+            "solref",
+            "solimp",
+            "margin",
+            "gap",
+            "fromto",
+            "pos",
+            "quat",
+            "axisangle",
+            "euler",
+            "xyaxes",
+            "zaxis",
+            "mesh",
+            "hfield",
+            "fluidshape",
+            "fluidcoef",
+            "fitscale",
+            "user",
+        ],
+        mode,
+        receipt,
+    )?;
+    let geom_type = match merged.get("type").map(|s| s.trim()) {
+        None => {
+            if merged.contains_key("mesh") {
+                MjcfGeomType::Mesh
+            } else if merged.contains_key("hfield") {
+                MjcfGeomType::Hfield
+            } else {
+                MjcfGeomType::Sphere
+            }
+        }
+        Some(t) => parse_geom_type("geom", t, el.span)?,
+    };
+    let mut size = [0.0_f64; 3];
+    let mut size_len = 0usize;
+    if let Some(s) = merged.get("size") {
+        let vals = parse_f64_vec("geom", "size", s, el.span)?;
+        if vals.is_empty() || vals.len() > 3 {
+            return Err(MjcfError::InvalidValue {
+                element: "geom".to_string(),
+                attribute: "size".to_string(),
+                detail: format!("expected 1..=3 size values, got {}", vals.len()),
+                at: el.span,
+            });
+        }
+        for (i, &v) in vals.iter().enumerate() {
+            if v < 0.0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "geom".to_string(),
+                    attribute: "size".to_string(),
+                    detail: "geom size must be non-negative".to_string(),
+                    at: el.span,
+                });
+            }
+            size[i] = v;
+        }
+        size_len = vals.len();
+    }
+    let fromto = match merged.get("fromto") {
+        Some(s) => Some(parse_f64_exact::<6>("geom", "fromto", s, el.span)?),
+        None => None,
+    };
+    let pose = if let Some(ft) = fromto {
+        let (p, half_len) = fromto_to_pose("geom", ft, el.span)?;
+        match geom_type {
+            MjcfGeomType::Capsule | MjcfGeomType::Cylinder => {
+                size[1] = half_len;
+                size_len = size_len.max(2);
+            }
+            MjcfGeomType::Box | MjcfGeomType::Ellipsoid => {
+                if size_len == 1 {
+                    size[1] = size[0];
+                }
+                size[2] = half_len;
+                size_len = 3;
+            }
+            _ => {}
+        }
+        p
+    } else {
+        parse_pose_from_map("geom", el.span, &merged, compiler)?
+    };
+    let contype = match merged.get("contype") {
+        Some(s) => parse_u32_scalar("geom", "contype", s, el.span)?,
+        None => 1,
+    };
+    let conaffinity = match merged.get("conaffinity") {
+        Some(s) => parse_u32_scalar("geom", "conaffinity", s, el.span)?,
+        None => 1,
+    };
+    let condim = match merged.get("condim") {
+        Some(s) => parse_condim("geom", s, el.span)?,
+        None => 3,
+    };
+    let group = match merged.get("group") {
+        Some(s) => parse_i32_scalar("geom", "group", s, el.span)?,
+        None => 0,
+    };
+    let priority = match merged.get("priority") {
+        Some(s) => parse_i32_scalar("geom", "priority", s, el.span)?,
+        None => 0,
+    };
+    let friction = match merged.get("friction") {
+        Some(s) => {
+            let vals = parse_f64_vec("geom", "friction", s, el.span)?;
+            if vals.is_empty() || vals.len() > 3 || vals.iter().any(|&x| x < 0.0) {
+                return Err(MjcfError::InvalidValue {
+                    element: "geom".to_string(),
+                    attribute: "friction".to_string(),
+                    detail: "friction expects 1..=3 non-negative floats".to_string(),
+                    at: el.span,
+                });
+            }
+            let mut fr = [1.0, 0.005, 0.0001];
+            for (i, &v) in vals.iter().enumerate() {
+                fr[i] = v;
+            }
+            record_dim(
+                receipt,
+                recorded_dims,
+                "geom",
+                "friction",
+                "contact",
+                vec![Dimensionless::DIMS, Length::DIMS, Length::DIMS],
+            );
+            fr
+        }
+        None => [1.0, 0.005, 0.0001],
+    };
+    let solmix = match merged.get("solmix") {
+        Some(s) => parse_nonneg_f64("geom", "solmix", s, el.span)?,
+        None => 1.0,
+    };
+    let solref = match merged.get("solref") {
+        Some(s) => {
+            let sr = parse_solref("geom", "solref", s, el.span)?;
+            record_dim(
+                receipt,
+                recorded_dims,
+                "geom",
+                "solref",
+                if matches!(sr, MjcfSolRef::TimeConstDampRatio { .. }) {
+                    "standard"
+                } else {
+                    "direct"
+                },
+                sr.contact_dims().to_vec(),
+            );
+            sr
+        }
+        None => MjcfSolRef::default(),
+    };
+    let solimp = match merged.get("solimp") {
+        Some(s) => parse_solimp("geom", "solimp", s, el.span)?,
+        None => [0.9, 0.95, 0.001, 0.5, 2.0],
+    };
+    let margin = match merged.get("margin") {
+        Some(s) => parse_nonneg_f64("geom", "margin", s, el.span)?,
+        None => 0.0,
+    };
+    let gap = match merged.get("gap") {
+        Some(s) => parse_nonneg_f64("geom", "gap", s, el.span)?,
+        None => 0.0,
+    };
+    let mass = merged
+        .get("mass")
+        .map(|s| parse_nonneg_f64("geom", "mass", s, el.span))
+        .transpose()?;
+    let density = match merged.get("density") {
+        Some(s) => parse_nonneg_f64("geom", "density", s, el.span)?,
+        None => 1000.0,
+    };
+    let shell_inertia = match merged.get("shellinertia") {
+        Some(s) => parse_bool("geom", "shellinertia", s, el.span)?,
+        None => false,
+    };
+    let rgba = merged
+        .get("rgba")
+        .map(|s| parse_f64_exact::<4>("geom", "rgba", s, el.span))
+        .transpose()?;
+
+    Ok(MjcfGeom {
+        name: merged.get("name").cloned(),
+        geom_type,
+        class_name,
+        pose,
+        size,
+        size_len,
+        fromto,
+        contype,
+        conaffinity,
+        condim,
+        group,
+        priority,
+        friction,
+        solmix,
+        solref,
+        solimp,
+        margin,
+        gap,
+        mass,
+        density,
+        shell_inertia,
+        material: merged.get("material").cloned(),
+        rgba,
+        mesh: merged.get("mesh").cloned(),
+        hfield: merged.get("hfield").cloned(),
+    })
+}
+
+fn parse_mjcf_site(
+    el: &XmlElement,
+    inherited_class: Option<&str>,
+    compiler: &MjcfCompiler,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+) -> Result<MjcfSite, MjcfError> {
+    let (_, merged) = resolve_default_attrs(el, &["site"], inherited_class, defaults)?;
+    check_allowed_merged(
+        "site",
+        el.span,
+        &merged,
+        &[
+            "name",
+            "type",
+            "size",
+            "fromto",
+            "pos",
+            "quat",
+            "axisangle",
+            "euler",
+            "xyaxes",
+            "zaxis",
+            "group",
+            "material",
+            "rgba",
+            "user",
+        ],
+        mode,
+        receipt,
+    )?;
+    let site_type = match merged.get("type").map(|s| s.trim()) {
+        None => MjcfGeomType::Sphere,
+        Some(t) => parse_geom_type("site", t, el.span)?,
+    };
+    let mut size = [0.005, 0.005, 0.005];
+    if let Some(s) = merged.get("size") {
+        let vals = parse_f64_vec("site", "size", s, el.span)?;
+        if vals.is_empty() || vals.len() > 3 {
+            return Err(MjcfError::InvalidValue {
+                element: "site".to_string(),
+                attribute: "size".to_string(),
+                detail: "site size expects 1..=3 floats".to_string(),
+                at: el.span,
+            });
+        }
+        for (i, &v) in vals.iter().enumerate() {
+            size[i] = v;
+        }
+    }
+    let fromto = merged
+        .get("fromto")
+        .map(|s| parse_f64_exact::<6>("site", "fromto", s, el.span))
+        .transpose()?;
+    let pose = if let Some(ft) = fromto {
+        let (p, half_len) = fromto_to_pose("site", ft, el.span)?;
+        size[1] = half_len;
+        p
+    } else {
+        parse_pose_from_map("site", el.span, &merged, compiler)?
+    };
+    let group = match merged.get("group") {
+        Some(s) => parse_i32_scalar("site", "group", s, el.span)?,
+        None => 0,
+    };
+    let rgba = merged
+        .get("rgba")
+        .map(|s| parse_f64_exact::<4>("site", "rgba", s, el.span))
+        .transpose()?;
+    Ok(MjcfSite {
+        name: merged.get("name").cloned(),
+        site_type,
+        pose,
+        size,
+        fromto,
+        group,
+        material: merged.get("material").cloned(),
+        rgba,
+    })
+}
+
+fn parse_mjcf_camera(
+    el: &XmlElement,
+    inherited_class: Option<&str>,
+    compiler: &MjcfCompiler,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+) -> Result<MjcfCamera, MjcfError> {
+    let (_, merged) = resolve_default_attrs(el, &["camera"], inherited_class, defaults)?;
+    check_allowed_merged(
+        "camera",
+        el.span,
+        &merged,
+        &[
+            "name",
+            "mode",
+            "pos",
+            "quat",
+            "axisangle",
+            "euler",
+            "xyaxes",
+            "zaxis",
+            "fovy",
+            "ipd",
+            "resolution",
+            "sensorsize",
+            "focal",
+            "focalpixel",
+            "principal",
+            "principalpixel",
+            "target",
+            "orthographic",
+            "user",
+        ],
+        mode,
+        receipt,
+    )?;
+    let pose = parse_pose_from_map("camera", el.span, &merged, compiler)?;
+    let mode_str = merged
+        .get("mode")
+        .cloned()
+        .unwrap_or_else(|| "fixed".to_string());
+    let fovy_rad = match merged.get("fovy") {
+        Some(s) => {
+            let v = parse_f64_scalar("camera", "fovy", s, el.span)?;
+            if v <= 0.0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "camera".to_string(),
+                    attribute: "fovy".to_string(),
+                    detail: "fovy must be > 0".to_string(),
+                    at: el.span,
+                });
+            }
+            // In MuJoCo, camera fovy is always in degrees in XML unless compiler specifies otherwise;
+            // honor compiler.angle when Radian vs Degree explicitly.
+            compiler.angle.to_radians(v)
+        }
+        None => 45.0 * DEG_TO_RAD,
+    };
+    let ipd_m = match merged.get("ipd") {
+        Some(s) => parse_nonneg_f64("camera", "ipd", s, el.span)?,
+        None => 0.068,
+    };
+    let resolution = match merged.get("resolution") {
+        Some(s) => {
+            let v = parse_u32_vec("camera", "resolution", s, el.span)?;
+            if v.len() != 2 {
+                return Err(MjcfError::InvalidValue {
+                    element: "camera".to_string(),
+                    attribute: "resolution".to_string(),
+                    detail: "expected 2 integers".to_string(),
+                    at: el.span,
+                });
+            }
+            Some([v[0], v[1]])
+        }
+        None => None,
+    };
+    let orthographic = match merged.get("orthographic") {
+        Some(s) => parse_bool("camera", "orthographic", s, el.span)?,
+        None => false,
+    };
+    Ok(MjcfCamera {
+        name: merged.get("name").cloned(),
+        mode: mode_str,
+        pose,
+        fovy_rad,
+        ipd_m,
+        target: merged.get("target").cloned(),
+        resolution,
+        orthographic,
+    })
+}
+
+fn parse_contact_section(
+    el: &XmlElement,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    mode: ParseMode,
+    pairs: &mut Vec<MjcfContactPair>,
+    excludes: &mut Vec<MjcfContactExclude>,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<(), MjcfError> {
+    for child in &el.children {
+        match child.name.as_str() {
+            "pair" => {
+                let (_, merged) = resolve_default_attrs(child, &["pair"], None, defaults)?;
+                check_allowed_merged(
+                    "pair",
+                    child.span,
+                    &merged,
+                    &[
+                        "name",
+                        "geom1",
+                        "geom2",
+                        "condim",
+                        "friction",
+                        "solref",
+                        "solreffriction",
+                        "solimp",
+                        "margin",
+                        "gap",
+                    ],
+                    mode,
+                    receipt,
+                )?;
+                let geom1 = merged
+                    .get("geom1")
+                    .cloned()
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "pair".to_string(),
+                        attribute: "geom1",
+                        at: child.span,
+                    })?;
+                let geom2 = merged
+                    .get("geom2")
+                    .cloned()
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "pair".to_string(),
+                        attribute: "geom2",
+                        at: child.span,
+                    })?;
+                let condim = match merged.get("condim") {
+                    Some(s) => parse_condim("pair", s, child.span)?,
+                    None => 3,
+                };
+                let mut friction = [1.0, 1.0, 0.005, 0.0001, 0.0001];
+                if let Some(s) = merged.get("friction") {
+                    let vals = parse_f64_vec("pair", "friction", s, child.span)?;
+                    if vals.is_empty() || vals.len() > 5 || vals.iter().any(|&x| x < 0.0) {
+                        return Err(MjcfError::InvalidValue {
+                            element: "pair".to_string(),
+                            attribute: "friction".to_string(),
+                            detail: "pair friction expects 1..=5 non-negative floats".to_string(),
+                            at: child.span,
+                        });
+                    }
+                    for (i, &v) in vals.iter().enumerate() {
+                        friction[i] = v;
+                    }
+                    if vals.len() == 1 {
+                        friction[1] = vals[0];
+                    }
+                    record_dim(
+                        receipt,
+                        recorded_dims,
+                        "pair",
+                        "friction",
+                        "contact",
+                        vec![
+                            Dimensionless::DIMS,
+                            Dimensionless::DIMS,
+                            Length::DIMS,
+                            Length::DIMS,
+                            Length::DIMS,
+                        ],
+                    );
+                }
+                let solref = match merged.get("solref") {
+                    Some(s) => {
+                        let sr = parse_solref("pair", "solref", s, child.span)?;
+                        record_dim(
+                            receipt,
+                            recorded_dims,
+                            "pair",
+                            "solref",
+                            if matches!(sr, MjcfSolRef::TimeConstDampRatio { .. }) {
+                                "standard"
+                            } else {
+                                "direct"
+                            },
+                            sr.contact_dims().to_vec(),
+                        );
+                        sr
+                    }
+                    None => MjcfSolRef::default(),
+                };
+                let solref_friction = merged
+                    .get("solreffriction")
+                    .map(|s| parse_solref("pair", "solreffriction", s, child.span))
+                    .transpose()?;
+                let solimp = match merged.get("solimp") {
+                    Some(s) => parse_solimp("pair", "solimp", s, child.span)?,
+                    None => [0.9, 0.95, 0.001, 0.5, 2.0],
+                };
+                let margin = match merged.get("margin") {
+                    Some(s) => parse_nonneg_f64("pair", "margin", s, child.span)?,
+                    None => 0.0,
+                };
+                let gap = match merged.get("gap") {
+                    Some(s) => parse_nonneg_f64("pair", "gap", s, child.span)?,
+                    None => 0.0,
+                };
+                pairs.push(MjcfContactPair {
+                    name: merged.get("name").cloned(),
+                    geom1,
+                    geom2,
+                    condim,
+                    friction,
+                    solref,
+                    solref_friction,
+                    solimp,
+                    margin,
+                    gap,
+                });
+            }
+            "exclude" => {
+                check_allowed_attrs_raw(child, &["name", "body1", "body2"], mode, receipt)?;
+                let body1 = child
+                    .attr("body1")
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "exclude".to_string(),
+                        attribute: "body1",
+                        at: child.span,
+                    })?
+                    .to_string();
+                let body2 = child
+                    .attr("body2")
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "exclude".to_string(),
+                        attribute: "body2",
+                        at: child.span,
+                    })?
+                    .to_string();
+                excludes.push(MjcfContactExclude {
+                    name: child.attr("name").map(str::to_string),
+                    body1,
+                    body2,
+                });
+            }
+            _ => handle_unknown_element(
+                "contact",
+                child,
+                mode,
+                receipt,
+                "unsupported child inside <contact>",
+            )?,
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_equality_section(
+    el: &XmlElement,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    mode: ParseMode,
+    equalities: &mut Vec<MjcfEquality>,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<(), MjcfError> {
+    for child in &el.children {
+        let (_, merged) = resolve_default_attrs(child, &["equality"], None, defaults)?;
+        let active = match merged.get("active") {
+            Some(s) => parse_bool(&child.name, "active", s, child.span)?,
+            None => true,
+        };
+        let solref = match merged.get("solref") {
+            Some(s) => {
+                let sr = parse_solref(&child.name, "solref", s, child.span)?;
+                record_dim(
+                    receipt,
+                    recorded_dims,
+                    "equality",
+                    "solref",
+                    &child.name,
+                    sr.schema_dims().to_vec(),
+                );
+                sr
+            }
+            None => MjcfSolRef::default(),
+        };
+        let solimp = match merged.get("solimp") {
+            Some(s) => parse_solimp(&child.name, "solimp", s, child.span)?,
+            None => [0.9, 0.95, 0.001, 0.5, 2.0],
+        };
+        let name = merged.get("name").cloned();
+
+        let kind = match child.name.as_str() {
+            "connect" => {
+                check_allowed_merged(
+                    "connect",
+                    child.span,
+                    &merged,
+                    &[
+                        "name", "active", "solref", "solimp", "body1", "body2", "site1", "site2",
+                        "anchor",
+                    ],
+                    mode,
+                    receipt,
+                )?;
+                let anchor = merged
+                    .get("anchor")
+                    .map(|s| parse_f64_exact::<3>("connect", "anchor", s, child.span))
+                    .transpose()?;
+                if merged.get("body1").is_none() && merged.get("site1").is_none() {
+                    return Err(MjcfError::MissingAttribute {
+                        element: "connect".to_string(),
+                        attribute: "body1",
+                        at: child.span,
+                    });
+                }
+                MjcfEqualityKind::Connect {
+                    body1: merged.get("body1").cloned(),
+                    body2: merged.get("body2").cloned(),
+                    site1: merged.get("site1").cloned(),
+                    site2: merged.get("site2").cloned(),
+                    anchor,
+                }
+            }
+            "weld" => {
+                check_allowed_merged(
+                    "weld",
+                    child.span,
+                    &merged,
+                    &[
+                        "name",
+                        "active",
+                        "solref",
+                        "solimp",
+                        "body1",
+                        "body2",
+                        "site1",
+                        "site2",
+                        "anchor",
+                        "relpose",
+                        "torquescale",
+                    ],
+                    mode,
+                    receipt,
+                )?;
+                let anchor = merged
+                    .get("anchor")
+                    .map(|s| parse_f64_exact::<3>("weld", "anchor", s, child.span))
+                    .transpose()?;
+                let relpose = merged
+                    .get("relpose")
+                    .map(|s| parse_f64_exact::<7>("weld", "relpose", s, child.span))
+                    .transpose()?;
+                let torquescale = match merged.get("torquescale") {
+                    Some(s) => {
+                        let ts = parse_f64_scalar("weld", "torquescale", s, child.span)?;
+                        if ts <= 0.0 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "weld".to_string(),
+                                attribute: "torquescale".to_string(),
+                                detail: "torquescale must be > 0".to_string(),
+                                at: child.span,
+                            });
+                        }
+                        ts
+                    }
+                    None => 1.0,
+                };
+                if merged.get("body1").is_none() && merged.get("site1").is_none() {
+                    return Err(MjcfError::MissingAttribute {
+                        element: "weld".to_string(),
+                        attribute: "body1",
+                        at: child.span,
+                    });
+                }
+                MjcfEqualityKind::Weld {
+                    body1: merged.get("body1").cloned(),
+                    body2: merged.get("body2").cloned(),
+                    site1: merged.get("site1").cloned(),
+                    site2: merged.get("site2").cloned(),
+                    anchor,
+                    relpose,
+                    torquescale,
+                }
+            }
+            "distance" => {
+                check_allowed_merged(
+                    "distance",
+                    child.span,
+                    &merged,
+                    &[
+                        "name", "active", "solref", "solimp", "geom1", "geom2", "distance",
+                    ],
+                    mode,
+                    receipt,
+                )?;
+                let distance = merged
+                    .get("distance")
+                    .map(|s| parse_nonneg_f64("distance", "distance", s, child.span))
+                    .transpose()?;
+                MjcfEqualityKind::Distance {
+                    geom1: merged.get("geom1").cloned(),
+                    geom2: merged.get("geom2").cloned(),
+                    distance,
+                }
+            }
+            "joint" => {
+                check_allowed_merged(
+                    "joint",
+                    child.span,
+                    &merged,
+                    &[
+                        "name", "active", "solref", "solimp", "joint1", "joint2", "polycoef",
+                    ],
+                    mode,
+                    receipt,
+                )?;
+                let joint1 = merged
+                    .get("joint1")
+                    .cloned()
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "joint".to_string(),
+                        attribute: "joint1",
+                        at: child.span,
+                    })?;
+                let polycoef = parse_polycoef("joint", merged.get("polycoef"), child.span)?;
+                MjcfEqualityKind::Joint {
+                    joint1,
+                    joint2: merged.get("joint2").cloned(),
+                    polycoef,
+                }
+            }
+            "tendon" => {
+                check_allowed_merged(
+                    "tendon",
+                    child.span,
+                    &merged,
+                    &[
+                        "name", "active", "solref", "solimp", "tendon1", "tendon2", "polycoef",
+                    ],
+                    mode,
+                    receipt,
+                )?;
+                let tendon1 = merged
+                    .get("tendon1")
+                    .cloned()
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "tendon".to_string(),
+                        attribute: "tendon1",
+                        at: child.span,
+                    })?;
+                let polycoef = parse_polycoef("tendon", merged.get("polycoef"), child.span)?;
+                MjcfEqualityKind::Tendon {
+                    tendon1,
+                    tendon2: merged.get("tendon2").cloned(),
+                    polycoef,
+                }
+            }
+            _ => {
+                handle_unknown_element(
+                    "equality",
+                    child,
+                    mode,
+                    receipt,
+                    "unsupported child inside <equality>",
+                )?;
+                continue;
+            }
+        };
+        equalities.push(MjcfEquality {
+            name,
+            active,
+            solref,
+            solimp,
+            kind,
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn parse_tendon_section(
+    el: &XmlElement,
+    compiler: &MjcfCompiler,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    joint_tx_map: &BTreeMap<String, TransmissionKind>,
+    mode: ParseMode,
+    tendons: &mut Vec<MjcfTendon>,
+    tendon_tx_map: &mut BTreeMap<String, TransmissionKind>,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<(), MjcfError> {
+    for child in &el.children {
+        let (_, merged) =
+            resolve_default_attrs(child, &["tendon", child.name.as_str()], None, defaults)?;
+        let is_fixed = match child.name.as_str() {
+            "fixed" => true,
+            "spatial" => false,
+            _ => {
+                handle_unknown_element(
+                    "tendon",
+                    child,
+                    mode,
+                    receipt,
+                    "unsupported child inside <tendon>",
+                )?;
+                continue;
+            }
+        };
+        check_allowed_merged(
+            &child.name,
+            child.span,
+            &merged,
+            &[
+                "name",
+                "group",
+                "limited",
+                "actuatorfrclimited",
+                "range",
+                "actuatorfrcrange",
+                "solreflimit",
+                "solimplimit",
+                "solreffriction",
+                "solimpfriction",
+                "stiffness",
+                "damping",
+                "frictionloss",
+                "armature",
+                "springlength",
+                "margin",
+                "width",
+                "rgba",
+                "material",
+                "user",
+            ],
+            mode,
+            receipt,
+        )?;
+        let name = merged.get("name").cloned();
+        let range = merged
+            .get("range")
+            .map(|s| parse_f64_exact::<2>(&child.name, "range", s, child.span))
+            .transpose()?;
+        let limited = match merged.get("limited") {
+            Some(s) => parse_limited(&child.name, "limited", s, child.span)?,
+            None => MjcfLimited::Auto,
+        }
+        .resolve(compiler.auto_limits, range.is_some());
+        let stiffness = match merged.get("stiffness") {
+            Some(s) => parse_nonneg_f64(&child.name, "stiffness", s, child.span)?,
+            None => 0.0,
+        };
+        let damping = match merged.get("damping") {
+            Some(s) => parse_nonneg_f64(&child.name, "damping", s, child.span)?,
+            None => 0.0,
+        };
+        let frictionloss = match merged.get("frictionloss") {
+            Some(s) => parse_nonneg_f64(&child.name, "frictionloss", s, child.span)?,
+            None => 0.0,
+        };
+        let armature = match merged.get("armature") {
+            Some(s) => parse_nonneg_f64(&child.name, "armature", s, child.span)?,
+            None => 0.0,
+        };
+        let springlength = match merged.get("springlength") {
+            Some(s) => {
+                let v = parse_f64_vec(&child.name, "springlength", s, child.span)?;
+                match v.as_slice() {
+                    &[a] => Some([a, a]),
+                    &[a, b] => Some([a, b]),
+                    _ => {
+                        return Err(MjcfError::InvalidValue {
+                            element: child.name.clone(),
+                            attribute: "springlength".to_string(),
+                            detail: "expected 1 or 2 floats".to_string(),
+                            at: child.span,
+                        });
+                    }
+                }
+            }
+            None => None,
+        };
+        let margin = match merged.get("margin") {
+            Some(s) => parse_nonneg_f64(&child.name, "margin", s, child.span)?,
+            None => 0.0,
+        };
+        let solref_limit = merged
+            .get("solreflimit")
+            .map(|s| parse_solref(&child.name, "solreflimit", s, child.span))
+            .transpose()?;
+        let solimp_limit = merged
+            .get("solimplimit")
+            .map(|s| parse_solimp(&child.name, "solimplimit", s, child.span))
+            .transpose()?;
+        let group = match merged.get("group") {
+            Some(s) => parse_i32_scalar(&child.name, "group", s, child.span)?,
+            None => 0,
+        };
+
+        let (kind, tx) = if is_fixed {
+            let mut joints = Vec::new();
+            let mut inferred = TransmissionKind::Rotational;
+            for sub in &child.children {
+                if sub.name == "joint" {
+                    check_allowed_attrs_raw(sub, &["joint", "coef"], mode, receipt)?;
+                    let jname = sub
+                        .attr("joint")
+                        .ok_or(MjcfError::MissingAttribute {
+                            element: "joint".to_string(),
+                            attribute: "joint",
+                            at: sub.span,
+                        })?
+                        .to_string();
+                    let coef_raw = sub.attr("coef").ok_or(MjcfError::MissingAttribute {
+                        element: "joint".to_string(),
+                        attribute: "coef",
+                        at: sub.span,
+                    })?;
+                    let coef = parse_f64_scalar("joint", "coef", coef_raw, sub.span)?;
+                    if joints.is_empty()
+                        && let Some(&k) = joint_tx_map.get(&jname)
+                    {
+                        inferred = k;
+                    }
+                    joints.push(MjcfFixedTendonJoint { joint: jname, coef });
+                } else {
+                    handle_unknown_element(
+                        "fixed",
+                        sub,
+                        mode,
+                        receipt,
+                        "unsupported child inside <tendon><fixed>",
+                    )?;
+                }
+            }
+            (MjcfTendonKind::Fixed { joints }, inferred)
+        } else {
+            let width = match merged.get("width") {
+                Some(s) => parse_nonneg_f64("spatial", "width", s, child.span)?,
+                None => 0.003,
+            };
+            let mut nodes = Vec::new();
+            for sub in &child.children {
+                match sub.name.as_str() {
+                    "site" => {
+                        check_allowed_attrs_raw(sub, &["site"], mode, receipt)?;
+                        let sname = sub
+                            .attr("site")
+                            .ok_or(MjcfError::MissingAttribute {
+                                element: "site".to_string(),
+                                attribute: "site",
+                                at: sub.span,
+                            })?
+                            .to_string();
+                        nodes.push(MjcfSpatialTendonNode::Site { site: sname });
+                    }
+                    "geom" => {
+                        check_allowed_attrs_raw(sub, &["geom", "sidesite"], mode, receipt)?;
+                        let gname = sub
+                            .attr("geom")
+                            .ok_or(MjcfError::MissingAttribute {
+                                element: "geom".to_string(),
+                                attribute: "geom",
+                                at: sub.span,
+                            })?
+                            .to_string();
+                        nodes.push(MjcfSpatialTendonNode::Geom {
+                            geom: gname,
+                            sidesite: sub.attr("sidesite").map(str::to_string),
+                        });
+                    }
+                    "pulley" => {
+                        check_allowed_attrs_raw(sub, &["divisor"], mode, receipt)?;
+                        let div_raw = sub.attr("divisor").ok_or(MjcfError::MissingAttribute {
+                            element: "pulley".to_string(),
+                            attribute: "divisor",
+                            at: sub.span,
+                        })?;
+                        let divisor = parse_f64_scalar("pulley", "divisor", div_raw, sub.span)?;
+                        if divisor <= 0.0 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "pulley".to_string(),
+                                attribute: "divisor".to_string(),
+                                detail: "pulley divisor must be > 0".to_string(),
+                                at: sub.span,
+                            });
+                        }
+                        nodes.push(MjcfSpatialTendonNode::Pulley { divisor });
+                    }
+                    _ => handle_unknown_element(
+                        "spatial",
+                        sub,
+                        mode,
+                        receipt,
+                        "unsupported child inside <tendon><spatial>",
+                    )?,
+                }
+            }
+            (
+                MjcfTendonKind::Spatial { width, nodes },
+                TransmissionKind::Translational,
+            )
+        };
+        if let Some(ref tname) = name {
+            tendon_tx_map.insert(tname.clone(), tx);
+        }
+        if stiffness > 0.0 {
+            record_dim(
+                receipt,
+                recorded_dims,
+                "tendon",
+                "stiffness",
+                tx.as_str(),
+                vec![tx.stiffness_dims()],
+            );
+        }
+        tendons.push(MjcfTendon {
+            name,
+            limited,
+            range,
+            stiffness,
+            damping,
+            frictionloss,
+            armature,
+            springlength,
+            margin,
+            solref_limit,
+            solimp_limit,
+            group,
+            kind,
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn parse_actuator_section(
+    el: &XmlElement,
+    compiler: &MjcfCompiler,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    joint_tx_map: &BTreeMap<String, TransmissionKind>,
+    tendon_tx_map: &BTreeMap<String, TransmissionKind>,
+    mode: ParseMode,
+    actuators: &mut Vec<MjcfActuator>,
+    actuator_tx_map: &mut BTreeMap<String, TransmissionKind>,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<(), MjcfError> {
+    const ALLOWED: &[&str] = &[
+        "name",
+        "group",
+        "ctrllimited",
+        "forcelimited",
+        "actlimited",
+        "ctrlrange",
+        "forcerange",
+        "actrange",
+        "lengthrange",
+        "gear",
+        "cranklength",
+        "joint",
+        "jointinparent",
+        "tendon",
+        "cranksite",
+        "slidersite",
+        "site",
+        "refsite",
+        "body",
+        "dyntype",
+        "gaintype",
+        "biastype",
+        "dynprm",
+        "gainprm",
+        "biasprm",
+        "actdim",
+        "actearly",
+        "kp",
+        "kv",
+        "dampratio",
+        "timeconst",
+        "inheritrange",
+        "armature",
+        "motorconst",
+        "resistance",
+        "inductance",
+        "nominal",
+        "saturation",
+        "thermal",
+        "cogging",
+        "controller",
+        "damping",
+        "input",
+        "area",
+        "diameter",
+        "bias",
+        "scale",
+        "force",
+        "range",
+        "lmin",
+        "lmax",
+        "vmax",
+        "fpmax",
+        "fvmax",
+        "gain",
+        "user",
+    ];
+    for child in &el.children {
+        let kind = match child.name.as_str() {
+            "general" => MjcfActuatorKind::General,
+            "motor" => MjcfActuatorKind::Motor,
+            "position" => MjcfActuatorKind::Position,
+            "velocity" => MjcfActuatorKind::Velocity,
+            "intvelocity" => MjcfActuatorKind::IntVelocity,
+            "damper" => MjcfActuatorKind::Damper,
+            "cylinder" => MjcfActuatorKind::Cylinder,
+            "muscle" => MjcfActuatorKind::Muscle,
+            "adhesion" => MjcfActuatorKind::Adhesion,
+            "dcmotor" => MjcfActuatorKind::DcMotor,
+            _ => {
+                handle_unknown_element(
+                    "actuator",
+                    child,
+                    mode,
+                    receipt,
+                    "unsupported child inside <actuator>",
+                )?;
+                continue;
+            }
+        };
+        let tags: &[&str] = if child.name == "general" {
+            &["general"]
+        } else {
+            &["general", child.name.as_str()]
+        };
+        let (class_name, merged) = resolve_default_attrs(child, tags, None, defaults)?;
+        check_allowed_merged(&child.name, child.span, &merged, ALLOWED, mode, receipt)?;
+
+        let (target, tx) = if let Some(j) = merged.get("joint") {
+            let k = joint_tx_map
+                .get(j)
+                .copied()
+                .unwrap_or(TransmissionKind::Rotational);
+            (MjcfActuatorTarget::Joint(j.clone()), k)
+        } else if let Some(j) = merged.get("jointinparent") {
+            let k = joint_tx_map
+                .get(j)
+                .copied()
+                .unwrap_or(TransmissionKind::Rotational);
+            (MjcfActuatorTarget::JointInParent(j.clone()), k)
+        } else if let Some(t) = merged.get("tendon") {
+            let k = tendon_tx_map
+                .get(t)
+                .copied()
+                .unwrap_or(TransmissionKind::Translational);
+            (MjcfActuatorTarget::Tendon(t.clone()), k)
+        } else if let Some(cs) = merged.get("cranksite") {
+            let ss = merged
+                .get("slidersite")
+                .cloned()
+                .ok_or(MjcfError::MissingAttribute {
+                    element: child.name.clone(),
+                    attribute: "slidersite",
+                    at: child.span,
+                })?;
+            (
+                MjcfActuatorTarget::SliderCrank {
+                    cranksite: cs.clone(),
+                    slidersite: ss,
+                },
+                TransmissionKind::Translational,
+            )
+        } else if let Some(s) = merged.get("site") {
+            (
+                MjcfActuatorTarget::Site {
+                    site: s.clone(),
+                    refsite: merged.get("refsite").cloned(),
+                },
+                TransmissionKind::Translational,
+            )
+        } else if let Some(b) = merged.get("body") {
+            (
+                MjcfActuatorTarget::Body(b.clone()),
+                TransmissionKind::Translational,
+            )
+        } else {
+            return Err(MjcfError::MissingAttribute {
+                element: child.name.clone(),
+                attribute: "joint",
+                at: child.span,
+            });
+        };
+
+        let mut gear = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        if let Some(s) = merged.get("gear") {
+            let vals = parse_f64_vec(&child.name, "gear", s, child.span)?;
+            if vals.is_empty() || vals.len() > 6 {
+                return Err(MjcfError::InvalidValue {
+                    element: child.name.clone(),
+                    attribute: "gear".to_string(),
+                    detail: "gear expects 1..=6 floats".to_string(),
+                    at: child.span,
+                });
+            }
+            gear = [0.0; 6];
+            for (i, &v) in vals.iter().enumerate() {
+                gear[i] = v;
+            }
+        }
+        let ctrl_range = merged
+            .get("ctrlrange")
+            .map(|s| parse_f64_exact::<2>(&child.name, "ctrlrange", s, child.span))
+            .transpose()?;
+        let ctrl_limited = match merged.get("ctrllimited") {
+            Some(s) => parse_limited(&child.name, "ctrllimited", s, child.span)?,
+            None => MjcfLimited::Auto,
+        }
+        .resolve(compiler.auto_limits, ctrl_range.is_some());
+        let force_range = merged
+            .get("forcerange")
+            .map(|s| parse_f64_exact::<2>(&child.name, "forcerange", s, child.span))
+            .transpose()?;
+        if force_range.is_some() {
+            record_dim(
+                receipt,
+                recorded_dims,
+                "actuator",
+                "forcerange",
+                tx.as_str(),
+                vec![tx.f_dims(); 2],
+            );
+        }
+        let force_limited = match merged.get("forcelimited") {
+            Some(s) => parse_limited(&child.name, "forcelimited", s, child.span)?,
+            None => MjcfLimited::Auto,
+        }
+        .resolve(compiler.auto_limits, force_range.is_some());
+        let act_range = merged
+            .get("actrange")
+            .map(|s| parse_f64_exact::<2>(&child.name, "actrange", s, child.span))
+            .transpose()?;
+        let act_limited = match merged.get("actlimited") {
+            Some(s) => parse_limited(&child.name, "actlimited", s, child.span)?,
+            None => MjcfLimited::Auto,
+        }
+        .resolve(compiler.auto_limits, act_range.is_some());
+        let armature = match merged.get("armature") {
+            Some(s) => {
+                let a = parse_nonneg_f64(&child.name, "armature", s, child.span)?;
+                record_dim(
+                    receipt,
+                    recorded_dims,
+                    "actuator",
+                    "armature",
+                    tx.as_str(),
+                    vec![tx.armature_dims()],
+                );
+                a
+            }
+            None => 0.0,
+        };
+        let kp = match merged.get("kp") {
+            Some(s) => {
+                let v = parse_nonneg_f64(&child.name, "kp", s, child.span)?;
+                record_dim(
+                    receipt,
+                    recorded_dims,
+                    "actuator",
+                    "kp",
+                    tx.as_str(),
+                    vec![tx.stiffness_dims()],
+                );
+                Some(v)
+            }
+            None => None,
+        };
+        let kv = match merged.get("kv") {
+            Some(s) => {
+                let v = parse_nonneg_f64(&child.name, "kv", s, child.span)?;
+                record_dim(
+                    receipt,
+                    recorded_dims,
+                    "actuator",
+                    "kv",
+                    tx.as_str(),
+                    vec![tx.damping_dims()],
+                );
+                Some(v)
+            }
+            None => None,
+        };
+        let dampratio = merged
+            .get("dampratio")
+            .map(|s| parse_nonneg_f64(&child.name, "dampratio", s, child.span))
+            .transpose()?;
+        let timeconst = merged
+            .get("timeconst")
+            .map(|s| parse_nonneg_f64(&child.name, "timeconst", s, child.span))
+            .transpose()?;
+        let inherit_range = merged
+            .get("inheritrange")
+            .map(|s| parse_f64_scalar(&child.name, "inheritrange", s, child.span))
+            .transpose()?;
+        let crank_length = merged
+            .get("cranklength")
+            .map(|s| parse_nonneg_f64(&child.name, "cranklength", s, child.span))
+            .transpose()?;
+        let motor_const = merged
+            .get("motorconst")
+            .map(|s| parse_f64_vec(&child.name, "motorconst", s, child.span))
+            .transpose()?
+            .and_then(|v| v.first().copied());
+        let resistance = merged
+            .get("resistance")
+            .map(|s| parse_nonneg_f64(&child.name, "resistance", s, child.span))
+            .transpose()?;
+        let inductance = merged
+            .get("inductance")
+            .map(|s| parse_nonneg_f64(&child.name, "inductance", s, child.span))
+            .transpose()?;
+        let dyn_prm = match merged.get("dynprm") {
+            Some(s) => parse_f64_vec(&child.name, "dynprm", s, child.span)?,
+            None => Vec::new(),
+        };
+        let gain_prm = match merged.get("gainprm") {
+            Some(s) => parse_f64_vec(&child.name, "gainprm", s, child.span)?,
+            None => Vec::new(),
+        };
+        let bias_prm = match merged.get("biasprm") {
+            Some(s) => parse_f64_vec(&child.name, "biasprm", s, child.span)?,
+            None => Vec::new(),
+        };
+        let mut extra_params = BTreeMap::new();
+        for key in [
+            "area",
+            "diameter",
+            "bias",
+            "scale",
+            "force",
+            "range",
+            "lmin",
+            "lmax",
+            "vmax",
+            "fpmax",
+            "fvmax",
+            "gain",
+            "nominal",
+            "saturation",
+            "thermal",
+            "cogging",
+            "controller",
+            "damping",
+            "lengthrange",
+        ] {
+            if let Some(s) = merged.get(key) {
+                extra_params.insert(
+                    key.to_string(),
+                    parse_f64_vec(&child.name, key, s, child.span)?,
+                );
+            }
+        }
+        let group = match merged.get("group") {
+            Some(s) => parse_i32_scalar(&child.name, "group", s, child.span)?,
+            None => 0,
+        };
+        let name = merged.get("name").cloned();
+        if let Some(ref aname) = name {
+            actuator_tx_map.insert(aname.clone(), tx);
+        }
+        actuators.push(MjcfActuator {
+            kind,
+            name,
+            class_name,
+            target,
+            gear,
+            ctrl_limited,
+            ctrl_range,
+            force_limited,
+            force_range,
+            act_limited,
+            act_range,
+            armature,
+            dyn_type: merged.get("dyntype").cloned(),
+            gain_type: merged.get("gaintype").cloned(),
+            bias_type: merged.get("biastype").cloned(),
+            dyn_prm,
+            gain_prm,
+            bias_prm,
+            kp,
+            kv,
+            dampratio,
+            timeconst,
+            inherit_range,
+            crank_length,
+            motor_const,
+            resistance,
+            inductance,
+            extra_params,
+            transmission_kind: tx,
+            force_dims: tx.f_dims(),
+            group,
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn parse_sensor_section(
+    el: &XmlElement,
+    joint_tx_map: &BTreeMap<String, TransmissionKind>,
+    tendon_tx_map: &BTreeMap<String, TransmissionKind>,
+    actuator_tx_map: &BTreeMap<String, TransmissionKind>,
+    mode: ParseMode,
+    sensors: &mut Vec<MjcfSensor>,
+    receipt: &mut RobotImportReceipt,
+    recorded_dims: &mut BTreeSet<(String, String, String)>,
+) -> Result<(), MjcfError> {
+    const ALLOWED: &[&str] = &[
+        "name",
+        "noise",
+        "cutoff",
+        "user",
+        "site",
+        "joint",
+        "tendon",
+        "actuator",
+        "camera",
+        "body",
+        "body1",
+        "body2",
+        "geom",
+        "geom1",
+        "geom2",
+        "subtree1",
+        "subtree2",
+        "mesh",
+        "objtype",
+        "objname",
+        "reftype",
+        "refname",
+        "data",
+        "reduce",
+        "num",
+        "dim",
+        "datatype",
+        "needstage",
+        "intprm",
+        "nsample",
+        "interp",
+        "delay",
+        "interval",
+    ];
+    for child in &el.children {
+        let Some(kind) = sensor_kind_from_tag(&child.name) else {
+            handle_unknown_element(
+                "sensor",
+                child,
+                mode,
+                receipt,
+                "unsupported sensor type inside <sensor>",
+            )?;
+            continue;
+        };
+        check_allowed_attrs_raw(child, ALLOWED, mode, receipt)?;
+        let cutoff = child
+            .attr("cutoff")
+            .map(|s| parse_nonneg_f64(&child.name, "cutoff", s, child.span))
+            .transpose()?;
+        let noise = child
+            .attr("noise")
+            .map(|s| parse_nonneg_f64(&child.name, "noise", s, child.span))
+            .transpose()?;
+        let target = child
+            .attr("site")
+            .or_else(|| child.attr("joint"))
+            .or_else(|| child.attr("tendon"))
+            .or_else(|| child.attr("actuator"))
+            .or_else(|| child.attr("objname"))
+            .or_else(|| child.attr("body"))
+            .or_else(|| child.attr("geom1"))
+            .or_else(|| child.attr("body1"))
+            .or_else(|| child.attr("subtree1"))
+            .or_else(|| child.attr("geom"))
+            .or_else(|| child.attr("camera"))
+            .map(str::to_string);
+        let refname = child
+            .attr("refname")
+            .or_else(|| child.attr("geom2"))
+            .or_else(|| child.attr("body2"))
+            .or_else(|| child.attr("subtree2"))
+            .or_else(|| {
+                if kind == MjcfSensorKind::CamProjection {
+                    child.attr("camera")
+                } else {
+                    None
+                }
+            })
+            .map(str::to_string);
+        let tx = if let Some(j) = child.attr("joint") {
+            joint_tx_map
+                .get(j)
+                .copied()
+                .unwrap_or(TransmissionKind::Rotational)
+        } else if let Some(t) = child.attr("tendon") {
+            tendon_tx_map
+                .get(t)
+                .copied()
+                .unwrap_or(TransmissionKind::Translational)
+        } else if let Some(a) = child.attr("actuator") {
+            actuator_tx_map
+                .get(a)
+                .copied()
+                .unwrap_or(TransmissionKind::Rotational)
+        } else {
+            TransmissionKind::Rotational
+        };
+        let output_dims = sensor_output_dims(kind, tx);
+        if let Some(dims) = output_dims {
+            record_dim(
+                receipt,
+                recorded_dims,
+                "sensor",
+                &child.name,
+                tx.as_str(),
+                vec![dims],
+            );
+        }
+        let mut extra_attrs = BTreeMap::new();
+        for attr in &child.attributes {
+            if matches!(
+                attr.name.as_str(),
+                "data" | "reduce" | "num" | "dim" | "datatype" | "needstage" | "delay" | "interval"
+            ) {
+                extra_attrs.insert(attr.name.clone(), attr.value.clone());
+            }
+        }
+        sensors.push(MjcfSensor {
+            kind,
+            name: child.attr("name").map(str::to_string),
+            target,
+            objtype: child.attr("objtype").map(str::to_string),
+            reftype: child.attr("reftype").map(str::to_string),
+            refname,
+            cutoff,
+            noise,
+            extra_attrs,
+            output_dims,
+        });
+    }
+    Ok(())
+}
+
+fn sensor_kind_from_tag(tag: &str) -> Option<MjcfSensorKind> {
+    Some(match tag {
+        "touch" => MjcfSensorKind::Touch,
+        "accelerometer" => MjcfSensorKind::Accelerometer,
+        "velocimeter" => MjcfSensorKind::Velocimeter,
+        "gyro" => MjcfSensorKind::Gyro,
+        "force" => MjcfSensorKind::Force,
+        "torque" => MjcfSensorKind::Torque,
+        "magnetometer" => MjcfSensorKind::Magnetometer,
+        "camprojection" => MjcfSensorKind::CamProjection,
+        "rangefinder" => MjcfSensorKind::Rangefinder,
+        "jointpos" => MjcfSensorKind::JointPos,
+        "jointvel" => MjcfSensorKind::JointVel,
+        "tendonpos" => MjcfSensorKind::TendonPos,
+        "tendonvel" => MjcfSensorKind::TendonVel,
+        "actuatorpos" => MjcfSensorKind::ActuatorPos,
+        "actuatorvel" => MjcfSensorKind::ActuatorVel,
+        "actuatorfrc" => MjcfSensorKind::ActuatorFrc,
+        "jointactuatorfrc" => MjcfSensorKind::JointActuatorFrc,
+        "tendonactuatorfrc" => MjcfSensorKind::TendonActuatorFrc,
+        "ballquat" => MjcfSensorKind::BallQuat,
+        "ballangvel" => MjcfSensorKind::BallAngVel,
+        "jointlimitpos" => MjcfSensorKind::JointLimitPos,
+        "jointlimitvel" => MjcfSensorKind::JointLimitVel,
+        "jointlimitfrc" => MjcfSensorKind::JointLimitFrc,
+        "tendonlimitpos" => MjcfSensorKind::TendonLimitPos,
+        "tendonlimitvel" => MjcfSensorKind::TendonLimitVel,
+        "tendonlimitfrc" => MjcfSensorKind::TendonLimitFrc,
+        "framepos" => MjcfSensorKind::FramePos,
+        "framequat" => MjcfSensorKind::FrameQuat,
+        "framexaxis" => MjcfSensorKind::FrameXAxis,
+        "frameyaxis" => MjcfSensorKind::FrameYAxis,
+        "framezaxis" => MjcfSensorKind::FrameZAxis,
+        "framelinvel" => MjcfSensorKind::FrameLinVel,
+        "frameangvel" => MjcfSensorKind::FrameAngVel,
+        "framelinacc" => MjcfSensorKind::FrameLinAcc,
+        "frameangacc" => MjcfSensorKind::FrameAngAcc,
+        "subtreecom" => MjcfSensorKind::SubtreeCom,
+        "subtreelinvel" => MjcfSensorKind::SubtreeLinVel,
+        "subtreeangmom" => MjcfSensorKind::SubtreeAngMom,
+        "insidesite" => MjcfSensorKind::InsideSite,
+        "distance" => MjcfSensorKind::Distance,
+        "normal" => MjcfSensorKind::Normal,
+        "fromto" => MjcfSensorKind::FromTo,
+        "contact" => MjcfSensorKind::Contact,
+        "e_potential" => MjcfSensorKind::EPotential,
+        "e_kinetic" => MjcfSensorKind::EKinetic,
+        "clock" => MjcfSensorKind::Clock,
+        "tactile" => MjcfSensorKind::Tactile,
+        "user" => MjcfSensorKind::User,
+        _ => return None,
+    })
+}
+
+fn parse_keyframe_section(
+    el: &XmlElement,
+    mode: ParseMode,
+    keyframes: &mut Vec<MjcfKeyframe>,
+    receipt: &mut RobotImportReceipt,
+) -> Result<(), MjcfError> {
+    for child in &el.children {
+        if child.name != "key" {
+            handle_unknown_element(
+                "keyframe",
+                child,
+                mode,
+                receipt,
+                "unsupported child inside <keyframe>",
+            )?;
+            continue;
+        }
+        check_allowed_attrs_raw(
+            child,
+            &["name", "time", "qpos", "qvel", "act", "ctrl", "mpos", "mquat"],
+            mode,
+            receipt,
+        )?;
+        let time_s = match child.attr("time") {
+            Some(s) => parse_f64_scalar("key", "time", s, child.span)?,
+            None => 0.0,
+        };
+        keyframes.push(MjcfKeyframe {
+            name: child.attr("name").map(str::to_string),
+            time_s,
+            qpos: match child.attr("qpos") {
+                Some(s) => parse_f64_vec("key", "qpos", s, child.span)?,
+                None => Vec::new(),
+            },
+            qvel: match child.attr("qvel") {
+                Some(s) => parse_f64_vec("key", "qvel", s, child.span)?,
+                None => Vec::new(),
+            },
+            act: match child.attr("act") {
+                Some(s) => parse_f64_vec("key", "act", s, child.span)?,
+                None => Vec::new(),
+            },
+            ctrl: match child.attr("ctrl") {
+                Some(s) => parse_f64_vec("key", "ctrl", s, child.span)?,
+                None => Vec::new(),
+            },
+            mpos: match child.attr("mpos") {
+                Some(s) => parse_f64_vec("key", "mpos", s, child.span)?,
+                None => Vec::new(),
+            },
+            mquat: match child.attr("mquat") {
+                Some(s) => parse_f64_vec("key", "mquat", s, child.span)?,
+                None => Vec::new(),
+            },
+        });
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Orientation & scalar parsing helpers (zero FMA / deterministic fs_math::det)
+// ---------------------------------------------------------------------------
+
+fn parse_pose_from_map(
+    element: &str,
+    span: XmlSpan,
+    map: &BTreeMap<String, String>,
+    compiler: &MjcfCompiler,
+) -> Result<MjcfPose, MjcfError> {
+    let pos = match map.get("pos") {
+        Some(s) => parse_f64_exact::<3>(element, "pos", s, span)?,
+        None => [0.0, 0.0, 0.0],
+    };
+    let orient_keys = ["quat", "axisangle", "euler", "xyaxes", "zaxis"];
+    let count = orient_keys.iter().filter(|k| map.contains_key(**k)).count();
+    if count > 1 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: "orientation".to_string(),
+            detail: "quat/axisangle/euler/xyaxes/zaxis are mutually exclusive".to_string(),
+            at: span,
+        });
+    }
+    let quat = if let Some(s) = map.get("quat") {
+        parse_unit_quat_attr(element, "quat", s, span)?
+    } else if let Some(s) = map.get("axisangle") {
+        let aa = parse_f64_exact::<4>(element, "axisangle", s, span)?;
+        let n2 = aa[0] * aa[0] + aa[1] * aa[1] + aa[2] * aa[2];
+        if !n2.is_finite() || n2 <= 0.0 {
+            return Err(MjcfError::InvalidValue {
+                element: element.to_string(),
+                attribute: "axisangle".to_string(),
+                detail: "axisangle axis must be nonzero".to_string(),
+                at: span,
+            });
+        }
+        let inv = 1.0 / det::sqrt(n2);
+        let half = 0.5 * compiler.angle.to_radians(aa[3]);
+        let (sh, ch) = (det::sin(half), det::cos(half));
+        canonical_quat_wxyz([ch, sh * aa[0] * inv, sh * aa[1] * inv, sh * aa[2] * inv])
+    } else if let Some(s) = map.get("euler") {
+        let e = parse_f64_exact::<3>(element, "euler", s, span)?;
+        euler_to_quat(e, compiler.angle, &compiler.euler_seq)
+    } else if let Some(s) = map.get("xyaxes") {
+        let xy = parse_f64_exact::<6>(element, "xyaxes", s, span)?;
+        xyaxes_to_quat(element, xy, span)?
+    } else if let Some(s) = map.get("zaxis") {
+        let z = parse_f64_exact::<3>(element, "zaxis", s, span)?;
+        zaxis_to_quat(element, z, span)?
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    };
+    Ok(MjcfPose { pos, quat })
+}
+
+fn is_valid_eulerseq(seq: &str) -> bool {
+    let b = seq.as_bytes();
+    if b.len() != 3 {
+        return false;
+    }
+    let all_lower = b.iter().all(|c| matches!(c, b'x' | b'y' | b'z'));
+    let all_upper = b.iter().all(|c| matches!(c, b'X' | b'Y' | b'Z'));
+    (all_lower || all_upper) && b[0] != b[1] && b[1] != b[2]
+}
+
+fn euler_to_quat(angles: [f64; 3], unit: MjcfAngleUnit, seq: &str) -> [f64; 4] {
+    let bytes = seq.as_bytes();
+    let extrinsic = bytes.first().is_some_and(u8::is_ascii_uppercase);
+    let mut acc = [1.0, 0.0, 0.0, 0.0];
+    for i in 0..3 {
+        let a = unit.to_radians(angles[i]);
+        let half = 0.5 * a;
+        let (s, c) = (det::sin(half), det::cos(half));
+        let qi = match bytes[i].to_ascii_lowercase() {
+            b'x' => [c, s, 0.0, 0.0],
+            b'y' => [c, 0.0, s, 0.0],
+            _ => [c, 0.0, 0.0, s],
+        };
+        acc = if extrinsic {
+            quat_mul(qi, acc)
+        } else {
+            quat_mul(acc, qi)
+        };
+    }
+    canonical_quat_wxyz(acc)
+}
+
+fn xyaxes_to_quat(element: &str, xy: [f64; 6], span: XmlSpan) -> Result<[f64; 4], MjcfError> {
+    let x_raw = [xy[0], xy[1], xy[2]];
+    let y_raw = [xy[3], xy[4], xy[5]];
+    let xn2 = x_raw[0] * x_raw[0] + x_raw[1] * x_raw[1] + x_raw[2] * x_raw[2];
+    if !xn2.is_finite() || xn2 <= 1.0e-24 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: "xyaxes".to_string(),
+            detail: "x-axis vector is degenerate".to_string(),
+            at: span,
+        });
+    }
+    let x_inv = 1.0 / det::sqrt(xn2);
+    let x = [x_raw[0] * x_inv, x_raw[1] * x_inv, x_raw[2] * x_inv];
+    let proj = x[0] * y_raw[0] + x[1] * y_raw[1] + x[2] * y_raw[2];
+    let yo = [
+        y_raw[0] - proj * x[0],
+        y_raw[1] - proj * x[1],
+        y_raw[2] - proj * x[2],
+    ];
+    let yn2 = yo[0] * yo[0] + yo[1] * yo[1] + yo[2] * yo[2];
+    if !yn2.is_finite() || yn2 <= 1.0e-24 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: "xyaxes".to_string(),
+            detail: "x and y axes are collinear or degenerate".to_string(),
+            at: span,
+        });
+    }
+    let y_inv = 1.0 / det::sqrt(yn2);
+    let y = [yo[0] * y_inv, yo[1] * y_inv, yo[2] * y_inv];
+    let z = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    // Row-major matrix with columns x, y, z.
+    let m = [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]];
+    Ok(mat3_to_quat_wxyz(m))
+}
+
+fn zaxis_to_quat(element: &str, z_raw: [f64; 3], span: XmlSpan) -> Result<[f64; 4], MjcfError> {
+    let n2 = z_raw[0] * z_raw[0] + z_raw[1] * z_raw[1] + z_raw[2] * z_raw[2];
+    if !n2.is_finite() || n2 <= 1.0e-24 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: "zaxis".to_string(),
+            detail: "zaxis vector is degenerate".to_string(),
+            at: span,
+        });
+    }
+    let inv = 1.0 / det::sqrt(n2);
+    let z = [z_raw[0] * inv, z_raw[1] * inv, z_raw[2] * inv];
+    if z[2] >= 1.0 - 1.0e-15 {
+        return Ok([1.0, 0.0, 0.0, 0.0]);
+    }
+    if z[2] <= -1.0 + 1.0e-15 {
+        return Ok([0.0, 1.0, 0.0, 0.0]);
+    }
+    // Cross([0, 0, 1], z) = [-z.y, z.x, 0], dot = z.z.
+    // q = (1 + dot, cross) normalized.
+    Ok(canonical_quat_wxyz([1.0 + z[2], -z[1], z[0], 0.0]))
+}
+
+fn fromto_to_pose(
+    element: &str,
+    ft: [f64; 6],
+    span: XmlSpan,
+) -> Result<(MjcfPose, f64), MjcfError> {
+    let dx = ft[3] - ft[0];
+    let dy = ft[4] - ft[1];
+    let dz = ft[5] - ft[2];
+    let len_sq = dx * dx + dy * dy + dz * dz;
+    if !len_sq.is_finite() || len_sq <= 1.0e-24 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: "fromto".to_string(),
+            detail: "fromto endpoints must be distinct".to_string(),
+            at: span,
+        });
+    }
+    let half_len = 0.5 * det::sqrt(len_sq);
+    let pos = [
+        0.5 * (ft[0] + ft[3]),
+        0.5 * (ft[1] + ft[4]),
+        0.5 * (ft[2] + ft[5]),
+    ];
+    let quat = zaxis_to_quat(element, [dx, dy, dz], span)?;
+    Ok((MjcfPose { pos, quat }, half_len))
+}
+
+fn mat3_to_quat_wxyz(m: [f64; 9]) -> [f64; 4] {
+    let candidates = [
+        1.0 + m[0] + m[4] + m[8],
+        1.0 + m[0] - m[4] - m[8],
+        1.0 - m[0] + m[4] - m[8],
+        1.0 - m[0] - m[4] + m[8],
+    ];
+    let mut idx = 0usize;
+    for i in 1..4 {
+        if candidates[i] > candidates[idx] {
+            idx = i;
+        }
+    }
+    let s = 2.0 * det::sqrt(candidates[idx].max(0.0));
+    if s <= 0.0 || !s.is_finite() {
+        return [1.0, 0.0, 0.0, 0.0];
+    }
+    let raw = match idx {
+        0 => [
+            0.25 * s,
+            (m[7] - m[5]) / s,
+            (m[2] - m[6]) / s,
+            (m[3] - m[1]) / s,
+        ],
+        1 => [
+            (m[7] - m[5]) / s,
+            0.25 * s,
+            (m[1] + m[3]) / s,
+            (m[2] + m[6]) / s,
+        ],
+        2 => [
+            (m[2] - m[6]) / s,
+            (m[1] + m[3]) / s,
+            0.25 * s,
+            (m[5] + m[7]) / s,
+        ],
+        _ => [
+            (m[3] - m[1]) / s,
+            (m[2] + m[6]) / s,
+            (m[5] + m[7]) / s,
+            0.25 * s,
+        ],
+    };
+    canonical_quat_wxyz(raw)
+}
+
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+fn quat_rotate_vec3(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let tx = 2.0 * (q[2] * v[2] - q[3] * v[1]);
+    let ty = 2.0 * (q[3] * v[0] - q[1] * v[2]);
+    let tz = 2.0 * (q[1] * v[1] - q[2] * v[0]);
+    [
+        v[0] + q[0] * tx + (q[2] * tz - q[3] * ty),
+        v[1] + q[0] * ty + (q[3] * tx - q[1] * tz),
+        v[2] + q[0] * tz + (q[1] * ty - q[2] * tx),
+    ]
+}
+
+fn parse_unit_quat_attr(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<[f64; 4], MjcfError> {
+    let q = parse_f64_exact::<4>(element, attr, raw, span)?;
+    let n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if !n2.is_finite() || n2 <= 1.0e-24 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: "quaternion must be nonzero".to_string(),
+            at: span,
+        });
+    }
+    Ok(canonical_quat_wxyz(q))
+}
+
+fn parse_geom_type(element: &str, raw: &str, span: XmlSpan) -> Result<MjcfGeomType, MjcfError> {
+    match raw {
+        "plane" => Ok(MjcfGeomType::Plane),
+        "hfield" => Ok(MjcfGeomType::Hfield),
+        "sphere" => Ok(MjcfGeomType::Sphere),
+        "capsule" => Ok(MjcfGeomType::Capsule),
+        "ellipsoid" => Ok(MjcfGeomType::Ellipsoid),
+        "cylinder" => Ok(MjcfGeomType::Cylinder),
+        "box" => Ok(MjcfGeomType::Box),
+        "mesh" => Ok(MjcfGeomType::Mesh),
+        "sdf" => Ok(MjcfGeomType::Sdf),
+        other => Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: "type".to_string(),
+            detail: format!("unknown geom type {other:?}"),
+            at: span,
+        }),
+    }
+}
+
+fn parse_condim(element: &str, raw: &str, span: XmlSpan) -> Result<u8, MjcfError> {
+    let v = parse_u32_scalar(element, "condim", raw, span)?;
+    if !matches!(v, 1 | 3 | 4 | 6) {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: "condim".to_string(),
+            detail: format!("condim must be 1, 3, 4, or 6 (got {v})"),
+            at: span,
+        });
+    }
+    Ok(v as u8)
+}
+
+fn parse_solref(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<MjcfSolRef, MjcfError> {
+    let pair = parse_f64_exact::<2>(element, attr, raw, span)?;
+    MjcfSolRef::from_raw(pair).ok_or_else(|| MjcfError::InvalidSolRef {
+        element: element.to_string(),
+        attribute: attr.to_string(),
+        raw: raw.to_string(),
+        at: span,
+    })
+}
+
+fn parse_solimp(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<[f64; 5], MjcfError> {
+    let vals = parse_f64_vec(element, attr, raw, span)?;
+    if vals.is_empty() || vals.len() > 5 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("solimp expects 1..=5 floats, got {}", vals.len()),
+            at: span,
+        });
+    }
+    let mut out = [0.9, 0.95, 0.001, 0.5, 2.0];
+    for (i, &v) in vals.iter().enumerate() {
+        out[i] = v;
+    }
+    if !(0.0..=1.0).contains(&out[0])
+        || !(0.0..=1.0).contains(&out[1])
+        || out[2] < 0.0
+        || !(out[3] > 0.0 && out[3] < 1.0)
+        || out[4] < 1.0
+    {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("solimp out of physical bounds: {out:?}"),
+            at: span,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_polycoef(
+    element: &str,
+    raw: Option<&String>,
+    span: XmlSpan,
+) -> Result<[f64; 5], MjcfError> {
+    let Some(s) = raw else {
+        return Ok([0.0, 1.0, 0.0, 0.0, 0.0]);
+    };
+    let vals = parse_f64_vec(element, "polycoef", s, span)?;
+    if vals.is_empty() || vals.len() > 5 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: "polycoef".to_string(),
+            detail: format!("polycoef expects 1..=5 floats, got {}", vals.len()),
+            at: span,
+        });
+    }
+    let mut out = [0.0; 5];
+    for (i, &v) in vals.iter().enumerate() {
+        out[i] = v;
+    }
+    Ok(out)
+}
+
+fn parse_limited(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<MjcfLimited, MjcfError> {
+    match raw.trim() {
+        "auto" => Ok(MjcfLimited::Auto),
+        "true" => Ok(MjcfLimited::True),
+        "false" => Ok(MjcfLimited::False),
+        other => Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("expected auto|true|false, got {other:?}"),
+            at: span,
+        }),
+    }
+}
+
+fn parse_bool(element: &str, attr: &str, raw: &str, span: XmlSpan) -> Result<bool, MjcfError> {
+    match raw.trim() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        other => Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("expected true|false, got {other:?}"),
+            at: span,
+        }),
+    }
+}
+
+fn parse_f64_scalar(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<f64, MjcfError> {
+    let v = raw.trim().parse::<f64>().map_err(|_| MjcfError::InvalidValue {
+        element: element.to_string(),
+        attribute: attr.to_string(),
+        detail: format!("expected finite float, got {raw:?}"),
+        at: span,
+    })?;
+    if !v.is_finite() {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("non-finite float {raw:?} refused"),
+            at: span,
+        });
+    }
+    Ok(v)
+}
+
+fn parse_nonneg_f64(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<f64, MjcfError> {
+    let v = parse_f64_scalar(element, attr, raw, span)?;
+    if v < 0.0 {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("expected non-negative float, got {v}"),
+            at: span,
+        });
+    }
+    Ok(v)
+}
+
+fn parse_f64_exact<const N: usize>(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<[f64; N], MjcfError> {
+    let mut out = [0.0_f64; N];
+    let mut n = 0usize;
+    for tok in raw.split_whitespace() {
+        if n >= N {
+            return Err(MjcfError::InvalidValue {
+                element: element.to_string(),
+                attribute: attr.to_string(),
+                detail: format!("expected exactly {N} floats in {raw:?}"),
+                at: span,
+            });
+        }
+        out[n] = parse_f64_scalar(element, attr, tok, span)?;
+        n += 1;
+    }
+    if n != N {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("expected exactly {N} floats, got {n} in {raw:?}"),
+            at: span,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_f64_vec(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<Vec<f64>, MjcfError> {
+    let mut out = Vec::new();
+    for tok in raw.split_whitespace() {
+        out.push(parse_f64_scalar(element, attr, tok, span)?);
+    }
+    Ok(out)
+}
+
+fn parse_i32_scalar(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<i32, MjcfError> {
+    raw.trim().parse::<i32>().map_err(|_| MjcfError::InvalidValue {
+        element: element.to_string(),
+        attribute: attr.to_string(),
+        detail: format!("expected integer, got {raw:?}"),
+        at: span,
+    })
+}
+
+fn parse_i32_exact<const N: usize>(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<[i32; N], MjcfError> {
+    let mut out = [0_i32; N];
+    let mut n = 0usize;
+    for tok in raw.split_whitespace() {
+        if n >= N {
+            return Err(MjcfError::InvalidValue {
+                element: element.to_string(),
+                attribute: attr.to_string(),
+                detail: format!("expected {N} integers in {raw:?}"),
+                at: span,
+            });
+        }
+        out[n] = parse_i32_scalar(element, attr, tok, span)?;
+        n += 1;
+    }
+    if n != N {
+        return Err(MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("expected {N} integers, got {n} in {raw:?}"),
+            at: span,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_u32_scalar(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<u32, MjcfError> {
+    raw.trim().parse::<u32>().map_err(|_| MjcfError::InvalidValue {
+        element: element.to_string(),
+        attribute: attr.to_string(),
+        detail: format!("expected non-negative integer, got {raw:?}"),
+        at: span,
+    })
+}
+
+fn parse_u32_vec(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<Vec<u32>, MjcfError> {
+    let mut out = Vec::new();
+    for tok in raw.split_whitespace() {
+        out.push(parse_u32_scalar(element, attr, tok, span)?);
+    }
+    Ok(out)
+}
+
+fn parse_usize_scalar(
+    element: &str,
+    attr: &str,
+    raw: &str,
+    span: XmlSpan,
+) -> Result<usize, MjcfError> {
+    raw.trim()
+        .parse::<usize>()
+        .map_err(|_| MjcfError::InvalidValue {
+            element: element.to_string(),
+            attribute: attr.to_string(),
+            detail: format!("expected non-negative integer, got {raw:?}"),
+            at: span,
+        })
+}
+
+fn file_stem(rel: &str) -> String {
+    let base = rel.rsplit('/').next().unwrap_or(rel);
+    match base.rfind('.') {
+        Some(idx) if idx > 0 => base[..idx].to_string(),
+        _ => base.to_string(),
+    }
+}

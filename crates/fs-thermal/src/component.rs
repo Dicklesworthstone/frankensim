@@ -140,7 +140,7 @@
 
 use core::fmt;
 use core::num::NonZeroUsize;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -568,6 +568,9 @@ pub struct ThermalTimeline<'a> {
     /// Set by [`Self::restoring`]: a simulation on the timeline whose states
     /// this one saves and resumes.
     restores: Option<TimelineState<'a>>,
+    /// Reusable per-port remaining-energy buffer for the allocation-free
+    /// explicit adiabatic fast path.
+    remaining_scratch: RefCell<Vec<f64>>,
 }
 
 impl<'a> ThermalTimeline<'a> {
@@ -608,6 +611,7 @@ impl<'a> ThermalTimeline<'a> {
             ports,
             laws: PhantomData,
             restores: None,
+            remaining_scratch: RefCell::new(Vec::new()),
         })
     }
 
@@ -945,6 +949,16 @@ impl<'a> Component for ThermalTimeline<'a> {
         // from the start state's capacities and conductances, not from the
         // heat delivered, so no rates are needed and no trial step is taken.
         let target_s = state.simulation.time_s() + proposed_s;
+        if let Some(fast) = state
+            .simulation
+            .explicit_adiabatic_dt_bound(target_s, self.config)
+        {
+            return match fast {
+                Ok(0.0) => Ok(proposed_s),
+                Ok(bound_s) => Ok(proposed_s.min(bound_s)),
+                Err(error) => Err(error.into()),
+            };
+        }
         let probe = Held::new(BTreeMap::new(), target_s, true);
         let outcome =
             state
@@ -996,16 +1010,72 @@ impl<'a> Component for ThermalTimeline<'a> {
         if !(dt_s > 0.0 && target_s > start_s && target_s.is_finite()) {
             return Err(TimelineRefusal::Interval { dt_s });
         }
-        // The energy the kernel books for each port, for the owner to store.
-        let mut energy_j = BTreeMap::new();
         let (mut delivered_j, mut delivered_terms_j) = (0.0_f64, 0.0_f64);
-        for (cell, &rate_w) in self.cells.iter().zip(inputs) {
+        for &rate_w in &inputs[..self.cells.len()] {
             if !rate_w.is_finite() {
                 return Err(TimelineRefusal::Input { value: rate_w });
             }
-            energy_j.insert(*cell, dt_s * rate_w);
             delivered_j += dt_s * rate_w;
             delivered_terms_j += (dt_s * rate_w).abs();
+        }
+        if matches!(self.driver, Driver::Explicit) {
+            let mut remaining = self.remaining_scratch.borrow_mut();
+            if let Some(fast) = old.simulation.advance_explicit_adiabatic_into(
+                &mut new.simulation,
+                target_s,
+                dt_s,
+                &self.cells,
+                &inputs[..self.cells.len()],
+                &mut remaining,
+                self.config,
+                || cx.checkpoint().map_err(|_| DepositionError::Cancelled),
+            ) {
+                drop(remaining);
+                let (audit, took_j, took_terms_j) = fast?;
+                for (port, cell) in self.cells.iter().enumerate() {
+                    let after_k = new.simulation.temperature_k(*cell)?;
+                    outputs[port] = if self.end_temperatures {
+                        after_k
+                    } else {
+                        0.5 * (old.simulation.temperature_k(*cell)? + after_k)
+                    };
+                }
+                let signals = self.cells.len() + usize::from(self.environment);
+                for (port, cell) in self.published.iter().enumerate() {
+                    outputs[signals + port] = old.simulation.temperature_k(*cell)?;
+                }
+                let environment_j = 0.0_f64;
+                let booked_j = if self.environment {
+                    outputs[self.cells.len()] = 0.0;
+                    delivered_j
+                } else {
+                    delivered_j
+                };
+                let scale_j = delivered_terms_j
+                    + took_terms_j
+                    + environment_j.abs()
+                    + audit.external_heat_j.abs()
+                    + stored_terms_j(&old.simulation)
+                    + stored_terms_j(&new.simulation)
+                    + audit.stored_energy_change_j.abs()
+                    + audit.residual_j.abs();
+                #[allow(clippy::cast_precision_loss)]
+                let units = 64.0 + 2.0 * new.simulation.cells().len() as f64;
+                return Ok(Proposal::Step(Receipt {
+                    stored_change_j: audit.stored_energy_change_j,
+                    dissipated_j: 0.0,
+                    numerical_loss_j: booked_j - audit.stored_energy_change_j,
+                    entropy_generated_j_per_k: 0.0,
+                    energy_tolerance_j: units * f64::EPSILON * scale_j + f64::MIN_POSITIVE,
+                    residual: 0.0,
+                    tolerance: 0.0,
+                }));
+            }
+        }
+        // The energy the kernel books for each port, for the owner to store.
+        let mut energy_j = BTreeMap::new();
+        for (cell, &rate_w) in self.cells.iter().zip(inputs) {
+            energy_j.insert(*cell, dt_s * rate_w);
         }
         let observer = Held::new(energy_j, target_s, false);
         let Some(Advanced {
@@ -1207,6 +1277,7 @@ impl<'a> Component for ThermalTimeline<'a> {
             // No data.
             laws: _,
             restores,
+            remaining_scratch: _,
         } = self;
         let StepConfig {
             max_dt_s,

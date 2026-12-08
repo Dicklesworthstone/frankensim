@@ -32,11 +32,19 @@
 //! energy. Both take a body torque on an opt-in `torque<i>` port, with the
 //! same meaning as the `torque` port here.
 
+/// Articulated multi-body tree behind the Component v1 contract.
+pub mod articulated;
+/// Rotational gear-mesh, backlash, and dry-clutch mechanism Components.
+pub mod mechanisms;
 /// A damped rigid-body network behind the Component contract.
 pub mod network;
 /// A rigid-body network with Maxwell memory behind the Component contract.
 pub mod relaxation;
 pub(crate) mod snapshot;
+
+pub use articulated::{
+    ArticulatedTreeComponent, ArticulatedTreeConfig, ArticulatedTreeError, ArticulatedTreeState,
+};
 
 use core::num::NonZeroUsize;
 
@@ -195,16 +203,29 @@ impl TorquePort {
 /// body, at the head of the inputs) and the body torque of its torque port,
 /// if it has one.
 pub(crate) fn held_wrenches(bodies: usize, torques: &[TorquePort], inputs: &[f64]) -> Vec<Wrench> {
-    let mut wrenches: Vec<Wrench> = (0..bodies)
-        .map(|body| Wrench {
+    let mut wrenches = Vec::with_capacity(bodies);
+    held_wrenches_into(bodies, torques, inputs, &mut wrenches);
+    wrenches
+}
+
+/// Allocation-free variant of [`held_wrenches`] writing into caller-owned
+/// scratch storage.
+pub(crate) fn held_wrenches_into(
+    bodies: usize,
+    torques: &[TorquePort],
+    inputs: &[f64],
+    wrenches: &mut Vec<Wrench>,
+) {
+    wrenches.clear();
+    for body in 0..bodies {
+        wrenches.push(Wrench {
             force_world: Vec3::new(inputs[3 * body], inputs[3 * body + 1], inputs[3 * body + 2]),
             torque_body: Vec3::ZERO,
-        })
-        .collect();
+        });
+    }
     for port in torques {
         wrenches[port.body].torque_body = port.held(inputs);
     }
-    wrenches
 }
 
 /// The bodies of a network where their drift begins, and what the drift is

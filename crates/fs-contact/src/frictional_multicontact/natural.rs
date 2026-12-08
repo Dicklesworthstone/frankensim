@@ -18,18 +18,442 @@
 //!
 //! For PSD contact mobility, a cached numerical range inverse of this exact
 //! Jacobian keeps Newton corrections out of its unresolved impulse gauge.
-//! Generic SVD stays in fs-la. This is only a RIGHT preconditioner: the original
-//! Jacobian, residual and all physical gates remain unchanged. A discarded
-//! linear direction cannot be hidden from FGMRES's true residual check. The
-//! fixed 63-row cap bounds factorization work between cancellation polls.
+//! Generic SVD stays in fs-la for small systems (`<= 63` rows); larger PSD
+//! islands use a cancellable in-place complete orthogonal decomposition
+//! (column-pivoted Householder QR + right Householder reduction, Golub & Van
+//! Loan `dgeqp3`/`dtzrzf`) inside recycled heap buffers. This is only a RIGHT
+//! preconditioner: the original Jacobian, residual and all physical gates
+//! remain unchanged. A discarded linear direction cannot be hidden from
+//! FGMRES's true residual check.
 
-use super::FrictionalContactError as E;
+use super::{DEFAULT_RANGE_VARIABLES, FrictionalContactError as E};
 use crate::multicontact::add_product;
 use fs_math::dd::Dd;
 use fs_math::eft::{two_prod, two_sum};
 use fs_solver::NonlinearProblem;
 use fs_solver::orthant::active_set::{PreparedSpdMatrix, SpdOrthantError};
 use std::cell::{Cell, RefCell};
+
+/// Reusable in-place complete orthogonal decomposition `A * P = Q_1 [T, 0] Z^T`
+/// for row-major `m x n` (`m >= n`) matrices.
+///
+/// Computes exact minimum-2-norm least-squares solutions `A^+ b` in `O(m n r)`
+/// deterministic floating-point operations without iterative sweeps or
+/// condition-number squaring.
+pub(super) struct CompleteOrthogonal {
+    rows: usize,
+    cols: usize,
+    rank: usize,
+    cutoff: f64,
+    data: Vec<f64>,
+    left_beta: Vec<f64>,
+    right_beta: Vec<f64>,
+    perm: Vec<usize>,
+}
+
+fn scaled_col_norm_sq(data: &[f64], rows: usize, cols: usize, start_row: usize, col: usize) -> f64 {
+    let mut max_abs = 0.0_f64;
+    for i in start_row..rows {
+        max_abs = max_abs.max(data[i * cols + col].abs());
+    }
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+    if !max_abs.is_finite() {
+        return f64::INFINITY;
+    }
+    let mut sum = 0.0_f64;
+    for i in start_row..rows {
+        let s = data[i * cols + col] / max_abs;
+        sum += s * s;
+    }
+    let norm = max_abs * sum.sqrt();
+    norm * norm
+}
+
+fn scaled_col_norm(data: &[f64], rows: usize, cols: usize, start_row: usize, col: usize) -> f64 {
+    let mut max_abs = 0.0_f64;
+    for i in start_row..rows {
+        max_abs = max_abs.max(data[i * cols + col].abs());
+    }
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+    if !max_abs.is_finite() {
+        return f64::INFINITY;
+    }
+    let mut sum = 0.0_f64;
+    for i in start_row..rows {
+        let s = data[i * cols + col] / max_abs;
+        sum += s * s;
+    }
+    max_abs * sum.sqrt()
+}
+
+impl CompleteOrthogonal {
+    /// Factorize `data` (row-major `rows x cols`, `rows >= cols`) in place.
+    /// `poll` returns `true` while execution may continue, `false` when cancelled.
+    pub(super) fn factorize(
+        mut data: Vec<f64>,
+        rows: usize,
+        cols: usize,
+        mut poll: impl FnMut() -> bool,
+    ) -> Result<Self, E> {
+        if rows < cols || data.len() != rows * cols {
+            return Err(E::Invalid("complete orthogonal matrix shape"));
+        }
+        if !poll() {
+            return Err(E::Cancelled);
+        }
+        let mut perm: Vec<usize> = (0..cols).collect();
+        if rows == 0 || cols == 0 {
+            return Ok(Self {
+                rows,
+                cols,
+                rank: 0,
+                cutoff: 0.0,
+                data,
+                left_beta: Vec::new(),
+                right_beta: Vec::new(),
+                perm,
+            });
+        }
+        let mut col_norms_sq = vec![0.0_f64; cols];
+        for j in 0..cols {
+            let n2 = scaled_col_norm_sq(&data, rows, cols, 0, j);
+            if !n2.is_finite() {
+                return Err(E::NonFinite);
+            }
+            col_norms_sq[j] = n2;
+        }
+        let mut orig_norms_sq = col_norms_sq.clone();
+        let mut left_beta = Vec::with_capacity(cols);
+        let mut dot = vec![0.0_f64; cols];
+        let mut cutoff = 0.0_f64;
+        let mut rank = 0usize;
+
+        for k in 0..cols {
+            if !poll() {
+                return Err(E::Cancelled);
+            }
+            let mut pivot = k;
+            let mut best = col_norms_sq[k];
+            for (j, &n2) in col_norms_sq.iter().enumerate().skip(k + 1) {
+                if n2 > best {
+                    best = n2;
+                    pivot = j;
+                }
+            }
+            if !best.is_finite() {
+                return Err(E::NonFinite);
+            }
+            let pivot_est = best.sqrt();
+            if k == 0 {
+                if pivot_est == 0.0 {
+                    break;
+                }
+                cutoff = 128.0 * f64::EPSILON * (rows as f64) * pivot_est;
+                if !cutoff.is_finite() {
+                    return Err(E::NonFinite);
+                }
+            }
+            if pivot_est <= cutoff {
+                // Recompute exact norms of remaining columns before declaring
+                // rank drop in case downdates underestimated a small column.
+                pivot = k;
+                best = 0.0;
+                for j in k..cols {
+                    let exact = scaled_col_norm(&data, rows, cols, k, j);
+                    if !exact.is_finite() {
+                        return Err(E::NonFinite);
+                    }
+                    col_norms_sq[j] = exact * exact;
+                    orig_norms_sq[j] = col_norms_sq[j];
+                    if exact > best {
+                        best = exact;
+                        pivot = j;
+                    }
+                }
+                if best <= cutoff {
+                    break;
+                }
+            }
+            if pivot != k {
+                for i in 0..rows {
+                    data.swap(i * cols + k, i * cols + pivot);
+                }
+                perm.swap(k, pivot);
+                col_norms_sq.swap(k, pivot);
+                orig_norms_sq.swap(k, pivot);
+            }
+            let norm = scaled_col_norm(&data, rows, cols, k, k);
+            if !norm.is_finite() {
+                return Err(E::NonFinite);
+            }
+            if k == 0 {
+                cutoff = 128.0 * f64::EPSILON * (rows as f64) * norm;
+                if !cutoff.is_finite() {
+                    return Err(E::NonFinite);
+                }
+            }
+            if norm <= cutoff {
+                break;
+            }
+            let x0 = data[k * cols + k];
+            let (alpha, beta) = if k + 1 == rows {
+                // Single-element trailing column has no subdiagonal entries to
+                // eliminate; keep H_k = I (beta = 0) and preserve x0's sign.
+                (x0, 0.0)
+            } else {
+                let alpha = if x0 >= 0.0 { -norm } else { norm };
+                let v0 = x0 - alpha;
+                if v0 == 0.0 {
+                    (x0, 0.0)
+                } else {
+                    let mut v_sq = 1.0_f64;
+                    for i in (k + 1)..rows {
+                        let vi = data[i * cols + k] / v0;
+                        if !vi.is_finite() {
+                            return Err(E::NonFinite);
+                        }
+                        data[i * cols + k] = vi;
+                        v_sq += vi * vi;
+                    }
+                    let b = 2.0 / v_sq;
+                    if !b.is_finite() {
+                        return Err(E::NonFinite);
+                    }
+                    (alpha, b)
+                }
+            };
+            data[k * cols + k] = alpha;
+            left_beta.push(beta);
+
+            let trailing = cols - (k + 1);
+            if beta != 0.0 && trailing > 0 {
+                let dot_slice = &mut dot[..trailing];
+                dot_slice.copy_from_slice(&data[k * cols + k + 1..(k + 1) * cols]);
+                for i in (k + 1)..rows {
+                    let row = &data[i * cols..(i + 1) * cols];
+                    let vi = row[k];
+                    if vi != 0.0 {
+                        for (d_slot, &val) in dot_slice.iter_mut().zip(&row[k + 1..cols]) {
+                            *d_slot += vi * val;
+                        }
+                    }
+                }
+                for (d_slot, top) in dot_slice
+                    .iter_mut()
+                    .zip(&mut data[k * cols + k + 1..(k + 1) * cols])
+                {
+                    *d_slot *= beta;
+                    *top -= *d_slot;
+                }
+                for i in (k + 1)..rows {
+                    let row = &mut data[i * cols..(i + 1) * cols];
+                    let vi = row[k];
+                    if vi != 0.0 {
+                        for (val, &d_val) in row[k + 1..cols].iter_mut().zip(dot_slice.iter()) {
+                            *val -= vi * d_val;
+                        }
+                    }
+                }
+            }
+            for j in (k + 1)..cols {
+                let r_kj = data[k * cols + j];
+                if !r_kj.is_finite() {
+                    return Err(E::NonFinite);
+                }
+                let updated = col_norms_sq[j] - r_kj * r_kj;
+                if !updated.is_finite() || updated <= 1.0e-4 * orig_norms_sq[j] {
+                    let exact = scaled_col_norm(&data, rows, cols, k + 1, j);
+                    if !exact.is_finite() {
+                        return Err(E::NonFinite);
+                    }
+                    col_norms_sq[j] = exact * exact;
+                    orig_norms_sq[j] = col_norms_sq[j];
+                } else {
+                    col_norms_sq[j] = updated;
+                }
+            }
+            rank = k + 1;
+        }
+
+        // Right Householder reduction (dtzrzf): R_1 * Z_{rank-1} * ... * Z_0 = [T, 0]
+        // preserving upper-triangular T in data[0..rank, 0..rank].
+        let mut right_beta = Vec::new();
+        if rank > 0 && rank < cols {
+            right_beta.resize(rank, 0.0);
+            for i in (0..rank).rev() {
+                if !poll() {
+                    return Err(E::Cancelled);
+                }
+                let row_start = i * cols;
+                let mut tail_max = 0.0_f64;
+                for j in rank..cols {
+                    tail_max = tail_max.max(data[row_start + j].abs());
+                }
+                if tail_max == 0.0 {
+                    continue;
+                }
+                let x0 = data[row_start + i];
+                let s_max = x0.abs().max(tail_max);
+                if !s_max.is_finite() {
+                    return Err(E::NonFinite);
+                }
+                let mut sum = (x0 / s_max) * (x0 / s_max);
+                for j in rank..cols {
+                    let s = data[row_start + j] / s_max;
+                    sum += s * s;
+                }
+                let norm = s_max * sum.sqrt();
+                let alpha = if x0 >= 0.0 { -norm } else { norm };
+                let v0 = x0 - alpha;
+                let mut v_sq = 1.0_f64;
+                for j in rank..cols {
+                    let vj = data[row_start + j] / v0;
+                    if !vj.is_finite() {
+                        return Err(E::NonFinite);
+                    }
+                    data[row_start + j] = vj;
+                    v_sq += vj * vj;
+                }
+                let beta = 2.0 / v_sq;
+                if !alpha.is_finite() || !beta.is_finite() {
+                    return Err(E::NonFinite);
+                }
+                data[row_start + i] = alpha;
+                right_beta[i] = beta;
+
+                for p in 0..i {
+                    let (before_i, from_i) = data.split_at_mut(row_start);
+                    let p_row = &mut before_i[p * cols..(p + 1) * cols];
+                    let i_tail = &from_i[rank..cols];
+                    let mut inner = p_row[i];
+                    for (&pv, &iv) in p_row[rank..cols].iter().zip(i_tail) {
+                        inner += pv * iv;
+                    }
+                    let tau = beta * inner;
+                    p_row[i] -= tau;
+                    for (pv, &iv) in p_row[rank..cols].iter_mut().zip(i_tail) {
+                        *pv -= tau * iv;
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            rows,
+            cols,
+            rank,
+            cutoff,
+            data,
+            left_beta,
+            right_beta,
+            perm,
+        })
+    }
+
+    /// Compute `output = (scale * A)^+ rhs` into caller-supplied buffers.
+    pub(super) fn solve_into(
+        &self,
+        rhs: &[f64],
+        scale: f64,
+        output: &mut [f64],
+        work_y: &mut Vec<f64>,
+        work_w: &mut Vec<f64>,
+        mut poll: impl FnMut() -> bool,
+    ) -> Result<(), E> {
+        if rhs.len() != self.rows || output.len() != self.cols || !scale.is_finite() || scale <= 0.0
+        {
+            return Err(E::Invalid("complete orthogonal solve shape"));
+        }
+        if self.rank == 0 {
+            output.fill(0.0);
+            return Ok(());
+        }
+        work_y.clear();
+        work_y.reserve(self.rows.saturating_sub(work_y.capacity()));
+        for &r in rhs {
+            let v = r / scale;
+            if !v.is_finite() {
+                return Err(E::NonFinite);
+            }
+            work_y.push(v);
+        }
+        // Apply Q_1^T = H_{rank-1} ... H_0.
+        for (k, &beta) in self.left_beta.iter().enumerate() {
+            if !poll() {
+                return Err(E::Cancelled);
+            }
+            if beta == 0.0 {
+                continue;
+            }
+            let mut inner = work_y[k];
+            for i in (k + 1)..self.rows {
+                inner += self.data[i * self.cols + k] * work_y[i];
+            }
+            let tau = beta * inner;
+            work_y[k] -= tau;
+            for i in (k + 1)..self.rows {
+                work_y[i] -= tau * self.data[i * self.cols + k];
+            }
+        }
+        // Back-substitute T * u = y[0..rank].
+        work_w.clear();
+        work_w.resize(self.cols, 0.0);
+        for i in (0..self.rank).rev() {
+            let row = &self.data[i * self.cols..(i + 1) * self.cols];
+            let mut sum = work_y[i];
+            for j in (i + 1)..self.rank {
+                sum -= row[j] * work_w[j];
+            }
+            let diag = row[i];
+            if !diag.is_finite() || diag.abs() <= self.cutoff {
+                work_w[i] = 0.0;
+            } else {
+                let val = sum / diag;
+                if !val.is_finite() {
+                    return Err(E::NonFinite);
+                }
+                work_w[i] = val;
+            }
+        }
+        // Apply Z = Z_{rank-1} ... Z_0 to [u; 0].
+        if !self.right_beta.is_empty() {
+            for (i, &beta) in self.right_beta.iter().enumerate() {
+                if !poll() {
+                    return Err(E::Cancelled);
+                }
+                if beta == 0.0 {
+                    continue;
+                }
+                let tail = &self.data[i * self.cols + self.rank..(i + 1) * self.cols];
+                let mut inner = work_w[i];
+                for (&wv, &tv) in work_w[self.rank..self.cols].iter().zip(tail) {
+                    inner += wv * tv;
+                }
+                let tau = beta * inner;
+                work_w[i] -= tau;
+                for (wv, &tv) in work_w[self.rank..self.cols].iter_mut().zip(tail) {
+                    *wv -= tau * tv;
+                }
+            }
+        }
+        for (j, &orig) in self.perm.iter().enumerate() {
+            let val = work_w[j];
+            if !val.is_finite() {
+                return Err(E::NonFinite);
+            }
+            output[orig] = val;
+        }
+        Ok(())
+    }
+
+    pub(super) fn into_buffer(self) -> Vec<f64> {
+        self.data
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Preconditioner<'a> {
@@ -50,10 +474,23 @@ struct Linearization {
     inverse: Option<RangeInverse>,
 }
 
-struct RangeInverse {
-    scale: f64,
-    factor: fs_la::factor::Svd,
-    cutoff: f64,
+enum RangeInverse {
+    Svd {
+        scale: f64,
+        factor: fs_la::factor::Svd,
+        cutoff: f64,
+    },
+    Cod {
+        scale: f64,
+        factor: CompleteOrthogonal,
+    },
+}
+
+struct WorkBuffers {
+    rhs: Vec<f64>,
+    cod_matrix: Vec<f64>,
+    cod_y: Vec<f64>,
+    cod_w: Vec<f64>,
 }
 
 pub(super) struct NaturalMap<'a, C> {
@@ -69,6 +506,7 @@ pub(super) struct NaturalMap<'a, C> {
     failed: Cell<bool>,
     failure: RefCell<Option<E>>,
     cached: RefCell<Option<Linearization>>,
+    work: RefCell<WorkBuffers>,
 }
 
 impl<'a, C: Fn() -> bool> NaturalMap<'a, C> {
@@ -97,6 +535,12 @@ impl<'a, C: Fn() -> bool> NaturalMap<'a, C> {
             failed: Cell::new(false),
             failure: RefCell::new(None),
             cached: RefCell::new(None),
+            work: RefCell::new(WorkBuffers {
+                rhs: Vec::new(),
+                cod_matrix: Vec::new(),
+                cod_y: Vec::new(),
+                cod_w: Vec::new(),
+            }),
         }
     }
 
@@ -239,12 +683,26 @@ impl<'a, C: Fn() -> bool> NaturalMap<'a, C> {
             self.fail(E::NonFinite);
             return false;
         }
-        *self.cached.borrow_mut() = Some(Linearization {
-            point: point.to_vec(),
-            residual,
-            blocks,
-            inverse: None,
-        });
+        let mut prev_inverse = None;
+        let mut slot = self.cached.borrow_mut();
+        if let Some(existing) = slot.as_mut() {
+            prev_inverse = existing.inverse.take();
+            existing.point.clear();
+            existing.point.extend_from_slice(point);
+            existing.residual = residual;
+            existing.blocks = blocks;
+        } else {
+            *slot = Some(Linearization {
+                point: point.to_vec(),
+                residual,
+                blocks,
+                inverse: None,
+            });
+        }
+        drop(slot);
+        if let Some(RangeInverse::Cod { factor, .. }) = prev_inverse {
+            self.work.borrow_mut().cod_matrix = factor.into_buffer();
+        }
         true
     }
 
@@ -253,31 +711,37 @@ impl<'a, C: Fn() -> bool> NaturalMap<'a, C> {
             return true;
         }
         let d = point.len();
-        let mut jacobian = vec![0.0; d * d];
+        let mut jacobian = core::mem::take(&mut self.work.borrow_mut().cod_matrix);
+        jacobian.clear();
+        jacobian.resize(d * d, 0.0);
         {
             let cached = self.cached.borrow();
             for (k, block) in cached.as_ref().unwrap().blocks.iter().enumerate() {
                 if !self.poll() {
+                    self.work.borrow_mut().cod_matrix = jacobian;
                     return false;
                 }
                 let a = 3 * k;
                 for i in 0..3 {
-                    for j in 0..d {
-                        let mut value = if (a..a + 3).contains(&j) {
-                            block.direct[i][j - a]
-                        } else {
-                            0.0
-                        };
-                        for b in 0..3 {
-                            value += block.velocity[i][b] * self.matrix[(a + b) * d + j];
+                    let jac_row = &mut jacobian[(a + i) * d..(a + i + 1) * d];
+                    for b in 0..3 {
+                        let coeff = block.velocity[i][b];
+                        if coeff != 0.0 {
+                            let m_row = &self.matrix[(a + b) * d..(a + b + 1) * d];
+                            for (dst, &mv) in jac_row.iter_mut().zip(m_row) {
+                                *dst += coeff * mv;
+                            }
                         }
-                        jacobian[(a + i) * d + j] = value;
+                    }
+                    for c in 0..3 {
+                        jac_row[a + c] += block.direct[i][c];
                     }
                 }
             }
         }
         let scale = jacobian.iter().map(|v| v.abs()).fold(0.0, f64::max);
         if !scale.is_finite() || scale <= 0.0 || jacobian.iter().any(|v| !v.is_finite()) {
+            self.work.borrow_mut().cod_matrix = jacobian;
             self.fail(E::NonFinite);
             return false;
         }
@@ -285,31 +749,44 @@ impl<'a, C: Fn() -> bool> NaturalMap<'a, C> {
             *value /= scale;
         }
         if !self.poll() {
+            self.work.borrow_mut().cod_matrix = jacobian;
             return false;
         }
-        let factor = fs_la::factor::svd_jacobi(&jacobian, d, d);
-        if !self.poll() {
-            return false;
-        }
-        if factor
-            .u
-            .iter()
-            .chain(&factor.v)
-            .chain(&factor.sigma)
-            .any(|v| !v.is_finite())
-        {
-            self.fail(E::NonFinite);
-            return false;
-        }
-        // Numerical linear-solve rank only; this is not a contact-rank claim or
-        // a compliance. Any omitted RHS component still faces the unchanged
-        // outer Krylov residual test and the original nonlinear/physical gates.
-        let cutoff = 128.0 * f64::EPSILON * d as f64 * factor.sigma[0];
-        self.cached.borrow_mut().as_mut().unwrap().inverse = Some(RangeInverse {
-            scale,
-            factor,
-            cutoff,
-        });
+        let inverse = if d <= DEFAULT_RANGE_VARIABLES {
+            let factor = fs_la::factor::svd_jacobi(&jacobian, d, d);
+            self.work.borrow_mut().cod_matrix = jacobian;
+            if !self.poll() {
+                return false;
+            }
+            if factor
+                .u
+                .iter()
+                .chain(&factor.v)
+                .chain(&factor.sigma)
+                .any(|v| !v.is_finite())
+            {
+                self.fail(E::NonFinite);
+                return false;
+            }
+            // Numerical linear-solve rank only; this is not a contact-rank claim or
+            // a compliance. Any omitted RHS component still faces the unchanged
+            // outer Krylov residual test and the original nonlinear/physical gates.
+            let cutoff = 128.0 * f64::EPSILON * d as f64 * factor.sigma[0];
+            RangeInverse::Svd {
+                scale,
+                factor,
+                cutoff,
+            }
+        } else {
+            match CompleteOrthogonal::factorize(jacobian, d, d, || self.poll()) {
+                Ok(factor) => RangeInverse::Cod { scale, factor },
+                Err(error) => {
+                    self.fail(error);
+                    return false;
+                }
+            }
+        };
+        self.cached.borrow_mut().as_mut().unwrap().inverse = Some(inverse);
         true
     }
 }
@@ -416,16 +893,19 @@ impl<C: Fn() -> bool> NonlinearProblem for NaturalMap<'_, C> {
                     output.copy_from_slice(residual);
                     return;
                 }
-                let rhs: Vec<_> = residual
-                    .iter()
-                    .zip(self.steps)
-                    .map(|(r, s)| r / s)
-                    .collect();
-                if rhs.iter().any(|v| !v.is_finite()) {
+                let mut work = self.work.borrow_mut();
+                work.rhs.clear();
+                work.rhs.extend(
+                    residual
+                        .iter()
+                        .zip(self.steps)
+                        .map(|(r, s)| r / s),
+                );
+                if work.rhs.iter().any(|v| !v.is_finite()) {
                     self.fail(E::NonFinite);
                     return;
                 }
-                match factor.solve(&rhs, || !self.poll()) {
+                match factor.solve(&work.rhs, || !self.poll()) {
                     Ok(solved) => output.copy_from_slice(&solved),
                     Err(SpdOrthantError::Cancelled) => self.fail(E::Cancelled),
                     Err(SpdOrthantError::NonFinite) => self.fail(E::NonFinite),
@@ -441,23 +921,42 @@ impl<C: Fn() -> bool> NonlinearProblem for NaturalMap<'_, C> {
         let cached = self.cached.borrow();
         let inverse = cached.as_ref().unwrap().inverse.as_ref().unwrap();
         let d = point.len();
-        output.fill(0.0);
-        for k in 0..d {
-            if !self.poll() {
-                output.fill(f64::NAN);
-                return;
+        match inverse {
+            RangeInverse::Svd {
+                scale,
+                factor,
+                cutoff,
+            } => {
+                output.fill(0.0);
+                for k in 0..d {
+                    if !self.poll() {
+                        output.fill(f64::NAN);
+                        return;
+                    }
+                    let sigma = factor.sigma[k];
+                    if sigma <= *cutoff {
+                        continue;
+                    }
+                    let mut coefficient = 0.0;
+                    for (i, &r) in residual.iter().enumerate() {
+                        coefficient += factor.u[i * d + k] * (r / *scale);
+                    }
+                    coefficient /= sigma;
+                    for (i, value) in output.iter_mut().enumerate() {
+                        *value += factor.v[i * d + k] * coefficient;
+                    }
+                }
             }
-            let sigma = inverse.factor.sigma[k];
-            if sigma <= inverse.cutoff {
-                continue;
-            }
-            let mut coefficient = 0.0;
-            for (i, &r) in residual.iter().enumerate() {
-                coefficient += inverse.factor.u[i * d + k] * (r / inverse.scale);
-            }
-            coefficient /= sigma;
-            for (i, value) in output.iter_mut().enumerate() {
-                *value += inverse.factor.v[i * d + k] * coefficient;
+            RangeInverse::Cod { scale, factor } => {
+                let mut work = self.work.borrow_mut();
+                let WorkBuffers { cod_y, cod_w, .. } = &mut *work;
+                if let Err(error) =
+                    factor.solve_into(residual, *scale, output, cod_y, cod_w, || self.poll())
+                {
+                    self.fail(error);
+                    output.fill(f64::NAN);
+                    return;
+                }
             }
         }
         if output.iter().any(|v| !v.is_finite()) {
@@ -865,6 +1364,73 @@ mod tests {
             map.preconditioner_apply(&point, 0, 0, &rhs, &mut output);
             assert!(matches!(map.take_failure(), Some(E::Cancelled)));
             assert!(output.iter().all(|value| value.is_nan()));
+        }
+    }
+
+    #[test]
+    fn complete_orthogonal_matches_svd_minimum_norm_pseudoinverse() {
+        // Test full-rank square, rank-deficient square, rectangular rank-deficient, and zero.
+        let cases: Vec<(usize, usize, usize, Vec<f64>, Vec<f64>)> = vec![
+            (
+                3,
+                3,
+                3,
+                vec![2.0, -1.0, 0.5, 0.25, 3.0, -0.75, -0.5, 1.0, 2.5],
+                vec![1.2, -0.4, 2.7],
+            ),
+            (
+                4,
+                4,
+                2,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 2.0, 4.0, 6.0, 8.0, -1.0, 0.5, 2.0, 3.5, 0.0, 2.5, 5.0,
+                    7.5,
+                ],
+                vec![1.0, -0.5, 2.0, 0.75],
+            ),
+            (
+                6,
+                4,
+                2,
+                vec![
+                    1.0, 0.0, 1.0, 2.0, 0.0, 1.0, -1.0, 1.0, 1.0, 1.0, 0.0, 3.0, 2.0, -1.0, 3.0,
+                    3.0, -1.0, 2.0, -3.0, 0.0, 0.5, 0.5, 0.0, 1.5,
+                ],
+                vec![1.0, 2.0, -1.0, 0.5, 3.0, -0.25],
+            ),
+            (4, 4, 0, vec![0.0; 16], vec![1.0, 2.0, 3.0, 4.0]),
+        ];
+        let mut work_y = Vec::new();
+        let mut work_w = Vec::new();
+        for (rows, cols, expected_rank, a, rhs) in cases {
+            let scale = 2.5;
+            let cod = CompleteOrthogonal::factorize(a.clone(), rows, cols, || true).unwrap();
+            assert_eq!(cod.rank, expected_rank);
+            let mut got = vec![0.0; cols];
+            cod.solve_into(&rhs, scale, &mut got, &mut work_y, &mut work_w, || true)
+                .unwrap();
+
+            let svd = fs_la::factor::svd_jacobi(&a, rows, cols);
+            let cutoff = 128.0 * f64::EPSILON * rows as f64 * svd.sigma[0];
+            let mut want = vec![0.0; cols];
+            for k in 0..cols {
+                if svd.sigma[k] <= cutoff {
+                    continue;
+                }
+                let coeff = (0..rows)
+                    .map(|i| svd.u[i * cols + k] * (rhs[i] / scale))
+                    .sum::<f64>()
+                    / svd.sigma[k];
+                for j in 0..cols {
+                    want[j] += svd.v[j * cols + k] * coeff;
+                }
+            }
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g - w).abs() < 1e-13 * (1.0 + w.abs()),
+                    "rows={rows} cols={cols}: {g:.16e} != {w:.16e}"
+                );
+            }
         }
     }
 }
