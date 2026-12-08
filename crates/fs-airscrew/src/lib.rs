@@ -27,6 +27,7 @@ pub mod drive;
 pub mod dynamic_inflow;
 pub mod oblique;
 pub mod sections;
+pub mod slipstream;
 pub mod swirl;
 
 pub use fs_airfoil::Refusal as SectionRefusal;
