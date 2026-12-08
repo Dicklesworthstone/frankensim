@@ -900,6 +900,8 @@ mod tests {
     fn every_surface_edge_and_outward_component_is_required() {
         let gate = CancelGate::new_clock_free();
         let medium = Medium::air();
+        // Give the intact 20-panel control enough wavelength resolution to test topology.
+        let omega = medium.sound_speed / 0.12;
         let admit = |triangles: Vec<[[f64; 3]; 3]>| -> Result<ModalLoadingBake, ShellBemError> {
             let surface =
                 SpherePanels::from_triangles(triangles).map_err(ShellBemError::Geometry)?;
@@ -907,7 +909,7 @@ mod tests {
             surface_loading(
                 &surface,
                 &fields,
-                &[medium.sound_speed / 0.1],
+                &[omega],
                 medium,
                 source(),
                 &gate,
