@@ -1,0 +1,55 @@
+(assembly "rotor_spinup_bearing"
+  (version 1) (units "SI") (seed 0x52)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment earth-lab-air)
+  (time-plan :horizon 3.0s :dt 0.005s :sample-rate 200Hz)
+  ; Two-blade American basswood rotor (FPL-GTR-282, 12% moisture content) with
+  ; NACA 0012 sections (Sheldahl & Klimas 1981, SAND80-2114, Re in [1e4, 1e7])
+  ; mounted on a revolute spindle in an eccentric hydrodynamic journal bearing
+  ; lubricated by Shell Heat Transfer Oil S2 (May 2011 TDS) and driven by a
+  ; constant 1.0 N*m shaft torque (bead frankensim-rc-1109-root-3gc12.11.20.8).
+  ; Initial spin 45 rad/s places every blade station inside SAND80-2114 Re >= 1e4.
+  ; Air properties derive from earth-lab-air; no speed, thrust, or temperature
+  ; rise is prescribed.
+  (part "frame" :kind driven-body :geometry (box 0.08m 0.08m 0.08m)
+    :source "Stationary journal bearing housing reference frame (80x80x80 mm)"
+    :physics (mechanics) :fidelity lumped)
+  (part "rotor" :kind rigid-body
+    :geometry (rotor :radius 0.4m :hub-radius 0.08m :blades 2
+                     :chord ((0.2 0.055m) (0.6 0.070m) (1.0 0.045m))
+                     :twist ((0.2 18deg) (0.6 12deg) (1.0 8deg))
+                     :section "airfoil-naca0012-sheldahl-klimas-1981")
+    :material "basswood-american-fpl-gtr282" :query-at (moisture_content 0.12)
+    :physics (mechanics aerodynamics) :fidelity (one-d-field 8)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 45rad/s)))
+  (part "housing" :kind solid :geometry (box 0.03m 0.03m 0.01m)
+    :material "aluminum-pure-nbs-c447" :query-temp 293.15K
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 313.15K))
+  (joint "spindle" :kind revolute :parent root :child "rotor" :axis (0 0 1))
+  (interface "bearing" :kind shear-film :a "rotor" :b "frame"
+    :fluid "shell-heat-transfer-oil-s2-2011" :gap 0.0001m
+    :fluid-at (temperature 313.15K source-formulation-shell-s2-2011 1
+               phase-liquid 1 source-pressure-known 0 aged-oil 0)
+    :query-at (inner_radius 0.025m length 0.06m eccentricity_ratio 0.5))
+  (interface "bearing_heat" :kind heat-route :a "rotor" :b "housing" :fraction 1.0)
+  (source "drive" :part "rotor" :port "rotation" :history (constant 1.0N*m))
+  (probe "rotor_spin" :kind field-quantity :target "rotor"
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0) :sample-rate 200Hz)
+  (probe "rotor_thrust" :kind field-quantity :target "rotor"
+    :quantity "thrust" :dims (1 1 -2 0 0 0) :sample-rate 200Hz)
+  (probe "rotor_aero_torque" :kind field-quantity :target "rotor"
+    :quantity "aerodynamic-torque" :dims (2 1 -2 0 0 0) :sample-rate 200Hz)
+  (probe "rotor_inflow" :kind field-quantity :target "rotor"
+    :quantity "induced-velocity" :dims (1 0 -1 0 0 0) :sample-rate 200Hz)
+  (probe "housing_temp" :kind field-quantity :target "housing"
+    :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 200Hz)
+  ; Shell Heat Transfer Oil S2 TDS upper retained common validity knot (473.15 K).
+  (requirement "oil_temp_domain" :probe "housing_temp" :stat max :relation at-most :limit 473.15K)
+)

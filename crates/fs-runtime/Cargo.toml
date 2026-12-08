@@ -59,3 +59,11 @@ required-features = ["nuclear-slices"]
 [[test]]
 name = "fuel_pin_fe_centreline"
 required-features = ["nuclear-slices", "conduction-slices"]
+
+[[test]]
+name = "rotor_spinup_bearing"
+required-features = ["aero-slices"]
+
+[[test]]
+name = "glider_phugoid"
+required-features = ["aero-slices"]

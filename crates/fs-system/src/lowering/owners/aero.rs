@@ -70,11 +70,11 @@ use crate::elements::{Mass, Motion};
 use crate::lowering::{
     AREA_DIMS, CardStore, FidelityRungKind, GroupLoweringContext, GroupSelection, INERTIA_DIMS,
     LENGTH_DIMS, LoweredGroupOutput, LoweredJointOutput, LoweredPartOutput, LoweringError,
-    LoweringGraph, LoweringRegistry, MASS_DIMS, PartLoweringContext, PartLoweringKey,
+    LoweringGraph, LoweringRegistry, MASS_DIMS, Observed, PartLoweringContext, PartLoweringKey,
     ProvenanceRecorder, TEMPERATURE_DIMS, VELOCITY_DIMS, VOLUME_DIMS, geometry_generator_label,
     geometry_volume_m3,
 };
-use crate::{RouteTemperature, heat_sink};
+use crate::{RouteTemperature, System, heat_sink};
 
 /// Group name of the free-flight aerodynamic body lowering owner.
 pub const FLIGHT_BODY_GROUP: &str = "owners.aero.flight-body";
@@ -1138,6 +1138,21 @@ fn lower_flight_body(
 
     let rb_node = graph.add_with_tangent(&fuse.name, Some(fuse.entity), rb_comp, rb_state)?;
     let aero_node = graph.add_with_tangent(&aero_node_name, None, aero_comp, aero_state)?;
+    // Expose composite-body linear and angular velocity in world frame for CLI probes
+    // (`velocity-x|y|z`, `angular-velocity-x|y|z`), matching `owners::mbd::observe_bodies`.
+    let read_fuse = move |system: &System| {
+        let state = *system.state::<RigidBodyState>(rb_node)?;
+        let velocity = state.center_of_mass_velocity_world(mass_props).ok()?;
+        let omega_b = mass_props
+            .angular_velocity_body_checked(state.angular_momentum_body())
+            .ok()?;
+        let omega_w = state.pose().orientation().rotate_body_to_world(omega_b);
+        Some(Observed::Body {
+            velocity_m_s: [velocity.x, velocity.y, velocity.z],
+            angular_velocity_rad_s: [omega_w.x, omega_w.y, omega_w.z],
+        })
+    };
+    graph.observers.insert(fuse.entity, Box::new(read_fuse));
 
     let rb_force = graph.port(rb_node, "force")?;
     let rb_torque = graph.port(rb_node, "torque")?;
@@ -1506,6 +1521,17 @@ fn lower_rotor_part(
     graph.expose_port(part.entity, "rotation", shaft_p);
     graph.expose_port(part.entity, "mechanics", shaft_p);
     graph.expose_port(part.entity, "loads", rotor_loads);
+    graph.observers.insert(
+        part.entity,
+        Box::new(move |sys| {
+            let out = sys.last_output(rotor_loads);
+            (out.len() >= 3).then(|| crate::lowering::Observed::RotorLoads {
+                thrust_n: out[0],
+                torque_nm: out[1],
+                induced_velocity_m_s: out[2],
+            })
+        }),
+    );
     control::expose_signals(graph, part.entity, shaft_node);
 
     let (property_receipts, parameter_sources) = rec.finish();

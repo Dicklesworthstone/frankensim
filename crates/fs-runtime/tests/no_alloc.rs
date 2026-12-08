@@ -521,6 +521,33 @@ fn tracked_gallery_assemblies_allocate_zero_bytes_per_warm_step() {
             measured_steps: 20,
         });
     }
+    #[cfg(feature = "aero-slices")]
+    {
+        const BASSWOOD: &str =
+            "examples/assemblies/packs/basswood-american-fpl-gtr282.fsmcdpk";
+        const NACA0012: &str =
+            "examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk";
+        cases.push(GalleryCase {
+            name: "rotor_spinup_bearing",
+            fsim_rel: "examples/assemblies/rotor_spinup_bearing.fsim",
+            packs_rel: &[BASSWOOD, NACA0012, ALUM, OIL],
+            warmup_steps: 2,
+            measured_steps: 20,
+        });
+    }
+    #[cfg(feature = "aero-slices")]
+    {
+        const BALSA: &str = "examples/assemblies/packs/balsa-fpl-gtr282.fsmcdpk";
+        const NACA0012: &str =
+            "examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk";
+        cases.push(GalleryCase {
+            name: "glider_phugoid",
+            fsim_rel: "examples/assemblies/glider_phugoid.fsim",
+            packs_rel: &[BALSA, ALUM, NACA0012],
+            warmup_steps: 2,
+            measured_steps: 10,
+        });
+    }
 
     let root = repo_root();
     let mut failures = Vec::new();
