@@ -4524,6 +4524,12 @@ pub struct DayTotals {
     /// [%]: the vat's thermo-oxidative and polymerisation aging at every step's oil temperature.
     /// `None` on a range top.
     pub oil_tpm_pct: Option<f64>,
+    /// Free fatty acids the day added to a fryer's oil, from fresh oil at its start [percentage
+    /// points of the vat's lipid]: the vat's hydrolysis of its oil by the frying steam
+    /// (frankensim-jm0o9.2.9). The change, not the level: the vessel's fresh fill puts the card's
+    /// fresh FFA in the fry-zone oil alone, so its level over the whole vat's lipid starts below
+    /// the card's value. `None` on a range top.
+    pub oil_ffa_gain_pct: Option<f64>,
     /// What a gas hob's burners put into the kitchen or its hood over the day: the main burner
     /// from its equilibrium flame at every firing step, and the standing pilot's carbon dioxide
     /// and water from its fuel burned to completion, on or off. `None` off a gas hob.
@@ -5025,6 +5031,8 @@ pub struct FryerRun {
     /// The oil-side coefficient immersed food saw in the last step [W/(m^2 K)] and the
     /// superficial vapour velocity it was taken at [m/s].
     food_h: (f64, f64),
+    /// The vat's free fatty acids when the run started [% of the vat's lipid].
+    ffa_start_pct: f64,
     /// What the food streams put through the vat so far: water [kg], the enthalpy it carried
     /// [J], oil taken out [kg].
     streams_total: [f64; 3],
@@ -5055,6 +5063,7 @@ impl FryerRun {
         spec.validate()?;
         let vat = FryerVat::new(spec, t0_k)?;
         let (e_start, m_start) = (vat_stored_energy_j(&vat)?, vat_stored_mass_kg(&vat)?);
+        let ffa_start_pct = 100.0 * vat.state.ffa_fraction();
         Ok(Self {
             spec: spec.clone(),
             vat,
@@ -5073,6 +5082,7 @@ impl FryerRun {
             lagged_steam_kg_s: 0.0,
             lifted_oil_kg: 0.0,
             food_h: (f64::NAN, f64::NAN),
+            ffa_start_pct,
             streams_total: [0.0; 3],
             e_start,
             m_start,
@@ -5342,6 +5352,7 @@ impl FryerRun {
         totals.food_kwh += food_heat_j / 3.6e6;
         totals.room_heat_kwh += st.loss_w * dt / 3.6e6;
         totals.oil_tpm_pct = Some(self.vat.tpm_pct());
+        totals.oil_ffa_gain_pct = Some(100.0 * self.vat.state.ffa_fraction() - self.ffa_start_pct);
         self.t += dt;
         let t = self.t;
         // First-order sensor lag, exact over the step for a step-held oil temperature.
@@ -6057,6 +6068,58 @@ mod tests {
         assert!(
             (c1 - c5).abs() <= (c5 - c30).abs(),
             "the cook does not converge with the step: {cooks:?}"
+        );
+    }
+
+    /// frankensim-jm0o9.2.9: the free fatty acids a load's steam forms in the vat go with the
+    /// steam, not the step: one load at 1 and 5 s steps agrees within 2 %, and two loads (twice
+    /// the steam) form 1.8-2.2 times one load's.
+    #[test]
+    fn a_loads_free_fatty_acids_go_with_its_steam_not_the_step() {
+        let spec = fryer();
+        // The FFA gain [percentage points of lipid] and the steam into the oil [kg] from dropping
+        // `loads` loads into a hot vat until they are all out.
+        let fry = |dt: f64, loads: usize| {
+            with_cx(7, |cx| {
+                let mut run = hot_fryer(&spec, cx);
+                let (ffa0, water0) = (run.vat().ffa_pct(), run.trace().totals.food_water_out_kg);
+                for basket in 0..loads {
+                    let mut load = russet_fries();
+                    load.basket = basket;
+                    run.drop_in(basket, &load, LoadEnd::MassLoss(0.2))
+                        .expect("drop");
+                }
+                let (start, mut out) = (run.t_s(), 0);
+                while out < loads {
+                    out += run.step(dt, spec.setpoint_k, cx).expect("fry").len();
+                    assert!(run.t_s() - start < 1_200.0, "the loads never lost 20 %");
+                }
+                (
+                    run.vat().ffa_pct() - ffa0,
+                    run.trace().totals.food_water_out_kg - water0,
+                )
+            })
+        };
+        let (one_1s, one_5s, two_1s) = (fry(1.0, 1), fry(5.0, 1), fry(1.0, 2));
+        println!(
+            "case=fry-ffa one_1s_pct={:.6} one_5s_pct={:.6} two_1s_pct={:.6} \
+             steam_kg={:.4}/{:.4}/{:.4}",
+            one_1s.0, one_5s.0, two_1s.0, one_1s.1, one_5s.1, two_1s.1
+        );
+        assert!(
+            one_1s.0 > 0.0,
+            "the load's steam formed no free fatty acids"
+        );
+        assert!(
+            (one_5s.0 / one_1s.0 - 1.0).abs() < 0.02,
+            "the step moves the FFA: {} at 1 s, {} at 5 s",
+            one_1s.0,
+            one_5s.0
+        );
+        let ratio = two_1s.0 / one_1s.0;
+        assert!(
+            (1.8..=2.2).contains(&ratio),
+            "two loads form {ratio} times one's FFA"
         );
     }
 
