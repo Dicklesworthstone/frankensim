@@ -1001,3 +1001,26 @@ fn g0_attach_cycle_and_conflict_policies() {
         AuthoringWarning::DuplicateNameMerged { kind, name, .. } if kind == "part" && name == "p"
     )));
 }
+
+#[test]
+fn admit_assembly_source_auto_expands_authoring_sugar_and_registry() {
+    let packs = steel_packs();
+    let src = format!(
+        r#"(assembly "auto_sugar"
+          {HEADER}
+          (default "steel_link"
+            (part :kind rigid-body :material "steel-music-wire-ligo-p1400229"
+                  :query-temp 293.15K :physics (mechanics) :fidelity lumped))
+          (frame "mount" :pos (0.0m 0.0m 0.5m)
+            (part "pend" :class "steel_link" :geometry (box 0.04m 0.04m 0.25m)
+              :initial (:position (0.0m 0.0m 0.0m) :orientation (1 0 0 0)
+                        :linear-velocity (0m/s 0m/s 0m/s)
+                        :angular-velocity (0rad/s 0rad/s 0rad/s))))
+          (joint "hinge" :kind revolute :parent root :child "pend" :axis (0 1 0)))"#
+    );
+    let via_admit = admit_assembly_source(src.as_bytes(), &packs).expect("auto-expanded admit");
+    let via_explicit =
+        expand_and_admit_assembly(&src, &SubAssemblyRegistry::new(), &packs).expect("explicit");
+    assert_eq!(via_admit.source_hash, via_explicit.admitted.source_hash);
+    assert_eq!(via_admit.draft.input().parts.len(), 1);
+}
