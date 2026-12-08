@@ -33,6 +33,8 @@ use super::{
 };
 use crate::{HeatSink, PortRef, RouteTemperature, heat_sink};
 
+#[cfg(feature = "aero-slices")]
+pub mod aero;
 #[cfg(feature = "cht-slices")]
 pub mod cht;
 #[cfg(feature = "cht-slices")]
@@ -148,6 +150,15 @@ pub fn try_register_owners(
     registry
         .oracle_table()
         .require_validated("fs_nuclear::component::PointReactor")?;
+    #[cfg(feature = "aero-slices")]
+    for required in [
+        "fs_mbd::component::RigidBody",
+        "fs_wing::component::LiftingSurfaceComponent",
+        "fs_airscrew::component::RotorComponent",
+        "fs_system::elements::Mass",
+    ] {
+        registry.oracle_table().require_validated(required)?;
+    }
 
     registry.register_group_verified(
         mbd::GROUP,
@@ -185,6 +196,8 @@ pub fn try_register_owners(
     plate::register(registry)?;
     #[cfg(feature = "nuclear-slices")]
     nuclear::register(registry)?;
+    #[cfg(feature = "aero-slices")]
+    aero::register(registry)?;
     registry.register_group_verified(LOSS_ROUTES, &[], select_loss_routes, lower_loss_routes)?;
     Ok(())
 }

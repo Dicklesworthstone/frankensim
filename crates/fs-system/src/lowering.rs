@@ -2757,7 +2757,8 @@ mod source_admission_tests {
         feature = "plate-slices",
         feature = "conduction-slices",
         feature = "cht-slices",
-        feature = "nuclear-slices"
+        feature = "nuclear-slices",
+        feature = "aero-slices"
     ))]
     #[test]
     fn assembly_reference_generated_tables_match_live_registry() {

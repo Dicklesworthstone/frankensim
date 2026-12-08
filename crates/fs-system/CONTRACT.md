@@ -6375,3 +6375,46 @@ supports both constant scalar `k` and pinned `LinearInside` `k(T)` curves
 (such as Fink 2000 UO2 95% TD). Non-cylinder geometry, polynomial order `!= 1`,
 and `nr > 32` are refused by name. No claim: axial coolant enthalpy rise,
 fuel-cladding mechanical contact / gap closure, or burnup-dependent `k(T)`.
+
+## Aerodynamics flight-body and axial-rotor lowering (`aero-slices`, bead `3gc12.11.20.6`)
+
+Under `feature = "aero-slices"` (`slices`, `mbd-slices`, `dep:fs-wing`,
+`dep:fs-airscrew`, `dep:fs-airfoil`), `lowering::owners::aero` registers two
+oracle-verified lowerings:
+
+- `group:owners.aero.flight-body` (`fs_mbd::component::RigidBody`,
+  `fs_wing::component::LiftingSurfaceComponent`): selects each free mechanics
+  `rigid_body` (no incoming joint) with one or more `JointKind::Fixed`
+  `{mechanics, aerodynamics}` `shell` planforms (`FidelityRung::BoundaryElement`)
+  and any `JointKind::Fixed` mechanics ballast parts (`rigid_body` or `solid`).
+  Sums composite mass, center of mass, and full 3×3 parallel-axis inertia tensor
+  (reduced via deterministic cyclic Jacobi eigendecomposition when off-diagonal
+  products are nonzero; solid planform cross-section fill uses exact NACA
+  4-digit integral `k_naca4 = 0.6850833333`, TR-824 p. 113, when a shell carries
+  a structural `:material` card, or explicit zero added mass otherwise).
+  Uses the repository Z-up right-handed body/world frame (`+x` forward, `+y`
+  port/left, `+z` up, matching `Environment::earth_lab()` gravity `[0, 0, -9.80665]`).
+  Bonds `body_force`/`body_torque` via energy-conserving common-flow junctions,
+  prescribes width-3 `wind` via `SystemBuilder::boundary`, routes aerodynamic
+  heat to `heat_sink("ambient", T_amb)`, and checks that declared `:camber`
+  matches the section card's `airfoil_max_camber_ratio` within `1e-4`.
+- `part:(rigid_body, {mechanics, aerodynamics}, one_d_field)`
+  (`fs_system::elements::Mass`, `fs_airscrew::component::RotorComponent`):
+  requires `PrimitiveShape::Rotor` and exactly one incoming `JointKind::Revolute`
+  joint. Builds `RotorComponent` in `RotorInflowMode::DynamicInflow` (recorded
+  explicitly in the lowering receipt), samples `cells` midpoint `BladeStation`s
+  across `(hub_radius/radius, 1)`, bonds `shaft` to a rotational `Mass` on a
+  shared common-flow hub exposing `rotation`, `mechanics`, and width-3 `loads`,
+  bonds `mount` to a grounded zero-flow boundary or parent axial `mechanics`
+  port, prescribes width-1 headwind `-dot(wind, joint_axis)`, and routes heat
+  to `heat_sink("ambient", T_amb)`.
+- Ambient air `(density, dynamic_viscosity, water_mole_fraction)` comes
+  exclusively from `fs_material::gas::GasState::try_new_moist_air(T_amb, p_amb, RH)`.
+  Section polars use `SectionPolar::from_material_card(..., SeparatedModel::CardTable)`
+  and refuse outside the card's Reynolds-number or angle-of-attack domains.
+- Named refusals: lifting surface not fixed to a free rigid body, missing
+  section card, camber mismatch against section card, swept/dihedral planform
+  with odd spanwise panel count, and rotor without exactly one revolute joint.
+- No claim: aeroelastic wing bending, compressible Mach corrections, unsteady
+  shed vortex wakes beyond Carpenter–Fridovich uniform axial inflow, or
+  rotor-on-wing wash routing without explicit `incident` wiring.

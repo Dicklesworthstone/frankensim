@@ -35,9 +35,13 @@ cht-slices = ["slices", "dep:fs-alloc", "dep:fs-lbm"]
 solid-slices = ["slices", "dep:fs-solid"]
 # Owner slice for lumped nuclear point-reactor fuel (fs-nuclear::component::PointReactor + HeatCapacity).
 nuclear-slices = ["slices", "dep:fs-nuclear"]
+# Owner slice for aerodynamics: 6-DOF flight bodies (RigidBody + LiftingSurfaceComponent) and axial rotors (RotorComponent).
+aero-slices = ["slices", "mbd-slices", "dep:fs-wing", "dep:fs-airscrew", "dep:fs-airfoil"]
 
 [dependencies]
 fs-adjoint = { path = "../fs-adjoint" }
+fs-airfoil = { path = "../fs-airfoil", optional = true }
+fs-airscrew = { path = "../fs-airscrew", features = ["component"], optional = true }
 fs-alloc = { path = "../fs-alloc", optional = true }
 fs-blake3 = { path = "../fs-blake3" }
 fs-conduction = { path = "../fs-conduction", features = ["component"], optional = true }
@@ -67,6 +71,7 @@ fs-solid = { path = "../fs-solid", features = ["component"], optional = true }
 fs-solver = { path = "../fs-solver" }
 fs-thermal = { path = "../fs-thermal", optional = true }
 fs-tribo = { path = "../fs-tribo", features = ["component"], optional = true }
+fs-wing = { path = "../fs-wing", features = ["component"], optional = true }
 
 [dev-dependencies]
 fs-airscrew = { path = "../fs-airscrew", features = ["component"] }
@@ -186,6 +191,10 @@ required-features = ["mbd-slices"]
 [[test]]
 name = "nuclear_lowering"
 required-features = ["nuclear-slices"]
+
+[[test]]
+name = "aero_lowering"
+required-features = ["aero-slices"]
 
 [lints]
 workspace = true

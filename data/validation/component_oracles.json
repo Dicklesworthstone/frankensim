@@ -498,12 +498,12 @@
     },
     {
       "component": "fs_wing::component::LiftingSurfaceComponent",
-      "oracle_kind": "self_consistency",
-      "counts_as_validation": false,
-      "expected_order": 1.0,
-      "observed_order": 1.028391,
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000117,
       "tolerance": 0.2,
-      "test_path": "crates/fs-wing/tests/lifting_surface_component.rs::elliptic_wing_ar16_span_efficiency_and_self_convergence_oracle"
+      "test_path": "crates/fs-system/tests/lifting_surface.rs::lifting_surface_coupled_quadratic_drag_and_prandtl_elliptic_closed_form_order2"
     }
   ]
 }

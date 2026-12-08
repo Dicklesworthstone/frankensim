@@ -6,8 +6,8 @@ The registry tables below are **generated directly from `LoweringRegistry`** and
 
 > **Regenerate tables after editing `LoweringRegistry`:**
 > ```bash
-> FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline --jobs 4 -p fs-system --lib \
->   --features slices,plate-slices,conduction-slices,cht-slices \
+> FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline --jobs 2 -p fs-system --lib \
+>   --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices \
 >   assembly_reference_generated_tables_match_live_registry
 > ```
 
@@ -78,6 +78,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `part:(driven_body, {mechanics}, lumped)` | `driven_body` | `mechanics` | `lumped` | `fs_system::elements::FlowSource` |
 | `part:(rigid_body, {mechanics}, lumped)` | `rigid_body` | `mechanics` | `lumped` | `fs_system::elements::Mass` |
 | `part:(rigid_body, {mechanics, thermal}, lumped)` | `rigid_body` | `mechanics, thermal` | `lumped` | `fs_system::elements::Mass`, `fs_system::elements::HeatCapacity` |
+| `part:(rigid_body, {mechanics, aerodynamics}, one_d_field)` | `rigid_body` | `mechanics, aerodynamics` | `one_d_field` | `fs_system::elements::Mass`, `fs_airscrew::component::RotorComponent` |
 | `part:(spring_beam, {mechanics}, lumped)` | `spring_beam` | `mechanics` | `lumped` | `fs_system::elements::Spring` |
 
 ### Registered Interfaces (`interface:<kind>:<family>`)
@@ -120,6 +121,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 
 | Slot key | Group name | Lowered Component(s) |
 | --- | --- | --- |
+| `group:owners.aero.flight-body` | `owners.aero.flight-body` | `fs_mbd::component::RigidBody`, `fs_wing::component::LiftingSurfaceComponent` |
 | `group:owners.conduction.bodies` | `owners.conduction.bodies` | `fs_conduction::component::ConductionBody`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `group:owners.loss-routes` | `owners.loss-routes` | _wiring / pure junction (no standalone storage Component)_ |
 | `group:owners.mbd.articulated-tree` | `owners.mbd.articulated-tree` | `fs_mbd::component::articulated::ArticulatedTreeComponent` |
