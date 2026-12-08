@@ -536,8 +536,21 @@ impl<R: RotorInput> Component for RotorComponent<R> {
         } else {
             0.0
         };
+        let candidate = RotorInflowState {
+            induced_mps: v_new,
+        };
+        let e_old = self.stored_energy_j(old)?.abs();
+        let e_new = self.stored_energy_j(&candidate)?.abs();
+        let e_scale = (dt_s * p_scale + e_old + e_new).max(1.0);
+        let energy_tolerance_j = 1.0e-11 * e_scale + f64::MIN_POSITIVE;
+        if !dissipated_j.is_finite()
+            || !entropy_generated_j_per_k.is_finite()
+            || !energy_tolerance_j.is_finite()
+        {
+            return Err(RotorComponentError::NonFinite);
+        }
 
-        new.induced_mps = v_new;
+        *new = candidate;
         outputs[0] = -torque_nm;
         outputs[1] = thrust_n;
         outputs[2] = -thrust_n;
@@ -549,15 +562,12 @@ impl<R: RotorInput> Component for RotorComponent<R> {
             outputs[7] = v_mid;
         }
 
-        let e_scale =
-            (dt_s * p_scale + self.stored_energy_j(old)?.abs() + self.stored_energy_j(new)?.abs())
-                .max(1.0);
         Ok(Proposal::Step(Receipt {
             stored_change_j,
             dissipated_j,
             numerical_loss_j: 0.0,
             entropy_generated_j_per_k,
-            energy_tolerance_j: 1.0e-11 * e_scale + f64::MIN_POSITIVE,
+            energy_tolerance_j,
             residual: 0.0,
             tolerance: 0.0,
         }))
