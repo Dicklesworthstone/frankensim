@@ -274,7 +274,16 @@ pub fn bemt_solve(
         ));
     }
     let r_tip = rotor.radius_m;
-    let r_root = rotor.stations[0].r_over_r * 0.8; // hub cutout fraction
+    let r_root = input
+        .hub_radius_ratio()
+        .unwrap_or(rotor.stations[0].r_over_r * 0.8); // hub cutout fraction
+    if !r_root.is_finite() || r_root < 0.0 || r_root >= rotor.stations[0].r_over_r {
+        return Err(refuse(
+            "operating-point-invalid",
+            format!("invalid hub_radius_ratio {r_root}"),
+            "supply a finite hub_radius_ratio in [0, first_station.r_over_r)",
+        ));
+    }
     let mut thrust = 0.0;
     let mut torque = 0.0;
     let mut induced_power = 0.0;
@@ -295,7 +304,16 @@ pub fn bemt_solve(
             root_radius: r_root * r_tip,
         };
         let (accepted, iters) = problem.solve(w_warm)?;
-        let dr = rotor.station_width_m(si);
+        let dr = if si == 0 {
+            let high = if rotor.stations.len() == 1 {
+                1.0
+            } else {
+                (rotor.stations[0].r_over_r + rotor.stations[1].r_over_r) / 2.0
+            };
+            (high - r_root) * r_tip
+        } else {
+            rotor.station_width_m(si)
+        };
         let dthrust = accepted.thrust * dr;
         thrust += dthrust;
         let dtorque = accepted.torque * dr;
