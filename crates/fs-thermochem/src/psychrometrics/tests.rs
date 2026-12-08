@@ -102,6 +102,8 @@ fn enthalpy_coordinates_preserve_the_saturation_boundary() {
         let from_th = state(Mode::IdealGasHw, p, t, h, Spec::TH).unwrap();
         let from_hw = state(Mode::IdealGasHw, p, h, w, Spec::HW).unwrap();
         assert_eq!(from_th, sat);
+        let just_below = state(Mode::IdealGasHw, p, t, h.next_down(), Spec::TH).unwrap();
+        assert!(just_below.humidity_ratio <= w);
         assert_eq!(state(Mode::IdealGasHw, p, t, h.next_up(), Spec::TH),
             Err(PsyError::Supersaturated));
         assert!((from_hw.temperature_k - t).abs() < 1.0e-10);
@@ -121,4 +123,37 @@ fn measured_frost_point_at_the_cold_endpoint_is_invertible() {
         let below = state(m, p, 253.15, boundary.humidity_ratio.next_down(), Spec::TW).unwrap();
         assert_eq!(below.dew_point(), Err(PsyError::OutsideDomain));
     }
+}
+
+#[test]
+fn dew_point_re_admits_mutated_public_fields() {
+    let base = state(Mode::IdealGasHw, 101_325.0, 298.15, 0.5, Spec::TPhi).unwrap();
+    let expected = base.dew_point().unwrap();
+
+    // Corrupted cached derived fields are ignored in favor of canonical (T, W).
+    let mut stale = base;
+    stale.vapor_pressure_pa = f64::NAN;
+    stale.relative_humidity = 1.0;
+    assert_eq!(stale.dew_point().unwrap(), expected);
+
+    // Invalid primary fields return typed errors instead of fabricating MIN_T_K.
+    let mut bad_mode = base;
+    bad_mode.mode = Mode::Rp1485;
+    assert_eq!(bad_mode.dew_point(), Err(PsyError::Rp1485Unavailable));
+
+    let mut nan_p = base;
+    nan_p.pressure_pa = f64::NAN;
+    assert_eq!(nan_p.dew_point(), Err(PsyError::NonFinite));
+
+    let mut neg_p = base;
+    neg_p.pressure_pa = -100.0;
+    assert_eq!(neg_p.dew_point(), Err(PsyError::OutsideDomain));
+
+    let mut nan_w = base;
+    nan_w.humidity_ratio = f64::NAN;
+    assert_eq!(nan_w.dew_point(), Err(PsyError::NonFinite));
+
+    let mut supersat = base;
+    supersat.humidity_ratio = 0.5;
+    assert_eq!(supersat.dew_point(), Err(PsyError::Supersaturated));
 }

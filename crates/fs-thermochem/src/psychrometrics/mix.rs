@@ -65,6 +65,9 @@ pub fn mix(
     if a.mode != b.mode {
         return Err(PsyError::ModeMismatch);
     }
+    if !a.pressure_pa.is_finite() || !b.pressure_pa.is_finite() {
+        return Err(PsyError::NonFinite);
+    }
     if a.pressure_pa != b.pressure_pa {
         return Err(PsyError::PressureMismatch);
     }
@@ -131,7 +134,7 @@ pub fn mix(
     let high_error = (equilibrium_h(p, hi, w, ice)? - h).abs();
     let (t, error) = if low_error < high_error { (lo, low_error) } else { (hi, high_error) };
     let scale = h.abs() + CP_DRY * t + w * super::H_VAPOR_ZERO_C;
-    if error > 256.0 * f64::EPSILON * scale {
+    if !(error <= 256.0 * f64::EPSILON * scale) {
         return Err(PsyError::IllConditionedPair);
     }
     let vapor = gas_water(p, t, w)?;
@@ -224,5 +227,33 @@ mod tests {
         b = a;
         b.humidity_ratio = -1.0;
         assert_eq!(mix(&a, 1.0, &b, 0.0), Err(PsyError::OutsideDomain));
+        b = a;
+        b.pressure_pa = f64::NAN;
+        assert_eq!(mix(&a, 1.0, &b, 1.0), Err(PsyError::NonFinite));
+        assert_eq!(mix(&b, 1.0, &b, 1.0), Err(PsyError::NonFinite));
+    }
+
+    #[test]
+    fn high_humidity_mix_matches_dry_air_not_moist_air_basis() {
+        let warm = air(323.15, 1.0); // high W (~0.087 kg/kg_da)
+        let cool = air(278.15, 1.0); // low W (~0.005 kg/kg_da)
+        let out = mix(&warm, 1.0, &cool, 1.0).unwrap();
+        let dry_w = 0.5 * (warm.humidity_ratio + cool.humidity_ratio);
+        let dry_h = 0.5 * (warm.enthalpy_j_per_kg_dry_air + cool.enthalpy_j_per_kg_dry_air);
+        // Contrast against erroneous moist-air total-mass weighting.
+        let m_tot_warm = 1.0 + warm.humidity_ratio;
+        let m_tot_cool = 1.0 + cool.humidity_ratio;
+        let moist_w = (m_tot_warm * warm.humidity_ratio + m_tot_cool * cool.humidity_ratio)
+            / (m_tot_warm + m_tot_cool);
+        assert!((dry_w - moist_w).abs() > 1e-3);
+        let out_w = out.state.humidity_ratio + out.liquid_per_kg_da + out.ice_per_kg_da;
+        assert!((out_w - dry_w).abs() <= 1e-12 * dry_w);
+        let t_c = out.state.temperature_k - FREEZING_K;
+        let out_h = out.state.enthalpy_j_per_kg_dry_air
+            + out.liquid_per_kg_da * (4186.0 * t_c)
+            + out.ice_per_kg_da * (2100.0 * t_c - HANDBOOK_FUSION_J_KG);
+        assert!((out_h - dry_h).abs() <= 1e-12 * dry_h.abs());
+        assert!(out.liquid_per_kg_da > 0.0);
+        assert_eq!(out.ice_per_kg_da, 0.0);
     }
 }
