@@ -1103,3 +1103,148 @@ fn step_rotor_scales_midpoint_tolerance_when_loads_grow_past_initial_thrust() {
         res.abs() / scale
     );
 }
+
+
+#[test]
+fn wake_power_port_exchanges_work_at_the_solved_midpoint_without_allocating() {
+    let component = RotorComponent::dynamic_inflow_with_wake(sample_rotor(), RHO).unwrap();
+    let old = RotorInflowState::new(0.5);
+    let stale = RotorInflowState::new(2.0);
+    let dt = 0.02;
+    let omega = 45.0;
+    let axial = 6.0;
+
+    assert_eq!(component.ports().len(), 6);
+    assert_eq!(component.ports()[5].id().as_str(), "wake");
+    for port in 0..6 {
+        assert_eq!(component.output_input_mask(port), 0b100111);
+    }
+    assert_eq!(component.output_input_mask(6), 0);
+
+    with_cx(|cx| {
+        let mut inductions = [0.0; 3];
+        for (index, force) in [-5.0, 0.0, 5.0].into_iter().enumerate() {
+            let inputs = [-omega, -axial, 0.0, T_AMB_K, force];
+            let case = Case {
+                state: &old,
+                stale: &stale,
+                dt_s: dt,
+                inputs: &inputs,
+            };
+            check_component(&component, &case, cx).expect("loaded wake port conformance");
+            check_zero_alloc_propose(&component, &case, 2, 10, |f| allocations_of(f), cx)
+                .expect("loaded wake steps must not allocate");
+            let mut next = stale;
+            let mut out = [0.0; 8];
+            let fs_ports::component::Proposal::Step(receipt) = component
+                .propose(&old, dt, &inputs, &mut next, &mut out, cx)
+                .unwrap()
+            else {
+                panic!("expected an accepted loaded wake step");
+            };
+            let midpoint = 0.5 * (old.induced_mps + next.induced_mps);
+            assert!((out[7] - midpoint).abs() <= 4.0 * f64::EPSILON * midpoint.abs().max(1.0));
+            let native = component
+                .inflow()
+                .step_rotor_with_load(component.input(), old.induced_mps, axial, omega, force, dt)
+                .unwrap();
+            assert_eq!(
+                out[7].to_bits(),
+                native.inflow.midpoint_induced_mps.to_bits()
+            );
+            assert_eq!(out[6].to_bits(), next.induced_mps.to_bits());
+            assert_ne!(out[7].to_bits(), out[6].to_bits());
+            let blade = component
+                .inflow()
+                .evaluate(component.input(), axial, midpoint, omega)
+                .unwrap();
+            assert!((out[4] - blade.thrust_n).abs() < 1.0e-12);
+            assert!((out[5] - blade.torque_nm).abs() < 1.0e-12);
+
+            // Independent momentum/work reconstruction from the public ports:
+            // blade thrust and receiver force are separate momentum sources.
+            let mass = (8.0 / 3.0) * RHO * RADIUS.powi(3);
+            let flux = 2.0 * RHO * PI * RADIUS.powi(2) * midpoint * (axial + midpoint);
+            let momentum_residual =
+                mass * (next.induced_mps - old.induced_mps) / dt + flux - out[4] - force;
+            assert!(momentum_residual.abs() < 1.0e-9, "{momentum_residual}");
+            let storage = 0.5
+                * mass
+                * (next.induced_mps - old.induced_mps)
+                * (next.induced_mps + old.induced_mps);
+            let mechanical_work = dt
+                * (out[0] * inputs[0]
+                    + out[1] * inputs[1]
+                    + out[2] * inputs[2]
+                    + out[7] * inputs[4]);
+            let heat_out = -dt * out[3];
+            assert!((storage - receipt.stored_change_j).abs() < 1.0e-12);
+            assert!((mechanical_work - storage - heat_out).abs() < 1.0e-10);
+            assert!(heat_out >= 0.0);
+            inductions[index] = next.induced_mps;
+        }
+        assert!(
+            inductions[0] < inductions[1] && inductions[1] < inductions[2],
+            "a signed receiver force must actually alter wake momentum: {inductions:?}"
+        );
+    });
+}
+
+#[test]
+fn zero_wake_force_preserves_the_existing_component_and_loads_layout() {
+    let legacy = RotorComponent::dynamic_inflow(sample_rotor(), RHO).unwrap();
+    let loaded = RotorComponent::dynamic_inflow_with_wake(sample_rotor(), RHO).unwrap();
+    assert_eq!(legacy.ports().len(), 5);
+    let old = RotorInflowState::new(0.5);
+    let inputs = [-45.0, -6.0, 0.0, T_AMB_K];
+    with_cx(|cx| {
+        let mut old_next = old;
+        let mut new_next = old;
+        let mut old_out = [0.0_f64; 7];
+        let mut new_out = [0.0_f64; 8];
+        let a = legacy
+            .propose(&old, 0.01, &inputs, &mut old_next, &mut old_out, cx)
+            .unwrap();
+        let b = loaded
+            .propose(
+                &old,
+                0.01,
+                &[inputs[0], inputs[1], inputs[2], inputs[3], 0.0],
+                &mut new_next,
+                &mut new_out,
+                cx,
+            )
+            .unwrap();
+        assert_eq!(
+            old_next.induced_mps.to_bits(),
+            new_next.induced_mps.to_bits()
+        );
+        assert_eq!(
+            old_out.map(f64::to_bits),
+            std::array::from_fn::<_, 7, _>(|i| new_out[i].to_bits())
+        );
+        assert_eq!(
+            a, b,
+            "zero receiver force preserves the entire energy receipt"
+        );
+
+        let mut out = [0.0; 8];
+        assert!(matches!(
+            loaded.propose(&old, 0.01, &inputs, &mut new_next, &mut out, cx),
+            Err(RotorComponentError::Invalid(_))
+        ));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                loaded.propose(
+                    &old,
+                    0.01,
+                    &[-45.0, -6.0, 0.0, T_AMB_K, bad],
+                    &mut new_next,
+                    &mut out,
+                    cx,
+                ),
+                Err(RotorComponentError::NonFinite)
+            ));
+        }
+    });
+}

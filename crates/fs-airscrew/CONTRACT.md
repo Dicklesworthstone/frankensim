@@ -641,3 +641,53 @@ warm-step heap allocations on the success path):
 - **Validated oracle:** Registered in `data/validation/component_oracles.json`
   (`closed_form`, hover thrust step vs analytic `tanh` coupled to a rotational
   `Mass` on `fs_system::System`, expected order 2).
+
+
+## Reciprocal uniform-wake power connection
+
+The existing five-port rotor component remains the default.
+`RotorComponent::dynamic_inflow_with_wake` appends a sixth power port,
+`wake` (`MechanicalForceVelocity`, `EffortIn`, width1). It receives a finite
+signed generalized force `e` [N] into the uniform wake coordinate and returns
+the **midpoint** induced velocity `v_i_mid` [m/s]. The diagnostic `loads[2]`
+continues to return the **endpoint** induced velocity, preserving its original
+meaning and the existing five-port layout.
+
+The native methods `UniformAxialInflow::step_rotor_with_load` and
+`step_rotor_with_load_checkpointed` solve the blade/wake balance with that force
+held over the step:
+
+    m_a * (v_i_new - v_i_old) / dt
+        = T_blade(v_i_mid) + e - 2*rho*A*v_i_mid*(V_rel + v_i_mid)
+
+Actual section evaluation still supplies blade thrust and shaft torque.
+The receiver force is not folded into either reported blade load.
+`InflowStep::external_impulse_ns = e*dt` and
+`InflowStep::external_work_j = e*v_i_mid*dt` are separate from the blade thrust
+impulse and induced work. Momentum and energy residuals include both sources.
+The original zero-load stepping APIs preserve their arithmetic and cancellation
+checkpoints. Existing normal-flow and section admission rules remain in force.
+
+The component's work balance is
+
+    P_diss = Q*Omega - T_blade*V_rel + e*v_i_mid - dE_wake/dt >= 0.
+
+Its wake-port dependency is declared alongside the three mechanical flow inputs
+(`output_input_mask = 0b100111`). The heat temperature still affects only entropy.
+
+For a geometry matrix `A` mapping one or more disk inductions to receiver strip
+velocities, use the kernel's ordinary `power_map_members` with each rotor column
+of `-A`, from each rotor's `wake` port to a receiving wing's power `incident`
+port. A receiver returning `-F_strip` then supplies `e = A^T F_strip` back to
+the wake, while receiving `incident = A v_i_mid`. The mapped powers cancel:
+`sum(e*v_i_mid) - sum(F_strip·incident) = 0`. This is a reciprocal reduced
+uniform-wake model with shared time sampling; it does not introduce another
+wake or flight integrator. The existing signal-only wash remains available for
+prescribed one-way forcing.
+
+This port is available only for dynamic uniform inflow. No reactive annular
+quasi-steady wake, swirl, moving wake geometry, or extension of the admitted
+flow domain is claimed. Tests in `wake_load.rs` exercise the native force/work
+balance and analytic loaded-disk solutions; component cases exercise signed
+receiver loads, midpoint power, unchanged zero-load outputs, conformance,
+cancellation through the native owner, and warm zero allocations.
