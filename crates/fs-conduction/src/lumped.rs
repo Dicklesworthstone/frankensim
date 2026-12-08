@@ -662,6 +662,12 @@ impl<'a> LumpedEnthalpyBody<'a> {
     /// radiative coefficient; convection already supplies its own coefficient.
     #[must_use]
     pub fn maximum_biot(&self, radiation_temperature_k: f64) -> f64 {
+        if radiation_temperature_k.is_nan() || radiation_temperature_k < 0.0 {
+            return f64::NAN;
+        }
+        if !radiation_temperature_k.is_finite() {
+            return f64::INFINITY;
+        }
         let maximum_curve_temperature = self
             .phase_curve
             .knots()

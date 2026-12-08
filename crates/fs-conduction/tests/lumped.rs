@@ -1424,6 +1424,9 @@ fn g3_transport_preserves_source_extrema_independently_of_sampling_grid() {
         + 4.0 * 0.9 * fs_conduction::radiation::STEFAN_BOLTZMANN_W_M2_K4 * 800.0_f64.powi(3))
         * 0.001;
     assert!((body.maximum_biot(300.0) - expected).abs() < 1e-14);
+    assert!(body.maximum_biot(f64::NAN).is_nan());
+    assert!(body.maximum_biot(-1.0).is_nan());
+    assert!(body.maximum_biot(f64::INFINITY).is_infinite());
     assert!(expected > LUMPED_BIOT_CEILING);
     with_cx(|cx| {
         assert!(
