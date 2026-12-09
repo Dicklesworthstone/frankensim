@@ -3279,6 +3279,586 @@ fn slow_meshes_of_every_stiffness_step_with_a_balanced_ledger() {
     }
 }
 
+fn two_gear_draft_opts(
+    z: [u32; 2],
+    center_distance_m: f64,
+    backlash_m: Option<f64>,
+    k: f64,
+    damping: Option<(f64, Dims)>,
+    thermal: [Option<f64>; 2],
+    w0: f64,
+) -> (DraftAssembly, CardStore) {
+    let mut cards = CardStore::new();
+    let steel = cards.insert_material(steel_card());
+    let mut claims = ClaimSet::new();
+    claims
+        .insert_claim(scalar_claim(
+            "mesh_stiffness",
+            k,
+            TORSIONAL_STIFFNESS,
+            "test-mesh-k",
+        ))
+        .unwrap();
+    if let Some((c, c_dims)) = damping {
+        claims
+            .insert_claim(scalar_claim("mesh_damping", c, c_dims, "test-mesh-c"))
+            .unwrap();
+    }
+    let mesh_card = cards
+        .insert_interface("involute-gear-mesh", interface_card(claims, "oil-film"))
+        .unwrap();
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("gear_pair_opts"))
+        .unwrap();
+    let ids =
+        ["pinion", "wheel"].map(|n| catalog.declare(EntityDeclaration::part(root, n)).unwrap());
+    let q = QtyAny::new;
+    let vel = Dims([1, 0, -1, 0, 0, 0]);
+    let part = |i: usize, bore: f64, w: f64| {
+        let mut physics = BTreeSet::from([PhysicsDomain::Mechanics]);
+        if thermal[i].is_some() {
+            physics.insert(PhysicsDomain::Thermal);
+        }
+        DraftPartDecl {
+            name: ["pinion", "wheel"][i].to_owned(),
+            entity: ids[i],
+            kind: DraftPartKind::RigidBody,
+            geometry: DraftGeometrySource::Gear(GearGenerator {
+                teeth: z[i],
+                module: q(0.002, LENGTH),
+                face_width: q(0.015, LENGTH),
+                pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
+                profile_shift: 0.0,
+                bore_radius: q(bore, LENGTH),
+            }),
+            materials: vec![mat_ref(steel)],
+            physics,
+            fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+            uncertainty: Vec::new(),
+            initial: Some(DraftInitialState {
+                position: [q(0.0, LENGTH); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [q(0.0, vel); 3],
+                angular_velocity: [q(0.0, FREQUENCY), q(0.0, FREQUENCY), q(w, FREQUENCY)],
+                temperature: thermal[i].map(|t| q(t, TEMPERATURE)),
+                fission_power: None,
+            }),
+            nuclear_data: None,
+        }
+    };
+    let input = DraftAssemblyInput {
+        name: "gear_pair_opts".to_owned(),
+        root,
+        catalog,
+        reference_state: Some(ReferenceState::Unloaded),
+        environment: DraftEnvironment::earth_lab_air(),
+        time_plan: fixed_time_plan(0.01, 5.0e-5),
+        parts: vec![part(0, 0.004, w0), part(1, 0.006, 0.0)],
+        joints: Vec::new(),
+        gear_meshes: vec![GearMeshDecl {
+            name: "m".to_owned(),
+            driver: ids[0],
+            driven: ids[1],
+            teeth_driver: z[0],
+            teeth_driven: z[1],
+            pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
+            center_distance: q(center_distance_m, LENGTH),
+            backlash: backlash_m.map(|b| q(b, LENGTH)),
+            mesh_card,
+        }],
+        interfaces: Vec::new(),
+        sources: Vec::new(),
+        controllers: Vec::new(),
+        probes: Vec::new(),
+    };
+    let draft = DraftAssembly::admit(input, &base_scenario("gear_pair_opts")).unwrap();
+    (draft, cards)
+}
+
+#[cfg(feature = "mbd-slices")]
+#[test]
+fn involute_gear_mesh_with_backlash_coasts_impacts_rebounds_and_heats_thermal_gears() {
+    use fs_mbd::component::mechanisms::BacklashMeshState;
+
+    let z = [20_u32, 40];
+    let center_distance = 0.0605; // extended external center distance [m]
+    let backlash_m = 0.0002; // circumferential clearance [m]
+    let (k, c, w0, dt, t0) = (500.0, 0.05, 20.0, 5.0e-5, 300.0);
+    let r_w1 = center_distance * (20.0 / 60.0);
+    let half_gap = backlash_m / (2.0 * r_w1);
+    let (draft, cards) = two_gear_draft_opts(
+        z,
+        center_distance,
+        Some(backlash_m),
+        k,
+        Some((c, TORSIONAL_DAMPING)),
+        [Some(t0), Some(t0)],
+        w0,
+    );
+    let mut lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .expect("backlash involute gear mesh with thermal gears must lower");
+    let receipt = &lowered.receipt.gear_meshes[0];
+    assert_eq!(receipt.created_nodes, vec!["gear_mesh.m.backlash"]);
+    assert!((receipt.ratio + 0.5).abs() <= 1.0e-15);
+    let param = |name: &str| {
+        receipt
+            .parameter_sources
+            .iter()
+            .find(|p| p.parameter == name)
+            .map(|p| p.value)
+            .unwrap_or_else(|| panic!("missing provenance parameter `{name}`"))
+    };
+    assert_eq!(param("backlash"), backlash_m);
+    assert!((param("driver_operating_pitch_radius") - r_w1).abs() <= 1.0e-15);
+    assert!((param("backlash_half_gap_rad") - half_gap).abs() <= 1.0e-15);
+    assert_eq!(param("mesh_damping"), c);
+    assert_eq!(param("heat_partition_a"), 0.5);
+
+    let (rho, cp) = (8000.0, 500.0);
+    let geom = |teeth: u32, bore: f64| {
+        let r = 0.001 * f64::from(teeth);
+        let vol = std::f64::consts::PI * (r * r - bore * bore) * 0.015;
+        let m = rho * vol;
+        (0.5 * m * (r * r + bore * bore), m * cp)
+    };
+    let ((i1, cap1), (i2, cap2)) = (geom(z[0], 0.004), geom(z[1], 0.006));
+    let g = f64::from(z[1]) / f64::from(z[0]);
+    let e0 = 0.5 * i1 * w0 * w0;
+    let l0 = g * i1 * w0;
+
+    let p_mech = lowered.node_map["pinion.mechanics"];
+    let w_mech = lowered.node_map["wheel.mechanics"];
+    let p_therm = lowered.node_map["pinion.thermal"];
+    let w_therm = lowered.node_map["wheel.thermal"];
+    let mesh_node = lowered.node_map["gear_mesh.m.backlash"];
+
+    let gate = CancelGate::new_clock_free();
+    let mut saw_positive_flank = false;
+    let mut saw_elastic_unload = false;
+    let mut saw_rebound_into_gap = false;
+    let mut prev_t1 = t0;
+    let mut prev_defl = 0.0;
+    for step in 1..=60 {
+        with_cx(&gate, |cx| lowered.system.step(dt, cx))
+            .unwrap_or_else(|err| panic!("backlash step {step} refused: {err:?}"));
+        let m1 = *lowered.system.state::<Motion>(p_mech).unwrap();
+        let m2 = *lowered.system.state::<Motion>(w_mech).unwrap();
+        let t1 = *lowered.system.state::<f64>(p_therm).unwrap();
+        let t2 = *lowered.system.state::<f64>(w_therm).unwrap();
+        let twist = lowered
+            .system
+            .state::<BacklashMeshState>(mesh_node)
+            .unwrap()
+            .twist_rad;
+        // Under `attach_common_flow` (gain +1.0), `twist = -(theta_1 + g * theta_2)`,
+        // matching `Spring`'s sign convention (`defl = -twist > 0` for forward drive).
+        let defl = -twist;
+        if step <= 4 {
+            assert!(defl < half_gap, "step {step} should remain in deadband");
+            assert_eq!(m1.velocity_m_s, w0, "free coasting pinion velocity");
+            assert_eq!(m2.velocity_m_s, 0.0, "deadband must transmit zero torque");
+            assert_eq!(t1, t0);
+            assert_eq!(t2, t0);
+        }
+        if defl > half_gap + 1.0e-4 {
+            saw_positive_flank = true;
+            assert!(m2.velocity_m_s < 0.0, "external wheel must counter-rotate");
+        }
+        if saw_positive_flank && defl > half_gap && defl < prev_defl {
+            saw_elastic_unload = true;
+            assert!(
+                (t1 - prev_t1).abs() <= 1.0e-14,
+                "compression-only flank dashpot must unload elastically: dT={}",
+                t1 - prev_t1
+            );
+        }
+        if saw_positive_flank && defl < half_gap {
+            saw_rebound_into_gap = true;
+        }
+        let l = g * i1 * m1.velocity_m_s - i2 * m2.velocity_m_s;
+        assert!(
+            (l - l0).abs() <= 1.0e-12 * l0,
+            "step {step}: angular momentum drift {}",
+            l - l0
+        );
+        let zp = (twist - half_gap).max(0.0);
+        let zn = (-half_gap - twist).max(0.0);
+        let u_el = 0.5 * k * (zp * zp + zn * zn);
+        let q1 = cap1 * (t1 - t0);
+        let q2 = cap2 * (t2 - t0);
+        let heat_round = 4.0 * f64::EPSILON * t1.max(t2) * cap1.max(cap2);
+        assert!(
+            (q1 - q2).abs() <= heat_round,
+            "50/50 thermal split between gears: q1={q1} q2={q2} (tol={heat_round:.3e})"
+        );
+        let e_tot = 0.5 * i1 * m1.velocity_m_s.powi(2)
+            + 0.5 * i2 * m2.velocity_m_s.powi(2)
+            + u_el
+            + q1
+            + q2;
+        let energy_round = 8.0 * f64::EPSILON * t1.max(t2) * (cap1 + cap2);
+        assert!(
+            (e_tot - e0).abs() <= energy_round,
+            "step {step}: energy mismatch {e_tot} vs {e0} (tol={energy_round:.3e})"
+        );
+        prev_t1 = t1;
+        prev_defl = defl;
+    }
+    assert!(saw_positive_flank, "must enter positive flank");
+    assert!(saw_elastic_unload, "must unload elastically inside flank");
+    assert!(saw_rebound_into_gap, "must rebound back into deadband");
+    assert!(*lowered.system.state::<f64>(p_therm).unwrap() > t0);
+    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-11);
+    assert!(lowered.system.ledger().entropy_generated_j_per_k() > 0.0);
+
+    // Single-step crossing straight across the gap into the flank also closes energy.
+    let mut single = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .unwrap();
+    with_cx(&gate, |cx| single.system.step(4.0e-4, cx)).expect("single-step gap crossing");
+    assert!(single.system.ledger().energy_residual_j().abs() <= 1.0e-11);
+
+    // Explicit `backlash: Some(0.0 m)` without damping stays 0-ULP identical to `Spring`.
+    let (d_none, c_none) = two_gear_draft_opts(z, 0.06, None, k, None, [None, None], w0);
+    let (d_zero, c_zero) = two_gear_draft_opts(z, 0.06, Some(0.0), k, None, [None, None], w0);
+    let mut l_none = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_none, &c_none)
+        .unwrap();
+    let mut l_zero = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_zero, &c_zero)
+        .unwrap();
+    assert!(
+        l_zero.receipt.gear_meshes[0]
+            .parameter_sources
+            .iter()
+            .any(|p| p.parameter == "backlash" && p.value == 0.0)
+    );
+    with_cx(&gate, |cx| {
+        l_none.system.step(dt, cx).unwrap();
+        l_zero.system.step(dt, cx).unwrap();
+    });
+    assert_eq!(
+        l_none
+            .system
+            .state::<f64>(l_none.node_map["gear_mesh.m.compliance"])
+            .unwrap()
+            .to_bits(),
+        l_zero
+            .system
+            .state::<f64>(l_zero.node_map["gear_mesh.m.compliance"])
+            .unwrap()
+            .to_bits()
+    );
+}
+
+#[cfg(feature = "mbd-slices")]
+#[test]
+#[allow(clippy::needless_range_loop)]
+fn involute_gear_mesh_with_damping_lowers_compliant_gear_mesh_and_matches_exact_ode() {
+    use fs_mbd::component::mechanisms::GearMeshState;
+
+    let z = [20_u32, 40];
+    let (k, c, w0, dt, steps, t0) = (500.0, 0.08, 20.0, 2.0e-5, 300_u32, 320.0);
+    let (draft, cards) = two_gear_draft_opts(
+        z,
+        0.06,
+        None,
+        k,
+        Some((c, TORSIONAL_DAMPING)),
+        [Some(t0), None],
+        w0,
+    );
+    let mut lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .expect("damped compliant involute gear mesh must lower");
+    assert_eq!(
+        lowered.receipt.gear_meshes[0].created_nodes,
+        vec!["gear_mesh.m.compliance"]
+    );
+
+    let (rho, cp) = (8000.0, 500.0);
+    let geom = |teeth: u32, bore: f64| {
+        let r = 0.001 * f64::from(teeth);
+        let vol = std::f64::consts::PI * (r * r - bore * bore) * 0.015;
+        let m = rho * vol;
+        (0.5 * m * (r * r + bore * bore), m * cp)
+    };
+    let ((i1, cap1), (i2, _)) = (geom(z[0], 0.004), geom(z[1], 0.006));
+    let g = f64::from(z[1]) / f64::from(z[0]);
+    let a = [
+        [-c / i1, -c * g / i1, k / i1],
+        [-c * g / i2, -c * g * g / i2, k * g / i2],
+        [-1.0, -g, 0.0],
+    ];
+    let mut x = [w0, 0.0, 0.0];
+    let p_mech = lowered.node_map["pinion.mechanics"];
+    let p_therm = lowered.node_map["pinion.thermal"];
+    let w_mech = lowered.node_map["wheel"];
+    let mesh_node = lowered.node_map["gear_mesh.m.compliance"];
+    let gate = CancelGate::new_clock_free();
+
+    for n in 1..=steps {
+        let mut mat = [[0.0; 4]; 3];
+        for r in 0..3 {
+            for col in 0..3 {
+                let eye = if r == col { 1.0 } else { 0.0 };
+                mat[r][col] = eye - 0.5 * dt * a[r][col];
+                mat[r][3] += (eye + 0.5 * dt * a[r][col]) * x[col];
+            }
+        }
+        for p in 0..3 {
+            let piv = (p..3)
+                .max_by(|&i, &j| mat[i][p].abs().total_cmp(&mat[j][p].abs()))
+                .unwrap();
+            mat.swap(p, piv);
+            for r in p + 1..3 {
+                let f = mat[r][p] / mat[p][p];
+                for col in p..4 {
+                    mat[r][col] -= f * mat[p][col];
+                }
+            }
+        }
+        for r in (0..3).rev() {
+            x[r] = (mat[r][3] - (r + 1..3).map(|col| mat[r][col] * x[col]).sum::<f64>()) / mat[r][r];
+        }
+        with_cx(&gate, |cx| lowered.system.step(dt, cx)).unwrap();
+        let w1 = lowered.system.state::<Motion>(p_mech).unwrap().velocity_m_s;
+        let w2 = lowered.system.state::<Motion>(w_mech).unwrap().velocity_m_s;
+        let twist = lowered
+            .system
+            .state::<GearMeshState>(mesh_node)
+            .unwrap()
+            .twist_rad;
+        let tol = 64.0 * f64::EPSILON * f64::from(n) * w0;
+        assert!((w1 - x[0]).abs() <= tol, "step {n}: w1 {w1} vs {}", x[0]);
+        assert!((w2 - x[1]).abs() <= tol, "step {n}: w2 {w2} vs {}", x[1]);
+        assert!(
+            (twist - x[2]).abs() <= tol,
+            "step {n}: twist {twist} vs {}",
+            x[2]
+        );
+    }
+
+    // Asymptotic locked-ratio speeds and 100% dissipation absorbed by the single thermal pinion.
+    let w1_inf = g * g * i1 * w0 / (g * g * i1 + i2);
+    let w2_inf = -w1_inf / g;
+    let q_inf = 0.5 * (i1 * i2 / (g * g * i1 + i2)) * w0 * w0;
+    let w1_end = lowered.system.state::<Motion>(p_mech).unwrap().velocity_m_s;
+    let w2_end = lowered.system.state::<Motion>(w_mech).unwrap().velocity_m_s;
+    let t1_end = *lowered.system.state::<f64>(p_therm).unwrap();
+    let q_pinion = cap1 * (t1_end - t0);
+    assert!((w1_end - w1_inf).abs() <= 5.0e-3, "{w1_end} vs {w1_inf}");
+    assert!((w2_end - w2_inf).abs() <= 5.0e-3, "{w2_end} vs {w2_inf}");
+    assert!(
+        (q_pinion - q_inf).abs() <= 1.0e-6,
+        "pinion heat {q_pinion} vs asymptotic {q_inf}"
+    );
+    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-11);
+    assert!(lowered.system.ledger().entropy_generated_j_per_k() > 0.0);
+}
+
+#[test]
+fn involute_gear_mesh_refuses_bad_damping_and_backlash_underflow() {
+    let z = [20_u32, 40];
+    let (d_dims, c_dims) =
+        two_gear_draft_opts(z, 0.06, None, 500.0, Some((0.05, DAMPING)), [None, None], 10.0);
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_dims, &c_dims)
+        .err()
+        .expect("linear mesh_damping must be refused");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref item, ref detail }
+            if item == "gear_mesh:m" && detail.contains("must be torsional")),
+        "{err:?}"
+    );
+
+    let (d_neg, c_neg) = two_gear_draft_opts(
+        z,
+        0.06,
+        None,
+        500.0,
+        Some((-0.05, TORSIONAL_DAMPING)),
+        [None, None],
+        10.0,
+    );
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_neg, &c_neg)
+        .err()
+        .expect("negative mesh_damping must be refused");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref item, ref detail }
+            if item == "gear_mesh:m" && detail.contains("non-negative")),
+        "{err:?}"
+    );
+
+    let (d_uf, c_uf) = two_gear_draft_opts(
+        z,
+        10.0,
+        Some(f64::from_bits(1)),
+        500.0,
+        None,
+        [None, None],
+        10.0,
+    );
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_uf, &c_uf)
+        .err()
+        .expect("underflowing backlash half-gap must be refused");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref item, ref detail }
+            if item == "gear_mesh:m" && detail.contains("angular half-gap")),
+        "{err:?}"
+    );
+}
+
+#[cfg(not(feature = "mbd-slices"))]
+#[test]
+fn involute_gear_mesh_refuses_backlash_and_damping_without_mbd_slices() {
+    let z = [20_u32, 40];
+    let (d_bk, c_bk) =
+        two_gear_draft_opts(z, 0.06, Some(0.0002), 500.0, None, [None, None], 10.0);
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_bk, &c_bk)
+        .err()
+        .expect("positive backlash must refuse without mbd-slices");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref item, ref detail }
+            if item == "gear_mesh:m" && detail.contains("mbd-slices")),
+        "{err:?}"
+    );
+
+    let (d_dmp, c_dmp) = two_gear_draft_opts(
+        z,
+        0.06,
+        None,
+        500.0,
+        Some((0.05, TORSIONAL_DAMPING)),
+        [None, None],
+        10.0,
+    );
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&d_dmp, &c_dmp)
+        .err()
+        .expect("positive mesh_damping must refuse without mbd-slices");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref item, ref detail }
+            if item == "gear_mesh:m" && detail.contains("mbd-slices")),
+        "{err:?}"
+    );
+
+    let (d_zero, c_zero) = two_gear_draft_opts(
+        z,
+        0.06,
+        Some(0.0),
+        500.0,
+        Some((0.0, TORSIONAL_DAMPING)),
+        [None, None],
+        10.0,
+    );
+    LoweringRegistry::with_kernel_defaults()
+        .lower(&d_zero, &c_zero)
+        .expect("zero backlash and zero damping lower to Spring without mbd-slices");
+}
+
+#[test]
+fn thermo_mechanical_revolute_body_heats_from_joint_damper() {
+    let mut cards = CardStore::new();
+    let steel = cards.insert_material(steel_card());
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("rev_therm"))
+        .unwrap();
+    let rotor = catalog
+        .declare(EntityDeclaration::part(root, "rotor"))
+        .unwrap();
+    let q = QtyAny::new;
+    let vel = Dims([1, 0, -1, 0, 0, 0]);
+    let (radius, height, w0, t0, c_damp, dt, steps) = (0.05, 0.02, 15.0, 305.0, 0.01, 1.0e-3, 100);
+    let input = DraftAssemblyInput {
+        name: "rev_therm".to_owned(),
+        root,
+        catalog,
+        reference_state: Some(ReferenceState::Unloaded),
+        environment: DraftEnvironment::earth_lab_air(),
+        time_plan: fixed_time_plan(0.1, dt),
+        parts: vec![DraftPartDecl {
+            name: "rotor".to_owned(),
+            entity: rotor,
+            kind: DraftPartKind::RigidBody,
+            geometry: DraftGeometrySource::Primitive(PrimitiveShape::Cylinder {
+                radius: q(radius, LENGTH),
+                height: q(height, LENGTH),
+            }),
+            materials: vec![mat_ref(steel)],
+            physics: BTreeSet::from([PhysicsDomain::Mechanics, PhysicsDomain::Thermal]),
+            fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+            uncertainty: Vec::new(),
+            initial: Some(DraftInitialState {
+                position: [q(0.0, LENGTH); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [q(0.0, vel); 3],
+                angular_velocity: [q(0.0, FREQUENCY), q(0.0, FREQUENCY), q(w0, FREQUENCY)],
+                temperature: Some(q(t0, TEMPERATURE)),
+                fission_power: None,
+            }),
+            nuclear_data: None,
+        }],
+        joints: vec![JointDecl {
+            name: "bearing".to_owned(),
+            parent: root,
+            child: rotor,
+            frame: FrameId(0),
+            kind: JointKind::Revolute,
+            axis: [0.0, 0.0, 1.0],
+            pitch: None,
+            limits: None,
+            damping: Some(q(c_damp, TORSIONAL_DAMPING)),
+            stiffness: None,
+            spring: None,
+            rest: None,
+        }],
+        gear_meshes: Vec::new(),
+        interfaces: Vec::new(),
+        sources: Vec::new(),
+        controllers: Vec::new(),
+        probes: Vec::new(),
+    };
+    let draft = DraftAssembly::admit(input, &base_scenario("rev_therm")).unwrap();
+    let mut lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .expect("thermo-mechanical revolute cylinder must lower");
+
+    let vol = std::f64::consts::PI * radius * radius * height;
+    let mass = 8000.0 * vol;
+    let inertia = 0.5 * mass * radius * radius;
+    let cap = mass * 500.0;
+    let alpha = 0.5 * c_damp * dt / inertia;
+    let factor = (1.0 - alpha) / (1.0 + alpha);
+
+    let r_mech = lowered.node_map["rotor.mechanics"];
+    let r_therm = lowered.node_map["rotor.thermal"];
+    let gate = CancelGate::new_clock_free();
+    let mut w_expected = w0;
+    for _ in 0..steps {
+        with_cx(&gate, |cx| lowered.system.step(dt, cx)).unwrap();
+        w_expected *= factor;
+    }
+    let w_end = lowered.system.state::<Motion>(r_mech).unwrap().velocity_m_s;
+    let t_end = *lowered.system.state::<f64>(r_therm).unwrap();
+    assert!((w_end - w_expected).abs() <= 1.0e-12 * w0);
+    let q_expected = 0.5 * inertia * (w0 * w0 - w_end * w_end);
+    let q_actual = cap * (t_end - t0);
+    assert!(q_actual > 0.0);
+    let heat_round = 4.0 * f64::EPSILON * t_end * cap;
+    assert!(
+        (q_actual - q_expected).abs() <= heat_round,
+        "q_actual={q_actual} vs q_expected={q_expected} (tol={heat_round:.3e})"
+    );
+    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+}
+
 #[cfg(feature = "conduction-slices")]
 fn nonmatching_fe_thermal_pair() -> (DraftAssembly, CardStore, [EntityId; 2]) {
     use fs_conduction::{

@@ -620,7 +620,9 @@ fn initial_mesh_heat_guess_k(ctx: &GearMeshLoweringContext<'_>, graph: &Lowering
 ///   `fs_mbd::component::mechanisms::BacklashMesh` centered at zero twist with
 ///   symmetric `half_gap_rad = backlash / (2 * r_w1)`, symmetric flank
 ///   stiffness `mesh_stiffness`, compression-only flank damping `mesh_damping`
-///   (zero tooth attraction on unloading), and heat routed via
+///   (zero tooth attraction on unloading), relative-angle state
+///   `twist_rad = -(theta_driver + (z_driven / z_driver) * theta_driven)`
+///   (matching [`Spring`]'s inward-flow sign at gain `1.0`), and heat routed via
 ///   [`route_dissipated_heat`].
 /// - When `backlash == 0` and `mesh_damping > 0` (requires feature
 ///   `mbd-slices`), lowers to `fs_mbd::component::mechanisms::CompliantGearMesh`
