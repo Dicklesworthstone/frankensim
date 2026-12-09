@@ -60,6 +60,10 @@ pub mod swept_sphere;
 
 /// Frictionless single-contact impulse laws with explicit admissibility and work.
 pub mod impact;
+/// MuJoCo-class contact impedance (`solref` / `solimp` / `diagApprox`), surface
+/// material combination (`priority` / `solmix` / `<pair>`), manifold culling,
+/// and deterministic constraint-island discovery.
+pub mod impedance;
 
 /// Simultaneous normal/Coulomb events with complete contact-space coupling.
 pub mod frictional_multicontact;
