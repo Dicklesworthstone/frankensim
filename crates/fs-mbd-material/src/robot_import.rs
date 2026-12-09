@@ -35,10 +35,10 @@ use fs_contact::interface_binding::pair_mixing::{
 };
 use fs_ga::{GaError, Mat3, Quat, Se3, So3, Vec3};
 use fs_io::mjcf::{
-    MjcfActuator, MjcfActuatorTarget, MjcfBody, MjcfDocument, MjcfEquality, MjcfEqualityKind,
-    MjcfError, MjcfGeom, MjcfGeomType, MjcfJoint, MjcfJointType, MjcfKeyframe, MjcfMeshInertia,
-    MjcfOption, MjcfParseOptions, MjcfPose, MjcfSensor, MjcfSolRef, MjcfTendon,
-    parse_mjcf_str_with_options,
+    MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfBody, MjcfDocument, MjcfEquality,
+    MjcfEqualityKind, MjcfError, MjcfGeom, MjcfGeomType, MjcfJoint, MjcfJointType, MjcfKeyframe,
+    MjcfMeshInertia, MjcfOption, MjcfParseOptions, MjcfPose, MjcfSensor, MjcfSensorKind,
+    MjcfSolRef, MjcfSpatialTendonNode, MjcfTendon, MjcfTendonKind, parse_mjcf_str_with_options,
 };
 use fs_io::urdf::{
     InertiaFromGeom, InferredInertiaRecord, RepairedInertiaRecord, RobotImportReceipt,
@@ -48,9 +48,22 @@ use fs_io::urdf::{
 use fs_mbd::articulated::equality::{
     DEFAULT_MAX_EQUALITY_ROWS, EqualityConstraint, EqualitySet,
 };
+use fs_mbd::articulated::tendon::{
+    CompiledTendon, CrossTreeArmaturePolicy, SiteAttachment, SpatialPathItem, TendonError,
+    TendonKind, TendonLimits, TendonSpec, TendonSpringLaw, TendonWorkspace, WrapGeomAttachment,
+    evaluate_tendon_into,
+};
+use fs_mbd::articulated::transmission::{
+    BrokenRodPolicy, JointGear, SiteSpec as TransmissionSiteSpec, SpatialGear, Transmission,
+};
 use fs_mbd::articulated::{
-    ArticulatedError, ArticulatedModel, JointKind, JointLimitPolicy, JointLimits, JointModel, Link,
-    SpatialInertia, append_planar_joint,
+    ArticulatedError, ArticulatedModel, ArticulatedWorkspace, BaseState, JointKind,
+    JointLimitPolicy, JointLimits, JointModel, Link, SpatialInertia, append_planar_joint,
+    forward_kinematics_into,
+};
+use fs_mbd::sensors::{
+    CameraSpec, CollisionTarget, FrameAxis, FrameRef, GeomShape, GeomSpec, RoboticsSensorKind,
+    SensorBinding, SensorError, SensorScene, SiteShape, SiteSpec as SensorSiteSpec,
 };
 use fs_qty::{Dimensionless, Length, Time};
 use std::collections::{BTreeMap, BTreeSet};
@@ -228,6 +241,19 @@ pub enum ImportError {
     InvalidOption(&'static str),
     /// `fs-mbd` articulated model admission refused.
     Articulated(ArticulatedError),
+    /// `fs-mbd` tendon compilation or evaluation refused.
+    Tendon(TendonError),
+    /// `fs-mbd` sensor scene validation refused.
+    Sensor(SensorError),
+    /// Auxiliary actuator, sensor, tendon, or keyframe could not be lowered cleanly.
+    UnsupportedAuxiliary {
+        /// Category (`"actuator"`, `"sensor"`, `"tendon"`, `"keyframe"`).
+        context: &'static str,
+        /// Element name (or synthetic index label).
+        name: String,
+        /// Concrete refusal detail.
+        reason: String,
+    },
     /// `fs-ga` pose/rotation admission refused.
     Geometry(GaError),
 }
@@ -247,6 +273,18 @@ impl From<MjcfError> for ImportError {
 impl From<ArticulatedError> for ImportError {
     fn from(e: ArticulatedError) -> Self {
         Self::Articulated(e)
+    }
+}
+
+impl From<TendonError> for ImportError {
+    fn from(e: TendonError) -> Self {
+        Self::Tendon(e)
+    }
+}
+
+impl From<SensorError> for ImportError {
+    fn from(e: SensorError) -> Self {
+        Self::Sensor(e)
     }
 }
 
@@ -307,6 +345,13 @@ impl fmt::Display for ImportError {
             Self::EmptyModel => f.write_str("imported model contains zero articulated links"),
             Self::InvalidOption(msg) => write!(f, "invalid RobotImportOptions: {msg}"),
             Self::Articulated(e) => write!(f, "articulated model admission refused: {e}"),
+            Self::Tendon(e) => write!(f, "tendon lowering refused: {e}"),
+            Self::Sensor(e) => write!(f, "sensor scene validation refused: {e}"),
+            Self::UnsupportedAuxiliary {
+                context,
+                name,
+                reason,
+            } => write!(f, "cannot lower {context} {name:?}: {reason}"),
             Self::Geometry(e) => write!(f, "Lie-group pose admission refused: {e}"),
         }
     }
@@ -505,6 +550,1320 @@ pub struct ImportedRobotModel {
     pub receipt: RobotImportReceipt,
 }
 
+/// Typed actuator transmission and validated clamp parameters lowered from [`MjcfActuator`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredActuator {
+    /// Optional actuator name from source XML.
+    pub name: Option<String>,
+    /// Source actuator preset tag (`Motor`, `Position`, `Velocity`, `DcMotor`, etc.).
+    pub kind: MjcfActuatorKind,
+    /// Resolved `fs-mbd` transmission anchored in post-`fusestatic` link/site/tendon indices.
+    pub transmission: Transmission,
+    /// Active control clamp `[lo, hi]` when `ctrl_limited` is set.
+    pub ctrl_range: Option<[f64; 2]>,
+    /// Active output force/torque clamp `[lo, hi]` when `force_limited` is set.
+    pub force_range: Option<[f64; 2]>,
+    /// Active internal activation clamp `[lo, hi]` when `act_limited` is set.
+    pub act_range: Option<[f64; 2]>,
+    /// Validated actuator-side armature (already reflected onto joint DOFs during import).
+    pub armature: f64,
+}
+
+/// Contiguous `fs-mbd` sensor bank and companion [`SensorScene`] lowered from [`ImportedRobotModel`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredSensorBank {
+    /// Ordered sensor bindings with tightly packed contiguous `offset`s.
+    pub bindings: Vec<SensorBinding>,
+    /// Optional source sensor names aligned 1:1 with [`Self::bindings`].
+    pub names: Vec<Option<String>>,
+    /// Total contiguous `f64` scalar count required in `sensordata`.
+    pub total_dim: usize,
+    /// Validated attachment tables (sites, primitive geoms, cameras) indexed by [`Self::bindings`].
+    pub scene: SensorScene,
+}
+
+/// Validated simulation keyframe snapshot lowered from [`MjcfKeyframe`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredKeyframe {
+    /// Optional keyframe name.
+    pub name: Option<String>,
+    /// Finite simulation timestamp `[s]`.
+    pub time_s: f64,
+    /// Generalized positions (`len == model.qpos_count()`), with `Ball`/`Free` quaternions unit-normalized.
+    pub qpos: Vec<f64>,
+    /// Generalized velocities (`len == model.dof_count()`), all finite.
+    pub qvel: Vec<f64>,
+    /// Actuator activation vector (all finite).
+    pub act: Vec<f64>,
+    /// Actuator control vector (`len == actuators.len()`), all finite.
+    pub ctrl: Vec<f64>,
+    /// Mocap body positions (`len % 3 == 0`, all finite).
+    pub mpos: Vec<f64>,
+    /// Mocap body unit quaternions `[w, x, y, z]` (`len % 4 == 0`, peak-scaled normalized).
+    pub mquat: Vec<f64>,
+}
+
+/// Default pinhole pixel dimensions used when lowering MJCF cameras that omit resolution.
+const DEFAULT_SENSOR_CAMERA_RESOLUTION: [u32; 2] = [640, 480];
+
+impl ImportedRobotModel {
+    /// Lower every parsed [`MjcfTendon`] into a validated `fs-mbd` [`TendonSpec`].
+    ///
+    /// Resolves joint, site, and wrapping-geom names against post-`fusestatic`
+    /// indices. MuJoCo's `springlength = [-1, -1]` auto rest-length sentinel is
+    /// evaluated at [`ArticulatedModel::neutral_qpos`] with a stationary base.
+    /// Finite `[lo, hi]` ranges emit [`TendonSpringLaw::TwoSided`]; callers
+    /// wanting MuJoCo 4.1.0 smooth cable slackening can swap `spring` to
+    /// [`TendonSpringLaw::PullOnlyDampedCable`].
+    pub fn lower_tendons(&self) -> Result<Vec<TendonSpec>, ImportError> {
+        let mut site_by_name: BTreeMap<&str, &LoweredSite> = BTreeMap::new();
+        for site in &self.sites {
+            if let Some(name) = site.name.as_deref() {
+                site_by_name.insert(name, site);
+            }
+        }
+        let mut geom_by_name: BTreeMap<&str, &LoweredGeom> = BTreeMap::new();
+        for geom in &self.geoms {
+            if let Some(name) = geom.name.as_deref() {
+                geom_by_name.insert(name, geom);
+            }
+        }
+
+        let needs_neutral = self.tendons.iter().any(|t| {
+            (t.stiffness != 0.0 || t.damping != 0.0)
+                && t.springlength == Some([-1.0_f64, -1.0_f64])
+        });
+        let neutral_state = if needs_neutral {
+            let q0 = self.model.neutral_qpos();
+            let v0 = vec![0.0_f64; self.model.dof_count()];
+            let base = BaseState::stationary(Se3::identity());
+            let mut art_ws = ArticulatedWorkspace::new(&self.model);
+            let max_geom_nodes = self
+                .tendons
+                .iter()
+                .map(|t| match &t.kind {
+                    MjcfTendonKind::Fixed { .. } => 0,
+                    MjcfTendonKind::Spatial { nodes, .. } => nodes
+                        .iter()
+                        .filter(|n| matches!(n, MjcfSpatialTendonNode::Geom { .. }))
+                        .count(),
+                })
+                .max()
+                .unwrap_or(0);
+            let tendon_ws = TendonWorkspace::for_model(&self.model, max_geom_nodes);
+            // Validate neutral FK eagerly before entering the loop.
+            let _ = forward_kinematics_into(&self.model, base, &q0, &v0, &mut art_ws)?;
+            Some((base, q0, v0, art_ws, tendon_ws))
+        } else {
+            None
+        };
+        let mut neutral_state = neutral_state;
+
+        let mut out = Vec::with_capacity(self.tendons.len());
+        for (idx, t) in self.tendons.iter().enumerate() {
+            let label = t
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("tendon_{idx}"));
+            if !t.armature.is_finite() || t.armature < 0.0 {
+                return Err(aux_err("tendon", &label, "armature must be finite and >= 0"));
+            }
+            if !t.frictionloss.is_finite() || t.frictionloss < 0.0 {
+                return Err(aux_err(
+                    "tendon",
+                    &label,
+                    "frictionloss must be finite and >= 0",
+                ));
+            }
+            let kind = match &t.kind {
+                MjcfTendonKind::Fixed { joints } => {
+                    let mut terms = Vec::with_capacity(joints.len());
+                    for term in joints {
+                        let &link =
+                            self.joint_link_by_name
+                                .get(&term.joint)
+                                .ok_or_else(|| ImportError::UnknownReference {
+                                    context: "tendon fixed joint",
+                                    name: term.joint.clone(),
+                                })?;
+                        if !self.model.links()[link].joint().is_scalar() {
+                            return Err(aux_err(
+                                "tendon",
+                                &label,
+                                format!("joint {:?} is not a scalar joint", term.joint),
+                            ));
+                        }
+                        if !term.coef.is_finite() {
+                            return Err(aux_err(
+                                "tendon",
+                                &label,
+                                format!("joint {:?} coefficient must be finite", term.joint),
+                            ));
+                        }
+                        terms.push((link, term.coef));
+                    }
+                    TendonKind::Fixed { terms }
+                }
+                MjcfTendonKind::Spatial { nodes, .. } => {
+                    let mut path = Vec::with_capacity(nodes.len());
+                    for node in nodes {
+                        match node {
+                            MjcfSpatialTendonNode::Site { site } => {
+                                let s = site_by_name.get(site.as_str()).ok_or_else(|| {
+                                    ImportError::UnknownReference {
+                                        context: "tendon spatial site",
+                                        name: site.clone(),
+                                    }
+                                })?;
+                                let p = s.pose_in_link.translation();
+                                path.push(SpatialPathItem::Site(SiteAttachment {
+                                    link: s.link_index,
+                                    local_pos: [p.x, p.y, p.z],
+                                }));
+                            }
+                            MjcfSpatialTendonNode::Geom { geom, sidesite } => {
+                                let g = geom_by_name.get(geom.as_str()).ok_or_else(|| {
+                                    ImportError::UnknownReference {
+                                        context: "tendon wrap geom",
+                                        name: geom.clone(),
+                                    }
+                                })?;
+                                let p = g.pose_in_link.translation();
+                                let local_pos = [p.x, p.y, p.z];
+                                let wrap_geom = match g.shape {
+                                    LoweredShape::Sphere { radius_m } => {
+                                        WrapGeomAttachment::sphere(g.link_index, local_pos, radius_m)
+                                    }
+                                    LoweredShape::Cylinder { radius_m, .. } => {
+                                        let rot = mat3_to_rows(g.pose_in_link.rotation().matrix());
+                                        WrapGeomAttachment::cylinder(
+                                            g.link_index,
+                                            local_pos,
+                                            rot,
+                                            radius_m,
+                                        )
+                                    }
+                                    _ => {
+                                        return Err(aux_err(
+                                            "tendon",
+                                            &label,
+                                            format!(
+                                                "wrap geom {:?} must be a sphere or cylinder",
+                                                geom
+                                            ),
+                                        ));
+                                    }
+                                };
+                                let side_site = match sidesite {
+                                    Some(sn) => {
+                                        let s =
+                                            site_by_name.get(sn.as_str()).ok_or_else(|| {
+                                                ImportError::UnknownReference {
+                                                    context: "tendon wrap sidesite",
+                                                    name: sn.clone(),
+                                                }
+                                            })?;
+                                        let sp = s.pose_in_link.translation();
+                                        Some(SiteAttachment {
+                                            link: s.link_index,
+                                            local_pos: [sp.x, sp.y, sp.z],
+                                        })
+                                    }
+                                    None => None,
+                                };
+                                path.push(SpatialPathItem::Geom {
+                                    geom: wrap_geom,
+                                    side_site,
+                                });
+                            }
+                            MjcfSpatialTendonNode::Pulley { divisor } => {
+                                if !divisor.is_finite() || *divisor <= 0.0 {
+                                    return Err(aux_err(
+                                        "tendon",
+                                        &label,
+                                        "pulley divisor must be finite and > 0",
+                                    ));
+                                }
+                                path.push(SpatialPathItem::Pulley { divisor: *divisor });
+                            }
+                        }
+                    }
+                    TendonKind::Spatial { path }
+                }
+            };
+
+            let spring = if t.stiffness == 0.0 && t.damping == 0.0 {
+                TendonSpringLaw::None
+            } else {
+                if !t.stiffness.is_finite()
+                    || t.stiffness < 0.0
+                    || !t.damping.is_finite()
+                    || t.damping < 0.0
+                {
+                    return Err(aux_err(
+                        "tendon",
+                        &label,
+                        "stiffness and damping must be finite and >= 0",
+                    ));
+                }
+                let rest_range = match t.springlength {
+                    None => [0.0, 0.0],
+                    Some([lo, hi]) if lo == -1.0 && hi == -1.0 => {
+                        let (base, q0, v0, art_ws, tendon_ws) = neutral_state
+                            .as_mut()
+                            .expect("neutral state initialized when auto springlength present");
+                        let kin = forward_kinematics_into(&self.model, *base, q0, v0, art_ws)?;
+                        let probe = CompiledTendon::compile(
+                            &self.model,
+                            TendonSpec {
+                                name: label.clone(),
+                                kind: kind.clone(),
+                                spring: TendonSpringLaw::None,
+                                armature: 0.0,
+                                frictionloss: 0.0,
+                                limits: None,
+                                plastic: None,
+                                act_force_range: None,
+                                cross_tree_armature_policy: CrossTreeArmaturePolicy::Refuse,
+                            },
+                        )?;
+                        let ev = evaluate_tendon_into(
+                            &self.model,
+                            *base,
+                            &kin,
+                            q0,
+                            v0,
+                            &probe,
+                            0.0,
+                            tendon_ws,
+                            None,
+                        )?;
+                        [ev.length, ev.length]
+                    }
+                    Some(range) => validate_range("tendon", &label, "springlength", range)?,
+                };
+                TendonSpringLaw::TwoSided {
+                    rest_range,
+                    stiffness: t.stiffness,
+                    damping: t.damping,
+                }
+            };
+
+            let limits = if t.limited {
+                let raw = t
+                    .range
+                    .ok_or_else(|| aux_err("tendon", &label, "limited tendon requires range"))?;
+                Some(TendonLimits {
+                    range: validate_range("tendon", &label, "range", raw)?,
+                })
+            } else {
+                None
+            };
+
+            out.push(TendonSpec {
+                name: label,
+                kind,
+                spring,
+                armature: t.armature,
+                frictionloss: t.frictionloss,
+                limits,
+                plastic: None,
+                act_force_range: None,
+                cross_tree_armature_policy: CrossTreeArmaturePolicy::Refuse,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Lower and compile every parsed [`MjcfTendon`] into [`CompiledTendon`]s.
+    pub fn compile_tendons(&self) -> Result<Vec<CompiledTendon>, ImportError> {
+        let specs = self.lower_tendons()?;
+        let mut compiled = Vec::with_capacity(specs.len());
+        for spec in specs {
+            compiled.push(CompiledTendon::compile(&self.model, spec)?);
+        }
+        Ok(compiled)
+    }
+
+    /// Lower every parsed [`MjcfActuator`] into a typed [`LoweredActuator`]
+    /// with a resolved `fs-mbd` [`Transmission`] and validated clamp bounds.
+    pub fn lower_actuators(&self) -> Result<Vec<LoweredActuator>, ImportError> {
+        let mut site_by_name: BTreeMap<&str, &LoweredSite> = BTreeMap::new();
+        for site in &self.sites {
+            if let Some(name) = site.name.as_deref() {
+                site_by_name.insert(name, site);
+            }
+        }
+        let mut tendon_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        for (idx, tendon) in self.tendons.iter().enumerate() {
+            if let Some(name) = tendon.name.as_deref() {
+                tendon_idx_by_name.insert(name, idx);
+            }
+        }
+
+        let mut out = Vec::with_capacity(self.actuators.len());
+        for (idx, act) in self.actuators.iter().enumerate() {
+            let label = act
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("actuator_{idx}"));
+            if !act.armature.is_finite() || act.armature < 0.0 {
+                return Err(aux_err(
+                    "actuator",
+                    &label,
+                    "armature must be finite and >= 0",
+                ));
+            }
+            let transmission = match &act.target {
+                MjcfActuatorTarget::Joint(jname) | MjcfActuatorTarget::JointInParent(jname) => {
+                    let &link =
+                        self.joint_link_by_name
+                            .get(jname)
+                            .ok_or_else(|| ImportError::UnknownReference {
+                                context: "actuator joint",
+                                name: jname.clone(),
+                            })?;
+                    let gear = match self.model.links()[link].joint().kind() {
+                        JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                            if !act.gear[0].is_finite() {
+                                return Err(aux_err("actuator", &label, "gear[0] must be finite"));
+                            }
+                            JointGear::Scalar(act.gear[0])
+                        }
+                        JointKind::Ball => {
+                            if !act.gear[..3].iter().all(|g| g.is_finite()) {
+                                return Err(aux_err(
+                                    "actuator",
+                                    &label,
+                                    "ball gear[0..3] must be finite",
+                                ));
+                            }
+                            JointGear::Ball(Vec3::new(act.gear[0], act.gear[1], act.gear[2]))
+                        }
+                        JointKind::Free => {
+                            if !act.gear.iter().all(|g| g.is_finite()) {
+                                return Err(aux_err(
+                                    "actuator",
+                                    &label,
+                                    "free gear[0..6] must be finite",
+                                ));
+                            }
+                            JointGear::Free(SpatialGear::new(
+                                Vec3::new(act.gear[0], act.gear[1], act.gear[2]),
+                                Vec3::new(act.gear[3], act.gear[4], act.gear[5]),
+                            ))
+                        }
+                        JointKind::Fixed => {
+                            return Err(aux_err(
+                                "actuator",
+                                &label,
+                                format!("cannot actuate fixed joint {jname:?}"),
+                            ));
+                        }
+                    };
+                    if matches!(act.target, MjcfActuatorTarget::JointInParent(_)) {
+                        Transmission::JointInParent { link, gear }
+                    } else {
+                        Transmission::Joint { link, gear }
+                    }
+                }
+                MjcfActuatorTarget::Tendon(tname) => {
+                    let &tendon_index = tendon_idx_by_name.get(tname.as_str()).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "actuator tendon",
+                            name: tname.clone(),
+                        }
+                    })?;
+                    if !act.gear[0].is_finite() {
+                        return Err(aux_err("actuator", &label, "tendon gear[0] must be finite"));
+                    }
+                    Transmission::Tendon {
+                        tendon_index,
+                        gear: act.gear[0],
+                    }
+                }
+                MjcfActuatorTarget::Site { site, refsite } => {
+                    let s = site_by_name.get(site.as_str()).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "actuator site",
+                            name: site.clone(),
+                        }
+                    })?;
+                    let ref_site = match refsite {
+                        Some(rname) => {
+                            let rs = site_by_name.get(rname.as_str()).ok_or_else(|| {
+                                ImportError::UnknownReference {
+                                    context: "actuator refsite",
+                                    name: rname.clone(),
+                                }
+                            })?;
+                            Some(TransmissionSiteSpec {
+                                link: rs.link_index,
+                                link_from_site: rs.pose_in_link,
+                            })
+                        }
+                        None => None,
+                    };
+                    if !act.gear.iter().all(|g| g.is_finite()) {
+                        return Err(aux_err(
+                            "actuator",
+                            &label,
+                            "site gear[0..6] must be finite",
+                        ));
+                    }
+                    Transmission::Site {
+                        site: TransmissionSiteSpec {
+                            link: s.link_index,
+                            link_from_site: s.pose_in_link,
+                        },
+                        ref_site,
+                        gear: SpatialGear::new(
+                            Vec3::new(act.gear[0], act.gear[1], act.gear[2]),
+                            Vec3::new(act.gear[3], act.gear[4], act.gear[5]),
+                        ),
+                    }
+                }
+                MjcfActuatorTarget::Body(bname) => {
+                    let link = if let Some(&idx) = self.link_index_by_name.get(bname) {
+                        idx
+                    } else if let Some(&(idx, _)) = self.welded_frame_map.get(bname) {
+                        idx
+                    } else {
+                        return Err(ImportError::UnknownReference {
+                            context: "actuator body",
+                            name: bname.clone(),
+                        });
+                    };
+                    Transmission::BodyAdhesion { link }
+                }
+                MjcfActuatorTarget::SliderCrank {
+                    cranksite,
+                    slidersite,
+                } => {
+                    let cs = site_by_name.get(cranksite.as_str()).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "actuator cranksite",
+                            name: cranksite.clone(),
+                        }
+                    })?;
+                    let ss = site_by_name.get(slidersite.as_str()).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "actuator slidersite",
+                            name: slidersite.clone(),
+                        }
+                    })?;
+                    let crank_length_m = act.crank_length.ok_or_else(|| {
+                        aux_err("actuator", &label, "slidercrank requires cranklength")
+                    })?;
+                    if !crank_length_m.is_finite() || crank_length_m <= 0.0 {
+                        return Err(aux_err(
+                            "actuator",
+                            &label,
+                            "slidercrank cranklength must be finite and > 0",
+                        ));
+                    }
+                    if !act.gear[0].is_finite() {
+                        return Err(aux_err(
+                            "actuator",
+                            &label,
+                            "slidercrank gear[0] must be finite",
+                        ));
+                    }
+                    Transmission::SliderCrank {
+                        crank_site: TransmissionSiteSpec {
+                            link: cs.link_index,
+                            link_from_site: cs.pose_in_link,
+                        },
+                        slider_site: TransmissionSiteSpec {
+                            link: ss.link_index,
+                            link_from_site: ss.pose_in_link,
+                        },
+                        crank_length_m,
+                        gear: act.gear[0],
+                        broken_rod: BrokenRodPolicy::Clamp,
+                    }
+                }
+            };
+
+            let ctrl_range = lower_opt_range(
+                "actuator",
+                &label,
+                "ctrlrange",
+                act.ctrl_limited,
+                act.ctrl_range,
+            )?;
+            let force_range = lower_opt_range(
+                "actuator",
+                &label,
+                "forcerange",
+                act.force_limited,
+                act.force_range,
+            )?;
+            let act_range = lower_opt_range(
+                "actuator",
+                &label,
+                "actrange",
+                act.act_limited,
+                act.act_range,
+            )?;
+
+            out.push(LoweredActuator {
+                name: act.name.clone(),
+                kind: act.kind,
+                transmission,
+                ctrl_range,
+                force_range,
+                act_range,
+                armature: act.armature,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Lower every parsed [`MjcfSensor`] into contiguous `fs-mbd` [`SensorBinding`]s
+    /// together with a validated [`SensorScene`].
+    ///
+    /// Primitive geoms (`Sphere`, `Box`, `Capsule`, `Cylinder`, `Ellipsoid`, `Plane`)
+    /// are inserted into [`SensorScene::geoms`] with exact remapped indices; sensors
+    /// targeting `Mesh`/`Hfield` geoms, welded bodies, or opaque kinds (`Rangefinder`,
+    /// `InsideSite`, `Contact`, `Tactile`, `User`) fail closed with
+    /// [`ImportError::UnsupportedAuxiliary`].
+    #[allow(clippy::too_many_lines)]
+    pub fn lower_sensors(&self) -> Result<LoweredSensorBank, ImportError> {
+        let mut site_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut scene_sites = Vec::with_capacity(self.sites.len());
+        for (idx, s) in self.sites.iter().enumerate() {
+            if let Some(name) = s.name.as_deref() {
+                site_idx_by_name.insert(name, idx);
+            }
+            let r = s.size[0];
+            let shape = if r.is_finite() && r > 0.0 {
+                SiteShape::Sphere { radius: r }
+            } else if r == 0.0 {
+                SiteShape::Point
+            } else {
+                return Err(aux_err(
+                    "sensor",
+                    s.name.as_deref().unwrap_or("site"),
+                    "site radius size[0] must be finite and >= 0",
+                ));
+            };
+            scene_sites.push(SensorSiteSpec {
+                body: s.link_index,
+                local_pose: s.pose_in_link,
+                shape,
+            });
+        }
+
+        let mut geom_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut non_primitive_geoms: BTreeSet<&str> = BTreeSet::new();
+        let mut scene_geoms = Vec::with_capacity(self.geoms.len());
+        for g in &self.geoms {
+            let shape = match g.shape {
+                LoweredShape::Sphere { radius_m } => GeomShape::Sphere { radius: radius_m },
+                LoweredShape::Box { half_extents_m } => GeomShape::Box {
+                    half_extents: half_extents_m,
+                },
+                LoweredShape::Capsule {
+                    radius_m,
+                    half_length_m,
+                } => GeomShape::Capsule {
+                    radius: radius_m,
+                    half_length: half_length_m,
+                },
+                LoweredShape::Cylinder {
+                    radius_m,
+                    half_length_m,
+                } => GeomShape::Cylinder {
+                    radius: radius_m,
+                    half_length: half_length_m,
+                },
+                LoweredShape::Ellipsoid { semiaxes_m } => GeomShape::Ellipsoid {
+                    radii: semiaxes_m,
+                },
+                LoweredShape::Plane => GeomShape::Plane,
+                LoweredShape::Mesh { .. } | LoweredShape::Hfield { .. } => {
+                    if let Some(name) = g.name.as_deref() {
+                        non_primitive_geoms.insert(name);
+                    }
+                    continue;
+                }
+            };
+            let scene_idx = scene_geoms.len();
+            if let Some(name) = g.name.as_deref() {
+                geom_idx_by_name.insert(name, scene_idx);
+            }
+            scene_geoms.push(GeomSpec {
+                body: g.link_index,
+                local_pose: g.pose_in_link,
+                shape,
+            });
+        }
+
+        let mut cam_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut scene_cameras = Vec::with_capacity(self.cameras.len());
+        for (idx, c) in self.cameras.iter().enumerate() {
+            if let Some(name) = c.name.as_deref() {
+                cam_idx_by_name.insert(name, idx);
+            }
+            scene_cameras.push(CameraSpec {
+                body: c.link_index,
+                local_pose: c.pose_in_link,
+                resolution: DEFAULT_SENSOR_CAMERA_RESOLUTION,
+                fovy_deg: c.fovy_rad.to_degrees(),
+                intrinsic: None,
+                sensor_size: None,
+            });
+        }
+
+        let scene = SensorScene {
+            sites: scene_sites,
+            geoms: scene_geoms,
+            cameras: scene_cameras,
+        };
+        scene.validate(&self.model)?;
+
+        let mut tendon_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        for (idx, t) in self.tendons.iter().enumerate() {
+            if let Some(name) = t.name.as_deref() {
+                tendon_idx_by_name.insert(name, idx);
+            }
+        }
+        let mut actuator_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        for (idx, a) in self.actuators.iter().enumerate() {
+            if let Some(name) = a.name.as_deref() {
+                actuator_idx_by_name.insert(name, idx);
+            }
+        }
+
+        fn req_target<'a>(
+            s: &'a MjcfSensor,
+            label: &str,
+            what: &'static str,
+        ) -> Result<&'a str, ImportError> {
+            s.target
+                .as_deref()
+                .ok_or_else(|| aux_err("sensor", label, format!("missing required {what} target")))
+        }
+        let lookup_site = |name: &str| -> Result<usize, ImportError> {
+            site_idx_by_name
+                .get(name)
+                .copied()
+                .ok_or_else(|| ImportError::UnknownReference {
+                    context: "sensor site",
+                    name: name.to_string(),
+                })
+        };
+        let lookup_geom = |name: &str, label: &str| -> Result<usize, ImportError> {
+            if let Some(&idx) = geom_idx_by_name.get(name) {
+                Ok(idx)
+            } else if non_primitive_geoms.contains(name) {
+                Err(aux_err(
+                    "sensor",
+                    label,
+                    format!("geom {name:?} is a mesh/heightfield, not a primitive SensorScene geom"),
+                ))
+            } else {
+                Err(ImportError::UnknownReference {
+                    context: "sensor geom",
+                    name: name.to_string(),
+                })
+            }
+        };
+        let lookup_body = |name: &str, label: &str| -> Result<usize, ImportError> {
+            if let Some(&idx) = self.link_index_by_name.get(name) {
+                Ok(idx)
+            } else if self.welded_frame_map.contains_key(name) {
+                Err(aux_err(
+                    "sensor",
+                    label,
+                    format!(
+                        "body {name:?} was fused by fusestatic; preserve via RobotImportOptions::keep_links or attach a site"
+                    ),
+                ))
+            } else {
+                Err(ImportError::UnknownReference {
+                    context: "sensor body",
+                    name: name.to_string(),
+                })
+            }
+        };
+        let lookup_joint =
+            |name: &str, label: &str, expect_ball: bool| -> Result<usize, ImportError> {
+                let &link = self.joint_link_by_name.get(name).ok_or_else(|| {
+                    ImportError::UnknownReference {
+                        context: "sensor joint",
+                        name: name.to_string(),
+                    }
+                })?;
+                let j = self.model.links()[link].joint();
+                if expect_ball {
+                    if j.kind() != JointKind::Ball {
+                        return Err(aux_err(
+                            "sensor",
+                            label,
+                            format!("joint {name:?} must be a Ball joint"),
+                        ));
+                    }
+                } else if !j.is_scalar() {
+                    return Err(aux_err(
+                        "sensor",
+                        label,
+                        format!("joint {name:?} must be a scalar joint"),
+                    ));
+                }
+                Ok(link)
+            };
+        let lookup_frame = |objtype: &str, name: &str, label: &str| -> Result<FrameRef, ImportError> {
+            match objtype {
+                "world" => Ok(FrameRef::World),
+                "body" => {
+                    if name == "world" {
+                        Ok(FrameRef::World)
+                    } else {
+                        Ok(FrameRef::BodyCom(lookup_body(name, label)?))
+                    }
+                }
+                "xbody" => {
+                    if name == "world" {
+                        Ok(FrameRef::World)
+                    } else {
+                        Ok(FrameRef::XBody(lookup_body(name, label)?))
+                    }
+                }
+                "site" => Ok(FrameRef::Site(lookup_site(name)?)),
+                "geom" => Ok(FrameRef::Geom(lookup_geom(name, label)?)),
+                "camera" => cam_idx_by_name
+                    .get(name)
+                    .copied()
+                    .map(FrameRef::Camera)
+                    .ok_or_else(|| ImportError::UnknownReference {
+                        context: "sensor camera",
+                        name: name.to_string(),
+                    }),
+                other => Err(aux_err(
+                    "sensor",
+                    label,
+                    format!("unsupported frame objtype/reftype {other:?}"),
+                )),
+            }
+        };
+        let resolve_frame_pair =
+            |s: &MjcfSensor, label: &str| -> Result<(FrameRef, Option<FrameRef>), ImportError> {
+                let ot = s.objtype.as_deref().unwrap_or("body");
+                let target = if ot == "world" && s.target.is_none() {
+                    FrameRef::World
+                } else {
+                    let tname = req_target(s, label, "objname")?;
+                    lookup_frame(ot, tname, label)?
+                };
+                let ref_frame = match (s.reftype.as_deref(), s.refname.as_deref()) {
+                    (None, None) => None,
+                    (Some("world"), None | Some("world")) => Some(FrameRef::World),
+                    (rt, Some(rname)) => Some(lookup_frame(rt.unwrap_or("body"), rname, label)?),
+                    (Some(rt), None) => {
+                        return Err(aux_err(
+                            "sensor",
+                            label,
+                            format!("reftype {rt:?} requires refname"),
+                        ));
+                    }
+                };
+                Ok((target, ref_frame))
+            };
+        let lookup_collision_target =
+            |ty: Option<&str>, name: &str, label: &str| -> Result<CollisionTarget, ImportError> {
+                match ty {
+                    Some("geom") => Ok(CollisionTarget::Geom(lookup_geom(name, label)?)),
+                    Some("site") => Ok(CollisionTarget::Site(lookup_site(name)?)),
+                    Some("body") => {
+                        if name == "world" {
+                            Ok(CollisionTarget::WorldGeoms)
+                        } else {
+                            Ok(CollisionTarget::Body(lookup_body(name, label)?))
+                        }
+                    }
+                    Some("world") => Ok(CollisionTarget::WorldGeoms),
+                    Some(other) => Err(aux_err(
+                        "sensor",
+                        label,
+                        format!("unsupported proximity target type {other:?}"),
+                    )),
+                    None => {
+                        if let Some(&idx) = geom_idx_by_name.get(name) {
+                            Ok(CollisionTarget::Geom(idx))
+                        } else if non_primitive_geoms.contains(name) {
+                            Err(aux_err(
+                                "sensor",
+                                label,
+                                format!(
+                                    "geom {name:?} is a mesh/heightfield, not a primitive SensorScene geom"
+                                ),
+                            ))
+                        } else if let Some(&idx) = site_idx_by_name.get(name) {
+                            Ok(CollisionTarget::Site(idx))
+                        } else if name == "world" {
+                            Ok(CollisionTarget::WorldGeoms)
+                        } else if let Some(&idx) = self.link_index_by_name.get(name) {
+                            Ok(CollisionTarget::Body(idx))
+                        } else if self.welded_frame_map.contains_key(name) {
+                            Err(aux_err(
+                                "sensor",
+                                label,
+                                format!(
+                                    "body {name:?} was fused by fusestatic; preserve via RobotImportOptions::keep_links"
+                                ),
+                            ))
+                        } else {
+                            Err(ImportError::UnknownReference {
+                                context: "sensor proximity target",
+                                name: name.to_string(),
+                            })
+                        }
+                    }
+                }
+            };
+
+        let mut bindings = Vec::with_capacity(self.sensors.len());
+        let mut names = Vec::with_capacity(self.sensors.len());
+        let mut offset = 0usize;
+
+        for (idx, s) in self.sensors.iter().enumerate() {
+            let label = s
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("sensor_{idx}"));
+            if let Some(c) = s.cutoff
+                && (!c.is_finite() || c < 0.0)
+            {
+                return Err(aux_err("sensor", &label, "cutoff must be finite and >= 0"));
+            }
+            let kind = match s.kind {
+                MjcfSensorKind::Touch => RoboticsSensorKind::Touch {
+                    site: lookup_site(req_target(s, &label, "site")?)?,
+                },
+                MjcfSensorKind::Accelerometer => RoboticsSensorKind::Accelerometer {
+                    site: lookup_site(req_target(s, &label, "site")?)?,
+                },
+                MjcfSensorKind::Velocimeter => RoboticsSensorKind::Velocimeter {
+                    site: lookup_site(req_target(s, &label, "site")?)?,
+                },
+                MjcfSensorKind::Gyro => RoboticsSensorKind::Gyro {
+                    site: lookup_site(req_target(s, &label, "site")?)?,
+                },
+                MjcfSensorKind::Force => RoboticsSensorKind::Force {
+                    site: lookup_site(req_target(s, &label, "site")?)?,
+                },
+                MjcfSensorKind::Torque => RoboticsSensorKind::Torque {
+                    site: lookup_site(req_target(s, &label, "site")?)?,
+                },
+                MjcfSensorKind::Magnetometer => RoboticsSensorKind::Magnetometer {
+                    site: lookup_site(req_target(s, &label, "site")?)?,
+                },
+                MjcfSensorKind::CamProjection => {
+                    let site = lookup_site(req_target(s, &label, "site")?)?;
+                    let cam_name = s
+                        .refname
+                        .as_deref()
+                        .ok_or_else(|| aux_err("sensor", &label, "missing camera attribute"))?;
+                    let camera = cam_idx_by_name.get(cam_name).copied().ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "sensor camera",
+                            name: cam_name.to_string(),
+                        }
+                    })?;
+                    RoboticsSensorKind::CamProjection { site, camera }
+                }
+                MjcfSensorKind::JointPos => RoboticsSensorKind::JointPos {
+                    link: lookup_joint(req_target(s, &label, "joint")?, &label, false)?,
+                },
+                MjcfSensorKind::JointVel => RoboticsSensorKind::JointVel {
+                    link: lookup_joint(req_target(s, &label, "joint")?, &label, false)?,
+                },
+                MjcfSensorKind::JointActuatorFrc => RoboticsSensorKind::JointActFrc {
+                    link: lookup_joint(req_target(s, &label, "joint")?, &label, false)?,
+                },
+                MjcfSensorKind::BallQuat => RoboticsSensorKind::BallQuat {
+                    link: lookup_joint(req_target(s, &label, "joint")?, &label, true)?,
+                },
+                MjcfSensorKind::BallAngVel => RoboticsSensorKind::BallAngVel {
+                    link: lookup_joint(req_target(s, &label, "joint")?, &label, true)?,
+                },
+                MjcfSensorKind::JointLimitPos => RoboticsSensorKind::JointLimitPos {
+                    link: lookup_joint(req_target(s, &label, "joint")?, &label, false)?,
+                },
+                MjcfSensorKind::JointLimitVel => RoboticsSensorKind::JointLimitVel {
+                    link: lookup_joint(req_target(s, &label, "joint")?, &label, false)?,
+                },
+                MjcfSensorKind::JointLimitFrc => RoboticsSensorKind::JointLimitFrc {
+                    link: lookup_joint(req_target(s, &label, "joint")?, &label, false)?,
+                },
+                MjcfSensorKind::TendonPos
+                | MjcfSensorKind::TendonVel
+                | MjcfSensorKind::TendonActuatorFrc
+                | MjcfSensorKind::TendonLimitPos
+                | MjcfSensorKind::TendonLimitVel
+                | MjcfSensorKind::TendonLimitFrc => {
+                    let tname = req_target(s, &label, "tendon")?;
+                    let tendon = tendon_idx_by_name.get(tname).copied().ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "sensor tendon",
+                            name: tname.to_string(),
+                        }
+                    })?;
+                    match s.kind {
+                        MjcfSensorKind::TendonPos => RoboticsSensorKind::TendonPos { tendon },
+                        MjcfSensorKind::TendonVel => RoboticsSensorKind::TendonVel { tendon },
+                        MjcfSensorKind::TendonActuatorFrc => {
+                            RoboticsSensorKind::TendonActFrc { tendon }
+                        }
+                        MjcfSensorKind::TendonLimitPos => {
+                            RoboticsSensorKind::TendonLimitPos { tendon }
+                        }
+                        MjcfSensorKind::TendonLimitVel => {
+                            RoboticsSensorKind::TendonLimitVel { tendon }
+                        }
+                        MjcfSensorKind::TendonLimitFrc => {
+                            RoboticsSensorKind::TendonLimitFrc { tendon }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                MjcfSensorKind::ActuatorPos
+                | MjcfSensorKind::ActuatorVel
+                | MjcfSensorKind::ActuatorFrc => {
+                    let aname = req_target(s, &label, "actuator")?;
+                    let actuator = actuator_idx_by_name.get(aname).copied().ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "sensor actuator",
+                            name: aname.to_string(),
+                        }
+                    })?;
+                    match s.kind {
+                        MjcfSensorKind::ActuatorPos => {
+                            RoboticsSensorKind::ActuatorPos { actuator }
+                        }
+                        MjcfSensorKind::ActuatorVel => {
+                            RoboticsSensorKind::ActuatorVel { actuator }
+                        }
+                        MjcfSensorKind::ActuatorFrc => {
+                            RoboticsSensorKind::ActuatorFrc { actuator }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                MjcfSensorKind::FramePos => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FramePos { target, ref_frame }
+                }
+                MjcfSensorKind::FrameQuat => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FrameQuat { target, ref_frame }
+                }
+                MjcfSensorKind::FrameXAxis => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FrameAxis {
+                        target,
+                        axis: FrameAxis::X,
+                        ref_frame,
+                    }
+                }
+                MjcfSensorKind::FrameYAxis => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FrameAxis {
+                        target,
+                        axis: FrameAxis::Y,
+                        ref_frame,
+                    }
+                }
+                MjcfSensorKind::FrameZAxis => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FrameAxis {
+                        target,
+                        axis: FrameAxis::Z,
+                        ref_frame,
+                    }
+                }
+                MjcfSensorKind::FrameLinVel => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FrameLinVel { target, ref_frame }
+                }
+                MjcfSensorKind::FrameAngVel => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FrameAngVel { target, ref_frame }
+                }
+                MjcfSensorKind::FrameLinAcc => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FrameLinAcc { target, ref_frame }
+                }
+                MjcfSensorKind::FrameAngAcc => {
+                    let (target, ref_frame) = resolve_frame_pair(s, &label)?;
+                    RoboticsSensorKind::FrameAngAcc { target, ref_frame }
+                }
+                MjcfSensorKind::SubtreeCom => RoboticsSensorKind::SubtreeCom {
+                    root_link: lookup_body(req_target(s, &label, "body")?, &label)?,
+                },
+                MjcfSensorKind::SubtreeLinVel => RoboticsSensorKind::SubtreeLinVel {
+                    root_link: lookup_body(req_target(s, &label, "body")?, &label)?,
+                },
+                MjcfSensorKind::SubtreeAngMom => RoboticsSensorKind::SubtreeAngMom {
+                    root_link: lookup_body(req_target(s, &label, "body")?, &label)?,
+                },
+                MjcfSensorKind::Distance | MjcfSensorKind::Normal | MjcfSensorKind::FromTo => {
+                    let t1_name = req_target(s, &label, "geom1/body1")?;
+                    let t2_name = s.refname.as_deref().ok_or_else(|| {
+                        aux_err("sensor", &label, "missing second geom2/body2 target")
+                    })?;
+                    let target1 =
+                        lookup_collision_target(s.objtype.as_deref(), t1_name, &label)?;
+                    let target2 =
+                        lookup_collision_target(s.reftype.as_deref(), t2_name, &label)?;
+                    match s.kind {
+                        MjcfSensorKind::Distance => {
+                            RoboticsSensorKind::GeomDist { target1, target2 }
+                        }
+                        MjcfSensorKind::Normal => {
+                            RoboticsSensorKind::GeomNormal { target1, target2 }
+                        }
+                        MjcfSensorKind::FromTo => {
+                            RoboticsSensorKind::GeomFromTo { target1, target2 }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                MjcfSensorKind::EPotential => RoboticsSensorKind::PotentialEnergy,
+                MjcfSensorKind::EKinetic => RoboticsSensorKind::KineticEnergy,
+                MjcfSensorKind::Clock => RoboticsSensorKind::Clock,
+                other => {
+                    return Err(aux_err(
+                        "sensor",
+                        &label,
+                        format!("sensor kind {other:?} has no direct RoboticsSensorKind lowering"),
+                    ));
+                }
+            };
+
+            let dim = kind.dim();
+            bindings.push(SensorBinding::new(kind, s.cutoff, offset));
+            names.push(s.name.clone());
+            offset = offset
+                .checked_add(dim)
+                .ok_or_else(|| aux_err("sensor", &label, "sensordata offset overflow"))?;
+        }
+
+        Ok(LoweredSensorBank {
+            bindings,
+            names,
+            total_dim: offset,
+            scene,
+        })
+    }
+
+    /// Lower and validate every parsed [`MjcfKeyframe`] against the model dimensions.
+    ///
+    /// Omitted (empty) `qpos`, `qvel`, and `ctrl` arrays default to
+    /// [`ArticulatedModel::neutral_qpos`], zeros of `dof_count()`, and zeros of
+    /// `actuators.len()`, respectively. `Ball`/`Free` and `mquat` quaternions are
+    /// peak-scaled normalized to unit length; non-finite entries, zero quaternions,
+    /// and mismatched lengths fail closed with [`ImportError::UnsupportedAuxiliary`].
+    pub fn lower_keyframes(&self) -> Result<Vec<LoweredKeyframe>, ImportError> {
+        let nq = self.model.qpos_count();
+        let nv = self.model.dof_count();
+        let nu = self.actuators.len();
+        let mut out = Vec::with_capacity(self.keyframes.len());
+
+        for (idx, kf) in self.keyframes.iter().enumerate() {
+            let label = kf
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("keyframe_{idx}"));
+            if !kf.time_s.is_finite() {
+                return Err(aux_err("keyframe", &label, "time must be finite"));
+            }
+            let mut qpos = if kf.qpos.is_empty() {
+                self.model.neutral_qpos()
+            } else if kf.qpos.len() == nq {
+                if !kf.qpos.iter().all(|v| v.is_finite()) {
+                    return Err(aux_err("keyframe", &label, "qpos entries must be finite"));
+                }
+                kf.qpos.clone()
+            } else {
+                return Err(aux_err(
+                    "keyframe",
+                    &label,
+                    format!("qpos length {} does not match model qpos_count {}", kf.qpos.len(), nq),
+                ));
+            };
+            for (li, link) in self.model.links().iter().enumerate() {
+                let Some(qa) = self.model.qpos_adr(li) else {
+                    continue;
+                };
+                let q_off = match link.joint().kind() {
+                    JointKind::Ball => Some(qa),
+                    JointKind::Free => Some(qa + 3),
+                    JointKind::Fixed
+                    | JointKind::Revolute
+                    | JointKind::Prismatic
+                    | JointKind::Helical => None,
+                };
+                if let Some(off) = q_off {
+                    let raw = [qpos[off], qpos[off + 1], qpos[off + 2], qpos[off + 3]];
+                    let unit = normalize_quat_wxyz(raw).ok_or_else(|| {
+                        aux_err(
+                            "keyframe",
+                            &label,
+                            format!("link {li} quaternion must be finite and nonzero"),
+                        )
+                    })?;
+                    qpos[off..off + 4].copy_from_slice(&unit);
+                }
+            }
+
+            let qvel = if kf.qvel.is_empty() {
+                vec![0.0_f64; nv]
+            } else if kf.qvel.len() == nv {
+                if !kf.qvel.iter().all(|v| v.is_finite()) {
+                    return Err(aux_err("keyframe", &label, "qvel entries must be finite"));
+                }
+                kf.qvel.clone()
+            } else {
+                return Err(aux_err(
+                    "keyframe",
+                    &label,
+                    format!("qvel length {} does not match model dof_count {}", kf.qvel.len(), nv),
+                ));
+            };
+
+            if !kf.act.iter().all(|v| v.is_finite()) {
+                return Err(aux_err("keyframe", &label, "act entries must be finite"));
+            }
+            let ctrl = if kf.ctrl.is_empty() {
+                vec![0.0_f64; nu]
+            } else if kf.ctrl.len() == nu {
+                if !kf.ctrl.iter().all(|v| v.is_finite()) {
+                    return Err(aux_err("keyframe", &label, "ctrl entries must be finite"));
+                }
+                kf.ctrl.clone()
+            } else {
+                return Err(aux_err(
+                    "keyframe",
+                    &label,
+                    format!("ctrl length {} does not match actuator count {}", kf.ctrl.len(), nu),
+                ));
+            };
+
+            if !kf.mpos.len().is_multiple_of(3) || !kf.mpos.iter().all(|v| v.is_finite()) {
+                return Err(aux_err(
+                    "keyframe",
+                    &label,
+                    "mpos must be finite with length divisible by 3",
+                ));
+            }
+            if !kf.mquat.len().is_multiple_of(4) {
+                return Err(aux_err(
+                    "keyframe",
+                    &label,
+                    "mquat length must be divisible by 4",
+                ));
+            }
+            if !kf.mpos.is_empty()
+                && !kf.mquat.is_empty()
+                && kf.mpos.len() / 3 != kf.mquat.len() / 4
+            {
+                return Err(aux_err(
+                    "keyframe",
+                    &label,
+                    format!(
+                        "mpos body count {} does not match mquat body count {}",
+                        kf.mpos.len() / 3,
+                        kf.mquat.len() / 4
+                    ),
+                ));
+            }
+            let mut mquat = Vec::with_capacity(kf.mquat.len());
+            for chunk in kf.mquat.chunks_exact(4) {
+                let unit = normalize_quat_wxyz([chunk[0], chunk[1], chunk[2], chunk[3]])
+                    .ok_or_else(|| {
+                        aux_err("keyframe", &label, "mquat entries must be finite and nonzero")
+                    })?;
+                mquat.extend_from_slice(&unit);
+            }
+
+            out.push(LoweredKeyframe {
+                name: kf.name.clone(),
+                time_s: kf.time_s,
+                qpos,
+                qvel,
+                act: kf.act.clone(),
+                ctrl,
+                mpos: kf.mpos.clone(),
+                mquat,
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn aux_err(context: &'static str, name: &str, reason: impl Into<String>) -> ImportError {
+    ImportError::UnsupportedAuxiliary {
+        context,
+        name: name.to_string(),
+        reason: reason.into(),
+    }
+}
+
+fn validate_range(
+    context: &'static str,
+    name: &str,
+    field: &'static str,
+    range: [f64; 2],
+) -> Result<[f64; 2], ImportError> {
+    if !range[0].is_finite() || !range[1].is_finite() || range[0] > range[1] {
+        return Err(aux_err(
+            context,
+            name,
+            format!("{field} must be finite with lo <= hi"),
+        ));
+    }
+    Ok(range)
+}
+
+fn lower_opt_range(
+    context: &'static str,
+    name: &str,
+    field: &'static str,
+    limited: bool,
+    raw: Option<[f64; 2]>,
+) -> Result<Option<[f64; 2]>, ImportError> {
+    if !limited {
+        return Ok(None);
+    }
+    let range = raw.ok_or_else(|| aux_err(context, name, format!("limited requires {field}")))?;
+    Ok(Some(validate_range(context, name, field, range)?))
+}
+
+fn normalize_quat_wxyz(raw: [f64; 4]) -> Option<[f64; 4]> {
+    if !raw.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    let q_max = raw.iter().fold(0.0_f64, |acc, c| acc.max(c.abs()));
+    if q_max == 0.0 {
+        return None;
+    }
+    let qs = raw.map(|c| c / q_max);
+    let q_inv_len = 1.0 / (qs[0] * qs[0] + qs[1] * qs[1] + qs[2] * qs[2] + qs[3] * qs[3]).sqrt();
+    let unit = qs.map(|c| c * q_inv_len);
+    unit.iter().all(|c| c.is_finite()).then_some(unit)
+}
+
+const fn mat3_to_rows(m: Mat3) -> [[f64; 3]; 3] {
+    [
+        [m.m[0], m.m[1], m.m[2]],
+        [m.m[3], m.m[4], m.m[5]],
+        [m.m[6], m.m[7], m.m[8]],
+    ]
+}
+
 /// Convert a sign-dependent [`MjcfSolRef`] into `fs-contact`'s typed [`ComplianceParam`].
 pub fn solref_to_compliance(
     context: &str,
@@ -694,27 +2053,18 @@ pub fn transform_mjcf_mesh_vertices(
             "mesh scale components must be finite and nonzero",
         ));
     }
-    if !xform.refquat.iter().all(|c| c.is_finite()) {
-        return Err(ImportError::InvalidOption(
-            "mesh refquat components must be finite",
-        ));
-    }
-    let q_max = xform
-        .refquat
-        .iter()
-        .fold(0.0_f64, |acc, c| acc.max(c.abs()));
-    if q_max == 0.0 {
-        return Err(ImportError::InvalidOption(
-            "mesh refquat must have nonzero norm",
-        ));
-    }
-    let qs = xform.refquat.map(|c| c / q_max);
-    let q_inv_len = 1.0 / (qs[0] * qs[0] + qs[1] * qs[1] + qs[2] * qs[2] + qs[3] * qs[3]).sqrt();
+    let unit_q = normalize_quat_wxyz(xform.refquat).ok_or_else(|| {
+        if !xform.refquat.iter().all(|c| c.is_finite()) {
+            ImportError::InvalidOption("mesh refquat components must be finite")
+        } else {
+            ImportError::InvalidOption("mesh refquat must have nonzero norm")
+        }
+    })?;
     let q = Quat {
-        w: qs[0] * q_inv_len,
-        x: qs[1] * q_inv_len,
-        y: qs[2] * q_inv_len,
-        z: qs[3] * q_inv_len,
+        w: unit_q[0],
+        x: unit_q[1],
+        y: unit_q[2],
+        z: unit_q[3],
     };
     let inv_rot = So3::try_from_quat(q)?.inverse();
     let mut out = Vec::with_capacity(vertices.len());

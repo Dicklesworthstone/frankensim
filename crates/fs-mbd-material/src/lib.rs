@@ -59,10 +59,11 @@ pub use mesh_inertia::{
     compute_soup_inertia, jacobi_symmetric_3x3,
 };
 pub use robot_import::{
-    ImportError, ImportReceipt, ImportedRobotModel, InertiaRepairPolicy, LoweredCamera,
-    LoweredContactPair, LoweredGeom, LoweredShape, LoweredSite, RobotImportOptions,
-    TriangleMeshData, import_mjcf_str, import_urdf_str, lower_mjcf, lower_urdf,
-    solref_to_compliance, transform_spatial_inertia, weld_spatial_inertia,
+    ImportError, ImportReceipt, ImportedRobotModel, InertiaRepairPolicy, LoweredActuator,
+    LoweredCamera, LoweredContactPair, LoweredGeom, LoweredKeyframe, LoweredSensorBank,
+    LoweredShape, LoweredSite, RobotImportOptions, TriangleMeshData, import_mjcf_str,
+    import_urdf_str, lower_mjcf, lower_urdf, solref_to_compliance, transform_spatial_inertia,
+    weld_spatial_inertia,
 };
 
 use fs_matdb::{MaterialCard, QueryPoint};

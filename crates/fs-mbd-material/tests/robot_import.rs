@@ -631,3 +631,177 @@ fn mjcf_import_applies_refpos_refquat_maxhullvert_and_post_inertia_discardvisual
             .is_err()
     );
 }
+
+#[test]
+fn mjcf_lowers_tendons_actuators_sensors_and_keyframes_into_typed_fs_mbd() {
+    use fs_mbd::articulated::tendon::{TendonKind, TendonSpringLaw};
+    use fs_mbd::articulated::transmission::{JointGear, Transmission};
+    use fs_mbd::sensors::{CollisionTarget, FrameRef, RoboticsSensorKind};
+
+    let xml = r#"
+<mujoco model="aux_lowering">
+  <compiler angle="radian" inertiafromgeom="auto"/>
+  <asset>
+    <mesh name="tri_mesh"
+      vertex="0 0 0  1 0 0  0 1 0  0 0 1"
+      face="0 2 1  0 1 3  1 2 3  0 3 2"/>
+  </asset>
+  <worldbody>
+    <site name="w_anchor" pos="0 0 0"/>
+    <geom name="mesh_first" type="mesh" mesh="tri_mesh" pos="2 0 0"/>
+    <geom name="floor" type="plane" size="1 1 0.1"/>
+    <camera name="cam0" pos="0 -2 1" fovy="1.0"/>
+    <body name="base" pos="0 0 1">
+      <joint name="j_ball" type="ball"/>
+      <geom name="base_sph" type="sphere" size="0.1" density="1000"/>
+      <site name="s_base" pos="0.1 0 0" size="0.02"/>
+      <body name="arm" pos="0.5 0 0">
+        <joint name="j_hinge" type="hinge" axis="0 1 0" range="-1.5 1.5"/>
+        <geom name="arm_cyl" type="cylinder" size="0.05 0.2" density="1000"/>
+        <site name="s_tip" pos="0.3 0 0" size="0.01"/>
+      </body>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t_fix" stiffness="50" damping="2" springlength="-0.2 0.2" limited="true" range="-1 1">
+      <joint joint="j_hinge" coef="2.0"/>
+    </fixed>
+    <spatial name="t_spat" stiffness="100" damping="1" springlength="-1 -1">
+      <site site="w_anchor"/>
+      <site site="s_tip"/>
+    </spatial>
+  </tendon>
+  <actuator>
+    <motor name="a_hinge" joint="j_hinge" gear="3" ctrllimited="true" ctrlrange="-5 5" forcelimited="true" forcerange="-10 10"/>
+    <motor name="a_ball" joint="j_ball" gear="1 2 3"/>
+    <motor name="a_tendon" tendon="t_fix" gear="0.5"/>
+    <adhesion name="a_grip" body="arm" ctrlrange="0 1"/>
+  </actuator>
+  <sensor>
+    <jointpos name="sp_j" joint="j_hinge"/>
+    <ballquat name="sp_b" joint="j_ball"/>
+    <tendonpos name="sp_t" tendon="t_spat"/>
+    <actuatorfrc name="sf_a" actuator="a_hinge"/>
+    <gyro name="imu_g" site="s_base"/>
+    <framepos name="fp_tip" objtype="site" objname="s_tip" reftype="body" refname="base"/>
+    <distance name="dist_floor" geom1="base_sph" geom2="floor" cutoff="2.0"/>
+    <camprojection name="cp_tip" site="s_tip" camera="cam0"/>
+    <e_potential name="ep"/>
+    <e_kinetic name="ek"/>
+    <clock name="clk"/>
+  </sensor>
+  <keyframe>
+    <key name="pose0" time="0.25" qpos="2 0 0 2 0.5" qvel="0 0 0 1.25" ctrl="1 0 -0.5 0.2" mpos="1 2 3" mquat="0 3 0 4"/>
+    <key name="defaults"/>
+  </keyframe>
+</mujoco>"#;
+
+    let imp = import_mjcf_str(
+        xml,
+        &fs_io::mjcf::MjcfParseOptions::default(),
+        &RobotImportOptions::default(),
+    )
+    .expect("import aux");
+
+    // 1) Tendons lower and compile; spatial auto springlength [-1, -1] resolves to neutral distance.
+    let tendons = imp.lower_tendons().expect("lower tendons");
+    assert_eq!(tendons.len(), 2);
+    assert!(matches!(tendons[0].kind, TendonKind::Fixed { ref terms } if terms == &[(1, 2.0)]));
+    assert!(matches!(
+        tendons[0].spring,
+        TendonSpringLaw::TwoSided { rest_range: [-0.2, 0.2], stiffness: 50.0, damping: 2.0 }
+    ));
+    let expected_l0 = (0.8_f64 * 0.8 + 1.0_f64 * 1.0).sqrt();
+    match tendons[1].spring {
+        TendonSpringLaw::TwoSided { rest_range, stiffness, damping } => {
+            assert!((rest_range[0] - expected_l0).abs() < 1.0e-12);
+            assert!((rest_range[1] - expected_l0).abs() < 1.0e-12);
+            assert_eq!(stiffness, 100.0);
+            assert_eq!(damping, 1.0);
+        }
+        other => panic!("unexpected spatial spring: {other:?}"),
+    }
+    let compiled = imp.compile_tendons().expect("compile tendons");
+    assert_eq!(compiled.len(), 2);
+
+    // 2) Actuators lower to typed fs-mbd Transmissions with validated clamps.
+    let acts = imp.lower_actuators().expect("lower actuators");
+    assert_eq!(acts.len(), 4);
+    assert_eq!(acts[0].transmission, Transmission::scalar_joint(1, 3.0));
+    assert_eq!(acts[0].ctrl_range, Some([-5.0, 5.0]));
+    assert_eq!(acts[0].force_range, Some([-10.0, 10.0]));
+    assert!(matches!(
+        acts[1].transmission,
+        Transmission::Joint { link: 0, gear: JointGear::Ball(v) }
+            if v.x == 1.0 && v.y == 2.0 && v.z == 3.0
+    ));
+    assert_eq!(
+        acts[2].transmission,
+        Transmission::Tendon { tendon_index: 0, gear: 0.5 }
+    );
+    assert_eq!(acts[3].transmission, Transmission::BodyAdhesion { link: 1 });
+
+    // 3) Sensors pack contiguous offsets and remap primitive geoms around skipped mesh_first!
+    let bank = imp.lower_sensors().expect("lower sensors");
+    assert_eq!(bank.bindings.len(), 11);
+    // 1 + 4 + 1 + 1 + 3 + 3 + 1 + 2 + 1 + 1 + 1 = 19 scalars.
+    assert_eq!(bank.total_dim, 19);
+    assert_eq!(bank.scene.geoms.len(), 3); // floor, base_sph, arm_cyl (mesh_first skipped)
+    assert_eq!(
+        bank.bindings[5].kind,
+        RoboticsSensorKind::FramePos {
+            target: FrameRef::Site(2),
+            ref_frame: Some(FrameRef::BodyCom(0)),
+        }
+    );
+    assert_eq!(
+        bank.bindings[6].kind,
+        RoboticsSensorKind::GeomDist {
+            target1: CollisionTarget::Geom(1), // base_sph remapped past skipped mesh_first
+            target2: CollisionTarget::Geom(0), // floor remapped to 0
+        }
+    );
+    assert_eq!(bank.bindings[6].cutoff, Some(2.0));
+    assert_eq!(
+        bank.bindings[7].kind,
+        RoboticsSensorKind::CamProjection { site: 2, camera: 0 }
+    );
+    assert_eq!(bank.bindings[8].kind, RoboticsSensorKind::PotentialEnergy);
+    assert_eq!(bank.bindings[9].kind, RoboticsSensorKind::KineticEnergy);
+    assert_eq!(bank.bindings[10].kind, RoboticsSensorKind::Clock);
+
+    // 4) Keyframes normalize Ball and mquat quaternions and default omitted arrays cleanly.
+    let kfs = imp.lower_keyframes().expect("lower keyframes");
+    assert_eq!(kfs.len(), 2);
+    let inv_s2 = core::f64::consts::FRAC_1_SQRT_2;
+    assert!((kfs[0].qpos[0] - inv_s2).abs() < 1.0e-15);
+    assert!((kfs[0].qpos[3] - inv_s2).abs() < 1.0e-15);
+    assert_eq!(kfs[0].qpos[4], 0.5);
+    assert!((kfs[0].mquat[1] - 0.6).abs() < 1.0e-15);
+    assert!((kfs[0].mquat[3] - 0.8).abs() < 1.0e-15);
+    assert_eq!(kfs[1].qpos, imp.model.neutral_qpos());
+    assert_eq!(kfs[1].qvel, vec![0.0; 4]);
+    assert_eq!(kfs[1].ctrl, vec![0.0; 4]);
+
+    // 5) Fail-closed checks: sensor targeting non-primitive mesh geom or bad keyframe length.
+    let mut bad_sensor = imp.clone();
+    bad_sensor.sensors[6].target = Some("mesh_first".to_string());
+    assert!(matches!(
+        bad_sensor.lower_sensors(),
+        Err(ImportError::UnsupportedAuxiliary { context: "sensor", .. })
+    ));
+
+    let mut bad_kf = imp.clone();
+    bad_kf.keyframes[0].qpos = vec![1.0, 0.0];
+    assert!(matches!(
+        bad_kf.lower_keyframes(),
+        Err(ImportError::UnsupportedAuxiliary { context: "keyframe", .. })
+    ));
+
+    let mut zero_q_kf = imp;
+    zero_q_kf.keyframes[0].qpos[..4].copy_from_slice(&[0.0; 4]);
+    assert!(matches!(
+        zero_q_kf.lower_keyframes(),
+        Err(ImportError::UnsupportedAuxiliary { context: "keyframe", .. })
+    ));
+}
