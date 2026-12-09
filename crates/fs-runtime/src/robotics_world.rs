@@ -849,18 +849,9 @@ impl RoboticsWorld {
         // Wake any sleeping tree receiving a nonzero feedforward/actuator command BEFORE
         // SAP broadphase so newly driven bodies immediately test sleeping neighbors.
         let mut awake_next = self.tree_awake.clone();
-        for (li, link) in self.model.links().iter().enumerate() {
-            if let (Some(tid), Some(va)) = (self.model.tree_id(li), self.model.dof_index(li))
-                && !awake_next[tid]
-            {
-                let active_cmd = (va..va + link.joint().dof_count()).any(|d| {
-                    command.qfrc_applied[d] != 0.0
-                        || command.qfrc_act_other[d] != 0.0
-                        || (command.act_stiffness[d] != 0.0 && command.act_displacement[d] != 0.0)
-                });
-                if active_cmd {
-                    awake_next[tid] = true;
-                }
+        for (tid, awake) in awake_next.iter_mut().enumerate() {
+            if !*awake && tree_has_active_command(&self.model, tid, command) {
+                *awake = true;
             }
         }
         propagate_wake_fixpoint(&self.model, &[], &self.grasps, &mut awake_next);
@@ -1058,6 +1049,12 @@ impl RoboticsWorld {
         if self.config.enable_sleep {
             for tid in 0..awake_after.len() {
                 if !awake_after[tid] {
+                    continue;
+                }
+                if !self.tree_awake[tid]
+                    || tree_has_active_command(&self.model, tid, &prep.command)
+                {
+                    self.tree_dormant_steps[tid] = 0;
                     continue;
                 }
                 let mut max_v = 0.0_f64;
@@ -1736,6 +1733,26 @@ impl RoboticsWorld {
         };
         Ok((qn, vn, report, tree_awake))
     }
+}
+
+fn tree_has_active_command(
+    model: &ArticulatedModel,
+    tree_id: usize,
+    command: &WorldCommand,
+) -> bool {
+    for (li, link) in model.links().iter().enumerate() {
+        if model.tree_id(li) == Some(tree_id)
+            && let Some(va) = model.dof_index(li)
+            && (va..va + link.joint().dof_count()).any(|d| {
+                command.qfrc_applied[d] != 0.0
+                    || command.qfrc_act_other[d] != 0.0
+                    || (command.act_stiffness[d] != 0.0 && command.act_displacement[d] != 0.0)
+            })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn propagate_wake(
