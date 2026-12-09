@@ -1771,9 +1771,80 @@ mod tests {
         };
         request.geometry = NormalPatchGeometry::EllipticParaboloid;
         let elliptic = request.evaluate().unwrap();
+        let NormalPatchReceipt::Point(elliptic_point) = &elliptic else {
+            panic!("expected point receipt for elliptic paraboloid");
+        };
+        assert_eq!(elliptic_point.finite_gap_response_identity, None);
+        // Cross-check the pre-`d014dcae8b` format (without `finite_gap_response_identity`)
+        // against the original `0eea696709` golden so this update proves only the
+        // `Option<ContentHash>` provenance slot (`None`) shifted the receipt digest.
+        let mut legacy = DomainHasher::new(DOMAIN);
+        let axes = elliptic_point.elliptic_patch_axes.unwrap();
+        write!(
+            &mut legacy,
+            concat!(
+                "elliptic-point|{}|{}|{:.17e}|{:.17e}|{:.17e}|{:.17e}|",
+                "{:.17e}|{:.17e}|{:.17e}|{:.17e}|{:.17e}|{:.17e}|",
+                "{:.17e}|{:.17e}|{:?}|{:.17e}|{:.17e}|{:.17e}|{:?}|{}|{}|{}"
+            ),
+            elliptic_point.request_id,
+            request.identity.state_id,
+            elliptic_point.approach_m,
+            elliptic_point.normal_force_n,
+            elliptic_point.tangent_n_per_m,
+            elliptic_point.patch_radius_m,
+            axes.semi_major_axis_m,
+            axes.semi_minor_axis_m,
+            axes.aspect_ratio,
+            elliptic_point.pressure.peak_pressure_pa,
+            elliptic_point.pressure.second_moment_m2,
+            elliptic_point.reversible_energy_j,
+            elliptic_point.irreversible_work_j,
+            elliptic_point.dissipated_power_w,
+            elliptic_point.ratios,
+            request.uncertainty.radius_relative,
+            request.uncertainty.modulus_relative,
+            request.uncertainty.load_relative,
+            request.interface.provenance().authority(),
+            request.interface.ordered_system_id(),
+            request.interface.history_id(),
+            request.interface.provenance().source_id(),
+        )
+        .unwrap();
+        assert_eq!(
+            legacy.finalize().to_hex(),
+            "f7000f7fe79d6f267889ec81334d582c068b552484bdfb92372b42e6bfc6263e"
+        );
+        // Updated after `d014dcae8b` inserted `finite_gap_response_identity: Option<ContentHash>`
+        // (`None` for analytic Hertz elliptic paraboloid) into `elliptic_receipt_id`.
         assert_eq!(
             elliptic.receipt_id().to_hex(),
-            "f7000f7fe79d6f267889ec81334d582c068b552484bdfb92372b42e6bfc6263e"
+            "7fc073485572a12c6d2f0362465059a15af37b70e242b0a9ffc40248c8f5095c"
+        );
+
+        // Distinct finite-gap response identities must produce distinct receipt digests.
+        let mut fg_a = identity_request();
+        fg_a.geometry = NormalPatchGeometry::FiniteGap;
+        fg_a.law = NormalPatchLaw::FiniteGapPoint {
+            response_identity: ContentHash([0x11; 32]),
+            reference_radius_m: 1.0,
+            elastic_force_n: 0.0,
+            elastic_tangent_n_per_m: 0.0,
+            reversible_energy_j: 0.0,
+            peak_pressure_pa: 0.0,
+            equivalent_pressure_semiaxes_m: [0.0, 0.0],
+            dissipation_s_per_m: 0.0,
+        };
+        let mut fg_b = fg_a.clone();
+        if let NormalPatchLaw::FiniteGapPoint {
+            response_identity, ..
+        } = &mut fg_b.law
+        {
+            *response_identity = ContentHash([0x22; 32]);
+        }
+        assert_ne!(
+            fg_a.evaluate().unwrap().receipt_id(),
+            fg_b.evaluate().unwrap().receipt_id()
         );
     }
 

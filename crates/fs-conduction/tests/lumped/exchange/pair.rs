@@ -4,18 +4,28 @@ use super::super::*;
 use fs_conduction::lumped::exchange::pair::{LumpedPairExchangeConfig, solve_lumped_pair_exchange};
 use fs_material::phase::exchange::pair::FinitePhaseExchangeControls;
 
+fn caloric_knots(datum: f64, knots: &[(f64, f64, f64)]) -> Vec<EnthalpyPhaseKnot> {
+    knots
+        .iter()
+        .map(|&(h, t, liquid)| EnthalpyPhaseKnot {
+            specific_enthalpy_j_kg: datum + h,
+            temperature_k: t,
+            liquid_mass_fraction: liquid,
+            bulk_density_kg_m3: 1000.0 - 200.0 * liquid,
+        })
+        .collect()
+}
 fn caloric(id: u8, datum: f64, knots: &[(f64, f64, f64)]) -> EquilibriumEnthalpyPhaseCurve {
-    EquilibriumEnthalpyPhaseCurve::try_new(
+    EquilibriumEnthalpyPhaseCurve::try_new(ContentHash([id; 32]), caloric_knots(datum, knots))
+        .unwrap()
+}
+// All-solid charts declare their explicit single phase; two-phase `try_new`
+// requires starting fully solid and ending fully liquid (matching `0556fab527`).
+fn solid_caloric(id: u8, datum: f64, knots: &[(f64, f64, f64)]) -> EquilibriumEnthalpyPhaseCurve {
+    EquilibriumEnthalpyPhaseCurve::try_single_phase(
         ContentHash([id; 32]),
-        knots
-            .iter()
-            .map(|&(h, t, liquid)| EnthalpyPhaseKnot {
-                specific_enthalpy_j_kg: datum + h,
-                temperature_k: t,
-                liquid_mass_fraction: liquid,
-                bulk_density_kg_m3: 1000.0 - 200.0 * liquid,
-            })
-            .collect(),
+        SolidLiquidPhase::Solid,
+        caloric_knots(datum, knots),
     )
     .unwrap()
 }
@@ -49,7 +59,7 @@ fn near(actual: f64, expected: f64, tolerance: f64) {
 
 #[test]
 fn g1_native_direct_pair_uses_actual_mass_resistance_and_latent_residence() {
-    let hot = caloric(0x91, 0.0, &[(0.0, 200.0, 0.0), (1200.0, 500.0, 0.0)]);
+    let hot = solid_caloric(0x91, 0.0, &[(0.0, 200.0, 0.0), (1200.0, 500.0, 0.0)]);
     let pcm = caloric(
         0x92,
         0.0,
@@ -132,7 +142,7 @@ fn g1_native_direct_pair_uses_actual_mass_resistance_and_latent_residence() {
 #[test]
 fn g0_equal_and_opposite_state_rounding_cannot_bypass_either_local_energy_gate() {
     let datum = 2.0_f64.powi(52);
-    let curve = caloric(0x93, datum, &[(0.0, 300.0, 0.0), (400.0, 500.0, 0.0)]);
+    let curve = solid_caloric(0x93, datum, &[(0.0, 300.0, 0.0), (400.0, 500.0, 0.0)]);
     let a = pair_body(&curve, 1.0);
     let b = pair_body(&curve, 1.0);
     let r = contact_resistance();
@@ -186,7 +196,7 @@ fn g0_equal_and_opposite_state_rounding_cannot_bypass_either_local_energy_gate()
 
 #[test]
 fn g0_native_source_biot_budget_and_cancellation_refusals_publish_no_candidate() {
-    let hot = caloric(0x94, 0.0, &[(0.0, 450.0, 0.0), (200.0, 500.0, 0.0)]);
+    let hot = solid_caloric(0x94, 0.0, &[(0.0, 450.0, 0.0), (200.0, 500.0, 0.0)]);
     let pcm = caloric(
         0x95,
         0.0,

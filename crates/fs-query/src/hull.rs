@@ -103,7 +103,23 @@ impl HullEdgeBlocks4 {
     /// and unnormalized nonzero directions map identically.
     #[must_use]
     pub fn quantize_direction(local_dir: [f64; 3]) -> usize {
-        let norm = dot(local_dir, local_dir).sqrt();
+        let mut dir = local_dir;
+        let mut norm_sq = dot(dir, dir);
+        // Peak-scale only when `dot(dir, dir)` overflows or underflows into
+        // subnormals/zero, preserving 0-ULP arithmetic on normal vectors while
+        // keeping arbitrary finite unnormalized directions scale-invariant.
+        if (!norm_sq.is_finite() || norm_sq < f64::MIN_POSITIVE)
+            && dir[0].is_finite()
+            && dir[1].is_finite()
+            && dir[2].is_finite()
+        {
+            let peak = dir[0].abs().max(dir[1].abs()).max(dir[2].abs());
+            if peak > 0.0 {
+                dir = [dir[0] / peak, dir[1] / peak, dir[2] / peak];
+                norm_sq = dot(dir, dir);
+            }
+        }
+        let norm = norm_sq.sqrt();
         let threshold = QUANTIZE_THRESHOLD * norm;
         let q = |c: f64| -> usize {
             if c > threshold {
@@ -114,7 +130,7 @@ impl HullEdgeBlocks4 {
                 1
             }
         };
-        q(local_dir[0]) * 9 + q(local_dir[1]) * 3 + q(local_dir[2])
+        q(dir[0]) * 9 + q(dir[1]) * 3 + q(dir[2])
     }
 
     /// Build an optional single-precision (`f32`) copy of `edge_vert` for fast
@@ -1024,4 +1040,91 @@ fn order_convex_polygon_ccw(
     upper.pop();
     lower.extend(upper);
     lower.into_iter().map(|t| t.2).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit_sphere_cloud(n: usize) -> Vec<[f64; 3]> {
+        let golden = core::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+        (0..n)
+            .map(|i| {
+                let y = 1.0 - (2.0 * (i as f64) + 1.0) / (n as f64);
+                let r = (1.0 - y * y).max(0.0).sqrt();
+                let theta = golden * (i as f64);
+                [r * theta.cos(), y, r * theta.sin()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn quantize_direction_is_scale_invariant_across_overflow_and_underflow() {
+        assert_eq!(HullEdgeBlocks4::quantize_direction([1.0, 0.0, 0.0]), 22);
+        assert_eq!(HullEdgeBlocks4::quantize_direction([1.0e200, 0.0, 0.0]), 22);
+        assert_eq!(
+            HullEdgeBlocks4::quantize_direction([1.0e-200, 1.0e-201, 0.0]),
+            22
+        );
+        assert_eq!(
+            HullEdgeBlocks4::quantize_direction([f64::from_bits(1), 0.0, 0.0]),
+            22
+        );
+        assert_eq!(
+            HullEdgeBlocks4::quantize_direction([1.0e200, 1.0e200, -1.0e200]),
+            HullEdgeBlocks4::quantize_direction([1.0, 1.0, -1.0])
+        );
+        assert_eq!(
+            HullEdgeBlocks4::quantize_direction([1.0e-160, 0.45e-160, 0.0]),
+            HullEdgeBlocks4::quantize_direction([1.0, 0.45, 0.0])
+        );
+        // Zero and non-finite directions map safely to the center slot (13).
+        assert_eq!(HullEdgeBlocks4::quantize_direction([0.0, 0.0, 0.0]), 13);
+        assert_eq!(
+            HullEdgeBlocks4::quantize_direction([f64::NAN, 0.0, 0.0]),
+            13
+        );
+        assert_eq!(
+            HullEdgeBlocks4::quantize_direction([f64::INFINITY, 0.0, 0.0]),
+            13
+        );
+    }
+
+    #[test]
+    fn from_points_capped_enforces_vertex_budget_and_refuses_below_four() {
+        let cloud = unit_sphere_cloud(48);
+        assert_eq!(
+            ConvexHull::from_points_capped(&cloud, Some(0), DEFAULT_COPLANAR_ANGLE_TOL_RAD),
+            Err(HullError::TooFewPoints { got: 0 })
+        );
+        assert_eq!(
+            ConvexHull::from_points_capped(&cloud, Some(3), DEFAULT_COPLANAR_ANGLE_TOL_RAD),
+            Err(HullError::TooFewPoints { got: 3 })
+        );
+
+        let uncapped = ConvexHull::from_points(&cloud).expect("uncapped hull");
+        let via_none = ConvexHull::from_points_capped(&cloud, None, DEFAULT_COPLANAR_ANGLE_TOL_RAD)
+            .expect("none cap matches uncapped");
+        assert_eq!(uncapped, via_none);
+        assert_eq!(uncapped.vertices().len(), 48);
+
+        let tet = ConvexHull::from_points_capped(&cloud, Some(4), DEFAULT_COPLANAR_ANGLE_TOL_RAD)
+            .expect("tetrahedron cap");
+        assert_eq!(tet.vertices().len(), 4);
+        assert!(tet.edge_blocks().is_none());
+
+        let eight = ConvexHull::from_points_capped(&cloud, Some(8), DEFAULT_COPLANAR_ANGLE_TOL_RAD)
+            .expect("8-vertex cap");
+        assert!(eight.vertices().len() <= 8 && eight.vertices().len() >= 4);
+        assert!(eight.edge_blocks().is_none());
+
+        let twelve =
+            ConvexHull::from_points_capped(&cloud, Some(12), DEFAULT_COPLANAR_ANGLE_TOL_RAD)
+                .expect("12-vertex cap");
+        assert!(twelve.vertices().len() <= 12 && twelve.vertices().len() >= 10);
+        assert!(twelve.edge_blocks().is_some());
+        let (b_idx, _) = twelve.brute_force_support([0.3, -0.7, 0.6]);
+        let (h_idx, _) = twelve.hillclimb_support([0.3, -0.7, 0.6], None);
+        assert_eq!(b_idx, h_idx);
+    }
 }

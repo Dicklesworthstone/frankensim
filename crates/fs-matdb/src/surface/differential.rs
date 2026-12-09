@@ -16,9 +16,13 @@ use crate::{EvaluationDecision, InterpolationPolicy, MatDbError, PropertyValue};
 /// one-sided derivatives, not a claim of differentiability at a source corner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceDifferential {
+    /// Canonical evaluated scalar value at the query point.
     pub value: f64,
+    /// Analytical affine gradient along the two declared source axes.
     pub gradient: [f64; 2],
+    /// Zero-based index of the contributing source triangle.
     pub triangle: u32,
+    /// Canonical evaluator decision backing `value`.
     pub evaluation: EvaluationDecision,
 }
 
@@ -95,12 +99,15 @@ impl PropertyValue {
 }
 
 impl PreparedSurfaceResponse {
+    /// Declared source axis identifiers in canonical evaluation order.
     pub const fn axes(&self) -> &[String; 2] {
         &self.axes
     }
+    /// Original sampled `(coordinates, ordinate)` pairs.
     pub fn samples(&self) -> &[([f64; 2], f64)] {
         &self.samples
     }
+    /// Original admitted triangle vertex indices referencing [`Self::samples`].
     pub fn triangles(&self) -> &[[u32; 3]] {
         &self.triangles
     }
