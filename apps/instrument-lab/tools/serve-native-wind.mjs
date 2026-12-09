@@ -115,6 +115,12 @@ function runNativeCommand(engine, args, dir, signal, outputs, label) {
     const child = spawn(engine, args, {cwd:dir, shell:false,
       windowsHide:true, detached:process.platform !== 'win32', stdio:['ignore', 'pipe', 'pipe']});
     let reason, size = 0, forceKill, finished = false; const chunks = [], stdout = [], stderr = [];
+    const finish = (err, value) => {
+      if (finished) return;
+      finished = true;
+      clearInterval(check); clearTimeout(forceKill); signal.removeEventListener('abort', abort);
+      if (err) reject(err); else accept(value);
+    };
     const kill = name => { if (!child.pid) return;
       try { if (process.platform === 'win32') child.kill(name); else process.kill(-child.pid, name); }
       catch (error) { if (error.code !== 'ESRCH') child.kill(name); } };
@@ -140,16 +146,17 @@ function runNativeCommand(engine, args, dir, signal, outputs, label) {
       }
       finally { checking = false; }
     }, 100); check.unref();
-    child.once('error', () => stop(new NativeWindError(503, 'Selected native executable could not be started.')));
+    child.once('error', () => {
+      const err = new NativeWindError(503, 'Selected native executable could not be started.');
+      stop(err); finish(reason || err);
+    });
     // The configured native executable needs no surviving helper processes.
     child.once('exit', () => kill('SIGKILL'));
     child.once('close', code => {
-      finished = true;
-      clearInterval(check); clearTimeout(forceKill); signal.removeEventListener('abort', abort);
-      if (reason) reject(reason);
-      else if (code !== 0) reject(new NativeWindError(400,
+      if (reason) finish(reason);
+      else if (code !== 0) finish(new NativeWindError(400,
         `Native ${label} refused the source (exit ${code}). ${Buffer.concat(chunks).toString('utf8').slice(-3000)}`));
-      else accept({stdout:Buffer.concat(stdout).toString('utf8'), stderr:Buffer.concat(stderr).toString('utf8')});
+      else finish(null, {stdout:Buffer.concat(stdout).toString('utf8'), stderr:Buffer.concat(stderr).toString('utf8')});
     });
     if (signal.aborted) abort();
   });
@@ -288,7 +295,7 @@ export function createNativeWindServer({engine = process.env.FSIM_MUSIC_RENDER |
         if (experiment.materialManifests && !await available(materialCompiler))
           throw new NativeWindError(503, 'Native material compiler is unavailable. Build xtask and configure --material-compiler with its absolute path.');
         if (controller.signal.aborted) throw controller.signal.reason;
-        dir = await mkdtemp(join(tempRoot, 'frankensim-native-wind-'));
+        dir = await realpath(await mkdtemp(join(tempRoot, 'frankensim-native-wind-')));
         const input = join(dir, 'input.performance'), output = join(dir, 'output.wav');
         await writeFile(input, experiment.source, {mode:0o600, flag:'wx'});
         for (const attachment of experiment.attachments) {

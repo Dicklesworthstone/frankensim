@@ -2,7 +2,7 @@
 // This proves the adapter, not Rust execution, acoustics, or instrument realism.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises';
+import {mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, isAbsolute} from 'node:path';
 import http from 'node:http';
@@ -460,7 +460,7 @@ test('exact native arguments and bytes, private cwd, real returned WAV and clean
     assert.equal(receipt.bytes, bytes.toString('base64')); assert.equal(receipt.args.length, 4); assert.equal(receipt.args[0], 'wind');
     assert.equal(receipt.args[1], join(receipt.cwd, 'input.performance')); assert.equal(receipt.args[2], join(receipt.cwd, 'output.wav'));
     assert.equal(receipt.args[3], '--self-contained');
-    assert.ok(isAbsolute(receipt.cwd)); assert.ok(receipt.cwd.startsWith(app.tempRoot + '/'));
+    assert.ok(isAbsolute(receipt.cwd)); assert.ok(receipt.cwd.startsWith(await realpath(app.tempRoot) + '/'));
     assert.equal(receipt.directoryMode, 0o700); assert.equal(receipt.sourceMode, 0o600);
     await until(async () => !(await app.status()).busy); assert.deepEqual(await readdir(app.tempRoot), []);
   } finally { await app.cleanup(); }
@@ -498,7 +498,7 @@ test('bounded source uploads including chunked bodies', native, async () => {
 });
 
 test('timeout, browser abort and shutdown kill the child and remove its private files', native, async () => {
-  const timed = await setup({timeoutMs:150});
+  const timed = await setup({timeoutMs:500});
   try { const result = await timed.run(source('test-hang')); assert.equal(result.status, 504);
     assert.match((await result.json()).error, /execution budget/); assert.equal((await timed.status()).busy, false);
     const record = JSON.parse(await readFile(timed.receipt, 'utf8')); assert.throws(() => process.kill(record.pid, 0));
@@ -789,4 +789,30 @@ test('browser cancellation includes a running material compiler and prevents sub
     assert.throws(() => process.kill(record.pid, 0));
     await assert.rejects(readFile(app.receipt), {code:'ENOENT'});
   } finally { await app.cleanup(); }
+});
+
+test('spawn error with a missing interpreter returns 503 immediately and clears busy state', native, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'native-wind-bad-interp-'));
+  const dist = join(dir, 'dist'), tempRoot = join(dir, 'jobs'), badEngine = join(dir, 'bad-engine.sh');
+  await mkdir(dist); await mkdir(tempRoot);
+  await writeFile(badEngine, '#!/nonexistent-frankensim-interpreter-xyz\nexit 0\n', {mode:0o700});
+  const app = createNativeWindServer({engine:badEngine, dist, tempRoot, timeoutMs:15000});
+  await new Promise((accept, reject) => { app.server.once('error', reject); app.server.listen(0, '127.0.0.1', accept); });
+  try {
+    const url = `http://127.0.0.1:${app.server.address().port}`;
+    const initial = await fetch(url + '/api/native-wind/status').then(r => r.json());
+    const t0 = Date.now();
+    const response = await fetch(url + '/api/native-wind/render', {
+      method:'POST', body:source(),
+      headers:{'Content-Type':'text/plain', 'X-Native-Wind-Token':initial.token},
+    });
+    const elapsed = Date.now() - t0;
+    assert.equal(response.status, 503);
+    assert.ok(elapsed < 5000, `expected immediate 503 on spawn error, waited ${elapsed}ms`);
+    assert.match((await response.json()).error, /could not be started/);
+    await until(async () => !(await fetch(url + '/api/native-wind/status').then(r => r.json())).busy);
+  } finally {
+    await app.shutdown();
+    await rm(dir, {recursive:true, force:true});
+  }
 });

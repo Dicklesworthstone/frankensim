@@ -37,7 +37,7 @@ class MaterialPreparation(unittest.TestCase):
             self.assertTrue(all(r[-1] == "7.707571801566581e-1" for r in commands))
 
     def test_original_shell_sources_reach_native_render_and_portable_export_without_python_lowering(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         source = EXAMPLES / "cannone-dominant-g3.material-strings"
         table = REPO / "data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h8.tsv"
         assembly = EXAMPLES / "cannone-h8.assembly"
@@ -121,7 +121,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
                 R.gas_records(source, None, "mixture 293.15 101325 mole 1 N2 1")
 
     def test_prepare_only_normalizes_crlf_to_the_native_canonical_schedule(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         source = root / "source.material-strings"
         original = (EXAMPLES / "pluck.material-strings").read_bytes().replace(b"\n", b"\r\n")
         source.write_bytes(original)
@@ -137,7 +137,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
         self.assertEqual(source.read_bytes(), original)
 
     def test_pack_replacement_is_bytes_only_and_refuses_unconsumed_or_duplicate_names(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         packs = root / "packs"
         packs.mkdir()
         (packs / "wire.fsmatpk").write_bytes(b"original pack bytes")
@@ -154,7 +154,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
 
 
     def test_source_manifests_reach_measured_packets_and_native_render_without_rewriting_setup(self):
-        root = Path(tempfile.mkdtemp()).resolve()
+        root = Path(tempfile.mkdtemp()).resolve().resolve()
         original = (EXAMPLES / "measured-cello-g.material-strings").read_text()
         # A native source path has no required filename extension.
         original = original.replace("cello-g-whole.fsmatpk", "strings/whole.source")
@@ -247,7 +247,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
         self.assertEqual(stale.read_bytes(), b"stale pack must never win an explicit compilation")
 
     def test_editable_material_export_preserves_nested_source_paths_and_avoids_existing_names(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         source = root / "performance.material-strings"
         source.write_bytes(b"frankensim-material-strings-v3\r\n")
         original = {"wire.fsmatpk": b"native compiled pack", "material-sources-0": b"other original pack"}
@@ -269,7 +269,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
         self.assertEqual((root / "wire.fsmatpk").read_bytes(), original["wire.fsmatpk"])
 
     def test_editable_material_export_counts_generated_packs_and_refuses_unportable_inputs(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         source = root / "performance.material-strings"
         source.write_bytes(b"frankensim-material-strings-v3\n")
         (root / "wire.fsmatpk").write_bytes(b"native compiled pack")
@@ -296,7 +296,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
         self.assertFalse((root / "experiment.native.json").exists())
 
     def test_manifest_bindings_refuse_conflicts_missing_sources_and_failed_compilation(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         (root / "wire.fsmatpk").write_bytes(b"stale wire")
         output = root / "new"
         output.mkdir()
@@ -369,7 +369,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
                             "--out", "uncreated", *options])
 
     def test_material_stop_model_sources_and_explicit_native_paths_reach_the_complete_experiment(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         original = (EXAMPLES / "pluck.material-strings").read_text()
         source = root / "source.material-strings"
         source.write_text(original)
@@ -412,7 +412,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
             self.assertEqual(base64.b64decode(packet["source"]), original.encode())
 
     def test_native_launch_consumes_the_substituted_gas_pack_and_original_tension(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         # This executable is an I/O witness, not a mock physical model. It checks
         # the actual staged files received by the subprocess and records them.
         executable = root / "material_strings"
@@ -453,7 +453,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
             R.main(args)
 
     def test_portable_coating_guard_refuses_invalid_or_inexact_budgets_before_io(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         # JavaScript must retain the native budgets exactly through a saved packet.
         for index, budget in enumerate((["0", "2"], ["1", "9007199254740992"])):
             output = root / f"refused-{index}"
@@ -464,7 +464,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
             self.assertFalse(output.exists())
 
     def test_prepare_only_exports_complete_profiles_and_original_gas_sources_without_an_engine(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         original = (EXAMPLES / "pluck.material-strings").read_text()
         source = root / "source.material-strings"
         source.write_text(original)
@@ -517,7 +517,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
         self.assertEqual(source.read_text(), original)
 
     def test_violin_material_bank_export_keeps_original_sections_and_explicit_decimation(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         source = EXAMPLES / "cannone-dominant-g3.material-strings"
         output = root / "violin"
         self.assertEqual(R.main(["--prepare-only", "--performance", str(source), "--out", str(output),
@@ -531,7 +531,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
         self.assertGreaterEqual(len(packet["attachments"]), 5)
 
     def test_lab_export_requires_explicit_source_policies_and_never_overwrites_an_experiment(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         source = root / "performance.material-strings"
         source.write_bytes(b"frankensim-material-strings-v3\r\n# \xc2\xb5\r\n")
         path = R.write_lab_experiment(source, root, [], {}, None, True)
@@ -545,7 +545,7 @@ print(json.dumps({'performance': source.read_text(), 'table': table.read_bytes()
         self.assertFalse((root / "refused").exists())
 
     def test_fiber_contact_and_native_decimation_keep_the_original_mechanical_clock(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         executable = root / "material_strings"
         executable.write_text("""#!/usr/bin/env python3
 import json, sys
@@ -627,7 +627,7 @@ class LoadedResponses(unittest.TestCase):
                     R.main([*base, *conflict])
 
     def test_loaded_native_launch_stages_original_sources_and_emits_no_wav(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         executable = root / "material_strings"
         # This is an I/O witness only. No harmonic or acoustic value is fabricated.
         executable.write_text("""#!/usr/bin/env python3

@@ -27,7 +27,11 @@ if [ -d "$dest" ] && [ -z "$mount" ]; then
 fi
 manifest="${FRANKENSIM_REFERENCES_MANIFEST:-$here/references.json}"
 
-exec python3 -I - "$manifest" "$dest" "$mount" "$@" <<'PY'
+# Read the trailing Python payload directly from disk rather than feeding a ~19 KiB
+# heredoc through bash's stdin pipe (GNU bash 5.3 deadlocks writing >16 KiB heredocs
+# when macOS allocates 16 KiB pipes under kernel buffer pressure).
+exec python3 -I -c 'import pathlib, sys; p = sys.argv[1]; sys.argv = sys.argv[1:]; q = chr(39); head, rest = pathlib.Path(p).read_text(encoding="utf-8").split("\n<<" + q + "PY" + q + "\n", 1); src = ("\n" * (head.count("\n") + 2)) + rest.rsplit("\nPY", 1)[0]; exec(compile(src, p, "exec"), {"__name__": "__main__", "__file__": p})' "${BASH_SOURCE[0]}" "$manifest" "$dest" "$mount" "$@"
+<<'PY'
 import argparse
 import datetime
 import hashlib

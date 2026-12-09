@@ -333,7 +333,8 @@ class ReferenceTests(unittest.TestCase):
                 "sources.json": {"violin": [selected["id"]]}}}))
             destination = directory / "refs"
             destination.mkdir()
-            env = dict(os.environ, FRANKENSIM_REFERENCE_DIR=str(destination))
+            env = dict(os.environ, FRANKENSIM_REFERENCE_DIR=str(destination),
+                       FRANKENSIM_TEST_MOUNT="/fake-external")
             result = subprocess.run(["bash", str(FETCH), "--audition", "--manifest", str(cohort)],
                                     env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
