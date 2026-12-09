@@ -82,6 +82,7 @@ impl CompiledJointKind {
             JointKind::Revolute => Self::Revolute,
             JointKind::Prismatic => Self::Prismatic,
             JointKind::Helical => Self::Helical,
+            JointKind::Free => Self::Free,
         }
     }
 

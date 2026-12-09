@@ -685,3 +685,293 @@ fn legacy_prismatic_chain_is_not_hijacked_by_articulated_tree() {
         lowered.node_map.keys().collect::<Vec<_>>()
     );
 }
+
+/// Coincident cube centroids make the rotational two-body oracle independent
+/// of parallel-axis terms. Both bodies share a rotated frame and a world boost.
+fn free_tree_input(
+    appendage: bool,
+    gravity: [f64; 3],
+) -> (DraftAssemblyInput, CardStore, EntityId, Option<EntityId>) {
+    let (cards, steel) = load_steel_card();
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("floating"))
+        .unwrap();
+    let body = catalog
+        .declare(EntityDeclaration::part(root, "body"))
+        .unwrap();
+    let child = appendage.then(|| {
+        catalog
+            .declare(EntityDeclaration::part(root, "wheel"))
+            .unwrap()
+    });
+    let q = QtyAny::new;
+    let mut parts = Vec::new();
+    let mut joints = Vec::new();
+    for (entity, name, side, parent, kind, axis) in
+        std::iter::once((body, "body", 0.2, root, JointKind::Free, [0.0; 3])).chain(child.map(
+            |entity| {
+                (
+                    entity,
+                    "wheel",
+                    0.1,
+                    body,
+                    JointKind::Revolute,
+                    [1.0, 0.0, 0.0],
+                )
+            },
+        ))
+    {
+        let mut part = make_link_part(
+            name,
+            entity,
+            PrimitiveShape::Box {
+                lx: q(side, LEN),
+                ly: q(side, LEN),
+                lz: q(side, LEN),
+            },
+            steel,
+            [0.5, -0.3, 1.2],
+            ry_quat(0.5 * PI),
+        );
+        part.initial.as_mut().unwrap().linear_velocity = [0.4, -0.2, 0.1].map(|v| q(v, VEL));
+        parts.push(part);
+        joints.push(JointDecl {
+            name: format!("{name}_joint"),
+            parent,
+            child: entity,
+            frame: FrameId(0),
+            kind,
+            axis,
+            pitch: None,
+            limits: None,
+            damping: None,
+            stiffness: None,
+            spring: None,
+            rest: None,
+        });
+    }
+    let mut environment = DraftEnvironment::earth_lab_air();
+    environment.base.gravity = gravity.map(|g| q(g, Dims([1, 0, -2, 0, 0, 0])));
+    (
+        DraftAssemblyInput {
+            name: "floating".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Assembled),
+            environment,
+            time_plan: TimePlan {
+                horizon: q(0.2, SEC),
+                step_policy: StepPolicy::Fixed { dt: q(1.0e-3, SEC) },
+                default_sample_rate: q(100.0, OMG),
+                scheme: TimeScheme::Explicit,
+            },
+            parts,
+            joints,
+            gear_meshes: vec![],
+            interfaces: vec![],
+            sources: vec![],
+            controllers: vec![],
+            probes: vec![],
+        },
+        cards,
+        body,
+        child,
+    )
+}
+
+fn lower_free_tree(input: DraftAssemblyInput, cards: &CardStore) -> LoweredSystem {
+    let scenario = Scenario::new("floating", 1720, input.environment.base.clone());
+    let draft = DraftAssembly::admit(input, &scenario).expect("free tree admits");
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    register_owner_defaults(&mut registry);
+    registry.lower(&draft, cards).expect("free tree lowers")
+}
+
+fn lowered_mass(lowered: &LoweredSystem, part: &str) -> f64 {
+    lowered
+        .receipt
+        .components
+        .iter()
+        .find(|c| c.part_name == part)
+        .unwrap()
+        .parameter_sources
+        .iter()
+        .find(|p| p.parameter == "mass")
+        .unwrap()
+        .value
+}
+
+fn observed_body(lowered: &LoweredSystem, entity: EntityId) -> ([f64; 3], [f64; 3]) {
+    match (lowered.observers.get(&entity).unwrap())(&lowered.system).unwrap() {
+        Observed::Body {
+            velocity_m_s,
+            angular_velocity_rad_s,
+        } => (velocity_m_s, angular_velocity_rad_s),
+        other => panic!("expected body, got {other:?}"),
+    }
+}
+
+#[test]
+fn free_root_follows_gravity_and_body_frame_force() {
+    let gravity = [0.0, 0.0, -9.80665];
+    let (mut input, cards, body, _) = free_tree_input(false, gravity);
+    // Both declared histories act in the co-rotating body x direction, which
+    // the initial +90-degree y rotation maps to world -z. They must add.
+    for (name, value) in [("first_force", 1.25), ("second_force", 0.75)] {
+        input.sources.push(SourceDecl {
+            name: name.to_owned(),
+            target: SourceTarget::Port {
+                entity: body,
+                port: "body_force_x".to_owned(),
+            },
+            history: TimeHistory::Constant(QtyAny::new(value, Dims([1, 1, -2, 0, 0, 0]))),
+        });
+    }
+    let mut lowered = lower_free_tree(input, &cards);
+    let node = lowered.node_map["articulated-tree.body"];
+    assert_eq!(lowered.receipt.components.len(), 1);
+    assert_eq!(lowered.receipt.joints.len(), 1);
+    assert_eq!(lowered.receipt.sources.len(), 2);
+    assert!(
+        lowered
+            .part_ports
+            .contains_key(&(body, "body_force".to_owned()))
+    );
+    assert!(
+        lowered
+            .part_ports
+            .contains_key(&(body, "body_torque".to_owned()))
+    );
+    assert!(
+        !lowered
+            .part_ports
+            .contains_key(&(body, "effort".to_owned()))
+    );
+    let acceleration = [0.0, 0.0, gravity[2] - 2.0 / lowered_mass(&lowered, "body")];
+    with_cx(1720, |cx| {
+        for _ in 0..40 {
+            lowered.system.step(1.0e-3, cx).expect("free body step");
+        }
+    });
+    let t = lowered.system.time_s();
+    let st = lowered.system.state::<ArticulatedTreeState>(node).unwrap();
+    assert_eq!((st.qpos.len(), st.qvel.len()), (7, 6));
+    let (velocity, angular) = observed_body(&lowered, body);
+    for axis in 0..3 {
+        let v0 = [0.4, -0.2, 0.1][axis];
+        let x0 = [0.5, -0.3, 1.2][axis];
+        assert!((velocity[axis] - (v0 + acceleration[axis] * t)).abs() < 2.0e-10);
+        assert!((st.qpos[axis] - (x0 + v0 * t + 0.5 * acceleration[axis] * t * t)).abs() < 2.0e-10);
+        assert!(angular[axis].abs() < 2.0e-12);
+    }
+    // A source force is genuine boundary work, while gravity is stored
+    // potential energy in the existing owner. There is no invented source.
+    let dz = st.qpos[2] - 1.2;
+    assert!((lowered.system.ledger().boundary_energy_in_j() + 2.0 * dz).abs() < 2.0e-9);
+    assert!(lowered.system.ledger().energy_residual_j().abs() < 2.0e-9);
+}
+
+#[test]
+fn free_root_reacts_to_internal_joint_torque_and_resumes() {
+    let make = || {
+        let (mut input, cards, body, child) = free_tree_input(true, [0.0; 3]);
+        let child = child.unwrap();
+        input.sources.push(SourceDecl {
+            name: "internal_motor".to_owned(),
+            target: SourceTarget::Port {
+                entity: child,
+                port: "torque".to_owned(),
+            },
+            history: TimeHistory::Constant(QtyAny::new(0.4, TORQUE)),
+        });
+        (lower_free_tree(input, &cards), body, child)
+    };
+    let (mut lowered, body, child) = make();
+    let node = lowered.node_map["articulated-tree.body"];
+    let i0 = lowered_mass(&lowered, "body") * 0.2 * 0.2 / 6.0;
+    let i1 = lowered_mass(&lowered, "wheel") * 0.1 * 0.1 / 6.0;
+    assert_eq!(lowered.entity_nodes[&body], lowered.entity_nodes[&child]);
+    assert!(
+        lowered
+            .part_ports
+            .contains_key(&(child, "effort".to_owned()))
+    );
+    assert!(
+        lowered
+            .part_ports
+            .contains_key(&(child, "body_torque".to_owned()))
+    );
+    with_cx(1721, |cx| {
+        for _ in 0..50 {
+            lowered
+                .system
+                .step(1.0e-3, cx)
+                .expect("internal torque step");
+        }
+    });
+    let t = lowered.system.time_s();
+    let (v0, w0) = observed_body(&lowered, body);
+    let (v1, w1) = observed_body(&lowered, child);
+    let st = lowered.system.state::<ArticulatedTreeState>(node).unwrap();
+    assert_eq!((st.qpos.len(), st.qvel.len()), (8, 7));
+    // R_y(pi/2) maps the common body z joint axis to world +x.
+    assert!((w0[0] + 0.4 * t / i0).abs() < 2.0e-9);
+    assert!((w1[0] - 0.4 * t / i1).abs() < 2.0e-9);
+    assert!((i0 * w0[0] + i1 * w1[0]).abs() < 2.0e-10);
+    for axis in 0..3 {
+        let boost = [0.4, -0.2, 0.1][axis];
+        assert!((v0[axis] - boost).abs() < 2.0e-10);
+        assert!((v1[axis] - boost).abs() < 2.0e-10);
+        if axis != 0 {
+            assert!(w0[axis].abs() < 2.0e-10);
+            assert!(w1[axis].abs() < 2.0e-10);
+        }
+    }
+    let relative_rate = 0.4 * t * (1.0 / i0 + 1.0 / i1);
+    assert!((st.qvel[6] - relative_rate).abs() < 2.0e-9);
+    assert!((st.qpos[7] - 0.5 * relative_rate * t).abs() < 2.0e-10);
+    let work = 0.4 * st.qpos[7];
+    assert!((lowered.system.ledger().boundary_energy_in_j() - work).abs() < 2.0e-10);
+    assert!((lowered.system.ledger().stored_change_j() - work).abs() < 2.0e-10);
+
+    let limits = snapshot_limits();
+    let sealed = seal_system(&lowered.system, limits);
+    let image =
+        SystemImage::unseal_v2_expected(sealed.bytes(), &sealed.expectation(), limits, || false)
+            .unwrap();
+    let (mut resumed, _, _) = make();
+    resumed.system.resume(&image).unwrap();
+    with_cx(1722, |cx| {
+        for _ in 0..10 {
+            lowered.system.step(1.0e-3, cx).unwrap();
+            resumed.system.step(1.0e-3, cx).unwrap();
+        }
+    });
+    assert_eq!(
+        seal_system(&lowered.system, limits).bytes(),
+        seal_system(&resumed.system, limits).bytes()
+    );
+}
+
+#[test]
+fn free_root_does_not_guess_a_scalar_force_axis() {
+    let (mut input, cards, body, _) = free_tree_input(false, [0.0; 3]);
+    input.sources.push(SourceDecl {
+        name: "ambiguous_force".to_owned(),
+        target: SourceTarget::Port {
+            entity: body,
+            port: "force".to_owned(),
+        },
+        history: TimeHistory::Constant(QtyAny::new(1.0, Dims([1, 1, -2, 0, 0, 0]))),
+    });
+    let scenario = Scenario::new("floating", 1723, input.environment.base.clone());
+    let draft = DraftAssembly::admit(input, &scenario).unwrap();
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    register_owner_defaults(&mut registry);
+    let err = registry
+        .lower(&draft, &cards)
+        .err()
+        .expect("scalar free-root force refuses");
+    assert!(err.to_string().contains("body_force_x/y/z"), "{err}");
+}

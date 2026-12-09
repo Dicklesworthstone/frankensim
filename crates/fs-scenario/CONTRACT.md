@@ -180,6 +180,16 @@ flagships.
   and its cancellation/refinement obligations remain downstream; no runtime
   kernel or mandatory compute scope is introduced by this schema item.
 
+- `assembly::draft::JointKind::Free` admits an unconstrained root joint whose
+  parent is the assembly root. The child part retains its declared initial
+  world pose and linear/angular velocity. A free joint has a zero axis and
+  refuses scalar pitch, limits, damping, stiffness, spring, and rest parameters.
+  The promoted `draft-assembly` wire appends joint-kind tag `4`; existing tags
+  `0`–`3` and existing assembly bytes are unchanged. Admission and serialization
+  declare the state only; the `fs-mbd` owner and `fs-system` lowering supply the
+  dynamics. `assembly_draft` checks full state/wire round trips and refusals;
+  `draft_wire` pins all five joint-kind tags.
+
 - `acoustic` — description-only types for composing generic physics
   (`AmbientGas`, `PrestressedString` as a 1-D prestressed waveguide
   with an optional moving attachment end,

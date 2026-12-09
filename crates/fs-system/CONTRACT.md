@@ -1,5 +1,42 @@
 # CONTRACT: fs-system
 
+## Explicit free-root articulated assemblies
+
+With `slices`, `owners.mbd.articulated-tree` lowers an explicit `free` joint
+from the assembly root to a mechanics-only rigid body. The body may stand
+alone or carry an acyclic tree of fixed, revolute, prismatic and helical links.
+All links retain the same `ArticulatedTreeComponent` dynamics owner; the
+description path does not integrate another body pose. Initial centroid pose
+and world linear/angular velocities initialize the native free-root state.
+Mass and centroidal inertia still come from admitted geometry and material
+density. Legacy selections without an explicit free root remain unchanged.
+Authored scalar joint axes are world-frame vectors and are transformed into
+the initial child link frame before native construction. Non-world joint frame
+IDs refuse because the retained draft does not include their frame transforms.
+
+Each free-root tree exposes width-three `body_force` and `body_torque` power
+ports per link. Sources named `body_force_x/y/z` and `body_torque_x/y/z` bind
+the corresponding body-frame axes at/about the native link origin. These are
+co-rotating loads: a held body force rotates in world space as its link rotates.
+The free root's origin is its centroid; a scalar child's origin is its joint
+anchor and generally differs from its centroid. Scalar child `effort`/`torque`
+or `force` continues to apply an internal generalized actuator effort, with
+the reaction handled by the coupled native owner. A scalar load on the free
+joint itself refuses because it does not specify a Cartesian axis.
+
+Histories on one axis add in declaration order, use their exact interval means,
+and retain scheduled event boundaries. An unconnected body-wrench port receives
+zero effort. The root's native generalized force and torque ports also receive
+zero, so a body load is applied once. The existing heat route, world centroid
+velocity observers, `qpos`/`qvel` signals, tangents and state codec remain in use.
+
+`tests/articulated_tree_lowering.rs` adds analytic constant-force/free-fall and
+two-body internal-torque cases, including a nonidentity initial frame, a common
+linear boost, work accounting and sealed snapshot continuation. These new
+tests are not execution evidence until compiled and run. This slice does not
+admit contact or gear interfaces on the articulated tree, attach aerodynamic
+rotors, or supply a world-frame load transformer.
+
 ## Block precision, budgeted rungs, and gas ROM (`3gc12.15.5`)
 
 `BlockPrecision::{F64, F32, Mixed}` configures per-block working precision on

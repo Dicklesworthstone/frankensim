@@ -4,7 +4,7 @@
 //! wire bytes or `scenario.ir`. Covers:
 //! - Parts (`RigidBody`, `FlexibleBody`, `SpringBeam`, plus all v1 part kinds)
 //!   with explicit per-part physics sets and fidelity policies (rungs + error budget);
-//! - Kinematic joints (`Fixed`, `Revolute`, `Prismatic`, `Helical`) and gear-mesh
+//! - Kinematic joints (`Fixed`, `Revolute`, `Prismatic`, `Helical`, `Free`) and gear-mesh
 //!   relations;
 //! - Card-bound interfaces (power ports, mechanical/thermal/electrical contacts,
 //!   glue) with surface-feature pairs, explicit state, and third-body lubricants;
@@ -872,6 +872,8 @@ pub enum JointKind {
     Prismatic,
     /// Coupled rotation and axial translation along `axis` with `pitch`.
     Helical,
+    /// Unconstrained six-degree-of-freedom root motion, initialized by the child part's pose and twist.
+    Free,
 }
 
 /// Optional travel limits on a 1-DOF joint.
@@ -894,13 +896,13 @@ pub struct JointDecl {
     pub child: EntityId,
     /// Frame in which `axis` is expressed.
     pub frame: FrameId,
-    /// Joint class (`Fixed`, `Revolute`, `Prismatic`, `Helical`).
+    /// Joint class (`Fixed`, `Revolute`, `Prismatic`, `Helical`, `Free`).
     pub kind: JointKind,
-    /// Joint axis vector in `frame` (must be finite and nonzero for non-fixed joints).
+    /// Joint axis vector in `frame` (finite and nonzero for scalar joints; zero for `Free`).
     pub axis: [f64; 3],
     /// Lead / pitch [m/rad] (required positive/nonzero finite for `Helical`, forbidden otherwise).
     pub pitch: Option<QtyAny>,
-    /// Optional joint travel limits (forbidden on `Fixed`).
+    /// Optional scalar joint travel limits (forbidden on `Fixed` and `Free`).
     pub limits: Option<JointLimits>,
     /// Optional viscous joint damping parameter (any finite nonnegative quantity).
     pub damping: Option<QtyAny>,
@@ -2594,6 +2596,35 @@ impl DraftAssembly {
             }
             check_frame(scenario, joint.frame, &scope)?;
             match joint.kind {
+                JointKind::Free => {
+                    if joint.parent != input.root {
+                        return Err(DraftAssemblyError::new(
+                            format!("{scope}.parent"),
+                            "free joint parent must be the root assembly",
+                        ));
+                    }
+                    if joint.axis.iter().any(|axis| *axis != 0.0) {
+                        return Err(DraftAssemblyError::new(
+                            format!("{scope}.axis"),
+                            "free joint has no scalar axis; use the zero vector",
+                        ));
+                    }
+                    for (field, present) in [
+                        ("pitch", joint.pitch.is_some()),
+                        ("limits", joint.limits.is_some()),
+                        ("damping", joint.damping.is_some()),
+                        ("stiffness", joint.stiffness.is_some()),
+                        ("spring", joint.spring.is_some()),
+                        ("rest", joint.rest.is_some()),
+                    ] {
+                        if present {
+                            return Err(DraftAssemblyError::new(
+                                format!("{scope}.{field}"),
+                                "free joint cannot declare scalar joint parameters",
+                            ));
+                        }
+                    }
+                }
                 JointKind::Fixed => {
                     if joint.limits.is_some() {
                         return Err(DraftAssemblyError::new(
@@ -2634,7 +2665,7 @@ impl DraftAssembly {
                         let expected_dims = match joint.kind {
                             JointKind::Prismatic => LENGTH,
                             JointKind::Revolute | JointKind::Helical => Dims::NONE,
-                            JointKind::Fixed => unreachable!(),
+                            JointKind::Fixed | JointKind::Free => unreachable!(),
                         };
                         check_qty(
                             lim.lower,
