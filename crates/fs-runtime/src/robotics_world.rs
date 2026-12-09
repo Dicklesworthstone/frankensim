@@ -477,6 +477,7 @@ pub struct RoboticsWorld {
     narrowphase_error_count: u64,
     last_narrowphase_error: Option<String>,
     prepared: Option<PreparedSubstep>,
+    prepared_contacts_stale: bool,
 }
 
 impl RoboticsWorld {
@@ -581,6 +582,7 @@ impl RoboticsWorld {
             narrowphase_error_count: 0,
             last_narrowphase_error: None,
             prepared: None,
+            prepared_contacts_stale: false,
         })
     }
 
@@ -614,14 +616,27 @@ impl RoboticsWorld {
         &self.tree_awake
     }
 
+    fn mark_tree_awake(&mut self, tree_id: usize) {
+        self.tree_awake[tree_id] = true;
+        self.tree_dormant_steps[tree_id] = 0;
+        if let Some(ref mut prep) = self.prepared
+            && tree_id < prep.tree_awake.len()
+            && !prep.tree_awake[tree_id]
+        {
+            prep.tree_awake[tree_id] = true;
+            self.prepared_contacts_stale = true;
+        }
+    }
+
     /// Explicitly mark tree `tree_id` awake or asleep (waking resets dormancy counter).
     pub fn set_tree_awake(&mut self, tree_id: usize, awake: bool) -> Result<(), RoboticsWorldError> {
         if tree_id >= self.tree_awake.len() {
             return Err(RoboticsWorldError::Invalid("tree_id out of range"));
         }
-        self.tree_awake[tree_id] = awake;
         if awake {
-            self.tree_dormant_steps[tree_id] = 0;
+            self.mark_tree_awake(tree_id);
+        } else {
+            self.tree_awake[tree_id] = false;
         }
         Ok(())
     }
@@ -725,8 +740,7 @@ impl RoboticsWorld {
         });
         for link in [link_a, link_b] {
             if let Some(tid) = self.model.tree_id(link) {
-                self.tree_awake[tid] = true;
-                self.tree_dormant_steps[tid] = 0;
+                self.mark_tree_awake(tid);
             }
         }
         Ok(id)
@@ -748,13 +762,7 @@ impl RoboticsWorld {
         self.grasps.retain(|g| g.id != grasp_id);
         for link in [la, lb] {
             if let Some(tid) = self.model.tree_id(link) {
-                self.tree_awake[tid] = true;
-                self.tree_dormant_steps[tid] = 0;
-                if let Some(ref mut prep) = self.prepared
-                    && tid < prep.tree_awake.len()
-                {
-                    prep.tree_awake[tid] = true;
-                }
+                self.mark_tree_awake(tid);
             }
         }
         true
@@ -793,6 +801,45 @@ impl RoboticsWorld {
         let link_poses: Vec<Se3> = fk.world_from_link.to_vec();
         let link_twists: Vec<Twist> = fk.body_twist.to_vec();
 
+        // Wake any sleeping tree receiving a nonzero feedforward/actuator command BEFORE
+        // SAP broadphase so newly driven bodies immediately test sleeping neighbors.
+        let mut awake_next = self.tree_awake.clone();
+        for (tid, awake) in awake_next.iter_mut().enumerate() {
+            if !*awake && tree_has_active_command(&self.model, tid, command) {
+                *awake = true;
+            }
+        }
+        let (detected, broadphase_pairs) = self.detect_contacts_fixpoint(
+            dt_s,
+            &link_poses,
+            &link_twists,
+            &[],
+            &mut awake_next,
+            true,
+        )?;
+        self.prepared_contacts_stale = false;
+        self.prepared = Some(PreparedSubstep {
+            dt_s,
+            link_poses,
+            link_twists,
+            detected_contacts: detected,
+            broadphase_pairs,
+            tree_awake: awake_next,
+            command: command.clone(),
+        });
+        Ok(self.prepared.as_ref().expect("just set"))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn detect_contacts_fixpoint(
+        &mut self,
+        dt_s: f64,
+        link_poses: &[Se3],
+        link_twists: &[Twist],
+        extra_contacts: &[ExternalContact],
+        awake_next: &mut [bool],
+        record_np_errors: bool,
+    ) -> Result<(Vec<ExternalContact>, usize), RoboticsWorldError> {
         // Build per-body SAP records: body 0 = static world, body (link+1) = articulated link.
         let nlink = self.model.link_count();
         let nb = nlink + 1;
@@ -846,15 +893,7 @@ impl RoboticsWorld {
             geom_speed_bounds.push(v_bound);
         }
 
-        // Wake any sleeping tree receiving a nonzero feedforward/actuator command BEFORE
-        // SAP broadphase so newly driven bodies immediately test sleeping neighbors.
-        let mut awake_next = self.tree_awake.clone();
-        for (tid, awake) in awake_next.iter_mut().enumerate() {
-            if !*awake && tree_has_active_command(&self.model, tid, command) {
-                *awake = true;
-            }
-        }
-        propagate_wake_fixpoint(&self.model, &[], &self.grasps, &mut awake_next);
+        propagate_wake_fixpoint_all(&self.model, &[], extra_contacts, &self.grasps, awake_next);
 
         let mut sap_bodies = Vec::with_capacity(nb);
         for bid in 0..nb {
@@ -906,10 +945,6 @@ impl RoboticsWorld {
             .collect();
         let filter = CollisionFilter::new(true, self.config.enable_sleep).with_excludes(&excludes);
         let mut body_pairs: Vec<CanonicalPair> = Vec::new();
-        self.broad_phase
-            .detect_body_pairs(&sap_bodies, &filter, &mut body_pairs)
-            .map_err(|e| RoboticsWorldError::BroadPhase(format!("{e:?}")))?;
-
         let mut detected = Vec::new();
         let cp_cap = 64
             .max(self.config.dispatch.heightfield_max_contacts)
@@ -925,85 +960,114 @@ impl RoboticsWorld {
             cp_cap
         ];
 
-        for pair in &body_pairs {
-            let b1 = pair.hi as usize;
-            let b2 = pair.lo as usize;
-            for &ga in &body_geom_lists[b1] {
-                let geom_a = &self.geoms[ga];
-                for &gb in &body_geom_lists[b2] {
-                    let geom_b = &self.geoms[gb];
-                    if (geom_a.contype & geom_b.conaffinity) == 0
-                        && (geom_b.contype & geom_a.conaffinity) == 0
-                    {
-                        continue;
-                    }
-                    let spec_margin = (self.config.margin_min_m
-                        + (geom_speed_bounds[ga] + geom_speed_bounds[gb]) * dt_s)
-                        .clamp(self.config.margin_min_m, self.config.margin_max_m);
-                    let query = ContactQuery::new(spec_margin);
-                    let pa = PosedGeom {
-                        collider: geom_a.shape.as_geom_collider(),
-                        pose: geom_world_poses[ga],
-                        margin: geom_a.margin_m,
-                    };
-                    let pb = PosedGeom {
-                        collider: geom_b.shape.as_geom_collider(),
-                        pose: geom_world_poses[gb],
-                        margin: geom_b.margin_m,
-                    };
-                    match collide_geom_pair(
-                        &pa,
-                        &pb,
-                        &query,
-                        &self.config.dispatch,
-                        &mut self.narrow_scratch,
-                        None,
-                        &mut cp_buf,
-                    ) {
-                        Ok(rec) => {
-                            let mu = geom_a.friction_mu.max(geom_b.friction_mu);
-                            let condim = if (geom_a.condim as usize) >= (geom_b.condim as usize) {
-                                geom_a.condim
-                            } else {
-                                geom_b.condim
-                            };
-                            if rec.count > 0 {
-                                propagate_wake(&self.model, geom_a.link, geom_b.link, &mut awake_next);
-                            }
-                            for cp in &cp_buf[..rec.count] {
-                                detected.push(ExternalContact {
-                                    link_a: geom_a.link,
-                                    link_b: geom_b.link,
-                                    position: cp.position,
-                                    normal: cp.normal,
-                                    tangent1: cp.tangent1,
-                                    tangent2: cp.tangent2,
-                                    distance: cp.distance,
-                                    friction_mu: mu,
-                                    condim,
-                                });
-                            }
+        // Repeat SAP + narrowphase only when contacts/grasps wake at least one new tree so
+        // newly awakened bodies pick up resting static-world and sleeping-neighbor contacts
+        // on the same substep. Strictly terminates because `awake_next` grows monotonically.
+        loop {
+            let prev_awake_count = awake_next.iter().filter(|&&a| a).count();
+            self.broad_phase
+                .detect_body_pairs(&sap_bodies, &filter, &mut body_pairs)
+                .map_err(|e| RoboticsWorldError::BroadPhase(format!("{e:?}")))?;
+            detected.clear();
+            let mut pass_np_errors = 0u64;
+            let mut pass_last_np_error: Option<String> = None;
+
+            for pair in &body_pairs {
+                let b1 = pair.hi as usize;
+                let b2 = pair.lo as usize;
+                for &ga in &body_geom_lists[b1] {
+                    let geom_a = &self.geoms[ga];
+                    for &gb in &body_geom_lists[b2] {
+                        let geom_b = &self.geoms[gb];
+                        if (geom_a.contype & geom_b.conaffinity) == 0
+                            && (geom_b.contype & geom_a.conaffinity) == 0
+                        {
+                            continue;
                         }
-                        Err(err) => {
-                            self.narrowphase_error_count += 1;
-                            self.last_narrowphase_error = Some(err.to_string());
+                        let spec_margin = (self.config.margin_min_m
+                            + (geom_speed_bounds[ga] + geom_speed_bounds[gb]) * dt_s)
+                            .clamp(self.config.margin_min_m, self.config.margin_max_m);
+                        let query = ContactQuery::new(spec_margin);
+                        let pa = PosedGeom {
+                            collider: geom_a.shape.as_geom_collider(),
+                            pose: geom_world_poses[ga],
+                            margin: geom_a.margin_m,
+                        };
+                        let pb = PosedGeom {
+                            collider: geom_b.shape.as_geom_collider(),
+                            pose: geom_world_poses[gb],
+                            margin: geom_b.margin_m,
+                        };
+                        match collide_geom_pair(
+                            &pa,
+                            &pb,
+                            &query,
+                            &self.config.dispatch,
+                            &mut self.narrow_scratch,
+                            None,
+                            &mut cp_buf,
+                        ) {
+                            Ok(rec) => {
+                                let mu = geom_a.friction_mu.max(geom_b.friction_mu);
+                                let condim = if (geom_a.condim as usize) >= (geom_b.condim as usize)
+                                {
+                                    geom_a.condim
+                                } else {
+                                    geom_b.condim
+                                };
+                                if rec.count > 0 {
+                                    propagate_wake(
+                                        &self.model,
+                                        geom_a.link,
+                                        geom_b.link,
+                                        awake_next,
+                                    );
+                                }
+                                for cp in &cp_buf[..rec.count] {
+                                    detected.push(ExternalContact {
+                                        link_a: geom_a.link,
+                                        link_b: geom_b.link,
+                                        position: cp.position,
+                                        normal: cp.normal,
+                                        tangent1: cp.tangent1,
+                                        tangent2: cp.tangent2,
+                                        distance: cp.distance,
+                                        friction_mu: mu,
+                                        condim,
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                pass_np_errors += 1;
+                                pass_last_np_error = Some(err.to_string());
+                            }
                         }
                     }
                 }
             }
-        }
 
-        propagate_wake_fixpoint(&self.model, &detected, &self.grasps, &mut awake_next);
-        self.prepared = Some(PreparedSubstep {
-            dt_s,
-            link_poses,
-            link_twists,
-            detected_contacts: detected,
-            broadphase_pairs: body_pairs.len(),
-            tree_awake: awake_next,
-            command: command.clone(),
-        });
-        Ok(self.prepared.as_ref().expect("just set"))
+            propagate_wake_fixpoint_all(
+                &self.model,
+                &detected,
+                extra_contacts,
+                &self.grasps,
+                awake_next,
+            );
+            if !self.config.enable_sleep
+                || awake_next.iter().filter(|&&a| a).count() == prev_awake_count
+            {
+                if record_np_errors && pass_np_errors > 0 {
+                    self.narrowphase_error_count += pass_np_errors;
+                    self.last_narrowphase_error = pass_last_np_error;
+                }
+                return Ok((detected, body_pairs.len()));
+            }
+            for (li, body) in sap_bodies.iter_mut().skip(1).enumerate() {
+                if self.model.tree_id(li).is_none_or(|tid| awake_next[tid]) {
+                    body.filter.sleep_state = FilterSleep::Awake;
+                }
+            }
+        }
     }
 
     /// Non-mutating preview of the currently prepared substep with optional extra
@@ -1016,9 +1080,11 @@ impl RoboticsWorld {
             .prepared
             .clone()
             .ok_or(RoboticsWorldError::NoPreparedSubstep)?;
-        let (qn, vn, rep, _) = self.solve_prepared(&prep, extra_contacts)?;
-        // Never leak a speculative preview's dual warmstart into the committed finish_substep.
+        let res = self.solve_prepared(&prep, extra_contacts, false);
+        // Never leak a speculative preview's dual warmstart into the committed finish_substep,
+        // even when `solve_prepared` fails mid-step.
         self.metric_ws.reset_constraint_warmstart();
+        let (qn, vn, rep, _) = res?;
         Ok((qn, vn, rep))
     }
 
@@ -1032,18 +1098,31 @@ impl RoboticsWorld {
             .prepared
             .take()
             .ok_or(RoboticsWorldError::NoPreparedSubstep)?;
-        let (qn, vn, rep, mut awake_after) = match self.solve_prepared(&prep, extra_contacts) {
+        let (qn, vn, rep, mut awake_after) = match self.solve_prepared(&prep, extra_contacts, true)
+        {
             Ok(res) => res,
             Err(err) => {
                 self.prepared = Some(prep);
                 return Err(err);
             }
         };
+        self.prepared_contacts_stale = false;
         self.qpos_next.copy_from_slice(&qn);
         self.qvel_next.copy_from_slice(&vn);
         self.qpos.copy_from_slice(&qn);
         self.qvel.copy_from_slice(&vn);
         self.qacc_last.copy_from_slice(self.metric_ws.qacc());
+        if awake_after.iter().any(|&a| !a) {
+            for (li, link) in self.model.links().iter().enumerate() {
+                if self.model.tree_id(li).is_some_and(|tid| !awake_after[tid])
+                    && let Some(va) = self.model.dof_index(li)
+                {
+                    for d in va..va + link.joint().dof_count() {
+                        self.qacc_last[d] = 0.0;
+                    }
+                }
+            }
+        }
         self.time_s = rep.time_s;
 
         if self.config.enable_sleep {
@@ -1157,6 +1236,7 @@ impl RoboticsWorld {
         &mut self,
         prep: &PreparedSubstep,
         extra_contacts: &[ExternalContact],
+        record_np_errors: bool,
     ) -> Result<(Vec<f64>, Vec<f64>, WorldStepReport, Vec<bool>), RoboticsWorldError> {
         let h = prep.dt_s;
         let nv = self.model.dof_count();
@@ -1179,6 +1259,23 @@ impl RoboticsWorld {
             &self.grasps,
             &mut tree_awake,
         );
+        let redetected =
+            if self.config.enable_sleep && (self.prepared_contacts_stale || tree_awake != prep.tree_awake) {
+                Some(self.detect_contacts_fixpoint(
+                    h,
+                    &prep.link_poses,
+                    &prep.link_twists,
+                    extra_contacts,
+                    &mut tree_awake,
+                    record_np_errors,
+                )?)
+            } else {
+                None
+            };
+        let (detected_contacts, broadphase_pairs): (&[ExternalContact], usize) = match &redetected {
+            Some((contacts, pairs)) => (contacts.as_slice(), *pairs),
+            None => (prep.detected_contacts.as_slice(), prep.broadphase_pairs),
+        };
 
         // RNEA bias (gravity + Coriolis + centrifugal).
         let zero_acc = vec![0.0; nv];
@@ -1251,8 +1348,8 @@ impl RoboticsWorld {
         let tc = self.config.contact_timeconst_s;
         let k_c = 1.0 / (d_imp * d_imp * tc * tc);
         let b_c = 2.0 / (d_imp * tc);
-        let total_contacts = prep.detected_contacts.len() + extra_contacts.len();
-        let all_contacts = prep.detected_contacts.iter().chain(extra_contacts.iter());
+        let total_contacts = detected_contacts.len() + extra_contacts.len();
+        let all_contacts = detected_contacts.iter().chain(extra_contacts.iter());
 
         let mut ja_ang = vec![[0.0; 3]; nv];
         let mut ja_lin = vec![[0.0; 3]; nv];
@@ -1733,7 +1830,7 @@ impl RoboticsWorld {
         let report = WorldStepReport {
             time_s: self.time_s + h,
             contact_count: total_contacts,
-            broadphase_pairs: prep.broadphase_pairs,
+            broadphase_pairs,
             awake_trees,
             metric_receipt,
             primal_solution,
@@ -1778,15 +1875,6 @@ fn propagate_wake(
         return true;
     }
     false
-}
-
-fn propagate_wake_fixpoint(
-    model: &ArticulatedModel,
-    contacts: &[ExternalContact],
-    grasps: &[GraspWeld],
-    tree_awake: &mut [bool],
-) {
-    propagate_wake_fixpoint_all(model, contacts, &[], grasps, tree_awake);
 }
 
 fn propagate_wake_fixpoint_all(
@@ -2247,5 +2335,129 @@ mod tests {
         assert!(!world.tree_awake()[2], "C must fall asleep after quiet steps");
         assert_eq!(world.qacc_last[12], 0.0, "sleeping tree must zero stale qacc_last");
         assert_eq!(world.qvel_next[12], 0.0, "sleeping tree must zero stale qvel_next");
+    }
+
+    #[test]
+    fn wake_fixpoint_redetects_transitive_geom_and_static_floor_contacts() {
+        // 1) Chain of three registered sphere geoms: A (awake) touches B (asleep),
+        //    B (asleep) touches C (asleep). Pass-1 SAP skips (B, C) because both start
+        //    asleep; prepare_substep must iterate broadphase/narrowphase until wake settles.
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new("a", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.1)),
+                Link::new("b", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.1)),
+                Link::new("c", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.1)),
+            ])
+            .expect("3-tree model"),
+        );
+        let q0 = vec![
+            0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, // A
+            0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, // B overlapping A (r=0.1 each)
+            0.30, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, // C overlapping B (r=0.1 each)
+        ];
+        let cfg = RoboticsWorldConfig {
+            gravity_world: [0.0; 3],
+            enable_sleep: true,
+            ..RoboticsWorldConfig::default()
+        };
+        let mut world = RoboticsWorld::new(Arc::clone(&model), q0, vec![0.0; 18], cfg.clone())
+            .expect("chain world");
+        for li in 0..3 {
+            world
+                .add_geom(WorldGeom::new(
+                    Some(li),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+                    0.5,
+                ))
+                .expect("sphere geom");
+        }
+        world.set_tree_awake(1, false).expect("sleep B");
+        world.set_tree_awake(2, false).expect("sleep C");
+        let cmd = WorldCommand::zero(18);
+        let prep = world.prepare_substep(0.005, &cmd).expect("prepare chain");
+        assert_eq!(
+            prep.tree_awake,
+            vec![true, true, true],
+            "prepare_substep must transitively wake C across detected geom contacts"
+        );
+        assert_eq!(
+            prep.detected_contacts.len(),
+            2,
+            "prepare_substep must re-run SAP/narrowphase so (B, C) is detected on the wake substep"
+        );
+
+        // 2) Sleeping body resting on static floor geom woken via extra_contacts during
+        //    finish_substep must re-detect its (B, floor) contact on the same substep,
+        //    and sleeping untouched tree C must keep qacc_last == 0.0.
+        let q_floor = vec![
+            0.0, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0, // A awake far above
+            0.0, 0.0, 0.08, 1.0, 0.0, 0.0, 0.0, // B asleep overlapping static sphere floor
+            5.0, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0, // C asleep isolated
+        ];
+        let mut w2 = RoboticsWorld::new(model, q_floor, vec![0.0; 18], cfg).expect("floor world");
+        w2.add_geom(WorldGeom::new(
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, -0.1)).expect("se3"),
+            WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+            0.5,
+        ))
+        .expect("static floor geom");
+        w2.add_geom(WorldGeom::new(
+            Some(1),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+            0.5,
+        ))
+        .expect("B geom");
+        w2.qacc_last[12] = 9.5;
+        w2.set_tree_awake(1, false).expect("sleep B");
+        w2.set_tree_awake(2, false).expect("sleep C");
+        let prep2 = w2.prepare_substep(0.005, &cmd).expect("prepare floor");
+        assert_eq!(prep2.detected_contacts.len(), 0, "sleeping B skipped before extra contact");
+        let ab_extra = ExternalContact {
+            link_a: Some(0),
+            link_b: Some(1),
+            position: [0.0, 0.0, 0.18],
+            normal: [0.0, 0.0, -1.0],
+            tangent1: [1.0, 0.0, 0.0],
+            tangent2: [0.0, 1.0, 0.0],
+            distance: -0.005,
+            friction_mu: 0.5,
+            condim: ContactDim::Slide3,
+        };
+        let rep2 = w2.finish_substep(&[ab_extra]).expect("finish floor");
+        assert_eq!(rep2.awake_trees, 2, "A and B awake; C stays asleep");
+        assert_eq!(
+            rep2.contact_count, 2,
+            "finish_substep must include both ab_extra and re-detected (B, floor) contact"
+        );
+        assert_eq!(w2.qacc_last[12], 0.0, "still-sleeping tree C must clear stale qacc_last");
+
+        // 3) Invalid mid-step preview preserves prepared substep instead of losing it.
+        let mut w3 = w2;
+        w3.prepare_substep(0.005, &cmd).expect("prepare w3");
+        let mut bad = ab_extra;
+        bad.link_b = Some(99);
+        assert!(w3.preview_substep(&[bad]).is_err());
+        assert!(w3.finish_substep(&[]).is_ok());
+
+        // 4) Mid-step add_grasp waking sleeping B against sleeping C marks contacts stale
+        //    so finish_substep still re-detects (B, floor).
+        w3.qpos[9] = 0.08;
+        w3.qvel.fill(0.0);
+        w3.set_tree_awake(0, false).expect("sleep A");
+        w3.set_tree_awake(1, false).expect("sleep B");
+        w3.set_tree_awake(2, false).expect("sleep C");
+        let prep4 = w3.prepare_substep(0.005, &cmd).expect("prepare w3 grasp");
+        assert_eq!(prep4.detected_contacts.len(), 0);
+        w3.add_grasp(1, 2, Vec3::new(0.0, 0.0, 0.0))
+            .expect("add grasp");
+        let rep4 = w3.finish_substep(&[]).expect("finish w3 grasp");
+        assert_eq!(rep4.awake_trees, 2, "mid-step add_grasp wakes B and C");
+        assert_eq!(
+            rep4.contact_count, 1,
+            "mid-step add_grasp waking sleeping B must re-detect (B, floor) contact"
+        );
     }
 }

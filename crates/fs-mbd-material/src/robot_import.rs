@@ -1406,7 +1406,16 @@ impl ImportedRobotModel {
                             Ok(CollisionTarget::Body(lookup_body(name, label)?))
                         }
                     }
-                    Some("world") => Ok(CollisionTarget::WorldGeoms),
+                    Some("world") => {
+                        if name == "world" {
+                            Ok(CollisionTarget::WorldGeoms)
+                        } else {
+                            Err(ImportError::UnknownReference {
+                                context: "sensor proximity world target",
+                                name: name.to_string(),
+                            })
+                        }
+                    }
                     Some(other) => Err(aux_err(
                         "sensor",
                         label,

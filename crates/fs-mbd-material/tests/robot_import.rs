@@ -833,8 +833,9 @@ fn mjcf_auxiliary_lowering_handles_nonzero_range_and_refuses_bogus_world_frame()
   </keyframe>
 </mujoco>"#;
 
-    let imp = import_mjcf_str(mjcf, &MjcfParseOptions::default(), &RobotImportOptions::default())
-        .expect("import ok");
+    let mut imp =
+        import_mjcf_str(mjcf, &MjcfParseOptions::default(), &RobotImportOptions::default())
+            .expect("import ok");
 
     // 1) Auto springlength = [-1, -1] evaluates at clamped neutral q = 0.5 (not 0.0 -> JointLimitViolation).
     let tendons = imp.lower_tendons().expect("lower tendons with nonzero range");
@@ -861,4 +862,19 @@ fn mjcf_auxiliary_lowering_handles_nonzero_range_and_refuses_bogus_world_frame()
             ref name,
         }) if name == "bogus"
     ));
+
+    // 4) Proximity target with objtype="world" and objname != "world" also fails closed.
+    imp.sensors[0].kind = fs_io::mjcf::MjcfSensorKind::Distance;
+    imp.sensors[0].reftype = Some("body".to_string());
+    imp.sensors[0].refname = Some("world".to_string());
+    assert!(matches!(
+        imp.lower_sensors(),
+        Err(ImportError::UnknownReference {
+            context: "sensor proximity world target",
+            ref name,
+        }) if name == "bogus"
+    ));
+    imp.sensors[0].target = Some("world".to_string());
+    let bank = imp.lower_sensors().expect("world/world distance lowers");
+    assert_eq!(bank.bindings.len(), 1);
 }
