@@ -128,6 +128,13 @@ struct MultiSectionPolar {
 }
 
 impl SectionModel for MultiSectionPolar {
+    fn re_min(&self, strip: usize) -> Option<f64> {
+        self.strip_polar
+            .get(strip)
+            .and_then(|&idx| self.polars.get(idx))
+            .map(|p| p.reynolds_domain().0)
+    }
+
     fn in_domain(&self, strip: usize, alpha_rad: f64, reynolds: f64) -> bool {
         self.strip_polar
             .get(strip)
