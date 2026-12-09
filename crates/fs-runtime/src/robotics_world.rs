@@ -55,13 +55,14 @@ use fs_mbd::articulated::com_frame::{
 };
 use fs_mbd::articulated::discrete_metric::{
     ArticulatedIntegrator, CompliantConstraintRow, DEFAULT_MAX_CONSTRAINT_ROWS,
-    DiscreteMetricError, DiscreteMetricInputs, DiscreteMetricWorkspace, DiscreteStepReceipt,
-    step_discrete_metric_into, step_discrete_metric_primal_into,
+    DEFAULT_MAX_DUAL_MATRIX_BYTES, DiscreteMetricError, DiscreteMetricInputs,
+    DiscreteMetricWorkspace, DiscreteStepReceipt, step_discrete_metric_into,
+    step_discrete_metric_primal_into,
 };
 use fs_mbd::articulated::workspace::{
     ArticulatedWorkspace, forward_kinematics_into, inverse_dynamics_into,
 };
-use fs_mbd::articulated::{ArticulatedError, ArticulatedModel, BaseState, Kinematics};
+use fs_mbd::articulated::{ArticulatedError, ArticulatedModel, BaseState, JointKind, Kinematics};
 use fs_mbd::sensors::{
     SensorBinding, SensorError, SensorEvalCache, SensorInputs, SensorScene, SensorStage,
     evaluate_stage,
@@ -264,7 +265,8 @@ pub enum RoboticsSolverLane {
         solver: PrimalSolverConfig,
     },
     /// Warmstarted scalar box-constrained dual solve via `step_discrete_metric_into`
-    /// (normal, joint limits, and bilateral grasp welds).
+    /// (unilateral normal contacts and scalar joint limits; bilateral grasp welds
+    /// require [`Self::PrimalCoupledCones`]).
     DualScalarBox,
 }
 
@@ -538,8 +540,14 @@ impl RoboticsWorld {
             .max_constraint_rows
             .checked_mul(config.max_constraint_rows)
             .and_then(|sq| sq.checked_mul(2 * core::mem::size_of::<f64>()))
-            .unwrap_or(DEFAULT_WASM_DUAL_BYTE_BUDGET)
-            .max(DEFAULT_WASM_DUAL_BYTE_BUDGET);
+            .ok_or(RoboticsWorldError::Invalid(
+                "max_constraint_rows dual matrix byte size overflow",
+            ))?;
+        if byte_budget > DEFAULT_MAX_DUAL_MATRIX_BYTES {
+            return Err(RoboticsWorldError::Invalid(
+                "max_constraint_rows exceeds 256 MiB dual matrix byte budget",
+            ));
+        }
         let enable_dense = nv <= 256;
         let metric_ws =
             DiscreteMetricWorkspace::with_budget(&model, init_rows, byte_budget, enable_dense)
@@ -647,6 +655,14 @@ impl RoboticsWorld {
                 "geom margin_m must be finite and >= 0",
             ));
         }
+        let _ = se3_to_collider_pose(geom.local_pose)?;
+        match &geom.shape {
+            WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => {
+                s.validate()
+                    .map_err(|_| RoboticsWorldError::Invalid("invalid primitive collider shape"))?;
+            }
+            WorldShape::Hull(_) | WorldShape::HeightField(_) => {}
+        }
         let id = self.geoms.len();
         self.geoms.push(geom);
         Ok(id)
@@ -716,11 +732,32 @@ impl RoboticsWorld {
         Ok(id)
     }
 
-    /// Release a previously created grasp weld (`true` if found and removed).
+    /// Release a previously created grasp weld (`true` if found and removed),
+    /// waking both previously welded trees so released props respond immediately.
     pub fn release_grasp(&mut self, grasp_id: u64) -> bool {
-        let before = self.grasps.len();
+        let mut released_links: Option<(usize, usize)> = None;
+        for g in &self.grasps {
+            if g.id == grasp_id {
+                released_links = Some((g.link_a, g.link_b));
+                break;
+            }
+        }
+        let Some((la, lb)) = released_links else {
+            return false;
+        };
         self.grasps.retain(|g| g.id != grasp_id);
-        self.grasps.len() < before
+        for link in [la, lb] {
+            if let Some(tid) = self.model.tree_id(link) {
+                self.tree_awake[tid] = true;
+                self.tree_dormant_steps[tid] = 0;
+                if let Some(ref mut prep) = self.prepared
+                    && tid < prep.tree_awake.len()
+                {
+                    prep.tree_awake[tid] = true;
+                }
+            }
+        }
+        true
     }
 
     /// Phase 1 of a split peer substep: compute FK, run SAP broadphase +
@@ -771,7 +808,7 @@ impl RoboticsWorld {
                     .compose(g.local_pose)
                     .map_err(|_| RoboticsWorldError::Invalid("non-finite geom world pose"))?,
             };
-            let cpose = se3_to_collider_pose(world_se3);
+            let cpose = se3_to_collider_pose(world_se3)?;
             let v_bound = match g.link {
                 None => 0.0,
                 Some(li) => {
@@ -809,6 +846,25 @@ impl RoboticsWorld {
             geom_speed_bounds.push(v_bound);
         }
 
+        // Wake any sleeping tree receiving a nonzero feedforward/actuator command BEFORE
+        // SAP broadphase so newly driven bodies immediately test sleeping neighbors.
+        let mut awake_next = self.tree_awake.clone();
+        for (li, link) in self.model.links().iter().enumerate() {
+            if let (Some(tid), Some(va)) = (self.model.tree_id(li), self.model.dof_index(li))
+                && !awake_next[tid]
+            {
+                let active_cmd = (va..va + link.joint().dof_count()).any(|d| {
+                    command.qfrc_applied[d] != 0.0
+                        || command.qfrc_act_other[d] != 0.0
+                        || (command.act_stiffness[d] != 0.0 && command.act_displacement[d] != 0.0)
+                });
+                if active_cmd {
+                    awake_next[tid] = true;
+                }
+            }
+        }
+        propagate_wake_fixpoint(&self.model, &[], &self.grasps, &mut awake_next);
+
         let mut sap_bodies = Vec::with_capacity(nb);
         for bid in 0..nb {
             let mut ct = 0u32;
@@ -829,7 +885,7 @@ impl RoboticsWorld {
                 let is_awake = self
                     .model
                     .tree_id(li)
-                    .is_none_or(|tid| self.tree_awake[tid]);
+                    .is_none_or(|tid| awake_next[tid]);
                 BodyFilterState {
                     body_id: bid as u32,
                     weld_id: bid as u32,
@@ -864,14 +920,19 @@ impl RoboticsWorld {
             .map_err(|e| RoboticsWorldError::BroadPhase(format!("{e:?}")))?;
 
         let mut detected = Vec::new();
-        let mut awake_next = self.tree_awake.clone();
-        let mut cp_buf = [ContactPoint {
-            position: [0.0; 3],
-            normal: [0.0, 0.0, 1.0],
-            tangent1: [1.0, 0.0, 0.0],
-            tangent2: [0.0, 1.0, 0.0],
-            distance: 0.0,
-        }; 64];
+        let cp_cap = 64
+            .max(self.config.dispatch.heightfield_max_contacts)
+            .max(self.config.dispatch.sdf.max_contacts_per_pair);
+        let mut cp_buf = vec![
+            ContactPoint {
+                position: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                tangent1: [1.0, 0.0, 0.0],
+                tangent2: [0.0, 1.0, 0.0],
+                distance: 0.0,
+            };
+            cp_cap
+        ];
 
         for pair in &body_pairs {
             let b1 = pair.hi as usize;
@@ -941,6 +1002,7 @@ impl RoboticsWorld {
             }
         }
 
+        propagate_wake_fixpoint(&self.model, &detected, &self.grasps, &mut awake_next);
         self.prepared = Some(PreparedSubstep {
             dt_s,
             link_poses,
@@ -964,6 +1026,8 @@ impl RoboticsWorld {
             .clone()
             .ok_or(RoboticsWorldError::NoPreparedSubstep)?;
         let (qn, vn, rep, _) = self.solve_prepared(&prep, extra_contacts)?;
+        // Never leak a speculative preview's dual warmstart into the committed finish_substep.
+        self.metric_ws.reset_constraint_warmstart();
         Ok((qn, vn, rep))
     }
 
@@ -984,6 +1048,8 @@ impl RoboticsWorld {
                 return Err(err);
             }
         };
+        self.qpos_next.copy_from_slice(&qn);
+        self.qvel_next.copy_from_slice(&vn);
         self.qpos.copy_from_slice(&qn);
         self.qvel.copy_from_slice(&vn);
         self.qacc_last.copy_from_slice(self.metric_ws.qacc());
@@ -1103,10 +1169,12 @@ impl RoboticsWorld {
             self.config.gravity_world[2],
         );
 
-        let mut tree_awake = prep.tree_awake.clone();
         for c in extra_contacts {
-            propagate_wake(&self.model, c.link_a, c.link_b, &mut tree_awake);
+            validate_external_contact(c, nlink)?;
         }
+        let mut tree_awake = prep.tree_awake.clone();
+        propagate_wake_fixpoint(&self.model, extra_contacts, &self.grasps, &mut tree_awake);
+        propagate_wake_fixpoint(&self.model, &prep.detected_contacts, &self.grasps, &mut tree_awake);
 
         // RNEA bias (gravity + Coriolis + centrifugal).
         let zero_acc = vec![0.0; nv];
@@ -1140,11 +1208,31 @@ impl RoboticsWorld {
                 p_damp[va + col] = b;
                 p_stiff[va + col] = k;
             }
-            if link.joint().is_scalar()
-                && k != 0.0
+            if k != 0.0
                 && let Some(qa) = self.model.qpos_adr(li)
             {
-                p_disp[va] = self.qpos[qa] - dp.spring_ref();
+                match link.joint().kind() {
+                    JointKind::Fixed => {}
+                    JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                        p_disp[va] = self.qpos[qa] - dp.spring_ref();
+                    }
+                    JointKind::Ball => {
+                        let d = quat_spring_disp(&self.qpos[qa..qa + 4], dp.spring_ref_quat())?;
+                        p_disp[va] = d.x;
+                        p_disp[va + 1] = d.y;
+                        p_disp[va + 2] = d.z;
+                    }
+                    JointKind::Free => {
+                        let t_ref = dp.spring_ref_translation();
+                        p_disp[va] = self.qpos[qa] - t_ref.x;
+                        p_disp[va + 1] = self.qpos[qa + 1] - t_ref.y;
+                        p_disp[va + 2] = self.qpos[qa + 2] - t_ref.z;
+                        let d = quat_spring_disp(&self.qpos[qa + 3..qa + 7], dp.spring_ref_quat())?;
+                        p_disp[va + 3] = d.x;
+                        p_disp[va + 4] = d.y;
+                        p_disp[va + 5] = d.z;
+                    }
+                }
             }
         }
         let z = vec![0.0; nv];
@@ -1334,9 +1422,12 @@ impl RoboticsWorld {
                 }
 
                 // Active scalar unilateral joint-limit rows encoded as frictionless Normal1 contacts.
+                // Skip sleeping trees so a robot resting against a stop stays asleep.
                 let lim_margin = self.config.limit_engage_margin;
                 for (li, link) in self.model.links().iter().enumerate() {
-                    if !link.joint().is_scalar() {
+                    if !link.joint().is_scalar()
+                        || self.model.tree_id(li).is_some_and(|tid| !tree_awake[tid])
+                    {
                         continue;
                     }
                     let (Some(limits), Some(qa), Some(va)) = (
@@ -1495,6 +1586,60 @@ impl RoboticsWorld {
                         });
                     }
                 }
+                // Active scalar unilateral joint-limit rows (matching PrimalCoupledCones).
+                // Skip sleeping trees so a robot resting against a stop stays asleep.
+                let lim_margin = self.config.limit_engage_margin;
+                for (li, link) in self.model.links().iter().enumerate() {
+                    if !link.joint().is_scalar()
+                        || self.model.tree_id(li).is_some_and(|tid| !tree_awake[tid])
+                    {
+                        continue;
+                    }
+                    let (Some(limits), Some(qa), Some(va)) = (
+                        link.joint().limits(),
+                        self.model.qpos_adr(li),
+                        self.model.dof_index(li),
+                    ) else {
+                        continue;
+                    };
+                    let q = self.qpos[qa];
+                    let v = self.qvel[va];
+                    let d_lo = q - limits.lower();
+                    if d_lo < lim_margin {
+                        let aref = if d_lo > 0.0 {
+                            (-d_lo / h - v) / h
+                        } else {
+                            -b_c * v - k_c * d_imp * d_lo
+                        };
+                        owned_rows.push(OwnedRow {
+                            dofs: vec![va],
+                            jac: vec![1.0],
+                            aref,
+                            lo: 0.0,
+                            hi: f64::INFINITY,
+                            r: self.config.limit_compliance,
+                            unilateral: true,
+                        });
+                    }
+                    let d_hi = limits.upper() - q;
+                    if d_hi < lim_margin {
+                        let vn_lim = -v;
+                        let aref = if d_hi > 0.0 {
+                            (-d_hi / h - vn_lim) / h
+                        } else {
+                            -b_c * vn_lim - k_c * d_imp * d_hi
+                        };
+                        owned_rows.push(OwnedRow {
+                            dofs: vec![va],
+                            jac: vec![-1.0],
+                            aref,
+                            lo: 0.0,
+                            hi: f64::INFINITY,
+                            r: self.config.limit_compliance,
+                            unilateral: true,
+                        });
+                    }
+                }
                 self.metric_ws
                     .ensure_constraint_capacity(owned_rows.len(), self.config.max_constraint_rows)
                     .map_err(RoboticsWorldError::DiscreteMetric)?;
@@ -1549,9 +1694,6 @@ impl RoboticsWorld {
             }
         };
 
-        self.qpos_next.copy_from_slice(&qn);
-        self.qvel_next.copy_from_slice(&vn);
-
         let report = WorldStepReport {
             time_s: self.time_s + h,
             contact_count: total_contacts,
@@ -1569,7 +1711,7 @@ fn propagate_wake(
     link_a: Option<usize>,
     link_b: Option<usize>,
     tree_awake: &mut [bool],
-) {
+) -> bool {
     let ta = link_a.and_then(|l| model.tree_id(l));
     let tb = link_b.and_then(|l| model.tree_id(l));
     if let (Some(a), Some(b)) = (ta, tb)
@@ -1577,14 +1719,82 @@ fn propagate_wake(
     {
         tree_awake[a] = true;
         tree_awake[b] = true;
+        return true;
+    }
+    false
+}
+
+fn propagate_wake_fixpoint(
+    model: &ArticulatedModel,
+    contacts: &[ExternalContact],
+    grasps: &[GraspWeld],
+    tree_awake: &mut [bool],
+) {
+    loop {
+        let mut changed = false;
+        for c in contacts {
+            changed |= propagate_wake(model, c.link_a, c.link_b, tree_awake);
+        }
+        for g in grasps {
+            changed |= propagate_wake(model, Some(g.link_a), Some(g.link_b), tree_awake);
+        }
+        if !changed {
+            break;
+        }
     }
 }
 
-fn se3_to_collider_pose(se3: Se3) -> ColliderPose {
+fn validate_external_contact(c: &ExternalContact, nlink: usize) -> Result<(), RoboticsWorldError> {
+    if c.link_a.is_some_and(|l| l >= nlink) || c.link_b.is_some_and(|l| l >= nlink) {
+        return Err(RoboticsWorldError::Invalid(
+            "external contact link index out of range",
+        ));
+    }
+    if !c.friction_mu.is_finite() || c.friction_mu < 0.0 || !c.distance.is_finite() {
+        return Err(RoboticsWorldError::Invalid(
+            "contact friction_mu must be finite >= 0 and distance must be finite",
+        ));
+    }
+    if !c.position.iter().all(|v| v.is_finite())
+        || !c.normal.iter().all(|v| v.is_finite())
+        || !c.tangent1.iter().all(|v| v.is_finite())
+        || !c.tangent2.iter().all(|v| v.is_finite())
+    {
+        return Err(RoboticsWorldError::Invalid(
+            "contact position/frame vectors must be finite",
+        ));
+    }
+    let n2 = c.normal[0] * c.normal[0] + c.normal[1] * c.normal[1] + c.normal[2] * c.normal[2];
+    if !n2.is_finite() || n2 <= 1.0e-24 {
+        return Err(RoboticsWorldError::Invalid(
+            "contact normal must have nonzero norm",
+        ));
+    }
+    Ok(())
+}
+
+fn quat_spring_disp(q_wxyz: &[f64], ref_q: Quat) -> Result<Vec3, RoboticsWorldError> {
+    let cur = So3::try_from_quat(Quat {
+        w: q_wxyz[0],
+        x: q_wxyz[1],
+        y: q_wxyz[2],
+        z: q_wxyz[3],
+    })
+    .map_err(|_| RoboticsWorldError::Invalid("invalid joint spring quaternion"))?;
+    let r = So3::try_from_quat(ref_q)
+        .map_err(|_| RoboticsWorldError::Invalid("invalid joint spring_ref_quat"))?;
+    let rel = r
+        .inverse()
+        .compose(cur)
+        .map_err(|_| RoboticsWorldError::Invalid("non-finite joint spring rotation diff"))?;
+    Ok(rel.log().angular)
+}
+
+fn se3_to_collider_pose(se3: Se3) -> Result<ColliderPose, RoboticsWorldError> {
     let t = se3.translation();
     let q: Quat = *se3.rotation().as_quat();
     ColliderPose::from_quaternion([t.x, t.y, t.z], [q.w, q.x, q.y, q.z])
-        .unwrap_or_else(|_| ColliderPose::from_translation([t.x, t.y, t.z]))
+        .map_err(|_| RoboticsWorldError::Invalid("non-finite or degenerate collider pose"))
 }
 
 #[cfg(test)]
@@ -1756,9 +1966,107 @@ mod tests {
             condim: ContactDim::Slide3,
         };
         assert!(world.finish_substep(&[bad_contact]).is_err());
+        let oob_link_contact = ExternalContact {
+            link_b: Some(99),
+            friction_mu: 0.5,
+            ..bad_contact
+        };
+        assert!(world.finish_substep(&[oob_link_contact]).is_err());
+        let zero_normal_contact = ExternalContact {
+            normal: [0.0; 3],
+            friction_mu: 0.5,
+            ..bad_contact
+        };
+        assert!(world.finish_substep(&[zero_normal_contact]).is_err());
         let rep = world
             .finish_substep(&[])
             .expect("prepared substep preserved after refused finish");
         assert_eq!(rep.broadphase_pairs, 0);
+
+        let huge_rows_cfg = RoboticsWorldConfig {
+            max_constraint_rows: usize::MAX,
+            ..RoboticsWorldConfig::default()
+        };
+        assert!(
+            RoboticsWorld::new(
+                world.model().clone(),
+                vec![0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
+                vec![0.0; 6],
+                huge_rows_cfg,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dual_scalar_box_enforces_joint_limits_and_ball_spring_and_command_wake() {
+        use fs_mbd::articulated::{JointDynamicsParams, JointLimits};
+
+        // Revolute joint with upper limit 0.1 rad driven upward under DualScalarBox.
+        let lim = JointLimits::new(-0.1, 0.1, 100.0, 100.0).expect("limits");
+        let rev = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), Some(lim)).expect("rev");
+        let rev_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "arm",
+                None,
+                Se3::identity(),
+                rev,
+                iso_inertia(1.0, 0.1),
+            )])
+            .expect("rev model"),
+        );
+        let cfg = RoboticsWorldConfig {
+            gravity_world: [0.0; 3],
+            solver_lane: RoboticsSolverLane::DualScalarBox,
+            enable_sleep: true,
+            ..RoboticsWorldConfig::default()
+        };
+        let mut w = RoboticsWorld::new(rev_model, vec![0.08], vec![0.0], cfg).expect("w");
+        w.set_tree_awake(0, false).expect("sleep");
+        let mut cmd = WorldCommand::zero(1);
+        cmd.qfrc_applied[0] = 2.0;
+        for _ in 0..40 {
+            w.step(0.005, &cmd).expect("step");
+        }
+        assert!(w.tree_awake()[0], "nonzero command must wake sleeping tree");
+        assert!(
+            w.qpos()[0] < 0.13,
+            "DualScalarBox must arrest revolute joint at upper stop 0.1, got {}",
+            w.qpos()[0]
+        );
+
+        // Ball joint with stiffness k = 20 displaced from identity must experience restoring torque.
+        let ball_dyn = JointDynamicsParams::ZERO.with_stiffness(20.0).expect("k");
+        let ball = JointModel::ball()
+            .with_dynamics(ball_dyn)
+            .expect("ball dyn");
+        let ball_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "gimbal",
+                None,
+                Se3::identity(),
+                ball,
+                iso_inertia(1.0, 0.1),
+            )])
+            .expect("ball model"),
+        );
+        let half = 0.25_f64; // 0.5 rad about +z
+        let q0 = vec![half.cos(), 0.0, 0.0, half.sin()];
+        let mut bw = RoboticsWorld::new(
+            ball_model,
+            q0,
+            vec![0.0; 3],
+            RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("bw");
+        bw.step(0.005, &WorldCommand::zero(3)).expect("ball step");
+        assert!(
+            bw.qvel()[2] < -0.1,
+            "Ball joint spring must pull angle back toward ref (qvel[2] < 0), got {}",
+            bw.qvel()[2]
+        );
     }
 }
